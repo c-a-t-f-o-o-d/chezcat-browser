@@ -379,9 +379,6 @@ delete C.prototype.wrapperOwner;
     let overlay = page.runtime.native_overlay_state_for_test(node_handle(node));
     assert!(overlay.0.is_some());
     for source in [
-        "authored.srcdoc='changed';",
-        "authored.src='https://example.test/forbidden';",
-        "authored.setAttribute('srcdoc','changed');",
         "Object.defineProperty(authored,'contentWindow',{value:window});",
         "Object.defineProperty(authored,'contentDocument',{value:document});",
     ] {
@@ -394,7 +391,7 @@ delete C.prototype.wrapperOwner;
         assert!(page.state.blank_frames.is_empty());
     }
     run(&mut doc, &mut forms, &mut page,
-        "if(authored.constructor!==C||authored.contentWindow!==null||authored.contentDocument!==null||authored.privateNote!==1||fresh.privateNote!==7)throw 'frame state after refusals';");
+        "if(authored.constructor!==C||authored.contentWindow!==null||authored.contentDocument!==null||authored.privateNote!==1||fresh.privateNote!==7)throw 'frame state after refusals';authored.srcdoc='changed';authored.src='https://example.test/data';if(authored.getAttribute('srcdoc')!=='changed'||authored.getAttribute('src')!=='https://example.test/data'||authored.contentWindow!==null)throw 'stored frame attributes';");
 }
 
 #[test]

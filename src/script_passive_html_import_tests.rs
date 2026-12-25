@@ -42,7 +42,7 @@ if(typeof customElements!=='undefined'||'attachShadow' in HTMLElement.prototype)
 fn passive_html_import_late_native_handler_and_customized_builtin_refusals_are_atomic() {
     let (mut doc, mut forms, mut page) = fixture();
     run(&mut doc,&mut forms,&mut page,"var t=document.createElement('template');t.innerHTML='<original-shell><span>Kept</span></original-shell>';var source=t.content.firstChild,owner=source.ownerDocument;");
-    for source in ["t.innerHTML='<original-shell><span onclick=forbidden()>Bad</span></original-shell>';","t.innerHTML='<original-shell is=unsupported><span>Bad</span></original-shell>';","t.innerHTML='<original-shell><span>Prefix</span><input type=radio></original-shell>';" ] {
+    for source in ["t.innerHTML='<original-shell><span is=forbidden()>Bad</span></original-shell>';","t.innerHTML='<original-shell is=unsupported><span>Bad</span></original-shell>';","t.innerHTML='<original-shell><span>Prefix</span><input type=radio></original-shell>';" ] {
   run(&mut doc,&mut forms,&mut page,source);let before=page.state.retained;let count=doc.nodes.len();let commits=page.state.dom_commits;
   let result=page.console_eval(&mut doc,&mut forms,"document.importNode(t.content,true);");assert_eq!(result.errors,1,"{}",page.report());assert_eq!(page.state.retained,before);assert_eq!(doc.nodes.len(),count);assert_eq!(page.state.dom_commits,commits);
  }
@@ -51,7 +51,7 @@ fn passive_html_import_late_native_handler_and_customized_builtin_refusals_are_a
 }
 #[test]
 fn passive_html_clone_active_native_handlers_still_refuse_before_publication() {
-    let mut doc=crate::html::parse("<html><body><original-shell id=guarded><span onclick='forbidden()'>Kept</span></original-shell></body></html>");
+    let mut doc=crate::html::parse("<html><body><original-shell id=guarded><span is='forbidden()'>Kept</span></original-shell></body></html>");
     doc.scripting_enabled = true;
     let mut forms = Forms::new(&doc);
     let mut page = Page::with_limits(crate::javascript::limits::BROWSER);
@@ -68,7 +68,7 @@ fn passive_html_clone_active_native_handlers_still_refuse_before_publication() {
     assert_eq!(result.errors, 1);
     assert_eq!(page.state.retained, before);
     assert_eq!(doc.nodes.len(), count);
-    run(&mut doc,&mut forms,&mut page,"if(document.getElementById('guarded')!==parent||parent.firstChild!==child||child.getAttribute('onclick')!=='forbidden()')throw 'refusal changed source';var safe=document.createElement('original-shell'),leaf=document.createElement('span');leaf.setAttribute('on-click','ordinary');safe.appendChild(leaf);var cloned=safe.cloneNode(true);if(cloned===safe||cloned.firstChild===leaf||cloned.firstChild.getAttribute('on-click')!=='ordinary')throw 'native clone recovery';");
+    run(&mut doc,&mut forms,&mut page,"if(document.getElementById('guarded')!==parent||parent.firstChild!==child||child.getAttribute('is')!=='forbidden()')throw 'refusal changed source';var safe=document.createElement('original-shell'),leaf=document.createElement('span');leaf.setAttribute('on-click','ordinary');safe.appendChild(leaf);var cloned=safe.cloneNode(true);if(cloned===safe||cloned.firstChild===leaf||cloned.firstChild.getAttribute('on-click')!=='ordinary')throw 'native clone recovery';");
 }
 
 #[test]

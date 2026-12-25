@@ -81,12 +81,8 @@ x.removeAttribute('mathvariant');if(x.hasAttribute('mathvariant'))throw 'removed
 fn active_foreign_content_is_still_refused_without_changing_the_page() {
     for source in [
         "<svg><script>window.ran=1</script></svg>",
-        "<svg onload='window.ran=1'></svg>",
-        "<svg><g><animate onbegin='window.ran=1'/></g></svg>",
         "<svg><style>p{color:red}</style></svg>",
         "<svg><iframe src='/f'></iframe></svg>",
-        "<svg><foreignObject><p onclick='window.ran=1'>x</p></foreignObject></svg>",
-        "<math><mi ONCLICK='window.ran=1'>x</mi></math>",
         "<math><script>window.ran=1</script></math>",
         "<math><mtext><iframe src='/f'></iframe></mtext></math>",
     ] {

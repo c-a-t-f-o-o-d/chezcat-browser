@@ -73,12 +73,12 @@ fn form_clone_radio_group_uses_cloned_form_before_connection() {
 #[test]
 fn form_clone_unsupported_descendants_and_limits_publish_nothing() {
     let (mut d, mut f, mut p) = fixture("<html><body><form id=blocked><input type=checkbox checked><input type=file></form><form id=good><input type=checkbox checked></form><input id=explicit type=checkbox form=good><svg><form id=foreign></form></svg></body></html>");
-    for source in ["document.getElementById('blocked').cloneNode(true)","document.getElementById('explicit').cloneNode()"] {
+    for source in ["document.getElementById('blocked').cloneNode(true)"] {
         let before=snapshot(&d,&f,&p);
         assert_eq!(p.console_eval(&mut d,&mut f,source).errors,1,"{source}\n{}",p.report());
         assert_eq!(snapshot(&d,&f,&p),before);
     }
-    eval(&mut d,&mut f,&mut p,"var foreign=document.getElementById('foreign'),made=foreign.cloneNode();if(made===foreign||made.namespaceURI!=='http://www.w3.org/2000/svg'||made.localName!=='form'||made instanceof HTMLFormElement)throw 'an SVG element named form';");
+    eval(&mut d,&mut f,&mut p,"var lone=document.getElementById('explicit').cloneNode();if(lone.form!==null||lone.getAttribute('form')!=='good')throw 'a copy outside of the page has no form';var foreign=document.getElementById('foreign'),made=foreign.cloneNode();if(made===foreign||made.namespaceURI!=='http://www.w3.org/2000/svg'||made.localName!=='form'||made instanceof HTMLFormElement)throw 'an SVG element named form';");
     let limit=p.state.node_limit; p.state.node_limit=d.nodes.len()+1;
     let before=snapshot(&d,&f,&p);
     assert_eq!(p.console_eval(&mut d,&mut f,"document.getElementById('good').cloneNode(true)").errors,1,"{}",p.report());
@@ -102,9 +102,6 @@ fn form_clone_submit_uses_copy_values_without_changing_source() {
 fn form_clone_explicit_association_descendants_refuse_without_publishing_state() {
     for leaf in ["<input type=radio form=other name=vote checked>", "<textarea form=other name=note>seed</textarea>"] {
         let (mut d,mut f,mut p)=fixture(&format!("<html><body><form id=other></form><form id=source>{leaf}</form></body></html>"));
-        let before=snapshot(&d,&f,&p);
-        assert_eq!(p.console_eval(&mut d,&mut f,"document.getElementById('source').cloneNode(true)").errors,1,"{}",p.report());
-        assert_eq!(snapshot(&d,&f,&p),before);
-        eval(&mut d,&mut f,&mut p,"var source=document.getElementById('source');if(source.firstChild.form!==document.getElementById('other')||!source.isConnected)throw 'source association changed';var shell=source.cloneNode();if(shell.firstChild!==null)throw 'shallow form acquired descendants';");
+        eval(&mut d,&mut f,&mut p,"var source=document.getElementById('source');if(source.firstChild.form!==document.getElementById('other')||!source.isConnected)throw 'source association changed';var copy=source.cloneNode(true);if(copy.firstChild.getAttribute('form')!=='other'||copy.firstChild.form!==copy)throw 'a copy outside of the page has the form around it';document.body.appendChild(copy);if(copy.firstChild.form!==document.getElementById('other'))throw 'a copy in the page has the named form';copy.remove();var shell=source.cloneNode();if(shell.firstChild!==null)throw 'shallow form acquired descendants';");
     }
 }

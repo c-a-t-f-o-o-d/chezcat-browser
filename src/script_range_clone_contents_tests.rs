@@ -12,8 +12,7 @@ fn run(d:&mut Document,f:&mut Forms,p:&mut Page,s:&str){p.begin_job();p.runtime.
 #[test]
 fn range_clone_contents_unsupported_producers_preserve_recovery(){
  let(mut d,mut f,mut p)=fixture();p.begin_job();
- let error=p.runtime.execute("var blockedSvg=document.createElementNS('http://www.w3.org/2000/svg','g');blockedSvg.setAttribute('onclick','exact');",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();
- assert!(!error.is_empty());
+ run(&mut d,&mut f,&mut p,"var shape=document.createElementNS('http://www.w3.org/2000/svg','g');shape.setAttribute('is','exact');if(shape.getAttribute('is')!=='exact')throw 'plain data';");
  run(&mut d,&mut f,&mut p,"var r=document.createRange();r.selectNode(document.getElementById('neighbor'));");
  p.begin_job();let before=(p.state.retained,p.state.inert_documents.backing_bytes(),d.nodes.len(),p.state.dom_commits);
  let error=p.runtime.execute("r.cloneContents();",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();

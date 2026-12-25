@@ -23,7 +23,7 @@ impl Runtime {
         host: &mut dyn Host,
     ) -> Result<Value, String> {
         self.flush_native_microtask_cancellations(host);
-        self.pin_exported_value(&callback);
+        if !self.is_content_handler(&callback) { self.pin_exported_value(&callback); }
         self.pin_exported_value(&current_target);
         for value in args {
             self.pin_exported_value(value);

@@ -31,28 +31,19 @@ pub(crate) fn is_mathml(node: &Node) -> bool {
 
 /// Whether an SVG or MathML element is plain data, so that a script can insert
 /// it. The page parser keeps every such element, with or without drawing
-/// support. Active content and names that the script layer treats as
-/// controls, frames or page resources are left out, and so are elements of
-/// other namespaces.
+/// support. Names that the script layer treats as
+/// scripts, controls, frames or page resources are left out, and so are
+/// elements of other namespaces.
 pub(crate) fn foreign_data(node: &Node) -> bool {
-    let NodeKind::Element { tag, attrs, .. } = &node.kind else { return false };
+    let NodeKind::Element { tag, .. } = &node.kind else { return false };
     (node.namespace == Namespace::Svg || is_mathml(node))
-        && foreign_name(tag) && !attrs.iter().any(|attribute| handler_name(&attribute.name))
-}
-
-/// Whether a script can write this attribute of an SVG or MathML element.
-pub(crate) fn writable_foreign_attribute(tag: &str, name: &AttributeName) -> bool {
-    foreign_name(tag) && !handler_name(name)
+        && foreign_name(tag)
 }
 
 fn foreign_name(tag: &str) -> bool {
     !matches!(tag, "script" | "style" | "iframe" | "frame" | "object" | "embed" | "link" | "base" | "meta" | "source" | "audio" | "video"
             | "img" | "input" | "select" | "option" | "optgroup" | "textarea" | "button" | "form" | "fieldset" | "legend" | "template" | "noscript"
             | "html" | "head" | "body" | "frameset")
-}
-
-pub(crate) fn handler_name(name: &AttributeName) -> bool {
-    name.qualified.as_str().get(..2).is_some_and(|start| start.eq_ignore_ascii_case("on"))
 }
 
 pub(super) fn local(doc: &Document, node: usize) -> &str {

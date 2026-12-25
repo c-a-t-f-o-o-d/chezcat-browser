@@ -43,11 +43,12 @@ fn script_charset_domstring_native_policy_is_exact_and_fetch_queue_is_unchanged(
     let (mut doc,mut forms,mut page,sheet,other)=fixture();
     let raw=DomString::from_units(&[0xd800],page.state.retained_limit).unwrap();
     let mut b=Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state};
-    for (node,name) in [(sheet,"src"),(sheet,"CHARSET"),(other,"charset")] {
-        let before=(b.state.retained,b.state.dom_commits);
-        assert!(b.public_dom_attribute(node,crate::html::AttributeName::unqualified(name.into()),Some(raw.try_clone().unwrap()),script_attr::InputPreparation::Pending).is_err());
-        assert_eq!((b.state.retained,b.state.dom_commits),before);
+    for node in [sheet,other] {
+        b.public_dom_attribute(node,crate::html::AttributeName::unqualified("CHARSET".into()),Some(raw.try_clone().unwrap()),script_attr::InputPreparation::Pending).unwrap();
+        b.public_dom_attribute(node,crate::html::AttributeName::unqualified("CHARSET".into()),None,script_attr::InputPreparation::Pending).unwrap();
     }
+    b.public_dom_attribute(other,crate::html::AttributeName::unqualified("charset".into()),Some(raw.try_clone().unwrap()),script_attr::InputPreparation::Pending).unwrap();
+    assert_eq!(b.doc.dom_attr(other,"charset").unwrap().raw_units(),Some(&[0xd800][..]));
     b.public_dom_attribute(sheet,crate::html::AttributeName::unqualified("charset".into()),Some(raw),script_attr::InputPreparation::Pending).unwrap();
     assert!(b.state.dynamic.pending.is_empty());
     assert_eq!(b.doc.dom_attr(sheet,"charset").unwrap().raw_units(),Some(&[0xd800][..]));

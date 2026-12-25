@@ -973,9 +973,7 @@ mod tests {
         let pixels = app.images[&node].clone();
         let src = app.document.attr(node, "src").unwrap().to_owned();
         for source in [
-            "video.setAttribute('autoplay','');",
-            "video.setAttribute('poster','authored-video-next.html');",
-            "video.parentNode.removeChild(video);",
+                    "video.parentNode.removeChild(video);",
             "document.body.textContent='replacement';",
             "document.body.innerHTML='<p>replacement</p>';",
         ] {
@@ -986,7 +984,8 @@ mod tests {
             assert!(Arc::ptr_eq(&pixels, &app.images[&node]));
             assert!(!app.embedded_video_loading());
         }
-        eval(&mut app,"video.setAttributeNS('urn:original','src','metadata-only');if(video.getAttribute('src')!=='scene-intra.ivf'||video.readyState!==4)throw 'namespace metadata';");
+        eval(&mut app,"video.setAttribute('autoplay','');video.setAttribute('poster','authored-video-next.html');if(!video.hasAttribute('autoplay')||video.getAttribute('poster')!=='authored-video-next.html'||video.readyState!==4)throw 'attributes of a loaded player';");
+    eval(&mut app,"video.setAttributeNS('urn:original','src','metadata-only');if(video.getAttribute('src')!=='scene-intra.ivf'||video.readyState!==4)throw 'namespace metadata';");
         // Trusted host-context isolation control: local-file blank frames are
         // deliberately unavailable. This changes no App source/root or media IO.
         app.scripting

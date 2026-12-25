@@ -158,36 +158,29 @@ a.setAttributeNS('urn:anchor-metadata','m:download','metadata-download');
 a.setAttributeNS(null,'HREF','uppercase-metadata');
 if(a.getAttribute('href')!=='initial.html'||a.getAttribute('download')!=='original.bin'||a.getAttributeNS('urn:anchor-metadata','href')!=='metadata-href'||a.getAttributeNS(null,'HREF')!=='uppercase-metadata')throw 'namespace metadata became real link data';
 "#);
-    // Unsupported native API guards report a job failure, not a catchable
-    // author exception. Use independent real jobs and retain every refusal.
-    let mut refused = 0;
-    for source in [
-        "other.setAttribute('href','other.html');",
-        "other.setAttribute('download','other.bin');",
-        "resource.setAttribute('src','replacement.js');",
-        "foreign.setAttribute('onclick','replacement()');",
+    // The same names on other elements are plain data.
+    for (source, target, name, value) in [
+        ("other.setAttribute('href','other.html');", "other", "href", "other.html"),
+        ("other.setAttribute('download','other.bin');", "other", "download", "other.bin"),
+        ("resource.setAttribute('src','replacement.js');", "resource", "src", "replacement.js"),
+        ("foreign.setAttribute('onclick','replacement()');", "foreign", "onclick", "replacement()"),
     ] {
         let outcome = page.console_eval(&mut doc, &mut forms, source);
-        assert_eq!(outcome.errors, 1, "Rejected job: {source}\n{}", page.report());
-        refused += 1;
-        assert_eq!(doc.attr(node(&doc, "other"), "href"), None);
-        assert_eq!(doc.attr(node(&doc, "other"), "download"), None);
+        assert_eq!(outcome.errors, 0, "{source}\n{}", page.report());
+        assert_eq!(doc.attr(node(&doc, target), name), Some(value));
         assert_eq!(doc.attr(node(&doc, "a"), "href"), Some("initial.html"));
         assert_eq!(doc.attr(node(&doc, "a"), "download"), Some("original.bin"));
         assert_eq!(doc.attr(node(&doc, "foreign"), "href"), Some("foreign.html"));
         assert_eq!(doc.attr(node(&doc, "foreign"), "download"), Some("foreign.bin"));
-        assert_eq!(doc.attr(node(&doc, "resource"), "src"), Some("original.js"));
         assert_eq!(doc.attr(node(&doc, "sheet"), "href"), Some("original.css"));
         assert!(!page.has_navigation_request());
         assert!(page.take_dynamic_scripts().is_empty());
         assert!(page.take_dynamic_stylesheets().is_empty());
         let outcome = page.console_eval(&mut doc, &mut forms,
-            "if(a.getAttributeNode('href')!==originalHref||originalHref.value!=='initial.html'||originalHref.ownerElement!==a||unsupportedIncoming.ownerElement!==null)throw 'rejected job changed Attr identity';");
+            "if(a.getAttributeNode('href')!==originalHref||originalHref.value!=='initial.html'||originalHref.ownerElement!==a||unsupportedIncoming.ownerElement!==null)throw 'another element changed the link';");
         assert_eq!(outcome.errors, 0, "{}", page.report());
     }
-    assert_eq!(refused, 4);
-    // NamedNodeMap mutation is supported. Preserve the original refusal jobs
-    // above and independently verify successful attachment and replacement.
+    // Attachment and replacement through the named map.
     let outcome = page.console_eval(&mut doc, &mut forms, r#"
 unsupportedIncoming.value='named-map.html';
 if(a.attributes.setNamedItem(unsupportedIncoming)!==originalHref||unsupportedIncoming.ownerElement!==a||originalHref.ownerElement!==null||a.getAttribute('href')!=='named-map.html')throw 'named map attachment';
@@ -198,7 +191,7 @@ if(a.getAttributeNS('urn:anchor-metadata','href')!=='metadata-href'||a.getAttrib
     assert_eq!(doc.attr(node(&doc, "a"), "href"), Some("initial.html"));
     assert_eq!(doc.attr(node(&doc, "foreign"), "href"), Some("foreign.html"));
     assert_eq!(doc.attr(node(&doc, "foreign"), "download"), Some("foreign.bin"));
-    assert_eq!(doc.attr(node(&doc, "resource"), "src"), Some("original.js"));
+    assert_eq!(doc.attr(node(&doc, "resource"), "src"), Some("replacement.js"));
     assert_eq!(doc.attr(node(&doc, "sheet"), "href"), Some("original.css"));
     assert!(!page.has_navigation_request());
     assert!(page.take_dynamic_scripts().is_empty());

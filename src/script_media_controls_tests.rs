@@ -83,11 +83,7 @@ video.removeAttributeNode(video.getAttributeNode('controls'));if(video.controls|
 video.removeAttributeNS('urn:original-controls','controls');if(metadata.ownerElement!==null||metadata.value!=='still-metadata')throw 'metadata removal';
 "#);
     eval(&mut page,&mut doc,&mut forms,"if(video.toggleAttribute('controls')!==true||!video.controls||video.getAttribute('controls')!=='')throw 'toggle presence';if(video.toggleAttribute('controls')!==false||video.controls||video.hasAttribute('controls'))throw 'toggle removal';");
-    let before=page.state.dom_commits;
-    for source in ["video.setAttribute('autoplay','');","video.setAttribute('width','999');"] {
-        let outcome=page.console_eval(&mut doc,&mut forms,source);assert_eq!(outcome.errors,1,"{source}: {}",page.report());
-        assert_eq!(page.state.dom_commits,before);assert_eq!(doc.attr(node,"controls"),None);assert_eq!(doc.attr(node,"autoplay"),None);assert_eq!(doc.attr(node,"width"),None);
-    }
+    eval(&mut page,&mut doc,&mut forms,"video.setAttribute('autoplay','');video.setAttribute('width','999');if(!video.hasAttribute('autoplay')||video.getAttribute('width')!=='999'||video.controls)throw 'attributes of a player';video.removeAttribute('autoplay');video.removeAttribute('width');");
     assert!(Arc::ptr_eq(&page.state.embedded_video.as_ref().unwrap().retired,&token));assert!(!token.load(Ordering::Relaxed));
     assert!(!page.has_media_selection());assert!(!page.has_media_tasks());
 }

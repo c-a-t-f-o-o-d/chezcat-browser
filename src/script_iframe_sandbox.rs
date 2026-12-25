@@ -95,19 +95,13 @@ f.sandbox=null;if(list.value!=='null')throw 'PutForwards DOMString null';
         let node = (0..doc.nodes.len())
             .find(|&n| doc.attr(n, "hidden").is_some() && tag(&doc, n) == "iframe")
             .unwrap();
-        let before = doc.attr(node, "sandbox").map(str::to_owned);
         let count = page.state.blank_frames.len();
-        for source in [
-            "list.add('allow-scripts');",
-            "f.sandbox='allow-same-origin';",
-            "list.value='';",
-        ] {
-            let out = page.console_eval(&mut doc, &mut forms, source);
-            assert_eq!(out.errors, 1, "{source}\n{}", page.report());
-            assert_eq!(doc.attr(node, "sandbox").map(str::to_owned), before);
-            assert_eq!(page.state.blank_frames.len(), count);
-        }
-        run(&mut doc,&mut forms,&mut page,"if(f.contentWindow!==w||w.document!==savedDoc||f.hasAttribute('sandbox'))throw 'refusal changed existing frame';");
+        // The list changes the attribute. The document in the frame keeps the
+        // policy that it was made with.
+        run(&mut doc,&mut forms,&mut page,"list.add('allow-scripts');if(f.getAttribute('sandbox')!=='allow-scripts')throw 'add';f.sandbox='allow-same-origin';if(list.value!=='allow-same-origin')throw 'set';list.value='';if(f.getAttribute('sandbox')!==''||f.contentWindow!==w||w.document!==savedDoc)throw 'the live frame changed';");
+        assert_eq!(doc.attr(node, "sandbox"), Some(""));
+        assert_eq!(page.state.blank_frames.len(), count);
+        assert!(!page.has_host_tasks());
     }
     #[test]
     fn iframe_sandbox_list_native_copy_and_retained_refusal_preserve_attribute() {

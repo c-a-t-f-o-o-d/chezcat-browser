@@ -309,12 +309,7 @@ impl Bridge<'_> {
                     self.state.work(text.len().saturating_mul(3))?;
                     self.state.copies(text.len().saturating_mul(2))?;
                 }
-                if attrs.iter().any(|attr| script_element_properties::event_handler_content_attribute(name,&attr.name)) { return Err("HTML fragment inline event-handler registration is not implemented.".into()); }
                 if let Some(style) = staged.attr(local, "style") { validate_style(style, self.state.limits.host.string_bytes)?; }
-                if let Some(id) = staged.attr(local, "id").filter(|id| !id.is_empty()) {
-                    self.state.work(self.forms.controls.len())?;
-                    if self.forms.controls.keys().any(|&control| self.doc.attr(control, "form") == Some(id)) { return Err("HTML fragment id changes an explicit native form association.".into()); }
-                }
                 if name == "script" { scripts.push(base + local - 1); }
                 if name == "img" {
                     if staged.attr(local, "srcset").is_some_and(crate::image_selection::has_srcset_tokens) {
@@ -376,6 +371,8 @@ impl Bridge<'_> {
         self.state.dom_committed();
         self.state.dirty = true;
         if connected { self.state.layout_changed(); }
+        self.settle_form_owners(base..base + count)?;
+        self.copied_handlers(base..base + count, false);
         Ok(())
     }
 }

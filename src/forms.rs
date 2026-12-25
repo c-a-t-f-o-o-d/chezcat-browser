@@ -676,6 +676,8 @@ pub struct Forms {
     pub controls: BTreeMap<usize, Control>,
     /// Bounds must not silently change the values sent to a server.
     limited: bool,
+    /// A control may find its form by the `form` attribute.
+    pub(crate) explicit: bool,
 }
 
 impl Forms {
@@ -792,6 +794,7 @@ impl Forms {
         let mut result = Self {
             controls: BTreeMap::new(),
             limited: false,
+            explicit: false,
         };
         let mut parents = vec![None; doc.nodes.len()];
         for (index, node) in doc.nodes.iter().enumerate() {
@@ -864,12 +867,14 @@ impl Forms {
     /// `totals` has the bytes of all values and the number of all options.
     fn add_control(&mut self, doc: &Document, node: usize, kind: Kind, owner: Option<usize>, parents: &[Option<usize>], (total, option_total): &mut (usize, usize)) {
         let result = self;
+        result.explicit |= doc.attr(node, "form").is_some();
         let disabled = disabled(doc, node, parents);
         let initial = if kind == Kind::TextArea {
             let (text, limited) = textarea_initial(doc, node);
             result.limited |= limited;
             text
-        } else if kind == Kind::Select {
+        } else if kind == Kind::Select || kind == Kind::Unsupported && doc.attr(node, "type").is_some_and(|kind| kind.eq_ignore_ascii_case("file")) {
+            // A file input has the names of chosen files, never its markup.
             String::new()
         } else {
             doc.attr(node, "value")
@@ -1832,6 +1837,8 @@ mod multipart;
 
 #[path = "forms_hidden_inputs.rs"]
 mod hidden_inputs;
+#[path = "forms_attribute_changes.rs"]
+mod attribute_changes;
 #[path = "forms_text_inputs.rs"]
 mod text_inputs;
 #[path = "forms_buttons.rs"]

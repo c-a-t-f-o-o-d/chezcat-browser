@@ -67,19 +67,8 @@ fn form_tree_replace_child_stages_both_native_subtrees() {
 fn form_tree_explicit_external_owner_and_duplicate_ids_remain_atomic_refusals() {
     let (mut doc, mut forms, mut page) = fixture("<html><body><form id=f></form><form id=f></form><input id=field form=f name=q value=seed><div id=mount></div></body></html>");
     run(&mut doc, &mut forms, &mut page, "var first=document.getElementsByTagName('form')[0],second=document.getElementsByTagName('form')[1],field=document.getElementById('field'),mount=document.getElementById('mount');var observer=new MutationObserver(function(){});observer.observe(document.body,{childList:true,subtree:true});");
-    for source in ["mount.appendChild(first);", "document.body.removeChild(first);", "mount.appendChild(second);"] {
-        page.begin_job();
-        let before = format!("{:?}", doc.nodes);
-        let owner = forms.controls.values().next().unwrap().owner;
-        let commits = page.state.dom_commits;
-        let error = page.runtime.execute(source, &mut Bridge { doc: &mut doc, forms: &mut forms, state: &mut page.state }).unwrap_err();
-        assert!(error.contains("explicit form association"), "{error}");
-        assert_eq!(format!("{:?}",doc.nodes), before);
-        assert_eq!(forms.controls.values().next().unwrap().owner, owner);
-        assert_eq!(page.state.dom_commits, commits);
-        page.begin_job();
-        run(&mut doc,&mut forms,&mut page,"if(field.form!==first||field.value!=='seed'||observer.takeRecords().length!==0)throw 'external owner rollback';");
-    }
+    page.begin_job();
+    run(&mut doc,&mut forms,&mut page,"mount.appendChild(first);if(field.form!==second)throw 'the first form in tree order';document.body.removeChild(second);if(field.form!==first)throw 'the other form';document.body.removeChild(mount);if(field.form!==null)throw 'no form';document.body.appendChild(mount);if(field.form!==first||field.value!=='seed')throw 'the form came back';");
     run(&mut doc,&mut forms,&mut page,"var fresh=document.createElement('form');mount.appendChild(fresh);if(!fresh.isConnected||field.form!==first)throw 'unrelated recovery';");
 }
 

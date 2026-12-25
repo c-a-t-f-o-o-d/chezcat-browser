@@ -124,10 +124,10 @@ fn checkbox_move_forbidden_contexts_and_explicit_form_association_remain_atomic(
     }
     let(mut doc,mut forms,mut page)=fixture("<input id=check type=checkbox form=a name=choice value=yes checked>",
         "var check=document.getElementById('check'),shell=document.getElementById('shell'),fragment=document.createDocumentFragment();document.getElementById('neighbor').value='neighbor edited';check.checked=false;");
-    let kept=Kept::new(&doc,&mut forms);page.state.rebuild(&doc).unwrap();let before=Snapshot::capture(&doc,&forms,&page);
-    for source in ["document.getElementById('dest').appendChild(check);","fragment.appendChild(shell);","document.getElementById('dest').replaceChild(shell,document.getElementById('old'));"] {
-        let result=page.console_eval(&mut doc,&mut forms,source);assert_eq!(result.errors,1,"{source}\n{}",page.report());
-        assert_eq!(Snapshot::capture(&doc,&forms,&page),before,"{source}");kept.assert(&doc,&forms,false,Some("a"),false);no_resources(&mut page);
+    let kept=Kept::new(&doc,&mut forms);
+    for source in ["document.getElementById('dest').appendChild(check);","shell.appendChild(check);fragment.appendChild(shell);if(check.form!==null)throw 'outside of the page';document.body.appendChild(fragment);","document.getElementById('dest').replaceChild(shell,document.getElementById('old'));"] {
+        let result=page.console_eval(&mut doc,&mut forms,source);assert_eq!(result.errors,0,"{source}\n{}",page.report());
+        kept.assert(&doc,&forms,false,Some("a"),false);no_resources(&mut page);
     }
 }
 

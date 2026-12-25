@@ -134,6 +134,33 @@ const MAX_LOG_LINES: usize = 128;
 const MAX_LOG_BYTES: usize = 32 * 1024;
 const MAX_LOG_LINE: usize = 2048;
 const MAX_HANDLER_BYTES: usize = 8192;
+/// Handlers of parsed elements that are compiled at once.
+const COMPILED_HANDLERS: &[&str] = &[
+    "onclick",
+    "onauxclick",
+    "oninput",
+    "onchange",
+    "onsubmit",
+    "onformdata",
+    "onreset",
+    "oninvalid",
+    "onload",
+    "onpageshow",
+    "onpagehide",
+    "onunload",
+    "onbeforeunload",
+    "onpopstate",
+    "onhashchange",
+    "onunhandledrejection",
+    "onrejectionhandled",
+    "ontoggle",
+    "onkeydown",
+    "onkeyup",
+    "onfocus", "onblur",
+    "onerror","onloadstart","onabort","onemptied","ondurationchange","onloadedmetadata","onloadeddata",
+    "oncanplay","oncanplaythrough","onplay","onplaying","onwaiting","onpause","onseeking","onseeked","ontimeupdate","onended",
+    "onbegin", "onend", "onrepeat",
+];
 #[cfg(test)]
 const MAX_TIMERS: usize = 64;
 #[cfg(test)]
@@ -179,6 +206,8 @@ struct Listener {
     event: DomString,
     callback: Value,
     property: bool,
+    /// The handler comes from an attribute. It is text until it is needed.
+    content: bool,
     options: ListenerOptions,
 }
 
@@ -373,6 +402,8 @@ struct ParserPreparationTasks {
 }
 
 struct State {
+    /// Compiled handlers of attributes whose slot has changed or is gone.
+    released_handlers: Vec<usize>,
     background_pending: bool,
     background_tracking: bool,
     initial_background_scan: Option<bool>,
@@ -501,6 +532,7 @@ struct State {
 impl State {
     fn new() -> Self {
         Self {
+            released_handlers: Vec::new(),
             blank_frames: Vec::new(),
             pending_blank_frame_load: None,
             inert_documents: script_inert_documents::Arena::default(),
@@ -1063,13 +1095,19 @@ impl State {
     }
     fn add_listener_type(&mut self,target:u32,event:crate::dom_string::DomStringRef<'_>,callback:Value,property:bool,options:ListenerOptions)->Result<(),String>{
         self.work(self.listeners.len())?;
+        let content = property && matches!(callback, Value::String(_));
         if property {
             if let Some(old) = self
                 .listeners
                 .iter_mut()
                 .find(|l| l.target == target && l.event.view().same_units(event) && l.property)
             {
-                old.callback = callback;
+                let (old_bytes, bytes) = (script_content_handlers::text_bytes(&old.callback), script_content_handlers::text_bytes(&callback));
+                let retained = (self.retained - old_bytes).saturating_add(bytes);
+                if retained > self.retained_limit { return Err("DOM retained event handler allowance exhausted.".into()); }
+                self.retained = retained;
+                let released = std::mem::replace(&mut old.callback, callback);
+                if let (true, Value::Function(id)) = (std::mem::replace(&mut old.content, content), released) { self.released_handlers.push(id); }
                 return Ok(());
             }
         } else if self.listeners.iter().any(|l| {
@@ -1086,22 +1124,29 @@ impl State {
         }
         let available=self.retained_limit.saturating_sub(self.retained);
         let bytes=event.copy_bytes()?;
+        let text=script_content_handlers::text_bytes(&callback);
+        let available=available.checked_sub(text).ok_or("DOM retained event handler allowance exhausted.")?;
         if bytes>available{return Err("DOM retained listener name allowance exhausted.".into());}
         let name=event.try_owned()?;
         let available=available.checked_sub(name.capacity()).ok_or("DOM retained listener name allocation exceeds allowance.")?;
         let growth=self.listeners.prepare(available,self.event.is_none()&&self.synthetic_dispatches.is_empty())?;
         self.copies(name.capacity().saturating_add(growth.copies))?;
-        let added=growth.added+name.capacity();
+        let added=growth.added+name.capacity()+text;
         growth.commit(&mut self.listeners,Listener {
-            serial:0,target,event:name,callback,property,options,
+            serial:0,target,event:name,callback,property,content,options,
         });
         self.retained+=added;
         self.svg_timelines.listen(event);
         Ok(())
     }
-    fn retain_listeners(&mut self,keep:impl FnMut(&Listener)->bool)->Result<(),String> {
+    fn retain_listeners(&mut self,mut keep:impl FnMut(&Listener)->bool)->Result<(),String> {
         self.work(self.listeners.len())?;
-        self.retained-=self.listeners.retain(keep);
+        let released = &mut self.released_handlers;
+        self.retained-=self.listeners.retain(|listener| {
+            let keep = keep(listener);
+            if let (false, true, Value::Function(id)) = (keep, listener.content, &listener.callback) { released.push(*id); }
+            keep
+        });
         Ok(())
     }
 
@@ -2317,37 +2362,13 @@ impl Page {
     /// order. False means that no more handlers fit.
     fn install_content_handlers(&mut self, doc: &Document, policy: &crate::csp::PolicySet, node: usize, only: Option<&str>) -> bool {
         let animation = doc.is_animation(node);
+        if !self.install_text_handlers(doc, policy, node, only) { return false; }
         if doc.nodes[node].namespace != crate::html::Namespace::Html && !animation {
             return true;
         }
         let script_element = html_script_element(doc, node);
         let window_error_element = html_window_error_element(doc, node);
-        for name in [
-            "onclick",
-            "onauxclick",
-            "oninput",
-            "onchange",
-            "onsubmit",
-            "onformdata",
-            "onreset",
-            "oninvalid",
-            "onload",
-            "onpageshow",
-            "onpagehide",
-            "onunload",
-            "onbeforeunload",
-            "onpopstate",
-            "onhashchange",
-            "onunhandledrejection",
-            "onrejectionhandled",
-            "ontoggle",
-            "onkeydown",
-            "onkeyup",
-            "onfocus", "onblur",
-            "onerror","onloadstart","onabort","onemptied","ondurationchange","onloadedmetadata","onloadeddata",
-            "oncanplay","oncanplaythrough","onplay","onplaying","onwaiting","onpause","onseeking","onseeked","ontimeupdate","onended",
-            "onbegin", "onend", "onrepeat",
-        ] {
+        for &name in COMPILED_HANDLERS {
             let timed = script_svg_time::handler_attribute(name);
             if timed.is_some() != animation { continue; }
             if timed.is_none() && !matches!(name,"onclick"|"onauxclick"|"oninput"|"onchange"|"onsubmit"|"onformdata"|"onreset"|"oninvalid"|"onload"|"onpageshow"|"onpagehide"|"onunload"|"onbeforeunload"|"onpopstate"|"onhashchange"|"ontoggle"|"onkeydown"|"onkeyup"|"onfocus"|"onblur")
@@ -2832,7 +2853,7 @@ impl Page {
         let tracked = payload.is_some();
         loop {
             let mut bridge = Bridge { doc, forms, state: &mut self.state };
-            let callback = match bridge.next_synthetic_callback(token) {
+            let mut callback = match bridge.next_synthetic_callback(token) {
                 Ok(Some(callback)) => callback,
                 Ok(None) => break,
                 Err(error) => {
@@ -2842,6 +2863,16 @@ impl Page {
                     break;
                 }
             };
+            if let Some(handler) = callback.waiting.take() {
+                match self.runtime.compile_content_handler(handler, &mut bridge) {
+                    Ok(function) => callback.callback = function,
+                    Err(error) => {
+                        self.state.error(name, &error);
+                        self.cancel_media_selection();
+                        break;
+                    }
+                }
+            }
             if callback.property && !self.runtime.event_handler_can_run(&callback.callback, &bridge) {
                 continue;
             }
@@ -3181,12 +3212,12 @@ impl Page {
                 if let Err(error)=self.state.work(1) {
                     self.state.error(event,&error);self.runtime.cancel_microtasks();self.cancel_media_selection();complete=false;break;
                 }
-                let Some((callback,options,property)) = self
+                let Some((mut callback,options,property,waiting)) = self
                     .state
                     .listeners
                     .get(*serial)
                     .filter(|l| l.target == current)
-                    .map(|l|(l.callback.clone(),l.options,l.property))
+                    .map(|l|(l.callback.clone(),l.options,l.property,l.waiting()))
                 else {
                     continue;
                 };
@@ -3198,6 +3229,17 @@ impl Page {
                     }
                 }
                 let mut bridge = Bridge { doc, forms, state: &mut self.state };
+                if let Some(handler) = waiting {
+                    match self.runtime.compile_content_handler(handler, &mut bridge) {
+                        Ok(function) => callback = function,
+                        Err(error) => {
+                            self.state.error(event, &error);
+                            self.cancel_media_selection();
+                            complete = false;
+                            break;
+                        }
+                    }
+                }
                 if property && !self.runtime.event_handler_can_run(&callback, &bridge) {
                     continue;
                 }
@@ -3602,23 +3644,19 @@ impl Bridge<'_> {
     }
 
     fn attribute_named(&mut self, node: usize, name: crate::html::AttributeName, value: Option<String>) -> Result<(), String> {
-        self.attribute_named_prepared(node,name,value,script_attr::InputPreparation::Pending)
+        self.attribute_dom_named(node, name, value.map(DomString::from))
     }
-    fn attribute_named_prepared(&mut self,node:usize,name:crate::html::AttributeName,value:Option<String>,input:script_attr::InputPreparation)->Result<(),String>{
-        self.attribute_dom_named_prepared(node,name,value.map(DomString::from),input)
+    fn attribute_dom_named(&mut self, node: usize, name: crate::html::AttributeName, value: Option<DomString>) -> Result<(), String> {
+        self.attribute_dom_named_prepared(node, name, value, script_attr::InputPreparation::Pending)
     }
     fn attribute_dom_named_prepared(&mut self,node:usize,name:crate::html::AttributeName,value:Option<DomString>,input:script_attr::InputPreparation)->Result<(),String>{
         let style_attribute = name.html_is("style");
         let meta = self.meta_content_attribute(node, &name);
         let referrer_policy = if meta { self.prepare_meta_change(node, &name, value.as_ref())? } else { None };
-        if value.as_ref().is_some_and(|v|v.raw_units().is_some()) && !script_attr::component_metadata_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !script_attr::passive_classname_attribute(self.doc.nodes[node].namespace,&name) && !script_attr::passive_focus_attribute(self.doc.nodes[node].namespace,&name) && !script_attr::html_input_multiple_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !self.html_id_attribute(node,&name) && !name.html_is("slot") && !self.html_passive_name_attribute(node,&name) && !meta && !self.resource_charset_attribute(node,&name) && !self.html_class_attribute(node,&name) && !self.html_text_reflection_attribute(node,&name) && !script_attr::html_aria_attribute(self.doc.nodes[node].namespace,&name) && !script_attr::html_label_or_output_for_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !script_attr::html_output_form_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !script_attr::html_time_datetime_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !(script_attr::html_area_alt_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||(script_attr::html_optgroup_label_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||(script_attr::html_option_label_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||(script_attr::html_option_value_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||(((script_attr::html_select_name_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||script_attr::html_button_name_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))||script_attr::html_input_name_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))||script_attr::html_textarea_name_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)))))) && !script_attr::html_area_coords_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !script_attr::html_area_shape_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !script_attr::html_area_download_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !script_attr::html_area_type_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !script_attr::html_area_hreflang_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !script_attr::html_area_target_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !script_attr::html_area_rel_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !script_attr::html_area_href_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !script_attr::html_area_referrer_policy_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !script_attr::html_area_ping_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !(script_attr::html_map_or_details_name_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||(script_attr::html_param_name_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||script_attr::html_param_metadata_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))) && !script_attr::html_mod_datetime_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !script_attr::html_data_value_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !script_attr::html_heading_align_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !script_attr::html_ul_type_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !script_attr::html_li_type_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !script_attr::html_ol_type_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !script_attr::html_li_value_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !(script_attr::html_pre_width_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||(script_attr::html_textarea_dimensions_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||((script_attr::html_textarea_max_length_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||script_attr::html_input_max_length_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))||((script_attr::html_textarea_min_length_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||script_attr::html_input_min_length_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))||(((((((script_attr::html_textarea_wrap_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||script_attr::html_button_value_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))||script_attr::html_button_type_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))||script_attr::html_input_step_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))||script_attr::html_input_max_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))||script_attr::html_input_min_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))||script_attr::html_input_pattern_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))||(script_attr::html_textarea_autocomplete_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||(script_attr::html_select_autocomplete_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||((script_attr::html_input_autocomplete_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||((script_attr::html_input_form_action_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||(script_attr::html_input_form_method_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||script_attr::html_input_form_enctype_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)))||(script_attr::html_button_form_action_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||(script_attr::html_button_form_method_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||script_attr::html_button_form_enctype_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)))))||(((script_attr::html_form_autocomplete_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||((script_attr::html_form_method_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||script_attr::html_form_action_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))||script_attr::html_form_enctype_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)))||((script_attr::html_form_accept_charset_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||script_attr::html_form_rel_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))||((script_attr::html_form_target_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||script_attr::html_button_form_target_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))||script_attr::html_input_form_target_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))))||((script_attr::html_form_no_validate_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||script_attr::html_button_form_no_validate_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))||script_attr::html_input_form_no_validate_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))))))))))) && !script_attr::html_ol_start_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !script_attr::html_ul_compact_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !script_attr::html_dir_compact_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !script_attr::html_menu_compact_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !script_attr::html_ol_compact_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !script_attr::html_hr_no_shade_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !script_attr::html_ol_reversed_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !(script_attr::html_area_no_href_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||(((script_attr::html_option_disabled_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||((((script_attr::html_select_disabled_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||script_attr::html_button_disabled_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))||script_attr::html_input_disabled_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))||(script_attr::html_textarea_disabled_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||((script_attr::html_textarea_required_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||script_attr::html_input_required_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))||(script_attr::html_textarea_read_only_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)||script_attr::html_input_read_only_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)))))||script_attr::html_select_required_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name)))||script_attr::html_option_default_selected_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))||script_attr::html_optgroup_disabled_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name))) && !script_attr::html_dl_compact_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !script_attr::html_paragraph_align_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !script_attr::html_hr_align_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !script_attr::html_hr_color_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !script_attr::html_font_size_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !script_attr::html_font_face_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !script_attr::html_font_color_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !script_attr::html_br_clear_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !script_attr::html_hr_size_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !script_attr::html_hr_width_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !script_attr::html_legend_align_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !script_attr::html_div_align_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !script_attr::html_meter_number_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !script_attr::html_progress_number_attribute(self.doc.nodes[node].namespace,tag(self.doc,node),&name) && !name.namespace_uri().is_some_and(|uri|uri=="http://www.w3.org/2000/xmlns/") && !name.qualified.starts_with("data-"){return Err("Unpaired attribute DOMString integration currently requires supported HTML ID or passive metadata.".into());}
         // HTML style sheet media is a live reference to the element's media
         // attribute. Type and nonce are checked when updating the style block
         // on connection; changing either attribute alone does not update it.
         let sheet_media = self.created_html_style(node) && name.html_is("media");
-        if sheet_media {
-            script_stylesheets::validate_inline_sheet_media(value.as_deref())?;
-        }
         let repaint_sheet = sheet_media && self.doc.nodes.connected(node)
             && self.doc.attr(node, "media") != value.as_deref();
         let input = match input{script_attr::InputPreparation::Pending=>self.prepare_input_attribute(node,&name,value.as_deref())?,script_attr::InputPreparation::Ready(input)=>input};
@@ -3645,10 +3683,6 @@ impl Bridge<'_> {
         if select_required{self.state.work(self.forms.controls.len().saturating_add(1))?;}
         let media_source=name.html_is("src")&&self.media_element_receiver(node_handle(node));let media_change=media_source&&value.is_some();
         if media_change&&!self.media_source_prepared(){return Err("Media source change requires its reserved stable-state task.".into());}
-        if self.doc.nodes[node].namespace==crate::html::Namespace::Html && tag(self.doc,node)=="video"
-            && !media_source && ["src","width","height","poster","autoplay","loop","muted","preload","crossorigin"].iter().any(|key|name.html_is(key)) {
-            return Err("Changing parser-authored video source or native media attributes is not implemented; no attribute was changed.".into());
-        }
         if name.namespace.is_empty() { self.frame_attribute_guard(node, &name.qualified)?; }
         let group_closure = self.details_group_closure(node, &name, value.as_ref())?
             .map(|member| self.prepare_details_group_closure(member)).transpose()?;
@@ -3662,12 +3696,12 @@ impl Bridge<'_> {
         if self.state.limits.test_entry_arenas&&attrs.len()>=self.state.limits.host.element_attributes&&value.is_some()&&slot.is_none(){
             return Err(format!("Element attribute limit reached ({}).",self.state.limits.host.element_attributes));
         }
+        // Controls that find their form by this attribute or this identifier.
+        let mut reassociated = if name.html_is("form") && self.forms.controls.contains_key(&node) { vec![node] } else { Vec::new() };
         if name.html_is("id") {
             let old=self.doc.dom_attr(node,"id");
             self.state.work(old.map_or(0,DomString::logical_bytes).min(value.as_ref().map_or(0,DomString::logical_bytes)).saturating_add(1))?;
-            if old!=value.as_ref() && form_id_guards::used(self.doc,self.forms,self.state,[old,value.as_ref()])? {
-                return Err("Changing an id used by an explicit form association is not implemented.".into());
-            }
+            if old!=value.as_ref() { reassociated=form_id_guards::associated(self.doc,self.forms,self.state,[old,value.as_ref()])?; }
         }
         if name.html_is("disabled") {
             self.charge_disabled_refresh(node, value.is_some())?;
@@ -3739,6 +3773,8 @@ impl Bridge<'_> {
         }
         let disabled = name.html_is("disabled");
         let tab_index=name.html_is("tabindex");
+        let control = if self.forms.controls.contains_key(&node) { ["name", "value", "alt", "readonly", "required", "multiple", "size"].into_iter().find(|key| name.html_is(key)) } else { None };
+        if slot.is_some() || value.is_some() { self.handler_attribute_changed(node, &name, value.as_ref())?; }
         if let Some(value) = value {
             self.doc.nodes.set_attribute(node, slot, crate::html::Attribute { name, value });
         } else if let Some(index) = slot {
@@ -3776,6 +3812,9 @@ impl Bridge<'_> {
         if textarea_read_only{if let Some(control)=self.forms.controls.get_mut(&node){control.readonly=textarea_read_only_present;}}
         if let Some(maximum)=textarea_max_length_value{if let Some(control)=self.forms.controls.get_mut(&node){control.max_length=maximum;}}
         if let Some(maximum)=input_max_length_value{if let Some(control)=self.forms.controls.get_mut(&node){control.max_length=maximum;}}
+        if let Some(name) = control { self.forms.attribute_changed(self.doc, node, name); }
+        self.forms.explicit |= !reassociated.is_empty();
+        if !reassociated.is_empty() { self.reset_form_owners(&reassociated)?; }
         if tab_index {
             let value=self.doc.attr(node,"tabindex").and_then(forms::parse_tab_index).unwrap_or(0);
             if let Some(control)=self.forms.controls.get_mut(&node) {control.tab_index=value;}
@@ -6120,9 +6159,9 @@ impl Host for Bridge<'_> {
         if index==0&&self.collection_receiver(object)&&matches!(method,"\0HTMLCollection.namedItem"|"namedItem"){return true;}
         let method=script_class_list::operation(method).unwrap_or(method);
         if index==0 && self.class_list_receiver(object) && matches!(method,"contains"|"supports"){return true;}
-        if matches!(method,"add"|"remove")&&self.exact_class_token_receiver(object){return true;}
-        if index==0&&method=="toggle"&&self.exact_class_token_receiver(object){return true;}
-        if index<2&&method=="replace"&&self.exact_class_token_receiver(object){return true;}
+        if matches!(method,"add"|"remove")&&self.class_list_receiver(object){return true;}
+        if index==0&&method=="toggle"&&self.class_list_receiver(object){return true;}
+        if index<2&&method=="replace"&&self.class_list_receiver(object){return true;}
         if index==0&&(script_inert_documents::identifier_lookup::operation(method).is_some()||object==DOCUMENT&&method=="getElementById"){return true;}
         if let Some(edit)=character_data_interface::operation(method){return edit.data_index()==Some(index);}
         if matches!(method, adjacent_interface::TEXT | adjacent_interface::ELEMENT) {return index==0 || method==adjacent_interface::TEXT && index==1;}
@@ -6262,7 +6301,7 @@ impl Host for Bridge<'_> {
         if matches!(property,"id"|"className")&&self.canonical_selector_receiver(object){return true;}
         if matches!(property,"title"|"lang"|"dir")&&self.html_reflection_receiver(object){return true;}
         if matches!(property,"className"|"classList")&&self.attr_element_receiver(object)&&node_index(object).is_some_and(|node|self.html_class_element(node)){return true;}
-        if property=="value"&&self.exact_class_token_receiver(object){return true;}
+        if property=="value"&&self.class_list_receiver(object){return true;}
         if property=="charset" && node_index(object).is_some_and(|node|self.resource_charset_element(node)) {return true;}
         if property!="origin" && script_anchor_url::property(property) && self.native_anchor(object) {return true;}
         if property=="text" && self.title_receiver(object) || object==DOCUMENT && property=="title" {return true;}
@@ -8607,6 +8646,12 @@ impl Host for Bridge<'_> {
     fn begin_event_dispatch(&mut self,object:u32,args:&[Value])->Result<usize,String>{self.begin_synthetic_dispatch(object,args)}
     fn begin_pending_blank_frame_load(&mut self)->Result<Option<usize>,String>{self.begin_pending_blank_frame_load()}
     fn next_event_callback(&mut self,token:usize)->Result<Option<crate::javascript::EventCallback>,String>{self.next_synthetic_callback(token)}
+    fn pending_content_handler(&mut self, object: u32, property: &str) -> Result<Option<crate::javascript::ContentHandler>, String> { self.waiting_handler(object, property) }
+    fn event_handler_member(&mut self, object: u32, property: &str) -> bool { !matches!(object, WINDOW) && self.dom_handler_event(object, property).is_some() }
+    fn content_handler_made(&mut self, slot: usize, function: Value) { self.state.handler_made(slot, function); }
+    fn content_handler_error(&mut self, message: &str) { self.state.error("Event handler attribute", message); }
+    fn released_content_handlers(&mut self) -> Vec<usize> { std::mem::take(&mut self.state.released_handlers) }
+    fn animation_handler(&mut self, object: u32, index: usize) -> Result<Value, String> { self.time_handler(object, index) }
     fn event_callback_result(&mut self,token:usize,cancel:bool){self.synthetic_callback_result(token,cancel);}
     fn legacy_window_error_handler(&self, token: usize) -> Option<u32> {
         self.synthetic_window_error_handler(token)
@@ -11240,15 +11285,6 @@ fn unsupported_event_interface(value: Option<&Value>) -> String {
     };
     format!("Document method \"createEvent\" is not supported in this subset. Requested interface class={class}; UTF-8 bytes={bytes:?}. Diagnostic only; no event was created.")
 }
-fn inert_attribute_name(name: &str) -> bool {
-    (name.starts_with("data-") || name.starts_with("aria-") && name.len() > 5)
-        && name.len() <= 256
-        && name.bytes().all(|byte| {
-            byte.is_ascii_lowercase()
-                || byte.is_ascii_digit()
-                || matches!(byte, b'-' | b'_' | b':' | b'.')
-        })
-}
 
 #[cold]
 #[inline(never)]
@@ -12839,11 +12875,12 @@ p.removeAttribute('aria-label');if(p.hasAttribute('aria-label'))throw Error('rem
                 "document.getElementById('p').setAttribute('src','https://example.org/pixel');",
             ],
         );
-        assert_eq!(outcome.errors, 2, "{}", page.report());
+        assert_eq!(outcome.errors, 0, "{}", page.report());
         let p = id(&doc, "p");
         assert_eq!(doc.attr(p, "data-mode"), Some("night"));
-        assert_eq!(doc.attr(p, "onclick"), None);
-        assert_eq!(doc.attr(p, "src"), None);
+        assert_eq!(doc.attr(p, "onclick"), Some("attack()"));
+        assert_eq!(doc.attr(p, "src"), Some("https://example.org/pixel"));
+        assert!(!page.has_host_tasks());
     }
 
     #[test]
@@ -14527,15 +14564,15 @@ window.addEventListener('load',()=>{order+='-load';});"#],
         let (doc, forms, page, result) = setup(
             "<body><p id=first>First</p><form id=f></form><input id=input type=checkbox form=f value=keep><p id=out></p></body>",
             &[
-                "document.getElementById('f').id='other';",
-                "document.getElementById('first').setAttribute('id','f');",
-                "document.getElementById('input').setAttribute('form','other');",
+                "var form=document.getElementById('f'),input=document.getElementById('input');form.id='other';if(input.form!==null)throw 'no form has the id';",
+                "document.getElementById('first').setAttribute('id','f');if(input.form!==null)throw 'a paragraph is no form';document.getElementById('f').id='first';",
+                "input.setAttribute('form','other');if(input.form!==form)throw 'the named form';form.id='f';input.setAttribute('form','f');if(input.form!==form)throw 'renamed';",
                 "document.getElementById('first').setAttribute('onclick','alert(1)');",
                 "document.getElementById('first').style.background='url(https://example.test/)';",
-                "var box=document.getElementById('input');if(box.value!=='keep'||box.form!==document.getElementById('f'))throw 'refused mutation changed control';box.setAttribute('value','changed');document.getElementById('first').setAttribute('class','ready');document.getElementById('out').textContent=box.value;",
+                "var box=document.getElementById('input');if(box.value!=='keep'||box.form!==document.getElementById('f'))throw 'the control keeps its state';box.setAttribute('value','changed');document.getElementById('first').setAttribute('class','ready');document.getElementById('out').textContent=box.value;",
             ],
         );
-        assert_eq!(result.errors, 4, "{}", page.report());
+        assert_eq!(result.errors, 0, "{}", page.report());
         assert_eq!(doc.attr(id(&doc, "first"), "style"), Some("background:url(https://example.test/);"));
         assert_eq!(
             forms.controls[&id(&doc, "input")].owner,

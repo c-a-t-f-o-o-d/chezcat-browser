@@ -178,8 +178,7 @@ fn native_dom_string_attribute_storage_refusal_and_active_consumer_refusal_are_a
     assert_eq!(page.console_eval(&mut doc,&mut forms,"attr.value='\\ud800';").errors,1);
     assert_eq!((page.state.retained,page.state.dom_commits),before);page.state.retained_limit=limit;
     run(&mut doc,&mut forms,&mut page,"if(attr.value!=='x'||observer.takeRecords().length)throw 'no publication';attr.value='\\ud800';if(observer.takeRecords()[0].oldValue!=='x')throw 'recovery';");
-    assert_eq!(page.console_eval(&mut doc,&mut forms,"root.setAttribute('style','\\udfff');").errors,1);
-    run(&mut doc,&mut forms,&mut page,"if(root.getAttribute('style')!==null||observer.takeRecords().length||attr.value.charCodeAt(0)!==0xd800)throw 'active guard kept native values';");
+    run(&mut doc,&mut forms,&mut page,"root.setAttribute('style','\\udfff');if(root.getAttribute('style')!=='\\udfff'||observer.takeRecords().length!==1||attr.value.charCodeAt(0)!==0xd800)throw 'raw style text';");
 }
 
 #[test]

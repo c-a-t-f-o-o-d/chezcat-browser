@@ -58,7 +58,7 @@ fn native_text_family_admission_email_url_type_first_admits_native_editor(){
 #[test]
 fn native_text_family_admission_other_input_states_remain_refused(){
  for kind in ["number","range","color","date","submit","button"]{
-  let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var x=document.createElement('input');x.id='fresh';var initialType=x.type;");let x=node(&d,"fresh");let before=(format!("{:?}",d.nodes),p.state.retained,p.state.dom_commits,f.controls.len());p.begin_job();assert!(p.runtime.execute(&format!("x.type='{kind}';"),&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err(),"{kind}");assert_eq!((format!("{:?}",d.nodes),p.state.retained,p.state.dom_commits,f.controls.len()),before,"{kind}");assert!(!f.controls.contains_key(&x),"{kind}");
+  let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var x=document.createElement('input');x.id='fresh';var initialType=x.type;");let x=node(&d,"fresh");run(&mut d,&mut f,&mut p,&format!("x.type='{kind}';if(x.type!=='{kind}'||x.getAttribute('type')!=='{kind}')throw x.type;"));assert!(f.controls.get(&x).is_none_or(|control|!control.password),"{kind}");
   run(&mut d,&mut f,&mut p,&format!("x.type='password';if(x.type!=='password')throw 'fresh valid admission after {kind}';"));assert!(f.controls[&x].password,"{kind}");
  }
 }

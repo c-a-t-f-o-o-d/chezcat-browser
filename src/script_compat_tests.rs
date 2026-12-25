@@ -257,9 +257,10 @@ document.title='parsed-src-ok';
 fn parsed_script_source_read_does_not_enable_loaded_script_mutation_or_foreign_aliases() {
     let (mut doc,mut forms,mut page,outcome)=page("<html><body><script id=parsed src='/original.js'></script><svg><script id=foreign src='/foreign.js'></script></svg></body></html>",&["var parsed=document.getElementById('parsed');if(parsed.src!=='https://www.google.com/original.js')throw 'read';"]);assert_eq!(outcome.errors,0,"{}",page.report());
     let node=doc.nodes.iter().enumerate().find_map(|(n,_)|(doc.attr(n,"id")==Some("parsed")).then_some(n)).unwrap();let commits=page.state.dom_commits;let retained=page.state.retained;
-    for operation in ["parsed.src='/must-not-fetch.js';","parsed.setAttribute('src','/must-not-fetch.js');","parsed.removeAttribute('src');","parsed.text='throw 17;';"] {
+    for operation in ["parsed.src='/must-not-fetch.js';","parsed.text='throw 17;';"] {
         let outcome=page.console_eval(&mut doc,&mut forms,operation);assert_eq!(outcome.errors,1,"{operation}: {}",page.report());assert_eq!(doc.attr(node,"src"),Some("/original.js"));assert_eq!(page.state.dom_commits,commits);assert_eq!(page.state.retained,retained);assert!(page.take_dynamic_scripts().is_empty());assert!(!page.has_host_tasks());
     }
+    let outcome=page.console_eval(&mut doc,&mut forms,"parsed.setAttribute('src','/must-not-fetch.js');");assert_eq!(outcome.errors,0,"{}",page.report());assert_eq!(doc.attr(node,"src"),Some("/must-not-fetch.js"));assert!(page.take_dynamic_scripts().is_empty());assert!(!page.has_host_tasks());
     let foreign=doc.nodes.iter().enumerate().find_map(|(n,_)|(doc.attr(n,"id")==Some("foreign")).then_some(n)).unwrap();assert_eq!(doc.nodes[foreign].namespace,crate::html::Namespace::Svg);
     let mut bridge=Bridge {doc:&mut doc,forms:&mut forms,state:&mut page.state};assert!(!matches!(bridge.get(node_handle(foreign),"src"),Ok(Value::String(_))));assert!(!matches!(bridge.has(node_handle(foreign),"src"),Ok(true)));
 }
@@ -955,7 +956,7 @@ fn document_import_node_copies_checked_template_content_into_the_real_tree() {
         "<template id=ordinary><section id=imported class=payload data-key=kept>",
         "<a id=import-link href=#destination>Imported link</a></section></template>",
         "<template id=protected><div>prefix</div><img src=https://unrequested.test/forbidden.png srcset='forbidden.png 1x'></template>",
-        "<template id=handler><div onclick=\"throw 1\">inert handler</div></template>",
+        "<template id=handler><div is=\"throw 1\">inert handler</div></template>",
         "<main id=live></main><p id=destination>Destination</p></body></html>"
     ), &[r#"
 var T=document.getElementById('ordinary'), input=T.content, inner=input.firstChild, inertOwner=input.ownerDocument;
@@ -1412,10 +1413,8 @@ document.title='verified-mutation-attributes';
 "#]);
     assert_eq!(outcome.errors, 0, "{}", page.report());
     assert_eq!(doc.title, "verified-mutation-attributes");
-    let commits = page.state.dom_commits;
-    let refused = page.console_eval(&mut doc, &mut forms, "p.setAttribute('id','other');");
-    assert_eq!(refused.errors, 1);
-    assert_eq!(page.state.dom_commits, commits);
+    let renamed = page.console_eval(&mut doc, &mut forms, "p.setAttribute('id','other');if(all.takeRecords().length!==1||observed.takeRecords().length!==0)throw 'one record';p.setAttribute('id','p');all.takeRecords();");
+    assert_eq!(renamed.errors, 0, "{}", page.report());
     let recovered = page.console_eval(&mut doc, &mut forms,
         "if(observed.takeRecords().length!==0||all.takeRecords().length!==0||p.id!=='p')throw 'failed write queued or mutated';");
     assert_eq!(recovered.errors, 0, "{}", page.report());
@@ -1618,10 +1617,10 @@ if(Object.keys(f).length||Object.getOwnPropertyNames(f).length||f.getAttribute('
     assert!(bridge.inherited_keys(node_handle(node)).is_err());
     assert!(bridge.own_data(node_handle(inert),"srcdoc").unwrap().is_none());
     assert!(bridge.own_keys(node_handle(inert)).unwrap().is_empty());
-    assert!(bridge.set(node_handle(inert),"srcdoc",Value::String("forbidden".into())).is_err());
+    bridge.set(node_handle(inert),"srcdoc",Value::String("data".into())).unwrap();
     assert!(bridge.state.blank_frames.is_empty());
     assert_eq!(bridge.doc.attr(node,"srcdoc"),Some("changed"));
-    assert_eq!(bridge.doc.attr(inert,"srcdoc"),Some("authored"));
+    assert_eq!(bridge.doc.attr(inert,"srcdoc"),Some("data"));
 }
 
 #[test]
@@ -1953,10 +1952,6 @@ if(shape.getAttribute('WIDTH')!==null||shape.hasAttribute('WIDTH')||shape.remove
     assert_eq!(outcome.errors, 0, "{}", page.report());
     let commits = page.state.dom_commits;
     let retained = page.state.retained;
-    for source in ["p.removeAttribute('STABLEMARKER');", "p.removeAttributeNS(null,'stablemarker');"] {
-        let result = page.console_eval(&mut doc, &mut forms, source);
-        assert_eq!(result.errors, 1, "{source}: {}", page.report());
-    }
     let result = page.console_eval(&mut doc, &mut forms, r#"
 if(p.removeAttribute('pending-state')!==undefined||p.removeAttribute('')!==undefined||
    p.removeAttribute('not an attribute')!==undefined||p.removeAttributeNS(null,'pending-state')!==undefined)throw 'missing result';
@@ -1968,6 +1963,8 @@ if(protectedAttr.ownerElement!==p||protectedAttr.value!=='keep'||p.getAttributeN
     assert!(!result.layout_changed);
     assert_eq!(page.state.dom_commits, commits);
     assert_eq!(page.state.retained, retained);
+    let result = page.console_eval(&mut doc, &mut forms, "p.removeAttribute('STABLEMARKER');if(protectedAttr.ownerElement!==null||protectedAttr.value!=='keep'||p.hasAttribute('stablemarker'))throw 'removal';");
+    assert_eq!(result.errors, 0, "{}", page.report());
 }
 
 #[test]
@@ -1999,8 +1996,8 @@ document.getElementById('e').removeAttribute('disabled');
 "#);
     assert_eq!(result.errors, 0, "{}", page.report());
     assert!(!result.layout_changed);
-    let refusal = page.console_eval(&mut doc, &mut forms, "loaded.removeAttribute('src');");
-    assert_eq!(refusal.errors, 1, "{}", page.report());
+    let removal = page.console_eval(&mut doc, &mut forms, "loaded.removeAttribute('missing');");
+    assert_eq!(removal.errors, 0, "{}", page.report());
     let after = page.console_eval(&mut doc, &mut forms,
         "if(src.ownerElement!==loaded||src.value!=='original.js'||loaded.getAttributeNode('src')!==src)throw 'protected resource changed';");
     assert_eq!(after.errors, 0, "{}", page.report());
@@ -2742,21 +2739,19 @@ fn attr_removal_and_setters_keep_resource_control_and_inert_policy() {
     let nodes: Vec<_> = ["p", "image", "link", "inert"].iter().map(|id| (0..doc.nodes.len()).find(|&n| doc.attr(n, "id") == Some(*id)).unwrap()).collect();
     let mut bridge = Bridge { doc: &mut doc, forms: &mut forms, state: &mut page.state };
     let Value::Host(checkbox_type) = bridge.call(node_handle(nodes[0]), "getAttributeNode", &[Value::String("type".into())]).unwrap() else { panic!("missing native type Attr") };
-    let retained = bridge.state.retained;
-    assert!(bridge.set(checkbox_type,"value",Value::String("range".into())).is_err());
-    assert_eq!(bridge.doc.attr(nodes[0],"type"),Some("checkbox"));
+    bridge.set(checkbox_type,"value",Value::String("range".into())).unwrap();
+    assert_eq!(bridge.doc.attr(nodes[0],"type"),Some("range"));
+    assert_eq!(bridge.forms.controls[&nodes[0]].kind,Kind::Unsupported);
+    bridge.set(checkbox_type,"value",Value::String("checkbox".into())).unwrap();
     assert_eq!(bridge.forms.controls[&nodes[0]].kind,Kind::Checkbox);
-    assert_eq!(bridge.state.retained,retained);
     for (node, name) in [(nodes[0], "onclick"), (nodes[1], "src")] {
         let value = bridge.call(node_handle(node), "getAttributeNode", &[Value::String(name.into())]).unwrap();
         let Value::Host(handle) = value else { panic!("expected real Attr") };
-        let original = bridge.doc.attr(node, name).unwrap().to_owned();
-        let before = bridge.state.retained;
-        assert!(bridge.call(node_handle(node), "removeAttributeNode", &[Value::Host(handle)]).is_err());
-        assert!(bridge.set(handle, "value", Value::String("changed".into())).is_err());
-        assert_eq!(bridge.doc.attr(node, name), Some(original.as_str()));
-        assert_eq!(bridge.state.retained, before);
-        assert_eq!(bridge.state.attributes[script_attr::index(handle).unwrap()].owner.and_then(node_index), Some(node));
+        bridge.set(handle, "value", Value::String("changed".into())).unwrap();
+        assert_eq!(bridge.doc.attr(node, name), Some("changed"));
+        bridge.call(node_handle(node), "removeAttributeNode", &[Value::Host(handle)]).unwrap();
+        assert_eq!(bridge.doc.attr(node, name), None);
+        assert_eq!(bridge.state.attributes[script_attr::index(handle).unwrap()].owner, None);
     }
     assert!(bridge.call(node_handle(nodes[3]), "getAttributeNode", &[Value::String("title".into())]).is_err());
     let input = node_handle(nodes[0]);
@@ -3446,7 +3441,7 @@ fn many_parameters_work_and_parameter_bound_remains_atomic() {
 
 #[test]
 fn element_methods_can_be_borrowed_and_inspection_does_not_grant_mutation() {
-    let (doc, _, page, outcome) = page(
+    let (doc, forms, page, outcome) = page(
         "<a id=a href='/original'>A</a><a id=b href='/other' data-α='greek'>B</a><input id=c name=choice type=checkbox>",
         &[r#"
 var a=document.getElementById('a'),b=document.getElementById('b'),c=document.getElementById('c');
@@ -3467,12 +3462,12 @@ if(premature)throw 'required arguments must be checked before conversion';
 document.title='read methods passed';
 "#,
           "document.getElementById('c').setAttribute('type','file');",
-          "if(document.getElementById('b').getAttribute('href')!=='/other'||document.getElementById('c').getAttribute('type')!=='checkbox')throw 'unsafe mutation';document.title+=' safely';"],
+          "if(document.getElementById('b').getAttribute('href')!=='/other'||document.getElementById('c').getAttribute('type')!=='file')throw 'type mutation';document.title+=' safely';"],
     );
-    assert_eq!(outcome.errors, 1, "{}", page.report());
+    assert_eq!(outcome.errors, 0, "{}", page.report());
     assert_eq!(doc.title, "read methods passed safely");
     assert!(page.state.listeners.is_empty());
-    assert!(page.report().contains("Supported attributes"));
+    assert_eq!(forms.controls.values().filter(|control| control.kind == Kind::Unsupported).count(), 1);
 }
 
 #[test]
@@ -4141,17 +4136,16 @@ fn dom_tree_rejections_preserve_existing_controls_resources_and_parent_links() {
             "root.insertBefore(document.createElement('p'),outside);",
             "var form=document.getElementById('form'),query=document.getElementById('query');if(document.body.removeChild(form)!==form||form.parentNode!==null||query.form!==form||query.isConnected||query.value!=='original')throw 'form removal';document.body.appendChild(form);if(!query.isConnected||query.form!==form)throw 'form return';",
             "var createdArea=document.createElement('textarea');document.body.appendChild(createdArea);if(!createdArea.isConnected||createdArea.value!==''||createdArea.defaultValue!==''||createdArea.form!==null)throw 'native textarea creation';",
-            "document.body.appendChild(document.getElementById('image'));",
+            "var image=document.getElementById('image');document.body.appendChild(image);if(image.parentNode!==document.body)throw 'image moved';",
             "var text=document.createTextNode('safe');text.appendChild(document.createElement('span'));",
             "if(root.parentNode!==document.body||child.parentNode!==root||root.textContent!=='old'||outside.parentNode!==document.body||document.getElementById('query').value!=='original'||document.images.length!==1||text.data!=='safe')throw 'partial mutation';document.title='mutation limits recovered';",
         ],
     );
-    assert_eq!(outcome.errors, 4, "{}", page.report());
+    assert_eq!(outcome.errors, 3, "{}", page.report());
     assert_eq!(doc.title, "mutation limits recovered");
     assert_eq!(forms.controls.len(), 2);
     assert!(page.report().contains("HierarchyRequestError"));
     assert!(page.report().contains("NotFoundError"));
-    assert!(page.report().contains("Dynamic image source updates"));
 }
 
 #[test]
@@ -4404,7 +4398,8 @@ document.title='loaded SVG naming verified';
 "#]);
     assert_eq!(result.errors, 0, "{}", page.report());
     assert_eq!(doc.title, "loaded SVG naming verified");
-    assert!(page.state.listeners.is_empty());
+    assert_eq!(page.state.listeners.len(), 1);
+    assert_ne!(doc.title, "unexpected handler");
     let known = page.console_eval(&mut doc, &mut forms, "var math=document.getElementById('uncertain');if(math.localName!=='math'||math.tagName!=='math'||math.namespaceURI!=='http://www.w3.org/1998/Math/MathML')throw 'MathML naming';");
     assert_eq!(known.errors, 0, "{}", page.report());
     // The HTML parser proves every document namespace, so mark this one by hand.
@@ -4550,24 +4545,12 @@ if(copy===svg||copy.namespaceURI!==uri||copy.getAttribute('style')!==svg.getAttr
     throw 'retained SVG serialization or clone';
 "#]);
     assert_eq!(result.errors, 0, "{}", page.report());
+    // Content without drawing support and outside addresses are plain data.
     for markup in [
-        "<svg><path onclick='trigger()'/></svg>",
+        "<svg><path onclick='trigger()'></path></svg>",
         "<svg aria-hidden='true' data-href='/ordinary' onclick='trigger()'></svg>",
         "<svg><defs><mask onclick='trigger()'></mask></defs></svg>",
         "<svg><defs><clipPath onclick='trigger()'></clipPath></defs></svg>",
-    ] {
-        // Template content is inert. Only its connection needs safe SVG.
-        let result = page.console_eval(&mut doc, &mut forms, &format!("var held=document.createElement('template');held.innerHTML=\"{markup}\";var root=held.content.firstChild,app=document.getElementById('app');"));
-        assert_eq!(result.errors, 0, "{markup}");
-        let (nodes, commits, retained) = (doc.nodes.len(), page.state.dom_commits, page.state.retained);
-        let result = page.console_eval(&mut doc, &mut forms, "app.appendChild(held.content);");
-        assert_eq!(result.errors, 1, "{markup}");
-        assert_eq!((doc.nodes.len(), page.state.dom_commits, page.state.retained), (nodes, commits, retained), "{markup}");
-        let result = page.console_eval(&mut doc, &mut forms, "if(app.firstChild!==null||held.content.firstChild!==root||root.isConnected)throw 'refused connection moved content';");
-        assert_eq!(result.errors, 0, "{markup}: {}", page.report());
-    }
-    // Content without drawing support and outside addresses are plain data.
-    for markup in [
         "<svg><foreignObject><div></div></foreignObject></svg>",
         "<svg role='img' href='/guard'></svg>",
         "<svg aria-hidden='true' xlink:href='/guard'></svg>",

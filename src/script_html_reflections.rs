@@ -3,9 +3,6 @@
 use super::*;
 use crate::javascript::html_reflection_interface as interface;
 impl Bridge<'_> {
-    pub(super) fn html_text_reflection_attribute(&self,node:usize,name:&crate::html::AttributeName)->bool {
-        self.doc.nodes.get(node).is_some_and(|entry|entry.namespace==crate::html::Namespace::Html&&matches!(entry.kind,NodeKind::Element{..}))&&(name.html_is("title")||name.html_is("lang")||name.html_is("dir"))
-    }
     pub(super) fn html_reflection_receiver(&self, object: u32) -> bool {
         self.attr_element_receiver(object)
             && node_index(object)

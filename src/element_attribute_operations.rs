@@ -22,6 +22,8 @@ impl ScriptedOperation {
     pub(crate) const ANIMATION_START: Self = Self(animation_start);
     pub(crate) const ANIMATION_DURATION: Self = Self(animation_duration);
 
+    pub(crate) const ANIMATION_HANDLERS: [Self; 3] = [Self(animation_handler::<0>), Self(animation_handler::<1>), Self(animation_handler::<2>)];
+
     pub(super) fn run(self, runtime: &mut Runtime, object: u32, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
         (self.0)(runtime, object, args, host)
     }
@@ -48,6 +50,11 @@ fn animation_start(runtime: &mut Runtime, object: u32, _: &[Value], host: &mut d
         Some(time) => Ok(Value::Number(time)),
         None => Err(Fault::thrown(runtime.native_dom_exception("InvalidStateError", "The animation has no interval that begins.")?)),
     }
+}
+
+fn animation_handler<const INDEX: usize>(runtime: &mut Runtime, object: u32, _: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
+    runtime.settle_content_handler(object, ["onbegin", "onend", "onrepeat"][INDEX], host)?;
+    host.animation_handler(object, INDEX).map_err(Fault::new)
 }
 
 fn animation_duration(runtime: &mut Runtime, object: u32, _: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {

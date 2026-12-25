@@ -205,12 +205,7 @@ fn created_button_context_and_native_interior_refusals_preserve_both_models() {
     run(&mut doc,&mut forms,&mut page,"button.firstChild.data='replacement';if(button.textContent!=='replacement'||button.value!==''||button.form!==document.getElementById('f'))throw 'caption text write';");
     assert_eq!(forms.controls[&node].caption,"replacement");
     run(&mut doc,&mut forms,&mut page,"var explicit=document.createElement('button');explicit.id='explicit';explicit.name='pending';explicit.type='button';explicit.appendChild(document.createTextNode('Pending'));");
-    let explicit=id(&doc,"explicit");
-    if let NodeKind::Element{attrs,..}=&mut doc.nodes[explicit].kind {attrs.push(crate::html::Attribute::unqualified("form".into(),"f".into()));}
-    page.state.retained += "form".len()+"f".len();
-    let before=controls(&forms);let children=doc.nodes[host].children.clone();
-    let outcome=page.console_eval(&mut doc,&mut forms,"document.getElementById('host').appendChild(explicit);");
-    assert_eq!(outcome.errors,1,"{}",page.report());assert_eq!(controls(&forms),before);assert_eq!(doc.nodes[host].children,children);assert!(!forms.controls.contains_key(&explicit));
+    run(&mut doc,&mut forms,&mut page,"explicit.setAttribute('form','f');if(explicit.form!==null)throw 'not in the page';document.getElementById('host').appendChild(explicit);if(explicit.form!==document.getElementById('f'))throw 'the named form';explicit.remove();");
     run(&mut doc,&mut forms,&mut page,"var resource=document.createElement('button');resource.id='resource';var image=document.createElement('img');image.id='resource-image';image.src='/unrequested.png';");
     let resource=id(&doc,"resource");let image=id(&doc,"resource-image");
     // Internal caption topology tests admission's independent resource guard.

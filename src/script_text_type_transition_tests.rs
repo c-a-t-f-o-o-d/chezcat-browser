@@ -50,6 +50,6 @@ fn native_text_type_transition_admits_checkables_and_refuses_unsupported_modes_a
   assert_eq!(f.controls[&x].kind,kind);
  }
  for kind in ["hidden","file","number","submit","button","reset","image","date","color"]{
-  let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var x=document.getElementById('x');");let before=(format!("{:?}",d.nodes),p.state.retained,p.state.dom_commits);p.begin_job();assert!(p.runtime.execute(&format!("x.type='{kind}';"),&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err(),"{kind}");assert_eq!((format!("{:?}",d.nodes),p.state.retained,p.state.dom_commits),before,"{kind}");run(&mut d,&mut f,&mut p,&format!("if(x.type!=='text'||x.value!=='Seed')throw 'unchanged refused mode {kind}';x.type='password';if(x.type!=='password')throw 'fresh admitted transition after {kind}';"));
+  let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var x=document.getElementById('x');");run(&mut d,&mut f,&mut p,&format!("var value=x.getAttribute('value');x.type='{kind}';if(x.type!=='{kind}'||x.getAttribute('value')!==value)throw x.type;x.type='text';if(x.value!=='Seed')throw x.value;x.type='password';if(x.type!=='password')throw 'fresh admitted transition after {kind}';"));
  }
 }

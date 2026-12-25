@@ -75,10 +75,8 @@ var p=document.getElementById('target'),list=p.classList,frame=document.createEl
 var svg=document.createElementNS('http://www.w3.org/2000/svg','g');svg.setAttribute('class','before');var sandbox=document.createElement('iframe').sandbox;sandbox.value='allow-scripts';
 if(svg.classList.replace('before','after')!==true||svg.getAttribute('class')!=='after'||sandbox.replace('allow-scripts','allow-forms')!==true||sandbox.value!=='allow-forms'||sandbox.supports('allow-forms'))throw 'scalar attribute policies';
 "#);
-    let before=format!("{:?}",doc.nodes);let commits=page.state.dom_commits;
-    for (source,expected) in [("svg.classList.replace('after','A\\ud800z')","UTF-16"),("sandbox.replace('allow-forms','allow-scripts\\ud800')","UTF-16"),("document.getElementById('frame').sandbox.replace('allow-scripts','allow-forms')","Changing connected blank-frame")] {
-        page.begin_job();let error=page.runtime.execute(source,&mut Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state}).unwrap_err();assert!(error.contains(expected),"{error}");assert_eq!(format!("{:?}",doc.nodes),before);assert_eq!(page.state.dom_commits,commits);
-    }
-    page.set_location(&crate::navigation::address("https://foreign-replace.test/source",&crate::navigation::Location::home()).unwrap());page.begin_job();let error=page.runtime.execute("replace.call(list,probe,'next')",&mut Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state}).unwrap_err();assert!(error.contains("origin")||error.contains("Security"),"{error}");assert_eq!(page.state.dom_commits,commits);
+    run(&mut doc,&mut forms,&mut page,r#"svg.classList.replace('after','A\ud800z');if(svg.getAttribute('class')!=='A\ud800z')throw 'raw class';sandbox.replace('allow-forms','allow-scripts\ud800');if(sandbox.value!=='allow-scripts\ud800')throw 'raw sandbox';var live=document.getElementById('frame'),window0=live.contentWindow;live.sandbox.replace('allow-scripts','allow-forms');if(live.contentWindow!==window0)throw 'the live frame changed';"#);
+ let commits=page.state.dom_commits;
+ page.set_location(&crate::navigation::address("https://foreign-replace.test/source",&crate::navigation::Location::home()).unwrap());page.begin_job();let error=page.runtime.execute("replace.call(list,probe,'next')",&mut Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state}).unwrap_err();assert!(error.contains("origin")||error.contains("Security"),"{error}");assert_eq!(page.state.dom_commits,commits);
     page.set_location(&crate::navigation::address("https://token-native.test/source",&crate::navigation::Location::home()).unwrap());page.begin_job();run(&mut doc,&mut forms,&mut page,"if(calls!==0||list.value!=='B\\udfffz')throw 'authority before replacement conversion';");
 }

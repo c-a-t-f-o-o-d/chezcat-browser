@@ -411,6 +411,9 @@ pub(crate) mod xhr_interface;
 pub(crate) mod file_reader_interface;
 #[path = "event_listener.rs"]
 mod event_listener;
+#[path = "content_handlers.rs"]
+mod content_handlers;
+pub(crate) use content_handlers::ContentHandler;
 #[path = "media_interface.rs"]
 mod media_interface;
 #[path = "runtime_diagnostics.rs"]
@@ -1081,7 +1084,9 @@ pub(crate) const ELEMENT_STYLE_SET: &str = "\0HTMLElement.set.style";
 
 /// One callback from a host-owned synchronous event propagation plan. The host
 /// never receives interpreter access; the runtime keeps the current job/realm.
-pub struct EventCallback {pub callback:Value,pub target:u32,pub event:u32,pub property:bool}
+pub struct EventCallback {pub callback:Value,pub target:u32,pub event:u32,pub property:bool,
+    /// The callback is the text of an event handler attribute.
+    pub waiting:Option<ContentHandler>}
 
 pub(crate) enum NativePromiseFailure {
     Dom(&'static str, &'static str),
@@ -1383,6 +1388,15 @@ pub trait Host {
     fn begin_pending_blank_frame_load(&mut self)->Result<Option<usize>,String> {Ok(None)}
     fn next_event_callback(&mut self,_token:usize)->Result<Option<EventCallback>,String> {Err("Synchronous event dispatch is not authorized by this host.".into())}
     fn event_callback_result(&mut self,_token:usize,_returned_false:bool) {}
+    /// The handler behind this property, if it is still the text of an attribute.
+    fn pending_content_handler(&mut self, _object: u32, _property: &str) -> Result<Option<ContentHandler>, String> { Ok(None) }
+    /// Whether the property holds an event handler.
+    fn event_handler_member(&mut self, _object: u32, _property: &str) -> bool { false }
+    fn content_handler_made(&mut self, _slot: usize, _function: Value) {}
+    fn content_handler_error(&mut self, _message: &str) {}
+    /// Functions that no slot holds any longer.
+    fn released_content_handlers(&mut self) -> Vec<usize> { Vec::new() }
+    fn animation_handler(&mut self, _object: u32, _index: usize) -> Result<Value, String> { Ok(Value::Null) }
     fn legacy_window_error_handler(&self, _token: usize) -> Option<u32> { None }
     fn window_error_handler_arguments(&mut self, _event: u32) -> Result<[Value; 5], String> {
         Err("Legacy Window error handler arguments are unavailable.".into())
@@ -5714,6 +5728,7 @@ pub struct Runtime {
     exported_function_roots: std::collections::BTreeSet<usize>,
     exported_object_roots: std::collections::BTreeSet<usize>,
     object_assigned_closures: std::collections::BTreeSet<usize>,
+    content_handlers: std::collections::BTreeSet<usize>,
     scope_assigned_closures: std::collections::BTreeSet<usize>,
     transient_roots: transient_roots::State,
     json_scratch_bytes: usize,
@@ -5908,6 +5923,7 @@ impl Runtime {
             exported_function_roots: std::collections::BTreeSet::new(),
             exported_object_roots: std::collections::BTreeSet::new(),
             object_assigned_closures: std::collections::BTreeSet::new(),
+            content_handlers: std::collections::BTreeSet::new(),
             scope_assigned_closures: std::collections::BTreeSet::new(),
             transient_roots: transient_roots::State::default(),
             history_graph_cache: None,
@@ -7161,17 +7177,7 @@ impl Runtime {
             if source.len() > self.limits.capacity.source_bytes {
                 return Err(Fault::new(format!("Script source limit reached ({} KiB).", self.limits.capacity.source_bytes / 1024)));
             }
-            let wrapped = format!("(function({}) {{\n{source}\n}})", parameters.join(", "));
-            let program = self.register_program_invocation(
-                &wrapped, Some(parameters), false, false, false, false, None, SourceGoal::Script,
-            )?;
-            let StmtKind::Expr(expression) = program.stmts[program.body[0]].kind else {
-                unreachable!()
-            };
-            let ExprKind::Function(template) = program.exprs[expression].kind else {
-                unreachable!()
-            };
-            self.make_function(&program, template, self.global_environment, &Value::Undefined)
+            self.handler_function(source, parameters)
         })();
         if result
             .as_ref()
@@ -7183,6 +7189,20 @@ impl Runtime {
         if let Ok(value) = &result { self.pin_exported_value(value); }
         self.collect_environments();
         result.map_err(|error| self.display_fault(error))
+    }
+
+    fn handler_function(&mut self, source: &str, parameters: &[&str]) -> Result<Value, Fault> {
+        let wrapped = format!("(function({}) {{\n{source}\n}})", parameters.join(", "));
+        let program = self.register_program_invocation(
+            &wrapped, Some(parameters), false, false, false, false, None, SourceGoal::Script,
+        )?;
+        let StmtKind::Expr(expression) = program.stmts[program.body[0]].kind else {
+            unreachable!()
+        };
+        let ExprKind::Function(template) = program.exprs[expression].kind else {
+            unreachable!()
+        };
+        self.make_function(&program, template, self.global_environment, &Value::Undefined)
     }
 
     pub fn invoke(
@@ -7311,7 +7331,7 @@ impl Runtime {
                 _ => false,
             };
             if !valid {
-                return Err(Fault::new("Invalid inline event-handler body.").at(source, 0));
+                return Err(Fault::exception("SyntaxError", "Invalid inline event-handler body.").at(source, 0));
             }
         }
         self.retain_parsed_program(program)
@@ -10967,6 +10987,8 @@ impl Runtime {
                         || host.ordinary_prototype(*handle)
                         || host.ordinary_lookup_tail_property(*handle,property)
                         || host.resolve_member_before_call(*handle)
+                        // A handler is a value of the element, not a method.
+                        || property.starts_with("on") && host.event_handler_member(*handle, property)
                     {
                         Some(self.host_read(*handle, property, host)?)
                     } else if self.is_browser_global(*handle)
@@ -11914,7 +11936,7 @@ impl Runtime {
             }
             loop {
                 self.step()?;
-                let callback = match host.next_event_callback(token) {
+                let mut callback = match host.next_event_callback(token) {
                     Ok(Some(callback)) => callback,
                     Ok(None) => return Ok(()),
                     // A listener snapshot may be unavailable even after event
@@ -11922,6 +11944,11 @@ impl Runtime {
                     Err(_) if reported_error.is_some() => return self.check_execution_time(),
                     Err(error) => return Err(Fault::new(error)),
                 };
+                if let Some(handler) = callback.waiting.take() {
+                    // The value of the event is not rooted before the first call.
+                    if reported_error.is_none() && payload.as_ref().is_none_or(|(_, seen)| **seen) { self.collect_before_function_literal()?; }
+                    callback.callback = self.content_handler(handler, host)?;
+                }
                 if callback.property && !self.event_handler_can_run(&callback.callback, host) {
                     continue;
                 }

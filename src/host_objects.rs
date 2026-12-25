@@ -1556,6 +1556,7 @@ impl Runtime {
         if let Some(graph) = host.stored_history_graph(handle, name).map_err(Fault::new)? {
             return self.history_graph_value(&graph, host);
         }
+        if name.starts_with("on") { self.settle_content_handler(handle, name, host)?; }
         host.get_with_caller(caller,handle,name).map_err(Fault::new)
     }
     pub(super) fn host_lookup_tail(&mut self,handle:u32,name:&str,host:&mut dyn Host)->Result<Option<Ordinary>,Fault> {

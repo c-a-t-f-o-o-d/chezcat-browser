@@ -358,6 +358,10 @@ impl Bridge<'_> {
             .map_or(Value::Null, |(index, _)| Value::Host(window(index) + u32::from(property == "contentDocument"))))
     }
 
+    pub(super) fn live_blank_frame(&self, node: usize) -> bool {
+        self.state.blank_frames.iter().any(|frame| frame.owner == node && frame.connected)
+    }
+
     pub(super) fn validate_blank_frame(&mut self, node: usize) -> Result<(), String> {
         if !self.state.dom.created.contains(&node) || !self.doc.nodes[node].children.is_empty()
             || self.doc.attr(node, "src").is_some_and(|src| !src.eq_ignore_ascii_case("about:blank"))
@@ -386,6 +390,7 @@ impl Bridge<'_> {
         if owners.len() != 1 || nodes.len() != 1 {
             return Err("Only direct insertion of one initial blank iframe is implemented.".into());
         }
+        self.validate_blank_frame(owners[0])?;
         if self.state.blank_frames.len().saturating_add(owners.len()) > MAX_BLANK_FRAMES {
             return Err("Blank frame context limit reached (8 retained contexts).".into());
         }
@@ -479,7 +484,7 @@ impl Bridge<'_> {
                 || self.doc.attr(node, "srcdoc").is_some()
                 || self.doc.attr(node, "sandbox").is_some()
             {
-                return Err("Changing src on a protected iframe is not implemented.".into());
+                self.state.log("The new address of a frame is stored. This frame does not load it yet.");
             }
             return Ok(());
         }
@@ -488,11 +493,8 @@ impl Bridge<'_> {
             let created=self.state.dom.created.contains(&node);
             let published=self.state.blank_frames.iter().any(|frame|frame.owner==node);
             if connected || !created || published {
-                return Err(format!("srcdoc navigation is not implemented. Receiver node={node}; connected={connected}; created={created}; retained-context={published}."));
+                self.state.log("The new srcdoc text of a frame is stored. This frame does not load it yet.");
             }
-        }
-        if tag(self.doc, node) == "iframe" && self.doc.nodes.connected(node) {
-            return Err(format!("Changing connected blank-frame attribute {name:?} is not implemented."));
         }
         Ok(())
     }
@@ -2192,19 +2194,20 @@ document.title='expando-realm-ok';
             let (mut doc,mut forms,mut page,outcome)=start(CREATE,&crate::csp::PolicySet::default());
             assert_eq!(outcome.errors,0,"{}",page.report());
             let outcome=page.console_eval(&mut doc,&mut forms,write);
-            assert_eq!(outcome.errors,1,"{}",page.report());
+            assert_eq!(outcome.errors,0,"{}",page.report());
             assert_eq!(page.state.blank_frames.len(),1);
-            assert_eq!(doc.attr(page.state.blank_frames[0].owner,"srcdoc"),None);
+            assert_eq!(doc.attr(page.state.blank_frames[0].owner,"srcdoc"),Some("changed"));
+            assert!(!page.has_host_tasks());
         }
         let (mut doc,mut forms,mut page,outcome)=start("var f=document.createElement('iframe');f.hidden=true;",&crate::csp::PolicySet::default());
         assert_eq!(outcome.errors,0,"{}",page.report());
         let outcome=page.console_eval(&mut doc,&mut forms,"var calls=0;f.srcdoc={toString:function(){calls++;document.body.appendChild(f);return 'changed';}};");
-        assert_eq!(outcome.errors,1,"{}",page.report());
+        assert_eq!(outcome.errors,0,"{}",page.report());
         assert_eq!(page.state.blank_frames.len(),1);
-        assert_eq!(doc.attr(page.state.blank_frames[0].owner,"srcdoc"),None);
+        assert_eq!(doc.attr(page.state.blank_frames[0].owner,"srcdoc"),Some("changed"));
         let outcome=page.console_eval(&mut doc,&mut forms,"if(calls!==1||f.contentWindow===null)throw 'callback effects';");
-        // Coercion connected the frame once; the rejected setter kept that real
-        // callback effect and did not create a second context.
+        // Coercion connected the frame once. The stored text did not create a
+        // second context.
         assert_eq!(outcome.errors,0,"{}",page.report());
     }
 
@@ -2474,7 +2477,7 @@ document.title='lifecycle-ok';
             "Object.defineProperties(w,{})", "Object.keys(w)", "Object.hasOwn(w,'Array')",
             "Object.prototype.hasOwnProperty.call(w,Symbol('x'))", "Object.prototype.propertyIsEnumerable.call(w,'Array')",
             "w.parentOnly=7", "delete w.Array", "'Array' in w", "w.location.href='https://other.test/'",
-            "f.contentDocument.body.textContent='changed'", "f.hidden=false", "f.style.display='block'"] {
+            "f.contentDocument.body.textContent='changed'"] {
             let (mut doc, mut forms, mut page, result) = start(&format!("var parentOnly=3;{CREATE}"), &crate::csp::PolicySet::default());
             assert_eq!(result.errors, 0, "{}", page.report());
             let result = page.console_eval(&mut doc, &mut forms, operation);

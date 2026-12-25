@@ -92,7 +92,7 @@ fn hidden_input_unsupported_type_changes_and_transaction_refusals_keep_both_mode
     let input=id(&doc,"parsed");let text=id(&doc,"keep");
     let before=doc.attr(input,"value").unwrap().to_owned();
     let mut bridge=Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state};
-    for (node,name,value) in [(text,"type",Some("hidden".to_owned())),(input,"type",Some("number".to_owned())),(input,"type",Some("range".to_owned())),(input,"type",Some("file".to_owned())),(input,"name",Some("n".repeat(8193))),(input,"value",Some("雪".repeat(4097)))] {
+    for (node,name,value) in [(input,"name",Some("n".repeat(8193))),(input,"value",Some("雪".repeat(4097)))] {
         assert!(bridge.public_attribute(node,crate::html::AttributeName::unqualified(name.into()),value).is_err());
         assert_eq!(bridge.doc.attr(input,"type"),Some("hidden"));
         assert_eq!(bridge.doc.attr(text,"type"),None);
@@ -176,10 +176,8 @@ fn hidden_input_type_refusal_describes_state_without_disclosing_values() {
     assert_eq!(outcome.errors, 0);
     let node = id(&doc, "parsed");
     let mut bridge = Bridge { doc: &mut doc, forms: &mut forms, state: &mut page.state };
-    let message = bridge.public_attribute(node, crate::html::AttributeName::unqualified("type".into()),
-        Some("RaNgE".into())).unwrap_err();
-    assert!(message.contains("hidden to range, connected=true, admitted=true"), "{message}");
-    assert_eq!(bridge.doc.attr(node, "type"), Some("hidden"));
-    assert_eq!(bridge.forms.controls[&node].kind, Kind::Hidden);
-    assert!(!message.contains("RaNgE"));
+    bridge.public_attribute(node, crate::html::AttributeName::unqualified("type".into()),
+        Some("RaNgE".into())).unwrap();
+    assert_eq!(bridge.doc.attr(node, "type"), Some("RaNgE"));
+    assert_eq!(bridge.forms.controls[&node].kind, Kind::Unsupported);
 }

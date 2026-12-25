@@ -28,12 +28,12 @@ const PLAIN: Signature = Signature::new(&[], Type::Undefined);
 const OFFSET: Signature = Signature::new(&[Argument::new("offset", FLOAT)], Type::Undefined);
 
 const fn handler(index: usize) -> Member<Handles> {
-    let (get, set): (Method, Method) = match index {
-        0 => (|bridge, object, _| bridge.time_handler(object, 0), |bridge, object, args| bridge.set_time_handler(object, 0, &args[0])),
-        1 => (|bridge, object, _| bridge.time_handler(object, 1), |bridge, object, args| bridge.set_time_handler(object, 1, &args[0])),
-        _ => (|bridge, object, _| bridge.time_handler(object, 2), |bridge, object, args| bridge.set_time_handler(object, 2, &args[0])),
+    let set: Method = match index {
+        0 => |bridge, object, args| bridge.set_time_handler(object, 0, &args[0]),
+        1 => |bridge, object, args| bridge.set_time_handler(object, 1, &args[0]),
+        _ => |bridge, object, args| bridge.set_time_handler(object, 2, &args[0]),
     };
-    Member::attribute(EVENTS[index].0, HANDLER, method(get), method(set)).converts_itself()
+    Member::attribute(EVENTS[index].0, HANDLER, scripted(ScriptedOperation::ANIMATION_HANDLERS[index]), method(set)).converts_itself()
 }
 
 pub(super) static ANIMATION: Interface<Handles> = Interface {
@@ -352,7 +352,7 @@ impl Bridge<'_> {
         self.begin_trusted_event(node_handle(node), event).map(Some)
     }
 
-    fn time_handler(&mut self, object: u32, index: usize) -> Result<Value, String> {
+    pub(super) fn time_handler(&mut self, object: u32, index: usize) -> Result<Value, String> {
         self.state.work(self.state.listeners.len())?;
         Ok(self.state.listeners.iter().find(|listener| listener.target == object && listener.property && listener.event == EVENTS[index].1)
             .map_or(Value::Null, |listener| listener.callback.clone()))

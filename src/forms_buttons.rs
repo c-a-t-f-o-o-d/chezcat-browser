@@ -52,13 +52,6 @@ fn button_identity(doc: &Document, node: usize) -> Result<(), String> {
     }
     Ok(())
 }
-fn button_shape(doc: &Document, node: usize) -> Result<(), String> {
-    button_identity(doc,node)?;
-    if ["form", "command", "commandfor", "popovertarget", "popovertargetaction"].into_iter().any(|name|doc.attr(node,name).is_some()) {
-        return Err("Dynamic BUTTON explicit form, command or popover association is not implemented; no control was changed.".into());
-    }
-    Ok(())
-}
 
 /// Accept passive component wrappers and inline icons. Each descendant
 /// still passes this check individually during the bounded caption walk.
@@ -73,7 +66,7 @@ pub(crate) fn button_caption_node(doc: &Document, node: usize) -> bool {
                 return true;
             }
             if attrs.iter().any(|a| a.name.html_is("tabindex") || a.name.html_is("contenteditable")
-                || a.name.html_is("is") || a.name.qualified.as_str().starts_with("on")) {
+                || a.name.html_is("is")) {
                 return false;
             }
             match entry.namespace {
@@ -96,7 +89,7 @@ pub(crate) fn button_caption_node(doc: &Document, node: usize) -> bool {
 /// No allocation or caption walk occurs here. Charge these conservative work
 /// and copy bounds before validation/building creates private scratch storage.
 pub(crate) fn button_caption_work(doc: &Document, node: usize) -> Result<(usize, usize), String> {
-    button_shape(doc,node)?;
+    button_identity(doc,node)?;
     let nodes = doc.nodes.len().min(MAX_SELECT_WALK);
     let attrs = match &doc.nodes[node].kind { NodeKind::Element { attrs, .. } => attrs.len(), _ => unreachable!() };
     let name = doc.attr(node,"name").map_or(0,str::len);
@@ -121,7 +114,7 @@ pub(crate) fn projected_button_caption(doc: &Document, root: usize,
 
 fn projected_caption(doc: &Document, root: usize, destination: Option<(usize, &[usize])>,
     source: Option<(usize, &[usize])>) -> Result<String, String> {
-    button_shape(doc,root)?;
+    button_identity(doc,root)?;
     let bound = doc.nodes.len().min(MAX_SELECT_WALK);
     let mut stack = Vec::new();
     stack.try_reserve(bound).map_err(|_| "BUTTON caption walk reservation failed.")?;
@@ -187,10 +180,6 @@ impl Forms {
         if existing.is_some_and(|control|!matches!(control.kind,Kind::Button|Kind::Submit|Kind::Reset)) {
             return Err("BUTTON native identity does not match its control kind.".into());
         }
-        // Existing parsed BUTTON name/value reflection does not reassociate
-        // ownership or change activation. Preserve that established path even
-        // for modes whose new admission or type transitions remain refused.
-        if existing.is_none() || key == "type" { button_shape(doc,node)?; }
         let mut bytes = self.text_payload(None)?;
         if let Some(control) = existing { bytes = bytes.checked_sub(text_inputs::control_payload(control)?).ok_or("BUTTON payload accounting underflow.")?; }
         bytes = bytes.checked_add(name.len()).and_then(|bytes|bytes.checked_add(text.len())).ok_or("BUTTON payload accounting overflow.")?;
@@ -215,7 +204,7 @@ impl Forms {
         for control in plan.additions.values() { bytes = bytes.checked_add(text_inputs::control_payload(control)?).ok_or("Native form payload overflow.")?; }
         for (node,target) in nodes {
             if self.controls.contains_key(&target) || plan.additions.contains_key(&target) { return Err("BUTTON native identity is already owned.".into()); }
-            button_shape(doc,node)?;
+            button_identity(doc,node)?;
             let name = doc.attr(node,"name").unwrap_or("");
             let initial = doc.attr(node,"value").unwrap_or("");
             if name.len() > MAX_QUERY || initial.encode_utf16().count() > MAX_VALUE_UNITS { return Err("BUTTON name/value limit reached before insertion.".into()); }

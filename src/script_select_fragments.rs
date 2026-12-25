@@ -154,9 +154,6 @@ impl Bridge<'_> {
             let file = kind == Some(Kind::Unsupported) && self.created_file_input(node);
             let textarea = kind == Some(Kind::TextArea);
             let input = matches!(kind, Some(Kind::Hidden | Kind::Text | Kind::TextArea)) || button || checkbox || radio || file;
-            if (kind == Some(Kind::Text) || file || textarea || button || checkbox || radio) && view.attr(node, "form").is_some() {
-                return Err("Moving this native control with explicit form association is not implemented; no tree was changed.".into());
-            }
             let mut ancestor = Some(node);
             let mut connected = false;
             let mut nearest_form = None;
@@ -205,7 +202,7 @@ impl Bridge<'_> {
                 ancestor = parent_of(index);
             }
             let owner = if let Some(id) = view.attr(node, "form") {
-                if connected { self.state.document_id(self.doc, crate::dom_string::DomStringRef::Scalar(id))?.filter(|&owner| tag(self.doc, owner) == "form") } else { None }
+                if connected { self.state.document_id(self.doc, crate::dom_string::DomStringRef::Scalar(id))?.filter(|&owner| tag(self.doc, owner) == "form") } else { nearest_form }
             } else { nearest_form };
             plan.metadata.push((node, owner, disabled, root));
         }

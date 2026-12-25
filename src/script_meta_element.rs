@@ -68,20 +68,17 @@ impl Bridge<'_> {
             return Err("Missing metadata attributes.".into());
         };
         self.state.work(attrs.len().saturating_mul(3))?;
-        // Other pragma changes still require their own document processing.
+        // A pragma runs when its element enters the document. A later change of
+        // its attributes is only data, and so is every name without a use here.
         if name.html_is("http-equiv") || name.html_is("content") && self.doc.dom_attr(node,"http-equiv").is_some() {
-            return Err("Changing a connected metadata pragma requires document processing.".into());
+            return Ok(None);
         }
         let old_name = self.doc.attr(node, "name");
         let new_name = if name.html_is("name") { value.map(DomString::as_str) } else { old_name };
-        let active = |value: &str| ["viewport", "color-scheme", "theme-color"]
-            .iter().any(|name| value.eq_ignore_ascii_case(name));
         let new_referrer = is_referrer_name(new_name);
         let referrer = is_referrer_name(old_name) || new_referrer;
-        if (name.html_is("name") || name.html_is("content") || name.html_is("media"))
-            && (old_name.is_some_and(active) || new_name.is_some_and(active)
-                || referrer && (name.html_is("media") || !self.referrer_attributes_ready(node)?)) {
-            return Err("Changing active connected document metadata requires document processing.".into());
+        if (name.html_is("name") || name.html_is("content")) && referrer && !self.referrer_attributes_ready(node)? {
+            return Err("Changing the referrer policy before its element is parsed is not implemented.".into());
         }
         if (name.html_is("name") || name.html_is("content")) && new_referrer {
             let content = if name.html_is("content") {
@@ -237,13 +234,10 @@ put(m,value);if(reads!==1||m.name!=='sample')throw 'same origin metadata';
         let (mut doc, mut forms, mut page) = fixture();
         let result = page.console_eval(&mut doc, &mut forms, "var p=document.getElementById('p'),saved=p.getAttributeNode('content'),m=document.getElementById('m');");
         assert_eq!(result.errors, 0, "{}", page.report());
-        for operation in ["p.content='changed';", "p.setAttribute('http-equiv','changed');", "saved.value='changed';"] {
-            let result = page.console_eval(&mut doc, &mut forms, operation);
-            assert_eq!(result.errors, 1, "{}", page.report());
-            assert!(page.report().contains("connected metadata pragma"), "{}", page.report());
-        }
-        let result = page.console_eval(&mut doc, &mut forms, "if(p.httpEquiv!=='content-security-policy'||p.content!==\"img-src 'none'\"||saved.value!==p.content)throw 'partial policy change';m.content='safe';if(m.content!=='safe')throw 'recovery';");
+        // A policy counts when its element goes into the page. A later change is data.
+        let result = page.console_eval(&mut doc, &mut forms, "p.content='changed';if(saved.value!=='changed')throw 'content';saved.value='again';if(p.content!=='again')throw 'node';p.setAttribute('http-equiv','changed');if(p.httpEquiv!=='changed'||p.isConnected!==true)throw 'pragma';m.content='safe';if(m.content!=='safe')throw 'recovery';");
         assert_eq!(result.errors, 0, "{}", page.report());
+        assert!(!page.has_navigation_request());
         let n = (0..doc.nodes.len()).find(|&n| doc.attr(n,"id")==Some("m")).unwrap();
         let mut bridge = Bridge { doc:&mut doc, forms:&mut forms, state:&mut page.state };
         let limit = bridge.state.limits.host.string_bytes;

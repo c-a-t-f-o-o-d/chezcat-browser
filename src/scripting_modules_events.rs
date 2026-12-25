@@ -6,6 +6,8 @@ mod script_created_events;
 mod script_anchor_mouse;
 #[path = "script_focus_events.rs"]
 mod script_focus_events;
+#[path = "script_content_handlers.rs"]
+mod script_content_handlers;
 #[path = "script_dispatch.rs"]
 mod script_dispatch;
 #[path = "script_message_channel.rs"]

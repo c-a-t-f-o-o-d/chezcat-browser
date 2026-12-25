@@ -652,11 +652,6 @@ impl Bridge<'_> {
             let mut bytes = copied_node_bytes(&raw);
             if let NodeKind::Element { tag, href, attrs, ..} = &raw.kind {
                 self.state.work(attrs.len())?;
-                if let Some(id) = attrs.iter().find(|attr|attr.name.html_is("id")).map(|attr|&attr.value) {
-                    if form_id_guards::used(self.doc,self.forms,self.state,[Some(id),None])? {
-                        return Err("Inert fragment cannot change explicit native form associations.".into());
-                    }
-                }
                 self.state.work(attrs.len())?;
                 if !template_node_can_promote(&raw){return Err("Inert fragment current attributes require unsupported active capabilities.".into());}
                 if let Some(attr) = attrs.iter().find(|attr| attr.name.html_is("style")) {
@@ -817,6 +812,8 @@ impl Bridge<'_> {
         self.state.dom_committed();
         self.state.dirty = true;
         if connected { self.state.layout_changed(); }
+        self.settle_form_owners(indices.iter().copied())?;
+        self.copied_handlers(indices, true);
         Ok(Value::Host(source))
     }
 
@@ -1385,8 +1382,8 @@ impl Bridge<'_> {
             let source = &self.doc.nodes[index];
             let NodeKind::Element { tag, href, attrs, .. } = &source.kind else { unreachable!() };
             if attrs.iter().any(|attr| attr.name.namespace.is_empty()
-                && (script_element_properties::event_handler_content_attribute(tag,&attr.name) || attr.name.html_is("is"))) {
-                return Err("Template cloning cannot transfer active handlers or customized built-ins.".into());
+                && attr.name.html_is("is")) {
+                return Err("Template cloning of customized built-ins is not implemented.".into());
             }
             let bytes = copied_node_bytes(source).saturating_add(tag.len()).saturating_add(href.as_ref().map_or(0, String::len));
             self.state.work(attrs.len().saturating_add(1))?;
@@ -2066,12 +2063,11 @@ impl Bridge<'_> {
 // A host moves with its ordinary children; its contents never become active.
 fn template_node_can_promote(node: &Node) -> bool {
     template_node_can_park(node) || node.namespace == crate::html::Namespace::Html
-        && matches!(&node.kind, NodeKind::Element { tag, attrs, .. } if tag == "template" && inert_attributes(node, tag, attrs))
+        && matches!(&node.kind, NodeKind::Element { tag, attrs, .. } if tag == "template" && inert_attributes(tag, attrs))
 }
 
-fn inert_attributes(node: &Node, tag: &str, attrs: &[crate::html::Attribute]) -> bool {
-    !attrs.iter().any(|attr| !script_attr::materializable_value(attr, node.namespace, tag) || !attr.name.namespace.is_empty()
-        || script_element_properties::event_handler_content_attribute(tag, &attr.name)
+fn inert_attributes(tag: &str, attrs: &[crate::html::Attribute]) -> bool {
+    !attrs.iter().any(|attr| !attr.name.namespace.is_empty()
         // STYLE uses the same native stylesheet admission even if
         // its parsed markup carries an ordinary `is` attribute.
         || tag != "style" && attr.name.html_is("is"))
@@ -2080,12 +2076,12 @@ fn inert_attributes(node: &Node, tag: &str, attrs: &[crate::html::Attribute]) ->
 fn template_node_can_park(node: &Node) -> bool {
     match &node.kind {
         NodeKind::Text(_) | NodeKind::Cdata(_) | NodeKind::Comment(_) | NodeKind::ProcessingInstruction{..} => true,
-        NodeKind::Element { tag,attrs,.. } if node.namespace != crate::html::Namespace::Html => attrs.iter().all(|attr|script_attr::materializable_value(attr,node.namespace,tag))&&svg_dom::foreign_data(node),
+        NodeKind::Element { .. } if node.namespace != crate::html::Namespace::Html => svg_dom::foreign_data(node),
         NodeKind::Element { tag, attrs, .. } => {
             node.namespace == crate::html::Namespace::Html
                 && (matches!(tag.as_str(),"area"|"param"|"datalist"|"optgroup"|"style") || script_clone_node::ordinary_clone_element(tag)
                     || crate::html::valid_custom_element_name(tag))
-                && inert_attributes(node, tag, attrs)
+                && inert_attributes(tag, attrs)
         }
         _ => false,
     }
