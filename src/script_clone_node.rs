@@ -175,7 +175,7 @@ impl Bridge<'_> {
                             parent.namespace == crate::html::Namespace::Html
                                 && matches!(&parent.kind, NodeKind::Element { tag, .. } if tag == "picture")
                         });
-                        if !foreign&&(node.namespace != crate::html::Namespace::Html || !(cloneable_html_element(tag)||picture_source||passive_noscript||matches!(tag.as_str(),"input"|"textarea"|"select"|"option"|"optgroup"|"button"|"img"|"style"|"template"))) {
+                        if !foreign&&crate::html::resource_name(node)!="style"&&(node.namespace != crate::html::Namespace::Html || !(cloneable_html_element(tag)||picture_source||passive_noscript||matches!(tag.as_str(),"input"|"textarea"|"select"|"option"|"optgroup"|"button"|"img"|"style"|"template"))) {
                             return Err("Import supports ordinary HTML containers and inert data nodes.".into());
                         }
                         if tag == "img" && (count != 0 || attrs.iter().any(|attr|
@@ -551,7 +551,7 @@ impl Bridge<'_> {
             if let NodeKind::Element{tag:name,attrs,href,..}=&node.kind{
                 self.state.work(attrs.len())?;
                 let foreign=svg_dom::foreign_data(&node);
-                if !foreign&&(node.namespace!=crate::html::Namespace::Html||!(ordinary_clone_element(name)||matches!(name.as_str(),"input"|"textarea"|"select"|"optgroup"|"option"|"noscript"|"button"))){
+                if !foreign&&crate::html::resource_name(&node)!="style"&&(node.namespace!=crate::html::Namespace::Html||!(ordinary_clone_element(name)||matches!(name.as_str(),"input"|"textarea"|"select"|"optgroup"|"option"|"noscript"|"button"))){
                     return Err("Contextual fragment native controls, resources or active elements are not implemented.".into());
                 }
                 if let Some(style)=attrs.iter().find(|a|a.name.html_is("style")){validate_style(style.value.as_str(),self.state.limits.host.string_bytes)?;}

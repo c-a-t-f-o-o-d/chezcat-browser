@@ -154,7 +154,7 @@ fn created_elements_take_their_text_before_and_after_they_join_the_page() {
         var clip=make('clipPath'),label=make('text');clip.id='c';clip.appendChild(label).textContent='V';group.appendChild(clip);$('g').appendChild(group);width(label,68);
         if(document.title!=='t'||group.textContent!=='namemoreV'||$('c')!==clip)throw 'content '+document.title;
         var box=make('foreignObject'),p=document.createElement('p');p.textContent='html';box.appendChild(p);group.appendChild(box);if(p.parentNode!==box||!p.isConnected)throw 'html';
-        ['script','style','iframe'].forEach(function(name){refused('NotSupportedError',function(){group.appendChild(make(name))})})");
+        ['script','iframe'].forEach(function(name){refused('NotSupportedError',function(){group.appendChild(make(name))})})");
 }
 
 #[test]

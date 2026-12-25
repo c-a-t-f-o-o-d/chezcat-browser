@@ -27,7 +27,7 @@ impl Bridge<'_> {
             return Ok((property=="value"||!self.state.output_defaults.contains_key(&object)).then_some(object));
         }
         if matches!(property, "text" | "textContent")
-            && node_index(object).is_some_and(|node| self.dom_accessible(node) && self.supports_script_preparation(node)) {
+            && node_index(object).is_some_and(|node| self.dom_accessible(node) && html_script_element(self.doc, node)) {
             return Ok(Some(object));
         }
         if !matches!(property, "innerHTML" | "textContent" | "innerText") {
@@ -49,12 +49,10 @@ impl Bridge<'_> {
         let passive_noscript = property == "textContent" && self.movable_noscript_host(node)?;
         let item = &self.doc.nodes[node];
         let supported = if property == "innerHTML" {
-            item.namespace == crate::html::Namespace::Html
-                && matches!(item.kind, NodeKind::Element { .. })
-                && !matches!(tag(self.doc, node), "script" | "style")
+            matches!(item.kind, NodeKind::Element { .. })
         } else {
             self.text_content_container(node) || passive_noscript || self.owned_native_textarea(node) || self.title_receiver(object)
-                || self.created_html_style(node) && self.state.detached_nodes.contains(&node)
+                || self.text_resource(node)
                 || matches!(item.kind, NodeKind::DocumentFragment)
         };
         Ok(supported.then_some(object))
@@ -79,8 +77,8 @@ impl Bridge<'_> {
                 else{self.parse_page_xml(node_index(object).ok_or("Content observer native receiver is unavailable.")?,text.view())?}
             }else if let Value::StringUnits(units)=value{
                 let node=node_index(object).ok_or("Content observer native receiver is unavailable.")?;
-                if self.title_receiver(object){self.parse_title_inner_html_units(node,units)?}else{self.parse_inner_html_units(node,units)?}
-            }else if self.title_receiver(object)||node_index(object).is_some_and(|node|self.owned_native_textarea(node)){
+                if !self.owned_native_textarea(node)&&self.takes_markup_as_text(node){self.parse_title_inner_html_units(node,units)?}else{self.parse_inner_html_units(node,units)?}
+            }else if node_index(object).is_some_and(|node|self.takes_markup_as_text(node)){
                 let text=self.text(value)?;
                 self.parse_native_rcdata_inner_html(node_index(object).unwrap(),&text)?
             }else{
@@ -120,7 +118,7 @@ impl Bridge<'_> {
             }
         } else if match value {
             Value::String(text)=>!text.is_empty(),Value::StringUnits(units)=>!units.is_empty(),
-            Value::Undefined if node_index(target).is_some_and(|node| self.supports_script_preparation(node))=>true,
+            Value::Undefined if node_index(target).is_some_and(|node| html_script_element(self.doc, node))=>true,
             Value::Null|Value::Undefined=>false,_=>!self.text(value)?.is_empty(),
         } {
             added

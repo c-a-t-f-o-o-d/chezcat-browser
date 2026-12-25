@@ -62,11 +62,11 @@ impl Bridge<'_> {
         let caption_owner = if fragment {
             self.caption_owner_at(Some(parent))?
         } else { None };
-        self.checked_replacement_ancestors(parent, passive_text_roots, None, caption_owner)?;
+        self.checked_replacement_ancestors(parent, passive_text_roots, caption_owner)?;
         if !matches!(self.doc.nodes[parent].namespace,crate::html::Namespace::Html|crate::html::Namespace::Svg) && !crate::html::is_mathml(&self.doc.nodes[parent]) && !self.fragment_receiver(node_handle(parent)) {
             return Err("Fragment insertion requires a known HTML, SVG or fragment container; no tree was changed.".into());
         }
-        if matches!(tag(self.doc,parent),"script"|"style"|"link"|"iframe"|"select"|"option"|"optgroup") {
+        if matches!(tag(self.doc,parent),"link"|"iframe"|"select"|"option"|"optgroup") {
             return Err("Fragment insertion into resource or native-control interiors is not implemented; no tree was changed.".into());
         }
         let source_parent=if fragment{Some(donor)}else{self.doc.nodes.parent(donor)};
@@ -139,6 +139,7 @@ impl Bridge<'_> {
         for &root in &old_roots{let nodes=if all{self.leaving_subtree(root)?}else{self.leaving_child(root)?};outgoing.try_reserve(nodes.len()).map_err(|_|"Cannot reserve replacement subtrees.")?;outgoing.extend(nodes);}
         if !all&&outgoing.iter().any(|node|seen.contains(node)) {return Err("Fragment source overlaps the replaced subtree.".into());}
         self.validate_button_children(parent,&incoming)?;
+        self.validate_resource_children(parent,&incoming)?;
         self.validate_native_control_resource_batch(&incoming)?;
         if roots.is_empty() && old_count==0 {return Ok(Value::Host(*handle));}
 
@@ -175,7 +176,7 @@ impl Bridge<'_> {
         let old_links = child_link_bytes(&self.doc.nodes[parent].children);
         let closed = self.details_insertion_closures(parent, &roots, &incoming, &outgoing)?;
         let details = self.prepare_details_insertions(closed, old_links, bytes)?;
-        let scripts_staged = connected && self.stage_inserted_dynamic_scripts(&incoming, parent)?;
+        let scripts_staged = connected && self.stage_inserted_dynamic_scripts(&incoming, &[parent])?;
         // An old child can be inserted again by the same replacement.
         let mut gone = outgoing.clone();
         gone.retain(|node| !seen.contains(node));
@@ -183,7 +184,7 @@ impl Bridge<'_> {
         let mut moved = gone.clone();
         moved.try_reserve(incoming.len()).map_err(|_| "Cannot reserve the moved nodes.")?;
         moved.extend(&incoming);
-        let followers = self.prepare_followers(&moved)?;
+        let followers = self.prepare_followers(&moved, Some(parent))?;
         details.admit(self.state, old_links, bytes, form_plan.retained_bytes)?;
         if all {self.state.ranges_remove(parent,0,old_count,&outgoing);}
         if fragment{self.state.ranges_remove(donor,0,roots.len(),&incoming);}
@@ -213,7 +214,7 @@ impl Bridge<'_> {
         }
         if connected {self.state.layout_changed();}
         if connected && !scripts_staged {
-            self.queue_inserted_dynamic_scripts(&incoming, parent)?;
+            self.queue_inserted_dynamic_scripts(&incoming, &[parent])?;
         }
         Ok(Value::Host(old.map_or(*handle,node_handle)))
     }

@@ -252,7 +252,7 @@ fn child_nodes_normal_policy_grows_beyond_old_identity_count_without_max_reserva
 }
 
 #[test]
-fn child_nodes_parsed_executed_script_text_inspection_does_not_unlock_loaded_mutations() {
+fn child_nodes_changed_text_of_an_executed_script_does_not_run() {
     const SOURCE: &str = "var loadedTextRuns=(typeof loadedTextRuns==='undefined'?0:loadedTextRuns)+1;";
     let markup=format!("<html><head></head><body><div id=target>Ordinary destination</div><script id=record>{SOURCE}</script></body></html>");
     let mut doc=crate::html::parse(&markup);doc.scripting_enabled=true;
@@ -273,28 +273,25 @@ fn child_nodes_parsed_executed_script_text_inspection_does_not_unlock_loaded_mut
 var record=document.getElementById('record'),rawList=record.childNodes,raw=rawList[0],empty=rawList[1];
 if(loadedTextRuns!==1||rawList!==record.childNodes||rawList.length!==2||raw.nodeType!==3||raw.nodeName!=='#text'||raw.parentNode!==record||raw.ownerDocument!==document||!raw.isConnected||raw.data!=="var loadedTextRuns=(typeof loadedTextRuns==='undefined'?0:loadedTextRuns)+1;"||empty.data!=='')throw 'real parsed source identity and execution';
 "#);
-    let nodes=format!("{:?}",doc.nodes);let commits=page.state.dom_commits;
     let registry=page.state.node_lists.len();
-    for source in [
-        "raw.data='changed';",
-        "raw.nodeValue='changed';",
-        "raw.textContent='changed';",
-        "record.removeChild(raw);",
-        "document.getElementById('target').appendChild(raw);",
-        "record.normalize();",
-        "document.body.normalize();",
+    for (source,text) in [
+        ("raw.data='changed;';","changed;"),
+        ("raw.nodeValue='loadedTextRuns++;';","loadedTextRuns++;"),
+        ("raw.textContent='changed;';","changed;"),
+        ("record.normalize();if(rawList.length!==1||empty.parentNode!==null)throw 'normalize';","changed;"),
+        ("record.append(empty);document.body.normalize();if(rawList.length!==1||rawList[0]!==raw)throw 'body';","changed;"),
+        ("record.removeChild(raw);",""),
+        ("record.append(raw);","changed;"),
+        ("document.getElementById('target').appendChild(raw);",""),
     ] {
-        let out=page.console_eval(&mut doc,&mut forms,source);
-        assert_eq!(out.errors,1,"{source}: {}",page.report());
-        assert_eq!(page.state.dom_commits,commits,"{source}");
-        assert_eq!(format!("{:?}",doc.nodes),nodes,"{source}");
+        evaluate(&mut page,&mut doc,&mut forms,source);
+        evaluate(&mut page,&mut doc,&mut forms,&format!("if(loadedTextRuns!==1||record.childNodes!==rawList||record.text!=='{text}')throw 'a script that ran runs again';"));
         assert_eq!(page.state.node_lists.len(),registry,"{source}");
         assert!(page.take_dynamic_scripts().is_empty(),"{source}");
         assert!(!page.has_host_tasks(),"{source}: {}",page.report());
-        evaluate(&mut page,&mut doc,&mut forms,"if(loadedTextRuns!==1||record.childNodes!==rawList||rawList.length!==2||rawList[0]!==raw||rawList[1]!==empty||raw.parentNode!==record||empty.parentNode!==record)throw 'loaded script recovery kept actual source nodes';");
     }
-    assert_eq!(doc.nodes[script].children,[raw,empty]);
-    assert!(matches!(&doc.nodes[raw].kind,NodeKind::Text(text) if text==SOURCE));
+    assert!(doc.nodes[script].children.is_empty());
+    assert!(matches!(&doc.nodes[raw].kind,NodeKind::Text(text) if text=="changed;"));
 }
 
 #[test]

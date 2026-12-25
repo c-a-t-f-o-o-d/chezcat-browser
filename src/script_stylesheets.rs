@@ -92,7 +92,7 @@ impl StylesheetState {
         self.source_capacity * std::mem::size_of::<(usize, crate::css::StylesheetUsage)>() + self.withheld_capacity*std::mem::size_of::<usize>()
     }
 
-    fn retire_source(&mut self, node: usize) {
+    pub(super) fn retire_source(&mut self, node: usize) {
         if let Some(source) = self.sources.remove(&node) {
             self.source_bytes = self.source_bytes.checked_sub(source.bytes).expect("owned stylesheet bytes");
             self.source_rules = self.source_rules.checked_sub(source.rules).expect("owned stylesheet rules");
@@ -143,7 +143,7 @@ impl State {
         Ok((record, total))
     }
 
-    fn reserve_stylesheet_source_slots(&mut self,added:usize)->Result<(),String>{
+    pub(super) fn reserve_stylesheet_source_slots(&mut self,added:usize)->Result<(),String>{
         let required=self.stylesheets.sources.len().checked_add(added).ok_or("Stylesheet source count overflow.")?;
         if required<=self.stylesheets.sources.capacity(){return Ok(());}
         let slot=std::mem::size_of::<(usize,crate::css::StylesheetUsage)>();let before=self.stylesheets.source_capacity;let available=self.retained_limit.saturating_sub(self.retained);
@@ -312,9 +312,7 @@ impl Bridge<'_> {
         }
         let mut bytes = 0usize;
         for &child in &entry.children {
-            let (NodeKind::Text(value) | NodeKind::Cdata(value)) = &self.doc.nodes[child].kind else {
-                return Err("Created style elements currently admit only direct text children.".into());
-            };
+            let (NodeKind::Text(value) | NodeKind::Cdata(value)) = &self.doc.nodes[child].kind else { continue };
             bytes = bytes.checked_add(value.len()).ok_or("Stylesheet source size overflow.")?;
         }
         if self.doc.attr(node, "type").is_some_and(|kind| !kind.is_empty() && !kind.eq_ignore_ascii_case("text/css")) {
@@ -811,13 +809,15 @@ addSheet(batch);
         let media = page.console_eval(&mut doc, &mut forms,
             "s.media='screen and (width: 2px)';if(mediaAttr.value!=='screen and (width: 2px)')throw 'property';mediaAttr.value='(width: 300px)';if(s.media!=='(width: 300px)')throw 'node';s.setAttributeNS(null,'media','screen, print');if(s.media!=='screen, print')throw 'namespace';s.setAttributeNode(other);if(s.media!=='(width: 300px)'||mediaAttr.ownerElement!==null)throw 'another node';s.setAttributeNode(mediaAttr);s.media='all';");
         assert_eq!(media.errors, 0, "{}", page.report());
-        let connected_commits = page.state.dom_commits;
-        for source in ["t.data='body{display:none}';", "t.nodeValue='';", "s.textContent='';", "s.innerText='';",
-                       "s.appendChild(document.body);"] {
+        for (source, count) in [("t.data='body{display:none}';", 2), ("t.nodeValue='';", 1), ("t.data='#field{opacity:.5}';", 2)] {
             let result = page.console_eval(&mut doc, &mut forms, source);
-            assert_eq!(result.errors, 1, "{source}: {}", page.report());
-            assert_eq!(page.state.dom_commits, connected_commits);
+            assert_eq!(result.errors, 0, "{source}: {}", page.report());
+            assert_eq!(page.state.stylesheets.source_rules, count, "{source}");
         }
+        let connected_commits = page.state.dom_commits;
+        let result = page.console_eval(&mut doc, &mut forms, "s.appendChild(document.body);");
+        assert_eq!(result.errors, 1, "{}", page.report());
+        assert_eq!(page.state.dom_commits, connected_commits);
         let checked = page.console_eval(&mut doc, &mut forms,
             "if(s.media!=='all'||s.getAttributeNode('media')!==mediaAttr||other.ownerElement!==null||s.firstChild!==t||t.data!==s.textContent||!t.isConnected||!s.isConnected) throw 'partial connected mutation';");
         assert_eq!(checked.errors, 0, "{}", page.report());

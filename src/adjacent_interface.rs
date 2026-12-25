@@ -84,6 +84,8 @@ impl Runtime {
             .ok_or_else(|| Fault::new("Missing prospective Text identity."))?;
         let ticket = self.prepare_host_microtask(host, target, method, args, false)?;
         let mut observation = None;
+        // The text can be the first of a script in the document.
+        host.begin_dynamic_script_candidates();
         let result = (|| {
             if let Some(generation) = host.mutation_tree_generation() {
                 let change = NativeChildListChange {
@@ -100,10 +102,12 @@ impl Runtime {
                 .map_err(|(k, m)| self.adjacent_fault(k, &m))?;
             Ok(Value::Undefined)
         })();
+        let scripts = host.take_dynamic_script_candidates();
         let record = self.finish_tree_observation(observation, host);
         let finish = self.finish_host_microtask(host, ticket);
         record?;
         finish?;
+        if result.is_ok() { self.run_dynamic_script_candidates(scripts, host)?; }
         result
     }
 

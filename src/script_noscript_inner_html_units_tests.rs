@@ -14,7 +14,7 @@ fn noscript_inner_html_units_author_conversion_and_existing_native_resource_guar
  let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
 var host=document.getElementById('host'),guarded=document.getElementById('guard'),out=document.getElementById('out'),calls=0;host.innerHTML={toString:function(){calls++;out.textContent='Converted';return '\udfff\ud800&amp;';}};if(calls!==1||host.firstChild.data!=='\udfff\ud800&amp;'||out.textContent!=='Converted')throw 'single DOMString conversion';var watch=new MutationObserver(function(){});watch.observe(document.body,{childList:true,subtree:true});
 "#);p.state.rebuild(&d).unwrap();let before=format!("{:?}",d.nodes);let commits=p.state.dom_commits;
- for source in ["guarded.innerHTML='\\udfff\\ud800<img src=missing>';","out.innerHTML='\\udfff\\ud800<img src=missing>';","document.createElement('script').innerHTML='\\ud800';"]{p.begin_job();assert!(!refusal(&mut d,&mut f,&mut p,source).is_empty());if !source.starts_with("document.createElement"){assert_eq!(format!("{:?}",d.nodes),before);assert_eq!(p.state.dom_commits,commits);}}
+ for source in ["guarded.innerHTML='\\udfff\\ud800<img src=missing>';","out.innerHTML='\\udfff\\ud800<img src=missing>';"]{p.begin_job();assert!(!refusal(&mut d,&mut f,&mut p,source).is_empty());assert_eq!(format!("{:?}",d.nodes),before);assert_eq!(p.state.dom_commits,commits);}
  p.begin_job();run(&mut d,&mut f,&mut p,"if(watch.takeRecords().length||guarded.firstChild.data!=='Guarded'||host.firstChild.data!=='\\udfff\\ud800&amp;'||out.textContent!=='Converted')throw 'no guarded mutation prefix';");assert!(p.take_dynamic_scripts().is_empty());assert!(p.take_dynamic_stylesheets().is_empty());
 }
 #[test]
