@@ -25,9 +25,44 @@ pub struct Face {
     ranges: Vec<(u32, u32)>,
     web: bool,
     cache: Mutex<GlyphCache>,
+    /// For a face with more than one weight: these, and the ones in use.
+    range: Option<(u16, u16)>,
+    instances: Mutex<Vec<(u16, Option<Arc<Face>>)>>,
 }
 
+/// Weights of one variable font that are kept. Text of further ones is drawn
+/// too, and makes its glyphs again.
+const MAX_INSTANCES: usize = 16;
+
 impl Face {
+    fn new(font: Arc<Font>, family: String, weight: u16, italic: bool) -> Self {
+        Self {
+            font, family, weight, italic, aliases: Vec::new(), ranges: Vec::new(), web: false,
+            cache: Mutex::new(GlyphCache::default()), range: None, instances: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn weights(&self) -> (u16, u16) { self.range.unwrap_or((self.weight, self.weight)) }
+
+    /// This face at the weight of a text, or as near as it gets.
+    fn at_weight(self: &Arc<Self>, weight: u16) -> Arc<Self> {
+        let Some((low, high)) = self.range else { return self.clone() };
+        let weight = weight.clamp(low, high);
+        if weight == self.weight { return self.clone(); }
+        let Ok(mut instances) = self.instances.lock() else { return self.clone() };
+        if let Some((_, face)) = instances.iter().find(|instance| instance.0 == weight) { return face.as_ref().unwrap_or(self).clone(); }
+        // Without the variation the text is the usual one, made bold by the
+        // painter when it should be.
+        let face = instance(&self.font, weight, self.italic).ok().map(|font| {
+            let mut face = Self::new(font, self.family.clone(), weight, self.italic);
+            (face.aliases, face.ranges, face.web) = (self.aliases.clone(), self.ranges.clone(), self.web);
+            Arc::new(face)
+        });
+        if instances.len() >= MAX_INSTANCES { instances.remove(0); }
+        instances.push((weight, face.clone()));
+        face.unwrap_or_else(|| self.clone())
+    }
+
     pub fn supports(&self, character: char) -> bool {
         let code = character as u32;
         (self.ranges.is_empty() || self.ranges.iter().any(|&(a, b)| (a..=b).contains(&code)))
@@ -104,6 +139,14 @@ impl Face {
     }
 }
 
+/// A variable font with the values for text of this weight. Other fonts are as
+/// they were.
+/// https://www.w3.org/TR/css-fonts-4/#apply-font-matching-variations
+fn instance(font: &Arc<Font>, weight: u16, italic: bool) -> Result<Arc<Font>, String> {
+    if [b"wght", b"wdth", b"ital"].iter().all(|tag| font.axis(tag).is_none()) { return Ok(font.clone()); }
+    font.instance(&[(*b"wght", weight.into()), (*b"wdth", 100.0), (*b"ital", f64::from(u8::from(italic)))]).map(Arc::new)
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Book {
     faces: Vec<Arc<Face>>,
@@ -120,7 +163,7 @@ pub(crate) struct PageFonts(Arc<Vec<PageFace>>);
 #[derive(Clone, Debug)]
 struct PageFace {
     family: String,
-    weight: u16,
+    weights: (u16, u16),
     italic: bool,
     ranges: Vec<(u32, u32)>,
     loaded: bool,
@@ -139,7 +182,7 @@ impl PageFonts {
         for name in families {
             work(self.0.len().saturating_mul(2))?;
             let named = self.0.iter().filter(|face| face.family.eq_ignore_ascii_case(name));
-            let rank = |face: &PageFace| (face.italic != italic, weight_rank(weight, face.weight));
+            let rank = |face: &PageFace| (face.italic != italic, range_rank(weight, face.weights));
             let Some(best) = named.clone().map(rank).min() else { continue };
             for face in named.filter(|face| !face.loaded && rank(face) == best) {
                 if face.ranges.is_empty() {
@@ -180,7 +223,7 @@ impl Book {
     pub(crate) fn record_page_face(&mut self, face: crate::css::FontFace, loaded: bool) {
         if face.error.is_none() {
             Arc::make_mut(&mut self.page_fonts.0).push(PageFace {
-                family: face.family, weight: face.weight, italic: face.italic,
+                family: face.family, weights: (face.weight, face.heaviest), italic: face.italic,
                 ranges: face.ranges, loaded,
             });
         }
@@ -211,6 +254,7 @@ impl Book {
         self.add_with_ranges(family, weight, italic, font, Vec::new())
     }
 
+    #[cfg(test)]
     pub fn add_with_ranges(
         &mut self,
         family: String,
@@ -219,27 +263,27 @@ impl Book {
         font: Arc<Font>,
         ranges: Vec<(u32, u32)>,
     ) -> Result<(), String> {
+        self.add_face(family, (weight, weight), italic, font, ranges)
+    }
+
+    /// Add a font of the page with its lowest and highest weight.
+    pub(crate) fn add_face(&mut self, family: String, weights: (u16, u16), italic: bool, font: Arc<Font>, ranges: Vec<(u32, u32)>) -> Result<(), String> {
         if self.faces.iter().filter(|face| face.web).count() >= MAX_WEB_FACES {
             return Err("Page font-face limit reached (24).".into());
         }
         if family.is_empty()
             || family.len() > 256
-            || !(1..=1000).contains(&weight)
+            || weights.0 < 1 || weights.0 > weights.1 || weights.1 > 1000
             || ranges.len() > 128
             || ranges.iter().any(|&(a, b)| a > b || b > 0x10ffff)
         {
             return Err("Invalid or oversized font-face descriptor.".into());
         }
-        self.faces.push(Arc::new(Face {
-            font,
-            family,
-            weight,
-            italic,
-            aliases: Vec::new(),
-            ranges,
-            web: true,
-            cache: Mutex::new(GlyphCache::default()),
-        }));
+        // The usual weight is the one that is most likely to be needed.
+        let weight = 400.clamp(weights.0, weights.1);
+        let mut face = Face::new(instance(&font, weight, italic).unwrap_or(font), family, weight, italic);
+        (face.ranges, face.web, face.range) = (ranges, true, (weights.0 < weights.1).then_some(weights));
+        self.faces.push(Arc::new(face));
         Ok(())
     }
 
@@ -322,15 +366,21 @@ impl Book {
             .min_by_key(|(index, face)| {
                 (
                     face.italic != italic,
-                    weight_rank(weight, face.weight),
+                    range_rank(weight, face.weights()),
                     std::cmp::Reverse(*index),
                 )
             })
-            .map(|(_, face)| face.clone())
+            .map(|(_, face)| face.at_weight(weight))
     }
 }
 
 // CSS searches 400..500 first upward to 500, then downward, then above 500.
+/// The rank of the weight in the range that is nearest by the rules.
+fn range_rank(requested: u16, (low, high): (u16, u16)) -> (u8, u16) {
+    if (low..=high).contains(&requested) { return (0, 0); }
+    weight_rank(requested, low).min(weight_rank(requested, high))
+}
+
 fn weight_rank(requested: u16, found: u16) -> (u8, u16) {
     if (400..=500).contains(&requested) {
         if (requested..=500).contains(&found) {
@@ -369,16 +419,9 @@ fn system_face(
     let Ok(font) = Font::parse(&bytes) else {
         return;
     };
-    book.faces.push(Arc::new(Face {
-        font: Arc::new(font),
-        family: family.into(),
-        weight,
-        italic,
-        aliases: aliases.iter().map(|alias| (*alias).to_owned()).collect(),
-        ranges: Vec::new(),
-        web: false,
-        cache: Mutex::new(GlyphCache::default()),
-    }));
+    let mut face = Face::new(Arc::new(font), family.into(), weight, italic);
+    face.aliases = aliases.iter().map(|alias| (*alias).to_owned()).collect();
+    book.faces.push(Arc::new(face));
 }
 
 fn load_math() -> Option<Arc<Face>> {
@@ -389,10 +432,9 @@ fn load_math() -> Option<Arc<Face>> {
     let (path, family) = (PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuMathTeXGyre.ttf"), "DejaVu Math TeX Gyre");
     let bytes = crate::navigation::read_limited(&path, 16 * 1024 * 1024).ok()?;
     let font = Font::parse_math(&bytes).ok()?;
-    Some(Arc::new(Face {
-        font: Arc::new(font), family: family.into(), weight: 400, italic: false, aliases: vec!["math".into()],
-        ranges: Vec::new(), web: false, cache: Mutex::new(GlyphCache::default()),
-    }))
+    let mut face = Face::new(Arc::new(font), family.into(), 400, false);
+    face.aliases.push("math".into());
+    Some(Arc::new(face))
 }
 
 fn load_system() -> Book {
@@ -575,6 +617,45 @@ mod tests {
         assert_eq!(weight_rank(400, 500).0, 0);
         assert_eq!(weight_rank(400, 300).0, 1);
         assert_eq!(weight_rank(400, 600).0, 2);
+    }
+
+    #[test]
+    fn a_face_with_a_range_has_an_instance_for_each_weight() {
+        let font = Arc::new(Font::parse(&crate::font::tests::variable_fixture()).unwrap());
+        let mut book = Book::empty();
+        book.add_face("One".into(), (200, 800), false, font.clone(), vec![(65, 90)]).unwrap();
+        let find = |weight| book.select(&["One".into()], weight, false).unwrap();
+        let advance = |weight| (find(weight).font.advance(2, 100.0) * 10.0).round() / 10.0;
+        assert_eq!([400, 650, 800].map(advance), [68.0, 73.0, 76.0]);
+        // Weights outside of the range are those of its ends.
+        assert_eq!([100, 200, 900, 800].map(|weight| find(weight).weight), [200, 200, 800, 800]);
+        assert!(Arc::ptr_eq(&find(650), &find(650)) && Arc::ptr_eq(&find(900), &find(800)) && Arc::ptr_eq(&find(400), &book.faces[0]));
+        assert!(find(650).supports('A') && !find(650).supports('a') && find(650).web);
+        // The number of instances has a limit, and text of any weight is drawn.
+        assert_eq!((200..=800).map(|weight| find(weight).weight).filter(|weight| (200..=800).contains(weight)).count(), 601);
+        assert_eq!(book.faces[0].instances.lock().unwrap().len(), MAX_INSTANCES);
+        // One weight of a variable font is used too.
+        book.add("Heavy".into(), 900, false, font.clone()).unwrap();
+        assert_eq!(book.select(&["Heavy".into()], 400, false).unwrap().font.advance(2, 100.0), 78.0);
+        for weights in [(0, 400), (400, 1001), (500, 400)] { assert!(book.add_face("Bad".into(), weights, false, font.clone(), Vec::new()).is_err()); }
+        // Damaged variations leave the usual weight, which is made bold.
+        let damaged = Arc::new(Font::parse(&crate::font::tests::damaged_variable_fixture()).unwrap());
+        book.add_face("Bad".into(), (100, 900), false, damaged, Vec::new()).unwrap();
+        let bad = book.select(&["Bad".into()], 900, false).unwrap();
+        assert_eq!((bad.weight, bad.font.advance(2, 100.0)), (400, 68.0));
+        assert_eq!(bad.instances.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_nearest_range_is_the_one_that_has_the_weight() {
+        assert_eq!(range_rank(450, (300, 600)), (0, 0));
+        // For a weight of 400 lighter faces come before bold ones, and up to
+        // 500 before both.
+        let order = |weight, ranges: [(u16, u16); 3]| (0..3).min_by_key(|at| range_rank(weight, ranges[*at])).unwrap();
+        assert_eq!(order(400, [(100, 300), (450, 500), (600, 900)]), 1);
+        assert_eq!(order(400, [(100, 300), (510, 550), (600, 900)]), 0);
+        assert_eq!(order(700, [(100, 600), (750, 800), (900, 900)]), 1);
+        assert_eq!(order(300, [(350, 900), (100, 200), (50, 60)]), 1);
     }
 
     #[test]

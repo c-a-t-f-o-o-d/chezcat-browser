@@ -2494,7 +2494,9 @@ pub enum FontSource {
 #[derive(Clone, Debug)]
 pub struct FontFace {
     pub family: String,
+    /// The lowest and the highest weight that the font has.
     pub weight: u16,
+    pub heaviest: u16,
     pub italic: bool,
     pub sources: Vec<FontSource>,
     pub ranges: Vec<(u32, u32)>,
@@ -2515,6 +2517,7 @@ pub fn font_faces_with_limits(source:&str,limits:StylesheetLimits)->Vec<FontFace
             let mut face = FontFace {
                 family: String::new(),
                 weight: 400,
+                heaviest: 400,
                 italic: false,
                 sources: Vec::new(),
                 ranges: Vec::new(),
@@ -2531,10 +2534,9 @@ pub fn font_faces_with_limits(source:&str,limits:StylesheetLimits)->Vec<FontFace
                         None => face.error = Some("Invalid font-face family descriptor.".into()),
                     },
                     "font-weight" => {
-                        let lower = value.to_ascii_lowercase();
-                        match font_weight(&lower, 400) {
-                            Some(weight) if !matches!(lower.as_str(), "inherit" | "unset" | "initial" | "bolder" | "lighter") => face.weight = weight,
-                            _ => face.error = Some("Font-face weight ranges/variables are not implemented; use a single weight.".into()),
+                        match font_weights(value) {
+                            Some(weights) => (face.weight, face.heaviest) = weights,
+                            None => face.error = Some("Invalid font-face weight descriptor.".into()),
                         }
                     }
                     "font-style" => match value.to_ascii_lowercase().as_str() {
@@ -2575,6 +2577,25 @@ pub fn font_faces_with_limits(source:&str,limits:StylesheetLimits)->Vec<FontFace
         faces.len() < 64
     });
     faces
+}
+
+/// One or two weights. "auto" stands for the usual weight.
+/// https://www.w3.org/TR/css-fonts-4/#font-prop-desc
+fn font_weights(value: &str) -> Option<(u16, u16)> {
+    let lower = value.to_ascii_lowercase();
+    let weights: Vec<u16> = lower.split_ascii_whitespace().map(|word| match word {
+        "inherit" | "unset" | "initial" | "revert" | "revert-layer" | "bolder" | "lighter" => None,
+        "auto" if lower == "auto" => Some(400),
+        // Faces are kept with whole weights.
+        _ => font_weight(word, 400).or_else(|| word.parse::<f32>().ok()
+            .filter(|weight| translate::number_end(word) == Some(word.len()) && (1.0..=1000.0).contains(weight)).map(|weight| weight.round() as u16)),
+    }).collect::<Option<_>>()?;
+    match weights[..] {
+        [one] => Some((one, one)),
+        // They can be in any order.
+        [a, b] => Some((a.min(b), a.max(b))),
+        _ => None,
+    }
 }
 
 fn font_sources(value: &str) -> Option<Vec<FontSource>> {
@@ -2623,7 +2644,8 @@ fn font_sources(value: &str) -> Option<Vec<FontSource>> {
                         .to_ascii_lowercase(),
                     );
                 } else if name.eq_ignore_ascii_case("tech") {
-                    unsupported_technology = true;
+                    // Every technology in the list must be there.
+                    unsupported_technology |= !argument.split(',').all(|name| name.trim().eq_ignore_ascii_case("variations"));
                 } else {
                     return None;
                 }
@@ -5863,7 +5885,7 @@ mod tests {
         let face = &faces[0];
         assert!(face.error.is_none());
         assert_eq!(face.family, "Page Font");
-        assert_eq!(face.weight, 700);
+        assert_eq!((face.weight, face.heaviest), (700, 700));
         assert!(face.italic);
         assert_eq!(face.ranges, [(65, 90), (233, 233), (0x1f600, 0x1f6ff)]);
         assert!(matches!(&face.sources[0],FontSource::Local(name) if name == "Local Font"));
@@ -5872,6 +5894,23 @@ mod tests {
         );
         assert!(matches!(&face.sources[2],FontSource::Url{url,..} if url == "../Fonts/Case.ttf"));
         assert!(faces[1].error.as_ref().unwrap().contains("unicode-range"));
+    }
+
+    #[test]
+    fn font_face_weights_can_be_a_range() {
+        for (value, expected) in [
+            ("100 900", Some((100, 900))), ("900 100", Some((100, 900))), ("normal bold", Some((400, 700))), ("350.4", Some((350, 350))),
+            ("BOLD", Some((700, 700))), ("auto", Some((400, 400))), ("1 1000", Some((1, 1000))),
+            ("100 auto", None), ("0 900", None), ("100 1001", None), ("100 200 300", None), ("100, 900", None), ("lighter", None), ("100 bolder", None),
+        ] {
+            let faces = font_faces(&format!("@font-face{{font-family:A;src:url(a.ttf);font-weight:{value}}}"));
+            assert_eq!(faces[0].error.is_none().then_some((faces[0].weight, faces[0].heaviest)), expected, "{value}");
+        }
+        for (value, expected) in [("tech(variations)", false), ("format(woff2) tech( Variations )", false), ("tech(variations, variations)", false),
+            ("tech(color-colrv1)", true), ("tech(variations, palettes)", true), ("tech()", true), ("", false)] {
+            let faces = font_faces(&format!("@font-face{{font-family:A;src:url(a.ttf) {value}}}"));
+            assert!(matches!(faces[0].sources[..], [FontSource::Url { unsupported_technology, .. }] if unsupported_technology == expected), "{value}");
+        }
     }
 
     #[test]

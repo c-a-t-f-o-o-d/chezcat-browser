@@ -59,6 +59,8 @@ struct Source {
     select: Option<Vec<u8>>,
     charset: Option<Vec<u8>>,
     top: Vec<u8>,
+    /// The variation store with its size before it.
+    store: Option<Vec<u8>>,
 }
 
 impl Source {
@@ -74,8 +76,8 @@ impl Source {
         self.global = texts.iter().map(|text| code(text)).collect();
         self
     }
-    fn top(&self, places: [usize; 5], private: usize) -> Vec<u8> {
-        let [glyphs, charset, list, select, at] = places;
+    fn top(&self, places: [usize; 6], private: usize) -> Vec<u8> {
+        let [glyphs, charset, list, select, at, store] = places;
         let mut out = Vec::new();
         let several = self.two || self.select.is_some();
         if several && !self.two { out.extend(entry(&[391, 392, 0], COLLECTION)); }
@@ -84,6 +86,7 @@ impl Source {
         if self.charset.is_some() { out.extend(entry(&[charset], CHARSET)); }
         if several { out.extend(entry(&[list], PARTS)); } else { out.extend(entry(&[private, at], PRIVATE)); }
         if self.select.is_some() { out.extend(entry(&[select], SELECT)); }
+        if self.store.is_some() { out.extend(entry(&[store], VARIATIONS)); }
         out
     }
     fn build(&self) -> Vec<u8> {
@@ -94,9 +97,9 @@ impl Source {
             out.extend(index(&self.global, 2, self.two));
             out
         };
-        let mut out = head(self.top([0; 5], 0));
+        let mut out = head(self.top([0; 6], 0));
         let size = out.len();
-        let mut places = [0; 5];
+        let mut places = [0; 6];
         places[0] = out.len();
         out.extend(index(&self.glyphs, 3, self.two));
         places[1] = out.len();
@@ -116,12 +119,14 @@ impl Source {
         out.extend(index(&parts, 1, self.two));
         places[3] = out.len();
         out.extend(self.select.iter().flatten());
+        places[5] = out.len();
+        out.extend(self.store.iter().flatten());
         out.splice(..size, head(self.top(places, private)));
         out
     }
     fn draw(&self, glyph: u16) -> Result<Vec<Vec<(f32, f32, bool)>>> {
         let table = self.build();
-        let outline = Face::parse(&table, self.two, self.glyphs.len(), 1000)?.outline(&table, glyph)?;
+        let outline = Face::parse(&table, self.two, self.glyphs.len(), 1000)?.outline(&table, glyph, &[])?;
         let mut first = 0;
         Ok(outline.ends.iter().map(|&end| {
             let contour = outline.points[first..=end].iter().map(|point| (point.x, point.y, point.on)).collect();
@@ -292,7 +297,7 @@ fn cff_arithmetic_changes_the_stack() {
     }
     // Without these operators, CFF2 clears its stack.
     assert_eq!(Source::two(&["3 4 add 5 hmoveto unknown reserved unused 1 hlineto"]).draw(0).unwrap()[0][0], (5.0, 0.0, true));
-    assert!(Source::two(&["1 2 1 blend hmoveto"]).draw(0).unwrap_err().contains("variations"));
+    assert!(Source::two(&["1 2 1 blend hmoveto"]).draw(0).unwrap_err().contains("Missing CFF variation store"));
 }
 
 #[test]
@@ -399,7 +404,7 @@ fn cff_damage_ends_with_an_error() {
         let table = source.build();
         let read = |table: &[u8]| {
             let face = Face::parse(table, source.two, count, 1000)?;
-            (0..count as u16).map(|glyph| face.outline(table, glyph).map(|_| ())).collect::<Result<Vec<_>>>()
+            (0..count as u16).map(|glyph| face.outline(table, glyph, &[]).map(|_| ())).collect::<Result<Vec<_>>>()
         };
         assert!(read(&table).is_ok());
         for length in 0..table.len() { let _ = read(&table[..length]); }
@@ -421,4 +426,72 @@ fn cff_damage_ends_with_an_error() {
     for wrong in [&[31][..], &[30, 0xd1, 0xff], &[30, 0x11], &[28, 1], &[30, 0xee, 0xff]] { assert!(Dict::parse(wrong).is_err(), "{wrong:?}"); }
     let numbers = Dict::parse(&[0x8b, 0xef, 0x27, 0xfa, 0x7c, 0xfe, 0x7c, 0x1c, 0x27, 0x10, 0x1d, 0xff, 0xfe, 0x79, 0x60, 0x1e, 0xe2, 0xa2, 0x5f, 0x1e, 0x0a, 0x14, 0x05, 0x41, 0xc3, 0xff, 5]).unwrap();
     assert_eq!(numbers.get(5).unwrap(), [0.0, 100.0, -100.0, 1000.0, -1000.0, 10_000.0, -100_000.0, -2.25, 0.140541e-3]);
+}
+
+/// Two regions of the first axis: one up to its highest value, and one with
+/// its peak in the middle.
+fn variation_store() -> Vec<u8> {
+    let store = variations::tests::store(&[&[[0.0, 1.0, 1.0]], &[[0.0, 0.5, 1.0]]], &[&[0, 0]]);
+    [&(store.len() as u16).to_be_bytes()[..], &store].concat()
+}
+
+/// A CFF2 font with weights, whose letter A is a square.
+fn blended_font() -> Vec<u8> {
+    // The side and the place of the square depend on the weight.
+    let text = "50 20 0 1 blend 0 rmoveto 500 700 100 8 -40 0 2 blend hlineto -500 -100 -8 1 blend hlineto";
+    let mut source = Source::two(&["", "", text, "", "", "", "", ""]);
+    source.store = Some(variation_store());
+    let mut all = tables();
+    all.remove(b"glyf");
+    all.remove(b"loca");
+    all.get_mut(b"maxp").unwrap().splice(.., [0, 0, 0x50, 0, 0, 8]);
+    all.insert(*b"CFF2", source.build());
+    all.insert(*b"fvar", variations::tests::fvar(&[(b"wght", [100.0, 400.0, 900.0])]));
+    let mut file = sfnt(all);
+    file[..4].copy_from_slice(b"OTTO");
+    file
+}
+
+#[test]
+fn cff2_blends_values_by_the_regions_of_the_instance() {
+    let font = Font::parse(&blended_font()).unwrap();
+    let corners = |weight: f64| {
+        let font = font.instance(&[(*b"wght", weight)]).unwrap();
+        font.contours(2).unwrap()[0].iter().map(|point| [point.0, point.1].map(|value| (value * 10_000.0).round() / 10.0)).collect::<Vec<_>>()
+    };
+    assert_eq!(corners(400.0), [[50.0, 0.0], [550.0, 0.0], [550.0, 700.0], [50.0, 700.0]]);
+    assert_eq!(corners(100.0), corners(400.0));
+    assert_eq!(corners(900.0), [[70.0, 0.0], [670.0, 0.0], [670.0, 660.0], [70.0, 660.0]]);
+    // In the middle the second region counts in full and the first one half.
+    assert_eq!(corners(650.0), [[60.0, 0.0], [618.0, 0.0], [618.0, 680.0], [60.0, 680.0]]);
+}
+
+#[test]
+fn cff2_blending_checks_its_values() {
+    let with = |text: &str| {
+        let mut source = Source::two(&[text]);
+        source.store = Some(variation_store());
+        let table = source.build();
+        let face = Face::parse(&table, true, 1, 1000)?;
+        face.outline(&table, 0, &[0.5, 1.0]).map(|outline| outline.points.first().map(|point| (point.x, point.y)))
+    };
+    let end = "0 rmoveto 10 20 hlineto";
+    assert_eq!(with(&format!("10 4 8 1 blend {end}")), Ok(Some((20.0, 0.0))));
+    assert_eq!(with(&format!("0 vsindex 10 4 8 1 blend {end}")), Ok(Some((20.0, 0.0))));
+    // A value can itself be the sum of an earlier one.
+    assert_eq!(with(&format!("10 4 8 1 blend 2 1 1 blend {end}")), Ok(Some((22.0, 0.0))));
+    for wrong in ["1 vsindex 10 4 8 1 blend", "-1 vsindex 10", "0.5 vsindex 10", "4 8 1 blend", "10 4 8 2 blend", "10 4 8 -1 blend", "10 4 8 0.5 blend", "blend", "10 4 8 600 blend"] {
+        assert!(with(&format!("{wrong} {end}")).is_err(), "{wrong}");
+    }
+    // The dictionary of a part names the regions that its glyphs start with.
+    let mut source = Source::two(&["10 4 8 1 blend 0 rmoveto 10 20 hlineto"]).local(&["return"]);
+    source.store = Some(variation_store());
+    let table = source.build();
+    let at = table.windows(6).position(|bytes| bytes == [29, 0, 0, 0, 6, 19]).unwrap();
+    let mut other = table;
+    // The number of the regions replaces the subroutines.
+    other[at..at + 6].copy_from_slice(&[29, 0, 0, 0, 1, 22]);
+    assert!(Face::parse(&other, true, 1, 1000).unwrap().outline(&other, 0, &[0.5, 1.0]).is_err());
+    other[at + 4] = 0;
+    assert!(Face::parse(&other, true, 1, 1000).unwrap().outline(&other, 0, &[0.5, 1.0]).is_ok());
 }

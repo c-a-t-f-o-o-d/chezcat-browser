@@ -479,10 +479,11 @@ fn font_directory_capacity_preserves_existing_required_table_and_raw_header_beha
     let mut missing = tables_with_directory_count(4095);
     missing.remove(b"head");
     assert!(Font::parse(&sfnt(missing)).unwrap_err().contains("Missing TrueType head table"));
+    // An empty table of axes leaves a font without any.
     let mut variable = tables_with_directory_count(4095);
     variable.remove(b"X000");
     variable.insert(*b"fvar", Vec::new());
-    assert!(Font::parse(&sfnt(variable)).unwrap_err().contains("Variable TrueType fonts"));
+    assert_eq!(Font::parse(&sfnt(variable)).unwrap().axis(b"wght"), None);
 }
 
 /// A zlib stream of one zero byte and copies of 258 bytes of it.
@@ -1108,9 +1109,7 @@ fn unsupported_formats_and_raster_limits_are_explicit() {
     assert!(Font::parse(b"ttcf").unwrap_err().contains("damaged font collection"));
     let mut variable = tables();
     variable.insert(*b"fvar", vec![0; 16]);
-    assert!(Font::parse(&sfnt(variable))
-        .unwrap_err()
-        .contains("Variable"));
+    assert_eq!(Font::parse(&sfnt(variable)).unwrap().contours(2), Font::parse(&fixture_font()).unwrap().contours(2));
     let font = Font::parse(&fixture_font()).unwrap();
     for size in [f32::NAN, f32::INFINITY, -1.0, 0.0, 513.0] {
         assert!(font.rasterize(2, size).is_err());
@@ -1163,6 +1162,8 @@ fn math_table() -> Vec<u8> {
 }
 
 /// The geometric font with mathematical data and a few operator characters.
+pub(crate) use super::variations::tests::{damaged_variable_fixture, variable_fixture};
+
 pub(crate) fn math_fixture() -> Vec<u8> {
     let mut data = tables();
     let mappings = [(32u32, 1u32), (40, 3), (41, 3), (43, 4), (49, 2), (65, 2), (86, 3), (102, 3), (111, 4), (0x2192, 4), (0x2211, 7),

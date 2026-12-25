@@ -29,7 +29,7 @@ pub(crate) fn book<'s>(sheets: impl Iterator<Item = &'s str>, check: &dyn Fn() -
                 let Some(font) = font else { continue };
                 let book = book.get_or_insert_with(Book::system);
                 // A full book keeps the faces that came first.
-                if book.add_with_ranges(face.family.clone(), face.weight, face.italic, font, face.ranges.clone()).is_err() { return Ok(Some(book.clone())); }
+                if book.add_face(face.family.clone(), (face.weight, face.heaviest), face.italic, font, face.ranges.clone()).is_err() { return Ok(Some(book.clone())); }
                 break;
             }
         }

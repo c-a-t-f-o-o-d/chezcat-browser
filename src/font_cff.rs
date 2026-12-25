@@ -4,7 +4,7 @@
 //! https://learn.microsoft.com/en-us/typography/opentype/spec/cff2
 //!
 //! Hints are read over, because outlines are drawn without grid fitting.
-use super::{bytes, u16_at, u32_at, Outline, Point, Result, MAX_CONTOURS, MAX_POINTS};
+use super::{bytes, u16_at, u32_at, variations, Outline, Point, Result, MAX_CONTOURS, MAX_POINTS};
 
 /// Numbers and operators that one glyph may take. Subroutines can call each
 /// other, so that the size of the table is no bound.
@@ -18,6 +18,8 @@ const CHARSET: u16 = 15;
 const CHAR_STRINGS: u16 = 17;
 const PRIVATE: u16 = 18;
 const SUBROUTINES: u16 = 19;
+const VARIATION: u16 = 22;
+const VARIATIONS: u16 = 24;
 const CHAR_STRING_TYPE: u16 = 12 << 8 | 6;
 const FONT_MATRIX: u16 = 12 << 8 | 7;
 const COLLECTION: u16 = 12 << 8 | 30;
@@ -138,6 +140,8 @@ impl Dict {
 #[derive(Debug)]
 struct Part {
     subroutines: Index,
+    /// The part of the variation store that the glyphs use at first.
+    variation: usize,
     /// To units of the font, unless these are the same.
     matrix: Option<[f64; 6]>,
 }
@@ -159,6 +163,8 @@ pub(super) struct Face {
     parts: Vec<Part>,
     select: Select,
     charset: usize,
+    /// Where the regions of a variable font are.
+    store: Option<usize>,
     /// How far a curve may be from its cubic original.
     tolerance: f64,
 }
@@ -183,15 +189,17 @@ impl Face {
         let list = Index::parse(table, top.place(CHAR_STRINGS, 0)?.ok_or("Missing CFF charstrings.")?, two)?.0;
         if list.count != glyphs { return Err("CFF glyph count does not match the font.".into()); }
         let part = |dict: &Dict, outer: Option<[f64; 6]>| -> Result<Part> {
-            let mut subroutines = Index::default();
+            let (mut subroutines, mut variation) = (Index::default(), 0);
             if let (Some(size), Some(at)) = (dict.place(PRIVATE, 1)?, dict.place(PRIVATE, 0)?) {
-                if let Some(offset) = Dict::parse(bytes(table, at, size)?)?.place(SUBROUTINES, 0)? {
+                let private = Dict::parse(bytes(table, at, size)?)?;
+                if two { variation = private.place(VARIATION, 0)?.unwrap_or(0); }
+                if let Some(offset) = private.place(SUBROUTINES, 0)? {
                     subroutines = Index::parse(table, at.checked_add(offset).ok_or("Font offset overflow.")?, two)?.0;
                 }
             }
             let own = if two { None } else { dict.matrix()? };
             let matrix = match (own, outer) { (Some(own), Some(outer)) => Some(product(own, outer)), (own, outer) => own.or(outer) };
-            Ok(Part { subroutines, matrix: matrix.map(|matrix| matrix.map(|value| value * f64::from(units))).filter(|matrix| !is_identity(matrix)) })
+            Ok(Part { subroutines, variation, matrix: matrix.map(|matrix| matrix.map(|value| value * f64::from(units))).filter(|matrix| !is_identity(matrix)) })
         };
         let (parts, select) = if two || top.get(COLLECTION).is_some() {
             let list = Index::parse(table, top.place(PARTS, 0)?.ok_or("Missing CFF font dictionaries.")?, two)?.0;
@@ -206,20 +214,27 @@ impl Face {
         } else {
             (vec![part(&top, None)?], Select::First)
         };
-        Ok(Self { two, glyphs: list, subroutines, parts, select, charset: if two { 0 } else { top.place(CHARSET, 0)?.unwrap_or(0) }, tolerance: f64::from(units) / 20_000.0 })
+        Ok(Self { two, glyphs: list, subroutines, parts, select, charset: if two { 0 } else { top.place(CHARSET, 0)?.unwrap_or(0) },
+            // The size of the store comes before it.
+            store: if two { top.place(VARIATIONS, 0)?.map(|at| at + 2) } else { None }, tolerance: f64::from(units) / 20_000.0 })
     }
 
-    pub(super) fn outline(&self, table: &[u8], glyph: u16) -> Result<Outline> {
+    /// The variation store of the table, which has all regions of the font.
+    pub(super) fn store<'a>(&self, table: &'a [u8]) -> Option<&'a [u8]> { table.get(self.store?..) }
+
+    /// The weights are those of the regions in this instance, or none for the
+    /// default one.
+    pub(super) fn outline(&self, table: &[u8], glyph: u16, weights: &[f64]) -> Result<Outline> {
         let mut out = Outline::default();
         let mut steps = MAX_STEPS;
-        self.draw(table, usize::from(glyph), [0.0; 2], &mut out, &mut steps, false)?;
+        self.draw(table, usize::from(glyph), [0.0; 2], &mut out, &mut steps, false, weights)?;
         Ok(out)
     }
 
-    fn draw(&self, table: &[u8], glyph: usize, from: [f64; 2], out: &mut Outline, steps: &mut usize, inside: bool) -> Result<()> {
+    fn draw(&self, table: &[u8], glyph: usize, from: [f64; 2], out: &mut Outline, steps: &mut usize, inside: bool, weights: &[f64]) -> Result<()> {
         let part = &self.parts[self.select.part(table, glyph)?];
         let first = out.points.len();
-        let mut pen = Pen { face: self, table, local: part.subroutines, stack: Vec::new(), stems: 0, at: from, open: false, store: [0.0; 32], out, steps, inside };
+        let mut pen = Pen { face: self, table, local: part.subroutines, stack: Vec::new(), stems: 0, at: from, open: false, store: [0.0; 32], out, steps, inside, weights, variation: part.variation, blend: None };
         pen.run(self.glyphs.get(table, glyph)?, 0)?;
         pen.close();
         if let Some([a, b, c, d, e, f]) = part.matrix.filter(|_| !inside) {
@@ -341,6 +356,10 @@ struct Pen<'a> {
     steps: &'a mut usize,
     /// Whether this glyph is a part of another one.
     inside: bool,
+    weights: &'a [f64],
+    variation: usize,
+    /// The weights of the regions that this glyph uses, once they are needed.
+    blend: Option<Vec<f64>>,
 }
 
 const ARGUMENTS: &str = "Wrong number of arguments in a CFF charstring.";
@@ -388,11 +407,37 @@ impl Pen<'_> {
                     if let [.., x, y, base, accent] = self.stack[..] { self.accent([x, y], base, accent)?; }
                     return Ok(true);
                 }
-                16 if self.face.two => return Err("CFF2 variations are not implemented.".into()),
+                15 if self.face.two => {
+                    let part = self.pop()?;
+                    if part < 0.0 || part.fract() != 0.0 { return Err(ARGUMENTS.into()); }
+                    (self.variation, self.blend) = (part as usize, None);
+                }
+                16 if self.face.two => self.blend()?,
                 _ => self.path(first)?,
             }
         }
         Ok(false)
+    }
+
+    /// Some values, and then for each of them a delta for every region.
+    fn blend(&mut self) -> Result<()> {
+        let count = self.pop()?;
+        if self.blend.is_none() {
+            let store = self.face.store(self.table).ok_or("Missing CFF variation store.")?;
+            self.blend = Some(variations::part_weights(store, self.weights, self.variation)?);
+        }
+        let weights = self.blend.as_deref().unwrap_or_default();
+        let first = Some(count).filter(|count| *count >= 0.0 && count.fract() == 0.0 && *count <= MAX_STACK as f64)
+            .and_then(|count| self.stack.len().checked_sub(count as usize * (weights.len() + 1))).ok_or(ARGUMENTS)?;
+        let count = count as usize;
+        for at in 0..count {
+            let deltas = &self.stack[first + count + at * weights.len()..][..weights.len()];
+            let change: f64 = deltas.iter().zip(weights).map(|(delta, weight)| delta * weight).sum();
+            self.stack[first + at] += change;
+        }
+        *self.steps = self.steps.checked_sub(count * weights.len()).ok_or("A CFF charstring exceeds its limit.")?;
+        self.stack.truncate(first + count);
+        Ok(())
     }
 
     fn push(&mut self, value: f64) -> Result<()> {
@@ -549,7 +594,7 @@ impl Pen<'_> {
         if self.inside { return Err("CFF accents are nested.".into()); }
         for (code, from) in [(base, [0.0; 2]), (accent, by)] {
             let glyph = self.face.standard(self.table, code)?;
-            self.face.draw(self.table, glyph, from, self.out, self.steps, true)?;
+            self.face.draw(self.table, glyph, from, self.out, self.steps, true, self.weights)?;
         }
         Ok(())
     }

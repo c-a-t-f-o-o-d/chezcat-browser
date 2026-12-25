@@ -49,7 +49,7 @@ fn svg_file_fonts_that_do_not_apply_change_nothing() {
         format!("<style>{}</style>", embedded().replace("Drawn", "Unused")),
         format!("<style>{}</style>", face("url(other.ttf)")),
         format!("<style>{}</style>", face("url(data:font/ttf;base64,AAAA)")),
-        format!("<style>{}</style>", face(&format!("url(data:font/ttf;base64,{font}) tech(variations)"))),
+        format!("<style>{}</style>", face(&format!("url(data:font/ttf;base64,{font}) tech(color-colrv1)"))),
         format!("<style>{}</style>", embedded().replace("}", ";unicode-range:U+41}")),
     ] {
         assert!(draw(&style, TEXT).pixels == plain.pixels, "{}", &style[..60]);

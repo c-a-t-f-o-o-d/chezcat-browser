@@ -891,9 +891,9 @@ fn load_fonts(
                         }
                     }
                 };
-                loaded.fonts.add_with_ranges(
+                loaded.fonts.add_face(
                     face.family.clone(),
-                    face.weight,
+                    (face.weight, face.heaviest),
                     face.italic,
                     font,
                     face.ranges.clone(),
