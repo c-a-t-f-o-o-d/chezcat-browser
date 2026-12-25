@@ -975,7 +975,7 @@ fn malformed_tables_and_composite_cycles_fail_without_panics() {
 fn unsupported_formats_and_raster_limits_are_explicit() {
     assert!(Font::parse(b"wOF2").unwrap_err().contains("WOFF2"));
     assert!(Font::parse(b"OTTO").unwrap_err().contains("CFF"));
-    assert!(Font::parse(b"ttcf").unwrap_err().contains("collections"));
+    assert!(Font::parse(b"ttcf").unwrap_err().contains("damaged font collection"));
     let mut variable = tables();
     variable.insert(*b"fvar", vec![0; 16]);
     assert!(Font::parse(&sfnt(variable))
@@ -1074,7 +1074,8 @@ fn font_collection_supplies_the_face_with_mathematical_data() {
     assert_eq!(font.bounds(7), Some([0.05, 0.0, 0.65, 0.7]));
     assert_eq!(font.rasterize(7, 30.0).unwrap().coverage, single.rasterize(7, 30.0).unwrap().coverage);
     assert!(Font::parse_math(&fixture_font()).unwrap_err().contains("MATH"));
-    assert!(Font::parse(&collection()).unwrap_err().contains("collections"), "page fonts keep one face per file");
+    // Without a name, a page gets the first font.
+    assert!(Font::parse(&collection()).unwrap().math_data().is_none());
     let mut damaged = collection();
     put32(&mut damaged, 16, u32::MAX);
     assert!(Font::parse_math(&damaged).is_err());

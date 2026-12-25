@@ -1,7 +1,8 @@
 //! Our TrueType outline reader and grayscale rasterizer. Font files are data;
 //! no platform text renderer, shaping library or TrueType instruction VM runs.
 //! Formats: OpenType `head`, `hhea`, `hmtx`, `maxp`, `loca`, `glyf`, `cmap`,
-//! legacy horizontal `kern`, and the W3C WOFF 1.0 container.
+//! legacy horizontal `kern`, font collections, and the W3C WOFF 1.0 and 2.0
+//! containers.
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -14,6 +15,76 @@ const MAX_EDGES: usize = 65_536;
 const MAX_PIXELS: usize = 1024 * 1024;
 const MAX_SCAN_WORK: usize = 32 * 1024 * 1024;
 type Result<T> = std::result::Result<T, String>;
+
+#[path = "font_woff2.rs"]
+mod woff2;
+#[cfg(test)]
+pub(crate) use woff2::tests::fixture_woff2;
+
+/// Whether `format()` of a style sheet names a container that can be read.
+pub(crate) fn known_format(name: &str) -> bool {
+    matches!(name, "woff2" | "woff" | "truetype" | "opentype" | "collection")
+}
+
+/// Whether the data can hold more than one font.
+pub(crate) fn is_collection(source: &[u8]) -> bool {
+    source.starts_with(b"ttcf") || source.starts_with(b"wOF2") && source.get(4..8) == Some(b"ttcf")
+}
+
+/// The font of a collection that the fragment of its address names.
+/// An address with a fragment that cannot be a PostScript name is not used.
+/// https://www.w3.org/TR/css-fonts-4/#font-face-src-loading
+pub(crate) fn fragment(address: &str) -> Result<Option<String>> {
+    let text = address.split_once('#').map_or("", |parts| parts.1).as_bytes();
+    let hex = |at: usize| text.get(at).and_then(|byte| char::from(*byte).to_digit(16));
+    let (mut name, mut at) = (Vec::new(), 0);
+    while at < text.len() {
+        match (text[at], hex(at + 1), hex(at + 2)) {
+            (b'%', Some(high), Some(low)) => {
+                name.push((high * 16 + low) as u8);
+                at += 3;
+            }
+            (byte, ..) => {
+                name.push(byte);
+                at += 1;
+            }
+        }
+    }
+    if name.len() > 63 || name.iter().any(|byte| !byte.is_ascii_graphic() || b"[](){}<>/%".contains(byte)) {
+        return Err("The font address has a fragment that is not a PostScript name.".into());
+    }
+    Ok(String::from_utf8(name).ok().filter(|name| !name.is_empty()))
+}
+
+/// Whether a `name` table gives the font this PostScript name.
+fn is_named(table: &[u8], name: &str) -> bool {
+    let read = |at| u16_at(table, at).ok().map(usize::from);
+    let (Some(count), Some(strings)) = (read(2), read(4)) else { return false };
+    (0..count).any(|index| {
+        let record = 6 + 12 * index;
+        let (Some(platform), Some(6), Some(length), Some(start)) = (read(record), read(record + 6), read(record + 8), read(record + 10)) else { return false };
+        let Ok(text) = bytes(table, strings + start, length) else { return false };
+        // The names are ASCII. The old Macintosh records have one byte each.
+        if platform == 1 { text == name.as_bytes() } else { name.encode_utf16().flat_map(u16::to_be_bytes).eq(text.iter().copied()) }
+    })
+}
+
+/// Where the directory of one font of a collection starts.
+fn collection_face(source: &[u8], name: Option<&str>) -> Result<usize> {
+    let damaged = "Truncated or damaged font collection.";
+    let count = u32_at(source, 8).map_err(|_| damaged)? as usize;
+    for index in 0..count {
+        let face = u32_at(source, 12 + 4 * index).map_err(|_| damaged)? as usize;
+        let Some(name) = name else { return Ok(face) };
+        let count = usize::from(u16_at(source, face.checked_add(4).ok_or(damaged)?).map_err(|_| damaged)?);
+        let records = bytes(source, face + 12, 16 * count).map_err(|_| damaged)?;
+        let Some(record) = records.as_chunks::<16>().0.iter().find(|record| record.starts_with(b"name")) else { continue };
+        if is_named(bytes(source, u32_at(record, 8)? as usize, u32_at(record, 12)? as usize)?, name) { return Ok(face); }
+    }
+    Err(NO_FACE.into())
+}
+
+const NO_FACE: &str = "The font collection has no font of this name.";
 
 #[derive(Clone, Copy, Debug)]
 struct Table {
@@ -294,6 +365,12 @@ impl Font {
     }
 
     pub fn parse(source: &[u8]) -> Result<Self> {
+        Self::parse_named(source, None)
+    }
+
+    /// The font of a file. A collection gives the font with a PostScript name,
+    /// or its first one.
+    pub(crate) fn parse_named(source: &[u8], name: Option<&str>) -> Result<Self> {
         if source.len() > MAX_FONT_BYTES {
             return Err("Font exceeds the 16 MiB limit.".into());
         }
@@ -303,15 +380,14 @@ impl Font {
             decoded = decode_woff(source)?;
             decoded.as_slice()
         } else if signature == b"wOF2" {
-            return Err(
-                "WOFF2 fonts are not implemented; a TTF or WOFF1 source is required.".into(),
-            );
+            decoded = woff2::decode(source, name)?;
+            decoded.as_slice()
         } else if signature == b"OTTO" {
             return Err(
                 "CFF/OpenType outlines are not implemented; TrueType outlines are required.".into(),
             );
         } else if signature == b"ttcf" {
-            return Err("TrueType font collections are not implemented.".into());
+            return Self::parse_face(source, collection_face(source, name)?);
         } else {
             source
         };
@@ -321,6 +397,9 @@ impl Font {
     /// Table offsets count from the start of the file, also in a collection.
     fn parse_face(source: &[u8], directory: usize) -> Result<Self> {
         let version = u32_at(source, directory)?;
+        if version == u32::from_be_bytes(*b"OTTO") {
+            return Err("CFF/OpenType outlines are not implemented; TrueType outlines are required.".into());
+        }
         if version != 0x00010000 && version != u32::from_be_bytes(*b"true") {
             return Err("Unrecognized TrueType font signature.".into());
         }

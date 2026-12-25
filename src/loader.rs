@@ -1734,7 +1734,7 @@ mod tests {
             crate::font::tests::fixture_font(),
         )
         .unwrap();
-        folder.file("css/site.css", "@font-face{font-family:'Page Face';src:url(ignored.woff2) format(woff2),url('../fonts/original.ttf') format(truetype);unicode-range:U+0-FF}@font-face{font-family:'Page Face';font-weight:700;src:url('../fonts/original.ttf')}@font-face{font-family:'Page Face';src:url(unused.ttf);unicode-range:U+400-4FF}@font-face{font-family:Invisible;src:url(not-requested.ttf)}p{font-family:'Page Face'}");
+        folder.file("css/site.css", "@font-face{font-family:'Page Face';src:url(ignored.eot) format(embedded-opentype),url('../fonts/original.ttf') format(truetype);unicode-range:U+0-FF}@font-face{font-family:'Page Face';font-weight:700;src:url('../fonts/original.ttf')}@font-face{font-family:'Page Face';src:url(unused.ttf);unicode-range:U+400-4FF}@font-face{font-family:Invisible;src:url(not-requested.ttf)}p{font-family:'Page Face'}");
         let source =
             "<link rel=stylesheet href=css/site.css><p>AV</p><p style='font-weight:700'>AV</p>";
         let loaded = local(&folder.page(source)).unwrap();
@@ -1758,7 +1758,7 @@ mod tests {
         assert!(loaded
             .events
             .iter()
-            .any(|event| event.contains("format(woff2) is not implemented")));
+            .any(|event| event.contains("format(embedded-opentype) is not implemented")));
         assert!(loaded
             .events
             .iter()
