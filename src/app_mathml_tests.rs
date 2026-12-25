@@ -473,3 +473,54 @@ fn page_text_can_use_the_math_font() {
     let (ascent, descent) = spec("math").metrics();
     assert!((90..180).contains(&(ascent + descent)), "the height of text, not of the tallest glyph: {ascent} {descent}");
 }
+
+#[test]
+fn mathml_page_relative_parts_move_by_their_offsets() {
+    let square = |id: &str, style: &str| format!("<mspace id={id} width=20px height=20px style='background:#ff0000;{style}' />");
+    let page = |parts: &str| open("p{margin:60px 0 0 60px}", &format!("<p><math id=m><mrow id=r>{parts}</mrow></math><span style='display:inline-block;width:20px;height:20px;background:#0000ff'></span></p>"));
+    let still = page(&square("s", ""));
+    let start = area(&still, 0xff0000).unwrap();
+    let rect = |app: &App, id: &str| { let at = app.page.border_rects[node(app, id)].unwrap(); [at.x, at.y, at.width, at.height] };
+    for (style, dx, dy) in [("left:7px;top:5px", 7, 5), ("right:30px;bottom:40px", -30, -40), ("left:45px;right:3px", 45, 0), ("top:30px;bottom:9px", 0, 30),
+        ("left:50%", 10, 0), ("top:50%", 0, 0), ("left:1em", 50, 0), ("", 0, 0)] {
+        let app = page(&square("s", &format!("position:relative;{style}")));
+        let moved = area(&app, 0xff0000).unwrap_or_else(|| panic!("not drawn: {style}"));
+        // The blue box is painted later and can cover the right side.
+        assert_eq!([moved[0], moved[1], moved[3]], [start[0] + dx, start[1] + dy, start[3] + dy], "{style}");
+        // The line and the formula stay, the box of the part goes along.
+        if dx <= 0 { assert_eq!(area(&app, 0x0000ff), area(&still, 0x0000ff), "{style}"); }
+        assert_eq!((rect(&app, "m"), rect(&app, "r")), (rect(&still, "m"), rect(&still, "r")), "{style}");
+        let ([x, y, w, h], [a, b, ..]) = (rect(&app, "s"), rect(&still, "s"));
+        assert_eq!([x, y, w, h], [a + dx, b + dy, 20, 20], "{style}");
+        assert_eq!(app.page.element_node_at(x + 2, y + 2), Some(node(&app, "s")), "{style}");
+        // Space between the moved part and the formula belongs to neither.
+        if dy < -20 { assert_ne!(app.page.element_node_at(x + 25, y + 2), Some(node(&app, "m")), "{style}"); }
+    }
+    // A height by a rule makes vertical percentages definite.
+    let app = page(&format!("<mrow style='height:40px'>{}</mrow>", square("s", "position:relative;top:50%")));
+    let flat = page(&format!("<mrow style='height:40px'>{}</mrow>", square("s", "")));
+    assert_eq!(area(&app, 0xff0000).unwrap()[1], area(&flat, 0xff0000).unwrap()[1] + 20);
+}
+
+#[test]
+fn mathml_page_relative_parts_take_their_content_along() {
+    let green = "<span style='display:inline-block;width:10px;height:10px;background:#00ff00'></span>";
+    let body = |outer: &str, inner: &str, row: &str| format!("<p><math><mrow style='position:relative;{outer}'>{SQUARE}<mtext style='position:relative;{inner}'>{green}</mtext></mrow>\
+        <mtable><mtr style='position:relative;{row}'><mtd><mspace width=10px height=10px style='background:#0000ff' /></mtd></mtr><mtr><mtd><mspace width=10px height=10px style='background:#ff00ff' /></mtd></mtr></mtable></math></p>");
+    let draw = |outer: &str, inner: &str, row: &str| {
+        let app = open("p{margin:60px 0 0 60px}", &body(outer, inner, row));
+        [0xff0000, 0x00ff00, 0x0000ff, 0xff00ff].map(|color| area(&app, color).unwrap()[..2].to_vec())
+    };
+    let still = draw("", "", "");
+    let moved = draw("top:-30px;left:4px", "left:6px", "left:-9px");
+    let by = |index: usize, dx: i32, dy: i32| assert_eq!(moved[index], [still[index][0] + dx, still[index][1] + dy], "{index}");
+    by(0, 4, -30);
+    by(1, 10, -30);
+    by(2, -9, 0);
+    by(3, 0, 0);
+    // A part that is moved out of sight costs no picture.
+    let app = open("", &format!("<math id=m><mrow style='position:relative;left:-99999px;top:-99999px'>{SQUARE}</mrow><mspace width=9px height=9px style='background:#0000ff'/></math>"));
+    assert!(area(&app, 0xff0000).is_none() && area(&app, 0x0000ff).is_some());
+    let over = app.page.formulas[&node(&app, "m")].over;
+    assert!(over.iter().all(|room| *room <= 4_096), "{over:?}");
+}

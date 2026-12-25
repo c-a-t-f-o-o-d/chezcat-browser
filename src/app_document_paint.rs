@@ -287,6 +287,11 @@ impl DocumentPainter<'_> {
                     presentation,
                     radius,
                 } => {
+                    // Moved parts of a formula can lie outside of its box.
+                    let over = if self.view == View::Page { self.page.formulas.get(&node).map_or([0; 4], |formula| formula.over) } else { [0; 4] };
+                    let radius = if over == [0; 4] { radius } else { 0.0 };
+                    let (x, width) = (x.saturating_sub(over[3]), width.saturating_add(over[1] + over[3]));
+                    let (y, height) = (y.saturating_sub(over[0]), height.saturating_add(over[0] + over[2]));
                     let y = y + top - self.scroll;
                     if y >= bottom || y.saturating_add(height) <= top
                         || !self.horizontal_paint_visible(x, width) {
