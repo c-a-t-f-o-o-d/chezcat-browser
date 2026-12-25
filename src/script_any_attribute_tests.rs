@@ -5,7 +5,7 @@ use super::*;
 const ELEMENTS: &str = "a abbr address area article aside audio b base bdi bdo blockquote body br button canvas caption cite code col colgroup data datalist dd del details dfn dialog div dl dt em embed fieldset figcaption figure font footer form frame frameset h1 head header hr html i iframe img input ins kbd label legend li link main map mark marquee menu meta meter nav noscript object ol optgroup option output p param picture pre progress q s samp script section select slot small source span strong style sub summary sup table tbody td template textarea tfoot th thead time title tr track u ul var video wbr rect x-part";
 const NAMES: &str = "abbr accept accept-charset accesskey action align alink allow allowfullscreen alt archive as async autocapitalize autocomplete autocorrect autofocus autoplay axis background behavior bgcolor blocking border cellpadding cellspacing char charoff charset checked cite class classid clear code codebase codetype color cols colspan compact content contenteditable controls coords crossorigin data datetime decoding declare default defer dir direction dirname disabled download draggable enctype enterkeyhint exportparts face fetchpriority for form formaction formenctype formmethod formnovalidate formtarget frame frameborder headers height hidden high href hreflang hspace http-equiv id imagesizes imagesrcset inert inputmode integrity is ismap itemid itemprop itemref itemscope itemtype kind label lang language link list loading longdesc loop low lowsrc marginheight marginwidth max maxlength media method min minlength multiple muted name nohref nomodule nonce noresize noshade novalidate nowrap object onclick onerror oninput onload onunknown open optimum part pattern ping placeholder playsinline popover popovertarget popovertargetaction poster preload profile prompt readonly referrerpolicy rel required rev reversed role rows rowspan rules sandbox scheme scope scrollamount scrolling selected shadowrootmode shape size sizes slot span spellcheck src srcdoc srclang srcset standby start step style summary tabindex target text title translate type usemap valign value valuetype version vlink vspace width wrap writingsuggestions unknown x:y _a";
 
-fn open(markup: &str) -> (Document, Forms, Page) { open_in(markup, Page::for_test()) }
+pub(super) fn open(markup: &str) -> (Document, Forms, Page) { open_in(markup, Page::for_test()) }
 
 fn open_in(markup: &str, mut page: Page) -> (Document, Forms, Page) {
     let mut doc = crate::html::parse_loaded_document_with_scripting(&format!("<!doctype html><title>none</title>{markup}"), true, &|| Ok(())).unwrap();
@@ -16,7 +16,7 @@ fn open_in(markup: &str, mut page: Page) -> (Document, Forms, Page) {
 }
 
 /// Run a script in the page and return the text that it leaves in the title.
-fn title(page: &mut (Document, Forms, Page), code: &str) -> String {
+pub(super) fn title(page: &mut (Document, Forms, Page), code: &str) -> String {
     let (doc, forms, page) = page;
     doc.title = "none".into();
     page.console_eval(doc, forms, code);

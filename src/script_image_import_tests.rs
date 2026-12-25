@@ -73,7 +73,7 @@ fn image_import_responsive_and_handler_guards_refuse_without_partial_nodes() {
         &mut page,
         "var t=document.createElement('template');",
     );
-    for markup in ["<original-images><img src=one.ppm><img src=two.ppm srcset='two.ppm 1x'></original-images>","<original-images><img src=one.ppm><img src=two.ppm is='forbidden'></original-images>","<original-images><img src=one.ppm><iframe></iframe></original-images>"]{
+    for markup in ["<original-images><img src=one.ppm><img src=two.ppm srcset='two.ppm 1x'></original-images>","<original-images><img src=one.ppm><iframe></iframe></original-images>"]{
   run(&mut doc,&mut forms,&mut page,&format!("t.innerHTML={markup:?};"));page.state.rebuild(&doc).unwrap();let count=doc.nodes.len();let retained=page.state.retained;let out=page.console_eval(&mut doc,&mut forms,"document.importNode(t.content,true);");assert_eq!(out.errors,1);assert_eq!(doc.nodes.len(),count);assert_eq!(page.state.retained,retained);assert!(page.take_image_changes().2.is_empty());
  }
     run(&mut doc,&mut forms,&mut page,"t.innerHTML='<img src=one.ppm>';var copy=document.importNode(t.content,true);if(!(copy.firstChild instanceof HTMLImageElement)||copy.firstChild.getAttribute('src')!=='one.ppm')throw 'recovery';");

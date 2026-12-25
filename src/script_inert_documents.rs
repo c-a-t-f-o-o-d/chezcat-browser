@@ -653,7 +653,7 @@ impl Bridge<'_> {
             if let NodeKind::Element { tag, href, attrs, ..} = &raw.kind {
                 self.state.work(attrs.len())?;
                 self.state.work(attrs.len())?;
-                if !template_node_can_promote(&raw){return Err("Inert fragment current attributes require unsupported active capabilities.".into());}
+                if !template_node_can_promote(&raw){return Err("Inert fragment contains unsupported active markup.".into());}
                 if let Some(attr) = attrs.iter().find(|attr| attr.name.html_is("style")) {
                     validate_style(&attr.value, self.state.limits.host.string_bytes)?;
                 }
@@ -1381,10 +1381,6 @@ impl Bridge<'_> {
             let index = node_index(object).ok_or("Main template has no native node.")?;
             let source = &self.doc.nodes[index];
             let NodeKind::Element { tag, href, attrs, .. } = &source.kind else { unreachable!() };
-            if attrs.iter().any(|attr| attr.name.namespace.is_empty()
-                && attr.name.html_is("is")) {
-                return Err("Template cloning of customized built-ins is not implemented.".into());
-            }
             let bytes = copied_node_bytes(source).saturating_add(tag.len()).saturating_add(href.as_ref().map_or(0, String::len));
             self.state.work(attrs.len().saturating_add(1))?;
             self.state.copies(bytes)?;
@@ -2063,25 +2059,17 @@ impl Bridge<'_> {
 // A host moves with its ordinary children; its contents never become active.
 fn template_node_can_promote(node: &Node) -> bool {
     template_node_can_park(node) || node.namespace == crate::html::Namespace::Html
-        && matches!(&node.kind, NodeKind::Element { tag, attrs, .. } if tag == "template" && inert_attributes(tag, attrs))
-}
-
-fn inert_attributes(tag: &str, attrs: &[crate::html::Attribute]) -> bool {
-    !attrs.iter().any(|attr| !attr.name.namespace.is_empty()
-        // STYLE uses the same native stylesheet admission even if
-        // its parsed markup carries an ordinary `is` attribute.
-        || tag != "style" && attr.name.html_is("is"))
+        && matches!(&node.kind, NodeKind::Element { tag, .. } if tag == "template")
 }
 
 fn template_node_can_park(node: &Node) -> bool {
     match &node.kind {
         NodeKind::Text(_) | NodeKind::Cdata(_) | NodeKind::Comment(_) | NodeKind::ProcessingInstruction{..} => true,
         NodeKind::Element { .. } if node.namespace != crate::html::Namespace::Html => svg_dom::foreign_data(node),
-        NodeKind::Element { tag, attrs, .. } => {
+        NodeKind::Element { tag, .. } => {
             node.namespace == crate::html::Namespace::Html
                 && (matches!(tag.as_str(),"area"|"param"|"datalist"|"optgroup"|"style") || script_clone_node::ordinary_clone_element(tag)
                     || crate::html::valid_custom_element_name(tag))
-                && inert_attributes(tag, attrs)
         }
         _ => false,
     }

@@ -183,10 +183,6 @@ impl Bridge<'_> {
                             return Err("Image import requires a plain childless image without srcset selection.".into());
                         }
                         if tag=="style"&&self.template_import_children(handle).unwrap().iter().take(count).any(|&child|!matches!(self.inert_node_type(child),Some(3|4))){return Err("Imported STYLE requires plain direct text children.".into());}
-                        if !foreign&&attrs.iter().any(|attr| !attr.name.namespace.is_empty()&&!attr.name.namespace_uri().is_some_and(|uri|uri=="http://www.w3.org/2000/xmlns/")
-                            || tag!="style" && attr.name.html_is("is")) {
-                            return Err("Import of customized built-ins or unsupported namespaced attributes is not implemented.".into());
-                        }
                         metadata = tag.len().saturating_add(href.as_ref().map_or(0, String::len));
                     }
                     copied_node_bytes(node).saturating_add(metadata)
@@ -328,9 +324,7 @@ impl Bridge<'_> {
                 let radio = tag == "input" && self.owned_native_radio(source);
                 let checkbox = tag == "input" && self.owned_native_checkbox(source);
                 let foreign=item.namespace==crate::html::Namespace::Svg||svg_dom::foreign_data(item);
-                if !foreign&&(item.namespace != crate::html::Namespace::Html || !(cloneable_html_element(tag) || passive_noscript || tag == "meta" || tag == "form" || tag == "template" || textarea || text_input || radio || checkbox || image || style || script.is_some())
-                    || attrs.iter().any(|attr| attr.name.namespace.is_empty()
-                        && tag!="style" && attr.name.html_is("is"))) {
+                if !foreign&&(item.namespace != crate::html::Namespace::Html || !(cloneable_html_element(tag) || passive_noscript || tag == "meta" || tag == "form" || tag == "template" || textarea || text_input || radio || checkbox || image || style || script.is_some())) {
                     return Err("Cloning this element or its native state is not implemented.".into());
                 }
                 if textarea || text_input || radio || checkbox {
@@ -557,8 +551,7 @@ impl Bridge<'_> {
             if let NodeKind::Element{tag:name,attrs,href,..}=&node.kind{
                 self.state.work(attrs.len())?;
                 let foreign=svg_dom::foreign_data(&node);
-                if !foreign&&(node.namespace!=crate::html::Namespace::Html||!(ordinary_clone_element(name)||matches!(name.as_str(),"input"|"textarea"|"select"|"optgroup"|"option"|"noscript"|"button")))
-                    ||attrs.iter().any(|attr|attr.name.html_is("is")){
+                if !foreign&&(node.namespace!=crate::html::Namespace::Html||!(ordinary_clone_element(name)||matches!(name.as_str(),"input"|"textarea"|"select"|"optgroup"|"option"|"noscript"|"button"))){
                     return Err("Contextual fragment native controls, resources or active elements are not implemented.".into());
                 }
                 if let Some(style)=attrs.iter().find(|a|a.name.html_is("style")){validate_style(style.value.as_str(),self.state.limits.host.string_bytes)?;}
