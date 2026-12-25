@@ -29,6 +29,8 @@ const MAX_SIDE: f64 = 8_192.0;
 /// Single precision font units may land just above a whole pixel.
 const ROUNDING: f64 = 1.0 / 1024.0;
 const MAX_PIXELS: usize = 16 * 1024 * 1024;
+/// Room on each side of a formula for the parts that rules move out of it.
+const MAX_OVER: f64 = 4_096.0;
 
 /// The local name of a MathML element.
 pub(crate) fn element(doc: &Document, node: usize) -> Option<&str> {
@@ -138,6 +140,9 @@ pub(crate) struct Picture {
     pub(crate) height: i32,
     /// Rows above the baseline.
     pub(crate) ascent: i32,
+    /// Room for moved parts above, right of, below and left of the box. The
+    /// line does not know about it.
+    pub(crate) over: [i32; 4],
     marks: Vec<Mark>,
     /// Characters of the formula in document order, for find and selection.
     pub(crate) words: Vec<Word>,
@@ -185,6 +190,8 @@ enum Ink {
     Token { node: usize, width: f64, line: [f64; 2], page: bool },
     /// The border box of an element. It paints nothing either.
     Part(Box<Part>),
+    /// Everything up to the end mark moves by the offsets of this element.
+    Moved { node: usize, end: bool },
 }
 
 #[derive(Clone, Debug)]
@@ -195,7 +202,7 @@ impl Mark {
     fn extent(&self) -> (f64, f64) {
         match &self.ink {
             Ink::Rule { width, .. } | Ink::Token { width, .. } => (self.x, self.x + width),
-            Ink::Part(_) => (f64::INFINITY, f64::NEG_INFINITY),
+            Ink::Part(_) | Ink::Moved { .. } => (f64::INFINITY, f64::NEG_INFINITY),
             Ink::Glyph { font, glyph, size, .. } => font.bounds(*glyph).map_or((self.x, self.x), |edges| {
                 let (a, b) = (self.x + edges[0] * size[0], self.x + edges[2] * size[0]);
                 (a.min(b), a.max(b))
@@ -218,7 +225,7 @@ impl PartialEq for Mark {
 /// Equal pictures paint the same pixels.
 impl PartialEq for Picture {
     fn eq(&self, other: &Self) -> bool {
-        (self.width, self.height, self.ascent) == (other.width, other.height, other.ascent) && self.marks == other.marks
+        (self.width, self.height, self.ascent, self.over) == (other.width, other.height, other.ascent, other.over) && self.marks == other.marks
     }
 }
 
@@ -245,7 +252,9 @@ impl Picture {
     }
 
     pub(crate) fn paint(&self, active: &dyn Fn() -> bool) -> Result<Bitmap, String> {
-        let (width, height) = (self.width.max(0) as usize, self.height.max(0) as usize);
+        let [above, right, below, left] = self.over;
+        let side = |size: i32, more: i32| if size > 0 { size.saturating_add(more) as usize } else { 0 };
+        let (width, height) = (side(self.width, left + right), side(self.height, above + below));
         let count = width.checked_mul(height).filter(|count| *count <= MAX_PIXELS).ok_or("Formula exceeds the image allowance.")?;
         let mut pixels = Vec::new();
         pixels.try_reserve_exact(count).map_err(|_| "Formula pixel reservation failed.")?;
@@ -253,15 +262,15 @@ impl Picture {
         let mut bitmap = Bitmap { width, height, pixels };
         for mark in &self.marks {
             if !active() { return Err("Formula painting cancelled.".into()); }
-            let y = mark.y + f64::from(self.ascent);
+            let (x, y) = (mark.x + f64::from(left), mark.y + f64::from(self.ascent + above));
             match &mark.ink {
-                Ink::Token { .. } | Ink::Part(_) => {}
-                Ink::Rule { width, height } => rule(&mut bitmap, mark.x, y, *width, *height, mark.color),
+                Ink::Token { .. } | Ink::Part(_) | Ink::Moved { .. } => {}
+                Ink::Rule { width, height } => rule(&mut bitmap, x, y, *width, *height, mark.color),
                 Ink::Glyph { font, glyph, size, tie } => {
                     let y = y + tie.map_or(0.0, |tie| (y + tie).round() - (y + tie));
                     // A damaged or oversized outline leaves out one glyph only.
-                    let Ok(image) = font.coverage(*glyph, *size, [mark.x.fract(), y.fract()]) else { continue };
-                    let (left, top) = (mark.x.trunc() as i64 + i64::from(image.left), y.trunc() as i64 + i64::from(image.top));
+                    let Ok(image) = font.coverage(*glyph, *size, [x.fract(), y.fract()]) else { continue };
+                    let (left, top) = (x.trunc() as i64 + i64::from(image.left), y.trunc() as i64 + i64::from(image.top));
                     for (index, &cover) in image.coverage.iter().enumerate().filter(|(_, cover)| **cover != 0) {
                         blend(&mut bitmap, left + (index % image.width) as i64, top + (index / image.width) as i64,
                             mark.color, f64::from(cover) / 255.0);
@@ -341,6 +350,7 @@ impl Frame {
                 Ink::Glyph { size, .. } => size[0] = -size[0],
                 Ink::Rule { width, .. } | Ink::Token { width, .. } => mark.x -= *width,
                 Ink::Part(part) => mark.x -= part.width,
+                Ink::Moved { .. } => {}
             }
         }
     }
@@ -409,17 +419,21 @@ pub(crate) fn layout(doc: &Document, styles: &[Arc<Style>], fonts: &Book, zoom: 
     let side = |value: f64| if value.is_finite() { (value.clamp(0.0, MAX_SIDE) - ROUNDING).ceil().max(0.0) } else { 0.0 };
     let (ascent, descent) = (side(frame.ascent.max(frame.above())), side(frame.descent.max(frame.below())));
     let shift = (-left).max(0.0).ceil();
+    let (width, height) = (side(right + shift), ascent + descent);
+    let mut frame = frame;
+    let over = formula.move_parts(root, &mut frame, [-ascent, width - shift, descent, -shift]);
     let (mut tokens, mut marks, mut parts) = (Vec::new(), Vec::new(), Vec::new());
     for mut mark in frame.marks {
         mark.x += shift;
         match mark.ink {
             Ink::Part(part) => parts.push(Part { x: mark.x, y: mark.y + ascent, ..*part }),
             Ink::Token { .. } => tokens.push(mark),
+            Ink::Moved { .. } => {}
             _ => marks.push(mark),
         }
     }
     let words = formula.words(root, &tokens, ascent);
-    Picture { words, parts, width: side(right + shift) as i32, height: (ascent + descent) as i32, ascent: ascent as i32, marks, pixels: Default::default() }
+    Picture { words, parts, width: width as i32, height: height as i32, ascent: ascent as i32, over, marks, pixels: Default::default() }
 }
 
 impl<'a> Formula<'a> {
@@ -520,7 +534,88 @@ impl<'a> Formula<'a> {
         ["false", "true"].iter().position(|word| value.eq_ignore_ascii_case(word)).map(|index| index == 1)
     }
 
+    /// Put a frame between the marks of a relatively positioned element.
+    fn movable(&self, node: usize, frame: &mut Frame) {
+        let style = self.style(node);
+        if style.position != Position::Relative || style.inset.iter().all(|inset| matches!(inset, Length::Auto)) { return; }
+        let mark = |end| Mark { ink: Ink::Moved { node, end }, x: 0.0, y: 0.0, color: 0 };
+        frame.marks.insert(0, mark(false));
+        frame.marks.push(mark(true));
+    }
+
+    /// Move the relatively positioned parts once every box has its size. The
+    /// result is the room that they need around the box, given as its top,
+    /// right, bottom and left edge.
+    fn move_parts(&self, root: usize, frame: &mut Frame, edges: [f64; 4]) -> [i32; 4] {
+        if !frame.marks.iter().any(|mark| matches!(mark.ink, Ink::Moved { .. })) { return [0; 4]; }
+        // Percentages refer to the content box around the element.
+        let mut sizes = HashMap::from([(root, [frame.width, frame.ascent + frame.descent])]);
+        for mark in &frame.marks {
+            if let Ink::Part(part) = &mark.ink {
+                let inner = |size: f64, a: usize, b: usize| (size - part.border[a] - part.border[b] - part.padding[a] - part.padding[b]).max(0.0);
+                sizes.insert(part.node, [inner(part.width, 1, 3), inner(part.height, 0, 2)]);
+            }
+        }
+        let (mut parents, mut stack) = (HashMap::new(), vec![root]);
+        while let Some(parent) = stack.pop() {
+            for &child in &self.doc.nodes[parent].children { parents.insert(child, parent); stack.push(child); }
+        }
+        let [mut top, mut right, mut bottom, mut left] = edges;
+        let mut moves = vec![[0.0f64; 2]];
+        for mark in &mut frame.marks {
+            let [dx, dy] = moves[moves.len() - 1];
+            if let Ink::Moved { node, end } = mark.ink {
+                if end { moves.pop(); continue; }
+                let parent = parents.get(&node).copied().unwrap_or(root);
+                let [x, y] = self.offsets(node, parent, sizes.get(&parent).copied().unwrap_or_default());
+                moves.push([dx + x, dy + y]);
+                continue;
+            }
+            if moves.len() == 1 { continue; }
+            mark.x += dx;
+            mark.y += dy;
+            let [above, below] = match &mark.ink {
+                Ink::Glyph { font, glyph, size, .. } => font.bounds(*glyph).map_or([0.0; 2], |edges| [-edges[3] * size[1], -edges[1] * size[1]]),
+                Ink::Rule { height, .. } => [0.0, *height],
+                Ink::Part(part) => [0.0, part.height],
+                _ => continue,
+            };
+            let (from, to) = if let Ink::Part(part) = &mark.ink { (mark.x, mark.x + part.width) } else { mark.extent() };
+            // Soft edges reach into the next pixel.
+            (top, bottom) = (top.min(mark.y + above - 1.0), bottom.max(mark.y + below + 1.0));
+            (left, right) = (left.min(from - 1.0), right.max(to + 1.0));
+        }
+        let room = [edges[0] - top, right - edges[1], bottom - edges[2], edges[3] - left].map(|room| room.clamp(0.0, MAX_OVER).ceil());
+        // Parts that are far away are hidden on purpose. They need no pixels.
+        let size = (edges[1] - edges[3] + room[1] + room[3]) * (edges[2] - edges[0] + room[0] + room[2]);
+        if size <= MAX_PIXELS as f64 { room.map(|room| room as i32) } else { [0; 4] }
+    }
+
+    /// The offsets of a relatively positioned element. The start side wins
+    /// over the end side, and the top over the bottom.
+    fn offsets(&self, node: usize, parent: usize, [width, height]: [f64; 2]) -> [f64; 2] {
+        let (style, around) = (self.style(node), self.style(parent));
+        let definite = !around.height.has_percentage() && !matches!(around.height, Length::Auto);
+        let resolve = |value: Length, reference: Option<f64>| {
+            if value.has_percentage() && reference.is_none() { return None; }
+            let reference = reference.unwrap_or(0.0) / self.zoom;
+            value.resolve(reference as f32, style.font_size, style.root_font_size).map(|value| (f64::from(value) * self.zoom).clamp(-100_000.0, 100_000.0))
+        };
+        let [top, right, bottom, left] = style.inset;
+        let (left, right) = (resolve(left, Some(width)), resolve(right, Some(width)).map(|value| -value));
+        let x = if around.spacing_rtl { right.or(left) } else { left.or(right) };
+        let height = definite.then_some(height);
+        let y = resolve(top, height).or_else(|| resolve(bottom, height).map(|value| -value));
+        [x.unwrap_or(0.0), y.unwrap_or(0.0)]
+    }
+
     fn frame(&mut self, node: usize, stretch: Stretch) -> Frame {
+        let mut frame = self.still(node, stretch);
+        self.movable(node, &mut frame);
+        frame
+    }
+
+    fn still(&mut self, node: usize, stretch: Stretch) -> Frame {
         if let Some(&PageBox { width, ascent, descent }) = self.page.get(&node) {
             let ink = Ink::Token { node, width, line: [ascent, descent], page: true };
             return Frame { width, ascent, descent, ink: Some([ascent, descent]), marks: vec![Mark { ink, x: 0.0, y: 0.0, color: 0 }], ..Frame::default() };

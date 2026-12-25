@@ -2856,7 +2856,7 @@ impl<'a> Engine<'a> {
                 _ => None,
             };
             if !own && drawing.is_none() { continue; }
-            let (mut hit, fixed) = match item {
+            let (hit, fixed) = match item {
                 PaintItem::Rect {node,x,y,width,height,..}
                 | PaintItem::RoundedRect {node,x,y,width,height,..}
                 | PaintItem::Background {node,x,y,width,height,..} => (
@@ -2943,19 +2943,27 @@ impl<'a> Engine<'a> {
                     self.layout.fixed_items[index],
                 ),
             };
-            if retain_raw {
-                self.layout.raw_hits.push(hit.clone());
-                self.layout.hit_clips.push(self.layout.item_clips[index]);
+            // Around a formula only its moved parts can be hit.
+            let around = drawing.and_then(|_| self.layout.formulas.get(&hit.node)).filter(|formula| formula.over != [0; 4]).map(|formula| {
+                let [above, right, below, left] = formula.over;
+                HitRegion { x: hit.x.saturating_sub(left), y: hit.y.saturating_sub(above), width: hit.width.saturating_add(left + right),
+                    height: hit.height.saturating_add(above + below), own: false, ..hit.clone() }
+            });
+            for mut hit in around.into_iter().chain([hit]) {
+                if retain_raw {
+                    self.layout.raw_hits.push(hit.clone());
+                    self.layout.hit_clips.push(self.layout.item_clips[index]);
+                }
+                if let Some(clip) = self.layout.item_clips[index] {
+                    let area = ClipRect::new(hit.x, hit.y, hit.width, hit.height).intersect(clip);
+                    hit.x = area.left;
+                    hit.y = area.top;
+                    hit.width = area.right - area.left;
+                    hit.height = area.bottom - area.top;
+                }
+                self.layout.hits.push(hit);
+                self.layout.fixed_hits.push(fixed);
             }
-            if let Some(clip) = self.layout.item_clips[index] {
-                let area = ClipRect::new(hit.x, hit.y, hit.width, hit.height).intersect(clip);
-                hit.x = area.left;
-                hit.y = area.top;
-                hit.width = area.right - area.left;
-                hit.height = area.bottom - area.top;
-            }
-            self.layout.hits.push(hit);
-            self.layout.fixed_hits.push(fixed);
         }
         self.layout.hit_chunks = self.layout.hits.chunks(HIT_CHUNK_SIZE)
             .zip(self.layout.fixed_hits.chunks(HIT_CHUNK_SIZE))

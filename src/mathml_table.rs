@@ -127,16 +127,21 @@ impl Formula<'_> {
                 let (width, height) = (width - 2.0 * gap[0], lines[row][0] + lines[row][1]);
                 let mut frame = self.decoration(style, [0.0; 4], width, 0.0, height);
                 frame.marks.insert(0, self.part(line, [0.0; 4], [0.0; 4], width, 0.0, height));
+                self.movable(line, &mut frame);
                 items.push((frame, gap[0], top + tops[row]));
             }
         }
-        for cell in cells {
+        for mut cell in cells {
+            // The cells of a moved row go with it.
+            let moved = [cell.node, Some(rows[cell.row]).filter(|&row| matches!(self.tag(row), "mtr" | "mlabeledtr"))];
+            for node in moved.into_iter().flatten() { self.movable(node, &mut cell.frame); }
             let (left, right) = (columns[cell.column], columns[cell.column + cell.columns] - gap[0]);
             let y = top + tops[cell.row] + lines[cell.row][0];
             if let Some(node) = cell.node {
                 let full = tops[cell.row + cell.rows] - tops[cell.row] - gap[1];
                 let mut frame = self.decoration(self.style(node), cell.border, right - left, 0.0, full);
                 frame.marks.insert(0, self.part(node, cell.border, cell.padding, right - left, 0.0, full));
+                for node in moved.into_iter().flatten() { self.movable(node, &mut frame); }
                 items.push((frame, left, top + tops[cell.row]));
             }
             let spare = (right - left - cell.frame.width - inner(&cell, 1) - inner(&cell, 3)).max(0.0);
