@@ -56,7 +56,7 @@ fn mathml_defaults_reset_text_and_keep_page_rules() {
     for hidden in ["<semantics><mi>x</mi><annotation id=t>x</annotation></semantics>", "<maction><mi>x</mi><mi id=t>y</mi></maction>"] {
         assert_eq!(of(&format!("<math>{hidden}</math>")).display, Display::None);
     }
-    assert_eq!(of("<math><mrow><mi id=t>x</mi></mrow></math>").display, Display::Inline);
+    assert_eq!(of("<math><mrow><mi id=t>x</mi></mrow></math>").display_alias, Some("block math"));
 }
 
 #[test]
@@ -93,4 +93,15 @@ fn mathml_script_sizes_come_from_the_math_font() {
     let styles = compute(&doc, &HashMap::new());
     let sizes: Vec<f32> = (0..doc.nodes.len()).filter(|&node| crate::mathml::element(&doc, node) == Some("mn")).map(|node| styles[node].font_size).collect();
     assert!((sizes[0] - first).abs() < 0.01 && (sizes[1] - 71.0).abs() < 0.01, "{sizes:?} {first}");
+}
+
+#[test]
+fn mathml_display_values_come_from_the_standard_and_from_rules() {
+    let doc = crate::html::parse("<!doctype html><style>#b{display:math block}#i{display:Inline  Math}#f{display:flex}#x{display:block inline math}</style>\
+        <math id=m><mrow id=r><mtable id=t><mtr id=l><mtd id=c><mi id=f>x</mi></mtd></mtr></mtable></mrow><mi id=x>x</mi><semantics><mi>x</mi><annotation id=a>x</annotation></semantics></math>\
+        <math id=d display=block></math><math id=b></math><math id=i display=block></math>");
+    let styles = compute(&doc, &HashMap::new());
+    let display = |id: &str| computed_style::style_display(&styles[(0..doc.nodes.len()).find(|&node| doc.attr(node, "id") == Some(id)).unwrap()]);
+    let found = ["m", "r", "t", "l", "c", "f", "x", "a", "d", "b", "i"].map(display);
+    assert_eq!(found, ["inline math", "block math", "inline-table", "table-row", "table-cell", "flex", "block math", "none", "block math", "block math", "inline math"]);
 }

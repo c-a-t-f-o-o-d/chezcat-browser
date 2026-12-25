@@ -36,10 +36,17 @@ pub(super) fn defaults(style: &mut Style, parent: &Style, doc: &Document, node: 
     owner: Option<(usize, &str)>, place: Place) {
     let Place { index, prescript } = place;
     let mut inherit_size = tag == "math";
+    (style.display, style.display_alias) = match tag {
+        "math" => (Display::Inline, Some("inline math")),
+        "mtable" => (Display::Table, Some("inline-table")),
+        "mtr" => (Display::TableRow, None),
+        "mtd" => (Display::TableCell, None),
+        _ => (Display::Block, Some("block math")),
+    };
     match tag {
         "math" => {
             let block = doc.attr(node, "display").is_some_and(|value| value.eq_ignore_ascii_case("block"));
-            if block { style.display = Display::Block; }
+            if block { (style.display, style.display_alias) = (Display::Block, Some("block math")); }
             style.math = MathStyle { depth: 0, compact: !block, cramped: false, auto: false };
             style.font_families = vec!["math".into()];
             style.font_weight = 400;
@@ -74,7 +81,7 @@ pub(super) fn defaults(style: &mut Style, parent: &Style, doc: &Document, node: 
     if let Some((parent_node, parent_tag)) = owner {
         let accent = |name| truth(doc, parent_node, name) == Some(true);
         match parent_tag {
-            "semantics" | "maction" if index > 0 => style.display = Display::None,
+            "semantics" | "maction" if index > 0 => (style.display, style.display_alias) = (Display::None, None),
             "mfrac" => {
                 if parent.math.compact { style.math.depth += 1; }
                 style.math.compact = true;

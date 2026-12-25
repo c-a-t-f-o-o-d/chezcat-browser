@@ -4711,7 +4711,9 @@ fn flex_shorthand(value: &str) -> Option<(f32, f32, Length)> {
     ))
 }
 
-fn display_value(value:&str)->Option<Display>{Some(match value{
+fn display_value(value:&str)->Option<Display>{
+    if let Some(alias)=typed_values::math_display(value){return Some(if alias=="block math"{Display::Block}else{Display::Inline});}
+    Some(match value{
     "none"=>Display::None,"block"|"list-item"|"table-caption"=>Display::Block,"inline"=>Display::Inline,"inline-block"=>Display::InlineBlock,"inline-flex"=>Display::InlineFlex,"flex"=>Display::Flex,"grid"=>Display::Grid,"table"=>Display::Table,"table-row-group"|"table-header-group"|"table-footer-group"=>Display::TableRowGroup,"table-row"=>Display::TableRow,"table-cell"=>Display::TableCell,_=>return None,
 })}
 fn list_style_type_value(value: &str) -> Option<ListStyle> {
