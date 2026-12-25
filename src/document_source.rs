@@ -6,6 +6,8 @@ use super::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum DocumentKind {
     Html,
+    /// XHTML, SVG and every other type in the XML syntax.
+    Xml,
     Text,
     Image,
     /// Local files with a built-in viewer.
@@ -125,9 +127,10 @@ fn receive_response(
         events.push("Content-Security-Policy-Report-Only is present; it does not block scripts. Report-only violation evaluation and reporting are not implemented.".to_owned());
     }
     let mime = media_type(&content_type);
-    let image = mime.starts_with("image/");
-    if !mime.is_empty() && mime != "text/html" && mime != "text/plain" && !image {
-        return Err(format!("This build cannot display document type {mime}. HTML, plain text and supported image formats can be opened."));
+    let xml = xml_type(&mime);
+    let image = !xml && mime.starts_with("image/");
+    if !mime.is_empty() && mime != "text/html" && mime != "text/plain" && !image && !xml {
+        return Err(format!("This build cannot display document type {mime}. HTML, XML, plain text and supported image formats can be opened."));
     }
     // A headerless navigation may use the legacy HTML fallback only if
     // its response has not opted out of scriptable MIME sniffing.
@@ -136,7 +139,9 @@ fn receive_response(
         .flat_map(|(_, value)| http::comma_separated_field_members(value))
         .next()
         .is_some_and(|value| value.trim_matches([' ', '\t']).eq_ignore_ascii_case("nosniff"));
-    let kind = if image {
+    let kind = if xml {
+        DocumentKind::Xml
+    } else if image {
         DocumentKind::Image
     } else if mime == "text/plain" || (mime.is_empty() && nosniff) {
         DocumentKind::Text
@@ -189,6 +194,11 @@ fn receive_response(
     })))
 }
 
+/// https://mimesniff.spec.whatwg.org/#xml-mime-type
+fn xml_type(mime: &str) -> bool {
+    matches!(mime, "text/xml" | "application/xml") || mime.split_once('/').is_some_and(|(_, subtype)| subtype.ends_with("+xml"))
+}
+
 /// A local file, or the start page when the location names no file.
 fn read_file(location: Location, options: &LoadOptions, cancel: &AtomicBool, events: Vec<String>) -> Result<ReceivedDocument, String> {
     let (kind, document_type) = location.path.as_deref().map_or((DocumentKind::Html, "text/html"), file_kind);
@@ -202,7 +212,7 @@ fn read_file(location: Location, options: &LoadOptions, cancel: &AtomicBool, eve
             DocumentKind::Audio => read_local_media_location(&location, audio, cancel)?,
             DocumentKind::AudioAndVideo => read_local_media_location(&location, media.min(audio), cancel)?,
             DocumentKind::Image => navigation::read_limited_location(&location, image::MAX_INPUT_BYTES)?,
-            DocumentKind::Html | DocumentKind::Text => navigation::read_limited_location(&location, text_limit)?,
+            DocumentKind::Html | DocumentKind::Xml | DocumentKind::Text => navigation::read_limited_location(&location, text_limit)?,
         }
     };
     Ok(ReceivedDocument {
@@ -233,6 +243,9 @@ fn file_kind(path: &std::path::Path) -> (DocumentKind, &'static str) {
         "wav" => (DocumentKind::Audio, "audio/wav"),
         "mkv" => (DocumentKind::AudioAndVideo, "video/x-matroska"),
         "txt" => (DocumentKind::Text, "text/plain"),
+        "xhtml" | "xht" => (DocumentKind::Xml, "application/xhtml+xml"),
+        "svg" => (DocumentKind::Xml, "image/svg+xml"),
+        "xml" => (DocumentKind::Xml, "text/xml"),
         _ => image_file_type(path).map_or((DocumentKind::Html, "text/html"), |mime| (DocumentKind::Image, mime)),
     }
 }
@@ -247,7 +260,6 @@ fn image_file_type(path: &std::path::Path) -> Option<&'static str> {
             "gif" => "image/gif",
             "bmp" | "dib" => "image/bmp",
             "ico" | "cur" => "image/vnd.microsoft.icon",
-            "svg" => "image/svg+xml",
             "ppm" => "image/x-portable-pixmap",
             "pbm" => "image/x-portable-bitmap",
             "pgm" => "image/x-portable-graymap",

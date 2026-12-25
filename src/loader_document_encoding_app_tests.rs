@@ -406,7 +406,7 @@ fn document_encoding_app_plain_text_and_refused_documents_never_activate_markup(
     let xml = "<?xml version='1.0'?><html xmlns='http://www.w3.org/1999/xhtml'><script src='/blocked.js'/><img src='/blocked.png'/></html>";
     let site = Site::new(vec![
         Response { path: "/plain", content_type: "text/plain; charset=windows-1251", headers: "", body },
-        Response { path: "/xml", content_type: "application/xhtml+xml; charset=utf-16le", headers: "", body: utf16(xml, true) },
+        Response { path: "/other", content_type: "application/x-other; charset=utf-16le", headers: "", body: utf16(xml, true) },
         Response { path: "/recovered", content_type: "text/plain", headers: "", body: fallback },
     ]);
     let mut app = open(&site, "/plain");
@@ -418,11 +418,11 @@ fn document_encoding_app_plain_text_and_refused_documents_never_activate_markup(
     assert!(!app.document.nodes.iter().any(|node| matches!(&node.kind, NodeKind::Element { tag, .. } if matches!(tag.as_str(), "meta" | "script" | "img"))));
     assert!(!app.draw().pixels.is_empty());
 
-    app.open_address(&site.url("/xml"));
+    app.open_address(&site.url("/other"));
     wait(&mut app);
-    assert!(app.failed, "XML loading remains an explicit unsupported entry path");
-    assert!(app.status.contains("cannot display document type application/xhtml+xml"), "{}", app.activity_report());
-    assert_eq!(app.document_source(), expected, "Rejected XML retained the committed document");
+    assert!(app.failed, "Other types cannot be shown");
+    assert!(app.status.contains("cannot display document type application/x-other"), "{}", app.activity_report());
+    assert_eq!(app.document_source(), expected, "The refused type retained the committed document");
     assert_eq!(app.document.title, "Plain text");
     assert_eq!(native_text(&app, pre), expected);
 
@@ -432,5 +432,51 @@ fn document_encoding_app_plain_text_and_refused_documents_never_activate_markup(
     assert_eq!(app.document_source(), fallback_expected, "Plain text did not sniff its literal meta element");
     assert_eq!(app.document.encoding.document_name(), "windows-1252");
     assert_eq!(app.document.title, "Plain text");
-    assert_eq!(site.requests(), ["/plain", "/xml", "/recovered"]);
+    assert_eq!(site.requests(), ["/plain", "/other", "/recovered"]);
+}
+
+#[test]
+fn document_encoding_app_drawing_scripts_from_other_files_run_in_html_pages() {
+    let body = b"<!DOCTYPE html><html><body><svg><script xlink:href='/page.js'></script></svg><p>after</p></body></html>";
+    let site = Site::new(vec![
+        Response { path: "/inline", content_type: "text/html; charset=utf-8", headers: "", body: body.to_vec() },
+        Response { path: "/policy", content_type: "text/html; charset=utf-8", headers: "Content-Security-Policy: script-src 'none'\r\n", body: body.to_vec() },
+        Response { path: "/wrong", content_type: "text/html; charset=utf-8", headers: "", body: replace_bytes(body, b"page.js", b"text.js") },
+        Response { path: "/page.js", content_type: "text/javascript; charset=utf-8", headers: "", body: b"document.documentElement.setAttribute('data-ran',document.querySelector('p')===null)".to_vec() },
+        Response { path: "/text.js", content_type: "text/plain; charset=utf-8", headers: "", body: b"document.documentElement.setAttribute('data-ran','wrong')".to_vec() },
+    ]);
+    for (path, ran) in [("/inline", Some("true")), ("/policy", None), ("/wrong", None)] {
+        let app = open(&site, path);
+        let root = (0..app.document.nodes.len()).find(|&node| matches!(&app.document.nodes[node].kind, NodeKind::Element { tag, .. } if tag == "html")).unwrap();
+        assert_eq!(app.document.attr(root, "data-ran"), ran, "{path} {}", app.activity_report());
+    }
+    assert_eq!(site.requests(), ["/inline", "/page.js", "/policy", "/wrong", "/text.js"]);
+}
+
+#[test]
+fn document_encoding_app_xhtml_response_opens_with_its_encoding_and_resources() {
+    let page = |charset: &str| format!("<?xml version='1.0' encoding='{charset}'?><!DOCTYPE html PUBLIC '-//W3C//DTD XHTML 1.0 Strict//EN' '/xhtml1-strict.dtd'><html xmlns='http://www.w3.org/1999/xhtml'><head><title>_&nbsp;_</title><link rel='stylesheet' href='/page.css'/><script src='/page.js'/></head><body><p>after</p></body></html>");
+    let cyrillic = replace_bytes(page("windows-1251").as_bytes(), b"_&nbsp;_", b"\xcf&nbsp;\xf0");
+    let site = Site::new(vec![
+        Response { path: "/header", content_type: "application/xhtml+xml; charset=utf-16le", headers: "", body: utf16(&page("utf-8").replace("_&nbsp;_", "\u{41f}&nbsp;\u{440}"), true) },
+        Response { path: "/declared", content_type: "application/xhtml+xml", headers: "", body: cyrillic },
+        Response { path: "/policy", content_type: "text/xml", headers: "Content-Security-Policy: script-src 'none'\r\n", body: page("utf-8").into_bytes() },
+        Response { path: "/wrong", content_type: "image/svg+xml", headers: "", body: b"<svg xmlns='http://www.w3.org/2000/svg'><script href='/page.js'/><g></svg>".to_vec() },
+        Response { path: "/drawing", content_type: "image/svg+xml", headers: "", body: b"<svg xmlns='http://www.w3.org/2000/svg' id='r'><script>document.addEventListener('error',function(e){document.getElementById('r').setAttribute('data-failed',e.target.id)},true)</script><script id='gone' href='/gone.js'/></svg>".to_vec() },
+        Response { path: "/page.css", content_type: "text/css", headers: "", body: b"p{color:#ff0000}".to_vec() },
+        Response { path: "/page.js", content_type: "text/javascript; charset=utf-8", headers: "", body: b"document.documentElement.setAttribute('data-ran',document.body===null)".to_vec() },
+    ]);
+    for (path, encoding, title, ran) in [("/header", "UTF-16LE", "\u{41f}\u{a0}\u{440}", Some("true")), ("/declared", "windows-1251", "\u{41f}\u{a0}\u{440}", Some("true")), ("/policy", "UTF-8", "_\u{a0}_", None)] {
+        let app = open(&site, path);
+        assert_eq!((app.document.encoding.document_name(), app.document.title.as_str()), (encoding, title), "{path}");
+        let root = app.document.nodes[0].children[1];
+        assert_eq!(app.document.attr(root, "data-ran"), ran, "{path} {}", app.activity_report());
+    }
+    let app = open(&site, "/drawing");
+    assert_eq!(app.document.attr(app.document.nodes[0].children[0], "data-failed"), Some("gone"), "{}", app.activity_report());
+    let app = open(&site, "/wrong");
+    assert!(app.activity_report().contains("XML error on line 1 at column "), "{}", app.activity_report());
+    // The address of the document type is never asked for, and the script of
+    // the wrong document neither.
+    assert_eq!(site.requests(), ["/header", "/page.css", "/page.js", "/declared", "/page.css", "/page.js", "/policy", "/page.css", "/drawing", "/gone.js", "/wrong"]);
 }

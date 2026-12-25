@@ -371,6 +371,20 @@ impl Engine<'_> {
                     content_height + 12,
                 )
             });
+        // A drawing that is the page itself fills the window unless it says how
+        // large it is. https://www.w3.org/TR/SVG2/geometry.html#Sizing
+        let page = self.parents[node] == Some(0) && self.inline_svg(node);
+        let share = |style_length: Length, name: &str, natural: i32, whole: i32| page.then(|| {
+            if style_length.has_percentage() { return self.length(style_length, whole, style).unwrap_or(whole); }
+            match self.doc.attr(node, name).map(str::trim) {
+                Some(value) if value.ends_with('%') => value[..value.len() - 1].parse::<f32>().ok().filter(|part| part.is_finite() && *part >= 0.0)
+                    .map_or(whole, |part| (whole as f32 * part / 100.0).round().clamp(0.0, MAX_WIDTH as f32) as i32),
+                Some(value) if value.starts_with(|ch: char| ch.is_ascii_digit() || matches!(ch, '.' | '+')) => natural,
+                _ => whole,
+            }
+        });
+        let explicit_width = explicit_width.or_else(|| share(style.width, "width", natural_width, available));
+        let explicit_height = explicit_height.or_else(|| share(style.height, "height", natural_height, self.viewport.height));
         // Decoded HTML images, video frames and image buttons share natural
         // dimensions and used-size constraints. Canvas, SVG and undecoded
         // placeholder/default dimensions retain their separate paths.

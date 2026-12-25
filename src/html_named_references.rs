@@ -42,6 +42,12 @@ fn reference_input(input:ReferenceInput<'_>,attribute:bool,check:Cancel<'_>)->Re
     Ok(Some((Replacement::Numeric(numeric_character(number)),position)))
 }
 
+/// The names of all references with their text, without the final semicolon.
+/// Some also have a form that HTML allows without one, which is left out.
+pub(super) fn names()->impl Iterator<Item=(&'static str,&'static str)>{
+    data::ENTITIES.iter().filter_map(|&(name,text)|Some((name.strip_suffix(';')?,text)))
+}
+
 /// The longest name at the start of `input`, its replacement, its length and
 /// whether it ends with a semicolon.
 pub(super) fn longest(input:&[u8])->Option<(&'static str,usize,bool)>{longest_input(ReferenceInput::Bytes(input))}

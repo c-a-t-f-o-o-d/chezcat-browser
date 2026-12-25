@@ -39,6 +39,12 @@ pub(crate) struct Problem {
     pub(crate) column: usize,
 }
 
+impl std::fmt::Display for Problem {
+    fn fmt(&self, text: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(text, "XML error on line {} at column {}: {}", self.line, self.column, self.message)
+    }
+}
+
 type Outcome<T> = Result<T, Failure>;
 
 impl From<String> for Failure {
@@ -264,25 +270,61 @@ struct Parser<'a> {
     text: String,
     root: bool,
     declarations: dtd::Declarations,
+    /// Write down the changes after the first script, for a page.
+    scripts: bool,
+}
+
+/// Parse the document of a page. An input that is not well-formed gives the
+/// document that shows the error, and the error. `broken` tells where the
+/// decoder found one, and what it is.
+pub(crate) fn parse_page(input: &str, broken: Option<(usize, String)>, scripting: bool, check: &dyn Fn() -> Result<(), String>) -> Result<(Document, Option<Problem>), String> {
+    let mut work = 0usize;
+    let mut charge = |units: usize| {
+        work = work.checked_add(units).filter(|&work| work <= crate::javascript::limits::BROWSER.host_work)
+            .ok_or("XML document work limit reached.")?;
+        check()
+    };
+    let (mut document, problem) = match read(input, broken, MAX_LOADED_DOCUMENT_NODES, scripting, &mut charge) {
+        Ok(document) => (document, None),
+        Err(Failure::Malformed(problem)) => (error_document(&problem)?, Some(problem)),
+        Err(Failure::Stopped(message)) => return Err(message),
+    };
+    document.scripting_enabled = scripting;
+    if scripting {
+        // Only the HTML syntax leaves out the content of this element.
+        let kept = document.nodes.iter().enumerate().filter(|(_, node)| html_name(node) == "noscript").map(|(node, _)| node).collect::<Vec<_>>();
+        document.ordinary_templates.extend(kept);
+    }
+    tree_builder::close_details_groups(&mut document, scripting, check)?;
+    if let Some(node) = document.title_element(&mut |_| Ok(()))? { document.title = tree_builder::title_text(&document, node); }
+    Ok((document, problem))
 }
 
 /// Parse a complete document. `limit` is the largest number of nodes with the
 /// document itself, and `charge` counts work and copied bytes.
 pub(crate) fn parse(input: &str, limit: usize, charge: &mut dyn FnMut(usize) -> Result<(), String>) -> Outcome<Document> {
+    read(input, None, limit, false, charge)
+}
+
+fn read(input: &str, broken: Option<(usize, String)>, limit: usize, scripts: bool, charge: &mut dyn FnMut(usize) -> Result<(), String>) -> Outcome<Document> {
+    let (valid, reason) = broken.map_or((input.len(), None), |(length, reason)| (length, Some(reason)));
+    let input = &input[..valid];
     // This mark belongs to the encoding, not to the document.
     let input = input.strip_prefix('\u{FEFF}').unwrap_or(input);
     let end = input.char_indices().find(|&(_, ch)| !legal(ch)).map(|(at, _)| at);
+    let reason = if end.is_some() { Some("The input contains a character that is not allowed.".to_owned()) } else { reason };
     let input = &input[..end.unwrap_or(input.len())];
     charge(input.len())?;
     let text: Rc<str> = if input.contains('\r') { input.replace("\r\n", "\n").replace('\r', "\n").into() } else { input.into() };
     let mut parser = Parser::new(text, limit, charge)?;
+    parser.scripts = scripts;
     let failure = match parser.run() {
-        Ok(()) if end.is_none() => return Ok(parser.document),
+        Ok(()) if reason.is_none() => return Ok(parser.document),
         Ok(()) => malformed(ENDED),
         Err(failure) => failure,
     };
     let Failure::Malformed(Problem { mut message, .. }) = failure else { return Err(failure) };
-    if end.is_some() && message == ENDED { message = "The input contains a character that is not allowed.".into(); }
+    if message == ENDED { message = reason.unwrap_or(message); }
     let scanner = &parser.inputs[0].scanner;
     let read = &scanner.text[..scanner.at];
     let line = read.rsplit('\n').next().unwrap_or(read);
@@ -294,7 +336,7 @@ pub(crate) fn parse(input: &str, limit: usize, charge: &mut dyn FnMut(usize) -> 
 pub(crate) fn error_document(problem: &Problem) -> Result<Document, String> {
     let mut free = |_| Ok(());
     let mut parser = match Parser::new("".into(), 3, &mut free) { Ok(parser) => parser, Err(failure) => return Err(failure.text()) };
-    let text = format!("XML error on line {} at column {}: {}", problem.line, problem.column, problem.message);
+    let text = problem.to_string();
     let made = parser.element("parsererror", Some(ERROR_NAMESPACE), Vec::new())
         .and_then(|node| parser.add(NodeKind::Text(text.into()), Namespace::None, node));
     match made { Ok(_) => Ok(parser.document), Err(failure) => Err(failure.text()) }
@@ -312,6 +354,7 @@ impl<'a> Parser<'a> {
         Ok(Self {
             document, limit, charge, inputs: vec![Input { scanner: Scanner::new(text), open: 0 }], open: Vec::new(),
             bindings: Vec::new(), text: String::new(), root: false, declarations: Default::default(),
+            scripts: false,
         })
     }
 
@@ -411,7 +454,7 @@ impl<'a> Parser<'a> {
         match entity {
             Err(ch) => { scanner.at += length + 1; append(&mut self.text, ch.encode_utf8(&mut [0; 4])) }
             // What an entity outside of the document contains stays unknown.
-            Ok(dtd::Entity::External | dtd::Entity::Unknown) => { scanner.at += length + 1; Ok(()) }
+            Ok(dtd::Entity::External | dtd::Entity::Names | dtd::Entity::Unknown) => { scanner.at += length + 1; Ok(()) }
             Ok(dtd::Entity::Unparsed) => bad("A reference names an entity that is not XML."),
             Ok(dtd::Entity::Internal(text)) => { scanner.at += length + 1; self.include(text) }
         }
@@ -477,8 +520,17 @@ impl<'a> Parser<'a> {
         let nodes = &mut self.document.nodes;
         if nodes.len() >= self.limit { return Err(Failure::Stopped(format!("XML document node limit reached ({} nodes).", self.limit))); }
         let node = nodes.create(kind, namespace)?;
-        nodes.insert(node, parent, None, self.charge)?;
+        let moved = nodes.insert(node, parent, None, self.charge)?;
+        if let Some(log) = &mut nodes.log { log.moved(moved)?; }
         Ok(node)
+    }
+
+    /// The parser has all children of an element. If it is a script, the
+    /// script runs with the document as it is now.
+    fn finish(&mut self, node: usize) -> Outcome<()> {
+        let nodes = &mut self.document.nodes;
+        if self.scripts && resource_name(&nodes[node]) == "script" { nodes.log.get_or_insert_default().script(node)?; }
+        Ok(())
     }
 
     fn element(&mut self, name: &str, namespace: Option<&str>, attrs: Vec<Attribute>) -> Outcome<usize> {
@@ -499,8 +551,9 @@ impl<'a> Parser<'a> {
         input.scanner.space();
         input.scanner.expect(">")?;
         self.flush()?;
-        if let Some(open) = self.open.pop() { self.bindings.truncate(open.bindings); }
-        Ok(())
+        let Some(open) = self.open.pop() else { return Ok(()) };
+        self.bindings.truncate(open.bindings);
+        self.finish(open.node)
     }
 
     fn start_tag(&mut self) -> Outcome<()> {
@@ -580,7 +633,7 @@ impl<'a> Parser<'a> {
         if self.open.len() + 1 >= MAX_DEPTH { return Err(Failure::Stopped(format!("XML document nesting limit reached ({MAX_DEPTH} open nodes)."))); }
         let node = self.element(&name, namespace.as_deref(), attrs)?;
         self.root = true;
-        if empty { self.bindings.truncate(bindings); Ok(()) } else { push(&mut self.open, Open { node, name, bindings }) }
+        if empty { self.bindings.truncate(bindings); self.finish(node) } else { push(&mut self.open, Open { node, name, bindings }) }
     }
 
     /// The namespace of a prefix, or the default one without a prefix.
@@ -602,13 +655,17 @@ impl<'a> Parser<'a> {
         let external = if scanner.space() { scanner.external()? } else { None };
         scanner.space();
         self.declarations.present = true;
-        self.declarations.external = external.is_some();
+        let names = external.as_ref().is_some_and(|(public, _)| dtd::has_names(public));
+        // What these document types declare is known.
+        self.declarations.external = external.is_some() && !names;
         let (public_id, system_id) = external.unwrap_or_default();
         self.leaf(NodeKind::DocumentType(DocumentTypeData { name: name.into(), public_id: public_id.into(), system_id: system_id.into() }))?;
         if self.scanner().eat("[") {
             self.subset()?;
             self.scanner().space();
         }
+        // The declarations of the document itself come first.
+        if names { self.declare_names()?; }
         self.scanner().expect(">")
     }
 }

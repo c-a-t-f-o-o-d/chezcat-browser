@@ -196,10 +196,7 @@ impl Tree {
 
     /// Close every details element after the first open one of its named group.
     pub(super) fn close_details_groups(&mut self, scripting: bool, check: &dyn Fn() -> Result<(), String>) -> Result<(), String> {
-        let closed = self.document.initially_closed_details(scripting, check)?;
-        for &node in &closed { self.document.nodes.remove_attribute(node, "open"); }
-        if scripting { self.document.initial_details_closed = closed; }
-        Ok(())
+        close_details_groups(&mut self.document, scripting, check)
     }
 
     /// Check the real depth after content moved and remove unlinked nodes.
@@ -226,6 +223,13 @@ impl Tree {
         nodes.cut = cut;
         Ok(fits)
     }
+}
+
+pub(in crate::html) fn close_details_groups(document: &mut Document, scripting: bool, check: &dyn Fn() -> Result<(), String>) -> Result<(), String> {
+    let closed = document.initially_closed_details(scripting, check)?;
+    for &node in &closed { document.nodes.remove_attribute(node, "open"); }
+    if scripting { document.initial_details_closed = closed; }
+    Ok(())
 }
 
 /// The result of parsing characters for a context that holds only text.

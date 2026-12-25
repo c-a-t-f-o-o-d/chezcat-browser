@@ -1,14 +1,28 @@
-//! Original allocation-free XML encoding declaration selection for XHR text.
+//! Original allocation-free selection of the encoding that XML bytes declare,
+//! for documents and for the text of XHR responses.
 //! This selects a shared codec; it neither parses XML nor loads entities.
 use crate::text_codec::Encoding;
 
 fn space(byte: u8) -> bool { matches!(byte, b' ' | b'\t' | b'\r' | b'\n') }
 
 pub(super) fn determine(bytes: &[u8]) -> Option<&'static str> {
-    if let Some(encoding) = Encoding::bom(bytes) { return Some(encoding.name()); }
-    // XML's initial code-unit signatures can identify UTF-16 without a BOM.
-    if bytes.starts_with(&[0, b'<', 0, b'?']) { return Some("utf-16be"); }
-    if bytes.starts_with(&[b'<', 0, b'?', 0]) { return Some("utf-16le"); }
+    Encoding::bom(bytes).or_else(|| signature(bytes)).or_else(|| declared(bytes).and_then(named)).map(Encoding::name)
+}
+
+/// XML's initial code-unit signatures can identify UTF-16 without a BOM.
+pub(crate) fn signature(bytes: &[u8]) -> Option<Encoding> {
+    if bytes.starts_with(&[0, b'<', 0, b'?']) { return Some(Encoding::UTF16BE); }
+    bytes.starts_with(&[b'<', 0, b'?', 0]).then_some(Encoding::UTF16LE)
+}
+
+/// The encoding with this name in a declaration. Its bytes were readable as
+/// ASCII, so a document that names UTF-16 is in truth in UTF-8.
+pub(crate) fn named(label: &str) -> Option<Encoding> {
+    Encoding::label(label).map(|encoding| if matches!(encoding, Encoding::UTF16BE | Encoding::UTF16LE) { Encoding::UTF8 } else { encoding })
+}
+
+/// The name of an encoding in the declaration at the start of the document.
+pub(crate) fn declared(bytes: &[u8]) -> Option<&str> {
     if !bytes.starts_with(b"<?xml") || !bytes.get(5).is_some_and(|byte| space(*byte)) {
         return None;
     }
@@ -47,7 +61,7 @@ pub(super) fn determine(bytes: &[u8]) -> Option<&'static str> {
                     || !value.iter().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')) {
                     return None;
                 }
-                return std::str::from_utf8(value).ok().and_then(Encoding::label).map(Encoding::name);
+                return std::str::from_utf8(value).ok();
             }
             _ => return None,
         }

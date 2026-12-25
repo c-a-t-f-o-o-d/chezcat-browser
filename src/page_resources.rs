@@ -155,15 +155,7 @@ pub(super) fn load_critical_resources(
         };
         let resource = if kind == "CSS" { ResourceKind::Stylesheet } else { ResourceKind::Script };
         let foreign_script = item.namespace == html::Namespace::Svg;
-        if foreign_script && ["href", "xlink:href"].iter().any(|name| svg_script_reference(item, name)) {
-            stats.record("SCRIPT", &format!("SVG node {node}"), false,
-                Err("External SVG scripts are not supported.".into()), &mut loaded.events);
-            continue;
-        }
-        // SRC has no meaning on an SVG script element.
-        let reference = if foreign_script { None } else { loaded
-            .document
-            .attr(node, if kind == "CSS" { "href" } else { "src" }) };
+        let reference = if kind == "CSS" { loaded.document.attr(node, "href") } else { script_address(&loaded.document, node) };
         if reference.is_none() && (kind == "CSS" || !has_script_text(&loaded.document, node)) {
             continue;
         }
@@ -178,7 +170,8 @@ pub(super) fn load_critical_resources(
             continue;
         }
         let module = kind == "SCRIPT" && script_kind(&loaded.document, node) == ScriptKind::Module;
-        let parser_async = kind == "SCRIPT" && !module && reference.is_some() && loaded.document.attr(node, "async").is_some();
+        // The scripts of a drawing run in order, whatever this attribute says.
+        let parser_async = kind == "SCRIPT" && !module && !foreign_script && reference.is_some() && loaded.document.attr(node, "async").is_some();
         let allow_async = allow_parser_async && item.namespace == html::Namespace::Html && loaded.location.url.is_some();
         let label: String = if kind == "SCRIPT" && reference.is_none() {
             format!("inline node {node}")
@@ -291,7 +284,6 @@ pub(super) fn load_critical_resources(
                 }
             }
             let network_classic = kind == "SCRIPT"
-                && item.namespace == html::Namespace::Html
                 && loaded.location.url.is_some()
                 && resolved.url.is_some();
             let mut record_policy_refusal = |_: &String| {
@@ -566,14 +558,12 @@ pub(super) fn load_critical_resources(
                 before_source: loaded.scripts.len(),
             });
         }
-        if loaded.document.nodes[node].namespace == html::Namespace::Html {
-            if let (Some(delivery), Err(reason)) = (parser_script_failure, &mut result) {
-                check_cancel(cancel)?;
-                let failure = html::ParserScriptFailure { node, delivery, meta_referrer_policy };
-                if let Err(error) = retain_parser_script_failure(loaded, failure, script_payload, capacity.script_storage_bytes) {
-                    reason.push(' ');
-                    reason.push_str(&error);
-                }
+        if let (Some(delivery), Err(reason)) = (parser_script_failure, &mut result) {
+            check_cancel(cancel)?;
+            let failure = html::ParserScriptFailure { node, delivery, meta_referrer_policy };
+            if let Err(error) = retain_parser_script_failure(loaded, failure, script_payload, capacity.script_storage_bytes) {
+                reason.push(' ');
+                reason.push_str(&error);
             }
         }
         if !trace_attempted && !was_reused {

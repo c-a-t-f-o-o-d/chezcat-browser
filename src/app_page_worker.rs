@@ -1368,3 +1368,7 @@ mod tests;
 #[cfg(test)]
 #[path = "page_messages_tests.rs"]
 mod message_tests;
+
+#[cfg(test)]
+#[path = "app_xml_page_tests.rs"]
+mod xml_page_tests;

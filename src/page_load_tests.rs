@@ -2,6 +2,9 @@ use super::super::document_source::{receive, Received};
 use super::*;
 use std::path::PathBuf;
 
+#[path = "page_load_xml_tests.rs"]
+mod xml_pages;
+
 struct Files(PathBuf);
 impl Files {
     fn new(name: &str) -> Self {

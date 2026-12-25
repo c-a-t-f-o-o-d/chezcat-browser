@@ -226,8 +226,7 @@ impl Engine<'_> {
         let vertical = border[0] + padding[0] + padding[2] + border[2];
         // The actual HTML document element uses the initial containing block.
         // An auto-height root still leaves its descendants' basis unresolved.
-        let reference = if self.doc.kind == crate::html::DocumentKind::Html
-            && self.parents[index] == Some(0)
+        let reference = if self.parents[index] == Some(0)
             && self.doc.nodes[index].namespace == crate::html::Namespace::Html
             && matches!(&self.doc.nodes[index].kind, NodeKind::Element { tag, .. } if tag == "html")
             && matches!(&self.doc.nodes[0].kind, NodeKind::Element { tag, .. } if tag == "#document")

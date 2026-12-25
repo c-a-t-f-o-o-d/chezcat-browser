@@ -2541,7 +2541,9 @@ fn build_snapshot(app: &App) -> Snapshot {
             let count = 1 + inspector.scripts.len() + app.styles.len();
             let index = inspector.source_index.min(count - 1);
             let (label, source) = if index == 0 {
-                let kind = if app.document.content_type.starts_with("image/") {
+                let kind = if app.document.kind == html::DocumentKind::Xml {
+                    "Document XML"
+                } else if app.document.content_type.starts_with("image/") {
                     "Generated image viewer"
                 } else if app.document.content_type == "text/plain" {
                     "Original document text"

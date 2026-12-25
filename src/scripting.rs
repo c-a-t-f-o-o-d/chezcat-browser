@@ -2000,33 +2000,31 @@ impl Page {
         }
         // Classify before installing handlers so a listener refusal does not
         // leave later parser nodes with different preparation behavior.
-        if doc.kind == crate::html::DocumentKind::Html {
-            let mut next = Some(0);
-            while let Some(node) = next {
-                next = doc.next_active(node);
-                if let Err(error) = self.state.work(1) {
-                    self.state.error("Parser script preparation scan", &error);
-                    break;
-                }
-                if !doc.nodes.connected(node) || !html_script_element(doc, node) {
-                    continue;
-                }
-                if doc.nodes.cut_script() == Some(node) {
-                    Bridge { doc, forms, state: &mut self.state }.never_start(node);
-                    continue;
-                }
-                let type_work = doc.attr(node, "type").map_or(0, str::len);
-                if let Err(error) = self.state.work(type_work.saturating_add(doc.nodes[node].children.len())) {
-                    self.state.error("Parser script preparation scan", &error);
-                    break;
-                }
-                // These initial preparation outcomes precede the already-started
-                // latch. Only a later qualifying mutation can prepare them.
-                if parser_script_can_retry(doc, node) {
-                    self.state.dom.retriable_parser_scripts.insert(node);
-                    if doc.attr(node, "async").is_none() {
-                        self.state.dom.force_async.insert(node);
-                    }
+        let mut next = Some(0);
+        while let Some(node) = next {
+            next = doc.next_active(node);
+            if let Err(error) = self.state.work(1) {
+                self.state.error("Parser script preparation scan", &error);
+                break;
+            }
+            if !doc.nodes.connected(node) || !html_script_element(doc, node) {
+                continue;
+            }
+            if doc.nodes.cut_script() == Some(node) {
+                Bridge { doc, forms, state: &mut self.state }.never_start(node);
+                continue;
+            }
+            let type_work = doc.attr(node, "type").map_or(0, str::len);
+            if let Err(error) = self.state.work(type_work.saturating_add(doc.nodes[node].children.len())) {
+                self.state.error("Parser script preparation scan", &error);
+                break;
+            }
+            // These initial preparation outcomes precede the already-started
+            // latch. Only a later qualifying mutation can prepare them.
+            if parser_script_can_retry(doc, node) {
+                self.state.dom.retriable_parser_scripts.insert(node);
+                if doc.attr(node, "async").is_none() {
+                    self.state.dom.force_async.insert(node);
                 }
             }
         }
@@ -2508,8 +2506,9 @@ impl Page {
                 }
                 if let Some(source) = sources.get(index).filter(|source| (source.label.module || deferred(source.node)) == after_parse) {
                     let node = source.node;
-                    let notify_load = doc.nodes.get(node).is_some_and(|node| node.namespace == crate::html::Namespace::Html)
-                        && tag(doc, node) == "script" && doc.attr(node, "src").is_some();
+                    let notify_load = tag(doc, node) == "script"
+                        && matches!(doc.nodes[node].namespace, crate::html::Namespace::Html | crate::html::Namespace::Svg)
+                        && crate::loader::script_address(doc, node).is_some();
                     if source.label.module {
                         self.state.work(source.label.as_str().len())?;
                         self.state.copies(std::mem::size_of::<(&str, bool)>())?;
@@ -3870,7 +3869,7 @@ impl Bridge<'_> {
     }
 
     fn set_text_content(&mut self, node: usize, text: DomString) -> Result<(), String> {
-        if !self.title_receiver(node_handle(node)) {return self.replace_main_text_content(node,text);}
+        if tag(self.doc,node)!="title" {return self.replace_main_text_content(node,text);}
         self.state.rebuild(self.doc)?;
         if self.state.title_element(self.doc)?!=Some(node) {return self.replace_main_text_content(node,text);}
         let display=self.normalized_title(&text)?.into_parts().0;
@@ -10168,10 +10167,14 @@ impl Host for Bridge<'_> {
             }
             self.state.rebuild(self.doc)?;
             if let Some(node)=self.state.title_element(self.doc)? {return self.set_title_text(node_handle(node),&value);}
-            if let Some(head)=self.doc.head().filter(|_|self.doc.kind==crate::html::DocumentKind::Html) {
-                let title=self.append_title_element(head)?;
+            let drawing=self.doc.drawing();
+            if let Some(parent)=drawing.or_else(||self.doc.head()) {
+                let namespace=if drawing.is_some(){crate::html::Namespace::Svg}else{crate::html::Namespace::Html};
+                let title=self.add_title_element(parent,namespace)?;
                 return self.set_title_text(title,&value);
             }
+            // Without a place for a title nothing happens.
+            if self.doc.kind==crate::html::DocumentKind::Xml {return Ok(());}
             let value = self.text(&value)?;
             self.state
                 .replace_storage(self.doc.title.capacity(), value.capacity(), value.len())?;

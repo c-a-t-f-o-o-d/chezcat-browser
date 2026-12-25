@@ -42,6 +42,10 @@ impl Bridge<'_>{
         let namespace=if matches!(namespace,Value::Null|Value::Undefined){None}else{Some(self.dom_text(namespace)?)};
         let(tag,expanded_name,class)=element_names::prepare_dom(namespace,qualified)?;
         if owner==DOCUMENT&&class==Namespace::Html&&tag=="img"{return self.create_image_named(&[],expanded_name);}
+        self.place_new_element(owner,tag,expanded_name,class)
+    }
+
+    fn place_new_element(&mut self,owner:u32,tag:String,expanded_name:Vec<ExpandedElementName>,class:Namespace)->Result<Value,String>{
         let node=Node{kind:NodeKind::Element{tag,expanded_name,id:None,href:None,attrs:Vec::new()},namespace:class,children:Vec::new()};
         // What the page parser keeps as plain data can be in the page tree.
         let native=owner==DOCUMENT&&(class==Namespace::Html||crate::html::foreign_data(&node));
@@ -49,7 +53,18 @@ impl Bridge<'_>{
         self.append_inert_source_leaf(owner,None,node,0).map(Value::Host)
     }
 
-    pub(in crate::scripting) fn create_raw_local_element(&mut self,owner:u32,args:&[Value])->Result<Value,String>{let value=args.first().ok_or("createElement requires a local name.")?;if !script_attribute_names::valid_element_local_name_dom(script_attribute_names::converted_name(value).map_err(|(_,s)|s)?){return Err("Invalid element local name.".into());}if args.get(1).is_some_and(|v|!matches!(v,Value::Null|Value::Undefined)){return Err("Element creation options are not implemented; no node was created.".into());}let mut local=self.dom_text(value)?;let html=self.inert_document_kind_for_node(owner).unwrap_or(self.doc.kind)==DocumentKind::Html;if html{local.make_ascii_lowercase();}if owner==DOCUMENT&&html&&local=="img"{return self.create_image(&[]);}let(tag,expanded_name,class)=if html{element_names::prepare_html_local(local)?}else{element_names::prepare_local(None,local)?};let kind=NodeKind::Element{tag,expanded_name,id:None,href:None,attrs:Vec::new()};if owner==DOCUMENT&&class==Namespace::Html{return self.create_dom_node_ns(kind,class);}self.append_inert_source_leaf(owner,None,Node{kind,namespace:class,children:Vec::new()},0).map(Value::Host)}
+    /// Whether `createElement` makes HTML elements, and whether it changes the
+    /// case of their names. https://dom.spec.whatwg.org/#dom-document-createelement
+    fn creates_html(&self,owner:u32)->(bool,bool){
+        let kind=self.inert_document_kind_for_node(owner).unwrap_or(self.doc.kind);
+        let xhtml=if owner==DOCUMENT{self.doc.content_type=="application/xhtml+xml"}else{matches!(self.state.inert_documents.node(owner).map(|node|&node.kind),Some(Kind::Document(doc)) if doc.content_type=="application/xhtml+xml")};
+        (kind==DocumentKind::Html||xhtml,kind==DocumentKind::Html)
+    }
+
+    /// Whether `createElement` keeps the case of names.
+    pub(in crate::scripting) fn creates_exact_names(&self,owner:u32)->bool{!self.creates_html(owner).1}
+
+    pub(in crate::scripting) fn create_raw_local_element(&mut self,owner:u32,args:&[Value])->Result<Value,String>{let value=args.first().ok_or("createElement requires a local name.")?;if !script_attribute_names::valid_element_local_name_dom(script_attribute_names::converted_name(value).map_err(|(_,s)|s)?){return Err("Invalid element local name.".into());}if args.get(1).is_some_and(|v|!matches!(v,Value::Null|Value::Undefined)){return Err("Element creation options are not implemented; no node was created.".into());}let mut local=self.dom_text(value)?;let(html,fold)=self.creates_html(owner);if fold{local.make_ascii_lowercase();}if owner==DOCUMENT&&html&&local=="img"{return self.create_image(&[]);}let(tag,expanded_name,class)=if html{element_names::prepare_html_local(local)?}else{element_names::prepare_local(None,local)?};self.place_new_element(owner,tag,expanded_name,class)}
     pub(in crate::scripting) fn element_name_get(&mut self,node:usize,property:&str)->Result<Value,String>{
         if self.doc.nodes[node].namespace==Namespace::UnknownForeign{return Err(self.element_naming_error(node));}
         let NodeKind::Element{tag,expanded_name,..}=&self.doc.nodes[node].kind else{return Err("Native element names require an Element.".into());};

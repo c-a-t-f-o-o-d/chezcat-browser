@@ -576,8 +576,8 @@ unsafe fn choose_file(window: Handle) -> Result<Option<PathBuf>, String> {
     let mut path = vec![0u16; 32768];
     // Unlike a window title, the filter is deliberately double-NUL terminated.
     let filter: Vec<u16> = concat!(
-        "Pages, text and supported images\0*.html;*.htm;*.txt;*.png;*.apng;*.jpg;*.jpeg;*.jpe;*.jfif;*.gif;*.bmp;*.dib;*.ico;*.cur;*.svg;*.webp;*.tif;*.tiff;*.qoi;*.pbm;*.pgm;*.ppm;*.pnm;*.pam;*.tga;*.pcx\0",
-        "HTML and text (*.html;*.htm;*.txt)\0*.html;*.htm;*.txt\0",
+        "Pages, text and supported images\0*.html;*.htm;*.xhtml;*.xht;*.xml;*.txt;*.png;*.apng;*.jpg;*.jpeg;*.jpe;*.jfif;*.gif;*.bmp;*.dib;*.ico;*.cur;*.svg;*.webp;*.tif;*.tiff;*.qoi;*.pbm;*.pgm;*.ppm;*.pnm;*.pam;*.tga;*.pcx\0",
+        "HTML, XML and text\0*.html;*.htm;*.xhtml;*.xht;*.xml;*.svg;*.txt\0",
         "Supported images\0*.png;*.apng;*.jpg;*.jpeg;*.jpe;*.jfif;*.gif;*.bmp;*.dib;*.ico;*.cur;*.svg;*.webp;*.tif;*.tiff;*.qoi;*.pbm;*.pgm;*.ppm;*.pnm;*.pam;*.tga;*.pcx\0",
         "All files (*.*)\0*.*\0\0"
     )

@@ -171,13 +171,14 @@ fn loaded(app: &mut App, path: &std::path::Path, ready: impl Fn(&App) -> bool) {
     }
 }
 
+/// A file that is the page itself has its own tests in `app_xml_page_tests.rs`.
 #[test]
 fn document_modes_expose_different_things() {
     let folder = Folder::new("svg-modes");
     folder.write("other.ppm", "P3\n1 1\n255\n0 0 255\n");
     folder.write("other.css", "div {background: blue !important}");
     folder.write("other.html", "<body style='background:blue'>");
-    let picture = folder.write("active.svg", &active());
+    folder.write("active.svg", &active());
     let quiet = |app: &App| {
         let asked: Vec<&String> = app.events.iter().filter(|event| event.contains("other.")).collect();
         assert!(asked.is_empty(), "{asked:?}");
@@ -190,20 +191,6 @@ fn document_modes_expose_different_things() {
         assert!(!bitmap.pixels.contains(&BLUE));
         quiet(app);
     };
-    let mut app = App::new();
-    app.resize(300, 200);
-    app.scripts_enabled = true;
-    // The file itself is the document of the window.
-    loaded(&mut app, &picture, |app| !app.images.is_empty());
-    let shown = app.images.values().next().unwrap().clone();
-    check(&app, &shown);
-    // The picture is one element, whose links are out of reach.
-    let node = *app.images.keys().next().unwrap();
-    let frame = app.native_page_frame().map(|frame| frame.viewport.clone());
-    let place = |page: &layout::ViewportLayout| page.items.iter().find_map(|item| match *item {
-        layout::PaintItem::Image { node: at, x, y, .. } if at == node => Some((page.element_node_at(x + 35, y + 10), page.link_at(x + 35, y + 10).is_none())), _ => None });
-    let seen = frame.as_ref().map_or_else(|| place(&app.page), |frame| place(frame));
-    assert_eq!(seen, Some((Some(node), true)));
     // Replaced pictures and backgrounds.
     let page = folder.write("page.html", "<!DOCTYPE html><title>Page</title><body style='margin:0'><a href='outer.html'><img id=picture src=active.svg></a><div style='width:40px;height:20px;background:url(active.svg)'></div>");
     let mut app = App::new();
