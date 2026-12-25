@@ -38,11 +38,13 @@ impl Drop for Worker {
 pub(super) struct LateFonts {
     worker: Option<Worker>,
     /// The faces on their way, and when the page asked for them.
-    asked: HashMap<usize, Instant>,
+    asked: HashMap<u64, Instant>,
+    /// New faces wait for the layout that finds out whether text needs them.
+    pub(super) unsettled: bool,
 }
 
 impl LateFonts {
-    pub(super) fn pending(&self) -> bool { !self.asked.is_empty() }
+    pub(super) fn pending(&self) -> bool { self.unsettled || !self.asked.is_empty() }
 
     pub(super) fn set_wake(&self, wake: &loader::Wake) {
         if let Some(worker) = &self.worker {
@@ -167,15 +169,29 @@ impl Loader {
 }
 
 impl App {
+    /// Take over the faces that the style sheets of the page have now.
+    pub(super) fn follow_font_faces(&mut self, faces: &crate::css::SheetFaces) -> bool {
+        let rules = faces.iter().map(|(owner, face)| {
+            let base = self.style_bases.get(owner);
+            crate::fonts::FaceRule { owner: *owner, inline: base.is_none(), face: face.clone(), base: Some(base.unwrap_or(&self.base_location).clone()) }
+        }).collect();
+        if !self.fonts.replan(rules) { return false; }
+        self.late_fonts.asked.retain(|id, _| self.fonts.page_fonts.has(*id));
+        if let Some(page) = &mut self.scripting { page.update_fonts(&self.fonts); }
+        true
+    }
+
     /// Ask for the fonts that the last layout has missed.
     pub(super) fn request_late_fonts(&mut self) {
+        // A stopped page can still be drawn anew, but asks for nothing.
+        if self.native_page_stopped() { return; }
         for order in self.fonts.page_fonts.take_wanted() {
-            let index = order.index;
+            let id = order.id;
             let label = label(&order);
             if self.late_fonts.worker.is_none() {
                 match Worker::new(self.wake.clone(), self.trust.clone(), self.cookies.clone(), self.fonts.page_fonts.source_bytes()) {
                     Ok(worker) => self.late_fonts.worker = Some(worker),
-                    Err(error) => { self.fonts.page_fonts.failed(index); self.events.push(format!("FONT {label}: {error}")); continue; }
+                    Err(error) => { self.fonts.page_fonts.failed(id); self.events.push(format!("FONT {label}: {error}")); continue; }
                 }
             }
             let job = Job {
@@ -185,9 +201,9 @@ impl App {
                 network: self.resource_network.clone(),
             };
             if self.late_fonts.worker.as_ref().is_some_and(|worker| worker.jobs.send(job).is_ok()) {
-                self.late_fonts.asked.insert(index, Instant::now());
+                self.late_fonts.asked.insert(id, Instant::now());
             } else {
-                self.fonts.page_fonts.failed(index);
+                self.fonts.page_fonts.failed(id);
                 self.events.push(format!("FONT {label}: the font loader has ended"));
             }
         }
@@ -201,14 +217,14 @@ impl App {
     pub(super) fn poll_late_fonts(&mut self) -> bool {
         let (mut any, mut arrived) = (false, false);
         while let Some(Completion { order, finished, result, events }) = self.late_fonts.worker.as_ref().and_then(|worker| worker.done.try_recv().ok()) {
-            let Some(asked) = self.late_fonts.asked.remove(&order.index) else { continue };
+            let Some(asked) = self.late_fonts.asked.remove(&order.id) else { continue };
             any = true;
             self.events.extend(events);
             let in_time = order.face.display.patience().is_none_or(|patience| finished.saturating_duration_since(asked) <= patience);
             let result = match result {
-                Ok(_) if !in_time => { self.fonts.page_fonts.late(order.index); Ok("arrived too late for its font-display") }
+                Ok(_) if !in_time => { self.fonts.page_fonts.late(order.id); Ok("arrived too late for its font-display") }
                 Ok(font) => self.fonts.settle(&order, font).map(|()| { arrived = true; "loaded after the page was shown" }),
-                Err(error) => { self.fonts.page_fonts.failed(order.index); Err(error) }
+                Err(error) => { self.fonts.page_fonts.failed(order.id); Err(error) }
             };
             self.events.push(format!("FONT {}: {}", label(&order), result.map_or_else(|error| error, str::to_owned)));
         }

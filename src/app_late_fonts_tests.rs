@@ -23,9 +23,9 @@ impl Site {
         let address = listener.local_addr().unwrap();
         let mut files: Files = pages.iter().map(|(path, fields, page)| {
             let page = page.replace("OTHER", &format!("http://localhost:{}", address.port()));
-            (*path, (format!("200 OK\r\nContent-Type: text/html\r\n{fields}"), page.into_bytes()))
+            (*path, (format!("200 OK\r\nContent-Type: text/{}\r\n{fields}", if path.ends_with(".css") { "css" } else { "html" }), page.into_bytes()))
         }).collect();
-        for path in ["/font.ttf", "/held.ttf", "/held-too.ttf"] { files.insert(path, ("200 OK\r\nContent-Type: font/ttf\r\n".into(), fixture_font())); }
+        for path in ["/font.ttf", "/held.ttf", "/held-too.ttf", "/sheets/own.ttf"] { files.insert(path, ("200 OK\r\nContent-Type: font/ttf\r\n".into(), fixture_font())); }
         files.insert("/open.ttf", ("200 OK\r\nContent-Type: font/ttf\r\nAccess-Control-Allow-Origin: *\r\n".into(), fixture_font()));
         files.insert("/text.ttf", ("200 OK\r\nContent-Type: text/html\r\n".into(), fixture_font()));
         files.insert("/bad.ttf", ("200 OK\r\nContent-Type: font/ttf\r\n".into(), b"no font".to_vec()));
@@ -255,5 +255,87 @@ fn stop_ends_the_wait_for_a_late_font() {
         poll(app, 120);
         assert_eq!(site.count("/held.ttf"), 1);
         assert!(!app.document.title.contains('a'), "{}", app.document.title);
+    });
+}
+
+/// A page that takes each step when its title shows the elements before it.
+/// The number after them counts the steps.
+fn steps(faces: &str, body: &str, steps: &[(&str, &str)]) -> String {
+    let list: Vec<String> = steps.iter().map(|(before, run)| format!("['[{before}]', function() {{ {run} }}]")).collect();
+    let source = page(faces, body).replace("(loaded ?", "at + (loaded ?");
+    source.replace("var loaded = false;", &format!("var at = 0, steps = [{}];
+        function sheet(id, text) {{ var style = document.createElement('style'); style.id = id; style.textContent = text; document.head.appendChild(style); }}
+        function drop(id) {{ var old = document.getElementById(id); old.parentNode.removeChild(old); }}
+        setInterval(function() {{ if (loaded && at < steps.length && document.title.indexOf(steps[at][0] + at) === 0) steps[at++][1](); }}, 30);
+        var loaded = false;", list.join(",")))
+}
+
+#[test]
+fn faces_follow_the_sheets_that_scripts_add_and_remove() {
+    let source = steps("", &[late("a", "Late"), late("b", "Own")].concat(), &[
+        ("", "sheet('s', '@font-face{font-family:Late;src:url(open.ttf)}')"),
+        // The sheet in the page keeps its base when the page gets another name.
+        ("a", "history.pushState(null, '', '/deep/name'); var link = document.createElement('link'); link.id = 'l'; link.rel = 'stylesheet'; link.href = '/sheets/late.css'; document.head.appendChild(link)"),
+        ("ab", "drop('s')"),
+        ("b", "document.getElementById('l').disabled = true"),
+        ("", "document.getElementById('l').disabled = false"),
+    ]);
+    both(|app| {
+        let site = Site::new(&[("/page", "", &source), ("/sheets/late.css", "", "@font-face{font-family:Own;font-display:swap;src:url(own.ttf)}")]);
+        site.open(app, "/page");
+        wait(app, "the last step", |app| app.document.title.starts_with("[b]5"));
+        poll(app, 60);
+        assert!(app.document.title.starts_with("[b]5") && !app.late_fonts.pending());
+        assert_eq!((site.count("/open.ttf"), site.count("/sheets/own.ttf"), site.count("/font.ttf")), (1, 1, 1), "{:?}", site.requests.lock().unwrap());
+        assert_eq!(site.count("/deep/open.ttf"), 0);
+    });
+}
+
+#[test]
+fn faces_in_conditions_follow_the_window_after_loading() {
+    let source = steps("@media (max-width:500px){@font-face{font-family:Late;src:url(/open.ttf)}}", &late("a", "Late"), &[]);
+    both(|app| {
+        let site = Site::new(&[("/page", "", &source)]);
+        site.open(app, "/page");
+        wait(app, "the wide page", |app| app.document.title == "[]0 loaded" && !app.is_loading());
+        assert_eq!(site.count("/open.ttf"), 0);
+        for _ in 0..2 {
+            app.resize(400, 480);
+            wait(app, "the narrow page", |app| app.document.title == "[a]0 loaded");
+            app.resize(640, 480);
+            wait(app, "the wide page again", |app| app.document.title == "[]0 loaded");
+        }
+        assert_eq!((site.count("/open.ttf"), site.count("/font.ttf")), (1, 1));
+    });
+}
+
+#[test]
+fn a_face_that_goes_while_its_font_is_on_the_way_is_forgotten() {
+    let source = steps("", &late("a", "Late"), &[]).replace("var loaded = false;", "sheet('s', '@font-face{font-family:Late;font-display:swap;src:url(/held.ttf)}'); setTimeout(function() { drop('s'); }, 300); var loaded = false;");
+    both(|app| {
+        let site = Site::new(&[("/page", "", &source)]);
+        site.open(app, "/page");
+        wait(app, "the request", |_| site.count("/held.ttf") == 1);
+        assert!(app.late_fonts.pending() && !app.document.title.ends_with("loaded"));
+        // The page does not wait for it any longer, and no request has ended.
+        let start = Instant::now();
+        wait(app, "the end of loading", |app| app.document.title == "[]0 loaded" && !app.late_fonts.pending());
+        assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
+        site.release();
+        poll(app, 120);
+        assert_eq!(app.document.title, "[]0 loaded");
+    });
+}
+
+#[test]
+fn a_face_goes_with_a_sheet_of_the_page_source() {
+    let body = format!("<style id=s>@font-face{{font-family:Late;src:url(/open.ttf)}}</style>{}", late("a", "Late"));
+    let source = steps("", &body, &[("a", "drop('s')")]);
+    both(|app| {
+        let site = Site::new(&[("/page", "", &source)]);
+        site.open(app, "/page");
+        wait(app, "the sheet that goes", |app| app.document.title.starts_with("[]1"));
+        poll(app, 60);
+        assert_eq!((app.document.title.as_str(), site.count("/open.ttf")), ("[]1 loaded", 1));
     });
 }

@@ -8,6 +8,7 @@ impl Page {
 
     /// Scripts measure text with the fonts that the page shows.
     pub(crate) fn update_fonts(&mut self, fonts: &crate::fonts::Book) {
+        self.state.page_fonts = fonts.page_fonts.clone();
         if let Some(geometry) = &mut self.state.geometry { geometry.set_fonts(fonts); }
     }
 }

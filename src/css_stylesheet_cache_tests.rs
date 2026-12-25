@@ -607,3 +607,25 @@ fn font_discovery_and_refused_siblings_keep_large_sheets_indexed_without_publica
         assert_eq!(result.styles[probe].font_families, ["Sample"]);
     }
 }
+
+#[test]
+fn font_faces_belong_to_the_sheets_in_use_and_are_read_once() {
+    let mut doc = crate::html::parse("<style id=a>p{color:red}@FONT-FACE{font-family:A;src:url(a.ttf)}</style><style id=b>@media (max-width:500px){@font-face{font-family:B;src:url(b.ttf)}}</style><p>text");
+    let external = HashMap::new();
+    let names = |doc: &Document, cache: Option<&StylesheetCache>| sheet_faces(doc, &external, cache).iter()
+        .map(|(owner, face)| (*owner, face.family.clone())).collect::<Vec<_>>();
+    let run = |doc: &Document, previous: Option<&StylesheetCache>| compute_with_environment_and_properties_cached(doc, &external, None, doc.media_environment, previous).stylesheet_cache.unwrap();
+    let (a, b) = (id(&doc, "a"), id(&doc, "b"));
+    doc.media_environment = Some(MediaEnvironment::desktop_viewport(800, 600, 1.0));
+    let wide = run(&doc, None);
+    assert_eq!(names(&doc, Some(&wide)), [(a, "A".to_owned())]);
+    let again = run(&doc, Some(&wide));
+    assert!(std::sync::Arc::ptr_eq(&sheet_faces(&doc, &external, Some(&wide)), &sheet_faces(&doc, &external, Some(&again))));
+    doc.media_environment = Some(MediaEnvironment::desktop_viewport(400, 600, 1.0));
+    let narrow = run(&doc, Some(&wide));
+    assert_eq!(names(&doc, Some(&narrow)), [(a, "A".to_owned()), (b, "B".to_owned())]);
+    // Without a cache the sheets are read directly.
+    assert_eq!(names(&doc, None), names(&doc, Some(&narrow)));
+    attribute(&mut doc, a, "media", "print");
+    assert_eq!(names(&doc, Some(&run(&doc, Some(&narrow)))), [(b, "B".to_owned())]);
+}

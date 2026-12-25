@@ -758,6 +758,8 @@ pub(crate) struct NativePageFrame {
     pub(super) background_pending: Option<bool>,
     /// The files that drawings of the page name, as written in it.
     pub(super) svg_files: Vec<super::svg_sprites::Wanted>,
+    /// The font faces of the style sheets, unless another view is shown.
+    pub(super) font_faces: Option<crate::css::SheetFaces>,
     pub(super) stylesheet_labels: HashMap<usize, String>,
     pub(super) inspection: Option<inspector::InspectionFrame>,
     pub(crate) script_report: Option<Arc<str>>,
@@ -1264,6 +1266,7 @@ impl ViewportRequest {
             inline_notice: motion_failure.or(svg.map(|turn| turn.notice)).unwrap_or_default(),
             motion_due,
             svg_files,
+            font_faces: alternate.is_none().then(|| crate::css::sheet_faces(&page.document, &self.styles, page.stylesheet_cache.as_ref())),
             background_pending: scripting.map(crate::scripting::Page::background_pending),
             stylesheet_labels: self.styles.keys().filter_map(|&node| page.document.attr(node, "href")
                 .map(|href| (node, href.chars().take(160).collect()))).collect(),

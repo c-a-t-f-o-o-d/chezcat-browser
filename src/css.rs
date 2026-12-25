@@ -9,7 +9,7 @@ mod typed_values;
 mod shared_styles;
 #[path="css_rule_candidates.rs"]
 mod rule_candidates;
-pub(crate) use stylesheet_cache::{PreparedStylesheetCache, StylesheetCache};
+pub(crate) use stylesheet_cache::{sheet_faces, PreparedStylesheetCache, SheetFaces, StylesheetCache};
 
 #[path="css_media.rs"]
 mod media;
@@ -2519,7 +2519,7 @@ fn parse_sheet_with_media_inner(source:&str,rules:&mut Vec<Rule>,environment:Opt
     Ok(())
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum FontSource {
     Local(String),
     Url {
@@ -2529,7 +2529,7 @@ pub enum FontSource {
     },
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct FontFace {
     pub family: String,
     /// The lowest and the highest weight that the font has.

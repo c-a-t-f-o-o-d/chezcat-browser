@@ -719,10 +719,10 @@ fn load_fonts(
 ) -> Result<(), String> {
     let mut plan = Vec::new();
     for (node,source) in css::accepted_stylesheets(&loaded.document,&loaded.styles).0 {
-        let base=style_bases.get(&node).unwrap_or(&loaded.base);
+        let (inline, base)=(!style_bases.contains_key(&node), style_bases.get(&node).unwrap_or(&loaded.base));
         for face in css::font_faces_for(&source,loaded.document.stylesheet_limits,loaded.document.media_environment) {
             if plan.len()==128 {break;}
-            plan.push((base.clone(),face));
+            plan.push(fonts::FaceRule { owner: node, inline, face: Arc::new(face), base: Some(base.clone()) });
         }
         if plan.len()==128 {break;}
     }
@@ -735,7 +735,8 @@ fn load_fonts(
     let mut collections = HashMap::<ResourceKey, Vec<u8>>::new();
     let mut font_bytes = 0usize;
     let (mut unused, mut later) = (0usize, 0usize);
-    for (base, face) in plan {
+    for rule in plan {
+        let (face, base) = (rule.face.clone(), rule.base.clone().unwrap_or_else(|| loaded.base.clone()));
         check_cancel(cancel)?;
         let characters = used.get(&face.family.to_ascii_lowercase());
         if !face.family.is_empty()
@@ -747,13 +748,13 @@ fn load_fonts(
                             .any(|&(start, end)| (start..=end).contains(code))
                     }))
         {
-            loaded.fonts.plan_face(face, Some(&base), fonts::Progress::Unused);
+            loaded.fonts.plan_face(rule, fonts::Progress::Unused);
             unused += 1;
             continue;
         }
         if !face.display.waits() && loaded.location.url.is_some() && remote(&face) {
             // The layout finds out which ones the text needs.
-            loaded.fonts.plan_face(face, Some(&base), fonts::Progress::Unused);
+            loaded.fonts.plan_face(rule, fonts::Progress::Unused);
             later += 1;
             continue;
         }
@@ -937,7 +938,7 @@ fn load_fonts(
                 failures.join("; ")
             })
         })();
-        loaded.fonts.plan_face(face, Some(&base), if result.is_ok() { fonts::Progress::Loaded } else { fonts::Progress::Failed });
+        loaded.fonts.plan_face(rule, if result.is_ok() { fonts::Progress::Loaded } else { fonts::Progress::Failed });
         stats.record("FONT", &label, reused, result, &mut loaded.events);
     }
     if unused > 0 {
