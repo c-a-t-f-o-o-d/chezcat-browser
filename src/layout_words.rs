@@ -47,9 +47,10 @@ impl Engine<'_> {
         let letter = self.letter_spacing(style);
         let font = self.font_spec(style);
         // Without any font so far, the page can still bring its own.
-        if font.is_none() { self.fonts.want(&style.font_families, &style.wanted_font(), text); }
+        let waits = if font.is_none() { self.fonts.want(&style.font_families, &style.wanted_font(), text) } else { Default::default() };
         font.map(|font| font.with_right_to_left(rtl).shape(text).with_word_spacing(word))
-            .or_else(|| (word != 0 || letter != 0).then(|| Shape::bitmap_word_spaced(text, self.scale(style), word, style.bold, style.italic)))
+            .or_else(|| (word != 0 || letter != 0 || !waits.is_empty())
+                .then(|| Shape::bitmap_word_spaced(text, self.scale(style), word, style.bold, style.italic).waiting(waits)))
             .map(|shape| shape.with_letter_spacing(letter))
     }
 

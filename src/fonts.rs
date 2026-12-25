@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Instant;
 
 #[path = "font_matching.rs"]
 mod matching;
@@ -182,8 +183,13 @@ impl Display {
             .into_iter().find(|(name, _)| value.eq_ignore_ascii_case(name)).map(|known| known.1)
     }
 
-    /// Whether the page is shown only when the font has arrived.
+    /// Whether a page that nobody sees yet can wait for the font.
     pub(crate) fn waits(self) -> bool { matches!(self, Self::Auto | Self::Block) }
+
+    /// The time in which text without its font keeps its place unseen.
+    pub(crate) fn block(self) -> std::time::Duration {
+        std::time::Duration::from_millis(match self { Self::Auto | Self::Block => 3000, Self::Swap => 0, Self::Fallback | Self::Optional => 100 })
+    }
 
     /// The time after the request in which an arrival still changes the text.
     pub(crate) fn patience(self) -> Option<std::time::Duration> {
@@ -210,6 +216,25 @@ pub(crate) enum Progress {
     Late,
 }
 
+impl Progress {
+    fn of(value: &AtomicU8) -> Self {
+        let value = value.load(Ordering::Relaxed);
+        [Self::Unused, Self::Wanted, Self::Loading, Self::Loaded, Self::Failed].into_iter()
+            .find(|known| *known as u8 == value).unwrap_or(Self::Late)
+    }
+}
+
+/// Text that is not painted before its font is there or the time is over.
+/// https://www.w3.org/TR/css-fonts-4/#font-block-period
+#[derive(Clone, Debug)]
+pub(crate) struct Wait { progress: Arc<AtomicU8>, end: Instant }
+
+impl Wait {
+    pub(crate) fn hides(&self) -> bool {
+        matches!(Progress::of(&self.progress), Progress::Wanted | Progress::Loading) && Instant::now() < self.end
+    }
+}
+
 /// The document's bounded @font-face plan, including unused and failed faces.
 /// No font bytes, source URLs or system font list are exposed to script. All
 /// copies share what happens to the faces.
@@ -225,7 +250,7 @@ struct Plan {
     bytes: usize,
 }
 
-/// The faces with one name, and the lowest character of the unused ones.
+/// The faces with one name, and the lowest character of those without an answer.
 #[derive(Clone, Debug)]
 struct Family { name: String, faces: Vec<usize>, lowest: Arc<AtomicU32> }
 
@@ -236,6 +261,8 @@ struct PageFace {
     rule: FaceRule,
     extent: Extent,
     progress: Arc<AtomicU8>,
+    /// When text needed it first.
+    since: Arc<OnceLock<Instant>>,
     /// What has been loaded for it.
     font: Option<Arc<Face>>,
 }
@@ -263,14 +290,12 @@ impl FaceRule {
 impl PageFace {
     fn new(rule: FaceRule, progress: Progress) -> Self {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        Self { id: NEXT.fetch_add(1, Ordering::Relaxed), extent: rule.face.extent(), rule, progress: Arc::new(AtomicU8::new(progress as u8)), font: None }
+        Self { id: NEXT.fetch_add(1, Ordering::Relaxed), extent: rule.face.extent(), rule, progress: Arc::new(AtomicU8::new(progress as u8)), since: Default::default(), font: None }
     }
 
-    fn progress(&self) -> Progress {
-        let value = self.progress.load(Ordering::Relaxed);
-        [Progress::Unused, Progress::Wanted, Progress::Loading, Progress::Loaded, Progress::Failed].into_iter()
-            .find(|known| *known as u8 == value).unwrap_or(Progress::Late)
-    }
+    fn progress(&self) -> Progress { Progress::of(&self.progress) }
+    /// Whether its font can still come.
+    fn open(&self) -> bool { matches!(self.progress(), Progress::Unused | Progress::Wanted | Progress::Loading) }
     fn covers(&self, character: char) -> bool {
         self.rule.face.ranges.is_empty() || self.rule.face.ranges.iter().any(|&(a, b)| (a..=b).contains(&(character as u32)))
     }
@@ -278,7 +303,7 @@ impl PageFace {
 
 /// A face whose font the page needs.
 #[derive(Clone, Debug)]
-pub(crate) struct Order { pub(crate) id: u64, pub(crate) face: Arc<crate::css::FontFace>, pub(crate) base: Option<crate::navigation::Location> }
+pub(crate) struct Order { pub(crate) id: u64, pub(crate) since: Instant, pub(crate) face: Arc<crate::css::FontFace>, pub(crate) base: Option<crate::navigation::Location> }
 
 impl Plan {
     fn new(faces: Vec<PageFace>, before: &Self) -> Self {
@@ -295,7 +320,7 @@ impl Plan {
     }
 
     fn measure(&self, family: &Family) {
-        let lowest = family.faces.iter().map(|&at| &self.faces[at]).filter(|face| face.progress() == Progress::Unused)
+        let lowest = family.faces.iter().map(|&at| &self.faces[at]).filter(|face| face.open())
             .map(|face| face.rule.face.ranges.iter().map(|range| range.0).min().unwrap_or(0)).min();
         family.lowest.store(lowest.unwrap_or(u32::MAX), Ordering::Relaxed);
     }
@@ -320,17 +345,20 @@ impl PageFonts {
         (0..self.0.faces.len()).filter(|&index| self.0.faces[index].progress() == Progress::Wanted).map(|index| {
             self.set(index, Progress::Loading);
             let face = &self.0.faces[index];
-            Order { id: face.id, face: face.rule.face.clone(), base: face.rule.base.clone() }
+            Order { id: face.id, since: *face.since.get_or_init(Instant::now), face: face.rule.face.clone(), base: face.rule.base.clone() }
         }).collect()
     }
 
     pub(crate) fn source_bytes(&self) -> usize { self.0.bytes }
 
-    /// Requests that end without an answer are not made again.
-    pub(crate) fn give_up(&self) {
+    /// Requests that end without an answer are not made again. True if there
+    /// was one.
+    pub(crate) fn give_up(&self) -> bool {
+        let mut any = false;
         for index in 0..self.0.faces.len() {
-            if matches!(self.0.faces[index].progress(), Progress::Wanted | Progress::Loading) { self.set(index, Progress::Failed); }
+            if matches!(self.0.faces[index].progress(), Progress::Wanted | Progress::Loading) { self.set(index, Progress::Failed); any = true; }
         }
+        any
     }
 
     pub(crate) fn failed(&self, id: u64) { if let Some(index) = self.position(id) { self.set(index, Progress::Failed); } }
@@ -449,23 +477,25 @@ impl Book {
         result
     }
 
-    /// Notice which unused faces of the page this text needs. Matching works
-    /// as for loaded faces: https://www.w3.org/TR/css-fonts-4/#cluster-matching
-    pub(crate) fn want(&self, families: &[String], wanted: &Wanted, text: &str) {
+    /// Notice which unused faces of the page this text needs, and give the
+    /// characters that wait for theirs. Matching works as for loaded faces:
+    /// https://www.w3.org/TR/css-fonts-4/#cluster-matching
+    pub(crate) fn want(&self, families: &[String], wanted: &Wanted, text: &str) -> HashMap<char, Wait> {
         let plan = &self.page_fonts.0;
-        if plan.families.is_empty() { return; }
+        let mut waits = HashMap::new();
+        if plan.families.is_empty() { return waits; }
         let Some(lowest) = plan.families.iter().filter(|family| families.iter().any(|name| name.eq_ignore_ascii_case(&family.name)))
-            .map(|family| family.lowest.load(Ordering::Relaxed)).min().filter(|lowest| *lowest != u32::MAX) else { return };
+            .map(|family| family.lowest.load(Ordering::Relaxed)).min().filter(|lowest| *lowest != u32::MAX) else { return waits };
         let mut before = None;
         for character in text.chars().filter(|character| *character as u32 >= lowest) {
-            if before.replace(character) == Some(character) { continue; }
+            if before.replace(character) == Some(character) || waits.contains_key(&character) { continue; }
             for name in families {
                 let Some(family) = self.page_fonts.family(name) else {
                     if self.faces.iter().any(|face| face.named(name) && face.supports(character)) { break; }
                     continue;
                 };
                 let best = family.faces.iter().map(|&at| (&plan.faces[at], at))
-                    .filter(|(face, _)| matches!(face.progress(), Progress::Unused | Progress::Wanted | Progress::Loading) && face.covers(character))
+                    .filter(|(face, _)| face.open() && face.covers(character))
                     .min_by_key(|(face, at)| (face.extent.rank(wanted), std::cmp::Reverse(*at)));
                 let here = family.faces.iter().map(|&at| (&plan.faces[at], at))
                     .filter(|(face, _)| face.font.as_ref().is_some_and(|font| font.supports(character)))
@@ -478,9 +508,12 @@ impl Book {
                     self.page_fonts.set(at, Progress::Wanted);
                     plan.wanted.store(true, Ordering::Relaxed);
                 }
+                let (since, block) = (*face.since.get_or_init(Instant::now), face.rule.face.display.block());
+                if !block.is_zero() { waits.insert(character, Wait { progress: face.progress.clone(), end: since + block }); }
                 break;
             }
         }
+        waits
     }
 
     pub fn len(&self) -> usize {

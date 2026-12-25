@@ -200,6 +200,7 @@ impl App {
             .chain(self.next_image_frame())
             .chain(self.next_media_timer())
             .chain(self.next_audio_timer())
+            .chain(self.next_font_timer())
             .min()
     }
 
@@ -212,9 +213,10 @@ impl App {
         let images = self.poll_image_frames_at(Instant::now());
         let media=self.poll_media_timer_at(Instant::now());
         let audio=self.poll_audio_timer_at(Instant::now());
+        let fonts = self.poll_font_timer_at(Instant::now());
         let pending_scroll = self.apply_script_scroll();
         let smooth_scroll = self.poll_smooth_root_scroll(Instant::now());
-        pending_scroll || smooth_scroll || pause_changed || scripts || images || media || audio
+        pending_scroll || smooth_scroll || pause_changed || scripts || images || media || audio || fonts
     }
 
     fn poll_smooth_root_scroll(&mut self, now: Instant) -> bool {

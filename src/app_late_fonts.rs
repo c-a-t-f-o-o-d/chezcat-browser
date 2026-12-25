@@ -3,13 +3,15 @@
 //! https://www.w3.org/TR/css-fonts-4/#font-display-timeline
 use super::*;
 use crate::fonts::Order;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 /// All fonts of a page, with those before it was shown, and one of them.
 const TOTAL_BYTES: usize = 16 * 1024 * 1024;
 const FONT_BYTES: usize = 8 * 1024 * 1024;
+/// So many fonts are requested at the same time.
+const THREADS: usize = 4;
 
 struct Job {
     order: Order,
@@ -20,25 +22,34 @@ struct Job {
     network: crate::network_trace::Trace,
 }
 
-struct Completion { order: Order, finished: Instant, result: Result<Arc<crate::font::Font>, String>, events: Vec<String> }
+struct Completion { order: Order, finished: Instant, result: Outcome, events: Vec<String> }
 
-/// The thread ends when its owner has gone.
+/// The threads end when their owner has gone.
 struct Worker {
     jobs: mpsc::Sender<Job>,
+    queue: Arc<Mutex<mpsc::Receiver<Job>>>,
+    finished: mpsc::Sender<Completion>,
     done: mpsc::Receiver<Completion>,
-    cancel: Arc<AtomicBool>,
+    loader: Arc<Loader>,
+    threads: usize,
     wake: Arc<Mutex<loader::Wake>>,
 }
 
+/// A face on its way.
+struct Asked {
+    at: Instant,
+    /// When its text is shown without it, if it is not shown yet.
+    reveal: Option<Instant>,
+}
+
 impl Drop for Worker {
-    fn drop(&mut self) { self.cancel.store(true, Ordering::Relaxed); }
+    fn drop(&mut self) { self.loader.cancel.store(true, Ordering::Relaxed); }
 }
 
 #[derive(Default)]
 pub(super) struct LateFonts {
     worker: Option<Worker>,
-    /// The faces on their way, and when the page asked for them.
-    asked: HashMap<u64, Instant>,
+    asked: HashMap<u64, Asked>,
     /// New faces wait for the layout that finds out whether text needs them.
     pub(super) unsettled: bool,
 }
@@ -54,39 +65,52 @@ impl LateFonts {
 }
 
 impl Worker {
-    fn new(wake: loader::Wake, trust: Arc<crate::trust::Store>, cookies: Arc<crate::cookies::Session>, used: usize) -> Result<Self, String> {
+    fn new(wake: loader::Wake, trust: Arc<crate::trust::Store>, cookies: Arc<crate::cookies::Session>, used: usize) -> Self {
         let (jobs, queue) = mpsc::channel::<Job>();
         let (finished, done) = mpsc::channel();
-        let (cancel, wake) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(wake)));
-        let (canceled, notice) = (cancel.clone(), wake.clone());
-        std::thread::Builder::new().name("font-loader".into()).spawn(move || {
-            let mut loader = Loader { cancel: canceled, trust, cookies, known: HashMap::new(), used };
-            while let Ok(job) = queue.recv() {
+        let loader = Loader { cancel: AtomicBool::new(false), trust, cookies, known: Mutex::default(), used: AtomicUsize::new(used) };
+        Self { jobs, queue: Arc::new(Mutex::new(queue)), finished, done, loader: Arc::new(loader), threads: 0, wake: Arc::new(Mutex::new(wake)) }
+    }
+
+    /// Load the font of a face, while `busy` others are on their way.
+    fn submit(&mut self, job: Job, busy: usize) -> Result<(), String> {
+        if self.threads <= busy && self.threads < THREADS {
+            let (loader, queue, finished, notice) = (self.loader.clone(), self.queue.clone(), self.finished.clone(), self.wake.clone());
+            let started = std::thread::Builder::new().name("font-loader".into()).spawn(move || loop {
+                // One idle thread waits for the next job, the others for it.
+                let job = match queue.lock() { Ok(queue) => queue.recv(), Err(_) => return };
+                let Ok(job) = job else { return };
                 let mut events = Vec::new();
                 let result = loader.load(&job, &mut events);
                 if loader.cancel.load(Ordering::Relaxed) || finished.send(Completion { order: job.order, finished: Instant::now(), result, events }).is_err() { return; }
                 let wake = notice.lock().map(|wake| wake.clone());
                 if let Ok(wake) = wake { wake(); }
+            });
+            match started {
+                Ok(_) => self.threads += 1,
+                Err(error) if self.threads == 0 => return Err(format!("Cannot start font loader: {error}")),
+                Err(_) => {}
             }
-        }).map_err(|error| format!("Cannot start font loader: {error}"))?;
-        Ok(Self { jobs, done, cancel, wake })
+        }
+        self.jobs.send(job).map_err(|_| "The font loader has ended.".into())
     }
 }
 
-type Known = HashMap<(String, Option<String>), Result<Arc<crate::font::Font>, String>>;
+type Outcome = Result<Arc<crate::font::Font>, String>;
 
 struct Loader {
-    cancel: Arc<AtomicBool>,
+    cancel: AtomicBool,
     trust: Arc<crate::trust::Store>,
     cookies: Arc<crate::cookies::Session>,
-    /// Faces can share a file. A failure is not tried again.
-    known: Known,
-    used: usize,
+    /// Faces can share a file, also at the same time. A failure is not tried
+    /// again.
+    known: Mutex<HashMap<(String, Option<String>), Arc<OnceLock<Outcome>>>>,
+    used: AtomicUsize,
 }
 
 impl Loader {
     /// The first source that gives a font.
-    fn load(&mut self, job: &Job, events: &mut Vec<String>) -> Result<Arc<crate::font::Font>, String> {
+    fn load(&self, job: &Job, events: &mut Vec<String>) -> Outcome {
         let mut failures = Vec::new();
         for source in &job.order.face.sources {
             let font = match source {
@@ -110,7 +134,7 @@ impl Loader {
         if self.cancel.load(Ordering::Relaxed) { Err("Font request canceled.".into()) } else { Ok(()) }
     }
 
-    fn fetch(&mut self, job: &Job, source: &str, events: &mut Vec<String>) -> Result<Arc<crate::font::Font>, String> {
+    fn fetch(&self, job: &Job, source: &str, events: &mut Vec<String>) -> Outcome {
         self.check()?;
         let part = crate::font::fragment(source)?;
         let data = crate::image_data::is_data(source);
@@ -129,16 +153,15 @@ impl Loader {
             target.display()
         });
         let key = (address, part.clone());
-        if let Some(known) = self.known.get(&key) { return known.clone(); }
-        let result = self.bytes(job, source, target.as_ref(), events)
-            .and_then(|bytes| crate::font::Font::parse_named(&bytes, part.as_deref()).map(Arc::new));
+        let known = self.known.lock().map_err(|_| "The font loader has failed.")?.entry(key).or_default().clone();
+        let result = known.get_or_init(|| self.bytes(job, source, target.as_ref(), events)
+            .and_then(|bytes| crate::font::Font::parse_named(&bytes, part.as_deref()).map(Arc::new)));
         self.check()?;
-        self.known.insert(key, result.clone());
-        result
+        result.clone()
     }
 
-    fn bytes(&mut self, job: &Job, source: &str, target: Option<&Location>, events: &mut Vec<String>) -> Result<Vec<u8>, String> {
-        let limit = TOTAL_BYTES.saturating_sub(self.used).min(FONT_BYTES);
+    fn bytes(&self, job: &Job, source: &str, target: Option<&Location>, events: &mut Vec<String>) -> Result<Vec<u8>, String> {
+        let limit = TOTAL_BYTES.saturating_sub(self.used.load(Ordering::Relaxed)).min(FONT_BYTES);
         if limit == 0 { return Err("Page font source budget is full (16 MiB).".into()); }
         let bytes = match target {
             None => crate::image_data::open(source)?.bytes(&|| self.check())?,
@@ -163,7 +186,8 @@ impl Loader {
                 (None, None) => navigation::read_limited_location(target, limit)?,
             },
         };
-        self.used = self.used.checked_add(bytes.len()).filter(|used| *used <= TOTAL_BYTES).ok_or("Page font source budget is full (16 MiB).")?;
+        self.used.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| used.checked_add(bytes.len()).filter(|used| *used <= TOTAL_BYTES))
+            .map_err(|_| "Page font source budget is full (16 MiB).")?;
         Ok(bytes)
     }
 }
@@ -184,29 +208,47 @@ impl App {
     /// Ask for the fonts that the last layout has missed.
     pub(super) fn request_late_fonts(&mut self) {
         // A stopped page can still be drawn anew, but asks for nothing.
-        if self.native_page_stopped() { return; }
+        if self.native_page_stopped() {
+            if self.fonts.page_fonts.give_up() { self.show_unseen_text(); }
+            return;
+        }
         for order in self.fonts.page_fonts.take_wanted() {
-            let id = order.id;
-            let label = label(&order);
-            if self.late_fonts.worker.is_none() {
-                match Worker::new(self.wake.clone(), self.trust.clone(), self.cookies.clone(), self.fonts.page_fonts.source_bytes()) {
-                    Ok(worker) => self.late_fonts.worker = Some(worker),
-                    Err(error) => { self.fonts.page_fonts.failed(id); self.events.push(format!("FONT {label}: {error}")); continue; }
-                }
-            }
+            let (id, label, since, block) = (order.id, label(&order), order.since, order.face.display.block());
             let job = Job {
                 base: order.base.clone().unwrap_or_else(|| self.base_location.clone()), order, origin: self.location.clone(),
                 policy: Arc::new(self.document_policy.clone()),
                 blocking: Arc::new(crate::blocking::Policy::new(&self.profile.data().settings.blocking)),
                 network: self.resource_network.clone(),
             };
-            if self.late_fonts.worker.as_ref().is_some_and(|worker| worker.jobs.send(job).is_ok()) {
-                self.late_fonts.asked.insert(id, Instant::now());
-            } else {
-                self.fonts.page_fonts.failed(id);
-                self.events.push(format!("FONT {label}: the font loader has ended"));
+            let busy = self.late_fonts.asked.len();
+            let worker = self.late_fonts.worker.get_or_insert_with(|| {
+                Worker::new(self.wake.clone(), self.trust.clone(), self.cookies.clone(), self.fonts.page_fonts.source_bytes())
+            });
+            match worker.submit(job, busy) {
+                Ok(()) => { self.late_fonts.asked.insert(id, Asked { at: Instant::now(), reveal: (!block.is_zero()).then(|| since + block) }); }
+                Err(error) => {
+                    self.fonts.page_fonts.failed(id);
+                    self.events.push(format!("FONT {label}: {error}"));
+                }
             }
         }
+    }
+
+    /// Paint again, because text need not wait for its font any longer.
+    pub(super) fn show_unseen_text(&mut self) {
+        if self.native_page_active() { self.request_visual_update(); }
+    }
+
+    /// When text without its font has to be shown.
+    pub(super) fn next_font_timer(&self) -> Option<Instant> { self.late_fonts.asked.values().filter_map(|asked| asked.reveal).min() }
+
+    pub(super) fn poll_font_timer_at(&mut self, now: Instant) -> bool {
+        let mut due = false;
+        for asked in self.late_fonts.asked.values_mut() {
+            if asked.reveal.is_some_and(|reveal| reveal <= now) { asked.reveal = None; due = true; }
+        }
+        if due { self.show_unseen_text(); }
+        due
     }
 
     pub(super) fn cancel_late_fonts(&mut self) {
@@ -220,7 +262,7 @@ impl App {
             let Some(asked) = self.late_fonts.asked.remove(&order.id) else { continue };
             any = true;
             self.events.extend(events);
-            let in_time = order.face.display.patience().is_none_or(|patience| finished.saturating_duration_since(asked) <= patience);
+            let in_time = order.face.display.patience().is_none_or(|patience| finished.saturating_duration_since(asked.at) <= patience);
             let result = match result {
                 Ok(_) if !in_time => { self.fonts.page_fonts.late(order.id); Ok("arrived too late for its font-display") }
                 Ok(font) => self.fonts.settle(&order, font).map(|()| { arrived = true; "loaded after the page was shown" }),
