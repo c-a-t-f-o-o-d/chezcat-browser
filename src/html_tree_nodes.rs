@@ -239,7 +239,7 @@ pub(in crate::html) fn text_fragment(context: &str, scripting: bool, text: DomSt
     Ok(tree.document)
 }
 
-fn empty_document(root: &str, mode: DocumentMode) -> Result<Document, String> {
+pub(in crate::html) fn empty_document(root: &str, mode: DocumentMode) -> Result<Document, String> {
     Ok(Document {
         kind: DocumentKind::Html,
         mode,
