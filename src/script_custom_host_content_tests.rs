@@ -127,29 +127,25 @@ var other=document.implementation.createHTMLDocument('other'),source=other.creat
 "#);
 }
 #[test]
-fn custom_host_content_protected_controls_and_resources_refuse_without_publication() {
+fn custom_host_content_controls_leave_with_their_value_and_real_records() {
     let (mut doc, mut forms, mut page) = fixture();
     let field = (0..doc.nodes.len())
         .find(|&n| doc.attr(n, "id") == Some("field"))
         .unwrap();
     forms.script_set_value(field, "edited").unwrap();
     let before = (
-        doc.nodes.len(),
-        page.state.dom_commits,
+        doc.nodes.len() + 1,
         forms.controls[&field].value.text(),
     );
     run(&mut doc,&mut forms,&mut page,"var protectedHost=document.getElementById('protected'),child=protectedHost.firstChild,observer=new MutationObserver(function(){}),range=new Range();range.selectNode(child);observer.observe(protectedHost,{childList:true});");
-    let out = page.console_eval(&mut doc, &mut forms, "protectedHost.textContent='blocked';");
-    assert_eq!(out.errors, 1, "{}", page.report());
+    run(&mut doc,&mut forms,&mut page,"protectedHost.textContent='';var records=observer.takeRecords();if(protectedHost.firstChild!==null||child.parentNode!==null||child.value!=='edited'||records.length!==1||records[0].removedNodes[0]!==child||records[0].addedNodes.length||range.startContainer!==protectedHost||range.startOffset!==0||range.endOffset!==0)throw 'native control removal';");
     assert_eq!(
         (
             doc.nodes.len(),
-            page.state.dom_commits,
             forms.controls[&field].value.text()
         ),
         before
     );
-    run(&mut doc,&mut forms,&mut page,"if(protectedHost.firstChild!==child||child.parentNode!==protectedHost||child.value!=='edited'||observer.takeRecords().length||range.startContainer!==protectedHost||range.startOffset!==0||range.endOffset!==1)throw 'protected native prefix publication';");
     assert!(page.take_dynamic_scripts().is_empty());
     assert!(page.take_dynamic_stylesheets().is_empty());
 }

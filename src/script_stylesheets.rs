@@ -337,13 +337,6 @@ impl Bridge<'_> {
         Ok(InlineSheetPlan::Admitted { source, total })
     }
 
-
-
-    pub(super) fn removable_fragment_link(&mut self, node: usize) -> Result<bool, String> {
-        self.state.work(1 + self.state.stylesheets.pending.len())?;
-        Ok(bare_fragment_link(self.doc, node) && self.state.stylesheets.permits_bare_fragment_removal(node))
-    }
-
     pub(super) fn stylesheet_get(
         &mut self,
         node: usize,
@@ -541,6 +534,26 @@ impl Bridge<'_> {
             sheets.pending.push_back(request);
             sheets.in_flight += 1;
         }
+    }
+
+    /// Drop the rules and the request of a link that left the document.
+    pub(super) fn retire_stylesheet(&mut self, node: usize) {
+        let sheets = &mut self.state.stylesheets;
+        let held = sheets.sources.contains_key(&node);
+        match sheets.entries.get_mut(&node) {
+            Some(entry) if entry.key.is_some() || held => {
+                entry.cancel.store(true, Ordering::Release);
+                *entry = SheetEntry { key: None, generation: entry.generation.saturating_add(1), cancel: Arc::new(AtomicBool::new(false)) };
+            }
+            None if held => {}
+            _ => return,
+        }
+        sheets.retire_source(node);
+        sheets.removed.insert(node);
+        let before = sheets.pending.len();
+        sheets.pending.retain(|request| request.node != node);
+        sheets.in_flight = sheets.in_flight.saturating_sub(before - sheets.pending.len());
+        if let Some(geometry) = &mut self.state.geometry { geometry.set_stylesheet(node, None); }
     }
 
     pub(super) fn queue_dynamic_stylesheet(&mut self, node: usize) -> Result<(), String> {

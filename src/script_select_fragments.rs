@@ -48,7 +48,7 @@ impl Bridge<'_> {
         if fragment.is_none() {
             self.state.work(overrides.len())?;
             if overrides.iter().all(|&(node, _)| self.doc.nodes.get(node).is_some_and(|n| n.children.is_empty())
-                && !self.forms.controls.contains_key(&node) && !self.fresh_text_input(node) && !self.detached_file_input(node) && !self.fresh_button(node)) {
+                && tag(self.doc, node) != "legend" && !self.forms.controls.contains_key(&node) && !self.fresh_text_input(node) && !self.detached_file_input(node) && !self.fresh_button(node)) {
                 return Ok(forms::SelectFormPlan::default());
             }
         }
@@ -56,6 +56,13 @@ impl Bridge<'_> {
         // form owner. The plan expects them in ascending order.
         let mut moved = Vec::new();
         let mut stack: Vec<_> = overrides.iter().map(|&(root, _)| (root, 1usize)).collect();
+        // The next legend becomes the first of its fieldset when one leaves.
+        for &(root, _) in overrides {
+            if tag(self.doc, root) != "legend" { continue; }
+            let Some(parent) = self.doc.nodes.parent(root) else { continue };
+            self.state.work(self.doc.nodes[parent].children.len())?;
+            stack.extend(self.doc.nodes[parent].children.iter().filter(|&&child| child != root && tag(self.doc, child) == "legend").map(|&child| (child, 1)));
+        }
         while let Some((node, level)) = stack.pop() {
             let Some(record) = self.doc.nodes.get(node) else { continue };
             self.state.work(1)?;
@@ -67,17 +74,30 @@ impl Bridge<'_> {
         moved.sort_unstable();
         moved.dedup();
         let (mut created_inputs, mut created_buttons, mut affected) = (Vec::new(), Vec::new(), Vec::new());
+        // Every kind of control loses its form when it leaves the tree.
+        let mut leaving = HashSet::new();
+        for &node in &moved {
+            let mut top = node;
+            for _ in 0..128 {
+                self.state.work(overrides.len().saturating_add(1))?;
+                let parent = match overrides.iter().rev().find(|&&(root, _)| root == top) {
+                    Some(&(_, parent)) => parent,
+                    None => self.doc.nodes.parent(top),
+                };
+                match parent { Some(parent) if parent < self.doc.nodes.len() => top = parent, _ => break }
+            }
+            if overrides.iter().rev().find(|&&(root, _)| root == top).is_some_and(|&(_, parent)| parent.is_none()) {
+                leaving.try_reserve(1).map_err(|_| "Leaving control reservation failed.")?;
+                leaving.insert(node);
+            }
+        }
         for node in moved {
             let button = self.fresh_button(node);
             if button || self.fresh_text_input(node) || self.detached_file_input(node) {
                 if created_inputs.len().saturating_add(created_buttons.len()) >= forms::MAX_CONTROLS { return Err("Native form control limit reached before created control insertion.".into()); }
                 if button { created_buttons.push(node); } else { created_inputs.push(node); }
             }
-            if self.forms.controls.get(&node).is_some_and(|control| matches!(control.kind, Kind::Select | Kind::Hidden | Kind::Text))
-                || self.native_button(node) || self.owned_native_checkbox(node) || self.owned_native_radio(node)
-                || self.owned_native_textarea(node) || self.created_file_input(node) && self.forms.controls.contains_key(&node) {
-                affected.push(node);
-            }
+            if self.forms.controls.contains_key(&node) { affected.push(node); }
         }
         let new_control = fragment.is_some_and(|(doc, _)| (1..doc.nodes.len()).any(|node|
             matches!(tag(doc, node), "select" | "textarea" | "button") || forms::fragment_text_input(doc, node) || forms::fragment_checkbox_input(doc, node)));
@@ -177,7 +197,7 @@ impl Bridge<'_> {
                     }
                 }
                 let name = view.tag(index);
-                if index != node && (matches!(name, "head" | "script" | "style" | "template" | "iframe" | "object" | "datalist")
+                if index != node && !leaving.contains(&node) && (matches!(name, "head" | "script" | "style" | "template" | "iframe" | "object" | "datalist")
                     || (button || textarea || file) && matches!(name,"select"|"option"|"optgroup")
                     || (textarea || file) && name=="button"
                     || name == "noscript" && self.doc.scripting_enabled) {
@@ -185,9 +205,7 @@ impl Bridge<'_> {
                 }
                 if name == "form" && nearest_form.is_none() { nearest_form = Some(index); }
                 if name == "fieldset" && view.attr(index, "disabled").is_some() {
-                    // Fragment fieldsets/legends remain refused. Their existing
-                    // first-legend membership is unaffected by whole-select moves.
-                    let legend = self.doc.nodes.get(index).and_then(|item| item.children.iter().copied().find(|&child| tag(self.doc, child) == "legend"));
+                    let legend = self.doc.nodes.get(index).and_then(|item| item.children.iter().copied().find(|&child| tag(self.doc, child) == "legend" && parent_of(child) == Some(index)));
                     let mut current = Some(node);
                     let mut inside_legend = false;
                     for _ in 0..128 {

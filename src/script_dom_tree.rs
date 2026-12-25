@@ -360,7 +360,7 @@ impl Bridge<'_> {
                 && matches!(&entry.kind, NodeKind::Element { tag, .. } if tag == "style"))
     }
 
-    fn inert_created_video(&self, node: usize) -> bool {
+    pub(super) fn inert_created_video(&self, node: usize) -> bool {
         self.state.dom.created.contains(&node)
             && !self.doc.nodes.connected(node)
             && self.doc.nodes[node].namespace == crate::html::Namespace::Html
@@ -1056,12 +1056,6 @@ impl Bridge<'_> {
         Ok(())
     }
 
-    /// Only innerHTML opts in to traversal of an old bare LINK. Its separate
-    /// precommit stylesheet-state check must pass before children are replaced.
-    pub(super) fn mutation_subtree_for_fragment(&mut self, root: usize, bare_links: bool) -> Result<(Vec<usize>, usize), String> {
-        self.checked_mutation_subtree(root, bare_links, false)
-    }
-
     pub(super) fn mutation_subtree_with_styles(&mut self, root: usize) -> Result<(Vec<usize>, usize, Option<Policy>), String> {
         self.checked_mutation_subtree_with_metadata(root, false, true, true, false)
     }
@@ -1155,10 +1149,10 @@ impl Bridge<'_> {
                 || name == "form" && self.doc.nodes[node].namespace != crate::html::Namespace::Html
                 || name=="template"&&!self.doc.is_template(node)
                 || name == "meta" && !allow_referrer
-                || name == "style" && !(direct_style && self.created_html_style(node))
+                || name == "style" && !(direct_style && self.doc.nodes[node].namespace == crate::html::Namespace::Html)
                 || (name=="option" || name=="optgroup" && self.doc.nodes[node].namespace!=crate::html::Namespace::Html) && !owned_select
                 || blocked_noscript
-                || name == "script" && !self.dom_script(node)
+                || name == "script" && !html_script_element(self.doc, node)
                 || name == "link" && !self.dom_stylesheet(node)
                     && !(bare_links && script_stylesheets::bare_fragment_link(self.doc, node))
             {
@@ -1249,7 +1243,8 @@ impl Bridge<'_> {
         incoming: &[usize], outgoing: &[usize]) -> Result<Option<CaptionReplacement>, String> {
         let Some(owner) = owner else { return Ok(None); };
         self.state.work(incoming.len().saturating_add(outgoing.len()))?;
-        if incoming.iter().chain(outgoing).any(|&node| !forms::button_caption_node(self.doc, node)) {
+        // What leaves the caption can be anything, like a picture.
+        if incoming.iter().any(|&node| !forms::button_caption_node(self.doc, node)) {
             return Err("Native BUTTON replacement requires passive caption descendants.".into());
         }
         let (work, copies) = forms::button_caption_work(self.doc, owner)?;
@@ -1297,13 +1292,12 @@ impl Bridge<'_> {
         let (incoming_nodes, depth, referrer_policy) = self.mutation_subtree_with_styles(child)?;
         self.validate_button_children(parent,&incoming_nodes)?;
         self.validate_native_control_resource_batch(&incoming_nodes)?;
-        let (outgoing_nodes, _, _) = self.mutation_subtree_with_styles(old)?;
+        let outgoing_nodes = self.leaving_child(old)?;
         if !matches!(self.doc.nodes[parent].namespace,crate::html::Namespace::Html|crate::html::Namespace::Svg) && !self.fragment_receiver(node_handle(parent))
             || matches!(tag(self.doc, parent), "script" | "link" | "iframe")
-            || incoming_nodes.iter().chain(&outgoing_nodes).any(|&node|
+            || incoming_nodes.iter().any(|&node|
                 self.doc.nodes[node].namespace==crate::html::Namespace::UnknownForeign
-                    || matches!(tag(self.doc, node), "link" | "iframe")
-                    || tag(self.doc, node) == "script" && !self.post_connection_script(node)) {
+                    || matches!(tag(self.doc, node), "link" | "iframe")) {
             return Err("replaceChild in foreign, script, stylesheet or frame contexts is not implemented; no tree was changed.".into());
         }
         if tag(self.doc, parent) == "picture" && tag(self.doc, child) == "img" {
@@ -1409,6 +1403,9 @@ impl Bridge<'_> {
         let closed = self.details_insertion_closures(parent, &[child], &incoming_nodes, &outgoing_nodes)?;
         let details = self.prepare_details_insertions(closed, old_links, bytes)?;
         let scripts_staged = connected && self.stage_inserted_dynamic_scripts(&incoming_nodes, parent)?;
+        let mut gone = outgoing_nodes.clone();
+        gone.retain(|node| !incoming_set.contains(node));
+        let departure = self.admit_departure(&gone)?;
         details.admit(self.state, old_links, bytes, form_plan.retained_bytes)?;
         if let (Some(source),Some(index))=(source_parent,source_position) {self.state.ranges_remove(source,index,1,&incoming_nodes);}
         self.state.ranges_remove(parent,replacement_position,1,&outgoing_nodes);
@@ -1429,6 +1426,7 @@ impl Bridge<'_> {
         form_plan.commit(self.forms);
         if let Some(plan) = caption { plan.commit(self.forms); }
         self.commit_image_connections(images);self.commit_inline_sheet_batch(sheets);
+        self.commit_departure(&gone, departure);
         self.commit_details_insertions(details);
         self.state.dom_committed();
         self.state.dirty = true;
@@ -1457,7 +1455,8 @@ impl Bridge<'_> {
             children.push(node);
         }
         if !remove && reference.is_none() { children.push(child); }
-        self.prepare_caption_replacement(Some(owner), (parent, &children), None, descendants, &[])
+        let (incoming, outgoing): (&[usize], &[usize]) = if remove { (&[], descendants) } else { (descendants, &[]) };
+        self.prepare_caption_replacement(Some(owner), (parent, &children), None, incoming, outgoing)
     }
 
     /// Put a new title element into the head, as a write of the document's
@@ -1483,7 +1482,7 @@ impl Bridge<'_> {
         Ok(title)
     }
 
-    fn mutate_dom_tree(
+    pub(super) fn mutate_dom_tree(
         &mut self,
         parent: usize,
         method: &str,
@@ -1581,7 +1580,9 @@ impl Bridge<'_> {
             nodes.push(child);nodes.extend_from_slice(leaves);
             if group{for &option in leaves{nodes.extend_from_slice(&self.doc.nodes[option].children);}}
             (nodes, if group{3}else if leaves.is_empty(){1}else{2}, None)
-        } else { (if method != "removeChild" && self.doc.nodes.connected(parent)
+        } else if method == "removeChild" {
+            (self.leaving_child(child)?, 0, None)
+        } else { (if self.doc.nodes.connected(parent)
             && self.doc.nodes.connected(child) {
             self.mutation_subtree_for_connected_move(child)
         } else {
@@ -1589,15 +1590,14 @@ impl Bridge<'_> {
         }).map_err(|error| format!(
             "{error} Operation={method}; parent={parent}; child={child}; old_parent={old_parent:?}."))? };
         if method!="removeChild"&&descendants.iter().any(|&node|tag(self.doc,node)=="style"){self.validate_style_destination(parent)?;}
-        self.validate_button_children(parent,&descendants)?;
-        self.validate_native_control_resource_batch(&descendants)?;
+        if method != "removeChild" { self.validate_button_children(parent,&descendants)?; self.validate_native_control_resource_batch(&descendants)?; }
         if method != "removeChild" && tag(self.doc, parent) == "picture" && tag(self.doc, child) == "img" {
             return Err("Dynamic picture image selection is not implemented.".into());
         }
         if method != "removeChild" && parent_depth.saturating_add(depth) > MAX_DOM_DEPTH {
             return Err("DOM tree depth limit reached (128).".into());
         }
-        if self.supports_script_preparation(parent) && !matches!(self.doc.nodes[child].kind, NodeKind::Text(_) | NodeKind::Cdata(_)) {
+        if method != "removeChild" && self.supports_script_preparation(parent) && !matches!(self.doc.nodes[child].kind, NodeKind::Text(_) | NodeKind::Cdata(_)) {
             return Err("Created scripts accept text children only in this subset.".into());
         }
         self.state.work(
@@ -1672,6 +1672,7 @@ impl Bridge<'_> {
                 playing: false, paused: true, load_pending: false, frame_ready: false,
                 error_code: None, ended: false, seeking: false, ready: 0, network: 0,
             });
+        let departure = if method == "removeChild" { Some(self.admit_departure(&descendants)?) } else { None };
         details.admit(self.state, 0, bytes, copied)?;
         if let (Some(source),Some(index))=(old_parent,source_position) {self.state.ranges_remove(source,index,1,&descendants);}
         self.doc.nodes.grow_children(parent, child_growth);
@@ -1706,11 +1707,12 @@ impl Bridge<'_> {
         if was_connected || connected {
             self.state.layout_changed();
         }
-        for &node in &descendants {
+        if let Some(departure) = departure { self.commit_departure(&descendants, departure); }
+        else { for &node in &descendants {
             if self.dom_stylesheet(node) {
                 self.queue_dynamic_stylesheet(node)?;
             }
-        }
+        } }
         if let Some(nodes) = changed_script_children.filter(|_| !scripts_staged) {
             self.queue_inserted_dynamic_scripts(nodes, parent)?;
         }
@@ -2195,10 +2197,13 @@ mod namespaced_creation_tests {
         let nodes = format!("{:?}", doc.nodes);
         let commits = page.state.dom_commits;
         let refused = page.console_eval(&mut doc, &mut forms,
-            "document.body.replaceChild(blocked,document.getElementById('guard'));");
+            "document.body.replaceChild(document.getElementById('guard'),inserted);");
         assert_eq!(refused.errors, 1, "unknown foreign subtree replacement must fail atomically");
         assert_eq!(format!("{:?}", doc.nodes), nodes);
         assert_eq!(page.state.dom_commits, commits);
+        let removed = page.console_eval(&mut doc, &mut forms,
+            "var guard=document.getElementById('guard');document.body.replaceChild(blocked,guard);if(guard.parentNode!==null||blocked.childNodes.length)throw 'foreign removal';");
+        assert_eq!(removed.errors, 0, "{}", page.report());
     }
 
     fn start(source:&str)->(Document,Forms,Page,Outcome) {

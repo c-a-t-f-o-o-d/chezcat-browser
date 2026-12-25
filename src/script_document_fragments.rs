@@ -63,7 +63,7 @@ impl Bridge<'_> {
             self.caption_owner_at(Some(parent))?
         } else { None };
         self.checked_replacement_ancestors(parent, passive_text_roots, None, caption_owner)?;
-        if !matches!(self.doc.nodes[parent].namespace,crate::html::Namespace::Html|crate::html::Namespace::Svg) && !self.fragment_receiver(node_handle(parent)) {
+        if !matches!(self.doc.nodes[parent].namespace,crate::html::Namespace::Html|crate::html::Namespace::Svg) && !crate::html::is_mathml(&self.doc.nodes[parent]) && !self.fragment_receiver(node_handle(parent)) {
             return Err("Fragment insertion requires a known HTML, SVG or fragment container; no tree was changed.".into());
         }
         if matches!(tag(self.doc,parent),"script"|"style"|"link"|"iframe"|"select"|"option"|"optgroup") {
@@ -115,8 +115,7 @@ impl Bridge<'_> {
                 }
                 if matches!(self.doc.nodes[node].kind,NodeKind::DocumentFragment)
                     || self.doc.nodes[node].namespace==crate::html::Namespace::UnknownForeign
-                    || tag(self.doc,node) == "iframe"
-                    || tag(self.doc,node) == "script" && !self.post_connection_script(node) {
+                    || tag(self.doc,node) == "iframe" {
                     return Err("Fragment batch resource, nested-container or foreign insertion is not implemented; no tree was changed.".into());
                 }
                 incoming.push(node);
@@ -137,13 +136,7 @@ impl Bridge<'_> {
         let mut old_roots=Vec::new();old_roots.try_reserve_exact(old_count).map_err(|_|"Cannot reserve replacement roots.")?;
         if all{old_roots.extend(self.doc.nodes[parent].children.iter().copied());}else if let Some(old)=old{old_roots.push(old);}
         let mut outgoing=Vec::new();
-        for &root in &old_roots{let nodes=self.mutation_subtree_with_styles(root)?.0;outgoing.try_reserve(nodes.len()).map_err(|_|"Cannot reserve replacement subtrees.")?;outgoing.extend(nodes);}
-
-        if outgoing.iter().any(|&node|self.doc.nodes[node].namespace==crate::html::Namespace::UnknownForeign
-            || matches!(tag(self.doc,node),"link"|"iframe")
-            || tag(self.doc,node) == "script" && !self.post_connection_script(node)) {
-            return Err("Fragment replacement cannot retire foreign or script/stylesheet/frame resources; no tree was changed.".into());
-        }
+        for &root in &old_roots{let nodes=if all{self.leaving_subtree(root)?}else{self.leaving_child(root)?};outgoing.try_reserve(nodes.len()).map_err(|_|"Cannot reserve replacement subtrees.")?;outgoing.extend(nodes);}
         if !all&&outgoing.iter().any(|node|seen.contains(node)) {return Err("Fragment source overlaps the replaced subtree.".into());}
         self.validate_button_children(parent,&incoming)?;
         self.validate_native_control_resource_batch(&incoming)?;
@@ -183,6 +176,10 @@ impl Bridge<'_> {
         let closed = self.details_insertion_closures(parent, &roots, &incoming, &outgoing)?;
         let details = self.prepare_details_insertions(closed, old_links, bytes)?;
         let scripts_staged = connected && self.stage_inserted_dynamic_scripts(&incoming, parent)?;
+        // An old child can be inserted again by the same replacement.
+        let mut gone = outgoing.clone();
+        gone.retain(|node| !seen.contains(node));
+        let departure = self.admit_departure(&gone)?;
         details.admit(self.state, old_links, bytes, form_plan.retained_bytes)?;
         if all {self.state.ranges_remove(parent,0,old_count,&outgoing);}
         if fragment{self.state.ranges_remove(donor,0,roots.len(),&incoming);}
@@ -199,6 +196,7 @@ impl Bridge<'_> {
         }
         if connected { self.note_inserted_autofocus(&incoming); }
         form_plan.commit(self.forms);self.commit_image_connections(images);self.commit_inline_sheet_batch(sheets);
+        self.commit_departure(&gone, departure);
         self.commit_fragment_links(link_plans);
         if let Some(plan) = caption { plan.commit(self.forms); }
         self.commit_details_insertions(details);

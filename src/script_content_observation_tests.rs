@@ -94,11 +94,5 @@ var fragment=document.createDocumentFragment(),span=document.createElement('span
 var protectedFragment=document.createDocumentFragment(),input=document.createElement('input');input.value='edited';protectedFragment.appendChild(input);obs.observe(protectedFragment,{childList:true});
 "#,
     );
-    let generation = p.state.dom_commits;
-    let before = d.nodes.len();
-    let out = p.console_eval(&mut d, &mut f, "protectedFragment.textContent='blocked';");
-    assert_eq!(out.errors, 1);
-    assert_eq!(p.state.dom_commits, generation);
-    assert_eq!(d.nodes.len(), before);
-    run(&mut d,&mut f,&mut p,"if(protectedFragment.firstChild!==input||input.value!=='edited'||obs.takeRecords().length)throw 'native-control text retirement guard';");
+    run(&mut d,&mut f,&mut p,"protectedFragment.textContent='new';var records=obs.takeRecords();if(protectedFragment.firstChild.data!=='new'||protectedFragment.childNodes.length!==1||input.parentNode!==null||input.value!=='edited'||records.length!==1||records[0].removedNodes[0]!==input||records[0].addedNodes[0]!==protectedFragment.firstChild)throw 'native-control text retirement';");
 }

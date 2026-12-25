@@ -438,7 +438,7 @@ if(inside!==holder.lastChild||inside!==document.getElementById('inside')||inside
 }
 
 #[test]
-fn inner_html_rejects_old_stylesheet_context_without_losing_its_generation() {
+fn inner_html_retires_the_stylesheet_request_of_its_old_content() {
     let (mut doc, mut forms, mut page, outcome) = run("<html><head></head><body><div id=root></div></body></html>", "var root=document.getElementById('root'),sheet=document.createElement('link');sheet.rel='stylesheet';sheet.href='/pending.css';root.appendChild(sheet);");
     assert_eq!(outcome.errors, 0, "{}", page.report());
     let root = (0..doc.nodes.len()).find(|&node| doc.attr(node, "id") == Some("root")).unwrap();
@@ -446,17 +446,18 @@ fn inner_html_rejects_old_stylesheet_context_without_losing_its_generation() {
     let pending = page.take_dynamic_stylesheets();
     assert_eq!(pending.len(), 1);
     let mut bridge = Bridge { doc: &mut doc, forms: &mut forms, state: &mut page.state };
-    assert!(bridge.set_inner_html(root, "<p>replacement</p>").unwrap_err().contains("stylesheet/frame"));
-    assert_eq!(bridge.doc.nodes[root].children, [old]);
-    assert_eq!(bridge.doc.nodes.parent(old), Some(root));
-    assert!(bridge.doc.nodes.connected(old));
-    assert!(bridge.state.stylesheets.removed.contains(&old)); // Original insertion notification only.
+    bridge.set_inner_html(root, "<p>replacement</p>").unwrap();
+    assert_eq!(bridge.doc.nodes[root].children.len(), 1);
+    assert_eq!(bridge.doc.nodes.parent(old), None);
+    assert!(!bridge.doc.nodes.connected(old));
+    assert!(bridge.state.stylesheets.removed.contains(&old));
+    assert!(pending[0].cancel.load(std::sync::atomic::Ordering::Acquire));
     assert!(bridge.state.dom.fragment_scripts.is_empty());
     drop(bridge);
     let mut styles = HashMap::new();
     let outcome = page.complete_dynamic_stylesheet(&mut doc, &mut forms, &mut styles, &pending[0], Ok("#root{color:red}".into()));
     assert_eq!(outcome.errors, 0, "{}", page.report());
-    assert_eq!(styles.get(&old).map(String::as_str), Some("#root{color:red}"));
+    assert!(styles.is_empty(), "a late answer adds no rules");
 }
 
 #[test]
