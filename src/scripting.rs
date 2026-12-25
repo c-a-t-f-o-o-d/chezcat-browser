@@ -1502,6 +1502,7 @@ impl Page {
             .chain(self.state.history_events.deadline())
             .chain(self.state.details_toggles.deadline())
             .chain(self.state.svg_timelines.deadline())
+            .chain(self.state.autofocus_due())
             .chain(self.state.control_selects.deadline())
             .chain(self.runtime.rejection_notification_deadline())
             .chain(self.interrupted_task_deadline())
@@ -1573,6 +1574,11 @@ impl Page {
             due <= now && self.next_queued_timer_deadline() == Some(due)
         }) {
             return self.poll_details_toggle(doc, forms);
+        }
+        if self.state.autofocus_due().is_some_and(|due| {
+            due <= now && self.next_queued_timer_deadline() == Some(due)
+        }) {
+            return Some(self.place_autofocus(doc, forms));
         }
         if self.state.svg_timelines.deadline().is_some_and(|due| {
             due <= now && self.next_queued_timer_deadline() == Some(due)
@@ -2057,6 +2063,7 @@ impl Page {
                 self.state.error("inline handler scan", &error);
                 break;
             }
+            self.state.note_autofocus(doc, node);
             if !self.install_content_handlers(doc, policy, node, None) { break; }
         }
         let limits = self.state.limits;
@@ -2234,6 +2241,7 @@ impl Page {
                     return Outcome::default();
                 }
                 self.state.startup_complete = true;
+                self.state.arm_autofocus();
             }
         }
         let loaded = match delivery {
@@ -2458,6 +2466,7 @@ impl Page {
             self.begin_job();
             self.dispatch_to(doc, forms, DOCUMENT, "DOMContentLoaded", false, true);
             self.schedule_time_events(doc, forms);
+            self.state.arm_autofocus();
             if self.state.dynamic.load_ready {
                 self.state.load_retry = Some(Instant::now());
             }
@@ -8481,6 +8490,11 @@ impl Host for Bridge<'_> {
     fn form_validation_event_result(&mut self,token:usize,accepted:bool)->Result<(),String>{self.native_form_validation_event_result(token,accepted)}
     fn complete_form_validation(&mut self,token:usize)->Result<bool,String>{self.complete_native_form_validation(token)}
     fn finish_form_validation(&mut self,token:usize){self.finish_native_form_validation(token);}
+    fn begin_focus_change(&mut self, object: u32, gain: bool) -> Result<Option<usize>, String> { self.begin_native_focus_change(object, gain) }
+    fn next_focus_event(&mut self, token: usize) -> Result<Option<usize>, String> { self.next_native_focus_event(token) }
+    fn finish_focus_change(&mut self, token: usize) { self.finish_native_focus_change(token); }
+    fn show_focus(&mut self, object: u32, options: crate::javascript::FocusOptions) -> Result<(), String> { self.show_native_focus(object, options) }
+    fn take_invalid_control(&mut self) -> Option<u32> { self.state.dom.focus.invalid.take().map(node_handle) }
     fn begin_form_reset(&mut self,object:u32)->Result<Option<usize>,String>{self.begin_native_form_reset(object)}
     fn prepare_form_reset(&mut self,object:u32)->Result<(),String>{self.prepare_native_form_reset(object)}
     fn next_form_reset_output(&mut self,object:u32)->Result<Option<u32>,String>{self.next_native_form_reset_output(object)}

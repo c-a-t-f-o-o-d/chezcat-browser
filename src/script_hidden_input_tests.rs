@@ -56,7 +56,7 @@ if(input.value!=='null'||input.getAttributeNS('urn:original-test','value')!=='fo
 input.focus();
 "#);
     assert_eq!(outcome.errors,0,"{}",page.report());
-    assert_eq!(page.state.dom.pending_focus,None,"Hidden input cannot acquire a focus request");
+    assert_eq!(doc.native_focus.get(),None,"Hidden input cannot acquire the focus");
     let input=id(&doc,"parsed");forms.reset(id(&doc,"g"));
     assert_eq!(forms.controls[&input].value.text(),"null");
     assert_eq!(forms.controls[&input].name,"renamed");

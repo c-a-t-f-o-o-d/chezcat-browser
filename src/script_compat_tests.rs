@@ -739,8 +739,8 @@ fn html_label_native_members_stay_reserved() {
         &["var label = document.getElementById('lbl');"],
     );
     assert_eq!(initial.errors, 0, "{}", scripts.report());
-    // Canonical label accessors leave inert, nonce and spellcheck reserved until implemented.
-    for member in ["inert", "nonce", "spellcheck"] {
+    // Canonical label accessors leave nonce and spellcheck reserved until implemented.
+    for member in ["nonce", "spellcheck"] {
         let source = format!("Object.defineProperty(label, '{member}', {{value: 1}});");
         let result = scripts.console_eval(&mut doc, &mut forms, &source);
         assert_eq!(result.errors, 1, "{member}: {}", scripts.report());
@@ -3706,8 +3706,9 @@ document.f&&document.f.q.focus();document.title='named focus passed';
         .copied()
         .find(|&node| doc.attr(node, "id") == Some("query"))
         .unwrap();
-    assert_eq!(page.take_focus_request(), Some(query));
-    assert_eq!(page.take_focus_request(), None);
+    assert_eq!(doc.native_focus.get(), Some(query));
+    assert!(page.take_focus_move());
+    assert!(!page.take_focus_move());
 }
 
 #[test]
@@ -3724,7 +3725,7 @@ fn ambiguous_named_form_collections_are_explicitly_unavailable() {
     assert_eq!(doc.title, "named ambiguity recovered");
     assert!(page.report().contains("live HTMLCollection"));
     assert!(page.report().contains("RadioNodeList"));
-    assert_eq!(page.state.dom.pending_focus, None);
+    assert_eq!(doc.native_focus.get(), None);
 }
 
 #[test]

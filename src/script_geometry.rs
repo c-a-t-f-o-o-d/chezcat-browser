@@ -53,6 +53,8 @@ pub struct Geometry {
     drawing: svg::Measured,
     stylesheet_cache: Option<crate::css::StylesheetCache>,
     scene_items: usize,
+    /// Elements with a tab index that can be seen.
+    focus_areas: Vec<usize>,
     scroll: i32,
     scroll_x: i32,
     viewport_max_scroll: i32,
@@ -107,6 +109,7 @@ impl Geometry {
             drawing: svg::Measured::default(),
             stylesheet_cache: None,
             scene_items: 0,
+            focus_areas: Vec::new(),
             scroll: 0,
             scroll_x: 0,
             viewport_max_scroll: 0,
@@ -271,6 +274,7 @@ impl Geometry {
         self.computed_properties = Some(layout.computed_properties.clone());
         self.stylesheet_cache = layout.stylesheet_cache.clone();
         self.scene_items = layout.items.len();
+        self.focus_areas.clone_from(&layout.focus_areas);
         self.update_scroll_range_x();
         // The scene on screen is already moved for paint and pointer hits.
         // Scripts read document-space boxes and apply the viewport offset once.
@@ -408,13 +412,15 @@ impl Geometry {
         }
     }
 
-    /// The vertical place of an element that can be seen, in layout pixels:
-    /// top, height and whether it stays in the window.
-    pub(crate) fn shown_place(&mut self, doc: &Document, forms: &Forms, node: usize, work: &mut usize, copies: &mut usize) -> Result<Option<(i32, i32, bool)>, String> {
+    /// Whether an element that can hold the focus is shown. A control without
+    /// a size has no box, but the keyboard reaches it if its parent has one.
+    pub(crate) fn shown(&mut self, doc: &Document, forms: &Forms, node: usize, work: &mut usize, copies: &mut usize) -> Result<bool, String> {
         let styles = self.presentation_snapshot(doc, forms, work, copies)?;
-        if !styles.read_presentation(node).ok().flatten().is_some_and(|style| style.visible) { return Ok(None); }
+        if !styles.read_presentation(node).ok().flatten().is_some_and(|style| style.visible && style.display != "none") { return Ok(false); }
         self.ensure_layout(doc, forms, work, copies)?;
-        Ok(self.nodes.border_rects.get(node).copied().flatten().map(|rect| (rect.y, rect.height, rect.fixed)))
+        let boxed = |node: usize| self.nodes.border_rects.get(node).is_some_and(Option::is_some);
+        Ok(boxed(node) || self.focus_areas.contains(&node) || forms.controls.contains_key(&node) && doc.nodes.parent(node)
+            .is_some_and(|parent| boxed(parent) && (!doc.is_details(parent) || doc.attr(parent, "open").is_some())))
     }
 
     pub fn bounding_rect(&mut self, doc: &Document, forms: &Forms, node: usize, host_work: &mut usize, copy_work: &mut usize) -> Result<[f64; 4], String> {

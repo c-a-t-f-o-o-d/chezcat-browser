@@ -1146,7 +1146,10 @@ fn run<C>(
             } else {
                 Some(next.turn().start_native_page(page, &sources, &policy))
             }
-        } else { None };
+        } else {
+            next.autofocus = policy.check_script_sandbox().is_ok();
+            None
+        };
         *live = Some((origin.document, next));
         if let (Some(previous), Some(history)) = (retag, history) { history.finish(previous, origin.document)?; }
         if signal.is_cancelled() { return Ok(Completion::Retired); }

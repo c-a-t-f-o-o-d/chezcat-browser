@@ -2825,11 +2825,13 @@ impl App {
         (left, (width - tools).max(0))
     }
     fn sync_native_focus_css(&mut self)->bool{
-        if self.scripting.as_mut().is_some_and(|p|p.take_native_focus_loss()) && matches!(self.focus,Focus::Control(_)){self.focus=Focus::Page;}
+        self.follow_page_focus();
+        let held=self.document.native_focus.get();
         let next=if self.view==View::Page && self.alternate.is_none(){
-            if let Focus::Control(node)=self.focus{self.forms.controls.get(&node).filter(|c|c.focusable()).and_then(|_|self.page.controls.iter().any(|c|c.node==node).then_some(node))}else{None}
+            if let Focus::Control(node)=self.focus{self.forms.controls.get(&node).filter(|c|c.focusable()).and_then(|_|self.page.controls.iter().any(|c|c.node==node).then_some(node))}
+            else{held.filter(|node|self.focus==Focus::Page && self.page.focus_areas.contains(node) && !self.forms.controls.contains_key(node))}
         }else{None};
-        if self.document.native_focus.get()==next{return false;}
+        if held==next{return false;}
         self.document.native_focus.set(next);self.invalidate_script_geometry();true
     }
     fn apply_native_focus_css(&mut self){
@@ -2933,8 +2935,8 @@ impl App {
         self.invalidate_platform_requests();
         self.select_popup = None;
         self.chrome.focus = None;
-        let lost=self.scripting.as_mut().is_some_and(|page|page.take_native_focus_loss());
-        let previous=if !lost{if let Focus::Control(previous)=self.focus {Some(previous)}else{None}}else{None};
+        self.follow_page_focus();
+        let previous=if let Focus::Control(previous)=self.focus {Some(previous)}else{self.document.native_focus.get()};
         self.focus = Focus::Control(node);
         self.document.fragment_focus_start.set(None);
         self.selection = None;
@@ -2975,7 +2977,7 @@ impl App {
         if previous==next || self.script_jobs_paused() {return;}
         if let Some(page)=&mut self.scripting {
             let outcome=page.focus_transition(&mut self.document,&mut self.forms,previous,next);
-            if outcome.layout_changed {self.reflow();}
+            if outcome.layout_changed {self.reflow_preserving_drag();}
             self.apply_history_replacement();
             self.apply_script_scroll();
             self.validate_control_focus();
@@ -3409,9 +3411,12 @@ impl App {
                 .get(&node)
                 .is_some_and(|c| c.value.text() != previous)
             {
+                let mut by_user = false;
                 if let Some(control) = self.forms.controls.get_mut(&node) {
+                    by_user = control.last_value_change_user;
                     control.mark_user_value_change();
                 }
+                if let Some(page) = &mut self.scripting { page.note_edit(node, previous, by_user); }
                 self.script_begin_job();
                 self.invalidate_script_geometry();
                 self.script_event(node, "input", false);

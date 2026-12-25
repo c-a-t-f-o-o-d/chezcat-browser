@@ -26,7 +26,7 @@ fn form_validation_unavailable_constraints_and_backends_refuse_explicitly(){
 }
 #[test]
 fn form_validation_check_never_reports_and_canceled_report_clears_old_required_only(){
- let(mut d,mut f,mut p)=fixture(HTML,"var form=document.getElementById('owner');document.addEventListener('invalid',function(e){e.preventDefault();},true);if(form.checkValidity()!==false)throw 'check';");assert_eq!(p.take_validation_report(),None);let out=p.console_eval(&mut d,&mut f,"if(form.reportValidity()!==false)throw 'canceled report';");assert_eq!(out.errors,0,"{}",p.report());assert_eq!(p.take_validation_report(),Some(None));assert_eq!(p.take_focus_request(),None);assert!(p.state.form_validations.is_empty());assert!(p.state.synthetic_dispatches.is_empty());assert!(p.state.created_events.iter().all(|e|!e.dispatching));
+ let(mut d,mut f,mut p)=fixture(HTML,"var form=document.getElementById('owner');document.addEventListener('invalid',function(e){e.preventDefault();},true);if(form.checkValidity()!==false)throw 'check';");assert_eq!(p.take_validation_report(),None);let out=p.console_eval(&mut d,&mut f,"if(form.reportValidity()!==false)throw 'canceled report';");assert_eq!(out.errors,0,"{}",p.report());assert_eq!(p.take_validation_report(),Some(None));assert_eq!(d.native_focus.get(),None);assert!(p.state.form_validations.is_empty());assert!(p.state.synthetic_dispatches.is_empty());assert!(p.state.created_events.iter().all(|e|!e.dispatching));
 }
 #[test]
 fn form_validation_snapshot_and_dispatch_refusal_cleanup_then_fresh_job(){

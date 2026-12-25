@@ -197,6 +197,7 @@ impl Bridge<'_> {
         for &node in &incoming {
             if connected {self.state.detached_nodes.remove(&node);} else {self.state.detached_nodes.insert(node);}
         }
+        if connected { self.note_inserted_autofocus(&incoming); }
         form_plan.commit(self.forms);self.commit_image_connections(images);self.commit_inline_sheet_batch(sheets);
         self.commit_fragment_links(link_plans);
         if let Some(plan) = caption { plan.commit(self.forms); }

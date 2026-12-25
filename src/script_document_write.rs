@@ -365,7 +365,8 @@ impl Page {
         if !rest.added.is_empty() {
             let policy = self.state.dynamic.policy.clone();
             for (node, only) in std::mem::take(&mut rest.added) {
-                if rest.handlers_full { break; }
+                if only.is_none() && doc.nodes.connected(node) && doc.active(node) { self.state.note_autofocus(doc, node); }
+                if rest.handlers_full { continue; }
                 if let Err(error) = self.state.work(1) {
                     self.state.error("inline handler scan", &error);
                     break;

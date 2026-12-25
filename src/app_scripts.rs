@@ -643,23 +643,33 @@ impl App {
                 .is_some_and(|pending| !pending.committed)
     }
 
-    /// A completed page event has drained its observer/Promise jobs. Apply its
-    /// latest focus request against current layout before the next native edit.
+    /// A completed page event has drained its observer/Promise jobs. Follow the
+    /// focus of the page before the next native edit.
     pub(super) fn apply_script_focus(&mut self)->bool {
         if self.script_jobs_paused(){return false;}
-        let focus=self.scripting.as_mut().and_then(|page|page.take_focus_request());
-        let blur=self.scripting.as_mut().and_then(|page|page.take_blur_request());
+        let moved=self.follow_page_focus();
         let report=self.scripting.as_mut().and_then(|page|page.take_validation_report());
-        if let Some(node)=focus{self.focus_control(node);}
-        if let Some(node)=blur{self.apply_script_blur(node);}
         if let Some(report)=report{self.apply_validation_report(report);}
-        focus.is_some()||blur.is_some()||report.is_some()
+        moved||report.is_some()
     }
-    fn apply_script_blur(&mut self,node:usize){
-        if self.focus==Focus::Control(node){
-            self.focus=Focus::Page;
-            self.script_focus_transition(Some(node),None);
-        }
+    /// Take over a focus that the page moved itself. Its events are done.
+    pub(super) fn follow_page_focus(&mut self) -> bool {
+        if self.native_page_active() || !self.scripting.as_mut().is_some_and(|page| page.take_focus_move()) { return false; }
+        let control = self.document.native_focus.get().filter(|node| self.forms.controls.contains_key(node));
+        let next = match control {
+            Some(node) => Focus::Control(node),
+            None if matches!(self.focus, Focus::Control(_)) => Focus::Page,
+            None => return true,
+        };
+        if self.focus == next { return true; }
+        self.invalidate_platform_requests();
+        self.select_popup = None;
+        self.chrome.focus = None;
+        self.focus = next;
+        self.selection = None;
+        self.pending_surrogate = None;
+        self.menu = false;
+        true
     }
     pub(super) fn apply_validation_report(&mut self,node:Option<usize>){
         if let Some(node)=node{
@@ -710,18 +720,12 @@ impl App {
 
     pub(super) fn apply_browser_requests(&mut self, batch: crate::scripting::BrowserRequests) -> bool {
         let crate::scripting::BrowserRequests {
-            focus, blur, validation: validation_report, navigation, history_delta, more_history,
+            validation: validation_report, navigation, history_delta, more_history,
             scripts: requests, recollect_document_work, native, more_native, fetch_body_read, stylesheets, images,
         } = batch;
-        let mut changed = focus.is_some() || blur.is_some() || validation_report.is_some() || navigation.is_some() || !requests.is_empty() || native.is_some();
+        let mut changed = self.follow_page_focus() || validation_report.is_some() || navigation.is_some() || !requests.is_empty() || native.is_some();
         if more_history { self.collect_native_page_effects(); }
         if recollect_document_work && self.native_page_active() { self.collect_native_page_effects(); }
-        if self.native_page_active() {
-            if focus.is_some() || blur.is_some() { self.native_script_focus(focus, blur); }
-        } else {
-            if let Some(node) = focus { self.focus_control(node); }
-            if let Some(node) = blur { self.apply_script_blur(node); }
-        }
         if let Some(report)=validation_report{self.apply_validation_report(report);}
         if let Some(request) = navigation {
             if self.admit_script_navigation() {

@@ -148,18 +148,19 @@ fn selected_component_keyboard_focus_jobs_apply_before_native_edit_and_reject_in
             (v.text(), v.cursor, v.anchor, v.offset)
         };
         app.key(0x0d, false, false, false);
-        let expected = if mode == "valid" { b } else { a };
+        // The field gets the focus at once, and loses it when it goes away.
+        let expected = if mode == "valid" { Focus::Control(b) } else { Focus::Page };
         assert!(
-            matches!(app.focus,Focus::Control(node) if node==expected),
+            app.focus == expected,
             "{mode}: {}",
             app.scripting.as_ref().unwrap().report()
         );
         app.paste("typed");
-        assert!(app.forms.controls[&expected].value.text().contains("typed"));
-        if mode == "valid" {
-            let v = &app.forms.controls[&a].value;
-            assert_eq!((v.text(), v.cursor, v.anchor, v.offset), before);
-        } else {
+        let typed = app.forms.controls.get(&b).is_some_and(|control| control.value.text().contains("typed"));
+        assert_eq!(typed, mode == "valid");
+        let v = &app.forms.controls[&a].value;
+        assert_eq!((v.text(), v.cursor, v.anchor, v.offset), before);
+        if mode != "valid" {
             let out = app.scripting.as_mut().unwrap().console_eval(
                 &mut app.document,
                 &mut app.forms,
@@ -174,7 +175,7 @@ fn selected_component_keyboard_focus_jobs_apply_before_native_edit_and_reject_in
             app.reflow_preserving_drag();
             app.poll_load();
             assert!(
-                matches!(app.focus,Focus::Control(node) if node==a),
+                app.focus == Focus::Page,
                 "refused focus must not resurrect later: {mode}"
             );
         }
@@ -184,7 +185,7 @@ fn selected_component_keyboard_focus_jobs_apply_before_native_edit_and_reject_in
             if mode == "valid" {
                 "if(document.activeElement!==b)throw 'committed target';"
             } else {
-                "if(document.activeElement!==a)throw 'preserved focus';"
+                "if(document.activeElement!==document.body)throw 'lost focus';"
             },
         );
         assert_eq!(

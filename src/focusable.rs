@@ -32,6 +32,14 @@ pub(crate) fn holds(document: &Document, forms: &Forms, node: usize) -> bool {
     }) && !is_inert(document, node)
 }
 
+/// Whether the address leads to an element of the page. It comes before any
+/// element with `autofocus`.
+pub(crate) fn has_target(document: &Document, fragment: Option<&str>) -> bool {
+    use crate::navigation::{indicated_part, IndicatedPart};
+    document.fragment_target.get().is_some()
+        || fragment.is_some_and(|fragment| matches!(indicated_part(document, fragment, || Ok(())), Ok(IndicatedPart::Element(_))))
+}
+
 /// The element that a press on a node gives the focus to.
 pub(crate) fn nearest(document: &Document, forms: &Forms, node: usize) -> Option<usize> {
     if !document.nodes.connected(node) { return None; }

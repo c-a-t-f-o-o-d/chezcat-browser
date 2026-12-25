@@ -3,6 +3,9 @@ use super::{Fault, Host, PropertyKey, Runtime, Value};
 
 #[path = "svg_text_operations.rs"]
 mod svg_text;
+#[path = "focus_operations.rs"]
+mod focus;
+pub(crate) use focus::{FocusOptions, FOCUS_OPTIONS};
 
 /// An operation of a described interface that the engine runs.
 #[derive(Clone, Copy)]

@@ -415,11 +415,6 @@ pub(crate) enum PageInput {
         input: KeyboardInput,
         node: usize,
     },
-    /// A script asked for the focus, or gave it up.
-    Focus {
-        focus: Option<usize>,
-        blur: Option<usize>,
-    },
     Choose {
         node: usize,
         index: usize,
@@ -556,7 +551,7 @@ fn edited(
     let Some(control) = doc.forms.controls.get_mut(&node).filter(|c| c.editable()) else {
         return Outcome::default();
     };
-    let before = control.value.text();
+    let (before, by_user) = (control.value.text(), control.last_value_change_user);
     edit(control);
     if control.value.text() == before {
         return Outcome::default();
@@ -564,6 +559,7 @@ fn edited(
     control.mark_user_value_change();
     if let Some(page) = &mut doc.scripting {
         page.invalidate_geometry();
+        page.note_edit(node, before, by_user);
         page.begin_job();
     }
     event(doc, node, "input", false)
@@ -975,6 +971,12 @@ impl InputState {
                                     edited(doc, node, |c| c.insert("\n")),
                                 ),
                                 0x0d if !ctrl => {
+                                    if let Some(page) = &mut doc.scripting {
+                                        page.begin_job();
+                                        let told = page.commit_edit(&mut doc.document, &mut doc.forms, node);
+                                        merge(&mut result.outcome, told.unwrap_or_default());
+                                    }
+                                    if doc.document.native_focus.get() != Some(node) { return result; }
                                     if let Some(context) = form.as_deref() {
                                         match doc.forms.implicit_submitter(node) {
                                             Ok((_, Some(button))) => merge(
@@ -1063,21 +1065,6 @@ impl InputState {
                     let mut bytes = [0; 4];
                     result.outcome = edited(doc, node, |c| c.insert(ch.encode_utf8(&mut bytes)));
                 }
-            }
-            PageInput::Focus { focus, blur } => {
-                let previous = doc.document.native_focus.get();
-                let Some(page) = &mut doc.scripting else { return result; };
-                page.begin_job();
-                let mut place = None;
-                if let Some(node) = focus {
-                    if !crate::focusable::holds(&doc.document, &doc.forms, node) { return result; }
-                    place = page.focus_place(&mut doc.document, &doc.forms, node);
-                    if place.is_none() { return result; }
-                } else if previous.is_none() || previous != blur { return result; }
-                if previous == focus { return result; }
-                self.summary_space = None;
-                merge(&mut result.outcome, page.focus_transition(&mut doc.document, &mut doc.forms, previous, focus));
-                result.effect = place.filter(|place| !place.2).map(|(top, height, _)| Effect::Reveal(top, height));
             }
             PageInput::PickerKey { mut input, node } => {
                 if doc.document.native_focus.get() != Some(node) {
@@ -1770,10 +1757,6 @@ impl App {
             self.native_input.pending_control_press = Some((id, hit));
             self.native_input.press = Some((id, x, y, target, revision, 0));
         }
-    }
-
-    pub(super) fn native_script_focus(&mut self, focus: Option<usize>, blur: Option<usize>) {
-        if let Some(origin) = self.native_page_origin() { self.enqueue_input(origin, PageInput::Focus { focus, blur }); }
     }
 
     pub(super) fn native_content_hover(&mut self, node: Option<usize>) -> bool {
