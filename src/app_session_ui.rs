@@ -12,13 +12,19 @@ use crate::ui;
 mod context_menu;
 pub(crate) use context_menu::{ContextCommand, ContextMenu};
 
-pub const STRIP_HEIGHT:i32=54;
-const TAB_TOP:i32=18;
+pub const STRIP_HEIGHT:i32=40;
+const TAB_TOP:i32=10;
 const MAX_WINDOWS:usize=8;
 const MIN_TAB:i32=72;
 const MAX_TAB:i32=220;
 const STRIP_PADDING:i32=8;
 const TAB_GAP:i32=4;
+/// With string lights and room to spare the tabs stand apart and begin
+/// further right, so that a bulb hangs before the first tab and in every
+/// space between two tabs. A crowded strip keeps the close spacing.
+const LIT_LEAD:i32=30;
+const LIT_TAB_GAP:i32=14;
+const LIT_MIN_TAB:i32=96;
 const TAB_TEXT_SCALE:i32=2;
 const NEW_TAB_WIDTH:i32=28;
 const NEW_TAB_GAP:i32=4;
@@ -31,8 +37,14 @@ pub struct RoutedRequest {pub window:WindowId,pub tab:TabId,pub request:Platform
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 enum Hit {Select(TabId),Close(TabId),New}
 #[derive(Clone,PartialEq,Eq)]
-struct Token {window:WindowId,members:Vec<TabId>,active:Option<TabId>,width:i32,height:i32,first:usize,revision:u64}
+struct Token {window:WindowId,members:Vec<TabId>,active:Option<TabId>,width:i32,height:i32,first:usize,revision:u64,lit:bool}
 struct Geometry {token:Token,controls:Vec<(Hit,ClipRect)>}
+/// What the painted strand of a window depends on.
+#[derive(PartialEq)]
+struct ArtKey {width:i32,rows:i32,tabs:Vec<(i32,i32)>,free_from:i32,colors:&'static [u32],level:u8,backdrop:u32}
+/// The strip behind the tabs with its strand, painted once. The strand is
+/// static, so a frame copies these pixels until the key changes.
+struct StripArt {key:ArtKey,pixels:Vec<u32>}
 struct Press {target:Target,token:Token,x:i32,y:i32,moved:bool,button:u8,native:bool,anchor:Option<AnchorHit>}
 /// Browser-owned one-shot menu target. No source reference survives native work.
 pub(crate) struct LinkContext {window:WindowId,tab:TabId,token:Token,scope:Rc<()>,anchor:AnchorContext}
@@ -44,6 +56,7 @@ enum Target {Strip(Hit,ClipRect),Page(TabId)}
 struct Window {
     id:WindowId,width:i32,height:i32,first:usize,revision:u64,
     members:Vec<TabId>,active:Option<TabId>,press:Option<Press>,hover:Option<Hit>,swallowed:u8,menu_scope:Rc<()>,
+    art:std::cell::RefCell<Option<StripArt>>,
 }
 impl Window {
     fn preflight(&self)->Result<(),String>{self.revision.checked_add(2).ok_or("Tab strip interaction identity exhausted.")?;Ok(())}
@@ -54,6 +67,50 @@ pub struct SessionUi {windows:Vec<Window>,logical_active:Option<WindowId>,pendin
 impl SessionUi {
     pub fn new()->Self{Self::default()}
     fn index(&self,id:WindowId)->Result<usize,String>{self.windows.iter().position(|window|window.id==id).ok_or_else(||"This browser window has no UI binding.".into())}
+    /// Bulb colors and dimmer level of the window's theme; no colors when
+    /// the theme has no lights or its artwork is switched off.
+    fn lights(session:&Session,id:WindowId)->(&'static [u32],u8){
+        session.observe_active(id,|app|(if app.theme_decorations(){app.browser_theme().decoration.lights.colors()}else{&[]},app.theme_light_level()))
+            .unwrap_or((crate::themes::get(crate::themes::DEFAULT_ID).decoration.lights.colors(),crate::themes::LIGHT_LEVEL_DEFAULT))
+    }
+    /// The strand for the strip as it is laid out, or none without lights.
+    fn strand(geometry:&Geometry,colors:&[u32],level:u8)->Result<Option<ui::Strand>,String>{
+        if colors.is_empty(){return Ok(None);}
+        let(tabs,free_from)=Self::strip_tabs(geometry)?;
+        ui::Strand::hang(geometry.token.width,&tabs,free_from,colors,level).map(Some)
+    }
+    /// Left and right edge of each visible tab, and where the free part of the strip begins.
+    fn strip_tabs(geometry:&Geometry)->Result<(Vec<(i32,i32)>,i32),String>{
+        let mut tabs=Vec::new();tabs.try_reserve_exact(geometry.controls.len()).map_err(|_|"Cannot reserve the strip decoration.")?;
+        tabs.extend(geometry.controls.iter().filter_map(|(hit,rect)|matches!(hit,Hit::Select(_)).then_some((rect.left,rect.right))));
+        Ok((tabs,geometry.controls.iter().find(|(hit,_)|*hit==Hit::New).map_or(0,|(_,rect)|rect.right)))
+    }
+    /// Puts the strip with its strand at the top of `canvas`. It is painted
+    /// only when the strip, the theme or the dimmer changed since the last frame.
+    fn copy_strand(window:&Window,geometry:&Geometry,strand:&ui::Strand,colors:&'static [u32],level:u8,backdrop:u32,canvas:&mut Canvas)->Result<(),String>{
+        let(tabs,free_from)=Self::strip_tabs(geometry)?;
+        let rows=STRIP_HEIGHT.min(window.height).max(1);
+        let key=ArtKey{width:window.width,rows,tabs,free_from,colors,level,backdrop};
+        let mut art=window.art.borrow_mut();
+        if art.as_ref().is_none_or(|art|art.key!=key){
+            let mut layer=Canvas::new(window.width as usize,rows as usize);
+            if layer.width==0{return Err("Cannot allocate the strip decoration.".into());}
+            let strip=ClipRect::new(0,0,window.width,rows);
+            layer.fill_rect(0,0,window.width,rows,backdrop);
+            strand.glow(&mut layer,strip,1.0);
+            strand.backlight(&mut layer,ClipRect::new(0,0,window.width,TAB_TOP+1),TAB_TOP as f32+1.0,22.0,1.5);
+            strand.wire(&mut layer,strip);strand.bulbs(&mut layer,strip);
+            *art=Some(StripArt{key,pixels:layer.pixels});
+        }
+        let Some(art)=art.as_ref() else{return Ok(());};
+        let width=window.width as usize;
+        for row in 0..rows as usize{
+            if let(Some(source),Some(target))=(art.pixels.get(row*width..(row+1)*width),canvas.pixels.get_mut(row*canvas.width..row*canvas.width+width)){
+                target.copy_from_slice(source);
+            }
+        }
+        Ok(())
+    }
     fn tab_room(width:i32)->i32{(width-STRIP_PADDING*2-NEW_TAB_WIDTH-NEW_TAB_GAP).max(0)}
     fn visible(width:i32,total:usize)->usize{let room=Self::tab_room(width);if room==0{0}else{(((room+TAB_GAP)/(MIN_TAB+TAB_GAP)).max(1)as usize).min(total)}}
     fn first_with_active(first:usize,total:usize,visible:usize,position:Option<usize>)->usize{
@@ -69,22 +126,25 @@ impl SessionUi {
         if active!=window.active||members!=window.members {
             first=Self::first_with_active(first,members.len(),visible,active.and_then(|tab|members.iter().position(|id|*id==tab)));
         }
-        let token=Token{window:id,members,active,width:window.width,height:window.height,first,revision:window.revision};
+        let lit=visible>0&&!Self::lights(session,id).0.is_empty()
+            &&(window.width-LIT_LEAD-STRIP_PADDING-NEW_TAB_WIDTH-NEW_TAB_GAP-(visible as i32-1)*LIT_TAB_GAP)/visible as i32>=LIT_MIN_TAB;
+        let(lead,gap)=if lit{(LIT_LEAD,LIT_TAB_GAP)}else{(STRIP_PADDING,TAB_GAP)};
+        let token=Token{window:id,members,active,width:window.width,height:window.height,first,revision:window.revision,lit};
         let mut controls=Vec::new();controls.try_reserve_exact(visible.saturating_mul(2).saturating_add(1)).map_err(|_|"Cannot reserve tab strip controls.")?;
         // Reserve the new-tab control before sizing tabs, but place it beside
         // the visible group instead of leaving it at the far window edge.
         let plus_width=NEW_TAB_WIDTH.min(window.width).max(1);
         let plus_limit=(window.width-plus_width-STRIP_PADDING).max(0);
-        let gaps=visible.saturating_sub(1)as i32*TAB_GAP;
-        let tab_width=if visible==0{0}else{((Self::tab_room(window.width)-gaps)/visible as i32).clamp(1,MAX_TAB)};
-        let tabs_right=STRIP_PADDING+visible as i32*tab_width+gaps;
+        let gaps=visible.saturating_sub(1)as i32*gap;
+        let tab_width=if visible==0{0}else{((Self::tab_room(window.width)-(lead-STRIP_PADDING)-gaps)/visible as i32).clamp(1,MAX_TAB)};
+        let tabs_right=lead+visible as i32*tab_width+gaps;
         let plus_x=if visible==0{STRIP_PADDING.min(plus_limit)}else{(tabs_right+NEW_TAB_GAP).min(plus_limit)};
         for(index,tab)in token.members.iter().skip(first).take(visible).enumerate(){
-            let x=STRIP_PADDING+index as i32*(tab_width+TAB_GAP);let rect=ClipRect::new(x,TAB_TOP,tab_width,STRIP_HEIGHT-TAB_TOP-2).intersect(ClipRect::new(0,0,(plus_x-NEW_TAB_GAP).max(0),STRIP_HEIGHT.min(window.height)));
+            let x=lead+index as i32*(tab_width+gap);let rect=ClipRect::new(x,TAB_TOP,tab_width,STRIP_HEIGHT-TAB_TOP-2).intersect(ClipRect::new(0,0,(plus_x-NEW_TAB_GAP).max(0),STRIP_HEIGHT.min(window.height)));
             if rect.right<=rect.left||rect.bottom<=rect.top{continue;}controls.push((Hit::Select(*tab),rect));
             if rect.right-rect.left>=28 {controls.push((Hit::Close(*tab),ClipRect::new(rect.right-24,TAB_TOP+(STRIP_HEIGHT-TAB_TOP-2-18)/2,18,18).intersect(rect)));}
         }
-        let plus=ClipRect::new(plus_x,TAB_TOP+3,plus_width,28).intersect(ClipRect::new(0,0,window.width,window.height));
+        let plus=ClipRect::new(plus_x,TAB_TOP+2,plus_width,24).intersect(ClipRect::new(0,0,window.width,window.height));
         if plus.right>plus.left&&plus.bottom>plus.top{controls.push((Hit::New,plus));}
         Ok(Geometry{token,controls})
     }
@@ -104,7 +164,7 @@ impl SessionUi {
         let index=match self.windows.iter().position(|window|window.id==id){Some(index)=>index,None=>{
             if self.windows.len()==MAX_WINDOWS{return Err("Browser UI window limit was reached.".into());}
             self.windows.try_reserve(1).map_err(|_|"Cannot reserve browser window UI.")?;
-            self.windows.push(Window{id,width,height,first:0,revision:0,members:Vec::new(),active:None,press:None,hover:None,swallowed:0,menu_scope:Rc::new(())});self.windows.len()-1
+            self.windows.push(Window{id,width,height,first:0,revision:0,members:Vec::new(),active:None,press:None,hover:None,swallowed:0,menu_scope:Rc::new(()),art:Default::default()});self.windows.len()-1
         }};
         let changed=self.windows[index].width!=width||self.windows[index].height!=height;
         self.windows[index].preflight()?;
@@ -141,14 +201,19 @@ impl SessionUi {
     pub fn frame(&self,session:&Session,id:WindowId)->Result<Canvas,String>{
         let geometry=self.geometry(session,id)?;let window=&self.windows[self.index(id)?];
         let palette=session.observe_active(id,|app|app.browser_palette()).unwrap_or_else(|_|ui::Palette::new(false));
-        let (theme, decorations)=session.observe_active(id,|app|(app.browser_theme(),app.theme_decorations()))
-            .unwrap_or((crate::themes::get(crate::themes::DEFAULT_ID),true));
+        let theme=session.observe_active(id,|app|app.browser_theme()).unwrap_or(crate::themes::get(crate::themes::DEFAULT_ID));
+        let(colors,level)=Self::lights(session,id);
         // Preserve paint availability checks even for a strip-only window.
         let page = geometry.token.active.map(|_| session.observe_active(id, |app| app.draw())).transpose()?;
         let mut canvas = Self::window_canvas(window.width, window.height, page, palette.background)?;
         canvas.set_ui_font(session.observe_active(id,|app|app.ui_font_spec(2)).ok().flatten());
-        canvas.fill_rect(0,0,window.width,STRIP_HEIGHT,palette.chrome);
-        if decorations { ui::string_lights(&mut canvas,window.width,theme.decoration.lights.colors()); }
+        // The strand hangs behind the tabs: everything of it is painted
+        // before them, and a tab then covers what is behind it.
+        let strand=Self::strand(&geometry,colors,level)?;
+        match &strand{
+            Some(strand)=>Self::copy_strand(window,&geometry,strand,colors,level,ui::strip_backdrop(palette),&mut canvas)?,
+            None=>canvas.fill_rect(0,0,window.width,STRIP_HEIGHT,palette.chrome),
+        }
         for(hit,rect)in &geometry.controls{match hit{
             Hit::Select(tab)=>{
                 let active=geometry.token.active==Some(*tab);let hover=window.hover==Some(*hit)||window.hover==Some(Hit::Close(*tab));
@@ -164,6 +229,13 @@ impl SessionUi {
                     ui::rounded_rect(&mut canvas,bounds,theme.tab_style.radius(),color);
                     ui::rounded_border(&mut canvas,bounds,theme.tab_style.radius(),1.0,border);
                     if active{ui::rounded_rect(&mut canvas,(rect.left+8,rect.bottom-3,(rect.right-rect.left-16).max(0),2),1.0,palette.chrome_accent);}
+                }
+                if let Some(strand)=&strand{
+                    // Light from the bulbs beside the tab falls on its face, and the
+                    // bulbs behind it light its top edge. The label is painted after.
+                    let corner=theme.tab_style.radius().ceil()as i32;
+                    strand.glow(&mut canvas,*rect,0.55);
+                    strand.backlight(&mut canvas,ClipRect::new(rect.left+corner,rect.top,(rect.right-rect.left-corner*2).max(0),3),rect.top as f32,20.0,1.3);
                 }
                 let title=session.observe_tab(*tab,|app|{let title=&app.document.title;if title.is_empty(){"New tab".into()}else{title.chars().take(80).collect::<String>()}})?;
                 let clip=ClipRect::new(rect.left+10,rect.top,((rect.right-rect.left)-38).max(0),rect.bottom-rect.top).intersect(*rect);
@@ -485,7 +557,7 @@ impl SessionUi {
             // preallocated one-tab UI directly; create_main binds actual client
             // dimensions later. No recoverable UI allocation follows admission.
             new_members.push(admission.tab);self.windows.push(Window{id:admission.window,width,height,first:0,revision:0,
-                members:new_members,active:Some(admission.tab),press:None,hover:None,swallowed:0,menu_scope:new_scope.unwrap()});
+                members:new_members,active:Some(admission.tab),press:None,hover:None,swallowed:0,menu_scope:new_scope.unwrap(),art:Default::default()});
             self.activate_window(session,admission.window)?;
             Ok(Outcome{opened:Some((admission.window,admission.tab)),repaint:true,..Outcome::default()})
         }else{

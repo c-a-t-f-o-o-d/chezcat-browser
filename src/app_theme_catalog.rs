@@ -4,6 +4,8 @@ use super::*;
 
 const CARD_HEIGHT: i32 = 224;
 const CARD_GAP: i32 = 14;
+/// The narrowest body in which the dimmer fits beside the two options.
+const DIMMER_BESIDE: i32 = 2 * 198 + 176;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Tone { All, Dark, Light }
@@ -17,6 +19,8 @@ pub(super) enum Command {
     Tone(Tone),
     FavoritesOnly,
     Artwork,
+    LightsDown,
+    LightsUp,
     Preview,
     Revert,
     Apply,
@@ -46,18 +50,25 @@ struct Layout {
     family_y: i32,
     tone_y: i32,
     options_y: i32,
+    hint_y: i32,
+    dimmer_y: i32,
     grid_y: i32,
     columns: i32,
     card_width: i32,
     wide: bool,
 }
 impl Layout {
-    fn new(width: i32) -> Self {
+    /// `dimmer` is whether the previewed theme has lights to dim. The dimmer
+    /// stands beside the two options when there is room and below them
+    /// otherwise, which moves the grid down by one row.
+    fn new(width: i32, dimmer: bool) -> Self {
         let wide = width >= 660;
         let columns = if width >= 930 { 3 } else if width >= 560 { 2 } else { 1 };
         let options_y = if wide { 126 } else { 172 };
+        let below = if dimmer && width < DIMMER_BESIDE { 42 } else { 0 };
         Self { family_y: 82, tone_y: if wide { 82 } else { 128 }, options_y,
-            grid_y: options_y + 86, columns,
+            hint_y: options_y + 48 + below, dimmer_y: options_y + below,
+            grid_y: options_y + 86 + below, columns,
             card_width: ((width - (columns - 1) * CARD_GAP) / columns).max(1), wide }
     }
     fn card(self, body: Rect, scroll: i32, index: usize) -> Rect {
@@ -66,6 +77,23 @@ impl Layout {
             y: body.y + self.grid_y + index / self.columns * (CARD_HEIGHT + CARD_GAP) - scroll,
             w: self.card_width, h: CARD_HEIGHT }
     }
+}
+
+/// The dimmer is offered only while the previewed theme has string lights
+/// and its artwork is on.
+fn has_dimmer(panel: &BrowserPanel) -> bool {
+    panel.theme_decorations && !crate::themes::get(panel.theme_id).decoration.lights.colors().is_empty()
+}
+
+/// The two buttons of the dimmer. The level is shown between them.
+fn dimmer_buttons(body: Rect, top: i32, layout: Layout) -> (Rect, Rect) {
+    let option_width = ((body.w - 8) / 2).clamp(1, 190);
+    let (x, width) = if layout.dimmer_y == layout.options_y {
+        (body.x + (option_width + 8) * 2, (body.w - (option_width + 8) * 2).clamp(1, 280))
+    } else { (body.x, body.w.clamp(1, 280)) };
+    let button = (width / 3).clamp(1, 80);
+    (Rect { x, y: top + layout.dimmer_y, w: button, h: 34 },
+        Rect { x: x + width - button, y: top + layout.dimmer_y, w: button, h: 34 })
 }
 
 fn families() -> Vec<&'static str> {
@@ -113,6 +141,7 @@ impl App {
         panel.dark_mode = crate::themes::get(panel.theme_id).dark;
         panel.theme_favorites = previous.as_ref().map_or_else(|| settings.theme_favorites.clone(), |draft| draft.theme_favorites.clone());
         panel.theme_decorations = previous.as_ref().map_or(settings.theme_decorations, |draft| draft.theme_decorations);
+        panel.theme_light_level = settings.theme_light_level;
         panel.themes = Some(Catalog::new());
         panel.return_panel = previous.map(Box::new);
         if let Some(problem) = self.profile.problem() { panel.error = problem.to_owned(); }
@@ -126,6 +155,11 @@ impl App {
     pub(in crate::app) fn theme_preview_id(&self) -> Option<u16> {
         self.browser_panel.as_ref().filter(|panel| matches!(panel.kind, PanelKind::Themes))
             .map(|panel| panel.theme_id)
+    }
+
+    pub(in crate::app) fn theme_preview_light_level(&self) -> Option<u8> {
+        self.browser_panel.as_ref().filter(|panel| matches!(panel.kind, PanelKind::Themes))
+            .map(|panel| panel.theme_light_level)
     }
 
     pub(in crate::app) fn theme_preview_decorations(&self) -> Option<bool> {
@@ -146,7 +180,7 @@ impl App {
     pub(super) fn theme_content_height(&self) -> i32 {
         let Some(panel) = &self.browser_panel else { return 0; };
         if panel.themes.as_ref().is_some_and(|catalog| catalog.full_preview) { return 0; }
-        let layout = Layout::new(self.browser_body().w);
+        let layout = Layout::new(self.browser_body().w, has_dimmer(panel));
         let rows = (matches(panel).len() as i32 + layout.columns - 1) / layout.columns;
         layout.grid_y + rows.max(1) * (CARD_HEIGHT + CARD_GAP)
     }
@@ -158,7 +192,7 @@ impl App {
             label: "Close", enabled: true }];
         let mut add = |action, rect, label| controls.push(Control { action, rect, label, enabled: true });
         if !catalog.full_preview {
-            let layout = Layout::new(body.w);
+            let layout = Layout::new(body.w, has_dimmer(panel));
             let top = body.y - panel.scroll;
             add(Action::SearchField, Rect { x: body.x, y: top + 24, w: body.w, h: 34 }, "Search themes");
             let family_width = if layout.wide { (body.w / 2 - 12).min(380) } else { body.w };
@@ -176,6 +210,11 @@ impl App {
                 if catalog.favorites_only { "Favorites only: on" } else { "Favorites only: off" });
             add(Action::Theme(Command::Artwork), Rect { x: body.x + option_width + 8, y: top + layout.options_y, w: option_width, h: 34 },
                 if panel.theme_decorations { "Theme artwork: on" } else { "Theme artwork: off" });
+            if has_dimmer(panel) {
+                let (down, up) = dimmer_buttons(body, top, layout);
+                add(Action::Theme(Command::LightsDown), down, "Dim");
+                add(Action::Theme(Command::LightsUp), up, "Brighten");
+            }
             for (index, theme) in matches(panel).into_iter().enumerate() {
                 let rect = layout.card(body, panel.scroll, index);
                 add(Action::Theme(Command::Choose(theme.id)), Rect { h: CARD_HEIGHT - 38, ..rect }, theme.name);
@@ -194,6 +233,14 @@ impl App {
         ].into_iter().enumerate() {
             let index = index as i32;
             add(action, Rect { x: body.x + index % columns * (width + 8), y: top + index / columns * 40, w: width, h: 34 }, label);
+        }
+        // A dimmer button that reached its end stays in place but is not offered.
+        for control in &mut controls {
+            match control.action {
+                Action::Theme(Command::LightsDown) => control.enabled = panel.theme_light_level > 0,
+                Action::Theme(Command::LightsUp) => control.enabled = panel.theme_light_level < crate::themes::LIGHT_LEVEL_MAX,
+                _ => {}
+            }
         }
         controls
     }
@@ -225,6 +272,7 @@ impl App {
                 panel.theme_id = settings.theme_id;
                 panel.theme_favorites = settings.theme_favorites.clone();
                 panel.theme_decorations = settings.theme_decorations;
+                panel.theme_light_level = settings.theme_light_level;
             }
             return;
         }
@@ -254,6 +302,15 @@ impl App {
             Command::Tone(tone) => { catalog.tone = tone; panel.scroll = 0; }
             Command::FavoritesOnly => { catalog.favorites_only = !catalog.favorites_only; panel.scroll = 0; }
             Command::Artwork => panel.theme_decorations = !panel.theme_decorations,
+            Command::LightsDown | Command::LightsUp => {
+                let step = crate::themes::LIGHT_LEVEL_STEP;
+                panel.theme_light_level = if command == Command::LightsDown { panel.theme_light_level.saturating_sub(step) }
+                    else { panel.theme_light_level.saturating_add(step).min(crate::themes::LIGHT_LEVEL_MAX) };
+                // A button that reached its end is no longer a control; focus
+                // moves to the other one instead of being lost.
+                if panel.theme_light_level == 0 { panel.focus = Action::Theme(Command::LightsUp); }
+                if panel.theme_light_level == crate::themes::LIGHT_LEVEL_MAX { panel.focus = Action::Theme(Command::LightsDown); }
+            }
             Command::Preview => {
                 catalog.full_preview = !catalog.full_preview;
                 panel.scroll = 0;
@@ -273,6 +330,7 @@ impl App {
         data.settings.dark_mode = theme.dark;
         data.settings.theme_favorites = panel.theme_favorites.clone();
         data.settings.theme_decorations = panel.theme_decorations;
+        data.settings.theme_light_level = panel.theme_light_level;
         if let Err(error) = self.save_profile_editor(data) { self.profile_error(error); return; }
         let settings = &self.profile.data().settings;
         let revision = self.profile.revision();
@@ -326,9 +384,15 @@ impl App {
             self.sync_browser_panel();
             return Some(PlatformAction::None);
         }
+        // On either dimmer button the arrow keys move the level like a slider.
+        if matches!(panel.focus, Action::Theme(Command::LightsDown | Command::LightsUp)) && matches!(key, 0x25 | 0x27) {
+            self.activate_theme_control(if key == 0x25 { Command::LightsDown } else { Command::LightsUp });
+            self.sync_browser_panel();
+            return Some(PlatformAction::None);
+        }
         if let Action::Theme(Command::Choose(id) | Command::Favorite(id)) = panel.focus {
             let themes = matches(panel);
-            let columns = Layout::new(self.browser_body().w).columns as usize;
+            let columns = Layout::new(self.browser_body().w, false).columns as usize;
             let index = themes.iter().position(|theme| theme.id == id).unwrap_or(0);
             let page = (self.browser_body().h / (CARD_HEIGHT + CARD_GAP)).max(1) as usize * columns;
             let next = match key {
@@ -389,13 +453,24 @@ impl App {
         if catalog.full_preview {
             paint_home_preview(canvas, body, theme, panel.theme_decorations, true);
         } else {
-            let layout = Layout::new(body.w);
+            let layout = Layout::new(body.w, has_dimmer(panel));
             let top = body.y - panel.scroll;
+            if has_dimmer(panel) {
+                // The level stands between the two buttons, over a track whose
+                // filled part is the level.
+                let (down, up) = dimmer_buttons(body, top, layout);
+                let (left, right) = (down.x + down.w + 8, up.x - 8);
+                let label = format!("Lights {}%", panel.theme_light_level);
+                canvas.text(left, down.y + 5, &canvas.fit_text(&label, (right - left).max(0), 1), 1, palette.foreground);
+                let filled = (right - left).max(0) * i32::from(panel.theme_light_level) / i32::from(crate::themes::LIGHT_LEVEL_MAX);
+                ui::rounded_rect(canvas, (left, down.y + 24, (right - left).max(0), 4), 2.0, palette.border);
+                ui::rounded_rect(canvas, (left, down.y + 24, filled, 4), 2.0, palette.accent);
+            }
             canvas.text(body.x, top + 7, "Search by name, family or number", 1, palette.muted);
             canvas.text(body.x, top + 67, "Theme family (use < or click to cycle)", 1, palette.muted);
             if !layout.wide { canvas.text(body.x, top + 115, "Color scheme", 1, palette.muted); }
             let matching = matches(panel);
-            canvas.text(body.x, top + layout.options_y + 48,
+            canvas.text(body.x, top + layout.hint_y,
                 &canvas.fit_text(&format!("{} of {} themes  |  Arrow keys browse; F adds a favorite; Ctrl+F searches.", matching.len(), crate::themes::ALL.len()), body.w, 1), 1, palette.muted);
             if matching.is_empty() {
                 canvas.text(body.x + 12, top + layout.grid_y + 28,
@@ -599,6 +674,80 @@ mod tests {
         assert_eq!((app.location.display(), app.raw.clone(), app.history.len(), app.script_epoch), page);
     }
 
+    fn dimmer(app: &App, command: Command) -> Option<Control> {
+        app.browser_controls().into_iter().find(|control| control.action == Action::Theme(command))
+    }
+
+    #[test]
+    fn native_theme_dimmer_is_offered_only_for_lights_previews_and_saves_on_apply() {
+        use crate::themes::{LIGHT_LEVEL_DEFAULT, LIGHT_LEVEL_MAX, LIGHT_LEVEL_STEP};
+        let mut app = App::new();
+        app.resize(1000, 760);
+        let saved = app.profile.data().clone();
+        assert_eq!((saved.settings.theme_id, saved.settings.theme_light_level), (79, LIGHT_LEVEL_DEFAULT));
+        app.show_theme_catalog();
+        assert_eq!(app.theme_light_level(), LIGHT_LEVEL_DEFAULT);
+        let (down, artwork) = (dimmer(&app, Command::LightsDown).unwrap(), dimmer(&app, Command::Artwork).unwrap());
+        assert_eq!(down.rect.y, artwork.rect.y, "a wide catalog has the dimmer beside the options");
+        assert!(down.rect.x >= artwork.rect.x + artwork.rect.w);
+        // A preview changes the running strip and writes nothing.
+        command(&mut app, Command::LightsDown);
+        assert_eq!(app.theme_light_level(), LIGHT_LEVEL_DEFAULT - LIGHT_LEVEL_STEP);
+        assert_eq!(app.profile.data(), &saved);
+        while app.theme_light_level() > 0 { command(&mut app, Command::LightsDown); }
+        assert!(!dimmer(&app, Command::LightsDown).unwrap().enabled, "the lights cannot go below off");
+        assert_eq!(app.browser_panel.as_ref().unwrap().focus, Action::Theme(Command::LightsUp), "focus leaves a button that reached its end");
+        // The arrow keys move the level from either button.
+        for _ in 0..8 { app.key(0x27, false, false, false); }
+        assert_eq!(app.theme_light_level(), LIGHT_LEVEL_MAX);
+        assert!(!dimmer(&app, Command::LightsUp).unwrap().enabled);
+        assert_eq!(app.browser_panel.as_ref().unwrap().focus, Action::Theme(Command::LightsDown));
+        app.key(0x25, false, false, false);
+        assert_eq!(app.theme_light_level(), LIGHT_LEVEL_MAX - LIGHT_LEVEL_STEP);
+        shot(&app, "theme-79-dimmer.ppm");
+        // No dimmer without lights to dim: artwork off, or a theme without lights.
+        command(&mut app, Command::Artwork);
+        assert!(dimmer(&app, Command::LightsDown).is_none() && dimmer(&app, Command::LightsUp).is_none());
+        command(&mut app, Command::Artwork);
+        assert!(dimmer(&app, Command::LightsDown).is_some());
+        command(&mut app, Command::Choose(1));
+        assert!(crate::themes::get(1).decoration.lights.colors().is_empty());
+        assert!(dimmer(&app, Command::LightsDown).is_none() && dimmer(&app, Command::LightsUp).is_none());
+        command(&mut app, Command::Revert);
+        assert_eq!((app.theme_preview_id(), app.theme_light_level()), (Some(79), LIGHT_LEVEL_DEFAULT));
+        assert_eq!(app.profile.data(), &saved);
+        command(&mut app, Command::LightsUp);
+        command(&mut app, Command::Apply);
+        assert!(!app.theme_catalog_open());
+        assert_eq!(app.profile.data().settings.theme_light_level, LIGHT_LEVEL_DEFAULT + LIGHT_LEVEL_STEP);
+        assert_eq!(app.theme_light_level(), LIGHT_LEVEL_DEFAULT + LIGHT_LEVEL_STEP);
+        let mut expected = saved.clone();
+        expected.settings.theme_light_level = LIGHT_LEVEL_DEFAULT + LIGHT_LEVEL_STEP;
+        assert_eq!(app.profile.data(), &expected, "only the light level changed");
+    }
+
+    #[test]
+    fn native_theme_dimmer_stands_below_the_options_in_a_narrow_catalog() {
+        let mut app = App::new();
+        app.resize(390, 620);
+        app.show_theme_catalog();
+        let body = app.browser_body();
+        assert!(body.w < DIMMER_BESIDE);
+        let first = |app: &App| app.browser_controls().into_iter()
+            .find(|control| matches!(control.action, Action::Theme(Command::Choose(_)))).unwrap().rect.y;
+        let (down, up, artwork) = (dimmer(&app, Command::LightsDown).unwrap(), dimmer(&app, Command::LightsUp).unwrap(),
+            dimmer(&app, Command::Artwork).unwrap());
+        assert_eq!(down.rect.y, artwork.rect.y + 42);
+        assert!(down.rect.x >= body.x && up.rect.x + up.rect.w <= body.x + body.w && down.rect.x + down.rect.w < up.rect.x);
+        let with_dimmer = first(&app);
+        assert!(with_dimmer >= down.rect.y + down.rect.h, "the grid begins below the dimmer");
+        let height = app.theme_content_height();
+        shot(&app, "theme-79-dimmer-narrow.ppm");
+        command(&mut app, Command::Artwork);
+        assert_eq!(first(&app), with_dimmer - 42, "the grid moves up when the dimmer leaves");
+        assert_eq!(app.theme_content_height(), height - 42);
+    }
+
     #[test]
     fn native_theme_search_filters_favorites_and_keyboard_reach_all_presets() {
         let mut app = App::new();
@@ -753,7 +902,7 @@ mod tests {
         let mut app = App::new();
         app.resize(380, 640);
         app.show_theme_catalog();
-        assert_eq!(Layout::new(app.browser_body().w).columns, 1);
+        assert_eq!(Layout::new(app.browser_body().w, false).columns, 1);
         query(&mut app, "79");
         command(&mut app, Command::Choose(79));
         shot(&app, "theme-79-narrow-catalog.ppm");
@@ -765,7 +914,7 @@ mod tests {
         }
         app.resize(1280, 900);
         query(&mut app, "");
-        assert_eq!(Layout::new(app.browser_body().w).columns, 3);
+        assert_eq!(Layout::new(app.browser_body().w, false).columns, 3);
         shot(&app, "theme-79-wide-catalog.ppm");
         command(&mut app, Command::Preview);
         shot(&app, "theme-79-full-preview.ppm");

@@ -192,10 +192,11 @@ fn session_ui_new_tab_icon_is_visible_at_normal_and_compact_widths() {
         ui.resize(&mut session, window, width, height).unwrap();
         let geometry = ui.geometry(&session, window).unwrap();
         let (_, rect) = geometry.controls.iter().find(|(hit, _)| *hit == Hit::New).unwrap();
-        assert_eq!((rect.right - rect.left, rect.bottom - rect.top), (28, 28));
+        assert_eq!((rect.right - rect.left, rect.bottom - rect.top), (28, 24));
         let (_, last_tab) = geometry.controls.iter().rfind(|(hit, _)| matches!(hit, Hit::Select(_))).unwrap();
         assert_eq!(rect.left - last_tab.right, 4, "new-tab follows the visible tab group");
-        if width == 900 { assert!(rect.right < 280, "one tab keeps its plus nearby"); }
+        // The tab begins further right when lights hang before it.
+        if width == 900 { assert!(rect.right < 300, "one tab keeps its plus nearby"); }
         let frame = ui.frame(&session, window).unwrap();
         let foreground = session.observe_active(window, |app| app.browser_palette().chrome_text).unwrap();
         let mut ink = Vec::new();
@@ -407,4 +408,156 @@ fn session_ui_close_control_consumes_held_page_and_stale_wake_without_changing_s
     let deadline=Instant::now()+Duration::from_secs(8);while !site.state.0.lock().unwrap().finished{assert!(Instant::now()<deadline,"Released response did not reach terminal write attempt");session.poll(4).unwrap();std::thread::sleep(Duration::from_millis(2));}idle(&mut session);assert!(!site.seen("/escaped"),"Consumed UI page performed late navigation");
     session.observe_tab(alive,|app|{assert_eq!(app.document.title,"UI survivor 1");assert_eq!(app.forms.controls[&node(app,"q")].value.text(),"surviving editor");assert_eq!(app.raw,before.0);assert_eq!(app.script_epoch,before.1);assert_eq!(app.document.nodes.as_ptr(),before.2);assert_eq!(app.history.len(),before.3);}).unwrap();
     ui.new_tab(&mut session,window).unwrap();let replacement=session.active(window).unwrap().unwrap();assert_ne!(replacement,closing);assert_ne!(session.observe_tab(replacement,|app|app.document.title.clone()).unwrap(),"LATE");
+}
+
+fn set_theme(session:&mut Session,tab:TabId,id:u16,artwork:bool,level:u8){
+    session.with_tab(tab,|app|{
+        let mut data=app.profile.data().clone();
+        data.settings.theme_id=id;data.settings.theme_decorations=artwork;data.settings.theme_light_level=level;
+        app.profile.save(data).unwrap();
+    }).unwrap();
+}
+fn tabs_of(geometry:&Geometry)->Vec<ClipRect>{geometry.controls.iter().filter(|(hit,_)|matches!(hit,Hit::Select(_))).map(|(_,rect)|*rect).collect()}
+fn relative_luminance(color:u32)->f64{
+    let channel=|shift:u32|{let value=f64::from((color>>shift)&255)/255.0;if value<=0.04045{value/12.92}else{((value+0.055)/1.055).powf(2.4)}};
+    0.2126*channel(16)+0.7152*channel(8)+0.0722*channel(0)
+}
+fn contrast(a:u32,b:u32)->f64{let(a,b)=(relative_luminance(a),relative_luminance(b));(a.max(b)+0.05)/(a.min(b)+0.05)}
+
+#[test]
+fn string_lights_hang_beside_and_between_tabs_and_never_reach_a_control(){
+    let(mut session,mut ui,window,first)=setup(App::new());
+    let mut tabs=1;
+    for(width,count,name)in[(1100,1,"lights-one-tab.ppm"),(1100,3,"lights-three-tabs.ppm"),(640,3,"lights-narrow.ppm"),(1100,8,"lights-eight-tabs.ppm"),(1100,12,"lights-crowded.ppm"),(210,12,"lights-tiny.ppm")]{
+        while tabs<count{session.new_tab(window).unwrap();tabs+=1;}
+        session.switch_tab(window,first).unwrap();
+        ui.resize(&mut session,window,width,300).unwrap();ui.refresh(&session,window).unwrap();
+        let geometry=ui.geometry(&session,window).unwrap();
+        let(colors,level)=SessionUi::lights(&session,window);
+        assert!(!colors.is_empty(),"the default theme has lights");
+        let strand=SessionUi::strand(&geometry,colors,level).unwrap().unwrap();
+        let spans=strand.spans();
+        for(left,right,_)in spans.iter().filter(|(_,_,hidden)|!hidden){
+            for(hit,rect)in &geometry.controls{
+                assert!(*right<=rect.left||*left>=rect.right,"{name}: a bulb at {left}..{right} reaches {hit:?} at {}..{}",rect.left,rect.right);
+            }
+        }
+        let rects=tabs_of(&geometry);
+        // A bulb behind a tab is never drawn; its place is inside the tab.
+        for(left,right,_)in spans.iter().filter(|(_,_,hidden)|*hidden){
+            assert!(rects.iter().any(|rect|rect.left<=*left&&*right<=rect.right),"{name}: hidden bulb at {left}..{right} is not behind a tab");
+        }
+        let between=|from:i32,to:i32|spans.iter().any(|(left,right,hidden)|!hidden&&from<=*left&&*right<=to);
+        if geometry.token.lit{
+            assert_eq!(rects[0].left,LIT_LEAD,"{name}");
+            assert!(between(0,rects[0].left),"{name}: no bulb before the first tab");
+            for pair in rects.windows(2){
+                assert_eq!(pair[1].left-pair[0].right,LIT_TAB_GAP,"{name}");
+                assert!(between(pair[0].right,pair[1].left),"{name}: no bulb between two tabs");
+            }
+            assert!(rects.iter().all(|rect|rect.right-rect.left>=LIT_MIN_TAB),"{name}");
+        }else{
+            assert_eq!(rects[0].left,STRIP_PADDING,"{name}: a crowded strip keeps the close spacing");
+            for pair in rects.windows(2){assert_eq!(pair[1].left-pair[0].right,TAB_GAP,"{name}");}
+        }
+        assert_eq!(geometry.token.lit,count<=8&&width>=640,"{name}");
+        capture_frame(&ui.frame(&session,window).unwrap(),name);
+    }
+}
+
+#[test]
+fn string_lights_follow_the_theme_the_artwork_switch_and_the_dimmer(){
+    let(mut session,mut ui,window,first)=setup(App::new());
+    for _ in 0..2{session.new_tab(window).unwrap();}
+    session.switch_tab(window,first).unwrap();
+    ui.resize(&mut session,window,1100,300).unwrap();ui.refresh(&session,window).unwrap();
+    let standard=crate::themes::LIGHT_LEVEL_DEFAULT;
+    let lit=ui.frame(&session,window).unwrap();
+    assert!(ui.geometry(&session,window).unwrap().token.lit);
+    // The dimmer changes pixels of the strip only, and changes some.
+    for level in [0,crate::themes::LIGHT_LEVEL_MAX]{
+        set_theme(&mut session,first,crate::themes::DEFAULT_ID,true,level);
+        let frame=ui.frame(&session,window).unwrap();
+        let changed:Vec<usize>=(0..frame.pixels.len()).filter(|index|frame.pixels[*index]!=lit.pixels[*index]).collect();
+        assert!(!changed.is_empty(),"level {level} looks like the standard level");
+        assert!(changed.iter().all(|index|((index/frame.width)as i32)<STRIP_HEIGHT),"level {level} changed a pixel below the strip");
+        capture_frame(&frame,&format!("lights-level-{level}.ppm"));
+    }
+    // With the artwork off, and in a theme without lights, the strip is plain
+    // and the tabs keep the close spacing.
+    for(theme,artwork)in[(crate::themes::DEFAULT_ID,false),(1,true)]{
+        set_theme(&mut session,first,theme,artwork,standard);
+        ui.refresh(&session,window).unwrap();
+        let geometry=ui.geometry(&session,window).unwrap();
+        assert!(!geometry.token.lit);
+        assert_eq!(tabs_of(&geometry)[0].left,STRIP_PADDING);
+        assert!(SessionUi::strand(&geometry,SessionUi::lights(&session,window).0,standard).unwrap().is_none());
+        let frame=ui.frame(&session,window).unwrap();
+        let chrome=session.observe_active(window,|app|app.browser_palette().chrome).unwrap();
+        assert!((0..frame.width).all(|x|frame.pixels[x]==chrome),"theme {theme}: the top row of a plain strip is the chrome color");
+        capture_frame(&frame,&format!("lights-off-theme-{theme}.ppm"));
+    }
+}
+
+#[test]
+fn string_lights_keep_every_tab_label_readable_in_each_theme_that_has_them(){
+    let(mut session,mut ui,window,first)=setup(App::new());
+    let mut all=vec![first];
+    for _ in 0..3{all.push(session.new_tab(window).unwrap());}
+    // A title of one space leaves the label area free of glyphs, so every
+    // pixel of it is the surface that a label would stand on.
+    for tab in &all{session.with_tab(*tab,|app|app.document.title=" ".into()).unwrap();}
+    session.switch_tab(window,first).unwrap();
+    ui.resize(&mut session,window,1100,300).unwrap();
+    let mut seen=0;
+    for theme in crate::themes::ALL.iter().filter(|theme|!theme.decoration.lights.colors().is_empty()){
+        seen+=1;
+        for level in [crate::themes::LIGHT_LEVEL_DEFAULT,crate::themes::LIGHT_LEVEL_MAX]{
+            set_theme(&mut session,first,theme.id,true,level);
+            ui.refresh(&session,window).unwrap();
+            let geometry=ui.geometry(&session,window).unwrap();
+            assert!(geometry.token.lit);
+            let frame=ui.frame(&session,window).unwrap();
+            for(hit,rect)in &geometry.controls{
+                let Hit::Select(tab)=hit else{continue;};
+                let text=if geometry.token.active==Some(*tab){theme.palette.chrome_text}else{theme.palette.chrome_muted};
+                let plain=if geometry.token.active==Some(*tab){theme.palette.chrome_hover}else{theme.palette.chrome};
+                let mut least=f64::MAX;
+                // The label starts ten pixels in and ends before the close box.
+                for y in rect.top+3..rect.bottom-1{for x in rect.left+10..rect.right-28{
+                    least=least.min(contrast(text,frame.pixels[y as usize*frame.width+x as usize]));
+                }}
+                let unlit=contrast(text,plain);
+                assert!(least>=4.5||least>=unlit-0.05,"theme {} level {level}: label contrast {least:.2} under the lights, {unlit:.2} without",theme.id);
+            }
+            if level==crate::themes::LIGHT_LEVEL_DEFAULT{capture_frame(&frame,&format!("lights-theme-{}.ppm",theme.id));}
+        }
+    }
+    assert_eq!(seen,6,"themes with string lights");
+}
+
+#[test]
+fn string_lights_are_painted_once_and_again_when_the_strip_changes(){
+    let(mut session,mut ui,window,first)=setup(App::new());
+    ui.resize(&mut session,window,1100,300).unwrap();ui.refresh(&session,window).unwrap();
+    let painted=|ui:&SessionUi|ui.windows[0].art.borrow().as_ref().map(|art|art.pixels.as_ptr());
+    assert!(painted(&ui).is_none());
+    let wide=ui.frame(&session,window).unwrap();
+    let kept=painted(&ui).expect("the strand is kept after the first frame");
+    assert_eq!(ui.frame(&session,window).unwrap().pixels,wide.pixels);
+    assert_eq!(painted(&ui),Some(kept),"an unchanged strip reuses the painted strand");
+    // A new tab moves the bulbs, and another width moves the tabs.
+    session.new_tab(window).unwrap();session.switch_tab(window,first).unwrap();ui.refresh(&session,window).unwrap();
+    let two=ui.frame(&session,window).unwrap();
+    assert_ne!(two.pixels[..1100*STRIP_HEIGHT as usize],wide.pixels[..1100*STRIP_HEIGHT as usize]);
+    ui.resize(&mut session,window,900,300).unwrap();
+    let narrow=ui.frame(&session,window).unwrap();
+    assert_eq!(narrow.width,900);
+    ui.resize(&mut session,window,1100,300).unwrap();
+    assert_eq!(ui.frame(&session,window).unwrap().pixels,two.pixels,"the strand follows the strip back");
+    // A plain strip leaves no strand behind in the frame.
+    set_theme(&mut session,first,1,true,crate::themes::LIGHT_LEVEL_DEFAULT);
+    let plain=ui.frame(&session,window).unwrap();
+    let chrome=session.observe_active(window,|app|app.browser_palette().chrome).unwrap();
+    assert!((0..plain.width).all(|x|plain.pixels[x]==chrome));
 }
