@@ -170,7 +170,7 @@ impl Renderer<'_> {
         self.work.tick(1)?;
         let text = &style.text;
         let size = style.font_size;
-        let face = build.book.select(&text.families, text.weight, text.italic);
+        let face = build.book.find(&text.families, &text.wanted, None);
         let (ascent, descent) = ascent_descent(face.as_ref());
         let raise = match text.shift {
             Shift::None => 0.,
@@ -316,7 +316,7 @@ impl Build {
                 return Err("SVG text character limit reached (16384).".into());
             }
             let face = first.filter(|face| face.supports(character)).cloned()
-                .or_else(|| self.book.resolve(&text.families, text.weight, text.italic, character))
+                .or_else(|| self.book.find(&text.families, &text.wanted, Some(character)))
                 .or_else(|| first.cloned());
             let glyph = face.as_ref().map_or(0, |face| face.font.glyph_before(character, rest.clone().next()));
             self.characters.push(Character {
@@ -545,8 +545,8 @@ impl Build {
                     if lines.through { rectangle(-size * 0.3 - thick / 2., thick / 2. - size * 0.3, right, &mut above, work)?; }
                 }
                 let Some(face) = &character.face else { continue };
-                let slant = if style.text.italic && !face.italic { 0.2 } else { 0. };
-                let bold = style.text.weight >= 600 && face.weight < 600;
+                let slant = f64::from(face.shear(&style.text.wanted));
+                let bold = face.embolden(&style.text.wanted);
                 let outline = self.outline_of(face, character.glyph);
                 // An upright glyph stands in the middle of the line, below its position.
                 let (sine, cosine) = character.rotate.to_radians().sin_cos();

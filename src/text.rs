@@ -1,6 +1,6 @@
 //! Font selection, proportional advances and coverage painting. Browser UI
 //! selects its own local font separately from each document's font book.
-use crate::fonts::{Book, Face};
+use crate::fonts::{Book, Face, Slant, Wanted};
 use crate::paint::{Canvas, GLYPH_ADVANCE, GLYPH_HEIGHT};
 use std::sync::Arc;
 
@@ -23,8 +23,7 @@ pub struct FontSpec {
     book: Book,
     primary: Arc<Face>,
     families: Vec<String>,
-    weight: u16,
-    italic: bool,
+    wanted: Wanted,
     pub size: f32,
     pub scale: i32,
     /// Show the italic letters of mathematics, as text-transform: math-auto.
@@ -39,7 +38,8 @@ struct Glyph {
     x: f32,
     advance: f32,
     bold: bool,
-    italic: bool,
+    /// How far the painter moves each row to the right, for a step up.
+    shear: f32,
 }
 
 #[derive(Debug)]
@@ -65,14 +65,12 @@ pub struct Pen {
 }
 
 impl FontSpec {
-    pub fn new(
-        book: &Book,
-        families: &[String],
-        weight: u16,
-        italic: bool,
-        size: f32,
-    ) -> Option<Self> {
-        let primary = book.select(families, weight, italic)?;
+    pub fn new(book: &Book, families: &[String], weight: u16, italic: bool, size: f32) -> Option<Self> {
+        Self::matching(book, families, Wanted::new(weight, italic), size)
+    }
+
+    pub(crate) fn matching(book: &Book, families: &[String], wanted: Wanted, size: f32) -> Option<Self> {
+        let primary = book.find(families, &wanted, None)?;
         let size = if size.is_finite() {
             size.clamp(1.0, 512.0)
         } else {
@@ -82,8 +80,7 @@ impl FontSpec {
             book: book.clone(),
             primary,
             families: families.to_vec(),
-            weight,
-            italic,
+            wanted,
             size,
             scale: (size / 8.0).round().clamp(1.0, 16.0) as i32,
             math_auto: false,
@@ -118,12 +115,11 @@ impl FontSpec {
         if self.primary.supports(character) {
             return Some(self.primary.clone());
         }
-        self.book
-            .resolve(&self.families, self.weight, self.italic, character)
+        self.book.find(&self.families, &self.wanted, Some(character))
     }
 
     pub fn metrics(&self) -> (i32, i32) {
-        if let Some(face) = self.book.select(&self.families, self.weight, self.italic) {
+        if let Some(face) = self.book.find(&self.families, &self.wanted, None) {
             let metrics = face.metrics(self.size);
             (
                 metrics.ascent.ceil().max(1.0) as i32,
@@ -233,7 +229,7 @@ impl FontSpec {
             if unseen(character) {
                 // The glyph before it can change its form. This one only has
                 // places for the caret.
-                let mut own = Glyph { face: None, id: 0, character, x, advance: 0.0, bold: false, italic: false };
+                let mut own = Glyph { face: None, id: 0, character, x, advance: 0.0, bold: false, shear: 0.0 };
                 if let Some(last) = glyphs.last_mut() {
                     let base = self.shown(last.character);
                     if let Some((face, variant)) = last.face.as_ref().and_then(|face| Some((face, face.font.variant(base, character)?))) {
@@ -279,8 +275,8 @@ impl FontSpec {
                 descent = descent.max(2 * self.scale);
                 (GLYPH_ADVANCE * self.scale) as f32
             };
-            let bold = self.weight >= 600 && face.as_ref().is_none_or(|face| face.weight < 600);
-            let italic = self.italic && face.as_ref().is_none_or(|face| !face.italic);
+            let bold = face.as_ref().map_or_else(|| self.wanted.embolden(400), |face| face.embolden(&self.wanted));
+            let shear = face.as_ref().map_or_else(|| self.wanted.shear(Slant::UPRIGHT), |face| face.shear(&self.wanted));
             glyphs.push(Glyph {
                 face,
                 id,
@@ -288,7 +284,7 @@ impl FontSpec {
                 x,
                 advance,
                 bold,
-                italic,
+                shear,
             });
             x = (x + advance).min(1_000_000.0);
             positions.push(x.round() as i32);
@@ -393,7 +389,7 @@ impl Shape {
         let advance = (GLYPH_ADVANCE * scale) as f32;
         let mut x = 0.0f32;
         for character in text.chars().take(MAX_SHAPED_CHARACTERS) {
-            glyphs.push(Glyph { face: None, id: 0, character, x, advance, bold, italic });
+            glyphs.push(Glyph { face: None, id: 0, character, x, advance, bold, shear: if italic { 0.2 } else { 0.0 } });
             x = (x + advance).min(1_000_000.0);
             positions.push(x.round() as i32);
         }
@@ -419,9 +415,7 @@ impl Shape {
             let origin = glyph.x.round() as i32;
             if let Some(face) = &glyph.face {
                 if let Ok(bitmap) = face.glyph(glyph.id, self.size) {
-                    let slant = |row: i32| if glyph.italic {
-                        (-row as f32 * 0.2).round() as i32
-                    } else { 0 };
+                    let slant = |row: i32| (-row as f32 * glyph.shear).round() as i32;
                     let first = slant(bitmap.top);
                     let last = slant(bitmap.top.saturating_add(bitmap.height.saturating_sub(1) as i32));
                     include(ClipRect::new(
@@ -433,7 +427,7 @@ impl Shape {
                 }
             }
             include(ClipRect::new(origin, self.ascent - GLYPH_HEIGHT * self.scale,
-                (crate::paint::GLYPH_WIDTH + if glyph.italic { 2 } else { 0 }) * self.scale + i32::from(glyph.bold),
+                (crate::paint::GLYPH_WIDTH + if glyph.shear != 0.0 { 2 } else { 0 }) * self.scale + i32::from(glyph.bold),
                 GLYPH_HEIGHT * self.scale));
         }
         bounds
@@ -508,11 +502,7 @@ impl Shape {
                     let last = (clip.bottom.saturating_sub(top).max(0) as usize).min(bitmap.height);
                     for row in first..last {
                         let baseline_y = bitmap.top + row as i32;
-                        let slant = if glyph.italic {
-                            (-baseline_y as f32 * 0.2).round() as i32
-                        } else {
-                            0
-                        };
+                        let slant = (-baseline_y as f32 * glyph.shear).round() as i32;
                         let left = origin.saturating_add(bitmap.left).saturating_add(slant);
                         let first_col = clip
                             .left
@@ -547,9 +537,9 @@ impl Shape {
             };
             let text = character.encode_utf8(&mut buffer);
             let top = y + self.ascent - GLYPH_HEIGHT * self.scale;
-            canvas.styled_text(origin, top, text, self.scale, color, glyph.italic);
+            canvas.styled_text(origin, top, text, self.scale, color, glyph.shear != 0.0);
             if glyph.bold {
-                canvas.styled_text(origin + 1, top, text, self.scale, color, glyph.italic);
+                canvas.styled_text(origin + 1, top, text, self.scale, color, glyph.shear != 0.0);
             }
         }
     }

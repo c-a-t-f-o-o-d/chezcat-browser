@@ -14,7 +14,7 @@ pub(super) fn valid(name: &str, source: &str) -> bool {
     match name {
         "font-family" => font_families(source).is_some(),
         "font-weight" => font_weight(&value, 400).is_some(),
-        "font-style" => matches!(value.as_str(), "normal" | "italic" | "oblique"),
+        "font-style" => font_slant(&value).is_some(),
         _ => false,
     }
 }
@@ -37,7 +37,7 @@ enum Parsed {
     Initial,
     Family(Vec<String>),
     Weight(u16),
-    Italic(bool),
+    Slant(crate::fonts::Slant),
     Shorthand(FontShorthand),
     Invalid,
 }
@@ -60,11 +60,7 @@ impl Parsed {
         match name {
             "font-family" => font_families(source).map(Self::Family),
             "font-weight" => font_weight(&value, parent_weight).map(Self::Weight),
-            "font-style" => match value.as_str() {
-                "normal" => Some(Self::Italic(false)),
-                "italic" | "oblique" => Some(Self::Italic(true)),
-                _ => None,
-            },
+            "font-style" => font_slant(&value).map(Self::Slant),
             "font" => font_shorthand(source, parent_weight).map(Self::Shorthand),
             _ => None,
         }.unwrap_or(Self::Invalid)
@@ -140,7 +136,7 @@ fn reset(style: &mut Style, parent: Option<&Style>, name: &str,
         style.bold = style.font_weight >= 600;
     }
     if whole || name == "font-style" {
-        style.italic = parent.is_some_and(|parent| parent.italic);
+        (style.italic, style.font_choice.angle) = parent.map_or((false, None), |parent| (parent.italic, parent.font_choice.angle));
     }
     if whole {
         style.font_size = parent.map_or(INITIAL_FONT_SIZE, |parent| parent.font_size);
@@ -239,11 +235,11 @@ pub(super) fn apply_with_environment(style: &mut Style, parent: &Style, declarat
             style.bold = weight >= 600;
             true
         }
-        Parsed::Italic(italic) => {
-            style.italic = italic;
+        Parsed::Slant(slant) => {
+            style.set_slant(slant);
             true
         }
-        Parsed::Shorthand((size, line, families, weight, italic)) => {
+        Parsed::Shorthand((size, line, families, weight, slant, _)) => {
             let parent_size = parent.map_or(INITIAL_FONT_SIZE, |parent| parent.font_size);
             if let Some(length) = font_size_length(&size) {
                 let size_value=font_size_computed(length,parent_size,style.root_font_size,environment);
@@ -254,7 +250,7 @@ pub(super) fn apply_with_environment(style: &mut Style, parent: &Style, declarat
                 style.font_families = families;
                 style.font_weight = weight;
                 style.bold = weight >= 600;
-                style.italic = italic;
+                style.set_slant(slant);
                 style.line_height = leading;
                 style.line_height_known = !line.as_deref().is_some_and(|line|matches!(line,"inherit"|"unset"|"revert"|"revert-layer"))
                     || parent.is_none_or(|parent|parent.line_height_known);

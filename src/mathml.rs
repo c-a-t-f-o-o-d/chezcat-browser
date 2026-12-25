@@ -438,7 +438,7 @@ impl<'a> Formula<'a> {
     }
 
     fn metrics(&self, style: &Style) -> Metrics {
-        Metrics { face: self.fonts.select_math(&style.font_families, style.font_weight, style.italic, None),
+        Metrics { face: self.fonts.select_math(&style.font_families, &style.wanted_font(), None),
             size: f64::from(style.font_size) * self.zoom }
     }
 
@@ -733,8 +733,8 @@ impl<'a> Formula<'a> {
         text
     }
 
-    fn face(&self, style: &Style, italic: bool, character: char) -> Option<Arc<Face>> {
-        self.fonts.select_math(&style.font_families, style.font_weight, italic, Some(character))
+    fn face(&self, style: &Style, character: char) -> Option<Arc<Face>> {
+        self.fonts.select_math(&style.font_families, &style.wanted_font(), Some(character))
     }
 
     fn token(&mut self, node: usize) -> Frame {
@@ -743,7 +743,7 @@ impl<'a> Formula<'a> {
         let mut chars = text.chars();
         if let (Some(letter), None, true) = (chars.next(), chars.next(), style.math.auto) {
             if let Some(italic) = italic_letter(letter) {
-                if self.face(style, style.italic, italic).is_some() { text = italic.to_string(); }
+                if self.face(style, italic).is_some() { text = italic.to_string(); }
             }
         }
         self.line_of_text(&text, style)
@@ -762,7 +762,7 @@ impl<'a> Formula<'a> {
             // Invisible operators, joiners and variation selectors.
             if matches!(character as u32, 0x200b..=0x200f | 0x2060..=0x2064 | 0xfe00..=0xfe0f | 0xfeff) { continue; }
             count += 1;
-            let Some(face) = self.face(style, style.italic, character) else {
+            let Some(face) = self.face(style, character) else {
                 previous = None;
                 self.missing(&mut frame, character, size, color);
                 continue;
@@ -843,7 +843,7 @@ impl<'a> Formula<'a> {
         let size = f64::from(style.font_size) * self.zoom;
         if size <= 0.0 { return None; }
         let color = self.color(style);
-        let own = self.face(style, style.italic, character)?;
+        let own = self.face(style, character)?;
         for face in std::iter::once(own.clone()).chain(self.fonts.math()) {
             let glyph = face.font.glyph_index(character);
             if glyph == 0 { continue; }

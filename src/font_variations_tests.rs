@@ -130,6 +130,14 @@ fn variable(axes: &[(&[u8; 4], [f64; 3])], more: &[(&[u8; 4], Vec<u8>)]) -> Vec<
 /// The test font with weights from 100 to 900.
 pub(crate) fn variable_fixture() -> Vec<u8> { variable(&[WEIGHT], &[(b"gvar", gvar(1, &weight_glyphs(), false))]) }
 
+/// The test font with widths from 75% to 125% and angles up to 20 degrees. A
+/// narrow A has a smaller advance, and a slanted one starts at another place.
+pub(crate) fn wide_and_slanted_fixture() -> Vec<u8> {
+    let mut glyphs: Vec<Vec<Tuple>> = (0..8).map(|_| Vec::new()).collect();
+    glyphs[2] = vec![tuple(&[-1.0, 0.0], Some(&[12]), &[(-100, 0)]), tuple(&[1.0, 0.0], Some(&[12]), &[(200, 0)]), tuple(&[0.0, -1.0], Some(&[0, 1, 2, 3, 4, 5, 6, 7]), &[(80, 0); 8])];
+    variable(&[(b"wdth", [75.0, 100.0, 125.0]), (b"slnt", [-20.0, 0.0, 0.0])], &[(b"gvar", gvar(2, &glyphs, false))])
+}
+
 /// The same with deltas that cannot be read.
 pub(crate) fn damaged_variable_fixture() -> Vec<u8> { variable(&[WEIGHT], &[(b"gvar", vec![0; 8])]) }
 

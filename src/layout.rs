@@ -2991,13 +2991,7 @@ impl<'a> Engine<'a> {
     }
 
     fn font_spec(&self, style: &Style) -> Option<FontSpec> {
-        FontSpec::new(
-            self.fonts,
-            &style.font_families,
-            style.font_weight,
-            style.italic,
-            style.font_size * self.zoom,
-        ).map(|font| font.with_math_auto(style.math.auto))
+        FontSpec::matching(self.fonts, &style.font_families, style.wanted_font(), style.font_size * self.zoom).map(|font| font.with_math_auto(style.math.auto))
     }
 
     fn length(&self, length: Length, reference: i32, style: &Style) -> Option<i32> {

@@ -391,6 +391,28 @@ fn svg_text_joins_letters_and_places_their_marks() {
 }
 
 #[test]
+fn svg_text_is_slanted_by_its_angle_and_made_bold_only_when_allowed() {
+    let draw = |style: &str| image(&format!("<text x='100' y='100' style='{style}'>V</text>")).pixels;
+    let (plain, italic, bold) = (draw(""), draw("font-style:italic"), draw("font-weight:700"));
+    assert!(plain != italic && plain != bold);
+    for (style, expected) in [
+        ("font-style:oblique 0deg", &plain), ("font-style:oblique 95deg", &plain), ("font-style:italic;font-synthesis:none", &plain), ("font-style:italic;font-synthesis-style:oblique-only", &plain),
+        ("font-weight:700;font-synthesis:style", &plain), ("font-weight:700;font-synthesis-weight:none", &plain), ("font-weight:700;font-synthesis:weight", &bold),
+        ("font-style:italic;font-synthesis:style", &italic), ("font:italic condensed 100px sans-serif", &italic), ("font-style:italic;font-stretch:condensed", &italic),
+        ("font-synthesis:none;font:700 100px sans-serif", &plain), ("font-synthesis:none;font-synthesis:maybe;font-weight:700", &plain),
+    ] {
+        assert!(draw(style) == *expected, "{style}");
+    }
+    // A steeper angle moves the top of the letter further, also in the shorthand.
+    let steep = draw("font-style:oblique 30deg");
+    assert!(steep != italic && steep != plain && steep == draw("font:oblique 30deg 100px sans-serif"));
+    assert!(draw("font-style:oblique -30deg") != steep);
+    // The values inherit, and the attribute has them too.
+    let group = |attributes: &str| image(&format!("<g {attributes}><text x='100' y='100'>V</text></g>")).pixels;
+    assert!(group("font-style='oblique 30deg'") == steep && group("font-weight='700' font-synthesis='none'") == plain);
+}
+
+#[test]
 fn svg_text_runs_downward() {
     // Upright glyphs stand in the middle of the line, one em apart.
     let up = 10. + 100. * 0.9 / 1.1;
