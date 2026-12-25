@@ -608,6 +608,18 @@ impl PolicySet {
         Ok(())
     }
 
+    /// The same for a font that a style sheet carries in its own text.
+    pub(crate) fn allows_embedded_font(&self, node: usize) -> Result<(), String> {
+        for policy in self.active(node)? {
+            if let Some(list) = policy.fonts.as_ref().or(policy.default.as_ref()) {
+                if !list.iter().any(|source| matches!(source, Source::Data)) {
+                    return Err("Content Security Policy font-src/default-src blocked this embedded font.".into());
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Images use img-src, then default-src; script/style nonces confer no image
     /// permission. Dynamic mutations pass usize::MAX to apply every meta policy.
     pub fn allows_image(&self, node: usize, target: &Location) -> Result<(), String> {

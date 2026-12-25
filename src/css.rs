@@ -2539,11 +2539,13 @@ impl FontFace {
 pub fn font_faces(source: &str) -> Vec<FontFace> {
     font_faces_with_limits(source,StylesheetLimits::default())
 }
-pub fn font_faces_with_limits(source:&str,limits:StylesheetLimits)->Vec<FontFace> {
+pub fn font_faces_with_limits(source:&str,limits:StylesheetLimits)->Vec<FontFace> { font_faces_for(source, limits, None) }
+/// The faces outside of conditions and inside of the ones that hold.
+pub(crate) fn font_faces_for(source: &str, limits: StylesheetLimits, environment: Option<MediaEnvironment>) -> Vec<FontFace> {
     let mut faces = Vec::new();
     if limits.accept(source,StylesheetUsage::default()).is_err() {return faces;}
-    sheet_blocks(source, |prelude, body| {
-        if prelude.trim().eq_ignore_ascii_case("@font-face") {
+    let _ = media::walk(source, limits.rules, environment, |prelude, body, active| {
+        if active && prelude.starts_with('@') && without_comments(prelude).trim().eq_ignore_ascii_case("@font-face") {
             let mut face = FontFace {
                 family: String::new(),
                 weight: 400,
@@ -3157,84 +3159,6 @@ pub(crate) fn font_components_for_removal(value: &str, meter: &mut CssBudget<'_>
         font_shorthand_component(value.trim(), 400, Some(FONT_COMPONENT_NAMES[i]))
             .expect("same admitted font source").1.expect("requested font component")
     })))
-}
-
-// Only top-level blocks are enabled. Conditional rules stay outside the current
-// screen/all stylesheet subset, consistently for style rules and font faces.
-fn sheet_blocks(source: &str, mut visit: impl FnMut(&str, &str) -> bool) {
-    let text = without_comments(source);
-    let bytes = text.as_bytes();
-    let mut position = 0;
-    while position < bytes.len() {
-        while bytes.get(position).is_some_and(u8::is_ascii_whitespace) {
-            position += 1;
-        }
-        if position >= bytes.len() {
-            break;
-        }
-        let start = position;
-        let mut quote = 0;
-        let mut parentheses = 0usize;
-        while position < bytes.len() {
-            let byte = bytes[position];
-            if quote != 0 {
-                if byte == b'\\' {
-                    position = (position + 2).min(bytes.len());
-                    continue;
-                }
-                if byte == quote {
-                    quote = 0;
-                }
-            } else if matches!(byte, b'\'' | b'"') {
-                quote = byte;
-            } else if byte == b'(' {
-                parentheses = parentheses.saturating_add(1);
-            } else if byte == b')' {
-                parentheses = parentheses.saturating_sub(1);
-            } else if parentheses == 0 && (byte == b'{' || byte == b';') {
-                break;
-            }
-            position += 1;
-        }
-        if position >= bytes.len() {
-            break;
-        }
-        if bytes[position] == b';' {
-            position += 1;
-            continue;
-        }
-        let prelude_end = position;
-        position += 1;
-        let body_start = position;
-        let mut depth = 1usize;
-        quote = 0;
-        while position < bytes.len() && depth != 0 {
-            let byte = bytes[position];
-            if quote != 0 {
-                if byte == b'\\' {
-                    position = (position + 2).min(bytes.len());
-                    continue;
-                }
-                if byte == quote {
-                    quote = 0;
-                }
-            } else if matches!(byte, b'\'' | b'"') {
-                quote = byte;
-            } else if byte == b'{' {
-                depth += 1;
-            } else if byte == b'}' {
-                depth -= 1;
-            }
-            if depth != 0 {
-                position += 1;
-            }
-        }
-        let body_end = position;
-        position = (position + 1).min(bytes.len());
-        if !visit(&text[start..prelude_end], &text[body_start..body_end]) {
-            break;
-        }
-    }
 }
 
 fn parse_selector_list(source: &str, pseudo_targets: bool) -> Option<Vec<Selector>> {

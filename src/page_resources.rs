@@ -677,6 +677,26 @@ fn used_font_characters(loaded: &mut Loaded) -> HashMap<String, BTreeSet<u32>> {
     used
 }
 
+/// The parsed fonts of a page, by their address and their name in a file.
+type FontCache = HashMap<(ResourceKey, Option<String>), Result<Arc<font::Font>, String>>;
+
+/// The font in a `data:` address, and whether an earlier face had the same.
+/// Nothing is requested, so that only the policy and the budget apply.
+fn embedded_font(address: &str, loaded: &Loaded, cache: &mut FontCache, used: &mut usize, cancel: &AtomicBool) -> Result<(Arc<font::Font>, bool), String> {
+    let part = font::fragment(address)?;
+    loaded.csp.allows_embedded_font(usize::MAX)?;
+    let data = crate::image_data::open(address)?;
+    let key = (ResourceKey { kind: "FONT", address: ResourceAddress::Data(data.key()) }, part.clone());
+    if let Some(previous) = cache.get(&key) { return previous.clone().map(|font| (font, true)); }
+    let bytes = data.bytes(&|| check_cancel(cancel))?;
+    *used = used.checked_add(bytes.len()).filter(|total| *total <= 16 * 1024 * 1024)
+        .ok_or("Page font source budget is full (16 MiB).")?;
+    let font = font::Font::parse_named(&bytes, part.as_deref()).map(Arc::new);
+    check_cancel(cancel)?;
+    cache.insert(key, font.clone());
+    font.map(|font| (font, false))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn load_fonts(
     loaded: &mut Loaded,
@@ -688,7 +708,7 @@ fn load_fonts(
     let mut plan = Vec::new();
     for (node,source) in css::accepted_stylesheets(&loaded.document,&loaded.styles).0 {
         let base=style_bases.get(&node).unwrap_or(&loaded.base);
-        for face in css::font_faces_with_limits(&source,loaded.document.stylesheet_limits) {
+        for face in css::font_faces_for(&source,loaded.document.stylesheet_limits,loaded.document.media_environment) {
             if plan.len()==128 {break;}
             plan.push((base.clone(),face));
         }
@@ -698,7 +718,7 @@ fn load_fonts(
         return Ok(());
     }
     let used = used_font_characters(loaded);
-    let mut cache = HashMap::<(ResourceKey, Option<String>), Result<Arc<font::Font>, String>>::new();
+    let mut cache = FontCache::new();
     // Further faces can name other fonts of the same file.
     let mut collections = HashMap::<ResourceKey, Vec<u8>>::new();
     let mut font_bytes = 0usize;
@@ -762,6 +782,19 @@ fn load_fonts(
                                 failures.push(format!("src format({format}) is not implemented"));
                                 continue;
                             }
+                        }
+                        if crate::image_data::is_data(url) {
+                            match embedded_font(url, loaded, &mut cache, &mut font_bytes, cancel) {
+                                Ok((font, repeated)) => {
+                                    reused = repeated;
+                                    stats.reused += usize::from(repeated);
+                                    loaded.fonts.add_face(face.family.clone(), face.extent(), font, face.ranges.clone())?;
+                                    return Ok("loaded an embedded font".into());
+                                }
+                                Err(error) => failures.push(format!("embedded font: {error}")),
+                            }
+                            check_cancel(cancel)?;
+                            continue;
                         }
                         let trace_address = navigation::resolve(url, &base)
                             .and_then(|location| loaded.csp.upgrade_resource(usize::MAX, &location))
@@ -918,7 +951,7 @@ fn load_fonts(
     if unused > 0 {
         loaded.events.push(format!("FONTS: {unused} face(s) not requested: family or Unicode range is unused by initial visible text."));
     }
-    loaded.events.push(format!("FONTS: {} page face(s), {font_bytes} source bytes. TrueType/CFF outlines, WOFF1/WOFF2; font-family, weight/style and Unicode-range selection. Variable fonts, shaping and cross-origin font fetches are not implemented; unavailable glyphs fall back.",loaded.fonts.len()));
+    loaded.events.push(format!("FONTS: {} page face(s), {font_bytes} source bytes. TrueType/CFF outlines, WOFF1/WOFF2; font-family, weight/style and Unicode-range selection. Shaping and cross-origin font fetches are not implemented; unavailable glyphs fall back.",loaded.fonts.len()));
     Ok(())
 }
 
@@ -1344,3 +1377,7 @@ fn image_batch(
     }
     batch
 }
+
+#[cfg(test)]
+#[path = "page_resources_font_tests.rs"]
+mod font_tests;
