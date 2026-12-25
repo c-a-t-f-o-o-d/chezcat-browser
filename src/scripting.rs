@@ -11554,38 +11554,43 @@ fn validate_css_value(name: &str, value: &str, string_limit: usize) -> Result<()
         }
         return Err("Background image mutation requires one supported URL or background-image keyword.".into());
     }
-    let allow_font_quotes = matches!(name, "font" | "font-family");
+    // The names of fonts and of their settings can be strings. The rest of the
+    // value is what the checks are about.
+    let outside;
+    let checked = if value.len() <= string_limit && value.contains(['\'', '"'])
+        && (matches!(name, "font" | "font-family") || crate::css::font_settings::property(name)) {
+        outside = without_strings(value).ok_or("A string must end on its line.")?;
+        outside.as_str()
+    } else { value };
     if value.len() > string_limit
-        || value.chars().any(|ch| {
-            ch.is_control() && !ch.is_ascii_whitespace()
-                || matches!(ch, ';' | '{' | '}' | '\\' | '@' | '!')
-                || !allow_font_quotes && matches!(ch, '\'' | '"')
-        })
-        || value.to_ascii_lowercase().contains("url(")
+        || value.chars().any(|ch| ch.is_control() && !ch.is_ascii_whitespace())
+        || checked.contains([';', '{', '}', '\\', '@', '!', '\'', '"'])
+        || checked.to_ascii_lowercase().contains("url(")
     {
         return Err(
             "CSS mutation accepts simple values without URLs, escapes or extra declarations."
                 .into(),
         );
     }
-    if allow_font_quotes {
-        let mut quote = None;
-        for ch in value.chars() {
-            if let Some(open) = quote {
-                if ch == open {
-                    quote = None;
-                } else if matches!(ch, '\n' | '\r' | '\u{c}') {
-                    return Err("A quoted font family cannot contain a line ending.".into());
-                }
-            } else if matches!(ch, '\'' | '"') {
-                quote = Some(ch);
+    Ok(())
+}
+/// A value with nothing in its strings. None if one of them does not end.
+fn without_strings(value: &str) -> Option<String> {
+    let mut outside = String::with_capacity(value.len());
+    let mut characters = value.chars();
+    while let Some(first) = characters.next() {
+        if !matches!(first, '\'' | '"') { outside.push(first); continue; }
+        loop {
+            match characters.next()? {
+                '\\' => { characters.next()?; }
+                '\n' | '\r' | '\u{c}' => return None,
+                next => if next == first { break; },
             }
         }
-        if quote.is_some() {
-            return Err("A quoted font family must have a matching closing quote.".into());
-        }
+        // Two words around a string stay apart.
+        outside.push(' ');
     }
-    Ok(())
+    Some(outside)
 }
 /// A style attribute is ordinary text. The attribute keeps it as written, and
 /// CSS leaves out each declaration that it does not support.

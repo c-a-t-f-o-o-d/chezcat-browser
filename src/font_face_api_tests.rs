@@ -117,11 +117,31 @@ all.forEach(function(n){f[n]='12%';is(f[n],'12%',n);
 ['nonsense','','-1%','5','5px','10% 20%','inherit','5%;color:red','5%}'].forEach(function(bad){refused(function(){f[n]=bad;},'SyntaxError',n+' '+bad);is(f[n],'12%',n+' stays');});
 var wrong={};wrong[n]='-5%';is(new FontFace('a','url(a)',wrong).status,'error',n+' in the constructor');});
 f.ascentOverride=f.descentOverride=f.lineGapOverride='normal';is(values(f),'normal|normal|normal|12%','normal again');refused(function(){f.sizeAdjust='normal';},'SyntaxError','size');
-var order=[],watch={};['weight','width','style','stretch','unicodeRange','display'].concat(all).forEach(function(n){Object.defineProperty(watch,n,{get:function(){order.push(n);}});});
-new FontFace('a','url(a)',watch);is(order.join(),'ascentOverride,descentOverride,display,lineGapOverride,sizeAdjust,stretch,style,unicodeRange,weight,width','order');
+var order=[],watch={};['weight','width','style','stretch','unicodeRange','display','variationSettings','featureSettings'].concat(all).forEach(function(n){Object.defineProperty(watch,n,{get:function(){order.push(n);}});});
+new FontFace('a','url(a)',watch);is(order.join(),'ascentOverride,descentOverride,display,featureSettings,lineGapOverride,sizeAdjust,stretch,style,unicodeRange,variationSettings,weight,width','order');
 "#);
     let mut site = Site::new("<style>@font-face{font-family:One;src:url(1.ttf);ascent-override:80%;size-adjust:90%}</style>");
     site.run("var f=Array.from(document.fonts)[0];is([f.ascentOverride,f.descentOverride,f.lineGapOverride,f.sizeAdjust].join('|'),'80%|normal|normal|90%','a face of a sheet');");
+    assert_eq!(site.load(), 0);
+}
+
+#[test]
+fn a_font_face_has_settings_for_features_and_axes() {
+    let mut site = Site::new("");
+    site.run(r#"
+function values(f){return f.featureSettings+'|'+f.variationSettings;}
+var f=new FontFace('a','url(a)');is(values(f),'normal|normal','defaults');
+f=new FontFace('a','url(a)',{featureSettings:" 'smcp' on , \"liga\" off,'smcp' 2",variationSettings:"'wght' 625.50,'XHGT' -1"});is(values(f),'"liga" 0, "smcp" 2|"XHGT" -1, "wght" 625.5','given');
+f.featureSettings="'a;}!'";is(values(f),'"a;}!"|"XHGT" -1, "wght" 625.5','any printable name');
+f.variationSettings="'wght' calc(2 * 100)";is(values(f),'"a;}!"|"wght" 200','calculation');
+f.featureSettings='NORMAL';is(values(f),'normal|"wght" 200','each has its own');f.variationSettings='normal';is(values(f),'normal|normal','both');
+var cases={featureSettings:["'smcp'",'"smcp"',["'smcp' -1","'smcp' 1.5"]],variationSettings:["'wght' 5",'"wght" 5',["'wght'","'wght' on"]]};
+for(var n in cases){f[n]=cases[n][0];['','smcp',"'smcp","'abc' 1","'abcde' 1","'ab\u00e4d' 1","'wght' 1,","'wght' 1;color:red","'wght' 1}",'inherit','var(--a)'].concat(cases[n][2]).forEach(function(bad){
+refused(function(){f[n]=bad;},'SyntaxError',n+' '+bad);is(f[n],cases[n][1],n+' stays');});
+var wrong={};wrong[n]='smcp';var g=new FontFace('a','url(a)',wrong);is(g.status,'error',n+' in the constructor');is(g[n],'','no value');}
+"#);
+    let mut site = Site::new("<style>@font-face{font-family:One;src:url(1.ttf);font-feature-settings:'smcp','liga' 0;font-variation-settings:'wght' 300}</style>");
+    site.run("var f=Array.from(document.fonts)[0];is(f.featureSettings+'|'+f.variationSettings,'\"liga\" 0, \"smcp\"|\"wght\" 300','a face of a sheet');");
     assert_eq!(site.load(), 0);
 }
 

@@ -106,6 +106,14 @@ s.font='20px serif';same(c.fontFeatureSettings+c.fontVariationSettings,'normalno
 s.fontFeatureSettings='NORMAL';same(s.fontFeatureSettings,'normal','word');same(s.removeProperty('font-feature-settings'),'normal','removed');
 other.setAttribute('style','--n:3;font-feature-settings:"Case" var(--n)');same(c.fontFeatureSettings,'"Case" 3','variable');
 parent.setAttribute('style','font-feature-settings:"dlig"');same(getComputedStyle(target).fontFeatureSettings,'"dlig"','inherited');
+other.removeAttribute('style');s.fontFeatureSettings="'smcp' on,'liga' off";same(s.fontFeatureSettings,'"smcp", "liga" 0','quoted names');same(c.fontFeatureSettings,'"liga" 0, "smcp"','quoted names');
+s.setProperty('font-variation-settings','"wght" 625.50','important');same(s.fontVariationSettings+s.getPropertyPriority('font-variation-settings'),'"wght" 625.5important','setProperty');same(c.fontVariationSettings,'"wght" 625.5','setProperty');
+same(s.cssText,'font-feature-settings: "smcp", "liga" 0; font-variation-settings: "wght" 625.5 !important;','block');
+s.cssText="font-feature-settings:'a;b!' 2;color:red;font-variation-settings:'{@}:' 1";same([c.fontFeatureSettings,c.color,c.fontVariationSettings,s.length].join('|'),'"a;b!" 2|rgb(255, 0, 0)|"{@}:" 1|3','names with signs of CSS');
+s.fontFeatureSettings='"url("';same(c.fontFeatureSettings,'"url("','a name that looks like an address');s.fontFeatureSettings="'\\\"bcd' 3";same(c.fontFeatureSettings,'"\\"bcd" 3','an escaped sign');same(c.color,'rgb(255, 0, 0)','the others stay');
+var kept=other.getAttribute('style');for(var bad of ["'smcp","'smcp\\'","'smcp' 1;color:blue","'smcp'}","'smcp' !important","'smcp' 'liga'","'sm\ncp'","'smcp' url(a)","@'smcp'","'abc'","'a\u000bcd'"]){s.fontFeatureSettings=bad;s.setProperty('font-feature-settings',bad);same(other.getAttribute('style'),kept,'refused '+bad);}
+s.fontFeatureSettings='';same(c.fontFeatureSettings+s.length,'normal2','emptied');
+s.fontFamily='"One; Two!", serif';same(s.fontFamily,'"One; Two!", serif','a family with signs of CSS');s.fontFamily='"a\u0001b"';same(s.fontFamily,'"One; Two!", serif','a control character');same(c.color,'rgb(255, 0, 0)','the others stay');
 if(!('fontFeatureSettings' in s)||!('font-variation-settings' in c))throw 'names';
 "#);
 }
