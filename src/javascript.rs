@@ -578,11 +578,16 @@ mod engine_interface_tables;
 mod headers_api;
 #[path = "point_api.rs"]
 mod point_api;
-pub(crate) use point_api::POINT_INIT;
+pub(crate) use point_api::GIVEN as GIVEN_POINT;
+#[path = "matrix_api.rs"]
+mod matrix_api;
+pub(crate) use matrix_api::Matrix;
+#[path = "quad_api.rs"]
+mod quad_api;
 pub(crate) use rect_api::Shape;
 #[path = "element_attribute_operations.rs"]
 mod element_attribute_operations;
-pub(crate) use element_attribute_operations::{FocusOptions, ScriptedOperation, FOCUS_OPTIONS};
+pub(crate) use element_attribute_operations::{FocusOptions, ScriptedOperation, BOX_OPTIONS, FOCUS_OPTIONS};
 #[path = "response_api.rs"]
 mod response_api;
 #[path = "fetch_body.rs"]
@@ -1650,6 +1655,11 @@ pub trait Host {
     fn animation_duration(&self, _object: u32) -> Option<f64> { None }
     /// The placed characters of an SVG text, and the part inside an element.
     fn svg_text(&mut self, _object: u32) -> Result<Option<(std::sync::Arc<crate::image::PlacedText>, std::ops::Range<usize>)>, String> { Ok(None) }
+    /// Where an SVG element stands. None is not rendered.
+    fn svg_place(&mut self, _object: u32) -> Result<Option<crate::image::SvgPlace>, String> { Ok(None) }
+    fn svg_box(&mut self, _object: u32, _parts: crate::image::SvgBoxParts) -> Result<Option<[f64; 4]>, String> { Ok(None) }
+    /// The path of an SVG shape, with that of its stroke if this is asked for.
+    fn svg_outline(&mut self, _object: u32, _stroke: bool) -> Result<Option<std::sync::Arc<crate::image::SvgOutline>>, String> { Ok(None) }
     fn native_method_owner(&self, _object:u32, _method:&str) -> Option<u32> { None }
     /// Trusted zero-argument getter with a native receiver: no author calls,
     /// VM-arena results, argument conversion or collection-inhibition escape.
@@ -5482,6 +5492,7 @@ struct Object {
     writable_stream: Option<Box<writable_stream::Data>>,
     stream_strategy: Option<Box<stream_queuing_strategies::Data>>,
     rect: Option<rect_api::Data>,
+    geometry: Option<Box<matrix_api::Geometry>>,
     dom_exception: Option<Box<dom_exception::Data>>,
     primitive: Option<primitive_wrappers::Data>,
     promise: Option<promises::Data>,
@@ -6028,6 +6039,7 @@ impl Runtime {
         else { self.reserve_deferred_global_orders(intrinsic_realms::TEXT_GLOBALS)?; }
         if self.deferred_intrinsics & 8 == 0 { self.initialize_rect_api()?; }
         else { self.reserve_deferred_global_orders(intrinsic_realms::RECT_GLOBALS)?; }
+        self.reserve_deferred_global_orders(intrinsic_realms::MATRIX_GLOBALS)?;
         if self.deferred_intrinsics & 16 == 0 { self.initialize_dom_exception()?; }
         else { self.reserve_deferred_global_orders(intrinsic_realms::DOM_EXCEPTION_GLOBALS)?; }
         if self.deferred_intrinsics & 32 == 0 { self.initialize_image_data()?; }

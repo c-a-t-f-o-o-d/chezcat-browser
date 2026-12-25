@@ -27,7 +27,11 @@ const fn from_point(result: &'static [Signature], mutable: bool) -> Member<Objec
         else { Run::Static(|runtime, args, host| copy(runtime, args, false, host)) }).at(crate::interface_description::Place::Constructor)
 }
 
-const OTHER: Argument = Argument::or("other", Type::Dictionary(&POINT_INIT), DefaultValue::EmptyDictionary).converts_itself();
+const fn described(name: &'static str) -> Argument { Argument::or(name, Type::Dictionary(&POINT_INIT), DefaultValue::EmptyDictionary).converts_itself() }
+
+const OTHER: Argument = described("other");
+/// The argument of a method of another object that takes a point.
+pub(crate) const GIVEN: Argument = described("point");
 
 const fn coordinate(index: usize) -> Run {
     match index {
@@ -50,7 +54,6 @@ const fn assignment(index: usize) -> Run {
 const fn read(index: usize) -> Member<Objects> { Member::read_only(NAMES[index], COORDINATE, coordinate(index)) }
 const fn change(index: usize) -> Member<Objects> { Member::attribute(NAMES[index], COORDINATE, coordinate(index), assignment(index)) }
 
-/// `matrixTransform` needs matrix objects, which do not exist yet.
 pub(super) static READ_ONLY: Interface<Objects> = Interface {
     name: "DOMPointReadOnly",
     parent: Parent::None,
@@ -62,6 +65,13 @@ pub(super) static READ_ONLY: Interface<Objects> = Interface {
     members: &[
         from_point(&[Signature::new(&[OTHER], Type::Interface("DOMPointReadOnly"))], false),
         read(0), read(1), read(2), read(3),
+        Member::operation("matrixTransform",
+            &[Signature::new(&[Argument::or("matrix", Type::Dictionary(&super::matrix_api::MATRIX_INIT), DefaultValue::EmptyDictionary).converts_itself()], Type::Interface("DOMPoint"))],
+            Run::Member(|runtime, id, args, host| {
+                let matrix = runtime.matrix_init(args.first().unwrap_or(&Value::Undefined), host)?;
+                let (point, _) = runtime.objects[id].rect.unwrap().snapshot();
+                runtime.new_point_value(matrix.point(point), true)
+            })),
         Member::operation("toJSON", &[Signature::new(&[], Type::Object)], Run::Member(|runtime, id, _, _| {
             let ([x, y, z, w], _) = runtime.objects[id].rect.unwrap().snapshot();
             let json = runtime.new_object(None)?;

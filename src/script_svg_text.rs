@@ -3,8 +3,8 @@
 use super::script_interface_tables::{Act, Behavior, ChildDocuments, Handles};
 use super::*;
 use crate::image::PlacedText;
-use crate::interface_description::{Argument, DefaultValue, Exposure, Interface, LiveProperties, Member, Parent, Signature, Type};
-use crate::javascript::{ScriptedOperation, POINT_INIT};
+use crate::interface_description::{Argument, Exposure, Interface, LiveProperties, Member, Parent, Signature, Type};
+use crate::javascript::{ScriptedOperation, GIVEN_POINT};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -19,7 +19,7 @@ const POINT_OF: &[Signature] = &[Signature::new(&[INDEX], Type::Interface("DOMPo
 /// `textLength`, `lengthAdjust` and `selectSubString` have no description yet.
 pub(super) static CONTENT: Interface<Handles> = Interface {
     name: "SVGTextContentElement",
-    parent: Parent::Named("SVGGraphicsElement"),
+    parent: Parent::Described(&script_svg_shape::GRAPHICS),
     exposed: Exposure::WINDOW,
     secure_context: false,
     is: |bridge, object| bridge.svg_element(object).is_some_and(|node| matches!(tag(bridge.doc, node), "text" | "tspan" | "textPath")),
@@ -35,7 +35,7 @@ pub(super) static CONTENT: Interface<Handles> = Interface {
         Member::operation("getExtentOfChar", &[Signature::new(&[INDEX], Type::Interface("DOMRect"))], scripted(ScriptedOperation::TEXT_EXTENT)),
         Member::operation("getRotationOfChar", &[Signature::new(&[INDEX], FLOAT)], scripted(ScriptedOperation::TEXT_ANGLE)),
         Member::operation("getCharNumAtPosition",
-            &[Signature::new(&[Argument::or("point", Type::Dictionary(&POINT_INIT), DefaultValue::EmptyDictionary).converts_itself()], Type::LONG)],
+            &[Signature::new(&[GIVEN_POINT], Type::LONG)],
             scripted(ScriptedOperation::TEXT_AT)),
     ],
     live: LiveProperties::NONE,

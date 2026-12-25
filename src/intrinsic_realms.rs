@@ -24,6 +24,7 @@ pub(super) const HEADERS_GLOBALS: &[&str] = &["Headers"];
 pub(super) const URL_GLOBALS: &[&str] = &["URL", "URLSearchParams"];
 pub(super) const TEXT_GLOBALS: &[&str] = &["TextEncoder", "TextDecoder"];
 pub(super) const RECT_GLOBALS: &[&str] = &["DOMRectReadOnly", "DOMRect", "SVGRect", "DOMPointReadOnly", "DOMPoint", "SVGPoint"];
+pub(super) const MATRIX_GLOBALS: &[&str] = &["DOMMatrixReadOnly", "DOMMatrix", "SVGMatrix", "WebKitCSSMatrix", "DOMQuad"];
 pub(super) const DOM_EXCEPTION_GLOBALS: &[&str] = &["DOMException"];
 pub(super) const IMAGE_DATA_GLOBALS: &[&str] = &["ImageData"];
 
@@ -34,6 +35,7 @@ const FORM_DATA: u16 = 2048;
 const STREAM_READERS: u16 = 4096;
 const STREAM_STRATEGIES: u16 = 8192;
 const WRITABLE_STREAMS: u16 = 16384;
+const MATRICES: u16 = 32768;
 const RESPONSE: u16 = 128;
 const HEADERS: u16 = 64;
 const BINARY: u16 = 1;
@@ -42,10 +44,10 @@ const TEXT: u16 = 4;
 const RECT: u16 = 8;
 const DOM_EXCEPTION: u16 = 16;
 const IMAGE_DATA: u16 = 32;
-pub(super) const ALL_DEFERRED: u16 = BINARY | URL | TEXT | RECT | DOM_EXCEPTION | IMAGE_DATA | HEADERS | RESPONSE | REQUEST | BLOB | FILE | FORM_DATA | STREAM_READERS | STREAM_STRATEGIES | WRITABLE_STREAMS;
+pub(super) const ALL_DEFERRED: u16 = BINARY | URL | TEXT | RECT | DOM_EXCEPTION | IMAGE_DATA | HEADERS | RESPONSE | REQUEST | BLOB | FILE | FORM_DATA | STREAM_READERS | STREAM_STRATEGIES | WRITABLE_STREAMS | MATRICES;
 
 pub(super) const fn startup_deferred_families(defer_core: bool) -> u16 {
-    if defer_core { ALL_DEFERRED } else { RECT | DOM_EXCEPTION | IMAGE_DATA | HEADERS | RESPONSE | REQUEST | BLOB | FILE | FORM_DATA | STREAM_READERS | STREAM_STRATEGIES | WRITABLE_STREAMS }
+    if defer_core { ALL_DEFERRED } else { RECT | DOM_EXCEPTION | IMAGE_DATA | HEADERS | RESPONSE | REQUEST | BLOB | FILE | FORM_DATA | STREAM_READERS | STREAM_STRATEGIES | WRITABLE_STREAMS | MATRICES }
 }
 
 macro_rules! roots {
@@ -236,6 +238,7 @@ impl Runtime {
             else if URL_GLOBALS.contains(&name) { (URL, URL_GLOBALS) }
             else if TEXT_GLOBALS.contains(&name) { (TEXT, TEXT_GLOBALS) }
             else if RECT_GLOBALS.contains(&name) { (RECT, RECT_GLOBALS) }
+            else if MATRIX_GLOBALS.contains(&name) { (MATRICES, MATRIX_GLOBALS) }
             else if DOM_EXCEPTION_GLOBALS.contains(&name) { (DOM_EXCEPTION, DOM_EXCEPTION_GLOBALS) }
             else if IMAGE_DATA_GLOBALS.contains(&name) { (IMAGE_DATA, IMAGE_DATA_GLOBALS) }
             else { return Ok(()); };
@@ -260,6 +263,11 @@ impl Runtime {
                 REQUEST => self.initialize_request_api()?,
                 TEXT => { self.ensure_global_intrinsics("Uint8Array")?; self.initialize_text_encoding()?; }
                 RECT => self.initialize_rect_api()?,
+                MATRICES => {
+                    self.ensure_global_intrinsics("DOMRect")?;
+                    self.rect_roots.matrices = Some(self.initialize_matrix_api()?);
+                    self.rect_roots.quad = Some(self.initialize_quad_api()?);
+                }
                 DOM_EXCEPTION => self.initialize_dom_exception()?,
                 IMAGE_DATA => self.initialize_image_data()?,
                 _ => unreachable!(),
