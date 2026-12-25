@@ -76,11 +76,29 @@ pub(super) fn text_indent_value(style:&Style,environment:Option<MediaEnvironment
     finite.then_some(TextIndent{length,..style.text_indent})
 }
 
+impl ComputedPresentation {
+    /// The computed value of properties with few values, by their CSS name.
+    pub(crate) fn text(&self,name:&str)->Option<String> {
+        Some(match name {
+            "direction"=>if self.rtl{"rtl"}else{"ltr"},
+            "unicode-bidi"=>self.scope.text(),
+            "text-align"=>match(self.align_end,self.align){
+                (Some(false),_)=>"start",
+                (Some(true),_)=>"end",
+                (None,Align::Left)=>"left",
+                (None,Align::Center)=>"center",
+                (None,Align::Right)=>"right",
+            },
+            _=>return self.font_choice.text(self.italic,name),
+        }.into())
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ComputedStyleUnavailable;
 
 #[derive(Clone)]
-pub(crate) struct ComputedPresentation {pub font_weight:u16,pub image_rendering:ImageRendering,pub text_indent:Option<TextIndent>,pub line_height:Option<LineHeight>,pub object_fit:ObjectFit,pub object_position:[Option<(f32,f32)>;2],pub display:&'static str,pub color:u32,pub visible:bool,pub skip_contents:bool,pub pointer_events:PointerEvents,pub z_index:Option<Arc<z_index::Value>>,pub order:order::Value,pub white_space:WhiteSpace,pub overflow_wrap:OverflowWrap,pub tab_size:Option<TabSize>,pub word_spacing:Option<f32>,pub letter_spacing:Option<f32>,pub justify_items:Justify,pub justify_self:Justify,pub scroll_margin:[Option<f32>;4],pub scroll_padding:[Option<(f32,f32)>;4]}
+pub(crate) struct ComputedPresentation {pub(super) font_choice:FontChoice,pub(super) italic:bool,pub(super) rtl:bool,pub(super) scope:DirectionScope,pub(super) align:Align,pub(super) align_end:Option<bool>,pub font_weight:u16,pub image_rendering:ImageRendering,pub text_indent:Option<TextIndent>,pub line_height:Option<LineHeight>,pub object_fit:ObjectFit,pub object_position:[Option<(f32,f32)>;2],pub display:&'static str,pub color:u32,pub visible:bool,pub skip_contents:bool,pub pointer_events:PointerEvents,pub z_index:Option<Arc<z_index::Value>>,pub order:order::Value,pub white_space:WhiteSpace,pub overflow_wrap:OverflowWrap,pub tab_size:Option<TabSize>,pub word_spacing:Option<f32>,pub letter_spacing:Option<f32>,pub justify_items:Justify,pub justify_self:Justify,pub scroll_margin:[Option<f32>;4],pub scroll_padding:[Option<(f32,f32)>;4]}
 pub(crate) fn display_css(value:Display)->&'static str{match value{Display::None=>"none",Display::Block=>"block",Display::Inline=>"inline",Display::InlineBlock=>"inline-block",Display::InlineFlex=>"inline-flex",Display::Flex=>"flex",Display::Grid=>"grid",Display::Table=>"table",Display::TableRowGroup=>"table-row-group",Display::TableRow=>"table-row",Display::TableCell=>"table-cell"}}
 
 pub(super) fn style_display(style:&Style)->&'static str{match (style.display,style.display_alias){(Display::Block,Some("list-item"))=>"list-item",(Display::TableRowGroup,Some("table-header-group"))=>"table-header-group",(Display::TableRowGroup,Some("table-footer-group"))=>"table-footer-group",(Display::Inline|Display::Block,Some(alias @ ("inline math"|"block math")))|(Display::Table,Some(alias @ "inline-table"))=>alias,_=>display_css(style.display)}}

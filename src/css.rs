@@ -39,7 +39,7 @@ mod custom_properties;
 mod font_values;
 #[path="css_font_choice.rs"]
 mod font_choice;
-pub(crate) use font_choice::{shorthand_angle as font_shorthand_angle, slant as font_slant, synthesis as font_synthesis, synthesis_style as font_synthesis_style, width as font_width, FontChoice};
+pub(crate) use font_choice::{shorthand_angle as font_shorthand_angle, slant as font_slant, synthesis as font_synthesis, synthesis_style as font_synthesis_style, synthesis_text, synthesis_words, SYNTHESIS_NAMES, width as font_width, FontChoice};
 #[path="css_mathml.rs"]
 mod mathml;
 pub(crate) use mathml::{attribute_length as math_attribute_length, MathStyle};
@@ -2246,7 +2246,7 @@ fn compute_cascade(
         presentation.try_reserve_exact(presented.len()).map_err(|_|"Computed presentation snapshot reservation failed.")?;
         let extra=presentation.capacity().checked_sub(presented.len()).and_then(|n|n.checked_mul(std::mem::size_of::<computed_style::ComputedPresentation>())).ok_or("Computed presentation extra backing overflow.")?;
         if extra!=0{if let Some(meter)=meter.as_deref_mut(){meter.copies(extra)?;}}
-        presentation.extend(presented.iter().map(|&index|(index,&computed[index])).map(|(index,style)|computed_style::ComputedPresentation{font_weight:style.font_weight,image_rendering:style.image_rendering,text_indent:computed_style::text_indent_value(style,environment),line_height:computed_style::line_height_value(style,font_sizes.get(&index).is_none_or(Option::is_some)),object_fit:style.object_fit,object_position:style.object_position.map(computed_style::object_position_value),display:computed_style::style_display(style),color:style.color,visible:style.visible,skip_contents:style.skip_contents,pointer_events:style.pointer_events,z_index:style.z_index.clone(),order:style.order.clone(),white_space:style.white_space,overflow_wrap:style.overflow_wrap,tab_size:style.tab_size_known.then_some(style.tab_size),word_spacing:computed_style::spacing_value(style.word_spacing,style.word_spacing_known,style,environment),letter_spacing:computed_style::spacing_value(style.letter_spacing,style.letter_spacing_known,style,environment),justify_items:style.justify_items,justify_self:style.justify_self,scroll_margin:style.scroll_margin.map(|value|value.resolve(0.0,style.font_size,style.root_font_size)),scroll_padding:style.scroll_padding.map(|value|scroll_padding::computed(value,style.font_size,style.root_font_size))}));
+        presentation.extend(presented.iter().map(|&index|(index,&computed[index])).map(|(index,style)|computed_style::ComputedPresentation{font_choice:style.font_choice,italic:style.italic,rtl:style.spacing_rtl,scope:style.direction_scope,align:style.align,align_end:style.align_end,font_weight:style.font_weight,image_rendering:style.image_rendering,text_indent:computed_style::text_indent_value(style,environment),line_height:computed_style::line_height_value(style,font_sizes.get(&index).is_none_or(Option::is_some)),object_fit:style.object_fit,object_position:style.object_position.map(computed_style::object_position_value),display:computed_style::style_display(style),color:style.color,visible:style.visible,skip_contents:style.skip_contents,pointer_events:style.pointer_events,z_index:style.z_index.clone(),order:style.order.clone(),white_space:style.white_space,overflow_wrap:style.overflow_wrap,tab_size:style.tab_size_known.then_some(style.tab_size),word_spacing:computed_style::spacing_value(style.word_spacing,style.word_spacing_known,style,environment),letter_spacing:computed_style::spacing_value(style.letter_spacing,style.letter_spacing_known,style,environment),justify_items:style.justify_items,justify_self:style.justify_self,scroll_margin:style.scroll_margin.map(|value|value.resolve(0.0,style.font_size,style.root_font_size)),scroll_padding:style.scroll_padding.map(|value|scroll_padding::computed(value,style.font_size,style.root_font_size))}));
     }
     Ok(CascadeOutput { has_hover:prepared.has_hover,styles: computed, computed_properties: ComputedProperties::new(variables, eligible, complete, overflows, positions, transforms, has_transform_geometry, canvas_foregrounds, opacities, touch_actions, font_sizes, presentation, slots, svg_geometry).with_individual_translates(individual_translates), stylesheet_cache:prepared.cache })
 }
@@ -3012,6 +3012,7 @@ fn font_shorthand_component(value: &str, parent_weight: u16, component: Option<&
     let mut weight_source = "normal";
     let mut style_source = "normal";
     let mut variant_source = "normal";
+    let mut width_source = "normal".to_owned();
     let mut slant = crate::fonts::Slant::UPRIGHT;
     let mut width = None;
     let mut weight_seen = false;
@@ -3086,6 +3087,7 @@ fn font_shorthand_component(value: &str, parent_weight: u16, component: Option<&
                 "font-weight" => weight_source.to_ascii_lowercase(),
                 "font-style" => style_source.to_ascii_lowercase(),
                 "font-variant" => variant_source.to_owned(),
+                "font-width" | "font-stretch" => width_source.clone(),
                 _ => unreachable!("checked font component"),
             });
             return Some(((token, line, families, weight, slant, width.unwrap_or(1000)), specified));
@@ -3105,7 +3107,10 @@ fn font_shorthand_component(value: &str, parent_weight: u16, component: Option<&
                 style_seen = true;
             }
             // Percentages would be sizes here.
-            _ if width.is_none() && token.ends_with("ed") && font_width(&token).is_some() => width = font_width(&token),
+            _ if width.is_none() && token.ends_with("ed") && font_width(&token).is_some() => {
+                width = font_width(&token);
+                width_source = token;
+            }
             _ if !weight_seen && !matches!(token.as_str(), "inherit" | "unset" | "initial") => {
                 weight = font_weight(&token, parent_weight)?;
                 weight_source = &value[start..position];
@@ -3138,16 +3143,16 @@ pub(crate) fn specified_font_component(value: &str, name: &str, meter: &mut CssB
 
 
 /// The represented font longhands share one finite shorthand grammar.
-pub(crate) const FONT_COMPONENT_NAMES: [&str; 5] = [
-    "font-style", "font-weight", "font-size", "line-height", "font-family",
+pub(crate) const FONT_COMPONENT_NAMES: [&str; 6] = [
+    "font-style", "font-weight", "font-width", "font-size", "line-height", "font-family",
 ];
 
 /// Expand only a shorthand whose other components can be retained independently.
 /// Pending substitution and unrepresented variant state must not be discarded.
-pub(crate) fn font_components_for_removal(value: &str, meter: &mut CssBudget<'_>) -> Result<Option<[String; 5]>, String> {
-    // One variant check and five component projections use the same parser.
-    // Fund all six source passes and their allocations before parsing.
-    meter.source(value.len().saturating_mul(6))?;
+pub(crate) fn font_components_for_removal(value: &str, meter: &mut CssBudget<'_>) -> Result<Option<[String; 6]>, String> {
+    // One variant check and six component projections use the same parser.
+    // Fund all seven source passes and their allocations before parsing.
+    meter.source(value.len().saturating_mul(7))?;
     if value.len() > 2048 { return Ok(None); }
     let lower = value.trim().to_ascii_lowercase();
     if matches!(lower.as_str(), "inherit" | "initial" | "unset" | "revert" | "revert-layer") {
@@ -3160,8 +3165,8 @@ pub(crate) fn font_components_for_removal(value: &str, meter: &mut CssBudget<'_>
     }
     if lower.as_bytes().windows(5).any(|part| part == b"calc(") {
         let (work, copies) = sizing_math::cost(value);
-        meter.work(work.saturating_mul(12))?;
-        meter.copies(copies.saturating_mul(12))?;
+        meter.work(work.saturating_mul(14))?;
+        meter.copies(copies.saturating_mul(14))?;
     }
     let Some((_, variant)) = font_shorthand_component(value.trim(), 400, Some("font-variant")) else { return Ok(None); };
     if variant.as_deref() != Some("normal") {
@@ -3935,6 +3940,7 @@ fn priority_components(name: &str) -> Option<&'static [&'static str]> {
         "gap" => &["row-gap", "column-gap"],
         "overflow" => &["overflow-x", "overflow-y"],
         "place-items" => &["align-items", "justify-items"],
+        "font-synthesis" => &font_choice::SYNTHESIS_NAMES,
         "place-self" => &["align-self", "justify-self"],
         "place-content" => &["align-content", "justify-content"],
         _ => return None,
@@ -4115,6 +4121,10 @@ fn inline_declaration_priorities(source: &str, supported: &[&str], query: Option
                 if !variable && !wide && overflow::specified(name, &value).is_none() { continue; }
                 std::slice::from_ref(&name)
             }
+            "font-synthesis" => {
+                if !variable && !wide && !font_choice::valid(name, &value) { continue; }
+                &font_choice::SYNTHESIS_NAMES
+            }
             "background" | "font" | "text-decoration" => {
                 if !shorthand_names::valid(name, &decl.value) { continue; }
                 let parts = shorthand_names::components(name).unwrap();
@@ -4215,6 +4225,8 @@ fn finite_inline_value(name: &str, lower: &str, raw: &str) -> bool {
                 name if custom_properties::flex_alignment_property(name)=>flex_alignment_value(name,lower),
                 name if font_values::property(name)=>font_values::valid(name,raw),
                 name if text_values::property(name)=>text_values::valid(name,raw),
+                name if font_choice::property(name)=>font_choice::valid(name,lower),
+                "direction"=>matches!(lower,"ltr"|"rtl"),
                 "font-size"=>font_size_length(lower).is_some(),
                 "line-height"=>line_height::literal(lower,LineHeight::Normal).is_some(),
                 name if image_placement::property(name)=>image_placement::valid(name,lower),
@@ -4373,7 +4385,7 @@ fn parse_declarations_inner(source:&str,maximum:usize,validate_values:bool,
             let raw_name = if ["justify-items", "justify-self"].iter().any(|property| name.trim().eq_ignore_ascii_case(property)) || name.trim().eq_ignore_ascii_case("animation-timing-function") || (name.trim().eq_ignore_ascii_case("white-space") || name.trim().eq_ignore_ascii_case("white-space-collapse") || name.trim().eq_ignore_ascii_case("text-wrap-mode") || name.trim().eq_ignore_ascii_case("tab-size")) { easing_trim(name) } else { name.trim() };
             if raw_name.len() > 64 { continue; }
             let name = if raw_name.starts_with("--") { raw_name.to_owned() } else { raw_name.to_ascii_lowercase() };
-            let name = if name == "word-wrap" { "overflow-wrap".to_owned() } else { name };
+            let name = match name.as_str() { "word-wrap" => "overflow-wrap".to_owned(), "font-stretch" => "font-width".to_owned(), _ => name };
             let (value, important) = if matches!(name.as_str(), "animation-timing-function" | "white-space" | "white-space-collapse" | "text-wrap-mode" | "tab-size") || grid_alignment_property(&name) || name.starts_with("--") { easing_priority(value) } else { declaration_priority(value) };
             let custom = name.starts_with("--");
             if !name.is_empty() && name.len() <= 64 && value.len() <= value_limit(&name, value) && (!value.is_empty() || custom)

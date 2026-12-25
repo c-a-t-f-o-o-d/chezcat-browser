@@ -373,7 +373,23 @@ enum ComputedProperty {
     Overflow,
     OverflowX,
     OverflowY,
+    /// A property whose computed value is a word or two, by its CSS name.
+    Text(&'static str),
 }
+/// The names of such properties for scripts and in CSS, and what they mean.
+const TEXT_PROPERTIES: [(&str, &str, &str); 11] = [
+    ("fontStyle", "font-style", "font-style"),
+    ("fontWidth", "font-width", "font-width"),
+    ("fontStretch", "font-stretch", "font-width"),
+    ("fontSynthesis", "font-synthesis", "font-synthesis"),
+    ("fontSynthesisWeight", "font-synthesis-weight", "font-synthesis-weight"),
+    ("fontSynthesisStyle", "font-synthesis-style", "font-synthesis-style"),
+    ("fontSynthesisSmallCaps", "font-synthesis-small-caps", "font-synthesis-small-caps"),
+    ("fontSynthesisPosition", "font-synthesis-position", "font-synthesis-position"),
+    ("direction", "direction", "direction"),
+    ("unicodeBidi", "unicode-bidi", "unicode-bidi"),
+    ("textAlign", "text-align", "text-align"),
+];
 impl ComputedProperty {
     fn attribute(name: &str) -> Option<Self> {
         match name {
@@ -408,7 +424,7 @@ impl ComputedProperty {
             "overflow" => Some(Self::Overflow),
             "overflowX" | "overflow-x" => Some(Self::OverflowX),
             "overflowY" | "overflow-y" => Some(Self::OverflowY),
-            _ => None,
+            _ => TEXT_PROPERTIES.iter().find(|known| known.0 == name || known.1 == name).map(|known| Self::Text(known.2)),
         }
     }
     fn css_name(name: &str) -> Option<Self> {
@@ -447,7 +463,7 @@ impl ComputedProperty {
         } else if name.eq_ignore_ascii_case("overflow-y") {
             Some(Self::OverflowY)
         } else {
-            None
+            TEXT_PROPERTIES.iter().find(|known| known.1.eq_ignore_ascii_case(name)).map(|known| Self::Text(known.2))
         }
     }
 }
@@ -680,9 +696,15 @@ impl Bridge<'_> {
             return self.computed_transform_value(node);
         }
         let geometry=self.state.geometry.as_mut().ok_or("Computed style requires the actual document renderer.")?;
-        let snapshot=if matches!(property,ComputedProperty::FontWeight|ComputedProperty::ImageRendering|ComputedProperty::TextIndent|ComputedProperty::LineHeight|ComputedProperty::ObjectPosition|ComputedProperty::ObjectFit|ComputedProperty::Display|ComputedProperty::Color|ComputedProperty::Visibility|ComputedProperty::ContentVisibility|ComputedProperty::PointerEvents|ComputedProperty::ZIndex|ComputedProperty::Order|ComputedProperty::JustifyItems|ComputedProperty::JustifySelf|ComputedProperty::TabSize|ComputedProperty::WordSpacing|ComputedProperty::LetterSpacing|ComputedProperty::OverflowWrap|ComputedProperty::WhiteSpace|ComputedProperty::WhiteSpaceCollapse|ComputedProperty::TextWrapMode){geometry.presentation_snapshot(self.doc,self.forms,&mut self.state.host_work,&mut self.state.copy_work)?}else{geometry.computed_snapshot(self.doc,self.forms,&mut self.state.host_work,&mut self.state.copy_work)?};
-        if matches!(property,ComputedProperty::FontWeight|ComputedProperty::ImageRendering|ComputedProperty::TextIndent|ComputedProperty::LineHeight|ComputedProperty::ObjectPosition|ComputedProperty::ObjectFit|ComputedProperty::Display|ComputedProperty::Color|ComputedProperty::Visibility|ComputedProperty::ContentVisibility|ComputedProperty::PointerEvents|ComputedProperty::ZIndex|ComputedProperty::Order|ComputedProperty::JustifyItems|ComputedProperty::JustifySelf|ComputedProperty::TabSize|ComputedProperty::WordSpacing|ComputedProperty::LetterSpacing|ComputedProperty::OverflowWrap|ComputedProperty::WhiteSpace|ComputedProperty::WhiteSpaceCollapse|ComputedProperty::TextWrapMode){
+        let snapshot=if matches!(property,ComputedProperty::Text(_)|ComputedProperty::FontWeight|ComputedProperty::ImageRendering|ComputedProperty::TextIndent|ComputedProperty::LineHeight|ComputedProperty::ObjectPosition|ComputedProperty::ObjectFit|ComputedProperty::Display|ComputedProperty::Color|ComputedProperty::Visibility|ComputedProperty::ContentVisibility|ComputedProperty::PointerEvents|ComputedProperty::ZIndex|ComputedProperty::Order|ComputedProperty::JustifyItems|ComputedProperty::JustifySelf|ComputedProperty::TabSize|ComputedProperty::WordSpacing|ComputedProperty::LetterSpacing|ComputedProperty::OverflowWrap|ComputedProperty::WhiteSpace|ComputedProperty::WhiteSpaceCollapse|ComputedProperty::TextWrapMode){geometry.presentation_snapshot(self.doc,self.forms,&mut self.state.host_work,&mut self.state.copy_work)?}else{geometry.computed_snapshot(self.doc,self.forms,&mut self.state.host_work,&mut self.state.copy_work)?};
+        if matches!(property,ComputedProperty::Text(_)|ComputedProperty::FontWeight|ComputedProperty::ImageRendering|ComputedProperty::TextIndent|ComputedProperty::LineHeight|ComputedProperty::ObjectPosition|ComputedProperty::ObjectFit|ComputedProperty::Display|ComputedProperty::Color|ComputedProperty::Visibility|ComputedProperty::ContentVisibility|ComputedProperty::PointerEvents|ComputedProperty::ZIndex|ComputedProperty::Order|ComputedProperty::JustifyItems|ComputedProperty::JustifySelf|ComputedProperty::TabSize|ComputedProperty::WordSpacing|ComputedProperty::LetterSpacing|ComputedProperty::OverflowWrap|ComputedProperty::WhiteSpace|ComputedProperty::WhiteSpaceCollapse|ComputedProperty::TextWrapMode){
             let Some(presentation)=snapshot.read_presentation(node).map_err(|_|"Computed presentation unavailable within CSS cascade limits.")?else{return Ok(Value::String(String::new()));};
+            if let ComputedProperty::Text(name)=property {
+                self.state.work(64)?;
+                let text=presentation.text(name).unwrap_or_default();
+                self.state.copies(text.len())?;
+                return Ok(Value::String(text));
+            }
             if matches!(property,ComputedProperty::FontWeight){
                 self.state.work(8)?;
                 let mut text=transform::NumberText::new();
@@ -770,6 +792,7 @@ impl Bridge<'_> {
         }
         let (first, second) = match property {
             ComputedProperty::FontWeight|ComputedProperty::ImageRendering|ComputedProperty::TextIndent|ComputedProperty::LineHeight|ComputedProperty::ObjectPosition|ComputedProperty::ObjectFit|ComputedProperty::Display|ComputedProperty::Color|ComputedProperty::Visibility|ComputedProperty::ContentVisibility|ComputedProperty::PointerEvents|ComputedProperty::ZIndex|ComputedProperty::Order|ComputedProperty::JustifyItems|ComputedProperty::JustifySelf|ComputedProperty::TabSize|ComputedProperty::WordSpacing|ComputedProperty::LetterSpacing|ComputedProperty::OverflowWrap|ComputedProperty::WhiteSpace|ComputedProperty::WhiteSpaceCollapse|ComputedProperty::TextWrapMode=>unreachable!("presentation has dedicated native serialization"),
+            ComputedProperty::Text(_) => unreachable!("these values were given above"),
             ComputedProperty::FontSize => unreachable!("font-size uses actual native pixel serialization"),
             ComputedProperty::TouchAction => {
                 let value=snapshot.read_touch_action(node).map_err(|_|"Computed touch-action unavailable within CSS cascade limits.")?;

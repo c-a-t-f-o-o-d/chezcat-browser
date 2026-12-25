@@ -1,6 +1,9 @@
 //! Live indexed inline CSS declarations and the supported CSSOM member names.
 use super::*;
 
+#[path = "script_font_synthesis.rs"]
+mod font_synthesis;
+
 pub(super) const PROPERTIES: &[&str] = &[
     "align-content",
     "align-items",
@@ -46,6 +49,7 @@ pub(super) const PROPERTIES: &[&str] = &[
     "color",
     "column-gap",
     "content-visibility",
+    "direction",
     "display",
     "fill",
     "flex",
@@ -58,8 +62,15 @@ pub(super) const PROPERTIES: &[&str] = &[
     "font",
     "font-family",
     "font-size",
+    "font-stretch",
     "font-style",
+    "font-synthesis",
+    "font-synthesis-position",
+    "font-synthesis-small-caps",
+    "font-synthesis-style",
+    "font-synthesis-weight",
     "font-weight",
+    "font-width",
     "gap",
     "grid-template-columns",
     "height",
@@ -125,6 +136,7 @@ pub(super) const PROPERTIES: &[&str] = &[
     "touch-action",
     "transform",
     "translate",
+    "unicode-bidi",
     "vertical-align",
     "visibility",
     "white-space",
@@ -243,6 +255,9 @@ pub(super) fn same_name(raw: &str, expected: &str) -> bool {
     if ["overflow-wrap", "word-wrap"].iter().any(|name| expected.eq_ignore_ascii_case(name)) {
         return ["overflow-wrap", "word-wrap"].iter().any(|name| raw.trim_ascii().eq_ignore_ascii_case(name));
     }
+    if ["font-width", "font-stretch"].iter().any(|name| expected.eq_ignore_ascii_case(name)) {
+        return ["font-width", "font-stretch"].iter().any(|name| raw.trim().eq_ignore_ascii_case(name));
+    }
     if expected == "animation-timing-function" || crate::css::whitespace_component_property(expected) {
         crate::css::easing_trim(raw).eq_ignore_ascii_case(expected)
     } else if expected.starts_with("--") {
@@ -299,7 +314,7 @@ fn loose_exclamation(value: &str) -> bool {
 
 /// The existing represented value grammar is shared by mutation and raw readback.
 pub(super) fn finite_value_property(name: &str) -> bool {
-    matches!(name, "overflow-wrap" | "word-wrap") || crate::css::text_reset_keyword(name).is_some() || matches!(name, "border" | "width" | "height" | "min-width" | "min-height" | "max-width" | "max-height" | "margin-top" | "margin-right" | "margin-bottom" | "margin-left" | "padding-top" | "padding-right" | "padding-bottom" | "padding-left" | "top" | "right" | "bottom" | "left" | "inset" | "font-family" | "font-style" | "font-weight" | "font-size" | "line-height" | "flex-direction" | "flex-flow" | "flex-wrap" | "flex-grow" | "flex-shrink" | "flex-basis" | "display" | "box-sizing" | "align-content" | "align-items" | "align-self" | "justify-content" | "background-clip" | "background-origin" | "background-position" | "background-repeat" | "background-size" | "gap" | "row-gap" | "column-gap" | "margin" | "padding" | "scroll-margin" | "scroll-margin-top" | "scroll-margin-right" | "scroll-margin-bottom" | "scroll-margin-left" | "scroll-padding" | "scroll-padding-top" | "scroll-padding-right" | "scroll-padding-bottom" | "scroll-padding-left" | "flex" | "text-align" | "text-indent" | "word-spacing" | "letter-spacing" | "position" | "border-style" | "border-color" | "border-top-style" | "border-top-color" | "border-right-style" | "border-right-color" | "border-bottom-style" | "border-bottom-color" | "border-left-style" | "border-left-color" | "border-top" | "border-right" | "border-bottom" | "border-left" | "border-radius" | "border-top-left-radius" | "border-top-right-radius" | "border-bottom-right-radius" | "border-bottom-left-radius" | "border-spacing" | "caption-side" | "border-width" | "border-top-width" | "border-right-width" | "border-bottom-width" | "border-left-width" | "list-style-type" | "overflow" | "overflow-x" | "overflow-y" | "object-fit" | "image-rendering" | "object-position" | "place-content" | "place-items" | "place-self")
+    font_component(name) || matches!(name, "direction" | "unicode-bidi") || matches!(name, "overflow-wrap" | "word-wrap") || crate::css::text_reset_keyword(name).is_some() || matches!(name, "border" | "width" | "height" | "min-width" | "min-height" | "max-width" | "max-height" | "margin-top" | "margin-right" | "margin-bottom" | "margin-left" | "padding-top" | "padding-right" | "padding-bottom" | "padding-left" | "top" | "right" | "bottom" | "left" | "inset" | "font-family" | "font-style" | "font-weight" | "font-size" | "line-height" | "flex-direction" | "flex-flow" | "flex-wrap" | "flex-grow" | "flex-shrink" | "flex-basis" | "display" | "box-sizing" | "align-content" | "align-items" | "align-self" | "justify-content" | "background-clip" | "background-origin" | "background-position" | "background-repeat" | "background-size" | "gap" | "row-gap" | "column-gap" | "margin" | "padding" | "scroll-margin" | "scroll-margin-top" | "scroll-margin-right" | "scroll-margin-bottom" | "scroll-margin-left" | "scroll-padding" | "scroll-padding-top" | "scroll-padding-right" | "scroll-padding-bottom" | "scroll-padding-left" | "flex" | "text-align" | "text-indent" | "word-spacing" | "letter-spacing" | "position" | "border-style" | "border-color" | "border-top-style" | "border-top-color" | "border-right-style" | "border-right-color" | "border-bottom-style" | "border-bottom-color" | "border-left-style" | "border-left-color" | "border-top" | "border-right" | "border-bottom" | "border-left" | "border-radius" | "border-top-left-radius" | "border-top-right-radius" | "border-bottom-right-radius" | "border-bottom-left-radius" | "border-spacing" | "caption-side" | "border-width" | "border-top-width" | "border-right-width" | "border-bottom-width" | "border-left-width" | "list-style-type" | "overflow" | "overflow-x" | "overflow-y" | "object-fit" | "image-rendering" | "object-position" | "place-content" | "place-items" | "place-self")
 }
 
 pub(super) fn finite_value_valid(name: &str, value: &str, state: &mut State) -> Result<bool, String> {
@@ -521,12 +536,13 @@ pub(super) fn radius_shorthand_component(style: &str, name: &str, state: &mut St
 }
 
 pub(super) fn font_component(name: &str) -> bool {
-    matches!(name, "font-family" | "font-style" | "font-weight" | "font-size" | "line-height")
+    name == "font-stretch" || crate::css::FONT_COMPONENT_NAMES.contains(&name) || font_synthesis::property(name)
 }
 
 /// A raw font shorthand resets every represented component. Resolve the same
 /// winning value and important flag for both CSSOM readback entry points.
 pub(super) fn font_declaration(style: &str, name: &str, state: &mut State) -> Result<Option<(String, bool)>, String> {
+    if font_synthesis::property(name) { return font_synthesis::read(style, name, state); }
     state.work(style.len().saturating_mul(4).saturating_add(1))?;
     let mut selected = None;
     let mut important = false;
@@ -564,7 +580,7 @@ pub(super) fn font_declaration(style: &str, name: &str, state: &mut State) -> Re
 /// Clear the represented font shorthand and every stored component together.
 /// No component expansion is needed when the whole shorthand is removed.
 fn remove_font_shorthand(existing: &str, limit: usize, state: &mut State) -> Result<Option<String>, String> {
-    let components = ["font-style", "font-weight", "font-size", "line-height", "font-family"];
+    let components = crate::css::FONT_COMPONENT_NAMES;
     let is_font = |item: &str| declaration(item).is_some_and(|(key, _)| {
         same_name(key, "font") || components.iter().any(|name| same_name(key, name))
     });
@@ -681,7 +697,7 @@ fn replace_font_shorthand(existing: &str, value: &str, priority: &str, limit: us
         clean = crate::css::without_comments(value);
         clean.as_str()
     } else { value };
-    let components = ["font-style", "font-weight", "font-size", "line-height", "font-family"];
+    let components = crate::css::FONT_COMPONENT_NAMES;
     if !font_shorthand_valid(parsed, state)? { return Ok(None); }
     let important = priority.eq_ignore_ascii_case("important");
     if let Some((_, raw)) = raw_winner(existing, "font", state)? {
@@ -1068,6 +1084,17 @@ pub(super) fn replace(
     limit: usize,
     state: &mut State,
 ) -> Result<Option<String>, String> {
+    let name = if name == "font-stretch" { "font-width" } else { name };
+    // Values of these names are words and numbers.
+    let lower;
+    let value = if (font_synthesis::property(name) || matches!(name, "font-width" | "direction" | "unicode-bidi")) && !value.to_ascii_lowercase().contains("var(") {
+        state.copies(value.len())?;
+        lower = value.trim().to_ascii_lowercase();
+        lower.as_str()
+    } else { value };
+    if font_synthesis::property(name) {
+        return font_synthesis::replace(existing, name, value, priority.eq_ignore_ascii_case("important"), limit, state);
+    }
     if matches!(name, "margin" | "padding" | "inset" | "border" | "border-radius" | "scroll-margin" | "scroll-padding") {
         return replace_physical_box_shorthand(existing, name, value, priority, limit, state);
     }
@@ -1126,7 +1153,7 @@ pub(super) fn replace(
     // component after the last such reset while leaving every other item alone.
     // A matching earlier raw value is not an effective no-op across that reset.
     let after_font = if !value.is_empty() && selected.is_some()
-        && matches!(name, "font-family" | "font-style" | "font-weight" | "font-size" | "line-height")
+        && font_component(name)
     {
         state.work(existing.len().saturating_add(1))?;
         crate::css::declaration_items(existing).enumerate().filter_map(|(index, item)| {
@@ -1262,7 +1289,7 @@ impl Bridge<'_> {
         self.state.work(name.len().saturating_add(1))?;
         self.state.copies(name.len())?;
         let name = if name.starts_with("--") { name.to_owned() } else { name.to_ascii_lowercase() };
-        let name = if name == "word-wrap" { self.state.copies("overflow-wrap".len())?; "overflow-wrap".to_owned() } else { name };
+        let name = if name == "word-wrap" { self.state.copies("overflow-wrap".len())?; "overflow-wrap".to_owned() } else if name == "font-stretch" { "font-width".to_owned() } else { name };
         if !name.starts_with("--") && !matches!(name.as_str(), "overflow-x" | "overflow-y") && !crate::css::inline_border_reset_property(&name) && PROPERTIES.binary_search(&name.as_str()).is_err() { return self.string(""); }
         let raw = self.doc.attr(node, "style").unwrap_or("");
         if raw.len() > self.state.limits.host.string_bytes { return Err("Inline CSS exceeds the string limit.".into()); }
@@ -1772,6 +1799,10 @@ mod css_text_alignment_mutation_tests;
 #[cfg(test)]
 #[path = "script_css_raw_admission_tests.rs"]
 mod css_raw_admission_tests;
+
+#[cfg(test)]
+#[path = "script_font_choice_style_tests.rs"]
+mod font_choice_style_tests;
 
 #[cfg(test)]
 #[path = "script_css_background_image_raw_tests.rs"]
