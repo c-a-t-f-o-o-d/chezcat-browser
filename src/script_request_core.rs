@@ -35,9 +35,10 @@ pub(crate) enum FetchReferrer {
     InheritFromDocument(String),
 }
 
+#[derive(Clone)]
 pub(crate) struct ReferrerOwner {
     pub document: u64,
-    pub origin: String,
+    pub origin: crate::url::Origin,
 }
 
 impl FetchReferrer {
@@ -46,7 +47,7 @@ impl FetchReferrer {
             Self::Omit => 0,
             Self::Explicit(spec) => spec.owned_bytes(),
             Self::ExplicitWithOwner { source, owner, .. } =>
-                source.capacity().saturating_add(owner.origin.capacity()),
+                source.capacity().saturating_add(owner.origin.bytes()),
             Self::InheritFromDocument(source) => source.capacity(),
         }
     }

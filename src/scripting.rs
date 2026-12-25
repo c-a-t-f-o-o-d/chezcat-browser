@@ -311,7 +311,7 @@ impl LocationView {
                     .as_ref()
                     .filter(|query| !query.is_empty())
                     .map_or_else(String::new, |query| format!("?{query}"));
-                let origin = format!("{protocol}//{host}");
+                let origin = url.origin().to_string();
                 (
                     protocol,
                     host,
@@ -427,6 +427,9 @@ struct State {
     page_fonts: crate::fonts::PageFonts,
     fonts: script_font_set::FontWork,
     location: Option<LocationView>,
+    /// The origin of the document. Its address can change afterwards, by a
+    /// fragment or `history.pushState()`, and the origin stays the same.
+    origin: Option<crate::url::Origin>,
     navigation: Option<Navigation>,
     navigation_requests: usize,
     cookies: std::sync::Arc<crate::cookies::Session>,
@@ -562,6 +565,7 @@ impl State {
             page_fonts: crate::fonts::PageFonts::default(),
             fonts: Default::default(),
             location: None,
+            origin: None,
             navigation: None,
             navigation_requests: 0,
             cookies: std::sync::Arc::new(crate::cookies::Session::default()),
@@ -1415,6 +1419,7 @@ impl Page {
     /// navigations must keep the displayed document's existing location.
     pub fn set_location(&mut self, location: &crate::navigation::Location) {
         self.state.location = Some(LocationView::new(location));
+        self.state.origin = Some(crate::url::Origin::of(location));
         if let Err(error) = self.runtime.set_crypto_key_interface(WINDOW,
             script_crypto_random::secure_context(self.state.location.as_ref().map(|view| &view.source))) {
             self.state.error("CryptoKey interface", &error);
@@ -1979,6 +1984,7 @@ impl Page {
         let fonts = std::mem::take(&mut self.state.fonts);
         let geometry = self.state.geometry.take();
         let location = self.state.location.take();
+        let origin = self.state.origin.take();
         let cookies = self.state.cookies.clone();
         let resource_base = self.state.dynamic.base.take();
         let stylesheet_bytes = self.state.stylesheets.source_bytes;
@@ -2013,6 +2019,12 @@ impl Page {
         self.state.fonts = fonts;
         self.begin_fonts(doc);
         self.state.location = location;
+        // A sandbox without allow-same-origin keeps the address of the
+        // document and takes its origin. A policy that cannot be read gives
+        // no more than that.
+        self.state.origin = if policy.form_post_opaque_origin().unwrap_or(true) {
+            origin.map(|_| crate::url::Origin::opaque())
+        } else { origin };
         if let Err(error) = self.runtime.set_crypto_key_interface(WINDOW,
             script_crypto_random::secure_context(self.state.location.as_ref().map(|view| &view.source))) {
             self.state.error("CryptoKey interface", &error);
@@ -4703,7 +4715,7 @@ impl Bridge<'_> {
 
 impl Host for Bridge<'_> {
     fn media_source_origin(&self)->Option<String> {
-        self.state.location.as_ref().map(|location|location.origin.clone())
+        self.state.origin.as_ref().map(ToString::to_string)
     }
     fn file_reader_owner(&self, object: u32) -> Option<u32> {
         Bridge::file_reader_owner(self, object)
@@ -8595,28 +8607,21 @@ impl Host for Bridge<'_> {
         (owner == WINDOW && self.state.navigation_incumbent == Some(WINDOW)
             && location.secure && document != 0).then_some(document)
     }
-    fn fetch_request_environment(&mut self, owner: u32) -> Result<(String, String), String> {
+    fn fetch_request_environment(&mut self, owner: u32) -> Result<(String, crate::url::Origin), String> {
         self.validate_fetch_request_owner(owner)?;
-        let (base, origin) = if owner == WINDOW {
-            let base = self.main_node_base_uri()?;
-            let origin = self.state.location.as_ref().and_then(|view| view.source.url.as_ref())
-                .map_or_else(|| "null".into(), |url| {
-                    format!("{}://{}", if url.secure { "https" } else { "http" }, url.host_header())
-                });
-            (base, origin)
+        let base = if owner == WINDOW {
+            self.main_node_base_uri()?
         } else {
             let context = self.frame_context(owner).ok_or("Request has no active child context.")?;
-            let base = self.frame_node_base_uri(self.state.navigation_incumbent, context.document)
-                .ok_or("Request child base is unavailable.")??;
-            let origin = self.blank_window_message_origin(owner)
-                .map_or("null", |(_, origin)| origin).to_owned();
-            (base, origin)
+            self.frame_node_base_uri(self.state.navigation_incumbent, context.document)
+                .ok_or("Request child base is unavailable.")??
         };
+        let origin = self.window_origin(owner).cloned().unwrap_or_else(crate::url::Origin::opaque);
         let Value::String(base) = base else {
             return Err("Request settings have no serialized base.".into());
         };
-        self.state.work(origin.len())?;
-        self.state.copies(origin.len())?;
+        self.state.work(origin.bytes())?;
+        self.state.copies(origin.bytes())?;
         Ok((base, origin))
     }
     fn new_dependent_signal(&mut self,owner:u32,signals:&[u32])->Result<u32,String>{self.create_dependent_signal(owner,signals)}
@@ -10471,7 +10476,7 @@ impl Host for Bridge<'_> {
                 _ => Err("Unknown Location ancestorOrigins operation.".into()),
             };
         }
-        if let Some(origin) = self.frame_ancestor_origin(object).map(str::to_owned) {
+        if let Some(origin) = self.frame_ancestor_origin(object) {
             self.state.work(1)?;
             return match method {
                 "item" => Ok(if matches!(args.first(), Some(Value::Number(index)) if *index == 0.0) { Value::String(origin) } else { Value::Null }),
@@ -10517,7 +10522,11 @@ impl Host for Bridge<'_> {
         if let Some((name, false)) = crate::javascript::window_relationships::operation(method) {
             self.window_relationship_access(object)?;
             if object == WINDOW {
-                return Ok(if matches!(name, "parent" | "top") { Value::Host(WINDOW) } else { Value::Null });
+                return Ok(match name {
+                    "parent" | "top" => Value::Host(WINDOW),
+                    "origin" => Value::String(self.window_origin(WINDOW).map_or_else(|| "null".into(), ToString::to_string)),
+                    _ => Value::Null,
+                });
             }
             if name == "opener" && self.frame_context(object).is_some() { return Ok(Value::Null); }
             return self.frame_get_with_caller(self.state.navigation_incumbent.or(Some(WINDOW)), object, name)

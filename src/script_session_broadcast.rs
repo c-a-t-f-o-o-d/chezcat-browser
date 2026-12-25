@@ -5,6 +5,7 @@ use crate::dom_string::DomString;
 use crate::javascript::{MessageSnapshot, Value};
 use crate::loader::Wake;
 use crate::session_history::StateGraph;
+use crate::url::Origin;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, TryLockError};
@@ -30,7 +31,7 @@ struct Target {
 struct Member {
     target: Target,
     name: DomString,
-    origin: Arc<str>,
+    origin: Origin,
     connected: Option<Arc<AtomicBool>>,
     bytes: usize,
 }
@@ -61,7 +62,7 @@ impl Payload {
 
 pub(super) struct Delivery {
     pub channel: u32,
-    pub origin: Arc<str>,
+    pub origin: Origin,
     pub payload: Arc<Payload>,
     _in_flight: Flight,
 }
@@ -82,7 +83,7 @@ impl Drop for Flight {
 struct Pending {
     channel: u32,
     connected: Option<Arc<AtomicBool>>,
-    origin: Arc<str>,
+    origin: Origin,
     payload: Arc<Payload>,
     queued: Instant,
     bytes: usize,
@@ -205,17 +206,17 @@ impl DocumentRoute {
     }
 
     pub(super) fn register(
-        &self, channel: u32, name: &DomString, origin: &str, connected: Option<Arc<AtomicBool>>,
+        &self, channel: u32, name: &DomString, origin: &Origin, connected: Option<Arc<AtomicBool>>,
     ) -> Result<(), String> {
         let shared = &self.router.0;
         let mut state = shared.state.lock().map_err(|_| "BroadcastChannel routing is unavailable.")?;
         let available = state.available(&shared.in_flight);
-        let bytes = name.capacity().saturating_add(origin.len()).saturating_add(size_of::<Arc<str>>());
+        let bytes = name.capacity().saturating_add(origin.bytes());
         if bytes > available {
             return Err("BroadcastChannel session membership exceeds retained allowance.".into());
         }
         let name = name.try_clone()?;
-        let bytes = name.capacity() + origin.len() + size_of::<Arc<str>>();
+        let bytes = name.capacity() + origin.bytes();
         let available = available.checked_sub(bytes).ok_or("BroadcastChannel membership allocation exceeds allowance.")?;
         grow(&mut state.members, available)?;
         if !state.inboxes.iter().any(|inbox| inbox.document == self.document) {
@@ -223,7 +224,7 @@ impl DocumentRoute {
             grow(&mut state.inboxes, available)?;
             state.inboxes.push(Inbox { document: self.document, wake: self.wake.clone(), pending: VecDeque::new() });
         }
-        state.members.push(Member { target: self.target(channel), name, origin: Arc::from(origin), connected, bytes });
+        state.members.push(Member { target: self.target(channel), name, origin: origin.clone(), connected, bytes });
         state.bytes += bytes;
         Ok(())
     }
@@ -266,7 +267,7 @@ impl DocumentRoute {
         let Some(source) = state.members.iter().find(|member| member.target == target && is_connected(&member.connected))
             else { return Ok(()) };
         let scan = state.members.len().saturating_mul(
-            source.name.logical_bytes().saturating_add(source.origin.len()).saturating_add(state.inboxes.len())
+            source.name.logical_bytes().saturating_add(source.origin.bytes()).saturating_add(state.inboxes.len())
         ).saturating_mul(3);
         let Some(remaining) = work.checked_sub(scan) else {
             *work = 0;
@@ -295,7 +296,7 @@ impl DocumentRoute {
             MessageSnapshot::Graph(graph) => graph.payload_bytes(),
             MessageSnapshot::Port(_) => return Err("BroadcastChannel cannot transfer a MessagePort.".into()),
         };
-        let shared_bytes = source.origin.len() + size_of::<Payload>() + 2 * size_of::<usize>();
+        let shared_bytes = source.origin.bytes() + size_of::<Payload>() + 2 * size_of::<usize>();
         let (_wake_charge, mut wakes) = shared.scratch::<Wake>(state.inboxes.len(), state.available(&shared.in_flight))?;
         let payload_allowance = state.available(&shared.in_flight);
         if payload_bound.saturating_add(shared_bytes).saturating_mul(count) > payload_allowance {
@@ -414,7 +415,7 @@ mod tests {
         let held = state.inboxes[0].pending.capacity() * size_of::<Pending>();
         assert_eq!(state.available(&counter), before - held);
         let entry = Pending {
-            channel: 0, connected: None, origin: Arc::from("http://example.invalid"),
+            channel: 0, connected: None, origin: Origin::tuple(false, "example.invalid", 80),
             payload: Arc::new(Payload::Primitive(Value::Null)),
             queued: Instant::now(), bytes: 0,
         };
@@ -442,8 +443,9 @@ mod tests {
         let receiver = router.document(DocumentId { tab: target, epoch: 1 }, wake.clone());
         let another = router.document(DocumentId { tab: other, epoch: 1 }, wake.clone());
         let name = DomString::from("test".to_owned());
+        let origin = Origin::tuple(false, "example.invalid", 80);
         for route in [&sender, &receiver, &another] {
-            route.register(1, &name, "http://example.invalid", None).unwrap();
+            route.register(1, &name, &origin, None).unwrap();
         }
         // A busy worker must not block the browser's native scheduler.
         {
@@ -452,7 +454,7 @@ mod tests {
             drop(busy);
         }
         let connection = Arc::new(AtomicBool::new(true));
-        receiver.register(2, &name, "http://example.invalid", Some(connection.clone())).unwrap();
+        receiver.register(2, &name, &origin, Some(connection.clone())).unwrap();
         let value = Value::String("retained".to_owned());
         let snapshot = MessageSnapshot::Primitive(&value);
         let mut work = usize::MAX;
@@ -492,7 +494,7 @@ mod tests {
         assert!(receiver.take_due(Instant::now(), || false).is_none());
         drop(another);
         let replacement = router.document(DocumentId { tab: other, epoch: 2 }, wake);
-        replacement.register(1, &name, "http://example.invalid", None).unwrap();
+        replacement.register(1, &name, &origin, None).unwrap();
         assert!(replacement.take_due(Instant::now(), || false).is_none());
         sender.post(1, &snapshot, &mut work).unwrap();
         assert_eq!(awake.load(Ordering::Relaxed), 5);

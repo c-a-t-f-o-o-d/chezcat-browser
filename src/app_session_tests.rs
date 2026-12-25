@@ -280,6 +280,40 @@ fn session_broadcast_runs_in_background_tabs_without_crossing_origin_or_session(
 }
 
 #[test]
+fn session_broadcast_never_joins_two_local_pages() {
+    let temp = Temp::new();
+    let path = temp.0.join("local.html");
+    // Both tabs show the same file, and each has the origin "null".
+    fs::write(&path, r#"<title>listen</title><body><script>
+        var frame = document.createElement('iframe');
+        frame.hidden = true;
+        document.body.appendChild(frame);
+        var own = new BroadcastChannel('local'), inner = new frame.contentWindow.BroadcastChannel('local'), heard = 0;
+        own.onmessage = inner.onmessage = e => {
+            if (e.origin !== 'null') throw Error('wrong origin ' + e.origin);
+            document.title = 'heard ' + ++heard;
+        };
+        own.postMessage('to the frame');
+        inner.postMessage('to the page');
+    </script>"#).unwrap();
+    let mut session = adopt(App::new(), Limits::default());
+    let (window, listening) = first(&session);
+    let sending = session.new_tab(window).unwrap();
+    let title = |session: &Session, tab| session.observe_tab(tab, |app| {
+        assert!(app.native_page_active() || app.is_loading());
+        app.document.title.clone()
+    }).unwrap();
+    for tab in [listening, sending] {
+        session.with_tab(tab, |app| app.open(&path)).unwrap();
+        until(&mut session, |session| title(session, tab) == "heard 2");
+    }
+    for _ in 0..8 { session.poll(4).unwrap(); }
+    // The page that was listening heard its own two messages and no more.
+    assert_eq!(title(&session, listening), "heard 2");
+    assert_eq!(title(&session, sending), "heard 2");
+}
+
+#[test]
 fn session_broadcast_crosses_admitted_child_realms_and_discards_a_pending_detached_target() {
     let site = Site::new("broadcast-child");
     let mut session = adopt(App::new(), Limits::default());

@@ -125,8 +125,7 @@ impl Bridge<'_> {
             network::FetchReferrer::Omit => None,
             network::FetchReferrer::Explicit(spec) => Some(spec),
             network::FetchReferrer::ExplicitWithOwner { policy, source, owner } => {
-                let matches_origin = crate::url::parse(&owner.origin)
-                    .is_ok_and(|(bound, _)| bound.same_origin(origin));
+                let matches_origin = self.state.origin.as_ref() == Some(&owner.origin);
                 if !matches_origin || owner.document != self.state.history.document
                     || !origin.secure || !start.target.secure
                 {
