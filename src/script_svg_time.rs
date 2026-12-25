@@ -62,10 +62,10 @@ pub(super) static ANIMATION: Interface<Handles> = Interface {
     live: LiveProperties::NONE,
 };
 
-/// The other members of SVGSVGElement have no description yet.
+/// Further members of SVGSVGElement have no description yet.
 pub(super) static ROOT: Interface<Handles> = Interface {
     name: "SVGSVGElement",
-    parent: Parent::Named("SVGGraphicsElement"),
+    parent: Parent::Described(&script_svg_shape::GRAPHICS),
     exposed: Exposure::WINDOW,
     secure_context: false,
     is: |bridge, object| bridge.svg_element(object).is_some_and(|node| tag(bridge.doc, node) == "svg"),
@@ -81,6 +81,7 @@ pub(super) static ROOT: Interface<Handles> = Interface {
         Member::operation("getCurrentTime", &[READ_FLOAT], method(|bridge, object, _| bridge.drawing_time(object))),
         Member::operation("setCurrentTime", &[Signature::new(&[Argument::new("seconds", FLOAT)], Type::Undefined)],
             method(|bridge, object, args| bridge.seek_drawing(object, args[0].to_number()))),
+        script_svg_shape::NEW_POINT, script_svg_shape::NEW_MATRIX, script_svg_shape::NEW_RECT,
     ],
     live: LiveProperties::NONE,
 };
@@ -380,12 +381,11 @@ pub(super) fn interface(tag: &str) -> &'static str {
         "animateMotion" => "SVGAnimateMotionElement",
         "animateTransform" => "SVGAnimateTransformElement",
         "discard" => "SVGDiscardElement",
-        "a" | "circle" | "defs" | "ellipse" | "foreignObject" | "g" | "image" | "line" | "path" | "polygon" | "polyline" | "rect" | "switch"
-            | "symbol" | "unknown" | "use" => "SVGGraphicsElement",
+        "a" | "defs" | "foreignObject" | "g" | "image" | "switch" | "symbol" | "unknown" | "use" => "SVGGraphicsElement",
         "text" => "SVGTextElement",
         "tspan" => "SVGTSpanElement",
         "textPath" => "SVGTextPathElement",
-        _ => "SVGElement",
+        _ => script_svg_shape::shape(tag).unwrap_or("SVGElement"),
     }
 }
 

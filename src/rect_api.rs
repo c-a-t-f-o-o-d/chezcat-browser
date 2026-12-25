@@ -1,6 +1,17 @@
 //! Original DOMRect numeric slots and branded Web IDL accessors. Renderer
 //! snapshots use these same prototypes; no coordinate is an ordinary own field.
 use super::*;
+use crate::interface_description::{DefaultValue, Dictionary, Field, Type};
+
+pub(super) static RECT_INIT: Dictionary = Dictionary {
+    name: "DOMRectInit",
+    parent: None,
+    fields: &[Field::or("height", Type::UNRESTRICTED_DOUBLE, DefaultValue::Number(0.)), Field::or("width", Type::UNRESTRICTED_DOUBLE, DefaultValue::Number(0.)),
+        Field::or("x", Type::UNRESTRICTED_DOUBLE, DefaultValue::Number(0.)), Field::or("y", Type::UNRESTRICTED_DOUBLE, DefaultValue::Number(0.))],
+};
+
+/// What an object with four numbers adds to the heap.
+pub(super) const BYTES: usize = 32;
 
 #[derive(Clone, Copy)]
 pub(super) struct Data { values: [f64; 4], mutable: bool, shape: Shape }
@@ -111,10 +122,17 @@ log='';caught=false;try{DOMRect.fromRect({get height(){throw marker;},get width(
     }
 }
 #[derive(Default)]
-pub(super) struct Roots { readonly: Option<usize>, rect: Option<usize>, points: Option<[usize; 2]> }
+pub(super) struct Roots {
+    readonly: Option<usize>,
+    rect: Option<usize>,
+    points: Option<[usize; 2]>,
+    /// These are made when a page first uses one of them.
+    pub(super) matrices: Option<[usize; 2]>,
+    pub(super) quad: Option<usize>,
+}
 impl Roots {
     pub(super) fn reachability_edges(&self, add: &mut impl FnMut(super::function_reachability::Edge)) {
-        for id in [self.readonly, self.rect].into_iter().flatten().chain(self.points.into_iter().flatten()) { add(super::function_reachability::Edge::Object(id)); }
+        for id in [self.readonly, self.rect, self.quad].into_iter().flatten().chain([self.points, self.matrices].into_iter().flatten().flatten()) { add(super::function_reachability::Edge::Object(id)); }
     }
 }
 #[derive(Clone, Copy)]
@@ -126,7 +144,7 @@ impl Runtime {
     pub(super) fn initialize_rect_api(&mut self) -> Result<(), Fault> {
         let readonly = self.new_object(None)?;
         let rect = self.new_object(None)?;
-        self.rect_roots = Roots { readonly: Some(readonly), rect: Some(rect), points: None };
+        self.rect_roots = Roots { readonly: Some(readonly), rect: Some(rect), ..Roots::default() };
         self.objects[rect].prototype = Some(Ordinary::Object(readonly));
         let mut constructors = [0; 2];
         for (index, name, mutable, prototype) in [(0, "DOMRectReadOnly", false, readonly), (1, "DOMRect", true, rect)] {
@@ -164,7 +182,7 @@ impl Runtime {
     pub(super) fn new_shape_value(&mut self, values: [f64; 4], mutable: bool, shape: Shape) -> Result<Value, Fault> {
         self.ensure_global_intrinsics("DOMRect")?;
         self.work(32)?;
-        let retained = self.value_bytes.checked_add(32).ok_or_else(|| Fault::new("DOMRect retained accounting overflow."))?;
+        let retained = self.value_bytes.checked_add(BYTES).ok_or_else(|| Fault::new("DOMRect retained accounting overflow."))?;
         if retained > self.limits.heap.retained_values { return Err(Fault::new("DOMRect retained-value limit reached.")); }
         let object = self.new_object(None)?;
         self.objects[object].rect = Some(Data { values, mutable, shape });
@@ -174,7 +192,8 @@ impl Runtime {
             (Shape::Rect, true) => roots.rect,
             (Shape::Point, _) => roots.points.map(|points| points[usize::from(mutable)]),
         }.map(Ordinary::Object);
-        self.value_bytes = retained;
+        // The new object can have started a collection.
+        self.value_bytes += BYTES;
         Ok(Value::Object(object))
     }
     fn rect_number(&mut self, value: &Value, host: &mut dyn Host) -> Result<f64, Fault> {
@@ -211,6 +230,21 @@ impl Runtime {
         }
         self.new_rect_value(values, mutable)
     }
+    /// The numbers of a DOMRectInit dictionary: x, y, width and height.
+    pub(super) fn rect_init(&mut self, source: &Value, host: &mut dyn Host) -> Result<[f64; 4], Fault> {
+        let mut values = [0.0; 4];
+        if matches!(source, Value::Null | Value::Undefined) { return Ok(values); }
+        if !matches!(source, Value::Object(_) | Value::Function(_) | Value::Host(_)) {
+            return Err(Fault::exception("TypeError", "DOMRectInit requires an object dictionary."));
+        }
+        // Web IDL converts dictionary members alphabetically, one getter and
+        // conversion at a time, preserving abrupt values.
+        for (field, index) in RECT_INIT.fields.iter().zip([3, 2, 0, 1]) {
+            let value = self.geometry_call(|runtime| runtime.read_property(source, field.name, host))?;
+            if !matches!(value, Value::Undefined) { values[index] = self.coordinate(&value, host)?; }
+        }
+        Ok(values)
+    }
     pub(super) fn rect_builtin(&mut self, op: Op, args: &[Value], this: Value, host: &mut dyn Host) -> Result<Value, Fault> {
         self.geometry_call(|runtime| runtime.rect_builtin_inner(op, args, this, host))
     }
@@ -218,19 +252,7 @@ impl Runtime {
         match op {
             Op::Constructor(_) => Err(Fault::exception("TypeError", "DOMRect constructors require new.")),
             Op::FromRect(mutable) => {
-                let mut values = [0.0; 4];
-                let source = args.first().unwrap_or(&Value::Undefined);
-                if !matches!(source, Value::Null | Value::Undefined) {
-                    if !matches!(source, Value::Object(_) | Value::Function(_) | Value::Host(_)) {
-                        return Err(Fault::exception("TypeError", "DOMRectInit requires an object dictionary."));
-                    }
-                    // Web IDL converts dictionary members alphabetically, one
-                    // getter and conversion at a time, preserving abrupt values.
-                    for (index, key) in [(3, "height"), (2, "width"), (0, "x"), (1, "y")] {
-                        let value = self.read_property(source, key, host)?;
-                        if !matches!(value, Value::Undefined) { values[index] = self.rect_number(&value, host)?; }
-                    }
-                }
+                let values = self.rect_init(args.first().unwrap_or(&Value::Undefined), host)?;
                 self.new_rect_value(values, mutable)
             }
             Op::Get(index, mutable) => {

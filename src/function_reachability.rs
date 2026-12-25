@@ -801,7 +801,7 @@ impl Edge {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ObjectShape { Retired, Ordinary, Arguments, Iterator, Native }
+enum ObjectShape { Retired, Ordinary, Arguments, Iterator, Geometry, Native }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RetirementCandidates { Default, ScopeFunctions, ObjectSlots }
@@ -866,6 +866,7 @@ impl Graph {
                     (true, true) => ObjectShape::Native,
                 }
             }
+            else if Runtime::has_only_geometry(object) { ObjectShape::Geometry }
             else { ObjectShape::Native }
         }));
         Ok(Self { objects: Marks::of_objects(&runtime.objects).map_err(scratch)?, object_shapes, functions: Marks::new(&runtime.functions).map_err(scratch)?, occupied_functions,
@@ -875,7 +876,7 @@ impl Graph {
     /// Whether a collection may free this object: it was not reached, and it is
     /// of a kind whose references are all followed.
     fn object_is_dead(&self, id: usize) -> bool {
-        !self.objects[id] && matches!(self.object_shapes[slot(id)], ObjectShape::Ordinary | ObjectShape::Arguments | ObjectShape::Iterator)
+        !self.objects[id] && matches!(self.object_shapes[slot(id)], ObjectShape::Ordinary | ObjectShape::Arguments | ObjectShape::Iterator | ObjectShape::Geometry)
     }
 
     fn weak_key_live(&self, key: collections::WeakKey) -> bool {
@@ -1054,6 +1055,8 @@ impl Runtime {
                     bytes = bytes.checked_add(iterator.retained_bytes()?)
                         .ok_or_else(|| Fault::new("Invalid iterator retirement accounting."))?;
                 }
+                let geometry = object.rect.map_or(0, |_| rect_api::BYTES) + object.geometry.as_ref().map_or(0, |_| matrix_api::Geometry::BYTES);
+                bytes = bytes.checked_add(geometry).ok_or_else(|| Fault::new("Invalid geometry retirement accounting."))?;
                 for (name, property) in object.properties.iter() {
                     bytes = bytes.checked_add(name.byte_len()).and_then(|total| total.checked_add(property.value.bytes()))
                         .ok_or_else(|| Fault::new("Invalid object retirement accounting."))?;
@@ -1360,8 +1363,15 @@ impl Runtime {
         object.arguments.is_none() && object.iterator.is_none() && Self::has_plain_storage(object)
     }
 
-    fn has_plain_storage(object: &Object) -> bool {
-        !object.error_data && !object.window_named_properties && object.date.is_none() && object.headers.is_none() && object.response.is_none() && object.blob.is_none() && object.media_source.is_none() && object.source_buffer.is_none() && object.file_reader.is_none() && object.form_data.is_none() && object.request.is_none() && object.fetch_body_stream.is_none() && object.writable_stream.is_none() && object.stream_strategy.is_none() && object.url.is_none() && object.rect.is_none() && object.dom_exception.is_none() && object.primitive.is_none()
+    fn has_plain_storage(object: &Object) -> bool { object.rect.is_none() && object.geometry.is_none() && Self::has_no_other_storage(object) }
+
+    /// A rectangle, a point, a quadrilateral or a matrix.
+    fn has_only_geometry(object: &Object) -> bool {
+        (object.rect.is_some() || object.geometry.is_some()) && object.arguments.is_none() && object.iterator.is_none() && Self::has_no_other_storage(object)
+    }
+
+    fn has_no_other_storage(object: &Object) -> bool {
+        !object.error_data && !object.window_named_properties && object.date.is_none() && object.headers.is_none() && object.response.is_none() && object.blob.is_none() && object.media_source.is_none() && object.source_buffer.is_none() && object.file_reader.is_none() && object.form_data.is_none() && object.request.is_none() && object.fetch_body_stream.is_none() && object.writable_stream.is_none() && object.stream_strategy.is_none() && object.url.is_none() && object.dom_exception.is_none() && object.primitive.is_none()
             && object.promise.is_none() && object.binary.is_none() && object.crypto_key.is_none() && object.collection.is_none()
             && object.generator.is_none() && object.text.is_none() && object.regexp.is_none() && object.error_name.is_none()
             && object.proxy.is_none()
@@ -1443,9 +1453,9 @@ impl Runtime {
                 }
                 // These types have traced edges. Keep their seeds in passes
                 // that leave the object slots in place.
-                ObjectShape::Arguments | ObjectShape::Iterator
+                ObjectShape::Arguments | ObjectShape::Iterator | ObjectShape::Geometry
                     if candidates == RetirementCandidates::ObjectSlots => continue,
-                ObjectShape::Arguments | ObjectShape::Iterator | ObjectShape::Native => {}
+                ObjectShape::Arguments | ObjectShape::Iterator | ObjectShape::Geometry | ObjectShape::Native => {}
             }
             if self.weak_collection_count != 0 && object.collection.as_ref().is_some_and(collections::Data::is_weak_collection) {
                 if object.collection.as_ref().unwrap().weak_slot_count() != 0 {
@@ -1584,6 +1594,7 @@ impl Runtime {
                     if let Some(collection) = &object.collection { collection.reachability_edges(&mut add); }
                     if let Some(iterator) = &object.iterator { iterator.reachability_edges(&mut add); }
                     if let Some(generator) = &object.generator { generator.reachability_edges(&mut add); }
+                    if let Some(geometry) = &object.geometry { geometry.reachability_edges(&mut add); }
                     if let Some(url) = &object.url { url.reachability_edges(&mut add); }
                     if let Some(headers) = &object.headers { headers.reachability_edges(&mut add); }
                     if let Some(form_data) = &object.form_data { form_data.reachability_edges(&mut add); }

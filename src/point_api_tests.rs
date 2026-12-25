@@ -31,7 +31,7 @@ fn points_have_their_interfaces() {
             refused('TypeError',function(){read.get.call(new DOMRect)});if(read.get.call(p)!==p[name])throw 'inherited '+name});
         refused('TypeError',function(){P()});refused('TypeError',function(){P.prototype.x});
         refused('TypeError',function(){Object.getOwnPropertyDescriptor(DOMRectReadOnly.prototype,'x').get.call(p)});
-        r.x=1;if(r.x!==5||'matrixTransform' in p)throw 'read only'");
+        r.x=1;if(r.x!==5||p.matrixTransform!==R.prototype.matrixTransform)throw 'read only'");
 }
 
 #[test]

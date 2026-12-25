@@ -26,13 +26,16 @@ enum AttributeOperation {
 mod document_property_limits_tests;
 
 /// The interfaces of SVG elements, each after its parent.
-pub(crate) const SVG_INTERFACES: [(&str, &str); 14] = [
+pub(crate) const SVG_INTERFACES: [(&str, &str); 22] = [
     ("SVGElement", "Element"), ("SVGGraphicsElement", "SVGElement"), ("SVGSVGElement", "SVGGraphicsElement"),
     ("SVGAnimationElement", "SVGElement"), ("SVGAnimateElement", "SVGAnimationElement"), ("SVGSetElement", "SVGAnimationElement"),
     ("SVGAnimateMotionElement", "SVGAnimationElement"), ("SVGAnimateTransformElement", "SVGAnimationElement"),
     ("SVGDiscardElement", "SVGAnimationElement"),
     ("SVGTextContentElement", "SVGGraphicsElement"), ("SVGTextPositioningElement", "SVGTextContentElement"),
     ("SVGTextElement", "SVGTextPositioningElement"), ("SVGTSpanElement", "SVGTextPositioningElement"), ("SVGTextPathElement", "SVGTextContentElement"),
+    ("SVGGeometryElement", "SVGGraphicsElement"), ("SVGPathElement", "SVGGeometryElement"), ("SVGRectElement", "SVGGeometryElement"),
+    ("SVGCircleElement", "SVGGeometryElement"), ("SVGEllipseElement", "SVGGeometryElement"), ("SVGLineElement", "SVGGeometryElement"),
+    ("SVGPolylineElement", "SVGGeometryElement"), ("SVGPolygonElement", "SVGGeometryElement"),
 ];
 
 /// The name, operation and length with which a described method is installed.

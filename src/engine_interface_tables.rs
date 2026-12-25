@@ -4,7 +4,8 @@ use super::{Accessors, Builtin, Declaration, Fault, Host, Runtime, Value};
 use crate::interface_description::{Assignment, Conversion, Exposure, Interface, Kind, Member, MemberNumber, Place, Registry, Step, Style, Type};
 use std::sync::LazyLock;
 
-static INTERFACES: &[&Interface<Objects>] = &[&super::headers_api::HEADERS, &super::point_api::READ_ONLY, &super::point_api::POINT];
+static INTERFACES: &[&Interface<Objects>] = &[&super::headers_api::HEADERS, &super::point_api::READ_ONLY, &super::point_api::POINT,
+    &super::matrix_api::READ_ONLY, &super::matrix_api::MUTABLE, &super::quad_api::INTERFACE];
 
 /// Interfaces whose objects are engine objects with native data.
 pub(super) struct Objects;
