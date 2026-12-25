@@ -199,6 +199,7 @@ extern "system" {
     fn DispatchMessageW(message: *const Message) -> isize;
     fn PostQuitMessage(code: i32);
     fn PostMessageW(window: Handle, message: u32, wparam: usize, lparam: isize) -> i32;
+    fn GetQueueStatus(kinds: u32) -> u32;
     fn SendMessageW(window: Handle, message: u32, wparam: usize, lparam: isize) -> isize;
     fn SetTimer(
         window: Handle,

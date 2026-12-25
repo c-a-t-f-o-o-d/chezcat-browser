@@ -41,25 +41,51 @@ impl Limits {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Event {Tab(WindowId,TabId),Window(WindowId),Downloads}
-struct Messages {queue:VecDeque<Event>,limit:usize,overflow:bool,closed:bool}
+#[cfg(test)]
+std::thread_local! {
+    /// Leave out the regular look for results while something is loading.
+    pub(crate) static TEST_NO_SEARCH:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};
+}
+/// Tells the thread of the windows that events wait. False if it could not.
+pub(crate) type Bell = Arc<dyn Fn() -> bool + Send + Sync>;
+struct Messages {queue:VecDeque<Event>,limit:usize,overflow:bool,closed:bool,
+    bell:Option<Bell>,
+    /// The bell has rung for the events that wait here.
+    rung:bool}
+impl Messages {
+    /// False once the session is closed.
+    fn keep(&mut self,event:Event)->bool {
+        if self.closed{return false;}
+        if !self.queue.contains(&event) {
+            if self.queue.len()==self.limit {self.overflow=true;}else{self.queue.push_back(event);}
+        }
+        true
+    }
+}
 #[derive(Clone)]
 struct Mailbox(Arc<Mutex<Messages>>);
 impl Mailbox {
     fn new(limit:usize)->Result<Self,String> {
         let mut queue=VecDeque::new();queue.try_reserve_exact(limit).map_err(|_|"Cannot reserve browser wake routing.")?;
-        Ok(Self(Arc::new(Mutex::new(Messages{queue,limit,overflow:false,closed:false}))))
+        Ok(Self(Arc::new(Mutex::new(Messages{queue,limit,overflow:false,closed:false,bell:None,rung:false}))))
     }
     fn send(&self,event:Event) {
-        let Ok(mut state)=self.0.lock() else{return;};
-        if state.closed||state.queue.contains(&event){return;}
-        if state.queue.len()==state.limit {state.overflow=true;return;}
-        state.queue.push_back(event);
+        let bell={
+            let Ok(mut state)=self.0.lock() else{return;};
+            if !state.keep(event)||state.rung{return;}
+            let Some(bell)=state.bell.clone() else{return;};
+            state.rung=true;bell
+        };
+        if !bell() {if let Ok(mut state)=self.0.lock(){state.rung=false;}}
     }
+    /// Keep an event for the next turn of the window without a word.
+    fn mark(&self,event:Event){if let Ok(mut state)=self.0.lock(){state.keep(event);}}
+    fn set_bell(&self,bell:Bell){if let Ok(mut state)=self.0.lock(){state.bell=Some(bell);state.rung=false;}}
     fn wake(&self,event:Event)->loader::Wake {let mailbox=self.clone();Arc::new(move||mailbox.send(event))}
     fn drain(&self)->Result<(Vec<Event>,bool),String> {
         let mut state=self.0.lock().map_err(|_|"Browser wake routing is unavailable.")?;
         let mut events=Vec::new();events.try_reserve_exact(state.queue.len()).map_err(|_|"Cannot retain browser wake batch.")?;
-        events.extend(state.queue.drain(..));let overflow=std::mem::replace(&mut state.overflow,false);Ok((events,overflow))
+        events.extend(state.queue.drain(..));let overflow=std::mem::replace(&mut state.overflow,false);state.rung=false;Ok((events,overflow))
     }
     fn pending(&self)->bool {self.0.lock().map_or(false,|state|!state.queue.is_empty()||state.overflow)}
     fn close(&self){if let Ok(mut state)=self.0.lock(){state.closed=true;state.queue.clear();state.overflow=false;}}
@@ -150,9 +176,19 @@ impl Session {
         self.running()?;let index=self.tab_index(id)?;let result=action(&mut self.tabs[index].app);
         self.mailbox.send(Event::Tab(self.tabs[index].window,id));Ok(result)
     }
+    /// The same for the refresh of a window, which follows every change that it
+    /// shows. If the refresh rang the bell, a tab that changes all the time,
+    /// such as one with running times in view, would keep the window busy.
+    pub(crate) fn with_shown_tab<T>(&mut self,id:TabId,action:impl FnOnce(&mut App)->T)->Result<T,String>{
+        self.running()?;let index=self.tab_index(id)?;let result=action(&mut self.tabs[index].app);
+        self.mailbox.mark(Event::Tab(self.tabs[index].window,id));Ok(result)
+    }
     pub fn with_active<T>(&mut self,id:WindowId,action:impl FnOnce(&mut App)->T)->Result<T,String>{
         self.running()?;let tab=self.active(id)?.ok_or("This window has no active tab.")?;self.with_tab(tab,action)
     }
+    /// The windows of this session hear of events with this, and not only on
+    /// their next turn.
+    pub(crate) fn set_bell(&self,bell:Bell){self.mailbox.set_bell(bell);}
     pub fn tab_wake(&self,id:TabId)->Result<loader::Wake,String>{self.running()?;let tab=&self.tabs[self.tab_index(id)?];Ok(self.mailbox.wake(Event::Tab(tab.window,id)))}
     pub fn window_wake(&self,id:WindowId)->Result<loader::Wake,String>{self.running()?;self.window_index(id)?;Ok(self.mailbox.wake(Event::Window(id)))}
 
@@ -332,6 +368,9 @@ impl Session {
             let changed=tab.app.poll_load()|tab.app.poll_page_timer()|tab.app.poll_history_maintenance()
                 |tab.app.poll_viewport_reflow()|tab.app.local_network_prompt_pending();
             if changed{report.changed.push(tab.id);}
+            // One look takes one result of the page, and one message can stand
+            // for several of them.
+            if tab.app.page_result_waits(){self.mailbox.send(Event::Tab(tab.window,tab.id));}
         }
         self.sweep=self.sweep.saturating_sub(count);
         for (window,tab) in pending{if !served.contains(&tab){self.mailbox.send(Event::Tab(window,tab));}}
@@ -352,6 +391,8 @@ impl Session {
         let loading=self.tabs.iter().any(|tab|tab.app.is_loading() || tab.app.viewport_reflow_pending())
             || !self.closing_pages.is_empty()
             ||self.downloads.as_ref().is_some_and(|downloads|downloads.active_count().map_or(true,|count|count!=0));
+        #[cfg(test)]
+        let loading=loading&&!TEST_NO_SEARCH.with(std::cell::Cell::get);
         let host=if pending{Some(Instant::now())}else if loading{Some(Instant::now()+Duration::from_millis(20))}else{None};
         page.into_iter().chain(host).min()
     }

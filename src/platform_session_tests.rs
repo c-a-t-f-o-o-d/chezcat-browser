@@ -486,3 +486,6 @@ mod links;
 
 #[path = "platform_session_paint_tests.rs"]
 mod paint;
+
+#[path = "platform_session_wake_tests.rs"]
+mod wake_order;
