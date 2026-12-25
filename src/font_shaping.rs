@@ -3,12 +3,14 @@
 //! https://learn.microsoft.com/en-us/typography/script-development/standard
 use crate::font::layout::{Hidden, Plan, Slot, Tag};
 use crate::font::Font;
+use crate::text_indic::{self, Forms};
 use crate::text_joining::{join, places, script_joins, Form, Place};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 const ALWAYS: u32 = 1;
-const LIGATURES: u32 = 2;
+pub(crate) const LIGATURES: u32 = 2;
 /// The forms of joining letters, in the order in which fonts replace them.
 const FORMS: [(&Tag, Place, u32); 4] = [(b"isol", Place::Alone, 4), (b"fina", Place::Last, 8), (b"medi", Place::Middle, 16), (b"init", Place::First, 32)];
 /// Words that a face remembers, and the longest one of them.
@@ -44,7 +46,27 @@ impl Word {
 /// The rules for a script, if the font has some, and the words in it, apart by
 /// ligatures and direction.
 #[derive(Debug)]
-struct Rules { script: Option<Tag>, plan: Option<Plan>, words: [HashMap<Box<[char]>, Arc<Word>>; 4] }
+struct Rules { script: Option<Tag>, plan: Option<Plan>, syllables: Option<Syllables>, words: [HashMap<Box<[char]>, Arc<Word>>; 4] }
+
+/// How a font writes the syllables of an Indic script: by its newer or older
+/// rules, with the first stage after the last order and the known consonants.
+#[derive(Debug)]
+struct Syllables { script: text_indic::Script, newer: bool, last: usize, forms: RefCell<HashMap<char, Forms>> }
+
+/// A font with the rules for a script, for questions about its consonants.
+struct Asked<'a> { font: &'a Font, plan: &'a Plan, own: &'a Syllables }
+
+impl text_indic::Font for Asked<'_> {
+    fn glyph(&self, character: char) -> u16 { self.font.glyph_index(character) }
+
+    fn forms(&self, consonant: char) -> Forms {
+        if let Some(known) = self.own.forms.borrow().get(&consonant) { return *known; }
+        let [letter, halant] = [consonant, self.own.script.halant()].map(|character| self.font.glyph_index(character));
+        let forms = Forms::of(&self.font.layout(), self.plan, self.own.newer, letter, halant);
+        self.own.forms.borrow_mut().insert(consonant, forms);
+        forms
+    }
+}
 
 /// How a word is written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,8 +108,21 @@ impl Shaper {
         } else {
             stages.push(every(&[b"locl", b"ccmp", b"rlig", b"calt", b"rclt"]).into_iter().chain(late).collect());
         }
-        let plan = font.layout().plan(&tags(script), &[], &stages, &every(&[b"kern", b"dist", b"mark", b"mkmk", b"abvm", b"blwm", b"curs"]), font.place());
-        state.rules.push(Rules { script, plan: (joining || !plan.is_empty()).then_some(plan), words: Default::default() });
+        let mut names = tags(script);
+        let mut syllables = None;
+        if let Some(own) = text_indic::Script::new(script) {
+            // The name of the script tells how the font wants its glyphs. The
+            // rules for places have to be of the same kind.
+            if let Some(name) = font.layout().script(&names[..if own.has_older() { 2 } else { 1 }]) {
+                let last;
+                (stages, last) = own.stages(LIGATURES);
+                syllables = Some(Syllables { script: own, newer: name == names[0], last, forms: RefCell::default() });
+                names = vec![name];
+            }
+        }
+        let mut plan = font.layout().plan(&names, &[], &stages, &every(&[b"kern", b"dist", b"mark", b"mkmk", b"abvm", b"blwm", b"curs"]), font.place());
+        plan.wide_marks = syllables.is_some();
+        state.rules.push(Rules { script, plan: (joining || syllables.is_some() || !plan.is_empty()).then_some(plan), syllables, words: Default::default() });
         state.rules.len() - 1
     }
 
@@ -99,6 +134,14 @@ impl Shaper {
         })
     }
 
+    /// Whether the font has the rules that the syllables of a script need.
+    pub(crate) fn writes(&self, font: &Font, script: Option<Tag>) -> bool {
+        text_indic::Script::new(script).is_none() || self.state.lock().is_ok_and(|mut state| {
+            let at = Self::rules(&mut state, font, script);
+            state.rules[at].syllables.is_some()
+        })
+    }
+
     /// The glyphs of a word that the font has pictures for.
     pub(crate) fn word(&self, font: &Font, script: Option<Tag>, text: &[char], manner: Manner) -> Option<Arc<Word>> {
         if !self.active(font, script) { return None; }
@@ -107,7 +150,7 @@ impl Shaper {
         let at = Self::rules(&mut state, font, script);
         let own = &state.rules[at];
         if let Some(word) = own.words[kind].get(text) { return Some(word.clone()); }
-        let word = Arc::new(shape(font, own.plan.as_ref()?, script, text, manner));
+        let word = Arc::new(shape(font, own.plan.as_ref()?, own.syllables.as_ref(), script, text, manner));
         if text.len() > MAX_REMEMBERED { return Some(word); }
         if state.count >= MAX_WORDS {
             for rules in &mut state.rules { rules.words = Default::default(); }
@@ -119,7 +162,7 @@ impl Shaper {
     }
 }
 
-fn shape(font: &Font, plan: &Plan, script: Option<Tag>, text: &[char], manner: Manner) -> Word {
+fn shape(font: &Font, plan: &Plan, syllables: Option<&Syllables>, script: Option<Tag>, text: &[char], manner: Manner) -> Word {
     let features = if manner.ligatures { ALWAYS | LIGATURES } else { ALWAYS };
     let rtl = manner.rtl;
     let joining = script.filter(script_joins);
@@ -152,7 +195,10 @@ fn shape(font: &Font, plan: &Plan, script: Option<Tag>, text: &[char], manner: M
         run.push(slot);
     }
     let tables = font.layout();
-    tables.substitute(plan, &mut run, rtl, |_, _| {});
+    if let Some(own) = syllables { text_indic::arrange(own.script, own.newer, &mut run, text, features & LIGATURES, &Asked { font, plan, own }); }
+    tables.substitute(plan, &mut run, rtl, |stage, run| {
+        if let Some(own) = syllables.filter(|own| own.last == stage) { text_indic::finish(own.script, run); }
+    });
     for slot in run.iter_mut().filter(|slot| slot.hidden == Hidden::No) { slot.advance = font.advance_units(slot.glyph); }
     if !plan.kerning {
         let mut left: Option<usize> = None;
@@ -188,7 +234,7 @@ fn shape(font: &Font, plan: &Plan, script: Option<Tag>, text: &[char], manner: M
         }
         // Damaged fonts cannot move the text back or very far.
         let width = (pen - start).clamp(0.0, 16.0 * count as f32);
-        let letters = |text: &[char]| text.iter().filter(|&&character| !crate::bidi::mark(character) && !crate::text::unseen(character)).count();
+        let letters = |text: &[char]| text.iter().filter(|&&character| !crate::bidi::mark(character) && !text_indic::sign(character) && !crate::text::unseen(character)).count();
         let all = letters(&text[first..end]).max(1) as f32;
         for at in first..end {
             let part = letters(&text[first..=at]).max(1) as f32 / all;

@@ -20,6 +20,18 @@
     "DerivedJoiningType.txt": {
       "sha256": "e2408ff2c92b175b0f7bf62c989bbb54c7b077528fe31f8d69b96fa09e7d61ed",
       "bytes": 41024
+    },
+    "IndicPositionalCategory.txt": {
+      "sha256": "c9ad44d267c317ee0e1ec66cbd4d15033c2964f905d11fc8905915f9a5a9ae52",
+      "bytes": 52327
+    },
+    "IndicSyllabicCategory.txt": {
+      "sha256": "a2b3aacf6b3e7bad4ca351ef985d9543825e20280ff280c25f646d9bc4ce304c",
+      "bytes": 86842
+    },
+    "UnicodeData.txt": {
+      "sha256": "0736451de439ae7baf1425136617da495e09ee5afbe6e394374db7009ea08950",
+      "bytes": 2243593
     }
   }
 }
