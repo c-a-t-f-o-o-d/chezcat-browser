@@ -1,12 +1,14 @@
 # Browser themes
 
-ChezCat includes **100 built-in appearance presets**. The default is **79 · Midnight String Lights**, with a plain graphite homepage, rounded smoked tabs, larger spaced multicolor lights above the tabs, and a small single-tail cat silhouette. The homepage has no perimeter lights or playing-cat scene.
+ChezCat includes **100 built-in appearance presets**. The default is **79 · Midnight String Lights**, with a plain graphite homepage, rounded smoked tabs, a strand of multicolor lights that hangs behind the tabs, and a small single-tail cat silhouette. The homepage has no perimeter lights or playing-cat scene.
 
 Themes coordinate the native browser controls and the trusted ChezCat start page. They do not recolor third-party webpage content. Theme selection, favorites, and the decoration preference are stored in the local profile. Decorations are static first-party illustrations, with no animation, online asset requests, or external rendering library.
 
 ## Choosing a theme
 
 Use the theme catalog in Settings to browse or search by name, family, or ID. Preview a theme before applying it, and mark favorites for quick access. The decoration preference controls optional lights, seasonal details, and cat companions while preserving the selected palette.
+
+Six themes have string lights: 77, 78, 79, 80, 82 and 99. Their strand hangs behind the tabs, with bulbs before the first tab, between tabs and across the free part of the tab strip; no bulb covers a tab label or a control. While one of these themes is previewed and the decoration preference is on, the catalog shows a dimmer for the lights, from 0 to 100 percent in steps of 20. The standard level is 60 percent, and the level is saved with Apply.
 
 Stable numeric IDs are used in saved profiles. An absent or unknown theme ID resolves to **79**. Existing IDs are never repurposed for another theme.
 

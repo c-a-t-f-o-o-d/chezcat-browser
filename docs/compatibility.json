@@ -2,16 +2,16 @@
   "schema": 2,
   "scope": "Selected source-bound application and website measurements. Each result retains its actual source, inputs and available provenance; this catalogue is not a new run on the published release or current development source.",
   "published_release": {
-    "version": "0.86.0-alpha.1",
-    "tag": "v0.86.0-alpha.1",
-    "tag_source": "3844940eb17d3b8c1d812317144da0b15af27f82",
-    "workflow_url": "https://github.com/c-a-t-f-o-o-d/chezcat-browser/actions/runs/49574734101",
+    "version": "0.87.0-alpha.1",
+    "tag": "v0.87.0-alpha.1",
+    "tag_source": "3070b26db92347c771967a28dee7e152aa139ce9",
+    "workflow_url": "https://github.com/c-a-t-f-o-o-d/chezcat-browser/actions/runs/51841027998",
     "status": "Published build-only Windows prerelease. Compilation and packaging completed; tests and runtime qualification were skipped. The publication job compared all four downloaded assets with the packaged bytes.",
     "qualification_status": "not_run",
     "publication_status": "published",
     "verified_downloadable_baseline": "v0.84.0-alpha.2",
-    "release_url": "https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.86.0-alpha.1",
-    "published_downloadable_baseline": "v0.86.0-alpha.1"
+    "release_url": "https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.87.0-alpha.1",
+    "published_downloadable_baseline": "v0.87.0-alpha.1"
   },
   "reference": {
     "language": "ECMAScript 2025, edition 16",
