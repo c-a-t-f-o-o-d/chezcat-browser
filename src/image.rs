@@ -29,6 +29,8 @@ pub(crate) use svg::{inline_svg_intrinsic, SvgRaster};
 pub(crate) use svg::{animates as svg_animates, Drawing, DrawnElement, DrawnSource, View as DrawingView, Film, Timeline as SvgTimeline};
 pub(crate) use svg::Sprite as SvgSprite;
 pub(crate) use svg::{placed_text, PlacedText};
+pub(crate) use svg::{element_box as svg_box, element_shape as svg_shape, own_shape as svg_own_shape, placed_elements as svg_places,
+    BoxParts as SvgBoxParts, PlacedElement as SvgPlace, ShapeOutline as SvgOutline, SHAPE_ATTRIBUTES as SVG_SHAPE_ATTRIBUTES};
 #[cfg(test)]
 pub(crate) use svg::{with_text_font, TEXT_LETTERS};
 pub(crate) use svg::timing as svg_timing;

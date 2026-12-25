@@ -9,6 +9,14 @@ pub(super) struct Vertex {
     outgoing: Option<Point>,
 }
 
+/// The box of a marker in the space of `port`, and its content in that of `fit`.
+pub(super) struct MarkerPlace {
+    pub(super) port: Matrix,
+    pub(super) fit: Matrix,
+    pub(super) size: Point,
+    pub(super) viewport: Point,
+}
+
 /// Vertices with the exact directions of their neighboring segments.
 #[derive(Default)]
 pub(super) struct Vertices {
@@ -119,8 +127,25 @@ impl Renderer<'_> {
     }
 
     pub(super) fn markers(&mut self, index: usize, style: &Style, matrix: Matrix, bounds: Bounds, pixels: &mut [u32]) -> ImageResult<()> {
+        let Some((spots, width)) = self.marker_spots(index, style, matrix)? else { return Ok(()) };
+        // Each instance may use the author path limit again. The shared work
+        // allowance still bounds repeated markers.
+        let segments = self.work.segments;
+        self.enter_context(style, matrix, bounds)?;
+        for (marker, vertex, start) in spots {
+            self.work.tick(1)?;
+            self.work.segments = segments;
+            self.marker(marker, vertex, start, width, matrix, pixels)?;
+        }
+        self.contexts.pop();
+        Ok(())
+    }
+
+    /// The markers of a shape with their vertices in paint order, and the
+    /// stroke width that scales them.
+    pub(super) fn marker_spots(&mut self, index: usize, style: &Style, matrix: Matrix) -> ImageResult<Option<(Vec<(usize, Vertex, bool)>, f64)>> {
         if !matches!(self.nodes[index].name.as_str(), "path" | "line" | "polyline" | "polygon") {
-            return Ok(());
+            return Ok(None);
         }
         let targets = style.markers.each_ref().map(|id| {
             let at = id.as_ref().and_then(|id| self.ids.get(id.as_ref())).copied()?;
@@ -128,7 +153,7 @@ impl Renderer<'_> {
             (self.nodes[at].name == "marker" && !self.active.contains(&at)).then_some(at)
         });
         if targets.iter().all(Option::is_none) {
-            return Ok(());
+            return Ok(None);
         }
         if self.active.len() >= MAX_DEPTH {
             return Err("SVG marker nesting limit reached.".into());
@@ -140,29 +165,25 @@ impl Renderer<'_> {
             let [a, b, c, d, _, _] = matrix.0;
             let scale = (a * d - b * c).abs().sqrt();
             if scale == 0. {
-                return Ok(());
+                return Ok(None);
             }
             width /= scale;
         }
         let vertices = self.vertices(index, style, matrix)?;
         let [start, middle, end] = targets;
         let last = vertices.len().saturating_sub(1);
-        // Each instance may use the author path limit again. The shared work
-        // allowance still bounds repeated markers.
-        let segments = self.work.segments;
-        self.enter_context(style, matrix, bounds)?;
+        let mut spots = Vec::new();
         for (at, vertex) in vertices.into_iter().enumerate() {
             self.work.tick(1)?;
-            self.work.segments = segments;
-            if let Some(marker) = start.filter(|_| at == 0) { self.marker(marker, vertex, true, width, matrix, pixels)?; }
-            if let Some(marker) = middle.filter(|_| at > 0 && at < last) { self.marker(marker, vertex, false, width, matrix, pixels)?; }
-            if let Some(marker) = end.filter(|_| at == last) { self.marker(marker, vertex, false, width, matrix, pixels)?; }
+            spots.extend(start.filter(|_| at == 0).map(|marker| (marker, vertex, true)));
+            spots.extend(middle.filter(|_| at > 0 && at < last).map(|marker| (marker, vertex, false)));
+            spots.extend(end.filter(|_| at == last).map(|marker| (marker, vertex, false)));
         }
-        self.contexts.pop();
-        Ok(())
+        Ok(Some((spots, width)))
     }
 
-    fn marker(&mut self, index: usize, vertex: Vertex, start: bool, stroke: f64, matrix: Matrix, pixels: &mut [u32]) -> ImageResult<()> {
+    /// Where one marker stands. None is not drawn.
+    pub(super) fn marker_place(&self, index: usize, vertex: Vertex, start: bool, stroke: f64, matrix: Matrix) -> ImageResult<Option<MarkerPlace>> {
         let node = &self.nodes[index];
         // A negative size is an error and leaves the initial one.
         let units = self.styles[index].units();
@@ -171,7 +192,7 @@ impl Renderer<'_> {
         let height = size("markerHeight", self.viewport.1)?;
         let view_box = parse_view_box(node)?;
         if width <= 0. || height <= 0. || view_box.is_some_and(|[_, _, w, h]| w == 0. || h == 0.) {
-            return Ok(());
+            return Ok(None);
         }
         let (fit, viewport) = viewbox(node, view_box, width, height)?;
         let origin = view_box.map_or((0., 0.), |[x, y, _, _]| (x, y));
@@ -193,12 +214,17 @@ impl Renderer<'_> {
         };
         let unit = if node.attr("markerUnits") == Some("userSpaceOnUse") { 1. } else { stroke };
         if unit <= 0. {
-            return Ok(());
+            return Ok(None);
         }
         let (sin, cos) = turn.sin_cos();
         let port = matrix
             .multiply(Matrix([cos * unit, sin * unit, -sin * unit, cos * unit, vertex.point.0, vertex.point.1]))?
             .multiply(Matrix([1., 0., 0., 1., -anchor.0, -anchor.1]))?;
+        Ok(Some(MarkerPlace { port, fit, size: (width, height), viewport }))
+    }
+
+    fn marker(&mut self, index: usize, vertex: Vertex, start: bool, stroke: f64, matrix: Matrix, pixels: &mut [u32]) -> ImageResult<()> {
+        let Some(MarkerPlace { port, fit, size, viewport }) = self.marker_place(index, vertex, start, stroke, matrix)? else { return Ok(()) };
         // Content inherits from the marker's own ancestors.
         let style = self.styles[index].clone();
         let children = self.nodes[index].children.clone();
@@ -209,7 +235,7 @@ impl Renderer<'_> {
                 self.element(child, &style, port.multiply(fit)?, pixels, None)?;
             }
         } else {
-            self.marker_region(&style, children, port, fit, (width, height), pixels)?;
+            self.marker_region(&style, children, port, fit, size, pixels)?;
         }
         self.active.pop();
         self.viewport = outer;
