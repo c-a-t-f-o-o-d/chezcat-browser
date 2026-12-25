@@ -1,5 +1,7 @@
 //! Font face actions preserve actual native paint and editor/link state.
 use super::*;
+#[path = "app_font_face_measures_tests.rs"]
+mod measures_tests;
 struct Fixture(std::path::PathBuf);
 impl Drop for Fixture{fn drop(&mut self){let _=std::fs::remove_file(&self.0);}}
 fn node(app:&App,id:&str)->usize{let mut pending=vec![0];while let Some(n)=pending.pop(){if app.document.dom_attr(n,"id").is_some_and(|v|v.raw_units().is_none()&&v.as_str()==id){return n;}pending.extend(app.document.nodes[n].children.iter().rev().copied());}panic!("connected node {id}")}

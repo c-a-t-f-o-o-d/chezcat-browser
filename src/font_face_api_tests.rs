@@ -105,6 +105,44 @@ refused(function(){FontFace.prototype.load.call({});},'TypeError','receiver');
 }
 
 #[test]
+fn a_font_face_has_the_measures_of_its_font() {
+    let mut site = Site::new("");
+    site.run(r#"
+var all=['ascentOverride','descentOverride','lineGapOverride','sizeAdjust'];function values(f){return all.map(function(n){return f[n];}).join('|');}
+is(values(new FontFace('a','url(a)')),'normal|normal|normal|100%','defaults');
+var f=new FontFace('a','url(a)',{ascentOverride:'90%',descentOverride:' 22.50% ',lineGapOverride:'0%',sizeAdjust:'+1.0725e2%'});is(values(f),'90%|22.5%|0%|107.25%','given');
+is(values(new FontFace('a','url(a)',{ascentOverride:undefined,lineGapOverride:'NORMAL',sizeAdjust:'calc(50% + 2 * 10%)'})),'normal|normal|normal|70%','keywords and calculations');
+is(values(new FontFace('a','url(a)',{ascentOverride:'-0%',descentOverride:'33.3333333333%',sizeAdjust:'0%'})),'0%|33.333333%|normal|0%','digits');
+all.forEach(function(n){f[n]='12%';is(f[n],'12%',n);
+['nonsense','','-1%','5','5px','10% 20%','inherit','5%;color:red','5%}'].forEach(function(bad){refused(function(){f[n]=bad;},'SyntaxError',n+' '+bad);is(f[n],'12%',n+' stays');});
+var wrong={};wrong[n]='-5%';is(new FontFace('a','url(a)',wrong).status,'error',n+' in the constructor');});
+f.ascentOverride=f.descentOverride=f.lineGapOverride='normal';is(values(f),'normal|normal|normal|12%','normal again');refused(function(){f.sizeAdjust='normal';},'SyntaxError','size');
+var order=[],watch={};['weight','width','style','stretch','unicodeRange','display'].concat(all).forEach(function(n){Object.defineProperty(watch,n,{get:function(){order.push(n);}});});
+new FontFace('a','url(a)',watch);is(order.join(),'ascentOverride,descentOverride,display,lineGapOverride,sizeAdjust,stretch,style,unicodeRange,weight,width','order');
+"#);
+    let mut site = Site::new("<style>@font-face{font-family:One;src:url(1.ttf);ascent-override:80%;size-adjust:90%}</style>");
+    site.run("var f=Array.from(document.fonts)[0];is([f.ascentOverride,f.descentOverride,f.lineGapOverride,f.sizeAdjust].join('|'),'80%|normal|normal|90%','a face of a sheet');");
+    assert_eq!(site.load(), 0);
+}
+
+#[test]
+fn an_automatic_display_of_a_script_counts_before_the_one_of_the_family() {
+    use super::descriptors::{set, Descriptor};
+    use crate::fonts::Display;
+    let mut face = crate::css::font_faces("@font-face{font-family:A;src:url(a.ttf)}").remove(0);
+    face.family_display = Some(Display::Swap);
+    assert!(face.shown() == Display::Swap && set(&mut face, Descriptor::Size, "50%") && face.shown() == Display::Swap);
+    assert!(set(&mut face, Descriptor::Display, "block") && face.shown() == Display::Block);
+    assert!(set(&mut face, Descriptor::Display, "auto") && face.shown() == Display::Auto);
+}
+
+#[test]
+fn an_object_is_charged_with_its_descriptors() {
+    let text: usize = super::Descriptor::ALL.iter().map(|descriptor| descriptor.initial().len()).sum();
+    assert!(size_of::<super::Data>() + text <= super::BYTES, "{} and {text}", size_of::<super::Data>());
+}
+
+#[test]
 fn invalid_faces_are_errors_from_the_start() {
     let mut site = Site::new("");
     site.run(r#"
