@@ -30,8 +30,6 @@ pub struct Face {
     aliases: Vec<String>,
     ranges: Vec<(u32, u32)>,
     web: bool,
-    /// The place in the plan of the page. Later faces win over equal ones.
-    order: usize,
     cache: Mutex<GlyphCache>,
     pub(crate) shaper: crate::font_shaping::Shaper,
     /// All places that the font can have, and the ones in use.
@@ -46,7 +44,7 @@ const MAX_INSTANCES: usize = 16;
 impl Face {
     fn new(font: Arc<Font>, family: String, extent: Extent, place: Place) -> Self {
         Self {
-            font, family, place, aliases: Vec::new(), ranges: Vec::new(), web: false, order: 0,
+            font, family, place, aliases: Vec::new(), ranges: Vec::new(), web: false,
             cache: Mutex::new(GlyphCache::default()), shaper: Default::default(), extent, instances: Mutex::new(Vec::new()),
         }
     }
@@ -233,26 +231,75 @@ struct Family { name: String, faces: Vec<usize>, lowest: Arc<AtomicU32> }
 
 #[derive(Clone, Debug)]
 struct PageFace {
-    face: Arc<crate::css::FontFace>,
+    /// No other face has this number, also not in another page.
+    id: u64,
+    rule: FaceRule,
     extent: Extent,
-    base: Option<crate::navigation::Location>,
     progress: Arc<AtomicU8>,
+    /// What has been loaded for it.
+    font: Option<Arc<Face>>,
+}
+
+/// A face as a style sheet of the page writes it.
+#[derive(Clone, Debug)]
+pub(crate) struct FaceRule {
+    /// The element of the sheet, and whether the sheet is its text.
+    pub(crate) owner: usize,
+    pub(crate) inline: bool,
+    pub(crate) face: Arc<crate::css::FontFace>,
+    /// What the addresses of its sources are relative to.
+    pub(crate) base: Option<crate::navigation::Location>,
+}
+
+impl FaceRule {
+    /// Whether this is still the same face. A sheet in the page keeps the base
+    /// that it had when it was read, whatever the page is called later.
+    fn continues(&self, before: &Self) -> bool {
+        self.inline == before.inline && if self.inline { self.owner == before.owner } else { self.base == before.base }
+            && (Arc::ptr_eq(&self.face, &before.face) || self.face == before.face)
+    }
 }
 
 impl PageFace {
+    fn new(rule: FaceRule, progress: Progress) -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        Self { id: NEXT.fetch_add(1, Ordering::Relaxed), extent: rule.face.extent(), rule, progress: Arc::new(AtomicU8::new(progress as u8)), font: None }
+    }
+
     fn progress(&self) -> Progress {
         let value = self.progress.load(Ordering::Relaxed);
         [Progress::Unused, Progress::Wanted, Progress::Loading, Progress::Loaded, Progress::Failed].into_iter()
             .find(|known| *known as u8 == value).unwrap_or(Progress::Late)
     }
     fn covers(&self, character: char) -> bool {
-        self.face.ranges.is_empty() || self.face.ranges.iter().any(|&(a, b)| (a..=b).contains(&(character as u32)))
+        self.rule.face.ranges.is_empty() || self.rule.face.ranges.iter().any(|&(a, b)| (a..=b).contains(&(character as u32)))
     }
 }
 
-/// The sources of a face, and the address that they are relative to.
+/// A face whose font the page needs.
 #[derive(Clone, Debug)]
-pub(crate) struct Order { pub(crate) index: usize, pub(crate) face: Arc<crate::css::FontFace>, pub(crate) base: Option<crate::navigation::Location> }
+pub(crate) struct Order { pub(crate) id: u64, pub(crate) face: Arc<crate::css::FontFace>, pub(crate) base: Option<crate::navigation::Location> }
+
+impl Plan {
+    fn new(faces: Vec<PageFace>, before: &Self) -> Self {
+        let mut plan = Self { faces, families: Vec::new(), wanted: before.wanted.clone(), bytes: before.bytes };
+        for (index, face) in plan.faces.iter().enumerate() {
+            let name = &face.rule.face.family;
+            match plan.families.iter_mut().find(|family| family.name.eq_ignore_ascii_case(name)) {
+                Some(family) => family.faces.push(index),
+                None => plan.families.push(Family { name: name.clone(), faces: vec![index], lowest: Arc::new(AtomicU32::new(u32::MAX)) }),
+            }
+        }
+        for family in &plan.families { plan.measure(family); }
+        plan
+    }
+
+    fn measure(&self, family: &Family) {
+        let lowest = family.faces.iter().map(|&at| &self.faces[at]).filter(|face| face.progress() == Progress::Unused)
+            .map(|face| face.rule.face.ranges.iter().map(|range| range.0).min().unwrap_or(0)).min();
+        family.lowest.store(lowest.unwrap_or(u32::MAX), Ordering::Relaxed);
+    }
+}
 
 impl PageFonts {
     fn family(&self, name: &str) -> Option<&Family> { self.0.families.iter().find(|family| family.name.eq_ignore_ascii_case(name)) }
@@ -260,12 +307,11 @@ impl PageFonts {
     fn set(&self, index: usize, progress: Progress) {
         let Some(face) = self.0.faces.get(index) else { return };
         face.progress.store(progress as u8, Ordering::Relaxed);
-        if let Some(family) = self.family(&face.face.family) {
-            let lowest = family.faces.iter().map(|&at| &self.0.faces[at]).filter(|face| face.progress() == Progress::Unused)
-                .map(|face| face.face.ranges.iter().map(|range| range.0).min().unwrap_or(0)).min();
-            family.lowest.store(lowest.unwrap_or(u32::MAX), Ordering::Relaxed);
-        }
+        if let Some(family) = self.family(&face.rule.face.family) { self.0.measure(family); }
     }
+
+    fn position(&self, id: u64) -> Option<usize> { self.0.faces.iter().position(|face| face.id == id) }
+    pub(crate) fn has(&self, id: u64) -> bool { self.position(id).is_some() }
 
     /// The faces that text needs and that nobody has asked for. The caller
     /// asks for them now.
@@ -274,7 +320,7 @@ impl PageFonts {
         (0..self.0.faces.len()).filter(|&index| self.0.faces[index].progress() == Progress::Wanted).map(|index| {
             self.set(index, Progress::Loading);
             let face = &self.0.faces[index];
-            Order { index, face: face.face.clone(), base: face.base.clone() }
+            Order { id: face.id, face: face.rule.face.clone(), base: face.rule.base.clone() }
         }).collect()
     }
 
@@ -287,8 +333,8 @@ impl PageFonts {
         }
     }
 
-    pub(crate) fn failed(&self, index: usize) { self.set(index, Progress::Failed); }
-    pub(crate) fn late(&self, index: usize) { self.set(index, Progress::Late); }
+    pub(crate) fn failed(&self, id: u64) { if let Some(index) = self.position(id) { self.set(index, Progress::Failed); } }
+    pub(crate) fn late(&self, id: u64) { if let Some(index) = self.position(id) { self.set(index, Progress::Late); } }
 
     pub(crate) fn check(
         &self, families: &[String], weight: u16, italic: bool, text: &str,
@@ -302,15 +348,15 @@ impl PageFonts {
         let wanted = Wanted::new(weight, italic);
         for name in families {
             work(self.0.faces.len().saturating_mul(2))?;
-            let named = self.0.faces.iter().filter(|face| face.face.family.eq_ignore_ascii_case(name));
+            let named = self.0.faces.iter().filter(|face| face.rule.face.family.eq_ignore_ascii_case(name));
             let rank = |face: &PageFace| face.extent.rank(&wanted);
             let Some(best) = named.clone().map(rank).min() else { continue };
             for face in named.filter(|face| !matches!(face.progress(), Progress::Loaded | Progress::Late) && rank(face) == best) {
-                if face.face.ranges.is_empty() {
+                if face.rule.face.ranges.is_empty() {
                     return Ok(false);
                 }
                 for ch in text.chars() {
-                    work(face.face.ranges.len())?;
+                    work(face.rule.face.ranges.len())?;
                     if face.covers(ch) {
                         return Ok(false);
                     }
@@ -343,29 +389,63 @@ impl Book {
 
     #[cfg(test)]
     pub(crate) fn record_page_face(&mut self, face: crate::css::FontFace, loaded: bool) {
-        self.plan_face(face, None, if loaded { Progress::Loaded } else { Progress::Failed });
+        self.plan_face(FaceRule { owner: 0, inline: true, face: Arc::new(face), base: None }, if loaded { Progress::Loaded } else { Progress::Failed });
     }
 
-    /// Add a face to the plan of the page. Its sources are relative to `base`.
-    pub(crate) fn plan_face(&mut self, face: crate::css::FontFace, base: Option<&crate::navigation::Location>, progress: Progress) {
-        if face.error.is_some() { return; }
-        let plan = Arc::make_mut(&mut self.page_fonts.0);
-        let index = plan.faces.len();
-        match plan.families.iter_mut().find(|family| family.name.eq_ignore_ascii_case(&face.family)) {
-            Some(family) => family.faces.push(index),
-            None => plan.families.push(Family { name: face.family.clone(), faces: vec![index], lowest: Arc::new(AtomicU32::new(u32::MAX)) }),
+    /// Add a face to the plan of the page. The font of a loaded one has just
+    /// been added to this book.
+    pub(crate) fn plan_face(&mut self, rule: FaceRule, progress: Progress) {
+        if rule.face.error.is_some() { return; }
+        let mut face = PageFace::new(rule, progress);
+        if progress == Progress::Loaded { face.font = self.faces.last().filter(|last| last.web && last.family == face.rule.face.family).cloned(); }
+        let mut faces = self.page_fonts.0.faces.clone();
+        faces.push(face);
+        self.page_fonts = PageFonts(Arc::new(Plan::new(faces, &self.page_fonts.0)));
+    }
+
+    /// Follow the style sheets of the page to the faces that they have now.
+    /// Faces that stay keep their fonts and requests. True if one has come,
+    /// gone or moved.
+    pub(crate) fn replan(&mut self, rules: Vec<FaceRule>) -> bool {
+        let rules: Vec<FaceRule> = rules.into_iter().filter(|rule| rule.face.error.is_none()).collect();
+        let before = &self.page_fonts.0;
+        if rules.len() == before.faces.len() && rules.iter().zip(&before.faces).all(|(rule, face)| rule.continues(&face.rule)) {
+            // The next comparison finds the same objects.
+            if rules.iter().zip(&before.faces).any(|(rule, face)| !Arc::ptr_eq(&rule.face, &face.rule.face)) {
+                for (rule, face) in rules.into_iter().zip(&mut Arc::make_mut(&mut self.page_fonts.0).faces) { face.rule.face = rule.face; }
+            }
+            return false;
         }
-        plan.faces.push(PageFace { extent: face.extent(), face: Arc::new(face), base: base.cloned(), progress: Arc::new(AtomicU8::new(progress as u8)) });
-        self.page_fonts.set(index, progress);
+        let mut old: Vec<Option<&PageFace>> = before.faces.iter().map(Some).collect();
+        let faces = rules.into_iter().map(|rule| {
+            match old.iter_mut().find(|face| face.is_some_and(|face| rule.continues(&face.rule))).and_then(Option::take) {
+                Some(face) => face.clone(),
+                None => PageFace::new(rule, Progress::Unused),
+            }
+        }).collect();
+        self.page_fonts = PageFonts(Arc::new(Plan::new(faces, before)));
+        self.gather();
+        true
+    }
+
+    /// The fonts of the page stand in the order of its faces, because later
+    /// faces win over equal ones.
+    fn gather(&mut self) {
+        self.faces.retain(|face| !face.web);
+        self.faces.extend(self.page_fonts.0.faces.iter().filter_map(|face| face.font.clone()));
     }
 
     pub(crate) fn record_source_bytes(&mut self, bytes: usize) { Arc::make_mut(&mut self.page_fonts.0).bytes = bytes; }
 
     /// A font has arrived for a face of the plan.
     pub(crate) fn settle(&mut self, order: &Order, font: Arc<Font>) -> Result<(), String> {
+        let Some(index) = self.page_fonts.position(order.id) else { return Err("The page has no such face any more.".into()) };
         let face = &order.face;
-        let result = self.insert_face(face.family.clone(), face.extent(), font, face.ranges.clone(), order.index);
-        self.page_fonts.set(order.index, if result.is_ok() { Progress::Loaded } else { Progress::Failed });
+        let result = self.page_face(face.family.clone(), face.extent(), font, face.ranges.clone()).map(|font| {
+            Arc::make_mut(&mut self.page_fonts.0).faces[index].font = Some(font);
+            self.gather();
+        });
+        self.page_fonts.set(index, if result.is_ok() { Progress::Loaded } else { Progress::Failed });
         result
     }
 
@@ -380,15 +460,16 @@ impl Book {
         for character in text.chars().filter(|character| *character as u32 >= lowest) {
             if before.replace(character) == Some(character) { continue; }
             for name in families {
-                let named = || self.faces.iter().filter(|face| face.named(name) && face.supports(character));
                 let Some(family) = self.page_fonts.family(name) else {
-                    if named().next().is_some() { break; }
+                    if self.faces.iter().any(|face| face.named(name) && face.supports(character)) { break; }
                     continue;
                 };
                 let best = family.faces.iter().map(|&at| (&plan.faces[at], at))
                     .filter(|(face, _)| matches!(face.progress(), Progress::Unused | Progress::Wanted | Progress::Loading) && face.covers(character))
                     .min_by_key(|(face, at)| (face.extent.rank(wanted), std::cmp::Reverse(*at)));
-                let here = named().filter(|face| face.web).map(|face| (face.extent.rank(wanted), std::cmp::Reverse(face.order))).min();
+                let here = family.faces.iter().map(|&at| (&plan.faces[at], at))
+                    .filter(|(face, _)| face.font.as_ref().is_some_and(|font| font.supports(character)))
+                    .map(|(face, at)| (face.extent.rank(wanted), std::cmp::Reverse(at))).min();
                 let Some((face, at)) = best.filter(|(face, at)| here.is_none_or(|here| (face.extent.rank(wanted), std::cmp::Reverse(*at)) < here)) else {
                     if here.is_some() { break; }
                     continue;
@@ -415,7 +496,7 @@ impl Book {
         self.faces.len() == other.faces.len()
             && self.faces.iter().zip(&other.faces).all(|(a, b)| Arc::ptr_eq(a, b))
             // Families without a font in use still hide the installed ones.
-            && self.page_fonts.0.faces.iter().map(|face| &face.face.family).eq(other.page_fonts.0.faces.iter().map(|face| &face.face.family))
+            && self.page_fonts.0.faces.iter().map(|face| face.id).eq(other.page_fonts.0.faces.iter().map(|face| face.id))
     }
 
     #[cfg(test)]
@@ -443,11 +524,12 @@ impl Book {
 
     /// Add a font of the page with all of its weights, widths and slants.
     pub(crate) fn add_face(&mut self, family: String, extent: Extent, font: Arc<Font>, ranges: Vec<(u32, u32)>) -> Result<(), String> {
-        let order = self.page_fonts.0.faces.len();
-        self.insert_face(family, extent, font, ranges, order)
+        let face = self.page_face(family, extent, font, ranges)?;
+        self.faces.push(face);
+        Ok(())
     }
 
-    fn insert_face(&mut self, family: String, extent: Extent, font: Arc<Font>, ranges: Vec<(u32, u32)>, order: usize) -> Result<(), String> {
+    fn page_face(&self, family: String, extent: Extent, font: Arc<Font>, ranges: Vec<(u32, u32)>) -> Result<Arc<Face>, String> {
         if self.faces.iter().filter(|face| face.web).count() >= MAX_WEB_FACES {
             return Err("Page font-face limit reached (24).".into());
         }
@@ -462,9 +544,8 @@ impl Book {
         // The usual place is the one that is most likely to be needed.
         let place = extent.nearest(&Wanted::new(400, false));
         let mut face = Face::new(instance(&font, place).unwrap_or(font), family, extent, place);
-        (face.ranges, face.web, face.order) = (ranges, true, order);
-        self.faces.push(Arc::new(face));
-        Ok(())
+        (face.ranges, face.web) = (ranges, true);
+        Ok(Arc::new(face))
     }
 
     #[cfg(test)]
@@ -533,7 +614,7 @@ impl Book {
                     && character.is_none_or(|ch| face.supports(ch))
             })
             .min_by_key(|(index, face)| {
-                (face.extent.rank(wanted), std::cmp::Reverse((face.order, *index)))
+                (face.extent.rank(wanted), std::cmp::Reverse(*index))
             })
             .map(|(_, face)| face.placed(wanted))
     }
@@ -669,6 +750,55 @@ mod tests {
         assert!((find(1000, other.slant).shear(&other) + 1.0).abs() < 1e-6);
     }
 
+    fn rule(face: crate::css::FontFace) -> FaceRule { FaceRule { owner: 1, inline: true, face: Arc::new(face), base: None } }
+
+    #[test]
+    fn faces_that_stay_in_the_page_keep_their_fonts() {
+        let font = || Arc::new(Font::parse(&crate::font::tests::fixture_font()).unwrap());
+        let place = |name: &str| crate::navigation::address(&format!("https://example.test/{name}/"), &crate::navigation::Location::home()).unwrap();
+        let rules = |source: &str, owner: usize, base: Option<&str>| crate::css::font_faces(source).into_iter()
+            .map(|face| FaceRule { owner, inline: base.is_none(), face: Arc::new(face), base: Some(place(base.unwrap_or("page"))) }).collect::<Vec<_>>();
+        let (one, two) = ("@font-face{font-family:F;src:url(a)}", "@font-face{font-family:F;src:url(b)}");
+        let families = ["F".to_owned()];
+        let ask = |book: &Book| { book.want(&families, &Wanted::new(400, false), "A"); book.page_fonts.take_wanted() };
+        let mut book = Book::empty();
+        assert!(!book.replan(Vec::new()) && book.replan(rules(one, 1, None)));
+        let first = ask(&book);
+        let a = font();
+        book.settle(&first[0], a.clone()).unwrap();
+        let shown = |book: &Book| book.select(&families, 400, false).map(|face| face.font.clone());
+        let is = |book: &Book, font: &Arc<Font>| shown(book).is_some_and(|shown| Arc::ptr_eq(&shown, font));
+        // A new name of the page is not a new base for a sheet inside of it.
+        let mut moved = rules(one, 1, None);
+        moved[0].base = Some(place("other"));
+        let before = book.clone();
+        assert!(!book.replan(moved) && book.same_faces(&before) && ask(&book).is_empty() && is(&book, &a));
+        // A later face is wanted at once, and wins when it is there.
+        let both = || rules(one, 1, None).into_iter().chain(rules(two, 2, Some("sheet"))).collect::<Vec<_>>();
+        assert!(book.replan(both()) && !book.replan(both()) && !book.same_faces(&before) && is(&book, &a));
+        let second = ask(&book);
+        assert_eq!((second.len(), second[0].base.clone()), (1, Some(place("sheet"))));
+        // It stays on its way while the sheet before it goes and comes back.
+        assert!(book.replan(rules(two, 2, Some("sheet"))) && shown(&book).is_none() && ask(&book).is_empty());
+        assert!(!book.page_fonts.has(first[0].id) && book.page_fonts.has(second[0].id));
+        assert!(book.settle(&first[0], a.clone()).is_err() && shown(&book).is_none());
+        let b = font();
+        book.settle(&second[0], b.clone()).unwrap();
+        assert!(is(&book, &b) && book.replan(both()) && is(&book, &b));
+        // The face in front comes after the other one in time only.
+        assert!(ask(&book).is_empty());
+        // The order of the sheets decides.
+        let turned = rules(two, 2, Some("sheet")).into_iter().chain(rules(one, 1, None)).collect::<Vec<_>>();
+        assert!(book.replan(turned));
+        let again = ask(&book);
+        assert_eq!(again.len(), 1);
+        book.settle(&again[0], a.clone()).unwrap();
+        assert!(is(&book, &a) && book.replan(both()) && is(&book, &b));
+        // The same sheet from another place names other files.
+        assert!(book.replan(rules(two, 2, Some("elsewhere"))) && shown(&book).is_none());
+        assert!(book.replan(Vec::new()) && book.of_page().is_none());
+    }
+
     #[test]
     fn text_wants_the_unused_faces_that_match_it_best() {
         let font = Arc::new(Font::parse(&crate::font::tests::fixture_font()).unwrap());
@@ -678,14 +808,16 @@ mod tests {
             @font-face{font-family:F;font-display:SWAP;font-display:later;src:url(e);unicode-range:U+100-200}";
         let faces = crate::css::font_faces(source);
         assert_eq!(faces.iter().map(|face| face.display).collect::<Vec<_>>(), [Display::Auto, Display::Auto, Display::Auto, Display::Optional, Display::Swap]);
-        for face in faces { book.plan_face(face, None, Progress::Unused); }
+        for face in faces { book.plan_face(rule(face), Progress::Unused); }
         let plan = book.page_fonts.clone();
         let asked = |book: &Book, families: &[&str], weight: u16, text: &str| {
             let families: Vec<String> = families.iter().map(|name| (*name).into()).collect();
             book.want(&families, &Wanted::new(weight, false), text);
             plan.take_wanted()
         };
-        let index = |orders: &[Order]| orders.iter().map(|order| order.index).collect::<Vec<_>>();
+        let index = |orders: &[Order]| orders.iter().map(|order| ["a", "b", "c", "d", "e"].iter()
+            .position(|name| matches!(&order.face.sources[0], crate::css::FontSource::Url { url, .. } if url == name)).unwrap()).collect::<Vec<_>>();
+        let id = |at: usize| plan.0.faces[at].id;
         assert!(asked(&book, &["Other"], 400, "AV").is_empty() && asked(&book, &["F"], 400, "").is_empty());
         let first = asked(&book, &["f", "G"], 400, "A");
         assert_eq!(index(&first), [0]);
@@ -698,21 +830,21 @@ mod tests {
         assert_eq!(index(&second), [2]);
         assert_eq!(index(&asked(&book, &["F"], 700, "A")), [1]);
         // A face that fails leaves its text to the next family.
-        plan.failed(1);
+        plan.failed(id(1));
         assert_eq!(index(&asked(&book, &["F"], 400, "\u{150}")), [4]);
-        plan.failed(4);
+        plan.failed(id(4));
         assert_eq!(index(&asked(&book, &["F", "G"], 400, "\u{150}")), [3]);
         plan.give_up();
         assert!(asked(&book, &["F", "G"], 400, "AV\u{150}").is_empty());
         // The late face keeps its place in the page.
         let mut other = Book::empty();
-        for face in crate::css::font_faces("@font-face{font-family:F;src:url(a)}@font-face{font-family:F;src:url(b)}") { other.plan_face(face, None, Progress::Unused); }
+        for face in crate::css::font_faces("@font-face{font-family:F;src:url(a)}@font-face{font-family:F;src:url(b)}") { other.plan_face(rule(face), Progress::Unused); }
         other.want(&["F".into()], &Wanted::new(400, false), "A");
         let last = other.page_fonts.take_wanted();
         assert_eq!(index(&last), [1]);
         let copy = Arc::new(Font::parse(&crate::font::tests::fixture_font()).unwrap());
         other.settle(&last[0], copy.clone()).unwrap();
-        let first = Order { index: 0, ..last[0].clone() };
+        let first = Order { id: other.page_fonts.0.faces[0].id, ..last[0].clone() };
         other.settle(&first, font).unwrap();
         assert!(Arc::ptr_eq(&other.select(&["F".into()], 400, false).unwrap().font, &copy));
     }

@@ -22,6 +22,35 @@ pub(crate) struct PreparedStylesheetCache {
     candidates: RuleCandidates,
     has_transform: bool,
     has_hover:bool,
+    faces: std::cell::OnceCell<SheetFaces>,
+}
+
+/// The font faces of all sheets in use, each with the element of its sheet.
+pub(crate) type SheetFaces = std::sync::Arc<Vec<(usize, std::sync::Arc<FontFace>)>>;
+
+/// Later faces of a page are not used.
+const MAX_FACES: usize = 128;
+
+fn faces_of<'a>(
+    sources: impl Iterator<Item = (usize, &'a str)>, limits: StylesheetLimits, environment: Option<MediaEnvironment>,
+) -> SheetFaces {
+    let names_one = |source: &str| source.match_indices('@')
+        .any(|(at, _)| source.as_bytes().get(at..at + 10).is_some_and(|name| name.eq_ignore_ascii_case(b"@font-face")));
+    std::sync::Arc::new(sources.filter(|(_, source)| names_one(source))
+        .flat_map(|(owner, source)| font_faces_for(source, limits, environment).into_iter().map(move |face| (owner, std::sync::Arc::new(face))))
+        .take(MAX_FACES).collect())
+}
+
+/// The font faces that the page has now. `cache` holds the sheets of the last
+/// layout, if all of them could be kept.
+pub(crate) fn sheet_faces(doc: &Document, external: &HashMap<usize, String>, cache: Option<&StylesheetCache>) -> SheetFaces {
+    match cache {
+        Some(StylesheetCache(cache)) => cache.faces.get_or_init(|| {
+            faces_of(cache.sources.iter().map(|key| (key.owner, key.bytes.as_str())), cache.limits, cache.environment)
+        }).clone(),
+        None => faces_of(accepted_stylesheets(doc, external).0.iter().map(|(owner, source)| (*owner, source.as_ref())),
+            doc.stylesheet_limits, doc.media_environment),
+    }
 }
 
 #[derive(Clone)]
@@ -285,6 +314,7 @@ fn parse_sources<C>(
         candidates,
         has_transform,
         has_hover,
+        faces: Default::default(),
     });
     Ok(ParsedSheets {
         cache: Some(cache),
