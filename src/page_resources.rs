@@ -698,7 +698,9 @@ fn load_fonts(
         return Ok(());
     }
     let used = used_font_characters(loaded);
-    let mut cache = HashMap::<ResourceKey, Result<Arc<font::Font>, String>>::new();
+    let mut cache = HashMap::<(ResourceKey, Option<String>), Result<Arc<font::Font>, String>>::new();
+    // Further faces can name other fonts of the same file.
+    let mut collections = HashMap::<ResourceKey, Vec<u8>>::new();
     let mut font_bytes = 0usize;
     let mut unused = 0usize;
     for (base, face) in plan {
@@ -756,7 +758,7 @@ fn load_fonts(
                             continue;
                         }
                         if let Some(format) = format {
-                            if !matches!(format.as_str(), "woff" | "truetype" | "opentype") {
+                            if !font::known_format(format) {
                                 failures.push(format!("src format({format}) is not implemented"));
                                 continue;
                             }
@@ -769,6 +771,7 @@ fn load_fonts(
                         let mut trace_attempted = false;
                         let mut trace_reused = false;
                         let fetched = (|| -> Result<Arc<font::Font>, String> {
+                            let part = font::fragment(url)?;
                             // Fonts are requested after parsing; all installed
                             // policies apply, including later meta policies.
                             let resolved = loaded.csp.upgrade_resource(usize::MAX,
@@ -779,7 +782,15 @@ fn load_fonts(
                             loaded.csp.allows_font(usize::MAX, &resolved)?;
                             let key = ResourceKey::new("FONT", &resolved)
                                 .ok_or("Font source has no fetchable address.")?;
-                            if let Some(previous) = cache.get(&key) {
+                            let mut stored = cache.get(&(key.clone(), part.clone())).cloned();
+                            if stored.is_none() {
+                                if let Some(bytes) = collections.get(&key) {
+                                    let font = font::Font::parse_named(bytes, part.as_deref()).map(Arc::new);
+                                    cache.insert((key.clone(), part.clone()), font.clone());
+                                    stored = Some(font);
+                                }
+                            }
+                            if let Some(previous) = stored {
                                 trace_reused = true;
                                 if let Some(address) = &trace_address {
                                     port.reused(address, ResourceKind::Font, previous.is_err());
@@ -789,7 +800,7 @@ fn load_fonts(
                                 if previous.is_err() {
                                     stats.reused_failures += 1;
                                 }
-                                return previous.clone();
+                                return previous;
                             }
                             stats.begin_attempt(loaded.location.url.is_some())?;
                             let attempt = (|| -> Result<Arc<font::Font>, String> {
@@ -832,6 +843,8 @@ fn load_fonts(
                                         "application/octet-stream"
                                             | "application/font-woff"
                                             | "application/x-font-woff"
+                                            | "application/font-woff2"
+                                            | "application/x-font-woff2"
                                             | "application/x-font-ttf"
                                             | "application/x-font-opentype"
                                             | "application/vnd.ms-opentype"
@@ -853,11 +866,12 @@ fn load_fonts(
                                 };
                                 font_bytes += bytes.len();
                                 check_cancel(cancel)?;
-                                let parsed = font::Font::parse(&bytes).map(Arc::new);
+                                let parsed = font::Font::parse_named(&bytes, part.as_deref()).map(Arc::new);
+                                if font::is_collection(&bytes) { collections.insert(key.clone(), bytes); }
                                 check_cancel(cancel)?;
                                 parsed
                             })();
-                            cache.insert(key, attempt.clone());
+                            cache.insert((key, part), attempt.clone());
                             attempt
                         })();
                         if !trace_attempted && !trace_reused {
@@ -905,7 +919,7 @@ fn load_fonts(
     if unused > 0 {
         loaded.events.push(format!("FONTS: {unused} face(s) not requested: family or Unicode range is unused by initial visible text."));
     }
-    loaded.events.push(format!("FONTS: {} page face(s), {font_bytes} source bytes. TrueType/WOFF1; font-family, weight/style and Unicode-range selection. WOFF2, CFF, variable fonts, shaping and cross-origin font fetches are not implemented; unavailable glyphs fall back.",loaded.fonts.len()));
+    loaded.events.push(format!("FONTS: {} page face(s), {font_bytes} source bytes. TrueType/WOFF1/WOFF2; font-family, weight/style and Unicode-range selection. CFF, variable fonts, shaping and cross-origin font fetches are not implemented; unavailable glyphs fall back.",loaded.fonts.len()));
     Ok(())
 }
 

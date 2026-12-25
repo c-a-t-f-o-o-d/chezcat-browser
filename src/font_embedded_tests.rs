@@ -30,6 +30,7 @@ fn svg_file_text_uses_the_font_of_the_file() {
         embedded(),
         face(&format!("url('data:application/octet-stream,{}') format('truetype')", percent(&sfnt()))),
         face(&format!("url(DATA:font/woff;base64,{}) format(woff)", crate::csp::base64(&woff))),
+        face(&format!("url(data:font/woff2;base64,{}) format(woff2)", crate::csp::base64(&crate::font::fixture_woff2()))),
         // Outside addresses, unknown formats and damaged data are passed over.
         face(&format!("url(other.ttf), url(data:font/woff2;base64,AAAA) format('woff2'), url(data:font/ttf;base64,AAAA), url(data:font/ttf;base64,{})", crate::csp::base64(&sfnt()))),
     ] {

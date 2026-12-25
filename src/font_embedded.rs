@@ -23,7 +23,7 @@ pub(crate) fn book<'s>(sheets: impl Iterator<Item = &'s str>, check: &dyn Fn() -
                 let font = match source {
                     FontSource::Local(name) => Book::system().local(name, face.weight, face.italic).map(|face| face.font.clone()),
                     FontSource::Url { unsupported_technology: true, .. } => None,
-                    FontSource::Url { format: Some(format), .. } if !matches!(format.as_str(), "woff" | "truetype" | "opentype") => None,
+                    FontSource::Url { format: Some(format), .. } if !crate::font::known_format(format) => None,
                     FontSource::Url { url, .. } => read(url, &mut left, check)?,
                 };
                 let Some(font) = font else { continue };
@@ -40,12 +40,13 @@ pub(crate) fn book<'s>(sheets: impl Iterator<Item = &'s str>, check: &dyn Fn() -
 /// The font of an address, or nothing for one that is outside or damaged.
 fn read(address: &str, left: &mut usize, check: &dyn Fn() -> Result<(), String>) -> Result<Option<Arc<Font>>, String> {
     if !crate::image_data::is_data(address) { return Ok(None); }
+    let Ok(name) = crate::font::fragment(address) else { return Ok(None) };
     let bytes = crate::image_data::open(address).and_then(|data| data.bytes(check));
     check()?;
     let Ok(bytes) = bytes else { return Ok(None) };
     let Some(rest) = left.checked_sub(bytes.len()) else { return Ok(None) };
     *left = rest;
-    let font = Font::parse(&bytes);
+    let font = Font::parse_named(&bytes, name.as_deref());
     check()?;
     Ok(font.ok().map(Arc::new))
 }
