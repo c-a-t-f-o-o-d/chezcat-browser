@@ -1412,6 +1412,7 @@ fn preserved_spacing_preview(
         if index % 1_024 == 0 && !active() { return None; }
         let unit = crate::text::letter_unit(character);
         if bytes + character.len_utf8() > 4_096 {
+            if let Some(font) = font { width = font.pen_width(&mut pen); }
             completed = completed.saturating_add(width)
                 .saturating_add(if previous && unit { letter } else { 0 });
             width = 0;
@@ -1419,15 +1420,16 @@ fn preserved_spacing_preview(
             bytes = 0;
             previous = false;
         }
-        width = font.map_or_else(
-            || width.saturating_add(advance)
+        match font {
+            None => width = width.saturating_add(advance)
                 .saturating_add(if crate::text::is_word_separator(character) { spacing } else { 0 })
                 .saturating_add(if previous && unit { letter } else { 0 }),
-            |font| font.advance_pen_letter_spaced(&mut pen, character, spacing, letter),
-        );
+            Some(font) => font.feed_spaced(&mut pen, character, spacing, letter),
+        }
         bytes += character.len_utf8();
         previous = unit;
     }
+    if let Some(font) = font.filter(|_| bytes != prefix_bytes || completed != 0) { width = font.pen_width(&mut pen); }
     active().then_some(completed.saturating_add(width))
 }
 
@@ -2991,7 +2993,7 @@ impl<'a> Engine<'a> {
     }
 
     fn font_spec(&self, style: &Style) -> Option<FontSpec> {
-        FontSpec::matching(self.fonts, &style.font_families, style.wanted_font(), style.font_size * self.zoom).map(|font| font.with_math_auto(style.math.auto))
+        FontSpec::matching(self.fonts, &style.font_families, style.wanted_font(), style.font_size * self.zoom).map(|font| font.with_math_auto(style.math.auto).with_ligatures(style.letter_spacing == Length::Px(0.0)))
     }
 
     fn length(&self, length: Length, reference: i32, style: &Style) -> Option<i32> {

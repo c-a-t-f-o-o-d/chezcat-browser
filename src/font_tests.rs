@@ -320,6 +320,13 @@ pub(crate) fn fixture_font_mapping(more: &[(u32, u32)]) -> Vec<u8> {
     sfnt(tables_mapping(more))
 }
 
+/// The font with more tables, such as rules for its glyphs.
+pub(crate) fn fixture_font_with(more: &[(u32, u32)], tables: Vec<([u8; 4], Vec<u8>)>) -> Vec<u8> {
+    let mut all = tables_mapping(more);
+    all.extend(tables);
+    sfnt(all)
+}
+
 pub(super) fn woff_from_sfnt(font: &[u8]) -> Vec<u8> {
     let n = usize::from(u16_at(font, 4).unwrap());
     let mut out = vec![0u8; 44 + n * 20];

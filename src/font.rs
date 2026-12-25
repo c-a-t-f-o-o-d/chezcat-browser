@@ -24,6 +24,8 @@ mod cff;
 mod cmap;
 #[path = "font_kern.rs"]
 mod kern;
+#[path = "font_layout.rs"]
+pub(crate) mod layout;
 #[path = "font_variations.rs"]
 mod variations;
 #[path = "font_woff2.rs"]
@@ -153,8 +155,8 @@ pub struct Font {
     kern: Arc<kern::Kern>,
     variable: Option<Arc<Variable>>,
     instance: Option<Arc<Instance>>,
-    /// MATH, OS/2 and post in this order. Mathematical layout reads them.
-    extra: [Option<Table>; 3],
+    /// MATH, OS/2, post, GDEF, GSUB and GPOS in this order.
+    extra: [Option<Table>; 6],
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -529,13 +531,23 @@ impl Font {
             kern: Arc::new(kern),
             variable,
             instance: None,
-            extra: [b"MATH", b"OS/2", b"post"].map(|tag| tables.get(tag).copied()),
+            extra: [b"MATH", b"OS/2", b"post", b"GDEF", b"GSUB", b"GPOS"].map(|tag| tables.get(tag).copied()),
         })
     }
 
     fn table(&self, table: &Table) -> &[u8] { &self.bytes[table.start..table.start + table.len] }
 
     fn extra(&self, index: usize) -> Option<&[u8]> { self.extra[index].as_ref().map(|table| self.table(table)) }
+
+    /// The rules of the font for its glyphs.
+    pub(crate) fn layout(&self) -> layout::Tables<'_> {
+        layout::Tables { definitions: self.extra(3), substitution: self.extra(4), positioning: self.extra(5) }
+    }
+
+    pub(crate) fn has_layout(&self) -> bool { self.extra[4].is_some() || self.extra[5].is_some() }
+
+    /// The place of an instance on the axes, and nothing for other fonts.
+    pub(crate) fn place(&self) -> &[i16] { self.instance.as_ref().map_or(&[], |instance| &instance.place) }
 
     /// Lowest, default and highest value of an axis.
     pub(crate) fn axis(&self, tag: &[u8; 4]) -> Option<[f64; 3]> {
@@ -678,6 +690,13 @@ impl Font {
         let at = usize::from(glyph).min(self.advances.len() - 1);
         self.instance.as_ref().map_or(f32::from(self.advances[at]), |instance| instance.advances[at]) * self.scale(size)
     }
+
+    pub(crate) fn advance_units(&self, glyph: u16) -> f32 {
+        let at = usize::from(glyph).min(self.advances.len() - 1);
+        self.instance.as_ref().map_or(f32::from(self.advances[at]), |instance| instance.advances[at])
+    }
+
+    pub(crate) fn kerning_units(&self, left: u16, right: u16) -> f32 { self.kern.value(left, right) as f32 }
 
     pub fn metrics(&self, size: f32) -> Metrics {
         let scale = self.scale(size);

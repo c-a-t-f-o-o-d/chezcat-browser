@@ -1,0 +1,165 @@
+//! Text in a font with its own rules: ligatures, kerning and marks.
+use super::*;
+use crate::font::layout::tests::{definitions_of, ligatures, lookup, marks_on, pairs, table};
+use crate::font::tests::fixture_font_with;
+
+const MORE: [(u32, u32); 4] = [(0x66, 6), (0x69, 4), (0x301, 5), (0x416, 2)];
+
+/// The letters f and i are one glyph, o and V stand closer together, and the
+/// acute accent has its place on A and o.
+fn rules() -> Vec<([u8; 4], Vec<u8>)> {
+    vec![
+        (*b"GDEF", definitions_of(&[[1, 4, 1], [5, 5, 3], [6, 7, 1]])),
+        (*b"GSUB", table(b"latn", &[(b"liga", &[0])], vec![lookup(4, 8, vec![ligatures(&[(6, &[(&[4], 7)])])])])),
+        (*b"GPOS", table(b"latn", &[(b"kern", &[0]), (b"mark", &[1])], vec![
+            lookup(2, 8, vec![pairs(4, &[(3, -100)])]),
+            lookup(4, 0, vec![marks_on(&[(5, [350, 740])], &[(2, [340, 700]), (4, [300, 600])])]),
+        ])),
+    ]
+}
+
+fn font_of(fonts: &[(&str, Vec<u8>)]) -> FontSpec {
+    let mut book = Book::empty();
+    for (family, data) in fonts { book.add((*family).into(), 400, false, Arc::new(crate::font::Font::parse(data).unwrap())).unwrap(); }
+    let families: Vec<String> = fonts.iter().map(|font| font.0.into()).collect();
+    FontSpec::new(&book, &families, 400, false, 100.0).unwrap()
+}
+fn ruled() -> FontSpec { font_of(&[("Rules", fixture_font_with(&MORE, rules()))]) }
+fn places(shape: &Shape) -> Vec<i32> { (0..=shape.len()).map(|at| shape.x(at)).collect() }
+fn glyphs(shape: &Shape) -> Vec<(u16, i32, i32)> { shape.glyphs.iter().map(|glyph| (glyph.id, glyph.x.round() as i32, glyph.y.round() as i32)).collect() }
+fn canvas() -> Canvas {
+    let mut canvas = Canvas::new(420, 160);
+    canvas.pixels.fill(0xffffff);
+    canvas
+}
+
+#[test]
+fn a_ligature_has_a_place_for_each_of_its_characters() {
+    let font = ruled();
+    let shape = font.shape("ofio");
+    assert_eq!(glyphs(&shape), [(4, 0, 0), (7, 60, 0), (4, 130, 0)]);
+    assert_eq!((shape.len(), places(&shape), font.measure("ofio")), (4, vec![0, 60, 95, 130, 190], 190));
+    for at in 0..=4 { assert_eq!(shape.hit(shape.x(at)), at); }
+    assert_eq!([0, 59, 60, 95, 130, 190].map(|pixels| shape.fitting_count(0, pixels)), [0, 0, 1, 2, 3, 4]);
+    // Tracked text keeps its letters apart.
+    let apart = font.clone().with_ligatures(false).shape("ofio").with_letter_spacing(10);
+    assert_eq!((glyphs(&apart).iter().map(|glyph| glyph.0).collect::<Vec<_>>(), places(&apart)), (vec![4, 6, 4, 4], vec![0, 70, 140, 210, 270]));
+    // Characters without a picture can join the letters or keep them apart.
+    assert_eq!(glyphs(&font.shape("f\u{200d}i")), [(7, 0, 0)]);
+    assert_eq!(glyphs(&font.shape("f\u{200c}i")), [(6, 0, 0), (4, 60, 0)]);
+    assert_eq!(places(&font.shape("f\u{200c}i")), [0, 60, 60, 120]);
+}
+
+#[test]
+fn parts_of_a_ligature_are_painted_on_their_own() {
+    let shape = ruled().shape("ofio");
+    let paint = |ranges: &[[usize; 2]]| {
+        let mut canvas = canvas();
+        canvas.set_clip(Some(crate::paint::ClipRect::new(12, 4, 300, 140)));
+        let clip = canvas.clip();
+        for range in ranges { shape.draw_range(&mut canvas, 10, 5, 0, range[0], range[1]); }
+        assert_eq!(canvas.clip(), clip);
+        canvas.pixels
+    };
+    let ink = |pixels: &[u32]| pixels.iter().enumerate().filter(|pixel| *pixel.1 != 0xffffff).map(|pixel| (pixel.0 % 420) as i32 - 10).collect::<Vec<_>>();
+    assert!(paint(&[[0, 2], [2, 4]]) == paint(&[[0, 4]]));
+    let part = ink(&paint(&[[1, 2]]));
+    assert!(!part.is_empty() && part.iter().all(|x| (60..95).contains(x)), "{part:?}");
+    assert!(ink(&paint(&[[2, 2]])).is_empty());
+}
+
+#[test]
+fn the_kerning_of_the_rules_replaces_the_older_table() {
+    let font = ruled();
+    let shape = font.shape("oVoV");
+    assert_eq!((places(&shape), font.measure("oVoV")), (vec![0, 50, 118, 168, 236], 236));
+    // A letter at the end of a line has its full width.
+    assert_eq!([117, 118, 178].map(|pixels| shape.fitting_count(0, pixels)), [1, 2, 3]);
+    assert_eq!([59, 60].map(|pixels| shape.fitting_count(0, pixels)), [0, 1]);
+    // The font also has a kern table with the pair AV.
+    assert_eq!(font.measure("AV"), 136);
+    let old = font_of(&[("Old", fixture_font_with(&MORE, rules().into_iter().filter(|table| &table.0 != b"GPOS").collect()))]);
+    assert_eq!((old.measure("AV"), old.shape("fiAV").width()), (128, 198));
+    assert_eq!(font.measure("A V"), 68 + 30 + 68);
+}
+
+#[test]
+fn marks_stand_on_their_letters_and_take_no_space() {
+    let font = ruled();
+    let shape = font.shape("o\u{301}VA\u{301}");
+    assert_eq!(glyphs(&shape), [(4, 0, 0), (5, -5, -14), (3, 50, 0), (2, 118, 0), (5, 117, -4)]);
+    assert_eq!(places(&shape), [0, 50, 50, 118, 186, 186]);
+    // The mark is painted lower than the accent of the font on its own.
+    let top = |text: &str| {
+        let mut canvas = canvas();
+        font.shape(text).draw(&mut canvas, 100, 40, 0);
+        canvas.pixels.iter().position(|&pixel| pixel != 0xffffff).unwrap() / 420
+    };
+    assert_eq!(top("o\u{301}") - top("\u{301}"), 14);
+    assert!(shape.paint_bounds().left <= 0 && shape.paint_bounds().top <= 14);
+}
+
+#[test]
+fn one_font_draws_a_letter_with_its_marks() {
+    let second = MORE.map(|(code, glyph)| (code, if code == 0x69 { 2 } else { glyph }));
+    let fonts = [("First", fixture_font_with(&MORE[..2], rules())), ("Second", fixture_font_with(&second, rules()))];
+    let faces = |text: &str| {
+        let shape = font_of(&fonts).shape(text);
+        shape.glyphs.iter().map(|glyph| glyph.face.as_ref().unwrap().family.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(faces("oo\u{301}o"), ["First", "Second", "Second", "First"]);
+    // Other scripts are words of their own.
+    assert_eq!(faces("o\u{416}\u{301}"), ["First", "Second", "Second"]);
+    // A mark that no font has together with the letter comes from its own one.
+    let apart = [("First", fixture_font_with(&[(0x4e00, 2)], rules())), ("Second", crate::font::tests::fixture_font_mapping(&[(0x301, 5)]))];
+    let shape = font_of(&apart).shape("\u{4e00}\u{301}");
+    assert_eq!((shape.len(), shape.glyphs.len(), shape.glyphs[1].face.as_ref().unwrap().family.as_str()), (2, 2, "Second"));
+}
+
+#[test]
+fn every_beginning_of_a_text_measures_as_its_shape_does() {
+    let mixed = font_of(&[("Rules", fixture_font_with(&MORE, rules())), ("Plain", crate::font::tests::fixture_font_mapping(&[(0x4e00, 7), (0x5d0, 4)]))]);
+    let long: String = "oVfi".chars().cycle().take(150).collect();
+    let marks: String = std::iter::once('o').chain(std::iter::repeat_n('\u{301}', 300)).chain("Vfi".chars()).collect();
+    for size in [100.0, 13.0, 17.3] {
+        let font = mixed.resized(size);
+        for text in [&long, &marks, "oV fi\u{a0}fi  oV", "f\u{200d}io\u{301}V\u{4e00}oV\u{4e00}\u{301}\u{200b}fi\u{5d0}fi", "\u{301}oV", "AV\u{e000}AV"] {
+            let characters: Vec<char> = text.chars().collect();
+            let mut pen = Pen::default();
+            for end in 0..characters.len() {
+                let width = font.advance_pen(&mut pen, characters[end]);
+                let before: String = characters[..=end].iter().collect();
+                let shape = font.shape(&before);
+                assert_eq!((shape.width(), shape.len(), font.measure(&before)), (width, end + 1, width), "{size} {before:?}");
+                assert!(places(&shape).is_sorted(), "{size} {before:?} {:?}", places(&shape));
+            }
+        }
+    }
+    // Kerning goes on where a long word is divided.
+    let kerned: String = std::iter::once('o').chain("oV".chars().cycle().take(200)).collect();
+    assert_eq!(mixed.measure(&kerned), 60 + 100 * 118);
+}
+
+#[test]
+fn pages_measure_and_break_the_words_that_they_paint() {
+    let mut book = Book::empty();
+    book.add("Rules".into(), 400, false, Arc::new(crate::font::Font::parse(&fixture_font_with(&MORE, rules())).unwrap())).unwrap();
+    let none = std::collections::HashMap::new();
+    let lines = |style: &str, text: &str| {
+        let doc = crate::html::parse(&format!("<style>body{{margin:0;font:100px/120px Rules}}div{{{style}}}</style><body><div>{text}</div></body>"));
+        let layout = crate::layout::build_viewport_with_fonts(&doc, 1000, 800, 1.0, &std::collections::HashMap::new(), &none, None, &book);
+        layout.runs.iter().map(|run| (run.text.clone(), run.y / 120, run.x, run.width())).collect::<Vec<_>>()
+    };
+    let run = |text: &str, line, x, width| (text.to_owned(), line, x, width);
+    // The ligature and the kerning decide whether both words fit.
+    assert_eq!(lines("width:456px", "ofio oVoV"), [run("ofio", 0, 0, 190), run("oVoV", 0, 220, 236)]);
+    assert_eq!(lines("width:455px", "ofio oVoV"), [run("ofio", 0, 0, 190), run("oVoV", 1, 0, 236)]);
+    let kept = |width| lines(&format!("white-space:pre-wrap;width:{width}px"), "ofio oVoV").iter().map(|run| run.1).max();
+    assert_eq!((kept(456), kept(455)), (Some(0), Some(1)));
+    // The box around the text is as wide as the text.
+    for style in ["float:left", "float:left;white-space:pre", "float:left;white-space:pre-wrap", "width:min-content", "float:left;letter-spacing:10px"] {
+        let width = if style.contains("letter") { 270 } else { 190 };
+        assert_eq!(lines(style, "ofio"), [run("ofio", 0, 0, width)], "{style}");
+    }
+    assert_eq!(lines("overflow-wrap:anywhere;width:100px", "ofio"), [run("o", 0, 0, 60), run("fi", 1, 0, 70), run("o", 2, 0, 60)]);
+}
