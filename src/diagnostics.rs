@@ -327,6 +327,11 @@ fn escaped(value: &str) -> Result<String, String> {
     Ok(result)
 }
 
+/// Feeds changed input to the parsers of untrusted bytes. Test builds only.
+#[cfg(test)]
+#[path = "robustness.rs"]
+pub(crate) mod robustness;
+
 #[cfg(test)]
 #[path = "diagnostics_tests.rs"]
 mod tests;
