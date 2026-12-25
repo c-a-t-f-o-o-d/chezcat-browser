@@ -26,30 +26,228 @@ pub fn cat_colors(surface: u32) -> (u32, u32) {
     if light { (INK, TEAL_DARK) } else { (CREAM, TEAL) }
 }
 
-/// Static bulbs in the reserved strip above the tab targets. The wire, soft
-/// halos, sockets and highlights never cover tab labels or window controls.
-pub const STRING_LIGHTS_HEIGHT: i32 = 16;
+/// A strand of static bulbs that hangs across the tab strip, behind the tabs.
+/// A bulb is drawn only where no tab covers it: before the first tab, in the
+/// gaps between tabs and in the free part of the strip. A place behind a tab
+/// keeps its light, which shows over the tab's top edge. Nothing is painted
+/// over a tab label, a close box or the new-tab control.
+pub struct Strand { bulbs: Vec<Bulb>, width: i32, light: f32 }
+struct Bulb { x: f32, y: f32, angle: f32, color: u32, size: f32, power: f32, hidden: bool }
 
-pub fn string_lights(canvas: &mut Canvas, width: i32, colors: &[u32]) {
-    if colors.is_empty() { return; }
-    let previous = canvas.clip();
-    canvas.set_clip(Some(previous.intersect(crate::paint::ClipRect::new(0, 0, width, STRING_LIGHTS_HEIGHT))));
-    for x in 0..width.max(0) {
-        let y = 1 + ((x as f32 / 150.0).sin().abs() * 2.0) as i32;
-        canvas.blend_pixel(x, y, 0x131f19, 230);
-        if x % 80 != 40 { continue; }
-        let color = colors[(x as usize / 80) % colors.len()];
-        for dy in -5i32..=5 { for dx in -6i32..=6 {
-            let distance = (dx * dx + dy * dy) as f32;
-            let alpha = (48.0 * (1.0 - distance / 42.0).max(0.0)) as u8;
-            canvas.blend_pixel(x + dx, y + 7 + dy, color, alpha);
-        }}
-        rounded_rect(canvas, (x - 3, y + 3, 6, 9), 3.0, color);
-        canvas.fill_rect(x - 2, y + 2, 4, 3, 0x172820);
-        canvas.blend_pixel(x - 1, y + 6, 0xffffff, 205);
-        canvas.blend_pixel(x - 1, y + 7, 0xffffff, 125);
+const SWAG_WIDTH: f32 = 132.0;
+const SWAG_START: f32 = -11.0;
+const BULB_SPACING: f32 = 46.0;
+/// The narrowest space between two tabs, or before the first, that holds a bulb.
+pub const BULB_GAP: i32 = 12;
+const BULB_LENGTH: f32 = 13.5;
+const GLOW_RADIUS: f32 = 30.0;
+
+/// Height of the wire at `x`: it is clipped to the top edge at even steps and
+/// sags between the clips, a little deeper in every second span.
+fn wire_y(x: f32) -> f32 {
+    let along = (x - SWAG_START) / SWAG_WIDTH;
+    let span = along.floor();
+    let t = along - span;
+    let depth = if (span as i64).rem_euclid(2) == 1 { 16.0 } else { 22.0 };
+    1.0 + 2.0 * t * (1.0 - t) * depth
+}
+
+fn mix(from: u32, to: u32, amount: f32) -> u32 {
+    let amount = amount.clamp(0.0, 1.0);
+    let channel = |shift: u32| {
+        let a = ((from >> shift) & 255) as f32;
+        let b = ((to >> shift) & 255) as f32;
+        ((a + (b - a) * amount).round() as u32).min(255) << shift
+    };
+    channel(16) | channel(8) | channel(0)
+}
+
+fn soft_dot(canvas: &mut Canvas, x: f32, y: f32, radius: f32, color: u32, alpha: f32) {
+    for py in (y - radius - 1.0).floor() as i32..=(y + radius + 1.0).ceil() as i32 {
+        for px in (x - radius - 1.0).floor() as i32..=(x + radius + 1.0).ceil() as i32 {
+            let (dx, dy) = (px as f32 + 0.5 - x, py as f32 + 0.5 - y);
+            let cover = (radius + 0.5 - (dx * dx + dy * dy).sqrt()).clamp(0.0, 1.0);
+            canvas.blend_pixel(px, py, color, (cover * alpha * 255.0) as u8);
+        }
     }
-    canvas.set_clip(Some(previous));
+}
+
+impl Strand {
+    /// Places the bulbs for a strip `width` wide. `tabs` are the left and
+    /// right edges of the visible tabs in order, and `free_from` is where the
+    /// part of the strip to the right of every control begins. `level` is the
+    /// dimmer setting in percent; the standard level gives the standard light.
+    pub fn hang(width: i32, tabs: &[(i32, i32)], free_from: i32, colors: &[u32], level: u8) -> Result<Self, String> {
+        let light = f32::from(level.min(crate::themes::LIGHT_LEVEL_MAX)) / f32::from(crate::themes::LIGHT_LEVEL_DEFAULT);
+        let mut strand = Self { bulbs: Vec::new(), width: width.max(0), light };
+        if colors.is_empty() || width <= 0 { return Ok(strand); }
+        let most = (width as usize / 20).saturating_add(tabs.len().saturating_mul(2)).saturating_add(4);
+        strand.bulbs.try_reserve_exact(most).map_err(|_| "Cannot reserve the strip decoration.")?;
+        let angles = [-0.16f32, 0.05, 0.17, -0.07, 0.11, -0.12];
+        let sizes = [1.0f32, 0.92, 1.06, 0.97, 1.03];
+        let powers = [1.0f32, 0.86, 0.95, 0.8, 0.98, 0.9, 0.84];
+        // `sway` is how much of its tilt a bulb keeps: a bulb between two
+        // tabs hangs nearly straight so that it stays inside the space.
+        let mut place = |x: f32, hidden: bool, sway: f32| {
+            let number = strand.bulbs.len();
+            if number == most || x < 0.0 || x >= width as f32 { return; }
+            strand.bulbs.push(Bulb {
+                x, y: wire_y(x), hidden,
+                angle: angles[number % angles.len()] * sway,
+                color: colors[number % colors.len()],
+                size: if sway < 1.0 { 1.0 } else { sizes[number % sizes.len()] },
+                power: powers[number % powers.len()],
+            });
+        };
+        if let Some((left, _)) = tabs.first() {
+            if *left >= BULB_GAP + 10 { place(*left as f32 / 2.0, false, 1.0); }
+        }
+        for (index, (left, right)) in tabs.iter().enumerate() {
+            let mut x = *left as f32 + 26.0;
+            while x <= *right as f32 - 26.0 { place(x, true, 1.0); x += BULB_SPACING; }
+            if let Some((next, _)) = tabs.get(index + 1) {
+                if next - right >= BULB_GAP { place((*right + *next) as f32 / 2.0, false, 0.3); }
+            }
+        }
+        let mut x = free_from.max(0) as f32 + 14.0;
+        while x < width as f32 - 8.0 { place(x, false, 1.0); x += BULB_SPACING; }
+        Ok(strand)
+    }
+
+    /// The light that the bulbs in view throw on the surface inside `clip`.
+    pub fn glow(&self, canvas: &mut Canvas, clip: crate::paint::ClipRect, strength: f32) {
+        let previous = canvas.clip();
+        canvas.set_clip(Some(previous.intersect(clip)));
+        for bulb in self.bulbs.iter().filter(|bulb| !bulb.hidden) {
+            let (sin, cos) = bulb.angle.sin_cos();
+            let centre = (bulb.x + sin * 11.0 * bulb.size, bulb.y + cos * 11.0 * bulb.size);
+            Self::halo(canvas, centre, GLOW_RADIUS, bulb, strength * self.light);
+        }
+        canvas.set_clip(Some(previous));
+    }
+
+    /// The light of the bulbs behind the tabs, as it rises over an edge at
+    /// height `edge`. Only the part inside `clip` is painted.
+    pub fn backlight(&self, canvas: &mut Canvas, clip: crate::paint::ClipRect, edge: f32, radius: f32, strength: f32) {
+        let previous = canvas.clip();
+        canvas.set_clip(Some(previous.intersect(clip)));
+        for bulb in self.bulbs.iter().filter(|bulb| bulb.hidden) {
+            Self::halo(canvas, (bulb.x, edge), radius, bulb, strength * self.light);
+        }
+        canvas.set_clip(Some(previous));
+    }
+
+    fn halo(canvas: &mut Canvas, centre: (f32, f32), radius: f32, bulb: &Bulb, strength: f32) {
+        let lit = mix(bulb.color, 0xffffff, 0.18);
+        // Only the part inside the clip is visited: a tab asks for the light on
+        // its own face and most bulbs are far from it.
+        let clip = canvas.clip();
+        let (left, right) = (((centre.0 - radius) as i32).max(clip.left), ((centre.0 + radius) as i32).min(clip.right - 1));
+        let (top, bottom) = (((centre.1 - radius) as i32).max(clip.top), ((centre.1 + radius) as i32).min(clip.bottom - 1));
+        for py in top..=bottom {
+            for px in left..=right {
+                let (dx, dy) = (px as f32 + 0.5 - centre.0, py as f32 + 0.5 - centre.1);
+                let distance = (dx * dx + dy * dy).sqrt();
+                if distance >= radius { continue; }
+                let fall = (1.0 - distance / radius).powf(2.3);
+                canvas.blend_pixel(px, py, lit, (strength * bulb.power * 104.0 * fall).clamp(0.0, 255.0) as u8);
+            }
+        }
+    }
+
+    /// The twisted wire with its shadow, and the clips that hold it.
+    pub fn wire(&self, canvas: &mut Canvas, clip: crate::paint::ClipRect) {
+        let previous = canvas.clip();
+        canvas.set_clip(Some(previous.intersect(clip)));
+        for (lift, radius, color, alpha, twisted) in [
+            (2.5f32, 1.3f32, 0x000000u32, 0.10f32, false),
+            (0.0, 1.05, 0x16281e, 0.62, false),
+            (-0.3, 0.45, 0x47775d, 0.5, true),
+        ] {
+            let mut travelled = 0.0f32;
+            let mut last = wire_y(0.0);
+            for step in 0..self.width.saturating_mul(2) {
+                let x = step as f32 * 0.5;
+                let y = wire_y(x);
+                travelled += (0.25 + (y - last) * (y - last)).sqrt();
+                last = y;
+                if twisted && (travelled / 3.0) as i32 % 2 == 1 { continue; }
+                soft_dot(canvas, x, y + lift, radius, color, alpha);
+            }
+        }
+        let mut x = SWAG_START;
+        while x < self.width as f32 + 3.0 {
+            canvas.fill_rect(x as i32 - 3, 0, 6, 3, 0x0c1510);
+            canvas.fill_rect(x as i32 - 2, 3, 4, 1, 0x1f3328);
+            x += SWAG_WIDTH;
+        }
+        canvas.set_clip(Some(previous));
+    }
+
+    /// The bulbs in view: a socket on the wire and a glass drop below it,
+    /// brighter in the middle, darker at the rim, with one highlight. A dimmed
+    /// strand has darker glass.
+    pub fn bulbs(&self, canvas: &mut Canvas, clip: crate::paint::ClipRect) {
+        let previous = canvas.clip();
+        canvas.set_clip(Some(previous.intersect(clip)));
+        let lamp = self.light.min(1.0);
+        for bulb in self.bulbs.iter().filter(|bulb| !bulb.hidden) {
+            let (sin, cos) = bulb.angle.sin_cos();
+            let length = BULB_LENGTH * bulb.size;
+            let widest = 4.7 * bulb.size;
+            let reach = length + 9.0;
+            for py in (bulb.y - 3.0) as i32..=(bulb.y + reach) as i32 {
+                for px in (bulb.x - reach) as i32..=(bulb.x + reach) as i32 {
+                    let (mut socket, mut glass) = (0.0f32, 0.0f32);
+                    let (mut core, mut rim, mut shine) = (0.0f32, 0.0f32, 0.0f32);
+                    for sample in 0..4 {
+                        let (ox, oy) = (0.25 + 0.5 * (sample % 2) as f32, 0.25 + 0.5 * (sample / 2) as f32);
+                        let (dx, dy) = (px as f32 + ox - bulb.x, py as f32 + oy - bulb.y);
+                        let (across, down) = (dx * cos - dy * sin, dx * sin + dy * cos);
+                        if (-1.0..=5.0).contains(&down) && across.abs() <= 2.7 { socket += 0.25; continue; }
+                        let t = (down - 4.0) / length;
+                        if !(0.0..=1.0).contains(&t) { continue; }
+                        let half = widest * (PI * t.powf(0.72)).sin().max(0.0).powf(0.62);
+                        if half <= 0.0 || across.abs() > half { continue; }
+                        glass += 0.25;
+                        let side = across / half;
+                        core += (-(side * side * 1.5 + ((t - 0.56) / 0.42).powi(2) * 1.3)).exp();
+                        rim += 1.0 - 0.42 * side * side;
+                        shine += (1.0 - ((side + 0.42).powi(2) * 9.0 + ((t - 0.3) / 0.16).powi(2)).min(4.0)).max(0.0);
+                    }
+                    if socket > 0.0 {
+                        let color = if (py as f32) - bulb.y < 0.5 { 0x2f4f3e } else { 0x14241b };
+                        canvas.blend_pixel(px, py, color, (socket * 255.0) as u8);
+                    }
+                    if glass > 0.0 {
+                        let samples = glass * 4.0;
+                        let lit = mix(bulb.color, 0xfff6e6, 0.58 * bulb.power * lamp * core / samples);
+                        let shaded = mix(0x000000, lit, (rim / samples).clamp(0.0, 1.0) * (0.86 + 0.14 * bulb.power) * (0.5 + 0.5 * lamp));
+                        canvas.blend_pixel(px, py, mix(shaded, 0xffffff, (0.35 + 0.45 * lamp) * shine / samples), (glass * 255.0) as u8);
+                    }
+                }
+            }
+        }
+        canvas.set_clip(Some(previous));
+    }
+
+    /// Left and right edge of every bulb, and whether a tab hides it, for
+    /// checks that no bulb in view reaches a control.
+    #[cfg(test)]
+    pub fn spans(&self) -> Vec<(i32, i32, bool)> {
+        self.bulbs.iter().map(|bulb| {
+            let tip = bulb.angle.sin() * (BULB_LENGTH * bulb.size + 4.0);
+            let half = 4.7 * bulb.size;
+            ((bulb.x + tip.min(0.0) - half).floor() as i32, (bulb.x + tip.max(0.0) + half).ceil() as i32, bulb.hidden)
+        }).collect()
+    }
+}
+
+/// The surface behind the tabs of a strip with lights: the darker of the
+/// theme's panel and chrome colors, so that the tabs and the light stand out.
+pub fn strip_backdrop(palette: Palette) -> u32 {
+    let weight = |color: u32| ((color >> 16) & 255) * 299 + ((color >> 8) & 255) * 587 + (color & 255) * 114;
+    if weight(palette.panel) < weight(palette.chrome) { palette.panel } else { palette.chrome }
 }
 
 /// A softly shaded tab with rounded shoulders and a straight toolbar edge.

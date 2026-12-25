@@ -48,20 +48,20 @@ fn browser_font_address_pointer_selection_caret_and_replacement_share_metrics() 
     let (left, _) = app.address_rect();
     let start = left + 8 + shape.x(2);
     let end = left + 8 + shape.x(5);
-    app.pointer_down(start, 34, false);
+    app.pointer_down(start, 27, false);
     assert_eq!(app.address.cursor, 2);
-    app.pointer_move(end, 34, true);
+    app.pointer_move(end, 27, true);
     assert_eq!(app.address.range(), 2..5);
     assert_eq!(app.address.selected(), " o ");
     let canvas = app.draw();
     let palette = app.browser_palette();
-    assert_eq!(pixel(&canvas, start, 20), palette.selected);
-    assert_eq!(pixel(&canvas, end - 1, 20), palette.selected);
-    assert_eq!(pixel(&canvas, end, 20), palette.foreground,
+    assert_eq!(pixel(&canvas, start, 13), palette.selected);
+    assert_eq!(pixel(&canvas, end - 1, 13), palette.selected);
+    assert_eq!(pixel(&canvas, end, 13), palette.foreground,
         "the caret ends the same selected glyph interval that was hit");
-    app.pointer_up(end, 34);
-    app.pointer_down(left + 8, 34, false);
-    app.pointer_up(left + 8, 34);
+    app.pointer_up(end, 27);
+    app.pointer_down(left + 8, 27, false);
+    app.pointer_up(left + 8, 27);
     assert_eq!(app.address.cursor, 0);
 
     app.resize(480, 360);

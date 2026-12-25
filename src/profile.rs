@@ -132,6 +132,7 @@ pub struct Settings {
     pub theme_id: u16,
     pub theme_favorites: Vec<u16>,
     pub theme_decorations: bool,
+    pub theme_light_level: u8,
     pub ui_font: UiFont,
     pub dark_pages: bool,
     pub bookmark_bar: bool,
@@ -154,6 +155,7 @@ impl Default for Settings {
             theme_id: crate::themes::DEFAULT_ID,
             theme_favorites: Vec::new(),
             theme_decorations: true,
+            theme_light_level: crate::themes::LIGHT_LEVEL_DEFAULT,
             ui_font: UiFont::System,
             dark_pages: false,
             bookmark_bar: true,
@@ -649,6 +651,13 @@ fn decode(bytes: &[u8]) -> Result<Data, String> {
                     || !value.bytes().all(|byte| byte.is_ascii_digit()) { return Err(bad()); }
                 data.settings.theme_id = value.parse().map_err(|_| bad())?;
             }
+            ["theme_light_level", value] => {
+                if !extension_settings.insert("theme_light_level") || value.is_empty() || value.len() > 3
+                    || !value.bytes().all(|byte| byte.is_ascii_digit()) { return Err(bad()); }
+                let level: u8 = value.parse().map_err(|_| bad())?;
+                if level > crate::themes::LIGHT_LEVEL_MAX { return Err(bad()); }
+                data.settings.theme_light_level = level;
+            }
             ["theme_favorites", value] => {
                 if !extension_settings.insert("theme_favorites") { return Err(bad()); }
                 if !value.is_empty() {
@@ -798,6 +807,14 @@ fn encode(data: &Data) -> Result<Vec<u8>, String> {
     text.push_str(&format!("theme_id\t{}\ntheme_decorations\t{}\ntheme_favorites\t{}\n",
         data.settings.theme_id, data.settings.theme_decorations,
         data.settings.theme_favorites.iter().map(u16::to_string).collect::<Vec<_>>().join(",")));
+    // Written only when the dimmer was moved, so that a profile with the
+    // standard level stays readable by versions that do not know the record.
+    if data.settings.theme_light_level != crate::themes::LIGHT_LEVEL_DEFAULT {
+        if data.settings.theme_light_level > crate::themes::LIGHT_LEVEL_MAX {
+            return Err("The light level is out of range.".into());
+        }
+        text.push_str(&format!("theme_light_level\t{}\n", data.settings.theme_light_level));
+    }
     for folder in &data.folders {
         text.push_str(&format!(
             "folder\t{}\t{}\t{}\t",
@@ -1212,6 +1229,40 @@ mod tests {
         assert_eq!(restored.settings.theme_favorites, [5, 79]);
         assert_eq!(restored.settings.home, original.settings.home);
         assert_eq!(restored.bookmarks, original.bookmarks);
+    }
+
+    #[test]
+    fn light_level_survives_reopen_and_the_standard_level_writes_no_record() {
+        let fixture = Fixture::new();
+        let mut store = Store::open(fixture.file()).unwrap();
+        let mut data = sample();
+        assert_eq!(data.settings.theme_light_level, crate::themes::LIGHT_LEVEL_DEFAULT);
+        assert!(!String::from_utf8(encode(&data).unwrap()).unwrap().contains("theme_light_level"));
+        for level in [0, 20, crate::themes::LIGHT_LEVEL_MAX] {
+            data.settings.theme_light_level = level;
+            store.save(data.clone()).unwrap();
+            let reopened = Store::open(fixture.file()).unwrap();
+            assert_eq!(reopened.data().settings.theme_light_level, level);
+            assert_eq!(reopened.data().bookmarks, data.bookmarks);
+        }
+        data.settings.theme_light_level = crate::themes::LIGHT_LEVEL_DEFAULT;
+        store.save(data.clone()).unwrap();
+        assert!(!fs::read_to_string(fixture.file()).unwrap().contains("theme_light_level"));
+        data.settings.theme_light_level = crate::themes::LIGHT_LEVEL_MAX + 1;
+        assert!(encode(&data).is_err());
+        assert!(store.save(data).is_err());
+        assert_eq!(Store::open(fixture.file()).unwrap().data().settings.theme_light_level, crate::themes::LIGHT_LEVEL_DEFAULT);
+    }
+
+    #[test]
+    fn malformed_light_levels_refuse_and_a_profile_without_one_has_the_standard_level() {
+        let text = String::from_utf8(encode(&sample()).unwrap()).unwrap();
+        assert_eq!(decode(text.as_bytes()).unwrap().settings.theme_light_level, crate::themes::LIGHT_LEVEL_DEFAULT);
+        assert_eq!(decode(format!("{text}theme_light_level\t40\n").as_bytes()).unwrap().settings.theme_light_level, 40);
+        for value in ["101", "255", "256", "0600", "-1", "+5", " 5", "", "cat", "4.0"] {
+            assert!(decode(format!("{text}theme_light_level\t{value}\n").as_bytes()).is_err(), "{value:?}");
+        }
+        assert!(decode(format!("{text}theme_light_level\t40\ntheme_light_level\t40\n").as_bytes()).is_err());
     }
 
     #[test]

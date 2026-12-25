@@ -86,7 +86,7 @@ impl App {
             else if self.width >= 320 { (84, 48) }
             else if self.width >= 160 { (48, 48) }
             else { (8, 48) };
-        (left, 14, (self.width - left - reserve).max(0), 40)
+        (left, 7, (self.width - left - reserve).max(0), 40)
     }
 
     pub(super) fn chrome_rect(&self, action: ChromeAction) -> Option<Rect> {
@@ -94,23 +94,23 @@ impl App {
         let (address_x, _, address_width, _) = self.address_shell_rect();
         let right = address_x + address_width;
         let rect = match action {
-            Back if self.width >= 800 => (10, 14, 40, 40),
-            Back if self.width >= 160 => (8, 14, 32, 40),
-            Forward if self.width >= 800 => (56, 14, 40, 40),
-            Forward if self.width >= 560 => (44, 14, 32, 40),
-            Reload if self.width >= 800 => (102, 14, 40, 40),
-            Reload if self.width >= 560 => (80, 14, 32, 40),
-            Reload if self.width >= 320 => (44, 14, 32, 40),
-            Home if self.width >= 800 => (148, 14, 40, 40),
-            Home if self.width >= 560 => (116, 14, 32, 40),
-            ZoomOut if address_width >= MIN_ZOOM_ADDRESS_WIDTH => (right - 160, 18, 28, 32),
-            ZoomReset if address_width >= MIN_ZOOM_ADDRESS_WIDTH => (right - 132, 18, 54, 32),
-            ZoomIn if address_width >= MIN_ZOOM_ADDRESS_WIDTH => (right - 78, 18, 28, 32),
-            Bookmark if address_width >= 80 => (right - 40, 18, 32, 32),
-            Downloads if self.width >= 800 => (self.width - 100, 14, 40, 40),
-            Downloads if self.width >= 560 => (self.width - 80, 14, 34, 40),
-            Menu if self.width >= 800 => (self.width - 52, 14, 40, 40),
-            Menu => ((self.width - 42).max(0), 14, (self.width - 8).clamp(1, 34), 40),
+            Back if self.width >= 800 => (10, 7, 40, 40),
+            Back if self.width >= 160 => (8, 7, 32, 40),
+            Forward if self.width >= 800 => (56, 7, 40, 40),
+            Forward if self.width >= 560 => (44, 7, 32, 40),
+            Reload if self.width >= 800 => (102, 7, 40, 40),
+            Reload if self.width >= 560 => (80, 7, 32, 40),
+            Reload if self.width >= 320 => (44, 7, 32, 40),
+            Home if self.width >= 800 => (148, 7, 40, 40),
+            Home if self.width >= 560 => (116, 7, 32, 40),
+            ZoomOut if address_width >= MIN_ZOOM_ADDRESS_WIDTH => (right - 160, 11, 28, 32),
+            ZoomReset if address_width >= MIN_ZOOM_ADDRESS_WIDTH => (right - 132, 11, 54, 32),
+            ZoomIn if address_width >= MIN_ZOOM_ADDRESS_WIDTH => (right - 78, 11, 28, 32),
+            Bookmark if address_width >= 80 => (right - 40, 11, 32, 32),
+            Downloads if self.width >= 800 => (self.width - 100, 7, 40, 40),
+            Downloads if self.width >= 560 => (self.width - 80, 7, 34, 40),
+            Menu if self.width >= 800 => (self.width - 52, 7, 40, 40),
+            Menu => ((self.width - 42).max(0), 7, (self.width - 8).clamp(1, 34), 40),
             FindPrevious if self.find_open && self.browser_panel.is_none() => {
                 (self.width - 128, self.chrome_bottom() + 6, 36, 30)
             }
@@ -303,7 +303,7 @@ impl App {
         if (0..BAR_HEIGHT).contains(&y) {
             self.menu = false;
             let (left, width) = self.address_rect();
-            if contains((left, 14, width, 40), x, y) {
+            if contains((left, 7, width, 40), x, y) {
                 if self.focus != Focus::Address {
                     self.focus_address();
                 } else {
@@ -649,14 +649,14 @@ impl App {
         ui::rounded_border(canvas, shell, 10.0, if focused { 2.0 } else { 1.0 },
             if focused { palette.accent } else { palette.border });
         let (x, width) = self.address_rect();
-        field_text_at_offset_themed(canvas, &self.address, (x, 14, width, 40), focused,
+        field_text_at_offset_themed(canvas, &self.address, (x, 7, width, 40), focused,
             if focused { self.address.offset } else { 0 }, palette);
         if self.address.text().is_empty() && width >= 24 {
             let hint = canvas.fit_text(self.profile.data().settings.search_engine.hint(), width - 24, 2);
-            canvas.text(x + 12, 27, &hint, 2, palette.muted);
+            canvas.text(x + 12, 20, &hint, 2, palette.muted);
         }
         if self.chrome_rect(ZoomIn).is_some() {
-            canvas.fill_rect(shell.0 + shell.2 - 45, 25, 1, 18, palette.border);
+            canvas.fill_rect(shell.0 + shell.2 - 45, 18, 1, 18, palette.border);
         }
         for action in [ZoomOut, ZoomReset, ZoomIn, Bookmark] {
             self.draw_address_action(canvas, action);

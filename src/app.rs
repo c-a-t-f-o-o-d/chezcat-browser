@@ -180,7 +180,7 @@ mod backgrounds;
 #[path = "app_textarea.rs"]
 mod textarea;
 
-pub const BAR_HEIGHT: i32 = 68;
+pub const BAR_HEIGHT: i32 = 54;
 pub const FOOT_HEIGHT: i32 = 32;
 const MIN_ZOOM: f32 = 0.5;
 const MAX_ZOOM: f32 = 3.0;

@@ -708,7 +708,9 @@ fn nested_panel_scroll_into_view_actual_app_chains_to_root_when_needed() {
     assert_eq!(result.errors, 0, "{}", page.report());
     click_control(&mut app, "action");
     assert_eq!(app.document.title, "Panel_revealed");
-    assert_eq!(app.scroll, 34, "Root also moves when the revealed link extends below its viewport");
+    // The page area is 14 pixels taller under the lower toolbar, so the root
+    // has 14 pixels less to move.
+    assert_eq!(app.scroll, 20, "Root also moves when the revealed link extends below its viewport");
     assert_eq!(app.page.nested_scrolls().get(&panel), Some(&104));
     assert_eq!(app.page.link_node_at(430, 368), Some(subject));
     assert_eq!(screen_pixel(&app.draw(), 430, top + 368 - app.scroll), 0xcc3300);
@@ -1756,7 +1758,7 @@ fn scroll_padding_mixed_sign_calc_aligns_app_link_at_actual_viewport_height() {
     click_control(&mut app, "action");
     assert_eq!(app.document.title, "Calculated_padding");
     let inset = (f64::from(app.viewport_height()) * 0.1 - 20.0).round() as i32;
-    assert_eq!(inset, 15, "The used inset resolves against the App content scrollport");
+    assert_eq!(inset, 16, "The used inset resolves against the App content scrollport");
     assert_eq!(app.scroll, 900 - inset);
     let rect = app.page.border_rects[marker].unwrap();
     let x = rect.x + 5;

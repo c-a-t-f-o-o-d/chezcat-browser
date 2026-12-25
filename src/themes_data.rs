@@ -2840,7 +2840,7 @@ pub static ALL: &[Theme] = &[
         tab_style: TabStyle::RoundedSmoked,
         background: BackgroundKind::Solid,
         background_description: "Plain graphite page with a small single-tail cat silhouette at the lower left.",
-        decoration_description: "Larger, widely spaced multicolor lights above the native tabs; a quiet sitting cat on the plain homepage, with no light cable or perimeter bulbs.",
+        decoration_description: "A strand of multicolor lights hangs behind the native tabs, with bulbs in the spaces beside and between them; a quiet sitting cat on the plain homepage, with no perimeter bulbs.",
         decoration: Decoration {
             lights: LightStyle::Multicolor,
             companion: CompanionKind::Tuxedo,

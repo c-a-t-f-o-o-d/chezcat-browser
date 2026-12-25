@@ -203,6 +203,12 @@ pub struct Theme {
 
 include!("themes_data.rs");
 
+/// The dimmer for a theme's string lights, in percent. The standard level
+/// leaves room to brighten as well as to dim.
+pub const LIGHT_LEVEL_DEFAULT: u8 = 60;
+pub const LIGHT_LEVEL_MAX: u8 = 100;
+pub const LIGHT_LEVEL_STEP: u8 = 20;
+
 /// Find a persistent theme ID. Zero and IDs outside the catalog are invalid.
 pub fn find(id: u16) -> Option<&'static Theme> {
     ALL.get(usize::from(id.checked_sub(1)?))

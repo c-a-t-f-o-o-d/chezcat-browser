@@ -14,6 +14,11 @@ impl App {
         self.theme_preview_decorations().unwrap_or(self.profile.data().settings.theme_decorations)
     }
 
+    /// The dimmer level for the theme's string lights, in percent.
+    pub(super) fn theme_light_level(&self) -> u8 {
+        self.theme_preview_light_level().unwrap_or(self.profile.data().settings.theme_light_level)
+    }
+
     pub fn title_bar_colors(&self) -> (u32, u32) {
         let colors = self.browser_palette();
         (colors.chrome, colors.chrome_text)
