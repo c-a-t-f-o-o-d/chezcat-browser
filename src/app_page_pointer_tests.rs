@@ -1,0 +1,222 @@
+use super::super::super::session::{Limits, Session};
+use super::*;
+
+const LOG: &str = "var log=[];function note(text){log.push(text);document.title=log.join(' ')}
+    function by(id){return document.getElementById(id)}
+    function name(node){return node===document?'document':node.id||node.localName}
+    function watch(types,shown){types.split(' ').forEach(function(type){document.addEventListener(type,function(e){
+        if(!e.isTrusted||!(e instanceof MouseEvent)||!e.bubbles||!e.cancelable||!e.composed)throw 'event';
+        note(type+':'+name(e.target)+(shown?shown(e):''))})})}";
+
+/// Opens a page in a window, with its own page worker.
+fn window(markup: &str, script: &str, action: impl FnOnce(&mut App)) {
+    let mut session = Session::adopt(Box::new(App::new()), Limits::default()).map_err(|(_, error)| error).unwrap();
+    let id = session.window_ids().next().unwrap();
+    session.with_active(id, |app| {
+        app.resize(400, 300);
+        let mut loaded = crate::loader::local_with_scripts(&crate::navigation::Location::home(), true).unwrap();
+        loaded.location = crate::navigation::address("https://example.test/pointer", &crate::navigation::Location::home()).unwrap();
+        loaded.base = loaded.location.clone();
+        let html = format!("<!DOCTYPE html><title>ready</title><style>body{{margin:0}}</style>{markup}");
+        loaded.document = crate::html::parse_loaded_document_with_scripting(&html, true, &|| Ok(())).unwrap();
+        loaded.raw = html.into();
+        loaded.initial_viewport = None;
+        loaded.scripts = vec![crate::loader::Script { node: 0, label: "Pointer".into(), source: format!("{LOG}\n{script}") }];
+        assert!(app.finish_navigation(crate::app::NavigationKind::New, loaded, false));
+        until(app, "the first frame", |app| app.native_input_frame().is_some_and(|frame| frame.dom_generation.is_some()));
+        action(app);
+    }).unwrap();
+}
+
+fn until(app: &mut App, what: &str, ready: impl Fn(&App) -> bool) {
+    let end = Instant::now() + Duration::from_secs(20);
+    while !ready(app) {
+        assert!(Instant::now() < end, "Waiting for {what}: {:?} {}",
+            app.native_page_frame().map(|frame| frame.title.clone()), app.status);
+        if !(app.poll_native_page() | app.poll_page_timer()) { std::thread::sleep(Duration::from_millis(1)); }
+    }
+}
+
+fn logged(app: &mut App, wanted: &str) {
+    until(app, wanted, |app| app.native_input_frame().is_some_and(|frame| frame.title == wanted));
+}
+
+fn press(app: &mut App, x: i32, y: i32) { let top = app.content_top(); app.pointer_down(x, top + y, false); }
+fn release(app: &mut App, x: i32, y: i32) { let top = app.content_top(); app.pointer_up(x, top + y); }
+
+#[test]
+fn content_press_and_release_send_their_events_in_order_with_mouse_data() {
+    window("<div id=box style='width:200px;height:100px;border:5px solid;box-sizing:border-box'><b id=inner style='display:block;width:50px;height:20px'>word</b></div>",
+        "watch('mousedown mouseup click dblclick auxclick',function(e){
+            return [e.detail,e.button,e.buttons,e.clientX,e.clientY,e.offsetX,e.offsetY,e.pageX,e.which,e.ctrlKey].join()})", |app| {
+        app.set_press_mouse(AnchorMouseInput { ctrl: true, screen_x: 7.0, screen_y: 8.0, ..Default::default() });
+        press(app, 20, 15);
+        logged(app, "mousedown:inner1,0,1,20,15,15,10,20,1,true");
+        release(app, 20, 15);
+        logged(app, "mousedown:inner1,0,1,20,15,15,10,20,1,true mouseup:inner1,0,0,20,15,15,10,20,1,false click:inner1,0,0,20,15,15,10,20,1,false");
+    });
+}
+
+#[test]
+fn second_click_of_a_series_is_a_double_click() {
+    window("<div id=box style='width:200px;height:100px'></div><button id=go style='display:block;width:100px;height:40px'>Go</button>",
+        "watch('click dblclick',function(e){return e.detail})", |app| {
+        for _ in 0..3 { press(app, 50, 50); release(app, 50, 50); }
+        logged(app, "click:box1 click:box2 dblclick:box2 click:box3");
+        // Another place starts another series.
+        for _ in 0..2 { press(app, 50, 120); release(app, 50, 120); }
+        logged(app, "click:box1 click:box2 dblclick:box2 click:box3 click:go1 click:go2 dblclick:go2");
+    });
+}
+
+#[test]
+fn click_goes_to_the_nearest_element_that_holds_press_and_release() {
+    window("<div id=outer style='width:200px;height:100px'><div id=one style='height:40px'></div><div id=two style='height:40px'></div></div>",
+        "watch('mousedown mouseup click')", |app| {
+        press(app, 20, 20);
+        release(app, 20, 60);
+        logged(app, "mousedown:one mouseup:two click:outer");
+        press(app, 20, 20);
+        release(app, 20, 130);
+        logged(app, "mousedown:one mouseup:two click:outer mousedown:one mouseup:html click:html");
+        // The window holds the mouse outside of the page.
+        press(app, 20, 20);
+        release(app, 20, -10);
+        logged(app, "mousedown:one mouseup:two click:outer mousedown:one mouseup:html click:html mousedown:one mouseup:html click:html");
+    });
+}
+
+#[test]
+fn stopped_press_keeps_focus_and_selection_and_still_clicks() {
+    window("<input id=field style='display:block;width:100px;height:30px;box-sizing:border-box'><div id=tool style='height:40px'>Bold</div><div id=plain style='height:40px'></div>",
+        "watch('mousedown click');by('tool').addEventListener('mousedown',function(e){e.preventDefault()});
+        by('field').addEventListener('blur',function(){note('blur')});by('field').addEventListener('focus',function(){note('focus')})", |app| {
+        press(app, 20, 15);
+        release(app, 20, 15);
+        logged(app, "mousedown:field focus click:field");
+        press(app, 10, 50);
+        release(app, 10, 50);
+        logged(app, "mousedown:field focus click:field mousedown:tool click:tool");
+        assert!(app.selection.is_none());
+        press(app, 20, 90);
+        logged(app, "mousedown:field focus click:field mousedown:tool click:tool mousedown:plain blur");
+    });
+}
+
+#[test]
+fn handlers_can_change_the_page_between_press_and_release() {
+    window("<div id=box style='width:200px;height:50px'><i id=old style='display:block;height:50px'></i></div><button id=go style='display:block;width:100px;height:40px'>Go</button>",
+        "watch('mousedown mouseup click');by('go').addEventListener('mousedown',function(){this.className='pressed'});
+        by('box').addEventListener('mousedown',function(){this.innerHTML='<i id=new style=\"display:block;height:50px\"></i>'})", |app| {
+        press(app, 20, 70);
+        release(app, 20, 70);
+        logged(app, "mousedown:go mouseup:go click:go");
+        // The pressed element is gone, so nothing holds press and release.
+        press(app, 20, 20);
+        release(app, 20, 20);
+        logged(app, "mousedown:go mouseup:go click:go mousedown:old mouseup:new");
+        press(app, 150, 150);
+        release(app, 150, 150);
+        logged(app, "mousedown:go mouseup:go click:go mousedown:old mouseup:new mousedown:html mouseup:html click:html");
+    });
+}
+
+#[test]
+fn disabled_controls_and_inert_content_take_no_part() {
+    window("<div id=box><button id=off disabled style='display:block;width:100px;height:40px'>Off</button>
+        <div id=held style='height:40px'><div id=quiet inert style='height:40px'><b id=deep style='display:block;height:40px'>x</b></div></div></div>",
+        "watch('mousedown mouseup click')", |app| {
+        press(app, 20, 20);
+        release(app, 20, 20);
+        press(app, 20, 60);
+        release(app, 20, 60);
+        logged(app, "mousedown:held mouseup:held click:held");
+    });
+}
+
+#[test]
+fn control_and_label_clicks_carry_the_mouse_and_run_their_default_once() {
+    window("<label id=label style='display:block;height:40px'><span id=words style='display:block;height:40px'>Words</span></label><input id=box type=checkbox style='display:block'>",
+        "by('label').htmlFor='box';watch('mousedown mouseup click',function(e){return e.target.id=='words'?e.clientX:''});
+        by('box').addEventListener('change',function(){note('change:'+this.checked)})", |app| {
+        press(app, 20, 20);
+        release(app, 20, 20);
+        logged(app, "mousedown:words20 mouseup:words20 click:words20 click:box change:true");
+    });
+}
+
+#[test]
+fn button_content_receives_the_events_and_activates_the_button() {
+    window("<form id=form><button id=go style='display:block;width:200px;height:60px;padding:0;border:0'><span id=text style='display:block;height:60px'>Send</span></button></form>",
+        "watch('mousedown click');by('form').addEventListener('submit',function(e){note('submit');e.preventDefault()})", |app| {
+        press(app, 100, 30);
+        release(app, 100, 30);
+        until(app, "one submission", |app| app.native_input_frame().is_some_and(|frame| frame.title.ends_with(" submit")));
+        let title = app.native_input_frame().unwrap().title.clone();
+        assert!(title == "mousedown:text click:text submit" || title == "mousedown:go click:go submit", "{title}");
+    });
+}
+
+#[test]
+fn summary_opens_after_its_press_changed_the_page() {
+    window("<details id=more><summary id=sum style='height:30px'>More</summary><p>Text</details>",
+        "watch('mousedown click');by('sum').addEventListener('mousedown',function(){this.className='down'});
+        by('more').addEventListener('toggle',function(){note('open:'+this.open)})", |app| {
+        press(app, 30, 10);
+        release(app, 30, 10);
+        logged(app, "mousedown:sum click:sum open:true");
+        // A drag over the summary selects text. It does not close it.
+        press(app, 30, 10);
+        release(app, 60, 10);
+        logged(app, "mousedown:sum click:sum open:true mousedown:sum click:sum");
+    });
+}
+
+#[test]
+fn middle_button_on_content_sends_auxclick() {
+    window("<div id=box style='height:100px'></div>", "watch('mousedown mouseup click auxclick',function(e){return [e.button,e.buttons]})", |app| {
+        let y = app.content_top() + 20;
+        app.middle_anchor_down(20, y);
+        app.release_anchor_pointer(None, 20, y, false, AnchorMouseInput { button: 1, ..Default::default() });
+        logged(app, "mousedown:box1,4 mouseup:box1,0 auxclick:box1,0");
+    });
+}
+
+#[test]
+fn link_press_can_rewrite_its_address_and_the_click_names_the_inner_element() {
+    let html = "<!DOCTYPE html><a id=link href=/before><b id=word>Go</b></a>";
+    let mut doc = PageDocument::new(crate::html::parse_loaded_document_with_scripting(html, true, &|| Ok(())).unwrap());
+    let node = |doc: &PageDocument, id: &str| (0..doc.document.nodes.len()).find(|&n| doc.document.attr(n, "id") == Some(id)).unwrap();
+    let (link, word) = (node(&doc, "link"), node(&doc, "word"));
+    let script = crate::loader::Script { node: 0, label: "Link".into(), source: format!("{LOG}
+        watch('mousedown mouseup click');by('link').onmousedown=function(){{this.href='/after'}}") };
+    assert_eq!(doc.turn().start_before_load(crate::scripting::Page::new(), &[script], &crate::csp::PolicySet::default()).errors, 0);
+    let origin = super::super::tests::owner();
+    let mut state = InputState::default();
+    let pointer = Some(Pointer { node: Some(word), moved: false, mouse: NativeMouseEvent { input: AnchorMouseInput::default(), detail: 1 } });
+    let id = |sequence| InputId { origin, sequence };
+    let generation = doc.scripting.as_ref().unwrap().dom_commit_generation();
+    state.execute(&mut doc, id(1), PageInput::Press { generation, target: Target::Link(link), rect: None,
+        x: 0, y: 0, shift: false, button: 0, pointer });
+    let generation = doc.scripting.as_ref().unwrap().dom_commit_generation();
+    let result = state.execute(&mut doc, id(2), PageInput::Anchor { generation, press: id(1), node: link,
+        input: AnchorMouseInput::default(), pointer });
+    assert_eq!(doc.document.title, "mousedown:word mouseup:word click:word");
+    assert!(matches!(result.effect, Some(Effect::Anchor { href, .. }) if href == "/after"));
+}
+
+#[test]
+fn page_without_scripts_keeps_its_defaults() {
+    let mut doc = PageDocument::new(crate::html::parse("<!DOCTYPE html><details id=d><summary id=s>More</summary>Text</details>"));
+    let summary = (0..doc.document.nodes.len()).find(|&n| doc.document.is_summary(n)).unwrap();
+    let details = (0..doc.document.nodes.len()).find(|&n| doc.document.is_details(n)).unwrap();
+    let origin = super::super::tests::owner();
+    let pointer = Some(Pointer { node: Some(summary), moved: false, mouse: NativeMouseEvent { input: AnchorMouseInput::default(), detail: 1 } });
+    let mut state = InputState::default();
+    let press = InputId { origin, sequence: 1 };
+    state.execute(&mut doc, press, PageInput::Press { generation: None, target: Target::Content(summary), rect: None,
+        x: 0, y: 0, shift: false, button: 0, pointer });
+    state.execute(&mut doc, InputId { origin, sequence: 2 }, PageInput::Release { generation: None, press,
+        target: Target::Content(summary), form: None, image_point: None, pointer });
+    assert!(!doc.document.is_closed_details(details));
+}

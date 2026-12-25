@@ -1074,6 +1074,16 @@ unsafe fn finish_pointer_capture(lease: PointerCapture) {
         reconcile_pointer_capture();
     }
 }
+/// The keys and the screen position of the press message in progress.
+unsafe fn press_input(button: u8, wparam: usize) -> AnchorMouseInput {
+    let place = GetMessagePos();
+    AnchorMouseInput {
+        button, ctrl: wparam & 0x0008 != 0, shift: wparam & 0x0004 != 0,
+        alt: key_is_down(0x12), meta: key_is_down(0x5b) || key_is_down(0x5c),
+        screen_x: f64::from(place as u16 as i16), screen_y: f64::from((place >> 16) as u16 as i16),
+        ..AnchorMouseInput::default()
+    }
+}
 unsafe fn release_envelope(message: &Message) -> Option<MouseRelease> {
     let button = match message.message { 0x0202 => 0, 0x0208 => 1, _ => return None };
     let route = binding(message.window)?;
@@ -1692,7 +1702,7 @@ unsafe extern "system" fn procedure(
             }
             SetCapture(hwnd);
             if current_capture(lease) && same_active(route, Some(origin)) && GetCapture() == hwnd {
-                let result = mutate(|b| b.ui.link_pointer_down(&mut b.session, window, x, y, 0, shift));
+                let result = mutate(|b| b.ui.page_pointer_down(&mut b.session, window, x, y, press_input(0, wparam)));
                 finish_pointer_capture(lease);
                 outcome(route, result);
             } else { retire_pointer_capture(lease); }
@@ -1700,14 +1710,13 @@ unsafe extern "system" fn procedure(
         }
         0x0207 => {
             let (x, y) = mouse_coordinates(lparam);
-            let shift = wparam & 0x0004 != 0;
             let Some(origin) = initial else { return 0; };
             let Some(lease) = begin_pointer_capture(route, origin, 1) else { return 0; };
             SetFocus(hwnd);
             if !current_capture(lease) || !same_active(route, Some(origin)) { retire_pointer_capture(lease); return 0; }
             SetCapture(hwnd);
             if current_capture(lease) && same_active(route, Some(origin)) && GetCapture() == hwnd {
-                let result = mutate(|b| b.ui.link_pointer_down(&mut b.session, window, x, y, 1, shift));
+                let result = mutate(|b| b.ui.page_pointer_down(&mut b.session, window, x, y, press_input(1, wparam)));
                 finish_pointer_capture(lease);
                 outcome(route, result);
             } else { retire_pointer_capture(lease); }

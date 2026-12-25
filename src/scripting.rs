@@ -2937,6 +2937,7 @@ impl Page {
     /// current association authorize this producer, never arbitrary event targets.
     pub(crate) fn dispatch_label_click(
         &mut self, doc: &mut Document, forms: &mut Forms, target: usize, control: usize,
+        mouse: Option<NativeMouseEvent>,
     ) -> Outcome {
         if !self.state.enabled || !doc.scripting_enabled
             || !doc.nodes.get(target).is_some_and(|n| matches!(n.kind, NodeKind::Element { .. }))
@@ -2944,7 +2945,8 @@ impl Page {
             return Outcome::default();
         }
         let before = self.state.errors;
-        let prevented = self.dispatch_composed_to(doc, forms, node_handle(target), "click", true, true, true);
+        let (prevented, _) = self.dispatch_composed_status(doc, forms, node_handle(target), "click", true, true, true,
+            mouse, None, None);
         Outcome {
             prevented,
             layout_changed: std::mem::take(&mut self.state.changed),
