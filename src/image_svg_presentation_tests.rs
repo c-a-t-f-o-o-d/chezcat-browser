@@ -145,15 +145,21 @@ fn svg_presentation_invalid_values_keep_the_previous_value() {
     // An external paint server is never requested and leaves its fallback.
     let img = image("<rect width='20' height='20' fill='url(https://unrequested.invalid/a#b)'/><rect x='20' width='20' height='20' fill='url(a.svg#b) red'/>");
     assert_eq!((pixel(&img, 10, 10), pixel(&img, 30, 10)), (0, RED));
-    // Malformed colors are invalid. Functions that may be valid stay explicit.
+    // Malformed colors are invalid. Mixed and relative colors are not.
     for text in ["rgb(0 0 0) url(#a)", "rgb(1 2", "hsl(1)", "url(#a) url(b.svg#c)"] {
-        assert_eq!(super::presentation::paint(text).map(|paint| paint.is_none()), Ok(true), "{text}");
+        assert!(super::presentation::paint(text).is_none(), "{text}");
     }
-    for text in ["rgb(from red r g b)", "rgb(calc(1 + 2) 0 0)", "color-mix(in srgb, red, blue)"] {
-        assert!(!matches!(super::presentation::paint(text), Ok(None)), "{text}");
+    for (text, color) in [
+        ("rgb(from red r g b)", RED), ("rgb(calc(1 + 2) 0 0)", 0xff030000), ("color-mix(in srgb, red, blue)", 0xff800080),
+        ("LightGoldenrodYellow", 0xfffafad2),
+        ("color-mix(in srgb, currentcolor, blue)", 0xff004080),
+        ("url(#none) rgb(from currentcolor g r b)", 0xff800000),
+    ] {
+        let img = image(&format!("<rect color='green' width='40' height='20' fill='{text}'/>"));
+        assert_eq!(pixel(&img, 10, 10), color, "{text}");
     }
     // Valid but unavailable features stay explicit.
-    for (attrs, message) in [("clip-path='circle(4px)'", "not implemented"), ("fill='rgb(from red r g b)'", "Unsupported SVG color")] {
+    for (attrs, message) in [("clip-path='circle(4px)'", "not implemented")] {
         let source = format!("<svg width='4' height='4'><rect width='4' height='4' {attrs}/></svg>");
         let error = super::decode(source.as_bytes(), &|| Ok(())).unwrap_err();
         assert!(error.contains(message), "{error}");

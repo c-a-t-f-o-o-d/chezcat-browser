@@ -38,9 +38,10 @@ impl Value {
     fn read(key: &str, text: &str) -> Self {
         let text = text.trim();
         if matches!(key, "fill" | "stroke" | "color" | "stop-color" | "flood-color" | "lighting-color") {
-            return super::color(text).map_or_else(|_| Self::Text(text.into()), |color| {
-                Self::Color([color >> 16 & 255, color >> 8 & 255, color & 255, color >> 24].map(f64::from))
-            });
+            return match presentation::color(text) {
+                Some(ParsedColor::Solid(color)) => Self::Color([color >> 16 & 255, color >> 8 & 255, color & 255, color >> 24].map(f64::from)),
+                _ => Self::Text(text.into()),
+            };
         }
         let numbers = if key == "d" { Self::path(text) } else { Self::numbers(text) };
         numbers.filter(|(numbers, _)| !numbers.is_empty()).map_or_else(|| Self::Text(text.into()), |(numbers, glue)| Self::Numbers(numbers, glue))
@@ -574,7 +575,7 @@ impl ComputedValues {
             _ => return values.declared().chain(values.inherited()).find(|(name, _)| *name == key).and_then(|(_, value)| value).map(str::to_owned),
         };
         match paint {
-            Paint::Solid(color) => Some(format!("#{:06x}{:02x}", color & 0xffffff, color >> 24)),
+            Paint::Color(ParsedColor::Solid(color)) => Some(format!("#{:06x}{:02x}", color & 0xffffff, color >> 24)),
             Paint::None => Some("none".into()),
             _ => None,
         }

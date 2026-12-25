@@ -925,7 +925,9 @@ mod tests {
         session.with_active(window, |app| {
             app.scripts_enabled = true;
             let mut outgoing = loaded("outgoing");
-            outgoing.raw.push_str("<svg width='16' height='16'><rect width='9' height='9' fill='color-mix(in srgb,red,blue)'></rect></svg>");
+            // The value expands beyond the limit, so the picture is refused.
+            let long = "x".repeat(1100);
+            outgoing.raw.push_str(&format!("<svg width='16' height='16'><rect width='9' height='9' style='--long:{long};fill:var(--long) var(--long)'></rect></svg>"));
             outgoing.document = crate::html::parse_loaded_document_with_scripting(
                 &outgoing.raw, true, &|| Ok(()),
             ).unwrap();

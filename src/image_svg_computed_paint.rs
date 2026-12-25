@@ -28,7 +28,7 @@ impl PaintValues {
     pub(crate) fn new(color: u32) -> Self {
         Self {
             color: Some(color),
-            fill: Paint::Solid(0xff000000),
+            fill: Paint::Color(ParsedColor::Solid(0xff000000)),
             stroke: Paint::None,
             specified: [false; 3],
             declared: Vec::new(),
@@ -150,24 +150,12 @@ impl PaintValues {
             return true;
         }
         if key == "color" {
-            if lower == "currentcolor" {
-                self.color = parent.color;
-                self.mark(key, false);
-                return true;
-            }
-            self.color = match presentation::color(text) {
-                Ok(None) => return false,
-                Ok(color) => color,
-                Err(_) => None,
-            };
-            self.mark(key, true);
+            let Some(color) = presentation::color(text) else { return false };
+            self.color = if color.needs_current() { parent.color.map(|current| color.resolve(current)) } else { Some(color.resolve(0)) };
+            self.mark(key, color != ParsedColor::CurrentColor);
             return true;
         }
-        let value = match presentation::paint(text) {
-            Ok(None) => return false,
-            Ok(Some(value)) => value,
-            Err(_) => Paint::Unavailable,
-        };
+        let Some(value) = presentation::paint(text) else { return false };
         match key {
             "fill" => self.fill = value,
             "stroke" => self.stroke = value,

@@ -89,7 +89,11 @@ mod opacity;
 pub(crate) use opacity::{serialize as serialize_opacity, specified as specified_opacity, Specified as SpecifiedOpacity};
 #[path = "css_color_functions.rs"]
 mod color_functions;
-pub(crate) use color_functions::{color_function, ColorFunction};
+#[path = "css_color_names.rs"]
+mod color_names;
+#[path = "css_color_spaces.rs"]
+mod color_spaces;
+pub(crate) use color_functions::{parse_solid_color, ParsedColor};
 #[path="css_box_spacing.rs"]
 mod box_spacing;
 #[path="css_scroll_margin.rs"]
@@ -5223,180 +5227,24 @@ fn border_parts(value:&str)->Option<Vec<&str>> {
     if result.is_empty(){None}else{Some(result)}
 }
 
-/// Border-only RGBA; alpha is never discarded or premixed against a guessed
-/// backdrop. Existing text/background color parsing stays unchanged.
-fn rgba_number(text:&str)->Option<f64> {
-    // A Rust float parser also accepts `1.` and `1.e2`; CSS tokenizes those as
-    // a number followed by other tokens. Require one complete CSS number first.
-    if text.is_empty() || text.len()>2048 || !text.is_ascii() {return None;}
-    let bytes=text.as_bytes();let mut index=0;
-    if matches!(bytes.get(index),Some(b'+'|b'-')) {index+=1;}
-    let integer=index;while bytes.get(index).is_some_and(u8::is_ascii_digit) {index+=1;}
-    let has_integer=index>integer;
-    if bytes.get(index)==Some(&b'.') {
-        index+=1;let fraction=index;
-        while bytes.get(index).is_some_and(u8::is_ascii_digit) {index+=1;}
-        if index==fraction {return None;}
-    } else if !has_integer {return None;}
-    if matches!(bytes.get(index),Some(b'e'|b'E')) {
-        index+=1;if matches!(bytes.get(index),Some(b'+'|b'-')) {index+=1;}
-        let exponent=index;while bytes.get(index).is_some_and(u8::is_ascii_digit) {index+=1;}
-        if index==exponent {return None;}
-    }
-    if index!=bytes.len() {return None;}
-    text.parse::<f64>().ok().filter(|value|value.is_finite())
-}
+/// The color, or None for `currentcolor`, and its alpha.
 fn border_color_value(value:&str)->Option<(Option<u32>,u8)> {
-    if value=="currentcolor" {return Some((None,255));}
-    if value=="transparent" {return Some((Some(0),0));}
-    if value.starts_with('#') && matches!(value.len(), 5 | 9) {
-        let ParsedColor::Solid(argb) = parse_solid_color(value)? else { return None; };
-        return Some((Some(argb & 0xffffff), (argb >> 24) as u8));
+    match parse_solid_color(value)? {
+        ParsedColor::Solid(argb) => Some((Some(argb & 0xffffff), (argb >> 24) as u8)),
+        ParsedColor::CurrentColor => Some((None, 255)),
+        ParsedColor::Derived(_) => None,
     }
-    if let Some(body)=value.strip_prefix("rgba(").and_then(|body|body.strip_suffix(')')) {
-        if value.len()>2048 {return None;}
-        let mut fields=body.split(',').map(|field|field.trim_matches(|ch:char|ch.is_ascii_whitespace()));
-        let channels=[fields.next()?,fields.next()?,fields.next()?];let alpha=fields.next()?;
-        if fields.next().is_some() {return None;}
-        let percent=channels[0].ends_with('%');
-        if channels.iter().any(|channel|channel.ends_with('%')!=percent) {return None;}
-        let mut rgb=0u32;
-        for (channel,shift) in channels.into_iter().zip([16,8,0]) {
-            let channel=if percent {channel.strip_suffix('%')?}else{channel};
-            let number=rgba_number(channel)?;
-            let number=if percent {number.clamp(0.0,100.0)*255.0/100.0}else{number.clamp(0.0,255.0)};
-            rgb|=(number.round()as u32)<<shift;
-        }
-        let alpha=rgba_number(alpha)?;
-        return Some((Some(rgb),(alpha.clamp(0.0,1.0)*255.0).round()as u8));
-    }
-    color(value).map(|rgb|(Some(rgb),255))
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ParsedColor {
-    Solid(u32),
-    CurrentColor,
-}
-
-/// A solid color stores straight sRGB as 0xAARRGGBB. The caller resolves
-/// currentColor against the element when the color is assigned.
-pub(crate) fn parse_solid_color(value: &str) -> Option<ParsedColor> {
-    if value.len() > 2048 || !value.is_ascii() {
-        return None;
-    }
-    let value = value.trim_matches(color_whitespace).to_ascii_lowercase();
-    if value == "currentcolor" {
-        return Some(ParsedColor::CurrentColor);
-    }
-    if value == "transparent" {
-        return Some(ParsedColor::Solid(0));
-    }
-    if let Some(hex) = value.strip_prefix('#') {
-        if !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            return None;
-        }
-        let number = u32::from_str_radix(hex, 16).ok()?;
-        let expand = |number: u32| {
-            ((number >> 8) & 15) * 0x110000
-                + ((number >> 4) & 15) * 0x1100
-                + (number & 15) * 0x11
-        };
-        let (rgb, alpha) = match hex.len() {
-            3 => (expand(number), 255),
-            4 => (expand(number >> 4), (number & 15) * 17),
-            6 => (number, 255),
-            8 => (number >> 8, number & 255),
-            _ => return None,
-        };
-        return Some(ParsedColor::Solid((alpha << 24) | rgb));
-    }
-    if let Some((rgb, alpha)) = functional_rgb(&value) {
-        return Some(ParsedColor::Solid(((alpha.round() as u32) << 24) | rgb));
-    }
-    named_color(&value).map(|rgb| ParsedColor::Solid(0xff00_0000 | rgb))
-}
-
-fn color_whitespace(ch: char) -> bool {
-    matches!(ch, ' ' | '\t' | '\n' | '\r' | '\x0c')
 }
 
 // The outer option rejects unsupported values. A valid clear color removes
 // the fill without removing the image. Resolve currentColor at the caller.
 fn background_color_value(value: &str) -> Option<Option<u32>> {
-    let (rgb, alpha) = if value.starts_with("rgb(") || value.starts_with("rgba(") {
-        functional_rgb(value)?
-    } else if value.starts_with('#') {
-        let ParsedColor::Solid(argb) = parse_solid_color(value)? else { return None };
-        (argb & 0xffffff, (argb >> 24) as f64)
-    } else if value == "transparent" {
-        return Some(None);
-    } else {
-        return named_color(value).map(Some);
-    };
-    if alpha == 0.0 {
-        Some(None)
-    } else if alpha == 255.0 {
-        Some(Some(rgb))
-    } else {
-        None
+    let ParsedColor::Solid(argb) = parse_solid_color(value)? else { return None };
+    match argb >> 24 {
+        0 => Some(None),
+        255 => Some(Some(argb & 0xffffff)),
+        _ => None,
     }
-}
-
-// Keep alpha unrounded on the 0–255 scale. Canvas stores it in an 8-bit
-// channel. Backgrounds must recognize partial alpha before rounding.
-fn functional_rgb(value: &str) -> Option<(u32, f64)> {
-    if value.len() > 2048 {
-        return None;
-    }
-    let body = value.strip_prefix("rgb(")
-        .or_else(|| value.strip_prefix("rgba("))?
-        .strip_suffix(')')?;
-    let (channels, alpha, legacy) = if body.contains(',') {
-        if body.contains('/') {
-            return None;
-        }
-        let mut fields = body.split(',').map(|part| part.trim_matches(color_whitespace));
-        let channels = [fields.next()?, fields.next()?, fields.next()?];
-        let alpha = fields.next();
-        if fields.next().is_some() {
-            return None;
-        }
-        (channels, alpha, true)
-    } else {
-        let mut sections = body.split('/');
-        let mut fields = sections
-            .next()?
-            .split(color_whitespace)
-            .filter(|part| !part.is_empty());
-        let channels = [fields.next()?, fields.next()?, fields.next()?];
-        let alpha = sections.next().map(|part| part.trim_matches(color_whitespace));
-        if fields.next().is_some() || sections.next().is_some() {
-            return None;
-        }
-        (channels, alpha, false)
-    };
-    // Legacy comma syntax requires all three channels to use the same unit.
-    if legacy && channels.iter().any(|part| part.ends_with('%') != channels[0].ends_with('%')) {
-        return None;
-    }
-    let mut rgb = 0;
-    for (channel, shift) in channels.into_iter().zip([16, 8, 0]) {
-        let number = if let Some(percent) = channel.strip_suffix('%') {
-            rgba_number(percent)?.clamp(0.0, 100.0) * 255.0 / 100.0
-        } else {
-            rgba_number(channel)?.clamp(0.0, 255.0)
-        };
-        rgb |= (number.round() as u32) << shift;
-    }
-    let alpha = match alpha {
-        None => 255.0,
-        Some(alpha) => match alpha.strip_suffix('%') {
-            Some(percent) => rgba_number(percent)?.clamp(0.0, 100.0) * 255.0 / 100.0,
-            None => rgba_number(alpha)?.clamp(0.0, 1.0) * 255.0,
-        },
-    };
-    Some((rgb, alpha))
 }
 
 fn parse_border(value:&str)->Option<(Length,bool,Option<u32>,u8)> {
@@ -5418,88 +5266,13 @@ fn parse_border(value:&str)->Option<(Length,bool,Option<u32>,u8)> {
     Some((width,solid,rgb,alpha))
 }
 
+/// An opaque color for text, which has no alpha here.
 fn color(value: &str) -> Option<u32> {
-    if let Some(hex) = value.strip_prefix('#') {
-        return match hex.len() {
-            3 => {
-                let value = u32::from_str_radix(hex, 16).ok()?;
-                Some(
-                    ((value >> 8) & 15) * 0x110000
-                        + ((value >> 4) & 15) * 0x1100
-                        + (value & 15) * 0x11,
-                )
-            }
-            6 => u32::from_str_radix(hex, 16).ok(),
-            _ => None,
-        };
+    match parse_solid_color(value)? {
+        ParsedColor::Solid(argb) if argb >> 24 == 255 => Some(argb & 0xffffff),
+        _ => None,
     }
-    if let Some(body) = value
-        .strip_prefix("rgb(")
-        .and_then(|body| body.strip_suffix(')'))
-    {
-        let channels: Option<Vec<u32>> = body
-            .split(|c: char| c == ',' || c.is_ascii_whitespace())
-            .filter(|part| !part.is_empty())
-            .map(|part| {
-                let number = if let Some(percent) = part.strip_suffix('%') {
-                    percent.parse::<f32>().ok()? * 2.55
-                } else {
-                    part.parse::<f32>().ok()?
-                };
-                number
-                    .is_finite()
-                    .then(|| number.clamp(0.0, 255.0).round() as u32)
-            })
-            .collect();
-        let channels = channels?;
-        if let [red, green, blue] = channels.as_slice() {
-            return Some((red << 16) | (green << 8) | blue);
-        }
-        return None;
-    }
-    named_color(value)
 }
-
-fn named_color(value: &str) -> Option<u32> {
-    Some(match value {
-        "black" => 0x000000,
-        "silver" => 0xc0c0c0,
-        "gray" | "grey" => 0x808080,
-        "white" => 0xffffff,
-        "maroon" => 0x800000,
-        "red" => 0xff0000,
-        "purple" => 0x800080,
-        "fuchsia" | "magenta" => 0xff00ff,
-        "green" => 0x008000,
-        "lime" => 0x00ff00,
-        "olive" => 0x808000,
-        "yellow" => 0xffff00,
-        "navy" => 0x000080,
-        "blue" => 0x0000ff,
-        "teal" => 0x008080,
-        "aqua" | "cyan" => 0x00ffff,
-        "orange" => 0xffa500,
-        "rebeccapurple" => 0x663399,
-        "aliceblue" => 0xf0f8ff,
-        "whitesmoke" => 0xf5f5f5,
-        "lightgray" | "lightgrey" => 0xd3d3d3,
-        "darkgray" | "darkgrey" => 0xa9a9a9,
-        "darkslategray" | "darkslategrey" => 0x2f4f4f,
-        "slategray" | "slategrey" => 0x708090,
-        "steelblue" => 0x4682b4,
-        "royalblue" => 0x4169e1,
-        "cornflowerblue" => 0x6495ed,
-        "tomato" => 0xff6347,
-        "coral" => 0xff7f50,
-        "gold" => 0xffd700,
-        "pink" => 0xffc0cb,
-        "brown" => 0xa52a2a,
-        "beige" => 0xf5f5dc,
-        "ivory" => 0xfffff0,
-        _ => return None,
-    })
-}
-
 
 #[cfg(test)]
 mod background_tests {
@@ -5519,15 +5292,19 @@ mod background_tests {
     }
 
     #[test]
-    fn opaque_functional_background_checks_opacity_before_byte_rounding() {
+    fn opaque_functional_background_checks_opacity_with_eight_bits() {
         for value in [
-            "rgba(12,34,56,.999)", "rgb(12 34 56 / 99.9%)", "rgba(12,34,56,.001)",
+            "rgba(12,34,56,.99)", "rgb(12 34 56 / 99%)", "rgba(12,34,56,.01)",
             "rgb(12,,34,56)", "rgba(12,34%,56,1)", "rgb(12 34 56 / 1.)",
         ] {
             assert_eq!(background_color_value(value), None, "{value}");
         }
         assert_eq!(background_color_value(&format!("rgba(12,34,56,{}1)", " ".repeat(2048))), None);
         assert_eq!(background_color_value("rgba(12,34,56,0)"), Some(None));
+        // Eight bits per component are the required precision.
+        assert_eq!(background_color_value("rgba(12,34,56,.999)"), Some(Some(0x0c2238)));
+        assert_eq!(background_color_value("rgba(12,34,56,.001)"), Some(None));
+        assert_eq!(background_color_value("hsl(120 100% 25%)"), Some(Some(0x008000)));
         assert_eq!(background_color_value("rgba(12,34,56)"), Some(Some(0x0c2238)));
         assert_eq!(background_color_value("rgb(12 34 56 / 120%)"), Some(Some(0x0c2238)));
         assert_eq!(parse_solid_color("rgba(12,34,56,.999)"), Some(ParsedColor::Solid(0xff0c2238)));
@@ -5538,7 +5315,7 @@ mod background_tests {
         let doc = crate::html::parse(r#"<style>
             .base{--paint:rgba(24,68,101,1);background-image:url(Tile.ppm);background-clip:content-box}
             #long{background-color:var(--paint)}#short{background:var(--paint)}
-            #sheet{background:rgba(24,68,101,1)}#partial{background:rgba(24,68,101,.999)}
+            #sheet{background:rgba(24,68,101,1)}#partial{background:rgba(24,68,101,.99)}
             </style><div class=base id=long></div><div class=base id=short></div>
             <div class=base id=sheet style='background-clip:revert-layer'></div>
             <div class=base id=partial style='background-clip:revert-layer'></div>"#);

@@ -1,6 +1,5 @@
 //! Finite solid Canvas 2D colors in the renderer's straight 0xAARRGGBB format.
-//! Parsing shares CSS numeric and named-color handling. Unsupported CSS color
-//! spaces, math, substitutions, escapes and system colors are not admitted.
+//! Parsing shares the CSS colors. Substitutions and escapes are not admitted.
 
 pub(crate) use crate::css::{parse_solid_color as parse, ParsedColor};
 
@@ -78,7 +77,7 @@ mod tests {
     }
 
     #[test]
-    fn canvas_color_invalid_and_unsupported_values_are_not_colors() {
+    fn canvas_color_invalid_values_are_not_colors() {
         for text in [
             "",
             "inherit",
@@ -108,19 +107,33 @@ mod tests {
             "rgb(1 2 3))",
             "rgb(1\x0b2 3)",
             "\x0bred",
-            "rgb(none 0 0)",
-            "rgb(calc(1) 2 3)",
+            "rgb(none, 0, 0)",
+            "rgb(calc(1px) 2 3)",
             "var(--color)",
-            "hsl(0 100% 50%)",
-            "color(display-p3 1 0 0)",
-            "CanvasText",
-            "forestgreen",
+            "hsl(0 100%)",
+            "color(unknown 1 0 0)",
+            "CanvasTexts",
+            "forest green",
             "r\\65 d",
-            "/*x*/red",
+            "/*x*red",
         ] {
             assert_eq!(parse(text), None, "{text}");
         }
         assert_eq!(parse(&" ".repeat(2049)), None);
+        // https://html.spec.whatwg.org/multipage/canvas.html#parsed-as-a-css-color-value
+        for (text, argb) in [
+            ("rgb(none 0 0)", 0xff00_0000),
+            ("rgb(calc(1) 2 3)", 0xff01_0203),
+            ("hsl(0 100% 50%)", 0xffff_0000),
+            ("color(display-p3 1 0 0)", 0xffff_0000),
+            ("CanvasText", 0xff26_364a),
+            ("forestgreen", 0xff22_8b22),
+            ("/*x*/red", 0xffff_0000),
+        ] {
+            assert_eq!(parse(text), Some(ParsedColor::Solid(argb)), "{text}");
+        }
+        let mixed = parse("color-mix(in srgb, currentcolor, blue)").unwrap();
+        assert_eq!(mixed.resolve(0xffff_0000), 0xff80_0080);
     }
 
     #[test]

@@ -25,6 +25,10 @@ fn render(css: &str, fragment: &str) -> Result<crate::image::Bitmap, String> {
     }
     crate::image::decode_svg_context(fragment.as_bytes(), Some((20, 10)), &context, &|| Ok(()))
 }
+/// A value that expands beyond the limit, so that its paint is not known.
+fn unknown() -> String {
+    format!("var(--long) var(--long);--long:{}", "x".repeat(1100))
+}
 fn shape() -> &'static str {
     "<svg id='icon' width='20' height='10'><rect id='shape' width='20' height='10' fill='green'/></svg>"
 }
@@ -56,12 +60,12 @@ fn svg_shared_paint_priority_late_color_and_local_gradient_use_real_definitions(
     assert!((left >> 16 & 255) > (left & 255));
     assert!((right & 255) > (right >> 16 & 255));
     let current_stops = fragment.replace("stop-color='red'", "stop-color='currentColor'");
-    assert!(
-        render("#g{color:color-mix(in srgb,red,blue)}#shape{fill:url(#g)}", &current_stops)
-            .unwrap_err()
-            .contains("unavailable"),
-        "gradient currentColor preserves unknown color rather than synthesizing transparent"
-    );
+    // The gradient goes from purple to blue.
+    let mixed = render("#g{color:color-mix(in srgb,red,blue)}#shape{fill:url(#g)}", &current_stops).unwrap();
+    let (first, last) = (mixed.pixels[5 * 20], mixed.pixels[5 * 20 + 19]);
+    assert!((0x78..=0x80).contains(&(first >> 16 & 255)) && (last >> 16 & 255) < 8, "{first:x} {last:x}");
+    let unknown = render(&format!("#g{{stop-color:{}}}#shape{{fill:url(#g)}}", unknown()), &current_stops);
+    assert!(unknown.unwrap_err().contains("unavailable"), "an unavailable value is not replaced by another color");
 }
 #[test]
 fn svg_shared_paint_unavailable_winners_refuse_and_later_values_recover() {
@@ -69,20 +73,21 @@ fn svg_shared_paint_unavailable_winners_refuse_and_later_values_recover() {
     let external = |fill: &str| render(&format!("#shape{{fill:{fill}}}"), shape()).unwrap().pixels[5 * 20 + 10];
     assert_eq!(external("url(https://unrequested.invalid/p)"), 0);
     assert_eq!(external("url(https://unrequested.invalid/p) #a02040"), 0xffa02040);
-    assert!(render("#shape{fill:color-mix(in srgb,red,blue)}", shape())
+    let unknown = unknown();
+    assert!(render(&format!("#shape{{fill:{unknown}}}"), shape())
         .unwrap_err()
         .contains("unavailable"));
-    let image = render("#shape{fill:color-mix(in srgb,red,blue);fill:#a02040}", shape()).unwrap();
+    let image = render(&format!("#shape{{fill:{unknown};fill:#a02040}}"), shape()).unwrap();
     assert_eq!(image.pixels[5 * 20 + 10], 0xffa02040);
     let image = render(
-        "#icon{color:color-mix(in srgb,red,blue)}#shape{fill:#a02040;stroke:none}",
+        &format!("#icon{{stroke:{unknown}}}#shape{{fill:#a02040;stroke:none}}"),
         shape(),
     )
     .unwrap();
     assert_eq!(
         image.pixels[5 * 20 + 10],
         0xffa02040,
-        "unavailable color is irrelevant to solid fill and absent stroke"
+        "an unavailable inherited paint is irrelevant to a solid fill and an absent stroke"
     );
 }
 #[test]
@@ -162,5 +167,25 @@ fn svg_shared_paint_blocked_map_isolates_only_the_unresolved_property() {
     for key in ["fill", "stroke"] {
         assert!(render(&format!("{rules}#shape{{{key}:var(--n0)}}"), shape())
             .unwrap_err().contains("unavailable"));
+    }
+}
+
+#[test]
+fn svg_shared_paint_mixes_and_changes_the_current_color() {
+    let fill = |css: &str| render(css, shape()).unwrap().pixels[5 * 20 + 10];
+    for (css, expected) in [
+        ("#shape{fill:color-mix(in srgb,red,blue)}", 0xff800080),
+        ("#shape{fill:crimson}", 0xffdc143c),
+        ("#shape{fill:rgb(from currentcolor g r b);color:#102030}", 0xff201030),
+        ("#shape{fill:url(#none) color-mix(in srgb,currentcolor 50%,transparent);color:red}", 0x80ff0000),
+        // The mixture is inherited, not its result.
+        ("body{color:red;fill:color-mix(in srgb,currentcolor,black)}#shape{fill:inherit;color:blue}", 0xff000080),
+        // The color property mixes with the color of the parent.
+        ("#icon{color:red}#shape{color:color-mix(in srgb,currentcolor,blue);fill:currentcolor}", 0xff800080),
+        // An invalid color leaves the earlier one.
+        ("#shape{fill:blue;fill:color-mix(in srgb,red)red}", 0xff0000ff),
+        ("#shape{--mix:color-mix(in srgb,red,blue);fill:var(--mix)}", 0xff800080),
+    ] {
+        assert_eq!(fill(css), expected, "{css}");
     }
 }

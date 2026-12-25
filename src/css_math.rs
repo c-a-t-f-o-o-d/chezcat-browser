@@ -74,6 +74,8 @@ enum Step {
     Value(f64),
     /// A part of the reference size.
     Percent(f64),
+    /// A number that is known later, by its place in the list of names.
+    Name(usize),
     Binary(u8),
     Call(Function, usize),
 }
@@ -255,6 +257,12 @@ impl Calculation {
     /// Read a value that is one math function. `length` gives the pixels of a
     /// length unit in lower case. The end of the text closes open functions.
     pub(crate) fn parse(text: &str, percentages: Percentages, length: &dyn Fn(&str) -> Option<f64>) -> Option<Self> {
+        Self::parse_with_names(text, percentages, length, &[])
+    }
+
+    /// As `parse`, where each of the names stands for a number that is known
+    /// when the result is asked for.
+    pub(crate) fn parse_with_names(text: &str, percentages: Percentages, length: &dyn Fn(&str) -> Option<f64>, names: &[&str]) -> Option<Self> {
         let text = text.trim_ascii().to_ascii_lowercase();
         let bytes = text.as_bytes();
         let mut parser = Parser { steps: Vec::new(), kinds: Vec::new(), waiting: Vec::new() };
@@ -329,7 +337,10 @@ impl Calculation {
                     parser.waiting.push(Waiting::Open(function, 0));
                     continue;
                 }
-                if name == "none" {
+                if let Some(at) = names.iter().position(|known| *known == name) {
+                    parser.steps.push(Step::Name(at));
+                    parser.kinds.push(Some(Kind::NUMBER));
+                } else if name == "none" {
                     let limit = match parser.waiting.last() {
                         Some(Waiting::Open(Some(Function::Clamp), 0)) => f64::NEG_INFINITY,
                         Some(Waiting::Open(Some(Function::Clamp), 2)) => f64::INFINITY,
@@ -393,11 +404,17 @@ impl Calculation {
 
     /// The result, where percentages refer to `reference`. It can be infinite.
     pub(crate) fn value(&self, reference: f64) -> f64 {
+        self.value_with(reference, &[])
+    }
+
+    /// As `value`, with the numbers of the names.
+    pub(crate) fn value_with(&self, reference: f64, names: &[f64]) -> f64 {
         let mut stack: Vec<f64> = Vec::new();
         for step in self.steps.iter() {
             let value = match *step {
                 Step::Value(value) => value,
                 Step::Percent(value) => value * reference / 100.,
+                Step::Name(at) => names.get(at).copied().unwrap_or(0.),
                 Step::Binary(operator) => {
                     let (right, left) = (stack.pop().unwrap_or(f64::NAN), stack.pop().unwrap_or(f64::NAN));
                     binary(operator, left, right)
@@ -422,6 +439,7 @@ impl Calculation {
             let value = match *step {
                 Step::Value(value) => (value, 0.),
                 Step::Percent(value) => (0., value),
+                Step::Name(_) => return None,
                 Step::Binary(operator) => {
                     let (right, left) = (stack.pop()?, stack.pop()?);
                     let scaled = |(a, b): (f64, f64), by: f64| (binary(operator, a, by), if b == 0. { 0. } else { binary(operator, b, by) });

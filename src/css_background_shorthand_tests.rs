@@ -88,7 +88,7 @@ fn background_shorthand_invalid_literals_leave_the_entire_layer_unchanged() {
         "left / contain auto", "url('unterminated)", "url(a b.ppm)", "rgb(1,2,3) junk",
         "url(New.ppm) scroll ScRoLL", "left scroll / cover", "center / scroll cover",
         "repeat scroll no-repeat", "red #abc0", "rgba(1,2,3,0) transparent", "#12g0",
-        "url(New.ppm) rgba(1,2,3,.001)", "url(New.ppm) #abcdefFE",
+        "url(New.ppm) rgba(1,2,3,.01)", "url(New.ppm) #abcdefFE",
         "url(New.ppm) rgba(1,2,3,.5)", "url(New.ppm) round"] {
         let (doc, values) = styles(&format!(r#"
             div{{background:url(Seed.ppm) center / 42px 18px no-repeat #123456;background-clip:content-box}}

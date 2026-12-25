@@ -75,14 +75,8 @@ fn function(item: &str) -> Option<&str> {
     item.strip_suffix(')')?.split_once('(').map(|(name, _)| name)
 }
 
-/// A color by its form. Some of these cannot be painted here.
 fn color(item: &str) -> bool {
-    match function(item) {
-        Some(name) => matches!(name, "rgb" | "rgba" | "hsl" | "hsla" | "hwb" | "lab" | "lch" | "oklab" | "oklch" | "color" | "color-mix" | "light-dark"),
-        None => parse_solid_color(item).is_some() || matches!(item, "canvas" | "canvastext" | "linktext" | "visitedtext" | "activetext"
-            | "buttonface" | "buttontext" | "buttonborder" | "field" | "fieldtext" | "highlight" | "highlighttext" | "selecteditem"
-            | "selecteditemtext" | "mark" | "marktext" | "graytext" | "accentcolor" | "accentcolortext"),
-    }
+    parse_solid_color(item).is_some()
 }
 
 /// A background by its form, with several layers and with images that are not
