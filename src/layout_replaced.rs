@@ -96,6 +96,7 @@ impl Engine<'_> {
             image: None,
         });
         self.used_margins.insert(node,margin);
+        let order = self.box_order(node, [margin[3], margin[1]]);
         self.atoms.push(Atom {
             hanging_barrier_after: false,
             kind: AtomKind::Control(index),
@@ -108,6 +109,7 @@ impl Engine<'_> {
             link: None,
             control: Some(node),
             context: self.inline_context,
+            order,
         });
         self.flow.atoms.push(self.atoms.len() - 1);
         if !style.display.block_level() && !style.skip_contents {
@@ -246,6 +248,7 @@ impl Engine<'_> {
             }),
         });
         self.used_margins.insert(node,margin);
+        let order = self.box_order(node, [margin[3], margin[1]]);
         self.atoms.push(Atom {
             hanging_barrier_after: false,
             kind: AtomKind::Control(index),
@@ -258,6 +261,7 @@ impl Engine<'_> {
             link: None,
             control: Some(node),
             context: self.inline_context,
+            order,
         });
         self.flow.atoms.push(self.atoms.len() - 1);
         if !style.display.block_level() && !style.skip_contents {
@@ -658,6 +662,7 @@ impl Engine<'_> {
         });
         self.used_margins.insert(node,margin);
         let content = self.math(node).then(|| self.lay_out_formula_content(node, [x, y], words, style, link, depth));
+        let order = self.box_order(node, [margin[3] + border[3] + padding[3], margin[1] + border[1] + padding[1]]);
         self.atoms.push(Atom {
             hanging_barrier_after: false,
             kind: AtomKind::Image { image, node, content },
@@ -670,6 +675,7 @@ impl Engine<'_> {
             link,
             control: self.active_label.filter(|_| link.is_none()),
             context: self.inline_context,
+            order,
         });
         self.flow.atoms.push(self.atoms.len() - 1);
         if !style.display.block_level() && !style.skip_contents
@@ -703,6 +709,7 @@ impl Engine<'_> {
                 background: style.background,
                 border,
                 padding,
+                rtl: false,
                 colors: style.border_color.map(|color| color.unwrap_or(style.color)),
                 alpha: style.border_alpha,
                 fragments: Vec::new(),

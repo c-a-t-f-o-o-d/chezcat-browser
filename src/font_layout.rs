@@ -129,6 +129,8 @@ pub(crate) struct Plan {
 }
 
 impl Plan {
+    /// Whether a stage of substitutions has something to do.
+    pub(crate) fn uses(&self, stage: usize) -> bool { self.stages.get(stage).is_some_and(|lookups| !lookups.is_empty()) }
     pub(crate) fn is_empty(&self) -> bool { self.positions.is_empty() && self.stages.iter().all(Vec::is_empty) }
 }
 

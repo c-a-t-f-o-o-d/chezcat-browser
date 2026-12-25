@@ -154,13 +154,16 @@ impl BoxTree {
 
     /// Put the places of a finished line on its base line. `shift` is the
     /// alignment of the line and `end` the end of its content before that.
-    pub(super) fn close_places(&mut self, context: Option<usize>, baseline: i32, shift: i32, end: i32) {
+    pub(super) fn close_places(&mut self, context: Option<usize>, baseline: i32, shift: i32, end: i32, sides: Option<i32>) {
         let boxes = &mut self.boxes;
         self.open_places.retain(|place| {
             if place.context != context { return true; }
             let record = &mut boxes[place.id.0].record;
             // A space at the end of a line takes no room.
-            record.x = record.x.min(end.saturating_sub(record.width)).saturating_add(shift);
+            record.x = record.x.min(end.saturating_sub(record.width));
+            // On a line from the right side, `sides` is the sum of both ends.
+            if let Some(sides) = sides { record.x = sides.saturating_sub(record.x).saturating_sub(record.width); }
+            record.x = record.x.saturating_add(shift);
             record.y = baseline.saturating_sub(place.ascent);
             false
         });

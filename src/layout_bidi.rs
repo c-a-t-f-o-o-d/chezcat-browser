@@ -1,0 +1,351 @@
+//! The order of inline content. The characters of a paragraph get their levels
+//! once for all inline elements in it, and each complete line puts its boxes
+//! in the order of these levels.
+//! https://www.w3.org/TR/css-writing-modes-4/#text-direction
+use super::*;
+use crate::bidi::{self, control};
+use crate::css::DirectionScope;
+use std::rc::Rc;
+
+/// The place of a box in the order of its line.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Order {
+    pub(super) level: u8,
+    /// The level of the paragraph.
+    pub(super) base: u8,
+    /// The level of the space in front of it.
+    pub(super) gap: Option<u8>,
+    /// Room before and after the box in the order of the text.
+    pub(super) room: [i32; 2],
+    /// The same room on the left and on the right side.
+    pub(super) margin: [i32; 2],
+    /// The place from the left side, on a line that has a new order.
+    pub(super) place: Option<usize>,
+}
+
+/// Levels of the characters, or of the box, that a node has in its paragraph.
+type Known = Rc<[[u8; 2]]>;
+
+#[derive(Default)]
+pub(super) struct Levels {
+    /// Whether anything in the page is not just written from left to right.
+    needed: bool,
+    nodes: HashMap<usize, Option<Known>>,
+}
+
+impl Levels {
+    pub(super) fn new<S: std::borrow::Borrow<Style>>(doc: &Document, styles: &[S]) -> Self {
+        let text = |node: &crate::html::Node| match &node.kind {
+            NodeKind::Text(text) | NodeKind::Cdata(text) => !text.is_ascii() && text.chars().any(|character| bidi::needed(&[character])),
+            _ => false,
+        };
+        let needed = styles.iter().any(|style| {
+            let style = style.borrow();
+            style.spacing_rtl || style.direction_scope != DirectionScope::Normal
+        }) || doc.nodes.iter().any(text);
+        Self { needed, nodes: HashMap::new() }
+    }
+}
+
+/// The text of one paragraph, and which node each character comes from.
+struct Paragraph { text: Vec<char>, from: Vec<Option<(usize, usize)>>, base: Option<bool> }
+
+impl Paragraph {
+    fn control(&mut self, character: char) {
+        self.text.push(character);
+        self.from.push(None);
+    }
+}
+
+/// The characters that stand for an inline element in the order algorithm.
+fn controls(style: &Style) -> [&'static [char]; 2] {
+    use control::*;
+    let rtl = style.spacing_rtl;
+    match style.direction_scope {
+        DirectionScope::Normal => [&[], &[]],
+        DirectionScope::Embed => [if rtl { &[RLE] } else { &[LRE] }, &[PDF]],
+        DirectionScope::Override => [if rtl { &[RLO] } else { &[LRO] }, &[PDF]],
+        DirectionScope::Isolate => [if rtl { &[RLI] } else { &[LRI] }, &[PDI]],
+        DirectionScope::IsolateOverride => [if rtl { &[FSI, RLO] } else { &[FSI, LRO] }, &[PDF, PDI]],
+        DirectionScope::Plaintext => [&[FSI], &[PDI]],
+    }
+}
+
+impl<'a> Engine<'a> {
+    pub(super) fn orders_text(&self) -> bool { self.levels.needed }
+
+    /// Whether a child takes part in the lines of the element around it.
+    fn in_line(&self, node: usize) -> bool {
+        self.styles.get(node).is_some_and(|style| !style.display.block_level() && !style.display.atomic_inline() && style.display != Display::None)
+    }
+
+    /// The block whose lines hold a node.
+    fn line_container(&self, node: usize) -> usize {
+        let mut container = self.parents[node].unwrap_or(node);
+        for _ in 0..MAX_DEPTH {
+            if !self.in_line(container) { break; }
+            let Some(parent) = self.parents[container] else { break };
+            container = parent;
+        }
+        container
+    }
+
+    /// The levels of a text or an inline box, by its characters.
+    pub(super) fn known_levels(&mut self, node: usize) -> Option<Known> {
+        if !self.levels.needed { return None; }
+        if !self.levels.nodes.contains_key(&node) {
+            self.find_levels(self.line_container(node));
+            self.levels.nodes.entry(node).or_insert(None);
+        }
+        self.levels.nodes[&node].clone()
+    }
+
+    fn find_levels(&mut self, container: usize) {
+        let style = self.styles[container].clone();
+        let base = (style.direction_scope != DirectionScope::Plaintext).then_some(style.spacing_rtl);
+        let mut paragraph = Paragraph { text: Vec::new(), from: Vec::new(), base };
+        // The controls that are open, for the next paragraph.
+        let mut open: Vec<&'static [char]> = Vec::new();
+        if matches!(style.direction_scope, DirectionScope::Override | DirectionScope::IsolateOverride) {
+            open.push(if style.spacing_rtl { &[control::RLO] } else { &[control::LRO] });
+        }
+        for controls in &open { controls.iter().for_each(|&character| paragraph.control(character)); }
+        let mut found: HashMap<usize, Vec<[u8; 2]>> = HashMap::new();
+        enum Step { Enter(usize), Leave(&'static [char]) }
+        let mut steps: Vec<Step> = self.layout_children(container).iter().rev().map(|&child| Step::Enter(child)).collect();
+        while let Some(step) = steps.pop() {
+            let node = match step {
+                Step::Leave(controls) => {
+                    controls.iter().for_each(|&character| paragraph.control(character));
+                    if !controls.is_empty() { open.pop(); }
+                    continue;
+                }
+                Step::Enter(node) => node,
+            };
+            let Some(style) = self.styles.get(node).cloned() else { continue };
+            match &self.doc.nodes[node].kind {
+                NodeKind::Text(text) | NodeKind::Cdata(text) => {
+                    let lines = matches!(style.white_space, WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::BreakSpaces
+                        | WhiteSpace::BreakSpacesNoWrap | WhiteSpace::PreLine | WhiteSpace::PreLineNoWrap);
+                    for (at, character) in text.chars().enumerate() {
+                        let ends = matches!(character, '\n' | '\r') && lines;
+                        // Other separators of paragraphs do not end a line.
+                        paragraph.text.push(if !ends && matches!(character, '\n' | '\r' | '\u{1c}'..='\u{1e}' | '\u{85}' | '\u{2029}') { ' ' } else { character });
+                        paragraph.from.push(Some((node, at)));
+                        if ends { finish(&mut paragraph, &open, &mut found); }
+                    }
+                }
+                NodeKind::Element { tag, .. } => {
+                    if style.display == Display::None || matches!(style.position, Position::Absolute | Position::Fixed) { continue; }
+                    if tag == "br" || style.display.block_level() {
+                        finish(&mut paragraph, &open, &mut found);
+                    } else if style.display.atomic_inline() || style.skip_contents || self.replaced(node, tag) {
+                        paragraph.text.push('\u{fffc}');
+                        paragraph.from.push(Some((node, 0)));
+                    } else {
+                        let [begin, end] = controls(&style);
+                        begin.iter().for_each(|&character| paragraph.control(character));
+                        if !begin.is_empty() { open.push(begin); }
+                        steps.push(Step::Leave(end));
+                        steps.extend(self.layout_children(node).iter().rev().map(|&child| Step::Enter(child)));
+                    }
+                }
+                _ => {}
+            }
+        }
+        finish(&mut paragraph, &open, &mut found);
+        self.levels.nodes.extend(found.into_iter().map(|(node, levels)| (node, Some(levels.into()))));
+
+        fn finish(paragraph: &mut Paragraph, open: &[&'static [char]], found: &mut HashMap<usize, Vec<[u8; 2]>>) {
+            if paragraph.from.iter().any(Option::is_some) {
+                let base = paragraph.base.unwrap_or_else(|| bidi::begins_right_to_left(&paragraph.text));
+                let levels = bidi::levels(&paragraph.text, Some(base));
+                for (&level, from) in levels.iter().zip(&paragraph.from) {
+                    let Some((node, at)) = *from else { continue };
+                    let known = found.entry(node).or_default();
+                    debug_assert_eq!(known.len(), at);
+                    known.push([level, u8::from(base)]);
+                }
+            }
+            paragraph.text.clear();
+            paragraph.from.clear();
+            for controls in open { controls.iter().for_each(|&character| paragraph.control(character)); }
+        }
+    }
+
+    fn replaced(&self, node: usize, tag: &str) -> bool {
+        tag == "img" || self.video(node) || self.canvas(node) || self.vector(node) || forms::kind(self.doc, node).is_some()
+    }
+
+    /// The order of a box that is not text, with its margins. The caller has
+    /// added the box behind them.
+    pub(super) fn box_order(&mut self, node: usize, margin: [i32; 2]) -> Order {
+        let gap = self.flow.gap_level.take();
+        let lead = std::mem::take(&mut self.flow.lead);
+        let room = [lead[0] + lead[1] + margin[0], margin[1]];
+        let margin = [lead[0] + margin[0], lead[1] + margin[1]];
+        let [level, base] = self.known_levels(node).and_then(|levels| levels.first().copied()).unwrap_or_else(|| {
+            [u8::from(self.levels.needed && self.styles[self.line_container(node)].spacing_rtl); 2]
+        });
+        Order { level, base, gap, room, margin, place: None }
+    }
+
+    /// The font for the text that is being placed, with its direction.
+    pub(super) fn text_font(&self, style: &Style) -> Option<FontSpec> {
+        self.font_spec(style).map(|font| font.with_right_to_left(self.places_right_to_left()))
+    }
+
+    pub(super) fn places_right_to_left(&self) -> bool { self.text_level.is_some_and(|[level, _]| level % 2 == 1) }
+
+    /// The width of a word whose parts are placed one by one.
+    pub(super) fn leveled_width(&self, word: &str, levels: &[[u8; 2]], style: &Style) -> i32 {
+        level_parts(word, levels).iter().fold(0i32, |width, (part, level)| {
+            let spacing = self.preserved_word_spacing(part, style);
+            width.saturating_add(self.shape_from(part, style, spacing, level[0] % 2 == 1).map_or_else(|| self.text_width(part, style), |shape| shape.width()))
+        })
+    }
+
+    pub(super) fn text_order(&mut self) -> Order {
+        // An inline element without content has no level of its own.
+        let Some([level, base]) = self.text_level else { return self.box_order(self.current_node, [0; 2]) };
+        let lead = std::mem::take(&mut self.flow.lead);
+        Order { level, base, gap: self.flow.gap_level.take(), room: [lead[0] + lead[1], 0], margin: lead, place: None }
+    }
+
+    /// The left or right edge where an inline element ends belongs to its
+    /// last box, if that is on this line.
+    pub(super) fn end_edge(&mut self, start: usize, side: usize, width: i32) {
+        let Some(&last) = self.flow.atoms.last().filter(|&&last| last >= start) else { return };
+        let order = &mut self.atoms[last].order;
+        order.room[1] = order.room[1].saturating_add(width);
+        order.margin[side] = order.margin[side].saturating_add(width);
+    }
+
+    /// The levels of the text that the walk has reached, if they matter.
+    pub(super) fn begin_text(&mut self) -> Option<Known> {
+        if !self.levels.needed { return None; }
+        let known = self.known_levels(self.current_node);
+        self.text_level = known.as_ref().and_then(|levels| levels.first().copied());
+        known.filter(|levels| levels.iter().any(|level| *level != levels[0]))
+    }
+
+    /// Place a word whose parts can have different directions. A line can end
+    /// before the word, but not between the parts.
+    pub(super) fn ordered_word(&mut self, word: &str, levels: &[[u8; 2]], style: &Style, link: Option<usize>, at_node_end: bool) {
+        let parts = level_parts(word, levels);
+        let first = parts.first().map_or(0, |part| part.0.chars().count());
+        let ahead = if parts.len() > 1 { self.leveled_width(&word.chars().skip(first).collect::<String>(), &levels[first..], style) } else { 0 };
+        let count = parts.len();
+        for (index, (part, level)) in parts.into_iter().enumerate() {
+            if self.finished() { break; }
+            self.text_level = Some(level);
+            self.flow.ahead = if index == 0 { ahead } else { 0 };
+            self.flow.glued = index > 0;
+            self.word(&part, style, link, at_node_end && index + 1 == count);
+        }
+        (self.flow.ahead, self.flow.glued) = (0, false);
+    }
+
+    /// Preserved text, one direction after the other. Spaces are parts of
+    /// their own, because they change their level at the end of a line.
+    pub(super) fn ordered_pre_text(&mut self, text: &str, levels: &[[u8; 2]], style: &Style, link: Option<usize>) -> bool {
+        let mut unforced = true;
+        let mut part = String::new();
+        let mut before: Option<([u8; 2], bool)> = None;
+        for (character, &level) in text.chars().zip(levels) {
+            let kind = (level, level[0] != level[1] && character.is_whitespace());
+            if before.is_some_and(|before| before != kind) {
+                unforced &= self.pre_text(&std::mem::take(&mut part), style, link);
+                if self.finished() { return false; }
+            }
+            if before != Some(kind) { self.text_level = Some(level); }
+            before = Some(kind);
+            part.push(character);
+        }
+        self.pre_text(&part, style, link) && unforced
+    }
+
+    /// Where the boxes of a complete line stand, before its alignment, and
+    /// whether the line begins on the right side.
+    pub(super) fn ordered_places(&mut self, atoms: &[usize]) -> Option<(Vec<i32>, bool)> {
+        if !self.levels.needed { return None; }
+        let base = self.atoms[*atoms.first()?].order.base;
+        if base == 0 && atoms.iter().all(|&atom| self.atoms[atom].order.level == 0) { return None; }
+        // White space at the end of a line has the level of the paragraph.
+        for &atom in atoms.iter().rev() {
+            let space = match self.atoms[atom].kind {
+                AtomKind::Text(run) => self.leaves.runs[run].text.chars().all(char::is_whitespace),
+                _ => false,
+            };
+            if !space { break; }
+            self.atoms[atom].order.level = base;
+            self.atoms[atom].order.gap = Some(base);
+        }
+        // Boxes and the room between them, in the order of the text.
+        let mut items: Vec<(i32, Option<usize>)> = Vec::with_capacity(atoms.len() * 2 + 1);
+        let mut levels = Vec::with_capacity(atoms.len() * 2 + 1);
+        let mut end = self.flow.left;
+        let mut previous = base;
+        for (index, &atom) in atoms.iter().enumerate() {
+            let atom = &self.atoms[atom];
+            let [before, after] = atom.order.room;
+            let gap = atom.x.saturating_sub(before).saturating_sub(end);
+            if gap != 0 {
+                items.push((gap, None));
+                levels.push(if index == 0 { base } else { atom.order.gap.unwrap_or(previous.min(atom.order.level)) });
+            }
+            items.push((atom.width.saturating_add(before).saturating_add(after), Some(index)));
+            levels.push(atom.order.level);
+            end = atom.x.saturating_add(atom.width).saturating_add(after);
+            previous = atom.order.level;
+        }
+        items.push((self.flow.x.saturating_sub(end), None));
+        levels.push(base);
+        let mut places = vec![0; atoms.len()];
+        let mut x = self.flow.left;
+        let mut place = 0;
+        for item in bidi::order(&levels) {
+            let (width, index) = items[item];
+            if let Some(index) = index {
+                let order = &mut self.atoms[atoms[index]].order;
+                order.place = Some(place);
+                place += 1;
+                places[index] = x.saturating_add(order.margin[0]);
+            }
+            x = x.saturating_add(width);
+        }
+        Some((places, base == 1))
+    }
+}
+
+/// The parts of a word that have one level each.
+fn level_parts(word: &str, levels: &[[u8; 2]]) -> Vec<(String, [u8; 2])> {
+    let mut parts: Vec<(String, [u8; 2])> = Vec::new();
+    for (character, &level) in word.chars().zip(levels) {
+        match parts.last_mut() {
+            Some((part, known)) if *known == level => part.push(character),
+            _ => parts.push((character.into(), level)),
+        }
+    }
+    parts
+}
+
+/// The groups of boxes of one line that stand next to each other, from left
+/// to right. Boxes in a line without a new order are one group.
+pub(super) fn neighbors<'a>(atoms: impl Iterator<Item = &'a Atom>) -> Vec<Vec<&'a Atom>> {
+    let mut atoms: Vec<&Atom> = atoms.collect();
+    if atoms.iter().any(|atom| atom.order.place.is_none()) { return vec![atoms]; }
+    atoms.sort_by_key(|atom| atom.order.place);
+    let mut groups: Vec<Vec<&Atom>> = Vec::new();
+    for atom in atoms {
+        match groups.last_mut() {
+            Some(group) if group.last().and_then(|last| last.order.place).map(|last| last + 1) == atom.order.place => group.push(atom),
+            _ => groups.push(vec![atom]),
+        }
+    }
+    groups
+}
+
+#[cfg(test)]
+#[path = "layout_bidi_tests.rs"]
+mod tests;

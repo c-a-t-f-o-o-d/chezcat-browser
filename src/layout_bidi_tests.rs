@@ -1,0 +1,148 @@
+//! Lines with text in both directions, in a font with one width.
+use super::*;
+use crate::font::tests::fixture_font_with;
+use crate::fonts::Book;
+
+/// Letters take 6 pixels each, and so do spaces with their word spacing.
+fn page(style: &str, body: &str, width: i32) -> (Document, Layout) {
+    let letters: Vec<(u32, u32)> = (0x5d0..=0x5ea).chain(0x61..=0x7a).chain(0x30..=0x39).chain([0x21, 0x28, 0x29, 0x2c, 0x2e]).filter(|code| *code != 0x6f).map(|code| (code, 4)).collect();
+    let mut fonts = Book::empty();
+    fonts.add("One".into(), 400, false, std::sync::Arc::new(crate::font::Font::parse(&fixture_font_with(&letters, Vec::new())).unwrap())).unwrap();
+    let doc = crate::html::parse(&format!("<style>body{{margin:0;font:10px/20px One;word-spacing:3px}}{style}</style><body>{body}</body>"));
+    let layout = build_viewport_with_fonts(&doc, width, 400, 1.0, &HashMap::new(), &HashMap::new(), None, &fonts);
+    (doc, layout)
+}
+
+/// The text of each line as it stands from left to right.
+fn seen(layout: &Layout) -> Vec<String> {
+    let mut lines: BTreeMap<i32, Vec<(i32, char)>> = BTreeMap::new();
+    for run in &layout.runs {
+        for (at, character) in run.text.chars().enumerate() {
+            let (x, width) = run.part(at, at + 1);
+            assert_eq!(width, 6, "{:?}", run.text);
+            // Brackets are painted turned around in text from the right.
+            let character = if run.character_x(0) > 0 { crate::bidi::mirrored(character) } else { character };
+            lines.entry(run.y).or_default().push((x, character));
+        }
+    }
+    lines.into_values().map(|mut line| {
+        line.sort();
+        let mut text = String::new();
+        let mut end = line[0].0;
+        for (x, character) in line {
+            assert!(x >= end && (x - end) % 6 == 0, "{x} after {end}");
+            text.extend(std::iter::repeat_n(' ', ((x - end) / 6) as usize));
+            text.push(character);
+            end = x + 6;
+        }
+        text
+    }).collect()
+}
+fn left(layout: &Layout) -> Vec<i32> {
+    let mut lines: BTreeMap<i32, i32> = BTreeMap::new();
+    for run in &layout.runs { let x = lines.entry(run.y).or_insert(i32::MAX); *x = run.x.min(*x); }
+    lines.into_values().collect()
+}
+fn line(body: &str) -> String { seen(&page("", body, 600).1).join("|") }
+
+#[test]
+fn a_line_has_the_order_of_its_levels() {
+    assert_eq!(line("ab אבג cd"), "ab גבא cd");
+    assert_eq!(line("ab אב גד ef"), "ab דג בא ef");
+    // Numbers keep their order and go with the text before them.
+    assert_eq!(line("אב 12 34 גד"), "דג 34 12 בא");
+    assert_eq!(line("ab אב 12. cd"), "ab 12 בא. cd");
+    // Words without a space between them, and brackets.
+    assert_eq!(line("abאב(גד)ef"), "ab(דג)באef");
+    assert_eq!(line("<p dir=rtl>ab אב, cd!</p>"), "!cd ,בא ab");
+    assert_eq!(line("<p dir=rtl>(ab) אב</p>"), "בא (ab)");
+}
+
+#[test]
+fn one_paragraph_reaches_over_inline_elements() {
+    assert_eq!(line("ab <b>אב</b> <i>גד <u>הו</u></i> cd"), "ab וה דג בא cd");
+    assert_eq!(line("ab<b>אב</b>גד"), "abדגבא");
+    // A line break and a block end the paragraph. A comment does not.
+    assert_eq!(line("אב 1<br>2 גד"), "1 בא|2 דג");
+    assert_eq!(line("אב<!-- x --> 1<div>2 גד</div>3"), "1 בא|2 דג|3");
+}
+
+#[test]
+fn elements_choose_how_their_text_takes_part() {
+    // Without isolation the number goes to the other side of the name.
+    assert_eq!(line("<span>אב</span> 1 cd"), "1 בא cd");
+    assert_eq!(line("<bdi>אב</bdi> 1 cd"), "בא 1 cd");
+    assert_eq!(line("<span dir=rtl>אב</span> 1 cd"), "בא 1 cd");
+    assert_eq!(line("<span dir=rtl>ab !</span> cd"), "! ab cd");
+    assert_eq!(line("<span dir=auto>אב !</span> cd"), "! בא cd");
+    assert_eq!(line("<bdo dir=rtl>abc 12</bdo> d"), "21 cba d");
+    assert_eq!(line("<bdo dir=ltr>אבג</bdo> d"), "אבג d");
+    let styled = |style: &str, body: &str| seen(&page(style, body, 600).1).join("|");
+    assert_eq!(styled("b{unicode-bidi:isolate}", "<b>אב</b> 1 cd"), "בא 1 cd");
+    assert_eq!(styled("b{unicode-bidi:embed;direction:rtl}", "<b>ab !</b> 1 cd"), "1 ! ab cd");
+    assert_eq!(styled("b{unicode-bidi:bidi-override;direction:rtl}", "<b>ab</b> cd"), "ba cd");
+    assert_eq!(styled("bdi{unicode-bidi:normal}", "<bdi>אב</bdi> 1 cd"), "1 בא cd");
+    // Each paragraph finds its own direction.
+    assert_eq!(styled("p{unicode-bidi:plaintext;white-space:pre}", "<p>ab !\nאב !</p>"), "ab !|! בא");
+    // A line break in an element that turns its text around ends nothing else.
+    assert_eq!(line("<bdo dir=rtl>ab<br>cd</bdo>"), "ba|dc");
+}
+
+#[test]
+fn lines_break_in_the_order_of_the_text() {
+    // The narrowest box around a text is as wide as its longest word.
+    for (body, width) in [("abאב גד", 24), ("<pre style=margin:0>abאב\nגד</pre>", 24)] {
+        let (doc, layout) = page("div{width:0}span{display:inline-block}", &format!("<div><span id=box>{body}</span></div>"), 600);
+        let node = (0..doc.nodes.len()).find(|&node| doc.attr(node, "id") == Some("box")).unwrap();
+        assert_eq!(layout.border_rects[node].map(|rect| rect.width), Some(width), "{body}");
+    }
+    // Eight letters fit. The first words stay on the first line.
+    let (_, layout) = page("", "<p dir=rtl>אב גד הו זח</p>", 50);
+    assert_eq!((seen(&layout), left(&layout)), (vec!["וה דג בא".into(), "חז".into()], vec![2, 38]));
+    let (_, layout) = page("", "<p>ab אב גד ef</p>", 50);
+    assert_eq!(seen(&layout), ["ab דג בא", "ef"]);
+    // Parts of one word stay together.
+    let (_, layout) = page("", "<p>abcd efאב</p>", 50);
+    assert_eq!(seen(&layout), ["abcd", "efבא"]);
+}
+
+#[test]
+fn alignment_follows_the_direction() {
+    let places = |style: &str, body: &str| left(&page(&format!("p{{margin:0}}{style}"), body, 100).1);
+    assert_eq!(places("", "<p dir=rtl>אב</p><p>ab</p><p dir=rtl align=left>אב</p>"), [88, 0, 0]);
+    assert_eq!(places("p{text-align:end}", "<p dir=rtl>אב</p><p>ab</p>"), [0, 88]);
+    assert_eq!(places("div{text-align:start}", "<div dir=rtl><p>ab</p><p dir=ltr>ab</p></div>"), [88, 0]);
+    assert_eq!(places("div{text-align:right}", "<div><p dir=rtl>ab</p><p>ab</p></div>"), [88, 88]);
+    // Indentation begins on the right, and text that is too long goes left.
+    assert_eq!(places("p{text-indent:10px}", "<p dir=rtl>אב</p>"), [78]);
+    assert_eq!(places("p{white-space:nowrap}", "<p dir=rtl>אבגדהוזחטיכלמנסעפצ</p>"), [-8]);
+}
+
+#[test]
+fn preserved_spaces_hang_at_the_end_of_the_line() {
+    let (_, layout) = page("p{margin:0;white-space:pre-wrap}", "<p dir=rtl>אב  גד </p>", 100);
+    assert_eq!(layout.runs[0].part(0, 1), (94, 6));
+    let (_, layout) = page("p{margin:0;white-space:pre-wrap;text-align:left}", "<p dir=rtl>אב </p>", 100);
+    assert_eq!((left(&layout), layout.runs[0].part(0, 1)), (vec![-6], (6, 6)));
+    let (_, layout) = page("p{margin:0;white-space:pre}", "<p>ab אב  גד cd</p>", 600);
+    assert_eq!(seen(&layout), ["ab דג  בא cd"]);
+}
+
+#[test]
+fn edges_of_inline_elements_stay_with_their_text() {
+    let style = "b{padding:0 12px 0 6px;background:#0000ff}";
+    let boxes = |body: &str| {
+        let (_, layout) = page(style, body, 600);
+        let mut boxes: Vec<(i32, i32)> = layout.items.iter().filter_map(|item| match item {
+            PaintItem::Rect { x, width, color: 0x0000ff, .. } => Some((*x, *width)),
+            _ => None,
+        }).collect();
+        boxes.sort();
+        (boxes, seen(&layout))
+    };
+    assert_eq!(boxes("ab<b>cd</b>ef"), (vec![(12, 30)], vec!["ab cd  ef".into()]));
+    // The element begins on its right side: 12 pixels there, 6 on the left.
+    assert_eq!(boxes("<p dir=rtl style='text-align:left'>אב<b>גד</b>הו</p>"), (vec![(12, 30)], vec!["וה דג  בא".into()]));
+    // Text of both directions divides the element. Its two edges stay outside.
+    assert_eq!(boxes("ab <b>cd אב</b> גד"), (vec![(18, 18), (60, 24)], vec!["ab  cd דג בא".into()]));
+}

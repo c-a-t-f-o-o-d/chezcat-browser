@@ -45,6 +45,9 @@ mod mathml;
 pub(crate) use mathml::{attribute_length as math_attribute_length, MathStyle};
 #[path="css_text_values.rs"]
 mod text_values;
+#[path = "css_text_direction.rs"]
+mod text_direction;
+pub(crate) use text_direction::DirectionScope;
 #[path="css_shorthand_names.rs"]
 mod shorthand_names;
 #[path="css_text_indent.rs"]
@@ -656,6 +659,10 @@ pub struct Style {
     pub(crate) math: MathStyle,
     pub align: Align,
     pub legacy_align: Option<Align>,
+    /// Alignment to the start (false) or the end (true) of a line. `align`
+    /// has its side for the direction of this element.
+    pub(crate) align_end: Option<bool>,
+    pub(crate) direction_scope: DirectionScope,
     pub line_height: LineHeight,
     // Availability of inherited computed lengths, before their font provenance is lost.
     pub line_height_known: bool,
@@ -751,6 +758,8 @@ impl Default for Style {
             math: MathStyle::default(),
             align: Align::Left,
             legacy_align: None,
+            align_end: Some(false),
+            direction_scope: DirectionScope::Normal,
             line_height: LineHeight::Normal,
             line_height_known: true,
             white_space: WhiteSpace::Normal,
@@ -825,6 +834,8 @@ impl Style {
             math: parent.math,
             align: parent.align,
             legacy_align: parent.legacy_align,
+            align_end: parent.align_end,
+            direction_scope: DirectionScope::Normal,
             line_height: parent.line_height,
             line_height_known: parent.line_height_known,
             white_space: parent.white_space,
@@ -1467,9 +1478,11 @@ fn compute_cascade(
             style.display = Display::None;
         }
         style.skip_contents = hidden_until_found;
-        if tag == "th" && parent.align == Align::Left {
+        if tag == "th" && (parent.align == Align::Left || parent.align_end == Some(false)) {
             style.align = Align::Center;
+            style.align_end = None;
         }
+        if node.namespace == crate::html::Namespace::Html { style.direction_scope = text_direction::scope(doc, index, tag); }
         // Legacy HTML presentation is a zero-specificity author hint. Apply it
         // before stylesheets and inline declarations so ordinary CSS wins.
         if tag == "font" {
@@ -1504,14 +1517,17 @@ fn compute_cascade(
                 Some("left") => {
                     style.align = Align::Left;
                     style.legacy_align = Some(Align::Left);
+                    style.align_end = None;
                 }
                 Some("center") => {
                     style.align = Align::Center;
                     style.legacy_align = Some(Align::Center);
+                    style.align_end = None;
                 }
                 Some("right") => {
                     style.align = Align::Right;
                     style.legacy_align = Some(Align::Right);
+                    style.align_end = None;
                 }
                 _ => {}
             }
@@ -1699,11 +1715,7 @@ fn compute_cascade(
         // Map logical spacing against the winning direction, even if it is
         // declared after a physical or logical edge in the same rule.
         if node.namespace == crate::html::Namespace::Html {
-            if let Some(dir) = doc.attr(index, "dir") {
-                if dir.eq_ignore_ascii_case("rtl") || dir.eq_ignore_ascii_case("ltr") {
-                    style.spacing_rtl = dir.eq_ignore_ascii_case("rtl");
-                }
-            }
+            if let Some(rtl) = text_direction::attribute(doc, index, tag) { style.spacing_rtl = rtl; }
         }
         if has_direction {
             if let Some(meter) = meter.as_deref_mut() {
@@ -2199,6 +2211,7 @@ fn compute_cascade(
                 style.before_block_padding_top=padding_top.flatten();
             }
         }
+        if let Some(end) = style.align_end { style.align = if end == style.spacing_rtl { Align::Left } else { Align::Right }; }
         computed[index] = std::sync::Arc::new(style);
         if let Some(inputs) = inputs.filter(|_| complete) { shared.offer(inputs, &matched, index); }
     }
@@ -2312,6 +2325,7 @@ fn user_agent(style: &mut Style, tag: &str, link: bool) {
         "center" => {
             style.align = Align::Center;
             style.legacy_align = Some(Align::Center);
+            style.align_end = None;
         }
         "table" => style.display = Display::Table,
         "caption" => {style.display=Display::Block;style.display_alias=Some("table-caption");},
@@ -4993,7 +5007,7 @@ fn apply(style: &mut Style, parent: &Style, declaration: &Declaration, has_eleme
                 style.underline = underline || parent.underline;
             },
         }
-        "text-align" | "white-space" | "white-space-collapse" | "text-wrap-mode" | "tab-size" => {
+        "text-align" | "unicode-bidi" | "white-space" | "white-space-collapse" | "text-wrap-mode" | "tab-size" => {
             text_values::literal(style, has_element_parent.then_some(parent), &declaration.name, &value);
         }
         "line-height" => {

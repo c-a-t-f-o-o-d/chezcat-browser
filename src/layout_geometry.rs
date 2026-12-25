@@ -163,7 +163,7 @@ impl Engine<'_> {
 
     /// The border boxes of an inline element: one for each line that it
     /// reaches, and those of the blocks that interrupt it.
-    fn inline_fragments(&self, span: Span, [top, right, bottom, left]: [i32; 4]) -> Vec<[i32; 4]> {
+    fn inline_fragments(&self, span: Span, [top, right, bottom, left]: [i32; 4], rtl: bool) -> Vec<[i32; 4]> {
         // What an inline block or a formula holds stands before its own atom.
         let mut line_atoms = Vec::new();
         let mut covered = Vec::new();
@@ -194,8 +194,10 @@ impl Engine<'_> {
         let mut fragments = Vec::new();
         let mut blocks = blocks.into_iter().peekable();
         let mut line = None;
+        // The fragments of the first and of the last line.
         let (mut first, mut last) = (None, None);
-        for index in line_atoms {
+        let mut reordered: Vec<&Atom> = Vec::new();
+        for (at, &index) in line_atoms.iter().enumerate() {
             while let Some((_, bounds)) = blocks.next_if(|(within, _)| within.end.atoms <= index) {
                 fragments.push(bounds);
                 line = None;
@@ -203,19 +205,31 @@ impl Engine<'_> {
             if blocks.peek().is_some_and(|(within, _)| within.start.atoms <= index) { continue; }
             let atom = &self.atoms[index];
             let bounds = [atom.x, atom.y - top, atom.width, top + atom.height + bottom];
-            if line == Some(atom.line) {
+            if atom.order.place.is_some() {
+                // The parts on this line follow with its last box.
+                reordered.push(atom);
+                let more = line_atoms.get(at + 1).is_some_and(|&next| self.atoms[next].line == atom.line && blocks.peek().is_none_or(|(within, _)| within.start.atoms > next));
+                if more { continue; }
+                let start = fragments.len();
+                fragments.extend(bidi_order::neighbors(reordered.drain(..)).iter().filter_map(|group| united(&group.iter()
+                    .map(|atom| [atom.x, atom.y - top, atom.width, top + atom.height + bottom]).collect::<Vec<_>>())));
+                first.get_or_insert([start, fragments.len() - 1]);
+                last = Some([start, fragments.len() - 1]);
+                line = None;
+            } else if line == Some(atom.line) {
                 let fragment = fragments.last_mut().expect("the line has a fragment");
                 *fragment = united(&[*fragment, bounds]).unwrap_or(*fragment);
             } else {
                 line = Some(atom.line);
-                first.get_or_insert(fragments.len());
-                last = Some(fragments.len());
+                first.get_or_insert([fragments.len(); 2]);
+                last = Some([fragments.len(); 2]);
                 fragments.push(bounds);
             }
         }
         fragments.extend(blocks.map(|(_, bounds)| bounds));
-        if let Some(first) = first { fragments[first][0] -= left; fragments[first][2] += left; }
-        if let Some(last) = last { fragments[last][2] += right; }
+        let [left_side, right_side] = if rtl { [last, first] } else { [first, last] };
+        if let Some([part, _]) = left_side { fragments[part][0] -= left; fragments[part][2] += left; }
+        if let Some([_, part]) = right_side { fragments[part][2] += right; }
         fragments
     }
 
@@ -332,7 +346,7 @@ impl Engine<'_> {
             if let Some(meter) = budget.as_deref_mut() {
                 meter.work(span.end.atoms - span.start.atoms + span.end.boxes - span.start.boxes)?;
             }
-            let fragments = self.inline_fragments(span, edges);
+            let fragments = self.inline_fragments(span, edges, self.styles[node].spacing_rtl);
             let Some([x, y, width, height]) = united(&fragments) else { continue };
             rects.insert(node, BorderRect { x, y, width, height, fixed: self.layout.fixed_hits[span.start.atoms] });
             if fragments.len() > 1 {

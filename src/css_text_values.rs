@@ -3,7 +3,7 @@ use super::*;
 use custom_properties::{Budget, Variables};
 
 pub(super) fn property(name: &str) -> bool {
-    matches!(name, "text-align" | "white-space" | "white-space-collapse" | "text-wrap-mode" | "tab-size")
+    matches!(name, "text-align" | "unicode-bidi" | "white-space" | "white-space-collapse" | "text-wrap-mode" | "tab-size")
 }
 
 fn alignment(value: &str) -> Option<Align> {
@@ -123,6 +123,7 @@ pub(super) fn valid(name: &str, source: &str) -> bool {
     if matches!(value.as_str(), "inherit" | "initial" | "unset") { return true; }
     match name {
         "text-align" => alignment(&value).is_some(),
+        "unicode-bidi" => DirectionScope::named(&value).is_some(),
         "white-space" => whitespace(&value).is_some(),
         "white-space-collapse" => collapse(WhiteSpace::Normal, &value).is_some(),
         "text-wrap-mode" => wrap(WhiteSpace::Normal, &value).is_some(),
@@ -136,7 +137,9 @@ fn reset(style: &mut Style, parent: Option<&Style>, name: &str) {
         "text-align" => {
             style.align = parent.map_or(Align::Left, |parent| parent.align);
             style.legacy_align = parent.and_then(|parent| parent.legacy_align);
+            style.align_end = parent.map_or(Some(false), |parent| parent.align_end);
         }
+        "unicode-bidi" => style.direction_scope = DirectionScope::Normal,
         "white-space" => style.white_space = parent.map_or(WhiteSpace::Normal, |parent| parent.white_space),
         "white-space-collapse" => {
             let inherited = parent.map_or("collapse", |parent| collapse_name(parent.white_space));
@@ -152,6 +155,10 @@ fn reset(style: &mut Style, parent: Option<&Style>, name: &str) {
 }
 
 pub(super) fn literal(style: &mut Style, parent: Option<&Style>, name: &str, value: &str) -> bool {
+    if name == "unicode-bidi" && value == "inherit" {
+        style.direction_scope = parent.map_or(DirectionScope::Normal, |parent| parent.direction_scope);
+        return true;
+    }
     if matches!(value, "inherit" | "initial" | "unset") {
         reset(style, if value == "initial" { None } else { parent }, name);
         return true;
@@ -160,6 +167,11 @@ pub(super) fn literal(style: &mut Style, parent: Option<&Style>, name: &str, val
         "text-align" => alignment(value).is_some_and(|align| {
             style.align = align;
             style.legacy_align = None;
+            style.align_end = match value { "start" => Some(false), "end" => Some(true), _ => None };
+            true
+        }),
+        "unicode-bidi" => DirectionScope::named(value).is_some_and(|scope| {
+            style.direction_scope = scope;
             true
         }),
         "tab-size" => tab_size(value).is_some_and(|size| { style.tab_size = size; style.tab_size_known=true; true }),

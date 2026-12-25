@@ -370,10 +370,11 @@ impl DocumentPainter<'_> {
                         .take_while(|(_, found)| found.start.run <= index)
                     {
                         if let Some((a, b)) = found.slice(index, length) {
+                            let (x, width) = run.part(a, b);
                             canvas.fill_rect(
-                                run.x + run.character_x(a),
+                                x,
                                 y - 1,
-                                run.character_x(b) - run.character_x(a),
+                                width,
                                 h,
                                 if i == self.match_index {
                                     0xffb95c
@@ -384,10 +385,11 @@ impl DocumentPainter<'_> {
                         }
                     }
                     if let Some((a, b)) = self.selection.and_then(|s| s.slice(index, length)) {
+                        let (x, width) = run.part(a, b);
                         canvas.fill_rect(
-                            run.x + run.character_x(a),
+                            x,
                             y - 1,
-                            run.character_x(b) - run.character_x(a),
+                            width,
                             h,
                             0xb4d8fa,
                         );

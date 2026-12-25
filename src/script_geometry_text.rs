@@ -27,12 +27,12 @@ struct Piece {
 
 /// What one character of the document takes on a line.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Spot { units: [usize; 2], left: f64, right: f64, top: f64, bottom: f64, fixed: bool }
+struct Spot { units: [usize; 2], left: f64, right: f64, top: f64, bottom: f64, fixed: bool, rtl: bool }
 
 impl TextPlaces {
     pub(super) fn of(layout: &Layout) -> Self {
         let mut nodes: HashMap<usize, Vec<Piece>> = HashMap::new();
-        let mut previous: Option<(usize, f64, f64)> = None;
+        let mut previous: Option<(usize, [f64; 2], f64)> = None;
         for (index, run) in layout.runs.iter().enumerate() {
             let fixed = layout.run_is_fixed(index);
             // The scene on screen is moved by the horizontal scroll offset.
@@ -43,11 +43,14 @@ impl TextPlaces {
                 characters: run.text.chars().collect(), edges: Vec::new(), space: [0.; 2],
             };
             piece.edges = (0..=piece.characters.len()).map(|at| run.character_x(at)).collect();
-            if let Some((node, end, _)) = previous.filter(|&(_, end, line)| run.separator_before == " " && line == baseline && x > end) {
-                piece.space[0] = x - end;
-                if let Some(last) = nodes.get_mut(&node).and_then(|pieces| pieces.last_mut()) { last.space[1] = x - end; }
+            let right = x + f64::from(run.width());
+            // The space between them, whichever of the two is on the left.
+            let gap = |[from, to]: [f64; 2]| if x > to { x - to } else { from - right };
+            if let Some((node, sides, _)) = previous.filter(|&(_, sides, line)| run.separator_before == " " && line == baseline && gap(sides) > 0.) {
+                piece.space[0] = gap(sides);
+                if let Some(last) = nodes.get_mut(&node).and_then(|pieces| pieces.last_mut()) { last.space[1] = gap(sides); }
             }
-            previous = Some((run.node, x + f64::from(run.width()), baseline));
+            previous = Some((run.node, [x, right], baseline));
             nodes.entry(run.node).or_default().push(piece);
         }
         Self { nodes, known: None }
@@ -79,15 +82,19 @@ fn painted(character: char, rest: &[Painted]) -> Option<usize> {
 }
 
 #[derive(Clone, Copy)]
-struct Painted { character: char, piece: usize, left: f64, right: f64 }
+struct Painted { character: char, piece: usize, left: f64, right: f64, rtl: bool }
 
 fn spots(text: &str, pieces: &[Piece]) -> Vec<Spot> {
     let painted_text: Vec<_> = pieces.iter().enumerate().flat_map(|(piece, part)| part.characters.iter().enumerate()
-        .map(move |(at, &character)| Painted { character, piece, left: part.x + f64::from(part.edges[at]), right: part.x + f64::from(part.edges[at + 1]) }))
+        .map(move |(at, &character)| {
+            let (from, to) = (part.x + f64::from(part.edges[at]), part.x + f64::from(part.edges[at + 1]));
+            let rtl = part.edges.first() > part.edges.last();
+            Painted { character, piece, left: from.min(to), right: from.max(to), rtl }
+        }))
         .collect();
-    let spot = |units, piece: usize, left, right| {
+    let spot = |units, piece: usize, left, right, rtl| {
         let part = &pieces[piece];
-        Spot { units, left, right, top: part.y, bottom: part.y + part.height, fixed: part.fixed }
+        Spot { units, left, right, top: part.y, bottom: part.y + part.height, fixed: part.fixed, rtl }
     };
     let mut spots = Vec::new();
     let mut spaces: Vec<[usize; 2]> = Vec::new();
@@ -95,16 +102,25 @@ fn spots(text: &str, pieces: &[Piece]) -> Vec<Spot> {
     let mut last: Option<Painted> = None;
     // Spaces that the page collapsed: the first one is the gap that is left.
     let gap = |spots: &mut Vec<Spot>, spaces: &mut Vec<[usize; 2]>, before: Option<Painted>, after: Option<Painted>| {
-        let same_line = |one: Painted, two: Painted| pieces[one.piece].y == pieces[two.piece].y && two.left >= one.right;
+        let same_line = |one: Painted, two: Painted| pieces[one.piece].y == pieces[two.piece].y;
+        // The space goes on in the direction of the text around it.
+        let ends = |one: Painted, width: f64| if one.rtl { (one.piece, one.left - width, one.left, true) } else { (one.piece, one.right, one.right + width, false) };
         let place = match (before, after) {
-            (Some(one), Some(two)) if same_line(one, two) => Some((one.piece, one.right, two.left)),
-            (Some(one), None) => Some((one.piece, one.right, one.right + pieces[one.piece].space[1])),
-            (Some(one), Some(_)) => Some((one.piece, one.right, one.right)),
-            (None, Some(two)) => Some((two.piece, two.left - pieces[two.piece].space[0], two.left)),
+            (Some(one), Some(two)) if same_line(one, two) && two.left >= one.right => Some((one.piece, one.right, two.left, false)),
+            (Some(one), Some(two)) if same_line(one, two) && two.right <= one.left => Some((one.piece, two.right, one.left, true)),
+            (Some(one), None) => Some(ends(one, pieces[one.piece].space[1])),
+            (Some(one), Some(_)) => Some(ends(one, 0.)),
+            (None, Some(two)) => {
+                let width = pieces[two.piece].space[0];
+                Some(if two.rtl { (two.piece, two.right, two.right + width, true) } else { (two.piece, two.left - width, two.left, false) })
+            }
             (None, None) => None,
         };
-        let Some((piece, left, right)) = place else { spaces.clear(); return };
-        for (index, units) in spaces.drain(..).enumerate() { spots.push(spot(units, piece, if index == 0 { left } else { right }, right)); }
+        let Some((piece, left, right, rtl)) = place else { spaces.clear(); return };
+        for (index, units) in spaces.drain(..).enumerate() {
+            let (left, right) = if index == 0 { (left, right) } else if rtl { (left, left) } else { (right, right) };
+            spots.push(spot(units, piece, left, right, rtl));
+        }
     };
     for character in text.chars() {
         let units = [unit, unit + character.len_utf16()];
@@ -118,10 +134,11 @@ fn spots(text: &str, pieces: &[Piece]) -> Vec<Spot> {
             continue;
         };
         let first = rest[skipped];
-        let end = rest[skipped..skipped + count].iter().rev().find(|end| end.piece == first.piece).map_or(first.right, |end| end.right);
+        let end = rest[skipped..skipped + count].iter().rev().find(|end| end.piece == first.piece).copied().unwrap_or(first);
+        let (left, right) = (first.left.min(end.left), first.right.max(end.right));
         gap(&mut spots, &mut spaces, last, Some(first));
-        spots.push(spot(units, first.piece, first.left, end));
-        last = Some(Painted { right: end, ..first });
+        spots.push(spot(units, first.piece, left, right, first.rtl));
+        last = Some(Painted { left, right, ..first });
         next += skipped + count;
     }
     gap(&mut spots, &mut spaces, last, None);
@@ -132,14 +149,17 @@ fn spots(text: &str, pieces: &[Piece]) -> Vec<Spot> {
 /// An empty part has one without width.
 fn parts(spots: &[Spot], [from, to]: [usize; 2]) -> Vec<Spot> {
     if from == to {
-        let next = spots.iter().find(|spot| spot.units[1] > from).map(|spot| Spot { right: spot.left, ..*spot });
-        return next.or_else(|| spots.last().map(|spot| Spot { left: spot.right, ..*spot })).into_iter().collect();
+        let at = |spot: &Spot, x| Spot { left: x, right: x, ..*spot };
+        let next = spots.iter().find(|spot| spot.units[1] > from).map(|spot| at(spot, if spot.rtl { spot.right } else { spot.left }));
+        return next.or_else(|| spots.last().map(|spot| at(spot, if spot.rtl { spot.left } else { spot.right }))).into_iter().collect();
     }
     let mut lines: Vec<Spot> = Vec::new();
     for &spot in spots.iter().filter(|spot| spot.units[1] > from && spot.units[0] < to) {
         match lines.last_mut() {
-            Some(line) if line.top < spot.bottom && spot.top < line.bottom && spot.left >= line.left => {
-                line.right = line.right.max(spot.right);
+            // Parts in another direction can stand anywhere on the line.
+            Some(line) if line.top < spot.bottom && spot.top < line.bottom
+                && if line.rtl || spot.rtl { spot.left <= line.right && spot.right >= line.left } else { spot.left >= line.left } => {
+                (line.left, line.right, line.rtl) = (line.left.min(spot.left), line.right.max(spot.right), line.rtl || spot.rtl);
                 (line.top, line.bottom) = (line.top.min(spot.top), line.bottom.max(spot.bottom));
             }
             _ => lines.push(spot),
@@ -203,6 +223,29 @@ mod tests {
         assert_eq!(found(text, &pieces, [0, 0]), [[0., 0., 0., 10.]]);
         assert_eq!(found(text, &pieces, [13, 13]), [[10., 10., 10., 20.]]);
         assert!(found("  ", &[], [0, 2]).is_empty());
+    }
+
+    #[test]
+    fn text_from_right_to_left_has_its_places_from_the_other_side() {
+        // Latin, then two words that go on to the left: "ab BA DC".
+        let from_right = |text: &str, x: f64| {
+            let plain = piece(text, x, 0.);
+            Piece { edges: plain.edges.iter().rev().copied().collect(), ..plain }
+        };
+        let pieces = [piece("ab", 0., 0.), from_right("אב", 30.), from_right("גד", 15.)];
+        let text = "ab אב  גד";
+        assert_eq!(found(text, &pieces, [3, 4]), [[35., 0., 40., 10.]]);
+        assert_eq!(found(text, &pieces, [3, 5]), [[30., 0., 40., 10.]]);
+        // The gap has the first space, and the second one no width.
+        assert_eq!(found(text, &pieces, [5, 6]), [[25., 0., 30., 10.]]);
+        assert_eq!(found(text, &pieces, [6, 7]), [[25., 0., 25., 10.]]);
+        assert_eq!(found(text, &pieces, [3, 9]), [[15., 0., 40., 10.]]);
+        // A part over both directions is not one rectangle.
+        assert_eq!(found(text, &pieces, [0, 2]), [[0., 0., 10., 10.]]);
+        assert_eq!(found("abגד", &[piece("ab", 0., 0.), from_right("גד", 15.)], [1, 3]), [[5., 0., 10., 10.], [20., 0., 25., 10.]]);
+        // Carets stand on the side where the character begins.
+        assert_eq!(found(text, &pieces, [3, 3]), [[40., 0., 40., 10.]]);
+        assert_eq!(found(text, &pieces, [9, 9]), [[15., 0., 15., 10.]]);
     }
 
     #[test]

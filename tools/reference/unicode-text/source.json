@@ -1,0 +1,25 @@
+{
+  "unicode_version": "18.0.0",
+  "urls": [
+    "https://www.unicode.org/Public/18.0.0/ucd/",
+    "https://www.unicode.org/Public/18.0.0/ucd/extracted/"
+  ],
+  "files": {
+    "BidiBrackets.txt": {
+      "sha256": "4b3b62e4a14b84ee752808c810c602534921c09a4a1bf78cfbee566d66c125b3",
+      "bytes": 8992
+    },
+    "BidiMirroring.txt": {
+      "sha256": "cd54810ebf52f0e61a730c8b9cb25975de6c85f6d788a559b416afd548923fd6",
+      "bytes": 27294
+    },
+    "DerivedBidiClass.txt": {
+      "sha256": "d9e23222522551348ea1ccfbb4f62efbf98982afb95840f8959c08ed992c5607",
+      "bytes": 176412
+    },
+    "DerivedJoiningType.txt": {
+      "sha256": "e2408ff2c92b175b0f7bf62c989bbb54c7b077528fe31f8d69b96fa09e7d61ed",
+      "bytes": 41024
+    }
+  }
+}
