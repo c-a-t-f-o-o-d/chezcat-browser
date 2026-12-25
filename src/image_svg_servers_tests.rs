@@ -94,6 +94,64 @@ fn svg_servers_empty_and_circular_patterns_paint_nothing() {
     assert!(external.pixels.iter().all(|&p| p == 0));
 }
 
+#[test]
+fn svg_servers_follow_the_transform_property() {
+    const EDGE: &str = "<stop offset='.5' stop-color='red'/><stop offset='.5' stop-color='blue'/>";
+    const USER: &str = "gradientUnits='userSpaceOnUse' x1='0' x2='20'";
+    // The first pixel after the red part.
+    for (servers, end) in [
+        (format!("<linearGradient id='g' {USER}>{EDGE}</linearGradient>"), 10),
+        (format!("<linearGradient id='g' {USER} style='transform:translateX(10px)'>{EDGE}</linearGradient>"), 20),
+        // A percentage is a part of the viewport or of the box of the shape.
+        (format!("<linearGradient id='g' {USER} style='transform:translate(25%)'>{EDGE}</linearGradient>"), 20),
+        (format!("<linearGradient id='g' style='transform:translate(25%)'>{EDGE}</linearGradient>"), 30),
+        (format!("<linearGradient id='g' {USER} style='transform:scale(.5);transform-origin:100% 0'>{EDGE}</linearGradient>"), 25),
+        (format!("<linearGradient id='g' {USER} gradientTransform='scale(.5)' transform-origin='40 0'>{EDGE}</linearGradient>"), 25),
+        // The property has more weight than the attribute.
+        (format!("<linearGradient id='g' {USER} gradientTransform='translate(5)' style='transform:translate(15px)'>{EDGE}</linearGradient>"), 25),
+        (format!("<style>linearGradient{{transform:none}}</style><linearGradient id='g' {USER} gradientTransform='translate(5)'>{EDGE}</linearGradient>"), 10),
+        // The nearest template with one of both decides.
+        (format!("<linearGradient id='g' href='#h'/><linearGradient id='h' {USER} style='transform:translate(15px)'>{EDGE}</linearGradient>"), 25),
+        (format!("<linearGradient id='g' href='#h' gradientTransform='translate(5)'/><linearGradient id='h' {USER} style='transform:translate(15px)'>{EDGE}</linearGradient>"), 15),
+        (format!("<linearGradient id='g' href='#h' style='transform:none'/><linearGradient id='h' {USER} gradientTransform='translate(15)'>{EDGE}</linearGradient>"), 10),
+    ] {
+        let image = image(&format!("{servers}<rect width='40' height='20' fill='url(#g)'/>"));
+        assert_eq!(row(&image, 10), [(0, end)], "{servers}");
+    }
+    let stripe = "<rect width='5' height='20' fill='red'/>";
+    for (attrs, expected) in [
+        ("patternUnits='userSpaceOnUse' width='10' height='20'", vec![(0, 5), (10, 15), (20, 25), (30, 35)]),
+        ("patternUnits='userSpaceOnUse' width='10' height='20' style='transform:scale(2)'", vec![(0, 10), (20, 30)]),
+        ("patternUnits='userSpaceOnUse' width='10' height='20' style='transform:translate(5%)'", vec![(2, 7), (12, 17), (22, 27), (32, 37)]),
+        ("width='.25' height='1' style='transform:translate(5%)'", vec![(2, 7), (12, 17), (22, 27), (32, 37)]),
+        ("patternUnits='userSpaceOnUse' width='10' height='20' patternTransform='scale(3)' style='transform:translate(5px)'", vec![(5, 10), (15, 20), (25, 30), (35, 40)]),
+    ] {
+        let image = image(&format!("<pattern id='p' {attrs}>{stripe}</pattern><rect width='40' height='20' fill='url(#p)'/>"));
+        assert_eq!(row(&image, 10), expected, "{attrs}");
+    }
+}
+
+/// References that lead back to themselves end, and the rest is drawn.
+#[test]
+fn svg_servers_cycles_of_every_kind_end() {
+    let rect = "<rect width='20' height='20'";
+    for (body, expected) in [
+        // Templates.
+        (format!("<linearGradient id='a' href='#a'><stop stop-color='red'/></linearGradient>{rect} fill='url(#a)'/>"), RED),
+        (format!("<linearGradient id='a' href='#b'/><radialGradient id='b' href='#a'><stop stop-color='red'/></radialGradient>{rect} fill='url(#a)'/>"), RED),
+        (format!("<linearGradient id='a' href='#b'/><linearGradient id='b' href='#a'/>{rect} fill='url(#a) red'/>"), 0),
+        (format!("<pattern id='a' href='#b' width='1' height='1'/><pattern id='b' href='#a'><rect width='20' height='20' fill='red'/></pattern>{rect} fill='url(#a)'/>"), RED),
+        // Content that uses its own definition.
+        (format!("<pattern id='a' width='1' height='1'><rect width='20' height='20' fill='red'/>{rect} fill='url(#b)'/></pattern><pattern id='b' width='1' height='1'>{rect} fill='url(#a)'/></pattern>{rect} fill='url(#a)'/>"), RED),
+        ("<marker id='a' markerUnits='userSpaceOnUse' markerWidth='20' markerHeight='20'><path d='M0 0H20V20H0Z' fill='red' marker-start='url(#a)'/></marker><path d='M0 0h1' marker-start='url(#a)'/>".into(), RED),
+        (format!("<clipPath id='a' clip-path='url(#b)'>{rect}/></clipPath><clipPath id='b' clip-path='url(#a)'>{rect}/></clipPath>{rect} fill='red' clip-path='url(#a)'/>"), RED),
+        (format!("<mask id='a'>{rect} fill='#fff' mask='url(#b)'/></mask><mask id='b'>{rect} fill='#fff' mask='url(#a)'/></mask>{rect} fill='red' mask='url(#a)'/>"), 0),
+        (format!("<g id='a'>{rect} fill='red'/><use href='#b'/></g><g id='b'><use href='#a'/></g>"), RED),
+    ] {
+        assert_eq!(pixel(&image(&body), 10, 10), expected, "{body}");
+    }
+}
+
 const BOX: &str = "<marker id='m' markerUnits='userSpaceOnUse' markerWidth='8' markerHeight='8' refX='4' refY='4' orient='auto'><rect width='8' height='8' fill='red'/></marker>";
 /// Paints only the half in front of the vertex.
 const FRONT: &str = "<marker id='m' markerUnits='userSpaceOnUse' markerWidth='8' markerHeight='8' refX='4' refY='4' orient='auto-start-reverse'><rect x='4' width='4' height='8' fill='red'/></marker>";

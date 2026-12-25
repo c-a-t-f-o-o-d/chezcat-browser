@@ -2489,6 +2489,7 @@ impl Renderer<'_> {
     fn gradient(&mut self, host: usize, matrix: Matrix, bounds: Bounds) -> ImageResult<Option<Option<Brush>>> {
         let mut attrs = Attributes::new();
         let mut stops = None;
+        let mut placed = None;
         let mut visited = std::collections::HashSet::new();
         // Attributes and stops come from the first template that has them. A
         // reference that is missing, circular or of another kind ends the chain.
@@ -2508,6 +2509,9 @@ impl Renderer<'_> {
                     stops = Some(children);
                 }
             }
+            if placed.is_none() && self.has_transform(index, "gradientTransform") {
+                placed = Some(index);
+            }
             next = self.template(index);
         }
         let radial = self.nodes[host].name == "radialGradient";
@@ -2522,13 +2526,13 @@ impl Renderer<'_> {
         } else {
             Matrix::ID
         };
+        let viewport = if object_units { (1., 1.) } else { self.viewport };
         let gradient_matrix = matrix
             .multiply(unit_matrix)?
-            .multiply(transform(merged.attr("gradientTransform"))?)?;
+            .multiply(self.server_transform(placed, "gradientTransform", viewport)?)?;
         let Some(inverse) = gradient_matrix.inverse() else {
             return Ok(Some(None));
         };
-        let viewport = if object_units { (1., 1.) } else { self.viewport };
         let diagonal = viewport.0.hypot(viewport.1) / 2f64.sqrt();
         let units = self.styles[host].units();
         let x = |key, share: f64| number_attr(&merged, key, viewport.0 * share, viewport.0, units);
