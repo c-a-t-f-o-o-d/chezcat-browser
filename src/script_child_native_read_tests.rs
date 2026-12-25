@@ -83,7 +83,7 @@ var own=w.Function('return window===self&&document.body.nodeType===1&&location.h
     // origin divergence; only the existing named native reads are supported.
     for changed_origin in [false,true] {
         if changed_origin {diverge(&mut page);}
-        let refusal=if changed_origin {"requires a verified same-origin web context"}
+        let refusal=if changed_origin {"requires a verified same-origin context"}
             else {"foreign Window operation is not implemented"};
         for source in ["read.call(w);","write.call(w,19);","invoke.call(w);"] {
             page.clear_console();

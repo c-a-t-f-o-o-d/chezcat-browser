@@ -73,9 +73,11 @@ impl Url {
             None => self.hostname.clone(),
         }
     }
-    fn origin(&self) -> String {
-        if self.opaque() { return "null".into(); }
-        format!("{}//{}", self.protocol(), self.host())
+    fn origin(&self) -> crate::url::Origin {
+        if self.opaque() { return crate::url::Origin::opaque(); }
+        // An IPv6 host is kept with its brackets here.
+        let host = self.hostname.strip_prefix('[').and_then(|host| host.strip_suffix(']')).unwrap_or(&self.hostname);
+        crate::url::Origin::tuple(self.scheme == Scheme::Https, host, self.port.unwrap_or(self.default_port()))
     }
     fn serialized_len(&self) -> usize {
         self.protocol().len()
@@ -141,7 +143,7 @@ impl Url {
     fn project(&self, name: &str) -> Option<String> {
         Some(match name {
             "href" => self.href(),
-            "origin" => self.origin(),
+            "origin" => self.origin().to_string(),
             "protocol" => self.protocol().into(),
             "username" => self.username.clone(),
             "password" => self.password.clone(),
@@ -1072,11 +1074,18 @@ impl Runtime {
         &mut self,
         raw: &str,
         base: &str,
-        referrer_origin: Option<&str>,
+        referrer_origin: Option<&crate::url::Origin>,
     ) -> Result<String, Fault> {
-        let parsed = self.parse_settings_url(raw, base)?;
+        // A referrer may name any address. One without a tuple origin is never
+        // of the same origin as the page.
+        let opaque = referrer_origin.is_some()
+            && scheme(&clean(raw, true)).is_some_and(|(name, _)| Scheme::opaque(name).is_some());
+        let parsed = if opaque {
+            self.work(raw.len())?;
+            parse_value_url(raw, None).map_err(ParseError::fault)?
+        } else { self.parse_settings_url(raw, base)? };
         if let Some(origin) = referrer_origin {
-            if parsed.origin() != origin {
+            if parsed.origin() != *origin {
                 return Ok("about:client".into());
             }
         } else if !parsed.username.is_empty() || !parsed.password.is_empty() {
@@ -1948,7 +1957,7 @@ mod projection_tests {
         assert_eq!(runtime.request_value_url(&data, "https://example.test/").unwrap(), data);
         let value = super::parse_value_url(&data, None).unwrap();
         assert_eq!(value.href(), data);
-        assert_eq!(value.origin(), "null");
+        assert_eq!(value.origin().to_string(), "null");
         assert!(matches!(super::parse_value_url(&format!("https://example.test/{}", "a".repeat(MAX_URL_BYTES)), None),
             Err(super::ParseError::Limit("URL length limit reached (16 KiB)."))));
         assert!(matches!(super::parse_value_url(&format!("about:{}", "a".repeat(MAX_URL_BYTES)), None),

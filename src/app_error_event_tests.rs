@@ -135,6 +135,63 @@ queueMicrotask(function(){trace='initial;';});
     assert_window_event_report(body, "Main Window messages delivered");
 }
 
+/// A page file that is opened like any other page.
+fn open_page_file(name: &str, body: &str) -> App {
+    let path = std::env::temp_dir().join(format!("chezcat-local-page-{name}-{}.html", std::process::id()));
+    std::fs::write(&path, body).unwrap();
+    let mut app = App::new();
+    app.set_javascript_enabled(true);
+    app.open(&path);
+    let _ = std::fs::remove_file(&path);
+    assert!(!app.failed, "{}", app.status);
+    app
+}
+
+#[test]
+fn local_pages_share_an_opaque_origin_with_their_blank_frames_only() {
+    let mut app = open_page_file("messages", r#"<!doctype html><html><body><script>
+var frame=document.createElement('iframe'),trace='';frame.hidden=true;
+document.body.appendChild(frame);
+var child=frame.contentWindow;
+if(window.origin!=='null'||location.origin!=='null'||child.origin!=='null'||child.location.origin!=='null')
+    throw 'origin '+[window.origin,location.origin,child.origin,child.location.origin];
+if(child.location.ancestorOrigins.length!==1||child.location.ancestorOrigins[0]!=='null'||
+   !child.location.ancestorOrigins.contains('null'))throw 'ancestor origins';
+if(frame.contentDocument===null||frame.contentDocument!==child.document||
+   child.Function('return parent.document;')()!==document)throw 'access between parent and child';
+if(new Request('data:text/plain,a',{referrer:'data:text/plain,b'}).referrer!=='about:client')
+    throw 'a data address has an origin of its own';
+var own=new BroadcastChannel('local'),inner=new child.BroadcastChannel('local');
+own.onmessage=function(e){
+    if(e.data!=='from child'||e.origin!=='null'||e.source!==null)throw 'channel of the parent';
+    trace+='channel;';
+    child.postMessage('dropped','https://example.test/');
+    child.postMessage('one','/');
+    child.postMessage('two','*');
+};
+child.addEventListener('message',function(e){
+    if(e.origin!=='null'||e.source!==window||!e.isTrusted)throw 'message of the parent';
+    trace+=e.data+';';
+    if(e.data==='two')child.Function('parent.postMessage("reply","/");')();
+});
+window.onmessage=function(e){
+    if(e.data!=='reply'||e.origin!=='null'||e.source!==child||trace!=='channel;one;two;')throw 'reply '+trace;
+    document.title='Local page heard its frame';
+};
+// The address changes and the origin does not.
+history.pushState(null,'','#part');if(location.hash!=='#part')throw 'address';
+inner.postMessage('from child');
+</script></body></html>"#);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while app.document.title != "Local page heard its frame" && std::time::Instant::now() < deadline {
+        app.poll_script_timer();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    let scripting = app.scripting.as_ref().unwrap();
+    assert_eq!(scripting.error_count(), 0, "{}", scripting.report());
+    assert_eq!(app.document.title, "Local page heard its frame");
+}
+
 #[test]
 fn blank_window_post_message_uses_destination_realm_and_retires_detached_tasks() {
     let body = r#"<!doctype html><html><body><script>

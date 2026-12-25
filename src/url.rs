@@ -9,6 +9,10 @@
 
 use std::net::{Ipv4Addr, Ipv6Addr};
 
+#[path = "origin.rs"]
+mod origin;
+pub(crate) use origin::Origin;
+
 pub(crate) const MAX_URL_BYTES: usize = 16 * 1024;
 const HEX: &[u8; 16] = b"0123456789ABCDEF";
 
@@ -128,10 +132,17 @@ impl HttpUrl {
         }
     }
 
+    fn parts(&self) -> origin::Parts<'_> {
+        origin::Parts { secure: self.secure, host: &self.host, port: self.port }
+    }
+
+    /// The origin of a document from this address.
+    pub(crate) fn origin(&self) -> Origin {
+        Origin::tuple(self.secure, &self.host, self.port)
+    }
+
     pub fn same_origin(&self, other: &Self) -> bool {
-        self.secure == other.secure
-            && self.port == other.port
-            && self.host.eq_ignore_ascii_case(&other.host)
+        self.parts().same(other.parts())
     }
 }
 

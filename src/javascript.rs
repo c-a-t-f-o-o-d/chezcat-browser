@@ -1360,7 +1360,8 @@ pub trait Host {
     fn validate_fetch_request_owner(&self, _owner: u32) -> Result<(), String> {
         Err("Fetch Request settings are unavailable in this host.".into())
     }
-    fn fetch_request_environment(&mut self, _owner: u32) -> Result<(String, String), String> {
+    /// The base address and the origin of the settings that own a request.
+    fn fetch_request_environment(&mut self, _owner: u32) -> Result<(String, crate::url::Origin), String> {
         Err("Fetch Request URL settings are unavailable in this host.".into())
     }
     fn explicit_fetch_referrer_document(&self, _owner: u32) -> Option<u64> {

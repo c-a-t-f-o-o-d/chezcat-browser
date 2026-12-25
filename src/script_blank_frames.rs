@@ -24,8 +24,7 @@ pub(super) struct BlankFrame {
     broadcast_connected: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     last_activation: Option<Instant>,
     document: Document,
-    origin: crate::navigation::Location,
-    serialized_origin: String,
+    origin: crate::url::Origin,
     base: crate::navigation::Location,
     policy: crate::csp::PolicySet,
     scripts_allowed: bool,
@@ -37,9 +36,8 @@ impl State {
     // initial blank Window starts inactive, and detached/foreign frames receive
     // no notification. Child painting/input/navigation remain unsupported.
     pub(super) fn notify_blank_frame_activation(&mut self, now: Instant) {
-        let Some(origin) = self.location.as_ref().and_then(|view| view.source.url.as_ref()) else {return;};
         for frame in &mut self.blank_frames {
-            if frame.connected && frame.origin.url.as_ref().is_some_and(|url| origin.same_origin(url)) {
+            if frame.connected && self.origin.as_ref() == Some(&frame.origin) {
                 frame.last_activation = Some(now);
             }
         }
@@ -192,10 +190,10 @@ impl Bridge<'_> {
         } else {"Node"})
     }
     pub(super) fn frame_location_owner(&self,handle:u32)->Option<u32>{let(index,offset)=frame_handle(handle)?;(offset==2&&self.state.blank_frames.get(index).is_some()).then(||window(index))}
-    pub(super) fn frame_ancestor_origin(&self, handle: u32) -> Option<&str> {
+    pub(super) fn frame_ancestor_origin(&self, handle: u32) -> Option<String> {
         let (index, offset) = frame_handle(handle)?;
         (offset == 8 && self.state.blank_frames.get(index).is_some())
-            .then(|| self.state.location.as_ref().map(|view| view.origin.as_str()))
+            .then(|| self.state.origin.as_ref().map(ToString::to_string))
             .flatten()
     }
     pub(super) fn frame_instance_window(&self, handle:u32) -> Option<u32> {
@@ -297,10 +295,11 @@ impl Bridge<'_> {
         })
     }
 
-    pub(super) fn blank_window_message_origin(&self, handle: u32) -> Option<(&crate::url::HttpUrl, &str)> {
-        let (index, offset) = frame_handle(handle)?;
-        let frame = self.state.blank_frames.get(index).filter(|frame| offset == 0 && frame.connected)?;
-        Some((frame.origin.url.as_ref()?, &frame.serialized_origin))
+    /// The origin of the document that a window shows or showed last.
+    pub(super) fn window_origin(&self, window: u32) -> Option<&crate::url::Origin> {
+        if window == WINDOW { return self.state.origin.as_ref(); }
+        frame_handle(window).filter(|&(_, offset)| offset == 0)
+            .and_then(|(index, _)| self.state.blank_frames.get(index)).map(|frame| &frame.origin)
     }
 
     pub(super) fn child_broadcast_connection(&mut self, handle: u32)
@@ -334,15 +333,9 @@ impl Bridge<'_> {
     }
 
     pub(super) fn frame_window_access(&self, caller: Option<u32>, target: u32) -> Result<(), String> {
-        let origin = |handle| {
-            if handle == WINDOW { self.state.location.as_ref().map(|view| &view.source) }
-            else { frame_handle(handle).filter(|(_, offset)| *offset == 0)
-                .and_then(|(index, _)| self.state.blank_frames.get(index)).map(|frame| &frame.origin) }
-        };
-        let caller = caller.and_then(origin).and_then(|location| location.url.as_ref());
-        let target = origin(target).and_then(|location| location.url.as_ref());
-        if matches!((caller, target), (Some(a), Some(b)) if a.same_origin(b)) { Ok(()) }
-        else { Err("Foreign Window access requires a verified same-origin web context.".into()) }
+        let caller = caller.and_then(|window| self.window_origin(window));
+        if caller.is_some() && caller == self.window_origin(target) { Ok(()) }
+        else { Err("Foreign Window access requires a verified same-origin context.".into()) }
     }
 
     pub(super) fn frame_eval(&self, handle: u32) -> Option<Result<bool, String>> {
@@ -365,7 +358,7 @@ impl Bridge<'_> {
         if tag(self.doc, node) != "iframe" || !matches!(property, "contentWindow" | "contentDocument") { return None; }
         Some(self.state.blank_frames.iter().enumerate().rev()
             .find(|(_, frame)| frame.owner == node && frame.connected)
-            .filter(|(_, frame)| property != "contentDocument" || matches!((self.state.location.as_ref().and_then(|view| view.source.url.as_ref()), frame.origin.url.as_ref()), (Some(a),Some(b)) if a.same_origin(b)))
+            .filter(|(_, frame)| property != "contentDocument" || self.state.origin.as_ref() == Some(&frame.origin))
             .map_or(Value::Null, |(index, _)| Value::Host(window(index) + u32::from(property == "contentDocument"))))
     }
 
@@ -406,11 +399,12 @@ impl Bridge<'_> {
             return Err("Blank frame context limit reached (8 retained contexts).".into());
         }
         self.check_node_limit(owners.len() * 4)?;
-        let origin = self.state.location.as_ref().map(|view| &view.source)
-            .filter(|location| location.url.is_some()).ok_or("Blank frames currently require a committed web origin; local-file contexts remain unavailable.")?;
-        let base = self.state.dynamic.base.as_ref().unwrap_or(origin);
+        let (Some(location), Some(origin)) = (&self.state.location, &self.state.origin) else {
+            return Err("Blank frames require a committed document.".into());
+        };
+        let base = self.state.dynamic.base.as_ref().unwrap_or(&location.source);
         let bytes = owners.len().saturating_mul(self.state.dynamic.policy.clone_work_bytes()
-            .saturating_add(origin.display().len().saturating_add(base.display().len()).saturating_mul(4))
+            .saturating_add(origin.bytes().saturating_add(base.display().len()).saturating_mul(4))
             .saturating_add(std::mem::size_of::<BlankFrame>() + 4 * std::mem::size_of::<Node>() + 64));
         // The initial blank load is dispatched before appendChild returns. A
         // retained native Event is only needed when a listener on its path
@@ -435,17 +429,16 @@ impl Bridge<'_> {
         }
         self.state.work(owners.len() * 4)?;
         self.state.replace_bytes(0, bytes)?;
-        let origin = self.state.location.as_ref().unwrap().source.clone();
-        let base = self.state.dynamic.base.clone().unwrap_or_else(|| origin.clone());
-        let url = origin.url.as_ref().unwrap();
-        let serialized_origin = format!("{}://{}", if url.secure { "https" } else { "http" }, url.host_header());
+        // A blank document has the origin and the base of its creator.
+        let origin = self.state.origin.clone().unwrap();
+        let base = self.state.dynamic.base.clone().unwrap_or_else(|| self.state.location.as_ref().unwrap().source.clone());
         Ok(owners.into_iter().map(|owner| {
             let scripts_allowed = self.doc.attr(owner, "sandbox").is_none_or(|sandbox|
                 sandbox.split_ascii_whitespace().any(|token| token.eq_ignore_ascii_case("allow-scripts")));
             let mut document = crate::html::parse("<html><head></head><body></body></html>");
             document.mode=crate::html::DocumentMode::NoQuirks;
             document.scripting_enabled = self.doc.scripting_enabled && scripts_allowed;
-            BlankFrame { clock_origin:Instant::now(),owner, connected: true, broadcast_connected: None, last_activation: None, document, origin: origin.clone(), serialized_origin: serialized_origin.clone(), base: base.clone(),
+            BlankFrame { clock_origin:Instant::now(),owner, connected: true, broadcast_connected: None, last_activation: None, document, origin: origin.clone(), base: base.clone(),
                 policy: self.state.dynamic.policy.clone(), scripts_allowed, observable_load }
         }).collect())
     }
@@ -624,7 +617,7 @@ impl Bridge<'_> {
                     "frameElement" => if frame.connected { Value::Host(node_handle(frame.owner)) } else { Value::Null },
                     "closed" => Value::Bool(!frame.connected),
                     "length" => Value::Number(0.0),
-                    "origin" => Value::String(frame.serialized_origin.clone()),
+                    "origin" => Value::String(frame.origin.to_string()),
                     _ => return Err(format!("Blank child Window property {property:?} is not implemented.")),
                 },
                 2 => match property {
@@ -642,7 +635,7 @@ impl Bridge<'_> {
                 },
                 8 => match property {
                     "length" => Value::Number(1.0),
-                    "0" => Value::String(self.state.location.as_ref().ok_or("Parent Location is unavailable.")?.origin.clone()),
+                    "0" => Value::String(self.state.origin.as_ref().ok_or("Parent origin is unavailable.")?.to_string()),
                     "item" | "contains" => Value::Undefined,
                     _ => return Err(format!("Blank child ancestorOrigins property {property:?} is not implemented.")),
                 },
@@ -856,6 +849,44 @@ if(order.join(',')!=='outer-start,inner,outer-end,returned')throw 'nested load o
         assert!(!page.state.blank_frames[0].document.scripting_enabled);
         assert_eq!(doc.attr(page.state.blank_frames[0].owner, "src"), Some("about:blank"));
         assert_eq!(doc.attr(page.state.blank_frames[0].owner, "sandbox"), Some("allow-same-origin"));
+    }
+
+    #[test]
+    fn the_sandbox_of_a_document_takes_its_origin_and_leaves_its_address() {
+        for (header, opaque) in [
+            ("sandbox allow-same-origin", false),
+            ("sandbox", true),
+            ("sandbox allow-scripts", true),
+            ("sandbox allow-same-origin, sandbox allow-scripts", true),
+            ("default-src 'self'", false),
+        ] {
+            let mut policy = crate::csp::PolicySet::new(&crate::navigation::Location::home());
+            policy.add_header(header);
+            let (_, _, page, _) = start("", &policy);
+            let origin = page.state.origin.clone().unwrap();
+            assert_eq!(origin.is_opaque(), opaque, "{header}");
+            assert_eq!(page.state.location.as_ref().unwrap().origin, "https://example.test");
+        }
+    }
+
+    #[test]
+    fn a_new_origin_of_the_page_ends_the_access_to_its_old_frame() {
+        let (mut doc, mut forms, mut page, outcome) = start(CREATE, &crate::csp::PolicySet::default());
+        assert_eq!(outcome.errors, 0, "{}", page.report());
+        let kept = page.state.origin.clone();
+        assert_eq!(kept.as_ref(), Some(&page.state.blank_frames[0].origin));
+        // Neither a new fragment nor a new path gives the document an origin.
+        let next = crate::navigation::address("https://example.test/next#part", &crate::navigation::Location::home()).unwrap();
+        page.commit_same_document_location(&mut doc, &mut forms, &next, false);
+        assert_eq!(page.state.origin, kept);
+        for local in [crate::navigation::Location::home(), crate::navigation::Location {
+            url: None, path: Some("C:/pages/one.html".into()), root: Some("C:/pages".into()), fragment: None,
+        }] {
+            page.set_location(&local);
+            let result = page.console_eval(&mut doc, &mut forms, "w.document;");
+            assert_eq!(result.errors, 1, "{}", page.report());
+            assert!(page.report().contains("same-origin"), "{}", page.report());
+        }
     }
 
     #[test]
@@ -2603,6 +2634,22 @@ opener=null;if(Object.getOwnPropertyDescriptor(window,'opener').get!==od.get)thr
 window.opener=marker;if(opener!==marker||od.get.call(window)!==null)throw 'opener replacement';
 delete window.parent;if('parent' in window)throw 'deleted replacement';
 Object.defineProperty(window,'parent',pd);if(parent!==window)throw 'restored parent';
+"#);
+        let (_, _, page, result) = start(&source, &crate::csp::PolicySet::default());
+        assert_eq!(result.errors, 0, "{}", page.report());
+    }
+
+    #[test]
+    fn the_origin_of_a_window_is_a_replaceable_text() {
+        let source = format!("{CREATE}{}", r#"
+if(origin!=='https://example.test'||window.origin!==origin||w.origin!==origin)throw 'origins '+[window.origin,w.origin];
+var d=Object.getOwnPropertyDescriptor(window,'origin');
+if(!d.enumerable||!d.configurable||d.get.length!==0||d.set.length!==1)throw 'descriptor';
+if(d.get.call(w)!==origin||d.get.call(window)!==origin)throw 'receivers';
+var refused=false;try{d.get.call(document);}catch(e){refused=e instanceof TypeError;}if(!refused)throw 'brand';
+origin='mine';
+if(window.origin!=='mine'||!Object.getOwnPropertyDescriptor(window,'origin').writable||d.get.call(window)!=='https://example.test')
+    throw 'replacement';
 "#);
         let (_, _, page, result) = start(&source, &crate::csp::PolicySet::default());
         assert_eq!(result.errors, 0, "{}", page.report());

@@ -6,6 +6,7 @@ const MEMBERS: &[(&str, &str, Option<&str>, bool)] = &[
     ("top", "\0Window.get.top", None, false),
     ("opener", "\0Window.get.opener", Some("\0Window.set.opener"), true),
     ("frameElement", "\0Window.get.frameElement", None, true),
+    ("origin", "\0Window.get.origin", Some("\0Window.set.origin"), true),
 ];
 
 pub(crate) fn operation(method: &str) -> Option<(&'static str, bool)> {

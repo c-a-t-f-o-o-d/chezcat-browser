@@ -23,11 +23,11 @@ impl Host for RequestHost {
             Err("Unknown Request owner".into())
         }
     }
-    fn fetch_request_environment(&mut self, owner: u32) -> Result<(String, String), String> {
+    fn fetch_request_environment(&mut self, owner: u32) -> Result<(String, crate::url::Origin), String> {
         self.validate_fetch_request_owner(owner)?;
         Ok((
             "https://base.invalid/dir/file".into(),
-            "https://owner.invalid".into(),
+            crate::url::Origin::tuple(true, "owner.invalid", 443),
         ))
     }
     fn abort_signal_argument(

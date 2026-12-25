@@ -89,7 +89,7 @@ impl Fields {
             .capacity()
             .saturating_add(self.method.capacity())
             .saturating_add(self.referrer.capacity())
-            .saturating_add(self.referrer_owner.as_ref().map_or(0, |owner| owner.origin.capacity()))
+            .saturating_add(self.referrer_owner.as_ref().map_or(0, |owner| owner.origin.bytes()))
             .saturating_add(self.integrity.bytes())
     }
 }
@@ -426,25 +426,23 @@ impl Runtime {
         self.work(bytes)?;
         self.request_room(bytes)?;
         let fields = &self.objects[id].request.as_ref().unwrap().fields;
-        let source_origin = fields.referrer_owner.as_ref().map_or("", |owner| owner.origin.as_str());
-        let mut text = [String::new(), String::new(), String::new(), String::new()];
+        let mut text = [String::new(), String::new(), String::new()];
         for (output, value) in text
             .iter_mut()
-            .zip([fields.url.as_str(), fields.method.as_str(), fields.referrer.as_str(), source_origin])
+            .zip([fields.url.as_str(), fields.method.as_str(), fields.referrer.as_str()])
         {
             output
                 .try_reserve_exact(value.len())
                 .map_err(|_| Fault::new("Could not copy Request field."))?;
             output.push_str(value);
         }
-        let [url, method, referrer, origin] = text;
+        let [url, method, referrer] = text;
         Ok(Fields {
             url,
             method,
             referrer,
             referrer_policy: fields.referrer_policy,
-            referrer_owner: fields.referrer_owner.as_ref().map(|owner|
-                crate::script_request_core::ReferrerOwner { document: owner.document, origin }),
+            referrer_owner: fields.referrer_owner.clone(),
             mode: fields.mode,
             credentials: fields.credentials,
             cache: fields.cache,
