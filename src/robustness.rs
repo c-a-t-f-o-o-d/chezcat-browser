@@ -21,6 +21,8 @@ use std::time::{Duration, Instant};
 #[path = "robustness_memory.rs"]
 mod memory;
 
+#[path = "robustness_certificates.rs"]
+mod certificates;
 #[path = "robustness_compression.rs"]
 mod compression;
 #[path = "robustness_fonts.rs"]
@@ -29,6 +31,8 @@ mod fonts;
 mod images;
 #[path = "robustness_tests.rs"]
 mod tests;
+#[path = "robustness_urls.rs"]
+mod urls;
 
 /// Failures recorded before a run stops. More of them add no knowledge.
 const MOST_FAILURES: usize = 8;
