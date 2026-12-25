@@ -12,6 +12,12 @@ pub(crate) fn is_word_separator(character: char) -> bool {
     matches!(character, ' ' | '\u{00a0}' | '\u{1361}' | '\u{10100}' | '\u{10101}' | '\u{1039f}' | '\u{1091f}')
 }
 
+/// Joiners, marks for the direction of text and variation selectors. They
+/// change other characters and have no picture or width of their own.
+fn unseen(character: char) -> bool {
+    character >= '\u{61c}' && crate::bidi::ignorable(character)
+}
+
 #[derive(Clone, Debug)]
 pub struct FontSpec {
     book: Book,
@@ -52,6 +58,7 @@ pub struct Pen {
     x: f32,
     previous_x: f32,
     previous: Option<(Arc<Face>, u16)>,
+    previous_character: char,
     word_spacing_offset: f32,
     letter_spacing_offset: i32,
     previous_letter_unit: bool,
@@ -143,7 +150,20 @@ impl FontSpec {
     }
 
     pub fn advance_pen(&self, pen: &mut Pen, character: char) -> i32 {
+        if unseen(character) {
+            if let Some((face, glyph)) = &mut pen.previous {
+                if let Some(variant) = face.font.variant(pen.previous_character, character) {
+                    let width = |glyph| face.font.advance(glyph, self.size).clamp(0.0, 8192.0);
+                    pen.x = (pen.x + width(variant) - width(*glyph)).clamp(pen.previous_x, 1_000_000.0);
+                    *glyph = variant;
+                }
+            }
+            // A selector only belongs to the character right before it.
+            pen.previous_character = character;
+            return pen.x.round() as i32;
+        }
         let character = self.shown(character);
+        pen.previous_character = character;
         if let Some(face) = self.face(character) {
             let id = face.font.glyph_index(character);
             if let Some((before, glyph)) = &pen.previous {
@@ -210,12 +230,32 @@ impl FontSpec {
         let mut positions = vec![0];
         let mut x = 0.0f32;
         for character in text.chars().take(MAX_SHAPED_CHARACTERS) {
+            if unseen(character) {
+                // The glyph before it can change its form. This one only has
+                // places for the caret.
+                let mut own = Glyph { face: None, id: 0, character, x, advance: 0.0, bold: false, italic: false };
+                if let Some(last) = glyphs.last_mut() {
+                    let base = self.shown(last.character);
+                    if let Some((face, variant)) = last.face.as_ref().and_then(|face| Some((face, face.font.variant(base, character)?))) {
+                        last.advance = face.font.advance(variant, self.size).clamp(0.0, 8192.0);
+                        last.id = variant;
+                        x = (last.x + last.advance).min(1_000_000.0);
+                        *positions.last_mut().unwrap() = x.round() as i32;
+                    }
+                    own = Glyph { face: last.face.clone(), id: last.id, x, ..own };
+                }
+                glyphs.push(own);
+                positions.push(x.round() as i32);
+                continue;
+            }
             let shown = self.shown(character);
             let face = self.face(shown);
             let id = face
                 .as_ref()
                 .map_or(0, |face| face.font.glyph_index(shown));
-            if let (Some(face), Some(previous)) = (&face, glyphs.last()) {
+            let hidden = glyphs.iter().rev().take_while(|glyph| unseen(glyph.character)).count();
+            let place = glyphs.len() - hidden;
+            if let (Some(face), Some(previous)) = (&face, place.checked_sub(1).map(|at| &glyphs[at])) {
                 if previous
                     .face
                     .as_ref()
@@ -224,7 +264,9 @@ impl FontSpec {
                     // Caret positions stay monotonic even for hostile kern tables.
                     x = (x + face.font.kerning(previous.id, id, self.size))
                         .clamp(previous.x, 1_000_000.0);
-                    *positions.last_mut().unwrap() = x.round() as i32;
+                    // Characters without a picture stay between the two.
+                    positions[place..].fill(x.round() as i32);
+                    glyphs[place..].iter_mut().for_each(|glyph| glyph.x = x);
                 }
             }
             let advance = if let Some(face) = &face {
@@ -284,6 +326,7 @@ impl FontSpec {
                 x: (glyph.x + glyph.advance).min(1_000_000.0),
                 previous_x: glyph.x,
                 previous: glyph.face.as_ref().map(|face| (face.clone(), glyph.id)),
+                previous_character: glyph.character,
                 word_spacing_offset: 0.0,
                 letter_spacing_offset: 0,
                 previous_letter_unit: false,
@@ -372,7 +415,7 @@ impl Shape {
                 bounds.bottom = bounds.bottom.max(rect.bottom);
             }
         };
-        for glyph in &self.glyphs {
+        for glyph in self.glyphs.iter().filter(|glyph| !unseen(glyph.character)) {
             let origin = glyph.x.round() as i32;
             if let Some(face) = &glyph.face {
                 if let Ok(bitmap) = face.glyph(glyph.id, self.size) {
@@ -456,7 +499,7 @@ impl Shape {
         end: usize,
     ) {
         let clip = canvas.clip();
-        for glyph in self.glyphs.iter().take(end).skip(start) {
+        for glyph in self.glyphs.iter().take(end).skip(start).filter(|glyph| !unseen(glyph.character)) {
             let origin = x.saturating_add(glyph.x.round() as i32);
             if let Some(face) = &glyph.face {
                 if let Ok(bitmap) = face.glyph(glyph.id, self.size) {
