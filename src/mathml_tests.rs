@@ -199,7 +199,7 @@ fn mathml_pictures_scale_paint_and_compare() {
     let formula = "<mfrac><mi>f</mi><mn>1</mn></mfrac>";
     let (one, two) = (picture_with("", formula, 1.0), picture_with("", formula, 2.0));
     assert!((two.width - 2 * one.width).abs() <= 3 && (two.height - 2 * one.height).abs() <= 1);
-    let again = |color: u32| Picture { marks: one.marks.iter().cloned().map(|mark| Mark { color, ..mark }).collect(), words: Vec::new(), ..one };
+    let again = |color: u32| Picture { marks: one.marks.iter().cloned().map(|mark| Mark { color, ..mark }).collect(), words: Vec::new(), parts: Vec::new(), ..one };
     assert_eq!(one, again(one.marks[0].color));
     assert_ne!(one, again(0x123456));
     let image = picture_with("mathcolor=red", formula, 1.0).paint(&|| true).unwrap();

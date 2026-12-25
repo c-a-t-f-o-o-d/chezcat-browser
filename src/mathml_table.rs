@@ -123,8 +123,11 @@ impl Formula<'_> {
         let mut items = Vec::new();
         for (row, &line) in rows.iter().enumerate() {
             let style = self.style(line);
-            if self.tag(line) == "mtr" && style.background.is_some() && style.display != Display::None {
-                items.push((self.decoration(style, [0.0; 4], width - 2.0 * gap[0], 0.0, lines[row][0] + lines[row][1]), gap[0], top + tops[row]));
+            if self.tag(line) == "mtr" && style.display != Display::None {
+                let (width, height) = (width - 2.0 * gap[0], lines[row][0] + lines[row][1]);
+                let mut frame = self.decoration(style, [0.0; 4], width, 0.0, height);
+                frame.marks.insert(0, self.part(line, [0.0; 4], [0.0; 4], width, 0.0, height));
+                items.push((frame, gap[0], top + tops[row]));
             }
         }
         for cell in cells {
@@ -132,7 +135,9 @@ impl Formula<'_> {
             let y = top + tops[cell.row] + lines[cell.row][0];
             if let Some(node) = cell.node {
                 let full = tops[cell.row + cell.rows] - tops[cell.row] - gap[1];
-                items.push((self.decoration(self.style(node), cell.border, right - left, 0.0, full), left, top + tops[cell.row]));
+                let mut frame = self.decoration(self.style(node), cell.border, right - left, 0.0, full);
+                frame.marks.insert(0, self.part(node, cell.border, cell.padding, right - left, 0.0, full));
+                items.push((frame, left, top + tops[cell.row]));
             }
             let spare = (right - left - cell.frame.width - inner(&cell, 1) - inner(&cell, 3)).max(0.0);
             let shift = match cell.align { Align::Left => 0.0, Align::Center => spare / 2.0, Align::Right => spare };

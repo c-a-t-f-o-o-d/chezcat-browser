@@ -237,3 +237,22 @@ fn mathml_ink_can_leave_the_advance_and_the_box() {
     let close = picture("<mn>1</mn><mpadded width=0><mn>1</mn></mpadded><mn>1</mn>");
     assert_eq!(glyphs(&close).iter().map(|glyph| glyph.1).collect::<Vec<_>>(), [0.0, 68.0, 68.0]);
 }
+
+#[test]
+fn mathml_elements_have_boxes_in_their_order() {
+    let parts = |picture: &Picture| picture.parts.iter().map(|part| [part.x, part.y, part.width, part.height].map(|value| (value * 100.0).round() / 100.0)).collect::<Vec<_>>();
+    // The row, its padded letter and the letter after it.
+    let row = picture("<mrow><mn style='margin-left:10px;padding:5px;border:1px solid'>1</mn><mn>1</mn></mrow>");
+    assert_eq!(parts(&row), [[0.0, 0.0, 158.0, 82.0], [10.0, 0.0, 80.0, 82.0], [90.0, 6.0, 68.0, 70.0]]);
+    assert_eq!((row.parts[1].border, row.parts[1].padding), ([1.0; 4], [5.0; 4]));
+    assert_eq!((row.hit(5, 40), row.hit(50, 40), row.hit(100, 40), row.hit(100, 2), row.hit(158, 40), row.hit(-1, 0)),
+        (Some(row.parts[0].node), Some(row.parts[1].node), Some(row.parts[2].node), Some(row.parts[0].node), None, None));
+    // Mirrored formulas mirror the boxes.
+    let rtl = picture_with("dir=rtl", "<mspace width=20px height=10px /><mspace width=30px height=10px />", 1.0);
+    assert_eq!(parts(&rtl), [[30.0, 0.0, 20.0, 10.0], [0.0, 0.0, 30.0, 10.0]]);
+    // A stretched operator has one box with its final size.
+    let fence = picture("<mo>(</mo><mspace height=100px depth=50px />");
+    assert_eq!((fence.parts.len(), fence.parts[0].height), (2, 180.0));
+    // Boxes do not change what is painted.
+    assert_eq!(glyphs(&picture("<mrow><mrow><mn>1</mn></mrow></mrow>")), glyphs(&picture("<mn>1</mn>")));
+}

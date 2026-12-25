@@ -105,6 +105,8 @@ mod grid_tracks;
 mod grid_track_tests;
 #[path = "layout_foreign.rs"]
 mod foreign;
+#[path = "layout_formula.rs"]
+mod formula;
 pub(crate) use foreign::{file_contents, ForeignContent};
 #[path = "layout_order.rs"]
 mod item_order;
@@ -483,7 +485,7 @@ struct HitRegion {
     height: i32,
     link: Option<usize>,
     control: Option<usize>,
-    /// Where the content of an inline SVG starts.
+    /// Where the content of an inline SVG or a formula starts.
     drawing: Option<(i32, i32)>,
     /// False if only the content of the drawing can be hit.
     own: bool,
@@ -791,6 +793,9 @@ impl ViewportLayout {
                     }
                     return Some(PointHit { region: hit, node, link: inner.or_else(link) });
                 }
+                let part = hit.drawing.zip(self.formulas.get(&hit.node))
+                    .and_then(|((left, top), formula)| formula.hit(x.saturating_sub(left), y.saturating_sub(top)));
+                if let Some(node) = part { return Some(PointHit { region: hit, node, link: link() }); }
                 if hit.own {
                     return Some(PointHit { region: hit, node: hit.node, link: link() });
                 }
@@ -2145,6 +2150,7 @@ fn format_from(
     engine.place_button_icons(budget.as_deref_mut())?;
     engine.layout.build_paint_chunks();
     check()?;
+    engine.place_formula_parts(budget.as_deref_mut())?;
     engine.lay_out_foreign(budget.as_deref_mut())?;
     let indices = |flags: &[bool]| {
         flags
@@ -2832,9 +2838,9 @@ impl<'a> Engine<'a> {
         for (index, item) in self.layout.items.iter().enumerate() {
             let owner=self.paint_owner(item);
             let own = owner == 0 || self.styles.get(owner).is_some_and(|s| s.visible && s.pointer_events != css::PointerEvents::None);
-            // The content of a drawing can be hit when the drawing itself cannot.
+            // The content of a drawing or formula can be hit when the whole cannot.
             let drawing = match item {
-                PaintItem::Image { node, x, y, .. } if self.inline_svg(*node) => Some((*x, *y)),
+                PaintItem::Image { node, x, y, .. } if self.inline_svg(*node) || self.math(*node) => Some((*x, *y)),
                 _ => None,
             };
             if !own && drawing.is_none() { continue; }
