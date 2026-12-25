@@ -116,7 +116,7 @@ impl PaintValues {
         let text = text.trim();
         let lower = text.to_ascii_lowercase();
         if let Some(index) = presentation::index(key) {
-            let text = if lower.contains("url(") || key.starts_with("font") { text } else { lower.as_str() };
+            let text = if lower.contains("url(") || key.starts_with("font") || key == "d" { text } else { lower.as_str() };
             let valid = match presentation::validity(key, text) {
                 presentation::Validity::Valid => true,
                 presentation::Validity::Invalid => false,

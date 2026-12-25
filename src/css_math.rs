@@ -1,0 +1,603 @@
+//! Calculations of CSS values with their types and special numbers.
+//! https://www.w3.org/TR/css-values-4/#math
+//!
+//! A value becomes a list of steps for a stack, so that nested functions never
+//! use the native stack.
+use super::*;
+use std::sync::Arc;
+
+/// The power of each base type in a value: length, angle, time, frequency,
+/// resolution and percentage. All zeros is a number.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Kind([i8; 6]);
+
+impl Kind {
+    pub(crate) const NUMBER: Self = Self([0; 6]);
+    pub(crate) const LENGTH: Self = Self([1, 0, 0, 0, 0, 0]);
+    pub(crate) const ANGLE: Self = Self([0, 1, 0, 0, 0, 0]);
+    pub(crate) const PERCENT: Self = Self([0, 0, 0, 0, 0, 1]);
+
+    fn combine(self, other: Self, power: fn(i8, i8) -> Option<i8>) -> Option<Self> {
+        let mut out = self;
+        for (value, other) in out.0.iter_mut().zip(other.0) {
+            *value = power(*value, other)?;
+        }
+        Some(out)
+    }
+}
+
+/// What a percentage stands for in a property.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Percentages {
+    Invalid,
+    /// A value of its own, which mixes with nothing else.
+    Separate,
+    /// A part of a length that is known later.
+    Length,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Strategy {
+    Nearest,
+    Up,
+    Down,
+    ToZero,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Function {
+    Min,
+    Max,
+    Clamp,
+    Round(Strategy),
+    Mod,
+    Rem,
+    /// The flag is set for an angle in degrees. A number is in radians.
+    Sin(bool),
+    Cos(bool),
+    Tan(bool),
+    Asin,
+    Acos,
+    Atan,
+    Atan2,
+    Pow,
+    Sqrt,
+    Hypot,
+    Log,
+    Exp,
+    Abs,
+    Sign,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Step {
+    Value(f64),
+    /// A part of the reference size.
+    Percent(f64),
+    Binary(u8),
+    Call(Function, usize),
+}
+
+enum Waiting {
+    Binary(u8),
+    /// An open bracket, its function, and the arguments before the current one.
+    Open(Option<Function>, usize),
+}
+
+/// A valid calculation. Angles are in degrees, times in seconds, frequencies in
+/// hertz and resolutions in dots per pixel.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Calculation {
+    kind: Kind,
+    steps: Arc<[Step]>,
+}
+
+fn function(name: &str) -> Option<Option<Function>> {
+    Some(Some(match name {
+        "calc" => return Some(None),
+        "min" => Function::Min,
+        "max" => Function::Max,
+        "clamp" => Function::Clamp,
+        "round" => Function::Round(Strategy::Nearest),
+        "mod" => Function::Mod,
+        "rem" => Function::Rem,
+        "sin" => Function::Sin(false),
+        "cos" => Function::Cos(false),
+        "tan" => Function::Tan(false),
+        "asin" => Function::Asin,
+        "acos" => Function::Acos,
+        "atan" => Function::Atan,
+        "atan2" => Function::Atan2,
+        "pow" => Function::Pow,
+        "sqrt" => Function::Sqrt,
+        "hypot" => Function::Hypot,
+        "log" => Function::Log,
+        "exp" => Function::Exp,
+        "abs" => Function::Abs,
+        "sign" => Function::Sign,
+        _ => return None,
+    }))
+}
+
+/// Units that need no context.
+fn fixed_unit(unit: &str) -> Option<(Kind, f64)> {
+    let one = |at: usize| {
+        let mut kind = Kind::NUMBER;
+        kind.0[at] = 1;
+        kind
+    };
+    Some(match unit {
+        "deg" => (one(1), 1.),
+        "grad" => (one(1), 0.9),
+        "rad" => (one(1), 1f64.to_degrees()),
+        "turn" => (one(1), 360.),
+        "s" => (one(2), 1.),
+        "ms" => (one(2), 0.001),
+        "hz" => (one(3), 1.),
+        "khz" => (one(3), 1000.),
+        "dppx" | "x" => (one(4), 1.),
+        "dpi" => (one(4), 1. / 96.),
+        "dpcm" => (one(4), 2.54 / 96.),
+        _ => return None,
+    })
+}
+
+fn precedence(operator: u8) -> u8 {
+    if matches!(operator, b'*' | b'/') { 2 } else { 1 }
+}
+
+/// The type of a function's result, and the function for its argument types.
+/// None in the list is the keyword `none` of clamp().
+fn typed(function: Function, kinds: &[Option<Kind>]) -> Option<(Function, Kind)> {
+    let number = |at: usize| kinds.get(at).copied().flatten() == Some(Kind::NUMBER);
+    if function == Function::Clamp {
+        let [first, value, last] = kinds else { return None };
+        let value = (*value)?;
+        return [first, last].iter().all(|kind| kind.is_none_or(|kind| kind == value)).then_some((function, value));
+    }
+    let first = kinds.first().copied().flatten()?;
+    let same = kinds.iter().all(|kind| *kind == Some(first));
+    let angle = |build: fn(bool) -> Function| match kinds {
+        [Some(Kind::NUMBER)] => Some((build(false), Kind::NUMBER)),
+        [Some(Kind::ANGLE)] => Some((build(true), Kind::NUMBER)),
+        _ => None,
+    };
+    let count = kinds.len();
+    let kind = match function {
+        Function::Min | Function::Max | Function::Hypot => same.then_some(first),
+        Function::Round(_) => (same && count == 2 || count == 1 && number(0)).then_some(first),
+        Function::Mod | Function::Rem => (same && count == 2).then_some(first),
+        Function::Sin(_) => return angle(Function::Sin),
+        Function::Cos(_) => return angle(Function::Cos),
+        Function::Tan(_) => return angle(Function::Tan),
+        Function::Asin | Function::Acos | Function::Atan => (count == 1 && number(0)).then_some(Kind::ANGLE),
+        Function::Atan2 => (same && count == 2).then_some(Kind::ANGLE),
+        Function::Pow => (count == 2 && number(0) && number(1)).then_some(first),
+        Function::Log => (count == 1 && number(0) || count == 2 && number(0) && number(1)).then_some(first),
+        Function::Sqrt | Function::Exp => (count == 1 && number(0)).then_some(first),
+        Function::Abs => (count == 1).then_some(first),
+        Function::Sign => (count == 1).then_some(Kind::NUMBER),
+        Function::Clamp => None,
+    }?;
+    Some((function, kind))
+}
+
+struct Parser {
+    steps: Vec<Step>,
+    kinds: Vec<Option<Kind>>,
+    waiting: Vec<Waiting>,
+}
+
+impl Parser {
+    fn binary(&mut self, operator: u8) -> Option<()> {
+        let right = self.kinds.pop()??;
+        let left = self.kinds.pop()??;
+        let kind = match operator {
+            b'*' => left.combine(right, i8::checked_add)?,
+            b'/' => left.combine(right, i8::checked_sub)?,
+            _ => (left == right).then_some(left)?,
+        };
+        self.kinds.push(Some(kind));
+        self.steps.push(Step::Binary(operator));
+        Some(())
+    }
+
+    /// Finish the operators down to one that binds weaker, or to a bracket.
+    fn reduce(&mut self, least: u8) -> Option<()> {
+        while let Some(Waiting::Binary(operator)) = self.waiting.last() {
+            let operator = *operator;
+            if precedence(operator) < least {
+                break;
+            }
+            self.waiting.pop();
+            self.binary(operator)?;
+        }
+        Some(())
+    }
+
+    fn close(&mut self) -> Option<()> {
+        self.reduce(0)?;
+        let Some(Waiting::Open(function, before)) = self.waiting.pop() else { return None };
+        let Some(function) = function else { return (before == 0).then_some(()) };
+        let count = before + 1;
+        let start = self.kinds.len().checked_sub(count)?;
+        let (function, kind) = typed(function, &self.kinds[start..])?;
+        self.kinds.truncate(start);
+        self.kinds.push(Some(kind));
+        self.steps.push(Step::Call(function, count));
+        Some(())
+    }
+
+    fn value(&mut self, value: f64, kind: Option<Kind>) {
+        self.steps.push(Step::Value(value));
+        self.kinds.push(kind);
+    }
+}
+
+/// White space and comments from `at` on, and whether any of it is a space.
+fn blank(text: &str, mut at: usize) -> Option<(usize, bool)> {
+    let bytes = text.as_bytes();
+    let mut space = false;
+    while at < bytes.len() {
+        if bytes[at].is_ascii_whitespace() {
+            space = true;
+            at += 1;
+        } else if text[at..].starts_with("/*") {
+            at += 2 + text[at + 2..].find("*/")? + 2;
+        } else {
+            break;
+        }
+    }
+    Some((at, space))
+}
+
+impl Calculation {
+    /// Read a value that is one math function. `length` gives the pixels of a
+    /// length unit in lower case. The end of the text closes open functions.
+    pub(crate) fn parse(text: &str, percentages: Percentages, length: &dyn Fn(&str) -> Option<f64>) -> Option<Self> {
+        let text = text.trim_ascii().to_ascii_lowercase();
+        let bytes = text.as_bytes();
+        let mut parser = Parser { steps: Vec::new(), kinds: Vec::new(), waiting: Vec::new() };
+        let mut at = 0;
+        let mut operand = true;
+        loop {
+            let (next, space) = blank(&text, at)?;
+            at = next;
+            if at >= bytes.len() {
+                break;
+            }
+            // Only one function may stand at the top.
+            if parser.waiting.is_empty() && !parser.steps.is_empty() {
+                return None;
+            }
+            if !operand {
+                match bytes[at] {
+                    b')' => parser.close()?,
+                    b',' => {
+                        parser.reduce(0)?;
+                        let Some(Waiting::Open(Some(_), count)) = parser.waiting.last_mut() else { return None };
+                        *count += 1;
+                        operand = true;
+                    }
+                    operator @ (b'+' | b'-' | b'*' | b'/') => {
+                        if matches!(operator, b'+' | b'-') && !(space && bytes.get(at + 1).is_some_and(u8::is_ascii_whitespace)) {
+                            return None;
+                        }
+                        parser.reduce(precedence(operator))?;
+                        parser.waiting.push(Waiting::Binary(operator));
+                        operand = true;
+                    }
+                    _ => return None,
+                }
+                at += 1;
+                continue;
+            }
+            if bytes[at] == b'(' {
+                // A bracket alone is no math function.
+                parser.waiting.last()?;
+                parser.waiting.push(Waiting::Open(None, 0));
+                at += 1;
+                continue;
+            }
+            let word = |start: usize| start + bytes[start..].iter().take_while(|byte| byte.is_ascii_alphanumeric() || **byte == b'-').count();
+            if bytes[at].is_ascii_alphabetic() || text[at..].starts_with("-infinity") {
+                let end = word(at);
+                let name = &text[at..end];
+                at = end;
+                if bytes.get(at) == Some(&b'(') {
+                    let mut function = function(name)?;
+                    at += 1;
+                    if let Some(Function::Round(strategy)) = &mut function {
+                        let (start, _) = blank(&text, at)?;
+                        let end = word(start);
+                        let known = match &text[start..end] {
+                            "nearest" => Some(Strategy::Nearest),
+                            "up" => Some(Strategy::Up),
+                            "down" => Some(Strategy::Down),
+                            "to-zero" => Some(Strategy::ToZero),
+                            _ => None,
+                        };
+                        if let Some(known) = known {
+                            *strategy = known;
+                            let (comma, _) = blank(&text, end)?;
+                            if bytes.get(comma) != Some(&b',') {
+                                return None;
+                            }
+                            at = comma + 1;
+                        }
+                    }
+                    parser.waiting.push(Waiting::Open(function, 0));
+                    continue;
+                }
+                if name == "none" {
+                    let limit = match parser.waiting.last() {
+                        Some(Waiting::Open(Some(Function::Clamp), 0)) => f64::NEG_INFINITY,
+                        Some(Waiting::Open(Some(Function::Clamp), 2)) => f64::INFINITY,
+                        _ => return None,
+                    };
+                    parser.value(limit, None);
+                } else {
+                    let value = match name {
+                        "pi" => std::f64::consts::PI,
+                        "e" => std::f64::consts::E,
+                        "infinity" => f64::INFINITY,
+                        "-infinity" => f64::NEG_INFINITY,
+                        "nan" => f64::NAN,
+                        _ => return None,
+                    };
+                    parser.value(value, Some(Kind::NUMBER));
+                }
+            } else {
+                let end = at + translate::number_end(&text[at..])?;
+                let number = text[at..end].parse::<f64>().ok()?;
+                at = end;
+                if bytes.get(at) == Some(&b'%') {
+                    at += 1;
+                    match percentages {
+                        Percentages::Invalid => return None,
+                        Percentages::Separate => parser.value(number, Some(Kind::PERCENT)),
+                        Percentages::Length => {
+                            parser.steps.push(Step::Percent(number));
+                            parser.kinds.push(Some(Kind::LENGTH));
+                        }
+                    }
+                } else {
+                    let end = word(at);
+                    let unit = &text[at..end];
+                    at = end;
+                    let (kind, factor) = if unit.is_empty() {
+                        (Kind::NUMBER, 1.)
+                    } else {
+                        fixed_unit(unit).or_else(|| length(unit).map(|factor| (Kind::LENGTH, factor)))?
+                    };
+                    parser.value(number * factor, Some(kind));
+                }
+            }
+            // A number needs a function around it.
+            parser.waiting.last()?;
+            operand = false;
+        }
+        if operand {
+            return None;
+        }
+        while !parser.waiting.is_empty() {
+            parser.close()?;
+        }
+        let [Some(kind)] = parser.kinds[..] else { return None };
+        Some(Self { kind, steps: parser.steps.into() })
+    }
+
+    pub(crate) fn kind(&self) -> Kind {
+        self.kind
+    }
+
+    /// The result, where percentages refer to `reference`. It can be infinite.
+    pub(crate) fn value(&self, reference: f64) -> f64 {
+        let mut stack: Vec<f64> = Vec::new();
+        for step in self.steps.iter() {
+            let value = match *step {
+                Step::Value(value) => value,
+                Step::Percent(value) => value * reference / 100.,
+                Step::Binary(operator) => {
+                    let (right, left) = (stack.pop().unwrap_or(f64::NAN), stack.pop().unwrap_or(f64::NAN));
+                    binary(operator, left, right)
+                }
+                Step::Call(function, count) => {
+                    let start = stack.len().saturating_sub(count);
+                    let value = call(function, &stack[start..]);
+                    stack.truncate(start);
+                    value
+                }
+            };
+            stack.push(value);
+        }
+        // A result that is no number counts as zero.
+        stack.pop().filter(|value| !value.is_nan()).unwrap_or(0.)
+    }
+
+    /// The result as a fixed part and a percentage, if it has this form.
+    pub(crate) fn linear(&self) -> Option<(f64, f64)> {
+        let mut stack: Vec<(f64, f64)> = Vec::new();
+        for step in self.steps.iter() {
+            let value = match *step {
+                Step::Value(value) => (value, 0.),
+                Step::Percent(value) => (0., value),
+                Step::Binary(operator) => {
+                    let (right, left) = (stack.pop()?, stack.pop()?);
+                    let scaled = |(a, b): (f64, f64), by: f64| (binary(operator, a, by), if b == 0. { 0. } else { binary(operator, b, by) });
+                    match operator {
+                        b'*' if right.1 == 0. => scaled(left, right.0),
+                        b'*' if left.1 == 0. => scaled(right, left.0),
+                        b'/' if right.1 == 0. => scaled(left, right.0),
+                        b'*' | b'/' => return None,
+                        _ => (binary(operator, left.0, right.0), binary(operator, left.1, right.1)),
+                    }
+                }
+                Step::Call(function, count) => {
+                    let start = stack.len().checked_sub(count)?;
+                    let fixed: Option<Vec<f64>> = stack[start..].iter().map(|&(a, b)| (b == 0.).then_some(a)).collect();
+                    let value = (call(function, &fixed?), 0.);
+                    stack.truncate(start);
+                    value
+                }
+            };
+            stack.push(value);
+        }
+        let (fixed, percent) = stack.pop()?;
+        Some(if fixed.is_nan() || percent.is_nan() { (0., 0.) } else { (fixed, percent) })
+    }
+}
+
+fn binary(operator: u8, left: f64, right: f64) -> f64 {
+    match operator {
+        b'+' => left + right,
+        b'-' => left - right,
+        b'*' => left * right,
+        _ => left / right,
+    }
+}
+
+/// The smaller of two values. A value that is no number wins, and -0 is less
+/// than 0.
+fn least(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else if a < b || a == b && a.is_sign_negative() {
+        a
+    } else {
+        b
+    }
+}
+
+fn greatest(a: f64, b: f64) -> f64 {
+    -least(-a, -b)
+}
+
+/// The sine of an angle in degrees, exact at right angles.
+fn sine(degrees: f64) -> f64 {
+    let turn = degrees % 360.;
+    match turn.abs() {
+        0. | 180. => 0f64.copysign(degrees),
+        90. => 1f64.copysign(turn),
+        270. => -1f64.copysign(turn),
+        30. | 150. => 0.5f64.copysign(turn),
+        210. | 330. => -0.5f64.copysign(turn),
+        _ => turn.to_radians().sin(),
+    }
+}
+
+fn cosine(degrees: f64) -> f64 {
+    match (degrees % 360.).abs() {
+        0. => 1.,
+        90. | 270. => 0.,
+        180. => -1.,
+        60. | 300. => 0.5,
+        120. | 240. => -0.5,
+        turn => turn.to_radians().cos(),
+    }
+}
+
+fn tangent(degrees: f64) -> f64 {
+    match degrees % 360. {
+        90. | -270. => f64::INFINITY,
+        -90. | 270. => f64::NEG_INFINITY,
+        turn if turn % 180. == 0. => 0f64.copysign(degrees),
+        45. | 225. | -135. | -315. => 1.,
+        -45. | -225. | 135. | 315. => -1.,
+        turn => turn.to_radians().tan(),
+    }
+}
+
+fn round(strategy: Strategy, value: f64, step: f64) -> f64 {
+    let step = step.abs();
+    if value.is_nan() || step.is_nan() || step == 0. || value.is_infinite() && step.is_infinite() {
+        return f64::NAN;
+    }
+    if value.is_infinite() {
+        return value;
+    }
+    if step.is_infinite() {
+        return match strategy {
+            Strategy::Up if value > 0. => f64::INFINITY,
+            Strategy::Down if value < 0. => f64::NEG_INFINITY,
+            _ => 0f64.copysign(value),
+        };
+    }
+    if value % step == 0. {
+        return value;
+    }
+    // Zero has the sign of the side it is reached from.
+    let lower = (value / step).floor() * step;
+    let lower = if lower == 0. { 0. } else { lower };
+    let upper = (value / step).ceil() * step;
+    let upper = if upper == 0. { -0. } else { upper };
+    match strategy {
+        Strategy::Up => upper,
+        Strategy::Down => lower,
+        Strategy::Nearest => if value - lower < upper - value { lower } else { upper },
+        Strategy::ToZero => if lower.abs() < upper.abs() { lower } else { upper },
+    }
+}
+
+/// The remainder with the sign of the value, or for `floored` of the step.
+fn remainder(value: f64, step: f64, floored: bool) -> f64 {
+    if value.is_nan() || step.is_nan() || value.is_infinite() || step == 0. {
+        return f64::NAN;
+    }
+    let opposite = value.is_sign_negative() != step.is_sign_negative();
+    if step.is_infinite() {
+        return if floored && opposite { f64::NAN } else { value };
+    }
+    let rest = value % step;
+    if !floored {
+        rest
+    } else if rest == 0. {
+        0f64.copysign(step)
+    } else if opposite {
+        rest + step
+    } else {
+        rest
+    }
+}
+
+fn call(function: Function, values: &[f64]) -> f64 {
+    let first = values.first().copied().unwrap_or(f64::NAN);
+    let second = values.get(1).copied();
+    match function {
+        Function::Min => values.iter().copied().fold(f64::INFINITY, least),
+        Function::Max => values.iter().copied().fold(f64::NEG_INFINITY, greatest),
+        Function::Clamp => match values {
+            &[low, value, high] => greatest(low, least(value, high)),
+            _ => f64::NAN,
+        },
+        Function::Round(strategy) => round(strategy, first, second.unwrap_or(1.)),
+        Function::Mod => remainder(first, second.unwrap_or(f64::NAN), true),
+        Function::Rem => remainder(first, second.unwrap_or(f64::NAN), false),
+        Function::Sin(degrees) => if degrees { sine(first) } else { first.sin() },
+        Function::Cos(degrees) => if degrees { cosine(first) } else { first.cos() },
+        Function::Tan(degrees) => if degrees { tangent(first) } else { first.tan() },
+        Function::Asin => first.asin().to_degrees(),
+        Function::Acos => first.acos().to_degrees(),
+        Function::Atan => first.atan().to_degrees(),
+        Function::Atan2 => first.atan2(second.unwrap_or(f64::NAN)).to_degrees(),
+        Function::Pow => first.powf(second.unwrap_or(f64::NAN)),
+        Function::Sqrt => first.sqrt(),
+        Function::Hypot => match values {
+            [value] => value.abs(),
+            _ => values.iter().copied().fold(0., f64::hypot),
+        },
+        Function::Log => match second {
+            None => first.ln(),
+            Some(base) if base == 2. => first.log2(),
+            Some(base) if base == 10. => first.log10(),
+            Some(base) => first.ln() / base.ln(),
+        },
+        Function::Exp => first.exp(),
+        Function::Abs => first.abs(),
+        Function::Sign => if first == 0. || first.is_nan() { first } else { first.signum() },
+    }
+}
+
+#[cfg(test)]
+#[path = "css_math_tests.rs"]
+mod tests;

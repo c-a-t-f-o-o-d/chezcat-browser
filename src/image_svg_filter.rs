@@ -67,7 +67,7 @@ impl Properties {
                 _ => None,
             })),
             "flood-color" => set(&mut self.flood, color()),
-            "flood-opacity" => set(&mut self.flood_alpha, presentation::alpha(value)),
+            "flood-opacity" => set(&mut self.flood_alpha, presentation::alpha(value, None)),
             "lighting-color" => set(&mut self.light, color()),
             _ => return None,
         })
@@ -158,7 +158,7 @@ pub(super) fn parse(text: &str, units: length::Units) -> ImageResult<Option<Opti
             continue;
         }
         let amount = |limit: bool| -> ImageResult<Option<f32>> {
-            let value = if body.is_empty() { Some(1.) } else { presentation::ratio(body)? };
+            let value = if body.is_empty() { Some(1.) } else { presentation::ratio(body, Some(units))? };
             // An expression is moved into the valid range.
             let value = value.map(|value| if body.contains('(') { value.max(0.) } else { value });
             Ok(value.filter(|value| *value >= 0.).map(|value| if limit { value.min(1.) } else { value } as f32))
@@ -178,7 +178,7 @@ pub(super) fn parse(text: &str, units: length::Units) -> ImageResult<Option<Opti
             "saturate" => amount(false)?.map(|value| Step::Matrix(saturate(value))),
             "sepia" => amount(true)?.map(|value| Step::Matrix(sepia(value))),
             "hue-rotate" if body.is_empty() => Some(Step::Matrix(hue_rotate(0.))),
-            "hue-rotate" => transforms::angle(body).map(|angle| Step::Matrix(hue_rotate(angle))),
+            "hue-rotate" => transforms::angle(body, units).map(|angle| Step::Matrix(hue_rotate(angle))),
             "drop-shadow" => {
                 let Some(parts) = words(body) else { return Ok(None) };
                 let (mut lengths, mut color) = (Vec::new(), None);
@@ -194,8 +194,8 @@ pub(super) fn parse(text: &str, units: length::Units) -> ImageResult<Option<Opti
                         color = Some(Some(value));
                     }
                 }
-                let (&[x, y] | &[x, y, _]) = lengths.as_slice() else { return Ok(None) };
-                deviation(lengths.get(2).copied().unwrap_or_default())?.map(|deviation| -> ImageResult<Step> {
+                let ([x, y] | [x, y, _]) = lengths.as_slice() else { return Ok(None) };
+                deviation(lengths.get(2).cloned().unwrap_or_default())?.map(|deviation| -> ImageResult<Step> {
                     Ok(Step::Shadow { offset: (x.resolve(0.)?, y.resolve(0.)?), deviation, color: color.flatten() })
                 }).transpose()?
             }

@@ -154,6 +154,18 @@ fn svg_points_are_in_the_fill_or_the_stroke() {
 }
 
 #[test]
+fn svg_boxes_of_a_group_ignore_how_its_content_was_placed() {
+    // The inner transform refers to a box of its own, whatever is measured.
+    let turned = "><g><rect x='20' y='10' width='20' height='10' stroke='red' stroke-width='4' style='transform:scale(2);transform-origin:0 0;transform-box:BOX'/></g></svg>";
+    let stroke = BoxParts { stroke: true, ..BoxParts::FILL };
+    for (area, fill, painted) in [("fill-box", [20., 10., 40., 20.], [16., 6., 48., 28.]), ("stroke-box", [22., 12., 40., 20.], [18., 8., 48., 28.])] {
+        let text = turned.replace("BOX", area);
+        close(boxed(&text, 1, BoxParts::FILL).unwrap(), fill, &text);
+        close(boxed(&text, 1, stroke).unwrap(), painted, &text);
+    }
+}
+
+#[test]
 fn svg_measurements_follow_the_document_time() {
     let source = source("><rect width='10' height='10'><animate attributeName='x' values='0;40' calcMode='discrete' dur='2s'/><animateTransform attributeName='transform' type='translate' values='0;5' calcMode='discrete' dur='2s'/></rect></svg>");
     let node = node(&source, 1);

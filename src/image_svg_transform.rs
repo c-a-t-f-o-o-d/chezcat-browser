@@ -7,12 +7,21 @@ pub(super) struct Transform {
     /// The computed property. None leaves the presentation attribute in place.
     list: Option<Arc<str>>,
     origin: Option<Arc<str>>,
-    fill_box: bool,
+    area: Area,
+}
+
+/// The box of an element that its transform refers to.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Area {
+    #[default]
+    View,
+    Fill,
+    Stroke,
 }
 
 use length::Units;
 
-pub(super) fn angle(text: &str) -> Option<f64> {
+pub(super) fn angle(text: &str, units: Units) -> Option<f64> {
     let factor = |unit: &str| Some(match unit {
         "deg" => 1f64.to_radians(),
         "grad" => 0.9f64.to_radians(),
@@ -21,10 +30,8 @@ pub(super) fn angle(text: &str) -> Option<f64> {
         _ => return None,
     });
     if text.contains('(') {
-        return match length::expression(text, &|unit| Ok(factor(unit).map(|factor| (0, factor)))).ok()?? {
-            crate::css::Calculated::Length { pixels, .. } => Some(pixels),
-            crate::css::Calculated::Number(_) => None,
-        };
+        let math = length::calculation(text, crate::css::Percentages::Invalid, Some(units)).ok()??;
+        return (math.kind() == crate::css::MathKind::ANGLE).then(|| length::finite(&math).to_radians());
     }
     let number = text.trim_end_matches(|c: char| c.is_ascii_alphabetic());
     let value = presentation::number(number).ok()??;
@@ -61,11 +68,11 @@ fn css_list(text: &str, (width, height): Point, units: Units) -> ImageResult<Opt
         rest = tail[end..].strip_prefix(')').unwrap_or("").trim_start();
         let name = name.to_ascii_lowercase();
         let parts: Vec<&str> = length::pieces(body, |c| c == ',').map(str::trim).collect();
-        let numbers = || -> Option<Vec<f64>> { parts.iter().map(|part| presentation::number(part).ok()?).collect() };
+        let numbers = || -> Option<Vec<f64>> { parts.iter().map(|part| presentation::number_with(part, Some(units)).ok()?).collect() };
         let ratios = || -> Option<Vec<f64>> {
-            parts.iter().map(|part| presentation::ratio(part).ok()?).collect()
+            parts.iter().map(|part| presentation::ratio(part, Some(units)).ok()?).collect()
         };
-        let angles = || -> Option<Vec<f64>> { parts.iter().map(|part| angle(part)).collect() };
+        let angles = || -> Option<Vec<f64>> { parts.iter().map(|part| angle(part, units)).collect() };
         let scale = |x: f64, y: f64| Some(Matrix([x, 0., 0., y, 0., 0.]));
         let shift = |x: Option<f64>, y: Option<f64>| Some(Matrix([1., 0., 0., 1., x?, y?]));
         let skew = |x: f64, y: f64| Some(Matrix([1., y.tan(), x.tan(), 1., 0., 0.]));
@@ -142,7 +149,7 @@ impl Transform {
         match key {
             "transform" => self.list = Some(from.list.clone().unwrap_or_else(|| "none".into())),
             "transform-origin" => self.origin = from.origin.clone(),
-            _ => self.fill_box = from.fill_box,
+            _ => self.area = from.area,
         }
     }
 
@@ -159,15 +166,9 @@ impl Transform {
             "transform" => keep(&mut self.list, css_list(value, (0., 0.), units).map(|list| list.is_some())),
             "transform-origin" => keep(&mut self.origin, origin(value, (0., 0.), units).map(|point| point.is_some())),
             "transform-box" => match value.to_ascii_lowercase().as_str() {
-                "view-box" => {
-                    self.fill_box = false;
-                    Ok(true)
-                }
-                "fill-box" | "content-box" => {
-                    self.fill_box = true;
-                    Ok(true)
-                }
-                "stroke-box" | "border-box" => Err("SVG stroke reference boxes are not implemented.".into()),
+                "view-box" => { self.area = Area::View; Ok(true) }
+                "fill-box" | "content-box" => { self.area = Area::Fill; Ok(true) }
+                "stroke-box" | "border-box" => { self.area = Area::Stroke; Ok(true) }
                 _ => Ok(false),
             },
             _ => return None,
@@ -205,10 +206,14 @@ impl Renderer<'_> {
         }
         let mut corner = (0., 0.);
         let mut reference = self.viewport;
-        if style.transform.fill_box {
+        if style.transform.area != Area::View {
             reference = (0., 0.);
             visited.push(index);
-            let bounds = self.bounds_body(index, style, Matrix::ID, device, visited, size)?;
+            // The caller may be measuring other parts.
+            let parts = std::mem::replace(&mut self.boxes, (style.transform.area == Area::Stroke).then(measure::Boxes::stroke));
+            let bounds = self.bounds_body(index, style, Matrix::ID, device, visited, size);
+            self.boxes = parts;
+            let bounds = bounds?;
             visited.pop();
             if let Some(bounds) = bounds {
                 corner = (bounds.left, bounds.top);

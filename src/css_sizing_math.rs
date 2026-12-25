@@ -194,22 +194,6 @@ fn page_unit(unit: &str, physical_units: bool) -> Option<(usize, f64)> {
     })
 }
 
-/// The result of an expression with units from the caller.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum Calculated {
-    Number(f64),
-    Length { pixels: f64, percent: f64 },
-}
-
-/// Evaluate calc() where `unit` gives the size of each unit. Its slot is 0 for
-/// pixels and 1 for percentages.
-pub(crate) fn calculate(source: &str, unit: &dyn Fn(&str) -> Option<(usize, f64)>) -> Option<Calculated> {
-    Some(match calculation_with(source, unit)? {
-        Value::Number(value) => Calculated::Number(value),
-        Value::Length(c, _) => Calculated::Length { pixels: c[0], percent: c[1] },
-    })
-}
-
 fn expression(source: &str, page: &dyn Fn(&str) -> Option<(usize, f64)>) -> Option<Value> {
     let bytes = source.as_bytes();
     let mut index = 0;

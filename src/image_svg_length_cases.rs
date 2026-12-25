@@ -8,6 +8,36 @@ const N: u32 = 0;
 pub(super) type Case = (&'static str, &'static [(usize, usize, u32)]);
 
 pub(super) const LENGTHS: &[Case] = &[
+    // Comparisons, steps and functions of numbers and angles.
+    ("<rect width='min(50%, 15px)' height='20' fill='red'/>", &[(14, 5, R), (15, 5, N)]),
+    ("<rect style='width:max(10%, 1.5em)' height='20' fill='red'/>", &[(14, 5, R), (15, 5, N)]),
+    ("<rect style='width:clamp(5px, 90%, 15px)' height='20' fill='red'/>", &[(14, 5, R), (15, 5, N)]),
+    ("<rect style='width:calc(min(50%, 30px) - 5px)' height='20' fill='red'/>", &[(14, 5, R), (15, 5, N)]),
+    ("<rect style='width:round(17px, 5px)' height='20' fill='red'/>", &[(14, 5, R), (15, 5, N)]),
+    ("<rect style='width:calc(hypot(3px, 4px) * 3)' height='20' fill='red'/>", &[(14, 5, R), (15, 5, N)]),
+    ("<rect style='width:calc(30px * sin(30deg))' height='20' fill='red'/>", &[(14, 5, R), (15, 5, N)]),
+    ("<rect style='width:calc(infinity * 1px)' height='20' fill='red'/>", &[(39, 5, R)]),
+    ("<rect style='width:max(-5px, -1em)' height='20' fill='red'/>", &[(0, 5, N)]),
+    ("<rect width='calc(5 + 100% / 4px)' height='20' fill='red'/>", &[(14, 5, R), (15, 5, N)]),
+    ("<rect width='20' height='20' fill='red' style='opacity:calc(1em / 10px)'/>", &[(5, 5, R)]),
+    // An invalid function leaves the value before it.
+    ("<rect style='width:15px;width:min(20px, 3)' height='20' fill='red'/>", &[(14, 5, R), (15, 5, N)]),
+    ("<path d='M0 10H20' stroke='red' stroke-width='min(8px, 90%)'/>", &[(5, 6, R), (5, 5, N)]),
+    ("<path d='M0 10H20' stroke='red' stroke-width='8' stroke-dasharray='max(1px, .5em), min(5px, 3em)'/>", &[(4, 10, R), (6, 10, N), (11, 10, R)]),
+    ("<rect width='20' height='20' fill='red' style='opacity:max(30%, 1)'/>", &[(5, 5, R)]),
+    ("<rect width='20' height='10' fill='red' style='transform:rotate(atan2(1px, 0px)) translate(0,max(-10px, -90%))'/>", &[(5, 5, R), (9, 19, R), (10, 5, N)]),
+    ("<rect width='10' height='20' fill='red' style='transform:translate(min(5px, 50%))'/>", &[(4, 5, N), (5, 5, R), (14, 5, R), (15, 5, N)]),
+    // The path of the `d` property replaces the attribute.
+    ("<path d='M0 0H5V20H0' fill='red' style='d:path(\"M0 0H15V20H0Z\")'/>", &[(14, 5, R), (15, 5, N)]),
+    ("<style>path{d:path(&quot;M0 0H15V20H0Z&quot;)}</style><path fill='red'/>", &[(14, 5, R), (15, 5, N)]),
+    // Upper and lower case letters differ in a path.
+    ("<path fill='red' style='D:PATH(\"M10 0L20 0L20 20l-10 0Z\")'/>", &[(9, 5, N), (10, 5, R), (19, 15, R), (20, 15, N)]),
+    ("<path d='M0 0H15V20H0' fill='red' style='d:none'/>", &[(5, 5, N)]),
+    ("<path d='M0 0H15V20H0' fill='red' style='d:path(\"M0 0H30V20Hx\")'/>", &[(14, 5, R), (15, 5, N)]),
+    ("<path d='M0 0H15V20H0' fill='red' style='d:M0 0H30V20H0'/>", &[(14, 5, R), (15, 5, N)]),
+    ("<g style='d:path(\"M0 0H15V20H0Z\")'><path d='M0 0H5V20H0' fill='red'/></g>", &[(4, 5, R), (5, 5, N)]),
+    ("<g style='d:path(\"M0 0H15V20H0Z\")'><path d='M0 0H5V20H0' fill='red' style='d:inherit'/></g>", &[(14, 5, R), (15, 5, N)]),
+    ("<marker id='m' markerUnits='userSpaceOnUse' markerWidth='10' markerHeight='10'><rect width='9' height='9' fill='red'/></marker><path marker-end='url(#m)' style='d:path(\"M0 0H5\")'/>", &[(4, 5, N), (6, 5, R), (13, 5, R)]),
     // Attributes and properties of shapes.
     ("<rect width='calc(50% - 5px)' height='20' fill='red'/>", &[(14, 5, R), (15, 5, N)]),
     ("<rect style='width:calc(5px + 1em)' height='20' fill='red'/>", &[(14, 5, R), (15, 5, N)]),

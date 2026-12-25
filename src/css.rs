@@ -30,7 +30,9 @@ pub(crate) fn media_query_list_matches(query: &str, environment: Option<MediaEnv
 #[path="css_sizing_math.rs"]
 mod sizing_math;
 pub use sizing_math::CalculatedLength;
-pub(crate) use sizing_math::{calculate, Calculated};
+#[path="css_math.rs"]
+mod math;
+pub(crate) use math::{Calculation, Kind as MathKind, Percentages};
 #[path="css_custom_properties.rs"]
 mod custom_properties;
 #[path="css_font_values.rs"]
@@ -2795,7 +2797,7 @@ fn css_function(value: &str) -> Option<(&str, &str, &str)> {
     None
 }
 
-fn css_string(value: &str) -> Option<String> {
+pub(crate) fn css_string(value: &str) -> Option<String> {
     let quote = value.chars().next()?;
     if !matches!(quote, '\'' | '"') || value.len() < 2 || !value.ends_with(quote) {
         return None;
@@ -4352,10 +4354,10 @@ impl<'a> Iterator for DeclarationItems<'a> {
 pub(crate) fn declaration_priority(value: &str) -> (&str, bool) {
     easing_priority(value)
 }
-/// A font inside of its rule is as long as the sheet allows.
+/// A font inside of its rule and a path are as long as the sheet allows.
 fn value_limit(name: &str, value: &str) -> usize {
     let embeds = name == "src" && value.as_bytes().windows(5).any(|part| part.eq_ignore_ascii_case(b"data:"));
-    if embeds { StylesheetLimits::default().sheet_bytes } else { 2_048 }
+    if embeds || name == "d" { StylesheetLimits::default().sheet_bytes } else { 2_048 }
 }
 
 fn parse_declarations_bounded(source:&str,maximum:usize)->Vec<Declaration> {

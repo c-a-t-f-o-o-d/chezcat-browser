@@ -170,3 +170,19 @@ fn svg_presentation_only_window_units_depend_on_the_window() {
     let sized = "<path d='M0 10v5' stroke='red' stroke-dashoffset='1vw'/>";
     assert_ne!(values(sized, 400), values(sized, 300));
 }
+
+#[test]
+fn svg_presentation_paths_of_a_style_sheet_can_be_long() {
+    // One pixel column for each step, written many times over.
+    let steps: String = (0..20).map(|x| format!("M{x} 0H{}V20H{x}Z", x + 1)).collect::<String>().repeat(20);
+    assert!(steps.len() > 4096);
+    let app = open(&format!("path{{d:path('{steps}')}}"), "<svg id=icon width=40 height=20><path fill='red'/></svg>");
+    assert_eq!([5, 19, 20].map(|x| at(&app, x, 10) == RED), [true, true, false]);
+}
+
+#[test]
+fn svg_presentation_paths_of_a_style_sheet_are_hit() {
+    let app = open("path{d:path('M20 0H40V20H20Z')}", "<svg id=icon width=40 height=20><path id=tip d='M0 0H15V20H0Z' fill='red'/></svg>");
+    let hit = |x| app.page.element_node_at(x, 10).and_then(|node| app.document.attr(node, "id"));
+    assert_eq!([hit(5), hit(30)], [Some("icon"), Some("tip")]);
+}

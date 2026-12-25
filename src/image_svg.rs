@@ -602,6 +602,8 @@ struct Style {
     paint_order: [presentation::Layer; 3],
     markers: [Option<Arc<str>>; 3],
     transform: transforms::Transform,
+    /// The `d` property. The outer None leaves the attribute in place.
+    path: Option<Option<Arc<str>>>,
     filter: Option<Arc<[filter::Step]>>,
     effects: filter::Properties,
     /// color-interpolation. True mixes gradient colors and mask luminance in
@@ -656,6 +658,7 @@ impl Default for Style {
             paint_order: presentation::NORMAL_ORDER,
             markers: [None, None, None],
             transform: transforms::Transform::default(),
+            path: None,
             filter: None,
             effects: filter::Properties::default(),
             linear_light: false,
@@ -713,6 +716,7 @@ impl Style {
             }
             "stop-opacity" => self.stop_alpha = from.stop_alpha,
             "transform" | "transform-origin" | "transform-box" => self.transform.copy(&from.transform, key),
+            "d" => self.path = Some(from.path.clone().flatten()),
             "filter" => self.filter = from.filter.clone(),
             "color-interpolation" => self.linear_light = from.linear_light,
             "image-rendering" => self.smooth = from.smooth,
@@ -852,10 +856,11 @@ fn style_property(
         }
         "fill" => assign!(style.fill, presentation::paint(value)?),
         "stroke" => assign!(style.stroke, presentation::paint(value)?),
-        "opacity" => assign!(style.opacity, presentation::alpha(value)?),
-        "fill-opacity" => assign!(style.fill_alpha, presentation::alpha(value)?),
-        "stroke-opacity" => assign!(style.stroke_alpha, presentation::alpha(value)?),
-        "stop-opacity" => assign!(style.stop_alpha, presentation::alpha(value)?),
+        "d" => assign!(style.path, presentation::path_data(value).map(Some)),
+        "opacity" => assign!(style.opacity, presentation::alpha(value, Some(units))?),
+        "fill-opacity" => assign!(style.fill_alpha, presentation::alpha(value, Some(units))?),
+        "stroke-opacity" => assign!(style.stroke_alpha, presentation::alpha(value, Some(units))?),
+        "stop-opacity" => assign!(style.stop_alpha, presentation::alpha(value, Some(units))?),
         "stroke-width" => assign!(style.width, size(value)?),
         "stroke-dasharray" => assign!(style.dash, dash::parse(value, &size)?),
         "stroke-dashoffset" => assign!(style.dash_offset, measure(value)?),
@@ -897,7 +902,7 @@ fn style_property(
             "bevel" => Some(Join::Bevel),
             _ => None,
         }),
-        "stroke-miterlimit" => assign!(style.miter, presentation::number(value)?.filter(|limit| *limit >= 0.)),
+        "stroke-miterlimit" => assign!(style.miter, presentation::number_with(value, Some(units))?.filter(|limit| *limit >= 0.)),
         "paint-order" => assign!(style.paint_order, presentation::paint_order(value)),
         "marker" | "marker-start" | "marker-mid" | "marker-end" => {
             let Some(target) = marker::reference(value) else {
@@ -988,6 +993,7 @@ fn computed(node:&Node,parent:&Style,rules:&[stylesheet::Block],viewport:Point,o
     style.isolate = false;
     style.overflow_visible = false;
     style.transform = transforms::Transform::default();
+    style.path = None;
     style.filter = None;
     style.effects = style.effects.child();
     style.text = text_style::TextStyle::child(&style.text);
@@ -1014,8 +1020,8 @@ fn computed(node:&Node,parent:&Style,rules:&[stylesheet::Block],viewport:Point,o
     for fonts in [true, false] {
         for (key, value) in node.attrs.iter().filter(|(key, _)| matches!(key.as_str(), "font-size" | "font") == fonts) {
             if !supplied(key) {
-                // The transform attribute has its own syntax and stays a hint.
-                if key != "transform" {
+                // These attributes have their own syntax and stay hints.
+                if !matches!(key.as_str(), "transform" | "d") {
                     match paint(&mut style, parent, key, &used(value), viewport, false) {
                         // A page ignores the hints that it does not support.
                         Err(_) if context.is_some() => {}
@@ -1253,6 +1259,26 @@ fn parse_path(text: &str, matrix: Matrix, work: &mut Work<'_>) -> ImageResult<Pa
     trace_path(text, matrix, work, None)
 }
 
+/// Whether path data has no error.
+fn whole_path(text: &str) -> bool {
+    let mut reader = Numbers::new(text);
+    let (mut command, mut first) = (b' ', true);
+    while reader.more() {
+        if text.as_bytes()[reader.at].is_ascii_alphabetic() {
+            command = text.as_bytes()[reader.at];
+            reader.at += 1;
+        }
+        let upper = command.to_ascii_uppercase();
+        if first && upper != b'M' || !matches!(reader.parameters(upper), Ok(Some(_))) {
+            return false;
+        }
+        first = false;
+        // Further points of a moveto are lines, and closepath has none.
+        command = match command { b'M' => b'L', b'm' => b'l', b'Z' | b'z' => b' ', other => other };
+    }
+    true
+}
+
 /// Flatten a path and optionally record its vertices for markers.
 fn trace_path(
     text: &str,
@@ -1438,7 +1464,7 @@ fn shape(node: &Node, style:&Style, matrix: Matrix, viewport: Point, work: &mut 
         closed: false,
     };
     match node.name.as_str() {
-        "path" => return parse_path(node.attr("d").unwrap_or(""), matrix, work),
+        "path" => return parse_path(presentation::path_of(node, style), matrix, work),
         "rect" => {
             let (x, y, w, h) = (x("x", 0.)?, y("y", 0.)?, x("width", 0.)?, y("height", 0.)?);
             if w < 0. || h < 0. {
@@ -2485,6 +2511,9 @@ impl Renderer<'_> {
                 geometry::apply(&mut style, parent, &self.nodes[index].name, key, value, false, index == 0)
             } else if key == "font-size" {
                 geometry::font_size(&mut style, parent, value, false)
+            } else if key == "d" {
+                style.path = Some(Some(value.as_str().into()));
+                Ok(())
             } else if key != "transform" {
                 style_property(&mut style, parent, key, value, self.viewport).map(|_| ())
             } else { Ok(()) };
@@ -2611,7 +2640,7 @@ impl Renderer<'_> {
                 return Err("SVG gradient stop limit reached (256).".into());
             }
             self.work.tick(1)?;
-            let offset = self.nodes[stop].attr("offset").map_or(Ok(None), |text| presentation::alpha(text.trim()))?.unwrap_or(0.).max(last);
+            let offset = self.nodes[stop].attr("offset").map_or(Ok(None), |text| presentation::alpha(text.trim(), None))?.unwrap_or(0.).max(last);
             last = offset;
             // Stops of a template inherit as if they were in the gradient itself.
             let parent_style = self.styles[host].clone();
@@ -3376,10 +3405,9 @@ mod tests {
         assert_eq!((at(&external, 1, 1), at(&external, 9, 9)), (0xffff0000, 0));
         let dropped = svg(r#"<style>g:has(rect) {fill:red}</style><rect width="30" height="30"/>"#);
         assert_eq!(at(&dropped, 3, 3), 0xff000000);
-        reject(
-            r#"<rect width="30" height="30" style="d:path('M0 0')"/>"#,
-            "geometry",
-        );
+        // The path of another element than `path` has no effect.
+        let other = svg(r#"<rect width="30" height="30" style="d:path('M0 0')"/>"#);
+        assert_eq!((at(&other, 3, 3), at(&other, 29, 29)), (0xff000000, 0xff000000));
     }
 
     #[test]

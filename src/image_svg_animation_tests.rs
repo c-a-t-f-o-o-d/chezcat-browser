@@ -412,3 +412,19 @@ fn schedule_takes_begins_and_ends_from_outside() {
     assert!(film.give(0, false, 3.75));
     assert_eq!((told(&mut film, 4.), film.start(0), film.start(1)), (vec![(3.75, 0, Begin)], Some(3.75), Some(4.75)));
 }
+
+#[test]
+fn svg_animation_starts_from_the_path_of_a_style_sheet() {
+    // The property gives the first path, and an animated value is above it.
+    let film = Film::new("<path d='M0 0H1V20H0Z' fill='red' style='d:path(\"M0 0H20V20H0Z\")'><animate attributeName='d' to='M0 0H40V20H0Z' dur='2s'/></path>");
+    assert_eq!([0., 1.].map(|time| film.red(time)), [Some((0, 20)), Some((0, 30))]);
+    assert_eq!(film.red(3.), Some((0, 20)));
+    let film = Film::new("<path d='M0 0H1V20H0Z' fill='red' style='d:path(\"M0 0H20V20H0Z\")!important'><animate attributeName='d' to='M0 0H40V20H0Z' dur='2s'/></path>");
+    assert_eq!(film.red(1.), Some((0, 20)));
+}
+
+#[test]
+fn svg_animation_moves_along_the_path_of_a_style_sheet() {
+    let film = Film::new("<path id='way' d='M0 0H1' style='d:path(\"M0 0H40\")'/><rect width='10' height='20' fill='red'><animateMotion dur='2s'><mpath href='#way'/></animateMotion></rect>");
+    assert_eq!([0., 1.].map(|time| film.red(time)), [Some((0, 10)), Some((20, 10))]);
+}
