@@ -340,3 +340,72 @@ fn mathml_page_deeply_nested_formulas_and_html_end() {
     assert!(!app.page.items.is_empty());
     assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
 }
+
+/// The border boxes of elements relative to the formula.
+fn boxes<const N: usize>(app: &App, ids: [&str; N]) -> [[i32; 4]; N] {
+    let origin = app.page.border_rects[node(app, "m")].unwrap();
+    ids.map(|id| {
+        let rect = app.page.border_rects[node(app, id)].unwrap_or_else(|| panic!("no box of {id}"));
+        [rect.x - origin.x, rect.y - origin.y, rect.width, rect.height]
+    })
+}
+
+#[test]
+fn mathml_page_parts_follow_other_display_values() {
+    let parts = "<mspace id=a width=30px height=10px /><mspace id=b width=50px height=20px />";
+    let source = |style: &str| format!("<style>mspace{{height:auto}}math{{line-height:0}}</style><math id=m><mspace width=7px height=40px /><mrow id=r style='{style}'>{parts}</mrow><mspace id=e width=5px height=5px /></math>");
+    // Parts of a block are formulas of their own, below each other and centered.
+    let app = open_file("block", &source("display:block"));
+    let [r, a, b, e] = boxes(&app, ["r", "a", "b", "e"]);
+    assert_eq!((r[0], r[2], r[3]), (7, 50, 30));
+    assert_eq!((a[0] - r[0], a[1] - r[1]), (10, 0));
+    assert_eq!((b[0] - r[0], b[1] - r[1]), (0, 10));
+    assert_eq!(e[0], 57);
+    let app = open_file("flex", &source("display:flex;gap:4px;align-items:flex-start"));
+    let [r, a, b, e] = boxes(&app, ["r", "a", "b", "e"]);
+    assert_eq!((r[2], r[3], a[0] - r[0], b[0] - r[0], b[1] - a[1], e[0]), (84, 20, 0, 34, 0, 91));
+    // The usual value changes nothing.
+    let app = open_file("math", &source("display:block math"));
+    let [a, b, e] = boxes(&app, ["a", "b", "e"]);
+    assert_eq!((a[0], b[0], e[0], a[1] + a[3]), (7, 37, 87, b[1] + b[3]));
+}
+
+#[test]
+fn mathml_page_positioned_parts_leave_the_row() {
+    let label = |style: &str| format!("<style>mspace{{height:auto}}</style><math id=m><mspace width=20px height=40px /><mrow id=r style='position:relative;padding:0 6px 0 4px'><mspace id=a width=60px height=40px />\
+        <mspace id=p width=8px height=9px style='position:absolute;background:#ff0000;{style}' /></mrow><mspace id=e width=5px height=5px /></math>");
+    for (style, place) in [("right:0;top:0", [82, 0]), ("left:1px;bottom:2px", [21, 29]), ("", [24, 0])] {
+        let app = open_file("placed", &label(style));
+        let [r, p, e] = boxes(&app, ["r", "p", "e"]);
+        assert_eq!((r, e[0]), ([20, 0, 70, 40], 90), "{style}");
+        assert_eq!(p, [place[0], place[1], 8, 9], "{style}");
+        let at = app.page.border_rects[node(&app, "p")].unwrap();
+        assert_eq!(app.page.element_node_at(at.x + 4, at.y + 4), Some(node(&app, "p")), "{style}");
+    }
+    // Alone, and with content of the page.
+    let app = open_file("alone", "<div style='position:relative;width:200px;height:100px'><math id=m><mtext id=p style='position:absolute;right:10px;bottom:0'><b style='display:inline-block;width:30px;height:20px'></b></mtext></math></div>");
+    let rect = app.page.border_rects[node(&app, "p")].unwrap();
+    assert_eq!((rect.x, rect.width, rect.y + rect.height), (160, 30, 100));
+}
+
+#[test]
+fn mathml_page_parts_outside_of_a_formula_are_drawn() {
+    let mut app = open_file("outside", "<div id=host></div>");
+    eval(&mut app, "var ns='http://www.w3.org/1998/Math/MathML',f=document.createElementNS(ns,'mfrac');f.setAttribute('id','m');
+for(var i=0;i<2;i++){var s=document.createElementNS(ns,'mspace');s.setAttribute('width',i?'30px':'20px');s.setAttribute('id',i?'b':'a');f.appendChild(s)}
+document.getElementById('host').appendChild(f);");
+    app.reflow_preserving_drag();
+    let [a, b] = boxes(&app, ["a", "b"]);
+    assert_eq!((b[0] - a[0], a[2], b[2]), (-5, 20, 30));
+    assert!(b[1] >= a[1] + a[3]);
+}
+
+#[test]
+fn mathml_page_formulas_in_formulas_show_their_pictures() {
+    let bar = "<mspace width=30px height=20px style='background:#0000ff' />";
+    for inner in [format!("<mtext>A<math>{bar}</math></mtext>"), format!("<mrow style='display:block'><mrow>{bar}</mrow></mrow>"), format!("<mrow style='position:absolute;left:50px;top:40px'>{bar}</mrow>")] {
+        let app = open("", &format!("<math id=m><mspace width=10px height=10px />{inner}</math>"));
+        let shown = area(&app, 0x0000ff).unwrap_or_else(|| panic!("nothing shows: {inner}"));
+        assert_eq!((shown[2] - shown[0] + 1, shown[3] - shown[1] + 1), (30, 20), "{inner}");
+    }
+}

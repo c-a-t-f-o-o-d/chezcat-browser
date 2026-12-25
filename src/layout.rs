@@ -1539,6 +1539,8 @@ struct Engine<'a> {
     formulas: std::cell::RefCell<HashMap<usize, std::sync::Arc<crate::mathml::Picture>>>,
     /// Sizes of the elements that the page lays out inside of formulas.
     formula_content: HashMap<usize, crate::mathml::PageBox>,
+    /// Elements other than math that start a formula of their own.
+    formula_starts: std::collections::HashSet<usize>,
     measure_visits: usize,
     boxes: BoxTree,
     leaves: Leaves,
@@ -1807,7 +1809,7 @@ fn format_from(
     };
     check()?;
     let CascadedViewport { doc, width, height, zoom, cascade, mut budget } = prepared;
-    let css::CascadeOutput { styles, computed_properties, stylesheet_cache,has_hover } = cascade;
+    let css::CascadeOutput { mut styles, computed_properties, stylesheet_cache,has_hover } = cascade;
     if let Some(meter) = budget.as_deref_mut() {
         if computed_properties.has_transform_geometry() {
             // This caller budget accounts for transform-bearing layout, not
@@ -1968,6 +1970,10 @@ fn format_from(
     // Recursive walks retain small shared handles rather than copying an entire
     // Style into every native stack frame. Used-style overrides remain distinct.
     let item_order = item_order::ItemOrder::prepare(doc, &styles, &parents, start, budget.as_deref_mut())?;
+    let formula_starts = crate::mathml::starts(doc, &styles, &parents);
+    for &node in &formula_starts {
+        if styles[node].display != Display::Block { std::sync::Arc::make_mut(&mut styles[node]).display = Display::Block; }
+    }
     let mut engine = Engine {
         interrupt,
         fonts,
@@ -1994,6 +2000,7 @@ fn format_from(
         canvas_sizes,
         formulas: Default::default(),
         formula_content: HashMap::new(),
+        formula_starts,
         measure_visits: 0,
         boxes: BoxTree::new(doc.nodes.len()),
         leaves: Leaves::default(),
@@ -2211,7 +2218,7 @@ impl<'a> Engine<'a> {
     }
     /// Inline SVG and MathML roots draw as one picture.
     fn vector(&self, node: usize) -> bool { self.inline_svg(node) || self.math(node) }
-    fn math(&self, node: usize) -> bool { crate::mathml::is_root(self.doc, node) }
+    fn math(&self, node: usize) -> bool { crate::mathml::is_root(self.doc, node) || self.formula_starts.contains(&node) }
     fn inline_svg(&self,node:usize)->bool {self.doc.nodes[node].namespace==crate::html::Namespace::Svg&&matches!(&self.doc.nodes[node].kind,NodeKind::Element{tag,..} if tag=="svg")}
     fn video(&self,node:usize)->bool {self.doc.nodes[node].namespace==crate::html::Namespace::Html&&matches!(&self.doc.nodes[node].kind,NodeKind::Element {tag,..} if tag=="video")}
     fn canvas(&self, node: usize) -> bool {
@@ -2247,6 +2254,7 @@ impl<'a> Engine<'a> {
                         }
                     };
                 }
+                if let Some(part) = positioned.then(|| self.formula_part_box(index)).flatten() { return part; }
                 if positioned {
                     if let Some(span) = self.spans[index] {
                         let mut bounds: Option<(i32, i32, i32, i32)> = None;

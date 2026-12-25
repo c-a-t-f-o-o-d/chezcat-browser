@@ -8,7 +8,7 @@ impl Engine<'_> {
         if let Some(formula) = self.formulas.borrow().get(&node) { return formula.clone(); }
         let formula = std::sync::Arc::new(crate::mathml::layout(self.doc, &self.styles, self.fonts, self.zoom, node, &self.formula_content));
         let known = |node: &usize| self.formula_content.contains_key(node);
-        if crate::mathml::page_boxes(self.doc, &self.styles, node).iter().all(known) { self.formulas.borrow_mut().insert(node, formula.clone()); }
+        if crate::mathml::left_to_page(self.doc, &self.styles, node).boxes.iter().all(known) { self.formulas.borrow_mut().insert(node, formula.clone()); }
         formula
     }
 
@@ -16,7 +16,7 @@ impl Engine<'_> {
     /// do not depend on the place of the formula.
     pub(super) fn measure_formula(&mut self, root: usize, depth: usize) {
         if self.formulas.borrow().contains_key(&root) { return; }
-        for node in crate::mathml::page_boxes(self.doc, &self.styles, root) {
+        for node in crate::mathml::left_to_page(self.doc, &self.styles, root).boxes {
             // A grid that measures its items spends no layout work on them.
             if self.formula_content.contains_key(&node) || self.grid_budget.measuring || self.finished() { continue; }
             let Some((nodes, cost)) = self.relayout_nodes(vec![node]) else {
@@ -38,7 +38,7 @@ impl Engine<'_> {
     /// the heights of the content are known.
     pub(super) fn formula_width(&mut self, root: usize, depth: usize) -> i32 {
         self.measure_formula(root, depth);
-        let unknown: Vec<usize> = crate::mathml::page_boxes(self.doc, &self.styles, root).into_iter()
+        let unknown: Vec<usize> = crate::mathml::left_to_page(self.doc, &self.styles, root).boxes.into_iter()
             .filter(|node| !self.formula_content.contains_key(node)).collect();
         if unknown.is_empty() { return self.formula(root).width; }
         for &node in &unknown {
@@ -71,7 +71,7 @@ impl Engine<'_> {
         let context = self.inline_context.replace(node);
         let (separator, unforced) = (self.pending_separator, self.last_inline_unforced);
         let start = self.mark();
-        if crate::mathml::element(self.doc, node).is_some() {
+        if crate::mathml::element(self.doc, node).is_some() && !crate::mathml::plain_box(self.doc, &self.styles, node) {
             let used = Style { display: Display::Block, legacy_align: None, ..(*style).clone() };
             self.block(node, &used, link, depth + 1);
             self.spans[node] = Some(Span { start, end: self.mark() });
@@ -124,7 +124,42 @@ impl Engine<'_> {
                 link, pixel_width: shape.width(), shaped: Some(shape),
             }, place);
         }
+        self.formula_placed(root, [x, y], link, depth);
         Span { start, end: self.mark() }
+    }
+
+    /// Note the positioned elements of a formula. Without insets they stay at
+    /// the start of their parent.
+    pub(super) fn formula_placed(&mut self, root: usize, [x, y]: [i32; 2], link: Option<usize>, depth: usize) {
+        let placed = crate::mathml::left_to_page(self.doc, &self.styles, root).placed;
+        if placed.is_empty() { return; }
+        let formula = self.formula(root);
+        let pen = (self.flow.x, self.flow.y);
+        for node in placed {
+            let parent = self.parents[node].and_then(|parent| formula.parts.iter().find(|part| part.node == parent));
+            let [left, top] = parent.map_or([0.0; 2], |part| [part.x + part.border[3] + part.padding[3], part.y + part.border[0] + part.padding[0]]);
+            (self.flow.x, self.flow.y) = (x + left.round() as i32, y + top.round() as i32);
+            self.walk(node, link, depth + 1);
+        }
+        (self.flow.x, self.flow.y) = pen;
+    }
+
+    /// The padding box of a part of a formula, for the positioned boxes in it.
+    pub(super) fn formula_part_box(&self, node: usize) -> Option<ContainingBlock> {
+        crate::mathml::element(self.doc, node)?;
+        let root = std::iter::successors(Some(node), |&node| self.parents[node]).take(MAX_DEPTH).find(|&node| self.math(node))?;
+        if root == node { return None; }
+        let formula = self.formulas.borrow().get(&root)?.clone();
+        let part = formula.parts.iter().find(|part| part.node == node)?;
+        let span = self.spans[root]?;
+        let atom = self.atoms[span.start.atoms..span.end.atoms].iter().find(|atom| matches!(atom.kind, AtomKind::Image { node, .. } if node == root))?;
+        let edge = |at: f64| at.round() as i32;
+        let [top, right, bottom, left] = part.border;
+        Some(ContainingBlock {
+            x: atom.x + edge(part.x + left), y: atom.y + edge(part.y + top),
+            width: edge((part.width - left - right).max(0.0)), height: edge((part.height - top - bottom).max(0.0)),
+            definite_height: true,
+        })
     }
 
     /// Give the elements of every shown formula their place in the page.

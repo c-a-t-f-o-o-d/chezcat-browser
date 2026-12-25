@@ -76,22 +76,59 @@ pub(crate) struct PageBox { pub(crate) width: f64, pub(crate) ascent: f64, pub(c
 
 fn token(tag: &str) -> bool { matches!(tag, "mi" | "mn" | "mo" | "ms" | "mtext") }
 
-/// The elements of a formula that the page lays out, in document order: token
-/// elements with more than text, and elements of other languages.
-/// https://www.w3.org/TR/mathml-core/#layout-of-mtext
-pub(crate) fn page_boxes(doc: &Document, styles: &[Arc<Style>], root: usize) -> Vec<usize> {
-    let shown = |node: usize| matches!(doc.nodes[node].kind, NodeKind::Element { .. })
-        && styles.get(node).is_some_and(|style| style.display != Display::None && !matches!(style.position, Position::Absolute | Position::Fixed));
-    let (mut found, mut stack) = (Vec::new(), vec![root]);
+fn shown(doc: &Document, styles: &[Arc<Style>], node: usize) -> bool {
+    matches!(doc.nodes[node].kind, NodeKind::Element { .. }) && styles.get(node).is_some_and(|style| style.display != Display::None)
+}
+
+fn placed(style: &Style) -> bool { matches!(style.position, Position::Absolute | Position::Fixed) }
+
+/// Whether style rules make an element something else than a part of a
+/// formula. A math element and the parts of a table stay what they are.
+pub(crate) fn plain_box(doc: &Document, styles: &[Arc<Style>], node: usize) -> bool {
+    let style = &styles[node];
+    element(doc, node).is_some_and(|tag| !matches!(tag, "math" | "mtr" | "mlabeledtr" | "mtd")
+        && !(tag == "mtable" && style.display == Display::Table)
+        && !matches!(style.display_alias, Some("block math" | "inline math")))
+}
+
+/// Whether a token element holds more than text.
+fn mixed(doc: &Document, styles: &[Arc<Style>], node: usize) -> bool {
+    element(doc, node).is_some_and(token) && doc.nodes[node].children.iter().any(|&child| shown(doc, styles, child) && !placed(&styles[child]))
+}
+
+/// What a formula leaves to the page, in document order.
+#[derive(Default)]
+pub(crate) struct Left {
+    /// Tokens with more than text, elements of other languages, and elements
+    /// with another display value.
+    /// https://www.w3.org/TR/mathml-core/#layout-of-mtext
+    pub(crate) boxes: Vec<usize>,
+    /// Absolutely positioned elements.
+    pub(crate) placed: Vec<usize>,
+}
+
+pub(crate) fn left_to_page(doc: &Document, styles: &[Arc<Style>], root: usize) -> Left {
+    let mut left = Left::default();
+    let mut stack: Vec<usize> = Vec::new();
+    let enter = |node: usize, stack: &mut Vec<usize>| stack.extend(doc.nodes[node].children.iter().rev().copied().filter(|&child| shown(doc, styles, child)));
+    enter(root, &mut stack);
     while let Some(node) = stack.pop() {
-        let children = doc.nodes[node].children.iter().copied().filter(|&child| shown(child));
-        match element(doc, node) {
-            Some(tag) if token(tag) => if children.into_iter().next().is_some() { found.push(node); },
-            Some(_) => stack.extend(children.rev()),
-            None => found.push(node),
-        }
+        if placed(&styles[node]) { left.placed.push(node); }
+        else if element(doc, node).is_none() || plain_box(doc, styles, node) || mixed(doc, styles, node) { left.boxes.push(node); }
+        else { enter(node, &mut stack); }
     }
-    found
+    left
+}
+
+/// Elements other than math that start a formula of their own, since their
+/// parent is no part of one or since they are positioned.
+pub(crate) fn starts(doc: &Document, styles: &[Arc<Style>], parents: &[Option<usize>]) -> std::collections::HashSet<usize> {
+    (0..doc.nodes.len().min(styles.len()).min(parents.len())).filter(|&node| {
+        element(doc, node).is_some_and(|tag| tag != "math") && shown(doc, styles, node)
+            && !plain_box(doc, styles, node) && !mixed(doc, styles, node)
+            && (placed(&styles[node]) || parents[node].is_some_and(|parent| parent != 0
+                && (element(doc, parent).is_none() || plain_box(doc, styles, parent) || mixed(doc, styles, parent))))
+    }).collect()
 }
 
 /// Ink of one formula at its final size.
@@ -106,6 +143,8 @@ pub(crate) struct Picture {
     pub(crate) words: Vec<Word>,
     /// The boxes of all elements that have one, each before the boxes in it.
     pub(crate) parts: Vec<Part>,
+    /// Pixels made on demand, for formulas inside of other formulas.
+    pixels: std::sync::OnceLock<Option<Bitmap>>,
 }
 
 /// The border box of one element, from the top left corner of the picture.
@@ -192,6 +231,17 @@ impl Picture {
         let (x, y) = (f64::from(x) + 0.5, f64::from(y) + 0.5);
         self.parts.iter().rev().find(|part| part.target && x >= part.x && y >= part.y && x < part.x + part.width && y < part.y + part.height)
             .map(|part| part.node)
+    }
+
+    /// The painted formula, kept for the next frame. A cancelled attempt is
+    /// not kept.
+    pub(crate) fn pixels(&self, active: &dyn Fn() -> bool) -> Option<&Bitmap> {
+        if self.pixels.get().is_none() {
+            let painted = self.paint(active);
+            if painted.is_err() && !active() { return None; }
+            let _ = self.pixels.set(painted.ok());
+        }
+        self.pixels.get()?.as_ref()
     }
 
     pub(crate) fn paint(&self, active: &dyn Fn() -> bool) -> Result<Bitmap, String> {
@@ -373,7 +423,7 @@ pub(crate) fn layout(doc: &Document, styles: &[Arc<Style>], fonts: &Book, zoom: 
         }
     }
     let words = formula.words(root, &tokens, ascent);
-    Picture { words, parts, width: side(right + shift) as i32, height: (ascent + descent) as i32, ascent: ascent as i32, marks }
+    Picture { words, parts, width: side(right + shift) as i32, height: (ascent + descent) as i32, ascent: ascent as i32, marks, pixels: Default::default() }
 }
 
 impl<'a> Formula<'a> {

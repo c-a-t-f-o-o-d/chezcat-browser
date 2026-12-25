@@ -317,6 +317,13 @@ impl DocumentPainter<'_> {
                             );
                             continue;
                         }
+                        // Parts of a formula can be formulas of their own.
+                        if let Some(formula) = self.page.formulas.get(&node) {
+                            if let Some(bitmap) = formula.pixels(&|| !interrupt.is_some_and(|signal| signal.is_cancelled())) {
+                                canvas.fitted_image(crate::paint::ClipRect::new(x, y, width, height), bitmap, presentation);
+                            }
+                            continue;
+                        }
                     }
                     canvas.fill_rect(x, y, width, height, 0xe9edf1);
                     canvas.fill_rect(x, y, width, 1, 0x8a98a6);
