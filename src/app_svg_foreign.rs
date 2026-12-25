@@ -18,6 +18,7 @@ pub(in crate::app) struct Surroundings<'a> {
     pub(in crate::app) forms: &'a Forms,
     pub(in crate::app) scripting: Option<&'a crate::scripting::Page>,
     pub(in crate::app) backgrounds: &'a Images,
+    pub(in crate::app) fonts: &'a crate::fonts::Book,
 }
 
 /// Whether an element shows HTML inside a drawing.

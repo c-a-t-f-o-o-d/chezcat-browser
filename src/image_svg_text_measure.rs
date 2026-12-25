@@ -132,10 +132,10 @@ impl Build {
 
 /// The placed characters of the text elements of a drawing, or of one of them.
 /// `time` is the document time of a drawing that moves.
-pub(crate) fn placed_text(source: &DrawnSource, size: (usize, usize), time: Option<f64>, only: Option<usize>, check: &dyn Fn() -> ImageResult<()>) -> ImageResult<Vec<PlacedText>> {
+pub(crate) fn placed_text(source: &DrawnSource, view: &View, time: Option<f64>, only: Option<usize>, check: &dyn Fn() -> ImageResult<()>) -> ImageResult<Vec<PlacedText>> {
     let timeline = std::cell::RefCell::new(None);
     let playhead = time.map(|time| animation::Playhead { timeline: &timeline, time });
-    let target = Target { used: Some(size), playhead, given: &source.given, ..Target::default() };
+    let target = Target { playhead, given: &source.given, ..view.target() };
     let (mut renderer, matrix) = match prepare(source.text.as_bytes(), target, Some(&source.geometry), check)? {
         Prepared::Ready(renderer, matrix) => (*renderer, matrix),
         Prepared::Done(_) => return Ok(Vec::new()),

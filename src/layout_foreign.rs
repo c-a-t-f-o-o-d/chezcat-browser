@@ -178,7 +178,7 @@ impl Engine<'_> {
                 Err(String::from("Navigation canceled."))
             } else { Ok(()) };
             // A drawing that cannot be read shows nothing at all.
-            let slots = crate::image::svg_slots(&skeleton.text, &skeleton.values, (width as usize, height as usize), &check);
+            let slots = crate::image::svg_slots(&skeleton.text, &skeleton.values, &crate::image::DrawingView { size: (width as usize, height as usize), zoom: self.zoom, fonts: None }, &check);
             check()?;
             let nodes = skeleton.nodes;
             let mut contents = Vec::new();

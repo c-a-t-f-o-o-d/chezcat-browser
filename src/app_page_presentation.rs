@@ -1107,7 +1107,7 @@ impl ViewportRequest {
             }).transpose()?;
         let mut eligible_backgrounds = self.background_bindings.eligible(&viewport, &raster.backgrounds);
         let around = super::inline_svg::Surroundings {
-            document, forms: &page.forms, scripting: page.scripting.as_ref(), backgrounds: &eligible_backgrounds,
+            document, forms: &page.forms, scripting: page.scripting.as_ref(), backgrounds: &eligible_backgrounds, fonts: &self.fonts,
         };
         let inline_images = svg.as_mut().map(|turn| page.svg.finish(turn, &mut viewport, around, interrupt)).unwrap_or_default();
         let requested = scroll_request.or(self.resolved_scroll.get()).unwrap_or(raster.scroll);

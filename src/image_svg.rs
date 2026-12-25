@@ -71,7 +71,7 @@ mod computed_paint;
 pub(crate) use computed_paint::PaintValues;
 #[path="image_svg_hit.rs"]
 mod hit;
-pub(crate) use hit::{Drawing, DrawnElement, DrawnSource};
+pub(crate) use hit::{Drawing, DrawnElement, DrawnSource, View};
 #[path = "image_svg_sprite.rs"]
 mod sprite;
 pub(crate) use sprite::Sprite;
@@ -1944,6 +1944,8 @@ struct Renderer<'a> {
     /// Decoded pictures by element, and their total pixels.
     pictures: HashMap<usize, picture::Cached>,
     cached: usize,
+    /// The fonts of the page, if it has its own.
+    fonts: Option<&'a crate::fonts::Book>,
     /// How many documents embed this one.
     depth: usize,
     /// Transparent layers that can be used again.
@@ -2950,6 +2952,9 @@ pub(super) fn decode_context(data:&[u8],used:Option<(usize,usize)>,geometry:Opti
 struct Target<'a> {
     /// The size that layout gave the document.
     used: Option<(usize, usize)>,
+    /// Pixels of that size for one CSS pixel. The default is one.
+    zoom: Option<f64>,
+    fonts: Option<&'a crate::fonts::Book>,
     /// Device pixels to stretch the document over. The default is its size.
     canvas: Option<(usize, usize)>,
     /// How many documents embed this one.
@@ -2999,11 +3004,9 @@ enum Prepared<'a> {
     Ready(Box<Renderer<'a>>, Matrix),
 }
 
-/// The size of a document that layout has not decided.
-fn measured(root: &Node, style: &Style, used: Option<(usize, usize)>) -> ImageResult<(f64, f64)> {
-    if let Some((width, height)) = used {
-        return Ok((width as f64, height as f64));
-    }
+/// The size of a document in CSS pixels. Layout may have decided it.
+fn measured(root: &Node, style: &Style, used: Option<(f64, f64)>) -> ImageResult<(f64, f64)> {
+    if let Some(size) = used { return Ok(size); }
     let scale = parse_view_box(root)?.filter(|[_, _, width, height]| *width > 0. && *height > 0.).map(|[_, _, width, height]| (width, height));
     let fallback = scale.unwrap_or((300., 150.));
     let explicit = (geometry::resolve(style, "width", fallback.0)?, geometry::resolve(style, "height", fallback.1)?);
@@ -3015,7 +3018,7 @@ fn measured(root: &Node, style: &Style, used: Option<(usize, usize)>) -> ImageRe
 }
 
 /// Media queries see the size that the image has without its style sheets.
-fn surroundings(root: &Node, used: Option<(usize, usize)>, context: Option<&ComputedValues>) -> ImageResult<crate::css::MediaEnvironment> {
+fn surroundings(root: &Node, used: Option<(f64, f64)>, context: Option<&ComputedValues>) -> ImageResult<crate::css::MediaEnvironment> {
     let fallback = parse_view_box(root)?.filter(|[_, _, width, height]| *width > 0. && *height > 0.).map_or((300., 150.), |[_, _, width, height]| (width, height));
     let plain = computed(root, &Style { window: Some(fallback), ..Style::default() }, &[], fallback, true, context, None)?;
     let (width, height) = measured(root, &plain, used)?;
@@ -3032,6 +3035,8 @@ fn prepare<'a>(
         return Err("SVG image source exceeds its limit (8 MiB, or 1 MiB for inline markup).".into());
     }
     let text = std::str::from_utf8(data).map_err(|_| "SVG images must use UTF-8.")?;
+    let zoom = target.zoom.unwrap_or(1.);
+    let used = target.used.map(|(width, height)| (width as f64 / zoom, height as f64 / zoom));
     let mut work = Work {
         left: target.work.map_or(MAX_WORK, std::cell::Cell::get),
         since_check: 0,
@@ -3067,7 +3072,7 @@ fn prepare<'a>(
             if playhead.begins() {
                 // Animations start from the values of the document's own rules.
                 let rules = if geometry.is_none() && nodes.iter().any(|node| node.name == "style") {
-                    stylesheet::matched(&nodes, surroundings(&nodes[0], target.used, None)?, &mut work)?
+                    stylesheet::matched(&nodes, surroundings(&nodes[0], used, None)?, &mut work)?
                 } else { Vec::new() };
                 playhead.begin(&nodes, &rules, target.given);
             }
@@ -3080,13 +3085,14 @@ fn prepare<'a>(
     let scalable_view_box = view_box.filter(|[_, _, width, height]| *width > 0. && *height > 0.);
     let fallback = scalable_view_box.map_or((300., 150.), |[_, _, width, height]| (width, height));
     let context = geometry.as_ref().and_then(|values| values[0]);
-    let rules = stylesheet::matched(&nodes, surroundings(root, target.used, context)?, &mut work)?;
+    let rules = stylesheet::matched(&nodes, surroundings(root, used, context)?, &mut work)?;
     let root_style = computed(root, &Style { window: Some(fallback), ..Style::default() }, &rules[0], fallback, true, context, None)?;
-    let (width, height) = measured(root, &root_style, target.used)?;
+    let (width, height) = measured(root, &root_style, used)?;
     if !width.is_finite() || !height.is_finite() || width < 0. || height < 0. {
         return Err("SVG image dimensions must be positive.".into());
     }
-    let (width, height) = (width.ceil() as usize, height.ceil() as usize);
+    let size = if used.is_some() { (width, height) } else { (width.ceil(), height.ceil()) };
+    let (width, height) = target.used.unwrap_or((size.0 as usize, size.1 as usize));
     if width == 0 || height == 0 {
         // Retain the per-axis image limit even when no pixels are allocated.
         dimensions(width.max(1), height.max(1))?;
@@ -3098,7 +3104,6 @@ fn prepare<'a>(
         return Ok(Prepared::Done(SvgRaster::Empty(width, height)));
     }
     // The canvas can differ from the size that the document lays out in.
-    let size = (width as f64, height as f64);
     let (width, height) = target.canvas.unwrap_or((width, height));
     let count = dimensions(width, height)?;
     if view_box.is_some() && scalable_view_box.is_none() {
@@ -3143,6 +3148,7 @@ fn prepare<'a>(
         pictures: HashMap::new(),
         cached: target.playhead.map_or(0, |playhead| playhead.held()),
         playhead: target.playhead,
+        fonts: target.fonts,
         depth: target.depth,
         spare: Vec::new(),
         motions: HashMap::new(),

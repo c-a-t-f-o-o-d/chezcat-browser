@@ -61,12 +61,13 @@ pub(crate) fn file_insets(document: &Document, places: &[Place], size: (usize, u
     }
     let cascade = slot.ok_or_else(refused)?;
     let sizes = natural_sizes(&images, &HashMap::new(), &sources);
-    let mut contents = layout::file_contents(document, &cascade, places, (size.0 as i32, size.1 as i32), &sizes, &crate::fonts::Book::system(), Some(interrupt))?;
+    let fonts = crate::fonts::Book::system();
+    let mut contents = layout::file_contents(document, &cascade, places, (size.0 as i32, size.1 as i32), &sizes, &fonts, Some(interrupt))?;
     let mut backgrounds = Images::new();
     for (node, image) in contents.iter().flat_map(|content| content.page.background_sources()) {
         backgrounds.extend(pictures.get(&image.url).map(|bitmap| (node, bitmap)));
     }
-    let around = Surroundings { document, forms: &forms, scripting: None, backgrounds: &backgrounds };
+    let around = Surroundings { document, forms: &forms, scripting: None, backgrounds: &backgrounds, fonts: &fonts };
     let place = |node| places.iter().find(|place| place.node == node).map(|place| place.slot.element);
     let (insets, painted) = paint(&mut contents, &place, around, &mut images, &mut sources, &mut status, started, Some(interrupt));
     if interrupt.is_cancelled() || started.elapsed() > TIME || !painted { return Err(if status.is_empty() { refused() } else { status }); }

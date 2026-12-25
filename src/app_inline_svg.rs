@@ -20,7 +20,8 @@ pub(super) struct Source {
     /// The pixels of HTML inside it.
     insets: std::sync::Arc<crate::image::Insets>,
     intrinsic: Option<(usize, usize)>,
-    viewport: Option<(usize, usize)>,
+    /// What the pixels were painted for.
+    viewport: Option<crate::image::DrawingView>,
     /// Layout draws a MathML root. Its pixels stay valid for the same picture.
     formula: Option<std::sync::Arc<crate::mathml::Picture>>,
     /// The document time, which outlives changes of the content.
@@ -656,7 +657,7 @@ impl WorkerSvg {
 
 impl App {
     pub(super) fn sync_inline_svg_viewports(&mut self, started: std::time::Instant) -> bool {
-        let around = Surroundings { document: &self.document, forms: &self.forms, scripting: self.scripting.as_ref(), backgrounds: &self.backgrounds };
+        let around = Surroundings { document: &self.document, forms: &self.forms, scripting: self.scripting.as_ref(), backgrounds: &self.backgrounds, fonts: &self.fonts };
         refresh_viewports(&mut self.page, around, &mut self.images, &mut self.inline_svg_sources, &mut self.status, started, None)
     }
     pub(super) fn sync_inline_svg(&mut self, started: std::time::Instant) -> bool {
@@ -676,6 +677,7 @@ pub(super) fn refresh_viewports(page: &mut layout::ViewportLayout, around: Surro
     status: &mut String, started: std::time::Instant, interrupt: Option<&crate::javascript::ExecutionInterrupt>) -> bool {
         let mut success=true;
         let mut drawings = HashMap::new();
+        let (zoom, fonts) = (page.zoom, around.fonts.of_page());
         for item in &page.items {
             let (node, width, height) = match *item {
                 layout::PaintItem::Image { node, width, height, .. } => (node, width, height),
@@ -692,7 +694,7 @@ pub(super) fn refresh_viewports(page: &mut layout::ViewportLayout, around: Surro
             if width <= 0 || height <= 0 {
                 continue;
             }
-            let target = (width as usize, height as usize);
+            let target = crate::image::DrawingView { size: (width as usize, height as usize), zoom, fonts: fonts.clone() };
             let Some(content) = sources.get(&node).map(|source| source.content.clone()) else {
                 continue;
             };
@@ -712,18 +714,18 @@ pub(super) fn refresh_viewports(page: &mut layout::ViewportLayout, around: Surro
             let formula = page.formulas.get(&node);
             // The button is the target of its icon, which only moves.
             if formula.is_none() && (matches!(item, layout::PaintItem::Image { .. }) || source.content.moves) {
-                if source.drawing.as_ref().is_none_or(|drawing| !drawing.matches(&source.content, target, source.clock, &source.insets)) {
-                    source.drawing = Some(std::sync::Arc::new(Drawing::new(source.content.clone(), target, source.clock, source.insets.clone())));
+                if source.drawing.as_ref().is_none_or(|drawing| !drawing.matches(&source.content, &target, source.clock, &source.insets)) {
+                    source.drawing = Some(std::sync::Arc::new(Drawing::new(source.content.clone(), target.clone(), source.clock, source.insets.clone())));
                 }
                 drawings.extend(source.drawing.clone().map(|drawing| (node, drawing)));
             }
             if formula.is_some() && formula == source.formula.as_ref() && images.contains_key(&node) { continue; }
-            if formula.is_none() && source.viewport == Some(target) && images.contains_key(&node) {
+            if formula.is_none() && source.viewport.as_ref() == Some(&target) && images.contains_key(&node) {
                 continue;
             }
-            if formula.is_none() && images
+            if formula.is_none() && target.plain() && images
                 .get(&node)
-                .is_some_and(|image| (image.width, image.height) == target)
+                .is_some_and(|image| (image.width, image.height) == target.size)
             {
                 source.viewport = Some(target);
                 continue;
@@ -736,7 +738,7 @@ pub(super) fn refresh_viewports(page: &mut layout::ViewportLayout, around: Surro
                     && started.elapsed() <= std::time::Duration::from_secs(45))
             } else { crate::image::decode_with_insets(
                 source.content.text.as_bytes(),
-                target,
+                &target,
                 &source.content.geometry,
                 &source.insets,
                 &|| {
@@ -862,7 +864,7 @@ fn refresh_sources_in(mut stack: Vec<usize>, document: &Document, forms: &Forms,
                             _ => std::sync::Arc::new(content),
                         };
                         let mut intrinsic = old.as_ref().and_then(|s| s.intrinsic);
-                        let mut viewport = old.as_ref().and_then(|s| s.viewport);
+                        let mut viewport = old.as_ref().and_then(|s| s.viewport.clone());
                         if !unchanged {
                             intrinsic = None;
                             viewport = None;

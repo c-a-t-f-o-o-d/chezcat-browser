@@ -82,12 +82,12 @@ struct Lists {
 type Outline = Vec<Vec<(f64, f64, bool)>>;
 type Outlines = HashMap<(usize, u16), Arc<Outline>>;
 
-fn fonts() -> Book {
+fn fonts(page: Option<&Book>) -> Book {
     #[cfg(test)]
     if let Some(book) = super::text_tests::BOOK.with(|book| book.borrow().clone()) {
         return book;
     }
-    Book::system()
+    page.cloned().unwrap_or_else(Book::system)
 }
 
 fn list(node: &Node, key: &str, reference: f64, style: &Style) -> ImageResult<Vec<f64>> {
@@ -135,7 +135,7 @@ impl Renderer<'_> {
 
     /// Place the characters of a text element.
     pub(super) fn lay_out(&mut self, index: usize, style: &Style, matrix: Matrix) -> ImageResult<Build> {
-        let book = fonts();
+        let book = fonts(self.fonts);
         // Text on a path is horizontal text.
         let tracked = self.nodes[index].children.iter().any(|&child| self.nodes[child].name == "textPath");
         let mut build = Build {
