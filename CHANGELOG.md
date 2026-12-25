@@ -15,6 +15,81 @@
 > original gaps and release-time procedures do not override the current roadmap
 > or imply that later source changes are present in an old download.
 
+## 0.87.0-alpha.1
+
+### What's new since 0.86.0-alpha.1
+
+This is a large source update. The list below is drawn from the changes merged
+since 0.86.0-alpha.1. It describes what the source contains; it is not a set of
+results measured on websites for this release.
+
+#### Appearance
+
+- In the six themes with string lights, including the default Midnight String Lights, the strand now hangs behind the tabs. Bulbs show before the first tab, between tabs and across the free part of the strip, and no bulb covers a tab label or a control.
+- The tab strip and the toolbar are lower, which gives a page 28 more pixels of height.
+- The theme catalog has a dimmer for the lights. It appears only for a theme that has lights, while theme artwork is on.
+
+#### Text and fonts
+
+- Web fonts in WOFF2 files, font collections, OpenType fonts with CFF outlines and variable fonts are decoded. Font faces are matched by width, slant and weight, and fonts of other origins load with CORS.
+- Text is shaped by the layout tables of its font. Right-to-left text is ordered and joined, and text in nine Indic scripts is written with conjuncts and reordered signs when the page brings a font for the script.
+- A page from the network is shown without waiting for its fonts, and scripts can load fonts and wait for them.
+- Letter spacing, word spacing and text indentation are applied, and words, quoted text and symbols stay together in more wrapping cases.
+
+#### Graphics, formulas and document types
+
+- SVG gains text (including text on paths, right-to-left and vertical text), patterns, markers, gradients, clipping, masks, filter effects, animation, pictures and HTML inside `foreignObject`, and `use` of elements from same-site files. Shapes, text and links inside inline SVG respond to the pointer.
+- MathML formulas are laid out.
+- XHTML, SVG and XML files open as pages. Scripts can parse XML with `DOMParser` and write documents and elements as XML text.
+- Every CSS color syntax is read in pages, drawings and canvases.
+
+#### Pages, layout and scrolling
+
+- HTML is tokenized and built into a tree with the specified states and insertion modes, including SVG and MathML content and markup that a script writes while the document is being parsed.
+- Tables place captions, headers and footers and size automatic columns by priority. Lists draw disc, circle, square, alphabetic, Roman and leading-zero markers.
+- Background images honor explicit sizes, repeat on both axes, positioning and clipping boxes and rounded corners. Images honor rounded corners, more size constraints and `object-fit: scale-down`.
+- The `translate` property, calculated line heights, opacity and font sizes, and physical length units are supported.
+- Windows and elements support `scrollTo`, `scrollBy` and `scrollIntoView` with options. The wheel and Shift+wheel scroll nested panels, keyboard focus is revealed inside a panel, and scrolled sections stay visible below fixed headers.
+- Select controls follow options and groups that scripts add, move and remove. Text fields expose selection ranges, and checkboxes keep their indeterminate state.
+- Tab and a press focus links and elements with a tab index, Enter opens a focused link, and mouse button events reach plain page content.
+
+#### Scripts
+
+- Web Crypto on secure pages: SHA-2 digests, HMAC, AES-GCM, PBKDF2 and HKDF, key generation, raw and JWK import and export, key wrapping, `crypto.getRandomValues` and `crypto.randomUUID`.
+- Matrix and quadrilateral geometry objects, SVG geometry methods, and measurement of lines and ranges.
+- The script engine frees dropped objects between the tasks of a page and in more places during long scripts, does less repeated work in property reads, calls and DOM walks, and uses less native stack for nested code.
+- The status line says when scripts could not start on a page.
+
+#### Security and privacy
+
+- Content Security Policy covers inline style attributes, sandbox permissions for forms and downloads, host and path matching across redirects, and `upgrade-insecure-requests` for subresources, forms, Fetch and XHR.
+- Fetch Metadata headers are sent on navigations and on script, image and stylesheet requests. More cases of `Cross-Origin-Resource-Policy`, `Cross-Origin-Embedder-Policy`, `nosniff` and response MIME types are honored.
+- A public page needs permission before it contacts a service on the local network or on this computer, including through IPv6 transition addresses. HTTP requests to reserved service ports are blocked.
+- HTTPS rules that sites declare (HSTS) are learned, kept in the profile and can be cleared. Certificate checks enforce name constraints for DNS names, IP addresses, email addresses and URIs, and accept certificates with RSA-PSS-only keys.
+- Cookies: prefix rules, SameSite handling for sandboxed content, separate host-only and Domain cookies, clearing on a site's request, and refreshed public suffix data.
+- A privacy panel clears browsing state, and session cookies can be cleared on their own.
+- Downloads are marked as coming from the Internet zone, get safer file names, and are staged and published through opened file handles, so a folder or link replaced during a save is refused.
+- Saved passwords require account verification before deletion, clipboard copies expire, and password buffers are wiped.
+- Saved activity reports redact addresses, URL paths and queries, and local paths.
+
+#### Responsiveness and recovery
+
+- A page is opened and decoded away from its network thread, browser controls stay responsive during loads and rendering, and busy page work is interrupted by a navigation.
+- Painting skips more work that is off screen, and style, selector and hit-testing work is reduced on large pages.
+- Save locks and staged files left by an abnormal exit are recovered at the next start.
+- A page that was cut by a layout limit reports which limit cut it.
+
+#### Media, early work
+
+- A `MediaSource` interface accepts IVF video, and WebM segments are parsed.
+- An original Opus audio decoder and the first parts of an original VP9 decoder are in the source. They are not connected to page playback, and `canPlayType` does not claim them. Most web video remains unsupported.
+
+### Running this experimental build
+
+Extract the entire Windows x64 ZIP and start `ChezCat.exe` or `Run.cmd`.
+The release build skips test suites, trust-data regeneration, and runtime
+qualification. Website compatibility remains partial.
+
 ## 0.86.0-alpha.1
 
 Published [v0.86.0-alpha.1](https://github.com/c-a-t-f-o-o-d/chezcat-browser/releases/tag/v0.86.0-alpha.1)
