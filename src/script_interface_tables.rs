@@ -5,7 +5,8 @@ use crate::interface_description::{Assignment, Conversion, Entry, Exposure, Inte
 use crate::javascript::ScriptedOperation;
 use std::sync::LazyLock;
 
-static INTERFACES: &[&Interface<Handles>] = &[&script_document_write::INTERFACE, &script_element_attribute_methods::ELEMENT];
+static INTERFACES: &[&Interface<Handles>] = &[&script_document_write::INTERFACE, &script_element_attribute_methods::ELEMENT,
+    &script_svg_time::ANIMATION, &script_svg_time::ROOT, &script_svg_time::TIME_EVENT];
 
 /// Interfaces whose objects are handles to nodes and other native objects.
 pub(super) struct Handles;
@@ -57,7 +58,8 @@ fn missing(interface: &Interface<Handles>, member: &Member<Handles>) -> Option<&
     // The binding calls have string conversions. They leave a boolean to the
     // member, because that conversion neither fails nor runs page code.
     let text = |conversion: &Conversion| conversion.step == Step::String(Type::DomString) && !conversion.optional;
-    let known = |conversion: &Conversion| text(conversion) || matches!(conversion.step, Step::Pass | Step::Boolean);
+    let number = |conversion: &Conversion| matches!(conversion.step, Step::Number(Type::Float { unrestricted: false, .. })) && !conversion.optional && !conversion.nullable;
+    let known = |conversion: &Conversion| text(conversion) || number(conversion) || matches!(conversion.step, Step::Pass | Step::Boolean);
     if interface.exposed != Exposure::WINDOW || member.exposed.is_some() || interface.secure_context || member.secure_context { return Some("exposure"); }
     if member.place != Place::Prototype || member.symbol.is_some() { return Some("this place"); }
     match member.kind {
@@ -67,7 +69,7 @@ fn missing(interface: &Interface<Handles>, member: &Member<Handles>) -> Option<&
             (0..=signature.arguments.len()).any(|count| !member.conversions(count).iter().all(known)).then_some("this conversion"),
         Kind::Operation { .. } => Some("overloads and variadic arguments"),
         Kind::Attribute { set: Assignment::Replace | Assignment::Forward(_), .. } => Some("this assignment"),
-        Kind::Attribute { .. } => member.assignment().is_some_and(|value| !known(&value) || value.nullable).then_some("this conversion"),
+        Kind::Attribute { .. } => member.assignment().is_some_and(|value| !known(&value) || number(&value) || value.nullable).then_some("this conversion"),
     }
 }
 
@@ -111,6 +113,13 @@ pub(crate) fn installation(interface: &str, name: &str) -> Option<(&'static str,
     Some((entry.operation, entry.setter, entry.member.required_arguments()))
 }
 
+/// The described members of an interface in the order of their installation,
+/// and whether each is an attribute.
+pub(crate) fn members_of(interface: &'static str) -> impl Iterator<Item = (&'static str, bool)> {
+    TABLES.members.iter().map(|(member, _)| member.entry).filter(move |entry| entry.interface.name == interface)
+        .map(|entry| (entry.member.name, matches!(entry.member.kind, Kind::Attribute { .. })))
+}
+
 /// Whether an interface has a described member with this name.
 pub(super) fn describes(interface: &str, name: &str) -> bool {
     TABLES.named(name).any(|(member, _)| member.entry.interface.name == interface)
@@ -120,7 +129,8 @@ impl Described {
     fn new(entry: &'static Entry<Handles>, behavior: Behavior, setter: bool) -> Self {
         let longest = match entry.member.kind { Kind::Operation { signatures: [signature], .. } if signature.variadic().is_none() => signature.arguments.len(), _ => 0 };
         let conversions = (0..=longest).map(|count| entry.member.conversions(count).iter()
-            .filter(|conversion| matches!(conversion.step, Step::String(_))).map(|conversion| (conversion.index, true)).collect()).collect();
+            .filter(|conversion| matches!(conversion.step, Step::String(_) | Step::Number(_)))
+            .map(|conversion| (conversion.index, matches!(conversion.step, Step::String(_)))).collect()).collect();
         Self { entry, behavior, setter, conversions }
     }
 
@@ -163,6 +173,13 @@ impl Described {
     pub(super) fn check(&self, bridge: &Bridge<'_>, object: u32, args: &[Value]) -> Result<(), Refusal> {
         if args.len() < self.required() {
             return Err(("TypeError", format!("{} requires at least {} argument(s).", self.entry.member.name, self.required())));
+        }
+        for (index, value) in args.iter().enumerate() {
+            let Some((Type::Float { single, unrestricted: false }, _)) = self.argument(index) else { continue };
+            let number = value.to_number();
+            if !number.is_finite() || single && !(number as f32).is_finite() {
+                return Err(("TypeError", format!("{} requires a finite number.", self.entry.member.name)));
+            }
         }
         (self.behavior.check)(bridge, object, args)
     }

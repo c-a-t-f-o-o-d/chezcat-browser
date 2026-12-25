@@ -43,7 +43,7 @@ fn a_description_that_the_binding_calls_cannot_serve_is_refused() {
     const RESULT: Type = Type::Undefined;
     static OPERATIONS: Interface<Handles> = sample(&[
         Member::constant("A", 1.0),
-        Member::operation("number", &[Signature::new(&[Argument::new("a", Type::DOUBLE)], RESULT)], NOTHING),
+        Member::operation("number", &[Signature::new(&[Argument::new("a", Type::LONG)], RESULT)], NOTHING),
         Member::operation("optional", &[Signature::new(&[Argument::optional("a", Type::DomString)], RESULT)], NOTHING),
         Member::operation("overloads", &[Signature::new(&[], RESULT), Signature::new(&[Argument::new("a", Type::DomString)], RESULT)], NOTHING),
         Member::operation("many", &[Signature::new(&[Argument::variadic("a", Type::DomString)], RESULT)], NOTHING),

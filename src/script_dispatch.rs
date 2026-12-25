@@ -577,6 +577,10 @@ impl Bridge<'_> {
             event.current = Some(target);
             event.phase = phase;
             frame.listener=0;
+            if !capture && self.doc.nodes.animated() {
+                let name = self.state.synthetic_dispatches[token].name.view().try_owned()?;
+                self.time_by_event(target, &|wanted| name == *wanted)?;
+            }
             self.state.work(self.state.listeners.len().saturating_mul(2))?;
             let frame=&self.state.synthetic_dispatches[token];
             let count=self.state.listeners.iter().filter(|listener|listener.target==target&&listener.event==frame.name&&listener.options.capture==capture).count();

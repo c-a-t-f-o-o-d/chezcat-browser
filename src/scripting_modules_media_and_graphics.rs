@@ -16,6 +16,8 @@ mod script_media_play;
 mod script_transform;
 #[path = "script_font_set.rs"]
 mod script_font_set;
+#[path = "script_svg_time.rs"]
+mod script_svg_time;
 #[cfg(test)]
 #[path = "script_svg_element_interface_tests.rs"]
 mod script_svg_element_interface_tests;

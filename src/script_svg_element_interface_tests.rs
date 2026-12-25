@@ -117,7 +117,9 @@ if(typeof S!=='function'||S.name!=='SVGElement'||S.length!==0||Object.getPrototy
 var descriptor=Object.getOwnPropertyDescriptor(S,'prototype'),tag=Object.getOwnPropertyDescriptor(P,Symbol.toStringTag);
 if(descriptor.value!==P||descriptor.writable||descriptor.enumerable||descriptor.configurable||
    tag.value!=='SVGElement'||tag.writable||tag.enumerable||!tag.configurable)throw 'SVG interface descriptors';
-if(typeof SVGSVGElement!=='undefined'||typeof SVGGElement!=='undefined'||typeof SVGGraphicsElement!=='undefined'||
+if(SVGGraphicsElement.name!=='SVGGraphicsElement'||Object.getPrototypeOf(SVGSVGElement)!==SVGGraphicsElement||Object.getPrototypeOf(SVGGraphicsElement)!==S||
+   Object.getPrototypeOf(SVGSVGElement.prototype)!==SVGGraphicsElement.prototype||Object.getPrototypeOf(SVGGraphicsElement.prototype)!==P)throw 'SVG graphics ancestry';
+if(typeof SVGGElement!=='undefined'||Object.hasOwn(SVGGraphicsElement.prototype,'getBBox')||
    Object.hasOwn(P,'getBBox')||Object.hasOwn(P,'ownerSVGElement')||Object.hasOwn(P,'viewportElement'))throw 'unimplemented SVG surface advertised';
 var effects=0,input={toString(){effects++;return 'unused';}},rejected=0;
 class Panel extends S {}
@@ -186,7 +188,7 @@ fn svg_element_ordinary_properties_keep_native_prototype_boundaries() {
     // interface prototype before measuring the refused native operations.
     run(&mut doc, &mut forms, &mut page, "if(Object.getPrototypeOf(P)!==Element.prototype||Object.setPrototypeOf(P,Element.prototype)!==P)throw 'ordinary prototype controls';");
     let overlays = handles.map(|handle| page.runtime.native_overlay_state_for_test(handle));
-    run(&mut doc,&mut forms,&mut page,"if(Object.getPrototypeOf(svg)!==P||Object.getPrototypeOf(group)!==P||Object.getPrototypeOf(shape)!==P)throw 'canonical SVGElement suffix';");
+    run(&mut doc,&mut forms,&mut page,"if(Object.getPrototypeOf(svg)!==SVGSVGElement.prototype||Object.getPrototypeOf(group)!==SVGGraphicsElement.prototype||Object.getPrototypeOf(shape)!==SVGGraphicsElement.prototype)throw 'canonical SVGElement suffix';");
     for (source, expected) in [
         (
             "Object.setPrototypeOf(svg,P);",

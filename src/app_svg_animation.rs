@@ -2,6 +2,7 @@
 //! replaces pixels only, and never parses, scripts or reflows the page.
 use super::*;
 use crate::image::{Animation, Drawing, SvgTimeline};
+use crate::html::svg_time::Clock;
 use crate::paint::ClipRect;
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -83,24 +84,25 @@ impl Motion {
         let begun = Instant::now();
         let check = || if begun.elapsed() > PATIENCE { Err("SVG animation frame time limit reached.".into()) } else { Ok(()) };
         let since = |started: Instant| now.saturating_duration_since(started).as_secs_f64();
-        let (started, bitmap) = match &mut self.reel {
+        let (clock, bitmap) = match &mut self.reel {
             Reel::Frames(player) => {
                 player.advance(now);
                 self.due = player.deadline();
                 return Ok(self.shown.insert(player.shown()).clone());
             }
             Reel::Drawing(drawing) => {
-                let started = drawing.started();
-                self.time = Some(since(started));
-                (started, drawing.frame(since(started), &self.timeline, &check)?)
+                let clock = drawing.clock();
+                let time = clock.at(now);
+                self.time = Some(time);
+                (clock, drawing.frame(time, &self.timeline, &check)?)
             }
             Reel::File(animation, started) => {
                 let film = animation.film.as_ref().ok_or("The SVG file has no source.")?;
-                (*started, film.frame(since(*started), &self.timeline, &check)?)
+                (Clock::new(*started), film.frame(since(*started), &self.timeline, &check)?)
             }
         };
         self.due = self.timeline.borrow().as_ref().and_then(SvgTimeline::next)
-            .and_then(|next| started.checked_add(Duration::try_from_secs_f64(next.max(0.)).ok()?))
+            .and_then(|next| clock.reaches(next))
             .map(|due| due.max(now + PACE));
         Ok(self.shown.insert(Arc::new(bitmap)).clone())
     }

@@ -346,6 +346,7 @@ impl Runtime {
                 if host.event_target_interface(handle) {runtime.define_focus_event_interface(handle).map_err(Fault::new)?;}
                 if host.event_target_interface(handle) {runtime.define_progress_event_interface(handle).map_err(Fault::new)?;}
                 if host.event_target_interface(handle) {runtime.define_animation_event_interface(handle).map_err(Fault::new)?;}
+                if host.event_target_interface(handle) {runtime.define_time_event_interface(handle).map_err(Fault::new)?;}
                 if host.event_target_interface(handle) {runtime.define_error_event_interface(handle).map_err(Fault::new)?;}
                 if host.event_target_interface(handle) {runtime.define_promise_rejection_event_interface(handle).map_err(Fault::new)?;}
                 if host.event_target_interface(handle) {runtime.define_xhr_interfaces(handle).map_err(Fault::new)?;}

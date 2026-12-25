@@ -396,6 +396,7 @@ mod async_function_intrinsics;
 mod generator_functions;
 #[path = "host_objects.rs"]
 mod host_objects;
+pub(crate) use host_objects::SVG_INTERFACES;
 #[path = "script_subtle_hmac.rs"]
 mod script_subtle_hmac;
 #[path = "event_interface.rs"]
@@ -1632,6 +1633,9 @@ pub trait Host {
     fn described_operation(&self, _method: &str) -> bool { false }
     /// The described operations that the engine runs itself.
     fn scripted_operation(&self, _method: &str) -> Option<ScriptedOperation> { None }
+    /// The document time when an SVG animation element begins.
+    fn animation_start(&mut self, _object: u32) -> Result<Option<f64>, String> { Ok(None) }
+    fn animation_duration(&self, _object: u32) -> Option<f64> { None }
     fn native_method_owner(&self, _object:u32, _method:&str) -> Option<u32> { None }
     /// Trusted zero-argument getter with a native receiver: no author calls,
     /// VM-arena results, argument conversion or collection-inhibition escape.

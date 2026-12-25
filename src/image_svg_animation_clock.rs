@@ -1,4 +1,5 @@
-//! When animation elements are active.
+//! When animation elements are active. The painter and the script side of a
+//! document read the same rules, so that both see the same begins and ends.
 //! https://www.w3.org/TR/SMIL3/smil-timing.html
 use super::super::*;
 use std::cmp::{Ordering, Reverse};
@@ -9,6 +10,59 @@ const MAX_EVENTS: usize = 65_536;
 /// Conditions in one attribute.
 const MAX_CONDITIONS: usize = 256;
 
+/// The attributes that decide when an element is active.
+#[derive(Default)]
+pub(crate) struct Timing<'a> {
+    pub(crate) begin: Option<&'a str>,
+    pub(crate) end: Option<&'a str>,
+    dur: Option<&'a str>,
+    repeat_count: Option<&'a str>,
+    repeat_dur: Option<&'a str>,
+    min: Option<&'a str>,
+    max: Option<&'a str>,
+    restart: Option<&'a str>,
+    fill: Option<&'a str>,
+}
+
+impl<'a> Timing<'a> {
+    pub(crate) fn read(attribute: impl Fn(&str) -> Option<&'a str>) -> Self {
+        let read = |key| attribute(key).map(str::trim);
+        Self {
+            begin: read("begin"), end: read("end"), dur: read("dur"), repeat_count: read("repeatCount"), repeat_dur: read("repeatDur"),
+            min: read("min"), max: read("max"), restart: read("restart"), fill: read("fill"),
+        }
+    }
+
+    /// The simple duration in seconds, if there is one.
+    pub(crate) fn duration(&self) -> Option<f64> { self.dur.and_then(clock_value).filter(|value| *value > 0.) }
+
+    /// The events that begin or end the element.
+    pub(crate) fn events(&self) -> impl Iterator<Item = EventCondition<'a>> {
+        let list = |text: Option<&'a str>, ends| text.unwrap_or("").split(';').take(MAX_CONDITIONS).filter_map(move |text| match condition(text)? {
+            Condition::Event { base, name, offset } => Some(EventCondition { base, name, offset, ends }),
+            _ => None,
+        });
+        list(self.begin, false).chain(list(self.end, true))
+    }
+}
+
+/// A condition such as `button.click + 1s`. Without a base it waits for an
+/// event of the animated element.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct EventCondition<'a> {
+    pub(crate) base: Option<&'a str>,
+    pub(crate) name: &'a str,
+    pub(crate) offset: f64,
+    pub(crate) ends: bool,
+}
+
+/// Begins and ends of one element that no attribute tells: calls and events.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Given {
+    pub(crate) begins: Vec<f64>,
+    pub(crate) ends: Vec<f64>,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Restart {
     Always,
@@ -16,11 +70,20 @@ enum Restart {
     Never,
 }
 
+/// A moment of another animation element.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Cue {
+    Begin,
+    End,
+    /// The begin of a repetition, counted from 1.
+    Repeat(u32),
+}
+
 /// A begin or end condition that waits for another animation element.
 struct Link {
     /// The element that has the condition.
     target: usize,
-    at_end: bool,
+    point: Cue,
     offset: f64,
     /// Whether the condition ends the element that has it.
     ends: bool,
@@ -28,11 +91,11 @@ struct Link {
 
 /// The time since an element began, in terms of its simple duration.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Moment {
+pub(crate) struct Moment {
     /// From 0 to 1.
-    pub(super) phase: f64,
+    pub(crate) phase: f64,
     /// Completed repetitions.
-    pub(super) iteration: f64,
+    pub(crate) iteration: f64,
 }
 
 /// The timing attributes and the state of one animation element.
@@ -62,11 +125,14 @@ struct Clock {
 enum Event {
     /// An interval with this serial number ends.
     Finish(usize, u64),
+    /// It begins a repetition.
+    Repeat(usize, u64, u32),
     Begin(usize),
 }
 
-/// Events in time order. Ends come before begins, then the older event.
-struct Entry(f64, bool, u64, Event);
+/// Events in time order. Ends come before repetitions and begins, then the
+/// older event.
+struct Entry(f64, u8, u64, Event);
 impl Entry {
     fn key(&self, other: &Self) -> Ordering {
         self.0.total_cmp(&other.0).then(self.1.cmp(&other.1)).then(self.2.cmp(&other.2))
@@ -85,17 +151,29 @@ impl Ord for Entry {
 
 /// All animation elements of a drawing on its document time in seconds.
 #[derive(Default)]
-pub(super) struct Schedule {
+pub(crate) struct Schedule {
     clocks: Vec<Clock>,
     /// Conditions by the element that they wait for.
     links: Vec<Vec<Link>>,
     queue: BinaryHeap<Reverse<Entry>>,
     added: u64,
     now: f64,
+    /// The time that `advance` goes to.
+    goal: f64,
+    log: Option<Log>,
+}
+
+/// Begins, ends and repetitions that nobody has read yet.
+struct Log {
+    entries: Vec<(f64, usize, Cue)>,
+    /// What happened up to this time is known, also when it is counted again,
+    told: f64,
+    /// except for these begins and ends, which became known later.
+    late: Vec<(usize, f64)>,
 }
 
 /// A clock value such as `02:30.5`, `1.5s` or `200ms`, in seconds.
-pub(super) fn clock_value(text: &str) -> Option<f64> {
+pub(crate) fn clock_value(text: &str) -> Option<f64> {
     let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
     let decimal = |text: &str| -> Option<f64> {
         let (whole, fraction) = text.split_once('.').map_or((text, None), |(whole, fraction)| (whole, Some(fraction)));
@@ -147,8 +225,9 @@ fn offset(text: &str) -> Option<f64> {
 
 enum Condition<'a> {
     At(f64),
-    Link(&'a str, bool, f64),
-    /// Events and `indefinite`, whose time is not known.
+    Link(&'a str, Cue, f64),
+    Event { base: Option<&'a str>, name: &'a str, offset: f64 },
+    /// `indefinite`, or a condition that never comes true.
     Unknown,
 }
 
@@ -160,46 +239,53 @@ fn condition(text: &str) -> Option<Condition<'_>> {
     if let Some(time) = clock_value(text).or_else(|| offset(text)) {
         return Some(Condition::At(time));
     }
-    for (word, at_end) in [(".begin", false), (".end", true)] {
-        if let Some(at) = text.rfind(word) {
-            if let Some(offset) = offset(&text[at + word.len()..]) {
-                return Some(Condition::Link(&text[..at], at_end, offset));
-            }
-        }
-    }
-    Some(Condition::Unknown)
+    // A sign belongs to the offset only if a clock value follows it.
+    let (moment, offset) = text.rfind(['+', '-']).and_then(|at| Some((text[..at].trim(), offset(&text[at..])?))).unwrap_or((text, 0.));
+    let (base, name) = moment.rsplit_once('.').map_or((None, moment), |(base, name)| (Some(base), name));
+    let count = name.strip_prefix("repeat(").and_then(|rest| rest.strip_suffix(')'));
+    Some(match (base, name) {
+        (Some(id), "begin" | "beginEvent") => Condition::Link(id, Cue::Begin, offset),
+        (Some(id), "end" | "endEvent") => Condition::Link(id, Cue::End, offset),
+        (Some(id), _) if count.is_some() => match count.and_then(|count| count.trim().parse().ok()) {
+            Some(count) if count > 0 => Condition::Link(id, Cue::Repeat(count), offset),
+            _ => Condition::Unknown,
+        },
+        (_, "" | "indefinite") => Condition::Unknown,
+        // `accessKey()` and `wallclock()` have no source here.
+        _ if name.contains(['(', ')']) || name.contains(char::is_whitespace) => Condition::Unknown,
+        _ => Condition::Event { base, name, offset },
+    })
 }
 
 impl Clock {
-    fn new(node: &Node) -> Self {
-        let known = |key: &str| node.attr(key).map(str::trim);
-        let positive = |key: &str| known(key).and_then(clock_value).filter(|value| *value > 0.);
+    fn new(timing: &Timing<'_>) -> Self {
+        let positive = |text: Option<&str>| text.and_then(clock_value).filter(|value| *value > 0.);
         // A set element or one without a duration lasts until something ends it.
-        let duration = positive("dur");
-        let count = known("repeatCount").and_then(|text| match text {
+        let duration = timing.duration();
+        let count = timing.repeat_count.and_then(|text| match text {
             "indefinite" => Some(f64::INFINITY),
             text => presentation::number(text).ok()?.filter(|value| *value > 0.),
         });
-        let total = if known("repeatDur") == Some("indefinite") { Some(f64::INFINITY) } else { positive("repeatDur") };
+        let total = if timing.repeat_dur == Some("indefinite") { Some(f64::INFINITY) } else { positive(timing.repeat_dur) };
         let repeated = count.map(|count| duration.map_or(f64::INFINITY, |duration| duration * count));
         let active = match (repeated, total) {
             (None, None) => duration.unwrap_or(f64::INFINITY),
             (repeated, total) => repeated.unwrap_or(f64::INFINITY).min(total.unwrap_or(f64::INFINITY)),
         };
-        let shortest = positive("min").unwrap_or(0.);
-        let longest = positive("max").unwrap_or(f64::INFINITY);
+        let shortest = positive(timing.min).unwrap_or(0.);
+        let longest = positive(timing.max).unwrap_or(f64::INFINITY);
         let (shortest, longest) = if shortest > longest { (0., f64::INFINITY) } else { (shortest, longest) };
         Self {
             duration,
             active,
             shortest,
             longest,
-            restart: match known("restart") {
+            restart: match timing.restart {
                 Some("never") => Restart::Never,
                 Some("whenNotActive") => Restart::WhenNotActive,
                 _ => Restart::Always,
             },
-            freeze: known("fill") == Some("freeze"),
+            freeze: timing.fill == Some("freeze"),
             begins: Vec::new(),
             ends: Vec::new(),
             known: Vec::new(),
@@ -221,17 +307,32 @@ impl Clock {
             known => Some(natural.min(known.unwrap_or(f64::INFINITY))),
         }
     }
+
+    /// Whether the element ignores a begin at this time.
+    fn blocks(&self, time: f64) -> bool {
+        match self.restart {
+            Restart::Always => self.live && self.interval.is_some_and(|(begin, _)| begin >= time),
+            Restart::WhenNotActive => self.live,
+            Restart::Never => self.begun,
+        }
+    }
+}
+
+/// Repetitions that began up to a time.
+fn clock_repeats(begin: f64, now: f64, duration: Option<f64>) -> u32 {
+    duration.map_or(0, |duration| ((now - begin).max(0.) / duration) as u32)
 }
 
 impl Schedule {
     /// Clocks of the given elements. A condition names an element by its
     /// position in the list, which `find` returns for an identifier.
-    pub(super) fn new<'a>(elements: impl Iterator<Item = &'a Node>, find: &dyn Fn(&str) -> Option<usize>) -> Self {
+    pub(crate) fn new<'a>(elements: impl Iterator<Item = (Timing<'a>, Given)>, find: &dyn Fn(&str) -> Option<usize>) -> Self {
         let mut out = Self::default();
-        for (at, node) in elements.enumerate() {
-            let mut clock = Clock::new(node);
-            for (key, ends) in [("begin", false), ("end", true)] {
-                let Some(text) = node.attr(key) else {
+        for (at, (timing, given)) in elements.enumerate() {
+            let mut clock = Clock::new(&timing);
+            (clock.begins, clock.ends) = (given.begins, given.ends);
+            for (text, ends) in [(timing.begin, false), (timing.end, true)] {
+                let Some(text) = text else {
                     if !ends { clock.begins.push(0.); }
                     continue;
                 };
@@ -239,14 +340,14 @@ impl Schedule {
                 for condition in text.split(';').take(MAX_CONDITIONS).filter_map(condition) {
                     match condition {
                         Condition::At(time) => if ends { &mut clock.ends } else { &mut clock.begins }.push(time),
-                        Condition::Link(id, at_end, offset) => {
+                        Condition::Link(id, point, offset) => {
                             clock.open |= ends;
                             if let Some(source) = find(id) {
                                 out.links.resize_with(out.links.len().max(source + 1), Vec::new);
-                                out.links[source].push(Link { target: at, at_end, offset, ends });
+                                out.links[source].push(Link { target: at, point, offset, ends });
                             }
                         }
-                        Condition::Unknown => clock.open |= ends,
+                        Condition::Event { .. } | Condition::Unknown => clock.open |= ends,
                     }
                 }
             }
@@ -256,6 +357,46 @@ impl Schedule {
         out.rewind();
         out
     }
+
+    /// Keep what happens after a time for `take_log`.
+    pub(crate) fn log_after(&mut self, told: f64) {
+        self.log = Some(Log { entries: Vec::new(), told, late: Vec::new() });
+        self.now = f64::INFINITY;
+    }
+
+    pub(crate) fn take_log(&mut self) -> Vec<(f64, usize, Cue)> { self.log.as_mut().map(|log| std::mem::take(&mut log.entries)).unwrap_or_default() }
+
+    /// The time up to which the log is complete.
+    pub(crate) fn told(&self) -> f64 { self.log.as_ref().map_or(f64::NEG_INFINITY, |log| log.told) }
+
+    /// Begin or end an element at a time that no attribute tells. False means
+    /// that the element ignores it for good. `advance` has to follow.
+    pub(crate) fn give(&mut self, at: usize, ends: bool, time: f64) -> bool {
+        let past = time < self.now;
+        let clock = &mut self.clocks[at];
+        if ends {
+            // Such an end concerns the running interval only.
+            if !clock.live && time <= self.now { return false; }
+            clock.ends.push(time);
+        } else {
+            if time <= self.now && clock.blocks(time) { return false; }
+            clock.begins.push(time);
+        }
+        if let Some(log) = self.log.as_mut().filter(|log| time <= log.told) { log.late.push((at, time)); }
+        if past { self.now = f64::INFINITY; } else if ends { self.limit(at, time); } else { self.push(time, Event::Begin(at)); }
+        true
+    }
+
+    /// The begin of the running interval, or the next one that is known.
+    pub(crate) fn start(&self, at: usize) -> Option<f64> {
+        let clock = &self.clocks[at];
+        if let Some((begin, _)) = clock.interval.filter(|_| clock.live) { return Some(begin); }
+        if clock.begun && clock.restart == Restart::Never { return None; }
+        self.queue.iter().filter(|Reverse(entry)| entry.3 == Event::Begin(at) && clock.finish(entry.0).is_some())
+            .map(|Reverse(entry)| entry.0).min_by(f64::total_cmp)
+    }
+
+    pub(crate) fn live(&self, at: usize) -> bool { self.clocks[at].live }
 
     fn rewind(&mut self) {
         self.queue.clear();
@@ -274,40 +415,45 @@ impl Schedule {
 
     fn push(&mut self, time: f64, event: Event) {
         self.added += 1;
-        self.queue.push(Reverse(Entry(time, matches!(event, Event::Begin(_)), self.added, event)));
+        let order = match event { Event::Finish(..) => 0, Event::Repeat(..) => 1, Event::Begin(_) => 2 };
+        self.queue.push(Reverse(Entry(time, order, self.added, event)));
     }
 
     /// Move to a document time, forward or back.
-    pub(super) fn advance(&mut self, time: f64, work: &mut Work<'_>) -> ImageResult<()> {
+    pub(crate) fn advance(&mut self, time: f64, tick: &mut dyn FnMut() -> ImageResult<()>) -> ImageResult<()> {
         if time < self.now {
             self.rewind();
         }
+        self.goal = time;
         let mut events = 0;
         while self.queue.peek().is_some_and(|Reverse(entry)| entry.0 <= time) {
             let Some(Reverse(entry)) = self.queue.pop() else { break };
             events += 1;
-            work.tick(1)?;
+            tick()?;
             if events > MAX_EVENTS {
                 return Err("SVG animation interval limit reached.".into());
             }
             match entry.3 {
                 Event::Begin(at) => self.begin(at, entry.0),
                 Event::Finish(at, serial) if self.clocks[at].live && self.clocks[at].serial == serial => self.end(at, entry.0),
-                Event::Finish(..) => {}
+                Event::Repeat(at, serial, count) if self.clocks[at].live && self.clocks[at].serial == serial => {
+                    self.tell(at, Cue::Repeat(count), entry.0);
+                    self.await_repeat(at, count);
+                }
+                Event::Finish(..) | Event::Repeat(..) => {}
             }
         }
         self.now = time;
+        if let Some(log) = &mut self.log {
+            log.told = time;
+            log.late.clear();
+        }
         Ok(())
     }
 
     fn begin(&mut self, at: usize, time: f64) {
         let clock = &self.clocks[at];
-        let blocked = match clock.restart {
-            Restart::Always => clock.live && clock.interval.is_some_and(|(begin, _)| begin >= time),
-            Restart::WhenNotActive => clock.live,
-            Restart::Never => clock.begun,
-        };
-        let Some(end) = clock.finish(time).filter(|_| !blocked) else { return };
+        let Some(end) = clock.finish(time).filter(|_| !clock.blocks(time)) else { return };
         // An interval that is over when the document begins never existed.
         if time < 0. && end <= 0. {
             return;
@@ -324,7 +470,20 @@ impl Schedule {
         if end.is_finite() {
             self.push(end, Event::Finish(at, serial));
         }
-        self.tell(at, false, time);
+        self.tell(at, Cue::Begin, time);
+        self.await_repeat(at, 0);
+    }
+
+    /// Wait for the next repetition that someone wants to know about.
+    fn await_repeat(&mut self, at: usize, done: u32) {
+        let clock = &self.clocks[at];
+        let (Some((begin, end)), Some(duration)) = (clock.interval, clock.duration) else { return };
+        let linked = self.links[at].iter().filter_map(|link| match link.point { Cue::Repeat(count) if count > done => Some(count), _ => None });
+        // A reader of the log hears about the last one of those that are over.
+        let logged = self.log.as_ref().map(|_| (((self.goal.min(end) - begin) / duration).min(f64::from(u32::MAX)) as u32).max(done + 1));
+        let Some(count) = linked.chain(logged).min() else { return };
+        let time = begin + f64::from(count) * duration;
+        if time < end && time < begin + clock.active { self.push(time, Event::Repeat(at, clock.serial, count)); }
     }
 
     fn end(&mut self, at: usize, time: f64) {
@@ -333,38 +492,44 @@ impl Schedule {
         if let Some(interval) = &mut clock.interval {
             interval.1 = time;
         }
-        self.tell(at, true, time);
+        self.tell(at, Cue::End, time);
     }
 
-    /// Resolve the conditions that wait for a begin or an end.
-    fn tell(&mut self, source: usize, at_end: bool, time: f64) {
+    /// Resolve the conditions that wait for a moment of an element.
+    fn tell(&mut self, source: usize, point: Cue, time: f64) {
+        let mut late = false;
+        if let Some(log) = &mut self.log {
+            late = time <= log.told && log.late.contains(&(source, time));
+            if late || time > log.told { log.entries.push((time, source, point)); }
+        }
         for link in 0..self.links[source].len() {
-            let Link { target, at_end: wanted, offset, ends } = self.links[source][link];
-            if wanted != at_end {
-                continue;
-            }
-            let time = time + offset;
-            if !ends {
-                self.push(time, Event::Begin(target));
-                continue;
-            }
-            let clock = &mut self.clocks[target];
-            // Older ends cannot matter to a later interval.
-            let since = clock.interval.map_or(f64::NEG_INFINITY, |(begin, _)| begin);
-            clock.known.retain(|end| *end >= since);
-            clock.known.push(time);
-            let Some((begin, end)) = clock.interval.filter(|_| clock.live) else { continue };
-            if time > begin && time < end {
-                clock.interval = Some((begin, time));
-                clock.serial += 1;
-                let serial = clock.serial;
-                self.push(time, Event::Finish(target, serial));
-            }
+            let Link { target, point: wanted, offset, ends } = self.links[source][link];
+            if wanted != point { continue; }
+            if let Some(log) = self.log.as_mut().filter(|_| late) { log.late.push((target, time + offset)); }
+            if ends { self.limit(target, time + offset); } else { self.push(time + offset, Event::Begin(target)); }
+        }
+    }
+
+    /// An end became known.
+    fn limit(&mut self, at: usize, time: f64) {
+        let clock = &mut self.clocks[at];
+        // Older ends cannot matter to a later interval.
+        let since = clock.interval.map_or(f64::NEG_INFINITY, |(begin, _)| begin);
+        clock.known.retain(|end| *end >= since);
+        clock.known.push(time);
+        let Some((begin, end)) = clock.interval.filter(|_| clock.live) else { return };
+        if time > begin && time < end {
+            clock.interval = Some((begin, time));
+            clock.serial += 1;
+            let serial = clock.serial;
+            self.push(time, Event::Finish(at, serial));
+            let done = clock_repeats(begin, self.now, self.clocks[at].duration);
+            self.await_repeat(at, done);
         }
     }
 
     /// Where an element is now, and when it began. None has no effect.
-    pub(super) fn moment(&self, at: usize) -> Option<(f64, Moment)> {
+    pub(crate) fn moment(&self, at: usize) -> Option<(f64, Moment)> {
         let clock = &self.clocks[at];
         let (begin, end) = clock.interval.filter(|_| clock.live || clock.freeze)?;
         let passed = if clock.live { self.now } else { end } - begin;
@@ -382,13 +547,13 @@ impl Schedule {
     }
 
     /// The time of the next change by an element that begins or ends.
-    pub(super) fn upcoming(&self) -> Option<f64> {
+    pub(crate) fn upcoming(&self) -> Option<f64> {
         self.queue.peek().map(|Reverse(entry)| entry.0)
     }
 
     /// When an element reaches the next of the given parts of its simple
     /// duration. None is a new value at every moment.
-    pub(super) fn step(&self, at: usize, parts: Option<&[f64]>) -> Option<f64> {
+    pub(crate) fn step(&self, at: usize, parts: Option<&[f64]>) -> Option<f64> {
         let clock = &self.clocks[at];
         let (begin, _) = clock.interval.filter(|_| clock.live)?;
         let duration = clock.duration?;

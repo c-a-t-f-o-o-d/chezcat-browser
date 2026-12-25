@@ -5,6 +5,7 @@ use super::*;
 use crate::css::PointerEvents;
 use std::cell::RefCell;
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use crate::html::svg_time::Clock;
 use std::time::{Duration, Instant};
 
 /// Edges of all outlines and clips that one drawing keeps for its targets.
@@ -33,6 +34,8 @@ pub(crate) struct DrawnSource {
     pub(crate) links: Vec<(usize, String)>,
     /// Whether it has animation elements.
     pub(crate) moves: bool,
+    /// Begins and ends that scripts and events gave to them, by element.
+    pub(crate) given: Vec<(usize, timing::Given)>,
 }
 
 /// A source at the size that layout gave it.
@@ -41,8 +44,8 @@ pub(crate) struct Drawing {
     size: (usize, usize),
     /// The content of its foreign elements.
     insets: Arc<Insets>,
-    /// When its document time began.
-    started: Instant,
+    /// Its document time.
+    clock: Clock,
     /// The time of the frame that the page shows, if it moves.
     shown: Mutex<Option<f64>>,
     aim: Mutex<Option<Aim>>,
@@ -59,19 +62,19 @@ struct Aim {
 fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> { value.lock().unwrap_or_else(PoisonError::into_inner) }
 
 impl Drawing {
-    pub(crate) fn new(source: Arc<DrawnSource>, size: (usize, usize), started: Instant, insets: Arc<Insets>) -> Self {
-        Self { source, size, insets, started, shown: Mutex::new(None), aim: Mutex::new(None) }
+    pub(crate) fn new(source: Arc<DrawnSource>, size: (usize, usize), clock: Clock, insets: Arc<Insets>) -> Self {
+        Self { source, size, insets, clock, shown: Mutex::new(None), aim: Mutex::new(None) }
     }
 
     pub(crate) fn moves(&self) -> bool { self.source.moves }
 
     /// Whether two drawings have the same frames.
     pub(crate) fn same(&self, other: &Self) -> bool {
-        self.size == other.size && self.started == other.started
+        self.size == other.size && self.clock == other.clock
             && (Arc::ptr_eq(&self.insets, &other.insets) || self.insets == other.insets) && (Arc::ptr_eq(&self.source, &other.source) || self.source == other.source)
     }
 
-    pub(crate) fn started(&self) -> Instant { self.started }
+    pub(crate) fn clock(&self) -> Clock { self.clock }
 
     /// The page shows the frame of this time from now on.
     pub(crate) fn show(&self, time: f64) { *lock(&self.shown) = Some(time); }
@@ -80,15 +83,15 @@ impl Drawing {
     /// drawing and keeps its place between calls.
     pub(crate) fn frame(&self, time: f64, timeline: &RefCell<Option<Timeline>>, check: &dyn Fn() -> ImageResult<()>) -> ImageResult<Bitmap> {
         let playhead = Some(animation::Playhead { timeline, time });
-        match rasterize(self.source.text.as_bytes(), Target { used: Some(self.size), playhead, insets: Some(&self.insets), ..Target::default() }, Some(&self.source.geometry), check)? {
+        match rasterize(self.source.text.as_bytes(), Target { used: Some(self.size), playhead, given: &self.source.given, insets: Some(&self.insets), ..Target::default() }, Some(&self.source.geometry), check)? {
             SvgRaster::Painted(bitmap) => Ok(bitmap),
             SvgRaster::Empty(..) => Err("SVG image dimensions must be positive.".into()),
         }
     }
 
     /// Whether this drawing answers for a source at a size.
-    pub(crate) fn matches(&self, source: &Arc<DrawnSource>, size: (usize, usize), insets: &Arc<Insets>) -> bool {
-        Arc::ptr_eq(&self.source, source) && self.size == size && Arc::ptr_eq(&self.insets, insets)
+    pub(crate) fn matches(&self, source: &Arc<DrawnSource>, size: (usize, usize), clock: Clock, insets: &Arc<Insets>) -> bool {
+        self.clock == clock && Arc::ptr_eq(&self.source, source) && self.size == size && Arc::ptr_eq(&self.insets, insets)
     }
 
     #[cfg(test)]
@@ -165,7 +168,7 @@ impl Targets {
 }
 
 fn collect<'a>(source: &'a DrawnSource, size: (usize, usize), insets: &'a Insets, playhead: Option<animation::Playhead<'a>>, check: &'a dyn Fn() -> ImageResult<()>) -> ImageResult<Targets> {
-    let target = Target { used: Some(size), playhead, insets: Some(insets), ..Target::default() };
+    let target = Target { used: Some(size), playhead, given: &source.given, insets: Some(insets), ..Target::default() };
     let (mut renderer, matrix) = match prepare(source.text.as_bytes(), target, Some(&source.geometry), check)? {
         Prepared::Ready(renderer, matrix) => (*renderer, matrix),
         // A document without a scale draws nothing.

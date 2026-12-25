@@ -5,6 +5,7 @@ use super::svg_sprites::{Resource, Wanted};
 use super::*;
 use crate::css;
 use crate::html::{Namespace, NodeKind};
+use crate::html::svg_time::Clock;
 use crate::image::{Drawing, DrawnElement, DrawnSource};
 
 #[path = "app_svg_foreign.rs"]
@@ -22,8 +23,8 @@ pub(super) struct Source {
     viewport: Option<(usize, usize)>,
     /// Layout draws a MathML root. Its pixels stay valid for the same picture.
     formula: Option<std::sync::Arc<crate::mathml::Picture>>,
-    /// The begin of the document time, which outlives changes of the content.
-    started: std::time::Instant,
+    /// The document time, which outlives changes of the content.
+    clock: Clock,
 }
 
 // Count each admitted source once per traversal. Previously every SVG root
@@ -37,11 +38,12 @@ struct SourceBudget {
 
 impl SourceBudget {
     fn admit(&mut self, content: &DrawnSource, limit: usize) -> Option<usize> {
-        let DrawnSource { text, geometry, elements, links, moves: _ } = content;
+        let DrawnSource { text, geometry, elements, links, moves: _, given } = content;
         let mut bytes = text.capacity().checked_add(std::mem::size_of::<Source>())?
             .checked_add(elements.capacity().checked_mul(std::mem::size_of::<DrawnElement>())?)?
             .checked_add(links.iter().try_fold(0usize, |sum, (_, address)| sum.checked_add(address.capacity())?.checked_add(32))?)?
-            .checked_add(geometry.capacity().checked_mul(std::mem::size_of::<crate::image::SvgStyle>())?)?;
+            .checked_add(geometry.capacity().checked_mul(std::mem::size_of::<crate::image::SvgStyle>())?)?
+            .checked_add(given.iter().try_fold(0usize, |sum, (_, given)| sum.checked_add((given.begins.capacity() + given.ends.capacity()).checked_mul(8)?)?.checked_add(64))?)?;
         self.pending.clear();
         for value in geometry {
             for (identity, size) in value.backing_records().into_iter().flatten() {
@@ -268,7 +270,11 @@ fn source<'a>(doc: &'a Document, root: usize, computed:&css::ComputedProperties,
         append(&mut writer.out, "\"></defs>")?;
     }
     if reopened { append(&mut writer.out, "</svg>")?; }
-    Ok(DrawnSource { text: writer.out, geometry: writer.geometry, elements: writer.elements, links: writer.links, moves: writer.moves })
+    let given = if !writer.moves || !doc.nodes.animated() { Vec::new() } else {
+        writer.elements.iter().enumerate().filter(|(_, element)| doc.is_animation(element.node))
+            .map(|(at, element)| (at, doc.svg_times.given(element.node))).filter(|(_, given)| *given != Default::default()).collect()
+    };
+    Ok(DrawnSource { given, text: writer.out, geometry: writer.geometry, elements: writer.elements, links: writer.links, moves: writer.moves })
 }
 
 #[cfg(test)]
@@ -563,6 +569,8 @@ pub(super) struct WorkerSvg {
     sources: HashMap<usize, Source>,
     pixels: Images,
     source_scan_complete: bool,
+    /// The state of the clocks and given times at the last scan.
+    times: u64,
     files: Files,
     #[cfg(test)]
     source_scans: usize,
@@ -617,7 +625,9 @@ impl WorkerSvg {
         // therefore supplies the same SVG source and intrinsic geometry.
         // Resource pixels still pass the union limit above and the viewport
         // raster checks in finish below on every projection.
-        if !(reuse_sources && self.source_scan_complete) {
+        let times = document.svg_times.changes();
+        if !(reuse_sources && self.source_scan_complete && self.times == times) {
+            self.times = times;
             #[cfg(test)]
             { self.source_scans += 1; }
             self.source_scan_complete = refresh_sources(document, forms, styles, cache, &mut images, &mut self.sources, &mut self.files,
@@ -696,13 +706,13 @@ pub(super) fn refresh_viewports(page: &mut layout::ViewportLayout, around: Surro
             let formula = page.formulas.get(&node);
             // The button is the target of its icon, which only moves.
             if formula.is_none() && (matches!(item, layout::PaintItem::Image { .. }) || source.content.moves) {
-                if source.drawing.as_ref().is_none_or(|drawing| !drawing.matches(&source.content, target, &source.insets)) {
-                    source.drawing = Some(std::sync::Arc::new(Drawing::new(source.content.clone(), target, source.started, source.insets.clone())));
+                if source.drawing.as_ref().is_none_or(|drawing| !drawing.matches(&source.content, target, source.clock, &source.insets)) {
+                    source.drawing = Some(std::sync::Arc::new(Drawing::new(source.content.clone(), target, source.clock, source.insets.clone())));
                 }
                 drawings.extend(source.drawing.clone().map(|drawing| (node, drawing)));
             }
             if formula.is_some() && formula == source.formula.as_ref() && images.contains_key(&node) { continue; }
-            if source.viewport == Some(target) && images.contains_key(&node) {
+            if formula.is_none() && source.viewport == Some(target) && images.contains_key(&node) {
                 continue;
             }
             if formula.is_none() && images
@@ -895,7 +905,6 @@ fn refresh_sources_in(mut stack: Vec<usize>, document: &Document, forms: &Forms,
                                 }
                             }
                         }
-                        let at = old.as_ref().map_or_else(std::time::Instant::now, |old| old.started);
                         sources.insert(
                             id,
                             Source {
@@ -905,7 +914,7 @@ fn refresh_sources_in(mut stack: Vec<usize>, document: &Document, forms: &Forms,
                                 intrinsic,
                                 viewport,
                                 formula: None,
-                                started: at,
+                                clock: document.svg_times.clock(id),
                             },
                         );
                     }
@@ -921,7 +930,7 @@ fn refresh_sources_in(mut stack: Vec<usize>, document: &Document, forms: &Forms,
                 // Layout supplies the picture. This entry only owns its pixels.
                 let source = previous.remove(&id).filter(|source| source.formula.is_some()).unwrap_or_else(|| {
                     images.remove(&id);
-                    Source { content: Default::default(), drawing: None, insets: Default::default(), intrinsic: None, viewport: None, formula: None, started }
+                    Source { content: Default::default(), drawing: None, insets: Default::default(), intrinsic: None, viewport: None, formula: None, clock: Clock::new(started) }
                 });
                 if sources.try_reserve(1).is_err() {
                     images.remove(&id);
@@ -1206,6 +1215,25 @@ mod tests {
             for source in app.inline_svg_sources.values() {
                 assert!(!["invalid", "run()", "urn:other"].iter().any(|word| source.content.text.contains(word)), "{}", source.content.text);
             }
+        }
+    }
+
+    #[test]
+    fn a_formula_that_keeps_its_size_shows_its_new_color() {
+        let mut app = App::new();
+        app.resize(400, 300);
+        app.document = html::parse("<!DOCTYPE html><style>mspace{background:#00f}.on mspace{background:#f00}</style><math id=sum class=off><mspace width=20px height=20px /></math>");
+        app.forms = Forms::new(&app.document);
+        app.reflow();
+        let sum = (0..app.document.nodes.len()).find(|&node| app.document.attr(node, "id") == Some("sum")).unwrap();
+        let shows = |app: &App, color: u32| app.images[&sum].pixels.iter().any(|pixel| *pixel & 0xffffff == color);
+        assert!(shows(&app, 0x0000ff) && !shows(&app, 0xff0000));
+        for (class, color) in [("on", 0xff0000), ("off", 0x0000ff)] {
+            if let crate::html::NodeKind::Element { attrs, .. } = &mut app.document.nodes[sum].kind {
+                attrs.iter_mut().find(|attr| attr.name.html_is("class")).unwrap().value = String::from(class).into();
+            }
+            app.reflow();
+            assert!(shows(&app, color), "{class}");
         }
     }
 
