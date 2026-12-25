@@ -344,6 +344,8 @@ fn metrics_of_lines_and_letters_vary() {
     let heavy = at(&font, 900.0);
     let lines = |font: &Font| { let found = font.metrics(100.0); [found.ascent, found.descent, found.line_gap] };
     assert_eq!((lines(&font), lines(&heavy), lines(&at(&font, 650.0))), ([90.0, 20.0, 10.0], [96.0, 24.0, 10.0], [93.0, 22.0, 10.0]));
+    // An instance of an instance starts from the file again.
+    assert_eq!((lines(&at(&heavy, 650.0)), lines(&at(&heavy, 400.0)), at(&heavy, 650.0).os2(86)), ([93.0, 22.0, 10.0], [90.0, 20.0, 10.0], Some(0.53)));
     assert_eq!((font.os2(86), heavy.os2(86), heavy.os2(88), heavy.underline_thickness()), (Some(0.5), Some(0.56), Some(0.7), Some(0.025)));
     for (at_byte, value) in [(0, 2), (6, 7), (10, 0xffff), (16, 9)] {
         let mut wrong = table.clone();

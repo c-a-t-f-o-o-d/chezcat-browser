@@ -38,6 +38,14 @@ pub(crate) fn table(script: &Tag, features: &[(&Tag, &[u16])], lookups: Vec<Look
     build(vec![N(1), N(0), Part(build(vec![N(1), T(*script), Part(build(vec![Part(system), N(0)]))])), Part(feature_list(features)), Part(lookup_list(lookups))])
 }
 
+/// A table with one script, whose features count for one language only.
+pub(crate) fn table_in(script: &Tag, language: &Tag, features: &[(&Tag, &[u16])], lookups: Vec<Lookup>) -> Vec<u8> {
+    let system = |features: &[u16]| join([vec![N(0), N(0xffff)], list(features)]);
+    let all: Vec<u16> = (0..features.len() as u16).collect();
+    let script_table = build(vec![Part(system(&[])), N(1), T(*language), Part(system(&all))]);
+    build(vec![N(1), N(0), Part(build(vec![N(1), T(*script), Part(script_table)])), Part(feature_list(features)), Part(lookup_list(lookups))])
+}
+
 fn feature_list(features: &[(&Tag, &[u16])]) -> Vec<u8> {
     build(std::iter::once(N(features.len() as u16)).chain(features.iter().flat_map(|(tag, lookups)| [T(**tag), Part(join([vec![N(0)], list(lookups)]))])).collect())
 }
@@ -64,7 +72,8 @@ pub(crate) fn ligatures(sets: &[(u16, &[(&[u16], u16)])]) -> Vec<u8> {
     })).collect()))));
     build(items)
 }
-fn multiple(sets: &[(u16, &[u16])]) -> Vec<u8> {
+/// Lists of glyphs that replace one, all of them or one of them.
+pub(crate) fn multiple(sets: &[(u16, &[u16])]) -> Vec<u8> {
     let covered: Vec<u16> = sets.iter().map(|set| set.0).collect();
     let mut items = vec![N(1), Part(cover(&covered)), N(sets.len() as u16)];
     items.extend(sets.iter().map(|(_, glyphs)| Part(build(list(glyphs)))));
@@ -113,7 +122,7 @@ fn features() -> Vec<Feature> { vec![(*TEST, 1)] }
 /// Apply the lookups to glyphs. The first ones belong to the feature.
 fn substituted(direct: &[u16], lookups: Vec<Lookup>, input: &[u16]) -> Vec<Slot> {
     let (own, gdef) = (table(b"latn", &[(TEST, direct)], lookups), definitions());
-    let tables = Tables { definitions: Some(&gdef), substitution: Some(&own), positioning: None };
+    let tables = Tables { definitions: Some(&gdef), substitution: Some(&own), positioning: None, ..Tables::default() };
     let plan = tables.plan(&[*b"latn"], &[], &[features()], &[], &[]);
     let mut run = run(input);
     tables.substitute(&plan, &mut run, false, |_, _| {});
@@ -125,7 +134,7 @@ fn after(direct: &[u16], lookups: Vec<Lookup>, input: &[u16]) -> Vec<u16> { glyp
 fn placed(lookups: Vec<Lookup>, mut run: Vec<Slot>, rtl: bool) -> (Vec<[f32; 2]>, f32) {
     let all: Vec<u16> = (0..lookups.len() as u16).collect();
     let (own, gdef) = (table(b"latn", &[(TEST, &all)], lookups), definitions());
-    let tables = Tables { definitions: Some(&gdef), substitution: None, positioning: Some(&own) };
+    let tables = Tables { definitions: Some(&gdef), substitution: None, positioning: Some(&own), ..Tables::default() };
     let plan = tables.plan(&[*b"latn"], &[], &[], &features(), &[]);
     tables.position(&plan, &mut run, rtl);
     lines(&run, rtl)
@@ -359,7 +368,7 @@ fn damaged_tables_match_nothing_and_large_runs_end() {
     let pos = table(b"latn", &[(TEST, &[0, 1])], vec![lookup(4, 0, vec![marks_on(&[(30, [1, 2])], &[(20, [3, 4])])]), lookup(2, 0, vec![join([vec![N(2), Part(cover(&[1, 2])), N(0x45), N(1), Part(classes(2, &[1])), Part(classes(3, &[1])), N(2), N(2)], [0u16; 16].map(N).into()])])]);
     let input = [1, 30, 2, 3, 4, 5, 7, 1, 2, 30, 6, 7];
     let shape = |gdef: &[u8], sub: &[u8], pos: &[u8]| {
-        let tables = Tables { definitions: Some(gdef), substitution: Some(sub), positioning: Some(pos) };
+        let tables = Tables { definitions: Some(gdef), substitution: Some(sub), positioning: Some(pos), ..Tables::default() };
         let plan = tables.plan(&[*b"latn"], &[], &[features()], &features(), &[]);
         let mut run = run(&input);
         tables.substitute(&plan, &mut run, false, |_, _| {});

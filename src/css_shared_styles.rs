@@ -107,7 +107,7 @@ impl<'a> Shared<'a> {
 /// Attributes that affect a style only through the rules that they match.
 fn neutral(attr: &crate::html::Attribute) -> bool {
     let name = attr.name.qualified.as_str();
-    matches!(name, "class" | "id" | "href" | "title" | "role" | "name" | "lang" | "alt" | "src" | "srcset" | "sizes" | "rel"
+    matches!(name, "class" | "id" | "href" | "title" | "role" | "name" | "alt" | "src" | "srcset" | "sizes" | "rel"
         | "target" | "tabindex" | "for" | "datetime" | "itemprop" | "itemscope" | "itemtype" | "loading" | "decoding")
         || name.starts_with("data-") || name.starts_with("aria-") || name.starts_with("on")
 }

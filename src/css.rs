@@ -39,6 +39,9 @@ mod custom_properties;
 mod font_values;
 #[path="css_font_choice.rs"]
 mod font_choice;
+#[path = "css_font_settings.rs"]
+pub(crate) mod font_settings;
+pub(crate) use font_settings::FontSettings;
 #[path="css_font_displays.rs"]
 mod font_displays;
 pub(crate) use font_choice::{shorthand_angle as font_shorthand_angle, slant as font_slant, synthesis as font_synthesis, synthesis_style as font_synthesis_style, synthesis_text, synthesis_words, SYNTHESIS_NAMES, width as font_width, FontChoice};
@@ -658,6 +661,8 @@ pub struct Style {
     pub italic: bool,
     pub underline: bool,
     pub(crate) font_choice: FontChoice,
+    /// Nothing if both properties are "normal".
+    pub(crate) font_settings: Option<std::sync::Arc<FontSettings>>,
     pub(crate) math: MathStyle,
     pub align: Align,
     pub legacy_align: Option<Align>,
@@ -680,6 +685,8 @@ pub struct Style {
     pub(crate) letter_spacing: Length,
     pub(crate) letter_spacing_known: bool,
     pub(crate) spacing_rtl: bool,
+    /// The name that fonts have for the language of the text.
+    pub(crate) language: Option<crate::text_language::Tag>,
     pub margin: [Length; 4],
     pub scroll_margin: [Length; 4],
     pub scroll_padding: [Length; 4],
@@ -757,6 +764,7 @@ impl Default for Style {
             italic: false,
             underline: false,
             font_choice: FontChoice::default(),
+            font_settings: None,
             math: MathStyle::default(),
             align: Align::Left,
             legacy_align: None,
@@ -776,6 +784,7 @@ impl Default for Style {
             letter_spacing: Length::Px(0.0),
             letter_spacing_known: true,
             spacing_rtl: false,
+            language: None,
             margin: [Length::Px(0.0); 4],
             scroll_margin: [Length::Px(0.0); 4],
             scroll_padding: [Length::Auto; 4],
@@ -833,6 +842,7 @@ impl Style {
             italic: parent.italic,
             underline: parent.underline,
             font_choice: parent.font_choice,
+            font_settings: parent.font_settings.clone(),
             math: parent.math,
             align: parent.align,
             legacy_align: parent.legacy_align,
@@ -854,6 +864,7 @@ impl Style {
             border_spacing: parent.border_spacing,
             caption_bottom: parent.caption_bottom,
             spacing_rtl: parent.spacing_rtl,
+            language: parent.language,
             ..Self::default()
         }
     }
@@ -1677,9 +1688,9 @@ fn compute_cascade(
                 }
             }
         }
-        // The width is also reset by the font shorthand.
+        // The width and the settings are also reset by the font shorthand.
         let mut choices = applicable.iter().filter(|(_, declaration)| font_choice::property(&declaration.name) || declaration.name == "font").peekable();
-        if choices.peek().is_some() && (parent.font_choice.width != 1000 || choices.any(|(_, declaration)| font_choice::property(&declaration.name) || declaration.value.contains(['d', 'D', '(']))) {
+        if choices.peek().is_some() && (parent.font_choice.width != 1000 || parent.font_settings.is_some() || choices.any(|(_, declaration)| font_choice::property(&declaration.name) || declaration.value.contains(['d', 'D', '(']))) {
             let mut resolve = |budget: &mut custom_properties::Budget| font_choice::cascade(&mut style, &parent,
                 applicable.iter().map(|(_, declaration)| *declaration), &variables[index], budget);
             if let Some(meter) = meter.as_deref_mut() {
@@ -1714,6 +1725,7 @@ fn compute_cascade(
         };
         style.position = computed_position;
         position_known[index] = known;
+        style.language = text_direction::language(doc, index, parent.language);
         // Map logical spacing against the winning direction, even if it is
         // declared after a physical or logical edge in the same rule.
         if node.namespace == crate::html::Namespace::Html {
@@ -2253,7 +2265,7 @@ fn compute_cascade(
         presentation.try_reserve_exact(presented.len()).map_err(|_|"Computed presentation snapshot reservation failed.")?;
         let extra=presentation.capacity().checked_sub(presented.len()).and_then(|n|n.checked_mul(std::mem::size_of::<computed_style::ComputedPresentation>())).ok_or("Computed presentation extra backing overflow.")?;
         if extra!=0{if let Some(meter)=meter.as_deref_mut(){meter.copies(extra)?;}}
-        presentation.extend(presented.iter().map(|&index|(index,&computed[index])).map(|(index,style)|computed_style::ComputedPresentation{font_choice:style.font_choice,italic:style.italic,rtl:style.spacing_rtl,scope:style.direction_scope,align:style.align,align_end:style.align_end,font_weight:style.font_weight,image_rendering:style.image_rendering,text_indent:computed_style::text_indent_value(style,environment),line_height:computed_style::line_height_value(style,font_sizes.get(&index).is_none_or(Option::is_some)),object_fit:style.object_fit,object_position:style.object_position.map(computed_style::object_position_value),display:computed_style::style_display(style),color:style.color,visible:style.visible,skip_contents:style.skip_contents,pointer_events:style.pointer_events,z_index:style.z_index.clone(),order:style.order.clone(),white_space:style.white_space,overflow_wrap:style.overflow_wrap,tab_size:style.tab_size_known.then_some(style.tab_size),word_spacing:computed_style::spacing_value(style.word_spacing,style.word_spacing_known,style,environment),letter_spacing:computed_style::spacing_value(style.letter_spacing,style.letter_spacing_known,style,environment),justify_items:style.justify_items,justify_self:style.justify_self,scroll_margin:style.scroll_margin.map(|value|value.resolve(0.0,style.font_size,style.root_font_size)),scroll_padding:style.scroll_padding.map(|value|scroll_padding::computed(value,style.font_size,style.root_font_size))}));
+        presentation.extend(presented.iter().map(|&index|(index,&computed[index])).map(|(index,style)|computed_style::ComputedPresentation{font_choice:style.font_choice,font_settings:style.font_settings.clone(),italic:style.italic,rtl:style.spacing_rtl,scope:style.direction_scope,align:style.align,align_end:style.align_end,font_weight:style.font_weight,image_rendering:style.image_rendering,text_indent:computed_style::text_indent_value(style,environment),line_height:computed_style::line_height_value(style,font_sizes.get(&index).is_none_or(Option::is_some)),object_fit:style.object_fit,object_position:style.object_position.map(computed_style::object_position_value),display:computed_style::style_display(style),color:style.color,visible:style.visible,skip_contents:style.skip_contents,pointer_events:style.pointer_events,z_index:style.z_index.clone(),order:style.order.clone(),white_space:style.white_space,overflow_wrap:style.overflow_wrap,tab_size:style.tab_size_known.then_some(style.tab_size),word_spacing:computed_style::spacing_value(style.word_spacing,style.word_spacing_known,style,environment),letter_spacing:computed_style::spacing_value(style.letter_spacing,style.letter_spacing_known,style,environment),justify_items:style.justify_items,justify_self:style.justify_self,scroll_margin:style.scroll_margin.map(|value|value.resolve(0.0,style.font_size,style.root_font_size)),scroll_padding:style.scroll_padding.map(|value|scroll_padding::computed(value,style.font_size,style.root_font_size))}));
     }
     Ok(CascadeOutput { has_hover:prepared.has_hover,styles: computed, computed_properties: ComputedProperties::new(variables, eligible, complete, overflows, positions, transforms, has_transform_geometry, canvas_foregrounds, opacities, touch_actions, font_sizes, presentation, slots, svg_geometry).with_individual_translates(individual_translates), stylesheet_cache:prepared.cache })
 }
@@ -2547,6 +2559,7 @@ pub struct FontFace {
     /// have one say "auto" here, so that no other value takes this place.
     pub(crate) family_display: Option<crate::fonts::Display>,
     pub(crate) measures: crate::fonts::Measures,
+    pub(crate) settings: FontSettings,
     pub error: Option<String>,
 }
 
@@ -2588,6 +2601,7 @@ pub(crate) fn font_faces_for(source: &str, limits: StylesheetLimits, environment
                 display: Default::default(),
                 family_display: None,
                 measures: Default::default(),
+                settings: Default::default(),
                 error: None,
             };
             for declaration in parse_declarations(body) {
@@ -2621,6 +2635,7 @@ pub(crate) fn font_faces_for(source: &str, limits: StylesheetLimits, environment
                     "ascent-override" | "descent-override" | "line-gap-override" | "size-adjust" => {
                         font_choice::measure(&mut face.measures, &declaration.name, value);
                     }
+                    name if font_settings::property(name) => { face.settings.read(name, value); }
                     "src" => match font_sources(value) {
                         Some(sources) => face.sources = sources,
                         None => {

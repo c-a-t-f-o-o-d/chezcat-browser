@@ -134,6 +134,8 @@ struct Variable {
 #[derive(Debug)]
 struct Instance {
     place: Vec<i16>,
+    /// Ascent, descent and line gap of the file.
+    lines: [i16; 3],
     advances: Vec<f32>,
     /// The weight of each region of CFF2 outlines.
     regions: Vec<f64>,
@@ -561,7 +563,7 @@ impl Font {
 
     /// The rules of the font for its glyphs.
     pub(crate) fn layout(&self) -> layout::Tables<'_> {
-        layout::Tables { definitions: self.extra(3), substitution: self.extra(4), positioning: self.extra(5) }
+        layout::Tables { definitions: self.extra(3), substitution: self.extra(4), positioning: self.extra(5), values: &[] }
     }
 
     pub(crate) fn has_layout(&self) -> bool { self.extra[4].is_some() || self.extra[5].is_some() }
@@ -578,6 +580,9 @@ impl Font {
     /// values outside of an axis are those of its end.
     pub(crate) fn instance(&self, values: &[([u8; 4], f64)]) -> Result<Self> {
         let mut font = Self { instance: None, ..self.clone() };
+        // This can be an instance already.
+        if let Some(instance) = &self.instance { [font.ascent, font.descent, font.line_gap] = instance.lines; }
+        let lines = [font.ascent, font.descent, font.line_gap];
         let Some(variable) = &self.variable else { return Ok(font) };
         let place: Vec<i16> = variable.axes.iter()
             .map(|axis| values.iter().rfind(|value| value.0 == axis.tag).map_or(0, |value| axis.normalized(value.1))).collect();
@@ -608,7 +613,7 @@ impl Font {
                 *value = (f64::from(*value) + change).round() as i16;
             }
         }
-        font.instance = Some(Arc::new(Instance { place, advances, regions, metrics }));
+        font.instance = Some(Arc::new(Instance { place, lines, advances, regions, metrics }));
         Ok(font)
     }
 

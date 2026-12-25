@@ -429,7 +429,7 @@ impl<'a> Formula<'a> {
     }
 
     fn metrics(&self, style: &Style) -> Metrics {
-        Metrics { face: self.fonts.select_math(&style.font_families, &style.wanted_font(), None),
+        Metrics { face: self.fonts.select_math(&style.font_families, &style.wanted_font(), None).map(|face| face.varied(style.font_settings.as_ref())),
             size: f64::from(style.font_size) * self.zoom }
     }
 
@@ -725,7 +725,7 @@ impl<'a> Formula<'a> {
     }
 
     fn face(&self, style: &Style, character: char) -> Option<Arc<Face>> {
-        self.fonts.select_math(&style.font_families, &style.wanted_font(), Some(character))
+        self.fonts.select_math(&style.font_families, &style.wanted_font(), Some(character)).map(|face| face.varied(style.font_settings.as_ref()))
     }
 
     fn token(&mut self, node: usize) -> Frame {

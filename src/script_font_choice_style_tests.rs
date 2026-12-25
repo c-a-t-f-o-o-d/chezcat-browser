@@ -94,3 +94,18 @@ s.cssText='direction: ltr; unicode-bidi: embed;';same(s.cssText,'direction: ltr;
 if(!('unicodeBidi' in s)||!('direction' in c)||!('unicode-bidi' in c))throw 'names';
 "#);
 }
+
+#[test]
+fn settings_of_fonts_are_read_and_set() {
+    run(r#"
+same([c.fontFeatureSettings,c.fontVariationSettings,s.fontFeatureSettings].join(),'normal,normal,','usual');
+other.setAttribute('style',"font-feature-settings:'smcp' on, 'liga' off,'smcp' 2;font-variation-settings:'wght' 625.5, 'XHGT' -1");
+same(c.fontFeatureSettings,'"liga" 0, "smcp" 2','computed');same(c.getPropertyValue('font-variation-settings'),'"XHGT" -1, "wght" 625.5','computed');same([s[0],s[1],s.length].join(),'font-feature-settings,font-variation-settings,2','names in the block');
+s.fontFeatureSettings='smcp';s.fontVariationSettings='wght 1';same(c.fontFeatureSettings+c.fontVariationSettings,'"liga" 0, "smcp" 2"XHGT" -1, "wght" 625.5','values that are not valid');
+s.font='20px serif';same(c.fontFeatureSettings+c.fontVariationSettings,'normalnormal','reset');
+s.fontFeatureSettings='NORMAL';same(s.fontFeatureSettings,'normal','word');same(s.removeProperty('font-feature-settings'),'normal','removed');
+other.setAttribute('style','--n:3;font-feature-settings:"Case" var(--n)');same(c.fontFeatureSettings,'"Case" 3','variable');
+parent.setAttribute('style','font-feature-settings:"dlig"');same(getComputedStyle(target).fontFeatureSettings,'"dlig"','inherited');
+if(!('fontFeatureSettings' in s)||!('font-variation-settings' in c))throw 'names';
+"#);
+}

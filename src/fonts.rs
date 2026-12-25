@@ -1,5 +1,6 @@
 //! Local and page font selection and a bounded glyph cache. System font files are input
 //! data; all parsing, measuring and rasterization belongs to our font module.
+use crate::css::FontSettings;
 use crate::font::{Font, GlyphBitmap};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -35,8 +36,13 @@ pub struct Face {
     pub(crate) shaper: crate::font_shaping::Shaper,
     /// All places that the font can have, and the ones in use.
     extent: Extent,
-    instances: Mutex<Vec<(Place, Option<Arc<Face>>)>>,
+    instances: Mutex<Vec<(Key, Option<Arc<Face>>)>>,
+    /// What the rule of the page says about features and axes.
+    settings: FontSettings,
 }
+
+/// A place, and the axes that a text sets itself, with the bits of a number.
+type Key = (Place, Vec<([u8; 4], u64)>);
 
 /// Places of one variable font that are kept. Text in further ones is drawn
 /// too, and makes its glyphs again.
@@ -46,14 +52,26 @@ impl Face {
     fn new(font: Arc<Font>, family: String, extent: Extent, place: Place) -> Self {
         Self {
             font, family, place, aliases: Vec::new(), ranges: Vec::new(), web: false,
-            cache: Mutex::new(GlyphCache::default()), shaper: Default::default(), extent, instances: Mutex::new(Vec::new()),
+            cache: Mutex::new(GlyphCache::default()), shaper: Default::default(), extent, instances: Mutex::new(Vec::new()), settings: FontSettings::default(),
         }
     }
 
-    fn of_page(family: String, extent: Extent, font: Arc<Font>, ranges: Vec<(u32, u32)>) -> Self {
+    /// Take over what belongs to all instances of a face.
+    fn like(mut self, other: &Self) -> Self {
+        (self.aliases, self.ranges, self.web) = (other.aliases.clone(), other.ranges.clone(), other.web);
+        self.set(other.settings.clone())
+    }
+
+    fn set(mut self, settings: FontSettings) -> Self {
+        self.shaper = crate::font_shaping::Shaper::with(settings.features.clone());
+        self.settings = settings;
+        self
+    }
+
+    fn of_page(family: String, extent: Extent, font: Arc<Font>, ranges: Vec<(u32, u32)>, settings: FontSettings) -> Self {
         // The usual place is the one that is most likely to be needed.
         let place = extent.nearest(&Wanted::new(400, false));
-        let mut face = Self::new(instance(&font, place).unwrap_or(font), family, extent, place);
+        let mut face = Self::new(instance(&font, place, &settings.variations).unwrap_or(font), family, extent, place).set(settings);
         (face.ranges, face.web) = (ranges, true);
         face
     }
@@ -69,17 +87,30 @@ impl Face {
     fn placed(self: &Arc<Self>, wanted: &Wanted) -> Arc<Self> {
         let place = self.extent.nearest(wanted);
         if place == self.place { return self.clone(); }
+        self.instance((place, Vec::new()))
+    }
+
+    /// This face with the axes that a text sets itself. Those that the font
+    /// does not have do nothing.
+    /// https://www.w3.org/TR/2026/WD-css-fonts-4-20261112/#font-variation-settings-def
+    pub(crate) fn varied(self: &Arc<Self>, settings: Option<&Arc<FontSettings>>) -> Arc<Self> {
+        let axes: Vec<_> = settings.iter().flat_map(|settings| &settings.variations).filter_map(|(tag, value)| {
+            let [low, _, high] = self.font.axis(tag)?;
+            Some((*tag, value.clamp(low, high).to_bits()))
+        }).collect();
+        if axes.is_empty() { self.clone() } else { self.instance((self.place, axes)) }
+    }
+
+    fn instance(self: &Arc<Self>, key: Key) -> Arc<Self> {
         let Ok(mut instances) = self.instances.lock() else { return self.clone() };
-        if let Some((_, face)) = instances.iter().find(|instance| instance.0 == place) { return face.as_ref().unwrap_or(self).clone(); }
+        if let Some((_, face)) = instances.iter().find(|instance| instance.0 == key) { return face.as_ref().unwrap_or(self).clone(); }
+        // The rule of the page counts before the text.
+        let axes: Vec<_> = self.settings.variations.iter().copied().chain(key.1.iter().map(|axis| (axis.0, f64::from_bits(axis.1)))).collect();
         // Without the variation the text is the usual one, made bold by the
         // painter when it should be.
-        let face = instance(&self.font, place).ok().map(|font| {
-            let mut face = Self::new(font, self.family.clone(), self.extent, place);
-            (face.aliases, face.ranges, face.web) = (self.aliases.clone(), self.ranges.clone(), self.web);
-            Arc::new(face)
-        });
+        let face = instance(&self.font, key.0, &axes).ok().map(|font| Arc::new(Self::new(font, self.family.clone(), self.extent, key.0).like(self)));
         if instances.len() >= MAX_INSTANCES { instances.remove(0); }
-        instances.push((place, face.clone()));
+        instances.push((key, face.clone()));
         face.unwrap_or_else(|| self.clone())
     }
 
@@ -160,17 +191,18 @@ impl Face {
     }
 }
 
-/// A variable font with the values of a place. Other fonts are as they were.
+/// A variable font with the values of a place, and with those of the page,
+/// which count more. Other fonts are as they were.
 /// https://www.w3.org/TR/css-fonts-4/#apply-font-matching-variations
-fn instance(font: &Arc<Font>, place: Place) -> Result<Arc<Font>, String> {
-    if [b"wght", b"wdth", b"ital", b"slnt"].iter().all(|tag| font.axis(tag).is_none()) { return Ok(font.clone()); }
+fn instance(font: &Arc<Font>, place: Place, axes: &[([u8; 4], f64)]) -> Result<Arc<Font>, String> {
+    if [b"wght", b"wdth", b"ital", b"slnt"].into_iter().chain(axes.iter().map(|axis| &axis.0)).all(|tag| font.axis(tag).is_none()) { return Ok(font.clone()); }
     // The axis for angles counts to the other side.
     let (italic, angle) = match place.slant {
         Slant::Italic => (1.0, None),
         Slant::Oblique(angle) => (0.0, Some((*b"slnt", -f64::from(angle) / 10.0))),
     };
     let values = [(*b"wght", place.weight.into()), (*b"wdth", f64::from(place.width) / 10.0), (*b"ital", italic)];
-    font.instance(&values.into_iter().chain(angle).collect::<Vec<_>>()).map(Arc::new)
+    font.instance(&values.into_iter().chain(angle).chain(axes.iter().copied()).collect::<Vec<_>>()).map(Arc::new)
 }
 
 /// Measures that a page gives to a font instead of those in its file.
@@ -511,7 +543,7 @@ impl PageFonts {
         let mut faces = self.0.faces.clone();
         let changed = &mut faces[index];
         (changed.extent, changed.face) = (face.extent(), Arc::new(face));
-        if let Some(font) = &changed.font { changed.font = Some(Arc::new(Face::of_page(changed.face.family.clone(), changed.extent, changed.face.measures.apply(&font.font), changed.face.ranges.clone()))); }
+        if let Some(font) = &changed.font { changed.font = Some(Arc::new(Face::of_page(changed.face.family.clone(), changed.extent, changed.face.measures.apply(&font.font), changed.face.ranges.clone(), changed.face.settings.clone()))); }
         self.replace(faces);
     }
 
@@ -684,7 +716,7 @@ impl Book {
         let Some(index) = self.page_fonts.position(order.id) else { return Err("The page has no such face any more.".into()) };
         // A script can have changed the descriptors since.
         let face = self.page_fonts.0.faces[index].face.clone();
-        let result = self.page_face(face.family.clone(), face.extent(), face.measures.apply(&font), face.ranges.clone()).map(|font| {
+        let result = self.page_face(face.family.clone(), face.extent(), face.measures.apply(&font), face.ranges.clone(), face.settings.clone()).map(|font| {
             Arc::make_mut(&mut self.page_fonts.0).faces[index].font = Some(font);
             self.gather();
         });
@@ -771,17 +803,20 @@ impl Book {
 
     /// Add a font for a rule of the page.
     pub(crate) fn add_page_font(&mut self, face: &crate::css::FontFace, font: &Arc<Font>) -> Result<(), String> {
-        self.add_face(face.family.clone(), face.extent(), face.measures.apply(font), face.ranges.clone())
+        let font = self.page_face(face.family.clone(), face.extent(), face.measures.apply(font), face.ranges.clone(), face.settings.clone())?;
+        self.faces.push(font);
+        Ok(())
     }
 
     /// Add a font of the page with all of its weights, widths and slants.
+    #[cfg(test)]
     fn add_face(&mut self, family: String, extent: Extent, font: Arc<Font>, ranges: Vec<(u32, u32)>) -> Result<(), String> {
-        let face = self.page_face(family, extent, font, ranges)?;
+        let face = self.page_face(family, extent, font, ranges, FontSettings::default())?;
         self.faces.push(face);
         Ok(())
     }
 
-    fn page_face(&self, family: String, extent: Extent, font: Arc<Font>, ranges: Vec<(u32, u32)>) -> Result<Arc<Face>, String> {
+    fn page_face(&self, family: String, extent: Extent, font: Arc<Font>, ranges: Vec<(u32, u32)>, settings: FontSettings) -> Result<Arc<Face>, String> {
         // Faces that only a script knows keep their fonts too.
         let loose = self.page_fonts.0.faces.iter().filter(|face| !face.member() && face.font.is_some()).count();
         if self.faces.iter().filter(|face| face.web).count() + loose >= MAX_WEB_FACES {
@@ -795,7 +830,7 @@ impl Book {
         {
             return Err("Invalid or oversized font-face descriptor.".into());
         }
-        Ok(Arc::new(Face::of_page(family, extent, font, ranges)))
+        Ok(Arc::new(Face::of_page(family, extent, font, ranges, settings)))
     }
 
     #[cfg(test)]
@@ -951,6 +986,50 @@ mod tests {
             .resolve(&["One".into()], 400, false, 'A')
             .unwrap()
             .supports('A'));
+    }
+
+    #[test]
+    fn a_page_and_its_text_set_the_axes_of_a_font() {
+        let rule = |text: &str| crate::css::font_faces(&format!("@font-face{{font-family:F;src:url(a.ttf);{text}}}")).remove(0);
+        let font = Arc::new(Font::parse(&crate::font::tests::variable_fixture()).unwrap());
+        let find = |descriptors: &str, weight: u16, own: &str| {
+            let mut book = Book::empty();
+            book.add_page_font(&rule(descriptors), &font).unwrap();
+            let mut settings = FontSettings::default();
+            assert!(settings.read("font-variation-settings", own));
+            let (families, settings) = (["F".to_owned()], settings.shared());
+            let find = || book.find(&families, &Wanted::new(weight, false), None).unwrap().varied(settings.as_ref());
+            assert!(Arc::ptr_eq(&find(), &find()));
+            find()
+        };
+        let advance = |descriptors: &str, weight: u16, own: &str| (find(descriptors, weight, own).font.advance(2, 100.0) * 10.0).round() / 10.0;
+        let all = "font-weight:100 900";
+        // The weight comes first, then the rule of the page, then the text.
+        assert_eq!([400, 650, 800].map(|weight| advance(all, weight, "normal")), [68.0, 73.0, 76.0]);
+        assert_eq!([400, 650, 800].map(|weight| advance(all, weight, "'wght' 650")), [73.0; 3]);
+        let set = "font-weight:100 900;font-variation-settings:'wght' 800";
+        assert_eq!((advance(set, 400, "normal"), advance(set, 650, "normal"), advance(set, 400, "'wght' 650"), advance("font-variation-settings:'wght' 800", 400, "normal")), (76.0, 76.0, 73.0, 76.0));
+        // Values stay within the axis, and other names do nothing.
+        assert_eq!((advance(all, 400, "'wght' 5000"), advance(all, 400, "'wght' 900")), (78.0, 78.0));
+        assert_eq!((advance(all, 650, "'WGHT' 900, 'opsz' 12"), advance(all, 400, "'opsz' 12, 'wght' 650")), (73.0, 73.0));
+        // They do not take part in the choice of a face, or in how it is made bold.
+        let heavy = find(all, 400, "'wght' 900");
+        assert!(heavy.place.weight == 400 && !heavy.embolden(&Wanted::new(400, false)) && heavy.supports('A') && heavy.web);
+        assert!(find("", 700, "'wght' 900").embolden(&Wanted::new(700, false)));
+        // Fonts without axes stay the same.
+        let mut book = Book::empty();
+        book.add_page_font(&rule("font-variation-settings:'wght' 800"), &Arc::new(Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();
+        let mut settings = FontSettings::default();
+        settings.read("font-variation-settings", "'wght' 650");
+        assert!(Arc::ptr_eq(&book.faces[0].varied(settings.clone().shared().as_ref()), &book.faces[0]) && book.faces[0].instances.lock().unwrap().is_empty());
+        // Changing texts cannot fill the memory.
+        let mut book = Book::empty();
+        book.add_page_font(&rule(all), &font).unwrap();
+        for weight in 100..200 {
+            settings.read("font-variation-settings", &format!("'wght' {weight}"));
+            book.faces[0].varied(settings.clone().shared().as_ref());
+        }
+        assert_eq!(book.faces[0].instances.lock().unwrap().len(), MAX_INSTANCES);
     }
 
     #[test]
