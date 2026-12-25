@@ -1,6 +1,6 @@
 //! Native navigation commits to the tab's single stack before the new realm starts.
 use super::NavigationKind;
-use super::page_worker::Origin;
+use super::page_worker::PageKey;
 use crate::http::Request;
 use crate::navigation::Location;
 use crate::session_history::{copy_request, Change, Data, Entry, HistoryPresentation, ScrollRestoration, Shared, Stack, Traversal, TraversalTarget, TraversalView};
@@ -18,7 +18,7 @@ pub(crate) enum Navigation {
 /// Issued by the owner after the requested action and history revision match.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PendingNavigation {
-    pub(crate) origin: Origin,
+    pub(crate) page_key: PageKey,
     request: u64,
 }
 
@@ -47,26 +47,26 @@ impl WorkerHistory {
         Self(Rc::new(NavigationState { shared, last_request: Cell::new(0), pending: Cell::new(None) }))
     }
 
-    fn controls(&self, stack: &Stack, origin: Origin) -> TraversalView {
-        let pending = self.0.pending.get().filter(|p| p.token.origin == origin);
+    fn controls(&self, stack: &Stack, page_key: PageKey) -> TraversalView {
+        let pending = self.0.pending.get().filter(|p| p.token.page_key == page_key);
         let index = pending.and_then(|p| match p.kind {
             NavigationKind::History(index, _) => Some(index),
             _ => None,
         });
-        stack.traversal_view(origin.document, pending.map(|p| p.token.request), index)
+        stack.traversal_view(page_key.document, pending.map(|p| p.token.request), index)
     }
 
-    pub(super) fn presentation(&self, origin: Origin) -> Option<HistoryPresentation> {
+    pub(super) fn presentation(&self, page_key: PageKey) -> Option<HistoryPresentation> {
         let stack = self.0.shared.borrow();
-        let mut view = stack.presentation(origin.document)?;
-        view.controls = self.controls(&stack, origin);
+        let mut view = stack.presentation(page_key.document)?;
+        view.controls = self.controls(&stack, page_key);
         Some(view)
     }
 
-    pub(super) fn active_entry_revision(&self, origin: Origin, location: &Location) -> Option<u64> {
+    pub(super) fn active_entry_revision(&self, page_key: PageKey, location: &Location) -> Option<u64> {
         let stack = self.0.shared.borrow();
-        stack.current().filter(|entry| entry.document == origin.document && &entry.location == location)
-            .map(|_| self.controls(&stack, origin).active_entry_revision())
+        stack.current().filter(|entry| entry.document == page_key.document && &entry.location == location)
+            .map(|_| self.controls(&stack, page_key).active_entry_revision())
     }
 
     pub(super) fn scroll_after_popstate(&self, target: &TraversalTarget) -> Option<i32> {
@@ -74,43 +74,43 @@ impl WorkerHistory {
     }
 
     pub(super) fn select_delta(
-        &self, origin: Origin, delta: i32,
+        &self, page_key: PageKey, delta: i32,
     ) -> Result<Option<(TraversalTarget, TraversalView, bool)>, String> {
         let stack = self.0.shared.borrow();
-        let Some(current) = stack.current().filter(|entry| entry.document == origin.document) else { return Ok(None) };
-        let controls = self.controls(&stack, origin);
+        let Some(current) = stack.current().filter(|entry| entry.document == page_key.document) else { return Ok(None) };
+        let controls = self.controls(&stack, page_key);
         let Some(selection) = controls.select(delta as isize) else { return Ok(None) };
         Ok(stack.traversal_target(selection, controls)?.map(|target| {
-            let same_document = target.is_same_document(origin.document, &current.location);
+            let same_document = target.is_same_document(page_key.document, &current.location);
             (target, controls, same_document)
         }))
     }
 
-    pub(super) fn select(&self, origin: Origin, selection: Traversal) -> Result<Option<TraversalTarget>, String> {
+    pub(super) fn select(&self, page_key: PageKey, selection: Traversal) -> Result<Option<TraversalTarget>, String> {
         let stack = self.0.shared.borrow();
-        if !stack.current().is_some_and(|entry| entry.document == origin.document) { return Ok(None); }
-        stack.traversal_target(selection, self.controls(&stack, origin))
+        if !stack.current().is_some_and(|entry| entry.document == page_key.document) { return Ok(None); }
+        stack.traversal_target(selection, self.controls(&stack, page_key))
     }
 
     pub(super) fn traverse_same_document(
-        &self, origin: Origin, selection: Traversal, leaving_scroll: i32,
+        &self, page_key: PageKey, selection: Traversal, leaving_scroll: i32,
     ) -> Result<Option<(TraversalTarget, TraversalView, bool)>, String> {
         let mut stack = self.0.shared.borrow_mut();
-        let Some(current) = stack.current().filter(|entry| entry.document == origin.document) else { return Ok(None) };
-        let Some(target) = stack.traversal_target(selection, self.controls(&stack, origin))? else { return Ok(None) };
-        if !target.is_same_document(origin.document, &current.location) { return Ok(None); }
+        let Some(current) = stack.current().filter(|entry| entry.document == page_key.document) else { return Ok(None) };
+        let Some(target) = stack.traversal_target(selection, self.controls(&stack, page_key))? else { return Ok(None) };
+        if !target.is_same_document(page_key.document, &current.location) { return Ok(None); }
         let changed = stack.index() != target.index;
         stack.traverse_with_scroll(target.index, Some(leaving_scroll))?;
         self.0.pending.set(None);
-        Ok(Some((target, self.controls(&stack, origin), changed)))
+        Ok(Some((target, self.controls(&stack, page_key), changed)))
     }
 
     pub(super) fn fragment(
-        &self, origin: Origin, observed: TraversalView, location: Location, replace: bool, scroll: i32,
+        &self, page_key: PageKey, observed: TraversalView, location: Location, replace: bool, scroll: i32,
     ) -> Result<Option<(TraversalTarget, TraversalView, bool)>, String> {
         let mut stack = self.0.shared.borrow_mut();
-        if self.controls(&stack, origin) != observed { return Ok(None); }
-        let Some(entry) = stack.current().filter(|entry| entry.document == origin.document) else { return Ok(None) };
+        if self.controls(&stack, page_key) != observed { return Ok(None); }
+        let Some(entry) = stack.current().filter(|entry| entry.document == page_key.document) else { return Ok(None) };
         if entry.location.url != location.url || entry.location.path != location.path || entry.location.root != location.root {
             return Ok(None);
         }
@@ -118,36 +118,36 @@ impl WorkerHistory {
         if !changed {
             stack.set_scroll(scroll)?;
         } else {
-            let entry = Entry { scroll_restoration: entry.scroll_restoration, location, scroll, document: origin.document, request: copy_request(&entry.request)?, data: Data::Null };
+            let entry = Entry { scroll_restoration: entry.scroll_restoration, location, scroll, document: page_key.document, request: copy_request(&entry.request)?, data: Data::Null };
             let change = stack.prepare(entry, replace)?.preserve_scroll(stack.index(), scroll);
             stack.commit(change)?;
         }
         self.0.pending.set(None);
-        let controls = self.controls(&stack, origin);
+        let controls = self.controls(&stack, page_key);
         let selected = controls.select(0).ok_or("The current history entry has closed.")?;
         Ok(stack.traversal_target(selected, controls)?.map(|target| (target, controls, changed)))
     }
 
-    pub(super) fn begin(&self, origin: Origin, request: u64, action: Navigation) -> Result<(PendingNavigation, TraversalView), String> {
+    pub(super) fn begin(&self, page_key: PageKey, request: u64, action: Navigation) -> Result<(PendingNavigation, TraversalView), String> {
         if request <= self.0.last_request.get() { return Err("The navigation request is stale.".into()); }
         let stack = self.0.shared.borrow();
-        let current = stack.current().filter(|entry| entry.document == origin.document)
+        let current = stack.current().filter(|entry| entry.document == page_key.document)
             .ok_or("The source document no longer owns this history.")?;
         let kind = match action {
             Navigation::New => NavigationKind::New,
             Navigation::Replace => NavigationKind::ScriptReplace(None),
             Navigation::Reload => NavigationKind::Reload { viewport: current.scroll, mode: current.scroll_restoration },
             Navigation::Traverse(selection) => {
-                let index = selection.resolve(self.controls(&stack, origin)).ok_or("The history selection is stale.")?;
+                let index = selection.resolve(self.controls(&stack, page_key)).ok_or("The history selection is stale.")?;
                 let entry = stack.entry(index).ok_or("The history destination has closed.")?;
                 NavigationKind::History(index, entry.restored_scroll())
             }
         };
-        let token = PendingNavigation { origin, request };
-        let preimage = stack.traversal_view(origin.document, None, None);
+        let token = PendingNavigation { page_key, request };
+        let preimage = stack.traversal_view(page_key.document, None, None);
         self.0.pending.set(Some(Pending { token, kind, preimage }));
         self.0.last_request.set(request);
-        Ok((token, self.controls(&stack, origin)))
+        Ok((token, self.controls(&stack, page_key)))
     }
 
     pub(super) fn cancel(&self, token: PendingNavigation) -> bool {
@@ -159,7 +159,7 @@ impl WorkerHistory {
     pub(super) fn commit(
         &self,
         token: PendingNavigation,
-        next: Origin,
+        next: PageKey,
         location: &Location,
         request: &Request,
         redirected: bool,
@@ -168,11 +168,11 @@ impl WorkerHistory {
     ) -> Result<CommittedDocument, String> {
         let p = self.0.pending.get().filter(|p| p.token == token)
             .ok_or("The loader completion belongs to a retired navigation.")?;
-        if token.origin.tab != next.tab || token.origin.document >= next.document {
+        if token.page_key.tab != next.tab || token.page_key.document >= next.document {
             return Err("The new document does not belong to this tab's navigation.".into());
         }
         let stack = self.0.shared.borrow();
-        if p.preimage != stack.traversal_view(token.origin.document, None, None) {
+        if p.preimage != stack.traversal_view(token.page_key.document, None, None) {
             return Err("Session history changed before document commit.".into());
         }
         if !redirected {

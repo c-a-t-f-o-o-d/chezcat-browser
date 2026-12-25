@@ -4,7 +4,7 @@
 use super::*;
 use super::animation::ImageBudget;
 use super::page_document::PageDocument;
-use super::page_worker::{Command, Origin, Refusal, Ticket};
+use super::page_worker::{Command, PageKey, Refusal, Ticket};
 use super::style_jobs::FetchedStylesheet;
 use crate::image::DecodedImage;
 use crate::scripting::{DynamicImage, DynamicStylesheet};
@@ -132,8 +132,8 @@ impl ResourceCommand {
 
 #[derive(Default)]
 pub(super) struct Broker {
-    queued: VecDeque<(Origin, Delivery)>,
-    prepared: Option<(Origin, Box<ResourceCommand>)>,
+    queued: VecDeque<(PageKey, Delivery)>,
+    prepared: Option<(PageKey, Box<ResourceCommand>)>,
     active: Option<Ticket>,
 }
 
@@ -173,7 +173,7 @@ impl App {
 
     pub(super) fn retire_native_resources(&mut self) { self.native_resources = Broker::default(); }
 
-    pub(super) fn resume_native_resources(&mut self, source: Origin, restored: Origin) {
+    pub(super) fn resume_native_resources(&mut self, source: PageKey, restored: PageKey) {
         // Admission drained every submitted source ticket. Only unsent payloads
         // of this exact restored owner can survive a rejected replacement.
         if let Some((owner, _)) = self.native_resources.prepared.as_mut() {
@@ -185,13 +185,13 @@ impl App {
     }
 
     pub(super) fn enqueue_native_resource(&mut self, delivery: Delivery) {
-        let Some(origin) = self.native_page_origin().filter(|o| o.document == self.script_epoch) else { return; };
+        let Some(page_key) = self.native_page_key().filter(|o| o.document == self.script_epoch) else { return; };
         if self.native_resources.queued.try_reserve(1).is_err() {
             self.stop_loading();
             self.error("Could not reserve the document resource delivery.".into());
             return;
         }
-        self.native_resources.queued.push_back((origin, delivery));
+        self.native_resources.queued.push_back((page_key, delivery));
         (self.wake)();
     }
 
@@ -203,9 +203,9 @@ impl App {
             return false;
         }
         if self.native_resources.active.is_some() { return false; }
-        let (origin, command) = if let Some(ready) = self.native_resources.prepared.take() { ready } else {
-            let Some((origin, delivery)) = self.native_resources.queued.pop_front() else { return false };
-            if self.native_page_origin() != Some(origin) || origin.document != self.script_epoch { return true; }
+        let (page_key, command) = if let Some(ready) = self.native_resources.prepared.take() { ready } else {
+            let Some((page_key, delivery)) = self.native_resources.queued.pop_front() else { return false };
+            if self.native_page_key() != Some(page_key) || page_key.document != self.script_epoch { return true; }
             let command = match delivery {
                 Delivery::Stylesheet(request, result) => ResourceCommand::Stylesheet(request, result, self.styles.clone()),
                 Delivery::Image(request, result) => ResourceCommand::Image(request, result, self.image_budget_snapshot()),
@@ -216,13 +216,13 @@ impl App {
                     dispatch_events: self.scripts_enabled && self.document.scripting_enabled,
                 },
             };
-            (origin, Box::new(command))
+            (page_key, Box::new(command))
         };
-        if self.native_page_origin() != Some(origin) || origin.document != self.script_epoch { return true; }
-        match self.try_native_page_command(Command::Resource(origin, command)) {
+        if self.native_page_key() != Some(page_key) || page_key.document != self.script_epoch { return true; }
+        match self.try_native_page_command(Command::Resource(page_key, command)) {
             Ok(ticket) => self.native_resources.active = Some(ticket),
             Err((Refusal::Busy, Command::Resource(_, command))) => {
-                self.native_resources.prepared = Some((origin, command));
+                self.native_resources.prepared = Some((page_key, command));
                 return false;
             }
             Err((Refusal::Stopped | Refusal::Stale, _)) => {},
@@ -234,7 +234,7 @@ impl App {
     pub(super) fn accept_native_resource(&mut self, ticket: Ticket, result: ResourceResult) {
         if self.native_resources.active != Some(ticket) { return; }
         self.native_resources.active = None;
-        if self.native_page_origin() != Some(ticket.origin) || self.script_epoch != ticket.origin.document { return; }
+        if self.native_page_key() != Some(ticket.page_key) || self.script_epoch != ticket.page_key.document { return; }
         match result {
             ResourceResult::Stylesheet { request, source, removed } => {
                 for node in removed { self.styles.remove(&node); self.style_bases.remove(&node); }

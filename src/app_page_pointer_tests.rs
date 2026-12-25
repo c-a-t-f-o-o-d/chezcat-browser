@@ -191,10 +191,10 @@ fn link_press_can_rewrite_its_address_and_the_click_names_the_inner_element() {
     let script = crate::loader::Script { node: 0, label: "Link".into(), source: format!("{LOG}
         watch('mousedown mouseup click');by('link').onmousedown=function(){{this.href='/after'}}") };
     assert_eq!(doc.turn().start_before_load(crate::scripting::Page::new(), &[script], &crate::csp::PolicySet::default()).errors, 0);
-    let origin = super::super::tests::owner();
+    let page_key = super::super::tests::owner();
     let mut state = InputState::default();
     let pointer = Some(Pointer { node: Some(word), moved: false, mouse: NativeMouseEvent { input: AnchorMouseInput::default(), detail: 1 } });
-    let id = |sequence| InputId { origin, sequence };
+    let id = |sequence| InputId { page_key, sequence };
     let generation = doc.scripting.as_ref().unwrap().dom_commit_generation();
     state.execute(&mut doc, id(1), PageInput::Press { generation, target: Target::Link(link), rect: None,
         x: 0, y: 0, shift: false, button: 0, pointer });
@@ -210,13 +210,13 @@ fn page_without_scripts_keeps_its_defaults() {
     let mut doc = PageDocument::new(crate::html::parse("<!DOCTYPE html><details id=d><summary id=s>More</summary>Text</details>"));
     let summary = (0..doc.document.nodes.len()).find(|&n| doc.document.is_summary(n)).unwrap();
     let details = (0..doc.document.nodes.len()).find(|&n| doc.document.is_details(n)).unwrap();
-    let origin = super::super::tests::owner();
+    let page_key = super::super::tests::owner();
     let pointer = Some(Pointer { node: Some(summary), moved: false, mouse: NativeMouseEvent { input: AnchorMouseInput::default(), detail: 1 } });
     let mut state = InputState::default();
-    let press = InputId { origin, sequence: 1 };
+    let press = InputId { page_key, sequence: 1 };
     state.execute(&mut doc, press, PageInput::Press { generation: None, target: Target::Content(summary), rect: None,
         x: 0, y: 0, shift: false, button: 0, pointer });
-    state.execute(&mut doc, InputId { origin, sequence: 2 }, PageInput::Release { generation: None, press,
+    state.execute(&mut doc, InputId { page_key, sequence: 2 }, PageInput::Release { generation: None, press,
         target: Target::Content(summary), form: None, image_point: None, pointer });
     assert!(!doc.document.is_closed_details(details));
 }

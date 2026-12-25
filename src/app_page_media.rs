@@ -2,7 +2,7 @@
 //! retains the physical player; only the document owner calls author handlers.
 use super::*;
 use crate::app::page_document::PageDocument;
-use crate::app::page_worker::{Command, Origin, Ticket};
+use crate::app::page_worker::{Command, PageKey, Ticket};
 use crate::embedded_video::{Completion as Decoded, Plan, Selection, Snapshot, VideoElement};
 use crate::media_tasks::Shared;
 
@@ -119,7 +119,7 @@ pub(crate) fn run_page_media(doc: &mut PageDocument, command: PageMediaCommand) 
 #[derive(Default)]
 pub(crate) struct NativeMedia {
     decoded: Option<Decoded>,
-    origin: Option<Origin>,
+    page_key: Option<PageKey>,
     inflight: Option<Ticket>,
     observed: Option<Snapshot>,
     want_pause: bool,
@@ -149,30 +149,30 @@ fn changed(old: &Snapshot, new: &Snapshot) -> bool {
 
 impl App {
     pub(super) fn check_native_media_completion(&mut self, decoded: Decoded) -> bool {
-        self.sync_worker_media_origin();
+        self.sync_worker_media_key();
         self.native_page.media.decoded = Some(decoded);
         self.submit_worker_media();
         true
     }
 
     pub(in crate::app) fn request_worker_media_pause(&mut self) {
-        self.sync_worker_media_origin();
+        self.sync_worker_media_key();
         self.native_page.media.want_pause = true;
         self.submit_worker_media();
     }
 
-    fn sync_worker_media_origin(&mut self) {
-        let origin = self.native_page_origin();
-        if self.native_page.media.origin != origin {
+    fn sync_worker_media_key(&mut self) {
+        let page_key = self.native_page_key();
+        if self.native_page.media.page_key != page_key {
             self.native_page.media = NativeMedia {
-                origin,
+                page_key,
                 ..NativeMedia::default()
             };
         }
     }
 
     pub(in crate::app) fn abort_worker_media(&mut self) {
-        self.sync_worker_media_origin();
+        self.sync_worker_media_key();
         self.native_page.media.cancel = true;
     }
 
@@ -180,10 +180,10 @@ impl App {
         if self.script_jobs_paused() {
             return false;
         }
-        let Some(origin) = self.native_page_origin() else {
+        let Some(page_key) = self.native_page_key() else {
             return false;
         };
-        self.sync_worker_media_origin();
+        self.sync_worker_media_key();
         if self.native_page.media.inflight.is_some() {
             return false;
         }
@@ -235,7 +235,7 @@ impl App {
             cancel: self.native_page.media.cancel,
             notifications,
         };
-        if let Ok(ticket) = self.try_native_page_command(Command::Media(origin, command)) {
+        if let Ok(ticket) = self.try_native_page_command(Command::Media(page_key, command)) {
             self.native_page.media.inflight = Some(ticket);
             self.native_page.media.observed = snapshot;
             self.native_page.media.want_pause = false;
@@ -247,7 +247,7 @@ impl App {
 
     pub(in crate::app) fn accept_native_media(&mut self, ticket: Ticket, result: PageMediaResult) {
         if self.native_page.media.inflight != Some(ticket)
-            || self.native_page_origin() != Some(ticket.origin)
+            || self.native_page_key() != Some(ticket.page_key)
         {
             return;
         }
@@ -308,9 +308,9 @@ mod tests {
                 let captured = app.native_page_frame().is_some_and(|f| f.ready == Some("complete") &&
                     f.media_controls.is_some() && app.media_control_rect().is_some());
                 if captured && !evaluated {
-                    let origin = app.native_page_origin().unwrap();
+                    let page_key = app.native_page_key().unwrap();
                     let command = "if(!video.videoWidth||mediaEvents.indexOf('loadedmetadata')<0)throw Error('no metadata event');document.title='Native video '+video.videoWidth;";
-                    evaluated = app.try_native_page_command(Command::Inspector(origin, InspectorCommand::Evaluate(command.into()))).is_ok();
+                    evaluated = app.try_native_page_command(Command::Inspector(page_key, InspectorCommand::Evaluate(command.into()))).is_ok();
                 }
                 if evaluated && app.native_page_frame().is_some_and(|f| f.title.starts_with("Native video ")) { break; }
                 let remaining = deadline.saturating_duration_since(Instant::now());
@@ -356,9 +356,9 @@ mod tests {
                 }
             };
             let run = |app: &mut App, source: &str| {
-                let origin = app.native_page_origin().unwrap();
+                let page_key = app.native_page_key().unwrap();
                 let deadline = Instant::now() + Duration::from_secs(20);
-                while app.try_native_page_command(Command::Inspector(origin, InspectorCommand::Evaluate(source.into()))).is_err() {
+                while app.try_native_page_command(Command::Inspector(page_key, InspectorCommand::Evaluate(source.into()))).is_err() {
                     assert!(Instant::now() < deadline, "{source}");
                     app.poll_load();
                 }

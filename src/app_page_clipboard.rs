@@ -64,7 +64,7 @@ impl App{
         let p=self.native_input.clipboard.as_ref()?;
         p.ready.as_ref()?;
         let p=self.native_input.clipboard.take()?;
-        if self.native_page_origin()!=Some(p.id.origin)||!Rc::ptr_eq(&p.scope,&self.platform_request_scope)||!self.native_input_focused(){return None;}
+        if self.native_page_key()!=Some(p.id.page_key)||!Rc::ptr_eq(&p.scope,&self.platform_request_scope)||!self.native_input_focused(){return None;}
         let offer=p.ready?;
         let frame=self.native_page_frame()?;
         if let Some(node)=offer.node{
@@ -78,9 +78,9 @@ impl App{
         Some(self.worker_clipboard_request(p.id,action))
     }
     pub(in crate::app) fn complete_worker_clipboard(&mut self,id:InputId,result:PlatformCompletion)->bool{
-        if self.native_page_origin()!=Some(id.origin)||!self.native_input_focused(){return false;}
+        if self.native_page_key()!=Some(id.page_key)||!self.native_input_focused(){return false;}
         let value=match result{PlatformCompletion::CutWritten=>None,PlatformCompletion::Paste(text)=>Some(text),_=>return false};
-        self.enqueue_input(id.origin,PageInput::Clipboard(Acknowledgement{id,value})).is_some()
+        self.enqueue_input(id.page_key,PageInput::Clipboard(Acknowledgement{id,value})).is_some()
     }
 }
 
@@ -92,8 +92,8 @@ mod tests{
         let mut doc=PageDocument::new(crate::html::parse("<input value='before'><input type='password' value='secret'>"));
         let field=*doc.forms.controls.iter().find(|(_,c)|!c.password).unwrap().0;
         let password=*doc.forms.controls.iter().find(|(_,c)|c.password).unwrap().0;
-        let origin=super::super::tests::owner();
-        let id=|sequence|InputId{origin,sequence};
+        let page_key=super::super::tests::owner();
+        let id=|sequence|InputId{page_key,sequence};
         let mut input=InputState::default();
         doc.document.native_focus.set(Some(field));
         doc.forms.controls.get_mut(&field).unwrap().value.select_all();

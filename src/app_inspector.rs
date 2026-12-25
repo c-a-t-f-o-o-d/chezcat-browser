@@ -359,8 +359,8 @@ impl App {
             self.inspector.notice = "Document is busy or stopped. The command can be retried.".into();
             return false;
         }
-        let Some(origin) = self.native_page_origin() else { return false; };
-        match self.try_native_page_command(page_worker::Command::Inspector(origin, action)) {
+        let Some(page_key) = self.native_page_key() else { return false; };
+        match self.try_native_page_command(page_worker::Command::Inspector(page_key, action)) {
             Ok(_) => true,
             Err(_) => {
                 self.inspector.notice = "Document is busy or stopped. The command can be retried.".into();
@@ -381,7 +381,7 @@ impl App {
     pub(super) fn refresh_native_inspection(&mut self) {
         // View and worker publication can straddle an admission. Do not
         // cache a request that the receiving document cannot satisfy.
-        if !self.native_page_origin().is_some_and(|owner| owner.document == self.script_epoch) {
+        if !self.native_page_key().is_some_and(|owner| owner.document == self.script_epoch) {
             self.inspector.requested = None;
             return;
         }
@@ -750,7 +750,7 @@ impl App {
     // live target. A matching worker projection replaces this on its own.
     fn inspector_preview(&self, key: &InspectionKey) -> Snapshot {
         let mut preview = Snapshot::default();
-        if self.native_page_origin().is_none_or(|owner| owner.document != self.script_epoch) {
+        if self.native_page_key().is_none_or(|owner| owner.document != self.script_epoch) {
             preview.label = "Changing documents".into();
             return preview;
         }
@@ -3018,7 +3018,7 @@ mod native_document_tests {
             }];
             assert!(app.finish_navigation(NavigationKind::New, page, false));
             app.test_wait_for_native_page();
-            let owner = app.native_page_origin().unwrap();
+            let owner = app.native_page_key().unwrap();
             app.stop_loading();
             app.open_inspector();
             // No worker polls or author JavaScript are needed to inspect this document.
@@ -3047,7 +3047,7 @@ mod native_document_tests {
             app.test_wait_for_native_page();
             assert!(app.inspector_snapshot().rows.iter().any(|row| row.node.is_some()));
             assert!(app.native_page_stopped());
-            assert_eq!(app.native_page_origin(), Some(owner));
+            assert_eq!(app.native_page_key(), Some(owner));
         }).unwrap();
     }
 
@@ -3067,7 +3067,7 @@ mod native_document_tests {
                 assert!(vm.is_some());
                 doc.title.clone()
             });
-            let source = app.native_page_origin().unwrap();
+            let source = app.native_page_key().unwrap();
 
             assert!(app.finish_navigation(NavigationKind::Reload { viewport: 0, mode: Default::default() }, home(), false));
             assert!(app.native_navigation_pending());
@@ -3078,7 +3078,7 @@ mod native_document_tests {
             assert_eq!(app.inspector.command.text(), command);
             assert_eq!(app.test_page_read(|doc, _, _| doc.title.clone()), before);
             app.test_wait_for_native_page();
-            assert_ne!(app.native_page_origin().unwrap().document, source.document);
+            assert_ne!(app.native_page_key().unwrap().document, source.document);
             assert_eq!(app.test_page_read(|doc, _, _| doc.title.clone()), before);
 
             app.inspector.command.set(command);

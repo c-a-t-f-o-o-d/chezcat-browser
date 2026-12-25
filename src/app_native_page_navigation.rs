@@ -69,7 +69,7 @@ impl App {
     }
 
     fn cancel_selected_navigation(&mut self,token:PendingNavigation){
-        if self.native_page_origin()==Some(token.origin) && !self.native_page.stopped {
+        if self.native_page_key()==Some(token.page_key) && !self.native_page.stopped {
             self.queue_native_completion(Command::CancelNavigation(token));
         }
     }
@@ -105,7 +105,7 @@ impl App {
     }
 
     pub(super) fn advance_native_navigation(&mut self) -> bool {
-        let Some(current) = self.native_page_origin() else { return false };
+        let Some(current) = self.native_page_key() else { return false };
         let Some(next) = self.native_page.navigation.as_ref() else { return false };
         if next.network_request.is_some_and(|id| self.pending.as_ref().is_none_or(|p| p.id != id))
             && !matches!(next.stage, Stage::Admitting(_)) {
@@ -168,7 +168,7 @@ impl App {
     ) {
         if let Some(next)=self.native_page.navigation.as_mut().filter(|next|
             matches!(next.stage, Stage::Starting(expected) if expected == ticket)
-            && pending.origin == ticket.origin && pending.request() == next.request) {
+            && pending.page_key == ticket.page_key && pending.request() == next.request) {
             // The exact worker selection can see mode changes that have not
             // reached the projected App view. Keep the initiating viewport.
             if let NavigationKind::Reload { ref mut mode, .. } = next.kind {
@@ -316,7 +316,7 @@ mod tests {
         session.with_active(window, |app| {
             assert!(app.finish_navigation(NavigationKind::New, loaded("original"), false));
             app.test_wait_for_native_page();
-            let owner = app.native_page_origin().unwrap();
+            let owner = app.native_page_key().unwrap();
             // Even completed operations occupy a slot until the UI polls.
             loop {
                 match app.try_native_page_command(Command::ObserveDocument(owner, Box::new(|_| {}))) {
@@ -330,7 +330,7 @@ mod tests {
             assert!(app.route_native_fragment(&fragment, false));
             app.stop_loading();
             drive(app, |a| !a.native_page_busy());
-            assert_eq!(app.native_page_origin(), Some(owner));
+            assert_eq!(app.native_page_key(), Some(owner));
             assert!(app.native_page_stopped());
             assert_eq!(app.location.display(), "https://example.test/original");
         }).unwrap();
@@ -350,9 +350,9 @@ mod tests {
             }).unwrap();
             assert!(app.finish_navigation(NavigationKind::New, page, false));
             app.test_wait_for_native_page();
-            let origin = app.native_page_origin().unwrap();
+            let page_key = app.native_page_key().unwrap();
             let (release, wait) = std::sync::mpsc::channel();
-            app.try_native_page_command(Command::ObserveDocument(origin, Box::new(move |_| {
+            app.try_native_page_command(Command::ObserveDocument(page_key, Box::new(move |_| {
                 wait.recv_timeout(Duration::from_secs(10)).unwrap();
             }))).map_err(|(reason, _)| reason).unwrap();
             for index in 0..12 {
@@ -385,7 +385,7 @@ mod tests {
             ).unwrap();
             assert!(app.finish_navigation(NavigationKind::New, page, false));
             app.test_wait_for_native_page();
-            let origin = app.native_page_origin().unwrap();
+            let page_key = app.native_page_key().unwrap();
             let top = app.content_top() as usize;
             let pixel = |app: &App, y: usize| {
                 let paint = app.raster_current_document();
@@ -400,7 +400,7 @@ mod tests {
             assert!(app.point_at(5, old - 15).is_some());
             let (entered, running) = std::sync::mpsc::channel();
             let (release, wait) = std::sync::mpsc::channel();
-            app.try_native_page_command(Command::ObserveDocument(origin, Box::new(move |_| {
+            app.try_native_page_command(Command::ObserveDocument(page_key, Box::new(move |_| {
                 entered.send(()).unwrap();
                 let _ = wait.recv_timeout(Duration::from_secs(10));
             }))).map_err(|(reason, _)| reason).unwrap();
@@ -464,7 +464,7 @@ mod tests {
             drive(app, |a| !a.native_page_busy() && a.native_timer_deadline().is_some()
                 && a.native_page_frame().is_some_and(|f| f.title == "Retained"));
             app.stop_loading();
-            let owner = app.native_page_origin().unwrap();
+            let owner = app.native_page_key().unwrap();
             let network = app.network.revision();
             app.wheel(-120, false);
             drive(app, |a| !a.native_page_busy() && a.native_page_frame().is_some_and(|f| f.scroll == 72));
@@ -480,7 +480,7 @@ mod tests {
             drive(app, |a| !a.native_page_busy() && a.matches.len() == 1);
             app.show_source();
             drive(app, |a| !a.native_page_busy() && a.native_page_frame().is_some_and(|f| f.scroll == 72));
-            assert_eq!(app.native_page_origin(), Some(owner));
+            assert_eq!(app.native_page_key(), Some(owner));
             assert!(app.native_page_stopped() && !app.dispatch_native_timer());
             assert_eq!(app.document.title, "Retained");
             assert_eq!(app.status, "Loading stopped.");
@@ -516,14 +516,14 @@ mod tests {
             app.test_wait_for_native_page();
             app.key(0x41, false, false, false);
             app.test_wait_for_native_page();
-            let origin = app.native_page_origin().unwrap();
+            let page_key = app.native_page_key().unwrap();
             let history = app.history_controls();
 
             // Hold a real worker turn across the address submission. The worker
             // cannot have started beforeunload when we inspect the interrupt.
             let (entered, running) = std::sync::mpsc::channel();
             let (release, wait) = std::sync::mpsc::channel();
-            app.try_native_page_command(Command::ObserveDocument(origin, Box::new(move |_| {
+            app.try_native_page_command(Command::ObserveDocument(page_key, Box::new(move |_| {
                 entered.send(()).unwrap();
                 wait.recv_timeout(Duration::from_secs(10)).unwrap();
             }))).map_err(|(reason, _)| reason).unwrap();
@@ -537,7 +537,7 @@ mod tests {
             assert!(app.pending.is_none());
             app.confirm_beforeunload(denied, false);
             app.test_wait_for_native_page();
-            assert_eq!(app.native_page_origin(), Some(origin));
+            assert_eq!(app.native_page_key(), Some(page_key));
             assert_eq!(app.history_controls(), history);
             assert_eq!(app.test_page_read(|doc, _, _| doc.title.clone()), "check 1");
 
@@ -546,7 +546,7 @@ mod tests {
             app.confirm_beforeunload(accepted, true);
             app.test_wait_for_native_page();
             assert_eq!(app.location, Location::home());
-            assert_ne!(app.native_page_origin(), Some(origin));
+            assert_ne!(app.native_page_key(), Some(page_key));
         }).unwrap();
     }
 
@@ -573,7 +573,7 @@ mod tests {
                 let history = app.history_controls();
                 let (entered, running) = std::sync::mpsc::channel();
                 let (release, wait) = std::sync::mpsc::channel();
-                app.try_native_page_command(Command::ObserveDocument(shown.origin, Box::new(move |_| {
+                app.try_native_page_command(Command::ObserveDocument(shown.page_key, Box::new(move |_| {
                     entered.send(()).unwrap();
                     wait.recv_timeout(Duration::from_secs(10)).unwrap();
                 }))).map_err(|(reason, _)| reason).unwrap();
@@ -594,7 +594,7 @@ mod tests {
                 };
                 app.confirm_beforeunload(question, false);
                 app.test_wait_for_native_page();
-                assert_eq!(app.native_page_origin(), Some(shown.origin));
+                assert_eq!(app.native_page_key(), Some(shown.page_key));
                 assert_eq!(app.history_controls(), history);
                 assert_eq!(app.location.display(), "https://example.test/current");
                 assert_eq!(app.native_page_frame().unwrap().title, "asked");
@@ -635,7 +635,7 @@ mod tests {
         let window = session.window_ids().next().unwrap();
         let (entered, running) = std::sync::mpsc::channel();
         let (release, wait) = std::sync::mpsc::channel();
-        let origin = session.with_active(window, |app| {
+        let page_key = session.with_active(window, |app| {
             app.scripts_enabled = true;
             let mut source = loaded("busy-close");
             source.scripts.push(crate::loader::Script {
@@ -647,12 +647,12 @@ mod tests {
             app.test_wait_for_native_page();
             app.key(0x41, false, false, false);
             app.test_wait_for_native_page();
-            let origin = app.native_page_origin().unwrap();
-            app.try_native_page_command(Command::ObserveDocument(origin, Box::new(move |_| {
+            let page_key = app.native_page_key().unwrap();
+            app.try_native_page_command(Command::ObserveDocument(page_key, Box::new(move |_| {
                 entered.send(()).unwrap();
                 wait.recv_timeout(Duration::from_secs(10)).unwrap();
             }))).map_err(|(reason, _)| reason).unwrap();
-            origin
+            page_key
         }).unwrap();
         running.recv_timeout(Duration::from_secs(10)).unwrap();
         session.request_close(window, None).unwrap();
@@ -675,7 +675,7 @@ mod tests {
         assert!(matches!(session.poll_requested_close(window, true).unwrap(), CloseProgress::Idle));
         session.with_active(window, |app| {
             app.test_wait_for_native_page();
-            assert_eq!(app.native_page_origin(), Some(origin));
+            assert_eq!(app.native_page_key(), Some(page_key));
             assert_eq!(app.test_page_read(|doc, _, _| doc.title.clone()), "check 1");
         }).unwrap();
     }
@@ -689,7 +689,7 @@ mod tests {
             app.scripts_enabled = true;
             assert!(app.finish_navigation(NavigationKind::New, loaded("original"), false));
             app.test_wait_for_native_page();
-            let origin = app.native_page_origin().unwrap();
+            let page_key = app.native_page_key().unwrap();
             let original = app.location.clone();
             app.home();
             drive(app, |a| a.pending.is_some());
@@ -699,7 +699,7 @@ mod tests {
                 document: Some((request, loaded("replacement"))),
             }));
             assert!(app.advance_native_navigation());
-            app.try_native_page_command(Command::Present(origin))
+            app.try_native_page_command(Command::Present(page_key))
                 .map_err(|(reason, _)| reason).unwrap();
             drive(app, |a| a.native_page.navigation.as_ref()
                 .is_some_and(|n| matches!(n.stage, Stage::Selected(_))));
@@ -711,7 +711,7 @@ mod tests {
             // Another tab may veto the window close.
             app.release_close_preflight(check);
             app.test_wait_for_native_page();
-            assert_eq!(app.native_page_origin(), Some(origin));
+            assert_eq!(app.native_page_key(), Some(page_key));
             assert_eq!(app.location, original);
         }).unwrap();
     }
@@ -736,12 +736,12 @@ mod tests {
                 assert!(app.finish_navigation(NavigationKind::New, incoming, false));
                 drive(app, |a| a.native_page.navigation.as_ref()
                     .is_some_and(|n| matches!(n.stage, Stage::Admitting(_))));
-                let incoming = app.native_page_origin().unwrap();
+                let incoming = app.native_page_key().unwrap();
                 let check = app.start_close_preflight().unwrap();
                 assert!(app.close_preflight_state(check) == CloseCheck::Pending);
                 drive(app, |a| a.close_preflight_state(check) != CloseCheck::Pending);
                 assert!(app.close_preflight_state(check) == CloseCheck::Allowed);
-                assert_eq!(app.native_page_origin(), Some(incoming));
+                assert_eq!(app.native_page_key(), Some(incoming));
                 assert_eq!(app.script_epoch, incoming.document);
                 app.release_close_preflight(check);
                 app.test_wait_for_native_page();
@@ -770,7 +770,7 @@ mod tests {
             app.test_wait_for_native_page();
             app.key(0x41, false, false, false);
             app.test_wait_for_native_page();
-            let source = app.native_page_origin().unwrap();
+            let source = app.native_page_key().unwrap();
             app.reload();
             let deadline = Instant::now() + Duration::from_secs(10);
             let reload = loop {
@@ -799,7 +799,7 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(1));
             }
             assert!(app.pending.is_none());
-            let restored = app.native_page_origin().unwrap();
+            let restored = app.native_page_key().unwrap();
             assert_eq!((restored.tab, restored.document), (source.tab, source.document));
             assert_ne!(restored.generation, source.generation);
             app.confirm_beforeunload(reload, true);
@@ -831,8 +831,8 @@ mod tests {
             app.key(0x41, false, false, false);
             app.test_wait_for_native_page();
             assert_eq!(app.location.fragment.as_deref(), Some("one"));
-            let origin = app.native_page_origin().unwrap();
-            app.try_native_page_command(Command::Inspector(origin,
+            let page_key = app.native_page_key().unwrap();
+            app.try_native_page_command(Command::Inspector(page_key,
                 InspectorCommand::Evaluate("history.back();".into())))
                 .map_err(|(reason, _)| reason).unwrap();
             // Submit Home between admission and receipt of the traversal.
@@ -852,7 +852,7 @@ mod tests {
             app.confirm_beforeunload(prompt, true);
             app.test_wait_for_native_page();
             assert_eq!(app.location, Location::home());
-            assert_ne!(app.native_page_origin().unwrap().document, origin.document);
+            assert_ne!(app.native_page_key().unwrap().document, page_key.document);
         }).unwrap();
     }
 
@@ -871,18 +871,18 @@ mod tests {
             app.navigate(fragment);
             app.test_wait_for_native_page();
             assert_eq!(app.location.fragment.as_deref(), Some("one"));
-            let origin = app.native_page_origin().unwrap();
+            let page_key = app.native_page_key().unwrap();
             assert!(app.finish_navigation(NavigationKind::New, loaded("replacement"), false));
             assert!(app.advance_native_navigation());
             // Keep the owner busy until Back observes the pending token.
-            app.try_native_page_command(Command::Present(origin))
+            app.try_native_page_command(Command::Present(page_key))
                 .map_err(|(reason, _)| reason).unwrap();
             drive(app, |a| a.native_page.navigation.as_ref()
                 .is_some_and(|n| matches!(n.stage, Stage::Selected(_))));
             app.history_move(-1);
             app.test_wait_for_native_page();
             assert_eq!(app.location, original);
-            assert_eq!(app.native_page_origin(), Some(origin));
+            assert_eq!(app.native_page_key(), Some(page_key));
             assert!(!app.native_navigation_pending());
         }).unwrap();
     }
@@ -901,9 +901,9 @@ mod tests {
             app.navigate(fragment);
             app.test_wait_for_native_page();
             assert_eq!(app.location.fragment.as_deref(), Some("one"));
-            let origin = app.native_page_origin().unwrap();
+            let page_key = app.native_page_key().unwrap();
             let back = app.history_controls().select(-1).unwrap();
-            app.try_native_page_command(Command::TraverseSameDocument(origin, back, app.scroll))
+            app.try_native_page_command(Command::TraverseSameDocument(page_key, back, app.scroll))
                 .map_err(|(reason, _)| reason).unwrap();
             app.home();
             let request = app.pending.as_ref().unwrap().id;
@@ -935,7 +935,7 @@ mod tests {
             app.test_wait_for_native_page();
             assert!(app.status.contains("computed paint is unavailable"), "{}", app.status);
             let source = app.location.clone();
-            let origin = app.native_page_origin().unwrap();
+            let page_key = app.native_page_key().unwrap();
             app.home();
             // Drive only the page worker. The bundled Home load cannot commit
             // until the App polls its loader, so a late source frame is repeatable.
@@ -943,7 +943,7 @@ mod tests {
             assert_eq!(app.address.text(), Location::home().display());
             let progress = app.status.clone();
             assert!(progress.contains("Esc stops"));
-            let ticket = app.try_native_page_command(Command::Present(origin))
+            let ticket = app.try_native_page_command(Command::Present(page_key))
                 .map_err(|(reason, _)| reason).unwrap();
             drive(app, |a| a.native_page.frame.as_ref().is_some_and(|(shown, _)| *shown == ticket));
             assert!(app.native_page_frame().unwrap().inline_notice.contains("computed paint is unavailable"));
@@ -959,7 +959,7 @@ mod tests {
             app.test_wait_for_native_page();
             assert_eq!(app.location, Location::home());
             assert_eq!(app.address.text(), Location::home().display());
-            assert_ne!(app.native_page_origin().unwrap().document, origin.document);
+            assert_ne!(app.native_page_key().unwrap().document, page_key.document);
             assert!(!app.failed, "{}", app.status);
         }).unwrap();
     }
@@ -986,17 +986,17 @@ mod tests {
             app.key(0x41, false, false, false);
             assert_eq!(app.test_page_read(|doc, _, _| doc.title.clone()), "a");
             app.test_wait_for_native_page();
-            let source = app.native_page_origin().unwrap();
+            let source = app.native_page_key().unwrap();
 
             assert!(app.finish_navigation(NavigationKind::New, listening("replacement"), false));
             assert!(app.advance_native_navigation());
-            assert!(app.native_navigation_pending() && app.native_page_origin() == Some(source));
+            assert!(app.native_navigation_pending() && app.native_page_key() == Some(source));
             app.key(0x42, false, false, false);
             // Read from the old owner after the physical key. An incorrectly
             // submitted key would already have changed its title at this point.
             assert_eq!(app.test_page_read(|doc, _, _| doc.title.clone()), "a");
             app.test_wait_for_native_page();
-            assert_ne!(app.native_page_origin().unwrap().document, source.document);
+            assert_ne!(app.native_page_key().unwrap().document, source.document);
             assert_eq!(app.location.display(), "https://example.test/replacement");
             assert_eq!(app.test_page_read(|doc, _, _| doc.title.clone()), "replacement");
 
@@ -1143,7 +1143,7 @@ mod tests {
         session.with_active(window, |app| {
             assert!(app.finish_navigation(NavigationKind::New, loaded("source"), false));
             app.test_wait_for_native_page();
-            let source = app.native_page_origin().unwrap();
+            let source = app.native_page_key().unwrap();
             let history = app.history_controls();
             app.start_network(Location::home(), NavigationKind::New, crate::http::FetchMode::Normal);
             // Hold the worker after preflight so the injected loader result
@@ -1210,7 +1210,7 @@ mod tests {
             // Drive the document/admission mailbox without delivering the due timer.
             drive(app, |a| !a.native_page_busy() && a.native_timer_deadline().is_some()
                 && a.native_page_frame().is_some_and(|f| f.title == "original" && f.script_errors == 0));
-            let source = app.native_page_origin().unwrap();
+            let source = app.native_page_key().unwrap();
             let retired_wake = app.native_page.next_timer.unwrap();
             let history = app.history_controls();
             let location = app.location.clone();
@@ -1220,7 +1220,7 @@ mod tests {
             assert!(!wrong.document_redirected);
             assert!(app.finish_navigation(NavigationKind::Reload { viewport: 0, mode: Default::default() }, wrong, false));
             drive(app, |a| a.native_page.navigation.as_ref().is_some_and(|n| matches!(n.stage, Stage::Admitting(_))));
-            assert_ne!(app.native_page_origin().unwrap().document, source.document);
+            assert_ne!(app.native_page_key().unwrap().document, source.document);
             if stop {
                 app.stop_loading();
             } else {
@@ -1235,12 +1235,12 @@ mod tests {
             assert_eq!(app.script_epoch, source.document);
             assert_eq!(app.native_page.stopped, stop);
             if stop {
-                assert_eq!(app.native_page_origin(), Some(source));
+                assert_eq!(app.native_page_key(), Some(source));
                 assert!(app.native_timer_deadline().is_none());
                 assert!(!app.dispatch_native_timer());
                 assert_eq!(app.document.title, "original");
             } else {
-                let recovered = app.native_page_origin().unwrap();
+                let recovered = app.native_page_key().unwrap();
                 assert_eq!((recovered.tab, recovered.document), (source.tab, source.document));
                 assert_ne!(recovered.generation, source.generation);
                 assert_eq!(app.history_controls(), history);
@@ -1292,7 +1292,7 @@ fn rejected_reload_drains_admitted_resource_and_collect_then_restores_only_unsen
         app.scripts_enabled = true;
         assert!(app.finish_navigation(NavigationKind::New,loaded("resource-owner"),false));
         drive(app, |a| a.native_page_frame().is_some() && !a.native_page_busy());
-        let source = app.native_page_origin().unwrap();
+        let source = app.native_page_key().unwrap();
         let first = "First resource delivered exactly once";
         let second = "Parked resource delivered exactly once";
         let seen = |a:&App,label:&str| a.events.iter().filter(|e| e.as_str()==label).count();
@@ -1312,7 +1312,7 @@ fn rejected_reload_drains_admitted_resource_and_collect_then_restores_only_unsen
         assert!(app.native_resources_pending());
         app.open_address("http://[");
         drive(app, |a| !a.native_page_busy() && !a.native_page.resuming && !a.native_page.stopped);
-        let resumed = app.native_page_origin().unwrap();
+        let resumed = app.native_page_key().unwrap();
         assert_eq!((resumed.tab,resumed.document),(source.tab,source.document));
         assert_ne!(resumed.generation,source.generation);
         assert!(!app.native_resources_pending());

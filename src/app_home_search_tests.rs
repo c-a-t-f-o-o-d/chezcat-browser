@@ -119,7 +119,7 @@ fn native_home(app: &mut App) {
     let loaded = crate::loader::local_with_scripts(&Location::home(), true).unwrap();
     assert!(app.finish_navigation(NavigationKind::New, loaded, false));
     settle(app);
-    assert!(app.native_page_origin().is_some());
+    assert!(app.native_page_key().is_some());
     assert!(app.native_page_frame().is_some());
     assert!(app.home_search_authorized());
 }
@@ -344,8 +344,8 @@ fn homepage_search_native_delivery_uses_current_provider_and_rejects_stale_origi
         native_home(app);
         site.attach(app);
         let current = app.location.clone();
-        let origin = app.native_page_origin().unwrap();
-        let ticket = page_worker::Ticket { origin, sequence: 1 };
+        let page_key = app.native_page_key().unwrap();
+        let ticket = page_worker::Ticket { page_key, sequence: 1 };
         let pending = native_effect(current.clone(), "late private text");
         set_engine(app, SearchEngine::None);
         app.apply_native_input_result(ticket, pending);
@@ -353,7 +353,7 @@ fn homepage_search_native_delivery_uses_current_provider_and_rejects_stale_origi
         assert!(site.requests().is_empty());
 
         let mut stale = ticket;
-        stale.origin.document = stale.origin.document.checked_add(1).unwrap();
+        stale.page_key.document = stale.page_key.document.checked_add(1).unwrap();
         set_engine(app, SearchEngine::DuckDuckGo);
         app.apply_native_input_result(stale, native_effect(current.clone(), "stale text"));
         let elsewhere = navigation::address("https://counterfeit.invalid/", &Location::home()).unwrap();

@@ -599,7 +599,7 @@ impl App {
         // Native completions are suspended while navigation is provisional.
         // The old owner can still survive, so keep its author resource
         // acquisitions until a replacement commits or Stop retires it.
-        let owns_native_requests = self.native_page_origin().is_some_and(|owner| owner.document == self.script_epoch);
+        let owns_native_requests = self.native_page_key().is_some_and(|owner| owner.document == self.script_epoch);
         self.cancel_script_requests_preserving_native(owns_native_requests);
     }
 
@@ -789,8 +789,8 @@ impl App {
         if let Some(generation) = fetch_body_read {
             if history_delta.is_some() || self.script_jobs_paused() {
                 self.collect_native_page_effects();
-            } else if let Some(origin) = self.native_page_origin() {
-                if self.queue_native_completion(super::page_worker::Command::FetchBodyReadResult(origin, generation)) {
+            } else if let Some(page_key) = self.native_page_key() {
+                if self.queue_native_completion(super::page_worker::Command::FetchBodyReadResult(page_key, generation)) {
                     changed = true;
                 } else {
                     self.collect_native_page_effects();
@@ -843,10 +843,10 @@ impl App {
             return false;
         }
         self.dynamic_pending = self.dynamic_pending.saturating_sub(1);
-        if let Some(origin) = self.native_page_origin() {
+        if let Some(page_key) = self.native_page_key() {
             self.events.extend(completion.events);
             return self.queue_native_completion(page_worker::Command::DynamicScript {
-                origin, request: completion.request, result: completion.result.map_err(ScriptFailure::into_message),
+                page_key, request: completion.request, result: completion.result.map_err(ScriptFailure::into_message),
                 storage: completion._storage,
             });
         }
@@ -861,9 +861,9 @@ impl App {
         result: Result<loader::Script, String>,
         storage: Option<Lease>,
     ) {
-        if let Some(origin) = self.native_page_origin() {
+        if let Some(page_key) = self.native_page_key() {
             self.queue_native_completion(page_worker::Command::DynamicScript {
-                origin, request: request.clone(), result, storage,
+                page_key, request: request.clone(), result, storage,
             });
             return;
         }

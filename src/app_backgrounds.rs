@@ -130,7 +130,7 @@ impl App {
         let basis = state.basis?;
         let seen = state.seen_pending?;
         let pending = self.page_images_pending();
-        (seen != pending && state.submitted != Some(pending) && self.native_page_origin() == Some(basis.origin))
+        (seen != pending && state.submitted != Some(pending) && self.native_page_key() == Some(basis.page_key))
             .then_some((basis, pending))
     }
 

@@ -48,11 +48,11 @@ fn native_hover_and_scroll_share_diagnostics_until_script_or_timer_execution() {
         assert_eq!(app.native_page_frame().unwrap().scroll, 60);
         assert!(Arc::ptr_eq(&first, &report(app)));
 
-        let origin = app.native_page_origin().unwrap();
-        app.try_native_page_command(Command::Inspector(origin, InspectorCommand::Evaluate(
+        let page_key = app.native_page_key().unwrap();
+        app.try_native_page_command(Command::Inspector(page_key, InspectorCommand::Evaluate(
             "console.log('direct'+' output');setTimeout(function(){console.log('timer'+' output');},0);".into()
         ))).map_err(|(reason, _)| reason).unwrap();
-        app.try_native_page_command(Command::Timer(origin)).map_err(|(reason, _)| reason).unwrap();
+        app.try_native_page_command(Command::Timer(page_key)).map_err(|(reason, _)| reason).unwrap();
         app.test_wait_for_native_page();
         let changed = report(app);
         assert!(!Arc::ptr_eq(&first, &changed));
@@ -127,8 +127,8 @@ fn native_hover_worker_cursor_preserves_current_control_eligibility() {
             assert_eq!(app.wants_hand(point.0, point.1), expected, "{id}");
         }
         app.test_wait_for_native_page();
-        let origin = app.native_page_origin().unwrap();
-        app.try_native_page_command(Command::Inspector(origin, InspectorCommand::Evaluate(
+        let page_key = app.native_page_key().unwrap();
+        app.try_native_page_command(Command::Inspector(page_key, InspectorCommand::Evaluate(
             "document.getElementById('button').disabled=true;document.getElementById('disabled').disabled=false;".into()
         ))).map_err(|(reason, _)| reason).unwrap();
         app.test_wait_for_native_page();

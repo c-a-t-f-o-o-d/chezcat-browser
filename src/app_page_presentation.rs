@@ -858,7 +858,7 @@ impl App {
                 appearance::background_color(self.profile.data().settings.dark_pages, 0xffffff),
             );
             if self.view == View::Source
-                && self.native_page_origin().is_some_and(|owner| owner.document == self.script_epoch)
+                && self.native_page_key().is_some_and(|owner| owner.document == self.script_epoch)
             {
                 // Ctrl+U can show original text before the owner finishes
                 // preparing the searchable view. Never parse page markup here.

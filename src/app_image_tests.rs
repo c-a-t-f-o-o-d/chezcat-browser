@@ -1222,9 +1222,9 @@ fn native_history_reload_reconciles_stale_viewport_mode_before_and_after_loader_
     for (source, mode, stale, expected) in [("manual", Manual, Auto, 0), ("auto", Auto, Manual, 175)] {
         app.set_scroll(175);
         wait(&mut app, |app| settled(app) && app.native_page_frame().unwrap().scroll == 175);
-        let origin = app.native_page_origin().unwrap();
+        let page_key = app.native_page_key().unwrap();
         let command = InspectorCommand::Evaluate(format!("history.scrollRestoration='{source}';"));
-        app.try_native_page_command(Command::Inspector(origin, command)).map_err(|(err, _)| err).unwrap();
+        app.try_native_page_command(Command::Inspector(page_key, command)).map_err(|(err, _)| err).unwrap();
         wait(&mut app, |app| settled(app) && app.history_controls().scroll_restoration() == mode);
 
         // Supply the stale mode collected before this worker turn, through the
@@ -1235,7 +1235,7 @@ fn native_history_reload_reconciles_stale_viewport_mode_before_and_after_loader_
             crate::http::FetchMode::FullReload,
         );
         wait(&mut app, |app| {
-            settled(app) && app.native_page_origin().is_some_and(|next| next.document != origin.document)
+            settled(app) && app.native_page_key().is_some_and(|next| next.document != page_key.document)
         });
         assert!(!app.failed, "{}", app.status);
         assert_eq!(app.history_controls().scroll_restoration(), mode);

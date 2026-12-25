@@ -113,8 +113,8 @@ fn blocked<'a>(list: &[(&'a str, &[Barrier])], barrier: Barrier) -> Vec<&'a str>
 #[test]
 fn messages_that_are_not_plain_data_are_known() {
     let (_session, tab, _) = super::tests::session_tabs();
-    let origin = Origin { tab, document: 1, generation: 1 };
-    assert_eq!(command(&Command::BeforeUnload(origin, ExecutionInterrupt::new())), ("BeforeUnload", &[Interrupt][..]));
+    let page_key = PageKey { tab, document: 1, generation: 1 };
+    assert_eq!(command(&Command::BeforeUnload(page_key, ExecutionInterrupt::new())), ("BeforeUnload", &[Interrupt][..]));
     assert_eq!(completion(&Completion::Retired), ("Retired", &[][..]));
     assert_eq!((COMMANDS.len(), COMPLETIONS.len()), (36, 31));
     for list in [COMMANDS, COMPLETIONS] {

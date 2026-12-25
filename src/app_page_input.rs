@@ -1,6 +1,6 @@
 //! Native content input follows the document that produced the displayed hit.
 use super::page_document::PageDocument;
-use super::page_worker::{Command, Origin, Refusal, Ticket};
+use super::page_worker::{Command, PageKey, Refusal, Ticket};
 use super::{App, Drag, Focus, PlatformAction, View};
 use crate::forms::Kind;
 use crate::layout::ControlBox;
@@ -63,7 +63,7 @@ pub(crate) struct Translation {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct InputId {
-    pub(crate) origin: Origin,
+    pub(crate) page_key: PageKey,
     pub(crate) sequence: u64,
 }
 pub(crate) struct Request {
@@ -199,10 +199,10 @@ impl Request {
     }
 
     #[cfg(test)]
-    pub(super) fn hover_for_test(origin: Origin, sequence: u64, node: Option<usize>,
+    pub(super) fn hover_for_test(page_key: PageKey, sequence: u64, node: Option<usize>,
         view: &std::sync::Arc<std::sync::atomic::AtomicBool>) -> Self {
         Self {
-            id: InputId { origin, sequence },
+            id: InputId { page_key, sequence },
             action: PageInput::Hover { generation: None, node },
             view: Some(view.clone()),
             pending_control: None,
@@ -472,7 +472,7 @@ pub(crate) struct InputResult {
 #[derive(Default)]
 pub(crate) struct InputState {
     clipboard: Option<clipboard::Editor>,
-    origin: Option<Origin>,
+    page_key: Option<PageKey>,
     press: Option<(InputId, Target)>,
     pressed: Option<Pressed>,
     anchor: Option<(u8, String, Option<String>)>,
@@ -789,7 +789,7 @@ impl InputState {
         ticket: Ticket,
         mut request: Request,
     ) -> InputResult {
-        if request.id.origin != ticket.origin || request.pending_control.is_some() {
+        if request.id.page_key != ticket.page_key || request.pending_control.is_some() {
             return InputResult::default();
         }
         if request
@@ -814,9 +814,9 @@ impl InputState {
         ticket: InputId,
         input: PageInput,
     ) -> InputResult {
-        if self.origin != Some(ticket.origin) {
+        if self.page_key != Some(ticket.page_key) {
             self.clipboard=None;
-            self.origin = Some(ticket.origin);
+            self.page_key = Some(ticket.page_key);
             self.press = None;
             self.pressed = None;
             self.anchor = None;
@@ -1363,7 +1363,7 @@ impl InputState {
 
 #[derive(Default)]
 pub(super) struct Frontend {
-    hover: Option<(Origin, u64, Option<u64>, Option<usize>)>,
+    hover: Option<(PageKey, u64, Option<u64>, Option<usize>)>,
     clipboard:Option<clipboard::Pending>,
     pub(super) translation: Option<Translation>,
     press: Option<(InputId, i32, i32, Target, u64, u8)>,
@@ -1374,9 +1374,9 @@ pub(super) struct Frontend {
     series: Option<Series>,
     selection_before: Option<(InputId, Option<super::Selection>)>,
     sequence: u64,
-    keys_down: std::collections::HashMap<u32, Origin>,
+    keys_down: std::collections::HashMap<u32, PageKey>,
     pending: VecDeque<Request>,
-    view: Option<(Origin, u64, std::sync::Arc<std::sync::atomic::AtomicBool>)>,
+    view: Option<(PageKey, u64, std::sync::Arc<std::sync::atomic::AtomicBool>)>,
 }
 
 struct PendingAnchor {
@@ -1411,17 +1411,17 @@ impl App {
     }
     fn native_input_view(
         &mut self,
-        origin: Origin,
+        page_key: PageKey,
     ) -> Option<std::sync::Arc<std::sync::atomic::AtomicBool>> {
         let revision = self.native_input_frame()?.revision;
         if let Some((owner, view, live)) = &self.native_input.view {
-            if *owner == origin && *view == revision {
+            if *owner == page_key && *view == revision {
                 return Some(live.clone());
             }
         }
         self.invalidate_native_input_view();
         let live = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
-        self.native_input.view = Some((origin, revision, live.clone()));
+        self.native_input.view = Some((page_key, revision, live.clone()));
         Some(live)
     }
     pub(super) fn native_input_pending(&self) -> bool {
@@ -1468,7 +1468,7 @@ impl App {
             }
             _ => return false,
         }
-        let Some(view) = self.native_input_view(request.id.origin) else { return false; };
+        let Some(view) = self.native_input_view(request.id.page_key) else { return false; };
         request.view = Some(view);
         request.pending_control = None;
         true
@@ -1479,9 +1479,9 @@ impl App {
         let Some(mut request) = self.native_input.pending.pop_front() else {
             return false;
         };
-        let origin = request.id.origin;
-        if self.native_page_origin() != Some(origin) || self.native_page.stopped_for_input() {
-            self.native_input.pending.retain(|r| r.id.origin != origin);
+        let page_key = request.id.page_key;
+        if self.native_page_key() != Some(page_key) || self.native_page.stopped_for_input() {
+            self.native_input.pending.retain(|r| r.id.page_key != page_key);
             return true;
         }
         let held = request.pending_control;
@@ -1497,13 +1497,13 @@ impl App {
             }
             if !self.validate_pending_control(&mut request, hit) {
                 self.clear_native_press();
-                self.native_input.pending.retain(|later| later.id.origin != origin);
+                self.native_input.pending.retain(|later| later.id.page_key != page_key);
                 return true;
             }
         }
         let id = request.id;
         let held_press = held.is_some() && matches!(&request.action, PageInput::Press { .. });
-        match self.try_native_page_command(Command::NativeInput(origin, request)) {
+        match self.try_native_page_command(Command::NativeInput(page_key, request)) {
             Ok(_) => {
                 if held_press { self.selection = None; }
                 if let Some(hit) = held.filter(|_| self.native_input.pending_control_press.is_some_and(|(press, _)| press == id)) {
@@ -1523,34 +1523,34 @@ impl App {
                 false
             }
             Err(_) => {
-                self.native_input.pending.retain(|r| r.id.origin != origin);
+                self.native_input.pending.retain(|r| r.id.page_key != page_key);
                 self.status = "Page input is unavailable.".into();
                 true
             }
         }
     }
-    fn enqueue_input(&mut self, origin: Origin, action: PageInput) -> Option<InputId> {
-        self.enqueue_input_with_hit(origin, action, None, None)
+    fn enqueue_input(&mut self, page_key: PageKey, action: PageInput) -> Option<InputId> {
+        self.enqueue_input_with_hit(page_key, action, None, None)
     }
 
     /// `place` is the page position of a press or release.
-    fn enqueue_input_at(&mut self, origin: Origin, action: PageInput, place: (i32, i32)) -> Option<InputId> {
-        self.enqueue_input_with_hit(origin, action, None, Some(place))
+    fn enqueue_input_at(&mut self, page_key: PageKey, action: PageInput, place: (i32, i32)) -> Option<InputId> {
+        self.enqueue_input_with_hit(page_key, action, None, Some(place))
     }
 
     fn enqueue_input_with_hit(
-        &mut self, origin: Origin, action: PageInput, pending_control: Option<PendingControlHit>,
+        &mut self, page_key: PageKey, action: PageInput, pending_control: Option<PendingControlHit>,
         place: Option<(i32, i32)>,
     ) -> Option<InputId> {
-        self.native_input.pending.retain(|r| r.id.origin == origin);
-        if self.native_page_origin() != Some(origin) || self.native_page.stopped_for_input() {
+        self.native_input.pending.retain(|r| r.id.page_key == page_key);
+        if self.native_page_key() != Some(page_key) || self.native_page.stopped_for_input() {
             return None;
         }
         let Some(sequence) = self.native_input.sequence.checked_add(1) else {
             self.error("Page input identity exhausted.".into());
             return None;
         };
-        let id = InputId { origin, sequence };
+        let id = InputId { page_key, sequence };
         let view = match &action {
             _ if pending_control.is_some() => None,
             PageInput::Hover { .. }
@@ -1559,7 +1559,7 @@ impl App {
             | PageInput::Anchor { .. }
             | PageInput::DragField { .. }
             | PageInput::Key(KeyboardInput { key_code: 0x0d | 0x20, .. }, Some(_), _)
-            | PageInput::Key(_, _, Some(_)) => Some(self.native_input_view(origin)?),
+            | PageInput::Key(_, _, Some(_)) => Some(self.native_input_view(page_key)?),
             _ => None,
         };
         let background = place.and_then(|(x, y)| {
@@ -1570,7 +1570,7 @@ impl App {
         });
         let request = Request { id, action, view, pending_control, background };
         let pending = if pending_control.is_none() && self.native_input.pending.is_empty() && !self.native_navigation_pending() {
-            match self.try_native_page_command(Command::NativeInput(origin, request)) {
+            match self.try_native_page_command(Command::NativeInput(page_key, request)) {
                 Ok(_) => None,
                 Err((Refusal::Busy, Command::NativeInput(_, request))) => Some(request),
                 Err(_) => {
@@ -1625,9 +1625,9 @@ impl App {
             self.native_input
                 .keys_down
                 .remove(&code)
-                .filter(|old| Some(*old) == self.native_page_origin())
+                .filter(|old| Some(*old) == self.native_page_key())
         };
-        let Some(origin) = source else {
+        let Some(page_key) = source else {
             return (PlatformAction::None, down);
         };
         let units = expected_text(&input).map(|key| key.encode_utf16().collect());
@@ -1661,7 +1661,7 @@ impl App {
         // Whether a link has the focus is known on the page side.
         let opens = down && code == 0x0d && matches!(action, PageInput::Key(..))
             && self.native_input_frame().is_none_or(|frame| frame.input_control.is_none());
-        match self.enqueue_input(origin, action) {
+        match self.enqueue_input(page_key, action) {
             Some(key) => {
                 if opens {
                     self.native_input.anchor_result = Some(PendingAnchor {
@@ -1672,9 +1672,9 @@ impl App {
                 if down {
                     self.native_input
                         .keys_down
-                        .retain(|_, previous| *previous == origin);
+                        .retain(|_, previous| *previous == page_key);
                     if self.native_input.keys_down.len() < MAX_PENDING_INPUT {
-                        self.native_input.keys_down.insert(code, origin);
+                        self.native_input.keys_down.insert(code, page_key);
                     }
                     self.native_input.translation = units.map(|units| Translation { key, units });
                 }
@@ -1689,7 +1689,7 @@ impl App {
     }
 
     pub(crate) fn native_key_unit(&mut self, key: InputId, unit: u16) {
-        if self.native_page_origin() != Some(key.origin) || !self.native_input_focused() {
+        if self.native_page_key() != Some(key.page_key) || !self.native_input_focused() {
             return;
         }
         if (0xd800..=0xdbff).contains(&unit) {
@@ -1717,11 +1717,11 @@ impl App {
         }
         if !ch.is_control() {
             let source = match key {
-                Some(k) => self.native_page_origin().filter(|o| *o == k.origin),
+                Some(k) => self.native_page_key().filter(|o| *o == k.page_key),
                 None => self.resume_for_native_input(),
             };
-            if let Some(origin) = source {
-                self.enqueue_input(origin, PageInput::Text { key, ch });
+            if let Some(page_key) = source {
+                self.enqueue_input(page_key, PageInput::Text { key, ch });
             }
         }
         true
@@ -1741,7 +1741,7 @@ impl App {
         Some((frame.dom_generation, pointer::target_at(&frame.viewport, x, page_y), page_y))
     }
 
-    fn hold_native_control_press(&mut self, origin: Origin, x: i32, y: i32, shift: bool) {
+    fn hold_native_control_press(&mut self, page_key: PageKey, x: i32, y: i32, shift: bool) {
         let Some(revision) = self.pending_input_revision() else { return; };
         let Some(frame) = self.native_page_frame().filter(|frame| {
             frame.revision < revision && frame.scroll == self.scroll && frame.scroll_x == self.scroll_x
@@ -1756,7 +1756,7 @@ impl App {
         let target = Target::Control(node);
         let pointer = Some(self.press_pointer(None, x, y, shift, 0));
         let press = PageInput::Press { generation, target, rect: None, x, y: page_y, shift, button: 0, pointer };
-        if let Some(id) = self.enqueue_input_with_hit(origin, press, Some(hit), None) {
+        if let Some(id) = self.enqueue_input_with_hit(page_key, press, Some(hit), None) {
             self.native_input.pending_control_press = Some((id, hit));
             self.native_input.press = Some((id, x, y, target, revision, 0));
         }
@@ -1765,10 +1765,10 @@ impl App {
     pub(super) fn native_content_hover(&mut self, node: Option<usize>) -> bool {
         let Some(frame) = self.native_input_frame() else { return false };
         let (revision, generation) = (frame.revision, frame.dom_generation);
-        let Some(origin) = self.native_page_origin() else { return false };
-        let key = (origin, revision, generation, node);
+        let Some(page_key) = self.native_page_key() else { return false };
+        let key = (page_key, revision, generation, node);
         if self.native_input.hover == Some(key) { return false; }
-        if self.enqueue_input(origin, PageInput::Hover { generation, node }).is_none() {
+        if self.enqueue_input(page_key, PageInput::Hover { generation, node }).is_none() {
             return false;
         }
         self.native_input.hover = Some(key);
@@ -1783,11 +1783,11 @@ impl App {
         self.focus = Focus::Page;
         self.chrome.focus = None;
         self.drag = Drag::None;
-        let Some(origin) = self.resume_for_native_input() else {
+        let Some(page_key) = self.resume_for_native_input() else {
             return true;
         };
         let Some((generation, target, page_y)) = self.displayed_input_target(x, y) else {
-            self.hold_native_control_press(origin, x, y, shift);
+            self.hold_native_control_press(page_key, x, y, shift);
             return true;
         };
         let rect = match target {
@@ -1818,7 +1818,7 @@ impl App {
             button: 0,
             pointer: Some(self.press_pointer(node, x, y, shift, 0)),
         };
-        if let Some(ticket) = self.enqueue_input_at(origin, press, (x, page_y)) {
+        if let Some(ticket) = self.enqueue_input_at(page_key, press, (x, page_y)) {
             self.native_input.press = Some((ticket, x, y, target, revision, 0));
             self.native_input.selection_before = Some((ticket, self.selection));
             if matches!(target, Target::Control(_) | Target::Label { .. }) {
@@ -1857,7 +1857,7 @@ impl App {
         else {
             return false;
         };
-        if self.native_page_origin() != Some(press.origin) {
+        if self.native_page_key() != Some(press.page_key) {
             return true;
         }
         let Some(frame) = self.native_input_frame().filter(|f| f.revision == revision) else {
@@ -1875,7 +1875,7 @@ impl App {
             y: y.saturating_sub(self.content_top())
                 .saturating_add(frame.scroll),
         };
-        self.enqueue_input(press.origin, input);
+        self.enqueue_input(press.page_key, input);
         true
     }
 
@@ -1893,7 +1893,7 @@ impl App {
         let pointer = mouse.filter(|input| input.button == button)
             .and_then(|input| self.release_pointer(node, x, y, input, moved));
         self.drag = Drag::None;
-        if self.native_page_origin() != Some(press.origin) || self.view != View::Page {
+        if self.native_page_key() != Some(press.page_key) || self.view != View::Page {
             return true;
         }
         if let Some((_, mut hit)) = held {
@@ -1908,7 +1908,7 @@ impl App {
                     generation: hit.generation, press, target: Target::Control(hit.node),
                     form: None, image_point: None, pointer,
                 };
-                self.enqueue_input_with_hit(press.origin, release, Some(hit), None);
+                self.enqueue_input_with_hit(press.page_key, release, Some(hit), None);
             }
             return true;
         }
@@ -1952,7 +1952,7 @@ impl App {
                 image_point,
                 pointer,
             };
-            self.enqueue_input_at(press.origin, release, (x, page_y));
+            self.enqueue_input_at(press.page_key, release, (x, page_y));
         } else if pointer.is_some() {
             // The window holds the mouse, so a release outside of the page
             // still ends the press. The root element receives it.
@@ -1960,7 +1960,7 @@ impl App {
             let release = PageInput::Release {
                 generation, press, target: Target::Background, form: None, image_point: None, pointer,
             };
-            self.enqueue_input_at(press.origin, release, pointer::OUTSIDE);
+            self.enqueue_input_at(press.page_key, release, pointer::OUTSIDE);
         }
         true
     }
@@ -1969,7 +1969,7 @@ impl App {
         self.native_input.press = None;
         self.native_input.pending_control_press = None;
         if let Some(id) = self.native_input.pending.iter().find(|request| request.pending_control.is_some()).map(|request| request.id) {
-            self.native_input.pending.retain(|request| request.id.origin != id.origin || request.id.sequence < id.sequence);
+            self.native_input.pending.retain(|request| request.id.page_key != id.page_key || request.id.sequence < id.sequence);
         }
     }
 
@@ -1997,7 +1997,7 @@ impl App {
         if !self.native_page_active() {
             return false;
         }
-        let Some(origin) = self.native_page_origin() else {
+        let Some(page_key) = self.native_page_key() else {
             return true;
         };
         let Some(picker) = self.native_picker(node) else {
@@ -2018,7 +2018,7 @@ impl App {
             option,
             generation: picker.generation,
         };
-        self.enqueue_input(origin, input);
+        self.enqueue_input(page_key, input);
         true
     }
 
@@ -2036,7 +2036,7 @@ impl App {
         {
             return;
         }
-        let Some(origin) = self.resume_for_native_input() else {
+        let Some(page_key) = self.resume_for_native_input() else {
             return;
         };
         let Some((generation, target, page_y)) = self.displayed_input_target(x, y) else {
@@ -2056,7 +2056,7 @@ impl App {
             button: 1,
             pointer: Some(self.press_pointer(node, x, y, false, 1)),
         };
-        if let Some(ticket) = self.enqueue_input_at(origin, input, (x, page_y)) {
+        if let Some(ticket) = self.enqueue_input_at(page_key, input, (x, page_y)) {
             self.native_input.press = Some((ticket, x, y, target, revision, 1));
         }
     }
@@ -2081,7 +2081,7 @@ impl App {
             || input.button != button
             || !input.screen_x.is_finite()
             || !input.screen_y.is_finite()
-            || self.native_page_origin() != Some(press.origin)
+            || self.native_page_key() != Some(press.page_key)
             || self
                 .native_input_frame()
                 .is_none_or(|f| f.revision != revision)
@@ -2104,7 +2104,7 @@ impl App {
             input,
             pointer: self.release_pointer(hit, x, y, input, false),
         };
-        if let Some(ticket) = self.enqueue_input_at(press.origin, command, (x, page_y)) {
+        if let Some(ticket) = self.enqueue_input_at(press.page_key, command, (x, page_y)) {
             self.native_input.anchor_result = Some(PendingAnchor {
                 ticket,
                 scope: self.platform_request_scope.clone(),
@@ -2117,8 +2117,8 @@ impl App {
     pub(super) fn native_anchor_ticket(&self) -> Option<InputId> {
         self.native_input.anchor_result.as_ref().map(|p| p.ticket)
     }
-    pub(super) fn queue_native_context_link(&mut self,origin:Origin,generation:Option<u64>,node:usize,href:String)->Option<InputId>{
-        let ticket=self.enqueue_input(origin,PageInput::ContextLink{generation,node,href})?;
+    pub(super) fn queue_native_context_link(&mut self,page_key:PageKey,generation:Option<u64>,node:usize,href:String)->Option<InputId>{
+        let ticket=self.enqueue_input(page_key,PageInput::ContextLink{generation,node,href})?;
         self.native_input.anchor_result=Some(PendingAnchor{ticket,scope:self.platform_request_scope.clone(),source:self.location.clone(),ready:None});
         Some(ticket)
     }
@@ -2130,7 +2130,7 @@ impl App {
         if pending.ticket != ticket {
             return Some(None);
         }
-        if self.native_page_origin() != Some(ticket.origin)
+        if self.native_page_key() != Some(ticket.page_key)
             || self.view != View::Page
             || self.location != pending.source
             || !std::rc::Rc::ptr_eq(&pending.scope, &self.platform_request_scope)
@@ -2159,7 +2159,7 @@ impl App {
     }
 
     pub(super) fn apply_native_input_result(&mut self, ticket: Ticket, mut result: InputResult) {
-        if self.native_page_origin() != Some(ticket.origin) {
+        if self.native_page_key() != Some(ticket.page_key) {
             return;
         }
         if let Some(pending) = self
@@ -2268,12 +2268,12 @@ mod tests {
     use super::*;
     use crate::app::session::{Limits, Session};
 
-    pub(super) fn owner() -> Origin {
+    pub(super) fn owner() -> PageKey {
         let session = Session::adopt(Box::new(App::new()), Limits::default())
             .map_err(|(_, e)| e)
             .unwrap();
         let window = session.window_ids().next().unwrap();
-        Origin {
+        PageKey {
             tab: session.active(window).unwrap().unwrap(),
             document: 1,
             generation: 1,
@@ -2339,8 +2339,8 @@ mod tests {
         assert_eq!(doc.turn().start_before_load(
             crate::scripting::Page::new(), &[script], &crate::csp::PolicySet::default(),
         ).errors, 0);
-        let origin = owner();
-        let id = |sequence| InputId { origin, sequence };
+        let page_key = owner();
+        let id = |sequence| InputId { page_key, sequence };
         let mut state = InputState::default();
         for (sequence, button, target, expected) in [
             (1, 0, Target::Background, "Waiting"),
@@ -2383,10 +2383,10 @@ mod tests {
                 .errors,
             0
         );
-        let origin = owner();
+        let page_key = owner();
         let mut state = InputState::default();
         for (sequence, button) in [(1, 0), (4, 1)] {
-            let press = InputId { origin, sequence };
+            let press = InputId { page_key, sequence };
             let generation = doc.scripting.as_ref().unwrap().dom_commit_generation();
             state.execute(
                 &mut doc,
@@ -2419,7 +2419,7 @@ mod tests {
             let result = state.execute(
                 &mut doc,
                 InputId {
-                    origin,
+                    page_key,
                     sequence: sequence + 1,
                 },
                 release(),
@@ -2439,7 +2439,7 @@ mod tests {
                 .execute(
                     &mut doc,
                     InputId {
-                        origin,
+                        page_key,
                         sequence: sequence + 2
                     },
                     release()
@@ -2463,12 +2463,12 @@ mod tests {
             let source = format!("document.getElementById('link').addEventListener('click',function(e){{if(!e.isTrusted)throw 'untrusted';document.title='clicked';if({prevent})e.preventDefault();}});");
             let script = crate::loader::Script { node: 0, label: "Click listener".into(), source: source.into() };
             assert_eq!(doc.turn().start_before_load(crate::scripting::Page::new(), &[script], &crate::csp::PolicySet::default()).errors, 0);
-            let origin = owner();
-            let press = InputId { origin, sequence: 1 };
+            let page_key = owner();
+            let press = InputId { page_key, sequence: 1 };
             let mut state = InputState::default();
             let generation = doc.scripting.as_ref().unwrap().dom_commit_generation();
             state.execute(&mut doc, press, PageInput::Press { generation, target: Target::Link(node), rect: None, x: 2, y: 2, shift: false, button: 0, pointer: None });
-            let result = state.execute(&mut doc, InputId { origin, sequence: 2 }, PageInput::Anchor { generation, press, node, input: AnchorMouseInput::default(), pointer: None });
+            let result = state.execute(&mut doc, InputId { page_key, sequence: 2 }, PageInput::Anchor { generation, press, node, input: AnchorMouseInput::default(), pointer: None });
             assert_eq!((result.outcome.errors, doc.document.title.as_str()), (0, "clicked"), "{attribute}");
             let followed = match &result.effect { Some(Effect::Anchor { href, .. }) => Some(href.as_str()), _ => None };
             assert_eq!(followed, expected, "{attribute}");
@@ -2512,7 +2512,7 @@ form.onformdata = function(e) {
                 .errors,
             0
         );
-        let origin = owner();
+        let page_key = owner();
         let location = crate::navigation::address(
             "https://example.test/start",
             &crate::navigation::Location::home(),
@@ -2542,7 +2542,7 @@ form.onformdata = function(e) {
             };
             let result = state.execute(
                 &mut doc,
-                InputId { origin, sequence },
+                InputId { page_key, sequence },
                 PageInput::Key(input, None, Some(context())),
             );
             assert_eq!(result.outcome.errors, 0);
@@ -2588,7 +2588,7 @@ form.onformdata = function(e) {
             let mut policy = crate::csp::PolicySet::new(&location);
             for header in headers { policy.add_header(header); }
             let result = InputState::default().execute(
-                &mut doc, InputId { origin: owner(), sequence: 1 },
+                &mut doc, InputId { page_key: owner(), sequence: 1 },
                 PageInput::Key(KeyboardInput {
                     down: true, key: "Enter".into(), key_code: 0x0d,
                     ..Default::default()
@@ -2613,7 +2613,7 @@ form.onformdata = function(e) {
             "https://example.test/start",
             &crate::navigation::Location::home(),
         ).unwrap();
-        let origin = owner();
+        let page_key = owner();
         for (header, allowed) in [
             ("sandbox; form-action 'self'", false),
             ("sandbox allow-forms; form-action 'self'", true),
@@ -2632,7 +2632,7 @@ form.onformdata = function(e) {
             policy.add_header(header);
             let result = InputState::default().execute(
                 &mut doc,
-                InputId { origin, sequence: 1 },
+                InputId { page_key, sequence: 1 },
                 PageInput::Key(KeyboardInput {
                     down: true, key: "Enter".into(), key_code: 0x0d,
                     ..Default::default()
@@ -2663,7 +2663,7 @@ form.onformdata = function(e) {
             .find(|&node| doc.document.attr(node, "name") == Some("q")).unwrap();
         let go = (0..doc.document.nodes.len())
             .find(|&node| doc.document.attr(node, "name") == Some("go")).unwrap();
-        let origin = owner();
+        let page_key = owner();
         let location = crate::navigation::address(
             "https://example.test/start",
             &crate::navigation::Location::home(),
@@ -2679,7 +2679,7 @@ form.onformdata = function(e) {
             };
             state.execute(
                 doc,
-                InputId { origin, sequence },
+                InputId { page_key, sequence },
                 PageInput::Key(input, None, Some(Box::new(FormContext {
                     current: location.clone(),
                     base: location.clone(),
@@ -2727,8 +2727,8 @@ form.onformdata = function(e) {
             0
         );
         doc.document.native_focus.set(Some(node));
-        let origin = owner();
-        let id = |sequence| InputId { origin, sequence };
+        let page_key = owner();
+        let id = |sequence| InputId { page_key, sequence };
         let mut state = InputState::default();
         let enter = KeyboardInput {
             down: true,
@@ -2798,8 +2798,8 @@ form.onformdata = function(e) {
         assert_eq!(doc.turn().start_before_load(
             crate::scripting::Page::new(), &[script], &crate::csp::PolicySet::default(),
         ).errors, 0);
-        let origin = owner();
-        let id = |sequence| InputId { origin, sequence };
+        let page_key = owner();
+        let id = |sequence| InputId { page_key, sequence };
         let mut state = InputState::default();
         let mouse = Pointer { node: Some(summary), moved: false,
             mouse: NativeMouseEvent { input: AnchorMouseInput::default(), detail: 1 } };
@@ -2839,12 +2839,12 @@ form.onformdata = function(e) {
         let mut doc = PageDocument::new(crate::html::parse("<input value='\u{5d1}\u{5d2}\u{5d3}'>"));
         let node = *doc.forms.controls.keys().next().unwrap();
         doc.document.native_focus.set(Some(node));
-        let origin = owner();
+        let page_key = owner();
         let mut state = InputState::default();
         // The cursor is at the end, which is on the left side.
         for (sequence, code, line, cursor) in [(1, 0x27, Some(true), 2), (2, 0x25, Some(true), 3), (3, 0x25, Some(true), 3), (4, 0x27, None, 2)] {
             let order = TabOrder { generation: None, order: FocusOrder::default(), active_summary: None, line };
-            state.execute(&mut doc, InputId { origin, sequence }, PageInput::Key(KeyboardInput {
+            state.execute(&mut doc, InputId { page_key, sequence }, PageInput::Key(KeyboardInput {
                 down: true, key_code: code, ..Default::default()
             }, Some(order), None));
             assert_eq!(doc.forms.controls[&node].value.cursor, cursor, "{sequence}");
@@ -3028,10 +3028,10 @@ form.onformdata = function(e) {
             let frame = app.native_input_frame().unwrap();
             let basis = BackgroundHit { revision: frame.revision, scroll: frame.scroll, scroll_x: frame.scroll_x,
                 element: frame.viewport.element_node_at(x, y), x, y };
-            let origin = app.native_page_origin().unwrap();
+            let page_key = app.native_page_key().unwrap();
             let view = Arc::new(AtomicBool::new(true));
             let request = |background| Request {
-                id: InputId { origin, sequence: 1 },
+                id: InputId { page_key, sequence: 1 },
                 action: PageInput::Press { generation: before, target,
                     rect: None, x, y, shift: false, button: 0, pointer: None },
                 view: Some(view.clone()), pending_control: None, background: Some(background),
@@ -3042,7 +3042,7 @@ form.onformdata = function(e) {
             };
             let evaluate = |app: &mut App, source: &str| {
                 assert!(app.try_native_page_command(Command::Inspector(
-                    origin, InspectorCommand::Evaluate(source.into()),
+                    page_key, InspectorCommand::Evaluate(source.into()),
                 )).is_ok());
             };
             evaluate(app, "document.getElementById('note').setAttribute('title','unrelated');");
@@ -3167,8 +3167,8 @@ form.onformdata = function(e) {
         );
         assert_eq!(startup.errors, 0);
         doc.document.native_focus.set(Some(field));
-        let origin = owner();
-        let ticket = |sequence| InputId { origin, sequence };
+        let page_key = owner();
+        let ticket = |sequence| InputId { page_key, sequence };
         let mut state = InputState::default();
         for (sequence, ch) in [(1, 'a'), (2, 'b')] {
             let input = KeyboardInput {
@@ -3239,13 +3239,13 @@ mod label_activation_tests {
             c.oninput=function(){calls+='I';};c.onchange=function(){calls+='H';};
         "#.into()};
         assert_eq!(doc.turn().start_before_load(crate::scripting::Page::new(),&[script],&crate::csp::PolicySet::default()).errors,0);
-        let origin=super::tests::owner();let mut state=InputState::default();
+        let page_key=super::tests::owner();let mut state=InputState::default();
         let target=Target::Label{node:label,control};
         for sequence in [1,3] {
             let generation=doc.scripting.as_ref().unwrap().dom_commit_generation();
-            let id=InputId{origin,sequence};
+            let id=InputId{page_key,sequence};
             state.execute(&mut doc,id,PageInput::Press{generation,target,rect:None,x:0,y:0,shift:false,button:0,pointer:None});
-            let result=state.execute(&mut doc,InputId{origin,sequence:sequence+1},PageInput::Release{generation,press:id,target,form:None,image_point:None,pointer:None});
+            let result=state.execute(&mut doc,InputId{page_key,sequence:sequence+1},PageInput::Release{generation,press:id,target,form:None,image_point:None,pointer:None});
             assert_eq!(result.outcome.errors,0,"{}",doc.scripting.as_ref().unwrap().report());
             assert_eq!(result.outcome.prevented,sequence==1);
             assert_eq!(doc.forms.controls[&control].checked,sequence==3);
@@ -3255,9 +3255,9 @@ mod label_activation_tests {
         let result=doc.scripting.as_mut().unwrap().console_eval(&mut doc.document,&mut doc.forms,
             "if(calls!=='LLCIH')throw 'exact source/default order';l.onclick=function(){l.htmlFor='other';};");
         assert_eq!(result.errors,0);
-        let generation=doc.scripting.as_ref().unwrap().dom_commit_generation();let id=InputId{origin,sequence:5};
+        let generation=doc.scripting.as_ref().unwrap().dom_commit_generation();let id=InputId{page_key,sequence:5};
         state.execute(&mut doc,id,PageInput::Press{generation,target,rect:None,x:0,y:0,shift:false,button:0,pointer:None});
-        let result=state.execute(&mut doc,InputId{origin,sequence:6},PageInput::Release{generation,press:id,target,form:None,image_point:None,pointer:None});
+        let result=state.execute(&mut doc,InputId{page_key,sequence:6},PageInput::Release{generation,press:id,target,form:None,image_point:None,pointer:None});
         assert_eq!(result.outcome.errors,0);
         assert!(doc.forms.controls[&control].checked,"Changed association must not forward old control");
         assert!(!doc.forms.controls[&find(&doc,"other")].checked,"Changed association must not retarget gesture");

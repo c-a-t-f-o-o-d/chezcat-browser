@@ -415,12 +415,12 @@ fn worker_saved_fill_cases(scenarios: &[&str]) {
             }
             if scenario == "revoked after submission" {
                 use crate::app::page_worker::Command as PageCommand;
-                let origin = app.native_page_origin().unwrap();
+                let page_key = app.native_page_key().unwrap();
                 let (entered, started) = std::sync::mpsc::channel();
                 let (release, resume) = std::sync::mpsc::channel();
                 let deadline = Duration::from_secs(12);
                 // This read-only turn holds the owner without replacing its displayed frame.
-                app.try_native_page_command(PageCommand::ObserveDocument(origin, Box::new(move |_| {
+                app.try_native_page_command(PageCommand::ObserveDocument(page_key, Box::new(move |_| {
                     let _ = entered.send(());
                     let _ = resume.recv_timeout(deadline);
                 }))).map_err(|(reason, _)| reason).unwrap();
@@ -432,7 +432,7 @@ fn worker_saved_fill_cases(scenarios: &[&str]) {
                 assert!(app.passwords().unwrap().active_fill.is_none());
                 release.send(()).unwrap();
                 app.test_wait_for_native_page();
-                assert_eq!(app.native_page_origin(), Some(origin));
+                assert_eq!(app.native_page_key(), Some(page_key));
                 assert!(app.test_page_read(|doc, forms, _| ["u", "p"].iter().all(|id| {
                     let node = (0..doc.nodes.len()).find(|&n| doc.attr(n, "id") == Some(*id)).unwrap();
                     forms.controls[&node].value.chars.is_empty()

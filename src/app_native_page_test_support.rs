@@ -25,11 +25,11 @@ impl App {
         if !self.native_page_active() && self.pending.is_some() {
             self.test_wait_for_native_page();
         }
-        let Some(origin) = self.native_page_origin() else {
+        let Some(page_key) = self.native_page_key() else {
             return read(&self.document, &self.forms, self.scripting.as_ref());
         };
         let (send, receive) = mpsc::channel();
-        let mut command = Command::ObserveDocument(origin, Box::new(move |page| {
+        let mut command = Command::ObserveDocument(page_key, Box::new(move |page| {
             let _ = send.send(read(&page.document, &page.forms, page.scripting.as_ref()));
         }));
         let deadline = Instant::now() + Duration::from_secs(12);

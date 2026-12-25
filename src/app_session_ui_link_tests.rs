@@ -228,10 +228,10 @@ fn native_ui_old_envelope_cancellation_does_not_consume_replacement_gesture(){
     advance(&mut session,&mut ui,window,|s|s.tab_count()==3);
     assert_eq!(session.active(window).unwrap(),Some(replacement));
     session.with_tab(replacement,|app|{
-        let origin=app.native_page_origin().unwrap();
+        let page_key=app.native_page_key().unwrap();
         use crate::app::page_worker::{Command,InspectorCommand};
         let check="if(clicks!==1||auxes!==0)throw 'author count';document.title='replacement count verified';";
-        app.try_native_page_command(Command::Inspector(origin,InspectorCommand::Evaluate(check.into()))).map_err(|(r,_)|r).unwrap();
+        app.try_native_page_command(Command::Inspector(page_key,InspectorCommand::Evaluate(check.into()))).map_err(|(r,_)|r).unwrap();
     }).unwrap();
     advance(&mut session,&mut ui,window,|s|s.observe_tab(replacement,|a|a.native_page_frame().is_some_and(|f|f.title=="replacement count verified"&&f.script_errors==0)).unwrap());
     realm(&mut session,source,0,0);

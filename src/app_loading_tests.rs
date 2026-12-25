@@ -596,7 +596,7 @@ fn navigation_loading_stays_cancelled_when_input_resumes_a_stopped_document() {
             }
             let ready = if complete { "complete" } else { "interactive" };
             assert_eq!(app.native_page_frame().unwrap().ready, Some(ready));
-            let stopped_owner = app.native_page_origin().unwrap();
+            let stopped_owner = app.native_page_key().unwrap();
             app.stop_loading();
             app.test_wait_for_native_page();
             assert!(!app.is_navigation_loading());
@@ -614,7 +614,7 @@ fn navigation_loading_stays_cancelled_when_input_resumes_a_stopped_document() {
                 assert!(Instant::now() < deadline, "{}", app.status);
                 std::thread::yield_now();
             }
-            assert_ne!(app.native_page_origin().unwrap(), stopped_owner, "real input obtains a new worker generation");
+            assert_ne!(app.native_page_key().unwrap(), stopped_owner, "real input obtains a new worker generation");
             assert!(!app.native_page_stopped());
             assert_eq!(app.native_page_frame().unwrap().ready, Some(ready), "input must not fake load completion");
             assert!(!app.is_navigation_loading());
