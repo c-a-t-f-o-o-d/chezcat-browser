@@ -1163,8 +1163,14 @@ fn check_cancel(cancel: &AtomicBool) -> Result<(), String> {
         Ok(())
     }
 }
-fn svg_script_reference(node: &html::Node, name: &str) -> bool {
-    matches!(&node.kind, NodeKind::Element { attrs, .. } if attrs.iter().any(|attr| attr.name.qualified == name))
+/// The address of a script. It is `src` in HTML. In a drawing it is `href`, or
+/// `xlink:href` without one. https://www.w3.org/TR/SVG2/interact.html#ScriptElement
+pub(crate) fn script_address(doc: &Document, node: usize) -> Option<&str> {
+    if doc.nodes[node].namespace != html::Namespace::Svg { return doc.attr(node, "src"); }
+    let NodeKind::Element { attrs, .. } = &doc.nodes[node].kind else { return None };
+    attrs.iter().find(|attr| attr.name.html_is("href"))
+        .or_else(|| attrs.iter().find(|attr| attr.name.matches(Some("http://www.w3.org/1999/xlink"), "href")))
+        .map(|attr| attr.value.as_str())
 }
 
 pub(crate) fn inert_nodes(doc: &Document, noscript: bool) -> Vec<bool> {
@@ -1173,7 +1179,7 @@ pub(crate) fn inert_nodes(doc: &Document, noscript: bool) -> Vec<bool> {
         if inert[i]
             || match html::html_name(node) {
                 "template" | "iframe" | "object" => !doc.ordinary_templates.contains(&i),
-                "noscript" => noscript,
+                "noscript" => noscript && !doc.ordinary_templates.contains(&i),
                 _ => false,
             }
         {
@@ -2952,7 +2958,7 @@ throw new Error('hidden detail');
         assert_eq!(local.document.content_type, "image/x-portable-pixmap");
         assert!(local.scripts.is_empty());
         // An image document's text never enters the HTML/script execution path.
-        let path = folder.file("invalid.svg", "<script>document.title='injected'</script>");
+        let path = folder.file("invalid.webp", "<script>document.title='injected'</script>");
         let disabled = local_with_options(
             &navigation::explicit(&path).unwrap(),
             LoadOptions {
@@ -2964,7 +2970,7 @@ throw new Error('hidden detail');
         assert!(disabled.images.is_empty() && disabled.scripts.is_empty());
         assert!(disabled.raw.contains("display is disabled"));
         assert_ne!(disabled.document.title, "injected");
-        assert_eq!(disabled.document.content_type, "image/svg+xml");
+        assert_eq!(disabled.document.content_type, "image/webp");
         let path = folder.file(
             "notes.txt",
             "<script>document.title='injected'</script>\nplain text",

@@ -52,6 +52,39 @@ fn select(bytes: &[u8], content_type: &str, html: bool) -> Result<Encoding, Stri
     })
 }
 
+/// The text of an XML document. Bytes that its encoding does not allow, or an
+/// encoding that is not known, are errors in the document.
+pub(super) struct XmlText {
+    pub(super) text: String,
+    pub(super) encoding: Encoding,
+    /// The length of the text before the first error, and what is wrong there.
+    pub(super) broken: Option<(usize, String)>,
+}
+
+/// https://www.w3.org/TR/xml/#charencoding and https://www.rfc-editor.org/rfc/rfc7303#section-3
+pub(super) fn decode_xml(
+    bytes: &[u8], content_type: &str, output_limit: usize, check: &dyn Fn() -> Result<(), String>,
+) -> Result<XmlText, String> {
+    use crate::javascript::xml_encoding::{declared, named, signature};
+    check()?;
+    let mime = mime::parse(content_type)?;
+    let given = Encoding::bom(bytes)
+        .or_else(|| mime.as_ref().and_then(|mime| mime.charset()).and_then(Encoding::label))
+        .or_else(|| signature(bytes));
+    let label = if given.is_some() { None } else { declared(bytes) };
+    let encoding = given.or_else(|| label.and_then(named)).unwrap_or(Encoding::UTF8);
+    let text = text_codec::decode(bytes, encoding, output_limit, check)?;
+    if let Some(label) = label.filter(|label| named(label).is_none()) {
+        return Ok(XmlText { text, encoding, broken: Some((0, format!("The encoding \"{label}\" is not known."))) });
+    }
+    // Every error leaves this mark, but the document can contain it as well.
+    let mut length = 0;
+    let broken = text.contains(char::REPLACEMENT_CHARACTER) && text_codec::Decoder::new(encoding, true, false)
+        .decode_to(bytes, false, |part| { length += part.len(); Ok::<_, String>(()) }).is_err();
+    let broken = broken.then(|| (length.min(text.len()), format!("The input contains bytes that are not valid in {}.", encoding.document_name())));
+    Ok(XmlText { text, encoding, broken })
+}
+
 /// XHR's HTML Document path uses the same prescan as navigation, with
 /// its own UTF-8 fallback and the already selected MIME charset.
 pub(crate) fn xhr_html_encoding(bytes: &[u8], charset: Option<&str>) -> Encoding {

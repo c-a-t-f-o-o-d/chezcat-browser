@@ -73,6 +73,11 @@ impl Document {
         self.nodes.first()?.children.iter().copied().find(|&node| matches!(self.nodes[node].kind, NodeKind::Element { .. }) && self.found_apart(node))
     }
 
+    /// The document element, if it is an outermost `svg` element.
+    pub(super) fn drawing(&self) -> Option<usize> {
+        self.root_element().filter(|&root| self.nodes[root].namespace == crate::html::Namespace::Svg && tag(self, root) == "svg")
+    }
+
     /// The first HTML child of the root with one of these names. Without an
     /// HTML root, as in an embedded fragment, it can be a child of the document.
     fn child_of_root(&self, names: &[&str]) -> Option<usize> {
@@ -87,8 +92,14 @@ impl Document {
     /// `document.head`.
     pub(super) fn head(&self) -> Option<usize> { self.child_of_root(&["head"]) }
 
-    /// The first HTML title element of the document.
-    pub(super) fn title_element(&self, charge: Charge) -> Result<Option<usize>, String> {
+    /// The element that names the document. In a drawing it is the first title
+    /// below the outermost element, and else the first HTML title.
+    /// https://html.spec.whatwg.org/multipage/dom.html#document.title
+    pub(crate) fn title_element(&self, charge: Charge) -> Result<Option<usize>, String> {
+        if let Some(root) = self.drawing() {
+            charge(self.nodes[root].children.len())?;
+            return Ok(self.nodes[root].children.iter().copied().find(|&node| self.nodes[node].namespace == crate::html::Namespace::Svg && tag(self, node) == "title"));
+        }
         let mut next = Some(0);
         while let Some(node) = next {
             charge(1)?;

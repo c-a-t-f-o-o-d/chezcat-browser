@@ -767,7 +767,10 @@ impl<'a> Builder<'a> {
 }
 
 /// Keep a useful window title even when the source spans lines.
-fn title_text(doc: &Document, node: usize) -> String {
+pub(in crate::html) use nodes::close_details_groups;
+
+/// The words of a title with one space between them.
+pub(in crate::html) fn title_text(doc: &Document, node: usize) -> String {
     let mut title = String::new();
     for &child in &doc.nodes[node].children {
         if let NodeKind::Text(text) = &doc.nodes[child].kind {

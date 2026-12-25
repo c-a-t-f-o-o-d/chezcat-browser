@@ -50,6 +50,8 @@ impl PageOptions {
 
 struct Opened {
     raw: String,
+    /// Where the bytes of an XML document stop being text, and why.
+    broken: Option<(usize, String)>,
     encoding: crate::text_codec::Encoding,
     /// Set for an image document. The inner value is absent when images are off.
     image: Option<Option<image::DecodedImage>>,
@@ -61,7 +63,7 @@ struct Opened {
 
 impl Opened {
     fn viewer(raw: String) -> Self {
-        Self { raw, encoding: crate::text_codec::Encoding::UTF8, image: None, media: None, audio: None, blocked: None }
+        Self { raw, broken: None, encoding: crate::text_codec::Encoding::UTF8, image: None, media: None, audio: None, blocked: None }
     }
 }
 
@@ -74,6 +76,10 @@ fn read(received: &mut ReceivedDocument, options: &PageOptions, cancel: &AtomicB
             let (raw, encoding) = document_encoding::decode(&bytes, &received.content_type,
                 received.kind == DocumentKind::Html, received.text_limit, &check)?;
             Opened { encoding, ..Opened::viewer(raw) }
+        }
+        DocumentKind::Xml => {
+            let read = document_encoding::decode_xml(&bytes, &received.content_type, received.text_limit, &check)?;
+            Opened { encoding: read.encoding, broken: read.broken, ..Opened::viewer(read.text) }
         }
         DocumentKind::Image => {
             let asset = if options.images { Some(image::decode_asset_checked(&bytes, &check)?) } else { None };
@@ -126,7 +132,13 @@ pub(super) fn open(
     } else {
         &opened.raw
     };
-    let mut document = html::parse_loaded_document_with_scripting(markup, scripting_blocked.is_none(), &|| check_cancel(cancel))?;
+    let mut document = if received.kind == DocumentKind::Xml {
+        let (document, problem) = html::xml::parse_page(markup, opened.broken, scripting_blocked.is_none(), &|| check_cancel(cancel))?;
+        received.events.extend(problem.map(|problem| problem.to_string()));
+        document
+    } else {
+        html::parse_loaded_document_with_scripting(markup, scripting_blocked.is_none(), &|| check_cancel(cancel))?
+    };
     document.media_environment = options.media_environment;
     let media_node = opened.media.as_ref().and_then(|_| document.nodes.iter().enumerate().find_map(|(node, item)|
         (item.namespace == html::Namespace::Html && matches!(&item.kind, NodeKind::Element { tag, .. } if tag == "img")
@@ -142,7 +154,7 @@ pub(super) fn open(
     for value in received.embedder_policies {
         csp.add_embedder_header(&value);
     }
-    received.events.push(format!("HTML/text loaded: {}", received.location.display()));
+    received.events.push(format!("{} loaded: {}", if received.kind == DocumentKind::Xml { "XML" } else { "HTML/text" }, received.location.display()));
     let mut loaded = Loaded {
         assembled_local: false,
         document_timing: received.timing,

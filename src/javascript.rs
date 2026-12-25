@@ -569,6 +569,7 @@ mod symbol_concat_spreadable_tests;
 mod template_literals;
 #[path = "text_encoding.rs"]
 mod text_encoding;
+pub(crate) use text_encoding::xml as xml_encoding;
 #[path = "url_api.rs"]
 mod url_api;
 #[path = "engine_interface_tables.rs"]

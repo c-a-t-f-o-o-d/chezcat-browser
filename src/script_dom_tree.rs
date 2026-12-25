@@ -57,7 +57,8 @@ pub(super) use crate::html::inert_dom_tag;
 
 // Keep the host element visible to queries while excluding its inert children.
 pub(super) fn exposes_inert_host(name: &str, namespace: crate::html::Namespace) -> bool {
-    name == "script" || matches!(name, "iframe" | "template" | "style") && namespace == crate::html::Namespace::Html
+    use crate::html::Namespace::{Html, Svg};
+    name == "script" || name == "style" && namespace == Svg || matches!(name, "iframe" | "template" | "style") && namespace == Html
 }
 
 pub(super) fn exposes_query_host(name: &str, namespace: crate::html::Namespace) -> bool {
@@ -1479,17 +1480,20 @@ impl Bridge<'_> {
 
     /// Put a new title element into the head, as a write of the document's
     /// title does when there is none.
-    pub(super) fn append_title_element(&mut self, head: usize) -> Result<u32, String> {
+    /// Put a new title at the end of the head, or at the start of a drawing.
+    pub(super) fn add_title_element(&mut self, parent: usize, namespace: crate::html::Namespace) -> Result<u32, String> {
         let kind = NodeKind::Element { expanded_name: Vec::new(), tag: "title".into(), id: None, href: None, attrs: Vec::new() };
-        let Value::Host(title) = self.create_dom_node(kind)? else { return Err("Cannot create a title element.".into()) };
+        let Value::Host(title) = self.create_dom_node_ns(kind, namespace)? else { return Err("Cannot create a title element.".into()) };
         let node = self.dom_node(title)?;
         let available = self.state.retained_limit.saturating_sub(self.state.retained);
-        let (growth, bytes) = retained_storage::grow(&self.doc.nodes[head].children, 1, available)?;
+        let (growth, bytes) = retained_storage::grow(&self.doc.nodes[parent].children, 1, available)?;
         self.state.replace_storage(0, bytes, size_of::<usize>())?;
-        self.doc.nodes.grow_children(head, growth);
-        // An empty title has no controls, resources or scripts to follow up,
-        // and no range can end after the last child.
-        self.doc.nodes.place_before(node, head, None);
+        self.doc.nodes.grow_children(parent, growth);
+        // An empty title has no controls, resources or scripts to follow up.
+        // No range can end after the last child, but some can after the first.
+        let first = if namespace == crate::html::Namespace::Svg { self.doc.nodes[parent].children.first().copied() } else { None };
+        self.doc.nodes.place_before(node, parent, first);
+        if first.is_some() { self.state.ranges_insert(parent, 0, 1); }
         self.state.detached_nodes.remove(&node);
         self.state.dom_committed();
         self.state.dirty = true;
@@ -1963,7 +1967,7 @@ impl Bridge<'_> {
         }
         if object==DOCUMENT && matches!(method,"createAttribute"|"createAttributeNS") {return self.create_attribute(args,method=="createAttributeNS").map(Some);}
         if object==DOCUMENT&&method=="createElementNS"{return self.create_expanded_element(object,args).map(Some);}
-        if object==DOCUMENT&&method=="createElement"&&(matches!(args.first(),Some(Value::StringUnits(_)))||matches!(args.first(),Some(Value::String(s)) if !s.is_ascii())){return self.create_raw_local_element(object,args).map(Some);}
+        if object==DOCUMENT&&method=="createElement"&&(matches!(args.first(),Some(Value::StringUnits(_)))||matches!(args.first(),Some(Value::String(s)) if !s.is_ascii())||self.creates_exact_names(object)){return self.create_raw_local_element(object,args).map(Some);}
         if object == DOCUMENT && matches!(method, "createElement" | "createTextNode" | "createComment") {
             let value=args.first().ok_or("DOM creation requires one argument.")?;
             let text = if method=="createElement"{DomString::from(self.text(value)?)}else{self.dom_text(value)?};

@@ -14,6 +14,8 @@ mod tests;
 pub(super) enum Entity {
     Internal(Rc<str>),
     External,
+    /// A parameter entity with the names of the references of HTML.
+    Names,
     /// Data in another notation.
     Unparsed,
     /// Its declaration may be in a part that is not read.
@@ -89,7 +91,7 @@ impl Declarations {
                     match entity {
                         Err(ch) => append(&mut value, ch.encode_utf8(&mut [0; 4]))?,
                         Ok(Entity::Unknown) => {}
-                        Ok(Entity::External | Entity::Unparsed) => return bad("An attribute value refers to an entity outside of the document."),
+                        Ok(Entity::External | Entity::Names | Entity::Unparsed) => return bad("An attribute value refers to an entity outside of the document."),
                         Ok(Entity::Internal(next)) => {
                             charge(next.len() + parts.len())?;
                             if parts.iter().any(|(text, ..)| Rc::ptr_eq(text, &next)) { return bad("An entity contains itself."); }
@@ -129,6 +131,28 @@ fn replacement(literal: &str) -> Outcome<Rc<str>> {
     }
     append(&mut text, rest)?;
     Ok(text.into())
+}
+
+/// The public identifiers of document types that declare the names of the
+/// character references of HTML.
+/// https://html.spec.whatwg.org/multipage/xhtml.html#parsing-xhtml-documents
+const WITH_NAMES: [&str; 11] = [
+    "-//W3C//DTD XHTML 1.0 Transitional//EN",
+    "-//W3C//DTD XHTML 1.1//EN",
+    "-//W3C//DTD XHTML 1.0 Strict//EN",
+    "-//W3C//DTD XHTML 1.0 Frameset//EN",
+    "-//W3C//DTD XHTML Basic 1.0//EN",
+    "-//W3C//DTD XHTML 1.1 plus MathML 2.0//EN",
+    "-//W3C//DTD XHTML 1.1 plus MathML 2.0 plus SVG 1.1//EN",
+    "-//W3C//DTD MathML 2.0//EN",
+    "-//WAPFORUM//DTD XHTML Mobile 1.0//EN",
+    "-//WAPFORUM//DTD XHTML Mobile 1.1//EN",
+    "-//WAPFORUM//DTD XHTML Mobile 1.2//EN",
+];
+
+/// White space in public identifiers does not count.
+pub(super) fn has_names(public: &str) -> bool {
+    WITH_NAMES.iter().any(|known| public.split(|ch: char| ch.is_ascii() && space(ch as u8)).filter(|word| !word.is_empty()).eq(known.split(' ')))
 }
 
 /// A default value that is not used must still have the right form.
@@ -217,12 +241,26 @@ impl Parser<'_> {
                     self.declarations.parameters = true;
                     match self.declarations.parameter.get(&name).cloned() {
                         Some(Entity::Internal(text)) => self.include(text)?,
+                        Some(Entity::Names) => self.declare_names()?,
                         _ => self.declarations.ignore = !self.declarations.standalone,
                     }
                 }
                 Some(_) => self.declare(within)?,
             }
         }
+    }
+
+    /// Declare the names of the character references of HTML. They come from a
+    /// table, so nothing is fetched.
+    pub(super) fn declare_names(&mut self) -> Outcome<()> {
+        if self.declarations.ignore { return Ok(()); }
+        for (name, text) in named_references::names() {
+            (self.charge)(1)?;
+            // A character that begins markup stands for itself.
+            let text = if text.contains(['&', '<']) { text.replace('&', "&#38;").replace('<', "&#60;") } else { text.to_owned() };
+            self.declarations.general.entry(name.to_owned()).or_insert(General { entity: Entity::Internal(text.into()), within: true });
+        }
+        Ok(())
     }
 
     fn declare(&mut self, within: bool) -> Outcome<()> {
@@ -265,8 +303,11 @@ impl Parser<'_> {
         let name = copy(scanner.name()?)?;
         unprefixed(&name)?;
         scanner.need_space()?;
-        let entity = if scanner.external()?.is_none() {
+        let external = scanner.external()?;
+        let entity = if external.is_none() {
             Entity::Internal(replacement(scanner.quoted()?)?)
+        } else if parameter && external.is_some_and(|(public, _)| has_names(&public)) {
+            Entity::Names
         } else if scanner.space() && !parameter && scanner.eat("NDATA") {
             scanner.need_space()?;
             unprefixed(scanner.name()?)?;

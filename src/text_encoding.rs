@@ -29,7 +29,7 @@ use super::{
 
 use crate::text_codec::{DecodeError, Decoder, Encoding};
 #[path = "text_encoding_xml.rs"]
-mod xml;
+pub(crate) mod xml;
 
 #[derive(Debug)]
 struct TextInput {
