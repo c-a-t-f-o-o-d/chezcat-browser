@@ -33,6 +33,8 @@ mod fonts;
 mod html;
 #[path = "robustness_images.rs"]
 mod images;
+#[path = "robustness_scripts.rs"]
+mod scripts;
 #[path = "robustness_tests.rs"]
 mod tests;
 #[path = "robustness_urls.rs"]
