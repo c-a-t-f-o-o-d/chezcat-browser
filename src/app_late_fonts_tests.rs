@@ -1,0 +1,259 @@
+//! Pages whose fonts arrive late from local test servers, as the App shows them.
+use super::*;
+use crate::font::tests::fixture_font;
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::Condvar;
+use std::time::Duration;
+
+type Files = HashMap<&'static str, (String, Vec<u8>)>;
+
+/// A server that keeps every path beginning with `/held` until its release.
+struct Site {
+    address: SocketAddr,
+    stopped: Arc<AtomicBool>,
+    requests: Arc<Mutex<Vec<String>>>,
+    gate: Arc<(Mutex<bool>, Condvar)>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Site {
+    fn new(pages: &[(&'static str, &str, &str)]) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut files: Files = pages.iter().map(|(path, fields, page)| {
+            let page = page.replace("OTHER", &format!("http://localhost:{}", address.port()));
+            (*path, (format!("200 OK\r\nContent-Type: text/html\r\n{fields}"), page.into_bytes()))
+        }).collect();
+        for path in ["/font.ttf", "/held.ttf", "/held-too.ttf"] { files.insert(path, ("200 OK\r\nContent-Type: font/ttf\r\n".into(), fixture_font())); }
+        files.insert("/open.ttf", ("200 OK\r\nContent-Type: font/ttf\r\nAccess-Control-Allow-Origin: *\r\n".into(), fixture_font()));
+        files.insert("/text.ttf", ("200 OK\r\nContent-Type: text/html\r\n".into(), fixture_font()));
+        files.insert("/bad.ttf", ("200 OK\r\nContent-Type: font/ttf\r\n".into(), b"no font".to_vec()));
+        let files = Arc::new(files);
+        let (stopped, requests, gate) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(Vec::new())), Arc::new((Mutex::new(false), Condvar::new())));
+        let (stop, seen, held) = (stopped.clone(), requests.clone(), gate.clone());
+        let worker = std::thread::spawn(move || {
+            let mut children = Vec::new();
+            for stream in listener.incoming() {
+                if stop.load(Ordering::Relaxed) { break; }
+                let Ok(mut stream) = stream else { break };
+                let (seen, held, files) = (seen.clone(), held.clone(), files.clone());
+                children.push(std::thread::spawn(move || {
+                    stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                    let (mut request, mut byte) = (Vec::new(), [0u8; 1]);
+                    while !request.ends_with(b"\r\n\r\n") {
+                        if stream.read_exact(&mut byte).is_err() { return; }
+                        request.push(byte[0]);
+                    }
+                    let path = String::from_utf8_lossy(&request).split_ascii_whitespace().nth(1).unwrap_or("").to_owned();
+                    seen.lock().unwrap().push(path.clone());
+                    if path.starts_with("/held") {
+                        let _ = held.1.wait_timeout_while(held.0.lock().unwrap(), Duration::from_secs(30), |open| !*open).unwrap();
+                    }
+                    let (head, body) = files.get(path.as_str()).cloned().unwrap_or_else(|| ("404 Not Found\r\nContent-Type: font/ttf\r\n".into(), fixture_font()));
+                    let _ = write!(stream, "HTTP/1.1 {head}Content-Length: {}\r\nConnection: close\r\n\r\n", body.len()).and_then(|()| stream.write_all(&body));
+                }));
+            }
+            for child in children { child.join().unwrap(); }
+        });
+        Self { address, stopped, requests, gate, worker: Some(worker) }
+    }
+    fn count(&self, path: &str) -> usize { self.requests.lock().unwrap().iter().filter(|request| request.as_str() == path).count() }
+    fn release(&self) {
+        *self.gate.0.lock().unwrap() = true;
+        self.gate.1.notify_all();
+    }
+    fn open(&self, app: &mut App, path: &str) {
+        app.resize(640, 480);
+        app.scripts_enabled = true;
+        app.navigate_location(navigation::address(&format!("http://{}{path}", self.address), &Location::home()).unwrap(), true);
+    }
+}
+
+impl Drop for Site {
+    fn drop(&mut self) {
+        self.release();
+        self.stopped.store(true, Ordering::Relaxed);
+        let _ = TcpStream::connect_timeout(&self.address, Duration::from_secs(1));
+        self.worker.take().unwrap().join().unwrap();
+    }
+}
+
+fn turn(app: &mut App) {
+    app.poll_load();
+    if app.next_page_timer().is_some_and(|due| due <= Instant::now()) { app.poll_page_timer(); }
+}
+
+/// The limit only ends a run that hangs.
+fn wait(app: &mut App, what: &str, condition: impl Fn(&App) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(40);
+    while !condition(app) {
+        assert!(Instant::now() < deadline, "{what}: {} {:?}", app.document.title, app.events.iter().rev().take(12).collect::<Vec<_>>());
+        turn(app);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn poll(app: &mut App, time: u64) {
+    let deadline = Instant::now() + Duration::from_millis(time);
+    while Instant::now() < deadline {
+        turn(app);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// Once with a page that the App owns, and once with a page that a document
+/// thread owns, as in the browser window.
+fn both(run: impl Fn(&mut App)) {
+    run(&mut App::new());
+    let mut session = crate::app::session::Session::adopt(Box::new(App::new()), crate::app::session::Limits::default())
+        .map_err(|(_, error)| error).unwrap();
+    let window = session.window_ids().next().unwrap();
+    let tab = session.active(window).unwrap().unwrap();
+    session.with_tab(tab, |app| run(app)).unwrap();
+}
+
+/// The title names the elements that are as wide as the same text in a font
+/// that the page has waited for, then whether the page has loaded.
+fn page(faces: &str, body: &str) -> String {
+    format!("<!doctype html><title>Waiting</title><style>@font-face{{font-family:Known;src:url(/font.ttf)}}{faces}
+        span{{display:inline-block;font-size:40px}}</style><p><span id=known style='font-family:Known'>AVAVAV</span></p>{body}<script>
+        var loaded = false; onload = function() {{ loaded = true; }};
+        function show() {{
+            var wide = document.getElementById('known').offsetWidth, found = '';
+            document.querySelectorAll('.late').forEach(function(late) {{ if (late.offsetWidth === wide) found += late.id; }});
+            document.title = '[' + found + ']' + (loaded ? ' loaded' : '');
+        }}
+        setInterval(show, 10);</script>")
+}
+
+fn late(id: &str, family: &str) -> String { format!("<p><span class=late id={id} style='font-family:{family}'>AVAVAV</span></p>") }
+
+/// What is painted below the text that never changes.
+fn painted(app: &App) -> Vec<u32> {
+    let own;
+    let canvas = match app.native_page_frame() { Some(frame) => &frame.canvas, None => { own = app.draw(); &own } };
+    let from = canvas.pixels.len() / 4;
+    canvas.pixels[from..].iter().map(|pixel| pixel & 0xffffff).collect()
+}
+
+#[test]
+fn text_is_shown_before_a_swap_font_and_changes_when_it_arrives() {
+    let source = page("@font-face{font-family:Late;font-display:swap;src:url(/held.ttf)}", &late("a", "Late"));
+    let checks = source.replace("(loaded ?", "document.fonts.check('40px Late','A') + (loaded ?");
+    both(|app| {
+        let site = Site::new(&[("/page", "", &checks)]);
+        site.open(app, "/page");
+        wait(app, "the first text", |app| app.document.title == "[]false" && site.count("/held.ttf") == 1);
+        poll(app, 60);
+        // The load event waits for the font, but the text does not.
+        assert_eq!(app.document.title, "[]false");
+        assert!(app.is_loading());
+        let before = painted(app);
+        site.release();
+        wait(app, "the font", |app| app.document.title == "[a]true loaded" && !app.is_loading());
+        poll(app, 40);
+        assert_ne!(painted(app), before);
+        assert_eq!((site.count("/held.ttf"), site.count("/font.ttf")), (1, 1));
+        assert!(app.events.iter().any(|event| event == "FONT Late 400: loaded after the page was shown"), "{:?}", app.events);
+    });
+}
+
+#[test]
+fn a_font_is_loaded_when_later_text_needs_it() {
+    let faces = "@font-face{font-family:Later;src:url(/open.ttf)}
+        @font-face{font-family:Part;src:url(/held.ttf);unicode-range:U+58}@font-face{font-family:Part;src:url(/held-too.ttf);unicode-range:U+41-56}";
+    let source = page(faces, "<p><span id=a class=late>AVAVAV</span></p><p><span id=b class=late style='font-family:Part'>...</span></p>");
+    let start = source.replace("onload = function() { ", "onload = function() { setTimeout(function() { document.getElementById('a').style.fontFamily = 'Later'; }, 60); setTimeout(function() { document.getElementById('b').textContent = 'AVAVAV'; }, 400); ");
+    assert_ne!(start, source);
+    both(|app| {
+        let site = Site::new(&[("/page", "", &start)]);
+        site.release();
+        site.open(app, "/page");
+        wait(app, "the first text", |app| app.document.title == "[] loaded");
+        assert_eq!(site.count("/open.ttf") + site.count("/held.ttf") + site.count("/held-too.ttf"), 0);
+        wait(app, "a family that a script sets", |app| app.document.title.starts_with("[a]"));
+        wait(app, "text that a script adds", |app| app.document.title.starts_with("[ab]"));
+        poll(app, 40);
+        // Only the face with these characters is asked for, and only once.
+        assert_eq!((site.count("/open.ttf"), site.count("/held.ttf"), site.count("/held-too.ttf")), (1, 0, 1));
+        assert!(!app.late_fonts.pending());
+        // The timer of the page can be at work at any one moment.
+        wait(app, "the end of loading", |app| !app.is_loading());
+    });
+}
+
+#[test]
+fn an_optional_font_that_comes_too_late_changes_nothing() {
+    let source = page("@font-face{font-family:Late;font-display:optional;src:url(/held.ttf)}", &late("a", "Late"));
+    both(|app| {
+        let site = Site::new(&[("/page", "", &source)]);
+        site.open(app, "/page");
+        wait(app, "the first text", |app| app.document.title == "[]" && site.count("/held.ttf") == 1);
+        poll(app, 200);
+        let before = painted(app);
+        site.release();
+        wait(app, "the end of loading", |app| app.document.title.ends_with("loaded") && !app.is_loading());
+        poll(app, 60);
+        assert_eq!(app.document.title, "[] loaded");
+        assert!(painted(app) == before);
+        assert_eq!(site.count("/held.ttf"), 1);
+        assert!(app.events.iter().any(|event| event == "FONT Late 400: arrived too late for its font-display"), "{:?}", app.events);
+    });
+}
+
+#[test]
+fn late_fonts_keep_to_policy_origin_and_media_type() {
+    let face = |name: &str, source: &str| format!("@font-face{{font-family:{name};font-display:swap;src:{source}}}");
+    let faces = [
+        face("Missing", "url(/missing.ttf)"), face("Text", "url(/text.ttf)"), face("Bad", "url(/bad.ttf)"),
+        face("Closed", "url(OTHER/font.ttf)"), face("Open", "url(OTHER/open.ttf)"),
+        face("Second", "url(/missing.ttf),url(/font.svg) format('svg'),url(/open.ttf)"),
+    ].concat();
+    let body: String = [("a", "Missing"), ("b", "Text"), ("c", "Bad"), ("d", "Closed"), ("e", "Open"), ("f", "Second")].map(|(id, family)| late(id, family)).concat();
+    let source = page(&faces, &body);
+    both(|app| {
+        let site = Site::new(&[("/page", "", &source), ("/none", "Content-Security-Policy: font-src 'none'\r\n", &source)]);
+        site.open(app, "/page");
+        wait(app, "the fonts", |app| app.document.title == "[ef] loaded" && !app.is_loading());
+        // A file that is missing is asked for once.
+        assert_eq!((site.count("/missing.ttf"), site.count("/font.svg")), (1, 0));
+        let before = site.requests.lock().unwrap().len();
+        site.open(app, "/none");
+        wait(app, "the page without fonts", |app| app.location.display().ends_with("/none") && app.document.title.ends_with("loaded") && !app.is_loading());
+        poll(app, 40);
+        assert_eq!(site.requests.lock().unwrap().len(), before + 1, "{:?}", site.requests.lock().unwrap());
+    });
+}
+
+#[test]
+fn a_font_of_the_page_before_does_not_reach_the_next_one() {
+    let first = page("@font-face{font-family:Late;font-display:swap;src:url(/held.ttf)}", &late("a", "Late"));
+    let next = page("@font-face{font-family:Late;font-display:swap;src:url(/missing.ttf)}", &late("a", "Late"));
+    both(|app| {
+        let site = Site::new(&[("/page", "", &first), ("/next", "", &next)]);
+        site.open(app, "/page");
+        wait(app, "the first page", |app| app.document.title == "[]" && site.count("/held.ttf") == 1);
+        site.open(app, "/next");
+        wait(app, "the next page", |app| app.location.display().ends_with("/next") && app.document.title == "[] loaded" && !app.is_loading());
+        site.release();
+        poll(app, 120);
+        assert_eq!(app.document.title, "[] loaded");
+    });
+}
+
+#[test]
+fn stop_ends_the_wait_for_a_late_font() {
+    let source = page("@font-face{font-family:Late;font-display:swap;src:url(/held.ttf)}", &late("a", "Late"));
+    both(|app| {
+        let site = Site::new(&[("/page", "", &source)]);
+        site.open(app, "/page");
+        wait(app, "the first text", |app| app.document.title == "[]" && site.count("/held.ttf") == 1);
+        app.stop_loading();
+        assert!(!app.late_fonts.pending());
+        site.release();
+        poll(app, 120);
+        assert_eq!(site.count("/held.ttf"), 1);
+        assert!(!app.document.title.contains('a'), "{}", app.document.title);
+    });
+}

@@ -228,6 +228,12 @@ impl Geometry {
         self.invalidate();
     }
 
+    pub(crate) fn set_fonts(&mut self, fonts: &Book) {
+        if self.fonts.same_faces(fonts) { return; }
+        self.fonts = fonts.clone();
+        self.invalidate();
+    }
+
     pub fn invalidate(&mut self) {
         self.measured = false;
         self.drawing = svg::Measured::default();
