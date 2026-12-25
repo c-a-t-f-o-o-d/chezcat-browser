@@ -25,8 +25,10 @@ impl Site {
             let page = page.replace("OTHER", &format!("http://localhost:{}", address.port()));
             (*path, (format!("200 OK\r\nContent-Type: text/{}\r\n{fields}", if path.ends_with(".css") { "css" } else { "html" }), page.into_bytes()))
         }).collect();
-        for path in ["/font.ttf", "/held.ttf", "/held-too.ttf", "/sheets/own.ttf"] { files.insert(path, ("200 OK\r\nContent-Type: font/ttf\r\n".into(), fixture_font())); }
+        for path in ["/font.ttf", "/held.ttf", "/held-too.ttf", "/held-three.ttf", "/sheets/own.ttf"] { files.insert(path, ("200 OK\r\nContent-Type: font/ttf\r\n".into(), fixture_font())); }
         files.insert("/open.ttf", ("200 OK\r\nContent-Type: font/ttf\r\nAccess-Control-Allow-Origin: *\r\n".into(), fixture_font()));
+        files.insert("/away.ttf", (format!("302 Found\r\nLocation: http://localhost:{}/open.ttf\r\n", address.port()), Vec::new()));
+        files.insert("/near.ttf", ("302 Found\r\nLocation: /open.ttf\r\n".into(), Vec::new()));
         files.insert("/text.ttf", ("200 OK\r\nContent-Type: text/html\r\n".into(), fixture_font()));
         files.insert("/bad.ttf", ("200 OK\r\nContent-Type: font/ttf\r\n".into(), b"no font".to_vec()));
         let files = Arc::new(files);
@@ -114,9 +116,10 @@ fn both(run: impl Fn(&mut App)) {
 }
 
 /// The title names the elements that are as wide as the same text in a font
-/// that the page has waited for, then whether the page has loaded.
+/// that came with the page, then whether the page has loaded.
 fn page(faces: &str, body: &str) -> String {
-    format!("<!doctype html><title>Waiting</title><style>@font-face{{font-family:Known;src:url(/font.ttf)}}{faces}
+    let known: String = fixture_font().iter().map(|byte| format!("%{byte:02x}")).collect();
+    format!("<!doctype html><title>Waiting</title><style>@font-face{{font-family:Known;src:url(data:,{known})}}{faces}
         span{{display:inline-block;font-size:40px}}</style><p><span id=known style='font-family:Known'>AVAVAV</span></p>{body}<script>
         var loaded = false; onload = function() {{ loaded = true; }};
         function show() {{
@@ -154,7 +157,7 @@ fn text_is_shown_before_a_swap_font_and_changes_when_it_arrives() {
         wait(app, "the font", |app| app.document.title == "[a]true loaded" && !app.is_loading());
         poll(app, 40);
         assert_ne!(painted(app), before);
-        assert_eq!((site.count("/held.ttf"), site.count("/font.ttf")), (1, 1));
+        assert_eq!(site.count("/held.ttf"), 1);
         assert!(app.events.iter().any(|event| event == "FONT Late 400: loaded after the page was shown"), "{:?}", app.events);
     });
 }
@@ -286,7 +289,7 @@ fn faces_follow_the_sheets_that_scripts_add_and_remove() {
         wait(app, "the last step", |app| app.document.title.starts_with("[b]5"));
         poll(app, 60);
         assert!(app.document.title.starts_with("[b]5") && !app.late_fonts.pending());
-        assert_eq!((site.count("/open.ttf"), site.count("/sheets/own.ttf"), site.count("/font.ttf")), (1, 1, 1), "{:?}", site.requests.lock().unwrap());
+        assert_eq!((site.count("/open.ttf"), site.count("/sheets/own.ttf")), (1, 1), "{:?}", site.requests.lock().unwrap());
         assert_eq!(site.count("/deep/open.ttf"), 0);
     });
 }
@@ -305,7 +308,7 @@ fn faces_in_conditions_follow_the_window_after_loading() {
             app.resize(640, 480);
             wait(app, "the wide page again", |app| app.document.title == "[]0 loaded");
         }
-        assert_eq!((site.count("/open.ttf"), site.count("/font.ttf")), (1, 1));
+        assert_eq!(site.count("/open.ttf"), 1);
     });
 }
 
@@ -337,5 +340,138 @@ fn a_face_goes_with_a_sheet_of_the_page_source() {
         wait(app, "the sheet that goes", |app| app.document.title.starts_with("[]1"));
         poll(app, 60);
         assert_eq!((app.document.title.as_str(), site.count("/open.ttf")), ("[]1 loaded", 1));
+    });
+}
+
+const RED: &str = ".late{color:#ff0000}";
+
+/// How much red text is painted.
+fn red(app: &App) -> usize {
+    painted(app).iter().filter(|pixel| *pixel >> 16 > 200 && *pixel >> 8 & 255 < 90 && *pixel & 255 < 90).count()
+}
+
+#[test]
+fn text_waits_unseen_for_its_font_for_three_seconds() {
+    for display in ["", "font-display:block;"] {
+        let source = page(&format!("{RED}@font-face{{font-family:Late;{display}src:url(/held.ttf)}}"), &late("a", "Late"));
+        both(|app| {
+            let site = Site::new(&[("/page", "", &source)]);
+            let start = Instant::now();
+            site.open(app, "/page");
+            wait(app, "the page", |app| app.document.title == "[]" && site.count("/held.ttf") == 1);
+            poll(app, 60);
+            // The page is there, and scripts measure the next font.
+            let shown = start.elapsed();
+            assert!(shown < Duration::from_millis(2500), "{shown:?}");
+            assert_eq!(red(app), 0);
+            wait(app, "the end of the time", |app| red(app) > 100);
+            assert!((3000..6000).contains(&start.elapsed().as_millis()), "{:?}", start.elapsed());
+            assert_eq!(app.document.title, "[]");
+            let before = painted(app);
+            site.release();
+            wait(app, "the font", |app| app.document.title == "[a] loaded");
+            poll(app, 40);
+            assert!(red(app) > 100 && painted(app) != before);
+        });
+    }
+}
+
+#[test]
+fn unseen_text_appears_with_its_font_or_when_there_is_none() {
+    let faces = format!("{RED}@font-face{{font-family:Late;src:url(/held.ttf)}}@font-face{{font-family:None;src:url(/missing.ttf)}}");
+    let (font, none) = (page(&faces, &late("a", "Late")), page(&faces, &late("a", "None")));
+    both(|app| {
+        let site = Site::new(&[("/page", "", &font), ("/none", "", &none)]);
+        let start = Instant::now();
+        site.open(app, "/page");
+        wait(app, "the page", |app| app.document.title == "[]" && site.count("/held.ttf") == 1);
+        poll(app, 40);
+        assert_eq!(red(app), 0);
+        site.release();
+        wait(app, "the font", |app| app.document.title == "[a] loaded" && red(app) > 100);
+        site.open(app, "/none");
+        wait(app, "the next font", |app| app.location.display().ends_with("/none") && app.document.title == "[] loaded" && red(app) > 100);
+        assert!(start.elapsed() < Duration::from_millis(2900), "{:?}", start.elapsed());
+    });
+}
+
+#[test]
+fn stop_shows_the_text_that_waits() {
+    let source = page(&format!("{RED}@font-face{{font-family:Late;src:url(/held.ttf)}}"), &late("a", "Late"));
+    both(|app| {
+        let site = Site::new(&[("/page", "", &source)]);
+        let start = Instant::now();
+        site.open(app, "/page");
+        wait(app, "the page", |app| app.document.title == "[]" && site.count("/held.ttf") == 1);
+        poll(app, 40);
+        assert_eq!(red(app), 0);
+        app.stop_loading();
+        wait(app, "the text", |app| red(app) > 100);
+        assert!(start.elapsed() < Duration::from_millis(2900), "{:?}", start.elapsed());
+    });
+}
+
+#[test]
+fn several_fonts_are_on_their_way_at_the_same_time() {
+    let faces = "@font-face{font-family:A;src:url(/held.ttf)}@font-face{font-family:B;src:url(/held-too.ttf)}@font-face{font-family:C;src:url(/held-three.ttf)}
+        @font-face{font-family:D;src:url(/held.ttf)}";
+    let source = page(faces, &[late("a", "A"), late("b", "B"), late("c", "C"), late("d", "D")].concat());
+    both(|app| {
+        let site = Site::new(&[("/page", "", &source)]);
+        site.open(app, "/page");
+        wait(app, "all requests", |_| ["/held.ttf", "/held-too.ttf", "/held-three.ttf"].iter().all(|path| site.count(path) == 1));
+        site.release();
+        wait(app, "all fonts", |app| app.document.title == "[abcd] loaded");
+        // Two faces with one file ask for it once.
+        assert_eq!(site.count("/held.ttf"), 1);
+    });
+}
+
+#[test]
+fn redirects_of_late_fonts_keep_to_policy_and_request_rules() {
+    let faces = "@font-face{font-family:A;src:url(/away.ttf)}@font-face{font-family:B;src:url(/near.ttf)}";
+    let source = page(faces, &[late("a", "A"), late("b", "B")].concat());
+    both(|app| {
+        let site = Site::new(&[("/page", "", &source), ("/self", "Content-Security-Policy: font-src 'self' data:\r\n", &source)]);
+        let opened = |app: &mut App, path: &str, title: &str| {
+            site.requests.lock().unwrap().clear();
+            site.open(app, path);
+            wait(app, path, |app| app.location.display().ends_with(path) && app.document.title.ends_with("loaded") && !app.late_fonts.pending());
+            poll(app, 40);
+            assert_eq!(app.document.title, title, "{path} {:?}", site.requests.lock().unwrap());
+            ["/away.ttf", "/near.ttf", "/open.ttf"].map(|path| site.count(path))
+        };
+        assert_eq!(opened(app, "/page", "[ab] loaded"), [1, 1, 2]);
+        // The policy also decides about the address that a redirect names.
+        assert_eq!(opened(app, "/self", "[b] loaded"), [1, 1, 1]);
+        let mut data = app.profile.data().clone();
+        data.settings.blocking = crate::blocking::Config { enabled: true, builtins: false,
+            rules: vec![format!("url:http://localhost:{}/open.ttf", site.address.port()), format!("url:http://{}/near.ttf", site.address)] };
+        app.profile.save(data).unwrap();
+        assert_eq!(opened(app, "/page", "[] loaded"), [1, 0, 0]);
+    });
+}
+
+#[test]
+fn html_inside_of_a_drawing_waits_unseen_for_the_same_time() {
+    let text = |font: &str| format!("<svg width=200 height=60><foreignObject width=200 height=60><div style='font:32px {font};color:#ff0000'>AVAV</div></foreignObject></svg>");
+    let faces = "@font-face{font-family:Late;src:url(/held.ttf)}@font-face{font-family:None;src:url(/missing.ttf)}";
+    let (font, none) = (page(faces, &text("Late")), page(faces, &text("None")));
+    both(|app| {
+        let site = Site::new(&[("/page", "", &font), ("/none", "", &none)]);
+        let start = Instant::now();
+        site.open(app, "/none");
+        wait(app, "the next font", |app| app.document.title == "[] loaded" && red(app) > 100);
+        assert!(start.elapsed() < Duration::from_millis(2500), "{:?}", start.elapsed());
+        let start = Instant::now();
+        site.open(app, "/page");
+        wait(app, "the page", |app| app.location.display().ends_with("/page") && site.count("/held.ttf") == 1);
+        poll(app, 60);
+        assert_eq!(red(app), 0);
+        wait(app, "the end of the time", |app| red(app) > 100);
+        assert!((3000..6000).contains(&start.elapsed().as_millis()), "{:?}", start.elapsed());
+        let before = painted(app);
+        site.release();
+        wait(app, "the font", |app| !app.late_fonts.pending() && red(app) > 100 && painted(app) != before);
     });
 }

@@ -962,8 +962,10 @@ impl App {
         if !was_loading && !interrupted {
             return;
         }
+        let unseen = self.fonts.page_fonts.give_up();
         self.cancel_script_requests();
         self.cancel_pending();
+        if unseen { self.show_unseen_text(); }
         if retained_document { self.restore_retained_document_access(); }
         self.stop_audio();
         self.address.set(&self.location.display());

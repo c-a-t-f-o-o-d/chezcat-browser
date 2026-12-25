@@ -583,7 +583,7 @@ pub(super) fn load_critical_resources(
         stats.record(kind, &label, was_reused, result, &mut loaded.events);
     }
     loaded.document.meta_referrer_policy = referrer_policies.last().copied().flatten();
-    load_fonts(loaded, &style_bases, stats, cancel, port)?;
+    load_fonts(loaded, &style_bases, stats, cancel, port, allow_parser_async)?;
     loaded.style_bases = style_bases;
     Ok(())
 }
@@ -716,6 +716,7 @@ fn load_fonts(
     stats: &mut LoadStats,
     cancel: &AtomicBool,
     port: &Port,
+    window: bool,
 ) -> Result<(), String> {
     let mut plan = Vec::new();
     for (node,source) in css::accepted_stylesheets(&loaded.document,&loaded.styles).0 {
@@ -752,8 +753,9 @@ fn load_fonts(
             unused += 1;
             continue;
         }
-        if !face.display.waits() && loaded.location.url.is_some() && remote(&face) {
-            // The layout finds out which ones the text needs.
+        // A window that takes over the page shows it at once, and the text waits
+        // for its fonts by itself. The layout finds out which ones it needs.
+        if (window || !face.display.waits()) && loaded.location.url.is_some() && remote(&face) {
             loaded.fonts.plan_face(rule, fonts::Progress::Unused);
             later += 1;
             continue;
@@ -946,7 +948,7 @@ fn load_fonts(
     }
     loaded.fonts.record_source_bytes(font_bytes);
     if later > 0 {
-        loaded.events.push(format!("FONTS: {later} face(s) with font-display do not hold up the page."));
+        loaded.events.push(format!("FONTS: {later} face(s) do not hold up the page."));
     }
     loaded.events.push(format!("FONTS: {} page face(s), {font_bytes} source bytes. Unavailable glyphs fall back.", loaded.fonts.len()));
     Ok(())

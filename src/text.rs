@@ -69,6 +69,8 @@ pub struct Shape {
     non_monotonic: bool,
     /// The text starts at the right side. All places count from the start.
     rtl: bool,
+    /// The characters whose font is on its way, and how long they stay unseen.
+    waits: std::collections::HashMap<char, crate::fonts::Wait>,
 }
 
 #[derive(Clone, Default)]
@@ -402,11 +404,11 @@ impl FontSpec {
     }
 
     pub fn shape(&self, text: &str) -> Shape {
-        self.book.want(&self.families, &self.wanted, text);
+        let waits = self.book.want(&self.families, &self.wanted, text);
         let (ascent, descent) = self.metrics();
         let mut shape = Shape {
             glyphs: Vec::new(), units: Vec::new(), positions: vec![0], size: self.size, scale: self.scale,
-            ascent, descent, non_monotonic: false, rtl: self.rtl,
+            ascent, descent, non_monotonic: false, rtl: self.rtl, waits,
         };
         let mut word = Vec::new();
         let mut x = 0.0f32;
@@ -592,6 +594,11 @@ impl Shape {
         self
     }
 
+    pub(crate) fn waiting(mut self, waits: std::collections::HashMap<char, crate::fonts::Wait>) -> Self {
+        self.waits = waits;
+        self
+    }
+
     pub(crate) fn with_letter_spacing(self, spacing: i32) -> Self {
         if spacing == 0 { return self; }
         let mut previous = false;
@@ -620,7 +627,7 @@ impl Shape {
             positions.push(x.round() as i32);
         }
         Self { glyphs, units, positions, size: (8 * scale) as f32, scale,
-            ascent: GLYPH_HEIGHT * scale, descent: 2 * scale, non_monotonic: false, rtl: false }.with_word_spacing(spacing)
+            ascent: GLYPH_HEIGHT * scale, descent: 2 * scale, non_monotonic: false, rtl: false, waits: Default::default() }.with_word_spacing(spacing)
     }
 
     /// Conservative actual ink, including synthetic bold/italic and the
@@ -663,7 +670,7 @@ impl Shape {
     /// Caret positions for text that a picture draws. There is nothing to paint.
     pub(crate) fn placed(characters: usize, width: i32, ascent: i32, descent: i32) -> Self {
         let step = |index: usize| (i64::from(width.max(0)) * index as i64 / characters.max(1) as i64) as i32;
-        Self { glyphs: Vec::new(), units: Vec::new(), positions: (0..=characters).map(step).collect(), size: 1.0, scale: 1, ascent, descent, non_monotonic: false, rtl: false }
+        Self { glyphs: Vec::new(), units: Vec::new(), positions: (0..=characters).map(step).collect(), size: 1.0, scale: 1, ascent, descent, non_monotonic: false, rtl: false, waits: Default::default() }
     }
 
     pub fn width(&self) -> i32 {
@@ -732,6 +739,7 @@ impl Shape {
     ) {
         let clip = canvas.clip();
         for glyph in self.glyphs.iter().filter(|glyph| !unseen(glyph.character) && glyph.first < end && start < glyph.first + glyph.count) {
+            if !self.waits.is_empty() && self.waits.get(&glyph.character).is_some_and(crate::fonts::Wait::hides) { continue; }
             // A part of a ligature is the part of the picture above it.
             if glyph.first < start || glyph.first + glyph.count > end {
                 let part = [start.max(glyph.first), end.min(glyph.first + glyph.count)].map(|at| x.saturating_add(self.x(at)));
