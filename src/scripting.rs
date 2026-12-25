@@ -6122,7 +6122,7 @@ impl Host for Bridge<'_> {
             ||(script_attr::factory_operation(method).is_some_and(|ns|index==usize::from(ns)))
             ||script_named_map::operation(method).is_some_and(|name|matches!(name,"getNamedItem"|"removeNamedItem")&&index==0||matches!(name,"getNamedItemNS"|"removeNamedItemNS")&&index==1)
             ||index==0&&(script_attr::factory_operation(method)==Some(true)||method=="createAttributeNS"||script_named_map::operation(method).is_some_and(|name|matches!(name,"getNamedItemNS"|"removeNamedItemNS")))
-            ||index==0&&method==CREATE_CDATA_SECTION
+            ||index==0&&matches!(method,CREATE_CDATA_SECTION|script_inert_documents::parser::PARSE)
             ||index==0&&method==xml_documents::CREATE
             ||index==0&&(element_names::namespace_method(method)||method=="isDefaultNamespace"&&self.namespace_receiver(object))
             ||index==0&&method=="createElementNS"&&(object==DOCUMENT||self.inert_document(object))
@@ -7034,9 +7034,7 @@ impl Host for Bridge<'_> {
         }
         if method == script_inert_documents::parser::PARSE {
             return match args.get(1) {
-                Some(Value::String(mime)) if mime == "text/html" => Ok(()),
-                Some(Value::String(mime)) if matches!(mime.as_str(), "text/xml" | "application/xml" | "application/xhtml+xml" | "image/svg+xml") =>
-                    Err(("NotSupportedError", "XML DOMParser parsing is outside the supported subset.".into())),
+                Some(Value::String(mime)) if mime == "text/html" || script_inert_documents::parser::xml_type(mime).is_some() => Ok(()),
                 _ => Err(("TypeError", "Invalid DOMParser supported type.".into())),
             };
         }

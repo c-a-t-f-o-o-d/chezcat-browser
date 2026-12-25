@@ -8,7 +8,7 @@
 //! tree capacity exhaustion before commit. Small internal parses keep a prefix.
 
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use crate::dom_string::DomString;
 
 #[path = "html_named_references.rs"]
@@ -96,6 +96,7 @@ mod doctype;
 mod details_groups;
 #[path = "html_tree_builder.rs"]
 mod tree_builder;
+use tree_builder::empty_document;
 pub(crate) use tree_builder::{FragmentContext, LiveParser};
 #[cfg(test)]
 #[path = "html_document_structure_tests.rs"]
@@ -114,6 +115,8 @@ mod active_formatting_tests;
 mod processing_instruction_tests;
 #[path="html_document_mode.rs"]
 mod document_mode;
+#[path = "xml.rs"]
+pub(crate) mod xml;
 #[path="html_element_names.rs"]
 pub(crate) mod element_names;
 pub(crate) use element_names::{ExpandedElementName,ElementNamespaceValue};
