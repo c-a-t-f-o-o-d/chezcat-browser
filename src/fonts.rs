@@ -296,6 +296,9 @@ impl Progress {
 pub(crate) struct Wait { progress: Arc<AtomicU8>, end: Instant }
 
 impl Wait {
+    /// Whether both wait for the same face.
+    pub(crate) fn same(&self, other: &Self) -> bool { Arc::ptr_eq(&self.progress, &other.progress) }
+
     pub(crate) fn hides(&self) -> bool {
         matches!(Progress::of(&self.progress), Progress::Wanted | Progress::Loading) && Instant::now() < self.end
     }
@@ -315,6 +318,8 @@ struct Plan {
     families: Vec<Family>,
     /// What the fonts took that came before the page was shown.
     bytes: usize,
+    /// What a picture has left out, for the one who paints it.
+    unseen: Arc<Mutex<Vec<Wait>>>,
 }
 
 /// The faces with one name, and the lowest character of those without an answer.
@@ -436,7 +441,7 @@ fn next_number() -> u64 {
 impl Plan {
     fn new(mut faces: Vec<PageFace>, before: &Self) -> Self {
         for face in faces.iter_mut().filter(|face| !face.open()) { face.bytes = None; }
-        let mut plan = Self { version: next_number(), faces, families: Vec::new(), bytes: before.bytes };
+        let mut plan = Self { version: next_number(), faces, families: Vec::new(), bytes: before.bytes, unseen: Default::default() };
         for (index, face) in plan.faces.iter().enumerate().filter(|(_, face)| face.member()) {
             let name = &face.face.family;
             match plan.families.iter_mut().find(|family| family.name.eq_ignore_ascii_case(name)) {
@@ -585,6 +590,16 @@ impl PageFonts {
     }
 
     pub(crate) fn source_bytes(&self) -> usize { self.0.bytes }
+
+    /// Remember that a picture leaves out a character that waits.
+    pub(crate) fn leave_out(&self, wait: &Wait) {
+        if let Ok(mut unseen) = self.0.unseen.lock() {
+            if !unseen.iter().any(|known| known.same(wait)) { unseen.push(wait.clone()); }
+        }
+    }
+
+    /// What the last picture has left out.
+    pub(crate) fn take_unseen(&self) -> Vec<Wait> { self.0.unseen.lock().map(|mut unseen| std::mem::take(&mut *unseen)).unwrap_or_default() }
 
     /// Requests that end without an answer are not made again. True if there
     /// was one.
@@ -956,7 +971,7 @@ fn load_system() -> Book {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     #[test]
     fn font_selection_obeys_family_order_weight_and_ranges() {
@@ -1077,6 +1092,13 @@ mod tests {
         // The face stays upright to the other side, where the painter slants it.
         let other = Wanted { slant: Slant::Oblique(-450), ..slanted };
         assert!((find(1000, other.slant).shear(&other) + 1.0).abs() < 1e-6);
+    }
+
+    /// The fonts of a page whose faces are not loaded yet.
+    pub(crate) fn unloaded(source: &str) -> Book {
+        let mut book = Book::empty();
+        assert!(book.replan(crate::css::font_faces(source).into_iter().map(rule).collect()));
+        book
     }
 
     fn rule(face: crate::css::FontFace) -> FaceRule { FaceRule { owner: 1, inline: true, face: Arc::new(face), base: None } }

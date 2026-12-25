@@ -14,12 +14,12 @@ mod table;
 
 use crate::css::{Display, Length, Position, Style};
 use crate::font::Font;
-use crate::fonts::{Book, Face};
+use crate::fonts::{Book, Face, Wait};
 use crate::html::{Document, Namespace, NodeKind};
 use crate::image::Bitmap;
 use font::{Constant, MathFont, Shape};
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 const NAMESPACE: &str = "http://www.w3.org/1998/Math/MathML";
 const MAX_NESTING: usize = 96;
@@ -131,7 +131,7 @@ pub(crate) struct Picture {
     /// The boxes of all elements that have one, each before the boxes in it.
     pub(crate) parts: Vec<Part>,
     /// Pixels made on demand, for formulas inside of other formulas.
-    pixels: std::sync::OnceLock<Option<Bitmap>>,
+    pixels: OnceLock<Option<Arc<Bitmap>>>,
 }
 
 /// The border box of one element, from the top left corner of the picture.
@@ -166,7 +166,7 @@ pub(crate) struct Word {
 enum Ink {
     /// A glyph scaled on each axis. The tie is the distance down to the rule
     /// that this glyph joins, so both move to the same pixel row.
-    Glyph { font: Arc<Font>, glyph: u16, size: [f64; 2], tie: Option<f64> },
+    Glyph { font: Arc<Font>, glyph: u16, size: [f64; 2], tie: Option<f64>, wait: Option<Wait> },
     Rule { width: f64, height: f64 },
     /// The place of a token. It paints nothing.
     Token { node: usize, width: f64, line: [f64; 2], page: bool },
@@ -196,7 +196,7 @@ impl Mark {
 impl PartialEq for Mark {
     fn eq(&self, other: &Self) -> bool {
         self.x == other.x && self.y == other.y && self.color == other.color && match (&self.ink, &other.ink) {
-            (Ink::Glyph { font: a, glyph: b, size: c, tie: d }, Ink::Glyph { font: e, glyph: f, size: g, tie: h }) =>
+            (Ink::Glyph { font: a, glyph: b, size: c, tie: d, .. }, Ink::Glyph { font: e, glyph: f, size: g, tie: h, .. }) =>
                 Arc::ptr_eq(a, e) && (b, c, d) == (f, g, h),
             (Ink::Rule { width: a, height: b }, Ink::Rule { width: c, height: d }) => a == c && b == d,
             _ => false,
@@ -215,6 +215,17 @@ impl PartialEq for Picture {
 fn snapped(start: f64, size: f64) -> (f64, f64) { (start.round(), if size > 0.0 { size.round().max(1.0) } else { 0.0 }) }
 
 impl Picture {
+    /// What it does not paint yet.
+    pub(crate) fn unseen(&self) -> Vec<Wait> {
+        let mut unseen: Vec<Wait> = Vec::new();
+        for mark in &self.marks {
+            if let Ink::Glyph { wait: Some(wait), .. } = &mark.ink {
+                if wait.hides() && !unseen.iter().any(|known| known.same(wait)) { unseen.push(wait.clone()); }
+            }
+        }
+        unseen
+    }
+
     /// The innermost element at a pixel of the picture.
     pub(crate) fn hit(&self, x: i32, y: i32) -> Option<usize> {
         let (x, y) = (f64::from(x) + 0.5, f64::from(y) + 0.5);
@@ -223,14 +234,15 @@ impl Picture {
     }
 
     /// The painted formula, kept for the next frame. A cancelled attempt is
-    /// not kept.
-    pub(crate) fn pixels(&self, active: &dyn Fn() -> bool) -> Option<&Bitmap> {
+    /// not kept, and neither is one with text that waits.
+    pub(crate) fn pixels(&self, active: &dyn Fn() -> bool) -> Option<Arc<Bitmap>> {
+        if !self.unseen().is_empty() { return self.paint(active).ok().map(Arc::new); }
         if self.pixels.get().is_none() {
             let painted = self.paint(active);
             if painted.is_err() && !active() { return None; }
-            let _ = self.pixels.set(painted.ok());
+            let _ = self.pixels.set(painted.ok().map(Arc::new));
         }
-        self.pixels.get()?.as_ref()
+        self.pixels.get()?.clone()
     }
 
     pub(crate) fn paint(&self, active: &dyn Fn() -> bool) -> Result<Bitmap, String> {
@@ -248,7 +260,9 @@ impl Picture {
             match &mark.ink {
                 Ink::Token { .. } | Ink::Part(_) | Ink::Moved { .. } => {}
                 Ink::Rule { width, height } => rule(&mut bitmap, x, y, *width, *height, mark.color),
-                Ink::Glyph { font, glyph, size, tie } => {
+                // Text that waits for its font keeps its place unseen.
+                Ink::Glyph { wait: Some(wait), .. } if wait.hides() => {}
+                Ink::Glyph { font, glyph, size, tie, .. } => {
                     let y = y + tie.map_or(0.0, |tie| (y + tie).round() - (y + tie));
                     // A damaged or oversized outline leaves out one glyph only.
                     let Ok(image) = font.coverage(*glyph, *size, [x.fract(), y.fract()]) else { continue };
@@ -296,6 +310,14 @@ struct Frame {
 }
 
 impl Frame {
+    /// Its glyphs are not painted before the font is there or the time is over.
+    fn hold(&mut self, wait: Option<&Wait>) {
+        let Some(wait) = wait else { return };
+        for mark in &mut self.marks {
+            if let Ink::Glyph { wait: own, .. } = &mut mark.ink { *own = Some(wait.clone()); }
+        }
+    }
+
     fn above(&self) -> f64 { self.ink.map_or(0.0, |ink| ink[0]) }
     fn below(&self) -> f64 { self.ink.map_or(0.0, |ink| ink[1]) }
 
@@ -748,6 +770,7 @@ impl<'a> Formula<'a> {
         let color = self.color(style);
         let mut previous: Option<(Arc<Face>, u16)> = None;
         let mut count = 0;
+        let waits = self.fonts.want(&style.font_families, &style.wanted_font(), text);
         let mut rest = text.chars();
         while let Some(character) = rest.next() {
             // Invisible operators, joiners and variation selectors.
@@ -764,7 +787,8 @@ impl<'a> Formula<'a> {
             }
             let shape = MathFont::new(&face.font).single(glyph);
             let accent = MathFont::new(&face.font).accent(glyph);
-            let drawn = self.shape(&face, &shape, size, true, color);
+            let mut drawn = self.shape(&face, &shape, size, true, color);
+            drawn.hold(waits.get(&character));
             frame.italic = shape.italic * size;
             frame.accent = accent.map(|at| at * size);
             if let Some(ink) = drawn.ink { frame.ink = Some(frame.ink.map_or(ink, |own| [own[0].max(ink[0]), own[1].max(ink[1])])); }
@@ -822,7 +846,7 @@ impl<'a> Formula<'a> {
             self.marks += shape.parts.len();
             for &(glyph, at) in &shape.parts {
                 let (x, y) = if vertical { (0.0, -at * size) } else { (at * size, 0.0) };
-                marks.push(Mark { ink: Ink::Glyph { font: face.font.clone(), glyph, size: [size; 2], tie: None }, x, y, color });
+                marks.push(Mark { ink: Ink::Glyph { font: face.font.clone(), glyph, size: [size; 2], tie: None, wait: None }, x, y, color });
             }
         }
         Frame { width: shape.width * size, ascent: shape.ascent * size, descent: shape.descent * size, ink, italic: shape.italic * size, accent: None, marks }
@@ -835,16 +859,20 @@ impl<'a> Formula<'a> {
         if size <= 0.0 { return None; }
         let color = self.color(style);
         let own = self.face(style, character)?;
+        let waits = self.fonts.want(&style.font_families, &style.wanted_font(), character.encode_utf8(&mut [0; 4]));
         for face in std::iter::once(own.clone()).chain(self.fonts.math()) {
             let glyph = face.font.glyph_index(character);
             if glyph == 0 { continue; }
             if let Some(shape) = MathFont::new(&face.font).stretch(glyph, vertical, target / size) {
-                return Some(self.shape(&face, &shape, size, vertical, color));
+                let mut frame = self.shape(&face, &shape, size, vertical, color);
+                frame.hold(waits.get(&character));
+                return Some(frame);
             }
         }
         let glyph = own.font.glyph_index(character);
         let shape = MathFont::new(&own.font).single(glyph);
         let mut frame = self.shape(&own, &shape, size, vertical, color);
+        frame.hold(waits.get(&character));
         let natural = if vertical { frame.above() + frame.below() } else { frame.width };
         if natural > 0.0 && target > natural {
             let scale = target / natural;
