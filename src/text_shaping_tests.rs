@@ -525,7 +525,71 @@ fn myanmar_has_its_order_in_fonts_with_the_newer_rules() {
 fn a_later_font_with_the_newer_rules_writes_myanmar() {
     let rules = || vec![lookup(1, 0, vec![single(&[(7, 6)])])];
     let fonts = [("Older", burmese(b"mymr", &[(b"locl", &[0])], rules())), ("Newer", burmese(b"mym2", &[(b"locl", &[0])], rules()))];
+    // A font for all text comes after those that the page names.
+    let mut listed = vec![("Other", fixture_font_with(&[], vec![])), ("serif", fonts[1].1.clone())];
+    listed.splice(1..1, fonts.clone());
+    let last = font_of(&listed).shape("\u{1000}\u{1031}");
+    assert!(last.glyphs.iter().all(|glyph| glyph.face.as_ref().unwrap().family == "Newer"));
     let faces = |text: &str| font_of(&fonts).shape(text).glyphs.iter().map(|glyph| (glyph.face.as_ref().unwrap().family.chars().next().unwrap(), glyph.id)).collect::<Vec<_>>();
     assert_eq!(faces("\u{1000}\u{1031}"), [('N', 5), ('N', 2)]);
     assert_eq!(faces("\u{1000}"), [('O', 2)]);
+}
+
+/// A font without rules that has these characters besides the usual ones.
+fn letters(more: &[(u32, u32)]) -> Vec<u8> { fixture_font_with(more, vec![]) }
+
+#[test]
+fn fonts_without_rules_draw_either_form_of_an_accent() {
+    let [parts, whole] = [&[(0x65, 2), (0x302, 5)][..], &[(0x65, 2), (0xea, 6)]].map(letters);
+    let fonts = [font_of(&[("Parts", parts.clone())]), font_of(&[("Whole", whole.clone())])];
+    for text in ["\u{ea}", "e\u{302}"] {
+        assert_eq!(fonts.each_ref().map(|font| ids(&font.shape(text))), [vec![2, 5], vec![6]], "{text:?}");
+    }
+    // Both characters of the text have a place, and the letter has the width.
+    let shape = fonts[1].shape("oe\u{302}o");
+    let [letter, accent] = ["o", "\u{ea}"].map(|text| fonts[1].measure(text));
+    assert_eq!((ids(&shape), places(&shape)), (vec![4, 6, 4], vec![0, letter, letter + accent, letter + accent, 2 * letter + accent]));
+    // Measuring goes the same way, one character at a time.
+    let mut pen = Pen::default();
+    let widths: Vec<i32> = "oe\u{302}o".chars().map(|character| fonts[1].advance_pen(&mut pen, character)).collect();
+    assert_eq!(widths, [letter, letter + fonts[1].measure("e"), letter + accent, 2 * letter + accent]);
+    // The first font that can draw the letter with its accent does so.
+    let family = |fonts: &[(&str, Vec<u8>)], text: &str| font_of(fonts).shape(text).glyphs.iter().map(|glyph| glyph.face.as_ref().unwrap().family.clone()).collect::<Vec<_>>();
+    let letter = letters(&[(0x65, 2)]);
+    assert_eq!(family(&[("Letter", letter.clone()), ("Whole", whole.clone()), ("Parts", parts.clone())], "e\u{302}"), ["Whole"]);
+    assert_eq!(family(&[("Letter", letter.clone()), ("Parts", parts.clone())], "\u{ea}"), ["Parts", "Parts"]);
+    assert_eq!(family(&[("Letter", letter), ("Whole", whole)], "e"), ["Letter"]);
+}
+
+#[test]
+fn rules_see_the_characters_that_the_font_has() {
+    // The accent has a place only on glyph 4, which stands for the letter with
+    // a dot below.
+    let font = font_of(&[("Rules", fixture_font_with(&[(0x65, 2), (0x1eb9, 4), (0x302, 5)], vec![(*b"GDEF", definitions_of(&[[2, 4, 1], [5, 5, 3]])),
+        (*b"GPOS", table(b"latn", &[(b"mark", &[0])], vec![lookup(4, 0, vec![marks_on(&[(5, [0, 0])], &[(4, [100, 200])])])]))]))]);
+    for text in ["\u{1ec7}", "e\u{323}\u{302}", "e\u{302}\u{323}", "\u{1eb9}\u{302}"] {
+        let shape = font.shape(text);
+        assert_eq!((ids(&shape), glyphs(&shape)[1].2), (vec![4, 5], 20), "{text:?}");
+        assert_eq!(font.measure(text), font.measure("\u{1eb9}"));
+    }
+}
+
+#[test]
+fn korean_letters_are_drawn_as_syllables() {
+    let syllables = font_of(&[("Syllables", letters(&[(0xac00, 6), (0xac01, 7), (0x1100, 2), (0x1161, 3)]))]);
+    assert_eq!(["\u{1100}\u{1161}", "\u{1100}\u{1161}\u{11a8}", "\u{ac00}\u{11a8}", "\u{1100}\u{1161}\u{1100}\u{1161}"].map(|text| ids(&syllables.shape(text))), [vec![6], vec![7], vec![7], vec![6, 6]]);
+    let single = font_of(&[("Letters", letters(&[(0x1100, 2), (0x1161, 3), (0x11a8, 6)]))]);
+    assert_eq!(ids(&single.shape("\u{ac01}")), [2, 3, 6]);
+    assert_eq!(places(&syllables.shape("\u{1100}\u{1161}\u{11a8}")).last(), Some(&syllables.measure("\u{ac01}")));
+}
+
+#[test]
+fn a_letter_with_a_dot_that_the_font_lacks_keeps_its_syllable() {
+    // The letter qa of Devanagari is ka with a dot. The vowel i goes in front.
+    let font = font_of(&[("Rules", fixture_font_with(&[(0x915, 2), (0x93c, 5), (0x93f, 6)], vec![(*b"GSUB", table(b"dev2", &[(b"locl", &[0])], vec![lookup(1, 0, vec![single(&[(7, 6)])])]))]))]);
+    for (text, count) in [("\u{958}\u{93f}", 2), ("\u{915}\u{93c}\u{93f}", 3)] {
+        let shape = font.shape(text);
+        assert_eq!(ids(&shape), [6, 2, 5], "{text:?}");
+        assert!(shape.glyphs.iter().all(|glyph| (glyph.first, glyph.count) == (0, count)) && shape.len() == count);
+    }
 }

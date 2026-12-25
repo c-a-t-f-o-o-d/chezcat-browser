@@ -3,6 +3,7 @@
 //! https://learn.microsoft.com/en-us/typography/script-development/standard
 use crate::font::layout::{Feature, Hidden, Plan, Slot, Tables, Tag, Widths};
 use crate::font::Font;
+use crate::text_canonical;
 use crate::text_clusters;
 use crate::text_indic::{self, Forms};
 use crate::text_myanmar;
@@ -53,12 +54,26 @@ pub(crate) struct Word {
 
 impl Word {
     pub(crate) fn width(&self) -> f32 { self.edges.last().copied().unwrap_or(0.0) }
+
+    /// The same word for a text of `count` other characters. Each letter stands
+    /// for those from its place up to the next one.
+    fn placed(mut self, places: &[usize], count: usize) -> Self {
+        for glyph in &mut self.glyphs {
+            let first = places[glyph.first];
+            let end = places[glyph.first..].iter().skip(glyph.count).copied().find(|&place| place > first).unwrap_or(count);
+            (glyph.first, glyph.count) = (first, end - first);
+        }
+        let last = |at: usize| places.partition_point(|&place| place <= at).saturating_sub(1);
+        self.edges = (0..count).map(|at| self.edges[last(at)]).collect();
+        self.free = (0..count).map(|at| self.free[last(at)]).collect();
+        self
+    }
 }
 
 /// The rules for a script and language, if the font has some, and the words in it, apart by
 /// ligatures and direction.
 #[derive(Debug)]
-struct Rules { script: Option<Tag>, language: Option<Tag>, features: Box<[(Tag, u32)]>, plan: Option<Plan>, kerning: bool, syllables: Option<Syllables>, myanmar: bool, words: [HashMap<Box<[char]>, Arc<Word>>; 4] }
+struct Rules { script: Option<Tag>, language: Option<Tag>, features: Box<[(Tag, u32)]>, plan: Plan, active: bool, kerning: bool, syllables: Option<Syllables>, myanmar: bool, words: [HashMap<Box<[char]>, Arc<Word>>; 4] }
 
 /// How a font writes the syllables of an Indic script: by its newer or older
 /// rules, with the first stage after the last order and the known consonants.
@@ -185,7 +200,7 @@ impl Shaper {
         let mut plan = Tables { values: &settings, ..font.layout() }.plan(&names, language.as_slice(), &stages, &positions, font.place());
         plan.widths = if syllables.is_some() { Widths::Kept } else if clusters || myanmar { Widths::Added } else { Widths::Removed };
         if state.rules.len() >= MAX_RULES { *state = State::default(); }
-        state.rules.push(Rules { script, language, features: features.into(), kerning: self.kerns(features), plan: (joining || clusters || myanmar || syllables.is_some() || !plan.is_empty()).then_some(plan), syllables, myanmar, words: Default::default() });
+        state.rules.push(Rules { script, language, features: features.into(), kerning: self.kerns(features), active: joining || clusters || myanmar || syllables.is_some() || !plan.is_empty(), plan, syllables, myanmar, words: Default::default() });
         state.rules.len() - 1
     }
 
@@ -196,7 +211,7 @@ impl Shaper {
     pub(crate) fn active(&self, font: &Font, script: Option<Tag>, choice: Choice<'_>) -> bool { 
         Self::possible(font, script) && self.state.lock().is_ok_and(|mut state| {
             let at = self.rules(&mut state, font, script, choice);
-            state.rules[at].plan.is_some()
+            state.rules[at].active
         })
     }
 
@@ -210,14 +225,28 @@ impl Shaper {
 
     /// The glyphs of a word that the font has pictures for.
     pub(crate) fn word(&self, font: &Font, script: Option<Tag>, text: &[char], manner: Manner<'_>) -> Option<Arc<Word>> {
-        if !Self::possible(font, script) { return None; }
+        let has = |character: char| crate::text::unseen(character) || font.glyph_index(character) != 0;
+        // Models with an order of their own know the parts of their signs.
+        let own_order = needs_rules(script) || text_clusters::covers(script);
+        let fitted = || text_canonical::fitted(text, &has).filter(|_| !own_order || !text.iter().all(|&character| has(character)));
+        // Text with other characters for the same does not need rules.
+        let mut letters = None;
+        let possible = Self::possible(font, script);
+        if !possible { letters = Some(fitted()?); }
         let kind = usize::from(manner.ligatures) + 2 * usize::from(manner.rtl);
         let mut state = self.state.lock().ok()?;
         let at = self.rules(&mut state, font, script, manner.choice);
         let own = &state.rules[at];
-        own.plan.as_ref()?;
         if let Some(word) = own.words[kind].get(text) { return Some(word.clone()); }
-        let word = Arc::new(shape(font, own, script, text, manner)?);
+        if possible { letters = fitted(); }
+        let word = Arc::new(match letters {
+            Some(letters) => {
+                let (characters, places): (Vec<char>, Vec<usize>) = letters.into_iter().unzip();
+                shape(font, own, script, &characters, manner).placed(&places, text.len())
+            }
+            None if own.active => shape(font, own, script, text, manner),
+            None => return None,
+        });
         if text.len() > MAX_REMEMBERED { return Some(word); }
         if state.count >= MAX_WORDS {
             for rules in &mut state.rules { rules.words = Default::default(); }
@@ -246,8 +275,8 @@ fn choose(stages: &mut [Vec<Feature>], positions: &mut Vec<Feature>, tag: Tag, v
     if value == 0 { positions.retain(|feature| feature.0 != tag); } else if !known(positions) { positions.push((tag, CHOSEN)); }
 }
 
-fn shape(font: &Font, rules: &Rules, script: Option<Tag>, text: &[char], manner: Manner<'_>) -> Option<Word> {
-    let (plan, syllables) = (rules.plan.as_ref()?, rules.syllables.as_ref());
+fn shape(font: &Font, rules: &Rules, script: Option<Tag>, text: &[char], manner: Manner<'_>) -> Word {
+    let (plan, syllables) = (&rules.plan, rules.syllables.as_ref());
     let features = if manner.ligatures { ALWAYS | LIGATURES | CHOSEN } else { ALWAYS | CHOSEN };
     let rtl = manner.rtl;
     let joining = script.filter(script_joins);
@@ -340,7 +369,7 @@ fn shape(font: &Font, rules: &Rules, script: Option<Tag>, text: &[char], manner:
     }
     word.edges.resize(text.len(), start);
     word.free.resize(text.len(), start);
-    Some(word)
+    word
 }
 
 /// The script of a character by its code in ISO 15924. Characters that many

@@ -3,6 +3,7 @@
 use crate::font_shaping::{script, Choice, Manner, Word};
 use crate::fonts::{Book, Face, Slant, Wanted};
 use crate::paint::{Canvas, GLYPH_ADVANCE, GLYPH_HEIGHT};
+use crate::text_canonical;
 use std::sync::Arc;
 
 pub(crate) const MAX_SHAPED_CHARACTERS: usize = 1_000_000;
@@ -255,18 +256,34 @@ impl FontSpec {
         let shown = self.shown(character);
         let script = script(shown);
         // Another font can have the rules for a syllable.
-        self.face(shown).is_some_and(|face| face.shaper.active(&face.font, script, self.choice()) || crate::font_shaping::needs_rules(script))
+        self.face(shown).map_or_else(|| self.divided(shown).is_some(), |face| face.shaper.active(&face.font, script, self.choice()) || crate::font_shaping::needs_rules(script))
     }
 
     fn ascii(&self) -> [u128; 2] {
         *self.ascii.get_or_init(|| self.primary.shaper.ascii(&self.primary.font, self.choice(), |character| self.primary.supports(character)))
     }
 
+    /// The first font of the list that draws a letter with its marks, also with
+    /// other characters for the same.
+    /// https://www.w3.org/TR/css-fonts-4/#cluster-matching
+    fn drawing(&self, cluster: &[char]) -> Option<Arc<Face>> {
+        let mut known = vec![cluster[0]];
+        known.extend(text_canonical::first(cluster[0]));
+        known.extend(text_canonical::single(cluster));
+        self.book.find_for(&self.families, &self.wanted, &known, &|face| text_canonical::drawn(cluster, &|character| face.supports(character)))
+            .map(|face| face.varied(self.settings.as_ref()))
+    }
+
+    /// A font with the parts of a character that no font has.
+    fn divided(&self, character: char) -> Option<Arc<Face>> {
+        text_canonical::first(character).and_then(|_| self.drawing(&[character]))
+    }
+
     /// Whether a character belongs to the word before it.
     fn joins(&self, word: &[char], character: char) -> bool {
         let Some(&last) = word.last() else { return false };
         if word.len() >= WORD[1] { return false; }
-        if attached(character) { return true; }
+        if attached(character) || text_canonical::follows(last, character) { return true; }
         let space = |character: char| character.is_whitespace() || is_word_separator(character);
         !space(last) && !space(character) && (word.len() < WORD[0] || last == '\u{200d}' || links(last) || self.rtl) && self.ruled(character)
     }
@@ -275,9 +292,9 @@ impl FontSpec {
     /// characters, or this one.
     fn writing(&self, face: Arc<Face>, script: Option<[u8; 4]>, syllable: &[char]) -> Arc<Face> {
         if syllable.len() < 2 || face.shaper.writes(&face.font, script, self.choice()) { return face; }
-        self.families.iter().filter_map(|family| self.found(std::slice::from_ref(family), Some(syllable[0])))
-            .find(|face| face.shaper.writes(&face.font, script, self.choice()) && syllable.iter().all(|&character| unseen(character) || face.supports(character)))
-            .unwrap_or(face)
+        self.book.find_for(&self.families, &self.wanted, &syllable[..1], &|face| {
+            face.shaper.writes(&face.font, script, self.choice()) && syllable.iter().all(|&character| unseen(character) || face.supports(character))
+        }).map_or(face, |face| face.varied(self.settings.as_ref()))
     }
 
     /// The parts of a word, each with one face and one script.
@@ -294,7 +311,10 @@ impl FontSpec {
         let shown: Vec<char> = word.iter().map(|&character| self.shown(character)).collect();
         let mut at = 0;
         while at < shown.len() {
-            let attached = |from: usize| from + shown[from..].iter().take_while(|&&character| attached(character)).count();
+            let attached = |mut from: usize| {
+                while from < shown.len() && (attached(shown[from]) || text_canonical::follows(shown[from - 1], shown[from])) { from += 1; }
+                from
+            };
             let mut end = attached(at + 1);
             // The consonants of a syllable are one piece.
             let script_of = |at: usize| script(shown[at]);
@@ -304,10 +324,11 @@ impl FontSpec {
             // Signs can stand on a space that has no script.
             let own = script_of(at).or_else(|| (at + 1..end).find_map(script_of));
             let marks = || shown[at + 1..end].iter().filter(|&&character| !unseen(character));
-            let has = |face: &Arc<Face>| marks().all(|&mark| face.supports(mark));
+            let cluster: Vec<char> = if end == at + 1 { Vec::new() } else { std::iter::once(&shown[at]).chain(marks()).copied().collect() };
+            let has = |face: &Arc<Face>| cluster.len() < 2 || text_canonical::drawn(&cluster, &|character| face.supports(character));
             // One font draws a letter and its marks, if there is one.
             let first = self.face(shown[at]).map(|face| self.writing(face, own, &shown[at..end]));
-            let all = first.clone().filter(has).or_else(|| marks().find_map(|&mark| self.face(mark).filter(|face| face.supports(shown[at]) && has(face))));
+            let all = first.clone().filter(has).or_else(|| if cluster.len() < 2 { self.divided(shown[at]) } else { self.drawing(&cluster) });
             let end = if all.is_some() { end } else { at + 1 };
             let face = all.or(first);
             match runs.last_mut() {
@@ -369,6 +390,12 @@ impl FontSpec {
             return;
         }
         self.settle(pen);
+        if pen.word.is_empty() && !self.math_auto && pen.previous.is_some() && !unseen(pen.previous_character) && text_canonical::follows(pen.previous_character, character) {
+            // The letter before it can become another one.
+            pen.word.extend([pen.previous_character, character]);
+            (pen.start, pen.previous, pen.open) = (pen.previous_x, None, true);
+            return;
+        }
         if self.ruled(character) {
             pen.start = (pen.x + self.between(&pen.word, character)).max(pen.start);
             pen.word.clear();
@@ -480,6 +507,16 @@ impl FontSpec {
                 x = self.place_word(&mut shape, &word, x);
                 word.clear();
                 previous = None;
+            } else if let Some(at) = previous.filter(|&at| !self.math_auto && shape.glyphs[at].first + 1 == shape.units.len() && text_canonical::follows(shape.glyphs[at].character, character)) {
+                // The letter before it can become another one.
+                shape.glyphs.truncate(at);
+                shape.positions.pop();
+                if let Some(letter) = shape.units.pop() {
+                    (x, start) = (letter.x, letter.x);
+                    word.extend([letter.character, character]);
+                }
+                previous = None;
+                continue;
             }
             if self.ruled(character) {
                 start = (x + between).max(start);
