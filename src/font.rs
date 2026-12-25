@@ -3,8 +3,8 @@
 //! Formats: OpenType `head`, `hhea`, `hmtx`, `maxp`, `loca`, `glyf`, `cmap`,
 //! CFF and CFF2 outlines, `kern`, font collections, and the W3C WOFF 1.0 and
 //! 2.0 containers. `name`, `post` and `OS/2` are required and have a few
-//! consumers. Other tables are optional and take no part in admission, except
-//! that a font with `fvar` or `gvar` is refused.
+//! consumers. Other tables are optional and take no part in admission.
+//! Variable fonts have an own `Font` for each instance.
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -24,6 +24,8 @@ mod cff;
 mod cmap;
 #[path = "font_kern.rs"]
 mod kern;
+#[path = "font_variations.rs"]
+mod variations;
 #[path = "font_woff2.rs"]
 mod woff2;
 #[cfg(test)]
@@ -31,7 +33,8 @@ pub(crate) use woff2::tests::fixture_woff2;
 
 /// Whether `format()` of a style sheet names a container that can be read.
 pub(crate) fn known_format(name: &str) -> bool {
-    matches!(name, "woff2" | "woff" | "truetype" | "opentype" | "collection")
+    // The longer names are those of earlier drafts, which many pages use.
+    matches!(name.strip_suffix("-variations").unwrap_or(name), "woff2" | "woff" | "truetype" | "opentype") || name == "collection"
 }
 
 /// Whether the data can hold more than one font.
@@ -108,17 +111,48 @@ enum Outlines {
     Cff(Table, cff::Face),
 }
 
+/// What one glyph may take with all of its parts.
+struct Budget {
+    components: usize,
+    variations: usize,
+}
+
+impl Default for Budget {
+    fn default() -> Self { Self { components: MAX_COMPONENTS, variations: variations::MAX_WORK } }
+}
+
+/// The axes of a variable font, and `gvar`, `HVAR` and `MVAR` in this order.
 #[derive(Debug)]
+struct Variable {
+    axes: Vec<variations::Axis>,
+    tables: [Option<Table>; 3],
+}
+
+/// What differs from the font at the default values of its axes.
+#[derive(Debug)]
+struct Instance {
+    place: Vec<i16>,
+    advances: Vec<f32>,
+    /// The weight of each region of CFF2 outlines.
+    regions: Vec<f64>,
+    /// Table, place and change of metrics, as in `Font::extra` from OS/2 on.
+    metrics: Vec<(usize, usize, f64)>,
+}
+
+/// All parts that instances share are behind pointers.
+#[derive(Clone, Debug)]
 pub struct Font {
     bytes: Arc<[u8]>,
-    outlines: Outlines,
-    advances: Vec<u16>,
+    outlines: Arc<Outlines>,
+    advances: Arc<[u16]>,
     units: u16,
     ascent: i16,
     descent: i16,
     line_gap: i16,
-    cmap: cmap::Cmap,
-    kern: kern::Kern,
+    cmap: Arc<cmap::Cmap>,
+    kern: Arc<kern::Kern>,
+    variable: Option<Arc<Variable>>,
+    instance: Option<Arc<Instance>>,
     /// MATH, OS/2 and post in this order. Mathematical layout reads them.
     extra: [Option<Table>; 3],
 }
@@ -408,11 +442,6 @@ impl Font {
         if ranges.windows(2).any(|pair| pair[0].1 > pair[1].0) {
             return Err("Overlapping TrueType tables.".into());
         }
-        if tables.contains_key(b"fvar") || tables.contains_key(b"gvar") {
-            return Err(
-                "Variable TrueType fonts are not implemented; use a static font face.".into(),
-            );
-        }
         let get = |name: &[u8; 4]| -> Result<&[u8]> {
             let table = tables.get(name).ok_or_else(|| {
                 format!("Missing TrueType {} table.", String::from_utf8_lossy(name))
@@ -468,8 +497,12 @@ impl Font {
             Outlines::TrueType(glyf, read_loca(loca, long, glyph_count, glyf.len)?)
         };
         let cmap = cmap::read(get(b"cmap")?, tables[b"cmap"].start)?;
-        // Kerning is optional, and so is a table with damage in it.
-        let kern = get(b"kern").and_then(kern::read).unwrap_or_default();
+        // A font with damaged axes still has its default outlines.
+        let axes = get(b"fvar").and_then(|fvar| variations::axes(fvar, get(b"avar").ok())).unwrap_or_default();
+        let variable = (!axes.is_empty()).then(|| Arc::new(Variable { axes, tables: [b"gvar", b"HVAR", b"MVAR"].map(|tag| tables.get(tag).copied()) }));
+        // Kerning is optional, and so is a table with damage in it. Its values
+        // cannot vary, so that it does not count in variable fonts.
+        let kern = get(b"kern").ok().filter(|_| variable.is_none()).and_then(|kern| kern::read(kern).ok()).unwrap_or_default();
         let mut ascent = i16_at(hhea, 4)?;
         let mut descent = i16_at(hhea, 6)?;
         let mut line_gap = i16_at(hhea, 8)?;
@@ -486,44 +519,129 @@ impl Font {
         }
         Ok(Self {
             bytes: Arc::from(source),
-            outlines,
-            advances,
+            outlines: Arc::new(outlines),
+            advances: advances.into(),
             units,
             ascent,
             descent,
             line_gap,
-            cmap,
-            kern,
+            cmap: Arc::new(cmap),
+            kern: Arc::new(kern),
+            variable,
+            instance: None,
             extra: [b"MATH", b"OS/2", b"post"].map(|tag| tables.get(tag).copied()),
         })
     }
 
-    fn extra(&self, index: usize) -> Option<&[u8]> {
-        self.extra[index].map(|table| &self.bytes[table.start..table.start + table.len])
+    fn table(&self, table: &Table) -> &[u8] { &self.bytes[table.start..table.start + table.len] }
+
+    fn extra(&self, index: usize) -> Option<&[u8]> { self.extra[index].as_ref().map(|table| self.table(table)) }
+
+    /// Lowest, default and highest value of an axis.
+    pub(crate) fn axis(&self, tag: &[u8; 4]) -> Option<[f64; 3]> {
+        self.variable.as_ref()?.axes.iter().find(|axis| axis.tag == *tag).map(variations::Axis::range)
+    }
+
+    /// The font with these values. Axes without one have their default, and
+    /// values outside of an axis are those of its end.
+    pub(crate) fn instance(&self, values: &[([u8; 4], f64)]) -> Result<Self> {
+        let mut font = Self { instance: None, ..self.clone() };
+        let Some(variable) = &self.variable else { return Ok(font) };
+        let place: Vec<i16> = variable.axes.iter()
+            .map(|axis| values.iter().rfind(|value| value.0 == axis.tag).map_or(0, |value| axis.normalized(value.1))).collect();
+        if place.iter().all(|at| *at == 0) { return Ok(font); }
+        let table = |index: usize| variable.tables[index].as_ref().map(|table| self.table(table));
+        let count = self.advances.len();
+        let regions = match &*self.outlines {
+            Outlines::Cff(place_of, face) => face.store(self.table(place_of)).map(|store| variations::regions(store, &place)).transpose()?.unwrap_or_default(),
+            Outlines::TrueType(..) => Vec::new(),
+        };
+        // Advances come from their own table, or from the points for the
+        // metrics of each glyph.
+        let changes = match (table(1).map(|own| variations::advances(own, &place, count)), &*self.outlines, table(0)) {
+            (Some(Ok(changes)), ..) => changes,
+            (_, Outlines::TrueType(..), Some(glyphs)) => {
+                let mut work = variations::MAX_ADVANCE_WORK;
+                (0..count).map(|glyph| Ok(variations::sides(glyphs, &place, glyph, self.point_count(glyph as u16)?, &mut work)?[1])).collect::<Result<_>>()?
+            }
+            (Some(Err(error)), ..) => return Err(error),
+            (None, ..) => vec![0.0; count],
+        };
+        let advances = self.advances.iter().zip(changes).map(|(advance, change)| (f64::from(*advance) + change).max(0.0) as f32).collect();
+        let metrics = table(2).and_then(|metrics| variations::metrics(metrics, &place).ok()).unwrap_or_default();
+        // These are the metrics of lines when the font says so.
+        if self.extra(1).is_some_and(|os2| u16_at(os2, 62).is_ok_and(|flags| flags & 0x80 != 0)) {
+            for (at, value) in [(68, &mut font.ascent), (70, &mut font.descent), (72, &mut font.line_gap)] {
+                let change: f64 = metrics.iter().filter(|metric| (metric.0, metric.1) == (0, at)).map(|metric| metric.2).sum();
+                *value = (f64::from(*value) + change).round() as i16;
+            }
+        }
+        font.instance = Some(Arc::new(Instance { place, advances, regions, metrics }));
+        Ok(font)
+    }
+
+    /// Points of a simple glyph, or parts of a composite one.
+    fn point_count(&self, glyph: u16) -> Result<usize> {
+        let data = self.glyph_data(glyph)?;
+        if data.is_empty() { return Ok(0); }
+        match usize::try_from(i16_at(data, 0)?) {
+            Ok(0) => Ok(0),
+            Ok(contours) => Ok(usize::from(u16_at(data, 8 + 2 * contours)?) + 1),
+            Err(_) => {
+                let (mut cursor, mut count) = (Cursor::new(data, 10), 1);
+                loop {
+                    let flags = cursor.u16()?;
+                    if flags & 0x20 == 0 { return Ok(count); }
+                    let scale = if flags & 8 != 0 { 2 } else if flags & 0x40 != 0 { 4 } else if flags & 0x80 != 0 { 8 } else { 0 };
+                    cursor.skip(2 + if flags & 1 != 0 { 4 } else { 2 } + scale)?;
+                    count += 1;
+                }
+            }
+        }
+    }
+
+    /// The outline of a glyph in the `glyf` table. Blank glyphs have none.
+    fn glyph_data(&self, glyph: u16) -> Result<&[u8]> {
+        let Outlines::TrueType(glyf, offsets) = &*self.outlines else { return Ok(&[]) };
+        let ends = offsets.get(usize::from(glyph)).zip(offsets.get(usize::from(glyph) + 1)).ok_or("Glyph index exceeds the font.")?;
+        Ok(&self.table(glyf)[*ends.0 as usize..*ends.1 as usize])
+    }
+
+    /// What this instance adds to the points of a glyph.
+    fn glyph_changes(&self, glyph: u16, points: usize, outline: Option<&Outline>, work: &mut usize) -> Result<Option<Vec<[f64; 2]>>> {
+        let (Some(instance), Some(variable)) = (&self.instance, &self.variable) else { return Ok(None) };
+        let Some(table) = &variable.tables[0] else { return Ok(None) };
+        variations::glyph(self.table(table), &instance.place, glyph.into(), points + 4, outline, work)
+    }
+
+    /// A metric field in em units, with the change of this instance.
+    fn metric(&self, table: usize, at: usize) -> Option<f64> {
+        let value = f64::from(i16_at(self.extra(table + 1)?, at).ok()?);
+        let change: f64 = self.instance.iter().flat_map(|instance| &instance.metrics).filter(|metric| (metric.0, metric.1) == (table, at)).map(|metric| metric.2).sum();
+        Some((value + change) / f64::from(self.units))
     }
 
     pub(crate) fn math_data(&self) -> Option<&[u8]> { self.extra(0) }
 
     /// A signed OS/2 field in em units. Older table versions end earlier.
     pub(crate) fn os2(&self, at: usize) -> Option<f64> {
-        i16_at(self.extra(1)?, at).ok().map(|value| f64::from(value) / f64::from(self.units))
+        self.metric(0, at)
     }
 
     pub(crate) fn underline_thickness(&self) -> Option<f64> {
-        i16_at(self.extra(2)?, 10).ok().map(|value| f64::from(value) / f64::from(self.units))
+        self.metric(1, 10)
     }
 
     pub(crate) fn units(&self) -> f64 { f64::from(self.units) }
 
     /// Left, bottom, right and top ink edges in em units, with y upward.
     pub(crate) fn bounds(&self, glyph: u16) -> Option<[f64; 4]> {
-        let index = usize::from(glyph);
-        let Outlines::TrueType(glyf, offsets) = &self.outlines else {
-            let edges = self.outline(glyph, &mut Vec::new(), &mut 1).ok()?.edges()?;
+        // The file has the edges of default TrueType outlines.
+        if self.instance.is_some() || matches!(*self.outlines, Outlines::Cff(..)) {
+            let edges = self.outline(glyph, &mut Vec::new(), &mut Budget::default()).ok()?.edges()?;
             return Some(edges.map(|edge| f64::from(edge) / f64::from(self.units))).filter(|e| e[0] < e[2] && e[1] < e[3]);
-        };
-        let (start, end) = (*offsets.get(index)? as usize, *offsets.get(index + 1)? as usize);
-        let data = self.bytes.get(glyf.start + start..glyf.start + end)?;
+        }
+        let data = self.glyph_data(glyph).ok()?;
         let mut edges = [0.0; 4];
         for (slot, edge) in edges.iter_mut().enumerate() {
             *edge = f64::from(i16_at(data, 2 + 2 * slot).ok()?) / f64::from(self.units);
@@ -533,8 +651,7 @@ impl Font {
 
     /// Coverage of a glyph under separate axis scales and a fractional origin.
     pub(crate) fn coverage(&self, glyph: u16, size: [f64; 2], origin: [f64; 2]) -> Result<GlyphBitmap> {
-        let mut components = MAX_COMPONENTS;
-        let outline = self.outline(glyph, &mut Vec::new(), &mut components)?;
+        let outline = self.outline(glyph, &mut Vec::new(), &mut Budget::default())?;
         let units = f64::from(self.units);
         raster(outline, size.map(|size| (size / units) as f32), origin.map(|at| at as f32), 0.0)
     }
@@ -558,7 +675,8 @@ impl Font {
     }
 
     pub fn advance(&self, glyph: u16, size: f32) -> f32 {
-        f32::from(self.advances[usize::from(glyph).min(self.advances.len() - 1)]) * self.scale(size)
+        let at = usize::from(glyph).min(self.advances.len() - 1);
+        self.instance.as_ref().map_or(f32::from(self.advances[at]), |instance| instance.advances[at]) * self.scale(size)
     }
 
     pub fn metrics(&self, size: f32) -> Metrics {
@@ -585,8 +703,7 @@ impl Font {
     /// Contours of on-curve and off-curve points in em units, with y upward.
     /// Vector consumers flatten these at their own precision.
     pub(crate) fn contours(&self, glyph: u16) -> Result<Vec<Vec<(f64, f64, bool)>>> {
-        let mut component_budget = MAX_COMPONENTS;
-        let outline = self.outline(glyph, &mut Vec::new(), &mut component_budget)?;
+        let outline = self.outline(glyph, &mut Vec::new(), &mut Budget::default())?;
         let units = f64::from(self.units);
         let mut first = 0;
         Ok(outline
@@ -607,34 +724,38 @@ impl Font {
         if usize::from(glyph) >= self.advances.len() {
             return Err("Glyph index exceeds the font.".into());
         }
-        let mut component_budget = MAX_COMPONENTS;
-        let outline = self.outline(glyph, &mut Vec::new(), &mut component_budget)?;
+        let outline = self.outline(glyph, &mut Vec::new(), &mut Budget::default())?;
         raster(outline, [self.scale(size); 2], [0.0; 2], self.advance(glyph, size))
     }
 
-    fn outline(&self, glyph: u16, ancestors: &mut Vec<u16>, budget: &mut usize) -> Result<Outline> {
-        if ancestors.len() >= MAX_DEPTH || ancestors.contains(&glyph) || *budget == 0 {
+    fn outline(&self, glyph: u16, ancestors: &mut Vec<u16>, budget: &mut Budget) -> Result<Outline> {
+        if ancestors.len() >= MAX_DEPTH || ancestors.contains(&glyph) || budget.components == 0 {
             return Err("Composite glyph recursion or component limit exceeded.".into());
         }
-        *budget -= 1;
-        let index = usize::from(glyph);
-        if index >= self.advances.len() {
+        budget.components -= 1;
+        if usize::from(glyph) >= self.advances.len() {
             return Err("Composite glyph index exceeds the font.".into());
         }
-        let (glyf, offsets) = match &self.outlines {
-            Outlines::TrueType(glyf, offsets) => (glyf, offsets),
-            Outlines::Cff(table, face) => return face.outline(&self.bytes[table.start..table.start + table.len], glyph),
-        };
-        let start = offsets[index] as usize;
-        let end = offsets[index + 1] as usize;
-        if start == end {
+        if let Outlines::Cff(table, face) = &*self.outlines {
+            return face.outline(self.table(table), glyph, self.instance.as_ref().map_or(&[], |instance| &instance.regions));
+        }
+        let data = self.glyph_data(glyph)?;
+        if data.is_empty() {
             return Ok(Outline::default());
         }
-        let data = &self.bytes[glyf.start + start..glyf.start + end];
         bytes(data, 0, 10)?;
         let count = i16_at(data, 0)?;
         if count >= 0 {
-            return simple_outline(data, count as usize);
+            let mut outline = simple_outline(data, count as usize)?;
+            let count = outline.points.len();
+            if let Some(changes) = self.glyph_changes(glyph, count, Some(&outline), &mut budget.variations)? {
+                // The first point for metrics is where the glyph starts.
+                let origin = if ancestors.is_empty() { changes[count][0] } else { 0.0 };
+                for (point, change) in outline.points.iter_mut().zip(changes) {
+                    (point.x, point.y) = ((f64::from(point.x) + change[0] - origin) as f32, (f64::from(point.y) + change[1]) as f32);
+                }
+            }
+            return Ok(outline);
         }
         if count != -1 {
             return Err("Invalid TrueType contour count.".into());
@@ -649,10 +770,14 @@ impl Font {
         &self,
         data: &[u8],
         ancestors: &mut Vec<u16>,
-        budget: &mut usize,
+        budget: &mut Budget,
     ) -> Result<Outline> {
         let mut cursor = Cursor::new(data, 10);
         let mut result = Outline::default();
+        let glyph = *ancestors.last().ok_or("Composite glyph without a number.")?;
+        let count = if self.instance.is_some() { self.point_count(glyph)? } else { 0 };
+        let changes = self.glyph_changes(glyph, count, None, &mut budget.variations)?.unwrap_or_default();
+        let mut parts = changes.iter().map(|change| change.map(|change| change as f32));
         let final_flags;
         loop {
             let flags = cursor.u16()?;
@@ -691,8 +816,9 @@ impl Font {
                 point.x = a * x + c * y;
                 point.y = b * x + d * y;
             }
+            let change = parts.next().unwrap_or_default();
             let (mut dx, mut dy) = if xy {
-                (arg1 as f32, arg2 as f32)
+                (arg1 as f32 + change[0], arg2 as f32 + change[1])
             } else {
                 let parent = result
                     .points
@@ -733,6 +859,9 @@ impl Font {
         if final_flags & 0x0100 != 0 {
             let instruction_count = usize::from(cursor.u16()?);
             cursor.skip(instruction_count)?;
+        }
+        if let Some(origin) = changes.get(count).filter(|_| ancestors.len() == 1) {
+            result.points.iter_mut().for_each(|point| point.x -= origin[0] as f32);
         }
         Ok(result)
     }
