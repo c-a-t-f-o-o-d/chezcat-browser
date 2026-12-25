@@ -12,10 +12,14 @@ pub(crate) struct FontChoice {
     /// Tenths of a degree for oblique text, and nothing for an italic one.
     pub(crate) angle: Option<i16>,
     pub(crate) synthesis: Synthesis,
+    /// Whether small capitals and raised or lowered letters may be made.
+    /// No text needs them yet.
+    pub(crate) small_caps: bool,
+    pub(crate) position: bool,
 }
 
 impl Default for FontChoice {
-    fn default() -> Self { Self { width: 1000, angle: None, synthesis: Synthesis::default() } }
+    fn default() -> Self { Self { width: 1000, angle: None, synthesis: Synthesis::default(), small_caps: true, position: true } }
 }
 
 impl Style {
@@ -104,14 +108,31 @@ pub(crate) fn shorthand_angle(rest: &str) -> Option<(i16, usize)> {
     Some((angle(word)?, start + word.len()))
 }
 
-pub(crate) fn synthesis(value: &str) -> Option<Synthesis> {
+/// The longhands of `font-synthesis`.
+pub(crate) const SYNTHESIS_NAMES: [&str; 4] = ["font-synthesis-weight", "font-synthesis-style", "font-synthesis-small-caps", "font-synthesis-position"];
+const SYNTHESIS_WORDS: [&str; 4] = ["weight", "style", "small-caps", "position"];
+
+/// Which kinds of faces a value of font-synthesis allows, in the order of its
+/// longhands.
+pub(crate) fn synthesis_words(value: &str) -> Option<[bool; 4]> {
     let mut seen = [false; 4];
-    if value == "none" { return Some(Synthesis { weight: false, style: SlantSynthesis::None }); }
+    if value == "none" { return Some(seen); }
     for word in value.split_ascii_whitespace() {
-        let at = ["weight", "style", "small-caps", "position"].iter().position(|name| *name == word)?;
+        let at = SYNTHESIS_WORDS.iter().position(|name| *name == word)?;
         if std::mem::replace(&mut seen[at], true) { return None; }
     }
-    seen.contains(&true).then_some(Synthesis { weight: seen[0], style: if seen[1] { SlantSynthesis::Auto } else { SlantSynthesis::None } })
+    seen.contains(&true).then_some(seen)
+}
+
+/// The shortest value with these words.
+pub(crate) fn synthesis_text(words: [bool; 4]) -> String {
+    let words: Vec<&str> = SYNTHESIS_WORDS.iter().zip(words).filter(|(_, set)| *set).map(|(word, _)| *word).collect();
+    if words.is_empty() { "none".into() } else { words.join(" ") }
+}
+
+pub(crate) fn synthesis(value: &str) -> Option<Synthesis> {
+    let seen = synthesis_words(value)?;
+    Some(Synthesis { weight: seen[0], style: if seen[1] { SlantSynthesis::Auto } else { SlantSynthesis::None } })
 }
 
 pub(crate) fn synthesis_style(value: &str) -> Option<SlantSynthesis> {
@@ -119,7 +140,50 @@ pub(crate) fn synthesis_style(value: &str) -> Option<SlantSynthesis> {
 }
 
 pub(super) fn property(name: &str) -> bool {
-    matches!(name, "font-width" | "font-stretch" | "font-synthesis" | "font-synthesis-weight" | "font-synthesis-style")
+    matches!(name, "font-width" | "font-stretch" | "font-synthesis" | "font-synthesis-weight" | "font-synthesis-style"
+        | "font-synthesis-small-caps" | "font-synthesis-position")
+}
+
+/// Whether a value in lower case is one of the property's own.
+pub(super) fn valid(name: &str, value: &str) -> bool {
+    match name {
+        "font-width" | "font-stretch" => width(value).is_some(),
+        "font-synthesis" => synthesis_words(value).is_some(),
+        "font-synthesis-style" => synthesis_style(value).is_some(),
+        _ => matches!(value, "auto" | "none"),
+    }
+}
+
+impl FontChoice {
+    /// The computed value of one of the properties, and of `font-style`.
+    pub(super) fn text(&self, italic: bool, name: &str) -> Option<String> {
+        // Tenths, without a zero at the end.
+        let tenths = |value: i32| if value % 10 == 0 { (value / 10).to_string() } else { format!("{:.1}", f64::from(value) / 10.0) };
+        let word = |allowed| if allowed { "auto" } else { "none" }.to_owned();
+        Some(match name {
+            "font-style" => match (italic, self.angle) {
+                (false, _) => "normal".into(),
+                (true, None) => "italic".into(),
+                (true, Some(USUAL_ANGLE)) => "oblique".into(),
+                (true, Some(angle)) => format!("oblique {}deg", tenths(angle.into())),
+            },
+            "font-width" => format!("{}%", tenths(self.width.into())),
+            "font-synthesis-weight" => word(self.synthesis.weight),
+            "font-synthesis-style" => match self.synthesis.style {
+                SlantSynthesis::Auto => "auto",
+                SlantSynthesis::None => "none",
+                SlantSynthesis::ObliqueOnly => "oblique-only",
+            }.into(),
+            "font-synthesis-small-caps" => word(self.small_caps),
+            "font-synthesis-position" => word(self.position),
+            // The shorthand has no word for "oblique-only".
+            "font-synthesis" => match self.synthesis.style {
+                SlantSynthesis::ObliqueOnly => String::new(),
+                style => synthesis_text([self.synthesis.weight, style == SlantSynthesis::Auto, self.small_caps, self.position]),
+            },
+            _ => return None,
+        })
+    }
 }
 
 /// Author declarations in ascending priority. The `font` shorthand sets the
@@ -145,18 +209,29 @@ pub(super) fn cascade<'a>(style: &mut Style, parent: &Style, declarations: impl 
         // A substituted value that is not valid is the inherited one.
         let from = from.or_else(|| {
             let valid = match declaration.name.as_str() {
-                "font-width" | "font-stretch" => width(&value).is_some(),
-                "font-synthesis" => synthesis(&value).is_some(),
-                "font-synthesis-weight" => matches!(value.as_str(), "auto" | "none"),
-                "font-synthesis-style" => synthesis_style(&value).is_some(),
-                _ => font_shorthand(&value, 400).is_some(),
+                "font" => font_shorthand(&value, 400).is_some(),
+                name => valid(name, &value),
             };
             (!valid && custom_properties::has_var(&declaration.value)).then_some(parent.font_choice)
         });
         let choice = &mut style.font_choice;
         match declaration.name.as_str() {
             "font-width" | "font-stretch" => if let Some(width) = from.map(|from| from.width).or_else(|| width(&value)) { choice.width = width; },
-            "font-synthesis" => if let Some(value) = from.map(|from| from.synthesis).or_else(|| synthesis(&value)) { choice.synthesis = value; },
+            "font-synthesis" => {
+                let words = synthesis_words(&value).zip(synthesis(&value)).map(|(words, synthesis)| (synthesis, words[2], words[3]));
+                if let Some(set) = from.map(|from| (from.synthesis, from.small_caps, from.position)).or(words) {
+                    (choice.synthesis, choice.small_caps, choice.position) = set;
+                }
+            }
+            "font-synthesis-small-caps" | "font-synthesis-position" => {
+                let small = declaration.name == "font-synthesis-small-caps";
+                let allowed = match (from, value.as_str()) {
+                    (Some(from), _) => if small { from.small_caps } else { from.position },
+                    (_, "auto" | "none") => value == "auto",
+                    _ => continue,
+                };
+                if small { choice.small_caps = allowed; } else { choice.position = allowed; }
+            }
             "font-synthesis-weight" => match (from, value.as_str()) {
                 (Some(from), _) => choice.synthesis.weight = from.synthesis.weight,
                 (_, "auto" | "none") => choice.synthesis.weight = value == "auto",

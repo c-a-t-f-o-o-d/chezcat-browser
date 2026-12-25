@@ -19,6 +19,17 @@ impl DirectionScope {
             _ => return None,
         })
     }
+
+    pub(super) fn text(self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::Embed => "embed",
+            Self::Isolate => "isolate",
+            Self::Override => "bidi-override",
+            Self::IsolateOverride => "isolate-override",
+            Self::Plaintext => "plaintext",
+        }
+    }
 }
 
 fn dir(doc: &Document, node: usize) -> Option<&'static str> {
