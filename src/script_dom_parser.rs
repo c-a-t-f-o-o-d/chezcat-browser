@@ -1,12 +1,23 @@
-//! Bounded inert HTML DOMParser output, separate from the active document tree.
+//! Documents that DOMParser makes, separate from the active document tree.
 //! https://html.spec.whatwg.org/multipage/dynamic-markup-insertion.html#dom-parsing-and-serialization
 use super::*;
 #[cfg(test)]
 #[path="script_domparser_template_publication_tests.rs"]
 mod template_publication_tests;
+#[cfg(test)]
+#[path = "script_dom_parser_xml_tests.rs"]
+mod xml_tests;
 
 pub(in crate::scripting) const CONSTRUCTOR: &str = "DOMParser";
 pub(in crate::scripting) const PARSE: &str = "\0DOMParser.parseFromString";
+
+/// The content type of a document that the XML parser makes.
+pub(in crate::scripting) fn xml_type(mime: &str) -> Option<&'static str> {
+    ["text/xml", "application/xml", "application/xhtml+xml", "image/svg+xml"].into_iter().find(|&known| known == mime)
+}
+
+/// The document element, the head and the body.
+type Roots = (Option<usize>, Option<usize>, Option<usize>);
 
 fn element_named(nodes: &[Node], index: usize, names: &[&str]) -> bool {
     let node = &nodes[index];
@@ -14,14 +25,14 @@ fn element_named(nodes: &[Node], index: usize, names: &[&str]) -> bool {
         && matches!(&node.kind, NodeKind::Element { tag, .. } if names.contains(&tag.as_str()))
 }
 
-fn document_elements(nodes: &[Node]) -> Result<(usize, usize, usize), String> {
+fn document_elements(nodes: &[Node]) -> Result<Roots, String> {
     let child = |parent: usize, names: &[&str]| {
         nodes[parent].children.iter().copied().find(|&n| element_named(nodes,n,names))
     };
     let html=child(0,&["html"]).ok_or("Missing parsed HTML document element.")?;
     let head=child(html,&["head"]).ok_or("Missing parsed HTML head.")?;
     let body=child(html,&["body","frameset"]).ok_or("Missing parsed HTML body or frameset.")?;
-    Ok((html,head,body))
+    Ok((Some(html),Some(head),Some(body)))
 }
 
 fn parsed_template(node: &Node) -> bool {
@@ -47,9 +58,6 @@ impl Bridge<'_> {
         &mut self,
         args: &[Value],
     ) -> Result<Value, String> {
-        let Some(Value::String(markup)) = args.first() else {
-            return Err("DOMParser requires converted HTML source.".into());
-        };
         let url = if self.state.location.is_some() {
             let Value::String(url) = self.location_property("href")? else {
                 unreachable!()
@@ -58,7 +66,44 @@ impl Bridge<'_> {
         } else {
             "about:blank".into()
         };
-        self.parse_detached_html(markup, url, crate::text_codec::Encoding::UTF8)
+        let xml = match args.get(1) { Some(Value::String(mime)) => xml_type(mime), _ => None };
+        match (args.first(), xml) {
+            (Some(Value::String(markup)), None) => self.parse_detached_html(markup, url, crate::text_codec::Encoding::UTF8),
+            (Some(Value::String(markup)), Some(mime)) => self.parse_detached_xml(markup, mime, url),
+            (Some(Value::StringUnits(units)), Some(mime)) => {
+                // XML allows a lone surrogate as little as this character.
+                self.state.copies(units.len().checked_mul(3).ok_or("XML source size overflow.")?)?;
+                let markup = std::char::decode_utf16(units.iter().copied()).map(|ch| ch.unwrap_or('\u{FFFF}')).collect::<String>();
+                self.parse_detached_xml(&markup, mime, url)
+            }
+            _ => Err("Parsing HTML requires text without unpaired UTF-16 surrogates.".into()),
+        }
+    }
+
+    /// Nothing that the document names is loaded, and no script in it runs.
+    fn parse_detached_xml(&mut self, markup: &str, mime: &'static str, url: String) -> Result<Value, String> {
+        use crate::html::xml;
+        if markup.len() > self.state.limits.host.string_bytes {
+            return Err("XML source exceeds the inert document string limit.".into());
+        }
+        let available = self.inert_remaining_entries();
+        let state = &mut *self.state;
+        let parsed = xml::parse(markup, available.saturating_sub(1), &mut |units| { state.work(units)?; state.copies(units) });
+        let mut parsed = match parsed {
+            Ok(document) => document,
+            Err(xml::Failure::Malformed(problem)) => xml::error_document(&problem)?,
+            Err(xml::Failure::Stopped(message)) => return Err(message),
+        };
+        parsed.content_type = mime.into();
+        let child = |element: bool| parsed.nodes[0].children.iter().copied().find(|&node| match parsed.nodes[node].kind {
+            NodeKind::Element { .. } => element,
+            NodeKind::DocumentType(_) => !element,
+            _ => false,
+        });
+        let (root, doctype) = (child(true), child(false));
+        let count = parsed_document_entries(&parsed.nodes)?;
+        if count > available { return Err("Inert DOM identity limit reached.".into()); }
+        self.publish_parsed_document(parsed, url, (root, None, None), doctype, count)
     }
 
     pub(in crate::scripting) fn parse_detached_html(
@@ -86,16 +131,16 @@ impl Bridge<'_> {
                 Ok(())
             })?;
         parsed.encoding = encoding;
-        let (html, head, body) = document_elements(&parsed.nodes)?;
+        let roots = document_elements(&parsed.nodes)?;
         let count = parsed_document_entries(&parsed.nodes)?;
         if count > available {
             return Err("Inert DOM identity limit reached.".into());
         }
-        self.publish_parsed_document(parsed, url, (html, head, body), doctype_position, count)
+        self.publish_parsed_document(parsed, url, roots, doctype_position, count)
     }
 
     fn publish_parsed_document(
-        &mut self, mut parsed: Document, url: String, roots: (usize, usize, usize),
+        &mut self, mut parsed: Document, url: String, roots: Roots,
         doctype_position: Option<usize>, count: usize,
     ) -> Result<Value, String> {
         if count != parsed_document_entries(&parsed.nodes)? || count > self.inert_remaining_entries() {
@@ -166,10 +211,11 @@ impl Bridge<'_> {
             .ok_or("Parsed document payload overflow.")?;
         entries.push(Entry::Node(InertNode {
             kind: Kind::Document(DocumentNodes {
-                xml_interface:false, kind:parsed.kind, mode:parsed.mode, content_type:std::borrow::Cow::Borrowed("text/html"), encoding:parsed.encoding,
+                xml_interface:parsed.kind==crate::html::DocumentKind::Xml, kind:parsed.kind, mode:parsed.mode,
+                content_type:std::borrow::Cow::Borrowed(xml_type(&parsed.content_type).unwrap_or("text/html")), encoding:parsed.encoding,
                 origin:WINDOW, allow_declarative_shadow_roots:false,
                 implementation, doctype:doctype_position.map(handle), url, base_url_override:None,
-                html:Some(handle(html)), head:Some(handle(head)), body:Some(handle(body)),
+                html:html.map(handle), head:head.map(handle), body:body.map(handle),
                 title:std::mem::take(&mut parsed.title),
             }), owner:document, parent:None, children:document_children,
         }));
@@ -232,7 +278,7 @@ impl Bridge<'_> {
 mod tests {
     use super::*;
     fn identity_fixture()->(Document,Forms,Page){let mut doc=crate::html::parse("<!doctype html><html><body></body></html>");doc.scripting_enabled=true;let mut forms=Forms::new(&doc);let mut page=Page::new();assert_eq!(page.start(&mut doc,&mut forms,&[]).errors,0);(doc,forms,page)}
-    fn identity_source()->(Document,Option<usize>,(usize,usize,usize)){
+    fn identity_source()->(Document,Option<usize>,Roots){
         let(mut parsed,dtype)=crate::html::parse_inert_html("<!doctype html><html><head><title>owned</title></head><body><a href=\"#target\">data</a><!--marker--></body></html>",100,&||Ok(())).unwrap();let roots=document_elements(&parsed.nodes).unwrap();for node in &mut parsed.nodes{if let NodeKind::Element{tag,href,..}=&mut node.kind{if tag=="a"{tag.reserve(128);href.as_mut().unwrap().reserve(256);}}}(parsed,dtype,roots)
     }
     #[test]

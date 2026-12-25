@@ -17,7 +17,7 @@ pub(crate) use live::LiveParser;
 mod modes;
 #[path = "html_tree_nodes.rs"]
 mod nodes;
-pub(super) use nodes::text_fragment;
+pub(super) use nodes::{empty_document, text_fragment};
 use nodes::{Place, Tree};
 
 /// A form element that contains the fragment context but not the new nodes.
