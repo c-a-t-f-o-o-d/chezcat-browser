@@ -248,17 +248,17 @@ fn browser_template_links_empty_replacement_refunds_only_root_backing_and_keeps_
     page.state.retained_limit = before - released - 1;
     let mut bridge = Bridge { doc: &mut doc, forms: &mut forms, state: &mut page.state };
     let parsed = || crate::html::parse_fragment("", "template", true).unwrap();
-    assert!(bridge.replace_template_children(fragment, parsed()).is_err());
+    assert!(bridge.replace_inert_children(fragment, parsed()).is_err());
     assert_eq!(bridge.inert_children(fragment).unwrap(), children);
     assert_eq!(bridge.state.retained, before);
     bridge.state.retained_limit += 1;
-    bridge.replace_template_children(fragment, parsed()).unwrap();
+    bridge.replace_inert_children(fragment, parsed()).unwrap();
     assert_eq!(bridge.state.retained, before - released);
     for handle in children {
         assert_eq!(bridge.state.inert_documents.node(handle).unwrap().parent, None);
         assert!(matches!(bridge.inert_import_source(handle), Some(ImportSource::Parsed { node: Node { kind: NodeKind::Element { tag, .. }, .. }, .. }) if tag == "b"));
     }
-    for _ in 0..100 { bridge.replace_template_children(fragment, parsed()).unwrap(); }
+    for _ in 0..100 { bridge.replace_inert_children(fragment, parsed()).unwrap(); }
     assert_eq!(bridge.state.retained, before - released);
     assert_eq!((bridge.state.inert_documents.entries.len(), bridge.state.inert_documents.generated.len()), counts);
 }
@@ -277,11 +277,11 @@ fn browser_template_links_released_backing_funds_joint_exact_entry_and_source_gr
     page.state.retained_limit = before - released + bundle - 1;
     let mut bridge = Bridge { doc: &mut doc, forms: &mut forms, state: &mut page.state };
     let parsed = || crate::html::parse_fragment("<i></i>", "template", true).unwrap();
-    assert!(bridge.replace_template_children(fragment, parsed()).is_err());
+    assert!(bridge.replace_inert_children(fragment, parsed()).is_err());
     assert_eq!(bridge.inert_children(fragment).unwrap(), children);
     assert_eq!(bridge.state.retained, before);
     bridge.state.retained_limit += 1;
-    bridge.replace_template_children(fragment, parsed()).unwrap();
+    bridge.replace_inert_children(fragment, parsed()).unwrap();
     assert_eq!(bridge.state.retained, before - released + bundle);
     let fresh = bridge.inert_children(fragment).unwrap();
     assert_eq!(fresh.len(), 1);
@@ -299,7 +299,7 @@ fn browser_template_links_detach_work_and_copy_refusals_leave_both_old_owners_un
     for copy in [false, true] {
         bridge.state.host_work = if copy { bridge.state.limits.host_work } else { children.len() - 1 };
         bridge.state.copy_work = if copy { 0 } else { bridge.state.limits.copy_bytes };
-        assert!(bridge.replace_template_children(fragment, parsed()).is_err());
+        assert!(bridge.replace_inert_children(fragment, parsed()).is_err());
         assert_eq!(bridge.inert_children(fragment).unwrap(), children);
         for &child in &children { assert_eq!(bridge.state.inert_documents.node(child).unwrap().parent, Some(fragment)); }
         assert_eq!(bridge.state.retained, retained);
@@ -307,6 +307,6 @@ fn browser_template_links_detach_work_and_copy_refusals_leave_both_old_owners_un
     }
     bridge.state.host_work = bridge.state.limits.host_work;
     bridge.state.copy_work = bridge.state.limits.copy_bytes;
-    bridge.replace_template_children(fragment, parsed()).unwrap();
+    bridge.replace_inert_children(fragment, parsed()).unwrap();
     assert_eq!(bridge.inert_children(fragment).unwrap().len(), 1);
 }

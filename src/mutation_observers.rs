@@ -559,7 +559,8 @@ impl Runtime {
             if let Some(target)=host.mutation_content_target(handle,name).map_err(Fault::new)?{
                 if self.node_iterators.has_states()||self.has_subtree_sources(target,host)?||!self.matching_observers(target,true,None,host)?.is_empty(){
                     if let Some(generation)=host.mutation_tree_generation(){
-                        let changes=host.mutation_content_changes(handle,name,value).map_err(Fault::new)?;
+                        let changes=host.mutation_content_changes(handle,name,value);
+                        let changes=self.native_result(changes,host)?;
                         return self.prepare_child_list_changes(target,generation,changes,true,Vec::new(),host).map(|pending|(pending,true));
                     }
                 }

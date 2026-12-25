@@ -44,6 +44,8 @@ mod clone_publication;
 pub(super) mod parser;
 #[path = "script_xml_markup.rs"]
 pub(super) mod xml_markup;
+#[path = "script_xml_fragments.rs"]
+mod xml_fragments;
 
 pub(super) const MAIN_IMPLEMENTATION: u32 = 0x8600_0000;
 const FIRST_ENTRY: u32 = MAIN_IMPLEMENTATION + 1;
@@ -1112,9 +1114,9 @@ impl Bridge<'_> {
         Ok(())
     }
 
-    pub(super) fn set_template_html(&mut self, object: u32, markup: &str) -> Result<(), String> {
-        if self.inert_document_kind_for_node(object).unwrap_or(self.doc.kind)==crate::html::DocumentKind::Xml{return Err("XML template fragment parsing requires the XML backend; no HTML substitute is used.".into());}
-        let (document, _) = self.template_source(object).ok_or("Invalid HTML template receiver.")?;
+    pub(super) fn parse_template_markup(&mut self, object: u32, source: crate::dom_string::DomStringRef<'_>) -> Result<Document, String> {
+        if self.xml_markup(object) { return self.parse_xml_fragment(Some(object), source); }
+        let crate::dom_string::DomStringRef::Scalar(markup) = source else { return Err("Exact UTF-16 template markup replacement is not implemented.".into()) };
         if markup.len() > self.state.limits.host.string_bytes {
             return Err("HTML fragment source exceeds the host string limit.".into());
         }
@@ -1123,6 +1125,17 @@ impl Bridge<'_> {
         let scripting = self.template_parser_scripting(object)?;
         let parsed = crate::html::parse_fragment(markup, "template", scripting)?;
         self.validate_inner_html_text(&parsed)?;
+        Ok(parsed)
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_template_html(&mut self, object: u32, markup: &str) -> Result<(), String> {
+        self.set_template_markup(object, crate::dom_string::DomStringRef::Scalar(markup))
+    }
+
+    pub(super) fn set_template_markup(&mut self, object: u32, source: crate::dom_string::DomStringRef<'_>) -> Result<(), String> {
+        let (document, _) = self.template_source(object).ok_or("Invalid HTML template receiver.")?;
+        let parsed = self.parse_template_markup(object, source)?;
 
         self.state.work(self.state.inert_documents.template_contents.lookup_work()
             + self.state.inert_documents.template_documents.lookup_work())?;
@@ -1146,7 +1159,7 @@ impl Bridge<'_> {
         let starting_backing = self.state.inert_documents.backing_bytes();
         let starting_bytes = self.state.retained;
         let Value::Host(fragment) = self.template_content(object)? else { unreachable!() };
-        let result = self.replace_template_children(fragment, parsed);
+        let result = self.replace_inert_children(fragment, parsed);
         if result.is_err() && !had_fragment {
             let arena = &mut self.state.inert_documents;
             arena.entries.truncate(starting_entries);
@@ -1159,10 +1172,10 @@ impl Bridge<'_> {
         result
     }
 
-    fn replace_template_children(&mut self, fragment: u32, parsed: Document) -> Result<(), String> {
+    /// Replaces the children of an element or a fragment outside of the page.
+    fn replace_inert_children(&mut self, fragment: u32, parsed: Document) -> Result<(), String> {
         let arena = &self.state.inert_documents;
         let owner = arena.node(fragment).ok_or("Template fragment is unavailable.")?.owner;
-        let fragment_index = (fragment - FIRST_ENTRY) as usize;
         let root = arena.node(fragment).ok_or("Template fragment is unavailable.")?;
         let released = root.children.capacity().checked_mul(size_of::<u32>())
             .ok_or("Template child-link storage overflow.")?;
@@ -1262,7 +1275,7 @@ impl Bridge<'_> {
         let old_count=self.inert_children(fragment).unwrap().len();self.state.ranges_remove_inert(fragment,0,old_count);
         self.state.ranges_insert_handle(fragment,0,root_children.len());
         let arena = &mut self.state.inert_documents;
-        let Entry::Node(root) = &mut arena.entries[fragment_index] else { unreachable!() };
+        let root = arena.node_mut(fragment).expect("the parent is checked above");
         let old = std::mem::replace(&mut root.children, root_children);
         for child in old {
             arena.node_mut(child).expect("published inert child").parent = None;

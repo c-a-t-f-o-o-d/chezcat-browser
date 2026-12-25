@@ -287,7 +287,7 @@ pub(crate) fn parse_page(input: &str, broken: Option<(usize, String)>, scripting
             .ok_or("XML document work limit reached.")?;
         check()
     };
-    let (mut document, problem) = match read(input, broken, MAX_LOADED_DOCUMENT_NODES, scripting, &mut charge) {
+    let (mut document, problem) = match read(input, None, broken, MAX_LOADED_DOCUMENT_NODES, scripting, &mut charge) {
         Ok(document) => (document, None),
         Err(Failure::Malformed(problem)) => (error_document(&problem)?, Some(problem)),
         Err(Failure::Stopped(message)) => return Err(message),
@@ -306,14 +306,28 @@ pub(crate) fn parse_page(input: &str, broken: Option<(usize, String)>, scripting
 /// Parse a complete document. `limit` is the largest number of nodes with the
 /// document itself, and `charge` counts work and copied bytes.
 pub(crate) fn parse(input: &str, limit: usize, charge: &mut dyn FnMut(usize) -> Result<(), String>) -> Outcome<Document> {
-    read(input, None, limit, false, charge)
+    read(input, None, None, limit, false, charge)
 }
 
-fn read(input: &str, broken: Option<(usize, String)>, limit: usize, scripts: bool, charge: &mut dyn FnMut(usize) -> Result<(), String>) -> Outcome<Document> {
+/// The element that a fragment is the content of.
+pub(crate) struct Context {
+    pub(crate) name: String,
+    /// The namespaces of the prefixes in scope, and of names without a prefix.
+    pub(crate) bindings: Vec<(Option<String>, String)>,
+}
+
+/// Parse the content of an element. The root record holds the nodes in place
+/// of the context. No declarations of a document apply.
+/// https://html.spec.whatwg.org/multipage/xhtml.html#parsing-xhtml-fragments
+pub(crate) fn parse_fragment(input: &str, context: &Context, limit: usize, charge: &mut dyn FnMut(usize) -> Result<(), String>) -> Outcome<Document> {
+    read(input, Some(context), None, limit, false, charge)
+}
+
+fn read(input: &str, context: Option<&Context>, broken: Option<(usize, String)>, limit: usize, scripts: bool, charge: &mut dyn FnMut(usize) -> Result<(), String>) -> Outcome<Document> {
     let (valid, reason) = broken.map_or((input.len(), None), |(length, reason)| (length, Some(reason)));
     let input = &input[..valid];
     // This mark belongs to the encoding, not to the document.
-    let input = input.strip_prefix('\u{FEFF}').unwrap_or(input);
+    let input = input.strip_prefix('\u{FEFF}').filter(|_| context.is_none()).unwrap_or(input);
     let end = input.char_indices().find(|&(_, ch)| !legal(ch)).map(|(at, _)| at);
     let reason = if end.is_some() { Some("The input contains a character that is not allowed.".to_owned()) } else { reason };
     let input = &input[..end.unwrap_or(input.len())];
@@ -321,7 +335,7 @@ fn read(input: &str, broken: Option<(usize, String)>, limit: usize, scripts: boo
     let text: Rc<str> = if input.contains('\r') { input.replace("\r\n", "\n").replace('\r', "\n").into() } else { input.into() };
     let mut parser = Parser::new(text, limit, charge)?;
     parser.scripts = scripts;
-    let failure = match parser.run() {
+    let failure = match context.map_or(Ok(()), |context| parser.enter(context)).and_then(|()| parser.run()) {
         Ok(()) if reason.is_none() => return Ok(parser.document),
         Ok(()) => malformed(ENDED),
         Err(failure) => failure,
@@ -363,8 +377,25 @@ impl<'a> Parser<'a> {
 
     fn scanner(&mut self) -> &mut Scanner { &mut self.inputs.last_mut().expect("The document stays in the list.").scanner }
 
+    /// Continue inside of the context of a fragment, as after its start tag.
+    fn enter(&mut self, context: &Context) -> Outcome<()> {
+        let mut scanner = Scanner::new(context.name.as_str().into());
+        scanner.name()?;
+        if scanner.next().is_some() { return bad(format!("\"{}\" is not a name.", context.name)); }
+        if split(&context.name)?.0 == Some("xmlns") { return bad("An element must not have the prefix \"xmlns\"."); }
+        for (prefix, uri) in &context.bindings {
+            (self.charge)(uri.len() + 1)?;
+            let named = prefix.as_deref().is_none_or(|prefix| prefix.starts_with(name_start) && prefix.chars().all(|ch| ch != ':' && name_part(ch)));
+            if !named || !uri.chars().all(legal) { return bad("The context declares a prefix or a namespace that is not allowed."); }
+            self.bind(prefix.as_deref(), uri)?;
+        }
+        self.root = true;
+        self.inputs[0].open = 1;
+        push(&mut self.open, Open { node: 0, name: copy(&context.name)?, bindings: 0 })
+    }
+
     fn run(&mut self) -> Outcome<()> {
-        self.declaration()?;
+        if self.open.is_empty() { self.declaration()?; }
         loop {
             (self.charge)(1)?;
             let (level, open) = (self.inputs.len(), self.open.len());
@@ -374,8 +405,8 @@ impl<'a> Parser<'a> {
                     if open != input.open { return bad("An element must end in the entity that it begins in."); }
                     self.inputs.pop();
                 }
-                None if open > 0 || !self.root => return bad(ENDED),
-                None => return Ok(()),
+                None if open != input.open || !self.root => return bad(ENDED),
+                None => return self.flush(),
                 Some(b'<') => self.markup()?,
                 Some(b'&') => self.reference()?,
                 Some(_) => self.characters()?,
@@ -548,7 +579,10 @@ impl<'a> Parser<'a> {
     fn end_tag(&mut self) -> Outcome<()> {
         let input = self.inputs.last_mut().expect("The document stays in the list.");
         let Some(open) = self.open.last() else { return bad("An end tag has no start tag.") };
-        if self.open.len() == input.open { return bad("An element must end in the entity that it begins in."); }
+        if self.open.len() == input.open {
+            return bad(if self.inputs.len() > 1 { "An element must end in the entity that it begins in." } else { "An end tag has no start tag." });
+        }
+        let input = self.inputs.last_mut().expect("The document stays in the list.");
         let name = input.scanner.name()?;
         if name != open.name { return bad(format!("The end tag \"{name}\" does not match the start tag \"{}\".", open.name)); }
         input.scanner.space();
@@ -596,14 +630,7 @@ impl<'a> Parser<'a> {
                 (Some("xmlns"), local) => Some(local),
                 _ => continue,
             };
-            let reserved = match (prefix, uri.as_str()) {
-                (Some("xmlns"), _) | (_, XMLNS) => true,
-                (prefix, uri) => (prefix == Some("xml")) != (uri == XML),
-            };
-            if reserved { return bad(format!("The declaration \"{attribute}\" uses a reserved prefix or namespace.")); }
-            if prefix.is_some() && uri.is_empty() { return bad(format!("The declaration \"{attribute}\" names no namespace.")); }
-            let binding = Binding { prefix: prefix.map(copy).transpose()?, uri: copy(uri)? };
-            push(&mut self.bindings, binding)?;
+            self.bind(prefix, uri)?;
         }
         if prefix == Some("xmlns") { return bad("An element must not have the prefix \"xmlns\"."); }
         let namespace = self.namespace(prefix)?;
@@ -637,6 +664,21 @@ impl<'a> Parser<'a> {
         let node = self.element(&name, namespace.as_deref(), attrs)?;
         self.root = true;
         if empty { self.bindings.truncate(bindings); self.finish(node) } else { push(&mut self.open, Open { node, name, bindings }) }
+    }
+
+    /// Bind a prefix, or names without one, to a namespace.
+    fn bind(&mut self, prefix: Option<&str>, uri: &str) -> Outcome<()> {
+        let reserved = match (prefix, uri) {
+            (Some("xmlns"), _) | (_, XMLNS) => true,
+            (prefix, uri) => (prefix == Some("xml")) != (uri == XML),
+        };
+        if reserved || prefix.is_some() && uri.is_empty() {
+            let (colon, prefix) = (if prefix.is_some() { ":" } else { "" }, prefix.unwrap_or_default());
+            let reason = if reserved { "uses a reserved prefix or namespace" } else { "names no namespace" };
+            return bad(format!("The declaration \"xmlns{colon}{prefix}\" {reason}."));
+        }
+        let binding = Binding { prefix: prefix.map(copy).transpose()?, uri: copy(uri)? };
+        push(&mut self.bindings, binding)
     }
 
     /// The namespace of a prefix, or the default one without a prefix.

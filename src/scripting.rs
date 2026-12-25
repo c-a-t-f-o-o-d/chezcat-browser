@@ -4659,7 +4659,7 @@ impl Bridge<'_> {
         self.placeholder_member(object,property) || self.described_property(object,property).is_some()
             || parent_children::member(property) && self.parent_node_receiver(object)
             || property == "style" && self.html_element_expando_receiver(object)
-            || property == "innerHTML" && (self.attr_element_receiver(object) || self.template_receiver(object))
+            || property == "innerHTML" && self.markup_receiver(object)
             || property == "textContent" && self.text_content_receiver(object)
             || NODE_TRAVERSAL_GETTERS.iter().any(|&(name, _)| property == name)
                 && self.node_traversal_receiver(object)
@@ -5640,7 +5640,7 @@ impl Host for Bridge<'_> {
         if self.aria_reflection_attribute(object,property){return true;}
         if self.placeholder_member(object,property){return true;}
         script_scroll_offsets::axis(property).is_some() && self.element_selector_receiver(object)
-            || property == "innerHTML" && (self.attr_element_receiver(object) || self.template_receiver(object))
+            || property == "innerHTML" && self.markup_receiver(object)
             || property == "textContent" && self.text_content_receiver(object)
             || property == "content" && self.template_receiver(object)
             || self.content_editable_attribute(object, property)
@@ -5946,7 +5946,7 @@ impl Host for Bridge<'_> {
 
         if self.iframe_attribute_member(object, property) { return true; }
         if self.textarea_value_member(object,property) {return true;}
-        if property == "innerHTML" && self.template_receiver(object) { return true; }
+        if property == "innerHTML" && self.markup_receiver(object) { return true; }
         if object == DOCUMENT && property == "textContent" {return true;}
         if self.content_editable_attribute(object,property) {return true;}
         if property == "value" && self.input_accessor_member(object, property) {return true;}
@@ -6102,7 +6102,7 @@ impl Host for Bridge<'_> {
             return crate::javascript::file_reader_interface::handler_setter(method);
         }
 
-        if method == ELEMENT_INNER_HTML_SET && (self.attr_element_receiver(object) || self.template_receiver(object)) {
+        if method == ELEMENT_INNER_HTML_SET && self.markup_receiver(object) {
             return Some("innerHTML");
         }
         if method=="\0HTMLElement.set.innerText" && self.html_inner_text_receiver(object) {return Some("innerText");}
@@ -6197,7 +6197,7 @@ impl Host for Bridge<'_> {
         // Preserve DOMString units through conversion; the actual setter keeps
         // context, owner and native lifecycle admission after author code.
         if object == HISTORY && property == "scrollRestoration" { return true; }
-        if property=="innerHTML"&&self.attr_element_receiver(object){return true;}
+        if property=="innerHTML"&&self.markup_receiver(object){return true;}
         if property=="innerText"&&self.html_inner_text_receiver(object){return true;}
         if (DATASET_BASE..EVENT_BASE).contains(&object){return true;}
         if self.html_label_for_member(object,property){return true;}
@@ -6875,12 +6875,11 @@ impl Host for Bridge<'_> {
         if self.font_color_member(object,property){return true;}
         if property=="style"&&self.html_element_receiver(object){return true;}
         if self.textarea_value_member(object,property) {return true;}
-        property == "innerHTML" && self.template_receiver(object)
+        property == "innerHTML" && self.markup_receiver(object)
             || property == "value" && self.input_accessor_member(object, property)
             || (STYLE_BASE..DATASET_BASE).contains(&object) && (property == "cssText" || supported_css_name(property).is_some())
             || property == "value" && self.hidden_input_property(object,property)
             || property == "value" && self.text_input_default_property(object,property)
-            || property == "innerHTML" && (self.attr_element_receiver(object) || self.template_receiver(object))
             || property == "border" && node_index(object).is_some_and(|node|
             self.html_border_property(node) && matches!(tag(self.doc, node), "img" | "object"))
     }
@@ -7930,7 +7929,7 @@ impl Host for Bridge<'_> {
         if self.inert_factory(object, method).is_some() { return self.inert_document(receiver) || method=="createDocumentFragment" && receiver==DOCUMENT; }
         if script_content_editable::accessor(method) && self.event_target_interface(object) {return self.content_editable_receiver(receiver);}
         if matches!(method, ELEMENT_INNER_HTML_GET | ELEMENT_INNER_HTML_SET) {
-            return self.event_target_interface(object) && (method == ELEMENT_INNER_HTML_GET && self.markup_receiver(receiver) || self.attr_element_receiver(receiver) || self.template_receiver(receiver));
+            return self.event_target_interface(object) && self.markup_receiver(receiver);
         }
         if matches!(method,"\0HTMLElement.get.innerText"|"\0HTMLElement.set.innerText") {
             return self.event_target_interface(object) && self.html_inner_text_receiver(receiver);
@@ -10117,9 +10116,9 @@ impl Host for Bridge<'_> {
         if self.xhr_index(object).is_some(){return self.xhr_set(object,property,value).unwrap();}
         if self.placeholder_member(object,property){return self.placeholder_set(object,&value);}
 
-        if property == "innerHTML" && self.template_receiver(object) {
-            let source = if matches!(value, Value::Null) { String::new() } else { self.text(&value)? };
-            return self.set_template_html(object, &source);
+        if property == "innerHTML" && (self.template_receiver(object) || self.inert_node_type(object) == Some(1)) {
+            let source = if matches!(value, Value::Null) { DomString::new() } else { self.dom_text(&value)? };
+            return if self.template_receiver(object) { self.set_template_markup(object, source.view()) } else { self.set_inert_html(object, source.view()) };
         }
         if self.inert_interface(object).is_some() {
             if property=="name"&&self.html_slot_receiver(object){return self.set_inert_attribute(object,&[Value::String("name".into()),value]).map(|_|());}

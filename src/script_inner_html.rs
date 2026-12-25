@@ -39,6 +39,16 @@ impl Bridge<'_> {
         }
     }
 
+    /// What a script sets as the content of an element of the page in XML.
+    pub(super) fn parse_page_xml(&mut self, node: usize, source: crate::dom_string::DomStringRef<'_>) -> Result<Document, String> {
+        let parsed = self.parse_xml_fragment(Some(node_handle(node)), source)?;
+        if self.owned_native_textarea(node) || self.title_receiver(node_handle(node)) {
+            let available = self.state.retained_limit.saturating_sub(self.state.retained);
+            self.validate_native_rcdata_output(&parsed, available, tag(self.doc, node))?;
+        }
+        Ok(parsed)
+    }
+
     // https://html.spec.whatwg.org/multipage/dynamic-markup-insertion.html#dom-element-outerhtml
     pub(super) fn serialize_html(&mut self, node: usize, include_element: bool) -> Result<Value, String> {
         let mut markup = Markup::new();
@@ -232,14 +242,15 @@ impl Bridge<'_> {
             return Err("innerHTML replacement requires an HTML, SVG or MathML element.".into());
         }
         if matches!(tag(self.doc, node), "script" | "style") { return Err("innerHTML replacement of script/style resource contexts is not implemented.".into()); }
+        let mut xml=if self.doc.kind==crate::html::DocumentKind::Xml{Some(self.parse_page_xml(node,source)?)}else{None};
         if self.owned_native_textarea(node)||self.title_receiver(node_handle(node)){
-            let parsed=match source{
+            let parsed=if let Some(parsed)=xml.take(){parsed}else{match source{
                 crate::dom_string::DomStringRef::Scalar(source)=>self.parse_native_rcdata_inner_html(node,source)?,
                 crate::dom_string::DomStringRef::Raw(units)=>{
                     if self.owned_native_textarea(node){return Err("Native textarea defaults cannot represent unpaired UTF-16 units.".into());}
                     self.parse_title_inner_html_units(node,units)?
                 },
-            };
+            }};
             let text=if parsed.nodes.len()==1{DomString::new()}else{
                 let NodeKind::Text(text)=parsed.nodes.into_iter().next_back().unwrap().kind else{unreachable!("RCDATA Text checked above")};text
             };
@@ -251,7 +262,7 @@ impl Bridge<'_> {
         } else {
             self.mutation_ancestors(node)?;
         }
-        let staged=match source{
+        let staged=if let Some(staged)=xml{staged}else{match source{
             crate::dom_string::DomStringRef::Scalar(source)=>{
                 self.state.work(source.len())?;
                 self.state.copies(source.len().saturating_mul(2))?;
@@ -263,7 +274,7 @@ impl Bridge<'_> {
             crate::dom_string::DomStringRef::Raw(units)=>{
                 self.parse_inner_html_units(node,units)?
             },
-        };
+        }};
         self.validate_inner_html_text(&staged)?;
         let count = staged.nodes.len() - 1;
         self.check_node_limit(count)?;

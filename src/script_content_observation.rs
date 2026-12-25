@@ -37,8 +37,8 @@ impl Bridge<'_> {
             return self.existing_template_content(object);
         }
         if self.inert_node_type(object).is_some() {
-            return Ok((property == "textContent"
-                && self.inert_text_replacement_receiver(object))
+            return Ok((property == "textContent" && self.inert_text_replacement_receiver(object)
+                || property == "innerHTML" && self.inert_node_type(object) == Some(1))
             .then_some(object));
         }
         self.state.rebuild(self.doc)?;
@@ -71,11 +71,16 @@ impl Bridge<'_> {
         let mut added = Vec::new();
         if property == "innerHTML" {
             let template=self.template_receiver(object);
-            let parsed=if let Value::StringUnits(units)=value{
-                if template{return Err("Exact UTF-16 template markup replacement is not implemented.".into());}
+            let inert=template||self.inert_node_type(object).is_some();
+            let parsed=if inert||self.doc.kind==crate::html::DocumentKind::Xml{
+                let text=if matches!(value,Value::Null|Value::Undefined){DomString::new()}else{self.dom_text(value)?};
+                if template{self.parse_template_markup(object,text.view())?}
+                else if inert{self.parse_inert_markup(object,text.view())?}
+                else{self.parse_page_xml(node_index(object).ok_or("Content observer native receiver is unavailable.")?,text.view())?}
+            }else if let Value::StringUnits(units)=value{
                 let node=node_index(object).ok_or("Content observer native receiver is unavailable.")?;
                 if self.title_receiver(object){self.parse_title_inner_html_units(node,units)?}else{self.parse_inner_html_units(node,units)?}
-            }else if !template&&(self.title_receiver(object)||node_index(object).is_some_and(|node|self.owned_native_textarea(node))){
+            }else if self.title_receiver(object)||node_index(object).is_some_and(|node|self.owned_native_textarea(node)){
                 let text=self.text(value)?;
                 self.parse_native_rcdata_inner_html(node_index(object).unwrap(),&text)?
             }else{
@@ -85,8 +90,8 @@ impl Bridge<'_> {
                 }
                 self.state.work(text.len())?;
                 self.state.copies(text.len().saturating_mul(2))?;
-                let scripting=if template{self.template_parser_scripting(object)?}else{self.doc.scripting_enabled};
-                let context=if template{crate::html::FragmentContext::html("template")}else{self.html_fragment_context(node_index(object).unwrap())?};
+                let scripting=self.doc.scripting_enabled;
+                let context=self.html_fragment_context(node_index(object).unwrap())?;
                 crate::html::parse_contextual_fragment(&text,context,scripting)?
             };
             self.validate_inner_html_text(&parsed)?;
@@ -100,7 +105,7 @@ impl Bridge<'_> {
                     .len()
                     .saturating_mul(size_of::<u32>()),
             )?;
-            if template {
+            if inert {
                 let (handles, _) = self.template_replacement_handles(target, &parsed)?;
                 added.extend(parsed.nodes[0].children.iter().map(|&node| handles[node]));
             } else {
