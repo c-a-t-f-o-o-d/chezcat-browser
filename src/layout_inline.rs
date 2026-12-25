@@ -490,10 +490,14 @@ impl Engine<'_> {
                     if engine.finished() { break; }
                 }
                 let pair = chunk.chars().next_back().is_some_and(crate::text::letter_unit) && crate::text::letter_unit(character);
-                *width = font.as_ref().map_or(width.saturating_add(advance).saturating_add(if crate::text::is_word_separator(character) { spacing } else { 0 }).saturating_add(if pair { letter } else { 0 }), |font| font.advance_pen_letter_spaced(pen, character, spacing, letter));
+                match &font {
+                    None => *width = width.saturating_add(advance).saturating_add(if crate::text::is_word_separator(character) { spacing } else { 0 }).saturating_add(if pair { letter } else { 0 }),
+                    Some(font) => font.feed_spaced(pen, character, spacing, letter),
+                }
                 chunk.push(character);
                 if chunk.len() >= 4_096 { flush(engine, chunk, pen, width); }
             }
+            if let Some(font) = &font { *width = font.pen_width(pen); }
         };
         let mut offset = 0;
         let mut unforced = true;
@@ -640,7 +644,9 @@ impl Engine<'_> {
             }
             let pair = chunk.chars().next_back().is_some_and(crate::text::letter_unit) && crate::text::letter_unit(character);
             let mut next_width = font.as_ref().map_or(chunk_width.saturating_add(advance).saturating_add(if crate::text::is_word_separator(character) { spacing } else { 0 }).saturating_add(if pair { letter } else { 0 }), |font| {
-                font.advance_pen_letter_spaced(&mut pen, character, spacing, letter)
+                font.feed_spaced(&mut pen, character, spacing, letter);
+                // Only text that can wrap here has to know its width.
+                if wrap { font.pen_width(&mut pen) } else { 0 }
             });
             let edge = if chunk.is_empty() { letter_average(self.flow.letter_after_space.or_else(|| self.previous_letter_spacing()), self.letter_edge(Some(character), style)) } else { self.letter_boundary(&chunk, style) };
             if wrap && self.flow.x.saturating_add(edge).saturating_add(next_width) > self.flow.right {

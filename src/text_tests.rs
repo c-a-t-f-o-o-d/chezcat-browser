@@ -2,6 +2,8 @@ use super::*;
 
 #[path = "text_latin_tracking_tests.rs"]
 mod latin_tracking_tests;
+#[path = "text_shaping_tests.rs"]
+mod shaping_tests;
 
 pub(crate) fn fixture() -> FontSpec {
     let mut book = Book::empty();

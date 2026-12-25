@@ -130,7 +130,7 @@ pub(super) fn part_weights(store: &[u8], weights: &[f64], outer: usize) -> Resul
 }
 
 /// What one item of the store adds in this instance.
-fn item_delta(store: &[u8], weights: &[f64], outer: u16, inner: u16) -> Result<f64> {
+pub(super) fn item_delta(store: &[u8], weights: &[f64], outer: u16, inner: u16) -> Result<f64> {
     if (outer, inner) == (0xffff, 0xffff) || u32_at(store, 8 + 4 * usize::from(outer)).is_ok_and(|offset| offset == 0) { return Ok(0.0); }
     let (data, count) = part(store, outer.into())?;
     if inner >= u16_at(data, 0)? { return Err("Invalid item of a font variation.".into()); }

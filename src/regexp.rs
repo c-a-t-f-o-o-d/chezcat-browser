@@ -20,7 +20,7 @@ const MAX_LIVE_OFFSETS: usize = 2 * 17 * (MAX_STACK + MAX_DEPTH + 1);
 mod unicode_properties;
 
 // Reuse the approved Unicode property data for default string casing.
-pub(crate) use unicode_properties::CaseProperties;
+pub(crate) use unicode_properties::{CaseProperties, scripts};
 
 #[path = "regexp_unicode_sets.rs"]
 mod unicode_sets;

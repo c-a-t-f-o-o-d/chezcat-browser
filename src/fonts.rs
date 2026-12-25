@@ -30,6 +30,7 @@ pub struct Face {
     ranges: Vec<(u32, u32)>,
     web: bool,
     cache: Mutex<GlyphCache>,
+    pub(crate) shaper: crate::font_shaping::Shaper,
     /// All places that the font can have, and the ones in use.
     extent: Extent,
     instances: Mutex<Vec<(Place, Option<Arc<Face>>)>>,
@@ -43,7 +44,7 @@ impl Face {
     fn new(font: Arc<Font>, family: String, extent: Extent, place: Place) -> Self {
         Self {
             font, family, place, aliases: Vec::new(), ranges: Vec::new(), web: false,
-            cache: Mutex::new(GlyphCache::default()), extent, instances: Mutex::new(Vec::new()),
+            cache: Mutex::new(GlyphCache::default()), shaper: Default::default(), extent, instances: Mutex::new(Vec::new()),
         }
     }
 

@@ -12,6 +12,11 @@ pub(super) fn contains(ranges: &[(u32,u32)], character: u32) -> bool {
     after != 0 && character <= ranges[after - 1].1
 }
 
+/// The Unicode 17 scripts by all of their names, with their characters.
+pub(crate) fn scripts() -> impl Iterator<Item = (&'static str, &'static [(u32, u32)])> {
+    data::SCRIPT.iter().map(|&(name, index)| (name, data::TABLES[index]))
+}
+
 /// The existing Unicode 17 Cased and Case_Ignorable properties, without a
 /// second data copy or a dependency on regular-expression parsing/matching.
 #[derive(Clone, Copy)]
