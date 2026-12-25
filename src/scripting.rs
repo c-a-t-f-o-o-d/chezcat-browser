@@ -28,6 +28,8 @@ include!("scripting_modules_bindings.rs");
 pub(crate) use script_interface_tables::{installation as described_installation, members_of as described_members};
 #[path = "script_content_removal.rs"]
 mod script_content_removal;
+#[path = "script_document_base.rs"]
+mod script_document_base;
 #[path = "script_document_write.rs"]
 mod script_document_write;
 
@@ -3319,6 +3321,8 @@ impl Page {
             && !doc.active(node)
             && !(tag(doc, node) == "script" && self.state.dom.created.contains(&node))
             && !(tag(doc, node) == "img" && self.state.images.entries.contains_key(&node))
+            // A player outside of the document still reports what it does.
+            && !self.state.embedded_video.as_ref().is_some_and(|video| video.node == node)
         {
             return Err("Event target is no longer connected.".into());
         }
@@ -3752,6 +3756,9 @@ impl Bridge<'_> {
         let additions=usize::from(slot.is_none()&&value.is_some())+usize::from(type_value.as_ref().is_some_and(|p|p.slot.is_none()));
         let (replacement,backing)=if additions!=0{retained_storage::grow(attrs,additions,available)?}else{(None,0)};
         if replacement.is_some(){self.state.copies(attrs.len()*size_of::<crate::html::Attribute>())?;}
+        let base = if name.html_is("href") && tag(self.doc, node) == "base" && self.doc.nodes[node].namespace == crate::html::Namespace::Html
+            && (slot.is_some() || value.is_some()) { Some(self.prepare_base_change()?) } else { None };
+        let NodeKind::Element { attrs, .. } = &self.doc.nodes[node].kind else { unreachable!() };
         let toggle = if self.native_details_target(node) && self.state.enabled && self.doc.scripting_enabled
             && !self.state.retiring
         {
@@ -3839,6 +3846,7 @@ impl Bridge<'_> {
         if repaint_sheet || self.doc.active(node) {
             self.state.layout_changed();
         }
+        if let Some(old) = base { self.commit_base_change(old, &[node]); }
         if media_change{self.commit_media_source_change(node)?;}
         Ok(())
     }
@@ -6136,6 +6144,7 @@ impl Host for Bridge<'_> {
     }
     fn finish_native_microtask(&mut self,ticket:u64)->bool{self.finish_media_microtask(ticket)}
     fn cancel_native_microtask(&mut self,ticket:u64){self.cancel_media_microtask(ticket)}
+    fn optional_native_microtask(&self,ticket:u64)->bool{ticket&script_media::DEPARTURE!=0}
     fn run_native_microtask(&mut self,ticket:u64)->Result<(),String>{self.run_media_microtask(ticket)}
 
     fn number_setter(&self, object: u32, property: &str) -> bool {

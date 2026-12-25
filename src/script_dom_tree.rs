@@ -369,22 +369,12 @@ impl Bridge<'_> {
             && self.doc.attr(node, "poster").is_none()
     }
 
-    fn movable_idle_bound_video(&self, node: usize) -> bool {
-        self.state.dom.created.contains(&node)
-            && self.doc.nodes.connected(node)
-            && self.doc.nodes[node].namespace == crate::html::Namespace::Html
-            && self.doc.nodes[node].children.is_empty()
-            && self.doc.attr(node, "src").is_none()
-            && self.doc.attr(node, "poster").is_none()
-            && self.state.media_changes.pending.is_none()
-            && self.state.embedded_video.as_ref().is_some_and(|video| {
-                video.node == node && video.current_src.is_empty()
-                    && video.ready == 0 && video.network == 0
-                    && video.paused && !video.playing && !video.load_pending
-                    && !video.frame_ready && video.error_code.is_none()
-                    && !video.retired.load(std::sync::atomic::Ordering::Relaxed)
-            })
+    /// A created video with a source that no player would load.
+    fn unowned_created_video(&self, node: usize) -> bool {
+        self.state.embedded_video.is_none() && self.state.dom.created.contains(&node) && !self.inert_created_video(node)
     }
+
+    pub(super) fn created_frame(&self, node: usize) -> bool { tag(self.doc, node) == "iframe" && self.state.dom.created.contains(&node) }
 
     pub(super) fn style_text_attribute(&self, object: u32, property: &str) -> bool {
         matches!(property, "type" | "media") && node_index(object).is_some_and(|node|self.created_html_style(node))
@@ -1057,11 +1047,7 @@ impl Bridge<'_> {
     }
 
     pub(super) fn mutation_subtree_with_styles(&mut self, root: usize) -> Result<(Vec<usize>, usize, Option<Policy>), String> {
-        self.checked_mutation_subtree_with_metadata(root, false, true, true, false)
-    }
-
-    fn mutation_subtree_for_connected_move(&mut self, root: usize) -> Result<(Vec<usize>, usize, Option<Policy>), String> {
-        self.checked_mutation_subtree_with_metadata(root, false, true, true, true)
+        self.checked_mutation_subtree_with_metadata(root, false, true, true)
     }
 
     // Moving the host does not interpret its raw fallback text. Actual fallback
@@ -1081,13 +1067,12 @@ impl Bridge<'_> {
     }
 
     pub(super) fn checked_mutation_subtree(&mut self, root: usize, bare_links: bool, direct_style: bool) -> Result<(Vec<usize>, usize), String> {
-        let (nodes, depth, _) = self.checked_mutation_subtree_with_metadata(root, bare_links, direct_style, false, false)?;
+        let (nodes, depth, _) = self.checked_mutation_subtree_with_metadata(root, bare_links, direct_style, false)?;
         Ok((nodes, depth))
     }
 
     fn checked_mutation_subtree_with_metadata(
         &mut self, root: usize, bare_links: bool, direct_style: bool, allow_referrer: bool,
-        allow_idle_bound_video: bool,
     ) -> Result<(Vec<usize>, usize, Option<Policy>), String> {
         let mut nodes = Vec::new();
         let mut stack = vec![(root, 1usize)];
@@ -1131,18 +1116,14 @@ impl Bridge<'_> {
                 || matches!(
                     name,
                     "html"
-                        | "head"
-                        | "body"
                         | "fieldset"
                         | "legend"
-                        | "title"
                         | "object"
                         | "embed"
-                        | "base"
-                        | "audio" | "source"
                 )
-                || name == "video" && !self.inert_created_video(node)
-                    && !(allow_idle_bound_video && self.movable_idle_bound_video(node))
+                // The image of a picture depends on its sources.
+                || name == "source" && (node == root || !self.doc.nodes.parent(node).is_some_and(|parent| self.media_interface_receiver(node_handle(parent))))
+                || name == "video" && self.unowned_created_video(node)
                 // Native form ownership is staged by the existing subtree
                 // transaction. Foreign hosts and explicit external form-ID
                 // associations retain their separate guards below.
@@ -1173,7 +1154,8 @@ impl Bridge<'_> {
             let frame = name == "iframe";
             let image = name == "img";
             // A live frame can leave the page whatever its attributes are now.
-            if frame && !self.live_blank_frame(node) { self.validate_blank_frame(node)?; }
+            // A frame of the page source loads nothing and has no context.
+            if frame && self.state.dom.created.contains(&node) && !self.live_blank_frame(node) { self.validate_blank_frame(node)?; }
             if image { self.validate_plain_image(node)?; }
             nodes.push(node);
             stack.extend(
@@ -1297,7 +1279,7 @@ impl Bridge<'_> {
             || matches!(tag(self.doc, parent), "script" | "link" | "iframe")
             || incoming_nodes.iter().any(|&node|
                 self.doc.nodes[node].namespace==crate::html::Namespace::UnknownForeign
-                    || matches!(tag(self.doc, node), "link" | "iframe")) {
+                    || tag(self.doc, node) == "link" || self.created_frame(node)) {
             return Err("replaceChild in foreign, script, stylesheet or frame contexts is not implemented; no tree was changed.".into());
         }
         if tag(self.doc, parent) == "picture" && tag(self.doc, child) == "img" {
@@ -1405,7 +1387,9 @@ impl Bridge<'_> {
         let scripts_staged = connected && self.stage_inserted_dynamic_scripts(&incoming_nodes, parent)?;
         let mut gone = outgoing_nodes.clone();
         gone.retain(|node| !incoming_set.contains(node));
-        let departure = self.admit_departure(&gone)?;
+        let mut moved = outgoing_nodes.clone();
+        moved.extend(incoming_nodes.iter().copied().filter(|node| !outgoing_nodes.contains(node)));
+        let followers = self.prepare_followers(&moved)?;
         details.admit(self.state, old_links, bytes, form_plan.retained_bytes)?;
         if let (Some(source),Some(index))=(source_parent,source_position) {self.state.ranges_remove(source,index,1,&incoming_nodes);}
         self.state.ranges_remove(parent,replacement_position,1,&outgoing_nodes);
@@ -1426,7 +1410,8 @@ impl Bridge<'_> {
         form_plan.commit(self.forms);
         if let Some(plan) = caption { plan.commit(self.forms); }
         self.commit_image_connections(images);self.commit_inline_sheet_batch(sheets);
-        self.commit_departure(&gone, departure);
+        self.commit_departure(&gone);
+        self.commit_followers(followers, &moved);
         self.commit_details_insertions(details);
         self.state.dom_committed();
         self.state.dirty = true;
@@ -1582,12 +1567,7 @@ impl Bridge<'_> {
             (nodes, if group{3}else if leaves.is_empty(){1}else{2}, None)
         } else if method == "removeChild" {
             (self.leaving_child(child)?, 0, None)
-        } else { (if self.doc.nodes.connected(parent)
-            && self.doc.nodes.connected(child) {
-            self.mutation_subtree_for_connected_move(child)
-        } else {
-            self.mutation_subtree_with_styles(child)
-        }).map_err(|error| format!(
+        } else { self.mutation_subtree_with_styles(child).map_err(|error| format!(
             "{error} Operation={method}; parent={parent}; child={child}; old_parent={old_parent:?}."))? };
         if method!="removeChild"&&descendants.iter().any(|&node|tag(self.doc,node)=="style"){self.validate_style_destination(parent)?;}
         if method != "removeChild" { self.validate_button_children(parent,&descendants)?; self.validate_native_control_resource_batch(&descendants)?; }
@@ -1655,24 +1635,8 @@ impl Bridge<'_> {
         } else {
             false
         };
-        // A video created by this Document can become its first media owner
-        // when it enters the connected tree. Stage the empty binding before
-        // mutation so the same script job can address its media interface.
-        let video_candidate = if connected && self.state.embedded_video.is_none() {
-            descendants.iter().copied().find(|&node| tag(self.doc,node)=="video"
-                && self.state.dom.created.contains(&node))
-        } else { None };
-        let video_binding = video_candidate.filter(|_|crate::embedded_video::authored_node(self.doc).is_none())
-            .map(|node| crate::embedded_video::Snapshot {
-                tasks: crate::media_tasks::shared(self.state.limits.host.media_tasks),
-                retired: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                node, current_src: String::new(), width: 0, height: 0, duration: None,
-                position: std::time::Duration::ZERO, observed: std::time::Instant::now(),
-                clock: crate::embedded_video::ClockKind::WallTime,
-                playing: false, paused: true, load_pending: false, frame_ready: false,
-                error_code: None, ended: false, seeking: false, ready: 0, network: 0,
-            });
-        let departure = if method == "removeChild" { Some(self.admit_departure(&descendants)?) } else { None };
+        let player = if connected { self.created_player(&descendants) } else { None };
+        let followers = self.prepare_followers(&descendants)?;
         details.admit(self.state, 0, bytes, copied)?;
         if let (Some(source),Some(index))=(old_parent,source_position) {self.state.ranges_remove(source,index,1,&descendants);}
         self.doc.nodes.grow_children(parent, child_growth);
@@ -1697,9 +1661,7 @@ impl Bridge<'_> {
         self.commit_details_insertions(details);
         self.state.dom_committed();
         self.settle_form_owners(descendants.iter().copied())?;
-        if let Some(snapshot) = video_binding {
-            self.state.embedded_video = Some(snapshot);
-        }
+        if player.is_some() { self.state.embedded_video = player; }
         if connected {
             self.apply_referrer_meta_change(referrer_policy);
         }
@@ -1707,7 +1669,8 @@ impl Bridge<'_> {
         if was_connected || connected {
             self.state.layout_changed();
         }
-        if let Some(departure) = departure { self.commit_departure(&descendants, departure); }
+        self.commit_followers(followers, &descendants);
+        if method == "removeChild" { self.commit_departure(&descendants); }
         else { for &node in &descendants {
             if self.dom_stylesheet(node) {
                 self.queue_dynamic_stylesheet(node)?;
@@ -2361,18 +2324,17 @@ destination.appendChild(host);
 if(video.parentNode!==host||!video.isConnected||host.parentNode!==destination)throw 'idle video subtree relocation';
 "#);
         assert_eq!(result.errors, 0, "{}", page.report());
-        let refused = page.console_eval(&mut doc, &mut forms, "host.removeChild(video);");
-        assert_eq!(refused.errors, 1, "{}", page.report());
+        let player = page.player_node();
         let result = page.console_eval(&mut doc, &mut forms, r#"
-if(video.parentNode!==host||!video.isConnected)throw 'idle video removed';
+if(host.removeChild(video)!==video||video.parentNode!==null||video.isConnected||!video.paused)throw 'idle video removal';
+host.appendChild(video);
+if(video.parentNode!==host||!video.isConnected||!video.paused)throw 'idle video return';
 var audio=document.createElement('audio');
+host.insertBefore(audio,video);
+if(audio.parentNode!==host||!audio.isConnected||audio.nextSibling!==video)throw 'audio insertion';
 "#);
         assert_eq!(result.errors, 0, "{}", page.report());
-        let refused = page.console_eval(&mut doc, &mut forms, "document.body.insertBefore(audio,video);");
-        assert_eq!(refused.errors, 1, "{}", page.report());
-        let result = page.console_eval(&mut doc, &mut forms,
-            "if(audio.parentNode!==null||audio.isConnected)throw 'unsupported audio inserted';");
-        assert_eq!(result.errors, 0, "{}", page.report());
+        assert!(player.is_some() && page.player_node() == player);
     }
 }
 

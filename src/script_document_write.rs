@@ -332,7 +332,10 @@ impl Bridge<'_> {
                 "style" => self.prepare_style_transfers(&[node], &[], true).map(|sheets| self.commit_inline_sheet_batch(sheets)),
                 "link" => self.queue_dynamic_stylesheet(node),
                 "meta" => { self.connect_written_meta(node); Ok(()) }
-                "base" => Err("A written base element does not change addresses yet.".into()),
+                "base" => {
+                    if self.doc.first_base() == Some(node) { self.follow_base(Some(node)); }
+                    Ok(())
+                }
                 _ => Ok(()),
             };
             if let Err(error) = result {

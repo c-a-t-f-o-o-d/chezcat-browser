@@ -278,6 +278,8 @@ pub(crate) struct Presentation<P> {
 
 pub(crate) struct PageView<P> {
     pub(crate) page: P,
+    /// The base address, and whether it is the address of the page.
+    pub(crate) base: Option<(crate::navigation::Location, bool)>,
     pub(crate) history: Option<HistoryPresentation>,
 }
 
@@ -456,7 +458,8 @@ impl PageWorkers {
                         // forever even when the document has no timer tasks.
                         if let Some(realm) = &mut doc.scripting { realm.take_history_change(); }
                     }
-                    Ok(PageView { page, history })
+                    let base = doc.scripting.as_ref().and_then(Page::document_base);
+                    Ok(PageView { page, base, history })
                 },
                 Some(traversal_history),
             ))

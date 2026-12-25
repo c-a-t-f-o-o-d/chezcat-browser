@@ -371,11 +371,8 @@ impl Bridge<'_> {
             .and_then(|available|available.checked_sub(bytes)).ok_or("HTML node/payload backing allowance exhausted.")?;
         let (node_growth, node_bytes) = self.prepare_main_nodes(count, available)?;
         self.state.prepare_range_changes(1,old.len())?;
+        let followers = self.prepare_followers(&old)?;
         self.state.replace_storage(released, bytes.checked_add(node_bytes).ok_or("HTML node/payload storage overflow.")?, bytes)?;
-        let departure = match self.admit_departure(&old) {
-            Ok(departure) => departure,
-            Err(message) => { self.state.retained = self.state.retained - bytes - node_bytes + released; return Err(message); }
-        };
         self.state.ranges_remove(node,0,self.doc.nodes[node].children.len(),&old);
         self.commit_main_nodes(node_growth);
         // No fallible operation follows publication of the new child list.
@@ -393,7 +390,8 @@ impl Bridge<'_> {
         self.doc.nonce_unsafe_nodes.extend(staged.nonce_unsafe_nodes.into_iter().map(|local| base + local - 1));
         form_plan.commit(self.forms);
         self.commit_inline_sheet_batch(sheets);
-        self.commit_departure(&old, departure);
+        self.commit_departure(&old);
+        self.commit_followers(followers, &old);
         self.commit_image_connections(image_plans);
         self.state.dom_committed();
         self.state.dirty = true;

@@ -1,8 +1,16 @@
-//! What happens to scripts, resources, controls and titles that leave a tree.
+//! What happens to scripts, resources and controls that leave a tree, and what
+//! follows the elements that name or play something for the whole page.
 use super::*;
 
-/// The title that the page has once the nodes have left.
-pub(super) struct Departure { title: Option<String> }
+/// What can change with nodes that move, enter or leave.
+pub(super) struct Followers {
+    /// The base element in charge before the change, if a base is involved.
+    base: Option<Option<usize>>,
+    /// The texts of all titles that the page can have after the change.
+    titles: Option<Vec<(usize, String)>>,
+    /// The page's player is among the nodes and was in the document.
+    video: bool,
+}
 
 impl Bridge<'_> {
     /// The nodes that leave a tree together with `root`. A script that has
@@ -13,14 +21,8 @@ impl Bridge<'_> {
         while let Some(node) = stack.pop() {
             self.state.work(1)?;
             if !self.doc.nodes[node].children.is_empty() { self.own_template_children(node)?; }
-            // These own a page, a player or the addresses of the document.
-            let stays = self.doc.nodes[node].namespace == crate::html::Namespace::Html && match tag(self.doc, node) {
-                "html" | "head" | "body" | "base" | "audio" => true,
-                "video" => !self.inert_created_video(node),
-                "iframe" => !self.live_blank_frame(node) && self.validate_blank_frame(node).is_err(),
-                _ => false,
-            };
-            if stays {
+            // The page cannot do without its root.
+            if self.doc.nodes[node].namespace == crate::html::Namespace::Html && tag(self.doc, node) == "html" {
                 let name = prefix(tag(self.doc, node), 64).to_owned();
                 return Err(self.state.exception("NotSupportedError", format!("Removing a {name:?} element from the document is not implemented; no tree was changed.")));
             }
@@ -47,43 +49,66 @@ impl Bridge<'_> {
         self.leaving_subtree(child)
     }
 
-    /// The last step that can fail before the nodes leave.
-    pub(super) fn admit_departure(&mut self, nodes: &[usize]) -> Result<Departure, String> {
+    /// Runs before a change of the tree with the nodes that move. This is the
+    /// last step for elements that count for the whole page that can fail.
+    pub(super) fn prepare_followers(&mut self, nodes: &[usize]) -> Result<Followers, String> {
         self.state.work(nodes.len())?;
-        if !nodes.iter().any(|&node| tag(self.doc, node) == "title") { return Ok(Departure { title: None }); }
-        let Some(current) = self.state.title_element(self.doc)?.filter(|title| nodes.contains(title)) else { return Ok(Departure { title: None }) };
-        self.state.work(nodes.len())?;
-        self.state.copies(nodes.len().saturating_mul(size_of::<usize>()))?;
-        let leaving: HashSet<usize> = nodes.iter().copied().collect();
-        // The first title element of the document counts, so the next one is
-        // after it. In a drawing it is a child of the root element.
-        let drawing = self.doc.drawing();
-        let mut next = self.doc.next_active(current);
-        while let Some(node) = next {
-            self.state.work(1)?;
-            let title = tag(self.doc, node) == "title" && match drawing {
-                Some(root) => self.doc.nodes.parent(node) == Some(root) && self.doc.nodes[node].namespace == crate::html::Namespace::Svg,
-                None => self.doc.nodes[node].namespace == crate::html::Namespace::Html,
-            };
-            if title && !leaving.contains(&node) { break; }
-            next = self.doc.next_active(node);
+        let base = if nodes.iter().any(|&node| self.doc.base_address(node).is_some()) { Some(self.prepare_base_change()?) } else { None };
+        let titles = if nodes.iter().any(|&node| self.names_page(node)) { Some(self.possible_titles(nodes)?) } else { None };
+        let video = self.state.embedded_video.as_ref().is_some_and(|video| self.doc.nodes.connected(video.node) && nodes.contains(&video.node));
+        Ok(Followers { base, titles, video })
+    }
+
+    /// Runs after the change. Nothing here can fail.
+    pub(super) fn commit_followers(&mut self, followers: Followers, nodes: &[usize]) {
+        if let Some(old) = followers.base { self.commit_base_change(old, nodes); }
+        if let Some(mut titles) = followers.titles {
+            let current = self.doc.title_element(&mut |_| Ok(())).unwrap_or(None);
+            let title = titles.iter().position(|(node, _)| Some(*node) == current).map_or_else(String::new, |at| titles.swap_remove(at).1);
+            self.state.retained = self.state.retained.saturating_sub(self.doc.title.capacity()) + title.capacity();
+            self.doc.title = title;
         }
-        let title = match next {
-            Some(node) => self.title_child_text(node_handle(node), true)?.into_parts().0,
-            None => String::new(),
-        };
-        let old = self.doc.title.capacity().min(self.state.retained);
-        self.state.replace_storage(old, title.capacity(), 0)?;
-        Ok(Departure { title: Some(title) })
+        if followers.video { self.bound_video_left(); }
+    }
+
+    /// A title of the kind that names this document, wherever it is.
+    fn names_page(&self, node: usize) -> bool {
+        tag(self.doc, node) == "title" && self.doc.nodes[node].namespace
+            == if self.doc.drawing().is_some() { crate::html::Namespace::Svg } else { crate::html::Namespace::Html }
+    }
+
+    fn possible_titles(&mut self, nodes: &[usize]) -> Result<Vec<(usize, String)>, String> {
+        // One walk here and one after the change.
+        self.state.work(self.doc.nodes.len().saturating_mul(2))?;
+        let mut found: Vec<usize> = nodes.iter().copied().filter(|&node| self.names_page(node)).collect();
+        if let Some(root) = self.doc.drawing() {
+            found.extend(self.doc.nodes[root].children.iter().copied().filter(|&node| self.names_page(node)));
+        } else {
+            let mut next = Some(0);
+            while let Some(node) = next {
+                if self.names_page(node) { found.push(node); }
+                next = self.doc.next_active(node);
+            }
+        }
+        found.sort_unstable();
+        found.dedup();
+        let (mut titles, mut bytes) = (Vec::new(), 0usize);
+        titles.try_reserve_exact(found.len()).map_err(|_| "Cannot reserve the titles.")?;
+        for node in found {
+            let title = self.title_child_text(node_handle(node), true)?.into_parts().0;
+            bytes = bytes.saturating_add(title.capacity());
+            titles.push((node, title));
+        }
+        if self.state.retained.saturating_add(bytes) > self.state.retained_limit { return Err("Title storage allowance exhausted.".into()); }
+        Ok(titles)
     }
 
     /// Runs after the nodes have left. Nothing here can fail.
-    pub(super) fn commit_departure(&mut self, nodes: &[usize], departure: Departure) {
+    pub(super) fn commit_departure(&mut self, nodes: &[usize]) {
         if nodes.iter().any(|&node| self.live_blank_frame(node)) { self.commit_blank_frames(nodes, Vec::new()); }
         for &node in nodes {
             if self.dom_stylesheet(node) { self.retire_stylesheet(node); }
         }
-        if let Some(title) = departure.title { self.doc.title = title; }
     }
 
     /// Replaces content of any kind with one text, or with nothing.

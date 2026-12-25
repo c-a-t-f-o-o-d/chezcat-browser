@@ -1847,6 +1847,8 @@ pub trait Host {
     /// Retire this ticket without running it. Hosts preparing tickets must
     /// override this for committed work; repeated cancellation is harmless.
     fn cancel_native_microtask(&mut self,ticket:u64){self.finish_native_microtask(ticket);}
+    /// Whether the operation can go on when the queue has no room for the job.
+    fn optional_native_microtask(&self,_ticket:u64)->bool{false}
     fn run_native_microtask(&mut self,_ticket:u64)->Result<(),String>{Err("Native microtask is unavailable.".into())}
     /// The runtime owns the array object. Hosts supply only the measured members.
     fn performance_entries(&mut self, _object: u32, _args: &[Value])

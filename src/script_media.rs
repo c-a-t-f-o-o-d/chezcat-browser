@@ -33,6 +33,9 @@ struct Prepared {
     ticket: u64,
     retired: Arc<AtomicBool>,
 }
+/// The numbers of the jobs that follow an element out of the document. This
+/// bit keeps them apart from the numbers of selections.
+pub(super) const DEPARTURE: u64 = 1 << 63;
 pub(super) struct Pending {
     ticket: u64,
     abort: bool,
@@ -50,6 +53,15 @@ pub(super) struct Changes {
     prepared: Option<Prepared>,
     pub(super) pending: Option<Pending>,
     ready: Option<crate::embedded_video::Selection>,
+    // The player's element left the document during the current host call.
+    left: bool,
+    // The current host call has room for a job that follows the element.
+    follows: bool,
+    // The reserved job that pauses a player still outside of the document.
+    departure: Option<u64>,
+    departures: u64,
+    // A script started the player while its element was outside.
+    plays_outside: bool,
     // Accepted controls/tasks share the bound player's source-scoped FIFO.
     // Request admission lives in the actual Snapshot task handle.
 }
@@ -263,6 +275,8 @@ impl Page {
     pub(crate) fn media_tasks(&self) -> Option<crate::media_tasks::Shared> {
         self.state.embedded_video.as_ref().map(|snapshot|snapshot.tasks.clone())
     }
+    /// The element of the player, also while it is outside of the document.
+    pub(crate) fn player_node(&self) -> Option<usize> { self.state.embedded_video.as_ref().map(|video| video.node) }
     pub(crate) fn has_media_tasks(&self) -> bool {
         self.media_tasks().is_some_and(|tasks|tasks.lock().map_or(true,|queue|queue.has_pending()))
     }
@@ -290,6 +304,15 @@ impl Page {
             self.state.media_play.reset_source(&scope);
             if let Ok(mut tasks)=snapshot.tasks.lock() {tasks.cancel_source(&snapshot.retired);}
         }
+    }
+    /// The window can start the player before it hears that the element left.
+    pub(crate) fn pause_player_outside(&mut self, doc: &mut Document, forms: &mut Forms) -> Result<(), String> {
+        let Some(video) = self.state.embedded_video.as_ref() else { return Ok(()) };
+        if video.paused || self.state.media_changes.plays_outside || !self.state.enabled || doc.nodes.connected(video.node)
+            || video.retired.load(Ordering::Relaxed) { return Ok(()); }
+        let node = video.node;
+        self.begin_job();
+        Bridge { doc, forms, state: &mut self.state }.pause_media(node).map(|_| ())
     }
     pub(crate) fn has_media_promise_effects(&self)->bool {self.state.media_play.has_effects()}
     pub(crate) fn pending_media_play_count(&self)->usize {self.state.media_play.pending_count()}
@@ -505,7 +528,13 @@ impl Bridge<'_> {
         setter: bool,
     ) -> Result<Option<u64>, String> {
         if !self.prepares_media_selection(object, member, args, setter) {
-            return Ok(None);
+            // Any call can take the element out, and then a job follows it.
+            if self.state.media_changes.departure.is_some() || !self.state.embedded_video.as_ref().is_some_and(|video| self.doc.nodes.connected(video.node)) {
+                return Ok(None);
+            }
+            self.state.media_changes.departures = self.state.media_changes.departures.wrapping_add(1);
+            self.state.media_changes.follows = true;
+            return Ok(Some(self.state.media_changes.departures | DEPARTURE));
         }
         self.state.work(self.state.media_play.retained_count().saturating_mul(2).saturating_add(1))?;
         if let Some(snapshot)=self.state.embedded_video.as_ref() {
@@ -534,13 +563,58 @@ impl Bridge<'_> {
         {
             self.state.media_changes.prepared = None;
         }
+        if ticket & DEPARTURE != 0 { self.state.media_changes.follows = false; }
+        if std::mem::take(&mut self.state.media_changes.left) {
+            self.state.media_changes.departure = Some(ticket);
+            return true;
+        }
         self.state
             .media_changes
             .pending
             .as_ref()
             .is_some_and(|p| p.ticket == ticket)
     }
+    /// A video created by this document becomes its first media owner when it
+    /// enters the tree, so that the same script can use its media interface.
+    pub(super) fn created_player(&self, nodes: &[usize]) -> Option<crate::embedded_video::Snapshot> {
+        if self.state.embedded_video.is_some() { return None; }
+        let node = nodes.iter().copied().find(|&node| tag(self.doc, node) == "video" && self.state.dom.created.contains(&node))?;
+        if crate::embedded_video::authored_node(self.doc).is_some() { return None; }
+        Some(crate::embedded_video::Snapshot {
+            tasks: crate::media_tasks::shared(self.state.limits.host.media_tasks),
+            retired: Arc::new(AtomicBool::new(false)),
+            node, current_src: String::new(), width: 0, height: 0, duration: None,
+            position: Duration::ZERO, observed: Instant::now(),
+            clock: crate::embedded_video::ClockKind::WallTime,
+            playing: false, paused: true, load_pending: false, frame_ready: false,
+            error_code: None, ended: false, seeking: false, ready: 0, network: 0,
+        })
+    }
+
+    /// The element of the player left the document. It pauses when it is still
+    /// outside once the running script has ended.
+    /// https://html.spec.whatwg.org/multipage/media.html#playing-the-media-resource
+    pub(super) fn bound_video_left(&mut self) {
+        if self.state.media_changes.departure.is_some() { return; }
+        if self.state.media_changes.follows { self.state.media_changes.left = true; } else { self.settle_departure(); }
+    }
+    /// The job will not run, so this is the time to pause.
+    fn settle_departure(&mut self) {
+        if let Err(error) = self.finish_departure() { self.state.error("Media pause", &error); }
+    }
+    fn finish_departure(&mut self) -> Result<(), String> {
+        self.state.media_changes.departure = None;
+        let Some(video) = self.state.embedded_video.as_ref() else { return Ok(()) };
+        let node = video.node;
+        if self.doc.nodes.connected(node) { return Ok(()); }
+        self.state.media_changes.plays_outside = false;
+        let video = self.state.embedded_video.as_ref().unwrap();
+        if video.paused || video.retired.load(Ordering::Relaxed) { return Ok(()); }
+        self.pause_media(node).map(|_| ())
+    }
     pub(super) fn cancel_media_microtask(&mut self, ticket: u64) {
+        if ticket & DEPARTURE != 0 { self.state.media_changes.follows = false; }
+        if self.state.media_changes.departure == Some(ticket) { self.settle_departure(); }
         if self.state.media_changes.prepared.as_ref().is_some_and(|p| p.ticket == ticket) {
             self.state.media_changes.prepared = None;
         }
@@ -602,6 +676,7 @@ impl Bridge<'_> {
         Ok(())
     }
     pub(super) fn run_media_microtask(&mut self, ticket: u64) -> Result<(), String> {
+        if self.state.media_changes.departure == Some(ticket) { return self.finish_departure(); }
         if !self
             .state
             .media_changes
@@ -770,6 +845,7 @@ impl Bridge<'_> {
             self.state.media_play.capture_pending(&scope,BatchKind::Resolve,None,&tasks,limit).map(|_|())
         } else {Ok(())};
         if let Err(error)=result {self.state.media_play.pop_pending_last();return Err(Failure::Fatal(error));}
+        self.state.media_changes.plays_outside=!self.doc.nodes.connected(node);
         if was_paused||ended {
             let snapshot=self.state.embedded_video.as_mut().unwrap();
             snapshot.paused=false;snapshot.ended=false;snapshot.observed=issued;

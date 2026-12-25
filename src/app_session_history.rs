@@ -614,6 +614,17 @@ impl App {
         )
     }
 
+    /// Follows the base elements of the page. Returns whether links lead
+    /// elsewhere than before.
+    pub(super) fn observe_document_base(&mut self, base: Option<(Location, bool)>) -> bool {
+        let Some((address, own)) = base else { return false };
+        self.base_is_document_url = own;
+        let address = if own { self.location.clone() } else { address };
+        if self.base_location == address { return false; }
+        self.base_location = address;
+        true
+    }
+
     pub(super) fn apply_history_replacement(&mut self) -> bool {
         let Some(page) = &mut self.scripting else {
             return false;
@@ -1281,6 +1292,70 @@ document.getElementById('hidePrior').addEventListener('beforematch',function(){
         app.navigate_location(navigation::resolve("#hidePrior", &base).unwrap(), true);
         settle_timers(&mut app, "Settled hidePrior 3");
         assert_eq!(app.native_page_origin(), Some(owner));
+    }
+
+    #[test]
+    fn a_page_without_a_body_shows_nothing_until_a_script_gives_it_a_new_one() {
+        let (tab, _) = tabs();
+        let mut app = App::new();
+        let (send, wake) = channel();
+        app.set_load_wake(Arc::new(move || { let _ = send.send(()); }));
+        app.attach_native_page_owner(tab, page_worker::PageWorkers::new(1).unwrap());
+        let own = navigation::address("https://history.test/page", &Location::home()).unwrap();
+        let raw = "<!doctype html><title>Body</title><body onclick='1'><p>Before</p><input value=field>";
+        let mut loaded = loader::local_with_options(&Location::home(), app.load_options()).unwrap();
+        loaded.location = own.clone();
+        loaded.base = own;
+        loaded.base_is_document_url = true;
+        loaded.document = html::parse_loaded_document_with_scripting(raw, true, &|| Ok(())).unwrap();
+        loaded.raw = raw.into();
+        assert!(app.finish_navigation(NavigationKind::New, loaded, false));
+        let painted = |app: &App| app.native_page_frame().map(|frame| frame.viewport.items.iter()
+            .filter(|item| matches!(item, crate::layout::PaintItem::Text { .. })).count());
+        settle(&mut app, &wake, |app| painted(app).is_some_and(|count| count > 0));
+        for (source, title, empty) in [
+            ("document.body.remove();document.title='Gone';", "Gone", true),
+            ("var body=document.createElement('body');body.textContent='After';document.documentElement.append(body);document.title='New';", "New", false),
+            ("document.documentElement.textContent='';", "", true),
+        ] {
+            let origin = app.native_page_origin().unwrap();
+            app.try_native_page_command(Command::Inspector(origin, page_worker::InspectorCommand::Evaluate(source.into()))).unwrap_or_else(|_| panic!("{source}"));
+            settle(&mut app, &wake, |app| app.document.title == title && painted(app).is_some_and(|count| (count == 0) == empty));
+            assert_eq!(app.native_page_frame().unwrap().script_errors, 0, "{source}");
+        }
+    }
+
+    #[test]
+    fn the_window_follows_the_base_element_of_a_script() {
+        let (tab, _) = tabs();
+        let mut app = App::new();
+        let (send, wake) = channel();
+        app.set_load_wake(Arc::new(move || { let _ = send.send(()); }));
+        app.attach_native_page_owner(tab, page_worker::PageWorkers::new(1).unwrap());
+        let own = navigation::address("https://history.test/dir/page", &Location::home()).unwrap();
+        let raw = "<!doctype html><title>Base</title><base href=/one/><p>Text";
+        let mut loaded = loader::local_with_options(&Location::home(), app.load_options()).unwrap();
+        loaded.location = own.clone();
+        loaded.base = navigation::resolve("/one/", &own).unwrap();
+        loaded.base_is_document_url = false;
+        loaded.document = html::parse_loaded_document_with_scripting(raw, true, &|| Ok(())).unwrap();
+        loaded.raw = raw.into();
+        assert!(app.finish_navigation(NavigationKind::New, loaded, false));
+        settle(&mut app, &wake, |app| app.base_location.display() == "https://history.test/one/");
+        let run = |app: &mut App, source: &str, base: &str| {
+            let origin = app.native_page_origin().unwrap();
+            app.try_native_page_command(Command::Inspector(origin, page_worker::InspectorCommand::Evaluate(source.into()))).unwrap_or_else(|_| panic!("{source}"));
+            settle(app, &wake, |app| app.base_location.display() == base);
+        };
+        run(&mut app, "document.querySelector('base').setAttribute('href','two/');", "https://history.test/dir/two/");
+        assert!(!app.base_is_document_url);
+        run(&mut app, "document.querySelector('base').remove();", "https://history.test/dir/page");
+        assert!(app.base_is_document_url);
+        // The address of the page counts again, so the base moves with it.
+        run(&mut app, "history.replaceState(null,'','/moved/page');", "https://history.test/moved/page");
+        assert_eq!(app.location, app.base_location);
+        run(&mut app, "var base=document.createElement('base');base.setAttribute('href','late/');document.head.append(base);", "https://history.test/moved/late/");
+        run(&mut app, "history.replaceState(null,'','/again/page');", "https://history.test/moved/late/");
     }
 
     #[test]

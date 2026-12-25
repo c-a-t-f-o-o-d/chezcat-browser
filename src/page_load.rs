@@ -240,25 +240,16 @@ pub(super) fn open(
     if let Some(reason) = &loaded.scripting_blocked {
         loaded.events.push(reason.clone());
     }
-    for (i, node) in loaded.document.nodes.iter().enumerate() {
-        if inert[i] {
-            continue;
-        }
-        if html::html_name(node) == "base" {
-            if let Some(href) = loaded.document.attr(i, "href") {
-                match navigation::resolve(href, &loaded.location) {
-                    Ok(base) => match loaded.csp.allows_base(i, &base) {
-                        Ok(()) => {
-                            loaded.events.push(format!("BASE: {}", base.display()));
-                            loaded.base = base;
-                            loaded.base_is_document_url = false;
-                        }
-                        Err(error) => loaded.events.push(format!("BASE skipped: {error}")),
-                    },
-                    Err(error) => loaded.events.push(format!("BASE skipped: {error}")),
-                }
-                break;
+    if let Some((node, address)) = loaded.document.first_base().and_then(|node| Some((node, loaded.document.attr(node, "href")?))) {
+        let base = navigation::resolve(address, &loaded.location)
+            .and_then(|base| loaded.csp.allows_base(node, &base).map(|()| base));
+        match base {
+            Ok(base) => {
+                loaded.events.push(format!("BASE: {}", base.display()));
+                loaded.base = base;
+                loaded.base_is_document_url = false;
             }
+            Err(error) => loaded.events.push(format!("BASE skipped: {error}")),
         }
     }
     Ok(loaded)

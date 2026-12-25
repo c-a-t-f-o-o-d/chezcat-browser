@@ -107,6 +107,8 @@ struct OrderedResult {
 pub(super) struct DynamicState {
     pub policy: crate::csp::PolicySet,
     pub base: Option<crate::navigation::Location>,
+    /// A script changed the base and the window does not know yet.
+    pub base_changed: bool,
     pub pending: ScriptBatch,
     ordered: VecDeque<OrderedScript>,
     ordered_storage: Option<Lease>,

@@ -115,7 +115,7 @@ impl Bridge<'_> {
                 }
                 if matches!(self.doc.nodes[node].kind,NodeKind::DocumentFragment)
                     || self.doc.nodes[node].namespace==crate::html::Namespace::UnknownForeign
-                    || tag(self.doc,node) == "iframe" {
+                    || self.created_frame(node) {
                     return Err("Fragment batch resource, nested-container or foreign insertion is not implemented; no tree was changed.".into());
                 }
                 incoming.push(node);
@@ -179,7 +179,11 @@ impl Bridge<'_> {
         // An old child can be inserted again by the same replacement.
         let mut gone = outgoing.clone();
         gone.retain(|node| !seen.contains(node));
-        let departure = self.admit_departure(&gone)?;
+        let player = if connected { self.created_player(&incoming) } else { None };
+        let mut moved = gone.clone();
+        moved.try_reserve(incoming.len()).map_err(|_| "Cannot reserve the moved nodes.")?;
+        moved.extend(&incoming);
+        let followers = self.prepare_followers(&moved)?;
         details.admit(self.state, old_links, bytes, form_plan.retained_bytes)?;
         if all {self.state.ranges_remove(parent,0,old_count,&outgoing);}
         if fragment{self.state.ranges_remove(donor,0,roots.len(),&incoming);}
@@ -196,7 +200,9 @@ impl Bridge<'_> {
         }
         if connected { self.note_inserted_autofocus(&incoming); }
         form_plan.commit(self.forms);self.commit_image_connections(images);self.commit_inline_sheet_batch(sheets);
-        self.commit_departure(&gone, departure);
+        self.commit_departure(&gone);
+        self.commit_followers(followers, &moved);
+        if player.is_some() { self.state.embedded_video = player; }
         self.commit_fragment_links(link_plans);
         if let Some(plan) = caption { plan.commit(self.forms); }
         self.commit_details_insertions(details);

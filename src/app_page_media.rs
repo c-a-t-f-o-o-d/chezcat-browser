@@ -48,7 +48,7 @@ pub(crate) fn run_page_media(doc: &mut PageDocument, command: PageMediaCommand) 
     };
     if let Some((plan, has_metadata)) = command.decoded {
         let eligible = !plan.retired.load(Ordering::Acquire)
-            && crate::embedded_video::authored_node(&doc.document) == Some(plan.node);
+            && doc.scripting.as_ref().and_then(|page| page.player_node()).or_else(|| crate::embedded_video::authored_node(&doc.document)) == Some(plan.node);
         let start = if eligible && has_metadata {
             doc.scripting.as_mut().and_then(|page| page.take_media_default_start(&plan.retired))
         } else { None };
@@ -74,6 +74,7 @@ pub(crate) fn run_page_media(doc: &mut PageDocument, command: PageMediaCommand) 
                 result.fault = Some(problem);
             }
         }
+        if let Err(problem) = page.pause_player_outside(&mut doc.document, &mut doc.forms) { result.fault = Some(problem); }
         for _ in 0..command.notifications {
             if scope.load(Ordering::Acquire) || result.fault.is_some() {
                 break;
@@ -329,5 +330,76 @@ mod tests {
             assert_eq!(source.width, player.clip.width as usize);
             assert!(frame.viewport.items.iter().any(|item| matches!(item, crate::layout::PaintItem::Image { node, .. } if *node == player.node)));
         }).unwrap();
+    }
+
+    #[test]
+    fn native_media_pauses_outside_of_the_page_and_shows_again_when_it_returns() {
+        let mut session = Session::adopt(Box::new(App::new()), Limits::default()).map_err(|(_, error)| error).unwrap();
+        let window = session.window_ids().next().unwrap();
+        let tab = session.active(window).unwrap().unwrap();
+        session.with_tab(tab, |app| {
+            let (sender, wake) = std::sync::mpsc::channel();
+            app.set_load_wake(Arc::new(move || { let _ = sender.send(()); }));
+            app.scripts_enabled = true;
+            app.resize(640, 800);
+            app.open(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tools/fixtures/authored-video.html"));
+            let shown = |app: &App, node: usize| app.native_page_frame().is_some_and(|frame| frame.viewport.items.iter()
+                .any(|item| matches!(item, crate::layout::PaintItem::Image { node: image, .. } if *image == node)));
+            let wait = |app: &mut App, what: &str, ready: &dyn Fn(&App) -> bool| {
+                let deadline = Instant::now() + Duration::from_secs(20);
+                while !ready(app) {
+                    let progressed = app.poll_load();
+                    if ready(app) { break; }
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    assert!(!remaining.is_zero(), "{what}: {}", app.media_report());
+                    if !progressed { let _ = wake.recv_timeout(remaining.min(Duration::from_millis(20))); }
+                }
+            };
+            let run = |app: &mut App, source: &str| {
+                let origin = app.native_page_origin().unwrap();
+                let deadline = Instant::now() + Duration::from_secs(20);
+                while app.try_native_page_command(Command::Inspector(origin, InspectorCommand::Evaluate(source.into()))).is_err() {
+                    assert!(Instant::now() < deadline, "{source}");
+                    app.poll_load();
+                }
+            };
+            wait(app, "video", &|app| app.media.as_ref().is_some_and(|player| shown(app, player.node)));
+            let node = app.media.as_ref().unwrap().node;
+            assert!(app.script_media_play_physical(Instant::now(), true));
+            run(app, "var home=video.parentNode;video.addEventListener('pause',function(){document.title='Paused '+video.isConnected+' '+video.paused;});");
+            wait(app, "play", &|app| app.media.as_ref().is_some_and(|player| player.playing()));
+            run(app, "video.remove();document.title='Removed '+video.paused;");
+            wait(app, "pause", &|app| app.native_page_frame().is_some_and(|frame| frame.title == "Paused false true"));
+            let player = app.media.as_ref().expect("the player stays with its element");
+            assert!(player.paused && !player.playing() && player.error.is_none());
+            wait(app, "gone", &|app| !shown(app, node));
+            assert!(app.media_control_rect().is_none());
+            run(app, "home.appendChild(video);document.title='Back '+video.paused+' '+video.readyState;");
+            wait(app, "back", &|app| shown(app, node) && app.native_page_frame().is_some_and(|frame| frame.title == "Back true 4"));
+            assert!(app.media_control_rect().is_some());
+            assert_eq!(app.native_page_frame().unwrap().script_errors, 0);
+        }).unwrap();
+    }
+
+    #[test]
+    fn a_video_that_leaves_while_it_loads_still_becomes_ready() {
+        let mut app = App::new();
+        app.scripts_enabled = true;
+        app.resize(640, 800);
+        app.open(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tools/fixtures/authored-video.html"));
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while app.embedded_video.as_ref().is_none_or(|video| video.plan.is_none()) {
+            assert!(Instant::now() < deadline && app.media.is_none(), "{}", app.media_report());
+            app.poll_load_once();
+        }
+        let node = app.embedded_video.as_ref().unwrap().node;
+        let App { scripting, document, forms, .. } = &mut app;
+        assert_eq!(scripting.as_mut().unwrap().console_eval(document, forms, "video.remove();").errors, 0);
+        while app.media.is_none() {
+            assert!(Instant::now() < deadline, "{}", app.media_report());
+            app.poll_load();
+        }
+        assert_eq!(app.media.as_ref().unwrap().node, node);
+        assert!(!app.embedded_video.as_ref().unwrap().aborted);
     }
 }
