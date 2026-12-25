@@ -54,12 +54,12 @@ fn words(value: &str) -> Vec<&str> {
 }
 
 /// The value of a calculation, which has to be of this kind.
-fn calculated(value: &str, kind: Kind) -> Option<f64> {
+pub(super) fn calculated(value: &str, kind: Kind) -> Option<f64> {
     let found = Calculation::parse(value, Percentages::Separate, &|_| None).filter(|found| found.kind() == kind)?;
     Some(found.value(0.0))
 }
 
-fn plain(source: &str) -> Option<(f64, &str)> {
+pub(super) fn plain(source: &str) -> Option<(f64, &str)> {
     let end = translate::number_end(source)?;
     Some((source[..end].parse::<f64>().ok().filter(|value| value.is_finite())?, &source[end..]))
 }
@@ -161,7 +161,7 @@ pub(crate) fn synthesis_style(value: &str) -> Option<SlantSynthesis> {
 
 pub(super) fn property(name: &str) -> bool {
     matches!(name, "font-width" | "font-stretch" | "font-synthesis" | "font-synthesis-weight" | "font-synthesis-style"
-        | "font-synthesis-small-caps" | "font-synthesis-position")
+        | "font-synthesis-small-caps" | "font-synthesis-position") || font_settings::property(name)
 }
 
 /// Whether a value in lower case is one of the property's own.
@@ -170,6 +170,7 @@ pub(super) fn valid(name: &str, value: &str) -> bool {
         "font-width" | "font-stretch" => width(value).is_some(),
         "font-synthesis" => synthesis_words(value).is_some(),
         "font-synthesis-style" => synthesis_style(value).is_some(),
+        name if font_settings::property(name) => font_settings::valid(name, value),
         _ => matches!(value, "auto" | "none"),
     }
 }
@@ -208,10 +209,11 @@ impl FontChoice {
 
 /// Author declarations in ascending priority. The `font` shorthand sets the
 /// width too, so that both have to be read in one order.
-pub(super) fn cascade<'a>(style: &mut Style, parent: &Style, declarations: impl Iterator<Item = &'a Declaration>,
+pub(super) fn cascade<'a>(style: &mut Style, parent: &Style, declarations: impl Iterator<Item = &'a Declaration> + Clone,
     variables: &custom_properties::Variables, budget: &mut custom_properties::Budget) {
     let base = style.font_choice;
-    for declaration in declarations.filter(|declaration| property(&declaration.name) || declaration.name == "font") {
+    let own = |declaration: &&Declaration| property(&declaration.name) && !font_settings::property(&declaration.name) || declaration.name == "font";
+    for declaration in declarations.clone().filter(own) {
         let substituted;
         let value = if custom_properties::has_var(&declaration.value) {
             match variables.substitute(&declaration.value, budget) {
@@ -261,6 +263,7 @@ pub(super) fn cascade<'a>(style: &mut Style, parent: &Style, declarations: impl 
             _ => if let Some(width) = from.map(|from| from.width).or_else(|| font_shorthand(&value, 400).map(|parsed| parsed.5)) { choice.width = width; },
         }
     }
+    font_settings::cascade(style, parent, declarations, variables, budget);
 }
 
 /// The width and slant of a `@font-face` rule. "auto" is the usual value.

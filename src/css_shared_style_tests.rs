@@ -89,3 +89,13 @@ fn state_and_position_still_separate_similar_elements() {
     let styles = compute(&doc, &HashMap::new());
     assert_eq!(["a", "b", "c"].map(|name| styles[id(&doc, name)].color), [0x333333, 0x111111, 0x222222]);
 }
+
+#[test]
+fn elements_with_different_languages_have_their_own_style() {
+    let source = "<div lang=mr><p id=a>x</p><p id=b lang=tr>x</p><p id=c lang=''>x</p><p id=d lang=zz>x</p><p id=e lang=MR-IN>x</p></div><p id=f>x</p>";
+    same(source);
+    let doc = crate::html::parse(source);
+    let styles = cascade(&doc, false).styles;
+    let of = |name| styles[id(&doc, name)].language;
+    assert_eq!(["a", "b", "c", "d", "e", "f"].map(of), [Some(*b"MAR "), Some(*b"TRK "), None, None, Some(*b"MAR "), None]);
+}

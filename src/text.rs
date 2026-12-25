@@ -1,6 +1,6 @@
 //! Font selection, proportional advances and coverage painting. Browser UI
 //! selects its own local font separately from each document's font book.
-use crate::font_shaping::{script, Manner, Word};
+use crate::font_shaping::{script, Choice, Manner, Word};
 use crate::fonts::{Book, Face, Slant, Wanted};
 use crate::paint::{Canvas, GLYPH_ADVANCE, GLYPH_HEIGHT};
 use std::sync::Arc;
@@ -33,6 +33,12 @@ pub struct FontSpec {
     ligatures: bool,
     /// Whether all of the text is written from right to left.
     rtl: bool,
+    /// The language that chooses among the forms of the font.
+    language: Option<crate::text_language::Tag>,
+    /// The features and axes that the text asks for itself.
+    settings: Option<Arc<crate::css::FontSettings>>,
+    /// The ASCII characters of the first face, and those with rules here.
+    ascii: std::sync::OnceLock<[u128; 2]>,
 }
 
 /// A picture and its place, from the baseline at the start of the text. The
@@ -122,6 +128,9 @@ impl FontSpec {
             math_auto: false,
             ligatures: true,
             rtl: false,
+            language: None,
+            settings: None,
+            ascii: Default::default(),
         })
     }
 
@@ -135,13 +144,33 @@ impl FontSpec {
         self
     }
 
+    /// Use the forms that a font has for a language.
+    pub(crate) fn with_language(mut self, language: Option<crate::text_language::Tag>) -> Self {
+        (self.language, self.ascii) = (language, Default::default());
+        self
+    }
+
+    pub(crate) fn with_settings(mut self, settings: Option<Arc<crate::css::FontSettings>>) -> Self {
+        (self.settings, self.ascii) = (settings, Default::default());
+        self.primary = self.primary.varied(self.settings.as_ref());
+        self
+    }
+
+    /// What this text asks of the rules of a font.
+    fn choice(&self) -> Choice<'_> { Choice { language: self.language, features: self.settings.as_ref().map_or(&[], |settings| &settings.features) } }
+
+    /// The font of the page for a character, or for the text as a whole.
+    fn found(&self, families: &[String], character: Option<char>) -> Option<Arc<Face>> {
+        self.book.find(families, &self.wanted, character).map(|face| face.varied(self.settings.as_ref()))
+    }
+
     /// Shape text from right to left. The caller has split it by direction.
     pub(crate) fn with_right_to_left(mut self, rtl: bool) -> Self {
         self.rtl = rtl;
         self
     }
 
-    fn manner(&self) -> Manner { Manner { ligatures: self.ligatures, rtl: self.rtl } }
+    fn manner(&self) -> Manner<'_> { Manner { ligatures: self.ligatures, rtl: self.rtl, choice: self.choice() } }
 
     /// The glyph of a character that stands for itself. Brackets and the
     /// like turn around in text from right to left.
@@ -154,6 +183,7 @@ impl FontSpec {
 
     /// Kerning between two glyphs that follow each other in the text.
     fn kerning(&self, face: &Face, before: u16, after: u16) -> f32 {
+        if !face.shaper.kerns(self.choice().features) { return 0.0; }
         let [left, right] = if self.rtl { [after, before] } else { [before, after] };
         face.font.kerning(left, right, self.size)
     }
@@ -181,11 +211,11 @@ impl FontSpec {
         if self.primary.supports(character) {
             return Some(self.primary.clone());
         }
-        self.book.find(&self.families, &self.wanted, Some(character))
+        self.found(&self.families, Some(character))
     }
 
     pub fn metrics(&self) -> (i32, i32) {
-        if let Some(face) = self.book.find(&self.families, &self.wanted, None) {
+        if let Some(face) = self.found(&self.families, None) {
             let metrics = face.metrics(self.size);
             (
                 metrics.ascent.ceil().max(0.0) as i32,
@@ -222,10 +252,12 @@ impl FontSpec {
         let shown = self.shown(character);
         let script = script(shown);
         // Another font can have the rules for a syllable.
-        self.face(shown).is_some_and(|face| face.shaper.active(&face.font, script) || crate::text_indic::Script::new(script).is_some())
+        self.face(shown).is_some_and(|face| face.shaper.active(&face.font, script, self.choice()) || crate::text_indic::Script::new(script).is_some())
     }
 
-    fn ascii(&self) -> [u128; 2] { self.primary.shaper.ascii(&self.primary.font, |character| self.primary.supports(character)) }
+    fn ascii(&self) -> [u128; 2] {
+        *self.ascii.get_or_init(|| self.primary.shaper.ascii(&self.primary.font, self.choice(), |character| self.primary.supports(character)))
+    }
 
     /// Whether a character belongs to the word before it.
     fn joins(&self, word: &[char], character: char) -> bool {
@@ -239,9 +271,9 @@ impl FontSpec {
     /// The first font of the list that has rules for a syllable of several
     /// characters, or this one.
     fn writing(&self, face: Arc<Face>, script: Option<[u8; 4]>, syllable: &[char]) -> Arc<Face> {
-        if syllable.len() < 2 || face.shaper.writes(&face.font, script) { return face; }
-        self.families.iter().filter_map(|family| self.book.find(std::slice::from_ref(family), &self.wanted, Some(syllable[0])))
-            .find(|face| face.shaper.writes(&face.font, script) && syllable.iter().all(|&character| unseen(character) || face.supports(character)))
+        if syllable.len() < 2 || face.shaper.writes(&face.font, script, self.choice()) { return face; }
+        self.families.iter().filter_map(|family| self.found(std::slice::from_ref(family), Some(syllable[0])))
+            .find(|face| face.shaper.writes(&face.font, script, self.choice()) && syllable.iter().all(|&character| unseen(character) || face.supports(character)))
             .unwrap_or(face)
     }
 

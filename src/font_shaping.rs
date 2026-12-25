@@ -1,7 +1,7 @@
 //! Glyphs and places of words by the rules of their font: ligatures, other
 //! forms by context, kerning, and marks on their letters.
 //! https://learn.microsoft.com/en-us/typography/script-development/standard
-use crate::font::layout::{Hidden, Plan, Slot, Tag};
+use crate::font::layout::{Feature, Hidden, Plan, Slot, Tables, Tag};
 use crate::font::Font;
 use crate::text_indic::{self, Forms};
 use crate::text_joining::{join, places, script_joins, Form, Place};
@@ -11,6 +11,15 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 const ALWAYS: u32 = 1;
 pub(crate) const LIGATURES: u32 = 2;
+/// Features that a page asks for apply to every glyph.
+const CHOSEN: u32 = 1 << 31;
+/// Those of the usual features that a page can turn off. The others belong to
+/// the script or are always needed.
+const SWITCHED: [&Tag; 5] = [b"locl", b"ccmp", b"calt", b"liga", b"clig"];
+/// https://www.w3.org/TR/css-text-3/#letter-spacing-property
+const OPTIONAL: [&Tag; 4] = [b"liga", b"clig", b"dlig", b"hlig"];
+/// The scripts, languages and settings that a face has rules for at a time.
+const MAX_RULES: usize = 64;
 /// The forms of joining letters, in the order in which fonts replace them.
 const FORMS: [(&Tag, Place, u32); 4] = [(b"isol", Place::Alone, 4), (b"fina", Place::Last, 8), (b"medi", Place::Middle, 16), (b"init", Place::First, 32)];
 /// Words that a face remembers, and the longest one of them.
@@ -43,10 +52,10 @@ impl Word {
     pub(crate) fn width(&self) -> f32 { self.edges.last().copied().unwrap_or(0.0) }
 }
 
-/// The rules for a script, if the font has some, and the words in it, apart by
+/// The rules for a script and language, if the font has some, and the words in it, apart by
 /// ligatures and direction.
 #[derive(Debug)]
-struct Rules { script: Option<Tag>, plan: Option<Plan>, syllables: Option<Syllables>, words: [HashMap<Box<[char]>, Arc<Word>>; 4] }
+struct Rules { script: Option<Tag>, language: Option<Tag>, features: Box<[(Tag, u32)]>, plan: Option<Plan>, kerning: bool, syllables: Option<Syllables>, words: [HashMap<Box<[char]>, Arc<Word>>; 4] }
 
 /// How a font writes the syllables of an Indic script: by its newer or older
 /// rules, with the first stage after the last order and the known consonants.
@@ -68,9 +77,13 @@ impl text_indic::Font for Asked<'_> {
     }
 }
 
+/// What a text asks of the rules of its font besides the script.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Choice<'a> { pub(crate) language: Option<Tag>, pub(crate) features: &'a [(Tag, u32)] }
+
 /// How a word is written.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Manner { pub(crate) ligatures: bool, pub(crate) rtl: bool }
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Manner<'a> { pub(crate) ligatures: bool, pub(crate) rtl: bool, pub(crate) choice: Choice<'a> }
 
 #[derive(Debug, Default)]
 struct State { rules: Vec<Rules>, count: usize }
@@ -81,20 +94,47 @@ pub(crate) struct Shaper {
     state: Mutex<State>,
     /// The ASCII characters that the face has, and those with rules.
     ascii: OnceLock<[u128; 2]>,
+    /// What the rule of the face says about features. Text can say otherwise.
+    features: Vec<(Tag, u32)>,
+    /// The languages that have rules of their own.
+    languages: OnceLock<Vec<Tag>>,
 }
 
 impl Shaper {
+    /// A face whose rule in the page asks for these features.
+    pub(crate) fn with(features: Vec<(Tag, u32)>) -> Self { Self { features, ..Self::default() } }
+
     /// Which ASCII characters the face has, and which of them have rules.
-    pub(crate) fn ascii(&self, font: &Font, supports: impl Fn(char) -> bool) -> [u128; 2] {
-        *self.ascii.get_or_init(|| (0..128u8).map(char::from).filter(|&character| supports(character)).fold([0; 2], |[has, rules], character| {
-            let bit = 1 << character as u32;
-            [has | bit, if self.active(font, script(character)) { rules | bit } else { rules }]
-        }))
+    pub(crate) fn ascii(&self, font: &Font, choice: Choice<'_>, supports: impl Fn(char) -> bool) -> [u128; 2] {
+        const LETTERS: u128 = ((1 << 26) - 1) << b'a' | ((1 << 26) - 1) << b'A';
+        let ruled = |has: u128, choice| {
+            let of = |script, letters| if self.active(font, script, choice) { has & letters } else { 0 };
+            of(script('a'), LETTERS) | of(None, !LETTERS)
+        };
+        let usual = *self.ascii.get_or_init(|| {
+            let has = (0..128u8).map(char::from).filter(|&character| supports(character)).fold(0, |has, character| has | 1 << character as u32);
+            [has, ruled(has, Choice::default())]
+        });
+        let choice = self.known(font, choice);
+        if choice == Choice::default() { usual } else { [usual[0], ruled(usual[0], choice)] }
+    }
+
+    /// The part of a choice that makes a difference for the font. Most fonts
+    /// have the same rules for all languages of a script.
+    fn known<'a>(&self, font: &Font, choice: Choice<'a>) -> Choice<'a> {
+        let language = choice.language.filter(|language| self.languages.get_or_init(|| font.layout().languages()).contains(language));
+        Choice { language, ..choice }
+    }
+
+    /// Whether letters of the face are kerned.
+    pub(crate) fn kerns(&self, features: &[(Tag, u32)]) -> bool {
+        features.iter().rfind(|feature| feature.0 == *b"kern").or_else(|| self.features.iter().rfind(|feature| feature.0 == *b"kern")).is_none_or(|feature| feature.1 != 0)
     }
 
     /// The place of the rules for a script in the list.
-    fn rules(state: &mut State, font: &Font, script: Option<Tag>) -> usize {
-        if let Some(at) = state.rules.iter().position(|rules| rules.script == script) { return at; }
+    fn rules(&self, state: &mut State, font: &Font, script: Option<Tag>, choice: Choice<'_>) -> usize {
+        let Choice { language, features } = self.known(font, choice);
+        if let Some(at) = state.rules.iter().position(|rules| rules.script == script && rules.language == language && *rules.features == *features) { return at; }
         let every = |tags: &[&Tag]| tags.iter().map(|tag| (**tag, ALWAYS)).collect::<Vec<_>>();
         let late = [(*b"liga", LIGATURES), (*b"clig", LIGATURES)];
         let joining = script.is_some_and(|script| script_joins(&script));
@@ -120,37 +160,51 @@ impl Shaper {
                 names = vec![name];
             }
         }
-        let mut plan = font.layout().plan(&names, &[], &stages, &every(&[b"kern", b"dist", b"mark", b"mkmk", b"abvm", b"blwm", b"curs"]), font.place());
+        let mut positions = every(&[b"kern", b"dist", b"mark", b"mkmk", b"abvm", b"blwm", b"curs"]);
+        // The text has the last word, and the rule of the face the one before.
+        let settings: Vec<_> = self.features.iter().filter(|own| !features.iter().any(|other| other.0 == own.0)).chain(features).copied().collect();
+        for &(tag, value) in &settings {
+            // Spaced letters lose their ligatures unless the text itself asks
+            // for them.
+            let bit = if OPTIONAL.contains(&&tag) && !features.iter().any(|own| own.0 == tag) { LIGATURES } else { CHOSEN };
+            choose(&mut stages, &mut positions, tag, value, bit);
+        }
+        let mut plan = Tables { values: &settings, ..font.layout() }.plan(&names, language.as_slice(), &stages, &positions, font.place());
         plan.wide_marks = syllables.is_some();
-        state.rules.push(Rules { script, plan: (joining || syllables.is_some() || !plan.is_empty()).then_some(plan), syllables, words: Default::default() });
+        if state.rules.len() >= MAX_RULES { *state = State::default(); }
+        state.rules.push(Rules { script, language, features: features.into(), kerning: self.kerns(features), plan: (joining || syllables.is_some() || !plan.is_empty()).then_some(plan), syllables, words: Default::default() });
         state.rules.len() - 1
     }
 
+    /// Whether there can be rules for a script without a look at them.
+    fn possible(font: &Font, script: Option<Tag>) -> bool { font.has_layout() || script.is_some_and(|script| script_joins(&script)) }
+
     /// Whether the font has rules for text of this script.
-    pub(crate) fn active(&self, font: &Font, script: Option<Tag>) -> bool { 
-        (font.has_layout() || script.is_some_and(|script| script_joins(&script))) && self.state.lock().is_ok_and(|mut state| {
-            let at = Self::rules(&mut state, font, script);
+    pub(crate) fn active(&self, font: &Font, script: Option<Tag>, choice: Choice<'_>) -> bool { 
+        Self::possible(font, script) && self.state.lock().is_ok_and(|mut state| {
+            let at = self.rules(&mut state, font, script, choice);
             state.rules[at].plan.is_some()
         })
     }
 
     /// Whether the font has the rules that the syllables of a script need.
-    pub(crate) fn writes(&self, font: &Font, script: Option<Tag>) -> bool {
+    pub(crate) fn writes(&self, font: &Font, script: Option<Tag>, choice: Choice<'_>) -> bool {
         text_indic::Script::new(script).is_none() || self.state.lock().is_ok_and(|mut state| {
-            let at = Self::rules(&mut state, font, script);
+            let at = self.rules(&mut state, font, script, choice);
             state.rules[at].syllables.is_some()
         })
     }
 
     /// The glyphs of a word that the font has pictures for.
-    pub(crate) fn word(&self, font: &Font, script: Option<Tag>, text: &[char], manner: Manner) -> Option<Arc<Word>> {
-        if !self.active(font, script) { return None; }
+    pub(crate) fn word(&self, font: &Font, script: Option<Tag>, text: &[char], manner: Manner<'_>) -> Option<Arc<Word>> {
+        if !Self::possible(font, script) { return None; }
         let kind = usize::from(manner.ligatures) + 2 * usize::from(manner.rtl);
         let mut state = self.state.lock().ok()?;
-        let at = Self::rules(&mut state, font, script);
+        let at = self.rules(&mut state, font, script, manner.choice);
         let own = &state.rules[at];
+        own.plan.as_ref()?;
         if let Some(word) = own.words[kind].get(text) { return Some(word.clone()); }
-        let word = Arc::new(shape(font, own.plan.as_ref()?, own.syllables.as_ref(), script, text, manner));
+        let word = Arc::new(shape(font, own, script, text, manner)?);
         if text.len() > MAX_REMEMBERED { return Some(word); }
         if state.count >= MAX_WORDS {
             for rules in &mut state.rules { rules.words = Default::default(); }
@@ -162,8 +216,23 @@ impl Shaper {
     }
 }
 
-fn shape(font: &Font, plan: &Plan, syllables: Option<&Syllables>, script: Option<Tag>, text: &[char], manner: Manner) -> Word {
-    let features = if manner.ligatures { ALWAYS | LIGATURES } else { ALWAYS };
+/// Turn a feature on or off. One that is not among the usual ones works
+/// together with the last of them.
+fn choose(stages: &mut [Vec<Feature>], positions: &mut Vec<Feature>, tag: Tag, value: u32, bit: u32) {
+    let known = |list: &[Feature]| list.iter().any(|feature| feature.0 == tag);
+    if stages.iter().any(|stage| known(stage)) {
+        if !SWITCHED.contains(&&tag) { return; }
+        for stage in stages.iter_mut() {
+            if value == 0 { stage.retain(|feature| feature.0 != tag); }
+            for feature in stage.iter_mut().filter(|feature| feature.0 == tag) { feature.1 |= bit; }
+        }
+    } else if let Some(last) = stages.last_mut().filter(|_| value != 0) { last.push((tag, bit)); }
+    if value == 0 { positions.retain(|feature| feature.0 != tag); } else if !known(positions) { positions.push((tag, CHOSEN)); }
+}
+
+fn shape(font: &Font, rules: &Rules, script: Option<Tag>, text: &[char], manner: Manner<'_>) -> Option<Word> {
+    let (plan, syllables) = (rules.plan.as_ref()?, rules.syllables.as_ref());
+    let features = if manner.ligatures { ALWAYS | LIGATURES | CHOSEN } else { ALWAYS | CHOSEN };
     let rtl = manner.rtl;
     let joining = script.filter(script_joins);
     let places = joining.map(|_| places(text)).unwrap_or_default();
@@ -200,7 +269,7 @@ fn shape(font: &Font, plan: &Plan, syllables: Option<&Syllables>, script: Option
         if let Some(own) = syllables.filter(|own| own.last == stage) { text_indic::finish(own.script, run); }
     });
     for slot in run.iter_mut().filter(|slot| slot.hidden == Hidden::No) { slot.advance = font.advance_units(slot.glyph); }
-    if !plan.kerning {
+    if !plan.kerning && rules.kerning {
         let mut left: Option<usize> = None;
         for at in 0..run.len() {
             if run[at].mark || run[at].hidden != Hidden::No { continue; }
@@ -245,7 +314,7 @@ fn shape(font: &Font, plan: &Plan, syllables: Option<&Syllables>, script: Option
     }
     word.edges.resize(text.len(), start);
     word.free.resize(text.len(), start);
-    word
+    Some(word)
 }
 
 /// The script of a character by its code in ISO 15924. Characters that many

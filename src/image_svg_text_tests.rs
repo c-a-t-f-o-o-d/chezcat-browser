@@ -442,3 +442,26 @@ fn svg_text_runs_downward() {
     let path = letters("<path id='p' d='M50 100H390' fill='none'/><text writing-mode='vertical-rl'><textPath href='#p'>V</textPath></text>", &[(50., 100.)]);
     assert_eq!(pixel(&path, 300., 100.), 0);
 }
+
+#[test]
+fn svg_text_has_the_axes_that_it_asks_for() {
+    let mut book = crate::fonts::Book::empty();
+    let font = std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::variable_fixture()).unwrap());
+    let rule = crate::css::font_faces("@font-face{font-family:V;src:url(a.ttf);font-weight:100 900}").remove(0);
+    book.add_page_font(&rule, &font).unwrap();
+    BOOK.with(|slot| *slot.borrow_mut() = Some(book));
+    let draw = |attributes: &str| {
+        let source = format!("<svg xmlns='http://www.w3.org/2000/svg' width='400' height='120' font-family='V' font-size='100'><g font-variation-settings='\"wght\" 900'><text x='10' y='100' {attributes}>AA</text></g></svg>");
+        super::super::decode(source.as_bytes()).unwrap().pixels
+    };
+    let (heavy, plain) = (draw(""), draw("font-variation-settings='normal'"));
+    for (attributes, expected) in [
+        ("style='font-variation-settings:\"wght\" 400'", &plain), ("style='font-variation-settings:initial'", &plain), ("style='font:100px V'", &plain),
+        ("style='font-variation-settings:\"wght\" 400;font-variation-settings:inherit'", &heavy), ("font-variation-settings='wght 400'", &heavy), ("font-variation-settings='\"opsz\" 1'", &plain),
+        ("font-weight='900' font-variation-settings='normal'", &heavy), ("font-feature-settings='\"smcp\"'", &heavy),
+    ] {
+        assert!(draw(attributes) == *expected, "{attributes}");
+    }
+    assert!(heavy != plain);
+    BOOK.with(|slot| *slot.borrow_mut() = None);
+}

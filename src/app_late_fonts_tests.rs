@@ -612,3 +612,26 @@ fn a_family_says_how_long_its_text_waits() {
         wait(app, "the font", |app| app.document.title == "[a] loaded");
     });
 }
+
+/// The first font has an axis for its weight, and the second one a wider o
+/// for Turkish and for a feature.
+#[test]
+fn pages_choose_glyphs_and_axes_by_language_and_settings() {
+    use crate::font::layout::tests::{lookup, single, table_in};
+    let url = |data: &[u8]| data.iter().map(|byte| format!("%{byte:02x}")).collect::<String>();
+    let wide = || lookup(1, 0, vec![single(&[(4, 7)])]);
+    let turkish = crate::font::tests::fixture_font_with(&[], vec![(*b"GSUB", table_in(b"latn", b"TRK ", &[(b"locl", &[0])], vec![wide()]))]);
+    let (axis, turkish) = (url(&crate::font::tests::variable_fixture()), url(&turkish));
+    let source = format!("<!doctype html><title>Waiting</title><style>@font-face{{font-family:V;font-weight:100 900;src:url(data:,{axis})}}@font-face{{font-family:H;font-variation-settings:'wght' 800;src:url(data:,{axis})}}
+        @font-face{{font-family:T;src:url(data:,{turkish})}} span{{display:inline-block;font:100px V}} .t{{font-family:T}} .set{{font-variation-settings:'wght' 650}}</style>
+        <p><span id=a>AA</span></p><p><span id=b class=set>AA</span></p><p><span id=c style='font-family:H'>AA</span></p><p><span id=d class=t>oo</span></p><p><span id=e class=t lang=tr>oo</span></p>
+        <svg width=400 height=120 class=set font-family=V font-size=100><text id=f y=100>AA</text></svg><math id=g class=set style='font-family:V;font-size:100px'><mtext>AA</mtext></math>
+        <script>function show() {{ document.title = 'abcdefg'.split('').map(function(id) {{ var e = document.getElementById(id); return Math.round(id == 'f' ? e.getComputedTextLength() : e.getBoundingClientRect().width); }}).join(' '); }}
+        onload = function() {{ show(); setTimeout(function() {{ document.getElementById('a').setAttribute('style', 'font-variation-settings:\"wght\" 900'); document.getElementById('d').lang = 'tr-TR'; document.getElementById('e').lang = 'de'; show(); }}, 100); }};</script>");
+    both(|app| {
+        let site = Site::new(&[("/page", "", &source)]);
+        site.open(app, "/page");
+        wait(app, "the first widths", |app| app.document.title == "136 146 152 120 140 146 146");
+        wait(app, "the new widths", |app| app.document.title == "156 146 152 140 120 146 146");
+    });
+}

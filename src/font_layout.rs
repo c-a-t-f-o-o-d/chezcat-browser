@@ -106,7 +106,13 @@ pub(crate) struct Slot {
 /// A lookup, the features that use it, and the glyphs that its rules can start
 /// with as bits. Without them every glyph has to be tested.
 #[derive(Clone, Debug)]
-struct Use { lookup: u16, bits: u32, starts: Option<Vec<u64>> }
+struct Use {
+    lookup: u16,
+    bits: u32,
+    /// Which one of several glyphs it takes, from 1 on.
+    choice: u32,
+    starts: Option<Vec<u64>>,
+}
 
 impl Use {
     fn can_start(&self, slot: &Slot) -> bool {
@@ -148,6 +154,8 @@ pub(crate) struct Tables<'a> {
     pub(crate) definitions: Option<&'a [u8]>,
     pub(crate) substitution: Option<&'a [u8]>,
     pub(crate) positioning: Option<&'a [u8]>,
+    /// The values that features have instead of 1.
+    pub(crate) values: &'a [(Tag, u32)],
 }
 
 /// The record with a tag in a list of tags and offsets.
@@ -193,6 +201,21 @@ impl<'a> Tables<'a> {
         scripts.iter().find(|tag| tagged(list, 0, tag).is_some()).copied()
     }
 
+    /// The languages for which the font has rules of their own.
+    pub(crate) fn languages(&self) -> Vec<Tag> {
+        let mut out = Vec::new();
+        for list in [self.substitution, self.positioning].into_iter().flatten().filter_map(|table| part(table, 4)) {
+            for script in (0..usize::from(word(list, 0).unwrap_or(0))).filter_map(|at| part(list, 6 + 6 * at)) {
+                let records = script.get(4..).map_or(&[][..], |records| records.as_chunks::<6>().0);
+                for record in records.iter().take(word(script, 2).unwrap_or(0).into()) {
+                    let tag = [record[0], record[1], record[2], record[3]];
+                    if !out.contains(&tag) { out.push(tag); }
+                }
+            }
+        }
+        out
+    }
+
     /// The rules for the first of these scripts that the font knows. Features
     /// of one stage work together, and stages follow each other.
     pub(crate) fn plan(&self, scripts: &[Tag], languages: &[Tag], stages: &[Vec<Feature>], positions: &[Feature], place: &[i16]) -> Plan {
@@ -210,13 +233,14 @@ impl<'a> Tables<'a> {
                 let stage = wanted.iter().position(|stage| stage.iter().any(|feature| feature.0 == tag));
                 let bits = if index == required { u32::MAX } else { stage.map_or(0, |stage| wanted[stage].iter().filter(|feature| feature.0 == tag).fold(0, |bits, feature| bits | feature.1)) };
                 if bits == 0 { continue; }
+                let value = self.values.iter().rfind(|feature| tag == feature.0).map_or(1, |feature| feature.1.max(1));
                 let replacement = other.and_then(|other| (0..usize::from(word(other, 4)?)).find(|at| word(other, 6 + 6 * at) == Some(index)).and_then(|at| far(other, 8 + 6 * at)));
                 let Some((lookups, _)) = replacement.or_else(|| part(list, at + 4)).and_then(|feature| counted(feature, 2)) else { continue };
-                out[stage.unwrap_or(0)].extend(lookups.iter().map(|lookup| Use { lookup: u16::from_be_bytes(*lookup), bits, starts: None }));
+                out[stage.unwrap_or(0)].extend(lookups.iter().map(|lookup| Use { lookup: u16::from_be_bytes(*lookup), bits, choice: value, starts: None }));
             }
             for lookups in &mut out {
                 lookups.sort_unstable_by_key(|used| used.lookup);
-                lookups.dedup_by(|next, first| next.lookup == first.lookup && { first.bits |= next.bits; true });
+                lookups.dedup_by(|next, first| next.lookup == first.lookup && { (first.bits, first.choice) = (first.bits | next.bits, first.choice.max(next.choice)); true });
                 for used in lookups { used.starts = part(table, 8).and_then(|table| starts(table, used.lookup, placing)); }
             }
             Some(out)
@@ -241,7 +265,7 @@ impl<'a> Tables<'a> {
         let lookups = part(table, 8).unwrap_or(&[]);
         let limit = run.len() * 8 + MAX_GROWTH;
         Work {
-            lookups, run, rtl, placing, limit, left: MAX_WORK, edits: Vec::new(), ligatures: 0,
+            lookups, run, rtl, placing, choice: 1, limit, left: MAX_WORK, edits: Vec::new(), ligatures: 0,
             classes: definitions.and_then(|table| part(table, 4)), attachments: definitions.and_then(|table| part(table, 10)),
             sets: definitions.filter(|table| word(table, 2).is_some_and(|minor| minor >= 2)).and_then(|table| part(table, 12)),
             store: self.store().zip(Some(regions).filter(|regions| !regions.is_empty())),
@@ -379,6 +403,8 @@ struct Work<'a> {
     run: &'a mut Vec<Slot>,
     rtl: bool,
     placing: bool,
+    /// Which one of several glyphs the lookup takes.
+    choice: u32,
     limit: usize,
     left: usize,
     /// Glyphs that came or went: where, and how many.
@@ -455,6 +481,7 @@ impl<'a> Work<'a> {
     fn everywhere(&mut self, used: &Use) {
         if !used.used(self.run) { return; }
         let (index, bits) = (used.lookup, used.bits);
+        self.choice = used.choice;
         let Some((kind, filter, table)) = self.lookup(index) else { return };
         if !self.placing && rule_kind(false, kind, table) == 8 {
             for at in (0..self.run.len()).rev() {
@@ -555,7 +582,8 @@ impl<'a> Work<'a> {
 
     fn alternate(&mut self, rules: &[u8], at: usize) -> Option<usize> {
         let (glyphs, _) = counted(self.list(rules, at)?, 0)?;
-        let glyph = u16::from_be_bytes(*glyphs.first()?);
+        // The font has no glyph for a number after its last one.
+        let glyph = u16::from_be_bytes(*glyphs.get(self.choice as usize - 1)?);
         self.replace(at, glyph, None);
         Some(at + 1)
     }

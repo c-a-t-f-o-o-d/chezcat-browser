@@ -60,6 +60,7 @@ pub(super) enum Order {
 pub(super) struct TextStyle {
     pub(super) families: Vec<String>,
     pub(super) wanted: Wanted,
+    pub(super) settings: Option<Arc<crate::css::FontSettings>>,
     pub(super) anchor: Anchor,
     pub(super) letter: f64,
     pub(super) word: f64,
@@ -81,6 +82,7 @@ impl Default for TextStyle {
         Self {
             families: Vec::new(),
             wanted: Wanted::new(400, false),
+            settings: None,
             anchor: Anchor::Start,
             letter: 0.,
             word: 0.,
@@ -101,8 +103,8 @@ impl Default for TextStyle {
 
 impl ComputedValues {
     /// Text values from the page around the outermost element.
-    pub(crate) fn set_text(&mut self, families: &[String], wanted: Wanted, [letter, word]: [f64; 2], preserve: bool, rtl: bool) {
-        self.text = Some(Arc::new(TextStyle { families: families.to_vec(), wanted, letter, word, preserve, rtl, ..TextStyle::default() }));
+    pub(crate) fn set_text(&mut self, families: &[String], wanted: Wanted, settings: Option<Arc<crate::css::FontSettings>>, [letter, word]: [f64; 2], preserve: bool, rtl: bool) {
+        self.text = Some(Arc::new(TextStyle { families: families.to_vec(), wanted, settings, letter, word, preserve, rtl, ..TextStyle::default() }));
     }
     /// Copied definitions keep the page values of their original image.
     pub(crate) fn share_text(&mut self, parent: Option<&Self>) {
@@ -111,7 +113,8 @@ impl ComputedValues {
     pub(super) fn text_record(&self) -> Option<(usize, usize)> {
         self.text.as_ref().map(|text| {
             let names = text.families.iter().map(|name| name.capacity() + std::mem::size_of::<String>()).sum::<usize>();
-            (Arc::as_ptr(text) as usize, std::mem::size_of::<TextStyle>() + 2 * std::mem::size_of::<usize>() + names)
+            let settings = text.settings.as_ref().map_or(0, |settings| std::mem::size_of_val(&**settings) + 8 * settings.features.len() + 16 * settings.variations.len());
+            (Arc::as_ptr(text) as usize, std::mem::size_of::<TextStyle>() + 2 * std::mem::size_of::<usize>() + names + settings)
         })
     }
 }
@@ -145,7 +148,9 @@ impl TextStyle {
             "font" => {
                 self.families = from.families.clone();
                 self.wanted = Wanted { synthesis: self.wanted.synthesis, ..from.wanted };
+                self.settings = from.settings.clone();
             }
+            _ if crate::css::font_settings::property(key) => { crate::css::font_settings::apply(&mut self.settings, Some(&from.settings), key, ""); }
             "text-anchor" => self.anchor = from.anchor,
             "letter-spacing" => self.letter = from.letter,
             "word-spacing" => self.word = from.word,
@@ -174,7 +179,7 @@ fn property(key: &str) -> bool {
             | "dominant-baseline" | "white-space" | "xml:space" | "writing-mode" | "text-orientation"
             | "glyph-orientation-vertical" | "unicode-bidi" | "direction" | "alignment-baseline"
             | "baseline-shift" | "text-decoration" | "text-decoration-line"
-    )
+    ) || crate::css::font_settings::property(key)
 }
 
 /// Comma-separated family names. Quoted names keep their spacing.
@@ -236,6 +241,7 @@ fn weight(text: &str, parent: u16) -> Option<u16> {
 fn shorthand(style: &mut Style, parent: &Style, value: &str) -> ImageResult<bool> {
     let mut text = TextStyle { ..(*style.text).clone() };
     text.wanted = Wanted { synthesis: text.wanted.synthesis, ..Wanted::new(400, false) };
+    text.settings = None;
     let mut rest = value;
     let size = loop {
         rest = rest.trim_start();
@@ -348,6 +354,7 @@ fn set(style: &mut Style, parent: &Style, key: &str, value: &str) -> ImageResult
         "font-weight" => assign!(wanted.weight, weight(&lower, parent.text.wanted.weight)),
         "font-style" => assign!(wanted.slant, crate::css::font_slant(&lower)),
         "font-width" | "font-stretch" => assign!(wanted.width, crate::css::font_width(&lower)),
+        _ if crate::css::font_settings::property(key) => if !crate::css::font_settings::apply(&mut text.settings, None, key, value) { return Ok(false); },
         "font-synthesis" => assign!(wanted.synthesis, crate::css::font_synthesis(&lower)),
         "font-synthesis-weight" => assign!(wanted.synthesis.weight, match lower.as_str() { "auto" => Some(true), "none" => Some(false), _ => None }),
         "font-synthesis-style" => assign!(wanted.synthesis.style, crate::css::font_synthesis_style(&lower)),

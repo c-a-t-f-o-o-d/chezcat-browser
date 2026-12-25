@@ -170,7 +170,7 @@ impl Renderer<'_> {
         self.work.tick(1)?;
         let text = &style.text;
         let size = style.font_size;
-        let face = build.book.find(&text.families, &text.wanted, None);
+        let face = build.book.find(&text.families, &text.wanted, None).map(|face| face.varied(text.settings.as_ref()));
         let (ascent, descent) = ascent_descent(face.as_ref());
         let raise = match text.shift {
             Shift::None => 0.,
@@ -316,7 +316,7 @@ impl Build {
                 return Err("SVG text character limit reached (16384).".into());
             }
             let face = first.filter(|face| face.supports(character)).cloned()
-                .or_else(|| self.book.find(&text.families, &text.wanted, Some(character)))
+                .or_else(|| self.book.find(&text.families, &text.wanted, Some(character)).map(|face| face.varied(text.settings.as_ref())))
                 .or_else(|| first.cloned());
             let glyph = face.as_ref().map_or(0, |face| face.font.glyph_before(character, rest.clone().next()));
             self.characters.push(Character {
@@ -340,7 +340,8 @@ impl Build {
                 let size = spans[now.span].style.font_size;
                 let mut kern = 0.;
                 if let (Some(a), Some(b)) = (&before.face, &now.face) {
-                    if Arc::ptr_eq(a, b) && size == spans[before.span].style.font_size && !(before.upright || now.upright) {
+                    if Arc::ptr_eq(a, b) && size == spans[before.span].style.font_size && !(before.upright || now.upright)
+                        && a.shaper.kerns(spans[now.span].style.text.settings.as_ref().map_or(&[], |settings| &settings.features)) {
                         kern = f64::from(b.font.kerning(before.glyph, now.glyph, 1.)) * size;
                     }
                 }

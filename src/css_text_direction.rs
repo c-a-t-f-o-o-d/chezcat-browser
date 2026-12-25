@@ -37,6 +37,14 @@ fn dir(doc: &Document, node: usize) -> Option<&'static str> {
     ["ltr", "rtl", "auto"].into_iter().find(|known| value.eq_ignore_ascii_case(known))
 }
 
+/// The language of an element. The attribute of XML counts before the other.
+pub(super) fn language(doc: &Document, node: usize, parent: Option<crate::text_language::Tag>) -> Option<crate::text_language::Tag> {
+    let NodeKind::Element { attrs, .. } = &doc.nodes[node].kind else { return parent };
+    if attrs.is_empty() { return parent; }
+    let xml = attrs.iter().find(|attr| attr.name.matches(Some("http://www.w3.org/XML/1998/namespace"), "lang"));
+    crate::text_language::inherited(xml.map(|attr| attr.value.render_projection()), doc.attr(node, "lang"), parent)
+}
+
 /// The direction that an HTML element gets from its markup.
 pub(super) fn attribute(doc: &Document, node: usize, tag: &str) -> Option<bool> {
     match dir(doc, node) {

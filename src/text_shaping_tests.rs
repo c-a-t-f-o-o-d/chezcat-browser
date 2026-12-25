@@ -1,6 +1,6 @@
 //! Text in a font with its own rules: ligatures, kerning and marks.
 use super::*;
-use crate::font::layout::tests::{definitions_of, ligatures, lookup, marks_on, pairs, single, table};
+use crate::font::layout::tests::{definitions_of, ligatures, lookup, marks_on, multiple, pairs, single, table, table_in};
 use crate::font::tests::fixture_font_with;
 
 const MORE: [(u32, u32); 4] = [(0x66, 6), (0x69, 4), (0x301, 5), (0x416, 2)];
@@ -300,4 +300,143 @@ fn long_words_are_not_cut_inside_of_a_syllable() {
         assert_eq!((shape.width(), shape.len(), font.measure(&before)), (width, end + 1, width), "{before:?}");
         assert!(places(&shape).is_sorted(), "{before:?} {:?}", places(&shape));
     }
+}
+
+/// The letter o has a wider form in Turkish.
+fn turkish() -> Vec<u8> {
+    fixture_font_with(&MORE, vec![(*b"GSUB", table_in(b"latn", b"TRK ", &[(b"locl", &[0])], vec![lookup(1, 0, vec![single(&[(4, 7)])])]))])
+}
+
+#[test]
+fn a_language_chooses_its_own_forms() {
+    let font = font_of(&[("Turkish", turkish())]);
+    let of = |language: Option<&[u8; 4]>, text: &str| ids(&font.clone().with_language(language.copied()).shape(text));
+    // The same words again, so that remembered ones stay apart.
+    for _ in 0..2 {
+        assert_eq!((of(None, "oo"), of(Some(b"TRK "), "oo"), of(Some(b"DEU "), "oo")), (vec![4, 4], vec![7, 7], vec![4, 4]));
+    }
+    let measure = |language: Option<&[u8; 4]>| font.clone().with_language(language.copied()).measure("oo");
+    assert_eq!((measure(None), measure(Some(b"TRK "))), (120, 140));
+}
+
+#[test]
+fn pages_give_their_language_to_the_font() {
+    let mut book = Book::empty();
+    book.add("Turkish".into(), 400, false, Arc::new(crate::font::Font::parse(&turkish()).unwrap())).unwrap();
+    let none = std::collections::HashMap::new();
+    let widths = |body: &str| {
+        let doc = crate::html::parse(&format!("<style>body{{margin:0;font:100px/120px Turkish}}</style><body>{body}</body>"));
+        let layout = crate::layout::build_viewport_with_fonts(&doc, 1000, 800, 1.0, &std::collections::HashMap::new(), &none, None, &book);
+        layout.runs.iter().map(|run| run.width()).collect::<Vec<_>>()
+    };
+    assert_eq!(widths("<div>oo</div><div lang=tr>oo</div><div lang=TR-tr><span>oo</span></div><div lang=de>oo</div><div lang=tr><div lang=''>oo</div></div>"), [120, 140, 140, 120, 120]);
+    // A box is as wide as the form of its text.
+    assert_eq!(widths("<div lang=tr style='width:139px;overflow-wrap:anywhere'>oo</div>"), [70, 70]);
+}
+
+/// Besides the usual rules, f and o have a rare ligature, o has other forms,
+/// and a feature of the font itself moves it.
+fn choices() -> Vec<([u8; 4], Vec<u8>)> {
+    vec![
+        (*b"GSUB", table(b"latn", &[(b"dlig", &[1]), (b"liga", &[0]), (b"rlig", &[4]), (b"salt", &[2]), (b"smcp", &[3])], vec![
+            lookup(4, 0, vec![ligatures(&[(6, &[(&[4], 7)])])]),
+            lookup(4, 0, vec![ligatures(&[(3, &[(&[4], 7)])])]),
+            lookup(3, 0, vec![multiple(&[(4, &[6, 2, 7])])]),
+            lookup(1, 0, vec![single(&[(4, 2)])]),
+            lookup(1, 0, vec![single(&[(2, 7)])]),
+        ])),
+        (*b"GPOS", table(b"latn", &[(b"PUSH", &[1]), (b"kern", &[0])], vec![lookup(2, 0, vec![pairs(4, &[(3, -100)])]), lookup(2, 0, vec![pairs(4, &[(4, 300)])])])),
+    ]
+}
+
+/// A face with descriptors of the page, and text with settings of its own.
+fn chosen(tables: Vec<([u8; 4], Vec<u8>)>, rule: &str, own: &[(&str, &str)]) -> FontSpec {
+    let mut book = Book::empty();
+    let face = crate::css::font_faces(&format!("@font-face{{font-family:F;src:url(a.ttf);{rule}}}")).remove(0);
+    book.add_page_font(&face, &Arc::new(crate::font::Font::parse(&fixture_font_with(&MORE, tables)).unwrap())).unwrap();
+    let mut settings = crate::css::FontSettings::default();
+    for (name, value) in own { assert!(settings.read(name, value), "{value}"); }
+    FontSpec::new(&book, &["F".into()], 400, false, 100.0).unwrap().with_settings(settings.shared())
+}
+fn featured(rule: &str, own: &str) -> FontSpec {
+    let rule = if rule.is_empty() { String::new() } else { format!("font-feature-settings:{rule}") };
+    chosen(choices(), &rule, &[("font-feature-settings", if own.is_empty() { "normal" } else { own })])
+}
+fn numbers(shape: &Shape) -> Vec<u16> { shape.glyphs.iter().map(|glyph| glyph.id).collect() }
+
+#[test]
+fn the_text_the_spacing_and_the_face_choose_features_in_this_order() {
+    let settings = [("", None), ("'TAG'", Some(true)), ("'TAG' off", Some(false))];
+    let mut cases = 0;
+    for (tag, text, usual) in [("liga", "fi", true), ("dlig", "Vo", false), ("smcp", "o", false)] {
+        for (rule, of_face) in settings {
+            for (own, of_text) in settings {
+                for spaced in [false, true] {
+                    let font = featured(&rule.replace("TAG", tag), &own.replace("TAG", tag)).with_ligatures(!spaced);
+                    let before = of_face.unwrap_or(usual) && !(spaced && tag != "smcp");
+                    let on = numbers(&font.shape(text)) != numbers(&featured("'liga' 0", "").shape(text));
+                    assert_eq!(on, of_text.unwrap_or(before), "{tag} {rule} {own} {spaced}");
+                    assert_eq!(font.measure(text), font.shape(text).width());
+                    cases += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(cases, 54);
+}
+
+#[test]
+fn numbers_choose_among_the_forms_of_a_letter() {
+    let forms = |own: &str| numbers(&featured("", own).shape("o"));
+    assert_eq!(["", "'salt' 0", "'salt'", "'salt' 1", "'salt' 2", "'salt' 3"].map(forms), [vec![4], vec![4], vec![6], vec![6], vec![7], vec![7]]);
+    // The font has no fourth form. Rules without a choice take any number.
+    assert_eq!(["'salt' 4", "'salt' 4294967295", "'smcp' 9"].map(forms), [vec![4], vec![4], vec![7]]);
+    // The last one of equal names counts, and names have a case.
+    assert_eq!(["'salt' 2, 'salt' 1", "'salt', 'salt' 0", "'SALT'", "'none'"].map(forms), [vec![6], vec![4], vec![4], vec![4]]);
+    let faces = |own: &str| featured("", own).face('o').unwrap();
+    assert!(faces("'none', 'SALT'").font.glyph_index('o') == 4 && faces("'none'").shaper.kerns(&[]));
+}
+
+#[test]
+fn needed_features_stay_and_others_place_letters() {
+    // The glyph that comes from the small capital is replaced again.
+    assert_eq!(numbers(&featured("", "'smcp', 'rlig' 0").shape("o")), [7]);
+    let width = |rule: &str, own: &str| featured(rule, own).measure("ooV");
+    // The letters are 60, 60 and 68 wide, and the last two stand closer by 10.
+    assert_eq!((width("", ""), width("", "'kern' 0"), width("'kern' off", ""), width("'kern' off", "'kern' on")), (178, 188, 188, 178));
+    assert_eq!((width("", "'PUSH'"), width("'PUSH'", ""), width("'PUSH'", "'PUSH' 0"), width("", "'push'")), (208, 208, 178, 178));
+    // Fonts with the older table only.
+    let older = |rule: &str, own: &[(&str, &str)]| chosen(Vec::new(), rule, own).measure("AV");
+    let kerned = older("", &[]);
+    assert!(older("", &[("font-feature-settings", "'kern' 0")]) > kerned);
+    assert_eq!((older("font-feature-settings:'kern' 0", &[]), older("font-feature-settings:'kern' 0", &[("font-feature-settings", "'kern'")])), (older("", &[("font-feature-settings", "'kern' 0")]), kerned));
+}
+
+#[test]
+fn joined_letters_keep_their_forms() {
+    let tables = || vec![(*b"GSUB", table(b"arab", &[(b"calt", &[1]), (b"init", &[0]), (b"ss01", &[2])], vec![
+        lookup(1, 0, vec![single(&[(4, 6)])]), lookup(1, 0, vec![single(&[(3, 2)])]), lookup(1, 0, vec![single(&[(6, 7)])]),
+    ]))];
+    let shape = |own: &str| {
+        let more = [(0x628, 4), (0x62a, 3)];
+        let mut book = Book::empty();
+        book.add("F".into(), 400, false, Arc::new(crate::font::Font::parse(&fixture_font_with(&more, tables())).unwrap())).unwrap();
+        let mut settings = crate::css::FontSettings::default();
+        assert!(settings.read("font-feature-settings", own));
+        let font = FontSpec::new(&book, &["F".into()], 400, false, 100.0).unwrap().with_settings(settings.shared()).with_right_to_left(true);
+        numbers(&font.shape("\u{628}\u{62a}"))
+    };
+    assert_eq!((shape("normal"), shape("'init' 0"), shape("'init' 0, 'calt' 0"), shape("'ss01'")), (vec![6, 2], vec![6, 2], vec![6, 3], vec![7, 2]));
+}
+
+#[test]
+fn a_face_remembers_rules_for_some_settings_at_a_time() {
+    let font = featured("", "");
+    let mut shapes = Vec::new();
+    for number in 0..200u32 {
+        let mut settings = crate::css::FontSettings::default();
+        settings.read("font-feature-settings", &format!("'salt' {}, 'x{:03}'", number % 5, number));
+        shapes.push(numbers(&font.clone().with_settings(settings.shared()).shape("o"))[0]);
+    }
+    assert!(shapes.chunks(5).all(|forms| forms == [4, 6, 7, 7, 4]), "{shapes:?}");
 }
