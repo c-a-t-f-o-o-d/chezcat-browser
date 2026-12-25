@@ -344,9 +344,9 @@ impl Bridge<'_> {
             self.state.work(value.len())?;
             let color = match crate::canvas_color::parse(value) {
                 Some(crate::canvas_color::ParsedColor::Solid(color)) => color,
-                Some(crate::canvas_color::ParsedColor::CurrentColor) => self
+                Some(color) => color.resolve(self
                     .canvas_current_color(node)?
-                    .ok_or("The canvas foreground color is unavailable.")?,
+                    .ok_or("The canvas foreground color is unavailable.")?),
                 None => return Ok(Value::Undefined),
             };
             self.state.canvas_contexts.surfaces.get_mut(&node)

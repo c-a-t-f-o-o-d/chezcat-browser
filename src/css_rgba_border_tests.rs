@@ -22,10 +22,11 @@ fn rgba_border_channels_numeric_alpha_clipping_and_opaque_endpoints_are_finite()
 #[test]
 fn rgba_border_numbers_are_complete_ascii_css_tokens_before_float_conversion() {
     for (text,value) in [(".2",0.2),("+2e-1",0.2),("-.2",-0.2),("12.5",12.5),("1E+2",100.0),("0",0.0)] {
-        assert_eq!(rgba_number(text),Some(value),"{text}");
+        let channel=(f64::clamp(value,0.0,255.0).round()as u32)<<16;let alpha=(f64::clamp(value,0.0,1.0)*255.0).round()as u8;
+        assert_eq!(border_color_value(&format!("rgba({text},0,0,1)")),Some((Some(channel),255)),"channel {text}");
+        assert_eq!(border_color_value(&format!("rgba(0,0,0,{text})")),Some((Some(0),alpha)),"alpha {text}");
     }
     for text in ["1.","1.e2",".","+","-.","1e","1e+","1e-","--1","NaN","inf","1e999","0x1","1_0","1 2","1\t2","١","\u{a0}1"] {
-        assert_eq!(rgba_number(text),None,"{text}");
         assert_eq!(border_color_value(&format!("rgba({text},0,0,.2)")),None,"channel {text}");
         assert_eq!(border_color_value(&format!("rgba(0,0,0,{text})")),None,"alpha {text}");
     }
@@ -46,7 +47,9 @@ fn rgba_border_functional_tokens_shorthands_and_longhands_publish_alpha_together
 }
 #[test]
 fn rgba_border_invalid_literal_grammar_never_partially_changes_prior_components() {
-    for value in ["rgba(0,0,0)","rgba(0,0,0,)","rgba(0,0,0,.2,1)","rgba(0%,0,0,.2)","rgba(0,0,0,20%)","rgba(nan,0,0,.2)","rgba(0,0,0,inf)","rgba(0,0,0,1e999)","rgba(0 0 0 / .2)","rgba(0,0,0,calc(.2))"] {assert_eq!(border_color_value(value),None,"{value}");}
+    for value in ["rgba(0,0,0,)","rgba(0,0,0,.2,1)","rgba(0%,0,0,.2)","rgba(nan,0,0,.2)","rgba(0,0,0,inf)","rgba(0,0,0,1e999)","rgba(0,0,0 / .2)","rgba(0,0,0,calc(.2px))"] {assert_eq!(border_color_value(value),None,"{value}");}
+    // The alpha is optional and can be a percentage or a calculation, in both syntaxes.
+    for (value,alpha) in [("rgba(0,0,0)",255),("rgba(0,0,0,20%)",51),("rgba(0 0 0 / .2)",51),("rgba(0,0,0,calc(.2))",51)] {assert_eq!(border_color_value(value),Some((Some(0),alpha)),"{value}");}
     for value in ["4px solid rgba(0,0,0,.2", "4px solid rgba(0,0,0,.2))", "2px 3px solid red", "solid solid red", "red blue"] {assert!(parse_border(value).is_none(),"{value}");}
     assert!(border_parts(&"x".repeat(2049)).is_none());
     let(doc,styles)=styles("#a{border:6px solid red;border:4px solid rgba(0,bad,0,.2)}#b{border:6px solid red;border-color:rgba(0,0,0,.2) bad-color}#c{border:6px solid red;border-left-color:rgba(0,0,0,bad)}");

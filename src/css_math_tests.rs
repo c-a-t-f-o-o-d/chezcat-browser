@@ -98,3 +98,16 @@ fn css_math_nesting_uses_no_native_stack() {
     // Powers of a unit have an end too.
     assert!(parse(&format!("calc(1px{})", " * 1px".repeat(200)), Percentages::Length).is_none());
 }
+
+#[test]
+fn math_names_stand_for_numbers_that_are_known_later() {
+    let read = |text: &str| Calculation::parse_with_names(text, Percentages::Separate, &|_| None, &["l", "alpha"]);
+    let sum = read("calc(l * 2 + Alpha / 4)").unwrap();
+    assert_eq!(sum.kind(), Kind::NUMBER);
+    assert_eq!([sum.value_with(0., &[3., 2.]), sum.value_with(0., &[-1., 0.]), sum.value(0.)], [6.5, -2., 0.]);
+    assert_eq!(sum.linear(), None);
+    // Names are numbers, and no other word becomes one.
+    for text in ["calc(l + 1%)", "calc(l + x)", "calc(1l)", "calc(l l)", "l", "l(1)"] {
+        assert_eq!(read(text), None, "{text}");
+    }
+}

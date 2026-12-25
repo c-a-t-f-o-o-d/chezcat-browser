@@ -124,53 +124,25 @@ pub(super) fn alpha(text: &str, units: Option<length::Units>) -> ImageResult<Opt
     Ok(ratio(text, units)?.map(|value| value.clamp(0., 1.)))
 }
 
-pub(super) fn color(text: &str) -> ImageResult<Option<u32>> {
-    let text = text.trim();
-    let error = match super::color(text) {
-        Ok(color) => return Ok(Some(color)),
-        Err(error) => error,
-    };
-    const SYSTEM: [&str; 19] = [
-        "accentcolor", "accentcolortext", "activetext", "buttonborder", "buttonface", "buttontext", "canvas",
-        "canvastext", "field", "fieldtext", "graytext", "highlight", "highlighttext", "linktext", "mark",
-        "marktext", "selecteditem", "selecteditemtext", "visitedtext",
-    ];
-    // Valid colors outside the supported syntax stay unavailable, never invalid.
-    if crate::css::color_function(text) == Some(crate::css::ColorFunction::Unsupported) || SYSTEM.iter().any(|name| text.eq_ignore_ascii_case(name)) {
-        return Err(error);
-    }
-    Ok(None)
+pub(super) fn color(text: &str) -> Option<ParsedColor> {
+    crate::css::parse_solid_color(text)
 }
 
-pub(super) fn paint(text: &str) -> ImageResult<Option<Paint>> {
+pub(super) fn paint(text: &str) -> Option<Paint> {
     let text = text.trim();
     if text.get(..4).is_some_and(|start| start.eq_ignore_ascii_case("url(")) {
         // Other resources are never requested. Like a missing element, they
         // leave the fallback, and no element has an empty identifier.
-        let Some((id, rest)) = crate::svg_reference::leading_url(text) else {
-            return Ok(None);
-        };
-        let fallback = if rest.is_empty() || rest.eq_ignore_ascii_case("none") {
-            Fallback::None
-        } else if rest.eq_ignore_ascii_case("currentcolor") {
-            Fallback::Current
-        } else if rest.to_ascii_lowercase().starts_with("url(") {
-            return Ok(None);
-        } else {
-            match color(rest)? {
-                Some(color) => Fallback::Solid(color),
-                None => return Ok(None),
-            }
-        };
-        return Ok(Some(Paint::Server(id.into(), fallback)));
+        let (id, rest) = crate::svg_reference::leading_url(text)?;
+        let fallback = if rest.is_empty() || rest.eq_ignore_ascii_case("none") { None } else { Some(color(rest)?) };
+        return Some(Paint::Server(id.into(), fallback));
     }
-    Ok(match text.to_ascii_lowercase().as_str() {
+    match text.to_ascii_lowercase().as_str() {
         "none" => Some(Paint::None),
-        "currentcolor" => Some(Paint::Current),
         "context-fill" => Some(Paint::Context(false)),
         "context-stroke" => Some(Paint::Context(true)),
-        _ => color(text)?.map(Paint::Solid),
-    })
+        _ => color(text).map(Paint::Color),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -18,7 +18,7 @@ pub(super) enum Step {
     /// A deviation in user units.
     Blur(f64),
     /// Offset, deviation and color. None is the current color.
-    Shadow { offset: Point, deviation: f64, color: Option<u32> },
+    Shadow { offset: Point, deviation: f64, color: ParsedColor },
     /// A color matrix or one transfer function for all color channels.
     Matrix([f32; 20]),
     Color(Transfer),
@@ -31,13 +31,13 @@ pub(super) struct Properties {
     /// color-interpolation-filters. True is linearRGB.
     linear: bool,
     /// None is the current color.
-    flood: Option<u32>,
+    flood: ParsedColor,
     flood_alpha: f64,
-    light: Option<u32>,
+    light: ParsedColor,
 }
 impl Default for Properties {
     fn default() -> Self {
-        Self { linear: true, flood: Some(0xff00_0000), flood_alpha: 1., light: Some(0xffff_ffff) }
+        Self { linear: true, flood: ParsedColor::Solid(0xff00_0000), flood_alpha: 1., light: ParsedColor::Solid(0xffff_ffff) }
     }
 }
 impl Properties {
@@ -47,9 +47,9 @@ impl Properties {
     pub(super) fn copy(&mut self, from: &Self, key: &str) {
         match key {
             "color-interpolation-filters" => self.linear = from.linear,
-            "flood-color" => self.flood = from.flood,
+            "flood-color" => self.flood = from.flood.clone(),
             "flood-opacity" => self.flood_alpha = from.flood_alpha,
-            _ => self.light = from.light,
+            _ => self.light = from.light.clone(),
         }
     }
     /// Apply one declaration. None is another property.
@@ -57,9 +57,7 @@ impl Properties {
         fn set<T>(target: &mut T, value: ImageResult<Option<T>>) -> ImageResult<bool> {
             Ok(value?.map(|value| *target = value).is_some())
         }
-        let color = || {
-            if value.eq_ignore_ascii_case("currentcolor") { Ok(Some(None)) } else { presentation::color(value).map(|color| color.map(Some)) }
-        };
+        let color = || Ok(presentation::color(value));
         Some(match key {
             "color-interpolation-filters" => set(&mut self.linear, Ok(match value.to_ascii_lowercase().as_str() {
                 "linearrgb" | "auto" => Some(true),
@@ -187,16 +185,14 @@ pub(super) fn parse(text: &str, units: length::Units) -> ImageResult<Option<Opti
                         lengths.push(value);
                     } else if color.is_some() {
                         return Ok(None);
-                    } else if part.eq_ignore_ascii_case("currentcolor") {
-                        color = Some(None);
                     } else {
-                        let Some(value) = presentation::color(part)? else { return Ok(None) };
-                        color = Some(Some(value));
+                        let Some(value) = presentation::color(part) else { return Ok(None) };
+                        color = Some(value);
                     }
                 }
                 let ([x, y] | [x, y, _]) = lengths.as_slice() else { return Ok(None) };
                 deviation(lengths.get(2).cloned().unwrap_or_default())?.map(|deviation| -> ImageResult<Step> {
-                    Ok(Step::Shadow { offset: (x.resolve(0.)?, y.resolve(0.)?), deviation, color: color.flatten() })
+                    Ok(Step::Shadow { offset: (x.resolve(0.)?, y.resolve(0.)?), deviation, color: color.unwrap_or(ParsedColor::CurrentColor) })
                 }).transpose()?
             }
             _ => None,
@@ -556,7 +552,7 @@ impl Renderer<'_> {
             };
             let style = &self.styles[child];
             let props = &style.effects;
-            let color = |value: Option<u32>, alpha: f64| pixels::color(value.unwrap_or(style.color), alpha, props.linear);
+            let color = |value: &ParsedColor, alpha: f64| pixels::color(value.resolve(style.color), alpha, props.linear);
             let deviation = |default: f64| -> ImageResult<Point> {
                 let (x, y) = pair(node, "stdDeviation", default)?;
                 Ok(if x < 0. || y < 0. { (0., 0.) } else { (x * scale.0.abs(), y * scale.1.abs()) })
@@ -565,7 +561,7 @@ impl Renderer<'_> {
             let kind = match node.name.as_str() {
                 "feFlood" => {
                     inputs.clear();
-                    Kind::Flood(pixels::premultiplied(color(props.flood, props.flood_alpha)))
+                    Kind::Flood(pixels::premultiplied(color(&props.flood, props.flood_alpha)))
                 }
                 "feOffset" => Kind::Offset(numeric(node, "dx", 0.)? * scale.0, numeric(node, "dy", 0.)? * scale.1),
                 "feGaussianBlur" => {
@@ -575,7 +571,7 @@ impl Renderer<'_> {
                 "feDropShadow" => Kind::Shadow {
                     offset: (numeric(node, "dx", 2.)? * scale.0, numeric(node, "dy", 2.)? * scale.1),
                     deviation: deviation(2.)?,
-                    color: color(props.flood, props.flood_alpha),
+                    color: color(&props.flood, props.flood_alpha),
                 },
                 "feColorMatrix" => {
                     let values = list(node.attr("values"), 20)?;
@@ -671,7 +667,7 @@ impl Renderer<'_> {
                             height: numeric(node, "surfaceScale", 1.)? * depth(space),
                             constant,
                             shine: if specular { Some(numeric(node, "specularExponent", 1.)?.clamp(1., 128.)) } else { None },
-                            color: color(props.light, 1.),
+                            color: color(&props.light, 1.),
                         }),
                         None => Kind::Empty,
                     }
@@ -772,7 +768,7 @@ fn function(step: &Step, style: &Style, space: &Space) -> Primitive {
         Step::Shadow { offset, deviation: blur, color } => Kind::Shadow {
             offset: (offset.0 * scale.0, offset.1 * scale.1),
             deviation: deviation(*blur),
-            color: pixels::color(color.unwrap_or(style.color), 1., false),
+            color: pixels::color(color.resolve(style.color), 1., false),
         },
         Step::Matrix(values) => Kind::Matrix(*values),
         Step::Color(function) => Kind::Transfer([function.clone(), function.clone(), function.clone(), Transfer::Identity]),

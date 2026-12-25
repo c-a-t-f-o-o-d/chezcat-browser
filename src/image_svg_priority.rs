@@ -25,8 +25,8 @@ fn valid(key: &str, value: &str) -> bool {
     let lower = value.to_ascii_lowercase();
     if lower.contains("var(") || matches!(lower.as_str(), "inherit" | "initial" | "unset" | "revert" | "currentcolor") { return !value.is_empty(); }
     match key {
-        "color" => !matches!(presentation::color(value), Ok(None)),
-        "fill" | "stroke" => !matches!(presentation::paint(value), Ok(None)),
+        "color" => presentation::color(value).is_some(),
+        "fill" | "stroke" => presentation::paint(value).is_some(),
         "font-size" => matches!(geometry::computed_font_size(value, &Style::default(), true), Ok(Some(_))),
         _ if geometry::property(key).is_some() => ComputedValues::valid("", key, value, false).unwrap_or(true),
         _ => matches!(presentation::validity(key, value), presentation::Validity::Valid),

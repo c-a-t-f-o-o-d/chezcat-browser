@@ -5,6 +5,7 @@
 //! Static clipping/masking follows https://www.w3.org/TR/css-masking-1/.
 
 use super::{dimensions, pixel, reserved, Bitmap, ImageResult};
+use crate::css::ParsedColor;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -394,20 +395,13 @@ fn size_attr(node: &Node, key: &str, default: f64, reference: f64, units: length
 }
 
 /// Paint used when a server reference cannot be resolved.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Fallback {
-    None,
-    Current,
-    Solid(u32),
-}
-
 #[derive(Clone, Debug, PartialEq)]
 enum Paint {
     None,
     Unavailable,
-    Solid(u32),
-    Current,
-    Server(Arc<str>, Fallback),
+    Color(ParsedColor),
+    /// A gradient or pattern, and the color if there is none.
+    Server(Arc<str>, Option<ParsedColor>),
     /// The fill, or the stroke, of the element that instantiates this one.
     Context(bool),
 }
@@ -615,8 +609,7 @@ struct Style {
     visible: bool,
     display: bool,
     overflow_visible: bool,
-    stop_color: u32,
-    stop_current: bool,
+    stop_color: ParsedColor,
     stop_alpha: f64,
 }
 impl Style {
@@ -629,7 +622,7 @@ impl Default for Style {
         Self {
             color: 0xff000000,
             color_known:true,
-            fill: Paint::Solid(0xff000000),
+            fill: Paint::Color(ParsedColor::Solid(0xff000000)),
             stroke: Paint::None,
             fill_alpha: 1.,
             stroke_alpha: 1.,
@@ -667,8 +660,7 @@ impl Default for Style {
             visible: true,
             display: true,
             overflow_visible: false,
-            stop_color: 0xff000000,
-            stop_current: false,
+            stop_color: ParsedColor::Solid(0xff000000),
             stop_alpha: 1.,
         }
     }
@@ -711,8 +703,7 @@ impl Style {
             "overflow" => self.overflow_visible = from.overflow_visible,
             "visibility" => self.visible = from.visible,
             "stop-color" => {
-                self.stop_color = from.stop_color;
-                self.stop_current = from.stop_current;
+                self.stop_color = from.stop_color.clone();
             }
             "stop-opacity" => self.stop_alpha = from.stop_alpha,
             "transform" | "transform-origin" | "transform-box" => self.transform.copy(&from.transform, key),
@@ -728,50 +719,9 @@ impl Style {
     // currentColor stays symbolic for inheritance, so an unavailable color only
     // refuses the paint that finally depends on it.
     fn available<'a>(&self, paint: &'a Paint) -> &'a Paint {
-        if !self.color_known && matches!(paint, Paint::Current | Paint::Server(_, Fallback::Current)) { &Paint::Unavailable } else { paint }
+        let needs_current = matches!(paint, Paint::Color(color) | Paint::Server(_, Some(color)) if color.needs_current());
+        if !self.color_known && needs_current { &Paint::Unavailable } else { paint }
     }
-}
-
-fn color(text: &str) -> ImageResult<u32> {
-    if let Some(crate::css::ParsedColor::Solid(argb)) = crate::css::parse_solid_color(text.trim()) {
-        return Ok(argb);
-    }
-    let unsupported = || Err(format!("Unsupported SVG color {text:?}. It is not implemented."));
-    match crate::css::color_function(text) {
-        Some(crate::css::ColorFunction::Solid(argb)) => return Ok(argb),
-        Some(crate::css::ColorFunction::Unsupported) => return unsupported(),
-        None => {}
-    }
-    // Keep the image decoder's older RGB forms as a fallback. Standard
-    // colors must use the same clamping and rounding as the document.
-    let value = text.trim().to_ascii_lowercase();
-    if value.starts_with("rgb(") || value.starts_with("rgba(") {
-        let start = value.find('(').unwrap() + 1;
-        let body = value[start..]
-            .strip_suffix(')')
-            .ok_or("Invalid SVG RGB color.")?;
-        let parts: Vec<&str> = body
-            .split(|c: char| c == ',' || c == '/' || c.is_ascii_whitespace())
-            .filter(|v| !v.is_empty())
-            .collect();
-        if !(3..=4).contains(&parts.len()) {
-            return Err("Invalid SVG RGB component count.".into());
-        }
-        let component = |text: &str, reference: f64| -> ImageResult<f64> {
-            length::parse(text, false, Style::default().units())?.ok_or("Invalid SVG RGB component.")?.resolve(reference)
-        };
-        let mut rgba = [0, 0, 0, 255];
-        for (i, part) in parts.iter().enumerate() {
-            let n = if i == 3 {
-                component(part, 1.)? * 255.
-            } else {
-                component(part, 255.)?
-            };
-            rgba[i] = n.clamp(0., 255.).round() as u8;
-        }
-        return Ok(pixel(rgba[0], rgba[1], rgba[2], rgba[3]));
-    }
-    unsupported()
 }
 
 /// Apply one declaration. False reports an invalid value, which changes nothing.
@@ -846,16 +796,13 @@ fn style_property(
     }
     match key {
         "color" => {
-            if value.eq_ignore_ascii_case("currentcolor") {
-                style.color = parent.color;
-                style.color_known = parent.color_known;
-            } else {
-                assign!(style.color, presentation::color(value)?);
-                style.color_known = true;
-            }
+            // The current color of this property is the one of the parent.
+            let Some(color) = presentation::color(value) else { return Ok(false) };
+            style.color = color.resolve(parent.color);
+            style.color_known = parent.color_known || !color.needs_current();
         }
-        "fill" => assign!(style.fill, presentation::paint(value)?),
-        "stroke" => assign!(style.stroke, presentation::paint(value)?),
+        "fill" => assign!(style.fill, presentation::paint(value)),
+        "stroke" => assign!(style.stroke, presentation::paint(value)),
         "d" => assign!(style.path, presentation::path_data(value).map(Some)),
         "opacity" => assign!(style.opacity, presentation::alpha(value, Some(units))?),
         "fill-opacity" => assign!(style.fill_alpha, presentation::alpha(value, Some(units))?),
@@ -924,14 +871,7 @@ fn style_property(
             "hidden" | "collapse" => Some(false),
             _ => None,
         }),
-        "stop-color" => {
-            if value.eq_ignore_ascii_case("currentcolor") {
-                style.stop_current = true;
-            } else {
-                assign!(style.stop_color, presentation::color(value)?);
-                style.stop_current = false;
-            }
-        }
+        "stop-color" => assign!(style.stop_color, presentation::color(value)),
         "image-rendering" => assign!(style.smooth, match value.to_ascii_lowercase().as_str() {
             "auto" | "smooth" | "high-quality" | "optimizequality" => Some(true),
             "pixelated" | "crisp-edges" | "optimizespeed" => Some(false),
@@ -987,7 +927,7 @@ fn computed(node:&Node,parent:&Style,rules:&[stylesheet::Block],viewport:Point,o
         }
         None=>parent,
     };
-    let mut style=parent.clone();style.opacity=1.;style.display=true;style.clip=None;style.mask=None;style.mask_alpha=false;style.mask_mode=None;style.stop_color=0xff000000;style.stop_current=false;style.stop_alpha=1.;style.geometry=None;style.geometry_unknown=0;
+    let mut style=parent.clone();style.opacity=1.;style.display=true;style.clip=None;style.mask=None;style.mask_alpha=false;style.mask_mode=None;style.stop_color=ParsedColor::Solid(0xff000000);style.stop_alpha=1.;style.geometry=None;style.geometry_unknown=0;
     style.non_scaling_stroke = false;
     style.blend_mode = BlendMode::Normal;
     style.isolate = false;
@@ -2546,8 +2486,7 @@ impl Renderer<'_> {
         let (target, fallback) = match paint {
             Paint::None => return Ok(None),
             Paint::Unavailable => return Err("SVG computed paint is unavailable.".into()),
-            Paint::Solid(color) => return Ok(Some(Brush::Solid(*color))),
-            Paint::Current => return Ok(Some(Brush::Solid(current))),
+            Paint::Color(color) => return Ok(Some(Brush::Solid(color.resolve(current)))),
             Paint::Context(stroke) => {
                 let Some(context) = self.contexts.last().and_then(|context| context[usize::from(*stroke)].clone()) else {
                     return Ok(None);
@@ -2555,7 +2494,7 @@ impl Renderer<'_> {
                 let matrix = self.origin.multiply(context.matrix)?;
                 return self.brush(&context.paint, context.color, matrix, context.bounds);
             }
-            Paint::Server(id, fallback) => (self.ids.get(id.as_ref()).copied(), *fallback),
+            Paint::Server(id, fallback) => (self.ids.get(id.as_ref()).copied(), fallback),
         };
         let server = match target {
             Some(at) if self.nodes[at].name == "pattern" => self.pattern(at, matrix, bounds)?,
@@ -2564,9 +2503,7 @@ impl Renderer<'_> {
         };
         Ok(match (server, fallback) {
             (Some(brush), _) => brush,
-            (None, Fallback::None) => None,
-            (None, Fallback::Current) => Some(Brush::Solid(current)),
-            (None, Fallback::Solid(color)) => Some(Brush::Solid(color)),
+            (None, fallback) => fallback.as_ref().map(|color| Brush::Solid(color.resolve(current))),
         })
     }
 
@@ -2645,12 +2582,10 @@ impl Renderer<'_> {
             // Stops of a template inherit as if they were in the gradient itself.
             let parent_style = self.styles[host].clone();
             let style = self.style(stop, &parent_style)?;
-            if style.stop_current&&!style.color_known {return Err("SVG computed color is unavailable.".into());}
-            let color = if style.stop_current {
-                style.color
-            } else {
-                style.stop_color
-            };
+            if style.stop_color.needs_current() && !style.color_known {
+                return Err("SVG computed color is unavailable.".into());
+            }
+            let color = style.stop_color.resolve(style.color);
             let alpha = ((color >> 24) as f64 * style.stop_alpha).round() as u32;
             colors.push((offset, (color & 0x00ff_ffff) | (alpha << 24)));
         }

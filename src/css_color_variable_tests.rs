@@ -57,12 +57,25 @@ fn color_variable_final_foreground_drives_background_marker_and_preserves_box_re
 }
 
 #[test]
-fn color_variable_does_not_admit_alpha_system_font_or_resource_color_grammars() {
-    for unsupported in ["rgba(0,0,0,.2)","transparent","hsl(0,0%,0%)","#1234","CanvasText","url(UnrequestedCase.ppm)","red blue","'white'","18px monospace"] {
+fn color_variable_does_not_admit_alpha_font_or_resource_color_grammars() {
+    for unsupported in ["rgba(0,0,0,.2)","transparent","hsl(0,0%,0%,.5)","#1234","color-mix(in srgb,red,transparent)","url(UnrequestedCase.ppm)","red blue","'white'","18px monospace"] {
         let(doc,styles)=compute_styles(&format!("#p{{color:#112233}}#literal{{color:red;color:{unsupported}}}#variable{{--Paint:{unsupported};color:red;color:var(--Paint)}}"),
             "<div id=p><div id=literal></div><div id=variable></div></div>");
         assert_eq!(at(&doc,&styles,"literal").color,0xff0000,"Unsupported literal stays parse-ignored: {unsupported}");
         let variable=at(&doc,&styles,"variable");assert_eq!(variable.color,0x112233,"Var-bearing unsupported grammar computes to inherited foreground: {unsupported}");
         assert_eq!(variable.background_image,None);assert_eq!(variable.font_families,Style::default().font_families);assert_eq!(variable.font_size,INITIAL_FONT_SIZE);
+    }
+}
+
+#[test]
+fn color_names_functions_and_mixtures_apply_to_text_backgrounds_and_borders() {
+    for (value,rgb) in [("crimson",0xdc143c),("CanvasText",INITIAL_COLOR),("hsl(120,100%,25%)",0x008000),("hwb(60 0% 0%)",0xffff00),
+        ("oklch(62.8% .2577 29.23)",0xff0000),("color-mix(in srgb,red,blue)",0x800080),("rgb(from navy b g r)",0x800000),("light-dark(#010203,red)",0x010203)] {
+        let(doc,styles)=compute_styles(&format!("#literal{{color:{value};background-color:{value};border:1px solid {value}}}#variable{{--Paint:{value};color:var(--Paint);background:var(--Paint);border:1px solid var(--Paint)}}"),
+            "<div id=literal></div><div id=variable></div>");
+        for name in ["literal","variable"] {
+            let style=at(&doc,&styles,name);
+            assert_eq!((style.color,style.background,style.border_color),(rgb,Some(rgb),[Some(rgb);4]),"{name} {value}");
+        }
     }
 }

@@ -820,7 +820,8 @@ mod button_icon_tests {
             format!("<div style='visibility:hidden'>{ICON}</div>"),
             format!("<span style='opacity:0'>{ICON}</span>"),
             format!("<template>{ICON}</template>"),
-            "<svg><rect width='9' height='9' fill='color-mix(in srgb,red,blue)'/></svg>".into(),
+            // The value expands beyond the limit, so the picture is refused.
+            format!("<svg><rect width='9' height='9' style='--long:{};fill:var(--long) var(--long)'/></svg>", "x".repeat(1100)),
         ] {
             let mut app = button(&inner, "");
             assert!(app.page.button_icons.is_empty(), "{inner}");
