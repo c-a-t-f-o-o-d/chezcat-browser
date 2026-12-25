@@ -4283,17 +4283,17 @@ impl App {
         let mouse = crate::scripting::AnchorMouseInput {
             screen_x: f64::from(x), screen_y: f64::from(y), ..Default::default()
         };
-        self.pointer_up_mode(x, y, true, Some(mouse))
+        self.pointer_up_mode(x, y, true, Some(mouse), false)
     }
     /// Native link activation owns its guarded author/default path separately.
     /// Keep every other existing release behavior, without a hidden link fallback.
     #[cfg(test)]
     pub(crate) fn pointer_up_without_link_default(&mut self, x: i32, y: i32) -> PlatformAction {
-        self.pointer_up_mode(x, y, false, None)
+        self.pointer_up_mode(x, y, false, None, false)
     }
     fn pointer_up_mode(
         &mut self, x: i32, y: i32, allow_link_default: bool,
-        mouse: Option<crate::scripting::AnchorMouseInput>,
+        mouse: Option<crate::scripting::AnchorMouseInput>, moved: bool,
     ) -> PlatformAction {
         self.invalidate_platform_requests();
         if let Some(action) = self.downloads_pointer_up(x, y) {
@@ -4312,7 +4312,7 @@ impl App {
             return self.browser_pointer_up(x, y);
         }
         if self.media_pointer_up(x,y) {return PlatformAction::None;}
-        if self.native_content_release(x,y,mouse) { return PlatformAction::None; }
+        if self.native_content_release(x,y,mouse,moved) { return PlatformAction::None; }
         let drag = std::mem::replace(&mut self.drag, Drag::None);
         if let Drag::SelectOption { node, index } = drag {
             if self.select_popup.is_some_and(|popup| popup.node == node)
@@ -4348,7 +4348,8 @@ impl App {
                 if let Some(label) = page_input::label_source(&self.document, node, control) {
                     self.script_begin_job();
                     let outcome = self.scripting.as_mut().map_or_else(crate::scripting::Outcome::default, |page|
-                        page.dispatch_label_click(&mut self.document, &mut self.forms, node, control));
+                        page.dispatch_label_click(&mut self.document, &mut self.forms, node, control, mouse.map(|input|
+                            crate::scripting::NativeMouseEvent { input, detail: 1 })));
                     let prevented = outcome.prevented;
                     self.apply_native_event_outcome(outcome);
                     if !prevented && self.script_epoch == epoch

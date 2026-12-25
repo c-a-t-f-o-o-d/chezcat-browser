@@ -938,6 +938,12 @@ fn refresh_sources_in(mut stack: Vec<usize>, document: &Document, forms: &Forms,
                     continue;
                 }
                 sources.insert(id, source);
+                // Text of a formula can hold drawings.
+                if stack.try_reserve(node.children.len()).is_err() {
+                    success=false;*status="Inline SVG traversal reservation failed.".into();
+                    break;
+                }
+                stack.extend(node.children.iter().rev().copied());
                 continue;
             }
             // Template descendants have their own inert tree, never a viewport.
@@ -959,6 +965,18 @@ fn refresh_sources_in(mut stack: Vec<usize>, document: &Document, forms: &Forms,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drawing_inside_formula_text_is_painted() {
+        let mut app = App::new();
+        app.resize(400, 300);
+        app.document = crate::html::parse("<!DOCTYPE html><body style='margin:0'><math><mtext>\
+            <svg width=40 height=30><rect width=40 height=30 fill='#008080' /></svg></mtext></math>");
+        app.forms = Forms::new(&app.document);
+        app.reflow();
+        let teal = app.draw().pixels.iter().filter(|&&pixel| pixel & 0xffffff == 0x008080).count();
+        assert_eq!(teal, 1200);
+    }
 
     #[test]
     fn inline_svg_title_keeps_search_icon_and_native_hit_without_a_caption() {

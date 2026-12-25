@@ -230,6 +230,7 @@ extern "system" {
     fn ScreenToClient(window: Handle, point: *mut Point) -> i32;
     fn PeekMessageW(message: *mut Message, window: Handle, min: u32, max: u32, remove: u32) -> i32;
     fn GetKeyState(key: i32) -> i16;
+    fn GetMessagePos() -> u32;
     fn GetKeyboardState(state: *mut u8) -> i32;
     fn GetKeyboardLayout(thread: u32) -> Handle;
     fn ToUnicodeEx(

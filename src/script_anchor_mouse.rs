@@ -27,6 +27,14 @@ impl Page {
     /// middle auxclick are admitted. A failed dispatch always vetoes default.
     pub fn anchor_mouse(&mut self, doc: &mut Document, forms: &mut Forms,
         target: usize, input: AnchorMouseInput) -> Outcome {
+        self.anchor_mouse_at(doc, forms, target, target, NativeMouseEvent { input, detail: 1 })
+    }
+
+    /// The click of a link. `hit` is the element inside the link that the
+    /// mouse met.
+    pub(crate) fn anchor_mouse_at(&mut self, doc: &mut Document, forms: &mut Forms,
+        target: usize, hit: usize, mouse: NativeMouseEvent) -> Outcome {
+        let input = mouse.input;
         let before = self.state.errors;
         let invalid = if input.button > 1 {
             Some("Only primary and middle anchor release input is supported.")
@@ -62,19 +70,53 @@ impl Page {
         }
         self.notify_user_activation();
         let event=if input.button==0 {"click"} else {"auxclick"};
-        let (prevented,complete)=self.dispatch_composed_status(doc,forms,node_handle(target),event,true,true,true,
-            Some(NativeMouseEvent { input, detail: 1 }),None,None);
+        let hit=if doc.nodes.ancestors(hit).any(|node|node==target) {hit} else {target};
+        let (prevented,complete)=self.dispatch_composed_status(doc,forms,node_handle(hit),event,true,true,true,
+            Some(mouse),None,None);
         Outcome {
             prevented:prevented || !complete || self.state.host_work==0 || self.state.copy_work==0,
             layout_changed:std::mem::take(&mut self.state.changed),
             errors:self.state.errors.saturating_sub(before),
         }
     }
+
+    /// A trusted event of the mouse at a connected element. The App begins
+    /// the native input job before calling and owns every default.
+    pub(crate) fn mouse_event(&mut self, doc: &mut Document, forms: &mut Forms,
+        target: usize, name: &str, mouse: NativeMouseEvent) -> Outcome {
+        let input = mouse.input;
+        if !self.state.enabled || !doc.scripting_enabled || self.state.retiring || self.has_navigation_request()
+            || !doc.nodes.connected(target)
+            || ![input.client_x, input.client_y, input.screen_x, input.screen_y].iter().all(|value| value.is_finite()) {
+            return Outcome::default();
+        }
+        let before = self.state.errors;
+        let (prevented, _) = self.dispatch_composed_status(doc, forms, node_handle(target), name, true, true, true,
+            Some(mouse), None, None);
+        Outcome {
+            prevented,
+            layout_changed: std::mem::take(&mut self.state.changed),
+            errors: self.state.errors.saturating_sub(before),
+        }
+    }
 }
 
 impl Bridge<'_> {
-    pub(super) fn trusted_mouse_get(&self,object:u32,property:&str)->Option<Result<Value,String>> {
-        let NativeMouseEvent { input, detail } = self.state.event.as_ref().filter(|event|event.handle==object)?.mouse?;
+    /// The mouse relative to the padding edge of the target.
+    fn trusted_mouse_offset(&mut self, target: u32, vertical: bool, client: f64) -> Result<f64, String> {
+        let page = |state: &State| state.geometry.as_ref().map_or(0.0, |geometry| {
+            if vertical { geometry.css_scroll_y() } else { geometry.css_scroll_x() }
+        });
+        let Some(rect) = self.bounding_rect_snapshot(target) else { return Ok(client + page(self.state)); };
+        let edge = if vertical { "clientTop" } else { "clientLeft" };
+        let Value::Number(border) = self.get(target, edge)? else { return Err("The target has no measured border.".into()); };
+        Ok(client - rect?[usize::from(vertical)] - border)
+    }
+
+    pub(super) fn trusted_mouse_get(&mut self,object:u32,property:&str)->Option<Result<Value,String>> {
+        let event = self.state.event.as_ref().filter(|event|event.handle==object)?;
+        let NativeMouseEvent { input, detail } = event.mouse?;
+        let (pressing, target) = (event.name == "mousedown", event.target);
         let value=match property {
             "view"=>Value::Host(WINDOW),"detail"=>Value::Number(f64::from(detail)),
             "which"=>Value::Number(f64::from(input.button)+1.0),
@@ -82,13 +124,14 @@ impl Bridge<'_> {
             "clientX"|"x"=>Value::Number(input.client_x),"clientY"|"y"=>Value::Number(input.client_y),
             "pageX"=>Value::Number(input.client_x+self.state.geometry.as_ref().map_or(0.0,|geometry|geometry.css_scroll_x())),
             "pageY"=>Value::Number(input.client_y+self.state.geometry.as_ref().map_or(0.0,|geometry|geometry.css_scroll_y())),
-            "button"=>Value::Number(f64::from(input.button)),"buttons"=>Value::Number(0.0),
+            "button"=>Value::Number(f64::from(input.button)),"buttons"=>Value::Number(match input.button { _ if !pressing => 0.0, 0 => 1.0, 1 => 4.0, _ => 2.0 }),
             "ctrlKey"=>Value::Bool(input.ctrl),"shiftKey"=>Value::Bool(input.shift),
             "altKey"=>Value::Bool(input.alt),"metaKey"=>Value::Bool(input.meta),
             "relatedTarget"=>Value::Null,
-            // A target padding/layer measurement is not supplied by this seam.
+            "offsetX"=>return Some(self.trusted_mouse_offset(target,false,input.client_x).map(Value::Number)),
+            "offsetY"=>return Some(self.trusted_mouse_offset(target,true,input.client_y).map(Value::Number)),
             // Do not substitute the undispatched-created-event page aliases.
-            "offsetX"|"offsetY"|"layerX"|"layerY"=>return Some(Err("Trusted mouse target-relative coordinates require measured target geometry.".into())),
+            "layerX"|"layerY"=>return Some(Err("Trusted mouse layer coordinates are not supported.".into())),
             _=>return None,
         };
         Some(Ok(value))

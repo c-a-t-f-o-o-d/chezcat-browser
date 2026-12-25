@@ -380,7 +380,12 @@ impl SessionUi {
             }
         }Ok(true)
     }
+    #[cfg(test)]
     pub(crate) fn link_pointer_down(&mut self,session:&mut Session,id:WindowId,x:i32,y:i32,button:u8,shift:bool)->Result<Outcome,String>{
+        self.page_pointer_down(session,id,x,y,AnchorMouseInput{button,shift,..AnchorMouseInput::default()})
+    }
+    pub(crate) fn page_pointer_down(&mut self,session:&mut Session,id:WindowId,x:i32,y:i32,input:AnchorMouseInput)->Result<Outcome,String>{
+        let(button,shift)=(input.button,input.shift);
         self.invalidate_link_context(id);self.activate_window(session,id)?;self.pointer_cancel(session,id)?;self.refresh(session,id)?;
         if !matches!(button,0|1){return Ok(Outcome::default());}
         let geometry=self.geometry(session,id)?;let index=self.index(id)?;
@@ -388,6 +393,7 @@ impl SessionUi {
         if x<0||x>=self.windows[index].width||y>=self.windows[index].height{return Ok(Outcome::default());}
         let tab=geometry.token.active.ok_or("This window has no active tab.")?;
         let(request,anchor)=session.with_tab(tab,|app|{
+            app.set_press_mouse(input);
             if button==0{let(action,anchor)=app.primary_anchor_down(x,y-STRIP_HEIGHT,shift);(Self::route(id,tab,app,action),anchor)}
             else{(None,app.middle_anchor_down(x,y-STRIP_HEIGHT))}
         })?;

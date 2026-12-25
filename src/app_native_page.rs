@@ -1,6 +1,7 @@
 //! Native session adapter for the one live document owned by a tab worker.
 //! The Windows message thread only admits commands and consumes completed work.
 use super::page_presentation::{NativePageFrame, ViewportRequest};
+use super::page_input::HitView;
 use super::page_startup::PageStartup;
 use super::page_worker::{Command, Completion, HistoryReturn, Origin, PageWorkers, Refusal, ScriptHistoryResult, TabPageWorker, Ticket};
 use super::session::TabId;
@@ -329,12 +330,20 @@ impl App {
         let mailbox = Arc::new(Mutex::new(None::<ViewportRequest>));
         let incoming = mailbox.clone();
         let mut view = None;
+        let shown = Arc::new(Mutex::new(None::<HitView>));
+        let last = shown.clone();
         let (mut worker, handoff) = pool.reserve_with_pointer_view(*tab, 16, self.wake.clone(), move |doc, signal| {
             // Release the mailbox before dropping the old request or rendering.
             let next = incoming.lock().map_err(|_| "Page viewport mailbox is unavailable.")?.take();
             if let Some(next) = next { view = Some(next); }
-            view.as_ref().ok_or("Missing initial page viewport.")?.render(doc, signal)
-        }, |frame, input, generation| input.refresh_background_hit(frame, generation))
+            let frame = view.as_ref().ok_or("Missing initial page viewport.")?.render(doc, signal)?;
+            *shown.lock().map_err(|_| "The displayed page view is unavailable.")? = Some(HitView::of(&frame));
+            Ok(frame)
+        }, move |input, generation| {
+            if let Some(view) = last.lock().ok().as_deref().and_then(Option::as_ref) {
+                input.refresh_background_hit(view, generation);
+            }
+        })
             .map_err(|error| error.to_string())?;
         worker.reserve_initial_generation().map_err(|reason| format!("Cannot reserve document identity: {reason:?}"))?;
         Ok(Some(InitialPageWorker { worker, handoff, mailbox }))

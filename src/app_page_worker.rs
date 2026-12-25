@@ -378,7 +378,7 @@ impl PageWorkers {
         mut configure: impl FnMut(C, &mut Page, &Document) -> Result<(), String> + Send + 'static,
         mut present: impl FnMut(&PageDocument, &ExecutionInterrupt) -> Result<P, String> + Send + 'static,
     ) -> io::Result<PageWorker<C, P>> {
-        self.spawn_local(tab, queue_capacity, wake, |_, _, _| {}, move || Some((
+        self.spawn_local(tab, queue_capacity, wake, |_, _| {}, move || Some((
             move |context: C, page: &mut Page, document: &Document, _: Origin| configure(context, page, document),
             move |doc: &mut PageDocument, signal: &ExecutionInterrupt, _: Origin| present(doc, signal),
             None,
@@ -408,23 +408,20 @@ impl PageWorkers {
         &self, tab: TabId, queue_capacity: usize, wake: Wake,
         present: impl FnMut(&mut PageDocument, &ExecutionInterrupt) -> Result<P, String> + Send + 'static,
     ) -> io::Result<(TabPageWorker<P>, HistoryHandoff)> {
-        self.reserve_with_pointer_view(tab, queue_capacity, wake, present, |_, _, _| {})
+        self.reserve_with_pointer_view(tab, queue_capacity, wake, present, |_, _| {})
     }
 
     pub(super) fn reserve_with_pointer_view<P: Send + 'static>(
         &self, tab: TabId, queue_capacity: usize, wake: Wake,
         mut present: impl FnMut(&mut PageDocument, &ExecutionInterrupt) -> Result<P, String> + Send + 'static,
-        verify_background: impl Fn(&P, &mut super::page_input::Request, u64) + Send + 'static,
+        refresh_hit: impl Fn(&mut super::page_input::Request, u64) + Send + 'static,
     ) -> io::Result<(TabPageWorker<P>, HistoryHandoff)> {
         let (handoff, incoming) = mpsc::sync_channel::<Stack>(1);
         let (release, returned) = mpsc::sync_channel(1);
         let history_wake = wake.clone();
         let broadcast_wake = wake.clone();
         let broadcasts = self.0.broadcasts.clone();
-        let background = move |view: &PageView<P>, input: &mut super::page_input::Request, generation| {
-            verify_background(&view.page, input, generation);
-        };
-        let launch = self.spawn_local(tab, queue_capacity, wake, background, move || {
+        let launch = self.spawn_local(tab, queue_capacity, wake, refresh_hit, move || {
             // Only the new worker receives here. The constructor retains the
             // original authority until spawn has succeeded.
             let stack = incoming.recv().ok()?;
@@ -469,7 +466,7 @@ impl PageWorkers {
 
     fn spawn_local<C, P, F, G>(
         &self, tab: TabId, queue_capacity: usize, wake: Wake,
-        verify_background: impl Fn(&P, &mut super::page_input::Request, u64) + Send + 'static,
+        refresh_hit: impl Fn(&mut super::page_input::Request, u64) + Send + 'static,
         initialize: impl FnOnce() -> Option<(F, G, Option<WorkerHistory>)> + Send + 'static,
     ) -> io::Result<PageWorker<C, P>>
     where
@@ -514,7 +511,7 @@ impl PageWorkers {
             let mut live: Option<(u64, PageDocument)> = None;
             let mut admitted = None;
             let mut input_state = InputState::default();
-            let mut last_frame = None;
+            let mut last_frame: Option<Ticket> = None;
             let mut closing = None;
             let mut pending = None;
             while let Some(Envelope { ticket, signal, mut command }) = pending.take().or_else(|| incoming.recv().ok()) {
@@ -584,10 +581,10 @@ impl PageWorkers {
                     _ => None,
                 };
                 if let Command::NativeInput(origin, input) = &mut command {
-                    // The same gesture stays in FIFO order. The latest worker
-                    // frame can supply a current hit without another layout or
-                    // a round trip. The ordinary input view and DOM checks run
-                    // after the mailbox is released.
+                    // The same gesture stays in FIFO order. The latest frame
+                    // of this worker can supply a current hit without another
+                    // layout or a round trip, also after the window took the
+                    // frame. The ordinary input view and DOM checks follow.
                     let generation = live.as_ref().filter(|(epoch, _)| *epoch == ticket.origin.document)
                         .and_then(|(_, doc)| doc.scripting.as_ref())
                         .filter(|page| !page.has_navigation_request())
@@ -595,12 +592,8 @@ impl PageWorkers {
                     if let Some(generation) = generation.filter(|generation| {
                         *origin == ticket.origin && !turn.is_cancelled() && input.background_needs_fresh_hit(*generation)
                     }) {
-                        if let Ok(published) = outgoing.try_lock() {
-                            if let Some(frame) = published.as_ref().filter(|frame: &&Presentation<P>| {
-                                frame.ticket.origin == ticket.origin && Some(frame.ticket) == last_frame
-                            }) {
-                                verify_background(&frame.value, input, generation);
-                            }
+                        if last_frame.is_some_and(|frame| frame.origin == ticket.origin) {
+                            refresh_hit(input, generation);
                         }
                     }
                 }

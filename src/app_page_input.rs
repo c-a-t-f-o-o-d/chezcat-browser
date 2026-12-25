@@ -8,6 +8,9 @@ use crate::scripting::{AnchorMouseInput, KeyboardInput, NativeMouseEvent, Outcom
 use std::collections::VecDeque;
 #[path="app_page_clipboard.rs"]
 mod clipboard;
+#[path="app_page_pointer.rs"]
+mod pointer;
+use pointer::{Pointer, Pressed, Series};
 
 #[derive(Clone)]
 pub(super) struct Picker {
@@ -71,12 +74,38 @@ pub(crate) struct Request {
     background: Option<BackgroundHit>,
 }
 
+/// What a presented frame says about hits. It outlives the frame, which the
+/// window takes as soon as it can.
+pub(super) struct HitView {
+    revision: u64,
+    generation: Option<u64>,
+    paint_refused: bool,
+    scroll: i32,
+    scroll_x: i32,
+    viewport: std::sync::Arc<crate::layout::ViewportLayout>,
+}
+impl HitView {
+    pub(super) fn of(frame: &super::page_presentation::NativePageFrame) -> Self {
+        Self {
+            revision: frame.revision,
+            generation: frame.dom_generation,
+            paint_refused: frame.paint_refused,
+            scroll: frame.scroll,
+            scroll_x: frame.scroll_x,
+            viewport: frame.viewport.clone(),
+        }
+    }
+}
+
+/// The displayed frame and place that a press or release was matched with.
 #[derive(Clone, Copy)]
 struct BackgroundHit {
     revision: u64,
     scroll: i32,
     scroll_x: i32,
     element: Option<usize>,
+    x: i32,
+    y: i32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -104,29 +133,48 @@ impl Request {
     pub(super) fn background_needs_fresh_hit(&self, generation: u64) -> bool {
         self.background.is_some()
             && self.view.as_ref().is_some_and(|view| view.load(std::sync::atomic::Ordering::Acquire))
-            && matches!(self.action, PageInput::Press {
-                generation: Some(previous), target: Target::Background, button: 0, ..
-            } if previous != generation)
+            && matches!(self.action, PageInput::Press { generation: Some(previous), .. }
+            | PageInput::Release { generation: Some(previous), .. }
+            | PageInput::Anchor { generation: Some(previous), .. } if previous != generation)
     }
 
     pub(super) fn refresh_background_hit(
-        &mut self, frame: &super::page_presentation::NativePageFrame, current: u64,
+        &mut self, frame: &HitView, current: u64,
     ) {
         let Some(basis) = self.background else { return; };
-        if frame.dom_generation != Some(current) || frame.revision != basis.revision || frame.paint_refused
+        if frame.generation != Some(current) || frame.revision != basis.revision || frame.paint_refused
             || frame.scroll != basis.scroll || frame.scroll_x != basis.scroll_x
             || !self.background_needs_fresh_hit(current)
         {
             return;
         }
-        let PageInput::Press { generation, x, y, .. } = &mut self.action else { return; };
         let viewport = &frame.viewport;
-        let element = viewport.element_node_at(*x, *y);
-        if element == basis.element && viewport.control_at(*x, *y).is_none()
-            && viewport.link_node_at(*x, *y).is_none()
-            && (element.is_none() || viewport.rendered_summaries.is_empty())
-        {
-            *generation = Some(current);
+        let element = viewport.element_node_at(basis.x, basis.y);
+        let found = pointer::target_at(viewport, basis.x, basis.y);
+        match &mut self.action {
+            PageInput::Press { generation, target, rect, .. } if *target == found && element == basis.element => {
+                if let Some(rect) = rect {
+                    let Some(fresh) = viewport.controls.iter().find(|control| control.node == rect.node) else { return; };
+                    **rect = fresh.clone();
+                }
+                *generation = Some(current);
+            }
+            // The handlers of the press can replace the content under the
+            // mouse. A release on plain content goes to what is there now.
+            // One on a control or link needs that same control or link.
+            PageInput::Release { generation, target, pointer, .. }
+                if *target == found || matches!((*target, found),
+                    (Target::Content(_) | Target::Background, Target::Content(_) | Target::Background)) =>
+            {
+                *generation = Some(current);
+                *target = found;
+                if let Some(pointer) = pointer { pointer.node = element; }
+            }
+            PageInput::Anchor { generation, node, pointer, .. } if found == Target::Link(*node) => {
+                *generation = Some(current);
+                if let Some(pointer) = pointer { pointer.node = element; }
+            }
+            _ => {}
         }
     }
 
@@ -322,6 +370,7 @@ pub(crate) enum PageInput {
         y: i32,
         shift: bool,
         button: u8,
+        pointer: Option<Pointer>,
     },
     Release {
         generation: Option<u64>,
@@ -329,13 +378,14 @@ pub(crate) enum PageInput {
         target: Target,
         form: Option<Box<FormContext>>,
         image_point: Option<(i32, i32)>,
-        disclosure_mouse: Option<NativeMouseEvent>,
+        pointer: Option<Pointer>,
     },
     Anchor {
         generation: Option<u64>,
         press: InputId,
         node: usize,
         input: AnchorMouseInput,
+        pointer: Option<Pointer>,
     },
     DragField {
         generation: Option<u64>,
@@ -375,6 +425,7 @@ pub(crate) enum Effect {
         shift: bool,
     },
     Address,
+    KeepSelection,
     Reveal(i32, i32),
     Submit(AcceptedForm),
     HomeSearch { current: crate::navigation::Location, input: String },
@@ -405,9 +456,10 @@ pub(crate) struct InputState {
     clipboard: Option<clipboard::Editor>,
     origin: Option<Origin>,
     press: Option<(InputId, Target)>,
+    pressed: Option<Pressed>,
     anchor: Option<(u8, String, Option<String>)>,
     summary_space: Option<usize>,
-    summary_press: Option<(usize, Option<u64>)>,
+    summary_press: Option<usize>,
     label_focus: bool,
     text: VecDeque<(InputId, VecDeque<char>, bool)>,
 }
@@ -487,6 +539,7 @@ fn activate(
     node: usize,
     form: Option<&FormContext>,
     image_point: Option<(i32, i32)>,
+    click: Option<(usize, NativeMouseEvent)>,
     effect: &mut Option<Effect>,
 ) -> Outcome {
     let Some(control) = doc.forms.controls.get(&node).filter(|c| !c.disabled) else {
@@ -516,7 +569,7 @@ fn activate(
         }
     }
     let changed = checkable && doc.forms.controls[&node].checked != old;
-    let mut out = event(doc, node, "click", true);
+    let mut out = pointer::control_click(doc, node, click);
     if checkable && out.prevented {
         if kind == Kind::Radio && previous.is_some_and(|n| doc.forms.same_radio_group(n, node)) {
             doc.forms.check_radio(previous.unwrap());
@@ -732,6 +785,7 @@ impl InputState {
             self.clipboard=None;
             self.origin = Some(ticket.origin);
             self.press = None;
+            self.pressed = None;
             self.anchor = None;
             self.text.clear();
             self.summary_space = None;
@@ -889,6 +943,7 @@ impl InputState {
                                                     button,
                                                     Some(context),
                                                     None,
+                                                    None,
                                                     &mut result.effect,
                                                 ),
                                             ),
@@ -938,7 +993,7 @@ impl InputState {
                         } else if !ctrl && matches!(key, 0x0d | 0x20) {
                             merge(
                                 &mut result.outcome,
-                                activate(doc, node, form.as_deref(), None, &mut result.effect),
+                                activate(doc, node, form.as_deref(), None, None, &mut result.effect),
                             );
                         }
                     }
@@ -1004,20 +1059,24 @@ impl InputState {
             }
             PageInput::Press {
                 generation,
-                target,
+                mut target,
                 rect,
                 x,
                 y,
                 shift,
                 button,
+                pointer,
             } => {
                 self.press = None;
+                self.pressed = None;
                 self.anchor = None;
                 self.summary_press = None;
                 self.label_focus = false;
                 if !current(doc, generation) {
                     return result;
                 }
+                let Some(prevented) = self.mouse_down(doc, ticket, &mut target, pointer, &mut result.outcome)
+                    else { return result; };
                 if let Target::Link(node) = target {
                     if doc
                         .scripting
@@ -1035,10 +1094,11 @@ impl InputState {
                         href.to_owned(),
                         doc.document.attr(node, "download").map(str::to_owned),
                     ));
-                    if button == 1 {
-                        self.press = Some((ticket, target));
-                        return result;
-                    }
+                }
+                if button != 0 {
+                    // Other buttons send their events and work only on links.
+                    if pointer.is_some() || matches!(target, Target::Link(_)) { self.press = Some((ticket, target)); }
+                    return result;
                 }
                 let previous = doc.document.native_focus.get();
                 let next = match target {
@@ -1057,7 +1117,7 @@ impl InputState {
                             }
                             return result;
                         };
-                        if matches!(control.kind, Kind::Text | Kind::TextArea) {
+                        if !prevented && matches!(control.kind, Kind::Text | Kind::TextArea) {
                             let pos = if control.kind == Kind::TextArea {
                                 super::textarea::character_at(&rect, &control.value, x, y)
                             } else {
@@ -1081,14 +1141,18 @@ impl InputState {
                 };
                 self.press = Some((ticket, target));
                 if matches!(target, Target::Content(_)) {
-                    self.summary_press = next.map(|summary| (summary, generation));
+                    self.summary_press = next;
                 }
                 self.summary_space = None;
+                if prevented {
+                    result.effect = Some(Effect::KeepSelection);
+                    return result;
+                }
                 if let Some(page) = &mut doc.scripting {
                     page.begin_job();
                     page.notify_user_activation();
-                    result.outcome =
-                        page.focus_transition(&mut doc.document, &mut doc.forms, previous, next);
+                    merge(&mut result.outcome,
+                        page.focus_transition(&mut doc.document, &mut doc.forms, previous, next));
                 } else {
                     doc.document.native_focus.set(next);
                 }
@@ -1099,22 +1163,35 @@ impl InputState {
                 target,
                 form,
                 image_point,
-                disclosure_mouse,
+                pointer,
             } => {
                 let summary_press = self.summary_press.take();
                 let label_focus = std::mem::take(&mut self.label_focus);
-                if self.press.take() != Some((press, target)) || !current(doc, generation) {
+                let pressed = self.press.take().filter(|(id, _)| *id == press).map(|(_, target)| target);
+                if !current(doc, generation) {
                     return result;
                 }
+                let Some(click) = self.mouse_up(doc, press, pointer, &mut result.outcome) else { return result; };
+                let Some(target) = pressed.and_then(|pressed| Self::joined_target(doc, pressed, target, click)) else {
+                    pointer::plain_click(doc, click, &mut result.outcome);
+                    pointer::double_click(doc, click, &mut result.outcome);
+                    return result;
+                };
                 match target {
+                    Target::Control(_) | Target::Label { .. } if pointer.is_some_and(|p| p.mouse.input.button != 0) => {
+                        pointer::plain_click(doc, click, &mut result.outcome);
+                    }
                     Target::Control(node) => {
-                        result.outcome = activate(doc, node, form.as_deref(), image_point, &mut result.effect);
+                        merge(&mut result.outcome,
+                            activate(doc, node, form.as_deref(), image_point, click, &mut result.effect));
+                        pointer::double_click(doc, click, &mut result.outcome);
                     }
                     Target::Label { node, control } => {
                         let Some(label) = label_source(&doc.document, node, control) else { return result; };
                         if let Some(page) = &mut doc.scripting { page.begin_job(); page.notify_user_activation(); }
                         merge(&mut result.outcome, doc.scripting.as_mut().map_or_else(Outcome::default, |page|
-                            page.dispatch_label_click(&mut doc.document, &mut doc.forms, node, control)));
+                            page.dispatch_label_click(&mut doc.document, &mut doc.forms, node, control,
+                                click.map(|(_, mouse)| mouse))));
                         if result.outcome.prevented
                             || doc.scripting.as_ref().is_some_and(|page| page.has_navigation_request())
                             || label_source(&doc.document, node, control) != Some(label)
@@ -1129,21 +1206,26 @@ impl InputState {
                         }
                         if doc.scripting.as_ref().is_some_and(|page| page.has_navigation_request())
                             || label_source(&doc.document, node, control) != Some(label) { return result; }
-                        merge(&mut result.outcome, activate(doc, control, form.as_deref(), None, &mut result.effect));
+                        merge(&mut result.outcome, activate(doc, control, form.as_deref(), None, None, &mut result.effect));
+                        pointer::double_click(doc, click, &mut result.outcome);
                     }
-                    Target::Content(node) => {
-                        let Some((summary, press_generation)) = summary_press else { return result; };
-                        let Some(mouse) = disclosure_mouse.filter(|_| generation == press_generation)
-                            else { return result; };
-                        let current_summary = doc.document.disclosure_activation_target(node, || Ok(()))
-                            .ok().flatten().map(|(summary, _)| summary);
-                        if current_summary != Some(summary) { return result; }
-                        if let Some(page) = &mut doc.scripting {
-                            page.begin_job();
+                    Target::Content(_) | Target::Background => {
+                        let summary = click.filter(|_| pointer.is_some_and(|p| !p.moved && p.mouse.input.button == 0))
+                            .and_then(|(node, mouse)| {
+                                let (summary, _) = doc.document.disclosure_activation_target(node, || Ok(())).ok()??;
+                                (summary_press == Some(summary)).then_some((node, mouse))
+                            });
+                        if let Some((node, mouse)) = summary {
+                            if let Some(page) = &mut doc.scripting {
+                                page.begin_job();
+                            }
+                            merge(&mut result.outcome, activate_summary(doc, node, mouse));
+                        } else {
+                            pointer::plain_click(doc, click, &mut result.outcome);
                         }
-                        result.outcome = activate_summary(doc, node, mouse);
+                        pointer::double_click(doc, click, &mut result.outcome);
                     }
-                    Target::Link(_) | Target::Background => {}
+                    Target::Link(_) => {}
                 }
             }
             PageInput::DragField {
@@ -1155,6 +1237,7 @@ impl InputState {
                 y,
             } => {
                 if !current(doc, generation)
+                    || self.pressed.is_some_and(|pressed| pressed.prevented)
                     || rect.node != node
                     || self.press != Some((press, Target::Control(node)))
                     || doc.document.native_focus.get() != Some(node)
@@ -1180,6 +1263,7 @@ impl InputState {
                 press,
                 node,
                 input,
+                pointer,
             } => {
                 if self.press.take() != Some((press, Target::Link(node)))
                     || !current(doc, generation)
@@ -1200,13 +1284,18 @@ impl InputState {
                 {
                     return result;
                 }
+                let Some(click) = self.mouse_up(doc, press, pointer, &mut result.outcome) else { return result; };
+                if !super::anchor::connected_anchor(&doc.document, node) { return result; }
                 if let Some(page) = &mut doc.scripting {
                     page.begin_job();
-                    result.outcome =
-                        page.anchor_mouse(&mut doc.document, &mut doc.forms, node, input);
-                    if result.outcome.prevented || page.has_navigation_request() {
-                        return result;
-                    }
+                    let (hit, mouse) = click.unwrap_or((node, NativeMouseEvent { input, detail: 1 }));
+                    merge(&mut result.outcome,
+                        page.anchor_mouse_at(&mut doc.document, &mut doc.forms, node, hit, mouse));
+                    if page.has_navigation_request() { return result; }
+                }
+                pointer::double_click(doc, click, &mut result.outcome);
+                if result.outcome.prevented || doc.scripting.as_ref().is_some_and(|page| page.has_navigation_request()) {
+                    return result;
                 }
                 if super::anchor::connected_anchor(&doc.document, node) {
                     if let Some(href) = super::anchor::address(&doc.document, node) {
@@ -1232,6 +1321,9 @@ pub(super) struct Frontend {
     pending_control_press: Option<(InputId, PendingControlHit)>,
     anchor_result: Option<PendingAnchor>,
     surrogate: Option<(InputId, u16)>,
+    press_mouse: Option<AnchorMouseInput>,
+    series: Option<Series>,
+    selection_before: Option<(InputId, Option<super::Selection>)>,
     sequence: u64,
     keys_down: std::collections::HashMap<u32, Origin>,
     pending: VecDeque<Request>,
@@ -1314,12 +1406,17 @@ impl App {
         let Some(current_rect) = frame.viewport.controls.iter().find(|rect| rect.node == node && rect.image.is_none()) else {
             return false;
         };
+        let hit_node = frame.viewport.element_node_at(hit.x, page_y);
         match &mut request.action {
-            PageInput::Press { rect, y, .. } => {
+            PageInput::Press { rect, y, pointer, .. } => {
                 *rect = Some(Box::new(current_rect.clone()));
                 *y = page_y;
+                if let Some(pointer) = pointer { pointer.node = hit_node; }
             }
-            PageInput::Release { form, .. } => *form = self.native_form_context(),
+            PageInput::Release { form, pointer, .. } => {
+                *form = self.native_form_context();
+                if let Some(pointer) = pointer { pointer.node = hit_node; }
+            }
             _ => return false,
         }
         let Some(view) = self.native_input_view(request.id.origin) else { return false; };
@@ -1384,11 +1481,17 @@ impl App {
         }
     }
     fn enqueue_input(&mut self, origin: Origin, action: PageInput) -> Option<InputId> {
-        self.enqueue_input_with_hit(origin, action, None)
+        self.enqueue_input_with_hit(origin, action, None, None)
+    }
+
+    /// `place` is the page position of a press or release.
+    fn enqueue_input_at(&mut self, origin: Origin, action: PageInput, place: (i32, i32)) -> Option<InputId> {
+        self.enqueue_input_with_hit(origin, action, None, Some(place))
     }
 
     fn enqueue_input_with_hit(
         &mut self, origin: Origin, action: PageInput, pending_control: Option<PendingControlHit>,
+        place: Option<(i32, i32)>,
     ) -> Option<InputId> {
         self.native_input.pending.retain(|r| r.id.origin == origin);
         if self.native_page_origin() != Some(origin) || self.native_page.stopped_for_input() {
@@ -1410,15 +1513,12 @@ impl App {
             | PageInput::Key(_, _, Some(_)) => Some(self.native_input_view(origin)?),
             _ => None,
         };
-        let background = match &action {
-            PageInput::Press { target: Target::Background, generation: Some(_), button: 0, x, y, .. } => {
-                self.native_input_frame().filter(|frame| !frame.paint_refused).map(|frame| BackgroundHit {
-                    revision: frame.revision, scroll: frame.scroll, scroll_x: frame.scroll_x,
-                    element: frame.viewport.element_node_at(*x, *y),
-                })
-            }
-            _ => None,
-        };
+        let background = place.and_then(|(x, y)| {
+            self.native_input_frame().filter(|frame| !frame.paint_refused).map(|frame| BackgroundHit {
+                revision: frame.revision, scroll: frame.scroll, scroll_x: frame.scroll_x,
+                element: frame.viewport.element_node_at(x, y), x, y,
+            })
+        });
         let request = Request { id, action, view, pending_control, background };
         let pending = if pending_control.is_none() && self.native_input.pending.is_empty() && !self.native_navigation_pending() {
             match self.try_native_page_command(Command::NativeInput(origin, request)) {
@@ -1580,20 +1680,7 @@ impl App {
             return None;
         }
         let page_y = y - self.content_top() + frame.scroll;
-        let target = frame
-            .viewport
-            .control_at(x, page_y)
-            .map(|control| match frame.viewport.element_node_at(x, page_y) {
-                Some(node) if node != control => Target::Label { node, control },
-                _ => Target::Control(control),
-            })
-            .or_else(|| frame.viewport.link_node_at(x, page_y).map(Target::Link))
-            .or_else(|| {
-                if frame.viewport.rendered_summaries.is_empty() { return None; }
-                frame.viewport.element_node_at(x, page_y).map(Target::Content)
-            })
-            .unwrap_or(Target::Background);
-        Some((frame.dom_generation, target, page_y))
+        Some((frame.dom_generation, pointer::target_at(&frame.viewport, x, page_y), page_y))
     }
 
     fn hold_native_control_press(&mut self, origin: Origin, x: i32, y: i32, shift: bool) {
@@ -1609,8 +1696,9 @@ impl App {
         }
         let hit = PendingControlHit { revision, generation, node, x, y, viewport: self.pointer_viewport() };
         let target = Target::Control(node);
-        let press = PageInput::Press { generation, target, rect: None, x, y: page_y, shift, button: 0 };
-        if let Some(id) = self.enqueue_input_with_hit(origin, press, Some(hit)) {
+        let pointer = Some(self.press_pointer(None, x, y, shift, 0));
+        let press = PageInput::Press { generation, target, rect: None, x, y: page_y, shift, button: 0, pointer };
+        if let Some(id) = self.enqueue_input_with_hit(origin, press, Some(hit), None) {
             self.native_input.pending_control_press = Some((id, hit));
             self.native_input.press = Some((id, x, y, target, revision, 0));
         }
@@ -1661,6 +1749,7 @@ impl App {
         let Some(revision) = self.native_input_frame().map(|f| f.revision) else {
             return true;
         };
+        let node = self.native_input_frame().and_then(|frame| frame.viewport.element_node_at(x, page_y));
         let press = PageInput::Press {
             generation,
             target,
@@ -1669,9 +1758,11 @@ impl App {
             y: page_y,
             shift,
             button: 0,
+            pointer: Some(self.press_pointer(node, x, y, shift, 0)),
         };
-        if let Some(ticket) = self.enqueue_input(origin, press) {
+        if let Some(ticket) = self.enqueue_input_at(origin, press, (x, page_y)) {
             self.native_input.press = Some((ticket, x, y, target, revision, 0));
+            self.native_input.selection_before = Some((ticket, self.selection));
             if matches!(target, Target::Control(_) | Target::Label { .. }) {
                 self.selection = None;
             } else {
@@ -1731,12 +1822,18 @@ impl App {
     }
 
     pub(super) fn native_content_release(
-        &mut self, x: i32, y: i32, mouse: Option<AnchorMouseInput>,
+        &mut self, x: i32, y: i32, mouse: Option<AnchorMouseInput>, moved: bool,
     ) -> bool {
-        let Some((press, start_x, start_y, _, revision, _)) = self.native_input.press.take() else {
+        let Some((press, start_x, start_y, _, revision, button)) = self.native_input.press.take() else {
             return false;
         };
         let held = self.native_input.pending_control_press.take().filter(|(id, _)| *id == press);
+        let moved = moved || x.abs_diff(start_x) > 4 || y.abs_diff(start_y) > 4;
+        let inside = y >= self.content_top() && y < self.content_bottom();
+        let node = self.native_input_frame().filter(|_| inside).and_then(|frame|
+            frame.viewport.element_node_at(x, y - self.content_top() + frame.scroll));
+        let pointer = mouse.filter(|input| input.button == button)
+            .and_then(|input| self.release_pointer(node, x, y, input, moved));
         self.drag = Drag::None;
         if self.native_page_origin() != Some(press.origin) || self.view != View::Page {
             return true;
@@ -1751,9 +1848,9 @@ impl App {
                 hit.y = y;
                 let release = PageInput::Release {
                     generation: hit.generation, press, target: Target::Control(hit.node),
-                    form: None, image_point: None, disclosure_mouse: None,
+                    form: None, image_point: None, pointer,
                 };
-                self.enqueue_input_with_hit(press.origin, release, Some(hit));
+                self.enqueue_input_with_hit(press.origin, release, Some(hit), None);
             }
             return true;
         }
@@ -1764,15 +1861,6 @@ impl App {
             return true;
         }
         if let Some((generation, target, page_y)) = self.displayed_input_target(x, y) {
-            let disclosure_mouse = if matches!(target, Target::Content(_)) {
-                let Some(mut input) = mouse.filter(|input| {
-                    input.button == 0 && input.screen_x.is_finite() && input.screen_y.is_finite()
-                        && x.abs_diff(start_x) <= 4 && y.abs_diff(start_y) <= 4
-                }) else { return true; };
-                input.client_x = f64::from(x) / f64::from(self.zoom);
-                input.client_y = f64::from(y - self.content_top()) / f64::from(self.zoom);
-                Some(NativeMouseEvent { input, detail: 1 })
-            } else { None };
             let form = if matches!(target, Target::Control(_) | Target::Label { .. }) {
                 self.native_form_context()
             } else {
@@ -1804,9 +1892,17 @@ impl App {
                 target,
                 form,
                 image_point,
-                disclosure_mouse,
+                pointer,
             };
-            self.enqueue_input(press.origin, release);
+            self.enqueue_input_at(press.origin, release, (x, page_y));
+        } else if pointer.is_some() {
+            // The window holds the mouse, so a release outside of the page
+            // still ends the press. The root element receives it.
+            let generation = self.native_input_frame().and_then(|frame| frame.dom_generation);
+            let release = PageInput::Release {
+                generation, press, target: Target::Background, form: None, image_point: None, pointer,
+            };
+            self.enqueue_input_at(press.origin, release, pointer::OUTSIDE);
         }
         true
     }
@@ -1885,12 +1981,11 @@ impl App {
         let Some(origin) = self.resume_for_native_input() else {
             return;
         };
-        let Some((generation, target @ Target::Link(_), page_y)) =
-            self.displayed_input_target(x, y)
-        else {
+        let Some((generation, target, page_y)) = self.displayed_input_target(x, y) else {
             return;
         };
-        let Some(revision) = self.native_input_frame().map(|f| f.revision) else {
+        let Some((revision, node)) = self.native_input_frame()
+            .map(|frame| (frame.revision, frame.viewport.element_node_at(x, page_y))) else {
             return;
         };
         let input = PageInput::Press {
@@ -1901,8 +1996,9 @@ impl App {
             y: page_y,
             shift: false,
             button: 1,
+            pointer: Some(self.press_pointer(node, x, y, false, 1)),
         };
-        if let Some(ticket) = self.enqueue_input(origin, input) {
+        if let Some(ticket) = self.enqueue_input_at(origin, input, (x, page_y)) {
             self.native_input.press = Some((ticket, x, y, target, revision, 1));
         }
     }
@@ -1934,7 +2030,7 @@ impl App {
         {
             return true;
         }
-        let Some((generation, Target::Link(current), _)) = self.displayed_input_target(x, y) else {
+        let Some((generation, Target::Link(current), page_y)) = self.displayed_input_target(x, y) else {
             return true;
         };
         if current != node {
@@ -1942,13 +2038,15 @@ impl App {
         }
         input.client_x = f64::from(x) / f64::from(self.zoom);
         input.client_y = f64::from(y - self.content_top()) / f64::from(self.zoom);
+        let hit = self.native_input_frame().and_then(|frame| frame.viewport.element_node_at(x, page_y));
         let command = PageInput::Anchor {
             generation,
             press,
             node,
             input,
+            pointer: self.release_pointer(hit, x, y, input, false),
         };
-        if let Some(ticket) = self.enqueue_input(press.origin, command) {
+        if let Some(ticket) = self.enqueue_input_at(press.origin, command, (x, page_y)) {
             self.native_input.anchor_result = Some(PendingAnchor {
                 ticket,
                 scope: self.platform_request_scope.clone(),
@@ -2076,6 +2174,7 @@ impl App {
                 );
                 self.queue_password_offer(form.candidate);
             }
+            Some(Effect::KeepSelection) => self.keep_selection(result.id),
             Some(Effect::Address) if self.native_input_focused() => self.focus_address(),
             Some(Effect::Reveal(top, height)) if self.native_input_focused() => {
                 if top < self.scroll {
@@ -2144,14 +2243,14 @@ mod tests {
         "#.into() };
         assert_eq!(doc.turn().start_before_load(crate::scripting::Page::new(), &[script], &crate::csp::PolicySet::default()).errors,0);
         let mut effect=None;
-        let canceled=activate(&mut doc,box_node,None,None,&mut effect);
+        let canceled=activate(&mut doc,box_node,None,None,None,&mut effect);
         assert!(canceled.prevented);
         assert_eq!(canceled.errors,0);
         assert!(!doc.forms.controls[&box_node].checked);
         assert!(doc.forms.controls[&box_node].indeterminate);
         assert!(doc.forms.controls[&other].checked && doc.forms.controls[&other].indeterminate);
         assert!(effect.is_none());
-        let accepted=activate(&mut doc,box_node,None,None,&mut effect);
+        let accepted=activate(&mut doc,box_node,None,None,None,&mut effect);
         assert!(!accepted.prevented);
         assert_eq!(accepted.errors,0);
         assert!(doc.forms.controls[&box_node].checked);
@@ -2192,12 +2291,12 @@ mod tests {
             let generation = doc.scripting.as_ref().unwrap().dom_commit_generation();
             state.execute(&mut doc, id(sequence), PageInput::Press {
                 generation, target: Target::Control(node), rect: None,
-                x: 0, y: 0, shift: false, button,
+                x: 0, y: 0, shift: false, button, pointer: None,
             });
             assert_ne!(doc.document.native_focus.get(), Some(node));
             let result = state.execute(&mut doc, id(sequence + 1), PageInput::Release {
                 generation, press: id(sequence), target, form: None, image_point: None,
-                disclosure_mouse: None,
+                pointer: None,
             });
             assert_eq!(result.outcome.errors, 0);
             assert_eq!(doc.document.title, expected);
@@ -2241,6 +2340,7 @@ mod tests {
                     y: 20,
                     shift: false,
                     button,
+                    pointer: None,
                 },
             );
             let generation = doc.scripting.as_ref().unwrap().dom_commit_generation();
@@ -2255,6 +2355,7 @@ mod tests {
                 press,
                 node,
                 input,
+                pointer: None,
             };
             let result = state.execute(
                 &mut doc,
@@ -2307,8 +2408,8 @@ mod tests {
             let press = InputId { origin, sequence: 1 };
             let mut state = InputState::default();
             let generation = doc.scripting.as_ref().unwrap().dom_commit_generation();
-            state.execute(&mut doc, press, PageInput::Press { generation, target: Target::Link(node), rect: None, x: 2, y: 2, shift: false, button: 0 });
-            let result = state.execute(&mut doc, InputId { origin, sequence: 2 }, PageInput::Anchor { generation, press, node, input: AnchorMouseInput::default() });
+            state.execute(&mut doc, press, PageInput::Press { generation, target: Target::Link(node), rect: None, x: 2, y: 2, shift: false, button: 0, pointer: None });
+            let result = state.execute(&mut doc, InputId { origin, sequence: 2 }, PageInput::Anchor { generation, press, node, input: AnchorMouseInput::default(), pointer: None });
             assert_eq!((result.outcome.errors, doc.document.title.as_str()), (0, "clicked"), "{attribute}");
             let followed = match &result.effect { Some(Effect::Anchor { href, .. }) => Some(href.as_str()), _ => None };
             assert_eq!(followed, expected, "{attribute}");
@@ -2623,7 +2724,7 @@ form.onformdata = function(e) {
     }
 
     #[test]
-    fn native_disclosure_release_refuses_same_node_after_dom_generation_changes() {
+    fn native_disclosure_release_follows_the_same_node_and_refuses_a_stale_generation() {
         let html = "<!doctype html><details id=d><summary id=s>Summary</summary>Extra</details>";
         let document = crate::html::parse_loaded_document_with_scripting(html, true, &|| Ok(())).unwrap();
         let mut doc = PageDocument::new(document);
@@ -2632,7 +2733,7 @@ form.onformdata = function(e) {
         let script = crate::loader::Script {
             node: 0, label: "Same node changed generation".into(), source: r#"
                 var s=document.getElementById('s');
-                s.addEventListener('keydown',function() {s.setAttribute('data-changed','yes');});
+                s.addEventListener('keydown',function() {s.setAttribute('data-changed',s.hasAttribute('data-changed')?'again':'yes');});
             "#.into(),
         };
         assert_eq!(doc.turn().start_before_load(
@@ -2641,12 +2742,15 @@ form.onformdata = function(e) {
         let origin = owner();
         let id = |sequence| InputId { origin, sequence };
         let mut state = InputState::default();
+        let mouse = Pointer { node: Some(summary), moved: false,
+            mouse: NativeMouseEvent { input: AnchorMouseInput::default(), detail: 1 } };
         let press = |generation| PageInput::Press {
             generation, target: Target::Content(summary), rect: None, x: 0, y: 0, shift: false, button: 0,
+            pointer: Some(mouse),
         };
         let release = |generation, sequence| PageInput::Release {
             generation, press: id(sequence), target: Target::Content(summary), form: None, image_point: None,
-            disclosure_mouse: Some(NativeMouseEvent { input: AnchorMouseInput::default(), detail: 1 }),
+            pointer: Some(mouse),
         };
         let generation = doc.scripting.as_ref().unwrap().dom_commit_generation();
         state.execute(&mut doc, id(1), press(generation));
@@ -2657,11 +2761,16 @@ form.onformdata = function(e) {
         assert_eq!(doc.document.attr(summary, "data-changed"), Some("yes"));
         let changed = doc.scripting.as_ref().unwrap().dom_commit_generation();
         assert_ne!(generation, changed);
-        state.execute(&mut doc, id(3), release(changed, 1));
+        state.execute(&mut doc, id(3), release(generation, 1));
         assert!(doc.document.is_closed_details(details));
 
+        // A changed attribute does not end the gesture.
         state.execute(&mut doc, id(4), press(changed));
-        let result = state.execute(&mut doc, id(5), release(changed, 4));
+        state.execute(&mut doc, id(5), PageInput::Key(KeyboardInput {
+            down: true, key: "x".into(), code: "KeyX".into(), key_code: 0x58, ..Default::default()
+        }, None, None));
+        let changed = doc.scripting.as_ref().unwrap().dom_commit_generation();
+        let result = state.execute(&mut doc, id(6), release(changed, 4));
         assert_eq!(result.outcome.errors, 0);
         assert!(!doc.document.is_closed_details(details));
     }
@@ -2733,6 +2842,7 @@ form.onformdata = function(e) {
                 let bounds = frame.viewport.border_rects[node].unwrap();
                 let x = bounds.x + 3;
                 let y = app.content_top() + bounds.y + bounds.height / 2 - frame.scroll;
+                app.native_input.series = None;
                 assert!(app.native_content_press(x, y, false));
                 let input = AnchorMouseInput { screen_x: 81.0, screen_y: 109.0, shift: true, ..Default::default() };
                 let (_, anchor) = app.release_anchor_pointer(None, x, y, false, input);
@@ -2787,7 +2897,7 @@ form.onformdata = function(e) {
             let x=field.x+field.width/2;
             let y=app.content_top()+field.y+field.height/2-frame.scroll;
             assert!(app.native_content_press(x,y,false));
-            assert!(app.native_content_release(x,y,None));
+            assert!(app.native_content_release(x,y,None,false));
             let expected="abcdefghijklmnopqrst";
             for ch in expected.chars(){
                 let key=KeyboardInput{down:true,key:ch.to_string(),key_code:ch.to_ascii_uppercase() as u32,..Default::default()};
@@ -2835,18 +2945,19 @@ form.onformdata = function(e) {
             drive(app, &|app| app.native_input_frame().is_some_and(|frame| frame.dom_generation.is_some()));
             let x = 220;
             let window_y = app.content_top() + 95;
-            let (before, Target::Background, y) = app.displayed_input_target(x, window_y).unwrap() else {
+            let (before, target @ (Target::Background | Target::Content(_)), y) =
+                app.displayed_input_target(x, window_y).unwrap() else {
                 panic!("The original position must be background.");
             };
             let frame = app.native_input_frame().unwrap();
             let basis = BackgroundHit { revision: frame.revision, scroll: frame.scroll, scroll_x: frame.scroll_x,
-                element: frame.viewport.element_node_at(x, y) };
+                element: frame.viewport.element_node_at(x, y), x, y };
             let origin = app.native_page_origin().unwrap();
             let view = Arc::new(AtomicBool::new(true));
             let request = |background| Request {
                 id: InputId { origin, sequence: 1 },
-                action: PageInput::Press { generation: before, target: Target::Background,
-                    rect: None, x, y, shift: false, button: 0 },
+                action: PageInput::Press { generation: before, target,
+                    rect: None, x, y, shift: false, button: 0, pointer: None },
                 view: Some(view.clone()), pending_control: None, background: Some(background),
             };
             let generation = |request: &Request| match request.action {
@@ -2863,14 +2974,14 @@ form.onformdata = function(e) {
             let frame = app.native_input_frame().unwrap();
             let fresh = frame.dom_generation.unwrap();
             let mut unchanged = request(basis);
-            unchanged.refresh_background_hit(frame, fresh);
+            unchanged.refresh_background_hit(&HitView::of(frame), fresh);
             assert_eq!(generation(&unchanged), Some(fresh));
             let mut superseded = request(BackgroundHit { revision: basis.revision + 1, ..basis });
-            superseded.refresh_background_hit(frame, fresh);
+            superseded.refresh_background_hit(&HitView::of(frame), fresh);
             assert_eq!(generation(&superseded), before);
             view.store(false, Ordering::Release);
             let mut cancelled = request(basis);
-            cancelled.refresh_background_hit(frame, fresh);
+            cancelled.refresh_background_hit(&HitView::of(frame), fresh);
             assert_eq!(generation(&cancelled), before);
             view.store(true, Ordering::Release);
 
@@ -2879,7 +2990,7 @@ form.onformdata = function(e) {
                 .is_some_and(|(_, target, _)| matches!(target, Target::Control(_))));
             let frame = app.native_input_frame().unwrap();
             let mut covered = request(basis);
-            covered.refresh_background_hit(frame, frame.dom_generation.unwrap());
+            covered.refresh_background_hit(&HitView::of(frame), frame.dom_generation.unwrap());
             assert_eq!(generation(&covered), before);
         }).unwrap();
     }
@@ -2935,7 +3046,7 @@ form.onformdata = function(e) {
                 assert!(app.request_visual_update());
                 assert!(app.native_page_frame().is_some() && app.native_input_frame().is_none());
                 assert!(app.native_content_press(x, y, false));
-                assert!(app.native_content_release(x, y, None));
+                assert!(app.native_content_release(x, y, None, false));
                 assert_eq!(
                     app.native_input.pending.iter().filter(|request| request.pending_control.is_some()).count(), 2,
                 );
@@ -2953,7 +3064,7 @@ form.onformdata = function(e) {
                     assert_eq!(frame.title, "Initial");
                     assert!(frame.native_focus.is_none());
                     assert!(app.native_content_press(x, y, false));
-                    assert!(app.native_content_release(x, y, None));
+                    assert!(app.native_content_release(x, y, None, false));
                     drive(app, &|app| app.native_input_frame().is_some_and(|frame| frame.native_focus == Some(node)));
                 } else {
                     drive(app, &|app| app.native_input_frame().is_some_and(|frame|
@@ -3023,12 +3134,12 @@ mod formless_default_tests {
  fn formless_button_native_page_submit_image_auto_and_orphan_have_no_effect(){
   for markup in ["<button id=go>Go</button>","<button id=go type=submit>Go</button>","<button id=go form=missing>Go</button>","<input id=go type=submit value=Go>","<input id=go type=image alt=Go>"]{
    let(mut doc,node)=fixture(markup,false,false);assert_eq!(doc.forms.controls[&node].owner,None);let kind=doc.forms.controls[&node].kind;
-   for round in 1..=2{let mut effect=None;let out=activate(&mut doc,node,None,Some((7,9)),&mut effect);assert!(effect.is_none(),"{markup}: {effect:?}");assert_eq!(out.errors,0);assert!(!out.prevented);assert_eq!(doc.document.title,format!("Page click {round}"));assert_eq!(doc.forms.controls[&node].kind,kind);assert_eq!(doc.forms.controls[&node].owner,None);assert_eq!(doc.scripting.as_ref().unwrap().error_count(),0);}
+   for round in 1..=2{let mut effect=None;let out=activate(&mut doc,node,None,Some((7,9)),None,&mut effect);assert!(effect.is_none(),"{markup}: {effect:?}");assert_eq!(out.errors,0);assert!(!out.prevented);assert_eq!(doc.document.title,format!("Page click {round}"));assert_eq!(doc.forms.controls[&node].kind,kind);assert_eq!(doc.forms.controls[&node].owner,None);assert_eq!(doc.scripting.as_ref().unwrap().error_count(),0);}
   }
  }
  #[test]
  fn formless_button_native_page_cancelled_disabled_defaults_do_not_create_effects(){
-  for(disabled,cancel)in[(false,true),(true,false)]{let markup=if disabled{"<button id=go disabled>Go</button>"}else{"<button id=go>Go</button>"};let(mut doc,node)=fixture(markup,disabled,cancel);let before=doc.document.title.clone();let mut effect=None;let out=activate(&mut doc,node,None,None,&mut effect);assert!(effect.is_none());assert_eq!(out.errors,0);assert_eq!(out.prevented,cancel);assert_eq!(doc.document.title,if disabled{before}else{"Page click 1".into()});assert_eq!(doc.scripting.as_ref().unwrap().error_count(),0);}
+  for(disabled,cancel)in[(false,true),(true,false)]{let markup=if disabled{"<button id=go disabled>Go</button>"}else{"<button id=go>Go</button>"};let(mut doc,node)=fixture(markup,disabled,cancel);let before=doc.document.title.clone();let mut effect=None;let out=activate(&mut doc,node,None,None,None,&mut effect);assert!(effect.is_none());assert_eq!(out.errors,0);assert_eq!(out.prevented,cancel);assert_eq!(doc.document.title,if disabled{before}else{"Page click 1".into()});assert_eq!(doc.scripting.as_ref().unwrap().error_count(),0);}
  }
 }
 
@@ -3057,8 +3168,8 @@ mod label_activation_tests {
         for sequence in [1,3] {
             let generation=doc.scripting.as_ref().unwrap().dom_commit_generation();
             let id=InputId{origin,sequence};
-            state.execute(&mut doc,id,PageInput::Press{generation,target,rect:None,x:0,y:0,shift:false,button:0});
-            let result=state.execute(&mut doc,InputId{origin,sequence:sequence+1},PageInput::Release{generation,press:id,target,form:None,image_point:None,disclosure_mouse:None});
+            state.execute(&mut doc,id,PageInput::Press{generation,target,rect:None,x:0,y:0,shift:false,button:0,pointer:None});
+            let result=state.execute(&mut doc,InputId{origin,sequence:sequence+1},PageInput::Release{generation,press:id,target,form:None,image_point:None,pointer:None});
             assert_eq!(result.outcome.errors,0,"{}",doc.scripting.as_ref().unwrap().report());
             assert_eq!(result.outcome.prevented,sequence==1);
             assert_eq!(doc.forms.controls[&control].checked,sequence==3);
@@ -3069,8 +3180,8 @@ mod label_activation_tests {
             "if(calls!=='LLCIH')throw 'exact source/default order';l.onclick=function(){l.htmlFor='other';};");
         assert_eq!(result.errors,0);
         let generation=doc.scripting.as_ref().unwrap().dom_commit_generation();let id=InputId{origin,sequence:5};
-        state.execute(&mut doc,id,PageInput::Press{generation,target,rect:None,x:0,y:0,shift:false,button:0});
-        let result=state.execute(&mut doc,InputId{origin,sequence:6},PageInput::Release{generation,press:id,target,form:None,image_point:None,disclosure_mouse:None});
+        state.execute(&mut doc,id,PageInput::Press{generation,target,rect:None,x:0,y:0,shift:false,button:0,pointer:None});
+        let result=state.execute(&mut doc,InputId{origin,sequence:6},PageInput::Release{generation,press:id,target,form:None,image_point:None,pointer:None});
         assert_eq!(result.outcome.errors,0);
         assert!(doc.forms.controls[&control].checked,"Changed association must not forward old control");
         assert!(!doc.forms.controls[&find(&doc,"other")].checked,"Changed association must not retarget gesture");
