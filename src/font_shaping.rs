@@ -5,6 +5,7 @@ use crate::font::layout::{Feature, Hidden, Plan, Slot, Tables, Tag, Widths};
 use crate::font::Font;
 use crate::text_clusters;
 use crate::text_indic::{self, Forms};
+use crate::text_myanmar;
 use crate::text_joining::{join, places, script_joins, Form, Place};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -21,6 +22,7 @@ const SWITCHED: [&Tag; 5] = [b"locl", b"ccmp", b"calt", b"liga", b"clig"];
 const OPTIONAL: [&Tag; 4] = [b"liga", b"clig", b"dlig", b"hlig"];
 /// The scripts, languages and settings that a face has rules for at a time.
 const MAX_RULES: usize = 64;
+const MYANMAR: Tag = *b"mymr";
 /// The forms of joining letters, in the order in which fonts replace them.
 const FORMS: [(&Tag, Place, u32); 4] = [(b"isol", Place::Alone, 4), (b"fina", Place::Last, 8), (b"medi", Place::Middle, 16), (b"init", Place::First, 32)];
 /// Words that a face remembers, and the longest one of them.
@@ -56,7 +58,7 @@ impl Word {
 /// The rules for a script and language, if the font has some, and the words in it, apart by
 /// ligatures and direction.
 #[derive(Debug)]
-struct Rules { script: Option<Tag>, language: Option<Tag>, features: Box<[(Tag, u32)]>, plan: Option<Plan>, kerning: bool, syllables: Option<Syllables>, words: [HashMap<Box<[char]>, Arc<Word>>; 4] }
+struct Rules { script: Option<Tag>, language: Option<Tag>, features: Box<[(Tag, u32)]>, plan: Option<Plan>, kerning: bool, syllables: Option<Syllables>, myanmar: bool, words: [HashMap<Box<[char]>, Arc<Word>>; 4] }
 
 /// How a font writes the syllables of an Indic script: by its newer or older
 /// rules, with the first stage after the last order and the known consonants.
@@ -165,6 +167,12 @@ impl Shaper {
                 names = vec![name];
             }
         }
+        // Fonts with the older name do not expect another order.
+        let myanmar = script == Some(MYANMAR) && font.layout().script(&names[..1]).is_some();
+        if myanmar {
+            stages = text_myanmar::stages(ALWAYS, LIGATURES);
+            names.truncate(1);
+        }
         let mut positions = every(&[b"kern", b"dist", b"mark", b"mkmk", b"abvm", b"blwm", b"curs"]);
         // The text has the last word, and the rule of the face the one before.
         let settings: Vec<_> = self.features.iter().filter(|own| !features.iter().any(|other| other.0 == own.0)).chain(features).copied().collect();
@@ -175,9 +183,9 @@ impl Shaper {
             choose(&mut stages, &mut positions, tag, value, bit);
         }
         let mut plan = Tables { values: &settings, ..font.layout() }.plan(&names, language.as_slice(), &stages, &positions, font.place());
-        plan.widths = if syllables.is_some() { Widths::Kept } else if clusters { Widths::Added } else { Widths::Removed };
+        plan.widths = if syllables.is_some() { Widths::Kept } else if clusters || myanmar { Widths::Added } else { Widths::Removed };
         if state.rules.len() >= MAX_RULES { *state = State::default(); }
-        state.rules.push(Rules { script, language, features: features.into(), kerning: self.kerns(features), plan: (joining || clusters || syllables.is_some() || !plan.is_empty()).then_some(plan), syllables, words: Default::default() });
+        state.rules.push(Rules { script, language, features: features.into(), kerning: self.kerns(features), plan: (joining || clusters || myanmar || syllables.is_some() || !plan.is_empty()).then_some(plan), syllables, myanmar, words: Default::default() });
         state.rules.len() - 1
     }
 
@@ -194,9 +202,9 @@ impl Shaper {
 
     /// Whether the font has the rules that the syllables of a script need.
     pub(crate) fn writes(&self, font: &Font, script: Option<Tag>, choice: Choice<'_>) -> bool {
-        text_indic::Script::new(script).is_none() || self.state.lock().is_ok_and(|mut state| {
+        !needs_rules(script) || self.state.lock().is_ok_and(|mut state| {
             let at = self.rules(&mut state, font, script, choice);
-            state.rules[at].syllables.is_some()
+            state.rules[at].syllables.is_some() || state.rules[at].myanmar
         })
     }
 
@@ -220,6 +228,9 @@ impl Shaper {
         Some(word)
     }
 }
+
+/// Whether only fonts with rules of their own can write a script.
+pub(crate) fn needs_rules(script: Option<Tag>) -> bool { script == Some(MYANMAR) || text_indic::Script::new(script).is_some() }
 
 /// Turn a feature on or off. One that is not among the usual ones works
 /// together with the last of them.
@@ -273,10 +284,12 @@ fn shape(font: &Font, rules: &Rules, script: Option<Tag>, text: &[char], manner:
     let glyph = |character| font.glyph_index(character);
     let clusters = text_clusters::covers(script);
     let halants = if clusters { text_clusters::arrange(&mut run, text, &glyph); text_clusters::halants(text, &glyph) } else { Vec::new() };
+    if rules.myanmar { text_myanmar::arrange(&mut run, text, &glyph); }
     let mut next = 0;
     tables.substitute(plan, &mut run, rtl, |stage, run| {
         if let Some(own) = syllables.filter(|own| own.last == stage) { text_indic::finish(own.script, run); }
         if clusters { text_clusters::between(stage, run, &halants); }
+        if rules.myanmar { text_myanmar::between(stage, run); }
         next = stage + 1;
     });
     // The order does not need rules.
