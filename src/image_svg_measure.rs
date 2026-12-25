@@ -25,6 +25,11 @@ impl BoxParts {
 #[derive(Clone, Copy)]
 pub(super) struct Boxes { parts: BoxParts, finer: f64 }
 
+impl Boxes {
+    /// Fill and stroke at the precision of the drawing.
+    pub(super) fn stroke() -> Self { Self { parts: BoxParts { stroke: true, ..BoxParts::FILL }, finer: 1. } }
+}
+
 /// Where an element of the page stands in its drawing. Matrices lead from the
 /// space that its content is drawn in.
 #[derive(Clone, Copy, Debug, PartialEq)]

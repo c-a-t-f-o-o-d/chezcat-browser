@@ -211,6 +211,10 @@ fn svg_stylesheet_css_transforms_place_elements() {
         ("transform:translate(8)", (0, 0, 4, 4)),
         ("transform:rotate(180deg);transform-origin:center", (36, 16, 40, 20)),
         ("transform:scale(2);transform-origin:center;transform-box:fill-box", (0, 0, 6, 6)),
+        // The stroke is transparent and counts all the same.
+        ("stroke:transparent;stroke-width:8;transform:translate(100%, 0);transform-box:stroke-box", (12, 0, 16, 4)),
+        ("stroke:transparent;stroke-width:8;transform:translate(100%, 0);transform-box:border-box", (12, 0, 16, 4)),
+        ("transform:translate(100%, 0);transform-box:stroke-box", (4, 0, 8, 4)),
     ] {
         assert_eq!(placed(&format!("style='{css}'")), Some(expected), "{css}");
     }

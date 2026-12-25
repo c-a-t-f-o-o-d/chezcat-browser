@@ -1,7 +1,10 @@
 //! Lengths of SVG attributes and properties.
 //! https://www.w3.org/TR/css-values-4/#lengths
 use super::*;
-use crate::css::{calculate, Calculated};
+use crate::css::{Calculation, MathKind, Percentages};
+
+/// Calculated lengths end here, where a plain length is refused.
+const LIMIT: f64 = 1e7;
 
 /// What relative units refer to. The window of an image file is its own
 /// viewport. None means that the page did not supply one.
@@ -28,14 +31,10 @@ impl Units {
             "vmax" => return window(|(width, height)| width.max(height)),
             _ => {}
         }
+        if let Some(size) = absolute(unit) {
+            return Ok(Some(size));
+        }
         Ok(Some(match unit {
-            "px" => 1.,
-            "pt" => 96. / 72.,
-            "pc" => 16.,
-            "in" => 96.,
-            "cm" => 96. / 2.54,
-            "mm" => 96. / 25.4,
-            "q" => 96. / 101.6,
             "em" | "ic" => self.font,
             "rem" | "ric" => self.root,
             // The size that the specification assumes without font metrics.
@@ -47,11 +46,27 @@ impl Units {
     }
 }
 
+/// Units with a fixed size in pixels.
+fn absolute(unit: &str) -> Option<f64> {
+    Some(match unit {
+        "px" => 1.,
+        "pt" => 96. / 72.,
+        "pc" => 16.,
+        "in" => 96.,
+        "cm" => 96. / 2.54,
+        "mm" => 96. / 25.4,
+        "q" => 96. / 101.6,
+        _ => return None,
+    })
+}
+
 /// A length whose percentage still waits for its reference size.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Length {
     pub(super) pixels: f64,
     pub(super) percent: f64,
+    /// An expression that is no sum of a length and a percentage.
+    math: Option<Arc<Calculation>>,
     /// The result of an expression, which is moved into the valid range
     /// where a plain value outside of it would be invalid.
     pub(super) calculated: bool,
@@ -60,9 +75,13 @@ pub(super) struct Length {
 }
 
 impl Length {
-    pub(super) fn resolve(self, reference: f64) -> ImageResult<f64> {
-        let value = self.pixels + self.percent * reference / 100.;
-        if !value.is_finite() || value.abs() > 1e7 {
+    pub(super) fn resolve(&self, reference: f64) -> ImageResult<f64> {
+        let value = match &self.math {
+            Some(math) => math.value(reference),
+            None => self.pixels + self.percent * reference / 100.,
+        };
+        let value = if self.calculated { if value.is_nan() { 0. } else { value.clamp(-LIMIT, LIMIT) } } else { value };
+        if !value.is_finite() || value.abs() > LIMIT {
             return Err("SVG length exceeds its coordinate limit.".into());
         }
         Ok(if self.floor { value.max(0.) } else { value })
@@ -74,29 +93,24 @@ impl Length {
     }
 }
 
-/// Math functions that are valid but have no implementation here.
+/// Functions that are valid but have no implementation here.
 fn open(text: &str) -> bool {
-    const FUNCTIONS: [&str; 24] = [
-        "min", "max", "clamp", "round", "mod", "rem", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "pow", "sqrt",
-        "hypot", "log", "exp", "abs", "sign", "env", "attr", "var", "calc-size",
-    ];
+    const FUNCTIONS: [&str; 8] = ["env", "attr", "var", "calc-size", "progress", "random", "sibling-index", "sibling-count"];
     text.split('(').any(|part| {
         let start = part.rfind(|c: char| !c.is_ascii_alphanumeric() && c != '-').map_or(0, |at| at + 1);
         FUNCTIONS.iter().any(|name| name.eq_ignore_ascii_case(&part[start..]))
     })
 }
 
-/// Evaluate a calc() value. Units that `unit` does not know are invalid.
-pub(super) fn expression(text: &str, unit: &dyn Fn(&str) -> ImageResult<Option<(usize, f64)>>) -> ImageResult<Option<Calculated>> {
+/// Read a math function. A result without a length can use lengths inside, and
+/// without `units` only those of a fixed size.
+pub(super) fn calculation(text: &str, percentages: Percentages, units: Option<Units>) -> ImageResult<Option<Calculation>> {
     if open(text) {
         return Err("SVG math function is not implemented.".into());
     }
     let failure = std::cell::RefCell::new(None);
-    // The end of a value closes its open functions.
-    let missing = text.matches('(').count().saturating_sub(text.matches(')').count());
-    let closed = format!("{text}{}", ")".repeat(missing));
-    let value = calculate(&closed, &|name| match unit(name) {
-        Ok(unit) => unit,
+    let value = Calculation::parse(text, percentages, &|unit| match units.map_or_else(|| fixed(unit), |units| units.factor(unit)) {
+        Ok(factor) => factor,
         Err(error) => {
             *failure.borrow_mut() = Some(error);
             None
@@ -108,21 +122,31 @@ pub(super) fn expression(text: &str, unit: &dyn Fn(&str) -> ImageResult<Option<(
     }
 }
 
+fn fixed(unit: &str) -> ImageResult<Option<f64>> {
+    if absolute(unit).is_none() && (Units { font: 0., root: 0., window: Some((0., 0.)) }).factor(unit)?.is_some() {
+        return Err("The font size for an SVG number is unavailable.".into());
+    }
+    Ok(absolute(unit))
+}
+
+/// The result of a math function without percentages, as a finite number.
+pub(super) fn finite(value: &Calculation) -> f64 {
+    value.value(0.).clamp(-1e30, 1e30)
+}
+
 /// Read a length. Only attributes and some properties accept a plain number.
 /// `Ok(None)` is an invalid value.
 pub(super) fn parse(text: &str, css: bool, units: Units) -> ImageResult<Option<Length>> {
     let text = text.trim();
     if text.contains('(') {
-        let unit = |name: &str| Ok(match name {
-            "%" => Some((1, 1.)),
-            _ => units.factor(name)?.map(|factor| (0, factor)),
-        });
-        return Ok(match expression(text, &unit)? {
-            Some(Calculated::Number(_)) if css => None,
-            Some(Calculated::Number(pixels)) => Some(Length { pixels, calculated: true, ..Length::default() }),
-            Some(Calculated::Length { pixels, percent }) => Some(Length { pixels, percent, calculated: true, floor: false }),
-            None => None,
-        });
+        let Some(math) = calculation(text, Percentages::Length, Some(units))? else { return Ok(None) };
+        let calculated = Length { calculated: true, ..Length::default() };
+        // An attribute accepts a number of user units.
+        let valid = math.kind() == MathKind::LENGTH || !css && math.kind() == MathKind::NUMBER;
+        return Ok(valid.then(|| match math.linear() {
+            Some((pixels, percent)) => Length { pixels, percent, ..calculated },
+            None => Length { math: Some(Arc::new(math)), ..calculated },
+        }));
     }
     let numeric = text.strip_suffix('%').unwrap_or_else(|| text.trim_end_matches(|c: char| c.is_ascii_alphabetic()));
     let unit = text[numeric.len()..].to_ascii_lowercase();

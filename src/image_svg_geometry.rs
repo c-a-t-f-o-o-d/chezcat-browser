@@ -2,13 +2,13 @@
 //! https://www.w3.org/TR/SVG2/geometry.html
 use super::*;
 use length::{Length, Units};
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) enum Value {
     Auto,
     Length(Length),
 }
 impl Value {
-    pub(super) fn resolve(self, reference: f64) -> ImageResult<Option<f64>> {
+    pub(super) fn resolve(&self, reference: f64) -> ImageResult<Option<f64>> {
         match self {
             Self::Auto => Ok(None),
             Self::Length(length) => length.resolve(reference).map(Some),
@@ -24,10 +24,10 @@ impl Default for Geometry {
         let zero = Value::Length(Length::default());
         Self {
             values: [
-                zero,
-                zero,
-                zero,
-                zero,
+                zero.clone(),
+                zero.clone(),
+                zero.clone(),
+                zero.clone(),
                 zero,
                 Value::Auto,
                 Value::Auto,
@@ -82,13 +82,13 @@ pub(super) fn apply(
     if !applies(tag, index, outer) {
         return Ok(());
     }
-    let initial = Geometry::default().values[index];
+    let initial = Geometry::default().values[index].clone();
     let text = text.trim();
     let value = if text.eq_ignore_ascii_case("inherit") {
         parent
             .geometry
             .as_deref()
-            .map_or(initial, |g| g.values[index])
+            .map_or(initial, |g| g.values[index].clone())
     } else if text.eq_ignore_ascii_case("initial") || text.eq_ignore_ascii_case("unset") {
         initial
     } else if matches!(text, "revert" | "revert-layer") {
@@ -115,8 +115,7 @@ pub(super) fn resolve(style: &Style, key: &str, reference: f64) -> ImageResult<O
     style
         .geometry
         .as_deref()
-        .map_or_else(|| Geometry::default().values[index], |g| g.values[index])
-        .resolve(reference)
+        .map_or_else(|| Geometry::default().values[index].resolve(reference), |g| g.values[index].resolve(reference))
 }
 pub(super) fn font_size(
     style: &mut Style,

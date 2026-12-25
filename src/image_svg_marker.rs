@@ -107,7 +107,7 @@ impl Renderer<'_> {
         let segments = std::mem::take(&mut self.work.segments);
         let node = &self.nodes[index];
         if node.name == "path" {
-            trace_path(node.attr("d").unwrap_or(""), matrix, &mut self.work, Some(&mut vertices))?;
+            trace_path(presentation::path_of(node, style), matrix, &mut self.work, Some(&mut vertices))?;
         } else {
             for contour in shape(node, style, matrix, self.viewport, &mut self.work)? {
                 let mut points = contour.points.iter().copied();

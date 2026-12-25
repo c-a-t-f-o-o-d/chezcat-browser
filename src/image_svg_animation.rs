@@ -524,7 +524,9 @@ impl Timeline {
             let node = &mut nodes[track.target];
             let list = frame.values.entry(track.target).or_default();
             let below = list.iter().find(|(name, _)| name == key).map(|(_, value)| value.clone())
-                .or_else(|| record.map_or_else(|| self.bases[at].0.clone(), |record| record.current(key)))
+                .or_else(|| record.map_or_else(|| self.bases[at].0.clone(), |record| record.current(key))
+                    // Values of an animation have the form of the attribute.
+                    .and_then(|value| if key == "d" { presentation::path_data(&value)?.map(|data| data.to_string()) } else { Some(value) }))
                 .or_else(|| node.attr(key).map(str::to_owned)).unwrap_or_else(|| initial(key).to_owned());
             work.tick(below.len() + track.values.len())?;
             let Some(value) = track.apply(key, moment, &below) else { continue };
@@ -677,7 +679,7 @@ impl Renderer<'_> {
         let outline = match path {
             Some(PathSource::Data(text)) => trace_path(text, Matrix::ID, &mut self.work, Some(&mut vertices))?,
             Some(PathSource::Element(at)) if self.nodes[*at].name == "path" => {
-                let text = self.nodes[*at].attr("d").unwrap_or("").to_owned();
+                let text = presentation::path_of(&self.nodes[*at], &self.styles[*at]).to_owned();
                 trace_path(&text, Matrix::ID, &mut self.work, Some(&mut vertices))?
             }
             Some(PathSource::Element(at)) if matches!(self.nodes[*at].name.as_str(), "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon") => {

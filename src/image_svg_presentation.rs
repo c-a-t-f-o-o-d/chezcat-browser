@@ -2,11 +2,12 @@
 //! Each parser returns `Ok(None)` for an invalid value, which the cascade
 //! ignores, and an error for valid syntax that is not implemented.
 use super::*;
-use crate::css::Calculated;
+use crate::css::{MathKind, Percentages};
 
 /// Properties that page rules supply to inline SVG besides color, fill and
 /// stroke. The flag marks inherited properties.
-const PROPERTIES: [(&str, bool); 56] = [
+const PROPERTIES: [(&str, bool); 57] = [
+    ("d", false),
     ("opacity", false),
     ("fill-opacity", true),
     ("stroke-opacity", true),
@@ -91,12 +92,13 @@ pub(super) fn size(text: &str, reference: f64, units: length::Units) -> ImageRes
     length::parse(text, false, units)?.and_then(length::Length::nonnegative).map(|value| value.resolve(reference)).transpose()
 }
 
-pub(super) fn number(text: &str) -> ImageResult<Option<f64>> {
+pub(super) fn number(text: &str) -> ImageResult<Option<f64>> { number_with(text, None) }
+
+/// A number of an element whose font size is known.
+pub(super) fn number_with(text: &str, units: Option<length::Units>) -> ImageResult<Option<f64>> {
     if text.contains('(') {
-        return Ok(match length::expression(text, &|_| Ok(None))? {
-            Some(Calculated::Number(value)) => Some(value),
-            _ => None,
-        });
+        let math = length::calculation(text, Percentages::Invalid, units)?;
+        return Ok(math.filter(|math| math.kind() == MathKind::NUMBER).map(|math| length::finite(&math)));
     }
     let mut reader = Numbers::new(text);
     let value = reader.raw_number().ok().filter(|value| value.is_finite());
@@ -104,11 +106,12 @@ pub(super) fn number(text: &str) -> ImageResult<Option<f64>> {
 }
 
 /// A number, where 100% is one.
-pub(super) fn ratio(text: &str) -> ImageResult<Option<f64>> {
+pub(super) fn ratio(text: &str, units: Option<length::Units>) -> ImageResult<Option<f64>> {
     if text.contains('(') {
-        return Ok(length::expression(text, &|unit| Ok((unit == "%").then_some((1, 0.01))))?.map(|value| match value {
-            Calculated::Number(value) => value,
-            Calculated::Length { percent, .. } => percent,
+        return Ok(length::calculation(text, Percentages::Separate, units)?.and_then(|math| match math.kind() {
+            MathKind::NUMBER => Some(length::finite(&math)),
+            MathKind::PERCENT => Some(length::finite(&math) / 100.),
+            _ => None,
         }));
     }
     match text.strip_suffix('%') {
@@ -117,8 +120,8 @@ pub(super) fn ratio(text: &str) -> ImageResult<Option<f64>> {
     }
 }
 
-pub(super) fn alpha(text: &str) -> ImageResult<Option<f64>> {
-    Ok(ratio(text)?.map(|value| value.clamp(0., 1.)))
+pub(super) fn alpha(text: &str, units: Option<length::Units>) -> ImageResult<Option<f64>> {
+    Ok(ratio(text, units)?.map(|value| value.clamp(0., 1.)))
 }
 
 pub(super) fn color(text: &str) -> ImageResult<Option<u32>> {
@@ -224,6 +227,31 @@ pub(super) enum Validity {
     Valid,
     Invalid,
     Unsupported,
+}
+
+/// The data of the `d` property. The outer None is invalid, and the inner one
+/// is `none`, which draws nothing.
+/// https://www.w3.org/TR/SVG2/paths.html#TheDProperty
+pub(super) fn path_data(text: &str) -> Option<Option<Arc<str>>> {
+    if text.eq_ignore_ascii_case("none") {
+        return Some(None);
+    }
+    let inner = match text.get(..5).filter(|name| name.eq_ignore_ascii_case("path(")) {
+        // The end of a value closes its open function.
+        Some(_) => text[5..].strip_suffix(')').unwrap_or(&text[5..]).trim(),
+        None => text,
+    };
+    let data = crate::css::css_string(inner)?;
+    // Unlike the attribute, a value with an error is invalid as a whole.
+    whole_path(&data).then(|| Some(data.into()))
+}
+
+/// The path data of an element.
+pub(super) fn path_of<'a>(node: &'a Node, style: &'a Style) -> &'a str {
+    match &style.path {
+        Some(data) => data.as_deref().unwrap_or(""),
+        None => node.attr("d").unwrap_or(""),
+    }
 }
 
 /// The target of clip-path, mask or mask-image. The outer None is invalid. A

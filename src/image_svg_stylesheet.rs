@@ -31,9 +31,6 @@ pub(super) fn declarations(text: &str) -> ImageResult<Vec<SvgDeclaration>> {
         }
         let key = key.trim();
         let key = if key.starts_with("--") { key.to_owned() } else { key.to_ascii_lowercase() };
-        if key == "d" {
-            return Err("SVG CSS geometry property \"d\" is not implemented.".into());
-        }
         let (value, important) = match value.rsplit_once('!') {
             Some((value, priority)) if priority.trim().eq_ignore_ascii_case("important") => (value, true),
             Some(_) if !key.starts_with("--") && !value.contains(['"', '\'']) => continue,
