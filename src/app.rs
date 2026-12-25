@@ -189,6 +189,7 @@ const ZOOM_STEP_PERCENT: i32 = 10;
 const MIN_ZOOM_ADDRESS_WIDTH: i32 = 360;
 const FIND_HEIGHT: i32 = 42;
 const START: &str = include_str!("../pages/start.html");
+const SCRIPTS_NOT_STARTED: &str = "Scripts could not start on this page. Ctrl+I shows details.";
 
 pub enum PlatformAction {
     None,
@@ -2262,8 +2263,11 @@ impl App {
             }
             return true;
         }
-        if self.document.scripting_enabled {
-            let mut page = crate::scripting::Page::new();
+        let start = if self.document.scripting_enabled { Some(page_document::start_scripting(&self.document)) } else { None };
+        let not_started = matches!(start, Some(Err(_)));
+        if let Some(Err(reason)) = start {
+            self.scripting_blocked = Some(reason);
+        } else if let Some(Ok(mut page)) = start {
             let Some(local) = self.history.local() else {
                 self.error("Page startup requires the active document owner.".into());
                 return false;
@@ -2282,6 +2286,7 @@ impl App {
         }
         self.jump_fragment(true);
         self.show_script_errors();
+        if not_started { self.status = SCRIPTS_NOT_STARTED.into(); }
         self.flush_embedded_video();
         true
     }
@@ -5131,6 +5136,9 @@ mod post_tests;
 #[cfg(test)]
 #[path = "app_script_tests.rs"]
 mod script_tests;
+#[cfg(test)]
+#[path = "app_script_start_tests.rs"]
+mod script_start_tests;
 
 #[cfg(test)]
 #[path = "app_loading_tests.rs"]

@@ -1183,6 +1183,7 @@ enum StartupDelivery {
     NativeWorker,
 }
 
+#[cfg(test)]
 impl Default for Page {
     fn default() -> Self {
         Self::new()
@@ -1220,6 +1221,15 @@ impl Page {
         (self.state.ready, self.state.dynamic.load_ready)
     }
 
+    /// The error says which limit the start of the runtime reached. The time
+    /// limit of a script does not hold for it.
+    pub(crate) fn create(limits: crate::javascript::limits::Limits) -> Result<Self, String> {
+        let (runtime, state) = Runtime::start(limits, |runtime| Self::set_up(runtime, limits))?;
+        Ok(Self { runtime, state })
+    }
+
+    /// Only tests take a start for granted.
+    #[cfg(test)]
     pub fn new() -> Self {
         Self::with_limits(crate::javascript::limits::BROWSER)
     }
@@ -1229,8 +1239,12 @@ impl Page {
         Self::with_limits(crate::javascript::limits::CAPACITY_REGRESSION)
     }
 
+    #[cfg(test)]
     fn with_limits(limits: crate::javascript::limits::Limits) -> Self {
-        let mut runtime = Runtime::with_limits(limits);
+        Self::create(limits).unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    fn set_up(runtime: &mut Runtime, limits: crate::javascript::limits::Limits) -> Result<State, String> {
         for (name, handle) in [
             ("window", WINDOW),
             ("self", WINDOW),
@@ -1245,12 +1259,10 @@ impl Page {
             ("performance", PERFORMANCE),
         ] {
             runtime
-                .define_global(name, Value::Host(handle))
-                .expect("fixed host global");
+                .define_global(name, Value::Host(handle))?;
         }
         runtime
-            .bind_top_level_browser_global(WINDOW)
-            .expect("fixed browser global");
+            .bind_top_level_browser_global(WINDOW)?;
         let mut state = State::new();
         state.limits = limits;
         state.host_work = limits.host_work;
@@ -1278,12 +1290,10 @@ impl Page {
                         WINDOW,
                         name,
                         usize::from(!matches!(name, "clearTimeout" | "clearInterval")),
-                    )
-                    .expect("fixed replaceable browser operation");
+                    )?;
             } else {
                 let function = runtime
-                    .define_host_function(name, WINDOW, name)
-                    .expect("fixed native global");
+                    .define_host_function(name, WINDOW, name)?;
                 state.native_functions.insert(name, function);
             }
         }
@@ -1348,7 +1358,7 @@ impl Page {
             } else if object==DOCUMENT&&method=="createElementNS" { runtime.host_method_with_length(object, method, 2) }
                 else if object==DOCUMENT&&method=="createComment" {runtime.host_method_with_length(object,method,1)}
                 else if object==DOCUMENT&&method=="createDocumentFragment" {runtime.host_method_with_length(object,method,0)}
-                else { runtime.host_method(object, method) }.expect("fixed native method");
+                else { runtime.host_method(object, method) }?;
             state.native_methods.push((object, method, function));
         }
         let navigator_methods: Vec<_> = state
@@ -1358,50 +1368,47 @@ impl Page {
             .map(|(_, method, function)| (*method, function.clone()))
             .collect();
         runtime
-            .bind_host_object(NAVIGATOR, &navigator_methods)
-            .expect("fixed navigator object");
-        runtime.bind_host_object(CRYPTO, &[]).expect("fixed crypto object");
-        runtime.bind_host_object(SUBTLE_CRYPTO, &[]).expect("fixed SubtleCrypto object");
+            .bind_host_object(NAVIGATOR, &navigator_methods)?;
+        runtime.bind_host_object(CRYPTO, &[])?;
+        runtime.bind_host_object(SUBTLE_CRYPTO, &[])?;
         let image = runtime
-            .define_host_constructor("Image", IMAGE_FACTORY, "Image")
-            .expect("fixed image constructor");
+            .define_host_constructor("Image", IMAGE_FACTORY, "Image")?;
         state.native_functions.insert("Image", image);
-        runtime.define_event_target_interface(WINDOW).expect("fixed EventTarget interface");
-        runtime.define_history_interface(WINDOW).expect("fixed History interface");
-        runtime.define_file_reader_interface(WINDOW).expect("fixed FileReader interface");
-        runtime.define_media_query_interface(WINDOW).expect("fixed MediaQueryList interface");
-        runtime.define_abort_interfaces(WINDOW).expect("fixed abort interfaces");
-        runtime.define_dom_parser_interface(WINDOW, script_inert_documents::parser::PARSE).expect("fixed DOMParser interface");
-        runtime.define_event_interface(WINDOW).expect("fixed Event interface");
-        runtime.define_message_channel_interfaces(WINDOW).expect("fixed channel interfaces");
-        runtime.define_custom_event_interface(WINDOW).expect("fixed CustomEvent interface");
-        runtime.define_ui_event_interface(WINDOW).expect("fixed UIEvent interface");
-        runtime.define_mouse_event_interface(WINDOW).expect("fixed MouseEvent interface");
-        runtime.define_wheel_event_interface(WINDOW).expect("fixed WheelEvent interface");
-        runtime.define_keyboard_event_interface(WINDOW).expect("fixed KeyboardEvent interface");
-        runtime.define_focus_event_interface(WINDOW).expect("fixed FocusEvent interface");
-        runtime.define_submit_event_interface(WINDOW).expect("fixed SubmitEvent interface");
-        runtime.define_form_data_event_interface(WINDOW).expect("fixed FormDataEvent interface");
-        runtime.define_progress_event_interface(WINDOW).expect("fixed ProgressEvent interface");
-        runtime.define_page_transition_event_interface(WINDOW).expect("fixed PageTransitionEvent interface");
-        runtime.define_beforeunload_event_interface(WINDOW).expect("fixed BeforeUnloadEvent interface");
-        runtime.define_history_event_interfaces(WINDOW).expect("fixed history event interfaces");
-        runtime.define_toggle_event_interface(WINDOW).expect("fixed toggle event interface");
-        runtime.define_animation_event_interface(WINDOW).expect("fixed AnimationEvent interface");
-        runtime.define_time_event_interface(WINDOW).expect("fixed TimeEvent interface");
-        runtime.define_font_face_set_interfaces(WINDOW).expect("fixed font set interfaces");
-        runtime.define_error_event_interface(WINDOW).expect("fixed ErrorEvent interface");
-        runtime.define_promise_rejection_event_interface(WINDOW).expect("fixed PromiseRejectionEvent interface");
-        runtime.define_xhr_interfaces(WINDOW).expect("fixed XMLHttpRequest interfaces");
-        runtime.define_node_interfaces(WINDOW,dom_tree::NODE_CONSTANTS,Some((IMAGE_FACTORY,"Image"))).expect("fixed Node interfaces");
-        runtime.define_range_interfaces(WINDOW).expect("fixed range interfaces");
-        runtime.define_mutation_observers().expect("fixed mutation observer interfaces");
-        runtime.define_tree_walker(WINDOW).expect("fixed tree traversal interfaces");
-        runtime.define_node_iterator(WINDOW).expect("fixed node iterator interface");
-        runtime.define_inert_document_interfaces(WINDOW)
-            .expect("fixed inert document interfaces");
-        runtime.define_media_interfaces(WINDOW).expect("fixed media interfaces");
-        Self { runtime, state }
+        runtime.define_event_target_interface(WINDOW)?;
+        runtime.define_history_interface(WINDOW)?;
+        runtime.define_file_reader_interface(WINDOW)?;
+        runtime.define_media_query_interface(WINDOW)?;
+        runtime.define_abort_interfaces(WINDOW)?;
+        runtime.define_dom_parser_interface(WINDOW, script_inert_documents::parser::PARSE)?;
+        runtime.define_event_interface(WINDOW)?;
+        runtime.define_message_channel_interfaces(WINDOW)?;
+        runtime.define_custom_event_interface(WINDOW)?;
+        runtime.define_ui_event_interface(WINDOW)?;
+        runtime.define_mouse_event_interface(WINDOW)?;
+        runtime.define_wheel_event_interface(WINDOW)?;
+        runtime.define_keyboard_event_interface(WINDOW)?;
+        runtime.define_focus_event_interface(WINDOW)?;
+        runtime.define_submit_event_interface(WINDOW)?;
+        runtime.define_form_data_event_interface(WINDOW)?;
+        runtime.define_progress_event_interface(WINDOW)?;
+        runtime.define_page_transition_event_interface(WINDOW)?;
+        runtime.define_beforeunload_event_interface(WINDOW)?;
+        runtime.define_history_event_interfaces(WINDOW)?;
+        runtime.define_toggle_event_interface(WINDOW)?;
+        runtime.define_animation_event_interface(WINDOW)?;
+        runtime.define_time_event_interface(WINDOW)?;
+        runtime.define_font_face_set_interfaces(WINDOW)?;
+        runtime.define_error_event_interface(WINDOW)?;
+        runtime.define_promise_rejection_event_interface(WINDOW)?;
+        runtime.define_xhr_interfaces(WINDOW)?;
+        runtime.define_node_interfaces(WINDOW,dom_tree::NODE_CONSTANTS,Some((IMAGE_FACTORY,"Image")))?;
+        runtime.define_range_interfaces(WINDOW)?;
+        runtime.define_mutation_observers()?;
+        runtime.define_tree_walker(WINDOW)?;
+        runtime.define_node_iterator(WINDOW)?;
+        runtime.define_inert_document_interfaces(WINDOW)?;
+        runtime.define_media_interfaces(WINDOW)?;
+        Ok(state)
     }
 
     /// Only trusted App navigation updates this context. Failed and pending
@@ -1960,6 +1967,14 @@ impl Page {
         policy: &crate::csp::PolicySet,
         delivery: StartupDelivery,
     ) -> Outcome {
+        let fresh = match Self::create(self.state.limits) {
+            Ok(page) => page,
+            Err(error) => {
+                self.state.enabled = doc.scripting_enabled;
+                self.state.error("Scripts could not start on this page", &error);
+                return Outcome { errors: 1, ..Outcome::default() };
+            }
+        };
         let page_fonts = std::mem::take(&mut self.state.page_fonts);
         let fonts = std::mem::take(&mut self.state.fonts);
         let geometry = self.state.geometry.take();
@@ -1981,9 +1996,8 @@ impl Page {
         let embedded_video=self.state.embedded_video.take();
         let initial_background_scan = self.state.initial_background_scan.take();
         let session_broadcast = self.take_session_broadcast();
-        let limits = self.state.limits;
         let interrupt = self.state.execution_interrupt.take();
-        *self = Self::with_limits(limits);
+        *self = fresh;
         if let Some(route) = session_broadcast {
             self.attach_session_broadcast(route);
         }
@@ -11618,6 +11632,22 @@ mod tests {
         ordinary(&mut page, true);
         ordinary(&mut Page::with_limits(crate::javascript::limits::REGRESSION), true);
         ordinary(&mut Page::with_limits(crate::javascript::limits::CAPACITY_REGRESSION), true);
+    }
+
+    #[test]
+    fn a_page_whose_runtime_cannot_start_again_reports_it_and_can_start_later() {
+        let mut doc = crate::html::parse("<title>t</title><p>text</p>");
+        doc.scripting_enabled = true;
+        let mut forms = Forms::new(&doc);
+        let script = [Script { node: 0, label: "own".into(), source: "document.title='ran';".into() }];
+        let mut page = Page::for_test();
+        let limits = std::mem::replace(&mut page.state.limits.steps, 20);
+        let outcome = page.start_before_load(&mut doc, &mut forms, &script, &crate::csp::PolicySet::default());
+        assert_eq!((outcome.errors, page.error_count(), doc.title.as_str()), (1, 1, "t"));
+        assert!(page.report().contains("Scripts could not start on this page") && page.report().contains("Execution step limit reached (20 per job)"), "{}", page.report());
+        page.state.limits.steps = limits;
+        let outcome = page.start_before_load(&mut doc, &mut forms, &script, &crate::csp::PolicySet::default());
+        assert_eq!((outcome.errors, page.error_count(), doc.title.as_str()), (0, 0, "ran"));
     }
 
     #[test]

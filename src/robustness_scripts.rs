@@ -210,27 +210,9 @@ static TOKENS: &[&[u8]] = &[
     b".repeat(",
 ];
 
-/// A new runtime. Its start has a time limit of its own and panics when the
-/// machine delays it past that limit. That says nothing about the input, so
-/// such a start is tried again; any other panic goes on to the driver.
-fn runtime() -> Runtime {
-    for _ in 0..8 {
-        match std::panic::catch_unwind(Runtime::for_test) {
-            Ok(runtime) => return runtime,
-            Err(panic) => {
-                let words = panic.downcast_ref::<String>().map(String::as_str).or_else(|| panic.downcast_ref::<&str>().copied());
-                if !words.is_some_and(|words| words.contains("time limit")) {
-                    std::panic::resume_unwind(panic);
-                }
-            }
-        }
-    }
-    Runtime::for_test()
-}
-
 /// The result of a script in a new runtime without a document.
 fn run(source: &str) -> (Runtime, Result<Value, String>) {
-    let mut runtime = runtime();
+    let mut runtime = Runtime::for_test();
     let result = runtime.execute(source, &mut NoHost);
     (runtime, result)
 }

@@ -626,6 +626,8 @@ mod request_api;
 pub(crate) use url_api::{project as anchor_url_project, mutate as anchor_url_mutate};
 #[path = "work_attribution.rs"]
 mod work_attribution;
+#[path = "runtime_start.rs"]
+mod runtime_start;
 #[path = "execution_limits.rs"]
 pub mod limits;
 #[cfg(test)]
@@ -5833,12 +5835,6 @@ pub struct Runtime {
     deferred_host_attributes: Vec<host_objects::HostAttribute>,
 }
 
-impl Default for Runtime {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl Runtime {
     #[cold]
     #[inline(never)]
@@ -5852,27 +5848,9 @@ impl Runtime {
         Fault::new(format!("String limit reached ({} KiB).", self.limits.capacity.string_bytes / 1024))
     }
 
-    pub fn new() -> Self {
-        Self::with_limits(limits::BROWSER)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn for_test() -> Self {
-        Self::with_limits(limits::REGRESSION)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn for_capacity_test() -> Self {
-        Self::with_limits(limits::CAPACITY_REGRESSION)
-    }
-
-    /// Host configuration only. Dynamic scripts inherit this runtime's profile.
-    pub fn with_limits(limits: limits::Limits) -> Self {
-        Self::with_intrinsic_startup(limits, true)
-    }
-
-    fn with_intrinsic_startup(limits: limits::Limits, defer_families: bool) -> Self {
-        let mut runtime = Self {
+    /// A runtime without its first objects. See `runtime_start`.
+    fn empty(limits: limits::Limits, defer_families: bool) -> Self {
+        Self {
             environments: script_heap::Slots::with_global(Environment {
                 next_order: 0,
                 captured: true,
@@ -6029,9 +6007,7 @@ impl Runtime {
             array_to_string_intrinsic: None,
             deferred_native_methods: Vec::new(),
             deferred_host_attributes: Vec::new(),
-        };
-        runtime.initialize_realm_intrinsics().expect("initial intrinsic capacity");
-        runtime
+        }
     }
 
     fn initialize_realm_intrinsics(&mut self) -> Result<(), Fault> {

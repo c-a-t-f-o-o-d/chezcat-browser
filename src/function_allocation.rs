@@ -189,7 +189,7 @@ function replace(value){
         }
         let source = "var kept=[];for(var i=0;i<900;i++)kept[i]=function(){return 1;};if(kept[0]===kept[899]||kept[0]()!==1||kept[899]()!==1)throw 'identity';kept.length;";
         for deferred in [false, true] {
-            let mut runtime = Runtime::with_intrinsic_startup(limits::CAPACITY_REGRESSION, deferred);
+            let mut runtime = Runtime::start_families(limits::CAPACITY_REGRESSION, deferred, |_| Ok(())).unwrap().0;
             let baseline = runtime.functions.len();
             let result = runtime.execute(source, &mut NoHost);
             let scripts = runtime.functions.iter().filter(|function| matches!(function, Function::Script { .. })).count();

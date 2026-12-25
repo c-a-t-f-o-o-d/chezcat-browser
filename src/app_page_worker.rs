@@ -1139,8 +1139,8 @@ fn run<C>(
         }
         *live = None;
         let mut next = PageDocument::new(*document);
-        let outcome = if next.document.scripting_enabled {
-            let mut page = Page::new();
+        let scripting = if next.document.scripting_enabled { next.start_scripting() } else { None };
+        let outcome = if let Some(mut page) = scripting {
             page.set_execution_interrupt(signal.clone());
             configure(context, &mut page, &next.document, origin)?;
             if signal.is_cancelled() {

@@ -781,6 +781,8 @@ pub(crate) struct NativePageFrame {
     pub(crate) title: String,
     pub(crate) ready: Option<&'static str>,
     pub(crate) script_errors: usize,
+    /// Why the scripts of the page could not start.
+    pub(crate) start_failure: Option<String>,
     pub(crate) last_console: Option<String>,
     pub(crate) viewport: Arc<layout::ViewportLayout>,
     pub(crate) canvas: Canvas,
@@ -1027,6 +1029,7 @@ impl ViewportRequest {
         page.document.media_environment = Some(self.environment);
         let script_report = self.script_notice.as_deref().map(Arc::<str>::from).or_else(|| {
             if !self.script_report_requested && !self.password_verification { return None; }
+            if let Some(reason) = &page.start_failure { return Some(Arc::from(reason.as_str())); }
             let realm = page.scripting.as_ref()?;
             // A fill can run author handlers between private paint checks.
             // Never carry an intermediate report into the published frame.
@@ -1311,6 +1314,7 @@ impl ViewportRequest {
             title: page.document.title.clone(),
             ready,
             script_errors: scripting.map_or(0, |realm| realm.error_count()),
+            start_failure: page.start_failure.clone(),
             last_console: last_console.map(str::to_owned),
             canvas: paint.canvas,
             paint_refused: paint.refused,
