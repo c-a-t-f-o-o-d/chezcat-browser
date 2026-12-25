@@ -32,10 +32,17 @@ pub(crate) fn content(name: &str) -> Option<bool> {
     (drawn || inert(name)).then_some(drawn)
 }
 
-/// Conditional processing attributes. No extension is supported, and SVG 2
-/// ignores the older feature strings.
+/// Languages that foreign objects can show, by their namespace. MathML Core
+/// 2.2.1 asks for its own.
+const EXTENSIONS: [&str; 2] = ["http://www.w3.org/1999/xhtml", "http://www.w3.org/1998/Math/MathML"];
+
+/// Conditional processing attributes. An element needs all of its extensions,
+/// and an empty list never holds. SVG 2 ignores the older feature strings.
 pub(super) fn admitted(node: &Node) -> bool {
-    node.attr("requiredExtensions").is_none()
+    node.attr("requiredExtensions").is_none_or(|names| {
+        let mut names = names.split_ascii_whitespace().peekable();
+        names.peek().is_some() && names.all(|name| EXTENSIONS.contains(&name))
+    })
         && node.attr("systemLanguage").is_none_or(|tags| {
             tags.split(',').any(|tag| tag.trim().split('-').next().is_some_and(|tag| tag.eq_ignore_ascii_case(LANGUAGE)))
         })

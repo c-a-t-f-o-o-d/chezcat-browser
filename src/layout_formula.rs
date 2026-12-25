@@ -60,14 +60,14 @@ impl Engine<'_> {
     fn formula_box_width(&mut self, node: usize, depth: usize) -> i32 {
         let style = self.styles[node].clone();
         let margin = self.edges(style.margin, 0, &style, true);
-        self.intrinsic(node, depth + 1).preferred.saturating_add(margin[1] + margin[3]).clamp(1, MAX_WIDTH)
+        self.intrinsic(node, depth + 1).preferred.saturating_add(margin[1] + margin[3]).clamp(0, MAX_WIDTH)
     }
 
     /// Lay out one element of a formula at the origin, as wide as its content.
     fn formula_box(&mut self, node: usize, link: Option<usize>, depth: usize) -> crate::mathml::PageBox {
         let style = self.styles[node].clone();
         let width = self.formula_box_width(node, depth);
-        let flow = std::mem::replace(&mut self.flow, Flow::new(0, width, 0, Align::Left, style.white_space, (0, 0)));
+        let flow = std::mem::replace(&mut self.flow, Flow::new(0, width.max(1), 0, Align::Left, style.white_space, (0, 0)));
         let context = self.inline_context.replace(node);
         let (separator, unforced) = (self.pending_separator, self.last_inline_unforced);
         let start = self.mark();
