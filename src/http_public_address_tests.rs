@@ -141,7 +141,7 @@ fn ipv4_compatible_alias_requires_lna_before_connector() {
         let owner = Arc::new(LocalNetworkAccess::default());
         let access = DocumentAccess {
             owner: owner.clone(),
-            origin: crate::url::parse("http://public.example/").unwrap().0,
+            origin: crate::url::parse("http://public.example/").unwrap().0.origin(),
             source: AddressSpace::Public,
             generation: 0,
         };
@@ -168,7 +168,7 @@ fn ipv4_compatible_alias_requires_lna_before_connector() {
     let public = endpoint("::808:808");
     let access = DocumentAccess {
         owner: Arc::new(LocalNetworkAccess::default()),
-        origin: crate::url::parse("http://public.example/").unwrap().0,
+        origin: crate::url::parse("http://public.example/").unwrap().0.origin(),
         source: AddressSpace::Public,
         generation: 0,
     };
@@ -201,7 +201,7 @@ fn local_use_nat64_embedded_private_requires_lna_before_connector() {
     let owner = Arc::new(LocalNetworkAccess::default());
     let access = DocumentAccess {
         owner: owner.clone(),
-        origin: crate::url::parse("http://public.example/").unwrap().0,
+        origin: crate::url::parse("http://public.example/").unwrap().0.origin(),
         source: AddressSpace::Public,
         generation: 0,
     };
@@ -240,7 +240,7 @@ fn local_use_nat64_other_prefix_lengths_require_network_admission() {
         let owner = Arc::new(LocalNetworkAccess::default());
         let access = DocumentAccess {
             owner: owner.clone(),
-            origin: crate::url::parse("http://public.example/").unwrap().0,
+            origin: crate::url::parse("http://public.example/").unwrap().0.origin(),
             source: AddressSpace::Public,
             generation: 0,
         };
@@ -275,7 +275,7 @@ fn six_to_four_private_tunnel_requires_lna_before_connector() {
     let owner = Arc::new(LocalNetworkAccess::default());
     let access = DocumentAccess {
         owner: owner.clone(),
-        origin: crate::url::parse("http://public.example/").unwrap().0,
+        origin: crate::url::parse("http://public.example/").unwrap().0.origin(),
         source: AddressSpace::Public,
         generation: 0,
     };
@@ -318,7 +318,7 @@ fn teredo_embedded_private_endpoint_requires_lna_before_connector() {
         let owner = Arc::new(LocalNetworkAccess::default());
         let access = DocumentAccess {
             owner: owner.clone(),
-            origin: crate::url::parse("http://public.example/").unwrap().0,
+            origin: crate::url::parse("http://public.example/").unwrap().0.origin(),
             source: AddressSpace::Public,
             generation: 0,
         };
@@ -337,7 +337,7 @@ fn teredo_embedded_private_endpoint_requires_lna_before_connector() {
     let owner = Arc::new(LocalNetworkAccess::default());
     let access = DocumentAccess {
         owner,
-        origin: crate::url::parse("http://public.example/").unwrap().0,
+        origin: crate::url::parse("http://public.example/").unwrap().0.origin(),
         source: AddressSpace::Public,
         generation: 0,
     };
@@ -374,7 +374,7 @@ fn non_global_ipv4_answers_require_lna_before_connector() {
     let owner = Arc::new(LocalNetworkAccess::default());
     let access = DocumentAccess {
         owner: owner.clone(),
-        origin: crate::url::parse("http://public.example/").unwrap().0,
+        origin: crate::url::parse("http://public.example/").unwrap().0.origin(),
         source: AddressSpace::Public,
         generation: 0,
     };
@@ -402,7 +402,7 @@ fn non_global_ipv6_answers_require_lna_before_connector() {
     let owner = Arc::new(LocalNetworkAccess::default());
     let access = DocumentAccess {
         owner: owner.clone(),
-        origin: crate::url::parse("http://public.example/").unwrap().0,
+        origin: crate::url::parse("http://public.example/").unwrap().0.origin(),
         source: AddressSpace::Public,
         generation: 0,
     };
@@ -440,7 +440,7 @@ fn ipv6_multicast_answers_require_lna_before_connector() {
         let owner = Arc::new(LocalNetworkAccess::default());
         let access = DocumentAccess {
             owner: owner.clone(),
-            origin: crate::url::parse("http://public.example/").unwrap().0,
+            origin: crate::url::parse("http://public.example/").unwrap().0.origin(),
             source: AddressSpace::Public,
             generation: 0,
         };
@@ -467,7 +467,7 @@ fn ietf_protocol_ipv6_remainder_requires_lna_with_global_exceptions() {
     let owner = Arc::new(LocalNetworkAccess::default());
     let access = DocumentAccess {
         owner: owner.clone(),
-        origin: crate::url::parse("http://public.example/").unwrap().0,
+        origin: crate::url::parse("http://public.example/").unwrap().0.origin(),
         source: AddressSpace::Public,
         generation: 0,
     };
@@ -515,7 +515,7 @@ fn nat64_embedded_ipv4_preserves_lna_classes_before_socket_attempt() {
     let owner = Arc::new(LocalNetworkAccess::default());
     let access = DocumentAccess {
         owner: owner.clone(),
-        origin: crate::url::parse("http://public.example/").unwrap().0,
+        origin: crate::url::parse("http://public.example/").unwrap().0.origin(),
         source: AddressSpace::Public,
         generation: 0,
     };
@@ -546,7 +546,7 @@ fn local_network_socket_admission_denies_insecure_sources_and_requires_native_gr
     let local = endpoint("192.168.1.4");
     let insecure = DocumentAccess {
         owner: Arc::new(LocalNetworkAccess::default()),
-        origin: crate::url::parse("http://public.example/").unwrap().0,
+        origin: crate::url::parse("http://public.example/").unwrap().0.origin(),
         source: AddressSpace::Public,
         generation: 0,
     };
@@ -566,7 +566,7 @@ fn local_network_socket_admission_denies_insecure_sources_and_requires_native_gr
     let owner = Arc::new(LocalNetworkAccess::default());
     let secure = DocumentAccess {
         owner: owner.clone(),
-        origin: crate::url::parse("https://public.example/").unwrap().0,
+        origin: crate::url::parse("https://public.example/").unwrap().0.origin(),
         source: AddressSpace::Public,
         generation: owner.activate_document(),
     };
@@ -581,7 +581,7 @@ fn local_network_socket_admission_denies_insecure_sources_and_requires_native_gr
         rx.recv_timeout(Duration::from_secs(2)).unwrap();
         let prompt = owner.take_prompt().unwrap();
         assert_eq!(prompt.target, AddressSpace::Local);
-        assert_eq!(prompt.origin.host, "public.example");
+        assert_eq!(prompt.origin.to_string(), "https://public.example");
         owner.confirm(prompt.token, false);
         let (result, addresses) = pending.join().unwrap();
         assert!(result.unwrap_err().contains("permission was denied"));
@@ -621,7 +621,7 @@ fn stale_document_trace_cannot_rebind_after_navigation() {
     trace.set_local_network_owner(owner.clone()).unwrap();
     owner.retire_document();
     let source = crate::url::parse("https://public.example/").unwrap().0;
-    assert!(trace.bind_document_address(source, AddressSpace::Public).unwrap_err().contains("retired"));
+    assert!(trace.bind_document_address(source.origin(), AddressSpace::Public).unwrap_err().contains("retired"));
     assert!(trace.document_access(false).is_err());
 }
 
@@ -631,14 +631,14 @@ fn local_network_cancelled_or_timed_out_request_leaves_no_grantable_prompt() {
     let origin = crate::url::parse("https://public.example/").unwrap().0;
     let cancel = AtomicBool::new(false);
     let generation = owner.activate_document();
-    let error = owner.check(generation, &origin, AddressSpace::Public, AddressSpace::Local,
+    let error = owner.check(generation, &origin.origin(), AddressSpace::Public, AddressSpace::Local,
         &cancel, (Instant::now() + Duration::from_millis(20)).into()).unwrap_err();
     assert!(error.contains("timed out"));
     assert!(owner.take_prompt().is_none());
     let (tx, rx) = std::sync::mpsc::channel();
     owner.set_wake(Arc::new(move || { let _ = tx.send(()); }));
     std::thread::scope(|scope| {
-        let pending = scope.spawn(|| owner.check(generation, &origin, AddressSpace::Public, AddressSpace::Local,
+        let pending = scope.spawn(|| owner.check(generation, &origin.origin(), AddressSpace::Public, AddressSpace::Local,
             &cancel, (Instant::now() + Duration::from_secs(2)).into()));
         rx.recv_timeout(Duration::from_secs(1)).unwrap();
         cancel.store(true, Ordering::Release);

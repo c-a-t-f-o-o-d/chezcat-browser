@@ -818,12 +818,17 @@ impl App {
         self.local_network_access.confirm(token, allow);
     }
 
+    /// The origin of a page from the web. Local pages have none that a
+    /// request could name.
+    fn web_origin(&self) -> Option<crate::url::Origin> {
+        self.document_policy.web_origin(&self.location)
+    }
     // A failed or canceled provisional load keeps the old page visible. Give
     // its future resources a fresh trace after retiring the old generation;
     // already-started requests retain their canceled authority.
     fn restore_retained_document_access(&mut self) {
         if !self.document.scripting_enabled { return; }
-        let (Some(origin), Some(space)) = (self.location.url.clone(), self.document_address_space) else { return; };
+        let (Some(origin), Some(space)) = (self.web_origin(), self.document_address_space) else { return; };
         let trace = crate::network_trace::Trace::default();
         if trace.set_local_network_owner(self.local_network_access.clone()).is_ok()
             && trace.bind_document_address(origin, space).is_ok() {
@@ -887,7 +892,9 @@ impl App {
             viewport_height: image_environment.viewport_height as u32,
             density_milli: (image_environment.density * 1000.0).round() as u32,
             media_environment: Some(self.css_media_environment()),
-            cookie_origin: self.location.url.clone(),
+            // The user asks for this load, also from a page in a sandbox. A
+            // page that asks itself is told apart where the request starts.
+            cookie_origin: self.location.url.as_ref().map(crate::url::HttpUrl::origin),
             cookie_same_site: None,
             navigation_initiator: crate::http::NavigationInitiator::Direct,
             script_origin: None,
@@ -1130,18 +1137,18 @@ impl App {
         let mut options = self.load_options();
         options.navigation_initiator = if let Some(origin) = &native_form_origin {
             crate::http::NavigationInitiator::ActivatedForm(
-                if opaque_source { None } else { origin.clone() },
+                origin.as_ref().filter(|_| !opaque_source).map(crate::url::HttpUrl::origin),
             )
         } else if let Some(origin) = &link_origin {
             crate::http::NavigationInitiator::ActivatedLink(
-                if opaque_source { None } else { origin.clone() },
+                origin.as_ref().filter(|_| !opaque_source).map(crate::url::HttpUrl::origin),
             )
         } else if opaque_source {
             crate::http::NavigationInitiator::Opaque
         } else if form_policy.is_some()
             || matches!(kind, NavigationKind::ScriptNew | NavigationKind::ScriptReplace(_))
         {
-            self.location.url.clone()
+            self.web_origin()
                 .map(crate::http::NavigationInitiator::Origin)
                 .unwrap_or(crate::http::NavigationInitiator::Opaque)
         } else {
@@ -1149,7 +1156,7 @@ impl App {
         };
         // A resolved user link carries its source top URL only for this new
         // chain. It never copies a reload SameSite bit or script/form authority.
-        if let Some(origin) = link_origin { options.cookie_origin = origin; }
+        if let Some(origin) = link_origin { options.cookie_origin = origin.as_ref().map(crate::url::HttpUrl::origin); }
         options.form_policy = form_policy.map(std::sync::Arc::new);
         if matches!(kind, NavigationKind::Reload { .. }) {
             // A UI reload preserves how the committed document was reached;
@@ -1164,13 +1171,13 @@ impl App {
             kind,
             NavigationKind::ScriptNew | NavigationKind::ScriptReplace(_)
         ) {
-            options.script_origin = self.location.url.clone();
+            options.script_origin = self.web_origin();
         }
         let page_initiated = !matches!(&options.navigation_initiator, crate::http::NavigationInitiator::Direct)
             || matches!(kind, NavigationKind::Reload { .. } | NavigationKind::History(..));
         if page_initiated {
-            if let (Some(mut source), Some(space)) = (self.location.url.clone(), self.document_address_space) {
-                if opaque_source { source.secure = false; }
+            if let (Some(own), Some(space)) = (self.web_origin(), self.document_address_space) {
+                let source = if opaque_source { crate::url::Origin::sandboxed(&self.location) } else { own };
                 options.local_network_source = Some((source, space));
             }
         }
@@ -2778,7 +2785,7 @@ impl App {
             self.last_failed_navigation.as_deref().unwrap_or("None"),
             self.location.display(),
             self.location.root.as_ref().map(|p| p.display().to_string())
-                .or_else(|| self.location.url.as_ref().map(|u| format!("{}://{}", if u.secure { "https" } else { "http" }, u.host_header())))
+                .or_else(|| self.location.url.as_ref().map(|url| url.origin().to_string()))
                 .unwrap_or_else(|| "bundled".to_owned()),
             self.events.join("\n\n"),
             self.script_activity(),

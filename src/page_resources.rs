@@ -290,11 +290,11 @@ pub(super) fn load_critical_resources(
                 policy_refused = network_classic;
             };
             if kind == "SCRIPT" && cors_mode != http::CorsSettingsMode::NoCors {
-                let origin = loaded.location.url.as_ref()
+                let origin = loaded.csp.web_origin(&loaded.location)
                     .ok_or("CORS-mode scripts require an HTTP(S) document origin.")?;
                 let target = resolved.url.as_ref()
                     .ok_or("CORS-mode scripts require an HTTP(S) resource URL.")?;
-                http::check_classic_script_origin(origin, target).inspect_err(&mut record_policy_refusal)?;
+                http::check_classic_script_origin(&origin, target).inspect_err(&mut record_policy_refusal)?;
             }
             // Per-element CSP must precede reuse too: a previous nonce does
             // not authorize another LINK node referencing the same URL.
@@ -310,8 +310,8 @@ pub(super) fn load_critical_resources(
             if let Some(url) = &resolved.url {
                 port.check(url).inspect_err(&mut record_policy_refusal)?;
                 if kind == "CSS" {
-                    let origin = loaded.location.url.as_ref().ok_or("Local pages do not automatically fetch network resources. Follow a web link explicitly first.")?;
-                    http::check_stylesheet_request(origin, url)?;
+                    let origin = loaded.csp.web_origin(&loaded.location).ok_or("Local pages do not automatically fetch network resources. Follow a web link explicitly first.")?;
+                    http::check_stylesheet_request(&origin, url)?;
                 }
             }
             let css_environment = stylesheet_encoding::environment(&loaded.document, node);
@@ -327,8 +327,8 @@ pub(super) fn load_critical_resources(
                 if let ResourceOutcome::Css(_, _, hops) = &outcome {
                     for (hop_index, target) in hops.iter().enumerate() {
                         check_cancel(cancel)?;
-                        let origin = loaded.location.url.as_ref().ok_or("Cached network stylesheet has no document origin.")?;
-                        http::check_stylesheet_request(origin, target)?;
+                        let origin = loaded.csp.web_origin(&loaded.location).ok_or("Cached network stylesheet has no document origin.")?;
+                        http::check_stylesheet_request(&origin, target)?;
                         port.check(target)?;
                         loaded.csp.allows_external_style_redirected_with_mode(node, csp::nonce(&loaded.document, node), &Location {
                             url: Some(target.clone()), path: None, root: None, fragment: None,
@@ -367,11 +367,11 @@ pub(super) fn load_critical_resources(
                     .inspect_err(&mut record_policy_refusal)?;
             }
             let (bytes, encoding, resolved_location, muted_errors) = if let Some(url) = &resolved.url {
-                let origin = loaded.location.url.as_ref().ok_or("Local pages do not automatically fetch network resources. Follow a web link explicitly first.")?;
+                let origin = loaded.csp.web_origin(&loaded.location).ok_or("Local pages do not automatically fetch network resources. Follow a web link explicitly first.")?;
                 if module {
                     // Only direct, same-origin requests are supported. Check
                     // each element's CSP and request rules before any reuse.
-                    if !origin.same_origin(url) {
+                    if !origin.owns(url) {
                         return Err("External modules must stay on the document origin.".into());
                     }
                     let key = url.display();
@@ -392,9 +392,9 @@ pub(super) fn load_critical_resources(
                     }
                     module_urls.try_reserve(1).map_err(|_| "Could not reserve module URL storage.")?;
                 } else if kind == "SCRIPT" {
-                    http::check_classic_script_origin(origin, url).inspect_err(&mut record_policy_refusal)?;
+                    http::check_classic_script_origin(&origin, url).inspect_err(&mut record_policy_refusal)?;
                 } else {
-                    http::check_stylesheet_request(origin, url)?;
+                    http::check_stylesheet_request(&origin, url)?;
                 }
                 let remaining = stats.remaining_bytes();
                 if remaining == 0 {
@@ -1016,7 +1016,7 @@ pub(super) fn image_plan(
 pub(super) fn load_images(
     plan: &[ImageReference],
     base: &Location,
-    origin: Option<&crate::url::HttpUrl>,
+    origin: Option<&crate::url::Origin>,
     policy: &crate::csp::PolicySet,
     stats: &mut LoadStats,
     cancel: &AtomicBool,
@@ -1318,7 +1318,7 @@ fn image_batch(
     plan: &[ImageReference],
     current_index: usize,
     base: &Location,
-    origin: &crate::url::HttpUrl,
+    origin: &crate::url::Origin,
     current: &crate::url::HttpUrl,
     slots: usize,
     cache: &HashMap<ResourceKey, ResourceOutcome>,
@@ -1371,3 +1371,6 @@ mod font_tests;
 #[cfg(test)]
 #[path = "font_cors_tests.rs"]
 mod font_cors_tests;
+#[cfg(test)]
+#[path = "sandbox_request_tests.rs"]
+mod sandbox_request_tests;

@@ -24,7 +24,8 @@ fn clear_site_data_contexts_requires_secure_credential_eligible_exact_directive(
     let same = crate::url::parse("https://account.example.test/other").unwrap().0;
     let sibling = crate::url::parse("https://app.example.test/").unwrap().0;
     let plain = crate::url::parse("http://account.example.test/logout").unwrap().0;
-    let access = crate::cookies::Access::new(Some(&source), &source);
+    let source_origin = source.origin();
+    let access = crate::cookies::Access::new(Some(&source_origin), &source);
     for invalid in ["executionContexts", "\"ExecutionContexts\"", "\"executionContexts\"x", "\"cache\""] {
         let headers = vec![("Clear-Site-Data".into(), invalid.into())];
         let generation = cookies.clear_generation().unwrap();
@@ -34,7 +35,7 @@ fn clear_site_data_contexts_requires_secure_credential_eligible_exact_directive(
     let headers = vec![("Clear-Site-Data".into(), "\"executionContexts\"".into())];
     store_response_cookies(None, &source, access, true, None, &headers).unwrap();
     store_response_cookies(Some(&cookies), &plain,
-        crate::cookies::Access::new(Some(&plain), &plain), true,
+        crate::cookies::Access::new(Some(&plain.origin()), &plain), true,
         Some(cookies.clear_generation().unwrap()), &headers).unwrap();
     assert_eq!(cookies.context_generation(&same).unwrap(), 0);
     store_response_cookies(Some(&cookies), &source, access, true,
@@ -56,7 +57,8 @@ fn clear_site_data_cache_requires_secure_eligible_quoted_directive_and_scopes_or
     let sibling = crate::url::parse("https://api.example.test:444/write").unwrap().0;
     let other = crate::url::parse("https://other.example.test/write").unwrap().0;
     let plain = crate::url::parse("http://api.example.test/logout").unwrap().0;
-    let access = crate::cookies::Access::new(Some(&source), &source);
+    let source_origin = source.origin();
+    let access = crate::cookies::Access::new(Some(&source_origin), &source);
     for invalid in ["cache", "\"Cache\"", "\"cache\"x", "\"storage\""] {
         let headers = vec![("Clear-Site-Data".into(), invalid.into())];
         store_response_cookies(Some(&session), &source, access, true,
@@ -66,7 +68,7 @@ fn clear_site_data_cache_requires_secure_eligible_quoted_directive_and_scopes_or
     let headers = vec![("Clear-Site-Data".into(), "\"cache\"".into())];
     store_response_cookies(None, &source, access, true, None, &headers).unwrap();
     store_response_cookies(Some(&session), &plain,
-        crate::cookies::Access::new(Some(&plain), &plain), true,
+        crate::cookies::Access::new(Some(&plain.origin()), &plain), true,
         Some(session.clear_generation().unwrap()), &headers).unwrap();
     assert_eq!(session.cache_generation(&same).unwrap(), 0);
     store_response_cookies(Some(&session), &source, access, true,
@@ -86,7 +88,8 @@ fn clear_site_data_cookies_removes_secure_site_after_set_cookie_only() {
     let source = crate::url::parse("https://login.example.test/logout").unwrap().0;
     let sibling = crate::url::parse("https://app.example.test/").unwrap().0;
     let unrelated = crate::url::parse("https://other.example.org/").unwrap().0;
-    let access = crate::cookies::Access::new(Some(&source), &source);
+    let source_origin = source.origin();
+    let access = crate::cookies::Access::new(Some(&source_origin), &source);
     cookies.set_http(&source, "login=old; Secure; HttpOnly; Path=/").unwrap();
     cookies.set_http(&sibling, "app=old; Secure; Path=/").unwrap();
     cookies.set_http(&unrelated, "other=kept; Secure; Path=/").unwrap();
@@ -115,7 +118,8 @@ fn clear_site_data_cookie_directive_requires_quoted_secure_eligible_response() {
         let cookies = crate::cookies::Session::default();
         cookies.set_http(&secure, "kept=secret; Secure; Path=/").unwrap();
         let headers = vec![("cLeAr-SiTe-DaTa".into(), field.into())];
-        let access = crate::cookies::Access::new(Some(&secure), &secure);
+        let secure_origin = secure.origin();
+        let access = crate::cookies::Access::new(Some(&secure_origin), &secure);
         let generation = cookies.clear_generation().unwrap();
         let _ = store_response_cookies(Some(&cookies), &secure, access, true, Some(generation), &headers);
         assert_eq!(cookies.request_header(&secure, true, false).is_empty(), should_clear, "{field}");
@@ -123,12 +127,13 @@ fn clear_site_data_cookie_directive_requires_quoted_secure_eligible_response() {
     let cookies = crate::cookies::Session::default();
     cookies.set_http(&secure, "kept=secret; Secure; Path=/").unwrap();
     let headers = vec![("Clear-Site-Data".into(), "\"cookies\"".into())];
-    let access = crate::cookies::Access::new(Some(&plain), &plain);
+    let plain_origin = plain.origin();
+    let access = crate::cookies::Access::new(Some(&plain_origin), &plain);
     let generation = cookies.clear_generation().unwrap();
     let _ = store_response_cookies(Some(&cookies), &plain, access, true, Some(generation), &headers);
     assert_eq!(cookies.request_header(&secure, true, false), "kept=secret");
     let _ = store_response_cookies(None, &secure,
-        crate::cookies::Access::new(Some(&secure), &secure), true, Some(generation), &headers);
+        crate::cookies::Access::new(Some(&secure.origin()), &secure), true, Some(generation), &headers);
     assert_eq!(cookies.request_header(&secure, true, false), "kept=secret");
 }
 
@@ -496,7 +501,7 @@ fn network_trace_records_block_before_dns_without_a_connection() {
         .unwrap()
         .0;
     assert!(pool
-        .fetch_kind(&url, 100, Some(&url), FetchMode::Normal, "script")
+        .fetch_kind(&url, 100, Some(&url.origin()), FetchMode::Normal, "script")
         .is_err());
     let rows = trace.snapshot().rows;
     assert_eq!(rows.len(), 1);
@@ -528,8 +533,8 @@ fn document_fetch_metadata_wire_tracks_foreign_redirect() {
     let cancel = AtomicBool::new(false);
     let trust = trust::Store::unconfigured();
     let pool = Pool::new(&cancel, &trust)
-        .with_cookie_session(Arc::new(crate::cookies::Session::default()), Some(origin.clone()))
-        .with_navigation_initiator(NavigationInitiator::ActivatedLink(Some(origin)));
+        .with_cookie_session(Arc::new(crate::cookies::Session::default()), Some(origin.origin()))
+        .with_navigation_initiator(NavigationInitiator::ActivatedLink(Some(origin.origin())));
     let response = pool.fetch_document(&target, &Request::Get, FetchMode::Normal).unwrap();
     assert_eq!(response.body, b"ok");
     let (initial, middle, final_request) = peer.join().unwrap();
@@ -563,7 +568,7 @@ fn document_fetch_metadata_refuses_insecure_hosts_and_keeps_direct_none() {
     append_document_fetch_metadata(&mut request, &secure, &NavigationInitiator::Direct, &mut worst).unwrap();
     assert!(request.contains("Sec-Fetch-Site: none\r\n"));
     request = empty.to_owned();
-    append_document_fetch_metadata(&mut request, &same_site, &NavigationInitiator::Origin(secure.clone()), &mut worst).unwrap();
+    append_document_fetch_metadata(&mut request, &same_site, &NavigationInitiator::Origin(secure.origin()), &mut worst).unwrap();
     assert!(request.contains("Sec-Fetch-Site: same-site\r\n"));
     request = empty.to_owned();
     append_document_fetch_metadata(&mut request, &secure, &NavigationInitiator::Opaque, &mut worst).unwrap();
@@ -571,7 +576,7 @@ fn document_fetch_metadata_refuses_insecure_hosts_and_keeps_direct_none() {
     assert!(!request.contains("Sec-Fetch-User:"));
     request = empty.to_owned();
     append_document_fetch_metadata(&mut request, &plain,
-        &NavigationInitiator::ActivatedLink(Some(secure.clone())), &mut worst).unwrap();
+        &NavigationInitiator::ActivatedLink(Some(secure.origin())), &mut worst).unwrap();
     assert_eq!(request, empty, "non-trustworthy target must not assert activation");
     request = empty.to_owned();
     append_document_fetch_metadata(&mut request, &secure,
@@ -589,20 +594,20 @@ fn script_fetch_metadata_only_asserts_trustworthy_target_and_tracks_site() {
     let mut worst = FetchSite::SameOrigin;
     let mut wire = "GET / HTTP/1.1\r\n\r\n".to_owned();
     let plain = wire.clone();
-    append_script_fetch_metadata(&mut wire, &ordinary_http, &owner,
+    append_script_fetch_metadata(&mut wire, &ordinary_http, &owner.origin(),
         ScriptFetchMode::Cors, &mut worst).unwrap();
     assert_eq!(wire, plain);
     worst = FetchSite::SameOrigin;
     wire = plain.clone();
-    append_script_fetch_metadata(&mut wire, &sibling, &owner,
+    append_script_fetch_metadata(&mut wire, &sibling, &owner.origin(),
         ScriptFetchMode::Cors, &mut worst).unwrap();
     assert!(wire.contains("Sec-Fetch-Site: same-site\r\n"));
     wire = plain.clone();
-    append_script_fetch_metadata(&mut wire, &foreign, &owner,
+    append_script_fetch_metadata(&mut wire, &foreign, &owner.origin(),
         ScriptFetchMode::Cors, &mut worst).unwrap();
     assert!(wire.contains("Sec-Fetch-Site: cross-site\r\n"));
     wire = plain;
-    append_script_fetch_metadata(&mut wire, &owner, &owner,
+    append_script_fetch_metadata(&mut wire, &owner, &owner.origin(),
         ScriptFetchMode::Cors, &mut worst).unwrap();
     assert!(wire.contains("Sec-Fetch-Site: cross-site\r\n"));
 }
@@ -616,18 +621,18 @@ fn resource_fetch_metadata_omits_insecure_and_classifies_same_site() {
     let mut worst = FetchSite::SameOrigin;
     let empty = "GET / HTTP/1.1\r\n\r\n";
     let mut wire = empty.to_owned();
-    append_resource_fetch_metadata(&mut wire, &ordinary, &owner, "no-cors", "image", &mut worst).unwrap();
+    append_resource_fetch_metadata(&mut wire, &ordinary, &owner.origin(), "no-cors", "image", &mut worst).unwrap();
     assert_eq!(wire, empty, "ordinary insecure host receives no metadata");
     worst = FetchSite::SameOrigin;
     wire = empty.to_owned();
-    append_resource_fetch_metadata(&mut wire, &sibling, &owner, "no-cors", "style", &mut worst).unwrap();
+    append_resource_fetch_metadata(&mut wire, &sibling, &owner.origin(), "no-cors", "style", &mut worst).unwrap();
     assert!(wire.contains("Sec-Fetch-Site: same-site\r\n"));
     assert!(wire.contains("Sec-Fetch-Dest: style\r\n"));
     wire = empty.to_owned();
-    append_resource_fetch_metadata(&mut wire, &foreign, &owner, "cors", "style", &mut worst).unwrap();
+    append_resource_fetch_metadata(&mut wire, &foreign, &owner.origin(), "cors", "style", &mut worst).unwrap();
     assert!(wire.contains("Sec-Fetch-Site: cross-site\r\n"));
     wire = empty.to_owned();
-    append_resource_fetch_metadata(&mut wire, &owner, &owner, "no-cors", "image", &mut worst).unwrap();
+    append_resource_fetch_metadata(&mut wire, &owner, &owner.origin(), "no-cors", "image", &mut worst).unwrap();
     assert!(wire.contains("Sec-Fetch-Site: cross-site\r\n"));
 }
 
@@ -650,7 +655,7 @@ fn classic_script_fetch_metadata_matched_wire() {
     let trust = trust::Store::unconfigured();
     let pool = Pool::new(&cancel, &trust);
     for mode in [CorsSettingsMode::NoCors, CorsSettingsMode::Anonymous] {
-        let reply = pool.fetch_classic_script(&url, 4096, 4096, &url,
+        let reply = pool.fetch_classic_script(&url, 4096, 4096, &url.origin(),
             FetchMode::Normal, mode, &|_| Ok(())).unwrap_or_else(|failure| panic!("{}", failure.message));
         assert_eq!(reply.response.body, b"ok()");
         assert!(!reply.muted_errors);

@@ -329,7 +329,7 @@ fn window_fetch_selects_native_origin_from_mode_and_keeps_authority() {
         let request = page.take_native_request().unwrap();
         assert_eq!(request.target.path, path);
         assert_eq!(request.origin_header, origin);
-        assert!(request.origin.same_origin(&request.target));
+        assert!(request.origin.owns(&request.target));
         assert_eq!(request.outgoing.headers.iter().any(|(name, _)| name == "x-private"), author_header);
         assert!(!request.outgoing.headers.iter().any(|(name, _)| name == "origin"));
     }
@@ -401,7 +401,7 @@ fn window_fetch_admits_buffered_cors_with_guarded_credentials() {
         assert_eq!(request.credentials, credentials);
         assert_eq!(request.outgoing.body, body.as_bytes());
         assert_eq!(request.origin_header, ScriptOriginHeader::Owner);
-        assert!(!request.origin.same_origin(&request.target));
+        assert!(!request.origin.owns(&request.target));
     }
     assert!(page.take_native_request().is_none());
     inspect(&mut page, &mut doc, &mut forms, "if(rejected!==3) throw 'lost cross-origin admission guard';");
@@ -1580,7 +1580,7 @@ fn window_fetch_referrer_admits_only_the_supported_owned_source() {
     "#);
     let owned = page.take_native_request().expect("owned Window referrer");
     assert_eq!(owned.target.path, "/owned");
-    assert_eq!(owned.origin.path, "/document");
+    assert!(owned.origin.owns(&owned.target));
     assert_eq!(owned.outgoing.method, crate::http::ScriptMethod::Head);
     let explicit = page.take_native_request().expect("explicit same-origin referrer");
     assert_eq!(explicit.target.path, "/explicit");

@@ -102,13 +102,7 @@ impl App {
                     .as_ref()
                     .map(|p| p.display().to_string())
                     .or_else(|| {
-                        self.location.url.as_ref().map(|u| {
-                            format!(
-                                "{}://{}",
-                                if u.secure { "https" } else { "http" },
-                                u.host_header()
-                            )
-                        })
+                        self.location.url.as_ref().map(|url| url.origin().to_string())
                     })
                     .unwrap_or_else(|| "bundled".into()),
                 events: format!(

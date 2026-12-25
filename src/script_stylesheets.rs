@@ -454,9 +454,9 @@ impl Bridge<'_> {
                 .url
                 .as_ref()
                 .ok_or("Dynamic stylesheets currently require HTTP or HTTPS URLs.")?;
-            let origin_url = origin.url.as_ref()
+            let own = self.state.origin.as_ref().filter(|_| origin.url.is_some())
                 .ok_or("Local pages do not automatically fetch network stylesheets.")?;
-            crate::http::check_stylesheet_request(origin_url, url)?;
+            crate::http::check_stylesheet_request(own, url)?;
             self.state
                 .dynamic
                 .policy

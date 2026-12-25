@@ -21,7 +21,7 @@ impl CorsSettingsMode {
         }
     }
 
-    pub(super) fn cors_config(self, origin: &HttpUrl) -> Option<Config<'_>> {
+    pub(super) fn cors_config(self, origin: &Origin) -> Option<Config<'_>> {
         let credentials = match self {
             Self::NoCors => return None,
             Self::Anonymous => Credentials::SameOrigin,
@@ -32,10 +32,10 @@ impl CorsSettingsMode {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Config<'a> { pub origin: &'a HttpUrl, pub credentials: Credentials, pub omit:bool }
+pub(super) struct Config<'a> { pub origin: &'a Origin, pub credentials: Credentials, pub omit:bool }
 
 pub(super) struct State<'a> {
-    origin: &'a HttpUrl,
+    origin: &'a Origin,
     credentials: Credentials,
     omit:bool,
     serialized: String,
@@ -45,18 +45,14 @@ pub(super) struct State<'a> {
 }
 impl<'a> State<'a> {
     pub(super) fn new(config: Config<'a>) -> Result<Self, String> {
-        let host=config.origin.host_header();
-        let prefix=if config.origin.secure {"https://"}else{"http://"};
-        let size=prefix.len().checked_add(host.len()).ok_or("CORS Origin length overflow.")?;
-        if size>MAX_LINE_BYTES {return Err("CORS Origin exceeds the HTTP field limit.".into());}
-        let mut serialized=String::new();serialized.try_reserve(size).map_err(|_|"Could not retain the CORS Origin.")?;
-        serialized.push_str(prefix);serialized.push_str(&host);
+        let serialized=config.origin.to_string();
+        if serialized.len()>MAX_LINE_BYTES {return Err("CORS Origin exceeds the HTTP field limit.".into());}
         Ok(Self {origin:config.origin,credentials:config.credentials,omit:config.omit,serialized,cors:false,redirect_tainted:false,
             cookies:crate::cookies::NavigationContext::new(Some(config.origin),None)})
     }
     pub(super) fn prepare(&mut self,target:&HttpUrl)->Result<(),String> {
-        if self.origin.secure&&!target.secure {return Err("An HTTPS page cannot load this from an unencrypted HTTP address.".into());}
-        self.cors|=!self.origin.same_origin(target);
+        if self.origin.is_secure()&&!target.secure {return Err("An HTTPS page cannot load this from an unencrypted HTTP address.".into());}
+        self.cors|=!self.origin.owns(target);
         Ok(())
     }
     pub(super) fn request_origin(&self)->Option<&str> {
@@ -70,7 +66,7 @@ impl<'a> State<'a> {
     pub(super) fn redirect(&mut self,from:&HttpUrl,to:&HttpUrl) {
         // A -> B retains A. An origin change from already-foreign B makes the
         // serialized request origin null, including a return to A.
-        self.redirect_tainted|=!self.origin.same_origin(from)&&!from.same_origin(to);
+        self.redirect_tainted|=!self.origin.owns(from)&&!from.same_origin(to);
         self.cookies.redirect(from,to);
     }
     pub(super) fn check_response(&self,headers:&[(String,String)])->Result<(),String> {
@@ -130,12 +126,12 @@ mod tests {
     }
     impl Drop for Server{fn drop(&mut self){self.stop.store(true,Ordering::Release);self.worker.take().unwrap().join().unwrap();}}
     fn value<'a>(request:&'a str,name:&str)->Option<&'a str>{request.lines().skip(1).find_map(|line|line.split_once(':').filter(|(key,_)|key.eq_ignore_ascii_case(name)).map(|(_,value)|value.trim()))}
-    fn fetch(pool:&Pool<'_>,source:&HttpUrl,origin:&HttpUrl,credentials:Credentials)->Result<Response,String>{pool.fetch_cors_media(source,1024,origin,credentials,FetchMode::Normal,&|_|Ok(()))}
+    fn fetch(pool:&Pool<'_>,source:&HttpUrl,origin:&HttpUrl,credentials:Credentials)->Result<Response,String>{pool.fetch_cors_media(source,1024,&origin.origin(),credentials,FetchMode::Normal,&|_|Ok(()))}
 
     #[test]
     fn media_cors_same_origin_basic_sends_credentials_without_origin_or_cors_requirement(){
         let a=Server::new("127.0.0.1");a.put("/basic",200,"Access-Control-Allow-Origin: invalid\r\nAccess-Control-Allow-Origin: duplicate\r\n");
-        let cookies=Arc::new(crate::cookies::Session::default());cookies.set_document(&a.origin,"same_site=1; Path=/; SameSite=Strict").unwrap();let cancel=AtomicBool::new(false);let trust=trust::Store::unconfigured();let pool=Pool::new(&cancel,&trust).with_cookie_session(cookies,Some(a.origin.clone()));
+        let cookies=Arc::new(crate::cookies::Session::default());cookies.set_document(&a.origin,"same_site=1; Path=/; SameSite=Strict").unwrap();let cancel=AtomicBool::new(false);let trust=trust::Store::unconfigured();let pool=Pool::new(&cancel,&trust).with_cookie_session(cookies,Some(a.origin.origin()));
         for credentials in [Credentials::SameOrigin,Credentials::Include]{assert_eq!(fetch(&pool,&a.url("/basic"),&a.origin,credentials).unwrap().body,b"original transport body");}
         for request in a.requests(){assert_eq!(value(&request,"Origin"),None);assert_eq!(value(&request,"Cookie"),Some("same_site=1"));}
     }
@@ -144,7 +140,7 @@ mod tests {
     fn media_cors_anonymous_foreign_omits_credentials_and_accepts_exact_or_wildcard(){
         let a=Server::new("127.0.0.1");let b=Server::new("127.0.0.1");
         b.put("/exact",200,&format!("Access-Control-Allow-Origin: {}\r\nAccess-Control-Allow-Credentials: bad\r\nAccess-Control-Allow-Credentials: duplicate-unused\r\nSet-Cookie: omitted=1; Path=/\r\n",a.serialized()));b.put("/wild",200,"Access-Control-Allow-Origin: *\r\n");
-        let cookies=Arc::new(crate::cookies::Session::default());cookies.set_document(&a.origin,"existing=1; Path=/; SameSite=Strict").unwrap();let cancel=AtomicBool::new(false);let trust=trust::Store::unconfigured();let pool=Pool::new(&cancel,&trust).with_cookie_session(cookies.clone(),Some(a.origin.clone()));
+        let cookies=Arc::new(crate::cookies::Session::default());cookies.set_document(&a.origin,"existing=1; Path=/; SameSite=Strict").unwrap();let cancel=AtomicBool::new(false);let trust=trust::Store::unconfigured();let pool=Pool::new(&cancel,&trust).with_cookie_session(cookies.clone(),Some(a.origin.origin()));
         for path in ["/exact","/wild"]{fetch(&pool,&b.url(path),&a.origin,Credentials::SameOrigin).unwrap();}
         for request in b.requests(){assert_eq!(value(&request,"Origin"),Some(a.serialized().as_str()));assert_eq!(value(&request,"Cookie"),None);}
         assert!(!cookies.document(&a.origin).contains("omitted="));
@@ -154,7 +150,7 @@ mod tests {
     fn media_cors_include_foreign_same_site_sends_cookie_and_stores_before_denial(){
         let a=Server::new("127.0.0.1");let b=Server::new("127.0.0.1");
         b.put("/allowed",200,&format!("Access-Control-Allow-Origin: {}\r\nAccess-Control-Allow-Credentials: true\r\n",a.serialized()));b.put("/denied",200,"Set-Cookie: processed_before_cors=1; Path=/\r\n");
-        let cookies=Arc::new(crate::cookies::Session::default());cookies.set_document(&a.origin,"existing=1; Path=/; SameSite=Strict").unwrap();let cancel=AtomicBool::new(false);let trust=trust::Store::unconfigured();let pool=Pool::new(&cancel,&trust).with_cookie_session(cookies.clone(),Some(a.origin.clone()));
+        let cookies=Arc::new(crate::cookies::Session::default());cookies.set_document(&a.origin,"existing=1; Path=/; SameSite=Strict").unwrap();let cancel=AtomicBool::new(false);let trust=trust::Store::unconfigured();let pool=Pool::new(&cancel,&trust).with_cookie_session(cookies.clone(),Some(a.origin.origin()));
         fetch(&pool,&b.url("/allowed"),&a.origin,Credentials::Include).unwrap();assert!(fetch(&pool,&b.url("/denied"),&a.origin,Credentials::Include).unwrap_err().contains("missing Access-Control-Allow-Origin"));
         for request in b.requests(){assert_eq!(value(&request,"Origin"),Some(a.serialized().as_str()));assert!(value(&request,"Cookie").is_some_and(|cookie|cookie.contains("existing=1")));}
         assert!(cookies.document(&a.origin).contains("processed_before_cors=1"));
@@ -165,7 +161,7 @@ mod tests {
         let a=Server::new("127.0.0.1");let b=Server::new("localhost");
         b.put("/denied",200,"Set-Cookie: protected=deleted; Path=/; Max-Age=0; SameSite=Strict\r\n");
         let cookies=Arc::new(crate::cookies::Session::default());cookies.set_document(&b.origin,"protected=kept; Path=/; SameSite=Strict").unwrap();
-        let cancel=AtomicBool::new(false);let trust=trust::Store::unconfigured();let pool=Pool::new(&cancel,&trust).with_cookie_session(cookies.clone(),Some(a.origin.clone()));
+        let cancel=AtomicBool::new(false);let trust=trust::Store::unconfigured();let pool=Pool::new(&cancel,&trust).with_cookie_session(cookies.clone(),Some(a.origin.origin()));
         assert!(fetch(&pool,&b.url("/denied"),&a.origin,Credentials::Include).unwrap_err().contains("CORS"));
         assert_eq!(value(&b.requests()[0],"Cookie"),None);assert_eq!(cookies.document(&b.origin),"protected=kept");
     }
@@ -182,7 +178,7 @@ mod tests {
     fn media_cors_anonymous_a_b_a_keeps_taint_null_origin_and_omits_return_cookies(){
         let a=Server::new("127.0.0.1");let b=Server::new("127.0.0.1");
         a.put("/start",302,&format!("Location: {}\r\n",b.url("/hop").display()));b.put("/hop",302,&format!("Access-Control-Allow-Origin: {}\r\nLocation: {}\r\nSet-Cookie: skipped_foreign=1; Path=/\r\n",a.serialized(),a.url("/return").display()));a.put("/return",200,"Access-Control-Allow-Origin: null\r\nSet-Cookie: skipped_return=1; Path=/\r\n");
-        let cookies=Arc::new(crate::cookies::Session::default());cookies.set_document(&a.origin,"start_cookie=1; Path=/; SameSite=Strict").unwrap();let cancel=AtomicBool::new(false);let trust=trust::Store::unconfigured();let pool=Pool::new(&cancel,&trust).with_cookie_session(cookies.clone(),Some(a.origin.clone()));
+        let cookies=Arc::new(crate::cookies::Session::default());cookies.set_document(&a.origin,"start_cookie=1; Path=/; SameSite=Strict").unwrap();let cancel=AtomicBool::new(false);let trust=trust::Store::unconfigured();let pool=Pool::new(&cancel,&trust).with_cookie_session(cookies.clone(),Some(a.origin.origin()));
         let response=fetch(&pool,&a.url("/start"),&a.origin,Credentials::SameOrigin).unwrap();assert!(response.redirected);let ar=a.requests();let br=b.requests();assert_eq!((ar.len(),br.len()),(2,1));assert_eq!(value(&ar[0],"Origin"),None);assert!(value(&ar[0],"Cookie").is_some());assert_eq!(value(&br[0],"Origin"),Some(a.serialized().as_str()));assert_eq!(value(&ar[1],"Origin"),Some("null"));assert_eq!(value(&br[0],"Cookie"),None);assert_eq!(value(&ar[1],"Cookie"),None);assert_eq!(cookies.document(&a.origin),"start_cookie=1");
     }
 
@@ -190,7 +186,7 @@ mod tests {
     fn media_cors_include_a_cross_site_b_a_keeps_null_origin_and_strict_cookie_history(){
         let a=Server::new("127.0.0.1");let b=Server::new("localhost");
         a.put("/start",302,&format!("Location: {}\r\n",b.url("/hop").display()));b.put("/hop",302,&format!("Access-Control-Allow-Origin: {}\r\nAccess-Control-Allow-Credentials: true\r\nLocation: {}\r\n",a.serialized(),a.url("/return").display()));a.put("/return",200,"Access-Control-Allow-Origin: null\r\nAccess-Control-Allow-Credentials: true\r\n");
-        let cookies=Arc::new(crate::cookies::Session::default());cookies.set_document(&a.origin,"strict_a=1; Path=/; SameSite=Strict").unwrap();cookies.set_document(&b.origin,"strict_b=1; Path=/; SameSite=Strict").unwrap();let cancel=AtomicBool::new(false);let trust=trust::Store::unconfigured();let pool=Pool::new(&cancel,&trust).with_cookie_session(cookies,Some(a.origin.clone()));
+        let cookies=Arc::new(crate::cookies::Session::default());cookies.set_document(&a.origin,"strict_a=1; Path=/; SameSite=Strict").unwrap();cookies.set_document(&b.origin,"strict_b=1; Path=/; SameSite=Strict").unwrap();let cancel=AtomicBool::new(false);let trust=trust::Store::unconfigured();let pool=Pool::new(&cancel,&trust).with_cookie_session(cookies,Some(a.origin.origin()));
         fetch(&pool,&a.url("/start"),&a.origin,Credentials::Include).unwrap();let ar=a.requests();let br=b.requests();assert!(value(&ar[0],"Cookie").is_some());assert_eq!(value(&br[0],"Cookie"),None);assert_eq!(value(&ar[1],"Cookie"),None);assert_eq!(value(&br[0],"Origin"),Some(a.serialized().as_str()));assert_eq!(value(&ar[1],"Origin"),Some("null"));
     }
 
@@ -213,7 +209,7 @@ mod tests {
     fn media_cors_guards_every_destination_and_rejects_initial_mixed_content_or_redirect_userinfo(){
         let a=Server::new("127.0.0.1");let b=Server::new("127.0.0.1");a.put("/start",302,&format!("Location: {}\r\n",b.url("/blocked").display()));a.put("/userinfo",302,&format!("Location: http://user@{}/blocked\r\n",b.origin.host_header()));
         let cancel=AtomicBool::new(false);let trust=trust::Store::unconfigured();let pool=Pool::new(&cancel,&trust);let calls=AtomicUsize::new(0);let guard=|target:&HttpUrl|{calls.fetch_add(1,Ordering::Relaxed);if target.same_origin(&b.origin){Err("Original media CSP guard blocked destination.".into())}else{Ok(())}};
-        assert!(pool.fetch_cors_media(&a.url("/start"),1024,&a.origin,Credentials::SameOrigin,FetchMode::Normal,&guard).unwrap_err().contains("guard blocked"));assert_eq!(calls.load(Ordering::Relaxed),2);assert!(b.requests().is_empty());
+        assert!(pool.fetch_cors_media(&a.url("/start"),1024,&a.origin.origin(),Credentials::SameOrigin,FetchMode::Normal,&guard).unwrap_err().contains("guard blocked"));assert_eq!(calls.load(Ordering::Relaxed),2);assert!(b.requests().is_empty());
         let mut secure=a.origin.clone();secure.secure=true;assert!(fetch(&pool,&a.url("/never"),&secure,Credentials::SameOrigin).unwrap_err().contains("unencrypted"));assert_eq!(a.requests().len(),1);
         assert!(fetch(&pool,&a.url("/userinfo"),&a.origin,Credentials::SameOrigin).unwrap_err().contains("credentials"));assert!(b.requests().is_empty());
     }

@@ -74,7 +74,7 @@ pub(crate) struct Request {
     pub id: Id,
     pub consumer: Consumer,
     pub target: HttpUrl,
-    pub origin: HttpUrl,
+    pub origin: crate::url::Origin,
     pub outgoing: http::ScriptRequest,
     pub credentials: http::ScriptCredentials,
     pub redirect: http::ScriptRedirect,
@@ -82,7 +82,8 @@ pub(crate) struct Request {
     pub target_scope: TargetScope,
     pub cache_mode: http::FetchMode,
     pub policy: crate::csp::PolicySet,
-    referrer: Option<http::script_referrer::Spec>,
+    /// With the address of the document that the request comes from.
+    referrer: Option<(http::script_referrer::Spec, HttpUrl)>,
     integrity: String,
     pub cancel: Arc<AtomicBool>,
     pub timeout: http::ScriptTimeout,
@@ -129,7 +130,7 @@ impl Request {
     pub(crate) fn prepare(
         id: Id,
         target: HttpUrl,
-        origin: HttpUrl,
+        origin: crate::url::Origin,
         outgoing: http::ScriptRequest,
         credentials: http::ScriptCredentials,
         policy: crate::csp::PolicySet,
@@ -146,7 +147,7 @@ impl Request {
         let bytes = std::mem::size_of::<Self>()
             .checked_add(5 * std::mem::size_of::<usize>())
             .and_then(|bytes| bytes.checked_add(url_bytes(&target)))
-            .and_then(|bytes| bytes.checked_add(url_bytes(&origin)))
+            .and_then(|bytes| bytes.checked_add(origin.bytes()))
             .and_then(|bytes| bytes.checked_add(outgoing.payload_bytes()))
             .and_then(|bytes| {
                 bytes.checked_add(
@@ -181,11 +182,12 @@ impl Request {
     }
     pub(crate) fn set_referrer(
         &mut self,
-        referrer: Option<http::script_referrer::Spec>,
+        referrer: Option<(http::script_referrer::Spec, HttpUrl)>,
         limit: usize,
     ) -> Result<(), String> {
-        let previous = self.referrer.as_ref().map_or(0, http::script_referrer::Spec::owned_bytes);
-        let next = referrer.as_ref().map_or(0, http::script_referrer::Spec::owned_bytes);
+        let bytes = |(spec, document): &(http::script_referrer::Spec, HttpUrl)| spec.owned_bytes() + url_bytes(document);
+        let previous = self.referrer.as_ref().map_or(0, bytes);
+        let next = referrer.as_ref().map_or(0, bytes);
         self._storage.replace(previous, next, limit)?;
         self.referrer = referrer;
         Ok(())
@@ -202,7 +204,7 @@ impl Request {
     }
 
     fn authorize_target(&self, target: &HttpUrl) -> Result<(), String> {
-        if self.target_scope == TargetScope::SameOrigin && !self.origin.same_origin(target) {
+        if self.target_scope == TargetScope::SameOrigin && !self.origin.owns(target) {
             return Err("Same-origin script request refused a cross-origin target.".into());
         }
         Ok(())
@@ -647,7 +649,7 @@ impl Worker {
                         request.cache_mode,
                         request.redirect,
                         request.origin_header,
-                        request.referrer.as_ref(),
+                        request.referrer.as_ref().map(|(spec, document)| (spec, document)),
                         request.integrity.is_empty().then_some(
                             &mut observe as &mut dyn FnMut(ScriptResponseKind, http::script_request::ResponseUpdate<'_>),
                         ),
@@ -822,7 +824,7 @@ mod tests {
                 generation: id,
             },
             url.clone(),
-            url.clone(),
+            url.origin(),
             http::ScriptRequest {
                 method: http::ScriptMethod::Get,
                 headers: Vec::new(),
@@ -1325,7 +1327,7 @@ mod tests {
                 generation: 2,
             },
             url.clone(),
-            url.clone(),
+            url.origin(),
             http::ScriptRequest {
                 method: http::ScriptMethod::Get,
                 headers: Vec::new(),

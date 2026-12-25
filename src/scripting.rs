@@ -2023,7 +2023,7 @@ impl Page {
         // document and takes its origin. A policy that cannot be read gives
         // no more than that.
         self.state.origin = if policy.form_post_opaque_origin().unwrap_or(true) {
-            origin.map(|_| crate::url::Origin::opaque())
+            self.state.location.as_ref().map(|view| crate::url::Origin::sandboxed(&view.source))
         } else { origin };
         if let Err(error) = self.runtime.set_crypto_key_interface(WINDOW,
             script_crypto_random::secure_context(self.state.location.as_ref().map(|view| &view.source))) {

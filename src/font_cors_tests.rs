@@ -10,10 +10,10 @@ use std::sync::Mutex;
 type Answers = Arc<Mutex<HashMap<String, (String, Vec<u8>)>>>;
 
 /// A host on this machine. It gives the prepared answers and keeps the requests.
-struct Host { origin: String, answers: Answers, seen: Arc<Mutex<Vec<String>>>, stop: Arc<AtomicBool>, thread: Option<std::thread::JoinHandle<()>> }
+pub(super) struct Host { pub(super) origin: String, answers: Answers, seen: Arc<Mutex<Vec<String>>>, stop: Arc<AtomicBool>, thread: Option<std::thread::JoinHandle<()>> }
 
 impl Host {
-    fn new(name: &str) -> Self {
+    pub(super) fn new(name: &str) -> Self {
         let listener = TcpListener::bind((name, 0)).unwrap();
         listener.set_nonblocking(true).unwrap();
         let origin = format!("http://{name}:{}", listener.local_addr().unwrap().port());
@@ -34,15 +34,15 @@ impl Host {
         });
         Self { origin, answers, seen, stop, thread: Some(thread) }
     }
-    fn put(&self, path: &str, head: String, body: Vec<u8>) { self.answers.lock().unwrap().insert(path.into(), (head, body)); }
-    fn font(&self, path: &str, fields: &str) { self.put(path, format!("200 OK\r\nContent-Type: font/ttf\r\n{fields}"), fixture_font()); }
-    fn redirect(&self, path: &str, to: &str, fields: &str) { self.put(path, format!("302 Found\r\nLocation: {to}\r\n{fields}"), Vec::new()); }
-    fn text(&self, path: &str, kind: &str, fields: &str, text: &str) { self.put(path, format!("200 OK\r\nContent-Type: {kind}\r\n{fields}"), text.into()); }
-    fn requests(&self, path: &str) -> Vec<String> {
+    pub(super) fn put(&self, path: &str, head: String, body: Vec<u8>) { self.answers.lock().unwrap().insert(path.into(), (head, body)); }
+    pub(super) fn font(&self, path: &str, fields: &str) { self.put(path, format!("200 OK\r\nContent-Type: font/ttf\r\n{fields}"), fixture_font()); }
+    pub(super) fn redirect(&self, path: &str, to: &str, fields: &str) { self.put(path, format!("302 Found\r\nLocation: {to}\r\n{fields}"), Vec::new()); }
+    pub(super) fn text(&self, path: &str, kind: &str, fields: &str, text: &str) { self.put(path, format!("200 OK\r\nContent-Type: {kind}\r\n{fields}"), text.into()); }
+    pub(super) fn requests(&self, path: &str) -> Vec<String> {
         self.seen.lock().unwrap().iter().filter(|request| request.split(' ').nth(1) == Some(path)).cloned().collect()
     }
     /// The one request of this path.
-    fn request(&self, path: &str) -> String {
+    pub(super) fn request(&self, path: &str) -> String {
         let found = self.requests(path);
         assert_eq!(found.len(), 1, "{path}");
         found[0].clone()
@@ -52,7 +52,7 @@ impl Host {
         let text: String = faces.iter().map(|(name, _)| format!("<p style='font-family:{name}'>AV</p>")).collect();
         self.open(fields, &format!("<style>{rules}</style>{text}"))
     }
-    fn open(&self, fields: &str, source: &str) -> Loaded {
+    pub(super) fn open(&self, fields: &str, source: &str) -> Loaded {
         self.text("/page", "text/html", fields, source);
         let location = navigation::address(&format!("{}/page", self.origin), &Location::home()).unwrap();
         super::super::load(&location, &AtomicBool::new(false), &|_| {}, &crate::trust::Store::unconfigured(), http::FetchMode::Normal, true).unwrap()
@@ -60,11 +60,11 @@ impl Host {
 }
 impl Drop for Host { fn drop(&mut self) { self.stop.store(true, Ordering::Relaxed); self.thread.take().unwrap().join().unwrap(); } }
 
-fn field<'a>(request: &'a str, name: &str) -> Option<&'a str> {
+pub(super) fn field<'a>(request: &'a str, name: &str) -> Option<&'a str> {
     request.lines().skip(1).find_map(|line| line.split_once(':').filter(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, value)| value.trim()))
 }
 
-fn has(loaded: &Loaded, name: &str) -> bool {
+pub(super) fn has(loaded: &Loaded, name: &str) -> bool {
     loaded.fonts.select(&[name.into()], 400, false).is_some_and(|face| face.family == name)
 }
 
@@ -193,7 +193,7 @@ fn a_secure_page_requests_no_font_without_encryption() {
     let url = |text: &str| crate::url::parse(text).unwrap().0;
     let (cancel, trust) = (AtomicBool::new(false), crate::trust::Store::unconfigured());
     let pool = http::Pool::new(&cancel, &trust);
-    let fetch = |origin: &str, limit| pool.fetch_font(&url(&format!("{}/font", other.origin)), limit, &url(origin), http::FetchMode::Normal, "font", &|_| Ok(()), false);
+    let fetch = |origin: &str, limit| pool.fetch_font(&url(&format!("{}/font", other.origin)), limit, &url(origin).origin(), http::FetchMode::Normal, "font", &|_| Ok(()), false);
     assert!(fetch("https://secure.test/", 1 << 20).unwrap_err().contains("unencrypted"));
     assert!(other.requests("/font").is_empty());
     assert_eq!(fetch("http://plain.test/", 1 << 20).unwrap().body, fixture_font());

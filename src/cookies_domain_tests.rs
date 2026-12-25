@@ -250,7 +250,8 @@ fn navigation_context_keeps_siblings_but_taints_cross_site_round_trips() {
     let jar = Session::default();
     jar.set_at(&origin, "strict=s; Domain=example.com; SameSite=Strict; Path=/", true, NOW).unwrap();
     jar.set_at(&origin, "lax=l; Domain=example.com; SameSite=Lax; Path=/", true, NOW).unwrap();
-    let mut context = NavigationContext::new(Some(&origin), None);
+    let own = origin.origin();
+    let mut context = NavigationContext::new(Some(&own), None);
     context.redirect(&origin, &apex);
     context.redirect(&apex, &consent);
     assert!(context.is_same_site(&consent));
@@ -268,11 +269,12 @@ fn navigation_context_preserves_reload_and_missing_initiator_restrictions() {
     let origin = url("https://www.example.com/");
     let sibling = url("https://consent.example.com/");
     let foreign = url("https://foreign.net/");
-    assert!(!NavigationContext::new(Some(&origin), Some(false)).is_same_site(&sibling));
-    assert!(NavigationContext::new(Some(&origin), Some(true)).is_same_site(&sibling));
-    assert!(!NavigationContext::new(Some(&foreign), Some(true)).is_same_site(&sibling));
+    assert!(!NavigationContext::new(Some(&origin.origin()), Some(false)).is_same_site(&sibling));
+    assert!(NavigationContext::new(Some(&origin.origin()), Some(true)).is_same_site(&sibling));
+    assert!(!NavigationContext::new(Some(&foreign.origin()), Some(true)).is_same_site(&sibling));
     assert!(!NavigationContext::new(None, Some(true)).is_same_site(&sibling));
-    let mut context = NavigationContext::new(Some(&origin), None);
+    let own = origin.origin();
+    let mut context = NavigationContext::new(Some(&own), None);
     context.redirect(&origin, &url("http://www.example.com/"));
     context.redirect(&url("http://www.example.com/"), &origin);
     assert!(!context.is_same_site(&origin));
@@ -282,7 +284,8 @@ fn navigation_context_preserves_reload_and_missing_initiator_restrictions() {
 fn private_suffix_redirects_never_treat_different_tenants_as_same_site() {
     let alice = url("https://alice.github.io/");
     let bob = url("https://bob.github.io/");
-    let mut context = NavigationContext::new(Some(&alice), None);
+    let alice_origin = alice.origin();
+    let mut context = NavigationContext::new(Some(&alice_origin), None);
     assert!(!context.is_same_site(&bob));
     context.redirect(&alice, &bob);
     context.redirect(&bob, &alice);
@@ -325,23 +328,44 @@ fn terminal_root_dot_cookie_scope_matches_canonical_dns_site() {
     let other_tenant = url("https://bob.github.io./");
     let alice = url("https://alice.github.io/");
     assert!(!same_site(&other_tenant, &alice));
-    let partition = Partition::new(&dotted);
-    assert!(partition.matches(&plain));
-    assert!(partition.matches(&url("https://b.example.com/")));
-    assert!(!partition.matches(&url("https://other.example.net/")));
-    let tenant_partition = Partition::new(&url("https://alice.github.io./"));
-    assert!(tenant_partition.matches(&url("https://a.alice.github.io/")));
-    assert!(!tenant_partition.matches(&other_tenant));
+    let partition = Partition::new(dotted.parts());
+    assert!(partition.matches(plain.parts()));
+    assert!(partition.matches(url("https://b.example.com/").parts()));
+    assert!(!partition.matches(url("https://other.example.net/").parts()));
+    let tenant_partition = Partition::new(url("https://alice.github.io./").parts());
+    assert!(tenant_partition.matches(url("https://a.alice.github.io/").parts()));
+    assert!(!tenant_partition.matches(other_tenant.parts()));
     assert!(jar.set_at(&url("https://alice.github.io./"),
         "tenant=bad; Domain=github.io; Path=/", true, NOW).is_err());
     let third_party = url("https://widget.other.test/resource");
-    let dotted_access = Access::new(Some(&dotted), &third_party);
+    let dotted_origin = dotted.origin();
+    let dotted_access = Access::new(Some(&dotted_origin), &third_party);
     jar.set_at_with_access(&third_party,
         "part=kept; Secure; Partitioned; SameSite=None; Path=/",
         dotted_access, true, false, NOW).unwrap();
     assert_eq!(jar.get_at_with_access(&third_party,
-        Access::new(Some(&plain), &third_party), false, false, false, NOW), "part=kept");
+        Access::new(Some(&plain.origin()), &third_party), false, false, false, NOW), "part=kept");
     assert_eq!(jar.get_at_with_access(&third_party,
-        Access::new(Some(&url("https://other.example.net/")), &third_party),
+        Access::new(Some(&url("https://other.example.net/").origin()), &third_party),
         false, false, false, NOW), "");
+}
+
+/// A page in a sandbox has no site. It is a third party to its own server.
+#[test]
+fn an_opaque_top_level_origin_reaches_no_cookie_and_no_partition() {
+    let jar = Session::default();
+    let own = url("https://example.com/");
+    jar.set_at(&own, "visit=1; Path=/; Secure; SameSite=None", true, NOW).unwrap();
+    jar.set_at(&own, "part=2; Path=/; Secure; SameSite=None; Partitioned", true, NOW).unwrap();
+    let read = |access| jar.get_at_with_access(&own, access, false, true, false, NOW);
+    let (kept, opaque) = (own.origin(), Origin::opaque());
+    assert_eq!(read(Access::new(Some(&kept), &own)), "visit=1; part=2");
+    assert_eq!(read(Access::new(Some(&opaque), &own)), "");
+    for cookie in ["new=3; Path=/; Secure; SameSite=None", "new=3; Path=/; Secure; SameSite=None; Partitioned"] {
+        assert!(jar.set_at_with_access(&own, cookie, Access::new(Some(&opaque), &own), true, true, NOW).is_err());
+    }
+    let mut context = NavigationContext::new(Some(&opaque), None);
+    assert!(!context.is_same_site(&own));
+    context.redirect(&own, &own);
+    assert!(!context.is_same_site(&own));
 }

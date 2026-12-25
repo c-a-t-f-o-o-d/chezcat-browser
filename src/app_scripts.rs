@@ -504,13 +504,9 @@ fn fetch(
         .url
         .as_ref()
         .ok_or("Dynamic script has no HTTP URL.")?;
-    let origin = job
-        .request
-        .origin
-        .url
-        .as_ref()
+    let origin = job.request.policy.web_origin(&job.request.origin)
         .ok_or("Dynamic script has no HTTP document origin.")?;
-    crate::http::check_classic_script_origin(origin, url)?;
+    crate::http::check_classic_script_origin(&origin, url)?;
     let seen_first_hop = AtomicBool::new(false);
     let filter = |target: &crate::url::HttpUrl| {
         job.blocking.check(target)?;
@@ -542,7 +538,7 @@ fn fetch(
         url,
         wire_limit,
         wire_limit,
-        origin,
+        &origin,
         mode,
         job.request.cors_mode,
         &filter,

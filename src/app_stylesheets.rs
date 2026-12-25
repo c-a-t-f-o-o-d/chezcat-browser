@@ -227,13 +227,9 @@ fn fetch(
         .url
         .as_ref()
         .ok_or("Dynamic stylesheet has no HTTP URL.")?;
-    let origin = job
-        .request
-        .origin
-        .url
-        .as_ref()
+    let origin = job.request.policy.web_origin(&job.request.origin)
         .ok_or("Dynamic stylesheet has no HTTP document origin.")?;
-    crate::http::check_stylesheet_request(origin, url)?;
+    crate::http::check_stylesheet_request(&origin, url)?;
     let filter = |target: &crate::url::HttpUrl| {
         job.blocking.check(target)?;
         job.request.policy.allows_external_style_redirected_with_mode(
@@ -256,7 +252,7 @@ fn fetch(
     let fetched = pool.fetch_stylesheet_upgraded(
         url,
         job.request.limits.sheet_bytes,
-        origin,
+        &origin,
         crate::http::FetchMode::Normal,
         job.request.mode,
         &filter,

@@ -92,7 +92,7 @@ fn receive_response(
     progress(format!("Loading {}", url.display()));
     let response = pool.fetch_document_upgraded(&url, request, mode, upgrade_form_redirects)?;
     let address_space = pool.document_address_space()?;
-    network.bind_document_address(response.url.clone(), address_space)?;
+    network.bind_document_address(response.url.origin(), address_space)?;
     if document_attachment(crate::downloads::unambiguous_disposition(&response.headers), cross_origin)? {
         let events = response.events.clone();
         deliver(Delivery::Download(Box::new(response)))?;

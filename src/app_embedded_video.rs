@@ -9,7 +9,7 @@ impl App {
         if plan.source.url.is_none() {
             return Ok(plan);
         }
-        let origin = self.location.url.clone()
+        let origin = plan.document_origin.clone()
             .ok_or("A local document cannot grant network video authority.")?;
         let retired = plan.retired.clone();
         let credentials = plan.cors_mode;

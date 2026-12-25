@@ -465,7 +465,7 @@ mod local_network_route_tests {
         let owner = session.observe_tab(tab, |app| app.local_network_access.clone()).unwrap();
         let trace = crate::network_trace::Trace::default();
         trace.set_local_network_owner(owner.clone()).unwrap();
-        trace.bind_document_address(crate::url::parse("https://public.example/").unwrap().0,
+        trace.bind_document_address(crate::url::parse("https://public.example/").unwrap().0.origin(),
             crate::http::AddressSpace::Public).unwrap();
         let cancel = AtomicBool::new(false);
         let trust = crate::trust::Store::unconfigured();

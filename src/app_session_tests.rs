@@ -613,7 +613,8 @@ fn clear_site_data_execution_contexts_retires_same_origin_tabs() {
     let second_request = session.observe_tab(second, |app| app.next_request).unwrap();
     let foreign_request = session.observe_tab(foreign, |app| app.next_request).unwrap();
     let headers = vec![("Clear-Site-Data".into(), "\"executionContexts\"".into())];
-    let access = crate::cookies::Access::new(Some(&secure), &secure);
+    let secure_origin = secure.origin();
+    let access = crate::cookies::Access::new(Some(&secure_origin), &secure);
     let generation = session.cookies.clear_generation().unwrap();
     crate::http::store_response_cookies(Some(&session.cookies), &secure, access, true, Some(generation), &headers).unwrap();
     assert!(session.observe_tab(first, |app| app.context_clear_pending()).unwrap());
