@@ -23,7 +23,7 @@ pub(super) const REQUEST_GLOBALS: &[&str] = &["Request", "fetch"];
 pub(super) const HEADERS_GLOBALS: &[&str] = &["Headers"];
 pub(super) const URL_GLOBALS: &[&str] = &["URL", "URLSearchParams"];
 pub(super) const TEXT_GLOBALS: &[&str] = &["TextEncoder", "TextDecoder"];
-pub(super) const RECT_GLOBALS: &[&str] = &["DOMRectReadOnly", "DOMRect"];
+pub(super) const RECT_GLOBALS: &[&str] = &["DOMRectReadOnly", "DOMRect", "SVGRect", "DOMPointReadOnly", "DOMPoint", "SVGPoint"];
 pub(super) const DOM_EXCEPTION_GLOBALS: &[&str] = &["DOMException"];
 pub(super) const IMAGE_DATA_GLOBALS: &[&str] = &["ImageData"];
 

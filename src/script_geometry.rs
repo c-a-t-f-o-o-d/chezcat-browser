@@ -50,6 +50,7 @@ pub struct Geometry {
     /// for, if they depend on it.
     hover: Option<Option<usize>>,
     computed_properties: Option<crate::css::ComputedProperties>,
+    texts: SvgTexts,
     stylesheet_cache: Option<crate::css::StylesheetCache>,
     scene_items: usize,
     scroll: i32,
@@ -67,6 +68,15 @@ pub struct Geometry {
     pending_nested_scrolls: Vec<(usize, i32)>,
     remaining: usize,
     limits:Limits,
+}
+
+/// The drawing whose text a script measured last, in the current layout.
+#[derive(Default)]
+struct SvgTexts {
+    root: Option<usize>,
+    source: Option<Arc<crate::image::DrawnSource>>,
+    placed: HashMap<usize, Arc<crate::image::PlacedText>>,
+    complete: bool,
 }
 
 impl Geometry {
@@ -100,6 +110,7 @@ impl Geometry {
             measured: false,
             hover: None,
             computed_properties: None,
+            texts: SvgTexts::default(),
             stylesheet_cache: None,
             scene_items: 0,
             scroll: 0,
@@ -215,6 +226,7 @@ impl Geometry {
 
     pub fn invalidate(&mut self) {
         self.measured = false;
+        self.texts = SvgTexts::default();
         self.computed_properties = None;
     }
 
@@ -260,6 +272,7 @@ impl Geometry {
         self.nested_scrolls_x = layout.nested_scrolls_x().clone();
         self.nodes = layout.shared_geometry();
         self.measured = true;
+        self.texts = SvgTexts::default();
         self.hover = layout.has_hover_styles.then_some(layout.hover_node);
         self.computed_properties = Some(layout.computed_properties.clone());
         self.stylesheet_cache = layout.stylesheet_cache.clone();
@@ -449,6 +462,51 @@ impl Geometry {
         self.ensure_layout(doc, forms, host_work, copy_work)?;
         self.nodes.transform_translations.get(node).copied().flatten().map(Some)
             .ok_or_else(|| "Computed translation requires a measured reference box.".into())
+    }
+
+    /// The placed characters of an SVG `text` element. None is not rendered.
+    pub(crate) fn svg_text(&mut self, doc: &Document, forms: &Forms, text: usize, host_work: &mut usize, copy_work: &mut usize)
+        -> Result<Option<Arc<crate::image::PlacedText>>, String> {
+        let Some(root) = doc.drawing_root(text).filter(|_| doc.nodes.connected(text)) else { return Ok(None) };
+        self.ensure_layout(doc, forms, host_work, copy_work)?;
+        let size = match self.nodes.border_rects.get(root).copied().flatten() {
+            Some(rect) => {
+                // A drawing without an area still has text of a certain length.
+                let css = |pixels: i32| (f64::from(pixels) / f64::from(self.zoom)).round().max(1.) as usize;
+                (css(rect.width), css(rect.height))
+            }
+            None if self.nodes.offset_unavailable.get(root).copied().unwrap_or(true) => (300, 150),
+            None => return Ok(None),
+        };
+        if self.texts.root != Some(root) { self.texts = SvgTexts { root: Some(root), ..SvgTexts::default() }; }
+        if let Some(placed) = self.texts.placed.get(&text) { return Ok(Some(placed.clone())); }
+        if self.texts.complete { return Ok(None); }
+        // The first request places one text. A script that asks for another one
+        // before it changes the page probably reads them all.
+        let first = self.texts.source.is_none();
+        let source = match &self.texts.source {
+            Some(source) => source.clone(),
+            None => {
+                let computed = self.computed_properties.as_ref().ok_or("Missing computed style snapshot.")?;
+                Arc::new(crate::app::page_presentation::drawn_source(doc, root, computed, self.execution_interrupt.as_ref())?)
+            }
+        };
+        *host_work = host_work.checked_sub(source.elements.len() + source.text.len() / 16).ok_or("DOM work limit reached while measuring SVG text.")?;
+        let (deadline, interrupt) = (self.execution_deadline, &self.execution_interrupt);
+        let check = || if interrupt.as_ref().is_some_and(|signal| signal.is_cancelled()) || deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            Err("The time to measure SVG text is over.".into())
+        } else { Ok(()) };
+        let time = source.moves.then(|| doc.svg_times.clock(root).at(Instant::now()));
+        let placed = crate::image::placed_text(&source, size, time, first.then_some(text), &check)?;
+        let units: usize = placed.iter().map(|placed| placed.len()).sum();
+        *host_work = host_work.checked_sub(units).ok_or("DOM work limit reached while measuring SVG text.")?;
+        let mut placed: HashMap<usize, Arc<_>> = placed.into_iter().map(|placed| (placed.node(), Arc::new(placed))).collect();
+        // The text of a moving drawing stands elsewhere the next time.
+        if source.moves { return Ok(placed.remove(&text)); }
+        self.texts.source = Some(source);
+        self.texts.complete = !first;
+        self.texts.placed.extend(placed);
+        Ok(self.texts.placed.get(&text).cloned())
     }
 
     #[allow(clippy::too_many_arguments)]

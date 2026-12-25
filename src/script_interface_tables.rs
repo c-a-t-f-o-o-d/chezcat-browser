@@ -6,7 +6,7 @@ use crate::javascript::ScriptedOperation;
 use std::sync::LazyLock;
 
 static INTERFACES: &[&Interface<Handles>] = &[&script_document_write::INTERFACE, &script_element_attribute_methods::ELEMENT,
-    &script_svg_time::ANIMATION, &script_svg_time::ROOT, &script_svg_time::TIME_EVENT];
+    &script_svg_time::ANIMATION, &script_svg_time::ROOT, &script_svg_time::TIME_EVENT, &script_svg_text::CONTENT];
 
 /// Interfaces whose objects are handles to nodes and other native objects.
 pub(super) struct Handles;
@@ -59,7 +59,8 @@ fn missing(interface: &Interface<Handles>, member: &Member<Handles>) -> Option<&
     // member, because that conversion neither fails nor runs page code.
     let text = |conversion: &Conversion| conversion.step == Step::String(Type::DomString) && !conversion.optional;
     let number = |conversion: &Conversion| matches!(conversion.step, Step::Number(Type::Float { unrestricted: false, .. })) && !conversion.optional && !conversion.nullable;
-    let known = |conversion: &Conversion| text(conversion) || number(conversion) || matches!(conversion.step, Step::Pass | Step::Boolean);
+    let integer = |conversion: &Conversion| matches!(conversion.step, Step::Number(Type::Integer(_))) && !conversion.optional && !conversion.nullable;
+    let known = |conversion: &Conversion| text(conversion) || number(conversion) || integer(conversion) || matches!(conversion.step, Step::Pass | Step::Boolean);
     if interface.exposed != Exposure::WINDOW || member.exposed.is_some() || interface.secure_context || member.secure_context { return Some("exposure"); }
     if member.place != Place::Prototype || member.symbol.is_some() { return Some("this place"); }
     match member.kind {
@@ -69,7 +70,7 @@ fn missing(interface: &Interface<Handles>, member: &Member<Handles>) -> Option<&
             (0..=signature.arguments.len()).any(|count| !member.conversions(count).iter().all(known)).then_some("this conversion"),
         Kind::Operation { .. } => Some("overloads and variadic arguments"),
         Kind::Attribute { set: Assignment::Replace | Assignment::Forward(_), .. } => Some("this assignment"),
-        Kind::Attribute { .. } => member.assignment().is_some_and(|value| !known(&value) || number(&value) || value.nullable).then_some("this conversion"),
+        Kind::Attribute { .. } => member.assignment().is_some_and(|value| !known(&value) || number(&value) || integer(&value) || value.nullable).then_some("this conversion"),
     }
 }
 
@@ -175,7 +176,11 @@ impl Described {
             return Err(("TypeError", format!("{} requires at least {} argument(s).", self.entry.member.name, self.required())));
         }
         for (index, value) in args.iter().enumerate() {
-            let Some((Type::Float { single, unrestricted: false }, _)) = self.argument(index) else { continue };
+            let Some((ty, _)) = self.argument(index) else { continue };
+            if matches!(ty, Type::Integer(_)) && matches!(value, Value::Symbol(_) | Value::BigInt(_)) {
+                return Err(("TypeError", format!("{} requires a number.", self.entry.member.name)));
+            }
+            let Type::Float { single, unrestricted: false } = ty else { continue };
             let number = value.to_number();
             if !number.is_finite() || single && !(number as f32).is_finite() {
                 return Err(("TypeError", format!("{} requires a finite number.", self.entry.member.name)));
@@ -194,6 +199,13 @@ impl Described {
         // Each call counts, so a loop of calls meets the limits on work and time.
         bridge.state.work(1)?;
         match self.behavior.act {
+            Act::Native(act) if (0..args.len()).any(|index| matches!(self.argument(index), Some((Type::Integer(_), _)))) => {
+                let whole = |(index, value): (usize, &Value)| match self.argument(index) {
+                    Some((ty @ Type::Integer(_), _)) => ty.integer(value.to_number()).map(Value::Number).ok_or_else(|| format!("{name} requires a number in range.")),
+                    _ => Ok(value.clone()),
+                };
+                act(bridge, object, &args.iter().enumerate().map(whole).collect::<Result<Vec<_>, _>>()?)
+            }
             Act::Native(act) => act(bridge, object, args),
             Act::Scripted(_) => Err(format!("{name} is not a native operation.")),
         }

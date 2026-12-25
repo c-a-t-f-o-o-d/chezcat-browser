@@ -1,6 +1,9 @@
 //! Element operations that create script objects or run other operations.
 use super::{Fault, Host, PropertyKey, Runtime, Value};
 
+#[path = "svg_text_operations.rs"]
+mod svg_text;
+
 /// An operation of a described interface that the engine runs.
 #[derive(Clone, Copy)]
 pub(crate) struct ScriptedOperation(fn(&mut Runtime, u32, &[Value], &mut dyn Host) -> Result<Value, Fault>);

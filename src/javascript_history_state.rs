@@ -1054,7 +1054,7 @@ impl Runtime {
             self.charge_history_graph_scratch(bytes)?;
             self.work(bytes)?;
             let (coordinates, mutable) = rect.snapshot();
-            StateNodeKind::DomRect { coordinates: Box::new(coordinates), mutable }
+            StateNodeKind::DomRect { coordinates: Box::new(coordinates), mutable, shape: rect.shape() }
         } else if self.object(id)?.error_data {
             self.history_error_kind(encoder, id, host)?
         } else if self.object(id)?.binary.is_some() {
@@ -1489,7 +1489,7 @@ impl Runtime {
                     Value::Object(self.new_data_view(backing, *offset, *length)?)
                 }
                 StateNodeKind::DomException(data) => self.restore_dom_exception(&data.name, &data.message)?,
-                StateNodeKind::DomRect { coordinates, mutable } => self.new_rect_value(**coordinates, *mutable)?,
+                StateNodeKind::DomRect { coordinates, mutable, shape } => self.new_shape_value(**coordinates, *mutable, *shape)?,
                 StateNodeKind::ImageData { view, width, height } => {
                     let data = *objects.get(*view).ok_or_else(|| Fault::new("Missing History ImageData view."))?;
                     self.image_data_record(*width, *height, data)?

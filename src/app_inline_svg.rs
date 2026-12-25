@@ -277,6 +277,12 @@ fn source<'a>(doc: &'a Document, root: usize, computed:&css::ComputedProperties,
     Ok(DrawnSource { given, text: writer.out, geometry: writer.geometry, elements: writer.elements, links: writer.links, moves: writer.moves })
 }
 
+/// The content of one drawing as the painter would read it, for scripts that
+/// measure it. It asks for no files.
+pub(crate) fn drawn_source(doc: &Document, root: usize, computed: &css::ComputedProperties, interrupt: Option<&crate::javascript::ExecutionInterrupt>) -> Result<DrawnSource, String> {
+    source(doc, root, computed, &mut Targets(None), &mut Files::default(), interrupt)
+}
+
 #[cfg(test)]
 pub(super) fn drawn_values(doc: &Document, computed: &css::ComputedProperties, root: usize) -> Vec<crate::image::SvgStyle> {
     source(doc, root, computed, &mut Targets(None), &mut Files::default(), None).unwrap().geometry
