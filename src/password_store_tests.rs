@@ -537,3 +537,52 @@ fn symbolic_links_are_rejected_and_ciphertext_files_have_private_permissions() {
     assert!(read_snapshot(&fixture.path()).is_err());
     assert!(store.ensure_current().is_err());
 }
+
+#[test]
+fn second_process_holds_a_password_save() {
+    let Some(profile) = crate::profile::abandoned_save_files::tests::held_target() else { return };
+    let mut store = Store {
+        path: Some(vault_path(&profile).unwrap()), original: None,
+        #[cfg(windows)]
+        selected_parent: Some(fs::canonicalize(profile.parent().unwrap()).unwrap()),
+        wrapped_key: TEST_WRAPPED.to_vec(), key: Some(SecretKey(TEST_KEY)),
+        next_id: 1, entries: Vec::new(),
+    };
+    let _ = store.commit_with_lock(2, vec![entry(1, "https://example.com", "Ada", "secret")], || {}, |path| {
+        let _lock = WriterLock::acquire(path)?;
+        crate::profile::abandoned_save_files::tests::hold()
+    });
+}
+
+#[cfg(windows)]
+#[test]
+fn a_password_save_cut_short_by_an_abnormal_exit_is_recovered() {
+    use crate::profile::abandoned_save_files::tests::{names_with, Holder};
+    let fixture = Fixture::new();
+    let lock = sibling(&fixture.path(), ".lock");
+    let saved = || vec![entry(1, "https://example.com", "Ada", "secret")];
+
+    let holder = Holder::start("password_store::tests::second_process_holds_a_password_save", &fixture.profile);
+    assert!(lock.exists());
+    // A running browser keeps its lock.
+    let mut store = fixture.new_store();
+    assert!(store.commit_with(2, saved(), || ()).unwrap_err().contains("Cannot lock the password vault"));
+    assert!(lock.exists());
+    assert!(!fixture.path().exists());
+
+    holder.end_abnormally();
+    // Windows removes this lock with its process. After a power loss the lock
+    // and a staged vault stay behind, and nothing holds them.
+    assert!(!lock.exists());
+    fs::write(&lock, b"").unwrap();
+    fs::write(sibling(&fixture.path(), ".tmp-812-0"), b"half a vault").unwrap();
+
+    // The next start and the next save need no help from the user.
+    assert!(Store::open(&fixture.profile).unwrap().entries.is_empty());
+    assert!(names_with(&fixture.root, ".tmp-").is_empty());
+    assert!(lock.exists());
+    store.commit_with(2, saved(), || ()).unwrap();
+    assert!(!lock.exists());
+    assert_eq!(fixture.reload().entries.len(), 1);
+    assert_eq!(fs::read_dir(&fixture.root).unwrap().count(), 1);
+}

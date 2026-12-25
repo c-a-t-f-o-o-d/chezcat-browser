@@ -13,6 +13,8 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[path = "abandoned_save_files.rs"]
+pub(crate) mod abandoned_save_files;
 #[path = "profile_bookmarks.rs"]
 mod bookmark_tree;
 pub use bookmark_tree::BookmarkItem;
@@ -213,8 +215,10 @@ impl Store {
 
     /// Open an explicit file without creating it or its parent directories.
     /// Relative paths become absolute once, independent of future navigation.
+    /// Staged files that an earlier process left beside it are removed.
     pub fn open(path: PathBuf) -> Result<Self, String> {
         let path = absolute_path(path)?;
+        abandoned_save_files::remove_sibling_stages(&path);
         let original = read_snapshot(&path)?;
         let data = match &original {
             Some(bytes) => decode(bytes)?,
@@ -957,9 +961,9 @@ impl WriterLock {
     fn acquire(profile: &Path) -> Result<Self, String> {
         let path = sibling(profile, ".lock");
         #[cfg(windows)]
-        let file = create_owned_sidecar_file(&path);
+        let file = abandoned_save_files::create_lock(&path, create_owned_sidecar_file);
         #[cfg(not(windows))]
-        let file = create_private_file(&path);
+        let file = abandoned_save_files::create_lock(&path, create_private_file);
         let file = file.map_err(|error| {
             if error.kind() == std::io::ErrorKind::AlreadyExists {
                 format!("The profile is busy. Close other browser windows and retry. If no browser is running, remove the leftover lock file {}.", path.display())
@@ -1618,5 +1622,49 @@ mod tests {
             assert!(Store::open(link).unwrap_err().contains("symbolic link"));
             assert_eq!(fs::read(&target).unwrap(), encode(&sample()).unwrap());
         }
+    }
+
+    #[test]
+    fn second_process_holds_a_profile_save() {
+        let Some(file) = abandoned_save_files::tests::held_target() else { return };
+        let mut store = Store::open(file).unwrap();
+        let mut next = store.data().clone();
+        next.settings.images = !next.settings.images;
+        let _ = store.save_after_stage(next, || {}, || abandoned_save_files::tests::hold());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_profile_save_cut_short_by_an_abnormal_exit_is_recovered() {
+        use abandoned_save_files::tests::{names_with, Holder};
+        let fixture = Fixture::new();
+        let file = fixture.file();
+        Store::open(file.clone()).unwrap().save(sample()).unwrap();
+        let committed = fs::read(&file).unwrap();
+        let lock = sibling(&file, ".lock");
+        let mut next = sample();
+        next.settings.default_zoom = 150;
+
+        let holder = Holder::start("profile::tests::second_process_holds_a_profile_save", &file);
+        assert!(lock.exists());
+        assert_eq!(names_with(&fixture.0, ".tmp-").len(), 1);
+        // A running browser keeps its lock and its staged file.
+        let mut other = Store::open(file.clone()).unwrap();
+        assert!(other.save(next.clone()).unwrap_err().contains("busy"));
+        assert!(lock.exists());
+        assert_eq!(names_with(&fixture.0, ".tmp-").len(), 1);
+
+        holder.end_abnormally();
+        assert!(lock.exists(), "the ended process left its lock");
+        assert_eq!(names_with(&fixture.0, ".tmp-").len(), 1, "the ended process left its staged file");
+        assert_eq!(fs::read(&file).unwrap(), committed);
+
+        // The next start and the next save need no help from the user.
+        let mut restarted = Store::open(file.clone()).unwrap();
+        assert_eq!(restarted.data(), &sample());
+        assert!(names_with(&fixture.0, ".tmp-").is_empty());
+        restarted.save(next.clone()).unwrap();
+        assert_eq!(Store::open(file.clone()).unwrap().data(), &next);
+        assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 1);
     }
 }
