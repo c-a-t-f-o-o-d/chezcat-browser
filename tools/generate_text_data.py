@@ -85,6 +85,29 @@ def split_vowels(text, categories):
     return sorted(found)
 
 
+def canonical_parts(text):
+    """Characters that are canonically one or two others. One has a zero."""
+    found = []
+    for fields in records(text):
+        parts = fields[5].split()
+        if parts and not parts[0].startswith('<'):
+            assert len(parts) in (1, 2), fields[0]
+            found.append((int(fields[0], 16), int(parts[0], 16), int(parts[1], 16) if len(parts) == 2 else 0))
+    return sorted(found)
+
+
+def combining_classes(text):
+    """Runs of marks with one canonical combining class other than zero."""
+    runs = []
+    for fields in records(text):
+        point, value = int(fields[0], 16), int(fields[3])
+        if value and runs and runs[-1][1] + 1 == point and runs[-1][2] == value:
+            runs[-1] = (runs[-1][0], point, value)
+        elif value:
+            runs.append((point, point, value))
+    return runs
+
+
 def rows(name, note, kind, items):
     lines = [f'/// {note}', f'pub(crate) const {name}: &[{kind}] = &[']
     row = '   '
@@ -138,6 +161,10 @@ def generate(source, manifest):
                       [f'({first:#x}, {last:#x}, {value})' for first, last, value in runs])
     lines += rows('SPLIT_VOWELS', 'Vowel signs that stand for two others.', '(u32, u32, u32)',
                   [f'({point:#x}, {first:#x}, {second:#x})' for point, first, second in split_vowels(inputs['UnicodeData.txt'], inputs['IndicSyllabicCategory.txt'])])
+    lines += rows('CANONICAL_PARTS', 'Characters that stand for one or two others, or for one and zero.', '(u32, u32, u32)',
+                  [f'({point:#x}, {first:#x}, {second:#x})' for point, first, second in canonical_parts(inputs['UnicodeData.txt'])])
+    lines += rows('COMBINING_CLASSES', 'Marks with their canonical combining class.', '(u32, u32, u8)',
+                  [f'({first:#x}, {last:#x}, {value})' for first, last, value in combining_classes(inputs['UnicodeData.txt'])])
     return '\n'.join(lines[:-1]) + '\n'
 
 

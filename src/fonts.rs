@@ -872,6 +872,13 @@ impl Book {
         self.first_of(families.iter().map(String::as_str).chain(["math", "serif", "sans-serif", "monospace"]), wanted, character)
     }
 
+    /// The first font of the list that is fit for a text. Its faces are looked
+    /// up by these characters.
+    pub(crate) fn find_for(&self, families: &[String], wanted: &Wanted, characters: &[char], fit: &dyn Fn(&Face) -> bool) -> Option<Arc<Face>> {
+        families.iter().map(String::as_str).chain(["serif", "sans-serif", "monospace", "math"])
+            .find_map(|family| characters.iter().find_map(|&character| self.first_of(std::iter::once(family), wanted, Some(character)).filter(|face| fit(face))))
+    }
+
     fn first_of<'n>(&self, families: impl Iterator<Item = &'n str>, wanted: &Wanted, character: Option<char>) -> Option<Arc<Face>> {
         for family in families {
             if let Some(face) = self.best(family, wanted, character, false) {
