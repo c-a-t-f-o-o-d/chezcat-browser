@@ -61,6 +61,9 @@ mod text_path;
 #[path = "image_svg_text_measure.rs"]
 mod text_measure;
 pub(crate) use text_measure::{placed_text, PlacedText};
+#[path = "image_svg_measure.rs"]
+mod measure;
+pub(crate) use measure::{element_box, element_shape, own_shape, placed_elements, BoxParts, PlacedElement, ShapeOutline, SHAPE_ATTRIBUTES};
 #[path="image_svg_geometry.rs"]
 mod geometry;
 #[path = "image_svg_blend.rs"]
@@ -1959,6 +1962,8 @@ struct Renderer<'a> {
     frame: animation::Frame,
     /// The content of foreign elements, and the element of each node.
     insets: Option<(std::borrow::Cow<'a, Insets>, Vec<usize>)>,
+    /// What object boxes contain while a script asks for more than the fill.
+    boxes: Option<measure::Boxes>,
 }
 
 impl Renderer<'_> {
@@ -2110,7 +2115,7 @@ impl Renderer<'_> {
         visited.push(index);
         let result = self.bounds_body(index, &style, matrix, device, visited, size)?;
         visited.pop();
-        Ok(result)
+        self.clipped_bounds(index, &style, matrix, device, size, result)
     }
 
     fn bounds_children(
@@ -2185,6 +2190,9 @@ impl Renderer<'_> {
                     self.viewport,
                     &mut self.work,
                 )?;
+                if self.boxes.is_some() {
+                    return self.painted_bounds(index, style, path, matrix, device);
+                }
                 for contour in &mut path {
                     self.work.tick(contour.points.len())?;
                     for point in &mut contour.points {
@@ -3166,6 +3174,7 @@ fn prepare<'a>(
         cached: target.playhead.map_or(0, |playhead| playhead.held()),
         playhead: target.playhead,
         fonts,
+        boxes: None,
         depth: target.depth,
         spare: Vec::new(),
         motions: HashMap::new(),
