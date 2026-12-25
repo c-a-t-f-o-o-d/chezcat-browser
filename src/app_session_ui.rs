@@ -329,7 +329,18 @@ impl SessionUi {
             };result.suppress_text=true;return Ok(result);
         }
         let tab=session.active(id)?.ok_or("This window has no active tab.")?;
-        let(request,suppress_text)=session.with_tab(tab,|app|{let(action,suppress)=app.key_event(input);(Self::route(id,tab,app,action),suppress)})?;
+        let mouse=AnchorMouseInput{ctrl:input.ctrl,shift:input.shift,..Default::default()};
+        let(request,suppress_text,link)=session.with_tab(tab,|app|{
+            let previous=app.native_anchor_ticket();
+            let(action,suppress)=app.key_event(input);
+            (Self::route(id,tab,app,action),suppress,app.native_anchor_ticket().filter(|next|Some(*next)!=previous))
+        })?;
+        if let Some(ticket)=link {
+            // Enter opens the focused link like a click does.
+            let token=self.geometry(session,id)?.token;
+            let focus=session.profile.snapshot()?.data().settings.new_tab_focus;
+            self.queue_anchor_admission(token,tab,ticket,Self::link_disposition(mouse,focus))?;
+        }
         Ok(Outcome{request,suppress_text,repaint:true,..Outcome::default()})
     }
     pub fn utf16_input(&mut self,session:&mut Session,id:WindowId,unit:u16)->Result<(),String>{self.invalidate_link_context(id);session.with_active(id,|app|app.utf16_input(unit))?;Ok(())}

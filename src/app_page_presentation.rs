@@ -204,6 +204,7 @@ impl<'a> RasterInputs<'a> {
         backgrounds: &Images,
         matches: &[Selection],
         match_index: usize,
+        focus_ring: Option<usize>,
         interrupt: Option<&ExecutionInterrupt>,
         area: Option<ClipRect>,
     ) -> Option<DocumentPaint> {
@@ -271,6 +272,14 @@ impl<'a> RasterInputs<'a> {
             );
             canvas.set_clip(None);
         } else {
+            if let Some(node) = focus_ring.filter(|_| self.view == View::Page) {
+                let window = ClipRect::new(0, self.top, self.width, self.bottom - self.top);
+                canvas.set_clip(Some(area.map_or(window, |area| window.intersect(area))));
+                for part in page.focus_outline(document, node) {
+                    paint_focus_outline(canvas, part.translate_y(self.top - scroll));
+                }
+                canvas.set_clip(area);
+            }
             paint_scrollbar(canvas, self.width, self.top, self.bottom, page.height, scroll);
             PopupSurface {
                 document,
@@ -287,6 +296,14 @@ impl<'a> RasterInputs<'a> {
             .draw(canvas);
         }
         Some(paint)
+    }
+}
+
+/// Two pixels in the color that focused controls have, just outside.
+fn paint_focus_outline(canvas: &mut Canvas, part: ClipRect) {
+    let (x, y, width, height) = (part.left - 2, part.top - 2, part.right - part.left + 4, part.bottom - part.top + 4);
+    for (x, y, width, height) in [(x, y, width, 2), (x, y + height - 2, width, 2), (x, y + 2, 2, height - 4), (x + width - 2, y + 2, 2, height - 4)] {
+        canvas.fill_rect(x, y, width, height, 0x178b78);
     }
 }
 
@@ -875,6 +892,7 @@ impl App {
                 self.match_index,
                 None,
                 None,
+                None,
             )
             .expect("uninterrupted document paint")
     }
@@ -1144,6 +1162,8 @@ impl ViewportRequest {
                 )
             })
             .unwrap_or_default();
+        let focus_ring = document.native_focus.get()
+            .filter(|node| page.keyboard_focus && alternate.is_none() && !page.forms.controls.contains_key(node));
         let paint = raster
             .paint(
                 document,
@@ -1156,6 +1176,7 @@ impl ViewportRequest {
                 &eligible_backgrounds,
                 &find_matches,
                 find_index,
+                focus_ring,
                 Some(interrupt),
                 None,
             )
@@ -1168,7 +1189,7 @@ impl ViewportRequest {
             page.motion.stage = (!paint.refused && alternate.is_none()).then(|| super::page_motion::Stage {
                 revision: self.revision, raster: raster.clone(), viewport: viewport.clone(), scroll, links,
                 images: pictures,
-                backgrounds: eligible_backgrounds, matches: find_matches.clone(), match_index: find_index,
+                backgrounds: eligible_backgrounds, matches: find_matches.clone(), match_index: find_index, focus_ring,
             });
         }
         let inspected = self.inspected_node.and_then(|node| {
@@ -1395,7 +1416,7 @@ mod tests {
             let raster = RasterInputs::from_app(&app);
             let paint = |area| {
                 let paint = raster.paint(&app.document, &app.forms, None, &app.page, app.scroll, &app.link_paint,
-                    &app.images, &app.backgrounds, &app.matches, app.match_index, None, area).unwrap();
+                    &app.images, &app.backgrounds, &app.matches, app.match_index, None, None, area).unwrap();
                 assert!(!paint.refused);
                 paint.canvas
             };

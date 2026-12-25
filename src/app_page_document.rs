@@ -19,6 +19,8 @@ pub(crate) struct PageDocument {
     pub(super) svg: super::inline_svg::WorkerSvg,
     pub(super) script_report: Option<std::sync::Arc<str>>,
     pub(super) motion: super::page_motion::PageMotion,
+    /// The keyboard moved the focus last, so its place is shown.
+    pub(super) keyboard_focus: bool,
 }
 
 impl PageDocument {
@@ -28,7 +30,7 @@ impl PageDocument {
     }
 
     pub(super) fn with_forms(document: Document, forms: Forms) -> Self {
-        Self { document, forms, scripting: None, stylesheet_cache: None, viewport_cascade: None, svg: Default::default(), script_report: None, motion: Default::default() }
+        Self { document, forms, scripting: None, stylesheet_cache: None, viewport_cascade: None, svg: Default::default(), script_report: None, motion: Default::default(), keyboard_focus: false }
     }
 
     pub(crate) fn turn(&mut self) -> PageTurn<'_> {

@@ -29,6 +29,7 @@ mod downloads;
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 mod editor;
 mod embedded_video;
+mod focusable;
 mod font;
 mod fonts;
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]

@@ -39,6 +39,8 @@ use box_tree::{BoxKind, BoxRecord, BoxTree};
 mod table;
 #[path = "layout_flex.rs"]
 mod flex;
+#[path = "layout_focus.rs"]
+mod focus;
 #[path = "layout_box_drawing.rs"]
 mod box_drawing;
 #[cfg(test)]
@@ -643,6 +645,8 @@ pub struct ViewportLayout {
     /// Laid out formulas by their math element.
     pub(crate) formulas: HashMap<usize, std::sync::Arc<crate::mathml::Picture>>,
     pub(crate) rendered_summaries: Vec<usize>,
+    /// Visible elements with a tab index, form controls included.
+    pub(crate) focus_areas: Vec<usize>,
     targets: Vec<String>,
     target_nodes: Vec<usize>,
     hits: Vec<HitRegion>,
@@ -1845,6 +1849,7 @@ fn format_from(
         button_icons: HashMap::new(),
         formulas: HashMap::new(),
         rendered_summaries: Vec::new(),
+        focus_areas: Vec::new(),
         targets: Vec::new(),
         target_nodes: Vec::new(),
         hits: Vec::new(),
@@ -2197,6 +2202,7 @@ fn format_from(
         engine.layout.scroll_parents = std::mem::take(&mut engine.parents);
     }
     engine.layout.geometry = std::sync::Arc::new(engine.geometry);
+    engine.layout.collect_focus_areas(doc, &engine.styles);
     Ok(Layout { viewport: engine.layout, stylesheet_cache })
 }
 

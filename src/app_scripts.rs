@@ -716,10 +716,12 @@ impl App {
         let mut changed = focus.is_some() || blur.is_some() || validation_report.is_some() || navigation.is_some() || !requests.is_empty() || native.is_some();
         if more_history { self.collect_native_page_effects(); }
         if recollect_document_work && self.native_page_active() { self.collect_native_page_effects(); }
-        if let Some(node) = focus {
-            self.focus_control(node);
+        if self.native_page_active() {
+            if focus.is_some() || blur.is_some() { self.native_script_focus(focus, blur); }
+        } else {
+            if let Some(node) = focus { self.focus_control(node); }
+            if let Some(node) = blur { self.apply_script_blur(node); }
         }
-        if let Some(node) = blur { self.apply_script_blur(node); }
         if let Some(report)=validation_report{self.apply_validation_report(report);}
         if let Some(request) = navigation {
             if self.admit_script_navigation() {
