@@ -59,7 +59,7 @@ mod words;
 mod inline;
 #[path = "layout_bidi.rs"]
 mod bidi_order;
-use bidi_order::{Levels, Order};
+use bidi_order::{Levels, Order, Places};
 #[path = "layout_replaced.rs"]
 mod replaced;
 #[path = "layout_intrinsic.rs"]
@@ -1570,6 +1570,8 @@ struct Engine<'a> {
     levels: Levels,
     /// The level of the text that is being placed, and of its paragraph.
     text_level: Option<[u8; 2]>,
+    /// How the letters that are not placed yet join, if some do.
+    text_places: Places,
     decorations: Vec<Decoration>,
     lists: Vec<i32>,
     line_number: usize,
@@ -2030,6 +2032,7 @@ fn format_from(
     let mut engine = Engine {
         levels,
         text_level: None,
+        text_places: Places::new(),
         interrupt,
         fonts,
         doc,

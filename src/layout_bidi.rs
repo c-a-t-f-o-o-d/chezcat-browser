@@ -5,6 +5,8 @@
 use super::*;
 use crate::bidi::{self, control};
 use crate::css::DirectionScope;
+use crate::text_joining::{self, Place};
+use std::collections::VecDeque;
 use std::rc::Rc;
 
 /// The place of a box in the order of its line.
@@ -23,8 +25,18 @@ pub(super) struct Order {
     pub(super) place: Option<usize>,
 }
 
+/// The level of a character, that of its paragraph, and how it joins to its
+/// neighbors. Tabs and the ends of lines have no place.
+pub(super) type Level = ([u8; 2], Option<Place>);
+
 /// Levels of the characters, or of the box, that a node has in its paragraph.
-type Known = Rc<[[u8; 2]]>;
+type Known = Rc<[Level]>;
+
+/// How the characters of a text join.
+pub(super) type Places = VecDeque<Option<Place>>;
+
+/// Whether letters outside of a part join to it, before it and after it.
+pub(super) fn joined<'a>(places: impl DoubleEndedIterator<Item = &'a Option<Place>> + Clone) -> [bool; 2] { text_joining::joined(places.map(|place| place.unwrap_or(Place::None))) }
 
 #[derive(Default)]
 pub(super) struct Levels {
@@ -36,7 +48,7 @@ pub(super) struct Levels {
 impl Levels {
     pub(super) fn new<S: std::borrow::Borrow<Style>>(doc: &Document, styles: &[S]) -> Self {
         let text = |node: &crate::html::Node| match &node.kind {
-            NodeKind::Text(text) | NodeKind::Cdata(text) => !text.is_ascii() && text.chars().any(|character| bidi::needed(&[character])),
+            NodeKind::Text(text) | NodeKind::Cdata(text) => !text.is_ascii() && text.chars().any(|character| bidi::needed(&[character]) || text_joining::joins_to_the_right(character)),
             _ => false,
         };
         let needed = styles.iter().any(|style| {
@@ -48,12 +60,24 @@ impl Levels {
 }
 
 /// The text of one paragraph, and which node each character comes from.
-struct Paragraph { text: Vec<char>, from: Vec<Option<(usize, usize)>>, base: Option<bool> }
+/// Letters do not join over the cuts, which are places in the text.
+struct Paragraph { text: Vec<char>, from: Vec<Option<(usize, usize)>>, base: Option<bool>, cuts: Vec<usize> }
 
 impl Paragraph {
     fn control(&mut self, character: char) {
         self.text.push(character);
         self.from.push(None);
+    }
+
+    /// How each character joins to the others.
+    fn places(&self) -> Vec<Place> {
+        if !self.text.iter().any(|&character| character >= '\u{600}') { return vec![Place::None; self.text.len()]; }
+        if self.cuts.is_empty() { return text_joining::places(&self.text); }
+        let mut text = self.text.clone();
+        for &cut in self.cuts.iter().rev() { text.insert(cut, '\u{200c}'); }
+        let mut places = text_joining::places(&text);
+        for &cut in &self.cuts { places.remove(cut); }
+        places
     }
 }
 
@@ -103,19 +127,20 @@ impl<'a> Engine<'a> {
     fn find_levels(&mut self, container: usize) {
         let style = self.styles[container].clone();
         let base = (style.direction_scope != DirectionScope::Plaintext).then_some(style.spacing_rtl);
-        let mut paragraph = Paragraph { text: Vec::new(), from: Vec::new(), base };
+        let mut paragraph = Paragraph { text: Vec::new(), from: Vec::new(), base, cuts: Vec::new() };
         // The controls that are open, for the next paragraph.
         let mut open: Vec<&'static [char]> = Vec::new();
         if matches!(style.direction_scope, DirectionScope::Override | DirectionScope::IsolateOverride) {
             open.push(if style.spacing_rtl { &[control::RLO] } else { &[control::LRO] });
         }
         for controls in &open { controls.iter().for_each(|&character| paragraph.control(character)); }
-        let mut found: HashMap<usize, Vec<[u8; 2]>> = HashMap::new();
-        enum Step { Enter(usize), Leave(&'static [char]) }
+        let mut found: HashMap<usize, Vec<Level>> = HashMap::new();
+        enum Step { Enter(usize), Leave(&'static [char], bool) }
         let mut steps: Vec<Step> = self.layout_children(container).iter().rev().map(|&child| Step::Enter(child)).collect();
         while let Some(step) = steps.pop() {
             let node = match step {
-                Step::Leave(controls) => {
+                Step::Leave(controls, cut) => {
+                    if cut { paragraph.cuts.push(paragraph.text.len()); }
                     controls.iter().for_each(|&character| paragraph.control(character));
                     if !controls.is_empty() { open.pop(); }
                     continue;
@@ -144,9 +169,12 @@ impl<'a> Engine<'a> {
                         paragraph.from.push(Some((node, 0)));
                     } else {
                         let [begin, end] = controls(&style);
+                        let sides = if style.spacing_rtl { [1, 3] } else { [3, 1] };
+                        let [first, last] = sides.map(|side| self.has_edge(&style, side));
+                        if first { paragraph.cuts.push(paragraph.text.len()); }
                         begin.iter().for_each(|&character| paragraph.control(character));
                         if !begin.is_empty() { open.push(begin); }
-                        steps.push(Step::Leave(end));
+                        steps.push(Step::Leave(end, last));
                         steps.extend(self.layout_children(node).iter().rev().map(|&child| Step::Enter(child)));
                     }
                 }
@@ -156,21 +184,30 @@ impl<'a> Engine<'a> {
         finish(&mut paragraph, &open, &mut found);
         self.levels.nodes.extend(found.into_iter().map(|(node, levels)| (node, Some(levels.into()))));
 
-        fn finish(paragraph: &mut Paragraph, open: &[&'static [char]], found: &mut HashMap<usize, Vec<[u8; 2]>>) {
+        fn finish(paragraph: &mut Paragraph, open: &[&'static [char]], found: &mut HashMap<usize, Vec<Level>>) {
             if paragraph.from.iter().any(Option::is_some) {
                 let base = paragraph.base.unwrap_or_else(|| bidi::begins_right_to_left(&paragraph.text));
                 let levels = bidi::levels(&paragraph.text, Some(base));
-                for (&level, from) in levels.iter().zip(&paragraph.from) {
+                for (at_all, ((&level, from), place)) in levels.iter().zip(&paragraph.from).zip(paragraph.places()).enumerate() {
                     let Some((node, at)) = *from else { continue };
                     let known = found.entry(node).or_default();
                     debug_assert_eq!(known.len(), at);
-                    known.push([level, u8::from(base)]);
+                    known.push(([level, u8::from(base)], Some(place).filter(|_| !matches!(paragraph.text[at_all], '\n' | '\r' | '\t'))));
                 }
             }
             paragraph.text.clear();
+            paragraph.cuts.clear();
             paragraph.from.clear();
             for controls in open { controls.iter().for_each(|&character| paragraph.control(character)); }
         }
+    }
+
+    /// Whether an inline element has a margin, border or padding on a side.
+    /// Letters do not join over it.
+    /// https://www.w3.org/TR/css-text-3/#boundary-shaping
+    fn has_edge(&self, style: &Style, side: usize) -> bool {
+        const WIDTH: i32 = 10_000;
+        self.edges(style.margin, WIDTH, style, true)[side] != 0 || self.edges(style.padding, WIDTH, style, false)[side] != 0 || self.border(style, WIDTH)[side] != 0
     }
 
     fn replaced(&self, node: usize, tag: &str) -> bool {
@@ -184,7 +221,7 @@ impl<'a> Engine<'a> {
         let lead = std::mem::take(&mut self.flow.lead);
         let room = [lead[0] + lead[1] + margin[0], margin[1]];
         let margin = [lead[0] + margin[0], lead[1] + margin[1]];
-        let [level, base] = self.known_levels(node).and_then(|levels| levels.first().copied()).unwrap_or_else(|| {
+        let [level, base] = self.known_levels(node).and_then(|levels| levels.first().map(|level| level.0)).unwrap_or_else(|| {
             [u8::from(self.levels.needed && self.styles[self.line_container(node)].spacing_rtl); 2]
         });
         Order { level, base, gap, room, margin, place: None }
@@ -198,10 +235,10 @@ impl<'a> Engine<'a> {
     pub(super) fn places_right_to_left(&self) -> bool { self.text_level.is_some_and(|[level, _]| level % 2 == 1) }
 
     /// The width of a word whose parts are placed one by one.
-    pub(super) fn leveled_width(&self, word: &str, levels: &[[u8; 2]], style: &Style) -> i32 {
-        level_parts(word, levels).iter().fold(0i32, |width, (part, level)| {
+    pub(super) fn leveled_width(&self, word: &str, levels: &[Level], style: &Style) -> i32 {
+        level_parts(word, levels).iter().fold(0i32, |width, (part, level, places)| {
             let spacing = self.preserved_word_spacing(part, style);
-            width.saturating_add(self.shape_from(part, style, spacing, level[0] % 2 == 1).map_or_else(|| self.text_width(part, style), |shape| shape.width()))
+            width.saturating_add(self.shape_from(part, style, spacing, level[0] % 2 == 1, joined(places.iter())).map_or_else(|| self.text_width(part, style), |shape| shape.width()))
         })
     }
 
@@ -221,23 +258,51 @@ impl<'a> Engine<'a> {
         order.margin[side] = order.margin[side].saturating_add(width);
     }
 
-    /// The levels of the text that the walk has reached, if they matter.
-    pub(super) fn begin_text(&mut self) -> Option<Known> {
+    /// The levels of the text that the walk has reached, if they matter for
+    /// its order or its letters join.
+    pub(super) fn begin_text(&mut self, text: &str) -> Option<Known> {
         if !self.levels.needed { return None; }
         let known = self.known_levels(self.current_node);
-        self.text_level = known.as_ref().and_then(|levels| levels.first().copied());
-        known.filter(|levels| levels.iter().any(|level| *level != levels[0]))
+        self.text_level = known.as_ref().and_then(|levels| levels.first().map(|level| level.0));
+        known.filter(|levels| levels.iter().any(|level| level.0 != levels[0].0 || joins(level)) && levels.len() == text.chars().count())
+    }
+
+    pub(super) fn end_text(&mut self) {
+        self.text_level = None;
+        self.text_places.clear();
+    }
+
+    /// How many ends of lines and tabs are in front of the text to be placed.
+    fn skipped(&self) -> usize { self.text_places.iter().take_while(|place| place.is_none()).count() }
+
+    /// Whether letters before and after the next text to be placed join to it.
+    pub(super) fn text_joined(&self, text: &str) -> [bool; 2] {
+        if self.text_places.is_empty() || text.is_empty() { return [false; 2]; }
+        joined(self.text_places.iter().skip(self.skipped()).take(text.chars().count()))
+    }
+
+    /// Go on to the letters after so many that have their place now.
+    pub(super) fn pass_text(&mut self, count: usize) {
+        if self.text_places.is_empty() || count == 0 { return; }
+        let end = (self.skipped() + count).min(self.text_places.len());
+        self.text_places.drain(..end);
+    }
+
+    fn take_places(&mut self, levels: &[Level]) {
+        self.text_places.clear();
+        if levels.iter().any(joins) { self.text_places.extend(levels.iter().map(|level| level.1)); }
     }
 
     /// Place a word whose parts can have different directions. A line can end
     /// before the word, but not between the parts.
-    pub(super) fn ordered_word(&mut self, word: &str, levels: &[[u8; 2]], style: &Style, link: Option<usize>, at_node_end: bool) {
+    pub(super) fn ordered_word(&mut self, word: &str, levels: &[Level], style: &Style, link: Option<usize>, at_node_end: bool) {
         let parts = level_parts(word, levels);
         let first = parts.first().map_or(0, |part| part.0.chars().count());
         let ahead = if parts.len() > 1 { self.leveled_width(&word.chars().skip(first).collect::<String>(), &levels[first..], style) } else { 0 };
         let count = parts.len();
-        for (index, (part, level)) in parts.into_iter().enumerate() {
+        for (index, (part, level, places)) in parts.into_iter().enumerate() {
             if self.finished() { break; }
+            self.text_places = places;
             self.text_level = Some(level);
             self.flow.ahead = if index == 0 { ahead } else { 0 };
             self.flow.glued = index > 0;
@@ -248,12 +313,14 @@ impl<'a> Engine<'a> {
 
     /// Preserved text, one direction after the other. Spaces are parts of
     /// their own, because they change their level at the end of a line.
-    pub(super) fn ordered_pre_text(&mut self, text: &str, levels: &[[u8; 2]], style: &Style, link: Option<usize>) -> bool {
+    pub(super) fn ordered_pre_text(&mut self, text: &str, levels: &[Level], style: &Style, link: Option<usize>) -> bool {
         let mut unforced = true;
         let mut part = String::new();
         let mut before: Option<([u8; 2], bool)> = None;
-        for (character, &level) in text.chars().zip(levels) {
-            let kind = (level, level[0] != level[1] && character.is_whitespace());
+        self.take_places(levels);
+        let ordered = levels.iter().any(|level| level.0 != levels[0].0);
+        for (character, &(level, _)) in text.chars().zip(levels) {
+            let kind = (level, ordered && level[0] != level[1] && character.is_whitespace());
             if before.is_some_and(|before| before != kind) {
                 unforced &= self.pre_text(&std::mem::take(&mut part), style, link);
                 if self.finished() { return false; }
@@ -270,13 +337,13 @@ impl<'a> Engine<'a> {
     pub(super) fn marker_runs(&mut self, text: String, sides: [i32; 2], y: i32, style: &Style) -> std::ops::Range<usize> {
         let first = self.leaves.runs.len();
         let gap = (8.0 * self.zoom) as i32;
-        let outer = self.text_level.take();
+        let outer = (self.text_level.take(), std::mem::take(&mut self.text_places));
         if style.spacing_rtl {
             let characters: Vec<char> = text.chars().collect();
             let levels = bidi::levels(&characters, Some(true));
-            let parts = level_parts(&text, &levels.iter().map(|&level| [level, 1]).collect::<Vec<_>>());
+            let parts = level_parts(&text, &levels.iter().map(|&level| ([level, 1], Some(Place::None))).collect::<Vec<_>>());
             let mut runs = Vec::with_capacity(parts.len());
-            for (part, level) in parts {
+            for (part, level, _) in parts {
                 self.text_level = Some(level);
                 runs.extend(self.add_run(part, 0, y, style, None).map(|run| (run, level[0])));
             }
@@ -290,7 +357,7 @@ impl<'a> Engine<'a> {
             let width = self.text_width(&text, style);
             self.add_run(text, sides[0] - width - gap, y, style, None);
         }
-        self.text_level = outer;
+        (self.text_level, self.text_places) = outer;
         first..self.leaves.runs.len()
     }
 
@@ -348,16 +415,22 @@ impl<'a> Engine<'a> {
 }
 
 /// The parts of a word that have one level each.
-fn level_parts(word: &str, levels: &[[u8; 2]]) -> Vec<(String, [u8; 2])> {
-    let mut parts: Vec<(String, [u8; 2])> = Vec::new();
-    for (character, &level) in word.chars().zip(levels) {
+fn level_parts(word: &str, levels: &[Level]) -> Vec<(String, [u8; 2], Places)> {
+    let mut parts: Vec<(String, [u8; 2], Places)> = Vec::new();
+    for (character, &(level, place)) in word.chars().zip(levels) {
         match parts.last_mut() {
-            Some((part, known)) if *known == level => part.push(character),
-            _ => parts.push((character.into(), level)),
+            Some((part, known, places)) if *known == level => {
+                part.push(character);
+                places.push_back(place);
+            }
+            _ => parts.push((character.into(), level, [place].into())),
         }
     }
     parts
 }
+
+/// Whether a character joins to one of its neighbors.
+pub(super) fn joins(level: &Level) -> bool { matches!(level.1, Some(Place::First | Place::Middle | Place::Last)) }
 
 /// The groups of boxes of one line that stand next to each other, from left
 /// to right. Boxes in a line without a new order are one group.

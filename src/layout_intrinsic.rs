@@ -1,16 +1,18 @@
 //! The narrowest and the preferred width of content.
+use super::bidi_order::{joined, joins, Level};
 use super::*;
+use crate::text_joining::Place;
 
 impl Engine<'_> {
     pub(super) fn collapsed_text_intrinsic(&self, text: &str, style: &Style) -> Intrinsic {
         // This text of several nodes has no levels of its own yet.
         let characters: Vec<char> = if self.orders_text() { text.chars().collect() } else { Vec::new() };
         let levels = (style.spacing_rtl || crate::bidi::needed(&characters)).then(|| crate::bidi::levels(&characters, Some(style.spacing_rtl))
-            .into_iter().map(|level| [level, u8::from(style.spacing_rtl)]).collect::<Vec<_>>());
+            .into_iter().zip(crate::text_joining::places(&characters)).map(|(level, place)| ([level, u8::from(style.spacing_rtl)], Some(place))).collect::<Vec<_>>());
         self.collapsed_text_inline_intrinsic(text, levels.as_deref(), style).0
     }
 
-    pub(super) fn collapsed_text_inline_intrinsic(&self, text: &str, levels: Option<&[[u8; 2]]>, style: &Style) -> (Intrinsic, IntrinsicInline) {
+    pub(super) fn collapsed_text_inline_intrinsic(&self, text: &str, levels: Option<&[Level]>, style: &Style) -> (Intrinsic, IntrinsicInline) {
         // Keep the font's one-million-character shaping ceiling across the
         // complete text node, rather than restarting it for every word.
         let text = if text.len() > crate::text::MAX_SHAPED_CHARACTERS {
@@ -108,7 +110,9 @@ impl Engine<'_> {
         let levels = self.known_levels(node);
         let from_right = font.clone().filter(|_| levels.is_some()).map(|font| font.with_right_to_left(true));
         let mut level = None;
-        let shaped = font.as_ref().map(|font| font.shape(text).with_word_spacing(spacing));
+        let places = levels.as_deref().filter(|levels| levels.iter().any(joins));
+        let mut last = Place::None;
+        let shaped = font.as_ref().map(|font| font.shape_joined(text, places.map_or([false; 2], |places| joined(places.iter().map(|level| &level.1)))).with_word_spacing(spacing));
         // Preferred sizing matches uninterrupted native preserved placement
         // continuously, restarting at forced breaks, tabs and bounded
         // run boundaries. Retain the
@@ -189,7 +193,7 @@ impl Engine<'_> {
                 segment_bytes = 0;
             }
             // Parts of another level are placed on their own.
-            let own = levels.as_ref().and_then(|levels| levels.get(i)).map(|level| level[0]);
+            let own = levels.as_ref().and_then(|levels| levels.get(i)).map(|level| level.0[0]);
             if own != level {
                 level = own;
                 pen = crate::text::Pen::default();
@@ -197,10 +201,15 @@ impl Engine<'_> {
                 segment_bytes = 0;
             }
             let font = if own.is_some_and(|level| level % 2 == 1) { &from_right } else { &font };
+            if let Some(places) = places.and_then(|places| places.get(i..)) {
+                if segment_bytes == 0 { pen = crate::text::Pen::after(joined(places.iter().map(|level| &level.1))[0]); }
+                if places[0].1 != Some(Place::None) { last = places[0].1.unwrap_or(Place::None); }
+            }
             let metric_width = if (ascii || native_preserved) && i < crate::text::MAX_SHAPED_CHARACTERS
                 && !matches!(character, '\r' | '\n' | '\t') {
                 font.as_ref().map(|font| {
-                    let next = font.advance_pen_spaced(&mut pen, character, spacing);
+                    font.feed_spaced(&mut pen, character, spacing, 0);
+                    let next = font.pen_width_joined(&mut pen, matches!(last, Place::First | Place::Middle));
                     let delta = next - segment_width;
                     segment_width = next;
                     segment_bytes += character.len_utf8();
@@ -415,7 +424,7 @@ impl Engine<'_> {
         let mut value = match &self.doc.nodes[node].kind {
             NodeKind::Comment(_) | NodeKind::ProcessingInstruction { .. } | NodeKind::DocumentFragment | NodeKind::DocumentType(_) => Intrinsic::default(),
             NodeKind::Text(text) | NodeKind::Cdata(text) if matches!(style.white_space, WhiteSpace::Normal | WhiteSpace::NoWrap | WhiteSpace::PreLine | WhiteSpace::PreLineNoWrap) => {
-                let levels = self.known_levels(node).filter(|levels| levels.iter().any(|level| level[0] % 2 == 1));
+                let levels = self.known_levels(node).filter(|levels| levels.iter().any(|level| level.0[0] % 2 == 1 || joins(level)));
                 let (value, inline) = self.collapsed_text_inline_intrinsic(text, levels.as_deref(), &style);
                 inline_info = Some(inline);
                 value

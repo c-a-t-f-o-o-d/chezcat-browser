@@ -39,6 +39,30 @@ pub(crate) fn places(text: &[char]) -> Vec<Place> {
     out
 }
 
+/// The places in a part of a text whose neighbors join to it, before it and
+/// after it.
+pub(crate) fn places_between(text: &[char], joined: [bool; 2]) -> Vec<Place> { between(text, joined, places) }
+
+/// Read a part of a text with joiners for the letters around it.
+/// https://www.w3.org/TR/css-text-3/#boundary-shaping
+fn between<T>(text: &[char], joined: [bool; 2], read: impl Fn(&[char]) -> Vec<T>) -> Vec<T> {
+    if joined == [false; 2] { return read(text); }
+    let joiner = |there: bool| there.then_some('\u{200d}');
+    let all: Vec<char> = joiner(joined[0]).into_iter().chain(text.iter().copied()).chain(joiner(joined[1])).collect();
+    read(&all).into_iter().skip(usize::from(joined[0])).take(text.len()).collect()
+}
+
+/// Whether letters outside of a part join to it, before it and after it.
+pub(crate) fn joined(places: impl DoubleEndedIterator<Item = Place> + Clone) -> [bool; 2] {
+    let mut letters = places.filter(|place| *place != Place::None);
+    [matches!(letters.clone().next(), Some(Place::Middle | Place::Last)), matches!(letters.next_back(), Some(Place::First | Place::Middle))]
+}
+
+/// Whether a letter joins in a script that is written from left to right.
+pub(crate) fn joins_to_the_right(character: char) -> bool {
+    matches!(character, '\u{1807}'..='\u{18aa}' | '\u{a840}'..='\u{a872}') && sides(character).is_some_and(|sides| sides != [false; 2])
+}
+
 /// Whether letters of a script join, by its code in ISO 15924.
 pub(crate) fn script_joins(script: &[u8; 4]) -> bool {
     [b"arab", b"syrc", b"nkoo", b"mand", b"mong", b"phag", b"mani", b"phlp", b"rohg", b"sogd", b"sogo", b"adlm", b"chrs", b"ougr", b"gara"].contains(&script)
@@ -90,6 +114,9 @@ fn joins(character: char) -> (bool, bool) {
     }
 }
 
+/// The forms in a part of a text whose neighbors join to it.
+pub(crate) fn join_between(text: &[char], joined: [bool; 2]) -> Vec<Form> { between(text, joined, join) }
+
 /// The form of every character in reading order.
 pub(crate) fn join(text: &[char]) -> Vec<Form> {
     let mut out = vec![Form::Same; text.len()];
@@ -139,6 +166,22 @@ mod tests {
         assert_eq!(of("\u{a840}\u{a872}\u{a840}"), [Alone, First, Last]);
         assert_eq!(of("\u{1e900}\u{1e943}"), [First, Last]);
         for ranges in [DUAL_JOINING, RIGHT_JOINING, LEFT_JOINING, JOIN_CAUSING, TRANSPARENT] { assert!(ranges.windows(2).all(|pair| pair[0].1 < pair[1].0) && ranges.iter().all(|range| range.0 <= range.1)); }
+    }
+
+    #[test]
+    fn parts_of_a_text_have_the_places_and_forms_of_the_whole() {
+        let text: Vec<char> = "\u{628}\u{64e}\u{628}\u{627}\u{628}\u{644}\u{627} \u{628}".chars().collect();
+        let (all, forms) = (places(&text), join(&text));
+        for from in 0..text.len() {
+            for to in from + 1..=text.len() {
+                let part = joined(all[from..to].iter().copied());
+                assert_eq!(places_between(&text[from..to], part), all[from..to], "{from} to {to}");
+                // Lam and alef only have a picture in common together.
+                if from != 6 && to != 6 { assert_eq!(join_between(&text[from..to], part), forms[from..to], "{from} to {to}"); }
+            }
+        }
+        assert_eq!(joined([Place::None].into_iter()), [false; 2]);
+        assert!(joins_to_the_right('\u{1820}') && joins_to_the_right('\u{a840}') && !joins_to_the_right('\u{1880}') && !joins_to_the_right('\u{628}'));
     }
 
     #[test]

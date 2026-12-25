@@ -192,6 +192,42 @@ fn letters_from_right_to_left_take_the_form_for_their_place() {
 }
 
 #[test]
+fn parts_of_a_text_know_the_letters_around_them() {
+    let font = joining_font().with_right_to_left(true);
+    let of = |text: &str, joined: [bool; 2]| glyphs(&font.shape_joined(text, joined)).iter().map(|glyph| glyph.0).collect::<Vec<_>>();
+    assert_eq!([[false, false], [true, false], [false, true], [true, true]].map(|joined| of("\u{628}", joined)), [[6], [7], [2], [3]]);
+    assert_eq!(of("\u{628}\u{628}", [true, true]), [3, 3]);
+    // Only the first and the last word have such a neighbor.
+    assert_eq!(of("\u{628} \u{628} \u{628}", [true, true]).iter().filter(|glyph| [2, 3, 6, 7].contains(glyph)).copied().collect::<Vec<_>>(), [7, 6, 2]);
+    // The pen measures what a part of the text has when it is painted.
+    let text = "\u{628}\u{628}\u{627} \u{628}\u{628}";
+    for joined in [[false, false], [true, false], [false, true], [true, true]] {
+        for count in 1..=6 {
+            let part: String = text.chars().take(count).collect();
+            let mut pen = Pen::after(joined[0]);
+            part.chars().for_each(|character| font.feed_spaced(&mut pen, character, 0, 0));
+            assert_eq!(font.pen_width_joined(&mut pen, joined[1]), font.shape_joined(&part, joined).width(), "{part} {joined:?}");
+        }
+    }
+    // A font without rules has the same forms as characters.
+    let map = [(0x628, 6), (0xfe90, 7), (0xfe91, 2), (0xfe92, 3)];
+    let older = font_of(&[("Older", fixture_font_with(&map, Vec::new()))]).with_right_to_left(true);
+    assert_eq!(glyphs(&older.shape_joined("\u{628}\u{628}", [true, true])).iter().map(|glyph| glyph.0).collect::<Vec<_>>(), [3, 3]);
+}
+
+#[test]
+fn letters_of_two_fonts_join() {
+    // The second font brings the letter teh with the same forms.
+    let forms = || vec![(*b"GSUB", table(b"arab", &[(b"fina", &[2]), (b"init", &[0]), (b"medi", &[1])], vec![
+        lookup(1, 0, vec![single(&[(6, 2)])]), lookup(1, 0, vec![single(&[(6, 3)])]), lookup(1, 0, vec![single(&[(6, 7)])]),
+    ]))];
+    let font = font_of(&[("One", fixture_font_with(&[(0x628, 6)], forms())), ("Two", fixture_font_with(&[(0x62a, 6)], forms()))]).with_right_to_left(true);
+    let of = |text: &str| glyphs(&font.shape(text)).iter().map(|glyph| glyph.0).collect::<Vec<_>>();
+    assert_eq!(of("\u{628}\u{62a}\u{628}"), [2, 3, 7]);
+    assert_eq!(of("\u{62a}\u{628} \u{62a}").iter().filter(|glyph| [2, 3, 6, 7].contains(glyph)).copied().collect::<Vec<_>>(), [2, 7, 6]);
+}
+
+#[test]
 fn places_from_right_to_left_count_from_the_right_side() {
     let font = joining_font().with_right_to_left(true);
     let text = "\u{628}\u{628}\u{627} \u{5d0}(";

@@ -4,6 +4,7 @@ use crate::font_shaping::{script, Choice, Manner, Word};
 use crate::fonts::{Book, Face, Slant, Wanted};
 use crate::paint::{Canvas, GLYPH_ADVANCE, GLYPH_HEIGHT};
 use crate::text_canonical;
+use crate::text_joining::places_between;
 use std::sync::Arc;
 
 pub(crate) const MAX_SHAPED_CHARACTERS: usize = 1_000_000;
@@ -91,9 +92,18 @@ pub struct Pen {
     start: f32,
     /// Whether the word has grown since `x` was its end.
     open: bool,
+    /// Whether a letter before the text joins to its first word, and whether
+    /// one does to this word.
+    joined: bool,
+    word_joined: bool,
     word_spacing_offset: f32,
     letter_spacing_offset: i32,
     previous_letter_unit: bool,
+}
+
+impl Pen {
+    /// A pen for a part of a text, and whether a letter before it joins to it.
+    pub(crate) fn after(joined: bool) -> Self { Self { joined, ..Self::default() } }
 }
 
 /// Characters of one face and script. The word has the glyphs of a font with
@@ -174,7 +184,7 @@ impl FontSpec {
         self
     }
 
-    fn manner(&self) -> Manner<'_> { Manner { ligatures: self.ligatures, rtl: self.rtl, choice: self.choice() } }
+    fn manner(&self, joined: [bool; 2]) -> Manner<'_> { Manner { ligatures: self.ligatures, rtl: self.rtl, joined, choice: self.choice() } }
 
     /// The glyph of a character that stands for itself. Brackets and the
     /// like turn around in text from right to left.
@@ -298,12 +308,13 @@ impl FontSpec {
     }
 
     /// The parts of a word, each with one face and one script.
-    pub(crate) fn runs(&self, word: &[char]) -> Vec<Run> {
+    /// `joined` tells whether letters outside join to it, before and after.
+    pub(crate) fn runs(&self, word: &[char], joined: [bool; 2]) -> Vec<Run> {
         if !self.math_auto {
             let [has, _] = self.ascii();
             if word.iter().all(|character| character.is_ascii() && has & 1 << *character as u32 != 0) {
                 let script = word.iter().find_map(|&character| script(character));
-                let shaped = self.primary.shaper.word(&self.primary.font, script, word, self.manner());
+                let shaped = self.primary.shaper.word(&self.primary.font, script, word, self.manner(joined));
                 return vec![Run { face: Some(self.primary.clone()), first: 0, end: word.len(), word: shaped }];
             }
         }
@@ -340,8 +351,11 @@ impl FontSpec {
             }
             at = end;
         }
+        // Letters of two fonts still join.
+        let places = if runs.len() > 1 { places_between(&shown, joined) } else { Vec::new() };
         runs.into_iter().map(|(mut run, script)| {
-            run.word = run.face.as_ref().and_then(|face| face.shaper.word(&face.font, script, &shown[run.first..run.end], self.manner()));
+            let joined = places.get(run.first..run.end).map_or(joined, |places| crate::text_joining::joined(places.iter().copied()));
+            run.word = run.face.as_ref().and_then(|face| face.shaper.word(&face.font, script, &shown[run.first..run.end], self.manner(joined)));
             run
         }).collect()
     }
@@ -354,8 +368,8 @@ impl FontSpec {
 
     /// Where a word ends that starts here. This adds in the same order as
     /// `place_word`, so that both round to the same pixel.
-    fn word_end(&self, word: &[char], start: f32) -> f32 {
-        self.runs(word).iter().fold(start, |x, run| match &run.word {
+    fn word_end(&self, word: &[char], start: f32, joined: [bool; 2]) -> f32 {
+        self.runs(word, joined).iter().fold(start, |x, run| match &run.word {
             Some(word) => x + word.width() * self.size,
             None => word[run.first..run.end].iter().fold(x, |x, &character| x + self.plain_advance(&run.face, character)),
         }).min(1_000_000.0)
@@ -365,19 +379,20 @@ impl FontSpec {
     fn between(&self, word: &[char], next: char) -> f32 {
         let Some(&last) = word.last().filter(|_| word.len() >= WORD[0]) else { return 0.0 };
         if next.is_whitespace() || !self.ruled(next) || !self.ruled(last) { return 0.0; }
-        self.word_end(&[last, next], 0.0) - self.word_end(&[last], 0.0) - self.word_end(&[next], 0.0)
+        self.word_end(&[last, next], 0.0, [false; 2]) - self.word_end(&[last], 0.0, [false; 2]) - self.word_end(&[next], 0.0, [false; 2])
     }
 
     pub fn advance_pen(&self, pen: &mut Pen, character: char) -> i32 {
         self.feed(pen, character);
-        self.settle(pen);
+        self.settle(pen, false);
         pen.x.round() as i32
     }
 
-    /// Find the end of the word that the pen is in.
-    fn settle(&self, pen: &mut Pen) {
+    /// Find the end of the word that the pen is in, and whether the letter
+    /// after it joins to it.
+    fn settle(&self, pen: &mut Pen, joined: bool) {
         if std::mem::take(&mut pen.open) {
-            pen.x = self.word_end(&pen.word, pen.start);
+            pen.x = self.word_end(&pen.word, pen.start, [pen.word_joined, joined]);
             pen.previous_x = pen.x;
         }
     }
@@ -389,17 +404,18 @@ impl FontSpec {
             pen.open = true;
             return;
         }
-        self.settle(pen);
+        self.settle(pen, false);
         if pen.word.is_empty() && !self.math_auto && pen.previous.is_some() && !unseen(pen.previous_character) && text_canonical::follows(pen.previous_character, character) {
             // The letter before it can become another one.
             pen.word.extend([pen.previous_character, character]);
-            (pen.start, pen.previous, pen.open) = (pen.previous_x, None, true);
+            (pen.start, pen.previous, pen.open, pen.word_joined) = (pen.previous_x, None, true, false);
             return;
         }
         if self.ruled(character) {
             pen.start = (pen.x + self.between(&pen.word, character)).max(pen.start);
             pen.word.clear();
             pen.word.push(character);
+            pen.word_joined = std::mem::take(&mut pen.joined);
             (pen.previous, pen.open) = (None, true);
             return;
         }
@@ -443,8 +459,11 @@ impl FontSpec {
     }
 
     /// Where the pen is after all characters, with the spacing between them.
-    pub(crate) fn pen_width(&self, pen: &mut Pen) -> i32 {
-        self.settle(pen);
+    pub(crate) fn pen_width(&self, pen: &mut Pen) -> i32 { self.pen_width_joined(pen, false) }
+
+    /// The same if the text ends here, and whether the letter after it joins.
+    pub(crate) fn pen_width_joined(&self, pen: &mut Pen, joined: bool) -> i32 {
+        self.settle(pen, joined);
         let x = if pen.word_spacing_offset == 0.0 { pen.x } else { (pen.x + pen.word_spacing_offset).clamp(-1_000_000.0, 1_000_000.0) };
         (x.round() as i32).saturating_add(pen.letter_spacing_offset).clamp(-1_000_000, 1_000_000)
     }
@@ -481,11 +500,15 @@ impl FontSpec {
     pub fn measure(&self, text: &str) -> i32 {
         let mut pen = Pen::default();
         for character in text.chars().take(MAX_SHAPED_CHARACTERS) { self.feed(&mut pen, character); }
-        self.settle(&mut pen);
+        self.settle(&mut pen, false);
         pen.x.round() as i32
     }
 
-    pub fn shape(&self, text: &str) -> Shape {
+    pub fn shape(&self, text: &str) -> Shape { self.shape_joined(text, [false; 2]) }
+
+    /// Shape a part of a text. `joined` tells whether letters outside join to
+    /// it, before it and after it.
+    pub(crate) fn shape_joined(&self, text: &str, joined: [bool; 2]) -> Shape {
         let waits = self.book.want(&self.families, &self.wanted, text);
         let (ascent, descent) = self.metrics();
         let mut shape = Shape {
@@ -497,6 +520,7 @@ impl FontSpec {
         let mut start = 0.0f32;
         // The last glyph that stands for itself, for kerning and selectors.
         let mut previous: Option<usize> = None;
+        let mut before = joined[0];
         for character in text.chars().take(MAX_SHAPED_CHARACTERS) {
             if self.joins(&word, character) {
                 word.push(character);
@@ -504,7 +528,7 @@ impl FontSpec {
             }
             let between = self.between(&word, character);
             if !word.is_empty() {
-                x = self.place_word(&mut shape, &word, x);
+                x = self.place_word(&mut shape, &word, x, [std::mem::take(&mut before), false]);
                 word.clear();
                 previous = None;
             } else if let Some(at) = previous.filter(|&at| !self.math_auto && shape.glyphs[at].first + 1 == shape.units.len() && text_canonical::follows(shape.glyphs[at].character, character)) {
@@ -526,7 +550,7 @@ impl FontSpec {
             }
             x = self.place_plain(&mut shape, character, x, &mut previous);
         }
-        if !word.is_empty() { self.place_word(&mut shape, &word, x); }
+        if !word.is_empty() { self.place_word(&mut shape, &word, x, [before, joined[1]]); }
         shape
     }
 
@@ -546,9 +570,9 @@ impl FontSpec {
     }
 
     /// Add a word that the font shapes, and give the place after it.
-    fn place_word(&self, shape: &mut Shape, word: &[char], start: f32) -> f32 {
+    fn place_word(&self, shape: &mut Shape, word: &[char], start: f32, joined: [bool; 2]) -> f32 {
         let mut x = start;
-        for run in self.runs(word) {
+        for run in self.runs(word, joined) {
             self.cover(shape, &run.face);
             let first = shape.units.len();
             match &run.word {
@@ -666,6 +690,9 @@ pub(crate) fn letter_unit(character: char) -> bool {
 }
 
 impl Shape {
+    #[cfg(test)]
+    pub(crate) fn glyph_ids(&self) -> impl Iterator<Item = u16> + '_ { self.glyphs.iter().map(|glyph| glyph.id) }
+
     /// Move each character by the space before it and all that came earlier.
     /// The space after a character belongs to its own part of the line.
     fn spread(mut self, mut spaces: impl FnMut(&Unit) -> [i32; 2]) -> Self {
