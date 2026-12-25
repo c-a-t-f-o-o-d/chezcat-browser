@@ -434,6 +434,7 @@ impl Object {
             rect: None,
             geometry: None,
             xml_serializer: false,
+            font_face: None,
             dom_exception: None,
             primitive: None,
             promise: None,

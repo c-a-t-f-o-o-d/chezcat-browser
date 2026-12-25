@@ -731,6 +731,10 @@ pub(crate) struct ViewportRequest {
     films: super::svg_animation::Films,
     svg_files: super::svg_sprites::Available,
     styles: HashMap<usize, String>,
+    /// What the addresses in sheets from elsewhere, and in the page, are
+    /// relative to.
+    style_bases: HashMap<usize, Location>,
+    base: Location,
     natural_sizes: HashMap<usize, (usize, usize)>,
     fonts: crate::fonts::Book,
     zoom: f32,
@@ -758,8 +762,9 @@ pub(crate) struct NativePageFrame {
     pub(super) background_pending: Option<bool>,
     /// The files that drawings of the page name, as written in it.
     pub(super) svg_files: Vec<super::svg_sprites::Wanted>,
-    /// The font faces of the style sheets, unless another view is shown.
-    pub(super) font_faces: Option<crate::css::SheetFaces>,
+    /// The font faces that the page has now, unless another view is shown, and
+    /// whether the layout did not know all of them.
+    pub(super) page_fonts: Option<(crate::fonts::PageFonts, bool)>,
     pub(super) stylesheet_labels: HashMap<usize, String>,
     pub(super) inspection: Option<inspector::InspectionFrame>,
     pub(crate) script_report: Option<Arc<str>>,
@@ -959,6 +964,8 @@ impl App {
             films: self.films(),
             svg_files: self.svg_sprites.available(),
             styles: self.styles.clone(),
+            style_bases: self.style_bases.clone(),
+            base: self.base_location.clone(),
             natural_sizes: inline_svg::natural_sizes(
                 &self.images,
                 &self.image_densities,
@@ -1065,7 +1072,13 @@ impl ViewportRequest {
                 CachedViewportCascade::capture(&self.cascade_request, key, document, cascade)
             });
         }
-        if let Some(realm) = page.scripting.as_mut().filter(|_| alternate.is_none()) { realm.update_fonts(&self.fonts); }
+        let mut fonts = match page.scripting.as_mut().filter(|_| alternate.is_none()) {
+            Some(realm) => {
+                realm.set_font_bases(&self.style_bases);
+                realm.update_fonts(&self.fonts)
+            }
+            None => self.fonts.clone(),
+        };
         let (layout, mut selected_style) = layout::build_worker_viewport_with_style(
             document,
             raster.width - 12,
@@ -1078,7 +1091,7 @@ impl ViewportRequest {
             },
             if alternate.is_some() { &no_sizes } else { svg.as_ref().map_or(&self.natural_sizes, |turn| &turn.sizes) },
             &checked,
-            &self.fonts,
+            &fonts,
             interrupt,
             self.inspection
                 .as_ref()
@@ -1151,7 +1164,7 @@ impl ViewportRequest {
             }).transpose()?;
         let mut eligible_backgrounds = self.background_bindings.eligible(&viewport, &raster.backgrounds);
         let around = super::inline_svg::Surroundings {
-            document, forms: &page.forms, scripting: page.scripting.as_ref(), backgrounds: &eligible_backgrounds, fonts: &self.fonts,
+            document, forms: &page.forms, scripting: page.scripting.as_ref(), backgrounds: &eligible_backgrounds, fonts: &fonts,
         };
         let inline_images = svg.as_mut().map(|turn| page.svg.finish(turn, &mut viewport, around, interrupt)).unwrap_or_default();
         let requested = scroll_request.or(self.resolved_scroll.get()).unwrap_or(raster.scroll);
@@ -1173,6 +1186,16 @@ impl ViewportRequest {
             page.motion.begin(&viewport, window, &self.films,
                 super::svg_animation::Pictures { images: &mut pictures, backgrounds: &mut eligible_backgrounds })
         };
+        let page_fonts = alternate.is_none().then(|| {
+            let faces = crate::css::sheet_faces(&page.document, &self.styles, page.stylesheet_cache.as_ref());
+            let rules = crate::fonts::rules(&faces, &self.style_bases, &self.base);
+            // The next layout finds out which new faces the text needs.
+            let new = match page.scripting.as_mut() {
+                Some(realm) => { let new = realm.follow_font_rules(rules); fonts.page_fonts = realm.page_fonts(); new }
+                None => fonts.replan(rules),
+            };
+            (fonts.page_fonts, new)
+        });
         let scripting = page.scripting.as_ref();
         let links = self
             .link_preferences
@@ -1266,7 +1289,7 @@ impl ViewportRequest {
             inline_notice: motion_failure.or(svg.map(|turn| turn.notice)).unwrap_or_default(),
             motion_due,
             svg_files,
-            font_faces: alternate.is_none().then(|| crate::css::sheet_faces(&page.document, &self.styles, page.stylesheet_cache.as_ref())),
+            page_fonts,
             background_pending: scripting.map(crate::scripting::Page::background_pending),
             stylesheet_labels: self.styles.keys().filter_map(|&node| page.document.attr(node, "href")
                 .map(|href| (node, href.chars().take(160).collect()))).collect(),

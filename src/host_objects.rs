@@ -636,13 +636,17 @@ impl Runtime {
     }
 
     /// An interface that a page cannot construct, with its described members.
-    fn define_described_members(&mut self, prototype: usize, window: u32, interface: &'static str) -> Result<(), Fault> {
-        for (member, attribute) in crate::scripting::described_members(interface) {
+    pub(super) fn define_described_members(&mut self, prototype: usize, window: u32, interface: &'static str) -> Result<(), Fault> {
+        for (member, attribute, iterates) in crate::scripting::described_members(interface) {
             if attribute {
                 self.define_described_attribute(prototype, window, interface, member)?;
             } else {
                 let (member, operation, length) = described_method(interface, member);
                 self.deferred_host_method(prototype, window, member, operation, length)?;
+                if iterates {
+                    let method = self.get_property(prototype, member)?;
+                    self.store_symbol_property(prototype, self.symbol_iterator.expect("initialized symbols"), method, Some((true, false, true)))?;
+                }
             }
         }
         Ok(())
@@ -1611,7 +1615,7 @@ impl Runtime {
     }
 
     fn native_event_has_unforgeable_slots(constructor:Option<(u32,&'static str)>,owner:u32)->bool {
-        matches!(constructor,Some((window,"Event"|"UIEvent"|"MouseEvent"|"WheelEvent"|"KeyboardEvent"|"FocusEvent"|"SubmitEvent"|"FormDataEvent"|"ProgressEvent"|"PageTransitionEvent"|"BeforeUnloadEvent"|"PopStateEvent"|"HashChangeEvent"|"ToggleEvent"|"AnimationEvent"|"TimeEvent"|"ErrorEvent"|"PromiseRejectionEvent"|"CustomEvent"|"MessageEvent")) if window==owner)
+        matches!(constructor,Some((window,"Event"|"UIEvent"|"MouseEvent"|"WheelEvent"|"KeyboardEvent"|"FocusEvent"|"SubmitEvent"|"FormDataEvent"|"ProgressEvent"|"PageTransitionEvent"|"BeforeUnloadEvent"|"PopStateEvent"|"HashChangeEvent"|"ToggleEvent"|"AnimationEvent"|"TimeEvent"|"FontFaceSetLoadEvent"|"ErrorEvent"|"PromiseRejectionEvent"|"CustomEvent"|"MessageEvent")) if window==owner)
     }
 
     pub fn bind_host_object(

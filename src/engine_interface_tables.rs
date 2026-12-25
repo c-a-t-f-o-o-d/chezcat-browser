@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 
 static INTERFACES: &[&Interface<Objects>] = &[&super::headers_api::HEADERS, &super::point_api::READ_ONLY, &super::point_api::POINT,
     &super::matrix_api::READ_ONLY, &super::matrix_api::MUTABLE, &super::quad_api::INTERFACE, &super::rect_list_api::INTERFACE,
-    &super::xml_serializer_api::INTERFACE];
+    &super::xml_serializer_api::INTERFACE, &super::font_face_api::INTERFACE, &super::font_face_api::EVENT_INTERFACE];
 
 /// Interfaces whose objects are engine objects with native data.
 pub(super) struct Objects;
@@ -95,6 +95,8 @@ impl Tables {
 }
 
 impl Described {
+    pub(super) fn constructs(self, name: &str) -> bool { matches!(self, Self::Constructor(index) if TABLES.interfaces[index].name == name) }
+
     pub(super) fn length(self) -> usize {
         match self {
             Self::Constructor(index) => TABLES.interfaces[index].length(),

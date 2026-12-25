@@ -723,7 +723,7 @@ impl App {
     pub(super) fn apply_browser_requests(&mut self, batch: crate::scripting::BrowserRequests) -> bool {
         let crate::scripting::BrowserRequests {
             validation: validation_report, navigation, history_delta, more_history,
-            scripts: requests, recollect_document_work, native, more_native, fetch_body_read, stylesheets, images,
+            scripts: requests, recollect_document_work, native, more_native, fetch_body_read, stylesheets, images, fonts,
         } = batch;
         let mut changed = self.follow_page_focus() || validation_report.is_some() || navigation.is_some() || !requests.is_empty() || native.is_some();
         if more_history { self.collect_native_page_effects(); }
@@ -777,6 +777,10 @@ impl App {
                     changed = true;
                 }
             }
+        }
+        if let Some(fonts) = fonts {
+            self.follow_font_plan(Some(&fonts));
+            self.request_late_fonts();
         }
         if let Some((request, storage, limit)) = native { self.submit_page_network_request(request, storage, limit); }
         if let Some((removed, requests)) = stylesheets { self.admit_stylesheet_requests(removed, requests); }

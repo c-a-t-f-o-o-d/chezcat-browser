@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 
 static INTERFACES: &[&Interface<Handles>] = &[&script_document_write::INTERFACE, &script_element_attribute_methods::ELEMENT,
     &script_svg_time::ANIMATION, &script_svg_time::ROOT, &script_svg_time::TIME_EVENT, &script_svg_text::CONTENT,
-    &script_svg_shape::GRAPHICS, &script_svg_shape::GEOMETRY,
+    &script_svg_shape::GRAPHICS, &script_svg_shape::GEOMETRY, &script_font_set::INTERFACE, &script_font_set::EVENT,
     &script_foreign_element::HTML, &script_foreign_element::SVG, &script_foreign_element::MATHML];
 
 /// Interfaces whose objects are handles to nodes and other native objects.
@@ -64,7 +64,7 @@ fn missing(interface: &Interface<Handles>, member: &Member<Handles>) -> Option<&
     let integer = |conversion: &Conversion| matches!(conversion.step, Step::Number(Type::Integer(_))) && !conversion.optional && !conversion.nullable;
     let known = |conversion: &Conversion| text(conversion) || number(conversion) || integer(conversion) || matches!(conversion.step, Step::Pass | Step::Boolean);
     if interface.exposed != Exposure::WINDOW || member.exposed.is_some() || interface.secure_context || member.secure_context { return Some("exposure"); }
-    if member.place != Place::Prototype || member.symbol.is_some() { return Some("this place"); }
+    if member.place != Place::Prototype || !matches!((member.symbol, &member.kind), (None, _) | (Some("iterator"), Kind::Operation { .. })) { return Some("this place"); }
     match member.kind {
         Kind::Constant(_) => Some("constants"),
         Kind::Operation { signatures: [Signature { arguments: [only], .. }], .. } if only.presence == Presence::Variadic && only.ty == Type::DomString => None,
@@ -117,10 +117,10 @@ pub(crate) fn installation(interface: &str, name: &str) -> Option<(&'static str,
 }
 
 /// The described members of an interface in the order of their installation,
-/// and whether each is an attribute.
-pub(crate) fn members_of(interface: &'static str) -> impl Iterator<Item = (&'static str, bool)> {
+/// whether each is an attribute, and whether it is also the iterator.
+pub(crate) fn members_of(interface: &'static str) -> impl Iterator<Item = (&'static str, bool, bool)> {
     TABLES.members.iter().map(|(member, _)| member.entry).filter(move |entry| entry.interface.name == interface)
-        .map(|entry| (entry.member.name, matches!(entry.member.kind, Kind::Attribute { .. })))
+        .map(|entry| (entry.member.name, matches!(entry.member.kind, Kind::Attribute { .. }), entry.member.symbol.is_some()))
 }
 
 /// Whether an interface has a described member with this name.
@@ -141,8 +141,16 @@ impl Described {
 
     pub(super) fn required(&self) -> usize { self.entry.member.required_arguments() }
 
+    /// How many arguments a call must have so that the member runs. A method
+    /// with a promise reports there what it lacks.
+    pub(super) fn needed(&self) -> usize { if self.promises() { 0 } else { self.required() } }
+
     /// The length of a method. An accessor has none of its own.
     pub(super) fn length(&self) -> Option<usize> { matches!(self.entry.member.kind, Kind::Operation { .. }).then(|| self.required()) }
+
+    fn promises(&self) -> bool {
+        matches!(self.entry.member.kind, Kind::Operation { signatures: [Signature { returns: Type::Promise(_), .. }], .. })
+    }
 
     /// Whether every argument is converted to a string.
     pub(super) fn variadic(&self) -> bool {
@@ -174,7 +182,7 @@ impl Described {
     }
 
     pub(super) fn check(&self, bridge: &Bridge<'_>, object: u32, args: &[Value]) -> Result<(), Refusal> {
-        if args.len() < self.required() {
+        if args.len() < self.needed() {
             return Err(("TypeError", format!("{} requires at least {} argument(s).", self.entry.member.name, self.required())));
         }
         for (index, value) in args.iter().enumerate() {

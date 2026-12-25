@@ -42,6 +42,7 @@ pub struct Geometry {
     height: i32,
     zoom: f32,
     styles: HashMap<usize, String>,
+    styles_revision: u64,
     images: HashMap<usize, (usize, usize)>,
     fonts: Book,
     /// Geometry of the last layout, shared with the page that was laid out.
@@ -90,6 +91,19 @@ impl Geometry {
 
     pub(super) fn stylesheet_sources(&self) -> &HashMap<usize, String> { &self.styles }
 
+    /// A number that changes with the sheets from elsewhere.
+    pub(super) fn stylesheet_revision(&self) -> u64 { self.styles_revision }
+
+    /// The font rules of the sheets. A current layout has read them already.
+    pub(super) fn sheet_faces(&self, doc: &Document) -> crate::css::SheetFaces {
+        crate::css::sheet_faces(doc, &self.styles, self.stylesheet_cache.as_ref().filter(|_| self.measured))
+    }
+
+    /// Lay out the document, which finds out what fonts its text needs.
+    pub(super) fn lay_out(&mut self, doc: &Document, forms: &Forms, work: &mut usize, copies: &mut usize) -> Result<(), String> {
+        self.ensure_layout(doc, forms, work, copies)
+    }
+
     pub fn new(
         width: i32,
         height: i32,
@@ -105,6 +119,7 @@ impl Geometry {
             height: height.clamp(1, 16_384),
             zoom: valid_zoom(zoom),
             styles: styles.clone(),
+            styles_revision: 0,
             images,
             fonts: fonts.clone(),
             nodes: Arc::default(),
@@ -225,14 +240,18 @@ impl Geometry {
         } else {
             self.styles.remove(&node);
         }
+        self.styles_revision += 1;
         self.invalidate();
     }
 
     pub(crate) fn set_fonts(&mut self, fonts: &Book) {
-        if self.fonts.same_faces(fonts) { return; }
+        let same = self.fonts.same_faces(fonts);
         self.fonts = fonts.clone();
-        self.invalidate();
+        if !same { self.invalidate(); }
     }
+
+    /// Take over the faces that the page has now.
+    pub(super) fn follow_fonts(&mut self, plan: &crate::fonts::PageFonts) { if self.fonts.adopt(plan) { self.invalidate(); } }
 
     pub fn invalidate(&mut self) {
         self.measured = false;

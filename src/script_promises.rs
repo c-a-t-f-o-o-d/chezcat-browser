@@ -25,6 +25,7 @@ impl Page {
                     self.state.error("Microtask", &diagnostic);
                 }
                 self.schedule_time_events(doc, forms);
+                self.schedule_fonts();
                 true
             }
             Err(error) => {self.cancel_media_selection();self.state.error("Microtask checkpoint", &error);false},

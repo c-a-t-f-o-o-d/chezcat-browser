@@ -18,23 +18,27 @@ pub(crate) enum Delivery {
     Stylesheet(DynamicStylesheet, Result<FetchedStylesheet, String>),
     Image(DynamicImage, Result<DecodedImage, String>),
     Initial(loader::ImageUpdate),
+    /// Requests for fonts have ended. The fonts are those of the delivery.
+    Fonts,
 }
 
 pub(crate) enum ResourceCommand {
     Stylesheet(DynamicStylesheet, Result<FetchedStylesheet, String>, HashMap<usize, String>),
     Image(DynamicImage, Result<DecodedImage, String>, ImageBudget),
     Initial { update: loader::ImageUpdate, budget: ImageBudget, dispatch_events: bool },
+    Fonts(crate::fonts::Book),
 }
 
 pub(crate) enum ResourceResult {
     Stylesheet { request: DynamicStylesheet, source: Option<(String, Location)>, removed: HashSet<usize> },
     Images { current: Vec<(usize, Option<DecodedImage>)>, events: Vec<String>, parser: bool },
+    Fonts,
     Retired,
 }
 
 impl std::fmt::Debug for ResourceResult {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self { Self::Stylesheet { .. } => "Stylesheet", Self::Images { .. } => "Images", Self::Retired => "Retired" })
+        f.write_str(match self { Self::Stylesheet { .. } => "Stylesheet", Self::Images { .. } => "Images", Self::Fonts => "Fonts", Self::Retired => "Retired" })
     }
 }
 
@@ -62,7 +66,14 @@ impl ResourceCommand {
                 let accepted = !after_callback.contains(&request.node) && page.owns_dynamic_stylesheet(&request);
                 removed.extend(after_callback);
                 let source = if accepted { final_base.and_then(|base| styles.remove(&request.node).map(|css| (css, base))) } else { None };
+                page.move_font_base(request.node, source.as_ref().map(|(_, base)| base));
                 ResourceResult::Stylesheet { request, source, removed }
+            }
+            Self::Fonts(fonts) => {
+                let Some(page) = page else { return ResourceResult::Retired };
+                page.update_fonts(&fonts);
+                page.fonts_answered();
+                ResourceResult::Fonts
             }
             Self::Image(request, response, mut budget) => {
                 let Some(page) = page else { return ResourceResult::Retired };
@@ -198,6 +209,7 @@ impl App {
             let command = match delivery {
                 Delivery::Stylesheet(request, result) => ResourceCommand::Stylesheet(request, result, self.styles.clone()),
                 Delivery::Image(request, result) => ResourceCommand::Image(request, result, self.image_budget_snapshot()),
+                Delivery::Fonts => ResourceCommand::Fonts(self.fonts.clone()),
                 Delivery::Initial(update) => ResourceCommand::Initial {
                     update,
                     budget: self.image_budget_snapshot(),
@@ -246,6 +258,8 @@ impl App {
                     }
                 }
             }
+            // The arrival has asked for a new picture already.
+            ResourceResult::Fonts => { self.collect_native_page_effects(); return; }
             ResourceResult::Retired => {},
         }
         self.request_native_presentation();

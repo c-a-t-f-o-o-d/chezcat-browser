@@ -50,6 +50,14 @@ impl Face {
         }
     }
 
+    fn of_page(family: String, extent: Extent, font: Arc<Font>, ranges: Vec<(u32, u32)>) -> Self {
+        // The usual place is the one that is most likely to be needed.
+        let place = extent.nearest(&Wanted::new(400, false));
+        let mut face = Self::new(instance(&font, place).unwrap_or(font), family, extent, place);
+        (face.ranges, face.web) = (ranges, true);
+        face
+    }
+
     /// How far the painter has to slant upright pictures for this text, as the
     /// change of x for each step up.
     pub(crate) fn shear(&self, wanted: &Wanted) -> f32 { wanted.shear(self.place.slant) }
@@ -243,9 +251,10 @@ pub(crate) struct PageFonts(Arc<Plan>);
 
 #[derive(Clone, Debug, Default)]
 struct Plan {
+    /// Later plans of a page have higher numbers.
+    version: u64,
     faces: Vec<PageFace>,
     families: Vec<Family>,
-    wanted: Arc<AtomicBool>,
     /// What the fonts took that came before the page was shown.
     bytes: usize,
 }
@@ -258,14 +267,45 @@ struct Family { name: String, faces: Vec<usize>, lowest: Arc<AtomicU32> }
 struct PageFace {
     /// No other face has this number, also not in another page.
     id: u64,
+    standing: Standing,
     rule: FaceRule,
+    /// The descriptors in use. A script can change those of the rule.
+    face: Arc<crate::css::FontFace>,
     extent: Extent,
     progress: Arc<AtomicU8>,
     /// When text needed it first.
     since: Arc<OnceLock<Instant>>,
     /// What has been loaded for it.
     font: Option<Arc<Face>>,
+    /// It was there before the page.
+    first: bool,
+    /// A script asked for it, and takes it whenever it comes.
+    asked: Arc<AtomicBool>,
+    /// The file, if the script has given its bytes.
+    bytes: Option<Arc<Vec<u8>>>,
+    /// Whether a script still has the object of this face.
+    held: std::sync::Weak<()>,
 }
+
+/// Where a face comes from, and whether text can use it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Standing {
+    /// A rule of a style sheet stands for it.
+    Sheet,
+    /// A script has added it to the fonts of the page.
+    Added,
+    /// Only a script knows it.
+    Loose,
+}
+
+/// What a script can learn about a face of the page.
+#[derive(Clone, Debug)]
+pub(crate) struct FaceState { pub(crate) id: u64, pub(crate) standing: Standing, pub(crate) progress: Progress, pub(crate) face: Arc<crate::css::FontFace> }
+
+/// So many faces of scripts are kept for one page.
+const MAX_SCRIPT_FACES: usize = 512;
+/// So much font data of scripts waits to be read.
+const MAX_SCRIPT_BYTES: usize = 16 * 1024 * 1024;
 
 /// A face as a style sheet of the page writes it.
 #[derive(Clone, Debug)]
@@ -276,6 +316,15 @@ pub(crate) struct FaceRule {
     pub(crate) face: Arc<crate::css::FontFace>,
     /// What the addresses of its sources are relative to.
     pub(crate) base: Option<crate::navigation::Location>,
+}
+
+/// The rules that a page has for its fonts. Only sheets from elsewhere have an
+/// address of their own.
+pub(crate) fn rules(faces: &crate::css::SheetFaces, bases: &HashMap<usize, crate::navigation::Location>, page: &crate::navigation::Location) -> Vec<FaceRule> {
+    faces.iter().map(|(owner, face)| {
+        let base = bases.get(owner);
+        FaceRule { owner: *owner, inline: base.is_none(), face: face.clone(), base: Some(base.unwrap_or(page).clone()) }
+    }).collect()
 }
 
 impl FaceRule {
@@ -289,27 +338,49 @@ impl FaceRule {
 
 impl PageFace {
     fn new(rule: FaceRule, progress: Progress) -> Self {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        Self { id: NEXT.fetch_add(1, Ordering::Relaxed), extent: rule.face.extent(), rule, progress: Arc::new(AtomicU8::new(progress as u8)), since: Default::default(), font: None }
+        Self {
+            id: next_number(), standing: Standing::Sheet, face: rule.face.clone(), extent: rule.face.extent(), rule,
+            progress: Arc::new(AtomicU8::new(progress as u8)), since: Default::default(), font: None, first: progress == Progress::Loaded,
+            asked: Default::default(), bytes: None, held: Default::default(),
+        }
     }
 
+    /// Whether text can use it.
+    fn member(&self) -> bool { self.standing != Standing::Loose }
+
     fn progress(&self) -> Progress { Progress::of(&self.progress) }
+    /// What scripts can know. Their page does not have a new font at once.
+    fn state(&self) -> FaceState {
+        let progress = match self.progress() { Progress::Loaded if self.font.is_none() && !self.first => Progress::Loading, progress => progress };
+        FaceState { id: self.id, standing: self.standing, progress, face: self.face.clone() }
+    }
+
     /// Whether its font can still come.
     fn open(&self) -> bool { matches!(self.progress(), Progress::Unused | Progress::Wanted | Progress::Loading) }
     fn covers(&self, character: char) -> bool {
-        self.rule.face.ranges.is_empty() || self.rule.face.ranges.iter().any(|&(a, b)| (a..=b).contains(&(character as u32)))
+        self.face.ranges.is_empty() || self.face.ranges.iter().any(|&(a, b)| (a..=b).contains(&(character as u32)))
     }
 }
 
 /// A face whose font the page needs.
 #[derive(Clone, Debug)]
-pub(crate) struct Order { pub(crate) id: u64, pub(crate) since: Instant, pub(crate) face: Arc<crate::css::FontFace>, pub(crate) base: Option<crate::navigation::Location> }
+pub(crate) struct Order {
+    pub(crate) id: u64, pub(crate) since: Instant, pub(crate) face: Arc<crate::css::FontFace>, pub(crate) base: Option<crate::navigation::Location>,
+    /// The file, if a script has given it. Then nothing is fetched.
+    pub(crate) bytes: Option<Arc<Vec<u8>>>,
+}
+
+fn next_number() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
 
 impl Plan {
-    fn new(faces: Vec<PageFace>, before: &Self) -> Self {
-        let mut plan = Self { faces, families: Vec::new(), wanted: before.wanted.clone(), bytes: before.bytes };
-        for (index, face) in plan.faces.iter().enumerate() {
-            let name = &face.rule.face.family;
+    fn new(mut faces: Vec<PageFace>, before: &Self) -> Self {
+        for face in faces.iter_mut().filter(|face| !face.open()) { face.bytes = None; }
+        let mut plan = Self { version: next_number(), faces, families: Vec::new(), bytes: before.bytes };
+        for (index, face) in plan.faces.iter().enumerate().filter(|(_, face)| face.member()) {
+            let name = &face.face.family;
             match plan.families.iter_mut().find(|family| family.name.eq_ignore_ascii_case(name)) {
                 Some(family) => family.faces.push(index),
                 None => plan.families.push(Family { name: name.clone(), faces: vec![index], lowest: Arc::new(AtomicU32::new(u32::MAX)) }),
@@ -321,7 +392,7 @@ impl Plan {
 
     fn measure(&self, family: &Family) {
         let lowest = family.faces.iter().map(|&at| &self.faces[at]).filter(|face| face.open())
-            .map(|face| face.rule.face.ranges.iter().map(|range| range.0).min().unwrap_or(0)).min();
+            .map(|face| face.face.ranges.iter().map(|range| range.0).min().unwrap_or(0)).min();
         family.lowest.store(lowest.unwrap_or(u32::MAX), Ordering::Relaxed);
     }
 }
@@ -332,7 +403,114 @@ impl PageFonts {
     fn set(&self, index: usize, progress: Progress) {
         let Some(face) = self.0.faces.get(index) else { return };
         face.progress.store(progress as u8, Ordering::Relaxed);
-        if let Some(family) = self.family(&face.rule.face.family) { self.0.measure(family); }
+        if let Some(family) = self.family(&face.face.family) { self.0.measure(family); }
+    }
+
+    fn replace(&mut self, faces: Vec<PageFace>) { *self = Self(Arc::new(Plan::new(faces, &self.0))); }
+
+    /// Follow the style sheets of the page to the faces that they have now.
+    /// Faces that stay keep their fonts and requests. True if one has come,
+    /// gone or moved.
+    pub(crate) fn follow(&mut self, rules: Vec<FaceRule>) -> bool {
+        let rules: Vec<FaceRule> = rules.into_iter().filter(|rule| rule.face.error.is_none()).collect();
+        let before = &self.0;
+        let sheets = before.faces.iter().take_while(|face| face.standing == Standing::Sheet).count();
+        if rules.len() == sheets && rules.iter().zip(&before.faces).all(|(rule, face)| rule.continues(&face.rule)) {
+            // The next comparison finds the same objects.
+            if rules.iter().zip(&before.faces).any(|(rule, face)| !Arc::ptr_eq(&rule.face, &face.rule.face)) {
+                for (rule, face) in rules.into_iter().zip(&mut Arc::make_mut(&mut self.0).faces) {
+                    if Arc::ptr_eq(&face.face, &face.rule.face) { face.face = rule.face.clone(); }
+                    face.rule.face = rule.face;
+                }
+            }
+            return false;
+        }
+        let mut old: Vec<Option<&PageFace>> = before.faces[..sheets].iter().map(Some).collect();
+        let mut faces: Vec<PageFace> = rules.into_iter().map(|rule| {
+            match old.iter_mut().find(|face| face.is_some_and(|face| rule.continues(&face.rule))).and_then(Option::take) {
+                Some(face) => face.clone(),
+                None => PageFace::new(rule, Progress::Unused),
+            }
+        }).collect();
+        // A script can still have the face of a rule that has gone.
+        let left = old.into_iter().flatten().map(|face| PageFace { standing: Standing::Loose, ..face.clone() });
+        faces.extend(before.faces[sheets..].iter().cloned().chain(left).filter(|face| face.standing == Standing::Added || face.held.strong_count() > 0));
+        self.replace(faces);
+        true
+    }
+
+    /// The faces that remain without those of objects that are gone.
+    fn needed(&self) -> impl Iterator<Item = &PageFace> { self.0.faces.iter().filter(|face| face.standing != Standing::Loose || face.held.strong_count() > 0) }
+
+    /// Whether a script can make another face with so many bytes.
+    pub(crate) fn room(&self, bytes: usize) -> Result<(), String> {
+        if self.needed().filter(|face| face.standing != Standing::Sheet).count() >= MAX_SCRIPT_FACES {
+            return Err(format!("The page has {MAX_SCRIPT_FACES} font faces of its scripts."));
+        }
+        let waiting: usize = self.needed().filter(|face| face.open()).filter_map(|face| face.bytes.as_ref()).map(|bytes| bytes.len()).sum();
+        if waiting.saturating_add(bytes) > MAX_SCRIPT_BYTES { return Err("The font data of the page exceeds 16 MiB.".into()); }
+        Ok(())
+    }
+
+    /// A face that a script makes. Text cannot use it yet.
+    pub(crate) fn make(&mut self, face: crate::css::FontFace, base: Option<crate::navigation::Location>, bytes: Option<Vec<u8>>, held: &Arc<()>) -> Result<u64, String> {
+        self.room(bytes.as_ref().map_or(0, Vec::len))?;
+        let mut faces: Vec<PageFace> = self.needed().cloned().collect();
+        let rule = FaceRule { owner: usize::MAX, inline: true, face: Arc::new(face), base };
+        let face = PageFace { standing: Standing::Loose, bytes: bytes.map(Arc::new), held: Arc::downgrade(held), ..PageFace::new(rule, Progress::Unused) };
+        let id = face.id;
+        faces.push(face);
+        self.replace(faces);
+        Ok(id)
+    }
+
+    /// The object of a script for a face that a style sheet has made.
+    pub(crate) fn hold(&mut self, id: u64, held: &Arc<()>) {
+        if let Some(index) = self.position(id) { Arc::make_mut(&mut self.0).faces[index].held = Arc::downgrade(held); }
+    }
+
+    /// Let text use a face of a script, or take it away again.
+    pub(crate) fn admit(&mut self, id: u64, member: bool) {
+        let Some(index) = self.position(id).filter(|&index| self.0.faces[index].standing != Standing::Sheet) else { return };
+        let mut faces = self.0.faces.clone();
+        let mut face = faces.remove(index);
+        face.standing = if member { Standing::Added } else { Standing::Loose };
+        faces.push(face);
+        self.replace(faces);
+    }
+
+    /// Give a face other descriptors. It keeps its font.
+    pub(crate) fn describe(&mut self, id: u64, face: crate::css::FontFace) {
+        let Some(index) = self.position(id) else { return };
+        let mut faces = self.0.faces.clone();
+        let changed = &mut faces[index];
+        (changed.extent, changed.face) = (face.extent(), Arc::new(face));
+        if let Some(font) = &changed.font { changed.font = Some(Arc::new(Face::of_page(changed.face.family.clone(), changed.extent, font.font.clone(), changed.face.ranges.clone()))); }
+        self.replace(faces);
+    }
+
+    /// A script needs a face whatever the text shows.
+    pub(crate) fn ask(&self, id: u64) {
+        let Some(index) = self.position(id) else { return };
+        self.0.faces[index].asked.store(true, Ordering::Relaxed);
+        if self.0.faces[index].progress() == Progress::Unused { self.set(index, Progress::Wanted); }
+    }
+
+    /// Whether a script takes the font also after the time for its text.
+    pub(crate) fn asked(&self, id: u64) -> bool { self.position(id).is_some_and(|index| self.0.faces[index].asked.load(Ordering::Relaxed)) }
+
+    /// Whether somebody has to ask for fonts. The faces tell it themselves:
+    /// the window can look at a plan that does not have the newest one yet.
+    pub(crate) fn waiting(&self) -> bool { self.0.faces.iter().any(|face| face.progress() == Progress::Wanted) }
+
+    /// All faces: those of the style sheets in their order, then the others.
+    pub(crate) fn states(&self) -> impl Iterator<Item = FaceState> + '_ {
+        self.0.faces.iter().map(PageFace::state)
+    }
+
+    /// The faces that text can use, with their descriptors.
+    fn members(&self) -> impl Iterator<Item = (u64, *const crate::css::FontFace)> + '_ {
+        self.0.faces.iter().filter(|face| face.member()).map(|face| (face.id, if Arc::ptr_eq(&face.face, &face.rule.face) { std::ptr::null() } else { Arc::as_ptr(&face.face) }))
     }
 
     fn position(&self, id: u64) -> Option<usize> { self.0.faces.iter().position(|face| face.id == id) }
@@ -341,11 +519,10 @@ impl PageFonts {
     /// The faces that text needs and that nobody has asked for. The caller
     /// asks for them now.
     pub(crate) fn take_wanted(&self) -> Vec<Order> {
-        if !self.0.wanted.swap(false, Ordering::Relaxed) { return Vec::new(); }
         (0..self.0.faces.len()).filter(|&index| self.0.faces[index].progress() == Progress::Wanted).map(|index| {
             self.set(index, Progress::Loading);
             let face = &self.0.faces[index];
-            Order { id: face.id, since: *face.since.get_or_init(Instant::now), face: face.rule.face.clone(), base: face.rule.base.clone() }
+            Order { id: face.id, since: *face.since.get_or_init(Instant::now), face: face.face.clone(), base: face.rule.base.clone(), bytes: face.bytes.clone() }
         }).collect()
     }
 
@@ -366,32 +543,43 @@ impl PageFonts {
 
     pub(crate) fn check(
         &self, families: &[String], weight: u16, italic: bool, text: &str,
-        mut work: impl FnMut(usize) -> Result<(), String>,
+        work: impl FnMut(usize) -> Result<(), String>,
     ) -> Result<bool, String> {
+        Ok(self.matching(families, weight, italic, text, work)?.iter().all(|face| matches!(face.progress, Progress::Loaded | Progress::Late)))
+    }
+
+    /// The faces that this text can need.
+    /// https://drafts.csswg.org/css-font-loading/#find-the-matching-font-faces
+    pub(crate) fn matching(
+        &self, families: &[String], weight: u16, italic: bool, text: &str,
+        mut work: impl FnMut(usize) -> Result<(), String>,
+    ) -> Result<Vec<FaceState>, String> {
         // A missing family has no page face to wait for. Only the chosen
         // style/weight group and its unicode-range overlap matter, not glyphs.
+        let mut found = Vec::new();
         if text.is_empty() {
-            return Ok(true);
+            return Ok(found);
         }
         let wanted = Wanted::new(weight, italic);
         for name in families {
             work(self.0.faces.len().saturating_mul(2))?;
-            let named = self.0.faces.iter().filter(|face| face.rule.face.family.eq_ignore_ascii_case(name));
+            let named = self.0.faces.iter().filter(|face| face.member() && face.face.family.eq_ignore_ascii_case(name));
             let rank = |face: &PageFace| face.extent.rank(&wanted);
             let Some(best) = named.clone().map(rank).min() else { continue };
-            for face in named.filter(|face| !matches!(face.progress(), Progress::Loaded | Progress::Late) && rank(face) == best) {
-                if face.rule.face.ranges.is_empty() {
-                    return Ok(false);
-                }
+            for face in named.filter(|face| rank(face) == best) {
+                let mut covers = face.face.ranges.is_empty();
                 for ch in text.chars() {
-                    work(face.rule.face.ranges.len())?;
-                    if face.covers(ch) {
-                        return Ok(false);
-                    }
+                    if covers { break; }
+                    work(face.face.ranges.len())?;
+                    covers = face.covers(ch);
+                }
+                // A family can be named twice.
+                if covers && !found.iter().any(|known: &FaceState| known.id == face.id) {
+                    found.push(face.state());
                 }
             }
         }
-        Ok(true)
+        Ok(found)
     }
 }
 
@@ -425,42 +613,42 @@ impl Book {
     pub(crate) fn plan_face(&mut self, rule: FaceRule, progress: Progress) {
         if rule.face.error.is_some() { return; }
         let mut face = PageFace::new(rule, progress);
-        if progress == Progress::Loaded { face.font = self.faces.last().filter(|last| last.web && last.family == face.rule.face.family).cloned(); }
+        if progress == Progress::Loaded { face.font = self.faces.last().filter(|last| last.web && last.family == face.face.family).cloned(); }
         let mut faces = self.page_fonts.0.faces.clone();
         faces.push(face);
         self.page_fonts = PageFonts(Arc::new(Plan::new(faces, &self.page_fonts.0)));
     }
 
     /// Follow the style sheets of the page to the faces that they have now.
-    /// Faces that stay keep their fonts and requests. True if one has come,
-    /// gone or moved.
     pub(crate) fn replan(&mut self, rules: Vec<FaceRule>) -> bool {
-        let rules: Vec<FaceRule> = rules.into_iter().filter(|rule| rule.face.error.is_none()).collect();
-        let before = &self.page_fonts.0;
-        if rules.len() == before.faces.len() && rules.iter().zip(&before.faces).all(|(rule, face)| rule.continues(&face.rule)) {
-            // The next comparison finds the same objects.
-            if rules.iter().zip(&before.faces).any(|(rule, face)| !Arc::ptr_eq(&rule.face, &face.rule.face)) {
-                for (rule, face) in rules.into_iter().zip(&mut Arc::make_mut(&mut self.page_fonts.0).faces) { face.rule.face = rule.face; }
-            }
-            return false;
+        let changed = self.page_fonts.follow(rules);
+        if changed { self.gather(); }
+        changed
+    }
+
+    /// Take over the faces that the page has now, with the fonts that this book
+    /// has for them. True if text can use others than before.
+    pub(crate) fn adopt(&mut self, plan: &PageFonts) -> bool {
+        // An answer can overtake an older one.
+        if plan.0.version < self.page_fonts.0.version { return false; }
+        if Arc::ptr_eq(&plan.0, &self.page_fonts.0) { return false; }
+        let mut next = (*plan.0).clone();
+        let mine = &self.page_fonts.0;
+        for face in next.faces.iter_mut().filter(|face| face.font.is_none() && face.progress() == Progress::Loaded) {
+            face.font = mine.faces.iter().find(|known| known.id == face.id).and_then(|known| known.font.clone());
         }
-        let mut old: Vec<Option<&PageFace>> = before.faces.iter().map(Some).collect();
-        let faces = rules.into_iter().map(|rule| {
-            match old.iter_mut().find(|face| face.is_some_and(|face| rule.continues(&face.rule))).and_then(Option::take) {
-                Some(face) => face.clone(),
-                None => PageFace::new(rule, Progress::Unused),
-            }
-        }).collect();
-        self.page_fonts = PageFonts(Arc::new(Plan::new(faces, before)));
+        next.bytes = mine.bytes.max(next.bytes);
+        let before = self.clone();
+        self.page_fonts = PageFonts(Arc::new(next));
         self.gather();
-        true
+        !self.same_faces(&before)
     }
 
     /// The fonts of the page stand in the order of its faces, because later
     /// faces win over equal ones.
     fn gather(&mut self) {
         self.faces.retain(|face| !face.web);
-        self.faces.extend(self.page_fonts.0.faces.iter().filter_map(|face| face.font.clone()));
+        self.faces.extend(self.page_fonts.0.faces.iter().filter(|face| face.member()).filter_map(|face| face.font.clone()));
     }
 
     pub(crate) fn record_source_bytes(&mut self, bytes: usize) { Arc::make_mut(&mut self.page_fonts.0).bytes = bytes; }
@@ -468,7 +656,8 @@ impl Book {
     /// A font has arrived for a face of the plan.
     pub(crate) fn settle(&mut self, order: &Order, font: Arc<Font>) -> Result<(), String> {
         let Some(index) = self.page_fonts.position(order.id) else { return Err("The page has no such face any more.".into()) };
-        let face = &order.face;
+        // A script can have changed the descriptors since.
+        let face = self.page_fonts.0.faces[index].face.clone();
         let result = self.page_face(face.family.clone(), face.extent(), font, face.ranges.clone()).map(|font| {
             Arc::make_mut(&mut self.page_fonts.0).faces[index].font = Some(font);
             self.gather();
@@ -506,9 +695,8 @@ impl Book {
                 };
                 if face.progress() == Progress::Unused {
                     self.page_fonts.set(at, Progress::Wanted);
-                    plan.wanted.store(true, Ordering::Relaxed);
                 }
-                let (since, block) = (*face.since.get_or_init(Instant::now), face.rule.face.display.block());
+                let (since, block) = (*face.since.get_or_init(Instant::now), face.face.display.block());
                 if !block.is_zero() { waits.insert(character, Wait { progress: face.progress.clone(), end: since + block }); }
                 break;
             }
@@ -529,7 +717,7 @@ impl Book {
         self.faces.len() == other.faces.len()
             && self.faces.iter().zip(&other.faces).all(|(a, b)| Arc::ptr_eq(a, b))
             // Families without a font in use still hide the installed ones.
-            && self.page_fonts.0.faces.iter().map(|face| face.id).eq(other.page_fonts.0.faces.iter().map(|face| face.id))
+            && self.page_fonts.members().eq(other.page_fonts.members())
     }
 
     #[cfg(test)]
@@ -563,7 +751,9 @@ impl Book {
     }
 
     fn page_face(&self, family: String, extent: Extent, font: Arc<Font>, ranges: Vec<(u32, u32)>) -> Result<Arc<Face>, String> {
-        if self.faces.iter().filter(|face| face.web).count() >= MAX_WEB_FACES {
+        // Faces that only a script knows keep their fonts too.
+        let loose = self.page_fonts.0.faces.iter().filter(|face| !face.member() && face.font.is_some()).count();
+        if self.faces.iter().filter(|face| face.web).count() + loose >= MAX_WEB_FACES {
             return Err("Page font-face limit reached (24).".into());
         }
         if family.is_empty()
@@ -574,11 +764,7 @@ impl Book {
         {
             return Err("Invalid or oversized font-face descriptor.".into());
         }
-        // The usual place is the one that is most likely to be needed.
-        let place = extent.nearest(&Wanted::new(400, false));
-        let mut face = Face::new(instance(&font, place).unwrap_or(font), family, extent, place);
-        (face.ranges, face.web) = (ranges, true);
-        Ok(Arc::new(face))
+        Ok(Arc::new(Face::of_page(family, extent, font, ranges)))
     }
 
     #[cfg(test)]
@@ -880,6 +1066,19 @@ mod tests {
         let first = Order { id: other.page_fonts.0.faces[0].id, ..last[0].clone() };
         other.settle(&first, font).unwrap();
         assert!(Arc::ptr_eq(&other.select(&["F".into()], 400, false).unwrap().font, &copy));
+    }
+
+    #[test]
+    fn a_plan_without_the_newest_face_does_not_take_its_request() {
+        let (mut page, held) = (PageFonts::default(), Arc::new(()));
+        let window = page.clone();
+        let face = crate::css::font_faces("@font-face{font-family:F;src:url(a)}").remove(0);
+        let id = page.make(face, None, Some(vec![1]), &held).unwrap();
+        page.ask(id);
+        assert!(!window.waiting() && window.take_wanted().is_empty());
+        assert!(page.waiting());
+        assert_eq!(page.take_wanted().iter().map(|order| order.id).collect::<Vec<_>>(), [id]);
+        assert!(!page.waiting() && page.take_wanted().is_empty());
     }
 
     #[test]

@@ -34,6 +34,7 @@ pub(crate) struct PageStartup<'a> {
     zoom: f32,
     natural_sizes: HashMap<usize, (usize, usize)>,
     fonts: Cow<'a, Book>,
+    style_bases: Cow<'a, HashMap<usize, Location>>,
     geometry_limits: Limits,
 }
 
@@ -63,6 +64,7 @@ impl App {
             zoom: self.zoom,
             natural_sizes: inline_svg::natural_sizes(&self.images, &self.image_densities, &self.inline_svg_sources),
             fonts: Cow::Borrowed(&self.fonts),
+            style_bases: Cow::Borrowed(&self.style_bases),
             geometry_limits: self.geometry_limits,
         }
     }
@@ -95,6 +97,7 @@ impl PageStartup<'_> {
             zoom: self.zoom,
             natural_sizes: self.natural_sizes,
             fonts: Cow::Owned(self.fonts.into_owned()),
+            style_bases: Cow::Owned(self.style_bases.into_owned()),
             geometry_limits: self.geometry_limits,
         }
     }
@@ -112,6 +115,7 @@ impl PageStartup<'_> {
         page.attach_session_history(history.clone(), self.document_epoch, self.base_is_document_url);
         page.set_stylesheet_sources(document, self.styles.as_ref());
         page.set_page_fonts(self.fonts.page_fonts.clone());
+        page.set_font_bases(self.style_bases.as_ref());
         page.set_initial_images(self.image_sources, self.present_images.as_ref(), self.images_pending, self.images_enabled);
         let geometry = Geometry::new(self.width, self.height, self.zoom, self.styles.as_ref(),
             self.natural_sizes, self.fonts.as_ref()).with_limits(self.geometry_limits);

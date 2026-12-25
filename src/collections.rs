@@ -635,6 +635,29 @@ impl Runtime {
         let entry = &self.objects[id].collection.as_ref().unwrap().ordered[&order];
         Ok(Some((order, entry.key.clone(), entry.value.clone())))
     }
+    /// A Set that native code fills and that iterators can go through.
+    pub(super) fn new_set(&mut self) -> Result<usize, Fault> {
+        let id = self.new_object(None)?;
+        self.objects[id].collection = Some(Data::new(Kind::Set));
+        Ok(id)
+    }
+
+    pub(super) fn set_objects(&mut self, set: usize) -> Result<Vec<usize>, Fault> {
+        let length = self.collection(set, Kind::Set)?.ordered.len();
+        self.work(length)?;
+        Ok(self.collection(set, Kind::Set)?.ordered.values().filter_map(|entry| if let Value::Object(id) = entry.key { Some(id) } else { None }).collect())
+    }
+
+    pub(super) fn add_to_set(&mut self, set: usize, value: &Value) -> Result<(), Fault> { self.collection_put(set, Kind::Set, value, &Value::Undefined) }
+    pub(super) fn remove_from_set(&mut self, set: usize, value: &Value) -> Result<(), Fault> { self.collection_delete(set, Kind::Set, value).map(|_| ()) }
+    pub(super) fn clear_set(&mut self, set: usize) -> Result<(), Fault> { self.collection_clear(set, Kind::Set).map(|_| ()) }
+    pub(super) fn set_iterator(&mut self, set: usize, mode: Mode) -> Result<usize, Fault> { self.new_native_iterator(set, Family::Set, mode) }
+
+    /// The first value at or after a position, with its position.
+    pub(super) fn next_in_set(&mut self, set: usize, from: usize) -> Result<Option<(usize, Value)>, Fault> {
+        Ok(self.next_collection_entry(set, from)?.map(|(order, value, _)| (order, value)))
+    }
+
     pub(super) fn new_native_iterator(
         &mut self,
         source: usize,
@@ -858,6 +881,10 @@ impl Runtime {
     pub(super) fn validate_indexed_host_iteration(
         &mut self, handle: u32, expected_owner: Option<u32>, host: &mut dyn Host,
     ) -> Result<u32, Fault> {
+        if expected_owner.is_none() && host.has_iterator(handle) {
+            self.validate_native_access(handle, host)?;
+            return host.native_access_owner(handle).ok_or_else(|| Fault::new("The iterated object has no owner."));
+        }
         let owner=host.indexed_iteration_owner(handle)
             .ok_or_else(||Fault::new("Host-object iteration is not implemented."))?;
         if expected_owner.is_some_and(|expected|expected!=owner)
