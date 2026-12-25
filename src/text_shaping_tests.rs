@@ -226,3 +226,78 @@ fn fonts_without_joining_rules_use_their_joined_characters() {
     assert_eq!((glyphs(&both).len(), both.glyphs[0].id, both.glyphs[0].count), (1, 1, 2));
     assert!(both.x(1) < both.x(0) && both.x(2) < both.x(1));
 }
+
+/// The letters ka, ra and ta, the halant, the sign i and the dotted circle.
+const HINDI: [(u32, u32); 6] = [(0x915, 2), (0x924, 3), (0x94d, 5), (0x93f, 4), (0x930, 6), (0x25cc, 7)];
+
+/// Ka has a half form in fonts with this name of the script, and the sign i
+/// stands closer to the letter in fonts with that one.
+fn indic(name: &[u8; 4], places: &[u8; 4]) -> Vec<([u8; 4], Vec<u8>)> {
+    vec![
+        (*b"GSUB", table(name, &[(b"half", &[0])], vec![lookup(4, 0, vec![ligatures(&[(2, &[(&[5], 7)])])])])),
+        (*b"GPOS", table(places, &[(b"dist", &[0])], vec![lookup(2, 0, vec![pairs(4, &[(3, -100)])])])),
+    ]
+}
+fn hindi(rules: Vec<([u8; 4], Vec<u8>)>) -> Vec<u8> { fixture_font_with(&HINDI, rules) }
+fn ids(shape: &Shape) -> Vec<u16> { shape.glyphs.iter().map(|glyph| glyph.id).collect() }
+
+#[test]
+fn a_syllable_has_the_order_of_its_script() {
+    let font = font_of(&[("Rules", hindi(indic(b"dev2", b"dev2")))]);
+    let shape = font.shape("क्ति");
+    assert_eq!(ids(&shape), [4, 7, 3]);
+    // Its glyphs stand for all of its characters. The caret has a place for
+    // each of the consonants.
+    assert!(shape.glyphs.iter().all(|glyph| (glyph.first, glyph.count) == (0, 4)));
+    let all = places(&shape);
+    assert!(all.is_sorted() && all.len() == 5 && all[1] == all[2] && all[3] == all[4] && all[1] * 2 == all[4], "{all:?}");
+    assert_eq!(ids(&font.shape("तिक्ति")), [4, 3, 4, 7, 3]);
+    // The older rules work also, and Odia has only newer ones.
+    assert_eq!(ids(&font_of(&[("Older", hindi(indic(b"deva", b"deva")))]).shape("क्ति")), [4, 7, 3]);
+    let odia = |name| fixture_font_with(&[(0xb15, 2), (0xb47, 4)], indic(name, name));
+    assert_eq!([b"ory2", b"orya"].map(|name| ids(&font_of(&[("Odia", odia(name))]).shape("\u{b15}\u{b47}"))), [vec![4, 2], vec![2, 4]]);
+}
+
+#[test]
+fn places_come_from_rules_of_the_same_kind() {
+    let width = |substitutions, positions| font_of(&[("Rules", hindi(indic(substitutions, positions)))]).measure("ति");
+    let all = width(b"dev2", b"grek");
+    assert_eq!([width(b"dev2", b"dev2"), width(b"deva", b"deva"), width(b"dev2", b"DFLT")], [all - 10; 3]);
+    assert_eq!([width(b"dev2", b"deva"), width(b"deva", b"dev2")], [all; 2]);
+}
+
+#[test]
+fn a_font_with_rules_for_the_script_writes_whole_syllables() {
+    let fonts = [("Plain", hindi(Vec::new())), ("Rules", hindi(indic(b"dev2", b"dev2")))];
+    let faces = |fonts: &[(&str, Vec<u8>)], text: &str| {
+        let shape = font_of(fonts).shape(text);
+        shape.glyphs.iter().map(|glyph| (glyph.face.as_ref().unwrap().family.chars().next().unwrap(), glyph.id)).collect::<Vec<_>>()
+    };
+    assert_eq!(faces(&fonts, "क"), [('P', 2)]);
+    assert_eq!(faces(&fonts, "क्ति"), [('R', 4), ('R', 7), ('R', 3)]);
+    // Without such a font the first one shows the characters in their order.
+    assert_eq!(faces(&fonts[..1], "कि"), [('P', 2), ('P', 4)]);
+    // A font that lacks a character of the syllable is no help.
+    let part = [fonts[0].clone(), ("Rules", fixture_font_with(&HINDI[..2], indic(b"dev2", b"dev2")))];
+    assert_eq!(faces(&part, "क्ति").iter().map(|glyph| glyph.0).collect::<String>(), "PPPP");
+}
+
+#[test]
+fn long_words_are_not_cut_inside_of_a_syllable() {
+    let font = font_of(&[("Rules", hindi(indic(b"dev2", b"dev2")))]);
+    for before in 25..40 {
+        let text: String = std::iter::repeat_n('त', before).chain("क्ति".chars()).chain(std::iter::repeat_n('त', 40)).collect();
+        let shape = font.shape(&text);
+        assert_eq!(ids(&shape)[before..before + 3], [4, 7, 3], "{before}");
+    }
+    let text = "क्तिर्कि ति क्\u{200d}त ि र्र्र् a\u{a0}िक्ति".repeat(4);
+    let characters: Vec<char> = text.chars().collect();
+    let mut pen = Pen::default();
+    for end in 0..characters.len() {
+        let width = font.advance_pen(&mut pen, characters[end]);
+        let before: String = characters[..=end].iter().collect();
+        let shape = font.shape(&before);
+        assert_eq!((shape.width(), shape.len(), font.measure(&before)), (width, end + 1, width), "{before:?}");
+        assert!(places(&shape).is_sorted(), "{before:?} {:?}", places(&shape));
+    }
+}

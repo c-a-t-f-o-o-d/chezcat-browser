@@ -55,6 +55,36 @@ def bidi_classes(text):
     return runs
 
 
+def spans(text):
+    """Runs of code points with one value, as its place in the sorted names."""
+    values = {}
+    for points, name in records(text):
+        ends = [int(end, 16) for end in points.split('..')]
+        values.update(dict.fromkeys(range(ends[0], ends[-1] + 1), name))
+    names = sorted(set(values.values()))
+    runs = []
+    for point in sorted(values):
+        value = names.index(values[point])
+        if runs and runs[-1][1] + 1 == point and runs[-1][2] == value:
+            runs[-1] = (runs[-1][0], point, value)
+        else:
+            runs.append((point, point, value))
+    return names, runs
+
+
+def split_vowels(text, categories):
+    """Dependent vowels that are canonically two others."""
+    names, runs = spans(categories)
+    dependent = {point for first, last, value in runs if names[value] == 'Vowel_Dependent' for point in range(first, last + 1)}
+    found = []
+    for fields in records(text):
+        point, parts = int(fields[0], 16), fields[5].split()
+        if point in dependent and parts and not parts[0].startswith('<'):
+            assert len(parts) == 2, fields[0]
+            found.append((point, int(parts[0], 16), int(parts[1], 16)))
+    return sorted(found)
+
+
 def rows(name, note, kind, items):
     lines = [f'/// {note}', f'pub(crate) const {name}: &[{kind}] = &[']
     row = '   '
@@ -98,6 +128,16 @@ def generate(source, manifest):
     brackets = sorted((int(point, 16), int(other, 16), kind == 'o') for point, other, kind in records(inputs['BidiBrackets.txt']))
     lines += rows('BRACKETS', 'Brackets with their partners, and whether they open.', '(u32, u32, bool)',
                   [f'({point:#x}, {other:#x}, {str(opens).lower()})' for point, other, opens in brackets])
+    for name, note, file in [
+        ('INDIC_KINDS', 'What the characters of Indic scripts are in a syllable', 'IndicSyllabicCategory.txt'),
+        ('INDIC_SIDES', 'Where the signs of Indic scripts stand', 'IndicPositionalCategory.txt'),
+    ]:
+        names, runs = spans(inputs[file])
+        lines += rows(f'{name[:-1]}_NAMES', f'{note}: the names for `{name}`.', '&str', [f'"{value}"' for value in names])
+        lines += rows(name, f'{note}, as ranges with the place of the name.', '(u32, u32, u8)',
+                      [f'({first:#x}, {last:#x}, {value})' for first, last, value in runs])
+    lines += rows('SPLIT_VOWELS', 'Vowel signs that stand for two others.', '(u32, u32, u32)',
+                  [f'({point:#x}, {first:#x}, {second:#x})' for point, first, second in split_vowels(inputs['UnicodeData.txt'], inputs['IndicSyllabicCategory.txt'])])
     return '\n'.join(lines[:-1]) + '\n'
 
 

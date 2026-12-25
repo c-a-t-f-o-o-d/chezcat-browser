@@ -97,6 +97,9 @@ struct Run { face: Option<Arc<Face>>, first: usize, end: usize, word: Option<Arc
 /// can stand alone, and at the latest after the second number of them.
 const WORD: [usize; 2] = [32, 256];
 
+/// Whether a character belongs to the one before it.
+fn attached(character: char) -> bool { unseen(character) || crate::bidi::mark(character) || crate::text_indic::sign(character) }
+
 impl FontSpec {
     pub fn new(book: &Book, families: &[String], weight: u16, italic: bool, size: f32) -> Option<Self> {
         Self::matching(book, families, Wanted::new(weight, italic), size)
@@ -217,7 +220,9 @@ impl FontSpec {
             if has & bit != 0 { return rules & bit != 0; }
         } else if unseen(character) || !self.rtl && crate::bidi::needed(&[character]) { return false; }
         let shown = self.shown(character);
-        self.face(shown).is_some_and(|face| face.shaper.active(&face.font, script(shown)))
+        let script = script(shown);
+        // Another font can have the rules for a syllable.
+        self.face(shown).is_some_and(|face| face.shaper.active(&face.font, script) || crate::text_indic::Script::new(script).is_some())
     }
 
     fn ascii(&self) -> [u128; 2] { self.primary.shaper.ascii(&self.primary.font, |character| self.primary.supports(character)) }
@@ -226,9 +231,18 @@ impl FontSpec {
     fn joins(&self, word: &[char], character: char) -> bool {
         let Some(&last) = word.last() else { return false };
         if word.len() >= WORD[1] { return false; }
-        if unseen(character) || crate::bidi::mark(character) { return true; }
+        if attached(character) { return true; }
         let space = |character: char| character.is_whitespace() || is_word_separator(character);
-        !space(last) && !space(character) && (word.len() < WORD[0] || last == '\u{200d}' || self.rtl) && self.ruled(character)
+        !space(last) && !space(character) && (word.len() < WORD[0] || last == '\u{200d}' || crate::text_indic::links(last) || self.rtl) && self.ruled(character)
+    }
+
+    /// The first font of the list that has rules for a syllable of several
+    /// characters, or this one.
+    fn writing(&self, face: Arc<Face>, script: Option<[u8; 4]>, syllable: &[char]) -> Arc<Face> {
+        if syllable.len() < 2 || face.shaper.writes(&face.font, script) { return face; }
+        self.families.iter().filter_map(|family| self.book.find(std::slice::from_ref(family), &self.wanted, Some(syllable[0])))
+            .find(|face| face.shaper.writes(&face.font, script) && syllable.iter().all(|&character| unseen(character) || face.supports(character)))
+            .unwrap_or(face)
     }
 
     /// The parts of a word, each with one face and one script.
@@ -243,18 +257,24 @@ impl FontSpec {
         }
         let mut runs: Vec<(Run, Option<[u8; 4]>)> = Vec::new();
         let shown: Vec<char> = word.iter().map(|&character| self.shown(character)).collect();
-        let part = |character: char| unseen(character) || crate::bidi::mark(character);
         let mut at = 0;
         while at < shown.len() {
-            let end = at + 1 + shown[at + 1..].iter().take_while(|&&character| part(character)).count();
+            let attached = |from: usize| from + shown[from..].iter().take_while(|&&character| attached(character)).count();
+            let mut end = attached(at + 1);
+            // The consonants of a syllable are one piece.
+            let script_of = |at: usize| script(shown[at]);
+            while end < shown.len() && shown[at..end].iter().rev().find(|&&character| !unseen(character)).is_some_and(|&last| crate::text_indic::links(last)) && script_of(end) == script_of(at) {
+                end = attached(end + 1);
+            }
+            // Signs can stand on a space that has no script.
+            let own = script_of(at).or_else(|| (at + 1..end).find_map(script_of));
             let marks = || shown[at + 1..end].iter().filter(|&&character| !unseen(character));
             let has = |face: &Arc<Face>| marks().all(|&mark| face.supports(mark));
             // One font draws a letter and its marks, if there is one.
-            let own = self.face(shown[at]);
-            let all = own.clone().filter(has).or_else(|| marks().find_map(|&mark| self.face(mark).filter(|face| face.supports(shown[at]) && has(face))));
+            let first = self.face(shown[at]).map(|face| self.writing(face, own, &shown[at..end]));
+            let all = first.clone().filter(has).or_else(|| marks().find_map(|&mark| self.face(mark).filter(|face| face.supports(shown[at]) && has(face))));
             let end = if all.is_some() { end } else { at + 1 };
-            let face = all.or(own);
-            let own = script(shown[at]);
+            let face = all.or(first);
             match runs.last_mut() {
                 Some((run, known)) if same(&run.face, &face) && (own.is_none() || known.is_none() || *known == own) => {
                     run.end = end;

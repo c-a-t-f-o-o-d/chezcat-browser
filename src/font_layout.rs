@@ -5,6 +5,7 @@
 //! Fonts are data that can be damaged. A rule that cannot be read does not
 //! match, and a run that takes too much work keeps what it has so far.
 use super::variations;
+use crate::text_indic::{Part, Place};
 
 pub(crate) type Tag = [u8; 4];
 
@@ -85,6 +86,8 @@ pub(crate) struct Slot {
     pub(crate) hidden: Hidden,
     /// Whether the character is a combining mark, for fonts without classes.
     pub(crate) mark: bool,
+    /// The place in a syllable. Rules for forms stay within one syllable.
+    pub(crate) part: Part,
     pub(crate) advance: f32,
     pub(crate) x: f32,
     pub(crate) y: f32,
@@ -122,6 +125,8 @@ type Lookups = Vec<Use>;
 pub(crate) struct Plan {
     stages: Vec<Lookups>,
     positions: Lookups,
+    /// Whether marks keep the width that the font gives them.
+    pub(crate) wide_marks: bool,
     /// Whether the font has its own pair kerning for the script.
     pub(crate) kerning: bool,
     /// The weight of each region of a variable font.
@@ -182,6 +187,12 @@ fn replaced<'a>(table: &'a [u8], place: &[i16]) -> Option<&'a [u8]> {
 }
 
 impl<'a> Tables<'a> {
+    /// The first of these scripts that the substitutions of the font name.
+    pub(crate) fn script(&self, scripts: &[Tag]) -> Option<Tag> {
+        let list = part(self.substitution?, 4)?;
+        scripts.iter().find(|tag| tagged(list, 0, tag).is_some()).copied()
+    }
+
     /// The rules for the first of these scripts that the font knows. Features
     /// of one stage work together, and stages follow each other.
     pub(crate) fn plan(&self, scripts: &[Tag], languages: &[Tag], stages: &[Vec<Feature>], positions: &[Feature], place: &[i16]) -> Plan {
@@ -216,7 +227,7 @@ impl<'a> Tables<'a> {
         Plan {
             stages: self.substitution.and_then(|table| collect(table, &stages, false)).unwrap_or_default(),
             positions: self.positioning.and_then(|table| collect(table, &[positions], true)).and_then(|mut found| found.pop()).unwrap_or_default(),
-            kerning, regions,
+            kerning, regions, wide_marks: false,
         }
     }
 
@@ -256,7 +267,7 @@ impl<'a> Tables<'a> {
         let mut work = self.work(self.positioning.unwrap_or(&[]), run, rtl, true, &plan.regions);
         work.classify();
         for used in &plan.positions { work.everywhere(used); }
-        for slot in work.run.iter_mut().filter(|slot| slot.class == MARK) { slot.advance = 0.0; }
+        for slot in work.run.iter_mut().filter(|slot| slot.class == MARK && !plan.wide_marks) { slot.advance = 0.0; }
         attach(run, rtl);
     }
 }
@@ -426,11 +437,13 @@ impl<'a> Work<'a> {
 
     /// The next glyph that a lookup sees, if it is the wanted one.
     fn step(&mut self, mut at: usize, forward: bool, filter: Filter, context: bool, wanted: Option<&dyn Fn(u16) -> bool>) -> Option<usize> {
+        let syllable = self.run[at].part.syllable;
         loop {
             at = if forward { at + 1 } else { at.checked_sub(1)? };
             if at >= self.run.len() { return None; }
             self.spend(1)?;
             let slot = &self.run[at];
+            if !self.placing && slot.part.syllable != syllable { return None; }
             if self.passes(filter, slot) { continue; }
             let accepted = wanted.is_none_or(|wanted| wanted(slot.glyph));
             let clear = slot.hidden == Hidden::Clear || context && slot.hidden == Hidden::Barrier;
@@ -594,6 +607,9 @@ impl<'a> Work<'a> {
             (slot.ligature, slot.component, slot.components) = (number, 0, parts);
         }
         for slot in &mut self.run[first..=last] { slot.cluster = cluster; }
+        // The glyph is the main one if a part of it was.
+        let main = places.iter().map(|&at| self.run[at].part).find(|part| part.place == Place::Main);
+        self.run[first].part = Part { halant: false, ..main.unwrap_or(self.run[first].part) };
         self.replace(first, glyph, Some(if marks { MARK } else { LIGATURE }));
         for &at in places[1..].iter().rev() {
             self.run.remove(at);
