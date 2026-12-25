@@ -202,3 +202,57 @@ fn svg_content_text_keeps_the_drawing_behind_it() {
         assert_eq!(at(&app, 30, 10), RED, "{text}");
     }
 }
+
+#[test]
+fn svg_content_grows_with_the_zoom_of_the_page() {
+    let part = "<rect id=part x=20 width=20 height=10 fill='#ff0000' /><foreignObject y=10 width=40 height=10><div id=inner style='width:10px;height:10px;background:#0000ff'></div></foreignObject>";
+    for (body, zoom) in [("", 1.0), ("", 2.0), ("viewBox='0 0 40 20'", 2.0), ("", 0.5), ("", 1.5), ("viewBox='0 0 40 20'", 1.5)] {
+        let mut app = open("", &format!("<svg id=icon {body} width=40 height=20>{part}</svg>"));
+        app.set_zoom(zoom);
+        let to = |value: usize| (value as f32 * zoom) as usize;
+        assert_eq!((image(&app).width, image(&app).height), (to(40), to(20)), "{body} {zoom}");
+        assert_eq!([(5, 5), (15, 5), (25, 5), (35, 5), (5, 15), (15, 15)].map(|(x, y)| at(&app, to(x), to(y))), [0, 0, RED, RED, BLUE, 0], "{body} {zoom}");
+        assert_eq!(ink(&app), Some([0, 0, to(40) - 1, to(20) - 1]), "{body} {zoom}");
+        // The content is hit where it is seen.
+        let node = |id: &str| (0..app.document.nodes.len()).find(|&n| app.document.attr(n, "id") == Some(id));
+        assert_eq!(app.page.element_node_at(to(35) as i32, to(5) as i32), node("part"), "{body} {zoom}");
+        assert_eq!(app.page.element_node_at(to(5) as i32, to(15) as i32), node("inner"), "{body} {zoom}");
+        let place = app.page.border_rects[node("inner").unwrap()].unwrap();
+        assert_eq!([place.x, place.y, place.width, place.height], [0, 10, 10, 10].map(|value| to(value) as i32), "{body} {zoom}");
+    }
+}
+
+#[test]
+fn svg_content_text_is_drawn_measured_and_hit_in_a_font_of_the_page() {
+    let folder = std::env::temp_dir().join(format!("chezcat-svg-page-font-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("drawn.ttf"), crate::font::tests::fixture_font_mapping(&[(0x78, 2)])).unwrap();
+    let file = folder.join("page.html");
+    let page = |face: &str| {
+        std::fs::write(&file, format!("<!doctype html><title>start</title><style>{face}html,body{{margin:0;background:#fff}}text{{font:50px Drawn,sans-serif}}</style>\
+            <svg id=icon width=300 height=80><text id=label x=10 y=60 fill='#ff0000'>xxxx</text></svg>\
+            <script>onload=function(){{document.title=String(Math.round(document.getElementById('label').getComputedTextLength()));}};</script>")).unwrap();
+        let mut app = App::new();
+        app.resize(400, 300);
+        app.set_javascript_enabled(true);
+        app.open(&file);
+        app
+    };
+    let (plain, app) = (page(""), page("@font-face{font-family:Drawn;src:url(drawn.ttf)}"));
+    std::fs::remove_dir_all(&folder).unwrap();
+    // Each letter is 680 of 1000 units wide in the font of the page.
+    assert_eq!(app.document.title, "136", "{}", app.status);
+    assert_ne!(plain.document.title, "136");
+    let [left, _, right, _] = ink(&app).unwrap();
+    assert!(left >= 10 && (120..=146).contains(&right), "{left} {right}");
+    let label = (0..app.document.nodes.len()).find(|&n| app.document.attr(n, "id") == Some("label"));
+    assert_eq!(app.page.element_node_at(130, 50), label);
+    assert_ne!(plain.page.element_node_at(130, 50), label);
+    // A font that arrives after the first picture replaces it.
+    let mut late = open("text{font:50px Drawn,sans-serif}", "<svg id=icon width=300 height=80><text x=10 y=60 fill='#ff0000'>xxxx</text></svg>");
+    let before = ink(&late).unwrap();
+    late.fonts.add("Drawn".into(), 400, false, std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font_mapping(&[(0x78, 2)])).unwrap())).unwrap();
+    late.reflow();
+    assert_ne!(ink(&late).unwrap(), before);
+    assert_eq!(ink(&late).unwrap()[2], right);
+}

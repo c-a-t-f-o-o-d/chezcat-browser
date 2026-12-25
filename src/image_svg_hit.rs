@@ -38,10 +38,37 @@ pub(crate) struct DrawnSource {
     pub(crate) given: Vec<(usize, timing::Given)>,
 }
 
-/// A source at the size that layout gave it.
+/// How the page shows a drawing: its size in pixels, the pixels for one CSS
+/// pixel, and the fonts of the page, if it has its own.
+#[derive(Clone, Debug)]
+pub(crate) struct View {
+    pub(crate) size: (usize, usize),
+    pub(crate) zoom: f32,
+    pub(crate) fonts: Option<Arc<crate::fonts::Book>>,
+}
+
+impl PartialEq for View {
+    fn eq(&self, other: &Self) -> bool {
+        self.size == other.size && self.zoom == other.zoom && match (&self.fonts, &other.fonts) {
+            (Some(one), Some(two)) => Arc::ptr_eq(one, two) || one.same_faces(two),
+            (one, two) => one.is_none() && two.is_none(),
+        }
+    }
+}
+
+impl View {
+    /// Whether a drawing looks the same as on its own.
+    pub(crate) fn plain(&self) -> bool { self.zoom == 1. && self.fonts.is_none() }
+
+    pub(super) fn target(&self) -> Target<'_> {
+        Target { used: Some(self.size), zoom: Some(f64::from(self.zoom)), fonts: self.fonts.as_deref(), ..Target::default() }
+    }
+}
+
+/// A source with its view.
 pub(crate) struct Drawing {
     source: Arc<DrawnSource>,
-    size: (usize, usize),
+    view: View,
     /// The content of its foreign elements.
     insets: Arc<Insets>,
     /// Its document time.
@@ -62,15 +89,15 @@ struct Aim {
 fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> { value.lock().unwrap_or_else(PoisonError::into_inner) }
 
 impl Drawing {
-    pub(crate) fn new(source: Arc<DrawnSource>, size: (usize, usize), clock: Clock, insets: Arc<Insets>) -> Self {
-        Self { source, size, insets, clock, shown: Mutex::new(None), aim: Mutex::new(None) }
+    pub(crate) fn new(source: Arc<DrawnSource>, view: View, clock: Clock, insets: Arc<Insets>) -> Self {
+        Self { source, view, insets, clock, shown: Mutex::new(None), aim: Mutex::new(None) }
     }
 
     pub(crate) fn moves(&self) -> bool { self.source.moves }
 
     /// Whether two drawings have the same frames.
     pub(crate) fn same(&self, other: &Self) -> bool {
-        self.size == other.size && self.clock == other.clock
+        self.view == other.view && self.clock == other.clock
             && (Arc::ptr_eq(&self.insets, &other.insets) || self.insets == other.insets) && (Arc::ptr_eq(&self.source, &other.source) || self.source == other.source)
     }
 
@@ -83,15 +110,15 @@ impl Drawing {
     /// drawing and keeps its place between calls.
     pub(crate) fn frame(&self, time: f64, timeline: &RefCell<Option<Timeline>>, check: &dyn Fn() -> ImageResult<()>) -> ImageResult<Bitmap> {
         let playhead = Some(animation::Playhead { timeline, time });
-        match rasterize(self.source.text.as_bytes(), Target { used: Some(self.size), playhead, given: &self.source.given, insets: Some(&self.insets), ..Target::default() }, Some(&self.source.geometry), check)? {
+        match rasterize(self.source.text.as_bytes(), Target { playhead, given: &self.source.given, insets: Some(&self.insets), ..self.view.target() }, Some(&self.source.geometry), check)? {
             SvgRaster::Painted(bitmap) => Ok(bitmap),
             SvgRaster::Empty(..) => Err("SVG image dimensions must be positive.".into()),
         }
     }
 
     /// Whether this drawing answers for a source at a size.
-    pub(crate) fn matches(&self, source: &Arc<DrawnSource>, size: (usize, usize), clock: Clock, insets: &Arc<Insets>) -> bool {
-        self.clock == clock && Arc::ptr_eq(&self.source, source) && self.size == size && Arc::ptr_eq(&self.insets, insets)
+    pub(crate) fn matches(&self, source: &Arc<DrawnSource>, view: &View, clock: Clock, insets: &Arc<Insets>) -> bool {
+        self.clock == clock && Arc::ptr_eq(&self.source, source) && self.view == *view && Arc::ptr_eq(&self.insets, insets)
     }
 
     #[cfg(test)]
@@ -108,7 +135,7 @@ impl Drawing {
             let collected = |playhead: Option<animation::Playhead<'_>>, patience: Duration| {
                 let started = Instant::now();
                 let check = || if started.elapsed() > patience { Err("SVG pointer target time limit reached.".into()) } else { Ok(()) };
-                collect(&self.source, self.size, &self.insets, playhead, &check).ok()
+                collect(&self.source, &self.view, &self.insets, playhead, &check).ok()
             };
             // Shapes that take too long to follow are found where they began.
             let targets = time.and_then(|time| collected(Some(animation::Playhead { timeline: &timeline, time }), MOVING_PATIENCE))
@@ -167,8 +194,8 @@ impl Targets {
     }
 }
 
-fn collect<'a>(source: &'a DrawnSource, size: (usize, usize), insets: &'a Insets, playhead: Option<animation::Playhead<'a>>, check: &'a dyn Fn() -> ImageResult<()>) -> ImageResult<Targets> {
-    let target = Target { used: Some(size), playhead, given: &source.given, insets: Some(insets), ..Target::default() };
+fn collect<'a>(source: &'a DrawnSource, view: &'a View, insets: &'a Insets, playhead: Option<animation::Playhead<'a>>, check: &'a dyn Fn() -> ImageResult<()>) -> ImageResult<Targets> {
+    let target = Target { playhead, given: &source.given, insets: Some(insets), ..view.target() };
     let (mut renderer, matrix) = match prepare(source.text.as_bytes(), target, Some(&source.geometry), check)? {
         Prepared::Ready(renderer, matrix) => (*renderer, matrix),
         // A document without a scale draws nothing.

@@ -194,8 +194,8 @@ fn apart<T: Send>(check: &dyn Fn() -> ImageResult<()>, work: impl FnOnce(&Execut
 }
 
 /// Find the boxes of the elements that a source draws at a size.
-pub(crate) fn slots(text: &str, geometry: &[ComputedValues], size: (usize, usize), check: &dyn Fn() -> ImageResult<()>) -> ImageResult<Vec<Slot>> {
-    let (mut renderer, matrix) = match prepare(text.as_bytes(), Target { used: Some(size), ..Target::default() }, Some(geometry), check)? {
+pub(crate) fn slots(text: &str, geometry: &[ComputedValues], view: &View, check: &dyn Fn() -> ImageResult<()>) -> ImageResult<Vec<Slot>> {
+    let (mut renderer, matrix) = match prepare(text.as_bytes(), view.target(), Some(geometry), check)? {
         Prepared::Ready(renderer, matrix) => (*renderer, matrix),
         Prepared::Done(_) => return Ok(Vec::new()),
     };
@@ -206,8 +206,8 @@ pub(crate) fn slots(text: &str, geometry: &[ComputedValues], size: (usize, usize
 }
 
 /// Draw a source with the content of its foreign elements.
-pub(crate) fn decode(data: &[u8], used: (usize, usize), geometry: &[ComputedValues], insets: &Insets, check: &dyn Fn() -> ImageResult<()>) -> ImageResult<Bitmap> {
-    match rasterize(data, Target { used: Some(used), insets: Some(insets), ..Target::default() }, Some(geometry), check)? {
+pub(crate) fn decode(data: &[u8], view: &View, geometry: &[ComputedValues], insets: &Insets, check: &dyn Fn() -> ImageResult<()>) -> ImageResult<Bitmap> {
+    match rasterize(data, Target { insets: Some(insets), ..view.target() }, Some(geometry), check)? {
         SvgRaster::Painted(bitmap) => Ok(bitmap),
         SvgRaster::Empty(..) => Err("SVG image dimensions must be positive.".into()),
     }
@@ -254,7 +254,7 @@ impl Renderer<'_> {
         let mut tree = Tree::new();
         read_xml(text, true, Some(&mut tree), &mut self.work)?;
         let Tree { mut document, drawn, .. } = tree;
-        document.media_environment = Some(surroundings(&self.nodes[0], used, None)?);
+        document.media_environment = Some(surroundings(&self.nodes[0], used.map(|(width, height)| (width as f64, height as f64)), None)?);
         self.work.tick(document.nodes.len().saturating_mul(64))?;
         let places = slots.iter().map(|slot| Some(Place { node: *drawn.get(slot.element)?, slot: *slot })).collect::<Option<Vec<_>>>()
             .ok_or("SVG foreign content does not match the source tree.")?;

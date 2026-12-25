@@ -497,7 +497,7 @@ impl Geometry {
             Err("The time to measure SVG text is over.".into())
         } else { Ok(()) };
         let time = source.moves.then(|| doc.svg_times.clock(root).at(Instant::now()));
-        let placed = crate::image::placed_text(&source, size, time, first.then_some(text), &check)?;
+        let placed = crate::image::placed_text(&source, &crate::image::DrawingView { size, zoom: 1., fonts: self.fonts.of_page() }, time, first.then_some(text), &check)?;
         let units: usize = placed.iter().map(|placed| placed.len()).sum();
         *host_work = host_work.checked_sub(units).ok_or("DOM work limit reached while measuring SVG text.")?;
         let mut placed: HashMap<usize, Arc<_>> = placed.into_iter().map(|placed| (placed.node(), Arc::new(placed))).collect();

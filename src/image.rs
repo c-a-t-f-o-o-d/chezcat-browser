@@ -26,7 +26,7 @@ pub(crate) use svg::ComputedValues as SvgStyle;
 pub(crate) use svg::content as svg_content;
 pub(crate) use svg::PaintValues as SvgPaint;
 pub(crate) use svg::{inline_svg_intrinsic, SvgRaster};
-pub(crate) use svg::{animates as svg_animates, Drawing, DrawnElement, DrawnSource, Film, Timeline as SvgTimeline};
+pub(crate) use svg::{animates as svg_animates, Drawing, DrawnElement, DrawnSource, View as DrawingView, Film, Timeline as SvgTimeline};
 pub(crate) use svg::Sprite as SvgSprite;
 pub(crate) use svg::{placed_text, PlacedText};
 #[cfg(test)]

@@ -190,6 +190,11 @@ impl Book {
         self.faces.len()
     }
 
+    /// This book, if the page added a font to those of the system.
+    pub(crate) fn of_page(&self) -> Option<Arc<Self>> {
+        self.faces.iter().any(|face| face.web).then(|| Arc::new(self.clone()))
+    }
+
     pub(crate) fn same_faces(&self, other: &Self) -> bool {
         self.faces.len() == other.faces.len()
             && self.faces.iter().zip(&other.faces).all(|(a, b)| Arc::ptr_eq(a, b))

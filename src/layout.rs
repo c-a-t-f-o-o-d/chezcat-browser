@@ -621,6 +621,8 @@ impl<T: Copy> Noted<T> {
 
 /// Painting and hit testing use the same geometry for this document and viewport.
 pub struct ViewportLayout {
+    /// Layout pixels for one CSS pixel.
+    pub(crate) zoom: f32,
     pub(crate) unpainted_backgrounds:Vec<(usize,css::BackgroundImage)>,
     pub(crate) has_hover_styles:bool,
     /// The element under the pointer when this layout was made.
@@ -1824,6 +1826,7 @@ fn format_from(
     }
     let root_hit_node=doc.nodes.first().and_then(|root|root.children.iter().copied().find(|&node|doc.nodes.get(node).is_some_and(|n|n.namespace==crate::html::Namespace::Html&&matches!(&n.kind,NodeKind::Element{tag,..}if tag=="html"))&&styles.get(node).is_some_and(|s|s.display!=Display::None&&s.visible&&s.pointer_events!=css::PointerEvents::None)));
     let mut page = ViewportLayout {
+        zoom,
         unpainted_backgrounds:Vec::new(),
         has_hover_styles:has_hover,
         hover_node: doc.native_hover.get(),
