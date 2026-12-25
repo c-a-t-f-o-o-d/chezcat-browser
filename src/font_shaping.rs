@@ -285,6 +285,7 @@ fn shape(font: &Font, rules: &Rules, script: Option<Tag>, text: &[char], manner:
     let old = joining.filter(|script| script == b"arab" && !(2..6).any(|stage| plan.uses(stage))).map(|_| join(text)).unwrap_or_default();
     let mut run: Vec<Slot> = Vec::with_capacity(text.len());
     let mut before = None;
+    let mut common = false;
     for (cluster, &character) in text.iter().enumerate() {
         let unseen = crate::text::unseen(character);
         if let Some((slot, variant)) = run.last_mut().zip(before.filter(|_| unseen).and_then(|before| font.variant(before, character))) {
@@ -296,9 +297,18 @@ fn shape(font: &Font, rules: &Rules, script: Option<Tag>, text: &[char], manner:
         let has = |character: &char| font.glyph_index(*character) != 0;
         let mut shown = Some(character).filter(|_| rtl).map(crate::bidi::mirrored).filter(has).unwrap_or(character);
         match old.get(cluster) {
-            Some(Form::Joined(form)) if has(form) => shown = *form,
+            Some(Form::Joined(form)) if has(form) => (shown, common) = (*form, true),
+            // Without a picture for lam and alef, each has its own form.
+            Some(Form::Joined(form @ '\u{fef5}'..='\u{fefc}')) => {
+                shown = Some(if *form as u32 % 2 == 1 { '\u{fedf}' } else { '\u{fee0}' }).filter(has).unwrap_or(character);
+                common = false;
+            }
             // The letter before it has the picture of both.
-            Some(Form::Merged) if run.last().is_some_and(|slot| slot.glyph != 0) => continue,
+            Some(Form::Merged) if common => continue,
+            Some(Form::Merged) => {
+                let last = match character { '\u{622}' => '\u{fe82}', '\u{623}' => '\u{fe84}', '\u{625}' => '\u{fe88}', _ => '\u{fe8e}' };
+                shown = Some(last).filter(has).unwrap_or(character);
+            }
             _ => {}
         }
         let form = places.get(cluster).and_then(|place| FORMS.iter().find(|form| form.1 == *place)).map_or(0, |form| form.2);

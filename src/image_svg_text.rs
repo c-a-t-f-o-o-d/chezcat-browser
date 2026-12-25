@@ -38,6 +38,12 @@ pub(super) struct Character {
     pub(super) source: char,
     pub(super) face: Option<Arc<Face>>,
     pub(super) glyph: u16,
+    /// The glyphs of a word with the rules of its font, from the left of this
+    /// character and up from the line in em, and the width of them all. The
+    /// other characters that they stand for have no picture.
+    pub(super) shaped: Option<(Vec<(u16, f64, f64)>, f64)>,
+    /// The word that it is a part of, if the font has rules for it.
+    pub(super) word: usize,
     /// A formatting character, or one whose picture is part of another.
     pub(super) empty: bool,
     /// Not turned in vertical text.
@@ -67,14 +73,17 @@ pub(super) struct Character {
 
 impl Character {
     /// The width of the glyph for a size of one user unit.
-    pub(super) fn width(&self) -> f64 { self.face.as_ref().map_or(0.6, |face| f64::from(face.font.advance(self.glyph, 1.))) }
+    pub(super) fn width(&self) -> f64 {
+        if let Some((_, width)) = self.shaped { return width; }
+        self.face.as_ref().map_or(0.6, |face| f64::from(face.font.advance(self.glyph, 1.)))
+    }
 }
 
 /// Position attributes of one element over its addressable characters.
-struct Lists {
-    range: Range<usize>,
-    x: Vec<f64>,
-    y: Vec<f64>,
+pub(super) struct Lists {
+    pub(super) range: Range<usize>,
+    pub(super) x: Vec<f64>,
+    pub(super) y: Vec<f64>,
     dx: Vec<f64>,
     dy: Vec<f64>,
     rotate: Vec<f64>,
@@ -266,7 +275,7 @@ impl Renderer<'_> {
 }
 
 pub(super) struct Build {
-    book: Book,
+    pub(super) book: Book,
     pub(super) flow: Flow,
     /// Formatting characters of elements, with the character after them.
     pub(super) controls: Vec<(usize, char)>,
@@ -274,7 +283,7 @@ pub(super) struct Build {
     pub(super) visual: Vec<usize>,
     pub(super) spans: Vec<Span>,
     pub(super) characters: Vec<Character>,
-    lists: Vec<Lists>,
+    pub(super) lists: Vec<Lists>,
     tracks: Vec<Track>,
     outlines: Outlines,
 }
@@ -334,7 +343,7 @@ impl Build {
                 .or_else(|| first.cloned());
             let glyph = face.as_ref().map_or(0, |face| face.font.glyph_before(character, rest.clone().next()));
             self.characters.push(Character {
-                span, source: character, face, glyph, empty: false, upright: false, right: false, attached: false, chunk: 0, space,
+                span, source: character, face, glyph, shaped: None, word: 0, empty: false, upright: false, right: false, attached: false, chunk: 0, space,
                 x: 0., y: 0., advance: 0., kern: 0., natural: 0., stretch: 1., rotate: 0., hidden: false, wait: None, absolute: (None, None),
             });
         }
@@ -354,7 +363,7 @@ impl Build {
                 let size = spans[now.span].style.font_size;
                 let mut kern = 0.;
                 if let (Some(a), Some(b)) = (&before.face, &now.face) {
-                    if Arc::ptr_eq(a, b) && size == spans[before.span].style.font_size && !(before.upright || now.upright)
+                    if Arc::ptr_eq(a, b) && size == spans[before.span].style.font_size && !(before.upright || now.upright) && (now.word == 0 || now.word != before.word)
                         && a.shaper.kerns(spans[now.span].style.text.settings.as_ref().map_or(&[], |settings| &settings.features)) {
                         kern = f64::from(b.font.kerning(before.glyph, now.glyph, 1.)) * size;
                     }
@@ -567,7 +576,8 @@ impl Build {
                 let Some(face) = &character.face else { continue };
                 let slant = f64::from(face.shear(&style.text.wanted));
                 let bold = face.embolden(&style.text.wanted);
-                let outline = self.outline_of(face, character.glyph);
+                let single = [(character.glyph, 0., 0.)];
+                let glyphs = character.shaped.as_ref().map_or(&single[..], |shaped| &shaped.0);
                 // An upright glyph stands in the middle of the line, below its position.
                 let (sine, cosine) = character.rotate.to_radians().sin_cos();
                 let (middle, top) = (character.width() * size / 2. + self.spans[span].shift, size * ascent / (ascent + descent).max(0.01));
@@ -575,13 +585,16 @@ impl Build {
                     let (x, y) = (x - middle, (y + top) * character.stretch);
                     (character.x + x * cosine - y * sine, character.y + x * sine + y * cosine)
                 };
-                for shift in [0., size / 32.].into_iter().take(if bold { 2 } else { 1 }) {
-                    for contour in outline.iter() {
-                        let point = |(x, y, on): (f64, f64, bool)| {
-                            let (x, y) = ((x + y * slant) * size + shift, -y * size);
-                            (if character.upright { stand(x, y) } else { place(x * character.stretch, y) }, on)
-                        };
-                        glyph_contour(&mut contour.iter().map(|p| point(*p)).collect::<Vec<_>>(), matrix, &mut path, work)?;
+                for &(glyph, left, up) in glyphs {
+                    let outline = self.outline_of(face, glyph);
+                    for shift in [0., size / 32.].into_iter().take(if bold { 2 } else { 1 }) {
+                        for contour in outline.iter() {
+                            let point = |(x, y, on): (f64, f64, bool)| {
+                                let (x, y) = ((left + x + y * slant) * size + shift, -(up + y) * size);
+                                (if character.upright { stand(x, y) } else { place(x * character.stretch, y) }, on)
+                            };
+                            glyph_contour(&mut contour.iter().map(|p| point(*p)).collect::<Vec<_>>(), matrix, &mut path, work)?;
+                        }
                     }
                 }
             }

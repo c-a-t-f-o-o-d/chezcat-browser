@@ -225,6 +225,12 @@ fn fonts_without_joining_rules_use_their_joined_characters() {
     let both = font.shape("\u{644}\u{627}");
     assert_eq!((glyphs(&both).len(), both.glyphs[0].id, both.glyphs[0].count), (1, 1, 2));
     assert!(both.x(1) < both.x(0) && both.x(2) < both.x(1));
+    // Without that picture each has its own form, also with a mark between.
+    let map = [(0x644, 5), (0x627, 4), (0xfedf, 2), (0xfee0, 3), (0xfe8e, 7), (0x628, 6), (0xfe91, 1), (0x64e, 5)];
+    let font = font_of(&[("Apart", fixture_font_with(&map, Vec::new()))]).with_right_to_left(true);
+    let of = |text: &str| glyphs(&font.shape(text)).iter().map(|glyph| glyph.0).collect::<Vec<_>>();
+    assert_eq!(of("\u{644}\u{627}"), [2, 7]);
+    assert_eq!(of("\u{628}\u{644}\u{64e}\u{627}"), [1, 3, 5, 7]);
 }
 
 /// The letters ka, ra and ta, the halant, the sign i and the dotted circle.

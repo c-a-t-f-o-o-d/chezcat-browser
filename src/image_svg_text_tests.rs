@@ -482,3 +482,86 @@ fn only_svg_text_with_a_place_asks_for_its_font() {
         assert_eq!(book.page_fonts.take_unseen().len(), wanted, "{content}");
     }
 }
+
+/// Rules with a V as the common glyph of f and i and as the first form of beh,
+/// and a point on the o for the accent.
+fn rules() -> Vec<u8> {
+    use crate::font::layout::tests::{definitions_of, ligatures, lookup, marks_on, single, table};
+    crate::font::tests::fixture_font_with(&[(0x66, 2), (0x69, 4), (0x301, 5), (0x5b8, 5), (0x5d2, 4), (0x628, 2), (0x62f, 4)], vec![
+        (*b"GDEF", definitions_of(&[[1, 4, 1], [5, 5, 3], [6, 7, 1]])),
+        (*b"GSUB", table(b"DFLT", &[(b"init", &[1]), (b"liga", &[0])], vec![lookup(4, 0, vec![ligatures(&[(2, &[(&[4], 3)])])]), lookup(1, 0, vec![single(&[(2, 3)])])])),
+        (*b"GPOS", table(b"DFLT", &[(b"mark", &[0])], vec![lookup(4, 0, vec![marks_on(&[(5, [350, 740])], &[(4, [300, 400])])])])),
+    ])
+}
+fn ruled(body: &str) -> Bitmap {
+    let source = format!("<svg xmlns='http://www.w3.org/2000/svg' width='400' height='200' font-size='100'>{body}</svg>");
+    with_font_file(&rules(), || super::decode(source.as_bytes(), &|| Ok(()))).unwrap_or_else(|error| panic!("{error}: {body}"))
+}
+
+#[test]
+fn svg_text_has_the_ligatures_of_its_font() {
+    let shown = |body: &str, origins: &[(f64, f64)]| assert!(has(&ruled(body), origins, 100.), "{body}");
+    // The common glyph is 68 wide.
+    shown("<text x='50' y='100'>fifi</text>", &[(50., 100.), (118., 100.)]);
+    shown("<text x='50' y='100' text-anchor='middle'>fi</text>", &[(16., 100.)]);
+    // Only the first character has a place, and offsets go to the next glyph.
+    shown("<text x='50' y='100' dx='0 20'>fifi</text>", &[(50., 100.), (138., 100.)]);
+    shown("<text x='50' y='100' textLength='166'>fifi</text>", &[(50., 100.), (148., 100.)]);
+    shown("<path id='p' d='M50 100H390' fill='none'/><text><textPath href='#p'>fi</textPath></text>", &[(50., 100.)]);
+    // Spacing, elements and positions keep the letters apart.
+    for body in ["<text x='50' y='100' letter-spacing='1'>fi</text>", "<text x='50' y='100'>f<tspan>i</tspan></text>", "<text x='50 200' y='100'>fi</text>", "<text x='50' y='100' font-feature-settings='\"liga\" 0'>fi</text>"] {
+        assert!(!is_v(&ruled(body), 50., 100., 100.), "{body}");
+    }
+    // A character without a picture takes no space.
+    let spaced = |text: &str| ruled(&format!("<text x='50' y='100' letter-spacing='10'>{text}</text>")).pixels;
+    assert!(spaced("o\u{ad}o\u{200b}o") == spaced("ooo") && spaced("oo") != spaced("ooo"));
+}
+
+#[test]
+fn svg_text_joins_letters_over_its_elements() {
+    // The first form is a V. The dal after it is 60 wide and on the left.
+    for body in ["\u{628}\u{62f}", "\u{628}<tspan fill='red'>\u{62f}</tspan>", "<tspan>\u{628}</tspan>\u{62f}"] {
+        assert!(is_v(&ruled(&format!("<text x='50' y='100'>{body}</text>")), 110., 100., 100.), "{body}");
+    }
+    assert!(!is_v(&ruled("<text x='50' y='100'>\u{62f}\u{628}</text>"), 50., 100., 100.));
+    // A position of its own does not change the form either.
+    assert!(is_v(&ruled("<text x='118 300' y='100' direction='rtl'>\u{628}\u{62f}</text>"), 50., 100., 100.));
+}
+
+#[test]
+fn svg_text_has_marks_where_the_font_puts_them() {
+    // The columns and rows that change with the mark.
+    let ink = |body: &str| {
+        let (with, without) = (ruled(body), ruled(&body.replace(['\u{301}', '\u{5b8}'], "")));
+        let all: Vec<_> = (0..with.pixels.len()).filter(|&at| with.pixels[at] != without.pixels[at]).map(|at| (at % with.width, at / with.width)).collect();
+        [all.iter().map(|at| at.0).min(), all.iter().map(|at| at.0).max(), all.iter().map(|at| at.1).min(), all.iter().map(|at| at.1).max()].map(|at| at.expect(body))
+    };
+    // The point of the o is at 30, 40 and that of the mark at 35, 74.
+    let flat = ink("<text x='50' y='100'>o\u{301}o</text>");
+    assert_eq!(flat, [69, 86, 48, 59]);
+    // The same letter as a part of a word from right to left.
+    assert_eq!(ink("<text x='50' y='100'>\u{5d2}\u{5d2}\u{5b8}</text>"), flat);
+    // The mark turns with its letter around the begin of the letter.
+    assert_eq!(ink("<text x='50' y='100' rotate='90'>o\u{301}</text>"), [90, 101, 119, 136]);
+}
+
+#[test]
+fn scripts_measure_a_ligature_as_one_character() {
+    let text = "<svg xmlns='http://www.w3.org/2000/svg' width='400' height='200' font-size='100'><text x='50' y='100'>ofio</text></svg>";
+    let document = crate::html::parse(&format!("<html><body>{text}</body></html>"));
+    let computed = crate::css::compute_with_environment_and_properties(&document, &std::collections::HashMap::new(), None, None);
+    let root = (0..document.nodes.len()).find(|&at| document.nodes[at].namespace == crate::html::Namespace::Svg).unwrap();
+    let source = crate::app::page_presentation::drawn_source(&document, root, &computed.computed_properties, None).unwrap();
+    let view = View { size: (400, 200), zoom: 1., fonts: None };
+    let placed = with_font_file(&rules(), || placed_text(&source, &view, None, None, &|| Ok(()))).unwrap().remove(0);
+    let near = |a: f64, b: f64| assert!((a - b).abs() < 0.01, "{a} is not {b}");
+    // The first character has the whole width of 68, and both have one place.
+    assert_eq!(placed.len(), 4);
+    for (range, wanted) in [(0..4, 188.), (1..2, 68.), (2..3, 0.), (1..3, 68.)] { near(placed.length(range), wanted); }
+    for unit in [1, 2] {
+        near(placed.start(unit).unwrap().0, 110.);
+        near(placed.end(unit).unwrap().0, 178.);
+        near(placed.extent(unit).unwrap()[2], 68.);
+    }
+    assert_eq!([placed.at(0..4, (120., 90.)), placed.at(0..4, (170., 90.)), placed.at(0..4, (180., 90.))], [Some(1), Some(1), Some(3)]);
+}

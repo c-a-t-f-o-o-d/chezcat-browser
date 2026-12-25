@@ -98,7 +98,7 @@ pub struct Pen {
 
 /// Characters of one face and script. The word has the glyphs of a font with
 /// rules, and other characters stand for themselves.
-struct Run { face: Option<Arc<Face>>, first: usize, end: usize, word: Option<Arc<Word>> }
+pub(crate) struct Run { pub(crate) face: Option<Arc<Face>>, pub(crate) first: usize, pub(crate) end: usize, pub(crate) word: Option<Arc<Word>> }
 
 /// A word ends for the font after so many characters, at the next one that
 /// can stand alone, and at the latest after the second number of them.
@@ -298,7 +298,7 @@ impl FontSpec {
     }
 
     /// The parts of a word, each with one face and one script.
-    fn runs(&self, word: &[char]) -> Vec<Run> {
+    pub(crate) fn runs(&self, word: &[char]) -> Vec<Run> {
         if !self.math_auto {
             let [has, _] = self.ascii();
             if word.iter().all(|character| character.is_ascii() && has & 1 << *character as u32 != 0) {
