@@ -7,6 +7,7 @@ static SERIAL: Mutex<()> = Mutex::new(());
 #[link(name = "user32")]
 extern "system" {
     fn IsWindow(hwnd: Handle) -> i32;
+    fn SetKeyboardState(state: *const u8) -> i32;
 }
 struct Shell {
     instance: Handle,
@@ -92,10 +93,19 @@ unsafe fn has_quit(remove: bool) -> bool {
     let mut message: Message = zeroed();
     PeekMessageW(&mut message, null_mut(), 0x12, 0x12, u32::from(remove)) != 0
 }
+/// The keys that this thread takes for held down. A new thread begins with the
+/// ones of the real keyboard, and F6 would be another command with Ctrl.
+unsafe fn hold_keys(keys: &[usize]) {
+    let mut state = [0u8; 256];
+    for &key in keys { state[key] = 0x80; }
+    assert_ne!(SetKeyboardState(state.as_ptr()), 0);
+}
 fn ui_thread(body: impl FnOnce() + Send + 'static) {
-    let _serial = SERIAL.lock().unwrap();
+    // Every body has a thread of its own, so one that failed leaves nothing to the next.
+    let _serial = SERIAL.lock().unwrap_or_else(|failed| failed.into_inner());
     std::thread::spawn(move || {
         TEST_MODAL_ERRORS.with(|slot| *slot.borrow_mut() = Some(Vec::new()));
+        unsafe { hold_keys(&[]); }
         body();
         let errors = TEST_MODAL_ERRORS.with(|slot| slot.borrow_mut().take().unwrap());
         assert!(errors.is_empty(), "Unexpected native modal errors: {errors:?}");

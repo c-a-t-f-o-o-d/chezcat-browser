@@ -79,6 +79,25 @@ unsafe fn post_key(hwnd: Handle, key: usize, scan: isize) {
 }
 
 #[test]
+fn keys_held_outside_of_a_test_do_not_change_its_commands() {
+    ui_thread(|| unsafe {
+        let files = LinkFiles::new("");
+        let mut app = files.app();
+        app.open(&files.0.join("target.html"));
+        app.wait_for_load();
+        let shell = Shell::new(app);
+        let focused = || observe_tab(shell.origin(), |app| app.native_test_address_focused()).unwrap();
+        let press = || SendMessageW(shell.hwnd, KEY_DOWN, F6, 0x00400001);
+        hold_keys(&[0x11, 0xa2]);
+        press();
+        assert!(!focused());
+        hold_keys(&[]);
+        press();
+        assert!(focused());
+    });
+}
+
+#[test]
 fn hidden_native_address_focus_precedes_bounded_timer_completion_and_back_recovers() {
     ui_thread(|| unsafe {
         let files = LinkFiles::new("");
