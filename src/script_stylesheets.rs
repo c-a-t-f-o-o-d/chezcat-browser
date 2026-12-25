@@ -246,6 +246,8 @@ impl Page {
         self.begin_job();
         let before = self.state.errors;
         self.state.stylesheets.in_flight = self.state.stylesheets.in_flight.saturating_sub(1);
+        // Fonts can wait for the last sheet.
+        self.schedule_fonts();
         let current = self.owns_dynamic_stylesheet(request);
         let mut changed = false;
         if current {

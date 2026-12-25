@@ -17,6 +17,8 @@ pub(crate) use focus::{FocusOptions, FOCUS_OPTIONS};
 pub(crate) struct ScriptedOperation(fn(&mut Runtime, u32, &[Value], &mut dyn Host) -> Result<Value, Fault>);
 
 impl ScriptedOperation {
+    pub(super) const fn new(run: fn(&mut Runtime, u32, &[Value], &mut dyn Host) -> Result<Value, Fault>) -> Self { Self(run) }
+
     pub(crate) const TOGGLE_ATTRIBUTE: Self = Self(toggle_attribute);
     pub(crate) const ATTRIBUTE_NAMES: Self = Self(attribute_names);
     pub(crate) const ANIMATION_START: Self = Self(animation_start);

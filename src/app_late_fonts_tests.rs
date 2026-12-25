@@ -475,3 +475,95 @@ fn html_inside_of_a_drawing_waits_unseen_for_the_same_time() {
         wait(app, "the font", |app| !app.late_fonts.pending() && red(app) > 100 && painted(app) != before);
     });
 }
+
+#[test]
+fn scripts_wait_until_the_fonts_of_the_page_are_ready() {
+    let faces = "@font-face{font-family:Late;font-display:swap;src:url(/held.ttf)}@font-face{font-family:Bad;font-display:swap;src:url(/bad.ttf)}@font-face{font-family:Spare;src:url(/font.ttf)}";
+    let source = page(faces, &[late("a", "Late"), late("b", "Bad")].concat()).replace("setInterval(show, 10);", "
+        var log = [], fonts = document.fonts, wide = function(id) { return document.getElementById(id).offsetWidth === document.getElementById('known').offsetWidth; };
+        function names(e) { return Array.from(e.fontfaces).map(function(f) { return f.family; }).join(); }
+        ['loading', 'loadingdone', 'loadingerror'].forEach(function(name) { fonts.addEventListener(name, function(e) { log.push(name + names(e)); document.title = log.join(' ') + ' ' + fonts.status; }); });
+        fonts.ready.then(function(set) { log.push('ready ' + (set === fonts) + wide('a') + wide('b')); });");
+    both(|app| {
+        let site = Site::new(&[("/page", "", &source)]);
+        site.open(app, "/page");
+        wait(app, "the request", |_| site.count("/held.ttf") == 1 && site.count("/bad.ttf") == 1);
+        poll(app, 80);
+        assert!(!app.document.title.contains("ready") && !app.document.title.contains("done"), "{}", app.document.title);
+        site.release();
+        wait(app, "the events", |app| app.document.title.contains("loadingerror"));
+        assert!(app.document.title.ends_with("ready truetruefalse loadingdoneKnown,Late loadingerrorBad loaded") || app.document.title.ends_with("ready truetruefalse loadingdoneLate loadingerrorBad loaded"), "{}", app.document.title);
+        assert_eq!(site.count("/font.ttf"), 0, "no text needs it");
+    });
+}
+
+#[test]
+fn faces_of_scripts_come_from_addresses_and_bytes_and_change_what_is_painted() {
+    let run = "
+        var one = new FontFace('One', 'url(/held.ttf)'), log = [];
+        function report() { document.title = log.sort().join(' ') + ' ' + document.fonts.size; }
+        onload = function() {
+            one.load().then(function(f) { document.fonts.add(f); log.push('one ' + f.status); report(); });
+            fetch('/font.ttf', { referrerPolicy: 'no-referrer' }).then(function(r) { return r.arrayBuffer(); }).then(function(b) { return new FontFace('Two', b).loaded; }).then(function(f) { document.fonts.add(f); log.push('two'); report(); });
+            var three = new FontFace('Three', 'url(/open.ttf)'); document.fonts.add(three); document.fonts.load('40px Three').then(function(all) { log.push('three ' + all.length); report(); });
+        };";
+    let source = page("", &[late("a", "One"), late("b", "Two"), late("c", "Three")].concat()).replace("setInterval(show, 10);", run);
+    both(|app| {
+        let site = Site::new(&[("/page", "", &source)]);
+        site.open(app, "/page");
+        wait(app, "two faces", |app| app.document.title == "three 1 two 3");
+        poll(app, 60);
+        let before = painted(app);
+        site.release();
+        wait(app, "the third face", |app| app.document.title == "one loaded three 1 two 4");
+        poll(app, 60);
+        assert_ne!(painted(app), before);
+        assert_eq!((site.count("/held.ttf"), site.count("/font.ttf"), site.count("/open.ttf")), (1, 1, 1));
+    });
+}
+
+#[test]
+fn faces_of_scripts_keep_to_policy_origin_and_media_type() {
+    let known: String = fixture_font().iter().map(|byte| format!("{byte},")).collect();
+    let run = format!("
+        var log = [], bytes = new Uint8Array([{known}]);
+        onload = function() {{
+            var all = [['missing', 'url(/missing.ttf)'], ['type', 'url(/text.ttf)'], ['bad', 'url(/bad.ttf)'], ['closed', 'url(OTHER/font.ttf)'], ['open', 'url(OTHER/open.ttf)'], ['second', 'url(/missing.ttf),url(/open.ttf)'], ['bytes', bytes]];
+            all.forEach(function(item) {{ var f = new FontFace(item[0], item[1]); f.load(); f.loaded.then(function() {{ return ''; }}, function(e) {{ return '!' + e.name; }}).then(function(end) {{
+                log.push(item[0] + end); if (log.length === all.length) document.title = log.sort().join(' '); }}); }});
+        }};");
+    let source = page("", "").replace("setInterval(show, 10);", &run);
+    both(|app| {
+        let site = Site::new(&[("/page", "", &source), ("/none", "Content-Security-Policy: font-src 'none'\r\n", &source)]);
+        site.open(app, "/page");
+        wait(app, "the answers", |app| app.document.title == "bad!NetworkError bytes closed!NetworkError missing!NetworkError open second type!NetworkError");
+        let before = site.requests.lock().unwrap().len();
+        site.open(app, "/none");
+        wait(app, "the page whose policy has no fonts", |app| app.document.title == "bad!NetworkError bytes closed!NetworkError missing!NetworkError open!NetworkError second!NetworkError type!NetworkError");
+        assert_eq!(site.requests.lock().unwrap().len(), before + 1, "{:?}", site.requests.lock().unwrap());
+    });
+}
+
+#[test]
+fn stop_and_the_next_page_end_the_faces_of_scripts() {
+    let source = page("", "").replace("setInterval(show, 10);", "
+        var f = new FontFace('Late', 'url(/held.ttf)'); f.load().catch(function(e) { document.title = e.name + ' ' + f.status; });");
+    both(|app| {
+        let site = Site::new(&[("/page", "", &source), ("/again", "", &source), ("/next", "", "<title>Next</title>")]);
+        site.open(app, "/page");
+        wait(app, "the request", |_| site.count("/held.ttf") == 1);
+        app.stop_loading();
+        // Scripts of a stopped page in the window do not run any more.
+        if app.native_page_active() { poll(app, 60); assert_eq!(app.document.title, "Waiting"); } else {
+            wait(app, "the end of the wait", |app| app.document.title == "NetworkError error");
+        }
+        site.open(app, "/again");
+        wait(app, "the next request", |_| site.count("/held.ttf") == 2);
+        site.open(app, "/next");
+        wait(app, "the next page", |app| app.document.title == "Next");
+        site.release();
+        poll(app, 60);
+        assert_eq!(app.document.title, "Next");
+        assert!(!app.late_fonts.pending());
+    });
+}

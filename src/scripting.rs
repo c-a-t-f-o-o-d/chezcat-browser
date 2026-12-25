@@ -423,6 +423,7 @@ struct State {
     blank_frame_nodes: usize,
     geometry: Option<crate::script_geometry::Geometry>,
     page_fonts: crate::fonts::PageFonts,
+    fonts: script_font_set::FontWork,
     location: Option<LocationView>,
     navigation: Option<Navigation>,
     navigation_requests: usize,
@@ -557,6 +558,7 @@ impl State {
             blank_frame_nodes: 0,
             geometry: None,
             page_fonts: crate::fonts::PageFonts::default(),
+            fonts: Default::default(),
             location: None,
             navigation: None,
             navigation_requests: 0,
@@ -1385,6 +1387,7 @@ impl Page {
         runtime.define_toggle_event_interface(WINDOW).expect("fixed toggle event interface");
         runtime.define_animation_event_interface(WINDOW).expect("fixed AnimationEvent interface");
         runtime.define_time_event_interface(WINDOW).expect("fixed TimeEvent interface");
+        runtime.define_font_face_set_interfaces(WINDOW).expect("fixed font set interfaces");
         runtime.define_error_event_interface(WINDOW).expect("fixed ErrorEvent interface");
         runtime.define_promise_rejection_event_interface(WINDOW).expect("fixed PromiseRejectionEvent interface");
         runtime.define_xhr_interfaces(WINDOW).expect("fixed XMLHttpRequest interfaces");
@@ -1563,6 +1566,7 @@ impl Page {
             .chain(self.state.history_events.deadline())
             .chain(self.state.details_toggles.deadline())
             .chain(self.state.svg_timelines.deadline())
+            .chain(self.state.fonts.deadline())
             .chain(self.state.autofocus_due())
             .chain(self.state.control_selects.deadline())
             .chain(self.runtime.rejection_notification_deadline())
@@ -1645,6 +1649,11 @@ impl Page {
             due <= now && self.next_queued_timer_deadline() == Some(due)
         }) {
             return Some(self.poll_time_event(doc, forms));
+        }
+        if self.state.fonts.deadline().is_some_and(|due| {
+            due <= now && self.next_queued_timer_deadline() == Some(due)
+        }) {
+            return Some(self.poll_fonts(doc, forms));
         }
         if self.runtime.rejection_notification_deadline().is_some_and(|due| {
             due <= now && self.next_queued_timer_deadline() == Some(due)
@@ -1950,6 +1959,7 @@ impl Page {
         delivery: StartupDelivery,
     ) -> Outcome {
         let page_fonts = std::mem::take(&mut self.state.page_fonts);
+        let fonts = std::mem::take(&mut self.state.fonts);
         let geometry = self.state.geometry.take();
         let location = self.state.location.take();
         let cookies = self.state.cookies.clone();
@@ -1984,6 +1994,8 @@ impl Page {
         self.set_embedded_video(embedded_video);
         self.state.geometry = geometry;
         self.state.page_fonts = page_fonts;
+        self.state.fonts = fonts;
+        self.begin_fonts(doc);
         self.state.location = location;
         if let Err(error) = self.runtime.set_crypto_key_interface(WINDOW,
             script_crypto_random::secure_context(self.state.location.as_ref().map(|view| &view.source))) {
@@ -2503,6 +2515,7 @@ impl Page {
             self.begin_job();
             self.dispatch_to(doc, forms, DOCUMENT, "DOMContentLoaded", false, true);
             self.schedule_time_events(doc, forms);
+            self.schedule_fonts();
             self.state.arm_autofocus();
             if self.state.dynamic.load_ready {
                 self.state.load_retry = Some(Instant::now());
@@ -5184,6 +5197,7 @@ impl Host for Bridge<'_> {
                 else if self.promise_rejection_event_receiver(object) {"PromiseRejectionEvent"}
                 else if self.animation_receiver(object) {"AnimationEvent"}
                 else if self.time_event(object).is_some() {"TimeEvent"}
+                else if self.font_event(object) {"FontFaceSetLoadEvent"}
                 else if self.progress_receiver(object) {"ProgressEvent"}
                 else if self.page_transition_receiver(object) {"PageTransitionEvent"}
                 else if self.beforeunload_receiver(object) {"BeforeUnloadEvent"}
@@ -5207,6 +5221,7 @@ impl Host for Bridge<'_> {
             let interface = crate::javascript::file_reader_interface::INTERFACE;
             return Some(crate::javascript::NativeAncestry { window, constructor: Some((window, interface)) });
         }
+        if object == DOCUMENT_FONTS { return Some(crate::javascript::NativeAncestry { window: WINDOW, constructor: Some((WINDOW, "FontFaceSet")) }); }
         if let Some(window)=self.standalone_target_owner(object) {
             return Some(crate::javascript::NativeAncestry {window,constructor:Some((window,"EventTarget"))});
         }
@@ -5235,7 +5250,7 @@ impl Host for Bridge<'_> {
             else {(WINDOW,"Node")})
         } else if object==DOCUMENT {Some((WINDOW,"Document"))}
         else if self.attr_receiver(object) {Some((WINDOW,"Node"))} else {None};
-        let known=node.is_some() || matches!(object,DOCUMENT|CONSOLE|NAVIGATOR|PLUGINS|MIME_TYPES|DOCUMENT_IMAGES|DOCUMENT_ALL|DOCUMENT_FONTS|LOCATION|PERFORMANCE|PERFORMANCE_TIMING|HISTORY|SCREEN)
+        let known=node.is_some() || matches!(object,DOCUMENT|CONSOLE|NAVIGATOR|PLUGINS|MIME_TYPES|DOCUMENT_IMAGES|DOCUMENT_ALL|LOCATION|PERFORMANCE|PERFORMANCE_TIMING|HISTORY|SCREEN)
             || script_performance::handle(object)
             || self.attr_receiver(object) || self.event_receiver(object) || self.class_list_receiver(object) || self.named_map_receiver(object)
             || node_list_index(object).is_some_and(|index|index<self.state.node_lists.len())
@@ -5627,7 +5642,7 @@ impl Host for Bridge<'_> {
         if let Some(window)=self.collection_owner_window(object){return Some(window);}
         if let Some(window) = self.node_list_owner(object) { return Some(window); }
         if self.namespace_receiver(object) {return Some(WINDOW);}
-        self.location_instance_owner(object).or_else(||(matches!(object,DOCUMENT|DOCUMENT_FONTS|CONSOLE|PERFORMANCE|PERFORMANCE_TIMING|HISTORY|SCREEN|LOCATION_ANCESTOR_ORIGINS) || self.named_map_receiver(object) || self.attr_receiver(object) || self.media_element_receiver(object)).then_some(WINDOW))
+        self.location_instance_owner(object).or_else(||(matches!(object,DOCUMENT|CONSOLE|PERFORMANCE|PERFORMANCE_TIMING|HISTORY|SCREEN|LOCATION_ANCESTOR_ORIGINS) || self.named_map_receiver(object) || self.attr_receiver(object) || self.media_element_receiver(object)).then_some(WINDOW))
     }
     fn bounding_rect_snapshot(&mut self, object: u32) -> Option<Result<[f64; 4], String>> {
         if !self.class_list_element_receiver(object) { return None; }
@@ -6357,12 +6372,6 @@ impl Host for Bridge<'_> {
         if node_walk_getter(method) { return &[]; }
         if object == PERFORMANCE && matches!(method, "mark" | "getEntriesByType") { return &[(0, true)]; }
         if script_control_select::range_method(method) {return &[(0,false),(1,false),(2,true)];}
-        if object == DOCUMENT_FONTS && method == "check" {
-            return match args.get(1) {
-                None | Some(Value::Undefined) => &[(0, true)],
-                _ => &[(0, true), (1, true)],
-            };
-        }
         if method==crate::javascript::message_channel_interface::BROADCAST{return &[(0,true)];}
         if object == WINDOW {
             match window_timer_argument(method) {
@@ -6512,7 +6521,6 @@ impl Host for Bridge<'_> {
         if object == SUBTLE_CRYPTO { return match method { "digest" => Some(2), "importKey" => Some(5), "generateKey" => Some(3), "exportKey" => Some(2), "sign" => Some(3), "verify" => Some(4), "deriveBits" => Some(3), "deriveKey" => Some(5), "encrypt" | "decrypt" => Some(3), "wrapKey" => Some(4), "unwrapKey" => Some(7), _ => None }; }
         if object == CRYPTO && method == "getRandomValues" { return Some(1); }
         if (object == LOCATION_ANCESTOR_ORIGINS || self.frame_ancestor_origin(object).is_some()) && matches!(method, "item" | "contains") { return Some(1); }
-        if object == DOCUMENT_FONTS && method == "check" { return Some(1); }
         if method==crate::javascript::DOCUMENT_GET_ELEMENTS_NAME||script_inert_documents::identifier_lookup::operation(method).is_some(){return Some(1);}
         if script_attr::node_method(method){return Some(1);}
         if let Some(ns)=script_attr::factory_operation(method){return Some(if ns{2}else{1});}
@@ -6561,6 +6569,16 @@ impl Host for Bridge<'_> {
     fn scripted_operation(&self, method: &str) -> Option<crate::javascript::ScriptedOperation> {
         script_interface_tables::operation(method)?.scripted()
     }
+    fn font_faces(&mut self) -> Result<Vec<crate::fonts::FaceState>, String> { Bridge::font_faces(self) }
+    fn make_font_face(&mut self, face: crate::css::FontFace, bytes: Option<Vec<u8>>, held: &std::sync::Arc<()>) -> Result<u64, String> { Bridge::make_font_face(self, face, bytes, held) }
+    fn font_face_room(&self, bytes: usize) -> Result<(), String> { self.state.page_fonts.room(bytes) }
+    fn change_font_face(&mut self, id: u64, change: crate::javascript::FaceChange) -> Result<(), String> { Bridge::change_font_face(self, id, change); Ok(()) }
+    fn matching_fonts(&mut self, font: &str, text: &str) -> Result<Option<Vec<crate::fonts::FaceState>>, String> { Bridge::matching_fonts(self, font, text) }
+    fn fonts_can_settle(&self) -> bool { self.state.fonts_can_settle() }
+    fn lay_out_for_fonts(&mut self) -> Result<(), String> { Bridge::lay_out_for_fonts(self) }
+    fn fonts_changed(&mut self) { self.queue_fonts(); }
+    fn font_set(&self) -> u32 { DOCUMENT_FONTS }
+    fn make_font_event(&mut self, name: Value, flags: [bool; 3]) -> Result<u32, String> { self.new_font_event(name, flags) }
     fn animation_start(&mut self, object: u32) -> Result<Option<f64>, String> { Bridge::animation_start(self, object) }
     fn animation_duration(&self, object: u32) -> Option<f64> { Bridge::animation_duration(self, object) }
     fn svg_text(&mut self, object: u32) -> Result<Option<(std::sync::Arc<crate::image::PlacedText>, std::ops::Range<usize>)>, String> { self.placed_text(object) }
@@ -6579,7 +6597,6 @@ impl Host for Bridge<'_> {
             return Some(object);
         }
         if script_control_select::interface(method).is_some() && self.event_target_interface(object) { return Some(object); }
-        if object == DOCUMENT_FONTS && method == "check" { return Some(WINDOW); }
         if self.event_target_interface(object)&&matches!(method,"dispatchEvent"|"addEventListener"|"removeEventListener"){return Some(object);}
         if script_class_list::operation(method).is_some()&&self.event_target_interface(object){return Some(object);}
         if self.event_target_interface(object)&&(method==crate::javascript::DOCUMENT_GET_ELEMENTS_NAME||script_inert_documents::identifier_lookup::operation(method).is_some()){return Some(object);}
@@ -6906,14 +6923,13 @@ impl Host for Bridge<'_> {
     }
 
     fn required_arguments(&self, object: u32, method: &str) -> usize {
-        if let Some(described) = script_interface_tables::operation(method) { return described.required(); }
+        if let Some(described) = script_interface_tables::operation(method) { return described.needed(); }
         if object == SUBTLE_CRYPTO { return match method { "digest" => 2, "importKey" => 5, "generateKey" => 3, "exportKey" => 2, "sign" => 3, "verify" => 4, "deriveBits" => 3, "deriveKey" => 5, "encrypt" | "decrypt" => 3, "wrapKey" => 4, "unwrapKey" => 7, _ => 0 }; }
         if object == CRYPTO && method == "getRandomValues" { return 1; }
         if matches!(method, MEDIA_QUERY_ADD_LISTENER | MEDIA_QUERY_REMOVE_LISTENER) { return 1; }
         if node_walk_getter(method) { return 0; }
         if object == PERFORMANCE && matches!(method, "mark" | "getEntriesByType") { return 1; }
         if script_control_select::range_method(method) {return 2;}
-        if object == DOCUMENT_FONTS && method == "check" { return 1; }
         if crate::javascript::file_reader_interface::read_operation(method) { return 1; }
         if matches!(method, crate::javascript::message_channel_interface::EVENT | crate::javascript::message_channel_interface::INIT) {
             return 1;
@@ -7041,9 +7057,6 @@ impl Host for Bridge<'_> {
             return self.dom_validate_call(object, method, args);
         }
         if script_control_select::interface(method).is_some() { return self.validate_control_select(object, method); }
-        if object == DOCUMENT_FONTS && method == "check" {
-            return script_font_set::validate(args);
-        }
         if object == WINDOW && matches!(method, "setTimeout" | "setInterval") {
             match args.first() {
                 Some(Value::String(_)) => {
@@ -7422,7 +7435,7 @@ impl Host for Bridge<'_> {
         if method=="pause" && self.media_element_receiver(object) && (!self.state.enabled || !self.doc.scripting_enabled) {return Err(("InvalidStateError","Scripting is disabled.".into()));}
         if object==WINDOW && method=="requestAnimationFrame" && !matches!(args.first(),Some(Value::Function(_))) {return Err(("TypeError","requestAnimationFrame requires a callable callback.".into()));}
         if self.event_target_interface(object)
-            && (matches!(method,"Window"|"Node"|"Attr"|"Element"|"HTMLElement"|"MathMLElement"|"CharacterData"|"CDATASection"|"HTMLMediaElement"|"HTMLVideoElement"|"HTMLAudioElement"|"BeforeUnloadEvent"|"TimeEvent")
+            && (matches!(method,"Window"|"Node"|"Attr"|"Element"|"HTMLElement"|"MathMLElement"|"CharacterData"|"CDATASection"|"HTMLMediaElement"|"HTMLVideoElement"|"HTMLAudioElement"|"BeforeUnloadEvent"|"TimeEvent"|"FontFaceSet")
                 || crate::javascript::SVG_INTERFACES.iter().any(|&(name, _)| name == method)
                 || crate::javascript::ORDINARY_HTML_SUBCLASSES.iter().any(|&(_, name)| name == method))
         {
@@ -7759,7 +7772,6 @@ impl Host for Bridge<'_> {
     }
 
     fn resolve_member_before_call(&self, object: u32) -> bool {
-        if object == DOCUMENT_FONTS { return true; }
         if self.collection_receiver(object){return true;}
         if self.canvas_context_receiver(object) {return true;}
         if self.event_receiver(object) {return true;}
@@ -7779,7 +7791,7 @@ impl Host for Bridge<'_> {
         // Promise resolution performs only the normal `then` property lookup.
         // Authorize this protocol explicitly for this realm's Window, Document
         // and real DOM nodes; other native capabilities keep the default deny.
-        matches!(object, WINDOW | DOCUMENT)
+        matches!(object, WINDOW | DOCUMENT | DOCUMENT_FONTS)
             || self.canvas_context_receiver(object)
             || self.class_list_receiver(object)
             || self.attr_receiver(object)
@@ -7809,7 +7821,6 @@ impl Host for Bridge<'_> {
         if object == LOCATION_ANCESTOR_ORIGINS || self.frame_ancestor_origin(object).is_some() {
             return match property { "item" => Some("item"), "contains" => Some("contains"), _ => None };
         }
-        if object == DOCUMENT_FONTS { return (property == "check").then_some("check"); }
         if self.canonical_attribute_node_member(object,property)||script_attr::node_method(property)&&self.form_named_control(object,property){return None;}
         if self.canonical_attribute_factory_member(object,property){return None;}
         if matches!(property,"getElementsByTagName"|"getElementsByTagNameNS"|"getElementsByClassName")&&self.form_named_control(object,property){return None;}
@@ -8311,6 +8322,7 @@ impl Host for Bridge<'_> {
             Ok(Vec::new())
         }
     }
+    fn has_iterator(&self, object: u32) -> bool { object == DOCUMENT_FONTS }
     fn indexed_iteration_owner(&self, object:u32)->Option<u32> {
         if object == LOCATION_ANCESTOR_ORIGINS && self.state.location.is_some() {
             return Some(WINDOW);
@@ -9099,7 +9111,6 @@ impl Host for Bridge<'_> {
         }
         if object==PERFORMANCE_TIMING {return Ok(self.state.navigation_timing.is_some_and(|t|t.value(property).is_some()));}
         if object == SCREEN { return Ok(matches!(property, "width" | "height")); }
-        if object == DOCUMENT_FONTS { return Ok(property == "check"); }
         if object == HISTORY {
             return match property {
                 "state" | "length" | "scrollRestoration" => Ok(true),
@@ -9621,7 +9632,6 @@ impl Host for Bridge<'_> {
                 _ => Value::Undefined,
             });
         }
-        if object == DOCUMENT_FONTS { return Ok(Value::Undefined); }
         if object == PERFORMANCE_TIMING {
             return Ok(self.state.navigation_timing.and_then(|t| t.value(property))
                 .map_or(Value::Undefined, |n| Value::Number(n as f64)));
@@ -10240,9 +10250,6 @@ impl Host for Bridge<'_> {
         if object == DOCUMENT_IMAGES {
             return Err("The document image collection is read-only.".into());
         }
-        if object == DOCUMENT_FONTS {
-            return Err("The document font set is read-only.".into());
-        }
         if matches!(object, NAVIGATOR | PLUGINS | MIME_TYPES) {
             return Err("Navigator and plugin information are read-only in this subset.".into());
         }
@@ -10498,7 +10505,6 @@ impl Host for Bridge<'_> {
             return self.get_with_caller(self.state.navigation_incumbent, object, property);
         }
         if script_control_select::interface(method).is_some() { return self.select_control(object, method); }
-        if object == DOCUMENT_FONTS && method == "check" { return self.font_check(args); }
         if method==parent_node_interface::MOVE{return self.state_preserving_move(object,args);}
         if method==parent_node_interface::REPLACE_ALL{return self.parent_replace_all(object,args);}
         if let Some(operation)=script_class_list::operation(method){

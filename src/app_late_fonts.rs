@@ -111,6 +111,10 @@ struct Loader {
 impl Loader {
     /// The first source that gives a font.
     fn load(&self, job: &Job, events: &mut Vec<String>) -> Outcome {
+        if let Some(bytes) = &job.order.bytes {
+            self.count(bytes.len())?;
+            return crate::font::Font::parse_named(bytes, None).map(Arc::new);
+        }
         let mut failures = Vec::new();
         for source in &job.order.face.sources {
             let font = match source {
@@ -186,23 +190,32 @@ impl Loader {
                 (None, None) => navigation::read_limited_location(target, limit)?,
             },
         };
-        self.used.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| used.checked_add(bytes.len()).filter(|used| *used <= TOTAL_BYTES))
-            .map_err(|_| "Page font source budget is full (16 MiB).")?;
+        self.count(bytes.len())?;
         Ok(bytes)
+    }
+
+    fn count(&self, bytes: usize) -> Result<(), String> {
+        self.used.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| used.checked_add(bytes).filter(|used| *used <= TOTAL_BYTES))
+            .map(|_| ()).map_err(|_| "Page font source budget is full (16 MiB).".into())
     }
 }
 
 impl App {
     /// Take over the faces that the style sheets of the page have now.
     pub(super) fn follow_font_faces(&mut self, faces: &crate::css::SheetFaces) -> bool {
-        let rules = faces.iter().map(|(owner, face)| {
-            let base = self.style_bases.get(owner);
-            crate::fonts::FaceRule { owner: *owner, inline: base.is_none(), face: face.clone(), base: Some(base.unwrap_or(&self.base_location).clone()) }
-        }).collect();
-        if !self.fonts.replan(rules) { return false; }
+        let rules = crate::fonts::rules(faces, &self.style_bases, &self.base_location);
+        let Some(page) = &mut self.scripting else { return self.fonts.replan(rules) && self.follow_font_plan(None) };
+        page.follow_font_rules(rules);
+        let plan = page.page_fonts();
+        self.follow_font_plan(Some(&plan))
+    }
+
+    /// Take over the faces that the page has now. True if text can use others.
+    pub(super) fn follow_font_plan(&mut self, plan: Option<&crate::fonts::PageFonts>) -> bool {
+        let changed = plan.is_none_or(|plan| self.fonts.adopt(plan));
         self.late_fonts.asked.retain(|id, _| self.fonts.page_fonts.has(*id));
-        if let Some(page) = &mut self.scripting { page.update_fonts(&self.fonts); }
-        true
+        if let Some(page) = self.scripting.as_mut().filter(|_| changed) { page.update_fonts(&self.fonts); }
+        changed
     }
 
     /// Ask for the fonts that the last layout has missed.
@@ -229,9 +242,16 @@ impl App {
                 Err(error) => {
                     self.fonts.page_fonts.failed(id);
                     self.events.push(format!("FONT {label}: {error}"));
+                    self.report_font_answers();
                 }
             }
         }
+    }
+
+    /// Scripts can wait for the answer where nothing is painted.
+    fn report_font_answers(&mut self) {
+        if let Some(page) = &mut self.scripting { page.fonts_answered(); }
+        if self.native_page_active() && self.document.scripting_enabled { self.enqueue_native_resource(super::page_resource_events::Delivery::Fonts); }
     }
 
     /// Paint again, because text need not wait for its font any longer.
@@ -254,6 +274,7 @@ impl App {
     pub(super) fn cancel_late_fonts(&mut self) {
         self.late_fonts = LateFonts::default();
         self.fonts.page_fonts.give_up();
+        if let Some(page) = &mut self.scripting { page.fonts_answered(); }
     }
 
     pub(super) fn poll_late_fonts(&mut self) -> bool {
@@ -262,7 +283,7 @@ impl App {
             let Some(asked) = self.late_fonts.asked.remove(&order.id) else { continue };
             any = true;
             self.events.extend(events);
-            let in_time = order.face.display.patience().is_none_or(|patience| finished.saturating_duration_since(asked.at) <= patience);
+            let in_time = self.fonts.page_fonts.asked(order.id) || order.face.display.patience().is_none_or(|patience| finished.saturating_duration_since(asked.at) <= patience);
             let result = match result {
                 Ok(_) if !in_time => { self.fonts.page_fonts.late(order.id); Ok("arrived too late for its font-display") }
                 Ok(font) => self.fonts.settle(&order, font).map(|()| { arrived = true; "loaded after the page was shown" }),
@@ -276,6 +297,7 @@ impl App {
             if arrived { page.update_fonts(&self.fonts); }
             page.set_background_pending(pending);
         }
+        self.report_font_answers();
         if self.native_page_active() {
             self.acknowledge_native_backgrounds();
             // A face that failed gives its text to the next one of its family.

@@ -1055,7 +1055,8 @@ impl Runtime {
                     bytes = bytes.checked_add(iterator.retained_bytes()?)
                         .ok_or_else(|| Fault::new("Invalid iterator retirement accounting."))?;
                 }
-                let geometry = object.rect.map_or(0, |_| rect_api::BYTES) + object.geometry.as_ref().map_or(0, |_| matrix_api::Geometry::BYTES);
+                let geometry = object.rect.map_or(0, |_| rect_api::BYTES) + object.geometry.as_ref().map_or(0, |_| matrix_api::Geometry::BYTES)
+                    + object.font_face.as_ref().map_or(0, |_| font_face_api::BYTES);
                 bytes = bytes.checked_add(geometry).ok_or_else(|| Fault::new("Invalid geometry retirement accounting."))?;
                 for (name, property) in object.properties.iter() {
                     bytes = bytes.checked_add(name.byte_len()).and_then(|total| total.checked_add(property.value.bytes()))
@@ -1363,11 +1364,11 @@ impl Runtime {
         object.arguments.is_none() && object.iterator.is_none() && Self::has_plain_storage(object)
     }
 
-    fn has_plain_storage(object: &Object) -> bool { object.rect.is_none() && object.geometry.is_none() && Self::has_no_other_storage(object) }
+    fn has_plain_storage(object: &Object) -> bool { object.rect.is_none() && object.geometry.is_none() && object.font_face.is_none() && Self::has_no_other_storage(object) }
 
-    /// A rectangle, a point, a quadrilateral or a matrix.
+    /// A rectangle, a point, a quadrilateral, a matrix or a font face.
     fn has_only_geometry(object: &Object) -> bool {
-        (object.rect.is_some() || object.geometry.is_some()) && object.arguments.is_none() && object.iterator.is_none() && Self::has_no_other_storage(object)
+        (object.rect.is_some() || object.geometry.is_some() || object.font_face.is_some()) && object.arguments.is_none() && object.iterator.is_none() && Self::has_no_other_storage(object)
     }
 
     fn has_no_other_storage(object: &Object) -> bool {
@@ -1485,6 +1486,9 @@ impl Runtime {
         graph.origin = "mutations";
         meter.charge(self.mutations.reachability_cost())?;
         self.mutations.reachability_edges(&mut |edge| graph.add(edge));
+        graph.origin = "fonts";
+        meter.charge(self.font_set.reachability_cost())?;
+        self.font_set.reachability_edges(&mut |edge| graph.add(edge));
         graph.origin = "walkers";
         if let Some(prototype) = self.walkers.prototype {
             meter.charge(1)?;
@@ -1598,6 +1602,7 @@ impl Runtime {
                     if let Some(iterator) = &object.iterator { iterator.reachability_edges(&mut add); }
                     if let Some(generator) = &object.generator { generator.reachability_edges(&mut add); }
                     if let Some(geometry) = &object.geometry { geometry.reachability_edges(&mut add); }
+                    if let Some(face) = &object.font_face { face.reachability_edges(&mut add); }
                     if let Some(url) = &object.url { url.reachability_edges(&mut add); }
                     if let Some(headers) = &object.headers { headers.reachability_edges(&mut add); }
                     if let Some(form_data) = &object.form_data { form_data.reachability_edges(&mut add); }

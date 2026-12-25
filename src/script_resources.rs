@@ -23,6 +23,8 @@ pub(crate) struct BrowserRequests {
     pub(crate) more_history: bool,
     pub(crate) scripts: ScriptBatch,
     pub(crate) recollect_document_work: bool,
+    /// The font faces of the page, if some of them are wanted.
+    pub(crate) fonts: Option<crate::fonts::PageFonts>,
 }
 
 impl std::fmt::Debug for BrowserRequests {
@@ -154,6 +156,7 @@ impl Page {
             more_history: self.has_history_traversals(),
             scripts,
             recollect_document_work: recollect_scripts,
+            fonts: Some(self.page_fonts()).filter(crate::fonts::PageFonts::waiting),
         }
     }
 

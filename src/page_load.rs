@@ -303,7 +303,7 @@ pub(super) fn load(
     load_critical_resources(&mut loaded, &mut stats, cancel, port, options.mode, options.script_capacity, options.stylesheet_limits, options.parser_async_scripts)?;
     check_cancel(cancel)?;
     loaded.events.push(format!(
-        "DISPLAY READY: {} ms after document request; CSS, fonts and classic script sources ready; images load afterward.",
+        "DISPLAY READY: {} ms after document request; CSS and classic script sources ready; fonts and images load afterward.",
         started.elapsed().as_millis()
     ));
     let base = loaded.base.clone();

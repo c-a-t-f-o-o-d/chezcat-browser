@@ -345,6 +345,7 @@ impl Bridge<'_> {
             .or_else(|| self.media_query_owner(handle))
             .or_else(|| self.xhr_owner(handle))
             .or_else(|| self.file_reader_owner(handle))
+            .or_else(|| (handle == DOCUMENT_FONTS).then_some(WINDOW))
     }
 
     pub(super) fn event_target_count(&self) -> usize {

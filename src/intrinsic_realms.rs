@@ -26,6 +26,7 @@ pub(super) const TEXT_GLOBALS: &[&str] = &["TextEncoder", "TextDecoder"];
 pub(super) const RECT_GLOBALS: &[&str] = &["DOMRectReadOnly", "DOMRect", "SVGRect", "DOMPointReadOnly", "DOMPoint", "SVGPoint"];
 pub(super) const MATRIX_GLOBALS: &[&str] = &["DOMMatrixReadOnly", "DOMMatrix", "SVGMatrix", "WebKitCSSMatrix", "DOMQuad", "DOMRectList"];
 pub(super) const XML_SERIALIZER_GLOBALS: &[&str] = &["XMLSerializer"];
+pub(super) const FONT_FACE_GLOBALS: &[&str] = &["FontFace"];
 pub(super) const DOM_EXCEPTION_GLOBALS: &[&str] = &["DOMException"];
 pub(super) const IMAGE_DATA_GLOBALS: &[&str] = &["ImageData"];
 
@@ -38,6 +39,7 @@ const STREAM_STRATEGIES: u32 = 8192;
 const WRITABLE_STREAMS: u32 = 16384;
 const MATRICES: u32 = 32768;
 const XML_SERIALIZER: u32 = 65536;
+const FONT_FACE: u32 = 131072;
 const RESPONSE: u32 = 128;
 const HEADERS: u32 = 64;
 const BINARY: u32 = 1;
@@ -46,10 +48,10 @@ const TEXT: u32 = 4;
 const RECT: u32 = 8;
 const DOM_EXCEPTION: u32 = 16;
 const IMAGE_DATA: u32 = 32;
-pub(super) const ALL_DEFERRED: u32 = BINARY | URL | TEXT | RECT | DOM_EXCEPTION | IMAGE_DATA | HEADERS | RESPONSE | REQUEST | BLOB | FILE | FORM_DATA | STREAM_READERS | STREAM_STRATEGIES | WRITABLE_STREAMS | MATRICES | XML_SERIALIZER;
+pub(super) const ALL_DEFERRED: u32 = BINARY | URL | TEXT | RECT | DOM_EXCEPTION | IMAGE_DATA | HEADERS | RESPONSE | REQUEST | BLOB | FILE | FORM_DATA | STREAM_READERS | STREAM_STRATEGIES | WRITABLE_STREAMS | MATRICES | XML_SERIALIZER | FONT_FACE;
 
 pub(super) const fn startup_deferred_families(defer_core: bool) -> u32 {
-    if defer_core { ALL_DEFERRED } else { RECT | DOM_EXCEPTION | IMAGE_DATA | HEADERS | RESPONSE | REQUEST | BLOB | FILE | FORM_DATA | STREAM_READERS | STREAM_STRATEGIES | WRITABLE_STREAMS | MATRICES | XML_SERIALIZER }
+    if defer_core { ALL_DEFERRED } else { RECT | DOM_EXCEPTION | IMAGE_DATA | HEADERS | RESPONSE | REQUEST | BLOB | FILE | FORM_DATA | STREAM_READERS | STREAM_STRATEGIES | WRITABLE_STREAMS | MATRICES | XML_SERIALIZER | FONT_FACE }
 }
 
 macro_rules! roots {
@@ -93,6 +95,7 @@ roots! {
     rect_roots: rect_api::Roots,
     image_data_prototype: Option<usize>,
     xml_serializer_prototype: Option<usize>,
+    font_face_prototype: Option<usize>,
     dom_exception_roots: dom_exception::Roots,
     string_prototype: Option<usize>,
     number_prototype: Option<usize>,
@@ -190,7 +193,7 @@ impl Runtime {
                 roots.writable_stream_roots.reachability_edges(add);
                 roots.stream_strategy_roots.reachability_edges(add);
                 roots.rect_roots.reachability_edges(add);
-                for id in roots.image_data_prototype.into_iter().chain(roots.xml_serializer_prototype) { add(Edge::Object(id)); }
+                for id in roots.image_data_prototype.into_iter().chain(roots.xml_serializer_prototype).chain(roots.font_face_prototype) { add(Edge::Object(id)); }
                 roots.dom_exception_roots.reachability_edges(add);
             }};
         }
@@ -243,6 +246,7 @@ impl Runtime {
             else if RECT_GLOBALS.contains(&name) { (RECT, RECT_GLOBALS) }
             else if MATRIX_GLOBALS.contains(&name) { (MATRICES, MATRIX_GLOBALS) }
             else if XML_SERIALIZER_GLOBALS.contains(&name) { (XML_SERIALIZER, XML_SERIALIZER_GLOBALS) }
+            else if FONT_FACE_GLOBALS.contains(&name) { (FONT_FACE, FONT_FACE_GLOBALS) }
             else if DOM_EXCEPTION_GLOBALS.contains(&name) { (DOM_EXCEPTION, DOM_EXCEPTION_GLOBALS) }
             else if IMAGE_DATA_GLOBALS.contains(&name) { (IMAGE_DATA, IMAGE_DATA_GLOBALS) }
             else { return Ok(()); };
@@ -274,6 +278,7 @@ impl Runtime {
                     self.rect_roots.list = Some(self.initialize_rect_list_api()?);
                 }
                 XML_SERIALIZER => self.xml_serializer_prototype = Some(self.initialize_xml_serializer_api()?),
+                FONT_FACE => self.font_face_prototype = Some(self.initialize_font_face_api()?),
                 DOM_EXCEPTION => self.initialize_dom_exception()?,
                 IMAGE_DATA => self.initialize_image_data()?,
                 _ => unreachable!(),

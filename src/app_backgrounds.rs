@@ -95,7 +95,7 @@ impl App {
         let pending = frame.background_pending;
         let selected = (self.view == View::Page).then(|| selected_backgrounds(&frame.viewport));
         let files = (self.view == View::Page).then(|| frame.svg_files.clone());
-        let faces = frame.font_faces.clone().filter(|_| self.view == View::Page);
+        let fonts = frame.page_fonts.clone().filter(|_| self.view == View::Page);
         let inline = (self.view == View::Page).then(|| (frame.inline_images.clone(), frame.inline_notice.clone()));
         self.native_page.background.basis = Some(basis);
         self.native_page.background.seen_pending = pending;
@@ -111,8 +111,10 @@ impl App {
                 self.status = notice;
             }
         }
-        let new_faces = faces.is_some_and(|faces| self.follow_font_faces(&faces));
-        self.late_fonts.unsettled = new_faces && self.request_native_presentation();
+        if let Some((plan, new)) = fonts {
+            self.follow_font_plan(Some(&plan));
+            self.late_fonts.unsettled = new && self.request_native_presentation();
+        }
         if self.view == View::Page { self.request_late_fonts(); }
         if let Some(selected) = selected { self.apply_selected_backgrounds(selected); }
         let changed = files.is_some_and(|files| self.sync_svg_resources(files));

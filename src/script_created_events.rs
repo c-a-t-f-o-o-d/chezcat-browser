@@ -492,6 +492,8 @@ enum UiRecord {
     Animation(AnimationData),
     /// The detail of a TimeEvent.
     Time(i32),
+    /// The engine has the faces of this event.
+    Fonts,
     Error(Vec<ErrorEventData>),
     PromiseRejection(PromiseRejectionData),
     NativeMessage {
@@ -956,6 +958,18 @@ impl Bridge<'_> {
         let id = self.created_event_index(event).ok_or("Missing TimeEvent record.")?;
         self.state.created_events[id].data = UiRecord::Time(detail);
         Ok(event)
+    }
+
+    pub(super) fn new_font_event(&mut self, name: Value, [bubbles, cancelable, composed]: [bool; 3]) -> Result<u32, String> {
+        let fields = [("bubbles", Value::Bool(bubbles)), ("cancelable", Value::Bool(cancelable)), ("composed", Value::Bool(composed))];
+        let Value::Host(event) = self.construct_base_event(WINDOW, &[name], Some(&fields))? else { unreachable!() };
+        let id = self.created_event_index(event).ok_or("Missing FontFaceSetLoadEvent record.")?;
+        self.state.created_events[id].data = UiRecord::Fonts;
+        Ok(event)
+    }
+
+    pub(super) fn font_event(&self, handle: u32) -> bool {
+        self.created_event_index(handle).is_some_and(|id| matches!(self.state.created_events[id].data, UiRecord::Fonts))
     }
 
     /// The detail of a TimeEvent.

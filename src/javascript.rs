@@ -589,6 +589,9 @@ pub(crate) use matrix_api::Matrix;
 mod quad_api;
 #[path = "xml_serializer_api.rs"]
 mod xml_serializer_api;
+#[path = "font_face_api.rs"]
+mod font_face_api;
+pub(crate) use font_face_api::FaceChange;
 #[path = "rect_list_api.rs"]
 mod rect_list_api;
 pub(crate) use rect_api::Shape;
@@ -1653,6 +1656,8 @@ pub trait Host {
     /// Only genuine, bounded indexed native collections may enter the lazy
     /// Array iterator path. The returned owner must also match native access.
     fn indexed_iteration_owner(&self, _object: u32) -> Option<u32> { None }
+    /// Whether the prototype of an object has an iterator that reads no indexes.
+    fn has_iterator(&self, _object: u32) -> bool { false }
     /// Additional enumerable interface members outside an indexed wrapper's
     /// ordinary prototype store. Own-key inspection never requests these.
     fn indexed_interface_keys(&mut self, _object: u32) -> Result<Vec<String>, String> {
@@ -1675,6 +1680,22 @@ pub trait Host {
     fn described_operation(&self, _method: &str) -> bool { false }
     /// The described operations that the engine runs itself.
     fn scripted_operation(&self, _method: &str) -> Option<ScriptedOperation> { None }
+    /// The faces of the page, with those that only a script has.
+    fn font_faces(&mut self) -> Result<Vec<crate::fonts::FaceState>, String> { Ok(Vec::new()) }
+    fn make_font_face(&mut self, _face: crate::css::FontFace, _bytes: Option<Vec<u8>>, _held: &std::sync::Arc<()>) -> Result<u64, String> { Err("The page has no fonts of its own.".into()) }
+    /// Whether the page can have another face with so many bytes.
+    fn font_face_room(&self, _bytes: usize) -> Result<(), String> { Ok(()) }
+    fn change_font_face(&mut self, _id: u64, _change: FaceChange) -> Result<(), String> { Ok(()) }
+    /// The faces that a font and a text can need. None is a syntax error.
+    fn matching_fonts(&mut self, _font: &str, _text: &str) -> Result<Option<Vec<crate::fonts::FaceState>>, String> { Ok(None) }
+    /// Whether nothing is on its way that could need further fonts.
+    fn fonts_can_settle(&self) -> bool { true }
+    fn lay_out_for_fonts(&mut self) -> Result<(), String> { Ok(()) }
+    /// Scripts have to hear about the fonts in a task of its own.
+    fn fonts_changed(&mut self) {}
+    /// The set of the fonts of the document.
+    fn font_set(&self) -> u32 { 0 }
+    fn make_font_event(&mut self, _name: Value, _flags: [bool; 3]) -> Result<u32, String> { Err("The page has no events.".into()) }
     /// The document time when an SVG animation element begins.
     fn animation_start(&mut self, _object: u32) -> Result<Option<f64>, String> { Ok(None) }
     fn animation_duration(&self, _object: u32) -> Option<f64> { None }
@@ -5522,6 +5543,7 @@ struct Object {
     geometry: Option<Box<matrix_api::Geometry>>,
     /// A genuine XMLSerializer, which has no other data.
     xml_serializer: bool,
+    font_face: Option<Box<font_face_api::Data>>,
     dom_exception: Option<Box<dom_exception::Data>>,
     primitive: Option<primitive_wrappers::Data>,
     promise: Option<promises::Data>,
@@ -5727,6 +5749,8 @@ pub struct Runtime {
     rect_roots: rect_api::Roots,
     image_data_prototype: Option<usize>,
     xml_serializer_prototype: Option<usize>,
+    font_face_prototype: Option<usize>,
+    font_set: font_face_api::FontSet,
     dom_exception_roots: dom_exception::Roots,
     string_prototype: Option<usize>,
     number_prototype: Option<usize>,
@@ -5923,6 +5947,8 @@ impl Runtime {
             rect_roots: rect_api::Roots::default(),
             image_data_prototype: None,
             xml_serializer_prototype: None,
+            font_face_prototype: None,
+            font_set: Default::default(),
             dom_exception_roots: dom_exception::Roots::default(),
             string_prototype: None,
             number_prototype: None,
@@ -6074,6 +6100,7 @@ impl Runtime {
         else { self.reserve_deferred_global_orders(intrinsic_realms::RECT_GLOBALS)?; }
         self.reserve_deferred_global_orders(intrinsic_realms::MATRIX_GLOBALS)?;
         self.reserve_deferred_global_orders(intrinsic_realms::XML_SERIALIZER_GLOBALS)?;
+        self.reserve_deferred_global_orders(intrinsic_realms::FONT_FACE_GLOBALS)?;
         if self.deferred_intrinsics & 16 == 0 { self.initialize_dom_exception()?; }
         else { self.reserve_deferred_global_orders(intrinsic_realms::DOM_EXCEPTION_GLOBALS)?; }
         if self.deferred_intrinsics & 32 == 0 { self.initialize_image_data()?; }
@@ -11085,6 +11112,12 @@ impl Runtime {
             if self.transient_roots.inhibited == 0 {
                 self.transient_roots.outer_native = match constructor { Value::Function(id) => Some(id), _ => None };
             }
+            if matches!(&constructor, Value::Function(id) if matches!(self.functions.get(*id), Some(Function::Native(Builtin::Described(described))) if described.constructs(font_face_api::NAME))) {
+                if let Err(error) = self.make_room_for_font_face(args, host) {
+                    self.restore_transient_marker(marker);
+                    return Err(error);
+                }
+            }
             self.inhibit_transient_collection_for("constructor");
         }
         let result = self.construct_value_routed(constructor, args, new_target, host);
@@ -12390,6 +12423,7 @@ impl Runtime {
         use message_channel_interface::{EVENT as MESSAGE_EVENT, INIT as MESSAGE_INIT, PORTS as MESSAGE_PORTS};
         let history_graph_limit = host.history_graph_write_limit(object, method);
         if !matches!(method, canvas_readback::METHOD | "mark" | "PromiseRejectionEvent" | "FormDataEvent" | MESSAGE_EVENT | MESSAGE_INIT | MESSAGE_PORTS)
+            && !font_face_api::keeps_no_argument(method)
             && !(history_graph_limit.is_some() && matches!(args.first(), Some(Value::Object(_))))
         {
             for value in args { self.pin_exported_value(value); }
