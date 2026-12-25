@@ -47,8 +47,9 @@ impl Bridge<'_>{
 
     fn place_new_element(&mut self,owner:u32,tag:String,expanded_name:Vec<ExpandedElementName>,class:Namespace)->Result<Value,String>{
         let node=Node{kind:NodeKind::Element{tag,expanded_name,id:None,href:None,attrs:Vec::new()},namespace:class,children:Vec::new()};
-        // What the page parser keeps as plain data can be in the page tree.
-        let native=owner==DOCUMENT&&(class==Namespace::Html||crate::html::foreign_data(&node));
+        // What the page parser keeps as plain data can be in the page tree, and
+        // so can the style sheet of a drawing.
+        let native=owner==DOCUMENT&&(class==Namespace::Html||crate::html::foreign_data(&node)||crate::html::resource_name(&node)=="style");
         if native{return self.create_dom_node_ns(node.kind,class);}
         self.append_inert_source_leaf(owner,None,node,0).map(Value::Host)
     }

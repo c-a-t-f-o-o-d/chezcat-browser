@@ -98,7 +98,6 @@ fn inner_html_detached_styles_keep_atomic_limits_and_inline_policy() {
     for refusal in [
         "document.body.appendChild(box);",
         "box.innerHTML='<style>p{color:green}</style><iframe></iframe>';",
-        "box.innerHTML='<section><style>p{color:green}</style></section>';",
     ] {
         assert_eq!(page.console_eval(&mut doc, &mut forms, refusal).errors, 1, "{refusal}");
         assert_eq!(page.state.dom_commits, commits);
@@ -410,7 +409,7 @@ fn inner_html_rejection_keeps_tree_forms_resources_and_retained_storage() {
     let before = bridge.doc.nodes.len();
     let children = bridge.doc.nodes[root].children.clone();
     // Radio groups still need separate native admission and rollback semantics.
-    for source in ["<input type=radio value=new>","<fieldset></fieldset>","<style>p{color:red}</style>","<link rel=stylesheet href=x>","<iframe></iframe>","<img srcset=x src=y>","<span>prefix</span><table><tbody></tbody></table><template></template>","<img src='/pending.ppm'><table></table><table>content</table><iframe></iframe>","<table></table><link rel=stylesheet href='/late.css'>","<table></table><input type=checkbox><input type=radio>"] {
+    for source in ["<input type=radio value=new>","<fieldset></fieldset>","<link rel=stylesheet href=x>","<iframe></iframe>","<img srcset=x src=y>","<span>prefix</span><table><tbody></tbody></table><template></template>","<img src='/pending.ppm'><table></table><table>content</table><iframe></iframe>","<table></table><link rel=stylesheet href='/late.css'>","<table></table><input type=checkbox><input type=radio>"] {
         assert!(bridge.set_inner_html(root, source).is_err(), "{source}");
         assert_eq!(bridge.doc.nodes.len(), before, "{source}");
         assert_eq!(bridge.doc.nodes[root].children, children, "{source}");

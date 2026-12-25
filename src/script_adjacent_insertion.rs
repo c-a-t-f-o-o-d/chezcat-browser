@@ -127,22 +127,15 @@ impl Bridge<'_> {
                 let index = node_index(parent)
                     .ok_or_else(|| storage("Unknown adjacent insertion parent."))?;
                 self.mutation_ancestors(index).map_err(unsupported)?;
-                if self.doc.nodes[index].namespace != crate::html::Namespace::Html
-                    && !matches!(self.doc.nodes[index].kind, NodeKind::DocumentFragment)
-                {
+                if !self.keeps_text(index) {
                     return Err(unsupported(
-                        "Native foreign Text insertion requires its rendering hooks.",
+                        "Text insertion requires a parent of a known namespace.",
                     ));
                 }
                 let mut current = Some(index);
                 let mut depth = 0;
                 while let Some(node) = current {
                     self.state.work(1).map_err(storage)?;
-                    if self.dom_script(node) {
-                        return Err(unsupported(
-                            "Script insertion requires its resource lifecycle.",
-                        ));
-                    }
                     depth += 1;
                     if depth + 1 > dom_tree::MAX_DOM_DEPTH {
                         return Err(storage(
@@ -258,6 +251,7 @@ impl Bridge<'_> {
             } else {
                 0
             });
+            let styles = self.prepare_style_updates(&[], Some(parent)).map_err(storage)?;
             self.state
                 .replace_storage(0, bytes, moved.saturating_mul(size_of::<usize>()))
                 .map_err(storage)?;
@@ -277,9 +271,13 @@ impl Bridge<'_> {
                 self.state.layout_changed();
             }
             self.state.dirty = true;
+            self.commit_style_updates(styles);
         }
         self.state.ranges_insert_handle(dest.parent, dest.gap, 1);
         self.state.dom_committed();
+        if let Some(parent) = node_index(dest.parent).filter(|_| self.inert_node_type(dest.parent).is_none()) {
+            self.queue_inserted_dynamic_scripts(&[], &[parent]).map_err(storage)?;
+        }
         Ok(())
     }
 }

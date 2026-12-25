@@ -197,7 +197,7 @@ impl Bridge<'_> {
     // Observation and native replacement share the real RCDATA parser.
     // Existing text transactions own native defaults/Reset and displayed title.
     pub(super) fn parse_native_rcdata_inner_html(&mut self,node:usize,source:&str)->Result<Document,String>{
-        if !self.owned_native_textarea(node)&&!self.title_receiver(node_handle(node)){return Err("Native RCDATA markup requires admitted TITLE or TEXTAREA state.".into());}
+        if !self.takes_markup_as_text(node){return Err("Text markup requires a TITLE, TEXTAREA, STYLE or SCRIPT element.".into());}
         if source.len()>self.state.limits.host.string_bytes{return Err("HTML fragment source exceeds the host string limit.".into());}
         let scratch=source.len().checked_mul(7).ok_or("Native RCDATA markup temporary size overflow.")?;
         self.state.work(scratch)?;self.state.copies(scratch)?;
@@ -224,15 +224,15 @@ impl Bridge<'_> {
     }
 
     pub(super) fn parse_title_inner_html_units(&mut self,node:usize,units:&[u16])->Result<Document,String>{
-        if !self.title_receiver(node_handle(node)){return Err("Exact RCDATA markup requires a genuine main TITLE.".into());}
+        if self.owned_native_textarea(node)||!self.takes_markup_as_text(node){return Err("Exact text markup requires a TITLE, STYLE or SCRIPT element.".into());}
         let logical=units.len().checked_mul(2).ok_or("TITLE markup source size overflow.")?;
         if logical>self.state.limits.host.string_bytes{return Err("TITLE markup source exceeds the host string limit.".into());}
         let scratch=units.len().checked_mul(12).ok_or("TITLE markup temporary size overflow.")?;
         self.state.work(scratch)?;self.state.copies(scratch)?;
         let available=self.state.retained_limit.saturating_sub(self.state.retained);
         if scratch>available{return Err("TITLE markup temporary storage allowance exhausted.".into());}
-        let parsed=crate::html::parse_contextual_fragment_units(units,"title",self.doc.scripting_enabled,available)?;
-        self.validate_native_rcdata_output(&parsed,available,"title")?;
+        let parsed=crate::html::parse_contextual_fragment_units(units,tag(self.doc,node),self.doc.scripting_enabled,available)?;
+        self.validate_native_rcdata_output(&parsed,available,tag(self.doc,node))?;
         Ok(parsed)
     }
 
@@ -241,9 +241,8 @@ impl Bridge<'_> {
         if !matches!(self.doc.nodes[node].namespace, crate::html::Namespace::Html | crate::html::Namespace::Svg) && !crate::html::is_mathml(&self.doc.nodes[node]) {
             return Err("innerHTML replacement requires an HTML, SVG or MathML element.".into());
         }
-        if matches!(tag(self.doc, node), "script" | "style") { return Err("innerHTML replacement of script/style resource contexts is not implemented.".into()); }
         let mut xml=if self.doc.kind==crate::html::DocumentKind::Xml{Some(self.parse_page_xml(node,source)?)}else{None};
-        if self.owned_native_textarea(node)||self.title_receiver(node_handle(node)){
+        if self.takes_markup_as_text(node){
             let parsed=if let Some(parsed)=xml.take(){parsed}else{match source{
                 crate::dom_string::DomStringRef::Scalar(source)=>self.parse_native_rcdata_inner_html(node,source)?,
                 crate::dom_string::DomStringRef::Raw(units)=>{
@@ -276,6 +275,9 @@ impl Bridge<'_> {
             },
         }};
         self.validate_inner_html_text(&staged)?;
+        if self.text_resource(node) && staged.nodes.iter().skip(1).any(|node| matches!(node.kind, NodeKind::Element { .. })) {
+            return Err("An element inside of a style or script element is not implemented; no tree was changed.".into());
+        }
         let count = staged.nodes.len() - 1;
         self.check_node_limit(count)?;
         let base = self.doc.nodes.len();
@@ -288,7 +290,7 @@ impl Bridge<'_> {
         let mut bytes = 0usize;
         let mut scripts = Vec::new();
         let mut images = Vec::new();
-        let mut detached_style = false;
+        let mut styles = Vec::new();
         let mut depth = vec![0usize; staged.nodes.len()];
         let mut parent_depth = 0usize;
         let mut ancestor = Some(node);
@@ -308,19 +310,17 @@ impl Bridge<'_> {
                 let href = match &item.kind { NodeKind::Element {href, ..} => href.as_ref().map_or(0, String::len), _ => 0 };
                 bytes = bytes.checked_add(name.len()).and_then(|bytes| bytes.checked_add(href)).ok_or("HTML fragment retained size overflow.")?;
                 let foreign = svg_dom::foreign_data(item);
-                if item.namespace != crate::html::Namespace::Html && !foreign
+                let style = crate::html::resource_name(item) == "style";
+                if item.namespace != crate::html::Namespace::Html && !foreign && !style
                     || forms::kind(&staged, local).is_some() && name != "select" && name != "button" && !forms::fragment_text_input(&staged, local) && !forms::fragment_checkbox_input(&staged, local) && forms::textarea_content(&staged, local).is_none()
                     || name == "link" && !script_stylesheets::bare_fragment_link(&staged, local)
-                    || name == "style" && (connected || depth[local] != 1)
                     || name == "title" && !foreign
                     || matches!(name.as_str(), "form" | "fieldset" | "legend" | "base" | "meta" | "template" | "iframe" | "object" | "embed" | "source" | "audio" | "video") {
                     return Err("HTML fragment replacement of native controls/forms or unsupported resources is not implemented.".into());
                 }
-                // Detached style blocks are ordinary created nodes until a tree
-                // insertion runs the inline sheet, CSP and source-budget checks.
-                if name == "style" && !detached_style {
-                    self.validate_style_destination(node)?;
-                    detached_style = true;
+                if style {
+                    if styles.is_empty() { self.validate_style_destination(node)?; }
+                    styles.push(base + local - 1);
                 }
                 self.state.work(attrs.len())?;
                 if let Some(text) = forms::textarea_content(&staged, local) {
@@ -371,7 +371,8 @@ impl Bridge<'_> {
             .and_then(|available|available.checked_sub(bytes)).ok_or("HTML node/payload backing allowance exhausted.")?;
         let (node_growth, node_bytes) = self.prepare_main_nodes(count, available)?;
         self.state.prepare_range_changes(1,old.len())?;
-        let followers = self.prepare_followers(&old)?;
+        let followers = self.prepare_followers(&old, Some(node))?;
+        if connected { self.reserve_style_updates(styles.len())?; } else { styles.clear(); }
         self.state.replace_storage(released, bytes.checked_add(node_bytes).ok_or("HTML node/payload storage overflow.")?, bytes)?;
         self.state.ranges_remove(node,0,self.doc.nodes[node].children.len(),&old);
         self.commit_main_nodes(node_growth);
@@ -392,6 +393,8 @@ impl Bridge<'_> {
         self.commit_inline_sheet_batch(sheets);
         self.commit_departure(&old);
         self.commit_followers(followers, &old);
+        // The policy and the limits apply to each new sheet.
+        self.commit_style_updates(styles);
         self.commit_image_connections(image_plans);
         self.state.dom_committed();
         self.state.dirty = true;

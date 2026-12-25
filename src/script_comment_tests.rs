@@ -156,13 +156,8 @@ document.title = 'verified-processing-instruction';
 "#);
     assert_eq!(doc.title, "verified-processing-instruction");
     assert_eq!(doc.nodes.iter().filter(|node| matches!(node.kind, NodeKind::ProcessingInstruction { .. })).count(), 5);
-    let commits = page.state.dom_commits;
-    let outcome = page.console_eval(&mut doc, &mut forms, "shield.appendChild(copy);");
-    assert_eq!(outcome.errors, 1);
-    assert!(page.report().contains("Created scripts accept text children only"));
-    assert_eq!(page.state.dom_commits, commits);
     evaluate(&mut page, &mut doc, &mut forms,
-        "if (shield.firstChild !== null || copy.parentNode !== null) throw 'native script source protection';");
+        "shield.appendChild(copy);document.head.appendChild(shield);if (shield.firstChild !== copy || shield.text !== '' || !copy.isConnected) throw 'data that is no source';");
     assert!(!page.has_host_tasks());
 }
 
@@ -214,12 +209,13 @@ fn comment_resource_strings_do_not_activate_or_modify_loaded_script_boundaries()
 var p=document.getElementById('p'),loaded=document.getElementById('loaded'),c=document.createComment('<img src=https://unrequested.test/image><script src=https://unrequested.test/script></script>');
 p.appendChild(c);if(p.textContent!==''||c.nodeType!==8||p.querySelectorAll('*').length)throw 'resource-like data remains Comment';
 "#);
-    assert!(!page.has_host_tasks());let commits=page.state.dom_commits;
-    for source in ["loaded.appendChild(c);","var s=document.createElement('script');s.appendChild(c);","loaded.childNodes[0].data='changed';"] {
-        let out=page.console_eval(&mut doc,&mut forms,source);assert_eq!(out.errors,1,"{source}: {}",page.report());
-        assert_eq!(page.state.dom_commits,commits);assert!(!page.has_host_tasks());
-        evaluate(&mut page,&mut doc,&mut forms,"if(c.parentNode!==p||c.nodeType!==8||loaded.textContent!=='var authoredLoaded=1;')throw 'loaded source boundary';");
+    assert!(!page.has_host_tasks());
+    for (source,parent) in [("loaded.appendChild(c);","loaded"),("var s=document.createElement('script');s.appendChild(c);document.head.appendChild(s);","s")] {
+        evaluate(&mut page,&mut doc,&mut forms,source);
+        assert!(!page.has_host_tasks());assert!(page.take_dynamic_scripts().is_empty());
+        evaluate(&mut page,&mut doc,&mut forms,&format!("if(c.parentNode!=={parent}||c.nodeType!==8||loaded.textContent!=='var authoredLoaded=1;'||document.querySelector('img'))throw 'loaded source boundary';"));
     }
+    evaluate(&mut page,&mut doc,&mut forms,"loaded.childNodes[0].data='authoredLoaded=2;';if(typeof authoredLoaded!=='undefined'||loaded.text!=='authoredLoaded=2;')throw 'a script that ran runs again';");
 }
 
 #[test]

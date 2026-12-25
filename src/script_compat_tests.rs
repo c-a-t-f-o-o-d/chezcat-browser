@@ -157,15 +157,15 @@ var thrown=false;try{detachedStyle.type={toString:function(){throw 17;}};}catch(
 document.title='detached-style-type-ok';
 "#]);assert_eq!(outcome.errors,0,"{}",page.report());assert_eq!(doc.title,"detached-style-type-ok");assert!(!page.has_host_tasks());assert!(page.take_dynamic_stylesheets().is_empty());
     let style=doc.nodes.iter().position(|n|matches!(&n.kind,NodeKind::Element {tag,..} if tag=="style")).unwrap();let nodes=doc.nodes.len();let commits=page.state.dom_commits;
-    let failed = page.console_eval(&mut doc, &mut forms, "detachedStyle.innerHTML='body{display:none}';");
-    assert_eq!(failed.errors, 1, "{}", page.report());
-    assert_eq!(doc.nodes.len(), nodes);
-    assert_eq!(page.state.dom_commits, commits);
-    assert!(doc.nodes[style].children.is_empty());
+    let markup = page.console_eval(&mut doc, &mut forms, "detachedStyle.innerHTML='body{display:block}';if(detachedStyle.firstChild.data!=='body{display:block}'||detachedStyle.type!=='text/css')throw 'markup';");
+    assert_eq!(markup.errors, 0, "{}", page.report());
+    assert_eq!(doc.nodes.len(), nodes + 1);
+    assert_ne!(page.state.dom_commits, commits);
+    assert_eq!(doc.nodes[style].children.len(), 1);
     assert!(!page.has_host_tasks());
     let text = page.console_eval(&mut doc, &mut forms, "detachedStyle.textContent='body{display:none}';if(detachedStyle.isConnected||detachedStyle.firstChild.data!==detachedStyle.textContent||detachedStyle.type!=='text/css')throw 'detached style text or type';");
     assert_eq!(text.errors, 0, "{}", page.report());
-    assert_eq!(doc.nodes.len(), nodes + 1);
+    assert_eq!(doc.nodes.len(), nodes + 2);
     assert_eq!(doc.nodes[style].children.len(), 1);
     let connected = page.console_eval(&mut doc, &mut forms, "var text=detachedStyle.firstChild; document.body.appendChild(detachedStyle); if(!detachedStyle.isConnected||text!==detachedStyle.firstChild||text.data!==detachedStyle.textContent||detachedStyle.type!=='text/css')throw 'connected style text or type';");
     assert_eq!(connected.errors, 0, "{}", page.report());
@@ -257,9 +257,10 @@ document.title='parsed-src-ok';
 fn parsed_script_source_read_does_not_enable_loaded_script_mutation_or_foreign_aliases() {
     let (mut doc,mut forms,mut page,outcome)=page("<html><body><script id=parsed src='/original.js'></script><svg><script id=foreign src='/foreign.js'></script></svg></body></html>",&["var parsed=document.getElementById('parsed');if(parsed.src!=='https://www.google.com/original.js')throw 'read';"]);assert_eq!(outcome.errors,0,"{}",page.report());
     let node=doc.nodes.iter().enumerate().find_map(|(n,_)|(doc.attr(n,"id")==Some("parsed")).then_some(n)).unwrap();let commits=page.state.dom_commits;let retained=page.state.retained;
-    for operation in ["parsed.src='/must-not-fetch.js';","parsed.text='throw 17;';"] {
+    for operation in ["parsed.src='/must-not-fetch.js';"] {
         let outcome=page.console_eval(&mut doc,&mut forms,operation);assert_eq!(outcome.errors,1,"{operation}: {}",page.report());assert_eq!(doc.attr(node,"src"),Some("/original.js"));assert_eq!(page.state.dom_commits,commits);assert_eq!(page.state.retained,retained);assert!(page.take_dynamic_scripts().is_empty());assert!(!page.has_host_tasks());
     }
+    let outcome=page.console_eval(&mut doc,&mut forms,"parsed.text='throw 17;';if(parsed.text!=='throw 17;')throw 'text';");assert_eq!(outcome.errors,0,"{}",page.report());assert!(page.take_dynamic_scripts().is_empty());assert!(!page.has_host_tasks());
     let outcome=page.console_eval(&mut doc,&mut forms,"parsed.setAttribute('src','/must-not-fetch.js');");assert_eq!(outcome.errors,0,"{}",page.report());assert_eq!(doc.attr(node,"src"),Some("/must-not-fetch.js"));assert!(page.take_dynamic_scripts().is_empty());assert!(!page.has_host_tasks());
     let foreign=doc.nodes.iter().enumerate().find_map(|(n,_)|(doc.attr(n,"id")==Some("foreign")).then_some(n)).unwrap();assert_eq!(doc.nodes[foreign].namespace,crate::html::Namespace::Svg);
     let mut bridge=Bridge {doc:&mut doc,forms:&mut forms,state:&mut page.state};assert!(!matches!(bridge.get(node_handle(foreign),"src"),Ok(Value::String(_))));assert!(!matches!(bridge.has(node_handle(foreign),"src"),Ok(true)));
@@ -3930,7 +3931,7 @@ early.src='/ignored.js';
 }
 
 #[test]
-fn parser_script_early_returns_retry_guards_unhandled_outbound_text_mutations() {
+fn parser_script_early_returns_retry_when_text_leaves() {
     let (mut doc, mut forms, mut page, outcome) = page(
         r#"<html><head><script id=retry type=application/json>runs++;</script>
 <title>retry</title></head><body><div id=destination></div></body></html>"#,
@@ -3943,18 +3944,12 @@ retry.type='text/javascript';
     );
     assert_eq!(outcome.errors, 0, "{}", page.report());
     for source in [
-        "destination.appendChild(placeholder);",
-        "retry.appendChild(placeholder);",
-        "retry.replaceChild(document.createTextNode('runs++;'),placeholder);",
+        "destination.appendChild(placeholder);if(runs!==1||placeholder.parentNode!==destination)throw 'move '+runs;",
+        "retry.appendChild(placeholder);if(runs!==1||placeholder.parentNode!==retry)throw 'return '+runs;",
+        "retry.replaceChild(document.createTextNode('runs++;'),placeholder);if(runs!==1||retry.text!=='runs++;runs++;')throw 'replace '+runs;",
     ] {
-        assert_eq!(page.console_eval(&mut doc, &mut forms, source).errors, 1, "{}", page.report());
+        assert_eq!(page.console_eval(&mut doc, &mut forms, source).errors, 0, "{}", page.report());
     }
-    let recovery = page.console_eval(&mut doc, &mut forms, r#"
-if(placeholder.parentNode!==retry||destination.firstChild!==null||runs!==0)throw 'outbound edit not atomic';
-placeholder.data='runs++;';
-if(runs!==2)throw 'eligible character-data edit failed to prepare';
-"#);
-    assert_eq!(recovery.errors, 0, "{}", page.report());
 }
 
 #[test]
@@ -4277,10 +4272,10 @@ fn parsed_script_keeps_its_source_when_it_leaves_the_tree() {
         &[
             "var seed=document.querySelector('script[nonce]');seed.appendChild(document.createTextNode('changed()'));",
             "document.head.removeChild(seed);",
-            "if(seed.textContent!=='original()'||seed.parentNode!==null||seed.isConnected||document.head.childNodes.length)throw 'source changed';document.title='parsed script protected';",
+            "if(seed.textContent!=='original()changed()'||seed.parentNode!==null||seed.isConnected||document.head.childNodes.length)throw 'source changed';document.title='parsed script protected';",
         ],
     );
-    assert_eq!(outcome.errors, 1, "{}", page.report());
+    assert_eq!(outcome.errors, 0, "{}", page.report());
     assert_eq!(doc.title, "parsed script protected");
 }
 

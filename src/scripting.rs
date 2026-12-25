@@ -28,6 +28,8 @@ include!("scripting_modules_bindings.rs");
 pub(crate) use script_interface_tables::{installation as described_installation, members_of as described_members};
 #[path = "script_content_removal.rs"]
 mod script_content_removal;
+#[path = "script_resource_text.rs"]
+mod script_resource_text;
 #[path = "script_document_base.rs"]
 mod script_document_base;
 #[path = "script_document_write.rs"]
@@ -3672,7 +3674,7 @@ impl Bridge<'_> {
         // HTML style sheet media is a live reference to the element's media
         // attribute. Type and nonce are checked when updating the style block
         // on connection; changing either attribute alone does not update it.
-        let sheet_media = self.created_html_style(node) && name.html_is("media");
+        let sheet_media = self.style_block(node) && name.html_is("media");
         let repaint_sheet = sheet_media && self.doc.nodes.connected(node)
             && self.doc.attr(node, "media") != value.as_deref();
         let input = match input{script_attr::InputPreparation::Pending=>self.prepare_input_attribute(node,&name,value.as_deref())?,script_attr::InputPreparation::Ready(input)=>input};
@@ -3965,18 +3967,16 @@ impl Bridge<'_> {
         let textarea_default = self.prepare_textarea_default_content(node,&text)?;
         let option_content = self.prepare_option_content(node,&text)?;
         let option_bytes = option_content.as_ref().map_or(0,|plan|plan.bytes).checked_add(textarea_default.as_ref().map_or(0,|plan|plan.bytes)).ok_or("Content native scratch overflow.")?;
-        let detached_style = self.created_html_style(node)
-            && self.state.detached_nodes.contains(&node)
-            && !self.doc.nodes.connected(node);
+        let resource = self.text_resource(node);
         let passive_noscript = self.movable_noscript_host(node)?;
-        if !self.text_content_container(node) && !passive_noscript && textarea_default.is_none() && !self.title_receiver(node_handle(node)) && !detached_style && !matches!(self.doc.nodes[node].kind,NodeKind::DocumentFragment) {
-            // Script, style and the parts of a control have their own rules.
-            if !matches!(tag(self.doc, node), "script" | "style" | "link" | "select" | "video" | "audio" | "iframe" | "input") {
+        if !self.text_content_container(node) && !passive_noscript && textarea_default.is_none() && !self.title_receiver(node_handle(node)) && !resource && !matches!(self.doc.nodes[node].kind,NodeKind::DocumentFragment) {
+            // The parts of a control have their own rules.
+            if !matches!(tag(self.doc, node), "link" | "select" | "video" | "audio" | "iframe" | "input") {
                 self.state.rebuild(self.doc)?;
                 return self.replace_content_with_text(node, text);
             }
             return Err(
-                "textContent replacement requires an ordinary text container, button or detached created HTML style element.".into(),
+                "textContent replacement requires an ordinary text container, button, style or script element.".into(),
             );
         }
         // Complete validation before touching any node. Control models and
@@ -4040,6 +4040,7 @@ impl Bridge<'_> {
         let retained = text_bytes.checked_add(child_bytes).and_then(|bytes|bytes.checked_add(node_bytes)).ok_or("textContent retained storage overflow.")?;
         let work = text.len().checked_add(if text.is_empty(){0}else{size_of::<usize>()}).ok_or("textContent copy work overflow.")?;
         self.state.prepare_range_changes(1,descendants.len())?;
+        let styles = self.prepare_style_updates(&[], Some(node))?;
         if option_bytes!=0 && self.state.retained.checked_add(retained).and_then(|n|n.checked_add(scratch)).is_none_or(|n|n>self.state.retained_limit){return Err("textContent combined scratch allowance exhausted.".into());}
         self.state.replace_storage(0, retained, work)?;
         self.state.ranges_remove(node,0,self.doc.nodes[node].children.len(),&descendants);
@@ -4062,8 +4063,12 @@ impl Bridge<'_> {
         if let Some(plan) = textarea_default { plan.commit(self.forms); }
         self.state.dirty = true;
         self.state.dom_committed();
+        self.commit_style_updates(styles);
         if self.doc.active(node) {
             self.state.layout_changed();
+        }
+        if resource && self.doc.nodes.connected(node) && self.supports_script_preparation(node) {
+            self.queue_dynamic_script(node)?;
         }
         Ok(())
     }

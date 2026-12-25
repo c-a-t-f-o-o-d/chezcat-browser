@@ -414,18 +414,23 @@ impl Bridge<'_> {
         self.dom_script(node) && !self.state.dom.fragment_scripts.contains(&node)
     }
 
-    pub(super) fn stage_inserted_dynamic_scripts(&mut self, descendants: &[usize], parent: usize) -> Result<bool, String> {
+    /// A script element in the document that has not run yet. Every change of
+    /// its children can let it run.
+    pub(super) fn waits_for_text(&self, node: usize) -> bool {
+        self.supports_script_preparation(node) && self.doc.nodes.connected(node)
+            && !self.state.dom.fragment_scripts.contains(&node) && !self.dynamic_script_started(node)
+    }
+
+    pub(super) fn stage_inserted_dynamic_scripts(&mut self, descendants: &[usize], parents: &[usize]) -> Result<bool, String> {
         if self.state.dynamic.mutation_candidates.is_none() {
             return Ok(false);
         }
         // Reserve before the tree changes. The runtime keeps the charge
         // through the entire candidate list, including reentrant operations.
-        self.state.work(descendants.len().saturating_add(1).saturating_mul(2))?;
-        // A connected parent's children-changed hook precedes descendant
-        // post-connection hooks.
-        let parent_script = self.supports_script_preparation(parent)
-            && !self.state.dom.fragment_scripts.contains(&parent);
-        let nodes = || parent_script.then_some(parent).into_iter()
+        self.state.work(descendants.len().saturating_add(parents.len()).saturating_mul(2))?;
+        // The children-changed hooks of the parents, the old one first,
+        // precede descendant post-connection hooks.
+        let nodes = || parents.iter().copied().filter(|&parent| self.waits_for_text(parent))
             .chain(descendants.iter().copied().filter(|&node| self.post_connection_script(node)))
             .filter(|&node| !self.dynamic_script_started(node));
         let count = nodes().count().saturating_sub(1);
@@ -446,9 +451,9 @@ impl Bridge<'_> {
         Ok(true)
     }
 
-    pub(super) fn queue_inserted_dynamic_scripts(&mut self, descendants: &[usize], parent: usize) -> Result<(), String> {
-        if self.supports_script_preparation(parent) && !self.state.dom.fragment_scripts.contains(&parent) {
-            self.queue_dynamic_script(parent)?;
+    pub(super) fn queue_inserted_dynamic_scripts(&mut self, descendants: &[usize], parents: &[usize]) -> Result<(), String> {
+        for &parent in parents {
+            if self.waits_for_text(parent) { self.queue_dynamic_script(parent)?; }
         }
         for &node in descendants {
             if self.post_connection_script(node) {

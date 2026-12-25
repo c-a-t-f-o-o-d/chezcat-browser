@@ -308,10 +308,10 @@ impl Bridge<'_> {
                 || self.state.dom.created.contains(&node) { return true; }
         // A raw-text child retains its Text identity when the sheet or script
         // connects. Its containing resource still owns all content mutations.
-        if matches!(self.doc.nodes[node].kind, NodeKind::Text(_) | NodeKind::Cdata(_))
+        if !matches!(self.doc.nodes[node].kind, NodeKind::Element { .. })
             && self.doc.nodes.connected(node)
             && (self.accessible_iframe_text(node) || self.doc.nodes.parent(node).is_some_and(|parent|
-                tag(self.doc,parent)=="script" || self.created_html_style(parent)
+                self.text_resource(parent)
                     || self.doc.scripting_enabled && tag(self.doc,parent)=="noscript"
                         && self.doc.nodes[parent].namespace==crate::html::Namespace::Html)) {
             return true;
@@ -354,12 +354,6 @@ impl Bridge<'_> {
         self.state.rebuild(self.doc)
     }
 
-    pub(super) fn created_html_style(&self, node: usize) -> bool {
-        self.state.dom.created.contains(&node) && self.doc.nodes.get(node).is_some_and(|entry|
-            entry.namespace == crate::html::Namespace::Html
-                && matches!(&entry.kind, NodeKind::Element { tag, .. } if tag == "style"))
-    }
-
     pub(super) fn inert_created_video(&self, node: usize) -> bool {
         self.state.dom.created.contains(&node)
             && !self.doc.nodes.connected(node)
@@ -377,7 +371,7 @@ impl Bridge<'_> {
     pub(super) fn created_frame(&self, node: usize) -> bool { tag(self.doc, node) == "iframe" && self.state.dom.created.contains(&node) }
 
     pub(super) fn style_text_attribute(&self, object: u32, property: &str) -> bool {
-        matches!(property, "type" | "media") && node_index(object).is_some_and(|node|self.created_html_style(node))
+        matches!(property, "type" | "media") && node_index(object).is_some_and(|node|self.style_block(node) && self.doc.nodes[node].namespace == crate::html::Namespace::Html)
     }
 
     pub(super) fn dom_script(&self, node: usize) -> bool {
@@ -890,13 +884,9 @@ impl Bridge<'_> {
             let nonce = self.doc.attr(node, "nonce").unwrap_or("").to_owned();
             return self.string(&nonce).map(Some);
         }
-        if tag(self.doc, node) == "script" && matches!(property, "text" | "textContent") {
+        if tag(self.doc, node) == "script" && matches!(property, "text" | "textContent")
+            || self.style_block(node) && property == "textContent" || self.text_resource(node) && property == "innerText" {
             return self.script_child_text(node).map(|text| Some(Self::dom_string_owned(text)));
-        }
-        if self.created_html_style(node) && matches!(property, "textContent" | "innerText") {
-            return self
-                .raw_child_text(node)
-                .map(|text| Some(Value::String(text)));
         }
         if self.supports_script_preparation(node) {
             if let Some(name) = script_attribute(property) {
@@ -969,11 +959,11 @@ impl Bridge<'_> {
     // No mutation may invalidate a loaded resource, native form value, form
     // ownership, button caption or disabled fieldset's first-legend relation.
     pub(super) fn mutation_ancestors(&mut self, node: usize) -> Result<(), String> {
-        self.checked_mutation_ancestors(node, false, None)
+        self.checked_replacement_ancestors(node, false, None)
     }
 
     pub(super) fn passive_text_mutation_ancestors(&mut self, node: usize) -> Result<(), String> {
-        self.checked_mutation_ancestors(node, true, None)
+        self.checked_replacement_ancestors(node, true, None)
     }
 
     fn is_native_leaf_text(&self, child: usize) -> bool {
@@ -993,22 +983,7 @@ impl Bridge<'_> {
         }
     }
 
-    fn script_text_child_mutation_ancestors(&mut self, parent: usize, child: usize) -> Result<(), String> {
-        if self.state.dom.retriable_parser_scripts.contains(&parent)
-            && self.is_native_leaf_text(child)
-        {
-            self.checked_mutation_ancestors(parent, true, Some(parent))
-        } else {
-            self.text_child_mutation_ancestors(parent, child)
-        }
-    }
-
-    fn checked_mutation_ancestors(&mut self, node: usize, passive_text: bool, retry_script: Option<usize>) -> Result<(), String> {
-        self.checked_replacement_ancestors(node,passive_text,retry_script,None)
-    }
-
-    pub(super) fn checked_replacement_ancestors(&mut self, node: usize, passive_text: bool,
-        retry_script: Option<usize>, caption_owner: Option<usize>) -> Result<(), String> {
+    pub(super) fn checked_replacement_ancestors(&mut self, node: usize, passive_text: bool, caption_owner: Option<usize>) -> Result<(), String> {
         // CharacterData edits to existing button Text do not replace control
         // children. A nested NOSCRIPT fallback still retains its inert guard.
         self.own_template_children(node)?;
@@ -1021,12 +996,9 @@ impl Bridge<'_> {
                 && !(button_text_data && !crossed_noscript
                     && tag(self.doc, index) == "button")
                 || tag(self.doc, index) == "input"
-                || tag(self.doc, index) == "script"
-                    && !self.dom_script(index) && retry_script != Some(index)
                 || matches!(
                     svg_dom::change_name(self.doc, index),
                     "title"
-                        | "style"
                         | "iframe"
                         | "object"
                         | "select"
@@ -1130,7 +1102,7 @@ impl Bridge<'_> {
                 || name == "form" && self.doc.nodes[node].namespace != crate::html::Namespace::Html
                 || name=="template"&&!self.doc.is_template(node)
                 || name == "meta" && !allow_referrer
-                || name == "style" && !(direct_style && self.doc.nodes[node].namespace == crate::html::Namespace::Html)
+                || name == "style" && !direct_style
                 || (name=="option" || name=="optgroup" && self.doc.nodes[node].namespace!=crate::html::Namespace::Html) && !owned_select
                 || blocked_noscript
                 || name == "script" && !html_script_element(self.doc, node)
@@ -1257,14 +1229,14 @@ impl Bridge<'_> {
         }
         let caption_owner = destination_caption.or(source_caption);
         let destination_guard = if destination_caption.is_some() {
-            self.checked_replacement_ancestors(parent,self.is_native_leaf_text(child),None,destination_caption)
+            self.checked_replacement_ancestors(parent,self.is_native_leaf_text(child),destination_caption)
         } else {
             self.text_child_mutation_ancestors(parent, child)
         };
         destination_guard.map_err(|error| format!("{error} (replacement destination)"))?;
         if let Some(source) = source_parent {
             let source_guard = if source_caption.is_some() {
-                self.checked_replacement_ancestors(source,self.is_native_leaf_text(child),None,source_caption)
+                self.checked_replacement_ancestors(source,self.is_native_leaf_text(child),source_caption)
             } else {
                 self.text_child_mutation_ancestors(source, child)
             };
@@ -1273,10 +1245,11 @@ impl Bridge<'_> {
         self.validate_svg_edge(node_handle(parent),node_handle(child))?;
         let (incoming_nodes, depth, referrer_policy) = self.mutation_subtree_with_styles(child)?;
         self.validate_button_children(parent,&incoming_nodes)?;
+        self.validate_resource_children(parent,&incoming_nodes)?;
         self.validate_native_control_resource_batch(&incoming_nodes)?;
         let outgoing_nodes = self.leaving_child(old)?;
         if !matches!(self.doc.nodes[parent].namespace,crate::html::Namespace::Html|crate::html::Namespace::Svg) && !self.fragment_receiver(node_handle(parent))
-            || matches!(tag(self.doc, parent), "script" | "link" | "iframe")
+            || matches!(tag(self.doc, parent), "link" | "iframe")
             || incoming_nodes.iter().any(|&node|
                 self.doc.nodes[node].namespace==crate::html::Namespace::UnknownForeign
                     || tag(self.doc, node) == "link" || self.created_frame(node)) {
@@ -1317,7 +1290,7 @@ impl Bridge<'_> {
             let closed = self.details_insertion_closures(parent, &[child], &incoming_nodes, &[])?;
             let details = self.prepare_details_insertions(closed, 0, 0)?;
             let connected = self.doc.nodes.connected(parent);
-            let scripts_staged = connected && self.stage_inserted_dynamic_scripts(&incoming_nodes, parent)?;
+            let scripts_staged = connected && self.stage_inserted_dynamic_scripts(&incoming_nodes, &[parent])?;
             details.admit(self.state, 0, 0, 0)?;
             self.state.ranges_remove(parent,position,1,&incoming_nodes);
             self.state.ranges_insert(parent,position,1);
@@ -1333,7 +1306,7 @@ impl Bridge<'_> {
             if focus_removed || connected { self.state.layout_changed(); }
             if connected { self.note_inserted_autofocus(&incoming_nodes); }
             if connected && !scripts_staged {
-                self.queue_inserted_dynamic_scripts(&incoming_nodes, parent)?;
+                self.queue_inserted_dynamic_scripts(&incoming_nodes, &[parent])?;
             }
             return Ok(Value::Host(outgoing));
         }
@@ -1384,12 +1357,15 @@ impl Bridge<'_> {
         };
         let closed = self.details_insertion_closures(parent, &[child], &incoming_nodes, &outgoing_nodes)?;
         let details = self.prepare_details_insertions(closed, old_links, bytes)?;
-        let scripts_staged = connected && self.stage_inserted_dynamic_scripts(&incoming_nodes, parent)?;
+        let text_parents: Vec<usize> = source_parent.filter(|&source| source != parent).into_iter().chain([parent]).collect();
+        let changed_scripts = connected || text_parents.iter().any(|&parent| self.waits_for_text(parent));
+        let connecting = if connected { incoming_nodes.as_slice() } else { &[] };
+        let scripts_staged = changed_scripts && self.stage_inserted_dynamic_scripts(connecting, &text_parents)?;
         let mut gone = outgoing_nodes.clone();
         gone.retain(|node| !incoming_set.contains(node));
         let mut moved = outgoing_nodes.clone();
         moved.extend(incoming_nodes.iter().copied().filter(|node| !outgoing_nodes.contains(node)));
-        let followers = self.prepare_followers(&moved)?;
+        let followers = self.prepare_followers(&moved, Some(parent))?;
         details.admit(self.state, old_links, bytes, form_plan.retained_bytes)?;
         if let (Some(source),Some(index))=(source_parent,source_position) {self.state.ranges_remove(source,index,1,&incoming_nodes);}
         self.state.ranges_remove(parent,replacement_position,1,&outgoing_nodes);
@@ -1420,8 +1396,8 @@ impl Bridge<'_> {
             self.apply_referrer_meta_change(referrer_policy);
         }
         if changed_layout { self.state.layout_changed(); }
-        if connected && !scripts_staged {
-            self.queue_inserted_dynamic_scripts(&incoming_nodes, parent)?;
+        if changed_scripts && !scripts_staged {
+            self.queue_inserted_dynamic_scripts(connecting, &text_parents)?;
         }
         Ok(Value::Host(outgoing))
     }
@@ -1541,9 +1517,9 @@ impl Bridge<'_> {
             && self.inert_node_type(node_handle(parent)).is_none();
         let caption_owner = caption_owner.filter(|_| !first_select_edge && !fresh_option_text);
         if caption_owner.is_some() {
-            self.checked_replacement_ancestors(parent, self.is_native_leaf_text(child), None, caption_owner)?;
+            self.checked_replacement_ancestors(parent, self.is_native_leaf_text(child), caption_owner)?;
         } else if !first_select_edge && !fresh_option_text {
-            self.script_text_child_mutation_ancestors(parent, child)?;
+            self.text_child_mutation_ancestors(parent, child)?;
         }
         // Moving Text from an eligible script can run the original source
         // at the removal hook, before inserting at the destination.
@@ -1570,15 +1546,12 @@ impl Bridge<'_> {
         } else { self.mutation_subtree_with_styles(child).map_err(|error| format!(
             "{error} Operation={method}; parent={parent}; child={child}; old_parent={old_parent:?}."))? };
         if method!="removeChild"&&descendants.iter().any(|&node|tag(self.doc,node)=="style"){self.validate_style_destination(parent)?;}
-        if method != "removeChild" { self.validate_button_children(parent,&descendants)?; self.validate_native_control_resource_batch(&descendants)?; }
+        if method != "removeChild" { self.validate_button_children(parent,&descendants)?; self.validate_resource_children(parent,&descendants)?; self.validate_native_control_resource_batch(&descendants)?; }
         if method != "removeChild" && tag(self.doc, parent) == "picture" && tag(self.doc, child) == "img" {
             return Err("Dynamic picture image selection is not implemented.".into());
         }
         if method != "removeChild" && parent_depth.saturating_add(depth) > MAX_DOM_DEPTH {
             return Err("DOM tree depth limit reached (128).".into());
-        }
-        if method != "removeChild" && self.supports_script_preparation(parent) && !matches!(self.doc.nodes[child].kind, NodeKind::Text(_) | NodeKind::Cdata(_)) {
-            return Err("Created scripts accept text children only in this subset.".into());
         }
         self.state.work(
             self.doc.nodes[parent]
@@ -1620,23 +1593,12 @@ impl Bridge<'_> {
             self.details_insertion_closures(parent, &[child], &descendants, &[])?
         } else { Vec::new() };
         let details = self.prepare_details_insertions(closed, 0, bytes)?;
-        let changed_script_children = if connected {
-            Some(descendants.as_slice())
-        } else if method == "removeChild" && self.doc.nodes.connected(parent)
-            && self.state.dom.retriable_parser_scripts.contains(&parent)
-        {
-            // Only the surviving parent gets the children-changed hook.
-            Some(&[][..])
-        } else {
-            None
-        };
-        let scripts_staged = if let Some(nodes) = changed_script_children {
-            self.stage_inserted_dynamic_scripts(nodes, parent)?
-        } else {
-            false
-        };
+        let text_parents: Vec<usize> = old_parent.filter(|&source| source != parent).into_iter().chain([parent]).collect();
+        let changed_scripts = connected || text_parents.iter().any(|&parent| self.waits_for_text(parent));
+        let connecting = if connected { descendants.as_slice() } else { &[] };
+        let scripts_staged = changed_scripts && self.stage_inserted_dynamic_scripts(connecting, &text_parents)?;
         let player = if connected { self.created_player(&descendants) } else { None };
-        let followers = self.prepare_followers(&descendants)?;
+        let followers = self.prepare_followers(&descendants, Some(parent))?;
         details.admit(self.state, 0, bytes, copied)?;
         if let (Some(source),Some(index))=(old_parent,source_position) {self.state.ranges_remove(source,index,1,&descendants);}
         self.doc.nodes.grow_children(parent, child_growth);
@@ -1676,8 +1638,8 @@ impl Bridge<'_> {
                 self.queue_dynamic_stylesheet(node)?;
             }
         } }
-        if let Some(nodes) = changed_script_children.filter(|_| !scripts_staged) {
-            self.queue_inserted_dynamic_scripts(nodes, parent)?;
+        if changed_scripts && !scripts_staged {
+            self.queue_inserted_dynamic_scripts(connecting, &text_parents)?;
         }
         Ok(Value::Host(node_handle(child)))
     }
@@ -1701,71 +1663,6 @@ impl Bridge<'_> {
         let text = DomString::concat_with_scratch(&parts, budget, raw)?;
         script_text_content::deadline(self.state)?;
         Ok(text)
-    }
-
-    fn raw_child_text(&mut self, node: usize) -> Result<String, String> {
-        let mut text = String::new();
-        for &child in &self.doc.nodes[node].children {
-            self.state.work(1)?;
-            if let NodeKind::Text(value) | NodeKind::Cdata(value) = &self.doc.nodes[child].kind {
-                let value=value.scalar()?;
-                if text.len().saturating_add(value.len()) > self.state.limits.host.string_bytes {
-                    return Err("Raw element text exceeds the configured string allowance.".into());
-                }
-                self.state.copies(value.len())?;
-                text.try_reserve(value.len()).map_err(|_| "Raw element text reservation failed.")?;
-                text.push_str(value);
-            }
-        }
-        Ok(text)
-    }
-
-    fn set_script_text(&mut self, node: usize, value: &Value) -> Result<(), String> {
-        let text = if matches!(value, Value::Null) {
-            DomString::new()
-        } else {
-            self.dom_text(value)?
-        };
-        self.state.work(self.doc.nodes[node].children.len())?;
-        let (child_growth, added) = if text.is_empty() { (None, 0) } else {
-            let minimum = self.main_node_minimum(1)?;
-            let available = self.state.retained_limit.saturating_sub(self.state.retained)
-                .checked_sub(text.capacity()).and_then(|bytes|bytes.checked_sub(minimum))
-                .ok_or("Script text/child/node storage allowance exhausted.")?;
-            retained_storage::capacity(&self.doc.nodes[node].children, 1, available)?
-        };
-        // Keep the private child buffer reserved while node construction admits
-        // the Text. No callback can observe this reservation; failure refunds it.
-        self.state.prepare_range_changes(1,self.doc.nodes[node].children.len())?;
-        self.state.replace_storage(0, added, if text.is_empty(){0}else{size_of::<usize>()})?;
-        let new_child = if text.is_empty() {
-            None
-        } else {
-            let created = match self.create_dom_node(NodeKind::Text(text)) {
-                Ok(value) => value,
-                Err(error) => { self.state.retained -= added; return Err(error); }
-            };
-            let Value::Host(handle) = created else {
-                unreachable!();
-            };
-            node_index(handle)
-        };
-        self.state.ranges_remove(node,0,self.doc.nodes[node].children.len(),&self.doc.nodes[node].children);
-        for &child in &self.doc.nodes[node].children { self.state.detached_nodes.insert(child); }
-        self.doc.nodes.clear_children(node);
-        self.doc.nodes.grow_children(node, child_growth);
-        if let Some(child) = new_child {
-            self.doc.nodes.place_before(child, node, None);
-            if self.doc.nodes.connected(node) {
-                self.state.detached_nodes.remove(&child);
-            }
-        }
-        self.state.dom_committed();
-        self.state.dirty = true;
-        if self.doc.nodes.connected(node) {
-            self.queue_dynamic_script(node)?;
-        }
-        Ok(())
     }
 
     pub(super) fn dom_set(&mut self,object:u32,property:&str,value:&Value)->Result<bool,String>{self.dom_set_with_character_splice(object,property,value,None)}
@@ -1808,11 +1705,8 @@ impl Bridge<'_> {
             }
             self.state.prepare_pi_invalidation()?;
             let renders_text = matches!(self.doc.nodes[node].kind, NodeKind::Text(_) | NodeKind::Cdata(_));
-            let retry_script = self.doc.nodes.parent(node).filter(|parent| {
-                renders_text && self.state.dom.retriable_parser_scripts.contains(parent)
-            });
             let option = self.option_character_data_owner(node)?;
-            if option.is_none() { self.checked_mutation_ancestors(node, true, retry_script)?; }
+            if option.is_none() { self.checked_replacement_ancestors(node, true, None)?; }
             let text = if matches!(value, Value::Null) && property != "data" {
                 DomString::new()
             } else {
@@ -1835,6 +1729,7 @@ impl Bridge<'_> {
                 ancestor = self.doc.nodes.parent(index);
             }
             self.state.prepare_range_changes(1,0)?;
+            let styles = self.prepare_style_updates(&[node], None)?;
             self.state.replace_storage(old_bytes, text.capacity(), text.used_bytes())?;
             if let Some((offset,removed,inserted))=splice{self.state.ranges_splice_data(object,offset,removed,inserted);}else{self.state.ranges_replace_data(node);}
             self.doc.nodes.set_text(node, text).expect("character data was checked above");
@@ -1849,6 +1744,7 @@ impl Bridge<'_> {
             }
             self.state.dom_committed();
             self.state.invalidate_pi_attributes(object);
+            self.commit_style_updates(styles);
             if self.doc.nodes.connected(node) && renders_text {
                 self.state.layout_changed();
                 if let Some(parent) =
@@ -1874,11 +1770,12 @@ impl Bridge<'_> {
         if self.stylesheet_set(node, property, value)? {
             return Ok(true);
         }
+        if html_script_element(self.doc, node) && matches!(property, "text" | "textContent") {
+            let text = if matches!(value, Value::Null) { DomString::new() } else { self.dom_text(value)? };
+            self.set_text_content(node, text)?;
+            return Ok(true);
+        }
         if self.supports_script_preparation(node) {
-            if matches!(property, "text" | "textContent") {
-                self.set_script_text(node, value)?;
-                return Ok(true);
-            }
             if let Some(name) = script_attribute(property) {
                 let text = if boolean_script_attribute(name) {
                     value.truthy().then(String::new)

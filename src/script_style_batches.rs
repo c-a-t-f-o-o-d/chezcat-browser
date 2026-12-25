@@ -5,7 +5,7 @@ pub(in crate::scripting) struct InlineSheetBatch {
     total: crate::css::StylesheetUsage,
 }
 impl Bridge<'_> {
-    pub(super) fn reserve_inline_withheld(&mut self, additional: usize) -> Result<(), String> {
+    pub(in crate::scripting) fn reserve_inline_withheld(&mut self, additional: usize) -> Result<(), String> {
         let before = self.state.stylesheets.withheld_capacity;
         let reported = self.doc.withheld_inline_styles.capacity();
         let required = self
@@ -73,22 +73,16 @@ impl Bridge<'_> {
             self.state.work(1)?;
             if !self.fragment_receiver(node_handle(node)) {
                 let name = tag(self.doc, node);
-                if self.doc.nodes[node].namespace != crate::html::Namespace::Html
-                    || crate::html::is_void(name)
+                if crate::html::is_void(name)
                     || self.doc.inert_children(node)
                 {
-                    return Err("Inline stylesheet connection requires an ordinary HTML or fragment parent.".into());
+                    return Err("Inline stylesheet connection requires an ordinary element or fragment parent.".into());
                 }
             }
             current = self.doc.nodes.parent(node);
         }
         Ok(())
     }
-    /// A style element of a drawing is read with the drawing.
-    fn html_style(&self, node: usize) -> bool {
-        tag(self.doc, node) == "style" && self.doc.nodes[node].namespace == crate::html::Namespace::Html
-    }
-
     pub(in crate::scripting) fn prepare_style_transfers(
         &mut self,
         incoming: &[usize],
@@ -98,7 +92,7 @@ impl Bridge<'_> {
         let count = incoming
             .iter()
             .chain(outgoing)
-            .filter(|&&node| self.html_style(node))
+            .filter(|&&node| self.style_block(node))
             .count();
         let mut changes = Vec::new();
         changes
@@ -107,12 +101,12 @@ impl Bridge<'_> {
         self.state
             .work(incoming.len().saturating_add(outgoing.len()))?;
         for &node in outgoing {
-            if self.html_style(node) {
+            if self.style_block(node) {
                 changes.push((node, false));
             }
         }
         for &node in incoming {
-            if self.html_style(node) {
+            if self.style_block(node) {
                 changes.push((node, connected));
             }
         }
@@ -187,11 +181,8 @@ impl Bridge<'_> {
         let mut used = original;
         for &(node, _) in &changes {
             self.state.work(1)?;
-            if !self.doc.nodes.get(node).is_some_and(|entry| {
-                entry.namespace == crate::html::Namespace::Html
-                    && matches!(&entry.kind,NodeKind::Element{tag,..} if tag=="style")
-            }) {
-                return Err("Inline stylesheet plan requires real HTML style nodes.".into());
+            if !self.style_block(node) {
+                return Err("Inline stylesheet plan requires real style nodes.".into());
             }
             if let Some(source) = self.state.stylesheets.sources.get(&node).copied() {
                 used.bytes = used

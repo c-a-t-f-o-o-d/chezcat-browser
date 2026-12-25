@@ -1326,6 +1326,40 @@ document.getElementById('hidePrior').addEventListener('beforematch',function(){
     }
 
     #[test]
+    fn the_window_follows_the_text_of_a_style_element() {
+        let (tab, _) = tabs();
+        let mut app = App::new();
+        let (send, wake) = channel();
+        app.set_load_wake(Arc::new(move || { let _ = send.send(()); }));
+        app.attach_native_page_owner(tab, page_worker::PageWorkers::new(1).unwrap());
+        let own = navigation::address("https://history.test/style", &Location::home()).unwrap();
+        let raw = "<!doctype html><title>Style</title><style>b{}</style><p>Text";
+        let mut loaded = loader::local_with_options(&Location::home(), app.load_options()).unwrap();
+        loaded.location = own.clone();
+        loaded.base = own;
+        loaded.base_is_document_url = true;
+        loaded.document = html::parse_loaded_document_with_scripting(raw, true, &|| Ok(())).unwrap();
+        loaded.raw = raw.into();
+        assert!(app.finish_navigation(NavigationKind::New, loaded, false));
+        let painted = |app: &App| app.native_page_frame().is_some_and(|frame| frame.viewport.items.iter()
+            .any(|item| matches!(item, crate::layout::PaintItem::Text { .. })));
+        settle(&mut app, &wake, painted);
+        for (source, shown) in [
+            ("var style=document.querySelector('style');style.appendChild(document.createTextNode('p{display:none}'));", false),
+            ("style.lastChild.data='i{}';", true),
+            ("style.insertAdjacentText('beforeend','p{display:none}');", false),
+            ("style.textContent='';", true),
+            ("var added=document.createElement('style');document.head.append(added);added.append('p{display:none}');", false),
+            ("document.body.append(added.firstChild);", true),
+        ] {
+            let origin = app.native_page_origin().unwrap();
+            app.try_native_page_command(Command::Inspector(origin, page_worker::InspectorCommand::Evaluate(source.into()))).unwrap_or_else(|_| panic!("{source}"));
+            settle(&mut app, &wake, |app| painted(app) == shown);
+            assert_eq!(app.native_page_frame().unwrap().script_errors, 0, "{source}");
+        }
+    }
+
+    #[test]
     fn the_window_follows_the_base_element_of_a_script() {
         let (tab, _) = tabs();
         let mut app = App::new();
