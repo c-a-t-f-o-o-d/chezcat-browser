@@ -9,7 +9,7 @@ const LOG: &str = "var log=[];function note(text){log.push(text);document.title=
         note(type+':'+name(e.target)+(shown?shown(e):''))})})}";
 
 /// Opens a page in a window, with its own page worker.
-fn window(markup: &str, script: &str, action: impl FnOnce(&mut App)) {
+pub(super) fn window(markup: &str, script: &str, action: impl FnOnce(&mut App)) {
     let mut session = Session::adopt(Box::new(App::new()), Limits::default()).map_err(|(_, error)| error).unwrap();
     let id = session.window_ids().next().unwrap();
     session.with_active(id, |app| {
@@ -28,7 +28,7 @@ fn window(markup: &str, script: &str, action: impl FnOnce(&mut App)) {
     }).unwrap();
 }
 
-fn until(app: &mut App, what: &str, ready: impl Fn(&App) -> bool) {
+pub(super) fn until(app: &mut App, what: &str, ready: impl Fn(&App) -> bool) {
     let end = Instant::now() + Duration::from_secs(20);
     while !ready(app) {
         assert!(Instant::now() < end, "Waiting for {what}: {:?} {}",
@@ -37,12 +37,12 @@ fn until(app: &mut App, what: &str, ready: impl Fn(&App) -> bool) {
     }
 }
 
-fn logged(app: &mut App, wanted: &str) {
+pub(super) fn logged(app: &mut App, wanted: &str) {
     until(app, wanted, |app| app.native_input_frame().is_some_and(|frame| frame.title == wanted));
 }
 
-fn press(app: &mut App, x: i32, y: i32) { let top = app.content_top(); app.pointer_down(x, top + y, false); }
-fn release(app: &mut App, x: i32, y: i32) { let top = app.content_top(); app.pointer_up(x, top + y); }
+pub(super) fn press(app: &mut App, x: i32, y: i32) { let top = app.content_top(); app.pointer_down(x, top + y, false); }
+pub(super) fn release(app: &mut App, x: i32, y: i32) { let top = app.content_top(); app.pointer_up(x, top + y); }
 
 #[test]
 fn content_press_and_release_send_their_events_in_order_with_mouse_data() {

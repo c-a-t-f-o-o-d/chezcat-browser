@@ -251,16 +251,12 @@ impl FocusOrder {
             })
             .collect();
         if let Some(document) = document {
-            order.extend(viewport.rendered_summaries.iter().filter_map(|&node| {
-                let index = document.attr(node, "tabindex").and_then(crate::forms::parse_tab_index).unwrap_or(0);
-                let rect = viewport.border_rects.get(node)?.as_ref()?;
-                (index >= 0).then_some(TabStop {
-                    rank: if index > 0 { (0, index) } else { (1, 0) },
-                    node,
-                    y: rect.y,
-                    height: rect.height,
-                    fixed: rect.fixed,
-                })
+            order.retain(|stop| !crate::focusable::is_inert(document, stop.node));
+            order.extend(viewport.focus_areas.iter().filter(|&node| !forms.controls.contains_key(node)).filter_map(|&node| {
+                let index = crate::focusable::tab_index(document, node).filter(|&index| index >= 0)?;
+                if crate::focusable::is_inert(document, node) { return None; }
+                let (y, height, fixed) = viewport.focus_place(document, node)?;
+                Some(TabStop { rank: if index > 0 { (0, index) } else { (1, 0) }, node, y, height, fixed })
             }));
         }
         order.sort_unstable_by_key(|stop| (stop.rank, stop.node));
@@ -281,14 +277,34 @@ impl FocusOrder {
     ) -> Option<TabStop> {
         let start = document.fragment_focus_start.get();
         document.fragment_focus_start.set(None);
-        if let Some(start) = start.filter(|start| {
-            current.is_none() || current == Some(*start) && !self.0.iter().any(|stop| stop.node == *start)
-        }) {
+        // An element that Tab does not reach can hold the focus too.
+        let outside = current.filter(|node| !self.0.iter().any(|stop| stop.node == *node));
+        if let Some(start) = start.filter(|_| current.is_none()).or(outside) {
             if let Some((previous, next)) = self.neighbors_in_tree(document, start) {
                 return if back { previous } else { next };
             }
         }
-        self.next(current, back)
+        self.in_tree_order(document).next(current, back)
+    }
+
+    /// The stops that still take the focus after the page changed.
+    fn kept(&self, document: &crate::html::Document, forms: &crate::forms::Forms) -> Self {
+        Self(self.0.iter().filter(|stop| document.nodes.connected(stop.node) && crate::focusable::holds(document, forms, stop.node)).copied().collect())
+    }
+
+    /// Scripts can move elements, so storage order is not tree order.
+    fn in_tree_order(&self, document: &crate::html::Document) -> Self {
+        let mut places: std::collections::HashMap<usize, usize> = self.0.iter().map(|stop| (stop.node, usize::MAX)).collect();
+        let (mut stack, mut place) = (vec![0], 0);
+        while let Some(node) = stack.pop() {
+            place += 1;
+            if place > document.nodes.len() { break; }
+            if let Some(slot) = places.get_mut(&node) { *slot = place; }
+            if !document.parked_template(node) { stack.extend(document.nodes[node].children.iter().rev()); }
+        }
+        let mut order = self.0.to_vec();
+        order.sort_by_key(|stop| (stop.rank, places[&stop.node]));
+        Self(order.into())
     }
 
     fn neighbors_in_tree(
@@ -399,6 +415,11 @@ pub(crate) enum PageInput {
         input: KeyboardInput,
         node: usize,
     },
+    /// A script asked for the focus, or gave it up.
+    Focus {
+        focus: Option<usize>,
+        blur: Option<usize>,
+    },
     Choose {
         node: usize,
         index: usize,
@@ -477,6 +498,20 @@ fn expected_text(input: &KeyboardInput) -> Option<&str> {
         && !matches!(key, "Dead" | "Unidentified")
         && !key.chars().any(char::is_control))
     .then_some(key)
+}
+
+/// Enter on a focused link clicks it and then opens it.
+fn follow_link(doc: &mut PageDocument, link: usize, input: AnchorMouseInput, result: &mut InputResult) {
+    if let Some(page) = &mut doc.scripting {
+        page.begin_job();
+        page.notify_user_activation();
+        merge(&mut result.outcome, page.anchor_mouse_at(&mut doc.document, &mut doc.forms, link, link, NativeMouseEvent { input, detail: 0 }));
+        if result.outcome.prevented || page.has_navigation_request() { return; }
+    }
+    if !super::anchor::connected_anchor(&doc.document, link) { return; }
+    result.effect = super::anchor::address(&doc.document, link).map(|href| Effect::Anchor {
+        href: href.to_owned(), download: doc.document.attr(link, "download").map(str::to_owned), input,
+    });
 }
 
 fn merge(out: &mut Outcome, next: Outcome) {
@@ -819,8 +854,7 @@ impl InputState {
                     .document
                     .native_focus
                     .get()
-                    .filter(|n| doc.forms.controls.get(n).is_some_and(|c| c.focusable())
-                        || doc.document.is_summary(*n));
+                    .filter(|&node| crate::focusable::holds(&doc.document, &doc.forms, node));
                 let summary = tab_order.as_ref()
                     .filter(|order| current(doc, order.generation))
                     .and_then(|order| order.active_summary)
@@ -873,21 +907,27 @@ impl InputState {
                 if !down || result.outcome.prevented || alt {
                     return result;
                 }
+                if key == 0x0d && !repeat {
+                    if let Some(link) = focused.filter(|&node| doc.document.native_focus.get() == Some(node)
+                        && super::anchor::connected_anchor(&doc.document, node)
+                        && super::anchor::address(&doc.document, node).is_some()) {
+                        let input = AnchorMouseInput { ctrl, shift, ..Default::default() };
+                        follow_link(doc, link, input, &mut result);
+                        return result;
+                    }
+                }
                 let focused = doc.document.native_focus.get();
                 if ctrl && matches!(key,0x43|0x56|0x58) {
                     result.effect=self.begin_clipboard(doc,ticket,key).map(Effect::Clipboard);
                     return result;
                 }
                 if key == 0x09 && !ctrl {
-                    let Some(order) = tab_order.filter(|o| current(doc, o.generation)) else {
-                        return result;
-                    };
-                    let next = order.order.next_for_document(&doc.document, focused, shift);
+                    let Some(TabOrder { generation, mut order, .. }) = tab_order else { return result; };
+                    // The page can change after the frame that the user sees.
+                    if !current(doc, generation) { order = order.kept(&doc.document, &doc.forms); }
+                    let next = order.next_for_document(&doc.document, focused, shift);
                     let node = next.map(|s| s.node);
-                    if node
-                        .is_some_and(|n| doc.forms.controls.get(&n).is_none_or(|c| !c.focusable())
-                            && !doc.document.is_summary(n))
-                    {
+                    if node.is_some_and(|node| !crate::focusable::holds(&doc.document, &doc.forms, node)) {
                         return result;
                     }
                     if let Some(page) = &mut doc.scripting {
@@ -898,6 +938,7 @@ impl InputState {
                     } else {
                         doc.document.native_focus.set(node);
                     }
+                    doc.keyboard_focus = true;
                     if focused != doc.document.native_focus.get() {
                         self.summary_space = None;
                     }
@@ -908,7 +949,7 @@ impl InputState {
                     };
                     return result;
                 }
-                if let Some(node) = focused {
+                if let Some(node) = focused.filter(|node| doc.forms.controls.contains_key(node)) {
                     if let Some(control) = doc.forms.controls.get_mut(&node) {
                         if matches!(control.kind, Kind::Text | Kind::TextArea) {
                             match key {
@@ -1023,6 +1064,21 @@ impl InputState {
                     result.outcome = edited(doc, node, |c| c.insert(ch.encode_utf8(&mut bytes)));
                 }
             }
+            PageInput::Focus { focus, blur } => {
+                let previous = doc.document.native_focus.get();
+                let Some(page) = &mut doc.scripting else { return result; };
+                page.begin_job();
+                let mut place = None;
+                if let Some(node) = focus {
+                    if !crate::focusable::holds(&doc.document, &doc.forms, node) { return result; }
+                    place = page.focus_place(&mut doc.document, &doc.forms, node);
+                    if place.is_none() { return result; }
+                } else if previous.is_none() || previous != blur { return result; }
+                if previous == focus { return result; }
+                self.summary_space = None;
+                merge(&mut result.outcome, page.focus_transition(&mut doc.document, &mut doc.forms, previous, focus));
+                result.effect = place.filter(|place| !place.2).map(|(top, height, _)| Effect::Reveal(top, height));
+            }
             PageInput::PickerKey { mut input, node } => {
                 if doc.document.native_focus.get() != Some(node) {
                     return result;
@@ -1135,19 +1191,23 @@ impl InputState {
                         }
                         return result;
                     }
-                    Target::Content(node) => doc.document.disclosure_activation_target(node, || Ok(()))
-                        .ok().flatten().map(|(summary, _)| summary),
-                    Target::Link(_) | Target::Background => None,
+                    Target::Content(_) | Target::Link(_) | Target::Background => {
+                        let owner = match target { Target::Content(node) | Target::Link(node) => Some(node), _ => None };
+                        pointer.and_then(|pointer| pointer.node).or(owner)
+                            .and_then(|node| crate::focusable::nearest(&doc.document, &doc.forms, node))
+                    }
                 };
                 self.press = Some((ticket, target));
-                if matches!(target, Target::Content(_)) {
-                    self.summary_press = next;
+                if let Target::Content(node) = target {
+                    self.summary_press = doc.document.disclosure_activation_target(node, || Ok(()))
+                        .ok().flatten().map(|(summary, _)| summary);
                 }
                 self.summary_space = None;
                 if prevented {
                     result.effect = Some(Effect::KeepSelection);
                     return result;
                 }
+                doc.keyboard_focus = false;
                 if let Some(page) = &mut doc.scripting {
                     page.begin_job();
                     page.notify_user_activation();
@@ -1509,7 +1569,7 @@ impl App {
             | PageInput::Release { .. }
             | PageInput::Anchor { .. }
             | PageInput::DragField { .. }
-            | PageInput::Key(_, Some(_), _)
+            | PageInput::Key(KeyboardInput { key_code: 0x0d | 0x20, .. }, Some(_), _)
             | PageInput::Key(_, _, Some(_)) => Some(self.native_input_view(origin)?),
             _ => None,
         };
@@ -1583,7 +1643,7 @@ impl App {
         };
         let units = expected_text(&input).map(|key| key.encode_utf16().collect());
         let tab_order = if down && input.key_code == 0x09 || matches!(input.key_code, 0x0d | 0x20) {
-            self.native_input_frame().map(|f| TabOrder {
+            self.native_input_frame().or_else(|| self.native_page_frame().filter(|_| code == 0x09)).map(|f| TabOrder {
                 generation: f.dom_generation,
                 order: f.input_focus.clone(),
                 active_summary: f.native_focus.filter(|node| f.viewport.rendered_summaries.contains(node)),
@@ -1608,8 +1668,16 @@ impl App {
         } else {
             PageInput::Key(input, tab_order, form)
         };
+        // Whether a link has the focus is known on the page side.
+        let opens = down && code == 0x0d && matches!(action, PageInput::Key(..))
+            && self.native_input_frame().is_none_or(|frame| frame.input_control.is_none());
         match self.enqueue_input(origin, action) {
             Some(key) => {
+                if opens {
+                    self.native_input.anchor_result = Some(PendingAnchor {
+                        ticket: key, scope: self.platform_request_scope.clone(), source: self.location.clone(), ready: None,
+                    });
+                }
                 if clipboard{self.native_input.clipboard=Some(clipboard::Pending::new(key,self.platform_request_scope.clone()));}
                 if down {
                     self.native_input
@@ -1702,6 +1770,10 @@ impl App {
             self.native_input.pending_control_press = Some((id, hit));
             self.native_input.press = Some((id, x, y, target, revision, 0));
         }
+    }
+
+    pub(super) fn native_script_focus(&mut self, focus: Option<usize>, blur: Option<usize>) {
+        if let Some(origin) = self.native_page_origin() { self.enqueue_input(origin, PageInput::Focus { focus, blur }); }
     }
 
     pub(super) fn native_content_hover(&mut self, node: Option<usize>) -> bool {
@@ -2100,7 +2172,7 @@ impl App {
         )
     }
 
-    pub(super) fn apply_native_input_result(&mut self, ticket: Ticket, result: InputResult) {
+    pub(super) fn apply_native_input_result(&mut self, ticket: Ticket, mut result: InputResult) {
         if self.native_page_origin() != Some(ticket.origin) {
             return;
         }
@@ -2110,16 +2182,17 @@ impl App {
             .as_mut()
             .filter(|p| Some(p.ticket) == result.id)
         {
-            pending.ready = Some(match result.effect {
+            pending.ready = Some(match result.effect.take() {
                 Some(Effect::Anchor {
                     href,
                     download,
                     input,
                 }) => Some((href, download, super::anchor::AnchorTrigger::Pointer(input))),
                 Some(Effect::ContextLink{href,download})=>Some((href,download,super::anchor::AnchorTrigger::Context)),
-                _ => None,
+                // A key can do something else than open a link.
+                other => { result.effect = other; None }
             });
-            return;
+            if result.effect.is_none() { return; }
         }
         match result.effect {
             Some(Effect::Clipboard(offer))=>self.accept_worker_clipboard(result.id,offer),

@@ -42,10 +42,6 @@ fn is_element(document: &crate::html::Document, node: usize) -> bool {
     document.nodes.get(node).is_some_and(|entry| matches!(entry.kind, crate::html::NodeKind::Element { .. }))
 }
 
-fn is_inert(document: &crate::html::Document, node: usize) -> bool {
-    document.nodes.ancestors(node).any(|node| document.attr(node, "inert").is_some())
-}
-
 /// The element that receives the mouse events of a hit. An inert part of the
 /// page does not take part in hits, so what holds it receives them.
 fn receiver(document: &crate::html::Document, hit: Option<usize>) -> Option<usize> {
@@ -107,7 +103,7 @@ impl InputState {
             Target::Label { node, .. } | Target::Content(node) => Some(node),
             Target::Background => None,
         };
-        if owner.is_some_and(|node| is_inert(&doc.document, node)) { *target = Target::Background; }
+        if owner.is_some_and(|node| crate::focusable::is_inert(&doc.document, node)) { *target = Target::Background; }
         let node = receiver(&doc.document, pointer.node)?;
         if let Some(page) = &mut doc.scripting {
             page.begin_job();
@@ -244,3 +240,7 @@ impl App {
 #[cfg(test)]
 #[path = "app_page_pointer_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "app_focusable_tests.rs"]
+mod focusable_tests;

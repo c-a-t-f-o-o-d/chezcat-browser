@@ -386,3 +386,34 @@ impl App {
         assert_eq!(result.errors,0,"{}",page.report());
     }
 }
+
+#[test]
+fn enter_opens_the_focused_link_where_a_click_with_the_same_keys_would() {
+    for (ctrl, shift, tabs) in [(true, false, 3), (false, false, 2)] {
+        let files = Files::new();
+        let (mut session, mut ui, window, _source) = files.setup();
+        let tab = session.new_tab(window).unwrap();
+        session.with_tab(tab, |app| app.open(&files.0.join("source.html"))).unwrap();
+        ui.refresh(&session, window).unwrap();
+        let mut advance = |session: &mut Session, ui: &mut SessionUi, done: &dyn Fn(&App) -> bool, count: usize| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(12);
+            while session.tab_count() != count || !session.observe_tab(tab, |app| done(app)).unwrap() {
+                assert!(std::time::Instant::now() < deadline, "The key did not arrive: {}", session.observe_tab(tab, |app| app.status.clone()).unwrap());
+                session.poll(4).unwrap();
+                if ui.has_pending_native_anchor(window) { ui.poll_native_anchor(session, window).unwrap(); }
+                std::thread::yield_now();
+            }
+        };
+        advance(&mut session, &mut ui, &|app| app.native_page_frame().is_some_and(|frame| frame.title == "UI link source"), 2);
+        // The page answers one key after the other, also when both come at once.
+        for (key, code) in [("Tab", 9), ("Enter", 13)] {
+            let ctrl = ctrl && code == 13;
+            for down in [true, false] {
+                ui.key_event(&mut session, window, KeyboardInput { down, key: key.into(), code: key.into(), key_code: code, ctrl, shift, ..Default::default() }).unwrap();
+            }
+        }
+        let title = if ctrl { "primary 1" } else { "UI link target" };
+        advance(&mut session, &mut ui, &|app| app.native_page_frame().is_some_and(|frame| frame.title == title), tabs);
+        assert_eq!(session.active(window).unwrap(), Some(tab));
+    }
+}

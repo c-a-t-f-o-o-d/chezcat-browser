@@ -20,7 +20,8 @@ impl Pending{
 impl InputState{
     pub(super) fn begin_clipboard(&mut self,doc:&PageDocument,id:InputId,key:u32)->Option<Offer>{
         self.clipboard=None;
-        let Some(node)=doc.document.native_focus.get() else{
+        // Any other focused element leaves the selected text of the page.
+        let Some(node)=doc.document.native_focus.get().filter(|node|doc.forms.controls.contains_key(node)) else{
             return matches!(key,0x43|0x58).then_some(Offer{node:None,action:None})
         };
         let control=doc.forms.controls.get(&node).filter(|c|matches!(c.kind,Kind::Text|Kind::TextArea)&&c.focusable())?;

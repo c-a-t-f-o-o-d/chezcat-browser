@@ -414,6 +414,15 @@ impl Geometry {
         }
     }
 
+    /// The vertical place of an element that can be seen, in layout pixels:
+    /// top, height and whether it stays in the window.
+    pub(crate) fn shown_place(&mut self, doc: &Document, forms: &Forms, node: usize, work: &mut usize, copies: &mut usize) -> Result<Option<(i32, i32, bool)>, String> {
+        let styles = self.presentation_snapshot(doc, forms, work, copies)?;
+        if !styles.read_presentation(node).ok().flatten().is_some_and(|style| style.visible) { return Ok(None); }
+        self.ensure_layout(doc, forms, work, copies)?;
+        Ok(self.nodes.border_rects.get(node).copied().flatten().map(|rect| (rect.y, rect.height, rect.fixed)))
+    }
+
     pub fn bounding_rect(&mut self, doc: &Document, forms: &Forms, node: usize, host_work: &mut usize, copy_work: &mut usize) -> Result<[f64; 4], String> {
         self.ensure_layout(doc, forms, host_work, copy_work)?;
         if !self.nodes.visual_border_rects.is_empty() {

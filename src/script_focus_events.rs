@@ -3,6 +3,13 @@ use super::*;
 impl Page {
     pub(crate) fn take_native_focus_loss(&mut self)->bool{std::mem::take(&mut self.state.dom.native_focus_removed)}
 
+    /// Where an element is seen that a script gives the focus to. None is not shown.
+    pub(crate) fn focus_place(&mut self, doc: &mut Document, forms: &Forms, node: usize) -> Option<(i32, i32, bool)> {
+        self.state.rebuild(doc).ok()?;
+        let state = &mut self.state;
+        state.geometry.as_mut()?.shown_place(doc, forms, node, &mut state.host_work, &mut state.copy_work).ok().flatten()
+    }
+
     pub(crate) fn focus_transition(
         &mut self,
         doc: &mut Document,

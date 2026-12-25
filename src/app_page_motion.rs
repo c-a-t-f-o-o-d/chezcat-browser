@@ -27,6 +27,7 @@ pub(super) struct Stage {
     pub(super) backgrounds: Images,
     pub(super) matches: Vec<Selection>,
     pub(super) match_index: usize,
+    pub(super) focus_ring: Option<usize>,
 }
 
 /// The moving drawings of a document, and its last frame if it has any.
@@ -111,7 +112,7 @@ impl PageDocument {
         changed.extend(sent);
         for area in areas(changed.iter().filter_map(|key| visible.get(key)).map(|part| raster.on_canvas(*part, stage.scroll))) {
             let Some(paint) = raster.paint(&self.document, &self.forms, self.scripting.as_ref(), &stage.viewport, stage.scroll,
-                &stage.links, &stage.images, &stage.backgrounds, &stage.matches, stage.match_index, Some(interrupt), Some(area)) else { break };
+                &stage.links, &stage.images, &stage.backgrounds, &stage.matches, stage.match_index, stage.focus_ring, Some(interrupt), Some(area)) else { break };
             if paint.refused { break; }
             let area = area.intersect(ClipRect::new(0, 0, paint.canvas.width as i32, paint.canvas.height as i32));
             let mut pixels = Vec::new();
