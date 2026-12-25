@@ -104,7 +104,10 @@ struct Run { face: Option<Arc<Face>>, first: usize, end: usize, word: Option<Arc
 const WORD: [usize; 2] = [32, 256];
 
 /// Whether a character belongs to the one before it.
-fn attached(character: char) -> bool { unseen(character) || crate::bidi::mark(character) || crate::text_indic::sign(character) }
+fn attached(character: char) -> bool { unseen(character) || crate::bidi::mark(character) || crate::text_indic::sign(character) || crate::text_clusters::sign(character) }
+
+/// Whether a letter after this character belongs to it.
+fn links(character: char) -> bool { crate::text_indic::links(character) || crate::text_clusters::links(character) }
 
 impl FontSpec {
     pub fn new(book: &Book, families: &[String], weight: u16, italic: bool, size: f32) -> Option<Self> {
@@ -265,7 +268,7 @@ impl FontSpec {
         if word.len() >= WORD[1] { return false; }
         if attached(character) { return true; }
         let space = |character: char| character.is_whitespace() || is_word_separator(character);
-        !space(last) && !space(character) && (word.len() < WORD[0] || last == '\u{200d}' || crate::text_indic::links(last) || self.rtl) && self.ruled(character)
+        !space(last) && !space(character) && (word.len() < WORD[0] || last == '\u{200d}' || links(last) || self.rtl) && self.ruled(character)
     }
 
     /// The first font of the list that has rules for a syllable of several
@@ -295,7 +298,7 @@ impl FontSpec {
             let mut end = attached(at + 1);
             // The consonants of a syllable are one piece.
             let script_of = |at: usize| script(shown[at]);
-            while end < shown.len() && shown[at..end].iter().rev().find(|&&character| !unseen(character)).is_some_and(|&last| crate::text_indic::links(last)) && script_of(end) == script_of(at) {
+            while end < shown.len() && shown[at..end].iter().rev().find(|&&character| !unseen(character)).is_some_and(|&last| links(last)) && script_of(end) == script_of(at) {
                 end = attached(end + 1);
             }
             // Signs can stand on a space that has no script.

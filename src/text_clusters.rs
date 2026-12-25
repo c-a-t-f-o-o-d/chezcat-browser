@@ -1,0 +1,305 @@
+//! Clusters of the scripts that share one general model.
+//! https://learn.microsoft.com/en-us/typography/script-development/use
+use crate::font::layout::{Feature, Hidden, Slot, Tag};
+use crate::text_unicode_data::{INDIC_KINDS, INDIC_KIND_NAMES, INDIC_SIDES, INDIC_SIDE_NAMES, SPLIT_VOWELS};
+use Class::*;
+
+/// What a character does in a cluster. The order from `MedialFront` to
+/// `FinalSign` is the order of the signs after the consonants.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Class {
+    Base, Placeholder, Single, Number, Repha, Stacker, Subjoined,
+    Halant, NumberJoiner, Killer, Selector, ModifierAbove, ModifierBelow,
+    MedialFront, MedialAbove, MedialBelow, MedialAfter,
+    VowelFront, VowelAbove, VowelBelow, VowelAfter,
+    ToneFront, ToneAbove, ToneBelow, ToneAfter,
+    FinalAbove, FinalBelow, FinalAfter, FinalSign,
+    GraphemeJoiner, Joiner, NonJoiner,
+}
+
+const MAX_CLUSTER: usize = 31;
+/// The bit of the features for a form that only the start of a cluster takes.
+const START: u32 = 64;
+/// The first stage of rules after the last change of the order.
+pub(crate) const ORDERED: usize = 5;
+
+/// Whether the scripts have this model. Others of the published list need
+/// more data than Unicode has for them, and keep the general rules.
+pub(crate) fn covers(script: Option<Tag>) -> bool {
+    script.is_some_and(|script| [
+        b"ahom", b"bali", b"batk", b"bhks", b"brah", b"bugi", b"buhd", b"diak", b"dogr", b"gong", b"gonm", b"gran", b"gukh", b"hano",
+        b"java", b"kali", b"kawi", b"khoj", b"krai", b"kthi", b"lepc", b"mahj", b"maka", b"marc", b"modi", b"mtei", b"mult", b"nand",
+        b"newa", b"phag", b"rjng", b"saur", b"shrd", b"sidd", b"sind", b"sinh", b"soyo", b"sund", b"sylo", b"tagb", b"takr", b"tglg", b"tirh",
+    ].contains(&&script))
+}
+
+/// The class of a character by its syllabic and positional categories.
+fn letter(character: char) -> Letter {
+    let code = character as u32;
+    let kind = crate::text_indic::named(code, INDIC_KINDS, INDIC_KIND_NAMES).unwrap_or("");
+    // Only the vowels of scripts in visual order have a side without being marks.
+    let side = crate::text_indic::named(code, INDIC_SIDES, INDIC_SIDE_NAMES).filter(|_| !matches!(code, 0xe00..=0xeff | 0x19b0..=0x19c9 | 0xaa80..=0xaadf));
+    let mark = side.is_some() || crate::bidi::mark(character);
+    // A sign with several sides that Unicode does not split counts for the
+    // first one, but consonants among them follow all others.
+    let sided = |front, above, below, after| match side.unwrap_or("") {
+        "Top_And_Bottom_And_Left" | "Bottom_And_Left" if kind == "Consonant_Medial" => front,
+        "Bottom_And_Right" if kind == "Consonant_Medial" => after,
+        "Left" | "Top_And_Left" | "Left_And_Right" | "Top_And_Left_And_Right" | "Bottom_And_Left" | "Top_And_Bottom_And_Left" => front,
+        "Bottom" | "Bottom_And_Right" | "Overstruck" => below,
+        "Right" => after,
+        _ => above,
+    };
+    let class = match kind {
+        _ if matches!(code, 0x2015 | 0x2022 | 0x25cc | 0x25fb..=0x25fe) => Placeholder,
+        _ if matches!(code, 0xfe00..=0xfe0f) => Selector,
+        "Avagraha" | "Bindu" | "Consonant_Final" | "Consonant_Medial" | "Consonant_Subjoined" | "Vowel" | "Vowel_Dependent" if !mark => Base,
+        "Number" | "Consonant" | "Consonant_Head_Letter" | "Tone_Letter" | "Vowel_Independent" => Base,
+        "Consonant_Placeholder" => Placeholder,
+        "Brahmi_Joining_Number" => Number,
+        "Number_Joiner" => NumberJoiner,
+        "Consonant_Preceding_Repha" | "Consonant_Prefixed" => Repha,
+        "Consonant_With_Stacker" => Stacker,
+        "Consonant_Subjoined" => Subjoined,
+        "Virama" | "Invisible_Stacker" => Halant,
+        "Reordering_Killer" => Killer,
+        "Nukta" | "Gemination_Mark" | "Consonant_Killer" => sided(ModifierAbove, ModifierAbove, ModifierBelow, ModifierBelow),
+        "Consonant_Medial" => sided(MedialFront, MedialAbove, MedialBelow, MedialAfter),
+        "Vowel" | "Vowel_Dependent" | "Pure_Killer" => sided(VowelFront, VowelAbove, VowelBelow, VowelAfter),
+        "Bindu" | "Tone_Mark" | "Cantillation_Mark" | "Register_Shifter" | "Visarga" => sided(ToneFront, ToneAbove, ToneBelow, ToneAfter),
+        "Consonant_Final" | "Consonant_Succeeding_Repha" => sided(FinalAbove, FinalAbove, FinalBelow, FinalAfter),
+        "Syllable_Modifier" => FinalSign,
+        "Joiner" => Joiner,
+        "Non_Joiner" => NonJoiner,
+        // Marks that all scripts share have no place in the model.
+        _ if mark || crate::text::unseen(character) => GraphemeJoiner,
+        _ => Single,
+    };
+    Letter { class, mark }
+}
+
+/// Whether a character belongs to the letter before it.
+pub(crate) fn sign(character: char) -> bool { character as u32 >= 0x900 && letter(character).mark }
+
+/// Whether a letter after this character is in the same cluster.
+pub(crate) fn links(character: char) -> bool { character as u32 >= 0x900 && matches!(letter(character).class, Halant | Repha | Stacker | NumberJoiner) }
+
+/// The features in their stages. `forms` are those of joining letters, and
+/// `always` and `ligatures` the bits of the glyphs that take part.
+pub(crate) fn stages(forms: &[Feature], always: u32, ligatures: u32) -> Vec<Vec<Feature>> {
+    let every = |tags: &[&Tag]| tags.iter().map(|tag| (**tag, always)).collect::<Vec<_>>();
+    let mut stages = vec![
+        every(&[b"rvrn"]), every(&[b"locl", b"ccmp", b"nukt", b"akhn"]), vec![(*b"rphf", START)], every(&[b"pref"]),
+        every(&[b"rkrf", b"abvf", b"blwf", b"half", b"pstf", b"vatu", b"cjct"]),
+    ];
+    stages.extend(forms.iter().map(|form| vec![*form]));
+    stages.push(every(&[b"abvs", b"blws", b"calt", b"haln", b"pres", b"psts", b"rclt", b"rlig"]).into_iter().chain([(*b"liga", ligatures), (*b"clig", ligatures)]).collect());
+    stages
+}
+
+/// Divide a run into its clusters. Each glyph has its character in `text`, by
+/// the number of its cluster.
+pub(crate) fn arrange(run: &mut Vec<Slot>, text: &[char], glyph: &dyn Fn(char) -> u16) {
+    let mut letters = Vec::with_capacity(run.len() + 8);
+    for slot in run.drain(..) { push(&mut letters, text[slot.cluster], slot, glyph); }
+    let classes: Vec<Letter> = letters.iter().map(|letter| letter.1).collect();
+    let mut letters = letters.into_iter().map(|letter| letter.0);
+    let (mut start, mut number) = (0, 0);
+    while start < classes.len() {
+        let (length, broken) = cluster(&classes[start..]);
+        let first = run.len();
+        run.extend(letters.by_ref().take(length));
+        let circle = if broken { glyph('\u{25cc}') } else { 0 };
+        if circle != 0 {
+            let mut slot = run[first].clone();
+            (slot.glyph, slot.hidden, slot.mark, slot.part.role) = (circle, Hidden::No, false, Role::Other);
+            run.insert(first, slot);
+        }
+        number += 1;
+        // Glyphs change their places, so that all of them stand for all of
+        // the characters.
+        let cluster = run[first..].iter().map(|slot| slot.cluster).min().unwrap_or(0);
+        for slot in &mut run[first..] { (slot.cluster, slot.part.syllable) = (cluster, number); }
+        start += length;
+    }
+}
+
+/// The two parts of a vowel that has some.
+fn parts(vowel: char) -> Option<[char; 2]> {
+    let split = SPLIT_VOWELS[SPLIT_VOWELS.binary_search_by_key(&(vowel as u32), |split| split.0).ok()?];
+    Some([char::from_u32(split.1)?, char::from_u32(split.2)?])
+}
+
+/// Whether the font has a character or all of its last parts.
+fn drawn(character: char, glyph: &dyn Fn(char) -> u16) -> bool { parts(character).map_or_else(|| glyph(character) != 0, |parts| parts.iter().all(|&part| drawn(part, glyph))) }
+
+/// Add a character, and the parts of a vowel with several ones apart.
+fn push(letters: &mut Vec<(Slot, Letter)>, character: char, mut slot: Slot, glyph: &dyn Fn(char) -> u16) {
+    if let Some(parts) = parts(character).filter(|parts| parts.iter().all(|&part| drawn(part, glyph))) {
+        for part in parts {
+            let mut own = slot.clone();
+            (own.glyph, own.mark) = (glyph(part), crate::bidi::mark(part));
+            push(letters, part, own, glyph);
+        }
+        return;
+    }
+    let mut letter = letter(character);
+    // The last part of some vowels is a halant, which ends no cluster there:
+    // https://www.unicode.org/versions/Unicode18.0.0/core-spec/chapter-13/
+    if letter.class == Halant && letters.last().is_some_and(|(_, before)| (VowelFront..=VowelAfter).contains(&before.class)) && SPLIT_VOWELS.iter().any(|split| split.2 == character as u32) {
+        letter.class = VowelAfter;
+    }
+    // Rules see the joiners. They only choose the forms.
+    if matches!(letter.class, Joiner | NonJoiner) { slot.hidden = Hidden::Barrier; }
+    slot.part.role = match letter.class { Halant => Role::Halant, Repha => Role::Reph, VowelFront => Role::VowelFront, ToneFront => Role::ToneFront, _ => Role::Other };
+    letters.push((slot, letter));
+}
+
+/// What happens ahead of each stage. `halants` are the glyphs of halants that
+/// the font has not replaced.
+pub(crate) fn between(stage: usize, run: &mut [Slot], halants: &[u16]) {
+    let made = |run: &mut [Slot], role| for slot in run.iter_mut().filter(|slot| slot.changed) { slot.part.role = role; };
+    match stage {
+        2 => for cluster in run.chunk_by_mut(|a, b| a.part.syllable == b.part.syllable) {
+            for slot in cluster.iter_mut().take(3) { slot.features |= START; }
+        },
+        3 => made(run, Role::Reph),
+        4 => made(run, Role::Front),
+        ORDERED => {
+            for cluster in run.chunk_by_mut(|a, b| a.part.syllable == b.part.syllable) {
+                order(cluster, |slot| match slot.part.role {
+                    _ if slot.hidden != Hidden::No => Role::Unseen,
+                    Role::Halant if !halants.contains(&slot.glyph) => Role::Other,
+                    role => role,
+                }, |slot| slot.mark);
+            }
+            // The other rules work across clusters.
+            for slot in run.iter_mut() { slot.part.syllable = 0; }
+        }
+        _ => {}
+    }
+    for slot in run { slot.changed = false; }
+}
+
+/// The glyphs of the halants in a text.
+pub(crate) fn halants(text: &[char], glyph: &dyn Fn(char) -> u16) -> Vec<u16> {
+    text.iter().filter(|&&character| letter(character).class == Halant).map(|&character| glyph(character)).collect()
+}
+
+/// A character with its class, and whether it is a mark in Unicode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Letter { pub(crate) class: Class, pub(crate) mark: bool }
+
+struct Reader<'a> { text: &'a [Letter], at: usize, end: usize }
+
+impl Reader<'_> {
+    /// The next class of the model. Joiners stand anywhere without an effect
+    /// on it, but a cluster ends after a non-joiner unless a mark follows, and
+    /// between two joiners.
+    fn peek(&self) -> Option<(usize, Class)> {
+        let mut at = self.at;
+        while at < self.end {
+            let class = self.text[at].class;
+            if !matches!(class, GraphemeJoiner | Joiner | NonJoiner) { return Some((at, class)); }
+            let next = self.text.get(at + 1)?;
+            if class == NonJoiner && !next.mark || class == Joiner && next.class == Joiner { return None; }
+            at += 1;
+        }
+        None
+    }
+
+    fn take(&mut self, wanted: impl Fn(Class) -> bool) -> Option<Class> {
+        let (at, class) = self.peek()?;
+        wanted(class).then(|| { self.at = at + 1; class })
+    }
+
+    fn all(&mut self, wanted: Class) { while self.take(|class| class == wanted).is_some() {} }
+
+    fn modifiers(&mut self) { self.all(ModifierAbove); self.all(ModifierBelow); }
+
+    fn standard(&mut self) {
+        self.take(|class| class == Selector);
+        self.modifiers();
+        loop {
+            if self.take(|class| class == Subjoined).is_some() { self.modifiers(); continue; }
+            match self.take(|class| matches!(class, Halant | Killer)) {
+                Some(Halant) if self.take(|class| class == Base).is_some() => { self.take(|class| class == Selector); self.modifiers(); }
+                Some(_) => return,
+                None => break,
+            }
+        }
+        let mut last = ModifierBelow;
+        while let Some(class) = self.take(|class| (MedialFront..=FinalSign).contains(&class)
+            && (class > last || class == last && !matches!(class, MedialFront | MedialAbove | MedialBelow | MedialAfter | FinalSign))) { last = class; }
+    }
+}
+
+/// The end of the cluster at the start of a text, and whether it lacks a
+/// letter, so that a circle stands for it.
+pub(crate) fn cluster(text: &[Letter]) -> (usize, bool) {
+    let Some(&first) = text.first() else { return (0, false) };
+    let mut read = Reader { text, at: 1, end: text.len().min(MAX_CLUSTER) };
+    match first.class {
+        Base | Placeholder => read.standard(),
+        // Without a letter behind them, these stand alone.
+        Repha | Stacker => match read.take(|class| matches!(class, Base | Placeholder)) {
+            Some(_) => read.standard(),
+            None => return (read.finish(), first.mark),
+        },
+        Single => { read.take(|class| class == Selector); }
+        Number => loop {
+            read.take(|class| class == Selector);
+            if read.take(|class| class == NumberJoiner).is_none() || read.take(|class| class == Number).is_none() { break; }
+        },
+        _ => return (read.finish(), first.mark),
+    }
+    (read.finish(), false)
+}
+
+impl Reader<'_> {
+    /// Joiners behind a cluster belong to it.
+    fn finish(mut self) -> usize {
+        while self.at < self.end && matches!(self.text[self.at].class, GraphemeJoiner | Joiner | NonJoiner) {
+            if self.text[self.at].class == Joiner && self.text[self.at - 1].class == Joiner { break; }
+            self.at += 1;
+        }
+        self.at
+    }
+}
+
+/// What the late order needs to know of a glyph.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Role {
+    #[default]
+    Other,
+    Unseen, Halant, Reph, Front, VowelFront, ToneFront,
+}
+
+/// Order the glyphs of a cluster after its basic forms. Nothing passes a
+/// halant that the font has left. `mark` says whether a glyph has no room of
+/// its own.
+pub(crate) fn order<T>(run: &mut [T], role: impl Fn(&T) -> Role, mark: impl Fn(&T) -> bool) {
+    // A reph stands behind the first full letter that follows.
+    if run.first().is_some_and(|glyph| role(glyph) == Role::Reph) {
+        let mut end = 1;
+        while end < run.len() && (role(&run[end]) == Role::Unseen || mark(&run[end]) && role(&run[end]) == Role::Other) { end += 1; }
+        if end < run.len() && role(&run[end]) != Role::Halant { run[..=end].rotate_left(1); }
+    }
+    for wanted in [Role::Front, Role::VowelFront, Role::ToneFront] {
+        let mut start = 0;
+        let mut moved = 0;
+        for at in 0..run.len() {
+            let own = role(&run[at]);
+            // The joiner after a halant stays with it.
+            if own == Role::Halant || own == Role::Unseen && start == at && at > 0 { start = at + 1; moved = 0; }
+            if own != wanted || wanted == Role::Front && moved > 0 { continue; }
+            // Several signs of one kind keep their order.
+            run[start + moved..=at].rotate_right(1);
+            moved += 1;
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "text_clusters_tests.rs"]
+mod tests;

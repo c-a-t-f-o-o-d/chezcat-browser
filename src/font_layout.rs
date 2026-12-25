@@ -86,6 +86,8 @@ pub(crate) struct Slot {
     pub(crate) hidden: Hidden,
     /// Whether the character is a combining mark, for fonts without classes.
     pub(crate) mark: bool,
+    /// Whether a rule has made this glyph.
+    pub(crate) changed: bool,
     /// The place in a syllable. Rules for forms stay within one syllable.
     pub(crate) part: Part,
     pub(crate) advance: f32,
@@ -126,13 +128,23 @@ impl Use {
 /// Lookups in their order.
 type Lookups = Vec<Use>;
 
+/// What becomes of the width that a font gives a mark.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Widths {
+    /// It goes away with what the rules have added to it.
+    #[default]
+    Removed,
+    /// It goes away first, and only what the rules add is left.
+    Added,
+    Kept,
+}
+
 /// The rules of a font for one script and language.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Plan {
     stages: Vec<Lookups>,
     positions: Lookups,
-    /// Whether marks keep the width that the font gives them.
-    pub(crate) wide_marks: bool,
+    pub(crate) widths: Widths,
     /// Whether the font has its own pair kerning for the script.
     pub(crate) kerning: bool,
     /// The weight of each region of a variable font.
@@ -251,7 +263,7 @@ impl<'a> Tables<'a> {
         Plan {
             stages: self.substitution.and_then(|table| collect(table, &stages, false)).unwrap_or_default(),
             positions: self.positioning.and_then(|table| collect(table, &[positions], true)).and_then(|mut found| found.pop()).unwrap_or_default(),
-            kerning, regions, wide_marks: false,
+            kerning, regions, widths: Widths::Removed,
         }
     }
 
@@ -290,8 +302,10 @@ impl<'a> Tables<'a> {
     pub(crate) fn position(&self, plan: &Plan, run: &mut Vec<Slot>, rtl: bool) {
         let mut work = self.work(self.positioning.unwrap_or(&[]), run, rtl, true, &plan.regions);
         work.classify();
+        let clear = |run: &mut [Slot], when| if plan.widths == when { for slot in run.iter_mut().filter(|slot| slot.class == MARK) { slot.advance = 0.0; } };
+        clear(work.run, Widths::Added);
         for used in &plan.positions { work.everywhere(used); }
-        for slot in work.run.iter_mut().filter(|slot| slot.class == MARK && !plan.wide_marks) { slot.advance = 0.0; }
+        clear(work.run, Widths::Removed);
         attach(run, rtl);
     }
 }
@@ -536,7 +550,7 @@ impl<'a> Work<'a> {
         let class = self.class_of(glyph, otherwise.unwrap_or(self.run[at].class));
         (self.run[at].glyph, self.run[at].class) = (glyph, class);
         // The glyph has a picture now, also when the character had none.
-        self.run[at].hidden = Hidden::No;
+        (self.run[at].hidden, self.run[at].changed) = (Hidden::No, true);
     }
 
     fn single(&mut self, rules: &[u8], at: usize) -> Option<usize> {

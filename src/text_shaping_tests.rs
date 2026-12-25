@@ -440,3 +440,60 @@ fn a_face_remembers_rules_for_some_settings_at_a_time() {
     }
     assert!(shapes.chunks(5).all(|forms| forms == [4, 6, 7, 7, 4]), "{shapes:?}");
 }
+
+/// The letters ka and ra, the halant, the signs e and aa of Sinhala, and the
+/// dotted circle. The vowel oo is all of its parts in one glyph.
+const SINHALA: [(u32, u32); 7] = [(0xddd, 1), (0xd9a, 2), (0xdbb, 3), (0xdca, 4), (0xdd9, 5), (0xdcf, 6), (0x25cc, 7)];
+
+fn sinhala(features: &[(&[u8; 4], &[u16])], rules: Vec<crate::font::layout::tests::Lookup>) -> FontSpec {
+    font_of(&[("Sinhala", fixture_font_with(&SINHALA, vec![(*b"GSUB", table(b"sinh", features, rules))]))])
+}
+
+#[test]
+fn clusters_have_their_order_in_every_font() {
+    let font = font_of(&[("Sinhala", fixture_font_with(&SINHALA, Vec::new()))]);
+    for (text, wanted) in [("\u{d9a}\u{dd9}", vec![5, 2]), ("\u{d9a}\u{ddd}\u{d9a}", vec![5, 2, 6, 4, 2]), ("\u{dd9}", vec![5, 7]), ("\u{d9a}\u{dca}\u{d9a}\u{dd9}", vec![2, 4, 5, 2])] {
+        assert_eq!(ids(&font.shape(text)), wanted, "{text:?}");
+    }
+    let shape = font.shape("\u{d9a}\u{ddd}\u{d9a}");
+    assert_eq!(shape.glyphs.iter().map(|glyph| (glyph.first, glyph.count)).collect::<Vec<_>>(), [(0, 2), (0, 2), (0, 2), (0, 2), (2, 1)]);
+    let all = places(&shape);
+    assert!(all.len() == 4 && all[0] == 0 && all[1] == all[2] && all[2] < all[3], "{all:?}");
+}
+
+#[test]
+fn a_font_forms_clusters_in_their_stages() {
+    let pair = |first: u16, second: u16| lookup(4, 0, vec![ligatures(&[(first, &[(&[second], 7)])])]);
+    let shaped = |feature: &[u8; 4], rule, text: &str| ids(&sinhala(&[(feature, &[0])], vec![rule]).shape(text));
+    // A halant that the font replaces holds no sign back.
+    assert_eq!(shaped(b"half", pair(2, 4), "\u{d9a}\u{dca}\u{d9a}\u{dd9}"), [5, 7, 2]);
+    // The form of ra goes behind its letter, and is made only at the start.
+    assert_eq!(shaped(b"rphf", pair(3, 4), "\u{dbb}\u{dca}\u{d9a}\u{dd9}"), [5, 2, 7]);
+    assert_eq!(shaped(b"rphf", pair(3, 4), "\u{d9a}\u{dca}\u{dbb}\u{dca}\u{d9a}"), [2, 4, 3, 4, 2]);
+    // The other one goes in front, and vowels before it.
+    assert_eq!(shaped(b"pref", pair(4, 3), "\u{d9a}\u{dca}\u{dbb}\u{dd9}"), [5, 7, 2]);
+    // The rules for forms stay in a cluster and see the order of the text.
+    // Those after them see the new order and the whole run.
+    let two = "\u{d9a}\u{d9a}\u{dd9}";
+    for (feature, across, signs) in [(b"cjct", vec![2, 5, 2], vec![2, 7]), (b"akhn", vec![2, 5, 2], vec![2, 7]), (b"psts", vec![2, 5, 2], vec![7, 2])] {
+        assert_eq!((shaped(feature, pair(2, 2), two), shaped(feature, pair(2, 5), two)), (across, signs), "{feature:?}");
+    }
+    assert_eq!(shaped(b"pres", pair(5, 2), two), [2, 7]);
+}
+
+#[test]
+fn rules_give_marks_their_width_in_clusters() {
+    let width = |rules| font_of(&[("Sinhala", fixture_font_with(&SINHALA, rules))]).measure("\u{d9a}\u{dd9}");
+    let marks = || (*b"GDEF", definitions_of(&[[1, 4, 1], [5, 5, 3], [6, 7, 1]]));
+    let base = font_of(&[("Sinhala", fixture_font_with(&SINHALA, Vec::new()))]).measure("\u{d9a}");
+    assert_eq!(width(vec![marks()]), base);
+    let wide = (*b"GPOS", table(b"sinh", &[(b"dist", &[0])], vec![lookup(2, 0, vec![pairs(5, &[(2, 300)])])]));
+    assert_eq!(width(vec![marks(), wide]), base + 30);
+}
+
+#[test]
+fn letters_of_phags_pa_take_the_form_for_their_place() {
+    let rules = table(b"phag", &[(b"fina", &[1]), (b"init", &[0])], vec![lookup(1, 0, vec![single(&[(2, 4)])]), lookup(1, 0, vec![single(&[(2, 5)])])]);
+    let font = font_of(&[("Phags-pa", fixture_font_with(&[(0xa843, 2)], vec![(*b"GSUB", rules)]))]);
+    assert_eq!(ids(&font.shape("\u{a843}\u{a843}\u{a843}")), [4, 2, 5]);
+}
