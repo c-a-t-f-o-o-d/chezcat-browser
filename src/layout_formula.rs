@@ -4,6 +4,129 @@
 use super::*;
 
 impl Engine<'_> {
+    pub(super) fn formula(&self, node: usize) -> std::sync::Arc<crate::mathml::Picture> {
+        if let Some(formula) = self.formulas.borrow().get(&node) { return formula.clone(); }
+        let formula = std::sync::Arc::new(crate::mathml::layout(self.doc, &self.styles, self.fonts, self.zoom, node, &self.formula_content));
+        let known = |node: &usize| self.formula_content.contains_key(node);
+        if crate::mathml::page_boxes(self.doc, &self.styles, node).iter().all(known) { self.formulas.borrow_mut().insert(node, formula.clone()); }
+        formula
+    }
+
+    /// Find the sizes of all content of a formula that the page lays out. They
+    /// do not depend on the place of the formula.
+    pub(super) fn measure_formula(&mut self, root: usize, depth: usize) {
+        if self.formulas.borrow().contains_key(&root) { return; }
+        for node in crate::mathml::page_boxes(self.doc, &self.styles, root) {
+            // A grid that measures its items spends no layout work on them.
+            if self.formula_content.contains_key(&node) || self.grid_budget.measuring || self.finished() { continue; }
+            let Some((nodes, cost)) = self.relayout_nodes(vec![node]) else {
+                self.reached(LayoutLimit::FlexRepeat, node);
+                let size = self.formula_box_estimate(node, depth);
+                self.formula_content.insert(node, size);
+                continue;
+            };
+            self.flex_relayout -= cost;
+            let checkpoint = self.checkpoint();
+            let size = self.formula_box(node, None, depth);
+            let complete = !self.finished();
+            self.rewind(&checkpoint, &nodes, &mut []);
+            if complete { self.formula_content.insert(node, size); }
+        }
+    }
+
+    /// The width of a formula. A grid that measures its items needs it before
+    /// the heights of the content are known.
+    pub(super) fn formula_width(&mut self, root: usize, depth: usize) -> i32 {
+        self.measure_formula(root, depth);
+        let unknown: Vec<usize> = crate::mathml::page_boxes(self.doc, &self.styles, root).into_iter()
+            .filter(|node| !self.formula_content.contains_key(node)).collect();
+        if unknown.is_empty() { return self.formula(root).width; }
+        for &node in &unknown {
+            let size = self.formula_box_estimate(node, depth);
+            self.formula_content.insert(node, size);
+        }
+        let width = crate::mathml::layout(self.doc, &self.styles, self.fonts, self.zoom, root, &self.formula_content).width;
+        for node in &unknown { self.formula_content.remove(node); }
+        width
+    }
+
+    /// The size of one line without a layout pass.
+    fn formula_box_estimate(&mut self, node: usize, depth: usize) -> crate::mathml::PageBox {
+        let style = self.styles[node].clone();
+        let (ascent, descent) = self.line_metrics(&style);
+        crate::mathml::PageBox { width: f64::from(self.formula_box_width(node, depth)), ascent: f64::from(ascent), descent: f64::from(descent) }
+    }
+
+    fn formula_box_width(&mut self, node: usize, depth: usize) -> i32 {
+        let style = self.styles[node].clone();
+        let margin = self.edges(style.margin, 0, &style, true);
+        self.intrinsic(node, depth + 1).preferred.saturating_add(margin[1] + margin[3]).clamp(1, MAX_WIDTH)
+    }
+
+    /// Lay out one element of a formula at the origin, as wide as its content.
+    fn formula_box(&mut self, node: usize, link: Option<usize>, depth: usize) -> crate::mathml::PageBox {
+        let style = self.styles[node].clone();
+        let width = self.formula_box_width(node, depth);
+        let flow = std::mem::replace(&mut self.flow, Flow::new(0, width, 0, Align::Left, style.white_space, (0, 0)));
+        let context = self.inline_context.replace(node);
+        let (separator, unforced) = (self.pending_separator, self.last_inline_unforced);
+        let start = self.mark();
+        if crate::mathml::element(self.doc, node).is_some() {
+            let used = Style { display: Display::Block, legacy_align: None, ..(*style).clone() };
+            self.block(node, &used, link, depth + 1);
+            self.spans[node] = Some(Span { start, end: self.mark() });
+        } else {
+            self.walk(node, link, depth + 1);
+        }
+        self.finish_line(false, 0);
+        let height = self.flow.y.max(0);
+        let baseline = self.atoms[start.atoms..].iter().filter(|atom| atom.context == Some(node))
+            .min_by_key(|atom| atom.line).map_or(height, |atom| atom.y + atom.ascent);
+        self.pending_separator = separator;
+        if let Some(first) = self.leaves.runs.get_mut(start.leaves.runs) {
+            first.separator_before = if start.leaves.runs == 0 { "" } else { separator };
+            self.pending_separator = "";
+        }
+        self.last_inline_unforced = unforced;
+        self.inline_context = context;
+        self.flow = flow;
+        crate::mathml::PageBox { width: f64::from(width), ascent: f64::from(baseline), descent: f64::from(height - baseline) }
+    }
+
+    /// Places in the display list for the text of a formula.
+    pub(super) fn formula_text_places(&mut self, node: usize) -> std::ops::Range<usize> {
+        let count = self.formula(node).words.iter().filter(|word| !word.page).count()
+            .min(MAX_RUNS.saturating_sub(self.leaves.runs.len())).min(MAX_ITEMS.saturating_sub(self.drawn));
+        let first = self.keep_places(count);
+        first..first + count
+    }
+
+    /// Put the text of a formula, so that find, selection and copy reach it,
+    /// and the content that the page lays out where the formula wants it.
+    pub(super) fn lay_out_formula_content(&mut self, root: usize, [x, y]: [i32; 2], mut places: std::ops::Range<usize>, style: &Style, link: Option<usize>, depth: usize) -> Span {
+        let formula = self.formula(root);
+        let start = self.mark();
+        for word in &formula.words {
+            if word.page {
+                if self.finished() { continue; }
+                let start = self.mark();
+                self.formula_box(word.node, link, depth);
+                let end = self.mark();
+                self.move_span(Span { start, end }, x + word.x, y + word.y);
+                continue;
+            }
+            let Some(place) = places.next() else { continue };
+            let shape = Shape::placed(word.text.chars().count(), word.width, word.ascent, word.descent);
+            self.text_leaf_at(TextRun {
+                node: word.node, x: x + word.x, y: y + word.y, text: word.text.clone(), scale: 1, color: style.color,
+                bold: false, italic: false, underline: false,
+                separator_before: "",
+                link, pixel_width: shape.width(), shaped: Some(shape),
+            }, place);
+        }
+        Span { start, end: self.mark() }
+    }
+
     /// Give the elements of every shown formula their place in the page.
     pub(super) fn place_formula_parts(&mut self, mut budget: Option<&mut css::CssBudget<'_>>) -> Result<(), String> {
         if self.layout.formulas.is_empty() { return Ok(()); }

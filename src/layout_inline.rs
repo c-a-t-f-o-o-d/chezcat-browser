@@ -677,24 +677,6 @@ impl Engine<'_> {
         }))
     }
 
-    /// Text under a formula, so that find, selection and copy reach it.
-    pub(super) fn formula_words(&mut self, node: usize, x: i32, y: i32, style: &Style, link: Option<usize>) -> usize {
-        let formula = self.formula(node);
-        let mut count = 0;
-        for word in &formula.words {
-            if self.leaves.runs.len() == MAX_RUNS || self.drawn >= MAX_ITEMS { break; }
-            let shape = Shape::placed(word.text.chars().count(), word.width, word.ascent, word.descent);
-            self.text_leaf(TextRun {
-                node: word.node, x: x + word.x, y: y + word.y, text: word.text.clone(), scale: 1, color: style.color,
-                bold: false, italic: false, underline: false,
-                separator_before: "",
-                link, pixel_width: shape.width(), shaped: Some(shape),
-            });
-            count += 1;
-        }
-        count
-    }
-
     pub(super) fn retain_inline_strut(&mut self) {
         if self.finished() { return; }
         if let Some((ascent, descent)) = self.flow.inline_strut {
@@ -817,12 +799,10 @@ impl Engine<'_> {
                         self.leaves.runs[run].x = atom.x;
                         self.leaves.runs[run].y = atom.y;
                     }
-                    AtomKind::Image { image, words: (first, count), .. } => {
-                        for run in &mut self.leaves.runs[first..first + count] {
-                            run.x = run.x.saturating_add(atom.x - old_x);
-                            run.y = run.y.saturating_add(atom.y - old_y);
-                        }
-                        (self.leaves.images[image].x, self.leaves.images[image].y) = (atom.x, atom.y);
+                    AtomKind::Image { image, content, .. } => {
+                        let (x, y) = (atom.x, atom.y);
+                        (self.leaves.images[image].x, self.leaves.images[image].y) = (x, y);
+                        if let Some(span) = content { self.move_span(span, x - old_x, y - old_y); }
                     }
                     AtomKind::Control(index) => {
                         self.leaves.controls[index].x = atom.x;
