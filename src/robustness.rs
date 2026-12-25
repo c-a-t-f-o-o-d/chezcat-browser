@@ -39,6 +39,8 @@ mod images;
 mod scripts;
 #[path = "robustness_tests.rs"]
 mod tests;
+#[path = "robustness_tls.rs"]
+mod tls;
 #[path = "robustness_urls.rs"]
 mod urls;
 
