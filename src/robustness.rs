@@ -21,6 +21,10 @@ use std::time::{Duration, Instant};
 #[path = "robustness_memory.rs"]
 mod memory;
 
+#[path = "robustness_compression.rs"]
+mod compression;
+#[path = "robustness_fonts.rs"]
+mod fonts;
 #[path = "robustness_images.rs"]
 mod images;
 #[path = "robustness_tests.rs"]
@@ -119,6 +123,8 @@ pub(crate) struct Report {
     pub(crate) inputs: u64,
     pub(crate) failures: Vec<Failure>,
     pub(crate) slowest: Duration,
+    /// Which input took that long, so that it can be made again from the seed.
+    pub(crate) slowest_input: u64,
     pub(crate) most_memory: usize,
 }
 
@@ -126,12 +132,13 @@ impl Report {
     /// The failures in words, for the message of a failed test.
     pub(crate) fn describe(&self) -> String {
         let mut text = format!(
-            "{}: {} inputs with seed {}, {} failed; slowest {:?}, most memory {} bytes",
+            "{}: {} inputs with seed {}, {} failed; slowest {:?} (input {}), most memory {} bytes",
             self.target,
             self.inputs,
             self.seed,
             self.failures.len(),
             self.slowest,
+            self.slowest_input,
             self.most_memory
         );
         for failure in &self.failures {
@@ -382,6 +389,7 @@ pub(crate) fn run(target: &Target, seed: u64, count: u64) -> Report {
         inputs: 0,
         failures: Vec::new(),
         slowest: Duration::ZERO,
+        slowest_input: 0,
         most_memory: 0,
     };
     let record = |report: &mut Report, kind: Kind, number: u64, input: Vec<u8>| {
@@ -393,7 +401,10 @@ pub(crate) fn run(target: &Target, seed: u64, count: u64) -> Report {
         match receive.recv_timeout(target.hang) {
             Ok(done) => {
                 report.inputs += 1;
-                report.slowest = report.slowest.max(done.took);
+                if done.took > report.slowest {
+                    report.slowest = done.took;
+                    report.slowest_input = done.number;
+                }
                 report.most_memory = report.most_memory.max(done.most);
                 if let Some(kind) = done.kind {
                     // The worker waits for nothing, so the slot may already hold a later input.

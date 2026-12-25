@@ -234,3 +234,17 @@ fn a_report_names_the_input_and_its_file() {
     assert!(words.contains("planted-report-10-"), "{words}");
     check_kept(&target, &report);
 }
+
+#[test]
+fn a_report_names_its_slowest_input() {
+    let target = target("slowest", SHORT, slow_when_long);
+    // A busy machine can hold up a short input once; it does not do so in every run.
+    let named = (1..=3).any(|seed| {
+        let report = run(&target, seed, 400);
+        let slowest = nth_input(&target, seed, report.slowest_input);
+        report.describe().contains(&format!("(input {})", report.slowest_input))
+            && report.slowest >= SLOW
+            && slowest.len() > 64
+    });
+    assert!(named);
+}
