@@ -1,8 +1,9 @@
 //! Glyphs and places of words by the rules of their font: ligatures, other
 //! forms by context, kerning, and marks on their letters.
 //! https://learn.microsoft.com/en-us/typography/script-development/standard
-use crate::font::layout::{Feature, Hidden, Plan, Slot, Tables, Tag};
+use crate::font::layout::{Feature, Hidden, Plan, Slot, Tables, Tag, Widths};
 use crate::font::Font;
+use crate::text_clusters;
 use crate::text_indic::{self, Forms};
 use crate::text_joining::{join, places, script_joins, Form, Place};
 use std::cell::RefCell;
@@ -139,7 +140,11 @@ impl Shaper {
         let late = [(*b"liga", LIGATURES), (*b"clig", LIGATURES)];
         let joining = script.is_some_and(|script| script_joins(&script));
         let mut stages = vec![every(&[b"rvrn"])];
-        if joining {
+        let clusters = text_clusters::covers(script);
+        if clusters {
+            let forms = FORMS.map(|(tag, _, bit)| (*tag, bit));
+            stages = text_clusters::stages(if joining { &forms } else { &[] }, ALWAYS, LIGATURES);
+        } else if joining {
             // Each form is complete before the next one, and ligatures come
             // after all of them.
             stages.push(every(&[b"locl", b"ccmp"]));
@@ -170,14 +175,14 @@ impl Shaper {
             choose(&mut stages, &mut positions, tag, value, bit);
         }
         let mut plan = Tables { values: &settings, ..font.layout() }.plan(&names, language.as_slice(), &stages, &positions, font.place());
-        plan.wide_marks = syllables.is_some();
+        plan.widths = if syllables.is_some() { Widths::Kept } else if clusters { Widths::Added } else { Widths::Removed };
         if state.rules.len() >= MAX_RULES { *state = State::default(); }
-        state.rules.push(Rules { script, language, features: features.into(), kerning: self.kerns(features), plan: (joining || syllables.is_some() || !plan.is_empty()).then_some(plan), syllables, words: Default::default() });
+        state.rules.push(Rules { script, language, features: features.into(), kerning: self.kerns(features), plan: (joining || clusters || syllables.is_some() || !plan.is_empty()).then_some(plan), syllables, words: Default::default() });
         state.rules.len() - 1
     }
 
     /// Whether there can be rules for a script without a look at them.
-    fn possible(font: &Font, script: Option<Tag>) -> bool { font.has_layout() || script.is_some_and(|script| script_joins(&script)) }
+    fn possible(font: &Font, script: Option<Tag>) -> bool { font.has_layout() || text_clusters::covers(script) || script.is_some_and(|script| script_joins(&script)) }
 
     /// Whether the font has rules for text of this script.
     pub(crate) fn active(&self, font: &Font, script: Option<Tag>, choice: Choice<'_>) -> bool { 
@@ -265,9 +270,17 @@ fn shape(font: &Font, rules: &Rules, script: Option<Tag>, text: &[char], manner:
     }
     let tables = font.layout();
     if let Some(own) = syllables { text_indic::arrange(own.script, own.newer, &mut run, text, features & LIGATURES, &Asked { font, plan, own }); }
+    let glyph = |character| font.glyph_index(character);
+    let clusters = text_clusters::covers(script);
+    let halants = if clusters { text_clusters::arrange(&mut run, text, &glyph); text_clusters::halants(text, &glyph) } else { Vec::new() };
+    let mut next = 0;
     tables.substitute(plan, &mut run, rtl, |stage, run| {
         if let Some(own) = syllables.filter(|own| own.last == stage) { text_indic::finish(own.script, run); }
+        if clusters { text_clusters::between(stage, run, &halants); }
+        next = stage + 1;
     });
+    // The order does not need rules.
+    if clusters { for stage in next..=text_clusters::ORDERED { text_clusters::between(stage, &mut run, &halants); } }
     for slot in run.iter_mut().filter(|slot| slot.hidden == Hidden::No) { slot.advance = font.advance_units(slot.glyph); }
     if !plan.kerning && rules.kerning {
         let mut left: Option<usize> = None;
@@ -303,7 +316,7 @@ fn shape(font: &Font, rules: &Rules, script: Option<Tag>, text: &[char], manner:
         }
         // Damaged fonts cannot move the text back or very far.
         let width = (pen - start).clamp(0.0, 16.0 * count as f32);
-        let letters = |text: &[char]| text.iter().filter(|&&character| !crate::bidi::mark(character) && !text_indic::sign(character) && !crate::text::unseen(character)).count();
+        let letters = |text: &[char]| text.iter().filter(|&&character| !crate::bidi::mark(character) && !text_indic::sign(character) && !text_clusters::sign(character) && !crate::text::unseen(character)).count();
         let all = letters(&text[first..end]).max(1) as f32;
         for at in first..end {
             let part = letters(&text[first..=at]).max(1) as f32 / all;

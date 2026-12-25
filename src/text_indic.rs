@@ -41,7 +41,7 @@ pub(crate) enum Place {
 
 /// Where a glyph belongs. Rules of a font see only glyphs with one number.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Part { pub(crate) syllable: u32, pub(crate) place: Place, pub(crate) halant: bool }
+pub(crate) struct Part { pub(crate) syllable: u32, pub(crate) place: Place, pub(crate) halant: bool, pub(crate) role: crate::text_clusters::Role }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
@@ -61,7 +61,7 @@ enum Kind {
     Accent,
 }
 
-fn named(code: u32, ranges: &[(u32, u32, u8)], names: &[&'static str]) -> Option<&'static str> {
+pub(crate) fn named(code: u32, ranges: &[(u32, u32, u8)], names: &[&'static str]) -> Option<&'static str> {
     let range = ranges[..ranges.partition_point(|range| range.0 <= code)].last().filter(|range| code <= range.1)?;
     names.get(usize::from(range.2)).copied()
 }
@@ -358,7 +358,7 @@ fn order(script: Script, newer: bool, letters: &mut [Letter], begins: bool, font
         if pre.is_some_and(|pre| at == pre || at + 1 == pre) { features |= PRE; }
         let halant = kind(at) == Kind::Halant;
         letters[at].slot.features |= features;
-        letters[at].slot.part = Part { syllable: 0, place: places[at], halant };
+        letters[at].slot.part = Part { place: places[at], halant, ..Part::default() };
     }
     if !newer {
         // Older fonts have the halant after each consonant.

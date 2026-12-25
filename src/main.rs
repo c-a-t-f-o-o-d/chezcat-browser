@@ -86,6 +86,7 @@ mod script_request_core;
 mod search;
 mod svg_reference;
 mod text;
+mod text_clusters;
 mod text_indic;
 mod text_joining;
 mod text_language;
