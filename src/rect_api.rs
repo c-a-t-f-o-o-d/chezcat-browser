@@ -129,10 +129,11 @@ pub(super) struct Roots {
     /// These are made when a page first uses one of them.
     pub(super) matrices: Option<[usize; 2]>,
     pub(super) quad: Option<usize>,
+    pub(super) list: Option<usize>,
 }
 impl Roots {
     pub(super) fn reachability_edges(&self, add: &mut impl FnMut(super::function_reachability::Edge)) {
-        for id in [self.readonly, self.rect, self.quad].into_iter().flatten().chain([self.points, self.matrices].into_iter().flatten().flatten()) { add(super::function_reachability::Edge::Object(id)); }
+        for id in [self.readonly, self.rect, self.quad, self.list].into_iter().flatten().chain([self.points, self.matrices].into_iter().flatten().flatten()) { add(super::function_reachability::Edge::Object(id)); }
     }
 }
 #[derive(Clone, Copy)]

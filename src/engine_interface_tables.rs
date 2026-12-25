@@ -5,7 +5,7 @@ use crate::interface_description::{Assignment, Conversion, Exposure, Interface, 
 use std::sync::LazyLock;
 
 static INTERFACES: &[&Interface<Objects>] = &[&super::headers_api::HEADERS, &super::point_api::READ_ONLY, &super::point_api::POINT,
-    &super::matrix_api::READ_ONLY, &super::matrix_api::MUTABLE, &super::quad_api::INTERFACE];
+    &super::matrix_api::READ_ONLY, &super::matrix_api::MUTABLE, &super::quad_api::INTERFACE, &super::rect_list_api::INTERFACE];
 
 /// Interfaces whose objects are engine objects with native data.
 pub(super) struct Objects;
@@ -80,7 +80,7 @@ impl Tables {
         for interface in interfaces {
             let mut lacks = |name: &str, what: &str| problems.push(format!("{}.{name}: the engine lacks {what}", interface.name));
             if !interface.exposed.includes(Exposure::WINDOW) || interface.secure_context { lacks("constructor", "exposure"); }
-            if !matches!(interface.constructor, Some((_, Run::Constructor(_)))) { lacks("constructor", "interfaces without one"); }
+            if !matches!(interface.constructor, None | Some((_, Run::Constructor(_)))) { lacks("constructor", "this constructor"); }
             for member in interface.members() { if let Some(what) = missing(member) { lacks(member.name, what); } }
         }
         if !problems.is_empty() { return Err(problems); }
@@ -191,7 +191,10 @@ impl Runtime {
     }
 
     pub(super) fn construct_described(&mut self, index: usize, args: &[Value], new_target: Option<usize>, host: &mut dyn Host) -> Result<Value, Fault> {
-        let Some((_, Run::Constructor(run))) = TABLES.interfaces[index].constructor else { unreachable!("refused at registration") };
+        let interface = TABLES.interfaces[index];
+        let Some((_, Run::Constructor(run))) = interface.constructor else {
+            return Err(Fault::exception("TypeError", format!("{} cannot be constructed.", interface.name)));
+        };
         run(self, args, new_target, host)
     }
 }

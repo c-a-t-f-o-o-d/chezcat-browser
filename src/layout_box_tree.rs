@@ -16,6 +16,13 @@ pub(super) enum BoxKind {
     TableCell,
     /// A row has no element when consecutive cells made it.
     TableRow,
+    /// Where an inline element without content or a line break stands. It
+    /// takes no part in the layout.
+    Place,
+}
+
+impl BoxId {
+    pub(super) fn index(self) -> usize { self.0 }
 }
 
 impl BoxKind {
@@ -70,12 +77,22 @@ pub(super) struct BoxTree {
     roots: Vec<BoxId>,
     /// The principal box of each node. Rows are left out, because sizes and
     /// containing blocks that are looked up by node never come from a row.
+    /// Places are left out as well.
     principal: Vec<Option<BoxId>>,
+    /// Places on lines that are not complete.
+    open_places: Vec<OpenPlace>,
+}
+
+struct OpenPlace {
+    id: BoxId,
+    /// The box whose lines hold the place.
+    context: Option<usize>,
+    ascent: i32,
 }
 
 impl BoxTree {
     pub(super) fn new(nodes: usize) -> Self {
-        Self { boxes: Vec::new(), roots: Vec::new(), principal: vec![None; nodes] }
+        Self { boxes: Vec::new(), roots: Vec::new(), principal: vec![None; nodes], open_places: Vec::new() }
     }
 
     /// The number of finished boxes, which the next box will have.
@@ -92,13 +109,13 @@ impl BoxTree {
         for &child in &children {
             self.boxes[child.0].parent = Some(id);
             // A cell is laid out as a block. Its row makes it a cell.
-            if kind == BoxKind::TableRow {
+            if kind == BoxKind::TableRow && self.boxes[child.0].kind != BoxKind::Place {
                 self.boxes[child.0].kind = BoxKind::TableCell;
             }
         }
         self.boxes.push(LayoutBox { kind, node, parent: None, children, record, drawing });
         self.roots.push(id);
-        if let Some(node) = node.filter(|_| kind != BoxKind::TableRow) {
+        if let Some(node) = node.filter(|_| !matches!(kind, BoxKind::TableRow | BoxKind::Place)) {
             debug_assert!(self.principal[node].is_none(), "node {node} already has a box");
             self.principal[node] = Some(id);
         }
@@ -126,7 +143,30 @@ impl BoxTree {
             }
         }
         self.roots.truncate(self.roots.partition_point(|root| root.0 < len));
+        self.open_places.retain(|place| place.id.0 < len);
     }
+
+    /// Finish a place. Its line gives it a height above the base line later.
+    pub(super) fn push_place(&mut self, node: usize, record: BoxRecord, ascent: i32, context: Option<usize>, drawing: Drawing) {
+        let id = self.push(BoxKind::Place, Some(node), self.boxes.len(), record, drawing);
+        self.open_places.push(OpenPlace { id, context, ascent });
+    }
+
+    /// Put the places of a finished line on its base line. `shift` is the
+    /// alignment of the line and `end` the end of its content before that.
+    pub(super) fn close_places(&mut self, context: Option<usize>, baseline: i32, shift: i32, end: i32) {
+        let boxes = &mut self.boxes;
+        self.open_places.retain(|place| {
+            if place.context != context { return true; }
+            let record = &mut boxes[place.id.0].record;
+            // A space at the end of a line takes no room.
+            record.x = record.x.min(end.saturating_sub(record.width)).saturating_add(shift);
+            record.y = baseline.saturating_sub(place.ascent);
+            false
+        });
+    }
+
+    pub(super) fn has_open_places(&self) -> bool { !self.open_places.is_empty() }
 
     pub(super) fn principal(&self, node: usize) -> Option<BoxId> {
         self.principal.get(node).copied().flatten()
@@ -157,6 +197,10 @@ impl BoxTree {
 
     pub(super) fn all(&self) -> &[LayoutBox] {
         &self.boxes
+    }
+
+    pub(super) fn at(&self, id: BoxId) -> &LayoutBox {
+        &self.boxes[id.0]
     }
 
     pub(super) fn range_mut(&mut self, range: std::ops::Range<usize>) -> impl Iterator<Item = &mut BoxRecord> {

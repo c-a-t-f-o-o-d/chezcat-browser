@@ -93,6 +93,8 @@ Element.name --c string Element
   removeAttribute wec removeAttribute/1
   toggleAttribute wec toggleAttribute/1
   getAttributeNames wec getAttributeNames/0
+  getClientRects wec getClientRects/0
+  getBoundingClientRect wec getBoundingClientRect/0
   [Symbol(Symbol.toStringTag)] --c string Element
   [Symbol(Symbol.unscopables)] --c object
 Headers inherits Object
@@ -131,6 +133,8 @@ Range.END_TO_START -e- number 3
   collapse wec collapse/0
   cloneRange wec cloneRange/0
   detach wec detach/0
+  getClientRects wec getClientRects/0
+  getBoundingClientRect wec getBoundingClientRect/0
   toString wec toString/0
   createContextualFragment wec createContextualFragment/1
   cloneContents wec cloneContents/0

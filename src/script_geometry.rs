@@ -16,6 +16,8 @@ pub(crate) use scroll_offsets::{Axis, ScrollIntoViewBlock};
 
 #[path = "script_geometry_offset_coordinates.rs"]
 mod offset_coordinates;
+#[path = "script_geometry_text.rs"]
+mod text;
 #[cfg(test)]
 #[path="script_geometry_stylesheet_cache_tests.rs"]
 mod stylesheet_cache_tests;
@@ -51,6 +53,9 @@ pub struct Geometry {
     hover: Option<Option<usize>>,
     computed_properties: Option<crate::css::ComputedProperties>,
     drawing: svg::Measured,
+    /// The painted text, once a script has asked for the place of a character.
+    texts: Option<text::TextPlaces>,
+    wants_texts: bool,
     stylesheet_cache: Option<crate::css::StylesheetCache>,
     scene_items: usize,
     /// Elements with a tab index that can be seen.
@@ -107,6 +112,8 @@ impl Geometry {
             hover: None,
             computed_properties: None,
             drawing: svg::Measured::default(),
+            texts: None,
+            wants_texts: false,
             stylesheet_cache: None,
             scene_items: 0,
             focus_areas: Vec::new(),
@@ -224,6 +231,7 @@ impl Geometry {
     pub fn invalidate(&mut self) {
         self.measured = false;
         self.drawing = svg::Measured::default();
+        self.texts = None;
         self.computed_properties = None;
     }
 
@@ -270,6 +278,7 @@ impl Geometry {
         self.nodes = layout.shared_geometry();
         self.measured = true;
         self.drawing = svg::Measured::default();
+        self.texts = self.wants_texts.then(|| text::TextPlaces::of(layout));
         self.hover = layout.has_hover_styles.then_some(layout.hover_node);
         self.computed_properties = Some(layout.computed_properties.clone());
         self.stylesheet_cache = layout.stylesheet_cache.clone();
@@ -344,7 +353,9 @@ impl Geometry {
             stack.extend_from_slice(&doc.nodes[child].children);
         }
         let shift = if horizontal { [f64::from(delta), 0.0] } else { [0.0, f64::from(delta)] };
-        Arc::make_mut(&mut self.nodes).shift_visual_rects(shift, |index| descendants.get(index).copied().unwrap_or(false));
+        let moves = |index: usize| descendants.get(index).copied().unwrap_or(false);
+        Arc::make_mut(&mut self.nodes).shift_visual_rects(shift, moves);
+        if let Some(texts) = &mut self.texts { texts.shift(shift, moves); }
     }
 
     pub(crate) fn computed_snapshot(
@@ -423,7 +434,40 @@ impl Geometry {
             .is_some_and(|parent| boxed(parent) && (!doc.is_details(parent) || doc.attr(parent, "open").is_some())))
     }
 
+    /// Coordinates of the document as CSS pixels of the window.
+    fn in_window(&self, [x, y, width, height]: [f64; 4], fixed: bool) -> [f64; 4] {
+        let zoom = f64::from(self.zoom);
+        let (left, top) = if fixed { (0, 0) } else { (self.scroll_x, self.scroll) };
+        [(x - f64::from(left)) / zoom, (y - f64::from(top)) / zoom, width / zoom, height / zoom]
+    }
+
+    /// The border boxes of an element in the order of its content. An element
+    /// without a box has none.
+    /// https://drafts.csswg.org/cssom-view/#dom-element-getclientrects
+    pub(crate) fn client_rects(&mut self, doc: &Document, forms: &Forms, node: usize, host_work: &mut usize, copy_work: &mut usize) -> Result<Vec<[f64; 4]>, String> {
+        if let Some(root) = doc.drawing_root(node).filter(|&root| root != node) {
+            // These hold what other elements use. They show nothing themselves.
+            let stored = |node: usize| matches!(&doc.nodes[node].kind, crate::html::NodeKind::Element { tag, .. } if matches!(tag.as_str(),
+                "defs" | "clipPath" | "mask" | "marker" | "pattern" | "symbol" | "linearGradient" | "radialGradient" | "filter" | "metadata" | "title" | "desc"));
+            if doc.nodes.ancestors(node).take_while(|&around| around != root).any(stored) { return Ok(Vec::new()); }
+            let place = self.svg_place(doc, forms, node, host_work, copy_work)?;
+            return Ok(place.and_then(|place| Some(surrounding(place.area?, place.far))).into_iter().collect());
+        }
+        let whole = self.bounding_rect(doc, forms, node, host_work, copy_work)?;
+        if self.nodes.border_rects.get(node).is_none_or(Option::is_none) { return Ok(Vec::new()); }
+        let Some(fragments) = self.nodes.inline_fragments.get(&node) else { return Ok(vec![whole]) };
+        *host_work = host_work.checked_sub(fragments.len()).ok_or("DOM work limit reached while measuring an element.")?;
+        let zoom = f64::from(self.zoom);
+        Ok(fragments.iter().map(|part| {
+            let [left, top, width, height] = part.map(|value| f64::from(value) / zoom);
+            [whole[0] + left, whole[1] + top, width, height]
+        }).collect())
+    }
+
     pub fn bounding_rect(&mut self, doc: &Document, forms: &Forms, node: usize, host_work: &mut usize, copy_work: &mut usize) -> Result<[f64; 4], String> {
+        if doc.drawing_root(node).is_some_and(|root| root != node) {
+            return Ok(self.client_rects(doc, forms, node, host_work, copy_work)?.first().copied().unwrap_or_default());
+        }
         self.ensure_layout(doc, forms, host_work, copy_work)?;
         if !self.nodes.visual_border_rects.is_empty() {
             if self.nodes.visual_unavailable.get(node).copied().unwrap_or(true) {
@@ -542,6 +586,14 @@ impl Geometry {
         // small lengths at fractional zoom retain the renderer's rounding.
         Ok((f64::from(pixels) / f64::from(self.zoom)).round())
     }
+}
+
+/// The upright rectangle around a transformed one.
+fn surrounding([x, y, width, height]: [f64; 4], [a, b, c, d, e, f]: [f64; 6]) -> [f64; 4] {
+    let corners = [(x, y), (x + width, y), (x + width, y + height), (x, y + height)].map(|(x, y)| (a * x + c * y + e, b * x + d * y + f));
+    let (left, top) = corners.iter().fold((f64::INFINITY, f64::INFINITY), |(left, top), &(x, y)| (left.min(x), top.min(y)));
+    let (right, bottom) = corners.iter().fold((f64::NEG_INFINITY, f64::NEG_INFINITY), |(right, bottom), &(x, y)| (right.max(x), bottom.max(y)));
+    [left, top, right - left, bottom - top]
 }
 
 fn valid_zoom(zoom: f32) -> f32 {

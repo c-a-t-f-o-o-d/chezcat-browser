@@ -37,6 +37,19 @@ pub(crate) struct VisualBorderRect {
     pub fixed: bool,
 }
 
+/// The smallest rectangle around the others, given as x, y, width and height.
+/// One without any size counts only if there is nothing else.
+fn united(parts: &[[i32; 4]]) -> Option<[i32; 4]> {
+    let mut sized = parts.iter().filter(|part| part[2] != 0 || part[3] != 0);
+    let Some(&[x, y, width, height]) = sized.next() else { return parts.first().copied() };
+    let (mut left, mut top, mut right, mut bottom) = (x, y, x + width, y + height);
+    for &[x, y, width, height] in sized {
+        (left, top) = (left.min(x), top.min(y));
+        (right, bottom) = (right.max(x + width), bottom.max(y + height));
+    }
+    Some([left, top, right - left, bottom - top])
+}
+
 /// Geometry of a finished layout, by node. It is shared, not copied. A holder
 /// that scrolls its view changes a copy of its own.
 #[derive(Clone, Default)]
@@ -49,6 +62,9 @@ pub struct NodeGeometry {
     pub viewport_scroll_unavailable: bool,
     pub(crate) incomplete_grid_nodes: Vec<bool>,
     pub border_rects: Vec<Option<BorderRect>>,
+    /// The parts of inline elements that consist of more than one, relative to
+    /// the corner of the border rectangle, which surrounds them.
+    pub(crate) inline_fragments: HashMap<usize, Vec<[i32; 4]>>,
     /// Empty vectors mean the raw rectangles are also the visual geometry.
     pub(crate) visual_border_rects: Vec<Option<VisualBorderRect>>,
     pub(crate) visual_unavailable: Vec<bool>,
@@ -139,11 +155,166 @@ impl Engine<'_> {
                 fixed: self.layout.fixed_controls.get(index).copied().unwrap_or(false),
             });
         }
+        if self.doc.scripting_enabled {
+            self.finish_table_rects(fixed_boxes);
+            self.finish_button_rects();
+        }
     }
 
+    /// The border boxes of an inline element: one for each line that it
+    /// reaches, and those of the blocks that interrupt it.
+    fn inline_fragments(&self, span: Span, [top, right, bottom, left]: [i32; 4]) -> Vec<[i32; 4]> {
+        // What an inline block or a formula holds stands before its own atom.
+        let mut line_atoms = Vec::new();
+        let mut covered = Vec::new();
+        let mut next = span.end.atoms;
+        while next > span.start.atoms {
+            next -= 1;
+            line_atoms.push(next);
+            if let AtomKind::InlineBlock(inner) | AtomKind::Image { content: Some(inner), .. } = self.atoms[next].kind {
+                covered.push(inner.start.boxes..inner.end.boxes);
+                next = next.min(inner.start.atoms).max(span.start.atoms);
+            }
+        }
+        line_atoms.reverse();
+        covered.reverse();
+        let mut covered = covered.into_iter().peekable();
+        let mut blocks = Vec::new();
+        for (index, item) in self.boxes.all().iter().enumerate().take(span.end.boxes).skip(span.start.boxes) {
+            while covered.next_if(|range| range.end <= index).is_some() {}
+            let inner = item.parent.is_some_and(|parent| parent.index() < span.end.boxes);
+            if inner || item.kind == BoxKind::Place || covered.peek().is_some_and(|range| range.contains(&index)) { continue; }
+            let Some(within) = item.node.and_then(|node| self.spans[node]) else { continue };
+            let record = &item.record;
+            blocks.push((within, [record.x, record.y,
+                record.width + record.padding[1] + record.padding[3] + record.border[1] + record.border[3], record.outer_height()]));
+        }
+        // Inline decoration and hit testing use these same final line
+        // positions. Horizontal edges belong to the first and last line.
+        let mut fragments = Vec::new();
+        let mut blocks = blocks.into_iter().peekable();
+        let mut line = None;
+        let (mut first, mut last) = (None, None);
+        for index in line_atoms {
+            while let Some((_, bounds)) = blocks.next_if(|(within, _)| within.end.atoms <= index) {
+                fragments.push(bounds);
+                line = None;
+            }
+            if blocks.peek().is_some_and(|(within, _)| within.start.atoms <= index) { continue; }
+            let atom = &self.atoms[index];
+            let bounds = [atom.x, atom.y - top, atom.width, top + atom.height + bottom];
+            if line == Some(atom.line) {
+                let fragment = fragments.last_mut().expect("the line has a fragment");
+                *fragment = united(&[*fragment, bounds]).unwrap_or(*fragment);
+            } else {
+                line = Some(atom.line);
+                first.get_or_insert(fragments.len());
+                last = Some(fragments.len());
+                fragments.push(bounds);
+            }
+        }
+        fragments.extend(blocks.map(|(_, bounds)| bounds));
+        if let Some(first) = first { fragments[first][0] -= left; fragments[first][2] += left; }
+        if let Some(last) = last { fragments[last][2] += right; }
+        fragments
+    }
+
+    /// A button paints its content as one label. Until the content has boxes of
+    /// its own, each element in it has the area of that label.
+    fn finish_button_rects(&mut self) {
+        for control in &self.layout.controls {
+            if !matches!(&self.doc.nodes[control.node].kind, NodeKind::Element { tag, .. } if tag == "button") { continue; }
+            let (Some(rect), Some(client)) = (self.geometry.border_rects[control.node], self.geometry.client_boxes[control.node]) else { continue };
+            let label = BorderRect {
+                x: rect.x + client.left + client.padding[3],
+                y: rect.y + client.top + client.padding[0],
+                width: (client.width - client.padding[1] - client.padding[3]).max(0),
+                height: (client.height - client.padding[0] - client.padding[2]).max(0),
+                fixed: rect.fixed,
+            };
+            let mut inside = self.layout_children(control.node).to_vec();
+            while let Some(node) = inside.pop() {
+                if !matches!(self.doc.nodes[node].kind, NodeKind::Element { .. }) || self.styles[node].display == Display::None { continue; }
+                self.geometry.border_rects[node].get_or_insert(label);
+                inside.extend(self.layout_children(node));
+            }
+        }
+    }
+
+    /// Rows, row groups and columns stand where their cells stand.
+    fn finish_table_rects(&mut self, fixed_boxes: &[bool]) {
+        for table in self.boxes.all().iter().filter(|item| item.kind == BoxKind::Table) {
+            let Some(root) = table.node.filter(|_| table.record.grid_complete()) else { continue };
+            let fixed = fixed_boxes.get(root).copied().unwrap_or(false);
+            let rows: Vec<_> = table.children.iter().map(|&id| self.boxes.at(id)).filter(|item| item.kind == BoxKind::TableRow).collect();
+            let place = |[x, y, width, height]: [i32; 4]| BorderRect { x, y, width, height, fixed };
+            let mut groups: BTreeMap<usize, [i32; 4]> = BTreeMap::new();
+            let mut columns: Vec<(i32, i32)> = Vec::new();
+            let mut all: Option<[i32; 4]> = None;
+            for row in &rows {
+                let bounds = [row.record.x, row.record.y, row.record.width, row.record.height];
+                if let Some(node) = row.node { self.geometry.border_rects[node] = Some(place(bounds)); }
+                all = Some(all.map_or(bounds, |all| united(&[all, bounds]).unwrap_or(all)));
+                let cells = row.children.iter().map(|&id| self.boxes.at(id)).filter(|item| item.kind == BoxKind::TableCell);
+                for (column, cell) in cells.enumerate().skip(columns.len()) {
+                    debug_assert_eq!(column, columns.len());
+                    let edges = cell.record.padding[1] + cell.record.padding[3] + cell.record.border[1] + cell.record.border[3];
+                    columns.push((cell.record.x, cell.record.width + edges));
+                }
+                let mut parent = row.node.or_else(|| row.children.first().and_then(|&id| self.boxes.at(id).node)).and_then(|node| self.parents[node]);
+                for _ in 0..MAX_DEPTH {
+                    let Some(group) = parent.filter(|&node| node != root) else { break };
+                    if self.styles[group].display == Display::TableRowGroup {
+                        groups.entry(group).and_modify(|known| *known = united(&[*known, bounds]).unwrap_or(*known)).or_insert(bounds);
+                    }
+                    parent = self.parents[group];
+                }
+            }
+            for (group, bounds) in groups { self.geometry.border_rects[group] = Some(place(bounds)); }
+            let [left, top, width, height] = all.unwrap_or([table.record.x + table.record.border[3] + table.record.padding[3],
+                table.record.y + table.record.border[0] + table.record.padding[0], 0, 0]);
+            // A column without cells is at the end of the table.
+            let end = columns.last().map_or(left + width, |&(x, width)| x + width);
+            let mut column = 0;
+            let mut parts: Vec<_> = self.layout_children(root).iter().rev().map(|&node| (node, false)).collect();
+            while let Some((node, inner)) = parts.pop() {
+                let NodeKind::Element { tag, .. } = &self.doc.nodes[node].kind else { continue };
+                if self.styles[node].display == Display::None { continue; }
+                if matches!(self.styles[node].display, Display::TableRowGroup | Display::TableRow) {
+                    // Without cells there is nothing to see of it.
+                    if self.geometry.border_rects[node].is_none() { self.geometry.border_rects[node] = Some(place([left, top, 0, 0])); }
+                    if self.styles[node].display == Display::TableRowGroup {
+                        parts.extend(self.layout_children(node).iter().rev().map(|&node| (node, true)));
+                    }
+                    continue;
+                }
+                if inner && tag != "col" || !matches!(tag.as_str(), "col" | "colgroup") { continue; }
+                let inside: Vec<_> = if tag == "col" { Vec::new() } else {
+                    self.layout_children(node).iter().copied()
+                        .filter(|&child| matches!(&self.doc.nodes[child].kind, NodeKind::Element { tag, .. } if tag == "col")).collect()
+                };
+                let span = |node: usize| self.doc.attr(node, "span").and_then(|text| text.trim().parse::<usize>().ok()).unwrap_or(1).clamp(1, 1000);
+                let mut covers = |node: usize, count: usize| {
+                    let known = columns.get(column..).unwrap_or(&[]);
+                    let (x, stop) = known.first().map_or((end, end), |&(x, _)| {
+                        let &(last, width) = &known[count.min(known.len()) - 1];
+                        (x, last + width)
+                    });
+                    self.geometry.border_rects[node] = Some(place([x, top, stop - x, height]));
+                };
+                if inside.is_empty() {
+                    covers(node, span(node));
+                    column += span(node);
+                    continue;
+                }
+                covers(node, inside.iter().map(|&child| span(child)).sum());
+                parts.extend(inside.into_iter().rev().map(|node| (node, true)));
+            }
+        }
+    }
 
     pub(super) fn measure_text_inline_rects(
-        &self, mut budget: Option<&mut css::CssBudget<'_>>,
+        &mut self, mut budget: Option<&mut css::CssBudget<'_>>,
     ) -> Result<HashMap<usize, BorderRect>, String> {
         let count = self.text_inline_boxes.len();
         if let Some(meter) = budget.as_deref_mut() {
@@ -154,26 +325,28 @@ impl Engine<'_> {
         }
         let mut rects = HashMap::new();
         rects.try_reserve(count).map_err(|_| "Could not reserve inline client rectangles.")?;
-        for &TextInlineBox { node, edges: [top, right, bottom, left] } in &self.text_inline_boxes {
+        for &TextInlineBox { node, edges } in &self.text_inline_boxes {
             if self.geometry.incomplete_grid_nodes.get(node) == Some(&true) { continue; }
             let Some(span) = self.spans[node] else { continue; };
-            let atoms = &self.atoms[span.start.atoms..span.end.atoms];
-            let Some(first) = atoms.first() else { continue; };
-            let last = atoms.last().unwrap();
-            if let Some(meter) = budget.as_deref_mut() { meter.work(atoms.len())?; }
-            // Inline decoration and hit testing use these same final line
-            // positions. Horizontal edges belong to the first and last line.
-            let mut bounds = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
-            for atom in atoms {
-                bounds.0 = bounds.0.min(atom.x - if atom.line == first.line { left } else { 0 });
-                bounds.1 = bounds.1.min(atom.y - top);
-                bounds.2 = bounds.2.max(atom.x + atom.width + if atom.line == last.line { right } else { 0 });
-                bounds.3 = bounds.3.max(atom.y + atom.height + bottom);
+            if span.start.atoms == span.end.atoms { continue; }
+            if let Some(meter) = budget.as_deref_mut() {
+                meter.work(span.end.atoms - span.start.atoms + span.end.boxes - span.start.boxes)?;
             }
-            rects.insert(node, BorderRect {
-                x: bounds.0, y: bounds.1, width: bounds.2 - bounds.0, height: bounds.3 - bounds.1,
-                fixed: self.layout.fixed_hits[span.start.atoms],
-            });
+            let fragments = self.inline_fragments(span, edges);
+            let Some([x, y, width, height]) = united(&fragments) else { continue };
+            rects.insert(node, BorderRect { x, y, width, height, fixed: self.layout.fixed_hits[span.start.atoms] });
+            if fragments.len() > 1 {
+                if let Some(meter) = budget.as_deref_mut() { meter.copies(size_of_val(&fragments[..]))?; }
+                self.geometry.inline_fragments.insert(node, fragments.into_iter()
+                    .map(|[left, top, width, height]| [left - x, top - y, width, height]).collect());
+            }
+        }
+        let places = self.boxes.all().iter().filter(|item| item.kind == BoxKind::Place);
+        for (node, record) in places.filter_map(|item| Some((item.node?, &item.record))) {
+            if self.geometry.incomplete_grid_nodes.get(node) == Some(&true) { continue; }
+            if let Some(meter) = budget.as_deref_mut() { meter.work(MAX_DEPTH)?; }
+            let fixed = self.viewport_fixed(node);
+            rects.entry(node).or_insert(BorderRect { x: record.x, y: record.y, width: record.width, height: record.height, fixed });
         }
         Ok(rects)
     }
@@ -183,7 +356,7 @@ impl Engine<'_> {
         // Read the final sizes, after flex stretching and positioned layout.
         for item in self.boxes.all() {
             let (Some(node), record) = (item.node, &item.record) else { continue };
-            if !record.grid_complete() { continue; }
+            if !record.grid_complete() || item.kind == BoxKind::Place { continue; }
             if let Some(FormattingContext::Table(groups)) = &record.formatting {
                 for &(group, client) in groups { self.geometry.client_boxes[group] = Some(client); }
             }
@@ -223,7 +396,7 @@ impl Engine<'_> {
                 let Some(parent)=current else {break;};
                 if self.styles[parent].display == Display::None
                     || forms::kind(self.doc, parent) == Some(Kind::Hidden)
-                    || child.is_some() && (self.styles[parent].skip_contents
+                    || child.is_some() && (self.styles[parent].skip_contents || forms::kind(self.doc, parent) == Some(Kind::Select)
                         || self.closed_details.contains_key(&parent)
                             && self.layout_children(parent).first().copied() != child)
                 {

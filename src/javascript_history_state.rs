@@ -1067,6 +1067,7 @@ impl Runtime {
                     self.work(bytes)?;
                     StateNodeKind::DomMatrix(Box::new(matrix.stored()))
                 }
+                matrix_api::Geometry::List(_) => return Err(self.history_clone_error()?),
                 matrix_api::Geometry::Quad(points) => {
                     let mut slots = [0; 4];
                     for (slot, point) in slots.iter_mut().zip(points) { *slot = self.history_graph_slot(encoder, point, host)?; }

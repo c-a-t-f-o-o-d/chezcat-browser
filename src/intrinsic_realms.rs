@@ -24,7 +24,7 @@ pub(super) const HEADERS_GLOBALS: &[&str] = &["Headers"];
 pub(super) const URL_GLOBALS: &[&str] = &["URL", "URLSearchParams"];
 pub(super) const TEXT_GLOBALS: &[&str] = &["TextEncoder", "TextDecoder"];
 pub(super) const RECT_GLOBALS: &[&str] = &["DOMRectReadOnly", "DOMRect", "SVGRect", "DOMPointReadOnly", "DOMPoint", "SVGPoint"];
-pub(super) const MATRIX_GLOBALS: &[&str] = &["DOMMatrixReadOnly", "DOMMatrix", "SVGMatrix", "WebKitCSSMatrix", "DOMQuad"];
+pub(super) const MATRIX_GLOBALS: &[&str] = &["DOMMatrixReadOnly", "DOMMatrix", "SVGMatrix", "WebKitCSSMatrix", "DOMQuad", "DOMRectList"];
 pub(super) const DOM_EXCEPTION_GLOBALS: &[&str] = &["DOMException"];
 pub(super) const IMAGE_DATA_GLOBALS: &[&str] = &["ImageData"];
 
@@ -267,6 +267,7 @@ impl Runtime {
                     self.ensure_global_intrinsics("DOMRect")?;
                     self.rect_roots.matrices = Some(self.initialize_matrix_api()?);
                     self.rect_roots.quad = Some(self.initialize_quad_api()?);
+                    self.rect_roots.list = Some(self.initialize_rect_list_api()?);
                 }
                 DOM_EXCEPTION => self.initialize_dom_exception()?,
                 IMAGE_DATA => self.initialize_image_data()?,

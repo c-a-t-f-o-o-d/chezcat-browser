@@ -6,6 +6,8 @@ mod svg_text;
 #[path = "svg_geometry_operations.rs"]
 mod svg_geometry;
 pub(crate) use svg_geometry::BOX_OPTIONS;
+#[path = "client_rect_operations.rs"]
+mod client_rects;
 #[path = "focus_operations.rs"]
 mod focus;
 pub(crate) use focus::{FocusOptions, FOCUS_OPTIONS};

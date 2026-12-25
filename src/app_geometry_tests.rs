@@ -224,13 +224,13 @@ document.title = read('link') + '|' + read('plain');
 }
 
 #[test]
-fn domrect_unmeasured_inline_is_explicit_and_layout_flush_limit_still_recovers() {
+fn domrect_measures_nested_inlines_and_rows_and_layout_flush_limit_still_recovers() {
     let fixture = Fixture::new();
     let app = fixture.open("<html><body><span id=s><span id=t>Nested fragment</span></span><script>var s=document.getElementById('s').getBoundingClientRect(),t=document.getElementById('t').getBoundingClientRect();if(!(s.width>0&&s.height>0)||s.x!==t.x||s.y!==t.y||s.width!==t.width||s.height!==t.height)throw 'nested bounds';document.title='nested bounds';</script></body></html>");
     assert_eq!(app.scripting.as_ref().unwrap().error_count(), 0, "{}", report(&app)); assert_eq!(app.document.title, "nested bounds");
-    let app = fixture.open("<html><body><table><tr id=s><td>Cell</td></tr></table><script>document.getElementById('s').getBoundingClientRect();document.title='fake zero';</script></body></html>");
-    assert_eq!(app.scripting.as_ref().unwrap().error_count(), 1);
-    assert!(report(&app).contains("unmeasured inline")); assert_ne!(app.document.title, "fake zero");
+    let app = fixture.open("<html><body><table><tr id=s><td>Cell</td></tr></table><script>var s=document.getElementById('s'),row=s.getBoundingClientRect(),cell=s.firstChild.getBoundingClientRect();document.title=[row.left===cell.left,row.top===cell.top,row.height===cell.height,row.width>=cell.width,row.width>0].join();</script></body></html>");
+    assert_eq!(app.scripting.as_ref().unwrap().error_count(), 0, "{}", report(&app));
+    assert_eq!(app.document.title, "true,true,true,true,true");
     let mut app = fixture.open_with_limits(r#"<html><body><div id=box style='width:10px;height:10px'></div><script>
 var box=document.getElementById('box');setTimeout(function(){document.title='Recovered '+box.getBoundingClientRect().width;},0);
 for(var i=0;i<5;i++){box.style.width=(10+i)+'px';box.getBoundingClientRect();}

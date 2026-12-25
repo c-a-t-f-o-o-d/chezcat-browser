@@ -34,6 +34,8 @@ pub(crate) const CLONE_CONTENTS: &str = "\0Range.cloneContents";
 pub(crate) const CLONE: &str = "\0Range.cloneRange";
 pub(crate) const STRINGIFY: &str = "\0Range.toString";
 pub(crate) const DETACH: &str = "\0Range.detach";
+pub(crate) const CLIENT_RECTS: &str = "\0Range.getClientRects";
+pub(crate) const BOUNDING_RECT: &str = "\0Range.getBoundingClientRect";
 pub(crate) fn operation(method: &str) -> bool {
     matches!(
         method,
@@ -60,6 +62,8 @@ pub(crate) fn operation(method: &str) -> bool {
             | CONTEXTUAL_FRAGMENT | CLONE_CONTENTS | DELETE_CONTENTS | EXTRACT_CONTENTS | INSERT_NODE | SURROUND_CONTENTS
             | COMPARE_BOUNDARIES | COMPARE_POINT | POINT_IN_RANGE | INTERSECTS_NODE
             | DETACH
+            | CLIENT_RECTS
+            | BOUNDING_RECT
             | STRINGIFY
     )
 }
@@ -156,6 +160,8 @@ impl Runtime {
                         ("collapse", COLLAPSE),
                         ("cloneRange", CLONE),
                         ("detach", DETACH),
+                        ("getClientRects", CLIENT_RECTS),
+                        ("getBoundingClientRect", BOUNDING_RECT),
                         ("toString", STRINGIFY),
                     ] {
                         self.deferred_host_method(
