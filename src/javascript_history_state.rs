@@ -977,6 +977,9 @@ impl Runtime {
         if graph.nodes.iter().any(|node| matches!(node.kind, StateNodeKind::DomRect { .. })) {
             self.ensure_global_intrinsics("DOMRect")?;
         }
+        if graph.nodes.iter().any(|node| matches!(node.kind, StateNodeKind::DomMatrix(_) | StateNodeKind::DomQuad(_))) {
+            self.ensure_global_intrinsics("DOMMatrix")?;
+        }
         if graph.nodes.iter().any(|node| matches!(node.kind, StateNodeKind::ImageData { .. })) {
             self.ensure_global_intrinsics("ImageData")?;
         }
@@ -1055,6 +1058,21 @@ impl Runtime {
             self.work(bytes)?;
             let (coordinates, mutable) = rect.snapshot();
             StateNodeKind::DomRect { coordinates: Box::new(coordinates), mutable, shape: rect.shape() }
+        } else if let Some(geometry) = self.object(id)?.geometry.as_deref() {
+            match *geometry {
+                matrix_api::Geometry::Matrix(matrix) => {
+                    let bytes = size_of::<Matrix>();
+                    encoder.charge(bytes)?;
+                    self.charge_history_graph_scratch(bytes)?;
+                    self.work(bytes)?;
+                    StateNodeKind::DomMatrix(Box::new(matrix.stored()))
+                }
+                matrix_api::Geometry::Quad(points) => {
+                    let mut slots = [0; 4];
+                    for (slot, point) in slots.iter_mut().zip(points) { *slot = self.history_graph_slot(encoder, point, host)?; }
+                    StateNodeKind::DomQuad(slots)
+                }
+            }
         } else if self.object(id)?.error_data {
             self.history_error_kind(encoder, id, host)?
         } else if self.object(id)?.binary.is_some() {
@@ -1490,6 +1508,14 @@ impl Runtime {
                 }
                 StateNodeKind::DomException(data) => self.restore_dom_exception(&data.name, &data.message)?,
                 StateNodeKind::DomRect { coordinates, mutable, shape } => self.new_shape_value(**coordinates, *mutable, *shape)?,
+                StateNodeKind::DomMatrix(matrix) => self.new_matrix_value(**matrix)?,
+                StateNodeKind::DomQuad(slots) => {
+                    let mut points = [0; 4];
+                    for (point, slot) in points.iter_mut().zip(slots) {
+                        *point = *objects.get(*slot).ok_or_else(|| Fault::new("Missing History DOMQuad point."))?;
+                    }
+                    self.new_geometry_value(matrix_api::Geometry::Quad(points))?
+                }
                 StateNodeKind::ImageData { view, width, height } => {
                     let data = *objects.get(*view).ok_or_else(|| Fault::new("Missing History ImageData view."))?;
                     self.image_data_record(*width, *height, data)?

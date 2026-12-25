@@ -111,6 +111,9 @@ pub(crate) enum StateNodeKind {
     DataView { buffer: usize, offset: usize, length: usize },
     DomException(Box<StateDomException>),
     DomRect { coordinates: Box<[f64; 4]>, mutable: bool, shape: crate::javascript::Shape },
+    DomMatrix(Box<crate::javascript::Matrix>),
+    /// The slots of its points.
+    DomQuad([usize; 4]),
     // The native ImageData implementation stores RGBA8 sRGB only.
     ImageData { view: usize, width: u32, height: u32 },
     // Map stores alternating key/value slots. Set stores one slot per entry.
@@ -131,6 +134,7 @@ impl StateNodeKind {
                 .saturating_add(data.name.capacity())
                 .saturating_add(data.message.capacity()),
             Self::DomRect { .. } => size_of::<[f64; 4]>(),
+            Self::DomMatrix(_) => size_of::<crate::javascript::Matrix>(),
             Self::Collection { entries, .. } => entries.iter().fold(
                 entries.capacity().saturating_mul(size_of::<StateValue>()),
                 |bytes, value| bytes.saturating_add(value.payload_bytes()),

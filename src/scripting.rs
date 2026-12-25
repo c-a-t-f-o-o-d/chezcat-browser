@@ -6494,6 +6494,9 @@ impl Host for Bridge<'_> {
     fn animation_start(&mut self, object: u32) -> Result<Option<f64>, String> { Bridge::animation_start(self, object) }
     fn animation_duration(&self, object: u32) -> Option<f64> { Bridge::animation_duration(self, object) }
     fn svg_text(&mut self, object: u32) -> Result<Option<(std::sync::Arc<crate::image::PlacedText>, std::ops::Range<usize>)>, String> { self.placed_text(object) }
+    fn svg_place(&mut self, object: u32) -> Result<Option<crate::image::SvgPlace>, String> { self.drawn_place(object) }
+    fn svg_box(&mut self, object: u32, parts: crate::image::SvgBoxParts) -> Result<Option<[f64; 4]>, String> { self.drawn_box(object, parts) }
+    fn svg_outline(&mut self, object: u32, stroke: bool) -> Result<Option<std::sync::Arc<crate::image::SvgOutline>>, String> { self.drawn_outline(object, stroke) }
     fn described_operation(&self, method: &str) -> bool { script_interface_tables::operation(method).is_some() }
     fn native_method_owner(&self, object:u32, method:&str) -> Option<u32> {
         if script_interface_tables::operation(method).is_some() { return self.event_target_interface(object).then_some(object); }

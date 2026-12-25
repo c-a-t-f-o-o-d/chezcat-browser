@@ -432,6 +432,7 @@ impl Object {
             file_reader: None,
             form_data: None,
             rect: None,
+            geometry: None,
             dom_exception: None,
             primitive: None,
             promise: None,
