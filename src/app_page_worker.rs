@@ -3,7 +3,7 @@
 use super::page_document::PageDocument;
 use super::page_input::{InputResult, InputState, Request as InputRequest};
 use super::page_resource_events::ResourceResult;
-use super::page_startup::PageStartup;
+use super::page_startup::{DocumentStart, PageStartup};
 use super::page_worker_history::{Navigation, PendingNavigation, WorkerHistory};
 use crate::session_history::{HistoryPresentation, Shared, Stack, Traversal, TraversalTarget, TraversalView};
 use super::session::TabId;
@@ -41,7 +41,7 @@ pub(crate) struct Ticket {
 pub(crate) enum Command<C> {
     Install {
         document_epoch: u64,
-        document: Box<Document>,
+        document: DocumentStart,
         sources: Vec<Script>,
         policy: PolicySet,
         context: C,
@@ -76,7 +76,7 @@ pub(crate) enum Command<C> {
     },
     StartAdmitted {
         page_key: PageKey,
-        document: Box<Document>,
+        document: DocumentStart,
         sources: Vec<Script>,
         policy: PolicySet,
         context: C,
@@ -176,7 +176,7 @@ pub(crate) struct NavigationInstall<C> {
     request: crate::http::Request,
     redirected: bool,
     prior_scroll: i32,
-    document: Box<Document>,
+    document: DocumentStart,
     sources: Vec<Script>,
     policy: PolicySet,
     context: C,
@@ -184,7 +184,7 @@ pub(crate) struct NavigationInstall<C> {
 
 impl Command<PageStartup<'static>> {
     pub(crate) fn install_navigation(
-        pending: PendingNavigation, context: PageStartup<'static>, document: Box<Document>,
+        pending: PendingNavigation, context: PageStartup<'static>, document: DocumentStart,
         sources: Vec<Script>, policy: PolicySet, request: crate::http::Request,
         redirected: bool, prior_scroll: i32,
     ) -> Self {
@@ -1158,7 +1158,7 @@ fn run<C>(
             return Ok(Completion::NavigationRejected("Replacing this document requires its pending navigation.".into()));
         }
         *live = None;
-        let mut next = PageDocument::new(*document);
+        let mut next = PageDocument::new(*document.open()?);
         let scripting = if next.document.scripting_enabled { next.start_scripting() } else { None };
         let outcome = if let Some(mut page) = scripting {
             page.set_execution_interrupt(signal.clone());

@@ -1,7 +1,7 @@
 use super::{App, Command, Refusal, Ticket};
 use crate::app::page_worker_history::{Navigation, PendingNavigation};
 use crate::app::NavigationKind;
-use crate::loader::{Loaded, Poll};
+use crate::loader::{Loaded, Poll, WaitingDocument};
 use crate::session_history::{ScrollRestoration, TraversalView};
 
 #[derive(Clone, Copy)]
@@ -13,7 +13,7 @@ pub(super) struct Replacement {
     action: Navigation,
     stage: Stage,
     kind: NavigationKind,
-    loaded: Box<Loaded>,
+    loaded: Box<Loaded<WaitingDocument>>,
     images_pending: bool,
     prior_scroll: i32,
     // Once admitted to the worker a history commit can already have happened.
@@ -74,7 +74,7 @@ impl App {
         }
     }
 
-    pub(crate) fn stage_native_navigation(&mut self, kind: NavigationKind, loaded: Loaded, images_pending: bool) -> bool {
+    pub(crate) fn stage_native_navigation(&mut self, kind: NavigationKind, loaded: Loaded<WaitingDocument>, images_pending: bool) -> bool {
         let Some(action) = self.native_history_navigation(kind) else {
             self.error("The history selection no longer belongs to this navigation.".into());
             return false;
@@ -305,6 +305,64 @@ mod tests {
             assert_eq!(app.script_epoch,start+2);
             assert_eq!(app.location.display(),"https://example.test/latest");
             assert!(app.history_controls().select(-1).is_some());
+        }).unwrap();
+    }
+
+    fn waiting(name: &str) -> (Loaded<WaitingDocument>, crate::loader::DocumentNumber) {
+        let page: Loaded<WaitingDocument> = loaded(name).into();
+        let number = page.document.number();
+        (page, number)
+    }
+
+    #[test]
+    fn the_window_gets_the_facts_of_a_page_and_never_its_tree() {
+        let mut session = Session::adopt(Box::new(App::new()), Limits::default()).map_err(|(_, error)| error).unwrap();
+        let window = session.window_ids().next().unwrap();
+        session.with_active(window, |app| {
+            let empty = crate::html::parse("").nodes.len();
+            for name in ["first", "second"] {
+                let markup = format!("<!doctype html><title>{name}</title><div id=here>{}</div>", "<p>text</p>".repeat(500));
+                let mut page = loaded(name);
+                page.document = crate::html::parse_loaded_document_with_scripting(&markup, true, &|| Ok(())).unwrap();
+                let page: Loaded<WaitingDocument> = page.into();
+                let number = page.document.number();
+                assert!(app.finish_navigation(NavigationKind::New, page, false));
+                drive(app, |app| app.location.display().ends_with(name));
+                assert_eq!((app.document.title.as_str(), app.document.nodes.len()), (name, empty));
+                drive(app, |app| app.native_page_frame().is_some_and(|frame| frame.title == name));
+                assert!(!number.is_waiting(), "the page thread took {name}");
+                assert_eq!(app.document.nodes.len(), empty);
+                assert!(app.test_page_read(|document, _, _| (0..document.nodes.len()).any(|node| document.attr(node, "id") == Some("here"))));
+            }
+        }).unwrap();
+    }
+
+    #[test]
+    fn a_page_that_does_not_start_leaves_no_document_behind() {
+        let mut session = Session::adopt(Box::new(App::new()), Limits::default()).map_err(|(_, error)| error).unwrap();
+        let window = session.window_ids().next().unwrap();
+        session.with_active(window, |app| {
+            assert!(app.finish_navigation(NavigationKind::New, loaded("source"), false));
+            app.test_wait_for_native_page();
+            // A later navigation replaces one that has not been admitted.
+            let (page, replaced) = waiting("replaced");
+            assert!(app.finish_navigation(NavigationKind::New, page, false));
+            assert!(replaced.is_waiting());
+            let (page, stopped) = waiting("stopped");
+            assert!(app.finish_navigation(NavigationKind::New, page, false));
+            assert!(!replaced.is_waiting() && stopped.is_waiting());
+            app.retire_staged_navigation();
+            assert!(!stopped.is_waiting());
+            // The page thread finds no document under its number.
+            let (page, lost) = waiting("lost");
+            assert!(app.finish_navigation(NavigationKind::New, page, false));
+            drop(lost.take().unwrap());
+            drive(app, |app| app.failed);
+            assert!(app.status.contains("The loaded document is no longer available."), "{}", app.status);
+            // The tab is usable once its history is back.
+            drive(app, |app| !app.waiting_for_native_history());
+            assert!(app.finish_navigation(NavigationKind::New, loaded("after"), false));
+            drive(app, |app| app.native_page_frame().is_some_and(|frame| frame.title == "after"));
         }).unwrap();
     }
 
@@ -696,7 +754,7 @@ mod tests {
             let request = app.pending.as_ref().unwrap().id;
             assert!(app.apply_loader_poll(Poll {
                 download: None, progress: None, images: None, completed: None,
-                document: Some((request, loaded("replacement"))),
+                document: Some((request, loaded("replacement").into())),
             }));
             assert!(app.advance_native_navigation());
             app.try_native_page_command(Command::Present(page_key))
@@ -785,7 +843,7 @@ mod tests {
             assert!(!wrong.document_redirected);
             assert!(app.apply_loader_poll(Poll {
                 download: None, progress: None, images: None, completed: None,
-                document: Some((request, wrong)),
+                document: Some((request, wrong.into())),
             }));
             drive(app, |a| a.native_page.navigation.as_ref()
                 .is_some_and(|n| matches!(n.stage, Stage::Admitting(_))));
@@ -1106,7 +1164,7 @@ mod tests {
             next.events.push("uninstalled resource".into());
             let destination = next.location.clone();
             assert!(app.apply_loader_poll(crate::loader::Poll {
-                download: None, progress: None, images: None, completed: None, document: Some((id, next)),
+                download: None, progress: None, images: None, completed: None, document: Some((id, next.into())),
             }));
             drive(app, |a| a.native_page.navigation.as_ref().is_some_and(|n| matches!(n.stage, Stage::Admitting(_))));
             // Admission is now irrevocable. Force the next UI revision to fail
@@ -1160,7 +1218,7 @@ mod tests {
             running.recv_timeout(Duration::from_secs(10)).unwrap();
 
             assert!(app.apply_loader_poll(crate::loader::Poll {
-                document: Some((id, loaded("abandoned"))), download: None, progress: None,
+                document: Some((id, loaded("abandoned").into())), download: None, progress: None,
                 images: None, completed: None,
             }));
             assert!(app.native_navigation_pending());

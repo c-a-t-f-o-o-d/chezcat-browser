@@ -370,3 +370,34 @@ fn homepage_search_native_delivery_uses_current_provider_and_rejects_stale_origi
         assert_eq!(site.requests().len(), 1);
     }).unwrap();
 }
+
+#[test]
+fn the_page_thread_fills_the_start_page_with_the_theme_of_the_window() {
+    let mut session = session::Session::adopt(Box::new(App::new()), session::Limits::default())
+        .map_err(|(_, error)| error).unwrap();
+    let window = session.window_ids().next().unwrap();
+    session.with_active(window, |app| {
+        let style = |app: &mut App| app.test_page_read(|document, _, _| {
+            let [text] = document.nodes[node(document, "chezcat-home-theme")].children.as_slice() else { panic!("one style text") };
+            let crate::html::NodeKind::Text(value) = &document.nodes[*text].kind else { panic!("style text") };
+            value.to_string()
+        });
+        for theme in [79, 12] {
+            let mut data = app.profile.data().clone();
+            data.settings.theme_id = theme;
+            app.profile.save(data).unwrap();
+            native_home(app);
+            let background = crate::themes::get(theme).palette.background;
+            assert!(style(app).contains(&format!("html {{ background:#{background:06x}")), "{theme}");
+        }
+        // The same markup from another address is an ordinary page.
+        let mut copy = crate::loader::local_with_scripts(&Location::home(), true).unwrap();
+        copy.location = crate::navigation::address("https://example.test/start.html", &Location::home()).unwrap();
+        let before = match &copy.document.nodes[copy.document.nodes[node(&copy.document, "chezcat-home-theme")].children[0]].kind {
+            crate::html::NodeKind::Text(value) => value.to_string(), _ => panic!("style text"),
+        };
+        assert!(app.finish_navigation(NavigationKind::New, copy, false));
+        settle(app);
+        assert_eq!(style(app), before);
+    }).unwrap();
+}

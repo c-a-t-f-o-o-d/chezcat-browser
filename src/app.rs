@@ -5,7 +5,7 @@ use crate::image::Bitmap;
 use crate::layout::{self, Layout, PaintItem};
 #[path = "app_viewport_reflow.rs"]
 mod viewport_reflow;
-use crate::loader::{self, Loaded};
+use crate::loader::{self, Loaded, WaitingDocument};
 use crate::navigation::{self, IndicatedPart, Location};
 use crate::paint::{Canvas, GLYPH_ADVANCE, GLYPH_HEIGHT};
 use crate::ui;
@@ -680,7 +680,7 @@ impl App {
             return;
         }
         if let Ok(location) = navigation::explicit(&path) {
-            if let Ok(loaded) = loader::local_with_options(&location, self.load_options()) {
+            if let Ok(loaded) = loader::open_local(&location, self.load_options()) {
                 let initial = match self.reserve_initial_native_page() {
                     Ok(initial) => initial,
                     Err(error) => { self.error(error); return; }
@@ -1060,7 +1060,7 @@ impl App {
             if !matches!(kind, NavigationKind::Reload { .. }) {
                 self.cancel_pending();
             }
-            match loader::local_with_options(&location, self.load_options()) {
+            match loader::open_local(&location, self.load_options()) {
                 Ok(loaded) => { self.finish_navigation(kind, loaded, false); }
                 Err(error) if matches!(kind, NavigationKind::Reload { .. } | NavigationKind::History(..)) => self.error(error),
                 Err(error) => self.navigation_error(&location.display(), error),
@@ -1187,7 +1187,7 @@ impl App {
             .unwrap()
             .submit_viewport_request(id, location, mode, options, request, Some(loader::ViewportRequest {
                 width: self.width - 12, height: self.viewport_height(), zoom: self.zoom,
-                base_fonts: self.base_fonts.clone(),
+                base_fonts: self.base_fonts.clone(), inline: !self.native_page.enabled(),
             }));
         if let Some((_, trace)) = self.worker.as_ref().and_then(loader::Worker::network_trace) {
             self.network = trace;
@@ -1660,17 +1660,17 @@ impl App {
     fn finish_navigation(
         &mut self,
         kind: NavigationKind,
-        loaded: Loaded,
+        loaded: impl Into<Loaded<WaitingDocument>>,
         images_pending: bool,
     ) -> bool {
         let initial = match self.reserve_initial_native_page() {
             Ok(initial) => initial,
             Err(error) => { self.error(error); return false; }
         };
-        self.finish_reserved_navigation(kind, loaded, images_pending, initial)
+        self.finish_reserved_navigation(kind, loaded.into(), images_pending, initial)
     }
 
-    fn finish_reserved_navigation(&mut self, mut kind: NavigationKind, mut loaded: Loaded, images_pending: bool,
+    fn finish_reserved_navigation(&mut self, mut kind: NavigationKind, mut loaded: Loaded<WaitingDocument>, images_pending: bool,
         initial: Option<native_page::InitialPageWorker>) -> bool {
         if let Some(timing) = loaded.document_timing.as_mut() {
             use crate::network_trace::NavigationType;
@@ -2151,11 +2151,11 @@ impl App {
         }
     }
     // Later worker-owned history admission already reserved the document owner.
-    fn commit(&mut self, location: Location, loaded: Loaded, images_pending: bool) -> bool {
+    fn commit(&mut self, location: Location, loaded: Loaded<WaitingDocument>, images_pending: bool) -> bool {
         self.commit_with_worker(location, loaded, images_pending, None)
     }
 
-    fn commit_with_worker(&mut self, location: Location, loaded: Loaded, images_pending: bool,
+    fn commit_with_worker(&mut self, location: Location, loaded: Loaded<WaitingDocument>, images_pending: bool,
         reserved: Option<native_page::InitialPageWorker>) -> bool {
         if loaded.document_address_space.is_none() { self.local_network_access.retire_document(); }
         self.invalidate_platform_requests();
@@ -2183,25 +2183,37 @@ impl App {
         self.stylesheet_cache = loaded.stylesheet_cache.map(|prepared| prepared.into_cache());
         // The viewport may have changed since loading began. Startup scripts
         // can synchronously request styles before the first reflow.
-        let mut document = loaded.document;
+        let mut waiting = loaded.document;
+        let video = waiting.video.take();
         let trusted_home = home_search::source_authorized(&loaded.raw, &location, &self.home_location);
-        if trusted_home {
-            home_search::populate_build_version(&mut document);
-            let settings = &self.profile.data().settings;
-            theme_home::populate(&mut document, &loaded.raw, &location, &self.home_location,
-                crate::themes::get(settings.theme_id), settings.theme_decorations);
-            self.stylesheet_cache = None;
-        }
-        document.media_environment = Some(self.css_media_environment());
-        document.scripting_enabled = self.scripts_enabled && self.scripting_blocked.is_none();
+        if trusted_home { self.stylesheet_cache = None; }
+        let settings = &self.profile.data().settings;
+        let start = page_startup::DocumentStart {
+            number: waiting.number(),
+            scripting: self.scripts_enabled && self.scripting_blocked.is_none(),
+            environment: Some(self.css_media_environment()),
+            home: trusted_home.then(|| theme_home::HomeLook::new(settings.theme_id, settings.theme_decorations, &location)),
+        };
         let native_owner = self.native_page.enabled();
         let (installed, mut initial) = if native_owner {
-            (page_document::PageDocument::with_forms(document, Forms::default()), None)
-        } else { match loaded.initial_viewport.filter(|_| !trusted_home)
-            .and_then(|ready| ready.into_parts(document.scripting_enabled)) {
-            Some((forms, viewport)) => (page_document::PageDocument::with_forms(document, forms), Some(viewport)),
-            None => (page_document::PageDocument::new(document), None),
-        }};
+            // Until the first frame the window has the title and the type of
+            // the document. No page command runs on this record.
+            let mut display = crate::html::parse("");
+            display.title.clone_from(&waiting.title);
+            display.content_type.clone_from(&waiting.content_type);
+            display.media_environment = start.environment;
+            display.scripting_enabled = start.scripting;
+            (page_document::PageDocument::with_forms(display, Forms::default()), None)
+        } else {
+            let document = match start.open() {
+                Ok(document) => *document,
+                Err(error) => { self.error(error); return false; }
+            };
+            match loaded.initial_viewport.filter(|_| !trusted_home).and_then(|ready| ready.into_parts(start.scripting)) {
+                Some((forms, viewport)) => (page_document::PageDocument::with_forms(document, forms), Some(viewport)),
+                None => (page_document::PageDocument::new(document), None),
+            }
+        };
         self.page_document_turn().install(installed);
         self.raw = loaded.raw;
         self.styles = loaded.styles;
@@ -2237,7 +2249,7 @@ impl App {
             .unwrap_or((0, 0));
         self.context_clear_seen = origin_generation;
         self.context_clear_observed = sequence;
-        self.prepare_embedded_video();
+        self.prepare_embedded_video(video);
         if !native_owner { self.remember_visit(); }
         self.close_bookmark_popup();
         self.view = View::Page;
@@ -2257,7 +2269,7 @@ impl App {
         self.failed = false;
         if native_owner {
             let context = self.page_startup(loaded.document_timing, loaded.image_sources, images_pending).into_owned();
-            if let Err(error) = self.install_native_page(context, scripts, loaded.csp, images_pending, reserved) {
+            if let Err(error) = self.install_native_page(waiting, start, context, scripts, loaded.csp, images_pending, reserved) {
                 // Keep even an unexpected startup-channel failure from exposing
                 // the incoming document to standalone synchronous reflow.
                 self.fail_native_install(error);

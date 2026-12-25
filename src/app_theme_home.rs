@@ -86,16 +86,30 @@ pub(super) fn populate(
     theme: &Theme,
     decorations: bool,
 ) -> bool {
-    if !home_search::source_authorized(raw, location, home) { return false; }
-    let Some(style) = text_target(document, STYLE, "style") else { return false; };
-    let label = text_target(document, LABEL, "span");
-    // A packaged home establishes a local root for its bundled SVG assets.
-    // The embedded about:home fallback has no file authority; retain its palette
-    // without issuing a relative image request that cannot resolve.
-    let artwork = decorations && location.path.is_some();
-    let mut changed = set_text(document, style, &stylesheet(theme, artwork));
-    if let Some(label) = label { changed |= set_text(document, label, theme.name); }
-    changed
+    home_search::source_authorized(raw, location, home) && HomeLook::new(theme.id, decorations, location).fill(document)
+}
+
+/// The theme of the start page. The window decides whether a page is the start
+/// page, and the page side fills it.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct HomeLook { theme: u16, artwork: bool }
+
+impl HomeLook {
+    pub(super) fn new(theme: u16, decorations: bool, location: &Location) -> Self {
+        // A packaged home establishes a local root for its bundled SVG assets.
+        // The embedded about:home fallback has no file authority; retain its palette
+        // without issuing a relative image request that cannot resolve.
+        Self { theme, artwork: decorations && location.path.is_some() }
+    }
+
+    pub(super) fn fill(self, document: &mut Document) -> bool {
+        let theme = crate::themes::get(self.theme);
+        let Some(style) = text_target(document, STYLE, "style") else { return false; };
+        let label = text_target(document, LABEL, "span");
+        let mut changed = set_text(document, style, &stylesheet(theme, self.artwork));
+        if let Some(label) = label { changed |= set_text(document, label, theme.name); }
+        changed
+    }
 }
 
 impl App {
