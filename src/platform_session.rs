@@ -11,6 +11,8 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 mod routes;
 pub(super) use routes::{Binding, InputOwner, Owner};
 use routes::{InputRoutes, Registry};
+#[path = "platform_session_wake.rs"]
+mod wake;
 const CLASS: &str = "ChezCatWindow";
 const TIMER: usize = 0x4f45;
 const START_INITIAL_TAB: u32 = 0x8000 + 0x48;
@@ -244,6 +246,7 @@ pub(super) unsafe fn destroyed(hwnd: Handle) {
     }
     let key = GetWindowLongPtrW(hwnd, -21) as usize;
     registry(|r| r.remove(key));
+    wake::leave(hwnd);
     POINTER_CAPTURE.with(|slot| {
         if slot.get().is_some_and(|lease| lease.route.key == key && lease.route.hwnd == hwnd as usize) { slot.set(None); }
     });
@@ -502,7 +505,7 @@ pub(super) unsafe fn refresh_window(window: WindowId) {
             .ok_or("This window has no active tab.")?;
         let title = b.ui.title(&b.session, window)?;
         let colors = b.session.observe_tab(tab, |app| app.title_bar_colors())?;
-        let (beforeunload, resubmission, local_network) = b.session.with_tab(tab, |app| {
+        let (beforeunload, resubmission, local_network) = b.session.with_shown_tab(tab, |app| {
             let beforeunload = app.take_beforeunload_prompt();
             let resubmission = if beforeunload.is_none() { app.take_resubmission_prompt() } else { None };
             let local_network = if beforeunload.is_none() && resubmission.is_none() {
@@ -714,6 +717,7 @@ unsafe fn arm_scheduler() {
         .filter(|r| matches!(r.owner, Owner::Main(_)) && !r.closing && r.hwnd != 0)
         .collect::<Vec<_>>();
     let chosen = hosts.first().map(|r| r.key);
+    wake::aim(hosts.first().copied());
     for route in hosts {
         let desired = if Some(route.key) == chosen { due } else { None };
         if route.timer == desired
@@ -769,7 +773,7 @@ unsafe fn poll(route: Binding) {
             for window in windows {
                 if let Some(route)=main_route(window){
                     if let Some(origin)=owner_for(route){
-                        if let Ok(Some(request))=with_tab(origin,|app|app.take_worker_clipboard_request()){
+                        if let Ok(Some(request))=edit(|b|b.session.with_shown_tab(origin.tab,|app|app.take_worker_clipboard_request())){
                             perform_request(route,origin,request);
                         }
                     }
@@ -838,7 +842,10 @@ pub(super) unsafe fn create_main(window: WindowId, show: bool) -> Result<Handle,
         if width <= 0 || height <= 0 {
             return Err("The new browser window has no client area.".into());
         }
-        edit(|b| b.ui.resize(&mut b.session, window, width, height))?;
+        edit(|b| {
+            b.session.set_bell(wake::bell());
+            b.ui.resize(&mut b.session, window, width, height)
+        })?;
         SendMessageW(hwnd, 0x0080, 1, large as isize);
         if !attached(route) {
             return Err("The new browser window closed while opening.".into());
@@ -1496,6 +1503,10 @@ unsafe extern "system" fn procedure(
         }
         0x0113 if wparam == TIMER => {
             poll(route);
+            0
+        }
+        wake::RESULT => {
+            wake::results(route);
             0
         }
         0x0113 if wparam == password_clipboard::EXPIRY_TIMER => {

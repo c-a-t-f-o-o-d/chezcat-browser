@@ -15,7 +15,7 @@ use crate::navigation::IndicatedPart;
 use crate::scripting::session_broadcast::{DocumentId as BroadcastDocument, Router as BroadcastRouter};
 use crate::scripting::{KeyboardInput, Outcome, Page};
 use std::io;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
 use std::sync::{Arc, Mutex, TryLockError};
 use std::thread;
@@ -262,6 +262,12 @@ pub(crate) enum Completion {
     Retired,
 }
 
+#[cfg(test)]
+std::thread_local! {
+    /// How long each result waited for the thread of its window, while a test measures it.
+    pub(crate) static TEST_WAITS: std::cell::RefCell<Option<Vec<std::time::Duration>>> = const { std::cell::RefCell::new(None) };
+}
+
 pub(crate) struct Event {
     pub(crate) ticket: Ticket,
     pub(crate) completion: Completion,
@@ -269,6 +275,8 @@ pub(crate) struct Event {
     // The outer option distinguishes no scheduling observation from an empty queue.
     pub(crate) timer_update: Option<Option<Instant>>,
     pub(crate) startup_task_pending: bool,
+    #[cfg(test)]
+    sent: std::time::Instant,
 }
 
 pub(crate) struct Presentation<P> {
@@ -494,6 +502,8 @@ impl PageWorkers {
         let permit = Permit { pool: self.0.clone(), tab, wake: wake.clone() };
         let (commands, incoming) = mpsc::sync_channel::<Envelope<C>>(queue_capacity);
         let (completed, events) = mpsc::sync_channel(queue_capacity);
+        let waiting = Arc::new(AtomicUsize::new(0));
+        let sent = waiting.clone();
         let (close, close_requested) = mpsc::sync_channel::<CloseDocument>(1);
         let published = Arc::new(Mutex::new(None));
         let outgoing = published.clone();
@@ -705,7 +715,9 @@ impl PageWorkers {
                     .filter(|(epoch, _)| *epoch == ticket.origin.document)
                     .and_then(|(_, doc)| doc.scripting.as_ref())
                     .is_some_and(Page::native_startup_task_pending);
-                if completed.send(Event { ticket, completion, presentation_error, timer_update, startup_task_pending }).is_err() { break }
+                sent.fetch_add(1, Ordering::Release);
+                if completed.send(Event { ticket, completion, presentation_error, timer_update, startup_task_pending,
+                    #[cfg(test)] sent: std::time::Instant::now() }).is_err() { break }
                 wake();
             }
             if let Some(request) = closing.or_else(|| close_requested.try_recv().ok()) {
@@ -726,7 +738,7 @@ impl PageWorkers {
             recent: [(0, ""); 12],
             executing, interrupted, obsolete_paints, stopped_paint: None,
             tab, pool: self.0.clone(), commands, events, close, published, capacity: queue_capacity,
-            outstanding: 0, deferred_resume: None, pending_install: None, prior_document: None, starting_admitted: None, sequence: 0, active: None,
+            outstanding: 0, waiting, deferred_resume: None, pending_install: None, prior_document: None, starting_admitted: None, sequence: 0, active: None,
             initial_generation: None,
         })
     }
@@ -759,6 +771,8 @@ pub(crate) struct PageWorker<C, P> {
     published: Arc<Mutex<Option<Presentation<P>>>>,
     capacity: usize,
     outstanding: usize,
+    /// How many results its window has not taken yet.
+    waiting: Arc<AtomicUsize>,
     // One validated resume may own the next generation while all transport
     // credits still belong to cancelled work. Payloads remain in the input FIFO.
     deferred_resume: Option<Envelope<C>>,
@@ -823,6 +837,7 @@ impl<C, P> PageWorker<C, P> {
     pub(crate) fn busy(&self) -> bool { self.busy_besides(0) }
     /// Whether it has more to do than a number of commands that nothing waits for.
     pub(super) fn busy_besides(&self, idle: usize) -> bool { self.outstanding > idle || self.deferred_resume.is_some() }
+    pub(super) fn result_waits(&self) -> bool { self.waiting.load(Ordering::Acquire) != 0 }
     pub(super) fn outstanding(&self) -> usize { self.outstanding }
     pub(crate) fn active_origin(&self) -> Option<Origin> {
         self.active.as_ref().map(|(origin, _)| *origin)
@@ -984,6 +999,9 @@ impl<C, P> PageWorker<C, P> {
                 Err(error) => return Err(error),
             };
             self.outstanding -= 1;
+            self.waiting.fetch_sub(1, Ordering::AcqRel);
+            #[cfg(test)]
+            TEST_WAITS.with_borrow_mut(|waits| if let Some(waits) = waits { waits.push(event.sent.elapsed()) });
             #[cfg(test)]
             self.trace_operation(event.ticket, event.completion.trace_label());
             if self.pending_install == Some(event.ticket) {

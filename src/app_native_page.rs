@@ -611,6 +611,9 @@ impl App {
         changed
     }
 
+    /// The page has a result that this tab has not taken yet.
+    pub(super) fn page_result_waits(&self) -> bool { self.native_page.worker.as_ref().is_some_and(|worker| worker.result_waits()) }
+
     pub(super) fn poll_native_page(&mut self) -> bool {
         if self.native_page.worker.is_none() {
             if let (Some((tab,_)), Some(returned)) = (self.native_page.owner.clone(), self.native_page.history_return.take()) {

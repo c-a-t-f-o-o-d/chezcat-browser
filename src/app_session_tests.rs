@@ -612,3 +612,30 @@ fn clear_site_data_execution_contexts_retires_same_origin_tabs() {
         assert_eq!(app.next_request, foreign_request);
     }).unwrap();
 }
+
+#[test]
+fn waiting_events_ring_the_bell_once_until_they_are_taken() {
+    use std::sync::atomic::AtomicBool;
+    let mailbox=Mailbox::new(2).unwrap();
+    let (window,tab)=(WindowId{generation:1,serial:1},|serial|TabId{generation:1,serial});
+    let rings=Arc::new(AtomicU64::new(0));let heard=Arc::new(AtomicBool::new(true));
+    // Events from before the bell wait for the next turn of the window.
+    mailbox.send(Event::Tab(window,tab(1)));assert!(mailbox.pending());
+    let (count,answer)=(rings.clone(),heard.clone());
+    mailbox.set_bell(Arc::new(move||{count.fetch_add(1,Ordering::Relaxed);answer.load(Ordering::Relaxed)}));
+    let rung=||rings.swap(0,Ordering::Relaxed);
+    // An event that waits already rings too, because nobody has heard of it.
+    mailbox.send(Event::Tab(window,tab(1)));assert_eq!(rung(),1);
+    mailbox.send(Event::Tab(window,tab(2)));mailbox.send(Event::Tab(window,tab(3)));mailbox.wake(Event::Downloads)();assert_eq!(rung(),0);
+    let (events,overflow)=mailbox.drain().unwrap();assert_eq!((events.len(),overflow),(2,true));
+    mailbox.send(Event::Downloads);assert_eq!(rung(),1);
+    // A bell that nobody hears rings again with the next event.
+    mailbox.drain().unwrap();heard.store(false,Ordering::Relaxed);
+    mailbox.send(Event::Tab(window,tab(1)));mailbox.send(Event::Tab(window,tab(1)));assert_eq!(rung(),2);
+    heard.store(true,Ordering::Relaxed);
+    mailbox.send(Event::Tab(window,tab(2)));mailbox.send(Event::Downloads);assert_eq!(rung(),1);
+    // A mark is silent, and the event after it is not.
+    mailbox.drain().unwrap();mailbox.mark(Event::Tab(window,tab(1)));assert_eq!((rung(),mailbox.pending()),(0,true));
+    mailbox.send(Event::Tab(window,tab(1)));assert_eq!((rung(),mailbox.drain().unwrap().0.len()),(1,1));
+    mailbox.close();mailbox.mark(Event::Downloads);mailbox.send(Event::Tab(window,tab(4)));assert_eq!((rung(),mailbox.pending()),(0,false));
+}
