@@ -291,3 +291,13 @@ fn mathml_operator_dictionary_matches_its_table() {
     assert!(lookup("∑", Form::Infix, false).large && !lookup("∑", Form::Infix, true).large);
     assert!(stretches_inline('→') && stretches_inline('⏞') && !stretches_inline('(') && !stretches_inline('↑'));
 }
+
+#[test]
+fn mathml_italic_letters_follow_the_table_of_the_standard() {
+    let from = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyzıȷΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡϴΣΤΥΦΧΨΩ∇αβγδεζηθικλμνξοπρςστυφχψω∂ϵϑϰϕϱϖ";
+    let to = "𝐴𝐵𝐶𝐷𝐸𝐹𝐺𝐻𝐼𝐽𝐾𝐿𝑀𝑁𝑂𝑃𝑄𝑅𝑆𝑇𝑈𝑉𝑊𝑋𝑌𝑍𝑎𝑏𝑐𝑑𝑒𝑓𝑔ℎ𝑖𝑗𝑘𝑙𝑚𝑛𝑜𝑝𝑞𝑟𝑠𝑡𝑢𝑣𝑤𝑥𝑦𝑧𝚤𝚥𝛢𝛣𝛤𝛥𝛦𝛧𝛨𝛩𝛪𝛫𝛬𝛭𝛮𝛯𝛰𝛱𝛲𝛳𝛴𝛵𝛶𝛷𝛸𝛹𝛺𝛻𝛼𝛽𝛾𝛿𝜀𝜁𝜂𝜃𝜄𝜅𝜆𝜇𝜈𝜉𝜊𝜋𝜌𝜍𝜎𝜏𝜐𝜑𝜒𝜓𝜔𝜕𝜖𝜗𝜘𝜙𝜚𝜛";
+    assert_eq!((from.chars().count(), to.chars().count()), (112, 112));
+    for (letter, italic) in from.chars().zip(to.chars()) { assert_eq!(italic_letter(letter), Some(italic), "{letter}"); }
+    let mapped = (0..=0x10ffffu32).filter_map(char::from_u32).filter(|letter| italic_letter(*letter).is_some()).count();
+    assert_eq!(mapped, 112, "no other character changes");
+}

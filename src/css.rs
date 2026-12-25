@@ -1647,8 +1647,8 @@ fn compute_cascade(
                 }
             }
         }
-        if math_tag.is_some() && applicable.iter().any(|(_, declaration)| mathml::property(&declaration.name)) {
-            let mut resolve = |budget: &mut custom_properties::Budget| mathml::cascade(&mut style, &parent,
+        if applicable.iter().any(|(_, declaration)| mathml::property(&declaration.name)) {
+            let mut resolve = |budget: &mut custom_properties::Budget| mathml::cascade(&mut style, &parent, math_tag.is_some(),
                 applicable.iter().map(|(_, declaration)| *declaration), &variables[index], budget);
             if let Some(meter) = meter.as_deref_mut() {
                 meter.work(applicable.len())?;
