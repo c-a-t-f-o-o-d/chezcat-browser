@@ -366,7 +366,7 @@ pub fn canonical_origin(site: &str) -> Result<String, String> {
     if !url.secure && !loopback {
         return Err("Save passwords for HTTPS sites, or HTTP on localhost only.".into());
     }
-    Ok(format!("{}://{}", if url.secure { "https" } else { "http" }, url.host_header()))
+    Ok(url.origin().to_string())
 }
 
 #[cfg(windows)]

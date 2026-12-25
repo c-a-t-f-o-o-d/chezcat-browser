@@ -574,7 +574,7 @@ pub(super) unsafe fn refresh_window(window: WindowId) {
             crate::http::AddressSpace::Local => "your local network",
             crate::http::AddressSpace::Public => return,
         };
-        let source = format!("{}://{}", if prompt.origin.secure { "https" } else { "http" }, prompt.origin.host_header());
+        let source = &prompt.origin;
         let text = wide(&format!("Allow {source} to connect to {space}?\n\nOnly allow this if you trust the website and expect it to use a local device. You can revoke this tab's local-network permissions in Privacy settings."));
         let caption = wide("Local network permission - ChezCat");
         let allow = MessageBoxW(route.hwnd as Handle, text.as_ptr(), caption.as_ptr(), 0x24) == 6;

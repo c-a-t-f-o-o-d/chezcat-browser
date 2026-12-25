@@ -93,15 +93,15 @@ pub struct LoadOptions {
     pub media_environment: Option<css::MediaEnvironment>,
     pub density_milli: u32,
     /// Previous top-level document, for conservative SameSite cookie checks.
-    pub cookie_origin: Option<crate::url::HttpUrl>,
+    pub cookie_origin: Option<crate::url::Origin>,
     pub cookie_same_site: Option<bool>,
     /// Browser-owned Fetch Metadata provenance, independent of cookie eligibility.
     pub(crate) navigation_initiator: http::NavigationInitiator,
     /// Committed source of an automatic document navigation, independent of its destination.
-    pub script_origin: Option<crate::url::HttpUrl>,
+    pub script_origin: Option<crate::url::Origin>,
     /// Verified source for a page-initiated document request. Direct address-bar
     /// navigation has no source document and remains browser initiated.
-    pub(crate) local_network_source: Option<(crate::url::HttpUrl, http::AddressSpace)>,
+    pub(crate) local_network_source: Option<(crate::url::Origin, http::AddressSpace)>,
     /// The initiating document's CSP for a form submission.
     pub form_policy: Option<Arc<csp::PolicySet>>,
 }
@@ -112,18 +112,18 @@ impl LoadOptions {
     /// the initial request and every redirect to that one destination.
     fn script_document_pin(
         &self, initial: &Location, request: &http::Request,
-    ) -> Result<(Option<crate::url::HttpUrl>, bool), String> {
+    ) -> Result<(Option<crate::url::Origin>, bool), String> {
         let Some(source) = &self.script_origin else { return Ok((None, false)) };
         let target = initial.url.as_ref().ok_or("Script navigation requires a web destination.")?;
-        if source.same_origin(target) {
+        if source.owns(target) {
             return Ok((Some(source.clone()), false));
         }
         if matches!(request, http::Request::Get)
             && self.form_policy.is_none()
             && self.cookie_origin.as_ref() == Some(source)
-            && navigation::secure_location_target(source, target)
+            && navigation::secure_location_target(source.is_secure(), target)
         {
-            return Ok((Some(target.clone()), true));
+            return Ok((Some(target.origin()), true));
         }
         Err("Cross-origin script navigation requires an eligible HTTPS Location GET.".into())
     }
@@ -2988,7 +2988,7 @@ throw new Error('hidden detail');
         let options = |script: bool, rules: &[&str]| LoadOptions {
             javascript: false,
             images: false,
-            script_origin: script.then(|| site.location.url.clone().unwrap()),
+            script_origin: script.then(|| site.location.url.as_ref().unwrap().origin()),
             blocking: Arc::new(crate::blocking::Policy::new(&crate::blocking::Config {
                 enabled: true,
                 builtins: false,
@@ -3340,7 +3340,7 @@ throw new Error('hidden detail');
         let policy = Arc::new(policy);
         let options = || LoadOptions {
             form_policy: Some(policy.clone()),
-            script_origin: origin.clone(), cookie_origin: origin.clone(),
+            script_origin: origin.as_ref().map(crate::url::HttpUrl::origin), cookie_origin: origin.as_ref().map(crate::url::HttpUrl::origin),
             javascript: false, images: false,
             ..LoadOptions::default()
         };

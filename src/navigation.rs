@@ -12,9 +12,9 @@ use std::path::{Path, PathBuf};
 /// Only an HTTPS document can initiate a cross-origin navigation. Restrict
 /// the destination to an HTTPS DNS name on the standard port. The connector
 /// separately checks the actual resolved addresses before connecting.
-pub(crate) fn secure_location_target(source: &HttpUrl, target: &HttpUrl) -> bool {
+pub(crate) fn secure_location_target(secure: bool, target: &HttpUrl) -> bool {
     let host = target.host.trim_end_matches('.');
-    source.secure && target.secure && target.port == 443
+    secure && target.secure && target.port == 443
         && host.parse::<std::net::IpAddr>().is_err()
         && crate::public_suffix::registrable_domain(host).is_some()
         && !["localhost", "local", "internal", "home.arpa"].iter().any(|suffix| {

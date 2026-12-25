@@ -190,14 +190,14 @@ fn fetch(job: &Job, trust: &crate::trust::Store, cookies: Arc<crate::cookies::Se
             &navigation::resolve(&job.request.source, &job.request.base)?)?;
         job.request.policy.allows_image(usize::MAX, &target)?;
         if let Some(url) = &target.url {
-            let origin = job.request.origin.url.as_ref().ok_or("Local pages do not automatically fetch network images.")?;
+            let origin = job.request.policy.web_origin(&job.request.origin).ok_or("Local pages do not automatically fetch network images.")?;
             let filter = |url: &crate::url::HttpUrl| {
                 check()?;
                 job.blocking.check(url)
             };
             let pool = crate::http::Pool::new(&job.cancel, trust).with_cookie_session(cookies, Some(origin.clone())).with_network_trace(job.network.clone()).with_resource_filter(&filter);
             let kind = match job.slot { Slot::Background => "BACKGROUND IMAGE", Slot::SvgFile => "SVG FILE", Slot::SvgPicture => "SVG PICTURE", _ => "IMAGE" };
-            let response = pool.fetch_image(url, 8 * 1024 * 1024, origin, crate::http::FetchMode::Normal,
+            let response = pool.fetch_image(url, 8 * 1024 * 1024, &origin, crate::http::FetchMode::Normal,
                 kind, &job.request.policy, usize::MAX, job.request.unmarked)?;
             events.extend(response.events);
             if !(200..300).contains(&response.status) { return Err(format!("HTTP {} while fetching a {} image.", response.status, match job.slot { Slot::Background => "background", Slot::SvgFile => "use", _ => "dynamic" })); }

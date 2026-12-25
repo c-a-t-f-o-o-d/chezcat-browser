@@ -11,7 +11,7 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 
 #[path = "origin.rs"]
 mod origin;
-pub(crate) use origin::Origin;
+pub(crate) use origin::{Origin, Parts};
 
 pub(crate) const MAX_URL_BYTES: usize = 16 * 1024;
 const HEX: &[u8; 16] = b"0123456789ABCDEF";
@@ -132,8 +132,8 @@ impl HttpUrl {
         }
     }
 
-    fn parts(&self) -> origin::Parts<'_> {
-        origin::Parts { secure: self.secure, host: &self.host, port: self.port }
+    pub(crate) fn parts(&self) -> Parts<'_> {
+        Parts { secure: self.secure, host: &self.host, port: self.port }
     }
 
     /// The origin of a document from this address.

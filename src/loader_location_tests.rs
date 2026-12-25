@@ -9,7 +9,7 @@ fn location(address: &str) -> Location {
 }
 
 fn script_options(source: &str) -> LoadOptions {
-    let origin = location(source).url;
+    let origin = location(source).url.map(|url| url.origin());
     LoadOptions {
         script_origin: origin.clone(),
         cookie_origin: origin,
@@ -24,14 +24,14 @@ fn location_pins_the_destination_but_retains_the_initiator() {
     let get = http::Request::Get;
     assert_eq!(
         options.script_document_pin(&target, &get).unwrap(),
-        (target.url.clone(), true)
+        (target.url.as_ref().map(crate::url::HttpUrl::origin), true)
     );
-    assert_eq!(options.cookie_origin, location(SOURCE).url);
+    assert_eq!(options.cookie_origin, location(SOURCE).url.map(|url| url.origin()));
     assert_eq!(
         options
             .script_document_pin(&location("https://source.test/next"), &get)
             .unwrap(),
-        (location(SOURCE).url, false)
+        (location(SOURCE).url.map(|url| url.origin()), false)
     );
     assert_eq!(
         LoadOptions::default()
@@ -42,10 +42,11 @@ fn location_pins_the_destination_but_retains_the_initiator() {
     for cookie_origin in [
         None,
         target.url.clone(),
-        location("https://source.test/stale").url,
+        // One site, and another origin.
+        location("https://www.source.test/stale").url,
     ] {
         let mismatched = LoadOptions {
-            cookie_origin,
+            cookie_origin: cookie_origin.map(|url| url.origin()),
             ..options.clone()
         };
         assert!(mismatched.script_document_pin(&target, &get).is_err());
@@ -61,7 +62,7 @@ fn forms_cannot_use_cross_origin_location_permission() {
     let target = location(TARGET);
     let post = http::Request::FormPost {
         body: b"field=value".to_vec(),
-        origin: options.script_origin.clone(),
+        origin: location(SOURCE).url,
         encoding: http::FormPostEncoding::UrlEncoded,
     };
     assert!(options.script_document_pin(&target, &post).is_err());
@@ -73,7 +74,7 @@ fn forms_cannot_use_cross_origin_location_permission() {
             options
                 .script_document_pin(&location("https://source.test/form"), &request)
                 .unwrap(),
-            (location(SOURCE).url, false)
+            (location(SOURCE).url.map(|url| url.origin()), false)
         );
     }
 }

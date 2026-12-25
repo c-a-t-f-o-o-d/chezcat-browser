@@ -174,7 +174,7 @@ fn script_request_no_cors_filters_live_and_terminal_responses_after_crossing() {
     for url in [target.url("/foreign"), target.url("/return")] {
         let mut heads = 0;
         let (response, kind) = pool.fetch_script_request_observed(
-            &url, &req(ScriptMethod::Get, &[], b""), 4096, &source.origin,
+            &url, &req(ScriptMethod::Get, &[], b""), 4096, &source.origin.origin(),
             ScriptCredentials::Omit, &policies, &allow, false, true, FetchMode::Normal,
             ScriptRedirect::Follow, ScriptOriginHeader::Owner, None,
             Some(&mut |kind, update| {
@@ -193,7 +193,7 @@ fn script_request_no_cors_filters_live_and_terminal_responses_after_crossing() {
         assert_eq!(heads, 1);
     }
     let (response, kind) = pool.fetch_script_request_observed(
-        &source.url("/basic"), &req(ScriptMethod::Get, &[], b""), 4096, &source.origin,
+        &source.url("/basic"), &req(ScriptMethod::Get, &[], b""), 4096, &source.origin.origin(),
         ScriptCredentials::Omit, &policies, &allow, false, true, FetchMode::Normal,
         ScriptRedirect::Follow, ScriptOriginHeader::Owner, None, None, None,
     ).unwrap();
@@ -230,7 +230,7 @@ fn script_request_no_cors_enforces_policies_and_post_wire_fields() {
     ] {
         let result = pool.fetch_script_request_observed(
             &target.url("/blocked"), &req(ScriptMethod::Get, headers, b""), 4096,
-            &source.origin, ScriptCredentials::Omit, rules, &allow, false, true, FetchMode::Normal,
+            &source.origin.origin(), ScriptCredentials::Omit, rules, &allow, false, true, FetchMode::Normal,
             redirect, ScriptOriginHeader::Owner, None,
             Some(&mut |_, _| panic!("refused response was published")), None,
         );
@@ -239,14 +239,14 @@ fn script_request_no_cors_enforces_policies_and_post_wire_fields() {
     }
     let blocked = pool.fetch_script_request_observed(
         &target.url("/blocked"), &req(ScriptMethod::Get, &[], b""), 4096,
-        &source.origin, ScriptCredentials::Omit, &policies, &allow, false, true, FetchMode::Normal,
+        &source.origin.origin(), ScriptCredentials::Omit, &policies, &allow, false, true, FetchMode::Normal,
         ScriptRedirect::Follow, ScriptOriginHeader::Owner, None,
         Some(&mut |_, _| panic!("CORP-blocked response was published")), None,
     );
     assert!(blocked.unwrap_err().contains("Cross-Origin-Resource-Policy"));
     let (response, kind) = pool.fetch_script_request_observed(
         &target.url("/post"), &req(ScriptMethod::Post, &[("content-type", "text/plain")], b"sample"),
-        4096, &source.origin, ScriptCredentials::Omit, &policies, &allow, false, true, FetchMode::Normal,
+        4096, &source.origin.origin(), ScriptCredentials::Omit, &policies, &allow, false, true, FetchMode::Normal,
         ScriptRedirect::Follow, ScriptOriginHeader::Null, None, None, None,
     ).unwrap();
     assert_eq!(kind, ScriptResponseKind::Opaque);
@@ -267,7 +267,7 @@ fn script_request_real_post_non_success_body_headers_and_large_payload_keep_form
     let trust = trust::Store::unconfigured();
     let cookies = Arc::new(crate::cookies::Session::default());
     let pool =
-        Pool::new(&cancel, &trust).with_cookie_session(cookies.clone(), Some(site.origin.clone()));
+        Pool::new(&cancel, &trust).with_cookie_session(cookies.clone(), Some(site.origin.origin()));
     let body = "{\"original\":\"".to_owned() + &"x".repeat(140000) + "\"}";
     let request = req(
         ScriptMethod::Post,
@@ -283,7 +283,7 @@ fn script_request_real_post_non_success_body_headers_and_large_payload_keep_form
             &site.url("/post"),
             &request,
             4096,
-            &site.origin,
+            &site.origin.origin(),
             ScriptCredentials::SameOrigin,
             &policy(&site.origin, "connect-src 'self'"),
             &allow,
@@ -329,7 +329,7 @@ fn script_request_real_cors_filters_headers_and_obeys_credential_modes() {
         .set_http(&b.origin, "fixture=kept; Path=/; SameSite=Strict")
         .unwrap();
     let pool =
-        Pool::new(&cancel, &trust).with_cookie_session(cookies.clone(), Some(a.origin.clone()));
+        Pool::new(&cancel, &trust).with_cookie_session(cookies.clone(), Some(a.origin.origin()));
     let request = req(ScriptMethod::Get, &[], b"");
     let p = policy(&a.origin, "connect-src *");
     for credentials in [
@@ -342,7 +342,7 @@ fn script_request_real_cors_filters_headers_and_obeys_credential_modes() {
                 &b.url("/data"),
                 &request,
                 4096,
-                &a.origin,
+                &a.origin.origin(),
                 credentials,
                 &p,
                 &allow,
@@ -385,7 +385,7 @@ fn script_response_observer_only_receives_admitted_cross_origin_headers_and_byte
         };
         let result = pool.fetch_script_request_observed(
             &target.url(path), &req(ScriptMethod::Get, &[], b""), 4096,
-            &source.origin, ScriptCredentials::Omit, &policies, &allow, false, false, FetchMode::Normal,
+            &source.origin.origin(), ScriptCredentials::Omit, &policies, &allow, false, false, FetchMode::Normal,
             ScriptRedirect::Follow, ScriptOriginHeader::Owner, None, Some(&mut observe), None,
         );
         if allowed {
@@ -448,7 +448,7 @@ fn script_cors_response_grant_list_filters_live_and_final_headers() {
             }
         };
         let (response, kind) = pool.fetch_script_request_observed(
-            &target.url(path), &request, 4096, &source.origin, credentials, &policies,
+            &target.url(path), &request, 4096, &source.origin.origin(), credentials, &policies,
             &allow, false, false, FetchMode::Normal, ScriptRedirect::Follow, ScriptOriginHeader::Owner, None,
             Some(&mut observe), None,
         ).unwrap();
@@ -512,7 +512,8 @@ fn site_data_cache_generation_invalidates_each_worker_without_touching_other_ori
         cache.remember(other_key, &["PUT"], &["X-Write"], age, now);
         assert!(cache.permits(key, &ScriptMethod::Put, &headers, false, now));
     }
-    let access = crate::cookies::Access::new(Some(&source), &source);
+    let source_origin = source.origin();
+    let access = crate::cookies::Access::new(Some(&source_origin), &source);
     store_response_cookies(Some(&session), &source, access, true,
         Some(session.clear_generation().unwrap()),
         &[("Clear-Site-Data".into(), "\"cache\"".into())]).unwrap();
@@ -566,7 +567,7 @@ fn script_preflight_cache_reuses_valid_grants_and_recovers_after_refusal() {
 
     let send = |method, name, guard: &ResourceFilter<'_>| {
         pool.fetch_script_request(
-            &target, &req(method, &[(name, "value")], b"body"), 1024, &owner.origin,
+            &target, &req(method, &[(name, "value")], b"body"), 1024, &owner.origin.origin(),
             ScriptCredentials::Omit, &policies, guard,
         )
     };
@@ -607,7 +608,7 @@ fn script_request_extension_method_requires_an_exact_preflight_and_cache_grant()
     let policies = policy(&owner.origin, "connect-src *");
     let send = |method| {
         pool.fetch_script_request(
-            &target, &req(ScriptMethod::from_fetch(method), &[], b"payload"), 1024, &owner.origin,
+            &target, &req(ScriptMethod::from_fetch(method), &[], b"payload"), 1024, &owner.origin.origin(),
             ScriptCredentials::Omit, &policies, &allow,
         )
     };
@@ -654,7 +655,7 @@ fn script_cors_range_safelist_controls_the_wire_preflight() {
             &target.url(path),
             &req(ScriptMethod::Get, headers, b""),
             4096,
-            &source.origin,
+            &source.origin.origin(),
             ScriptCredentials::Omit,
             &policies,
             &allow,
@@ -722,7 +723,7 @@ fn script_request_cors_denial_does_not_send_preflighted_request() {
             &b.url("/missing"),
             &get,
             4096,
-            &a.origin,
+            &a.origin.origin(),
             ScriptCredentials::SameOrigin,
             &p,
             &allow
@@ -734,7 +735,7 @@ fn script_request_cors_denial_does_not_send_preflighted_request() {
             &b.url("/wild"),
             &get,
             4096,
-            &a.origin,
+            &a.origin.origin(),
             ScriptCredentials::Include,
             &p,
             &allow
@@ -758,7 +759,7 @@ fn script_request_cors_denial_does_not_send_preflighted_request() {
                 &b.url("/denied"),
                 &request,
                 4096,
-                &a.origin,
+                &a.origin.origin(),
                 ScriptCredentials::Include,
                 &p,
                 &allow
@@ -788,11 +789,11 @@ fn script_preflight_grants_credentials_and_authorization_only_on_actual_request(
     cookies.set_document(&b.origin, "prior=yes; Path=/; SameSite=Strict").unwrap();
     let cancel = AtomicBool::new(false);
     let trust = trust::Store::unconfigured();
-    let pool = Pool::new(&cancel, &trust).with_cookie_session(cookies.clone(), Some(a.origin.clone()));
+    let pool = Pool::new(&cancel, &trust).with_cookie_session(cookies.clone(), Some(a.origin.origin()));
     let request = req(ScriptMethod::Put, &[
         ("X-Z", "last"), ("Content-Type", "application/json"), ("X-A", "first"), ("Authorization", "fixture")
     ], b"upload");
-    let response = pool.fetch_script_request(&b.url("/write"), &request, 4, &a.origin,
+    let response = pool.fetch_script_request(&b.url("/write"), &request, 4, &a.origin.origin(),
         ScriptCredentials::Include, &policy(&a.origin, "connect-src *"), &allow).unwrap();
     assert_eq!(response.body, b"done");
     let seen = b.seen.lock().unwrap();
@@ -834,12 +835,12 @@ fn script_preflight_rejects_malformed_and_overbroad_grants_and_never_follows_opt
     for (path, status, headers, credentials, error) in &cases {
         b.respond(Some("OPTIONS"), path, *status, headers, b"");
         let observed = pool.fetch_script_request(&b.url(path), &request, 128,
-            &a.origin, *credentials, &policy, &allow).unwrap_err();
+            &a.origin.origin(), *credentials, &policy, &allow).unwrap_err();
         assert!(observed.contains(error), "{path}: {observed}");
     }
     b.respond(Some("OPTIONS"), "/recovery", 204, "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: *\r\nAccess-Control-Allow-Headers: *, authorization\r\n", b"");
     b.respond(Some("PUT"), "/recovery", 200, "Access-Control-Allow-Origin: *\r\n", b"recovered");
-    assert_eq!(pool.fetch_script_request(&b.url("/recovery"), &request, 128, &a.origin,
+    assert_eq!(pool.fetch_script_request(&b.url("/recovery"), &request, 128, &a.origin.origin(),
         ScriptCredentials::Omit, &policy, &allow).unwrap().body, b"recovered");
     assert_eq!(a.count(), 0);
     let seen = b.seen.lock().unwrap();
@@ -865,7 +866,7 @@ fn script_preflight_uses_redirected_method_headers_and_null_origin() {
     let request = req(ScriptMethod::Post, &[
         ("Authorization", "first-only"), ("Content-Type", "application/json"), ("X-Test", "permitted")
     ], b"upload");
-    let response = pool.fetch_script_request(&b.url("/first"), &request, 32, &a.origin,
+    let response = pool.fetch_script_request(&b.url("/first"), &request, 32, &a.origin.origin(),
         ScriptCredentials::SameOrigin, &policy(&a.origin, "connect-src *"), &allow).unwrap();
     assert!(response.redirected);
     assert_eq!(response.body, b"final");
@@ -895,7 +896,7 @@ fn script_request_connect_path_applies_only_before_redirect() {
     ));
     let result = pool.fetch_script_request(
         &site.url("/assets/entry"), &req(ScriptMethod::Get, &[], b""), 4096,
-        &site.origin, ScriptCredentials::SameOrigin, &policy, &allow,
+        &site.origin.origin(), ScriptCredentials::SameOrigin, &policy, &allow,
     );
     let seen = site.seen.lock().unwrap();
     assert_eq!(seen.len(), 2, "result={result:?}");
@@ -924,7 +925,7 @@ fn script_request_connect_default_meta_redirect_blocking_mixed_content_and_cance
                 &a.url("/denied"),
                 &request,
                 4096,
-                &a.origin,
+                &a.origin.origin(),
                 ScriptCredentials::SameOrigin,
                 &policy(&a.origin, text),
                 &allow
@@ -940,7 +941,7 @@ fn script_request_connect_default_meta_redirect_blocking_mixed_content_and_cance
             &a.url("/denied"),
             &request,
             4096,
-            &a.origin,
+            &a.origin.origin(),
             ScriptCredentials::SameOrigin,
             &meta,
             &allow
@@ -953,7 +954,7 @@ fn script_request_connect_default_meta_redirect_blocking_mixed_content_and_cance
             &a.url("/jump"),
             &request,
             4096,
-            &a.origin,
+            &a.origin.origin(),
             ScriptCredentials::SameOrigin,
             &policy(&a.origin, "connect-src 'self'"),
             &allow
@@ -968,7 +969,7 @@ fn script_request_connect_default_meta_redirect_blocking_mixed_content_and_cance
             &a.url("/denied"),
             &request,
             4096,
-            &a.origin,
+            &a.origin.origin(),
             ScriptCredentials::SameOrigin,
             &policy(&a.origin, "connect-src *"),
             &deny
@@ -983,7 +984,7 @@ fn script_request_connect_default_meta_redirect_blocking_mixed_content_and_cance
             &a.url("/denied"),
             &request,
             4096,
-            &secure,
+            &secure.origin(),
             ScriptCredentials::SameOrigin,
             &policy(&secure, "connect-src *"),
             &allow
@@ -997,7 +998,7 @@ fn script_request_connect_default_meta_redirect_blocking_mixed_content_and_cance
             &a.url("/denied"),
             &request,
             4096,
-            &a.origin,
+            &a.origin.origin(),
             ScriptCredentials::SameOrigin,
             &policy(&a.origin, "connect-src *"),
             &allow
@@ -1028,7 +1029,7 @@ fn script_request_real_redirect_rewrites_post_body_and_keeps_other_native_method
             &a.url("/jump"),
             &request,
             4096,
-            &a.origin,
+            &a.origin.origin(),
             ScriptCredentials::SameOrigin,
             &p,
             &allow,
@@ -1047,7 +1048,7 @@ fn script_request_real_redirect_rewrites_post_body_and_keeps_other_native_method
             &a.url("/put"),
             &request,
             4096,
-            &a.origin,
+            &a.origin.origin(),
             ScriptCredentials::SameOrigin,
             &p,
             &allow
@@ -1060,7 +1061,7 @@ fn script_request_real_redirect_rewrites_post_body_and_keeps_other_native_method
         &[("Content-Type", "text/plain")], b"extension data");
     for (path, expected) in [("/replay", &b"replayed"[..]), ("/rewrite", &b"real final"[..])] {
         let response = pool.fetch_script_request(
-            &a.url(path), &request, 4096, &a.origin, ScriptCredentials::SameOrigin, &p, &allow,
+            &a.url(path), &request, 4096, &a.origin.origin(), ScriptCredentials::SameOrigin, &p, &allow,
         ).unwrap();
         assert!(response.redirected);
         assert_eq!(response.body, expected);
@@ -1132,7 +1133,7 @@ fn script_request_head_uses_real_bodyless_framing_and_native_reason_phrase() {
             &a.url("/head"),
             &request,
             4096,
-            &a.origin,
+            &a.origin.origin(),
             ScriptCredentials::SameOrigin,
             &policy(&a.origin, "connect-src 'self'"),
             &allow,
@@ -1169,8 +1170,8 @@ fn script_request_referrer_follows_admitted_hops_with_decreasing_detail() {
     let referrer = Spec::from_request(Policy::UnsafeUrl, "about:client".into());
     let (response, kind) = pool.fetch_script_request_observed(
         &site.url("/choose-origin"), &req(ScriptMethod::Head, &[], b""), 4096,
-        &owner, ScriptCredentials::Omit, &policies, &allow, false, false, FetchMode::Normal,
-        ScriptRedirect::Follow, ScriptOriginHeader::Owner, Some(&referrer), None, None,
+        &owner.origin(), ScriptCredentials::Omit, &policies, &allow, false, false, FetchMode::Normal,
+        ScriptRedirect::Follow, ScriptOriginHeader::Owner, Some((&referrer, &owner)), None, None,
     ).unwrap();
     assert_eq!(kind, ScriptResponseKind::Basic);
     assert_eq!(response.status, 200);
@@ -1204,7 +1205,7 @@ fn forced_safelisted_preflight_without_allow_methods_reuses_successful_grant() {
     let request = req(ScriptMethod::Get, &[], b"");
     for _ in 0..2 {
         let (response, kind) = pool.fetch_script_request_observed(
-            &target, &request, 1024, &owner.origin, ScriptCredentials::Omit,
+            &target, &request, 1024, &owner.origin.origin(), ScriptCredentials::Omit,
             &policies, &allow, true, false, FetchMode::Normal, ScriptRedirect::Follow,
             ScriptOriginHeader::Owner, None, None, None,
         ).unwrap();
@@ -1235,7 +1236,7 @@ fn forced_safelisted_preflight_does_not_infer_method_from_explicit_grant() {
     let request = req(ScriptMethod::Get, &[], b"");
     for _ in 0..2 {
         let (response, kind) = pool.fetch_script_request_observed(
-            &target, &request, 1024, &owner.origin, ScriptCredentials::Omit,
+            &target, &request, 1024, &owner.origin.origin(), ScriptCredentials::Omit,
             &policies, &allow, true, false, FetchMode::Normal, ScriptRedirect::Follow,
             ScriptOriginHeader::Owner, None, None, None,
         ).unwrap();
@@ -1260,7 +1261,7 @@ fn script_fetch_reload_uses_cache_bypass_headers_on_actual_wire() {
     let policies = policy(&site.origin, "connect-src 'self'");
     let (response, kind) = pool.fetch_script_request_observed(
         &site.url("/reload"), &req(ScriptMethod::Get, &[], b""), 1024,
-        &site.origin, ScriptCredentials::Omit, &policies, &allow, false, false,
+        &site.origin.origin(), ScriptCredentials::Omit, &policies, &allow, false, false,
         FetchMode::FullReload, ScriptRedirect::Follow, ScriptOriginHeader::Owner,
         None, None, None,
     ).unwrap();
@@ -1288,15 +1289,15 @@ fn script_fetch_metadata_cors_and_preflight_wire() {
     let pool = Pool::new(&cancel, &trust);
     let rules = policy(&owner.origin, "connect-src *");
     let local = pool.fetch_script_request(&owner.url("/local"),
-        &req(ScriptMethod::Get, &[], b""), 32, &owner.origin,
+        &req(ScriptMethod::Get, &[], b""), 32, &owner.origin.origin(),
         ScriptCredentials::Omit, &rules, &allow).unwrap();
     assert_eq!(local.body, b"local");
     let foreign = pool.fetch_script_request(&target.url("/foreign"),
-        &req(ScriptMethod::Get, &[], b""), 32, &owner.origin,
+        &req(ScriptMethod::Get, &[], b""), 32, &owner.origin.origin(),
         ScriptCredentials::Omit, &rules, &allow).unwrap();
     assert_eq!(foreign.body, b"foreign");
     let saved = pool.fetch_script_request(&target.url("/preflight"),
-        &req(ScriptMethod::Put, &[], b"data"), 32, &owner.origin,
+        &req(ScriptMethod::Put, &[], b"data"), 32, &owner.origin.origin(),
         ScriptCredentials::Omit, &rules, &allow).unwrap();
     assert_eq!(saved.body, b"saved");
     let own = owner.seen.lock().unwrap();
@@ -1335,17 +1336,17 @@ fn script_fetch_metadata_modes_and_redirect_taint() {
     let rules = policy(&owner.origin, "connect-src *");
     let request = req(ScriptMethod::Get, &[], b"");
     let (local, _) = pool.fetch_script_request_observed(
-        &owner.url("/local"), &request, 32, &owner.origin, ScriptCredentials::Omit,
+        &owner.url("/local"), &request, 32, &owner.origin.origin(), ScriptCredentials::Omit,
         &rules, &allow, false, ScriptFetchMode::SameOrigin, FetchMode::Normal,
         ScriptRedirect::Follow, ScriptOriginHeader::Owner, None, None, None).unwrap();
     assert_eq!(local.body, b"local");
     let (_, kind) = pool.fetch_script_request_observed(
-        &foreign.url("/opaque"), &request, 32, &owner.origin, ScriptCredentials::Omit,
+        &foreign.url("/opaque"), &request, 32, &owner.origin.origin(), ScriptCredentials::Omit,
         &rules, &allow, false, ScriptFetchMode::NoCors, FetchMode::Normal,
         ScriptRedirect::Follow, ScriptOriginHeader::Owner, None, None, None).unwrap();
     assert_eq!(kind, ScriptResponseKind::Opaque);
     let returned = pool.fetch_script_request(
-        &owner.url("/start"), &request, 32, &owner.origin,
+        &owner.url("/start"), &request, 32, &owner.origin.origin(),
         ScriptCredentials::Omit, &rules, &allow).unwrap();
     assert_eq!(returned.body, b"end");
     let own = owner.seen.lock().unwrap();
@@ -1373,7 +1374,7 @@ fn local_network_public_origin_no_cors_baseline() {
     let pool = Pool::new(&cancel, &trust);
     let policies = policy(&source, "connect-src *");
     let (response, kind) = pool.fetch_script_request_observed(
-        &target.url("/touch"), &req(ScriptMethod::Get, &[], b""), 4096, &source,
+        &target.url("/touch"), &req(ScriptMethod::Get, &[], b""), 4096, &source.origin(),
         ScriptCredentials::Omit, &policies, &allow, false, true, FetchMode::Normal,
         ScriptRedirect::Follow, ScriptOriginHeader::Owner, None, None, None,
     ).unwrap();
@@ -1401,6 +1402,29 @@ fn document_address_space_uses_final_connected_peer() {
 }
 
 #[test]
+fn local_network_requests_of_an_opaque_origin_are_refused_without_a_prompt() {
+    let site = Site::new();
+    site.put("/touch", 200, "", b"device");
+    let source = crate::navigation::address("https://public.example/", &crate::navigation::Location::home()).unwrap();
+    for (space, allowed) in [(AddressSpace::Public, false), (AddressSpace::Local, false), (AddressSpace::Loopback, true)] {
+        let owner = Arc::new(LocalNetworkAccess::default());
+        let trace = network_trace::Trace::default();
+        trace.set_local_network_owner(owner.clone()).unwrap();
+        trace.bind_document_address(source.url.as_ref().unwrap().origin(), space).unwrap();
+        trace.set_document_origin(Origin::sandboxed(&source)).unwrap();
+        let cancel = AtomicBool::new(false);
+        let trust = trust::Store::unconfigured();
+        let pool = Pool::new(&cancel, &trust).with_network_trace(trace);
+        let before = site.count();
+        let result = pool.fetch_kind(&site.url("/touch"), 128, None, FetchMode::Normal, "image");
+        assert_eq!(result.is_ok(), allowed);
+        if let Err(error) = result { assert!(error.contains("without an origin of its own"), "{error}"); }
+        assert_eq!(site.count() - before, usize::from(allowed));
+        assert!(!owner.prompt_pending());
+    }
+}
+
+#[test]
 fn local_network_pool_sends_only_after_browser_grant_and_stops_after_revocation() {
     let site = Site::new();
     site.put("/touch", 200, "", b"device");
@@ -1408,7 +1432,7 @@ fn local_network_pool_sends_only_after_browser_grant_and_stops_after_revocation(
     let owner = Arc::new(LocalNetworkAccess::default());
     let trace = network_trace::Trace::default();
     trace.set_local_network_owner(owner.clone()).unwrap();
-    trace.bind_document_address(source.clone(), AddressSpace::Public).unwrap();
+    trace.bind_document_address(source.origin(), AddressSpace::Public).unwrap();
     let cancel = AtomicBool::new(false);
     let trust = trust::Store::unconfigured();
     let pool = Pool::new(&cancel, &trust).with_network_trace(trace);
@@ -1463,7 +1487,7 @@ fn local_network_page_initiated_document_post_is_guarded_before_socket() {
     let owner = Arc::new(LocalNetworkAccess::default());
     let trace = network_trace::Trace::default();
     trace.set_local_network_owner(owner.clone()).unwrap();
-    trace.bind_document_address(crate::url::parse("https://public.example/").unwrap().0,
+    trace.bind_document_address(crate::url::parse("https://public.example/").unwrap().0.origin(),
         AddressSpace::Public).unwrap();
     let cancel = AtomicBool::new(false);
     let trust = trust::Store::unconfigured();
@@ -1519,7 +1543,7 @@ fn local_network_redirect_rechecks_permission_after_revocation() {
     });
     let trace = network_trace::Trace::default();
     trace.set_local_network_owner(owner.clone()).unwrap();
-    trace.bind_document_address(crate::url::parse("https://public.example/").unwrap().0,
+    trace.bind_document_address(crate::url::parse("https://public.example/").unwrap().0.origin(),
         AddressSpace::Public).unwrap();
     let cancel = AtomicBool::new(false);
     let trust = trust::Store::unconfigured();
@@ -1570,7 +1594,7 @@ fn local_network_reused_socket_rechecks_revoked_permission() {
     let owner = Arc::new(LocalNetworkAccess::default());
     let trace = network_trace::Trace::default();
     trace.set_local_network_owner(owner.clone()).unwrap();
-    trace.bind_document_address(source, AddressSpace::Public).unwrap();
+    trace.bind_document_address(source.origin(), AddressSpace::Public).unwrap();
     let cancel = AtomicBool::new(false);
     let trust = trust::Store::unconfigured();
     let pool = Pool::new(&cancel, &trust).with_network_trace(trace.clone());
@@ -1603,7 +1627,7 @@ fn local_to_loopback_requires_browser_grant_and_revocation() {
     let owner = Arc::new(LocalNetworkAccess::default());
     let trace = network_trace::Trace::default();
     trace.set_local_network_owner(owner.clone()).unwrap();
-    trace.bind_document_address(source.clone(), AddressSpace::Local).unwrap();
+    trace.bind_document_address(source.origin(), AddressSpace::Local).unwrap();
     let cancel = AtomicBool::new(false);
     let trust = trust::Store::unconfigured();
     let pool = Pool::new(&cancel, &trust).with_network_trace(trace);
@@ -1642,14 +1666,14 @@ fn local_to_loopback_requires_browser_grant_and_revocation() {
         assert!(revoked.join().unwrap().unwrap_err().contains("permission was denied"));
     });
     assert_eq!(site.count(), 1, "revocation must stop the next request before bytes");
-    assert!(owner.check(owner.generation().unwrap(), &source, AddressSpace::Local,
+    assert!(owner.check(owner.generation().unwrap(), &source.origin(), AddressSpace::Local,
         AddressSpace::Local, &cancel, (Instant::now() + Duration::from_secs(1)).into()).is_ok(),
         "same-space LAN requests keep their existing behavior");
-    assert!(owner.check(owner.generation().unwrap(), &source, AddressSpace::Loopback,
+    assert!(owner.check(owner.generation().unwrap(), &source.origin(), AddressSpace::Loopback,
         AddressSpace::Loopback, &cancel, (Instant::now() + Duration::from_secs(1)).into()).is_ok(),
         "loopback documents retain their local service access");
     let insecure = crate::url::parse("http://192.168.1.2/").unwrap().0;
-    let error = owner.check(owner.generation().unwrap(), &insecure, AddressSpace::Local,
+    let error = owner.check(owner.generation().unwrap(), &insecure.origin(), AddressSpace::Local,
         AddressSpace::Loopback, &cancel, (Instant::now() + Duration::from_secs(1)).into()).unwrap_err();
     assert!(error.contains("insecure page"), "{error}");
 }

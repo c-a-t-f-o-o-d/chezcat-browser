@@ -91,12 +91,10 @@ impl Bridge<'_> {
                 return Ok(Some(reason));
             }
         }
-        let origin = self
-            .state
-            .location
-            .as_ref()
-            .and_then(|view| view.source.url.as_ref())
-            .ok_or_else(|| deny("Fetch requires an HTTP(S) document."))?;
+        let document = self.state.location.as_ref().and_then(|view| view.source.url.as_ref());
+        let (Some(document), Some(origin)) = (document, &self.state.origin) else {
+            return Err(deny("Fetch requires an HTTP(S) document."));
+        };
         // Apply the active policy before same-origin and referrer checks. The
         // JavaScript Request retains its authored URL; the worker gets the
         // effective network target.
@@ -104,7 +102,7 @@ impl Bridge<'_> {
         start.target = policy.upgrade_resource(usize::MAX, &crate::navigation::Location {
             url: Some(start.target), path: None, root: None, fragment: None,
         }).map_err(fatal)?.url.ok_or_else(|| fatal("Fetch target lost HTTP(S) authority.".into()))?;
-        if start.target_scope == network::TargetScope::SameOrigin && !origin.same_origin(&start.target) {
+        if start.target_scope == network::TargetScope::SameOrigin && !origin.owns(&start.target) {
             return Err(deny("This Fetch path requires a same-origin target."));
         }
         let document_policy = self.doc.meta_referrer_policy.map(crate::html::MetaReferrerPolicy::policy)
@@ -127,7 +125,7 @@ impl Bridge<'_> {
             network::FetchReferrer::ExplicitWithOwner { policy, source, owner } => {
                 let matches_origin = self.state.origin.as_ref() == Some(&owner.origin);
                 if !matches_origin || owner.document != self.state.history.document
-                    || !origin.secure || !start.target.secure
+                    || !origin.is_secure() || !start.target.secure
                 {
                     return Err(deny("Fetch referrer policy belongs to an unavailable source."));
                 }
@@ -141,29 +139,30 @@ impl Bridge<'_> {
                     Some(Policy::NoReferrer) => None,
                     Some(policy) if start.target_scope == network::TargetScope::SameOrigin =>
                         Some(Spec::from_request(policy, source)),
-                    Some(policy) if origin.secure && start.target.secure && source == "about:client" =>
+                    Some(policy) if origin.is_secure() && start.target.secure && source == "about:client" =>
                         Some(Spec::from_secure_document(policy)),
                     // Fetch's empty Request.referrerPolicy uses the document's
                     // policy, whose default is strict-origin-when-cross-origin.
                     // This grant is limited to the captured secure document
                     // and secure target; an explicit source still needs its
                     // own policy and owner validation.
-                    None if origin.secure && start.target.secure && source == "about:client" =>
+                    None if origin.is_secure() && start.target.secure && source == "about:client" =>
                         Some(Spec::from_secure_document(Policy::StrictOriginWhenCrossOrigin)),
                     _ => return Err(deny("This Fetch path requires an explicit referrer policy.")),
                 }
             }
         };
         let origin = origin.clone();
+        let referrer = referrer.map(|spec| (spec, document.clone()));
         let copied = start.outgoing.payload_bytes()
             .checked_add(start.integrity.len())
             .and_then(|bytes| bytes.checked_add(policy.owned_bytes()))
-            .and_then(|bytes| bytes.checked_add(referrer.as_ref()
-                .map_or(0, crate::http::script_referrer::Spec::owned_bytes)))
+            .and_then(|bytes| bytes.checked_add(referrer.as_ref().map_or(0, |(spec, document)|
+                spec.owned_bytes() + document.host.len() + document.path.len()
+                    + document.query.as_ref().map_or(0, String::len))))
             .and_then(|bytes| bytes.checked_add(start.target.host.len() + start.target.path.len()
                 + start.target.query.as_ref().map_or(0, String::len)))
-            .and_then(|bytes| bytes.checked_add(origin.host.len() + origin.path.len()
-                + origin.query.as_ref().map_or(0, String::len)))
+            .and_then(|bytes| bytes.checked_add(origin.bytes()))
             .ok_or_else(|| fatal("Fetch request snapshot storage overflow.".into()))?;
         self.state.copies(copied).map_err(fatal)?;
         let generation = self.state.fetch.generation.checked_add(1)

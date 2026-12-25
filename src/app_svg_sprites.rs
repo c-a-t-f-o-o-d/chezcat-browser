@@ -184,21 +184,21 @@ impl App {
         let policy = &self.document_policy;
         let base = self.svg_resource_base(written);
         let target = policy.upgrade_resource(usize::MAX, &navigation::resolve(written.address(), base)?)?;
-        let origin = self.location.url.as_ref();
+        let origin = policy.web_origin(&self.location);
         let unmarked = match written {
             Wanted::Elements { .. } => {
-                let origin = origin.ok_or("Only pages of a web site load elements of SVG files.")?;
-                if policy.form_post_opaque_origin()? {
+                let origin = origin.as_ref().ok_or("Only pages of a web site load elements of SVG files.")?;
+                if origin.is_opaque() {
                     return Err("A sandboxed page has no site of its own.".into());
                 }
-                if !target.url.as_ref().is_some_and(|url| origin.same_origin(url)) {
+                if !target.url.as_ref().is_some_and(|url| origin.owns(url)) {
                     return Err("A drawing cannot use elements of a file of another site.".into());
                 }
                 false
             }
             Wanted::Picture { unmarked, .. } => *unmarked,
         };
-        match (origin, &target.url) {
+        match (&origin, &target.url) {
             (Some(origin), Some(url)) => policy.check_network_image(usize::MAX, origin, url, unmarked)?,
             (None, None) => policy.allows_image(usize::MAX, &target)?,
             (None, Some(_)) => return Err("Local pages do not automatically fetch network images.".into()),

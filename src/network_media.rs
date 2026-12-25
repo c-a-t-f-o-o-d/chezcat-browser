@@ -1,7 +1,7 @@
 //! Complete bounded IVF and finite Matroska/PCM transfers through the browser's HTTP stack.
 //! No attribute keeps exact-origin policy; authored CORS uses its dedicated path.
 //! No ranges, helper processes, codec substitution or automatic media retries.
-use crate::{blocking, cookies, csp, http, loader, navigation::Location, network_trace, trust, url::HttpUrl};
+use crate::{blocking, cookies, csp, http, loader, navigation::Location, network_trace, trust, url::{HttpUrl, Origin}};
 use std::sync::{atomic::{AtomicBool, Ordering}, Arc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -15,7 +15,7 @@ impl std::fmt::Debug for Resource {
 
 #[derive(Clone)]
 pub(crate) struct Context {
-    pub(crate) origin: HttpUrl,
+    pub(crate) origin: Origin,
     pub(crate) credentials: Option<http::MediaCredentials>,
     pub(crate) trust: Arc<trust::Store>,
     pub(crate) cookies: Arc<cookies::Session>,
@@ -48,10 +48,10 @@ impl Context {
             if cancel.load(Ordering::Acquire) || self.retired.load(Ordering::Acquire) {
                 return Err("Network media source cancelled.".into());
             }
-            if self.origin.secure && !target.secure {
+            if self.origin.is_secure() && !target.secure {
                 return Err("HTTPS media cannot use an unencrypted HTTP source.".into());
             }
-            if self.credentials.is_none() && !self.origin.same_origin(target) {
+            if self.credentials.is_none() && !self.origin.came_from(target) {
                 return Err("Cross-origin media navigation or redirect was blocked.".into());
             }
             self.blocking.check(target)?;
@@ -167,7 +167,7 @@ mod tests {
         fn context(&self)->Context {
             let location=Location {url:Some(self.origin.clone()),path:None,root:None,fragment:None};
             let mut policy=csp::PolicySet::new(&location);policy.add_header("media-src 'self'");
-            Context {origin:self.origin.clone(),credentials:None,trust:Arc::new(trust::Store::unconfigured()),cookies:Arc::new(cookies::Session::default()),
+            Context {origin:self.origin.origin(),credentials:None,trust:Arc::new(trust::Store::unconfigured()),cookies:Arc::new(cookies::Session::default()),
                 blocking:Arc::new(blocking::Policy::default()),policy,policy_scope:usize::MAX,network:network_trace::Trace::default(),retired:Arc::new(AtomicBool::new(false))}
         }
         fn requests(&self)->Vec<String> {self.requests.lock().unwrap().clone()}
@@ -182,6 +182,11 @@ mod tests {
         bytes.extend_from_slice(&crate::compression::crc32(body).to_le_bytes());bytes.extend_from_slice(&(body.len() as u32).to_le_bytes());bytes
     }
 
+    /// The first page of the server that a context belongs to.
+    fn home(context: &Context) -> HttpUrl {
+        crate::url::parse(&format!("{}/", context.origin)).unwrap().0
+    }
+
     mod av_tests {
         include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/network_av_tests.rs"));
     }
@@ -189,12 +194,12 @@ mod tests {
     #[test]
     fn network_media_complete_original_ivf_uses_normal_cookies_trace_and_real_decoder() {
         let server=Server::new(vec![("/movie.ivf?original=1",response(200,"Content-Type: VIDEO/X-IVF; profile=original; note=\"two; words\"\r\nSet-Cookie: media_response=1; Path=/; HttpOnly\r\n",IVF))]);
-        let context=server.context();context.cookies.set_document(&context.origin,"fixture=sent; Path=/; SameSite=Strict").unwrap();
+        let context=server.context();context.cookies.set_document(&home(&context),"fixture=sent; Path=/; SameSite=Strict").unwrap();
         let bytes=context.load(&server.url("/movie.ivf?original=1"),IVF.len(),&AtomicBool::new(false)).unwrap();assert_eq!(bytes,IVF);
         let asset=crate::media::Clip::load(bytes,crate::media::Limits::default(),&||Ok(())).unwrap();assert!(asset.clip.duration>Duration::ZERO);assert_eq!((asset.first.width,asset.first.height),(64,48));
         let requests=server.requests();assert_eq!(requests.len(),1);let request=&requests[0];assert!(request.starts_with("GET /movie.ivf?original=1 HTTP/1.1\r\n"));
         assert!(request.contains("Cookie: fixture=sent\r\n"));assert!(!request.contains("Range:")&&!request.contains("If-Range:")&&!request.contains("Cache-Control:"));
-        assert!(context.cookies.request_header(&context.origin,true,false).contains("media_response=1"));assert!(!context.cookies.document(&context.origin).contains("media_response"));
+        assert!(context.cookies.request_header(&home(&context),true,false).contains("media_response=1"));assert!(!context.cookies.document(&home(&context)).contains("media_response"));
         let rows=context.network.snapshot().rows;assert_eq!(rows.len(),1);assert_eq!(rows[0].kind,"media");assert_eq!(rows[0].status,Some(200));
     }
 
@@ -205,6 +210,28 @@ mod tests {
         let requests=server.requests();assert_eq!(requests.len(),2);assert!(requests[0].starts_with("GET /redirect "));assert!(requests[1].starts_with("GET /final.ivf "));assert!(requests[1].contains("Cookie: redirect_fixture=1\r\n"));
     }
 
+    /// Its server gives a page in a sandbox the film, and not the session.
+    #[test]
+    fn network_media_of_a_page_in_a_sandbox_sends_and_keeps_no_cookies() {
+        let film=|| vec![("/redirect",response(302,"Location: /movie.ivf\r\n",b"")),
+            ("/movie.ivf",response(200,"Content-Type: video/x-ivf\r\nSet-Cookie: media_response=1; Path=/\r\n",IVF))];
+        for sandbox in [false,true] {
+            let server=Server::new(film());let mut context=server.context();
+            let own=home(&context);context.cookies.set_document(&own,"visit=1; Path=/").unwrap();
+            if sandbox {
+                context.policy.add_header("sandbox");
+                context.origin=context.policy.document_origin(&Location {url:Some(own.clone()),path:None,root:None,fragment:None}).unwrap();
+            }
+            assert_eq!(context.load(&server.url("/redirect"),IVF.len(),&AtomicBool::new(false)).unwrap(),IVF);
+            let requests=server.requests();assert_eq!(requests.len(),2);
+            for request in &requests {assert_eq!(request.contains("Cookie: visit=1\r\n"),!sandbox,"{request}");}
+            assert_eq!(context.cookies.document(&own).contains("media_response"),!sandbox);
+            // The limit to one server stays.
+            let mut other=server.url("/movie.ivf");other.host="localhost".into();
+            assert!(context.load(&other,IVF.len(),&AtomicBool::new(false)).unwrap_err().contains("Cross-origin"));
+        }
+    }
+
     #[test]
     fn network_media_csp_path_applies_only_before_redirect() {
         let server=Server::new(vec![
@@ -212,10 +239,10 @@ mod tests {
             ("/other/final.ivf",response(200,"Content-Type: video/x-ivf\r\n",IVF)),
         ]);
         let mut context=server.context();
-        context.origin.host="localhost".into();
-        let location=Location {url:Some(context.origin.clone()),path:None,root:None,fragment:None};
+        let mut own=server.url("/");own.host="localhost".into();context.origin=own.origin();
+        let location=Location {url:Some(own.clone()),path:None,root:None,fragment:None};
         context.policy=csp::PolicySet::new(&location);
-        context.policy.add_header(&format!("media-src http://localhost:{}/assets/entry.ivf",context.origin.port));
+        context.policy.add_header(&format!("media-src http://localhost:{}/assets/entry.ivf",own.port));
         let mut entry=server.url("/assets/entry.ivf");
         entry.host="localhost".into();
         let result=context.load(&entry,IVF.len(),&AtomicBool::new(false));
@@ -241,7 +268,7 @@ mod tests {
         let server=Server::new(Vec::new());let context=server.context();
         let mut other=server.url("/movie.ivf");other.host="localhost".into();
         assert!(context.load(&other,IVF.len(),&AtomicBool::new(false)).unwrap_err().contains("Cross-origin"));
-        let mut secure=context.clone();secure.origin.secure=true;
+        let mut secure=context.clone();let mut own=server.url("/");own.secure=true;secure.origin=own.origin();
         assert!(secure.load(&server.url("/movie.ivf"),IVF.len(),&AtomicBool::new(false)).unwrap_err().contains("unencrypted"));
         assert!(server.requests().is_empty());
     }

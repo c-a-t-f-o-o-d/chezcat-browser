@@ -11,7 +11,7 @@
 //! The caller supplies schemeful registrable-domain SameSite context. Unspecified/invalid SameSite means Lax, without
 //! a temporary unsafe-method exception. Only HTTPS is considered secure.
 
-use crate::url::HttpUrl;
+use crate::url::{HttpUrl, Origin, Parts};
 use std::cmp::Reverse;
 use std::fmt;
 use std::net::IpAddr;
@@ -40,10 +40,10 @@ struct Store {
     clear_generation: u64,
     context_generation: u64,
     context_overflow_generation: u64,
-    context_clears: Vec<(HttpUrl, u64)>,
+    context_clears: Vec<(Origin, u64)>,
     cache_generation: u64,
     cache_overflow_generation: u64,
-    cache_clears: Vec<(HttpUrl, u64)>,
+    cache_clears: Vec<(Origin, u64)>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -53,12 +53,12 @@ struct Partition {
 }
 
 impl Partition {
-    fn new(top_level: &HttpUrl) -> Self {
-        Self { secure: top_level.secure, site: partition_site(&top_level.host).to_owned() }
+    fn new(top_level: Parts<'_>) -> Self {
+        Self { secure: top_level.secure, site: partition_site(top_level.host).to_owned() }
     }
 
-    fn matches(&self, top_level: &HttpUrl) -> bool {
-        self.secure == top_level.secure && self.site == partition_site(&top_level.host)
+    fn matches(&self, top_level: Parts<'_>) -> bool {
+        self.secure == top_level.secure && self.site == partition_site(top_level.host)
     }
 }
 
@@ -74,15 +74,26 @@ fn partition_site(host: &str) -> &str {
 /// Cookie authority is independent of Fetch credentials and SameSite taint.
 #[derive(Clone, Copy)]
 pub(crate) struct Access<'a> {
-    top_level: Option<&'a HttpUrl>,
+    top_level: Option<Parts<'a>>,
     unpartitioned: bool,
 }
 
 impl<'a> Access<'a> {
-    pub(crate) fn new(top_level: Option<&'a HttpUrl>, target: &HttpUrl) -> Self {
-        let top_level = top_level.filter(|origin| canonical_cookie_host(&origin.host).is_some());
+    /// A top-level document with an opaque origin has no site. It reaches
+    /// neither the cookies of a site nor any partition.
+    pub(crate) fn new(top_level: Option<&'a Origin>, target: &HttpUrl) -> Self {
+        Self::within(top_level.and_then(Origin::parts), target)
+    }
+
+    /// The document at `url` itself, or the navigation to it.
+    pub(crate) fn own(url: &'a HttpUrl) -> Self {
+        Self::within(Some(url.parts()), url)
+    }
+
+    fn within(top_level: Option<Parts<'a>>, target: &HttpUrl) -> Self {
+        let top_level = top_level.filter(|origin| canonical_cookie_host(origin.host).is_some());
         Self {
-            unpartitioned: top_level.is_some_and(|origin| same_site(origin, target)),
+            unpartitioned: top_level.is_some_and(|origin| one_site(origin, target.parts())),
             top_level,
         }
     }
@@ -189,10 +200,10 @@ impl Session {
             .ok_or("Execution-context clear generation is exhausted.")?;
         store.context_generation = next;
         if let Some((_, generation)) = store.context_clears.iter_mut()
-            .find(|(origin, _)| origin.same_origin(url)) {
+            .find(|(origin, _)| origin.owns(url)) {
             *generation = next;
         } else if store.context_clears.len() < 4096 {
-            store.context_clears.push((HttpUrl { secure: true, host: url.host.clone(), port: url.port, path: "/".to_owned(), query: None }, next));
+            store.context_clears.push((url.origin(), next));
         } else {
             store.context_overflow_generation = next;
             store.context_clears.clear();
@@ -210,13 +221,10 @@ impl Session {
             .ok_or("Site-data cache generation is exhausted.")?;
         store.cache_generation = next;
         if let Some((_, generation)) = store.cache_clears.iter_mut()
-            .find(|(origin, _)| origin.same_origin(url)) {
+            .find(|(origin, _)| origin.owns(url)) {
             *generation = next;
         } else if store.cache_clears.len() < 4096 {
-            store.cache_clears.push((HttpUrl {
-                secure: true, host: url.host.clone(), port: url.port,
-                path: "/".to_owned(), query: None,
-            }, next));
+            store.cache_clears.push((url.origin(), next));
         } else {
             store.cache_overflow_generation = next;
             store.cache_clears.clear();
@@ -228,7 +236,7 @@ impl Session {
         let store = self.store.lock()
             .map_err(|_| "Session cookie store is unavailable.".to_owned())?;
         Ok(store.cache_clears.iter()
-            .find(|(origin, _)| origin.same_origin(url))
+            .find(|(origin, _)| origin.owns(url))
             .map_or(store.cache_overflow_generation, |(_, generation)| *generation))
     }
 
@@ -242,7 +250,7 @@ impl Session {
             .map_err(|_| "Session cookie store is unavailable.".to_owned())?;
         let generation = if url.secure {
             store.context_clears.iter()
-                .find(|(origin, _)| origin.same_origin(url))
+                .find(|(origin, _)| origin.owns(url))
                 .map_or(store.context_overflow_generation, |(_, generation)| *generation)
         } else { 0 };
         Ok((store.context_generation, generation))
@@ -253,7 +261,7 @@ impl Session {
         let store = self.store.lock()
             .map_err(|_| "Session cookie store is unavailable.".to_owned())?;
         Ok(store.context_clears.iter()
-            .find(|(origin, _)| origin.same_origin(url))
+            .find(|(origin, _)| origin.owns(url))
             .map_or(store.context_overflow_generation, |(_, generation)| *generation))
     }
 
@@ -300,12 +308,12 @@ impl Session {
     pub(crate) fn set_document_at_context_generation(
         &self, url: &HttpUrl, text: &str, expected: u64,
     ) -> Result<(), String> {
-        self.set_at_with_access_checked(url, text, Access::new(Some(url), url),
+        self.set_at_with_access_checked(url, text, Access::own(url),
             false, true, now_seconds(), None, Some(expected))
     }
 
     pub(crate) fn document_at_context_generation(&self, url: &HttpUrl, expected: u64) -> String {
-        self.get_at_with_access_checked(url, Access::new(Some(url), url),
+        self.get_at_with_access_checked(url, Access::own(url),
             true, true, false, now_seconds(), Some(expected))
     }
 
@@ -330,14 +338,14 @@ impl Session {
     }
 
     fn set_at(&self, url: &HttpUrl, text: &str, http: bool, now: i64) -> Result<(), String> {
-        self.set_at_with_access(url, text, Access::new(Some(url), url), http, true, now)
+        self.set_at_with_access(url, text, Access::own(url), http, true, now)
     }
 
     #[cfg(test)]
     fn set_at_context(
         &self, url: &HttpUrl, text: &str, http: bool, same_site: bool, now: i64,
     ) -> Result<(), String> {
-        self.set_at_with_access(url, text, Access::new(Some(url), url), http, same_site, now)
+        self.set_at_with_access(url, text, Access::own(url), http, same_site, now)
     }
 
     fn set_at_with_access(
@@ -363,7 +371,7 @@ impl Session {
             return Err("Cookie session was cleared during the HTTP exchange.".into());
         }
         if expected_context_generation.is_some_and(|expected| {
-            store.context_clears.iter().find(|(origin, _)| origin.same_origin(url))
+            store.context_clears.iter().find(|(origin, _)| origin.owns(url))
                 .map_or(store.context_overflow_generation, |(_, generation)| *generation) != expected
         }) {
             return Err("Document execution context was cleared.".into());
@@ -447,7 +455,7 @@ impl Session {
         top_level_safe: bool,
         now: i64,
     ) -> String {
-        self.get_at_with_access(url, Access::new(Some(url), url), document, same_site, top_level_safe, now)
+        self.get_at_with_access(url, Access::own(url), document, same_site, top_level_safe, now)
     }
 
     fn get_at_with_access(
@@ -468,7 +476,7 @@ impl Session {
             return String::new();
         };
         if expected_context_generation.is_some_and(|expected| {
-            store.context_clears.iter().find(|(origin, _)| origin.same_origin(url))
+            store.context_clears.iter().find(|(origin, _)| origin.owns(url))
                 .map_or(store.context_overflow_generation, |(_, generation)| *generation) != expected
         }) { return String::new(); }
         store.cookies.retain(|cookie| !cookie.expired(now));
@@ -743,11 +751,15 @@ fn domain_matches(host: &str, domain: &str) -> bool {
 /// but HTTP and HTTPS remain separate. IPs/public-suffix hosts match exactly.
 /// Never use this to loosen CSP, CORS, script or resource credential checks.
 pub(crate) fn same_site(left: &HttpUrl, right: &HttpUrl) -> bool {
+    one_site(left.parts(), right.parts())
+}
+
+pub(crate) fn one_site(left: Parts<'_>, right: Parts<'_>) -> bool {
     if left.secure != right.secure {
         return false;
     }
     let (Some(left_host), Some(right_host)) =
-        (canonical_cookie_host(&left.host), canonical_cookie_host(&right.host))
+        (canonical_cookie_host(left.host), canonical_cookie_host(right.host))
     else {
         return false;
     };
@@ -772,12 +784,12 @@ pub(crate) fn same_site(left: &HttpUrl, right: &HttpUrl) -> bool {
 /// removes Strict eligibility for that chain, including a return to its source.
 /// The optional false context preserves an earlier cross-site UI reload.
 pub(crate) struct NavigationContext<'a> {
-    origin: Option<&'a HttpUrl>,
+    origin: Option<&'a Origin>,
     allowed: bool,
 }
 
 impl<'a> NavigationContext<'a> {
-    pub(crate) fn new(origin: Option<&'a HttpUrl>, reload: Option<bool>) -> Self {
+    pub(crate) fn new(origin: Option<&'a Origin>, reload: Option<bool>) -> Self {
         Self {
             origin,
             allowed: reload != Some(false),
@@ -785,7 +797,7 @@ impl<'a> NavigationContext<'a> {
     }
 
     pub(crate) fn is_same_site(&self, target: &HttpUrl) -> bool {
-        self.allowed && self.origin.is_some_and(|origin| same_site(origin, target))
+        self.allowed && self.origin.is_some_and(|origin| origin.same_site(target))
     }
 
     pub(crate) fn redirect(&mut self, from: &HttpUrl, to: &HttpUrl) {
@@ -963,14 +975,14 @@ mod tests {
         session.set_http(&tenant, "tenant=kept; Secure; Path=/").unwrap();
         session.set_http_with_access(&source,
             "partitioned=secret; Secure; Partitioned; SameSite=None; Path=/",
-            Access::new(Some(&top), &source), false).unwrap();
+            Access::new(Some(&top.origin()), &source), false).unwrap();
         let generation = session.clear_generation().unwrap();
         assert_eq!(session.clear_site_data_cookies(&source).unwrap(), 3);
         assert_eq!(session.clear_generation().unwrap(), generation + 1);
         assert!(session.request_header(&source, true, false).is_empty());
         assert!(session.request_header(&sibling, true, false).is_empty());
         assert!(session.request_header_with_access(&source,
-            Access::new(Some(&top), &source), false, false).is_empty());
+            Access::new(Some(&top.origin()), &source), false, false).is_empty());
         assert_eq!(session.request_header(&tenant, true, false), "tenant=kept");
         let plain = url("http://sub.foo.github.io/logout");
         assert_eq!(session.clear_site_data_cookies(&plain).unwrap(), 0);
@@ -985,14 +997,14 @@ mod tests {
         session.set_http(&first, "private=secret; HttpOnly; Secure; Path=/").unwrap();
         session.set_http_with_access(&resource,
             "partitioned=secret; Secure; Partitioned; SameSite=None; Path=/",
-            Access::new(Some(&first), &resource), false).unwrap();
+            Access::new(Some(&first.origin()), &resource), false).unwrap();
         assert!(session.request_header(&first, true, false).contains("private=secret"));
         assert!(session.request_header_with_access(&resource,
-            Access::new(Some(&first), &resource), false, false).contains("partitioned=secret"));
+            Access::new(Some(&first.origin()), &resource), false, false).contains("partitioned=secret"));
         assert_eq!(session.clear().unwrap(), 2);
         assert_eq!(session.request_header(&first, true, false), "");
         assert_eq!(session.request_header_with_access(&resource,
-            Access::new(Some(&first), &resource), false, false), "");
+            Access::new(Some(&first.origin()), &resource), false, false), "");
         assert_eq!(session.clear().unwrap(), 0);
         session.set_document(&first, "new=value; Secure; Path=/").unwrap();
         assert_eq!(session.document(&first), "new=value");
@@ -1006,8 +1018,10 @@ mod tests {
         let peer = url("https://sibling.example.test:444/");
         let second = url("https://example.org/");
         let different_scheme = url("http://app.example.test/");
-        let one = Access::new(Some(&first), &resource);
-        let two = Access::new(Some(&second), &resource);
+        let first_origin = first.origin();
+        let one = Access::new(Some(&first_origin), &resource);
+        let second_origin = second.origin();
+        let two = Access::new(Some(&second_origin), &resource);
         let wire = |access| session.request_header_with_access(&resource, access, false, false);
 
         session.set_http(&resource, "id=global; Secure; SameSite=None; Path=/").unwrap();
@@ -1018,9 +1032,11 @@ mod tests {
             ).unwrap();
         }
         assert_eq!(wire(one), "id=first");
-        assert_eq!(wire(Access::new(Some(&peer), &resource)), "id=first");
+        let peer_origin = peer.origin();
+        assert_eq!(wire(Access::new(Some(&peer_origin), &resource)), "id=first");
         assert_eq!(wire(two), "id=second");
-        assert_eq!(wire(Access::new(Some(&different_scheme), &resource)), "");
+        let different_scheme_origin = different_scheme.origin();
+        assert_eq!(wire(Access::new(Some(&different_scheme_origin), &resource)), "");
         assert_eq!(wire(Access::new(None, &resource)), "");
         assert_eq!(session.document(&resource), "id=global");
 
@@ -1042,7 +1058,8 @@ mod tests {
         let session = Session::default();
         let resource = url("https://resource.other.test/");
         let top = url("https://app.example.test/");
-        let access = Access::new(Some(&top), &resource);
+        let top_origin = top.origin();
+        let access = Access::new(Some(&top_origin), &resource);
         for assignment in [
             "id=missing_secure; Partitioned; Path=/",
             "id=strict; Secure; Partitioned; SameSite=Strict; Path=/",
