@@ -490,6 +490,8 @@ enum UiRecord {
     HashChange(HashChangeData),
     Toggle(ToggleData),
     Animation(AnimationData),
+    /// The detail of a TimeEvent.
+    Time(i32),
     Error(Vec<ErrorEventData>),
     PromiseRejection(PromiseRejectionData),
     NativeMessage {
@@ -949,6 +951,18 @@ impl Bridge<'_> {
         let Value::Host(handle)=value else {unreachable!()};let id=self.created_event_index(handle).unwrap();
         self.state.created_events[id].data=UiRecord::Animation(data);Ok(value)
     }
+    pub(super) fn construct_time_event(&mut self, name: &str, detail: i32) -> Result<u32, String> {
+        let Value::Host(event) = self.construct_base_event(WINDOW, &[Value::String(name.into())], None)? else { unreachable!() };
+        let id = self.created_event_index(event).ok_or("Missing TimeEvent record.")?;
+        self.state.created_events[id].data = UiRecord::Time(detail);
+        Ok(event)
+    }
+
+    /// The detail of a TimeEvent.
+    pub(super) fn time_event(&self, handle: u32) -> Option<i32> {
+        match self.state.created_events[self.created_event_index(handle)?].data { UiRecord::Time(detail) => Some(detail), _ => None }
+    }
+
     pub(super) fn animation_receiver(&self,handle:u32)->bool{self.created_event_index(handle).is_some_and(|id|self.state.created_events[id].data.animation().is_some())}
     pub(super) fn animation_property(&self,object:u32,name:&str)->bool{self.animation_receiver(object)&&matches!(name,"animationName"|"elapsedTime"|"pseudoElement")}
     pub(super) fn construct_progress_event(&mut self,owner:u32,args:&[Value],fields:Option<&[(&str,Value)]>)->Result<Value,String> {

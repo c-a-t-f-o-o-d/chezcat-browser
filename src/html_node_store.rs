@@ -24,6 +24,8 @@ pub(crate) type Charge<'a> = &'a mut dyn FnMut(usize) -> Result<(), String>;
 pub struct NodeStore {
     nodes: Vec<Node>,
     facts: Facts,
+    /// Whether an animation element was ever made.
+    animated: bool,
     /// What the parser did after the first script, until all of it is seen.
     pub(super) log: Option<Box<super::construction_log::ConstructionLog>>,
     /// The script that the end of the source cut off.
@@ -97,7 +99,8 @@ pub(crate) struct Moved {
 /// Take over the nodes of a finished tree, in which each has one parent.
 impl From<Vec<Node>> for NodeStore {
     fn from(nodes: Vec<Node>) -> Self {
-        let mut store = Self { nodes, ..Self::default() };
+        let animated = nodes.iter().any(|node| super::animation_record(&node.kind, node.namespace));
+        let mut store = Self { nodes, animated, ..Self::default() };
         store.facts.derive(&store.nodes);
         store
     }
@@ -127,6 +130,9 @@ impl<'a> IntoIterator for &'a NodeStore {
 
 /// Facts
 impl NodeStore {
+    /// False means that no node is an animation element.
+    pub(crate) fn animated(&self) -> bool { self.animated }
+
     /// The script without an end tag that the source ended in. It never runs.
     pub(crate) fn cut_script(&self) -> Option<usize> { self.cut }
 
@@ -355,6 +361,7 @@ impl NodeStore {
     #[inline]
     pub(crate) fn add(&mut self, kind: NodeKind, namespace: Namespace) -> usize {
         self.update();
+        self.animated |= super::animation_record(&kind, namespace);
         let node = Node { kind, namespace, children: Vec::new() };
         self.facts.push();
         self.facts.ids.push(&node);
@@ -368,6 +375,7 @@ impl NodeStore {
         for &child in &self.nodes[node].children { self.facts.clear(child); }
         for &child in &record.children { self.take_out(child); }
         for (position, &child) in record.children.iter().enumerate() { self.facts.set(child, node, position); }
+        self.animated |= super::animation_record(&record.kind, record.namespace);
         std::mem::swap(&mut self.nodes[node], record);
         self.id_changed(node);
     }

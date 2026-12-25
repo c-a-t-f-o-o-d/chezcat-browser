@@ -25,6 +25,14 @@ enum AttributeOperation {
 #[path = "host_document_property_limits_tests.rs"]
 mod document_property_limits_tests;
 
+/// The interfaces of SVG elements, each after its parent.
+pub(crate) const SVG_INTERFACES: [(&str, &str); 9] = [
+    ("SVGElement", "Element"), ("SVGGraphicsElement", "SVGElement"), ("SVGSVGElement", "SVGGraphicsElement"),
+    ("SVGAnimationElement", "SVGElement"), ("SVGAnimateElement", "SVGAnimationElement"), ("SVGSetElement", "SVGAnimationElement"),
+    ("SVGAnimateMotionElement", "SVGAnimationElement"), ("SVGAnimateTransformElement", "SVGAnimationElement"),
+    ("SVGDiscardElement", "SVGAnimationElement"),
+];
+
 /// The name, operation and length with which a described method is installed.
 fn described_method(interface: &str, name: &'static str) -> (&'static str, &'static str, usize) {
     let (operation, _, length) = crate::scripting::described_installation(interface, name).expect("The method has a description.");
@@ -490,8 +498,7 @@ impl Runtime {
                 self.native_constructor_prototypes.insert((window,name),prototype);
                 parent=prototype;
             }
-            let element=self.native_constructor_prototypes[&(window,"Element")];
-            self.define_svg_element_interface(window, element)?;
+            self.define_svg_element_interfaces(window)?;
             self.define_concrete_html_node_interfaces(window, parent, image)?;
             self.define_canvas_2d_interface(window)?;
             // Text and Comment inherit CharacterData. Only Text includes Slottable.
@@ -607,33 +614,51 @@ impl Runtime {
         result.map_err(Fault::display)
     }
 
-    /// SVG nodes expose only their proven Element/SVGElement ancestry suffix.
-    /// Their more-specific native prototypes and SVG mixins remain opaque.
-    fn define_svg_element_interface(&mut self, window:u32, element:usize)->Result<(),Fault> {
-        let parent_constructor=self.objects[element].properties["constructor"].value.as_value()?.clone();
-        let Value::Function(parent_function)=parent_constructor else {
-            return Err(Fault::new("Invalid SVGElement parent constructor."));
-        };
-        let allocation=self.allocate_host_function_with_length(window,"SVGElement",0)
-            .map_err(Fault::new)?;
-        if let Some(Function::Host {constructible,illegal_interface_constructor,..})=self.functions.get_mut(allocation.id) {
-            *constructible=true;
-            *illegal_interface_constructor=true;
+    /// SVG nodes expose the ancestry that is implemented. The prototypes of
+    /// other SVG interfaces remain opaque.
+    fn define_svg_element_interfaces(&mut self, window: u32) -> Result<(), Fault> {
+        for (name, parent) in SVG_INTERFACES {
+            let prototype = self.define_described_interface(window, name, parent)?;
+            if name == "SVGElement" {
+                self.define_host_attribute(prototype, window, "style", SVG_STYLE_GET, Some(SVG_STYLE_SET))?;
+                self.define_host_attribute(prototype, window, "dataset", "\0SVGElement.get.dataset", None)?;
+            }
         }
-        let prototype=self.new_object(None)?;
-        self.objects[prototype].prototype=Some(Ordinary::Object(element));
-        self.objects[self.function_properties[allocation.id]].prototype=Some(Ordinary::Function(parent_function));
-        let constructor=Value::Function(allocation.id);
-        self.store_property(prototype,"constructor".into(),constructor.clone(),Some((false,true,true)))?;
-        self.store_property(self.function_properties[allocation.id],"prototype".into(),Value::Object(prototype),Some((false,false,false)))?;
-        let tag=self.symbol_to_string_tag.ok_or_else(||Fault::new("Missing SVGElement class-tag symbol."))?;
-        self.store_symbol_property(prototype,tag,Value::String("SVGElement".into()),Some((false,false,true)))?;
-        self.define_host_attribute(prototype,window,"style",SVG_STYLE_GET,Some(SVG_STYLE_SET))?;
-        self.define_host_attribute(prototype,window,"dataset","\0SVGElement.get.dataset",None)?;
-        self.native_constructor_prototypes.insert((window,"SVGElement"),prototype);
-        self.put_binding(self.global_environment,"SVGElement".into(),Some(constructor),super::Declaration::Var,false)?;
-        self.global_attributes.insert("SVGElement".into(),(false,true,true));
         Ok(())
+    }
+
+    /// An interface that a page cannot construct, with its described members.
+    pub(super) fn define_described_interface(&mut self, window: u32, name: &'static str, parent: &'static str) -> Result<usize, Fault> {
+        let parent = *self.native_constructor_prototypes.get(&(window, parent))
+            .ok_or_else(|| Fault::new(format!("{name} requires the canonical {parent} interface.")))?;
+        let Value::Function(parent_function) = *self.objects[parent].properties["constructor"].value.as_value()? else {
+            return Err(Fault::new(format!("Invalid {name} parent constructor.")));
+        };
+        let allocation = self.allocate_host_function_with_length(window, name, 0).map_err(Fault::new)?;
+        if let Some(Function::Host { constructible, illegal_interface_constructor, .. }) = self.functions.get_mut(allocation.id) {
+            *constructible = true;
+            *illegal_interface_constructor = true;
+        }
+        let prototype = self.new_object(None)?;
+        self.objects[prototype].prototype = Some(Ordinary::Object(parent));
+        self.objects[self.function_properties[allocation.id]].prototype = Some(Ordinary::Function(parent_function));
+        let constructor = Value::Function(allocation.id);
+        self.store_property(prototype, "constructor".into(), constructor.clone(), Some((false, true, true)))?;
+        self.store_property(self.function_properties[allocation.id], "prototype".into(), Value::Object(prototype), Some((false, false, false)))?;
+        let tag = self.symbol_to_string_tag.ok_or_else(|| Fault::new(format!("Missing {name} class-tag symbol.")))?;
+        self.store_symbol_property(prototype, tag, Value::String(name.into()), Some((false, false, true)))?;
+        for (member, attribute) in crate::scripting::described_members(name) {
+            if attribute {
+                self.define_described_attribute(prototype, window, name, member)?;
+            } else {
+                let (member, operation, length) = described_method(name, member);
+                self.deferred_host_method(prototype, window, member, operation, length)?;
+            }
+        }
+        self.native_constructor_prototypes.insert((window, name), prototype);
+        self.put_binding(self.global_environment, name.into(), Some(constructor), super::Declaration::Var, false)?;
+        self.global_attributes.insert(name.into(), (false, true, true));
+        Ok(prototype)
     }
 
     /// The measured concrete HTML interfaces share the real HTMLElement
@@ -1564,7 +1589,7 @@ impl Runtime {
     }
 
     fn native_event_has_unforgeable_slots(constructor:Option<(u32,&'static str)>,owner:u32)->bool {
-        matches!(constructor,Some((window,"Event"|"UIEvent"|"MouseEvent"|"WheelEvent"|"KeyboardEvent"|"FocusEvent"|"SubmitEvent"|"FormDataEvent"|"ProgressEvent"|"PageTransitionEvent"|"BeforeUnloadEvent"|"PopStateEvent"|"HashChangeEvent"|"ToggleEvent"|"AnimationEvent"|"ErrorEvent"|"PromiseRejectionEvent"|"CustomEvent"|"MessageEvent")) if window==owner)
+        matches!(constructor,Some((window,"Event"|"UIEvent"|"MouseEvent"|"WheelEvent"|"KeyboardEvent"|"FocusEvent"|"SubmitEvent"|"FormDataEvent"|"ProgressEvent"|"PageTransitionEvent"|"BeforeUnloadEvent"|"PopStateEvent"|"HashChangeEvent"|"ToggleEvent"|"AnimationEvent"|"TimeEvent"|"ErrorEvent"|"PromiseRejectionEvent"|"CustomEvent"|"MessageEvent")) if window==owner)
     }
 
     pub fn bind_host_object(

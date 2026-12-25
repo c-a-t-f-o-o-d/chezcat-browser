@@ -25,7 +25,7 @@ include!("scripting_modules_media_and_graphics.rs");
 include!("scripting_modules_window.rs");
 include!("scripting_modules_network.rs");
 include!("scripting_modules_bindings.rs");
-pub(crate) use script_interface_tables::installation as described_installation;
+pub(crate) use script_interface_tables::{installation as described_installation, members_of as described_members};
 #[path = "script_document_write.rs"]
 mod script_document_write;
 
@@ -444,6 +444,7 @@ struct State {
     message_channels: script_message_channel::State,
     history_events: script_history::HistoryEvents,
     details_toggles: script_details_toggle::ToggleTasks,
+    svg_timelines: script_svg_time::Timelines,
     control_selects: script_control_select::SelectTasks,
     xhr:script_xhr::State,
     file_readers: script_file_reader::Readers,
@@ -568,6 +569,7 @@ impl State {
             message_channels: script_message_channel::State::default(),
             history_events: script_history::HistoryEvents::default(),
             details_toggles: script_details_toggle::ToggleTasks::default(),
+            svg_timelines: Default::default(),
             control_selects: script_control_select::SelectTasks::default(),
             xhr:script_xhr::State::default(),
             file_readers: script_file_reader::Readers::default(),
@@ -1094,6 +1096,7 @@ impl State {
             serial:0,target,event:name,callback,property,options,
         });
         self.retained+=added;
+        self.svg_timelines.listen(event);
         Ok(())
     }
     fn retain_listeners(&mut self,keep:impl FnMut(&Listener)->bool)->Result<(),String> {
@@ -1320,6 +1323,7 @@ impl Page {
         runtime.define_history_event_interfaces(WINDOW).expect("fixed history event interfaces");
         runtime.define_toggle_event_interface(WINDOW).expect("fixed toggle event interface");
         runtime.define_animation_event_interface(WINDOW).expect("fixed AnimationEvent interface");
+        runtime.define_time_event_interface(WINDOW).expect("fixed TimeEvent interface");
         runtime.define_error_event_interface(WINDOW).expect("fixed ErrorEvent interface");
         runtime.define_promise_rejection_event_interface(WINDOW).expect("fixed PromiseRejectionEvent interface");
         runtime.define_xhr_interfaces(WINDOW).expect("fixed XMLHttpRequest interfaces");
@@ -1497,6 +1501,7 @@ impl Page {
             .chain(self.state.abort_timeout_deadline)
             .chain(self.state.history_events.deadline())
             .chain(self.state.details_toggles.deadline())
+            .chain(self.state.svg_timelines.deadline())
             .chain(self.state.control_selects.deadline())
             .chain(self.runtime.rejection_notification_deadline())
             .chain(self.interrupted_task_deadline())
@@ -1568,6 +1573,11 @@ impl Page {
             due <= now && self.next_queued_timer_deadline() == Some(due)
         }) {
             return self.poll_details_toggle(doc, forms);
+        }
+        if self.state.svg_timelines.deadline().is_some_and(|due| {
+            due <= now && self.next_queued_timer_deadline() == Some(due)
+        }) {
+            return Some(self.poll_time_event(doc, forms));
         }
         if self.runtime.rejection_notification_deadline().is_some_and(|due| {
             due <= now && self.next_queued_timer_deadline() == Some(due)
@@ -1702,6 +1712,7 @@ impl Page {
         self.clear_message_tasks();
         self.clear_history_tasks();
         self.clear_details_toggles();
+        self.state.svg_timelines.clear();
         self.clear_control_selects();
         self.clear_history_traversals();
         self.state.clear_timers();
@@ -2299,7 +2310,8 @@ impl Page {
     /// unsupported. Compilation invokes no author code and cannot mutate tree
     /// order. False means that no more handlers fit.
     fn install_content_handlers(&mut self, doc: &Document, policy: &crate::csp::PolicySet, node: usize, only: Option<&str>) -> bool {
-        if doc.nodes[node].namespace != crate::html::Namespace::Html {
+        let animation = doc.is_animation(node);
+        if doc.nodes[node].namespace != crate::html::Namespace::Html && !animation {
             return true;
         }
         let script_element = html_script_element(doc, node);
@@ -2328,8 +2340,11 @@ impl Page {
             "onfocus", "onblur",
             "onerror","onloadstart","onabort","onemptied","ondurationchange","onloadedmetadata","onloadeddata",
             "oncanplay","oncanplaythrough","onplay","onplaying","onwaiting","onpause","onseeking","onseeked","ontimeupdate","onended",
+            "onbegin", "onend", "onrepeat",
         ] {
-            if !matches!(name,"onclick"|"onauxclick"|"oninput"|"onchange"|"onsubmit"|"onformdata"|"onreset"|"oninvalid"|"onload"|"onpageshow"|"onpagehide"|"onunload"|"onbeforeunload"|"onpopstate"|"onhashchange"|"ontoggle"|"onkeydown"|"onkeyup"|"onfocus"|"onblur")
+            let timed = script_svg_time::handler_attribute(name);
+            if timed.is_some() != animation { continue; }
+            if timed.is_none() && !matches!(name,"onclick"|"onauxclick"|"oninput"|"onchange"|"onsubmit"|"onformdata"|"onreset"|"oninvalid"|"onload"|"onpageshow"|"onpagehide"|"onunload"|"onbeforeunload"|"onpopstate"|"onhashchange"|"ontoggle"|"onkeydown"|"onkeyup"|"onfocus"|"onblur")
                 && !((script_element || window_error_element) && name == "onerror")
                 && !(window_error_element && matches!(name, "onunhandledrejection" | "onrejectionhandled"))
                 && !self.state.embedded_video.as_ref().is_some_and(|video|video.node==node) {continue;}
@@ -2374,7 +2389,7 @@ impl Page {
                 Ok(function @ Value::Function(_)) => {
                     if let Err(error) = self.state.add_listener(
                         target,
-                        &name[2..],
+                        timed.unwrap_or(&name[2..]),
                         function,
                         true,
                         ListenerOptions::default(),
@@ -2444,6 +2459,7 @@ impl Page {
             self.state.startup_complete = true;
             self.begin_job();
             self.dispatch_to(doc, forms, DOCUMENT, "DOMContentLoaded", false, true);
+            self.schedule_time_events(doc, forms);
             if self.state.dynamic.load_ready {
                 self.state.load_retry = Some(Instant::now());
             }
@@ -3138,6 +3154,11 @@ impl Page {
             if let Some(active) = &mut self.state.event {
                 active.current = current;
                 active.phase = phase;
+            }
+            if !capture {
+                if let Err(error) = (Bridge { doc, forms, state: &mut self.state }).time_by_event(current, &|name| name == event) {
+                    self.state.error("SVG animation", &error);
+                }
             }
             // DOM snapshots each current target/phase separately. A removed
             // listener stays removed, and a listener added during this phase
@@ -5083,6 +5104,7 @@ impl Host for Bridge<'_> {
                 else if self.error_event_receiver(object) {"ErrorEvent"}
                 else if self.promise_rejection_event_receiver(object) {"PromiseRejectionEvent"}
                 else if self.animation_receiver(object) {"AnimationEvent"}
+                else if self.time_event(object).is_some() {"TimeEvent"}
                 else if self.progress_receiver(object) {"ProgressEvent"}
                 else if self.page_transition_receiver(object) {"PageTransitionEvent"}
                 else if self.beforeunload_receiver(object) {"BeforeUnloadEvent"}
@@ -5123,7 +5145,7 @@ impl Host for Bridge<'_> {
                     else if self.media_interface_receiver(object) {(WINDOW,"HTMLMediaElement")}
                     else if tag(self.doc,node)=="img" {(IMAGE_FACTORY,"Image")} else {(WINDOW,"HTMLElement")}
                 } else if self.doc.nodes[node].namespace==crate::html::Namespace::Svg {
-                    (WINDOW,"SVGElement")
+                    (WINDOW, script_svg_time::interface(tag(self.doc, node)))
                 } else {(WINDOW,"Element")}
             } else if self.fragment_receiver(object) {(WINDOW,"DocumentFragment")}
             else if matches!(self.doc.nodes[node].kind,NodeKind::Text(_)) {(WINDOW,"Text")}
@@ -6458,6 +6480,8 @@ impl Host for Bridge<'_> {
     fn scripted_operation(&self, method: &str) -> Option<crate::javascript::ScriptedOperation> {
         script_interface_tables::operation(method)?.scripted()
     }
+    fn animation_start(&mut self, object: u32) -> Result<Option<f64>, String> { Bridge::animation_start(self, object) }
+    fn animation_duration(&self, object: u32) -> Option<f64> { Bridge::animation_duration(self, object) }
     fn described_operation(&self, method: &str) -> bool { script_interface_tables::operation(method).is_some() }
     fn native_method_owner(&self, object:u32, method:&str) -> Option<u32> {
         if script_interface_tables::operation(method).is_some() { return self.event_target_interface(object).then_some(object); }
@@ -7312,7 +7336,8 @@ impl Host for Bridge<'_> {
         if method=="pause" && self.media_element_receiver(object) && (!self.state.enabled || !self.doc.scripting_enabled) {return Err(("InvalidStateError","Scripting is disabled.".into()));}
         if object==WINDOW && method=="requestAnimationFrame" && !matches!(args.first(),Some(Value::Function(_))) {return Err(("TypeError","requestAnimationFrame requires a callable callback.".into()));}
         if self.event_target_interface(object)
-            && (matches!(method,"Window"|"Node"|"Attr"|"Element"|"HTMLElement"|"SVGElement"|"CharacterData"|"CDATASection"|"HTMLMediaElement"|"HTMLVideoElement"|"HTMLAudioElement"|"BeforeUnloadEvent")
+            && (matches!(method,"Window"|"Node"|"Attr"|"Element"|"HTMLElement"|"CharacterData"|"CDATASection"|"HTMLMediaElement"|"HTMLVideoElement"|"HTMLAudioElement"|"BeforeUnloadEvent"|"TimeEvent")
+                || crate::javascript::SVG_INTERFACES.iter().any(|&(name, _)| name == method)
                 || crate::javascript::ORDINARY_HTML_SUBCLASSES.iter().any(|&(_, name)| name == method))
         {
             return Err(("TypeError","Illegal constructor for this native interface.".into()));

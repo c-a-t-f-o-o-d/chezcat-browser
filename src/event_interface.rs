@@ -24,6 +24,13 @@ impl Runtime {
         ])
     }
 
+    pub(crate) fn define_time_event_interface(&mut self, window: u32) -> Result<(), String> {
+        let marker = self.inhibit_transient_collection();
+        let result = self.define_described_interface(window, "TimeEvent", "Event");
+        self.restore_transient_marker(marker);
+        result.map(|_| ()).map_err(Fault::display)
+    }
+
     pub(crate) fn define_promise_rejection_event_interface(&mut self, window: u32) -> Result<(), String> {
         self.define_deferred_event_subclass(window, "PromiseRejectionEvent", &[
             ("promise", "\0PromiseRejectionEvent.get.promise", None),

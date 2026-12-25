@@ -36,7 +36,7 @@ fn left(app: &App, id: &str) -> Option<usize> {
     let row = image.height / 2 * image.width;
     image.pixels[row..row + image.width].iter().position(|pixel| *pixel == RED)
 }
-fn started(app: &App, id: &str) -> Instant { app.page.drawings[&node(app, id)].started() }
+fn started(app: &App, id: &str) -> Instant { app.page.drawings[&node(app, id)].clock().reaches(0.).unwrap() }
 
 const SLIDE: &str = "<svg id=slide width=100 height=20><rect width=10 height=20 fill=red><animate attributeName=x from=0 to=80 dur=8s fill=freeze /></rect></svg>";
 
@@ -371,5 +371,61 @@ fn window_shows_moving_pictures_in_drawings() {
             until(app, wake, |app| frame(app).is_some_and(|pixels| !seen.contains(&pixels) && pixels.iter().any(|pixel| *pixel & 0xffffff != 0xffffff)));
             frames.insert(frame(app).unwrap());
         }
+    });
+}
+
+#[test]
+fn page_drawing_follows_a_begin_that_a_script_gives() {
+    let mut app = page(&SLIDE.replace("dur=8s", "id=motion begin=indefinite dur=8s"), false);
+    let start = started(&app, "slide");
+    assert!(app.next_page_timer().is_none() && !app.poll_svg_motions(start + Duration::from_secs(3)));
+    let motion = node(&app, "motion");
+    app.document.svg_times.give(motion, false, 2.);
+    app.reflow();
+    assert_eq!(started(&app, "slide"), start);
+    app.poll_svg_motions(start + Duration::from_secs(6));
+    assert_eq!(left(&app, "slide"), Some(40));
+    app.document.svg_times.give(motion, true, 7.);
+    app.reflow();
+    app.poll_svg_motions(start + Duration::from_secs(9));
+    assert_eq!(left(&app, "slide"), Some(50));
+    assert!(app.next_page_timer().is_none(), "the end of the interval is the last frame");
+}
+
+#[test]
+fn page_drawing_stands_while_its_clock_is_paused() {
+    let mut app = page(SLIDE, false);
+    let (slide, now) = (node(&app, "slide"), Instant::now());
+    let mut set = |time: f64, paused: bool| {
+        let mut clock = crate::html::svg_time::Clock::new(now);
+        clock.seek(time, now);
+        clock.pause(paused, now);
+        app.document.svg_times.set_clock(slide, clock);
+        app.reflow();
+        app.poll_svg_motions(now + Duration::from_secs(2));
+        (left(&app, "slide"), app.next_page_timer().is_some())
+    };
+    assert_eq!(set(3., true), (Some(30), false));
+    assert_eq!(set(5., true), (Some(50), false));
+    assert_eq!(set(1., false), (Some(30), true));
+}
+
+#[test]
+fn window_scripts_and_clicks_move_a_drawing() {
+    let folder = Folder::page("svg-control", "<!DOCTYPE html><title>Control</title><body style='margin:0'>
+        <label for=box><svg id=svg width=100 height=100><rect id=bar width=100 height=100 fill='#0000ff'>
+        <set id=paint attributeName=fill to='#ff0000' begin='bar.click' dur=.3s /><set id=first attributeName=y to=0 begin=0s dur=.1s /></rect></svg></label><input id=box type=checkbox>
+        <script>var log=[];['first','paint'].forEach(function(id){var set=document.getElementById(id);
+            set.onbegin=function(){log.push(id+' begins');document.title=log.join(', ')};
+            set.addEventListener('endEvent',function(){log.push(id+' ends');document.title=log.join(', ')})})</script>");
+    native(&folder, |app, wake| {
+        let title = |app: &App, wanted: &str| app.native_page_frame().is_some_and(|frame| frame.title == wanted);
+        until(app, wake, |app| title(app, "first begins, first ends") && app.native_input_frame().is_some());
+        assert_eq!(reds(app), 0);
+        let (x, y) = (50, app.content_top() + 50);
+        app.pointer_down(x, y, false);
+        app.pointer_up(x, y);
+        until(app, wake, |app| title(app, "first begins, first ends, paint begins") && reds(app) == 10_000);
+        until(app, wake, |app| title(app, "first begins, first ends, paint begins, paint ends") && reds(app) == 0);
     });
 }

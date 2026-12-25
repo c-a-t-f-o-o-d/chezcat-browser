@@ -258,6 +258,7 @@ fn empty_document(root: &str, mode: DocumentMode) -> Result<Document, String> {
         cssom_style_authorized: HashSet::new(),
         mutated_style_attributes: HashSet::new(),
         pending_scroll_styles: crate::css::pending_scroll::Store::new(),
+        svg_times: Default::default(),
         parser_script_failures: Vec::new(),
         parser_async_scripts: None,
         initial_details_closed: Vec::new(),

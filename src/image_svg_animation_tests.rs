@@ -368,3 +368,47 @@ fn svg_animation_starts_from_the_rules_of_its_file() {
     // The media of the sheet apply, and other sizes do not.
     assert_eq!(bar("@media (width:100px){rect{width:20px}}@media (width:9px){rect{width:60px}}", "", by), 40);
 }
+
+/// A schedule of `(id, begin, end, dur, repeatCount)` that keeps its log.
+fn schedule(elements: &[(&str, &str, Option<&str>, Option<&str>, Option<&str>)]) -> timing::Schedule {
+    let mut out = timing::Schedule::new(elements.iter().map(|&(_, begin, end, dur, count)| (timing::Timing::read(|key| match key {
+        "begin" => Some(begin), "end" => end, "dur" => dur, "repeatCount" => count, _ => None,
+    }), timing::Given::default())), &|id| elements.iter().position(|element| element.0 == id));
+    out.log_after(f64::NEG_INFINITY);
+    out
+}
+fn told(schedule: &mut timing::Schedule, time: f64) -> Vec<(f64, usize, timing::Cue)> {
+    schedule.advance(time, &mut || Ok(())).unwrap();
+    schedule.take_log()
+}
+
+#[test]
+fn schedule_tells_what_happened_once() {
+    use timing::Cue::{Begin, End, Repeat};
+    let mut film = schedule(&[("a", "1s", None, Some("1s"), Some("3")), ("b", "a.repeat(2)+500ms", Some("a.end"), None, None)]);
+    assert_eq!(told(&mut film, 2.5), [(1., 0, Begin), (2., 0, Repeat(1))]);
+    assert_eq!(told(&mut film, 2.5), []);
+    assert_eq!(told(&mut film, 9.), [(3., 0, Repeat(2)), (3.5, 1, Begin), (4., 0, End), (4., 1, End)]);
+    // What is counted again is not told again.
+    assert!(film.give(0, false, 0.5));
+    assert_eq!(told(&mut film, 9.).iter().filter(|entry| entry.1 == 1).count(), 0);
+    // A long time tells about the last repetition only.
+    let mut film = schedule(&[("a", "0s", None, Some("1ms"), Some("indefinite"))]);
+    assert_eq!(told(&mut film, 100.0005), [(0., 0, Begin), (100., 0, Repeat(100_000))]);
+}
+
+#[test]
+fn schedule_takes_begins_and_ends_from_outside() {
+    use timing::Cue::{Begin, End};
+    let mut film = schedule(&[("a", "indefinite", Some("click"), Some("5s"), None), ("b", "a.begin+1s", None, Some("1s"), None)]);
+    assert_eq!((told(&mut film, 2.), film.start(0), film.live(0)), (vec![], None, false));
+    assert!(!film.give(0, true, 2.), "nothing runs that could end");
+    assert!(film.give(0, false, 2.));
+    assert_eq!(told(&mut film, 2.), [(2., 0, Begin)]);
+    assert_eq!((film.start(0), film.start(1), film.upcoming()), (Some(2.), Some(3.), Some(3.)));
+    assert!(film.give(0, true, 3.5));
+    assert_eq!(told(&mut film, 4.), [(3., 1, Begin), (3.5, 0, End), (4., 1, End)]);
+    // A begin in the past moves what depends on it, as long as it is not over.
+    assert!(film.give(0, false, 3.75));
+    assert_eq!((told(&mut film, 4.), film.start(0), film.start(1)), (vec![(3.75, 0, Begin)], Some(3.75), Some(4.75)));
+}

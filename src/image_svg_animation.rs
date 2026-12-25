@@ -2,10 +2,10 @@
 //! https://svgwg.org/specs/animations/ and
 //! https://www.w3.org/TR/SMIL3/smil-animation.html
 use super::*;
-use clock::{Moment, Schedule};
+use clock::{Given, Moment, Schedule, Timing};
 
 #[path = "image_svg_animation_clock.rs"]
-mod clock;
+pub(crate) mod clock;
 
 /// Values of one element, and numbers of one value.
 const MAX_VALUES: usize = 4096;
@@ -468,7 +468,7 @@ fn reference(node: &Node) -> Option<&str> {
 
 impl Timeline {
     /// A drawing without animation elements can still have moving pictures.
-    fn new(nodes: &[Node], rules: &[Vec<stylesheet::Block>]) -> Self {
+    fn new(nodes: &[Node], rules: &[Vec<stylesheet::Block>], given: &[(usize, Given)]) -> Self {
         let elements: Vec<usize> = (0..nodes.len()).filter(|&at| animates(&nodes[at].name)).collect();
         let mut ids: HashMap<&str, usize> = HashMap::new();
         for (at, node) in nodes.iter().enumerate() {
@@ -485,7 +485,12 @@ impl Timeline {
             Track::new(node, target, path)
         }).collect();
         let find = |id: &str| ids.get(id).and_then(|at| elements.binary_search(at).ok());
-        let schedule = Schedule::new(elements.iter().map(|&at| &nodes[at]), &find);
+        // The page counts elements only, not the text between them.
+        let numbers = if given.is_empty() { Vec::new() } else { foreign::numbered(nodes) };
+        let schedule = Schedule::new(elements.iter().map(|&at| {
+            let extra = numbers.get(at).and_then(|number| given.iter().find(|(element, _)| element == number));
+            (Timing::read(|key| nodes[at].attr(key)), extra.map(|(_, given)| given.clone()).unwrap_or_default())
+        }), &find);
         let parts = tracks.iter().map(|track| track.as_ref().and_then(Track::parts)).collect();
         let bases = tracks.iter().map(|track| {
             let Some(Track { target, effect: Effect::Set(key), .. }) = track else { return (None, false) };
@@ -499,7 +504,7 @@ impl Timeline {
 
     /// Change the attributes to those of a document time.
     fn apply(&mut self, time: f64, nodes: &mut [Node], records: Option<&[Option<&ComputedValues>]>, work: &mut Work<'_>) -> ImageResult<Frame> {
-        self.schedule.advance(time, work)?;
+        self.schedule.advance(time, &mut || work.tick(1))?;
         self.turn = None;
         let mut active: Vec<(f64, usize, Moment)> = (0..self.tracks.len()).filter(|&at| self.tracks[at].is_some())
             .filter_map(|at| self.schedule.moment(at).map(|(begin, moment)| (begin, at, moment))).collect();
@@ -584,7 +589,7 @@ impl Playhead<'_> {
     pub(super) fn begins(self) -> bool { self.timeline.borrow().is_none() }
 
     /// Read the animations of a document, whose rules give the first values.
-    pub(super) fn begin(self, nodes: &[Node], rules: &[Vec<stylesheet::Block>]) { *self.timeline.borrow_mut() = Some(Timeline::new(nodes, rules)); }
+    pub(super) fn begin(self, nodes: &[Node], rules: &[Vec<stylesheet::Block>], given: &[(usize, Given)]) { *self.timeline.borrow_mut() = Some(Timeline::new(nodes, rules, given)); }
 
     /// The pixels of pictures that wait for the next frame.
     pub(super) fn held(self) -> usize { self.timeline.borrow().as_ref().map_or(0, |timeline| timeline.held) }

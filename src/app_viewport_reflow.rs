@@ -111,6 +111,8 @@ impl Capture {
             cssom_style_authorized: copy_set(&src.cssom_style_authorized, &mut storage)?,
             mutated_style_attributes: copy_set(&src.mutated_style_attributes, &mut storage)?,
             pending_scroll_styles: css::pending_scroll::copy_store(&src.pending_scroll_styles, |work, copies| storage.charge(work.max(copies)).map_err(|_| "Pending scroll snapshot allowance exhausted.".to_owned())).map_err(|_| ())?,
+            // A document with drawings is not copied.
+            svg_times: Default::default(),
             parser_script_failures: Vec::new(),
             parser_async_scripts: None,
             initial_details_closed: Vec::new(),

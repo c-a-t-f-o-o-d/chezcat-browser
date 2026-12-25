@@ -233,6 +233,16 @@ pub struct Document {
     /// Attribute writes after parse must see all installed meta policies.
     pub(crate) mutated_style_attributes: HashSet<usize>,
     pub(crate) pending_scroll_styles: crate::css::pending_scroll::Store,
+    /// Clocks and given times of the drawings.
+    pub(crate) svg_times: svg_time::Store,
+}
+
+#[path = "svg_time.rs"]
+pub(crate) mod svg_time;
+
+/// Whether a record is an SVG element that animates another one.
+fn animation_record(kind: &NodeKind, namespace: Namespace) -> bool {
+    namespace == Namespace::Svg && matches!(kind, NodeKind::Element { tag, .. } if crate::image::svg_animates(tag))
 }
 
 #[derive(Clone, Copy)]

@@ -8,6 +8,8 @@ pub(crate) struct ScriptedOperation(fn(&mut Runtime, u32, &[Value], &mut dyn Hos
 impl ScriptedOperation {
     pub(crate) const TOGGLE_ATTRIBUTE: Self = Self(toggle_attribute);
     pub(crate) const ATTRIBUTE_NAMES: Self = Self(attribute_names);
+    pub(crate) const ANIMATION_START: Self = Self(animation_start);
+    pub(crate) const ANIMATION_DURATION: Self = Self(animation_duration);
 
     pub(super) fn run(self, runtime: &mut Runtime, object: u32, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
         (self.0)(runtime, object, args, host)
@@ -28,6 +30,20 @@ fn toggle_attribute(runtime: &mut Runtime, object: u32, args: &[Value], host: &m
         runtime.call_host(object, "removeAttribute", name, host)?;
     }
     Ok(Value::Bool(desired))
+}
+
+fn animation_start(runtime: &mut Runtime, object: u32, _: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
+    match host.animation_start(object).map_err(Fault::new)? {
+        Some(time) => Ok(Value::Number(time)),
+        None => Err(Fault::thrown(runtime.native_dom_exception("InvalidStateError", "The animation has no interval that begins.")?)),
+    }
+}
+
+fn animation_duration(runtime: &mut Runtime, object: u32, _: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
+    match host.animation_duration(object) {
+        Some(time) => Ok(Value::Number(time)),
+        None => Err(Fault::thrown(runtime.native_dom_exception("NotSupportedError", "The animation has no simple duration.")?)),
+    }
 }
 
 fn attribute_names(runtime: &mut Runtime, object: u32, _: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {

@@ -115,6 +115,7 @@ impl Bridge<'_> {
             style_policy: crate::csp::PolicySet::default(),
             cssom_style_authorized: HashSet::new(),
             pending_scroll_styles: crate::css::pending_scroll::Store::new(),
+            svg_times: Default::default(),
             mutated_style_attributes: HashSet::new(),
             parser_script_failures: Vec::new(),
             parser_async_scripts: None,

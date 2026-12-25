@@ -42,7 +42,7 @@ impl Bridge<'_>{
         let namespace=if matches!(namespace,Value::Null|Value::Undefined){None}else{Some(self.dom_text(namespace)?)};
         let(tag,expanded_name,class)=element_names::prepare_dom(namespace,qualified)?;
         if owner==DOCUMENT&&class==Namespace::Html&&tag=="img"{return self.create_image_named(&[],expanded_name);}
-        let native=owner==DOCUMENT&&(class==Namespace::Html||class==Namespace::Svg&&crate::html::svg_dom_name(&tag)
+        let native=owner==DOCUMENT&&(class==Namespace::Html||class==Namespace::Svg&&(crate::html::svg_dom_name(&tag)||crate::image::svg_animates(&tag))
             ||class==Namespace::Other&&crate::mathml::dom_name(&tag,&expanded_name));
         let node=Node{kind:NodeKind::Element{tag,expanded_name,id:None,href:None,attrs:Vec::new()},namespace:class,children:Vec::new()};
         if native{return self.create_dom_node_ns(node.kind,class);}
