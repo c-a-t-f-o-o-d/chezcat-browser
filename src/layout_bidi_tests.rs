@@ -146,3 +146,40 @@ fn edges_of_inline_elements_stay_with_their_text() {
     // Text of both directions divides the element. Its two edges stay outside.
     assert_eq!(boxes("ab <b>cd אב</b> גד"), (vec![(18, 18), (60, 24)], vec!["ab  cd דג בא".into()]));
 }
+
+#[test]
+fn markers_stand_beside_the_side_where_their_item_begins() {
+    let at = |body: &str| {
+        let (_, layout) = page("li{word-spacing:0}", body, 200);
+        layout.runs.iter().map(|run| (run.text.clone(), run.x, run.x + run.width())).collect::<Vec<_>>()
+    };
+    let runs = at("<ol><li>ab</ol>");
+    assert_eq!(runs, [("1.".into(), 12, 24), ("ab".into(), 32, 44)]);
+    // The number keeps its order, and the point stands on its left side.
+    let runs = at("<ol dir=rtl start=12><li>אב</ol>");
+    assert_eq!(runs, [("12".into(), 182, 194), (".".into(), 176, 182), ("אב".into(), 156, 168)]);
+    // The direction of the item counts, and not that of the text before it.
+    let runs = at("<p dir=rtl>אב</p><ol><li>ab</ol>");
+    assert_eq!(runs[1..], [("1.".into(), 12, 24), ("ab".into(), 32, 44)]);
+}
+
+#[test]
+fn lists_and_descriptions_have_their_room_at_the_start() {
+    let of = |style: &str, body: &str| page(style, body, 200).1.runs.last().map(|run| (run.x, run.x + run.width())).unwrap();
+    assert_eq!(of("", "<ul dir=rtl><li>אב</ul>").1, 168);
+    assert_eq!(of("", "<dl><dd>ab</dl>").0, 40);
+    assert_eq!(of("", "<dl dir=rtl><dd>אב</dl>").1, 160);
+    // What an author says about a side stays on that side.
+    assert_eq!(of("ul{padding-right:0;padding-left:50px}", "<ul dir=rtl><li>אב</ul>").1, 200);
+    assert_eq!(of("ul{padding-inline-start:20px}", "<ul dir=rtl><li>אב</ul>").1, 180);
+}
+
+#[test]
+fn lines_that_find_their_direction_are_aligned_by_it() {
+    let of = |style: &str| left(&page(&format!("p{{margin:0;white-space:pre;unicode-bidi:plaintext;{style}}}"), "<p>ab\nאב\n12</p>", 120).1);
+    assert_eq!(of(""), [0, 108, 0]);
+    assert_eq!(of("direction:rtl"), [0, 108, 0]);
+    assert_eq!(of("text-align:end"), [108, 0, 108]);
+    assert_eq!(of("text-align:left"), [0, 0, 0]);
+    assert_eq!(of("text-align:center"), [54, 54, 54]);
+}

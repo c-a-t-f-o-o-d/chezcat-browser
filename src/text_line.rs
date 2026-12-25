@@ -1,0 +1,192 @@
+//! One line of text that is placed as a whole, such as the value of a field or
+//! the label of a button. Its parts can go in both directions, and every
+//! place in it is counted in characters of the source.
+//! https://www.unicode.org/reports/tr9/
+use crate::bidi;
+use crate::editor::Editor;
+use crate::paint::Canvas;
+use crate::text::{FontSpec, Shape, MAX_SHAPED_CHARACTERS};
+use std::ops::Range;
+
+/// Characters of one direction, and where they stand in the line.
+struct Piece { first: usize, shape: Shape, x: i32 }
+
+pub(crate) struct TextLine {
+    /// In the order of the source.
+    pieces: Vec<Piece>,
+    width: i32,
+    length: usize,
+    /// Whether the line begins on its right side.
+    pub(crate) rtl: bool,
+}
+
+/// The parts of a line that have one level each. White space at the end of a
+/// line has the level of the paragraph.
+pub(crate) fn parts(characters: &[char], levels: &[u8], rtl: bool) -> Vec<(Range<usize>, u8)> {
+    let end = characters.iter().rposition(|character| !character.is_whitespace() && !bidi::ignorable(*character)).map_or(0, |last| last + 1);
+    let mut parts: Vec<(Range<usize>, u8)> = Vec::new();
+    for at in 0..characters.len() {
+        let level = if at < end { levels[at] } else { u8::from(rtl) };
+        match parts.last_mut() {
+            Some((range, known)) if *known == level => range.end = at + 1,
+            _ => parts.push((at..at + 1, level)),
+        }
+    }
+    parts
+}
+
+impl FontSpec {
+    /// A line in a given direction, or in that of its first letter.
+    pub(crate) fn line(&self, text: &str, rtl: Option<bool>) -> TextLine {
+        if text.is_ascii() && rtl != Some(true) { return self.plain(text); }
+        let characters: Vec<char> = text.chars().take(MAX_SHAPED_CHARACTERS).collect();
+        let rtl = rtl.unwrap_or_else(|| bidi::begins_right_to_left(&characters));
+        if !rtl && !bidi::needed(&characters) { return self.plain(text); }
+        self.leveled_line(&characters, &bidi::levels(&characters, Some(rtl)), rtl)
+    }
+
+    fn plain(&self, text: &str) -> TextLine {
+        let shape = self.shape(text);
+        TextLine { width: shape.width(), length: shape.len(), pieces: vec![Piece { first: 0, shape, x: 0 }], rtl: false }
+    }
+
+    /// A part of a paragraph whose levels are known.
+    pub(crate) fn leveled_line(&self, characters: &[char], levels: &[u8], rtl: bool) -> TextLine {
+        let mut parts = parts(characters, levels, rtl);
+        if parts.is_empty() { parts.push((0..0, u8::from(rtl))); }
+        let mut pieces: Vec<Piece> = parts.iter().map(|(range, level)| {
+            let text: String = characters[range.clone()].iter().collect();
+            Piece { first: range.start, shape: self.clone().with_right_to_left(level % 2 == 1).shape(&text), x: 0 }
+        }).collect();
+        let levels: Vec<u8> = parts.iter().map(|part| part.1).collect();
+        let mut width = 0i32;
+        for at in bidi::order(&levels) {
+            pieces[at].x = width;
+            width = width.saturating_add(pieces[at].shape.width());
+        }
+        TextLine { pieces, width, length: characters.len(), rtl }
+    }
+}
+
+impl TextLine {
+    pub(crate) fn width(&self) -> i32 { self.width }
+    pub(crate) fn len(&self) -> usize { self.length }
+    pub(crate) fn height(&self) -> i32 { self.pieces.iter().map(|piece| piece.shape.height()).max().unwrap_or(0) }
+
+    /// Where the caret before a character stands, from the left.
+    pub(crate) fn x(&self, index: usize) -> i32 {
+        let index = index.min(self.length);
+        // The caret at the end belongs to the last character.
+        let own = if index == self.length { index.saturating_sub(1) } else { index };
+        let piece = &self.pieces[self.pieces.iter().rposition(|piece| piece.first <= own).unwrap_or(0)];
+        piece.x.saturating_add(piece.shape.x(index - piece.first))
+    }
+
+    /// How much room the characters before this one take.
+    pub(crate) fn along(&self, index: usize) -> i32 {
+        let index = index.min(self.length);
+        self.pieces.iter().take_while(|piece| piece.first < index)
+            .fold(0i32, |sum, piece| sum.saturating_add(piece.shape.along(index - piece.first)))
+    }
+
+    /// The same for every character and the end.
+    pub(crate) fn advances(&self) -> Vec<i32> {
+        let (mut all, mut before) = (Vec::with_capacity(self.length + 1), 0i32);
+        for piece in &self.pieces {
+            all.extend((0..piece.shape.len()).map(|at| before.saturating_add(piece.shape.along(at))));
+            before = before.saturating_add(piece.shape.width());
+        }
+        all.push(before);
+        all
+    }
+
+    /// The character whose beginning is next to a place.
+    pub(crate) fn hit(&self, x: i32) -> usize {
+        let away = |piece: &&Piece| (i64::from(piece.x) - i64::from(x)).max(i64::from(x) - i64::from(piece.x) - i64::from(piece.shape.width()) + 1).max(0);
+        let piece = self.pieces.iter().filter(|piece| piece.shape.width() > 0).min_by_key(away).unwrap_or(&self.pieces[0]);
+        piece.first + piece.shape.hit(x.saturating_sub(piece.x))
+    }
+
+    /// The places and widths of characters, one for each part of the line.
+    pub(crate) fn ranges(&self, range: Range<usize>) -> impl Iterator<Item = (i32, i32)> + '_ {
+        self.pieces.iter().filter_map(move |piece| {
+            let from = range.start.max(piece.first) - piece.first;
+            let to = range.end.min(piece.first + piece.shape.len()).checked_sub(piece.first)?;
+            if from >= to { return None; }
+            let (one, two) = (piece.shape.x(from), piece.shape.x(to));
+            Some((piece.x.saturating_add(one.min(two)), (two - one).abs()))
+        })
+    }
+
+    pub(crate) fn draw(&self, canvas: &mut Canvas, x: i32, y: i32, color: u32) { self.draw_range(canvas, x, y, color, 0..self.length); }
+
+    pub(crate) fn draw_range(&self, canvas: &mut Canvas, x: i32, y: i32, color: u32, range: Range<usize>) {
+        for piece in &self.pieces {
+            if range.start < piece.first + piece.shape.len() && range.end > piece.first {
+                piece.shape.draw_range(canvas, x.saturating_add(piece.x), y, color, range.start.saturating_sub(piece.first), range.end - piece.first);
+            }
+        }
+    }
+
+    /// The left side of the line in a field that is scrolled past some
+    /// characters. The line begins at the left or right side of the field.
+    pub(crate) fn origin(&self, room: i32, offset: usize) -> i32 {
+        let past = self.along(offset);
+        if self.rtl { room.saturating_sub(self.width).saturating_add(past) } else { -past }
+    }
+
+    /// The nearest scroll position that shows the caret.
+    pub(crate) fn scrolled(&self, offset: usize, cursor: usize, room: i32) -> usize {
+        let mut offset = offset.min(self.length);
+        let caret = if self.rtl { self.width.saturating_sub(self.x(cursor)) } else { self.x(cursor) };
+        while offset > 0 && self.along(offset) > caret { offset -= 1; }
+        while offset < self.length && caret - self.along(offset) > room { offset += 1; }
+        offset
+    }
+}
+
+/// Move the caret to the next place on the left or right side. In text of both
+/// directions this is not always the next character of the source.
+pub(crate) fn arrow(editor: &mut Editor, rtl: Option<bool>, right: bool, extend: bool) {
+    let cursor = editor.cursor.min(editor.chars.len());
+    let first = editor.chars[..cursor].iter().rposition(|&character| character == '\n').map_or(0, |at| at + 1);
+    let end = editor.chars[cursor..].iter().position(|&character| character == '\n').map_or(editor.chars.len(), |at| cursor + at);
+    let characters = &editor.chars[first..end];
+    let rtl = rtl.unwrap_or_else(|| bidi::begins_right_to_left(characters));
+    let range = editor.range();
+    let collapse = !extend && !range.is_empty();
+    // The ends of a selection in more than one paragraph are in their order.
+    if !rtl && !bidi::needed(characters) || collapse && (range.start < first || range.end > end) {
+        if right != rtl { editor.right(extend) } else { editor.left(extend) }
+        return;
+    }
+    let parts = parts(characters, &bidi::levels(characters, Some(rtl)), rtl);
+    let levels: Vec<u8> = parts.iter().map(|part| part.1).collect();
+    let mut places = Vec::with_capacity(characters.len() + 1);
+    for at in bidi::order(&levels) {
+        let (range, level) = &parts[at];
+        // There is no place between a letter and its marks.
+        let mut own: Vec<usize> = range.clone().filter(|&at| at == cursor - first || !bidi::mark(characters[at])).collect();
+        if range.end == characters.len() { own.push(range.end); }
+        if level % 2 == 1 { own.reverse(); }
+        places.extend(own);
+    }
+    let place = |index: usize| places.iter().position(|&at| at == index - first);
+    let next = if collapse {
+        let ends = [range.start, range.end];
+        let ordered = place(ends[0]) <= place(ends[1]);
+        ends[usize::from(ordered == right)]
+    } else {
+        let next = place(cursor).and_then(|at| if right { places.get(at + 1) } else { places.get(at.checked_sub(1)?) });
+        match next {
+            Some(&at) => first + at,
+            None if right != rtl => end + 1,
+            None => first.saturating_sub(1),
+        }
+    };
+    editor.move_to(next, extend);
+}
+
+#[cfg(test)]
+#[path = "text_line_tests.rs"]
+mod tests;

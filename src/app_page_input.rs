@@ -348,6 +348,8 @@ pub(crate) struct TabOrder {
     generation: Option<u64>,
     order: FocusOrder,
     active_summary: Option<usize>,
+    /// The direction of the text in the field with the focus.
+    line: Option<bool>,
 }
 
 pub(crate) struct FormContext {
@@ -950,8 +952,8 @@ impl InputState {
                         if matches!(control.kind, Kind::Text | Kind::TextArea) {
                             match key {
                                 0x41 if ctrl => control.value.select_all(),
-                                0x25 if !ctrl => control.value.left(shift),
-                                0x27 if !ctrl => control.value.right(shift),
+                                0x25 | 0x27 if !ctrl => crate::text_line::arrow(
+                                    &mut control.value, tab_order.as_ref().map_or(Some(false), |order| order.line), key == 0x27, shift),
                                 0x24 if !ctrl && control.kind == Kind::Text => {
                                     control.value.move_to(0, shift)
                                 }
@@ -1629,11 +1631,12 @@ impl App {
             return (PlatformAction::None, down);
         };
         let units = expected_text(&input).map(|key| key.encode_utf16().collect());
-        let tab_order = if down && input.key_code == 0x09 || matches!(input.key_code, 0x0d | 0x20) {
+        let tab_order = if down && input.key_code == 0x09 || matches!(input.key_code, 0x0d | 0x20 | 0x25 | 0x27) {
             self.native_input_frame().or_else(|| self.native_page_frame().filter(|_| code == 0x09)).map(|f| TabOrder {
                 generation: f.dom_generation,
                 order: f.input_focus.clone(),
                 active_summary: f.native_focus.filter(|node| f.viewport.rendered_summaries.contains(node)),
+                line: f.native_focus.and_then(|node| f.viewport.controls.iter().find(|control| control.node == node)).map_or(Some(false), |control| control.rtl),
             })
         } else {
             None
@@ -2829,6 +2832,23 @@ form.onformdata = function(e) {
         let result = state.execute(&mut doc, id(6), release(changed, 4));
         assert_eq!(result.outcome.errors, 0);
         assert!(!doc.document.is_closed_details(details));
+    }
+
+    #[test]
+    fn arrow_keys_follow_the_direction_of_the_focused_field() {
+        let mut doc = PageDocument::new(crate::html::parse("<input value='\u{5d1}\u{5d2}\u{5d3}'>"));
+        let node = *doc.forms.controls.keys().next().unwrap();
+        doc.document.native_focus.set(Some(node));
+        let origin = owner();
+        let mut state = InputState::default();
+        // The cursor is at the end, which is on the left side.
+        for (sequence, code, line, cursor) in [(1, 0x27, Some(true), 2), (2, 0x25, Some(true), 3), (3, 0x25, Some(true), 3), (4, 0x27, None, 2)] {
+            let order = TabOrder { generation: None, order: FocusOrder::default(), active_summary: None, line };
+            state.execute(&mut doc, InputId { origin, sequence }, PageInput::Key(KeyboardInput {
+                down: true, key_code: code, ..Default::default()
+            }, Some(order), None));
+            assert_eq!(doc.forms.controls[&node].value.cursor, cursor, "{sequence}");
+        }
     }
 
     #[test]

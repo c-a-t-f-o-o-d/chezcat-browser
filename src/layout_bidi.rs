@@ -265,6 +265,35 @@ impl<'a> Engine<'a> {
         self.pre_text(&part, style, link) && unforced
     }
 
+    /// The text of a marker, beside the side where the lines of its item
+    /// begin. Numbers and their suffix can have different directions.
+    pub(super) fn marker_runs(&mut self, text: String, sides: [i32; 2], y: i32, style: &Style) -> std::ops::Range<usize> {
+        let first = self.leaves.runs.len();
+        let gap = (8.0 * self.zoom) as i32;
+        let outer = self.text_level.take();
+        if style.spacing_rtl {
+            let characters: Vec<char> = text.chars().collect();
+            let levels = bidi::levels(&characters, Some(true));
+            let parts = level_parts(&text, &levels.iter().map(|&level| [level, 1]).collect::<Vec<_>>());
+            let mut runs = Vec::with_capacity(parts.len());
+            for (part, level) in parts {
+                self.text_level = Some(level);
+                runs.extend(self.add_run(part, 0, y, style, None).map(|run| (run, level[0])));
+            }
+            let mut x = sides[1].saturating_add(gap);
+            for at in bidi::order(&runs.iter().map(|run| run.1).collect::<Vec<_>>()) {
+                let run = &mut self.leaves.runs[runs[at].0];
+                run.x = x;
+                x = x.saturating_add(run.width());
+            }
+        } else {
+            let width = self.text_width(&text, style);
+            self.add_run(text, sides[0] - width - gap, y, style, None);
+        }
+        self.text_level = outer;
+        first..self.leaves.runs.len()
+    }
+
     /// Where the boxes of a complete line stand, before its alignment, and
     /// whether the line begins on the right side.
     pub(super) fn ordered_places(&mut self, atoms: &[usize]) -> Option<(Vec<i32>, bool)> {
