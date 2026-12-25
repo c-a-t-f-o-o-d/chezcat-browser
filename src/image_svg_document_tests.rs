@@ -115,6 +115,11 @@ fn svg_document_switch_selects_the_first_supported_child() {
     let language = |value: &str| pick(&format!("<g systemLanguage='{value}'>{LEFT}</g>{RIGHT}"));
     assert_eq!([language("de"), language("de, en-GB"), language("EN"), language("")], [span(10, 20), span(0, 10), span(0, 10), span(10, 20)]);
     assert_eq!(pick("<g systemLanguage='fr'/>"), []);
+    let (html, math) = ("http://www.w3.org/1999/xhtml", "http://www.w3.org/1998/Math/MathML");
+    for (value, shown) in [(html.to_string(), true), (math.into(), true), (format!(" {math}\n{html} "), true), (format!("{html} urn:x"), false),
+        (format!("{html},{math}"), false), (html.to_uppercase(), false), (" ".into(), false), (String::new(), false)] {
+        assert_eq!(pick(&format!("<g requiredExtensions='{value}'>{LEFT}</g>{RIGHT}")), if shown { span(0, 10) } else { span(10, 20) }, "{value:?}");
+    }
     // The conditions also apply outside a switch and to object boxes.
     let alone = image(&format!("<g requiredExtensions='urn:x'>{LEFT}</g><g systemLanguage='fr'>{LEFT}</g>{RIGHT}"));
     assert_eq!(row(&alone, 5), span(10, 20));

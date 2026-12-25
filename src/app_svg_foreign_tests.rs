@@ -153,6 +153,8 @@ fn foreign_content_that_is_not_drawn_has_no_boxes() {
         ("<foreignObject width=20 height=20 display=none>#</foreignObject>", false),
         ("<g display=none><foreignObject width=20 height=20>#</foreignObject></g>", false),
         ("<foreignObject width=20 height=20 requiredExtensions='urn:x'>#</foreignObject>", false),
+        ("<foreignObject width=20 height=20 requiredExtensions='http://www.w3.org/1999/xhtml'>#</foreignObject>", true),
+        ("<switch><foreignObject width=20 height=20 requiredExtensions='http://www.w3.org/1999/xhtml'>#</foreignObject><rect width=20 height=20 fill=blue /></switch>", true),
         ("<defs><foreignObject width=20 height=20>#</foreignObject></defs>", false),
         ("<switch><rect width=1 height=1 /><foreignObject width=20 height=20>#</foreignObject></switch>", false),
         ("<switch><g systemLanguage=xx /><foreignObject width=20 height=20>#</foreignObject><rect width=20 height=20 /></switch>", true),
@@ -165,6 +167,24 @@ fn foreign_content_that_is_not_drawn_has_no_boxes() {
     // Without a size the content is laid out, but only overflow shows it.
     let app = open("<svg width=100 height=50><foreignObject><div id=box style='width:10px;height:10px;background:red'></div></foreignObject></svg>");
     assert_eq!((rect(&app, "box"), colors(&app, [(5, 5)])), ([0, 0, 10, 10], [WHITE]));
+}
+
+#[test]
+fn foreign_formula_in_a_switch_replaces_its_fallback() {
+    let space = "<mspace id=part width=20px height=10px style='background:red' />";
+    let body = |names: &str| format!("<svg width=100 height=50><switch><foreignObject x=10 y=10 width=60 height=30 requiredExtensions='{names}'><math id=sum style='display:block math'>{space}</math></foreignObject>
+        <rect id=other width=100 height=50 fill=blue /></switch></svg>");
+    let math = "http://www.w3.org/1998/Math/MathML";
+    let app = open(&body(math));
+    let [x, y, width, height] = rect(&app, "part");
+    assert_eq!([width, height], [20, 10]);
+    let middle = ((x + 10) as usize, (y + 5) as usize);
+    assert_eq!(colors(&app, [middle, (2, 2)]), [RED, WHITE]);
+    assert_eq!(app.page.element_node_at(x + 10, y + 5), Some(node(&app, "part")));
+    let app = open(&body(&format!("{math} urn:x")));
+    assert_eq!(colors(&app, [middle, (2, 2)]), [BLUE, BLUE]);
+    assert!(app.page.border_rects[node(&app, "part")].is_none());
+    assert_eq!(app.page.element_node_at(2, 2), Some(node(&app, "other")));
 }
 
 #[test]

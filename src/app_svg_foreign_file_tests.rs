@@ -56,6 +56,11 @@ fn file_switch_prefers_html_over_its_replacement() {
     assert_eq!([(14, 10), (15, 7), (24, 12), (25, 10), (20, 5), (20, 15)].map(|(x, y)| at(&bitmap, x, y)), [0, RED, RED, 0, 0, 0]);
     let bitmap = draw("<switch><foreignObject width='40' height='20' requiredExtensions='urn:x'><div>a</div></foreignObject><rect width='40' height='20' fill='blue'/></switch>");
     assert_eq!(at(&bitmap, 20, 10), BLUE);
+    // The markup of older drawing libraries, and the example of MathML Core.
+    let bitmap = draw("<switch><foreignObject width='40' height='20' requiredExtensions='http://www.w3.org/1999/xhtml'><div style='height:20px;background:red'/></foreignObject><rect width='40' height='20' fill='blue'/></switch>");
+    assert_eq!(at(&bitmap, 20, 10), RED);
+    let bitmap = draw("<switch><foreignObject width='40' height='20' requiredExtensions='http://www.w3.org/1998/Math/MathML'><math xmlns='http://www.w3.org/1998/Math/MathML' display='block'><mspace width='40px' height='20px' style='background:red'/></math></foreignObject><rect width='40' height='20' fill='blue'/></switch>");
+    assert_eq!(at(&bitmap, 20, 10), RED);
 }
 
 #[test]

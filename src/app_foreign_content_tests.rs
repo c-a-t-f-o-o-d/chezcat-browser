@@ -56,6 +56,41 @@ var copy=document.cloneNode(true);if(copy.querySelector('mn').textContent!=='5')
     assert_eq!(app.scripting.as_ref().unwrap().error_count(), 0);
 }
 
+/// Scripts change a formula and a drawing. Pixels, boxes and hits follow.
+#[test]
+fn foreign_content_actual_app_edits_reach_the_screen() {
+    let (mut app, _file) = open("edits", r##"<!doctype html><html><head><title>Start</title><style>body{margin:0;background:white}#run{position:absolute;left:200px;top:20px}
+math,svg{position:absolute;left:20px}math{top:20px}svg{top:80px}mspace{background:#ff0000}.on{background:#0000ff}</style></head><body>
+<math id=sum><mrow id=row><mspace id=one width=20px height=20px /></mrow></math>
+<svg id=art width=100 height=40><foreignObject width=100 height=40><math id=inner style="display:block math"><mspace id=two width=20px height=20px /></math></foreignObject></svg>
+<button id=run type=button>Run</button>
+<script>document.getElementById('run').onclick=function(){
+for(var place of ['row','inner']){var more=document.createElementNS('http://www.w3.org/1998/Math/MathML','mspace');more.setAttribute('width','30px');more.setAttribute('height','20px');
+more.setAttribute('id',place+'-new');more.setAttribute('class','on');document.getElementById(place).appendChild(more);}
+document.getElementById('one').setAttribute('width','40px');
+var html=document.createElement('mspace');html.id='same-name';document.getElementById('row').appendChild(html);document.title='Done';};document.title='Ready';</script></body></html>"##);
+    assert_eq!(app.document.title, "Ready", "{}", app.scripting.as_ref().unwrap().report());
+    let rect = |app: &App, name: &str| { let rect = app.page.border_rects[id(app, name)].unwrap_or_else(|| panic!("{name}")); [rect.x, rect.y, rect.width, rect.height] };
+    let color = |app: &App, [x, y, ..]: [i32; 4]| { let canvas = app.draw(); canvas.pixels[(y + 5 + app.content_top()) as usize * canvas.width + x as usize + 5] & 0xffffff };
+    let two = rect(&app, "two");
+    assert_eq!((rect(&app, "one")[2], color(&app, rect(&app, "one")), color(&app, two)), (20, 0xff0000, 0xff0000));
+    let button = app.page.controls.iter().find(|control| control.node == id(&app, "run")).map(|control| (control.x + 5, control.y + 5)).unwrap();
+    app.pointer_down(button.0, button.1 + app.content_top(), false);
+    app.pointer_up(button.0, button.1 + app.content_top());
+    assert_eq!(app.document.title, "Done", "{}", app.scripting.as_ref().unwrap().report());
+    let one = rect(&app, "one");
+    assert_eq!((one[2], color(&app, one)), (40, 0xff0000));
+    for name in ["row-new", "inner-new"] {
+        let place = rect(&app, name);
+        assert_eq!((place[2], place[3], color(&app, place)), (30, 20, 0x0000ff), "{name}");
+        assert_eq!(app.page.element_node_at(place[0] + 5, place[1] + 5), Some(id(&app, name)), "{name}");
+    }
+    // An HTML element of the same name is no part of the formula.
+    assert_eq!(app.document.nodes[id(&app, "same-name")].namespace, crate::html::Namespace::Html);
+    assert_eq!(rect(&app, "sum")[2], 70);
+    assert_eq!(app.scripting.as_ref().unwrap().error_count(), 0);
+}
+
 #[test]
 fn foreign_content_actual_app_resources_follow_the_namespace() {
     let (app, _file) = open("resources", r##"<!doctype html><html><head><title>Start</title><style>#a,#b{width:10px}</style></head><body>
