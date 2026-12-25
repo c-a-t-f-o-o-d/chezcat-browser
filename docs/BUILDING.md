@@ -67,7 +67,7 @@ Windows runtime bundle.
 .\build_dev.cmd
 ```
 
-This wrapper uses `Build.cmd` with LTO disabled, 16 code generation units, and
+This wrapper uses `Build.cmd` with LTO disabled, 256 code generation units, and
 incremental compilation enabled for this invocation. It keeps the pinned toolchain,
 license check, offline/locked build, and normal `ChezCat.exe` output.
 
