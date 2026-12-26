@@ -8,6 +8,10 @@ pub mod sha1;
 pub mod hmac_sha1;
 
 #[cfg(test)]
+#[path = "crypto_hmac_sha256_vectors.rs"]
+mod hmac_sha256_vectors;
+
+#[cfg(test)]
 #[path = "crypto_sha256_vectors.rs"]
 mod sha256_vectors;
 
