@@ -62,7 +62,9 @@ fn directory(tables: &[Stored]) -> Vec<u8> {
     out
 }
 fn file(flavor: &[u8; 4], tables: &[Stored], faces: &[u8]) -> Vec<u8> {
-    let packed = stored(&tables.iter().flat_map(|table| table.3.clone()).collect::<Vec<_>>());
+    packed_file(flavor, tables, faces, stored(&tables.iter().flat_map(|table| table.3.clone()).collect::<Vec<_>>()))
+}
+fn packed_file(flavor: &[u8; 4], tables: &[Stored], faces: &[u8], packed: Vec<u8>) -> Vec<u8> {
     let directory = [directory(tables), faces.to_vec()].concat();
     let mut out = [b"wOF2", &flavor[..]].concat();
     out.extend(((48 + directory.len() + packed.len()) as u32).to_be_bytes());
@@ -448,6 +450,45 @@ fn woff2_damage_ends_with_an_error() {
 
 struct Folder(std::path::PathBuf);
 impl Drop for Folder { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+
+/// The project's font with a table that a word of the format completes.
+fn with_word() -> Vec<u8> {
+    let mut tables = transformed(&fixture_font(), false, false);
+    let data = tables.iter().flat_map(|table| table.3.clone()).collect::<Vec<_>>();
+    tables.push((*b"zzzz", 0, 5, b"adown".to_vec()));
+    let mut packed = stored(&data);
+    // The empty block at the end makes room for the last one.
+    packed.pop();
+    packed.extend(crate::brotli::tests::ending(data.len()));
+    packed_file(&TRUETYPE, &tables, &[], packed)
+}
+
+#[test]
+fn woff2_font_with_words_of_the_format_is_drawn_by_a_page() {
+    let font = decode(&with_word(), None).unwrap();
+    assert_eq!(find(&self::tables(&font), b"zzzz"), b"adown");
+    let folder = Folder(std::env::temp_dir().join(format!("chezcat-woff2-words-{}", std::process::id())));
+    std::fs::create_dir_all(&folder.0).unwrap();
+    std::fs::write(folder.0.join("words.woff2"), with_word()).unwrap();
+    let mut damaged = with_word();
+    // The last bytes hold the distance to the word.
+    let end = damaged.len() - 1;
+    damaged.truncate(end);
+    let size = damaged.len() as u32;
+    damaged[8..12].copy_from_slice(&size.to_be_bytes());
+    std::fs::write(folder.0.join("damaged.woff2"), damaged).unwrap();
+    let page = folder.0.join("page.html");
+    std::fs::write(&page, "<style>
+        @font-face{font-family:Words;src:url(words.woff2) format('woff2')}
+        @font-face{font-family:Damaged;src:url(damaged.woff2),url(words.woff2)}
+        </style><p style='font-family:Words'>AV<p style='font-family:Damaged'>AV").unwrap();
+    let loaded = crate::loader::local(&crate::navigation::explicit(&page).unwrap()).unwrap();
+    for family in ["Words", "Damaged"] {
+        let face = loaded.fonts.select(&[family.into()], 400, false).unwrap_or_else(|| panic!("{family} {:?}", loaded.events));
+        same(&face.font, &Font::parse(&fixture_font()).unwrap());
+    }
+    assert!(loaded.events.iter().any(|event| event.contains("damaged.woff2")), "{:?}", loaded.events);
+}
 
 #[test]
 fn woff2_page_fonts_load_and_share_one_collection_file() {
