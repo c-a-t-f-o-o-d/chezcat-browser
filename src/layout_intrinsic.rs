@@ -1,7 +1,7 @@
 //! The narrowest and the preferred width of content.
 use super::bidi_order::{joined, joins, Level};
 use super::*;
-use crate::text_breaks::Break;
+use crate::text_breaks::{Break, SOFT_HYPHEN};
 use crate::text_joining::Place;
 
 impl Engine<'_> {
@@ -57,7 +57,7 @@ impl Engine<'_> {
                     self.leveled_width(word, &levels[at..passed.1], style)
                 } else if letter != 0 { self.spaced_shape(word, style, spacing).map_or(0, |shape| shape.width()) } else { font.as_ref().map_or_else(
                     || {
-                        let base = (word.chars().count().min(MAX_HEIGHT as usize) as i32).saturating_mul(advance);
+                        let base = (word.chars().filter(|&c| c != SOFT_HYPHEN).count().min(MAX_HEIGHT as usize) as i32).saturating_mul(advance);
                         if spacing == 0 { base } else {
                             let separators = word.chars().take(MAX_HEIGHT as usize).filter(|&c| crate::text::is_word_separator(c)).count() as i32;
                             base.min(MAX_HEIGHT).saturating_add(separators.saturating_mul(spacing).clamp(-MAX_HEIGHT, MAX_HEIGHT)).clamp(-MAX_HEIGHT, MAX_HEIGHT)
@@ -122,11 +122,17 @@ impl Engine<'_> {
             }
             preferred = preferred.max(line_width);
         }
+        // A line can also end behind the text.
+        if breaks.is_some_and(|breaks| breaks.last() == Some(&Break::Hyphen) && breaks.len() > text.chars().count()) {
+            inline.hyphen = self.hyphen_width(style);
+        }
         if breaks.is_some() && open {
             inline.ascii_head = whole.min(MAX_WIDTH);
             inline.ascii_word = inline.first_content && !inline.leading_space && !inline.trailing_space;
         }
         let preferred = preferred.min(MAX_WIDTH);
+        // Where all of the text fits, no hyphen shows.
+        if breaks.is_some_and(|breaks| breaks.contains(&Break::Hyphen)) { minimum = minimum.min(preferred); }
         (Intrinsic {
             preferred,
             minimum: if matches!(style.white_space, WhiteSpace::NoWrap | WhiteSpace::PreLineNoWrap | WhiteSpace::BreakSpacesNoWrap) { preferred } else { minimum.min(MAX_WIDTH) },
@@ -183,10 +189,13 @@ impl Engine<'_> {
         let mut first_line_content = false;
         let mut line_content = false;
         let mut middle = 0;
+        let hyphen = if breaks.as_ref().is_some_and(|breaks| breaks.contains(&Break::Hyphen)) { self.hyphen_width(style) } else { 0 };
         for (i, character) in text.chars().enumerate() {
+            let hidden = character == SOFT_HYPHEN;
             let unit = crate::text::letter_unit(character);
             let letter_pair = if previous_letter && unit { letter } else { 0 };
-            previous_letter = unit;
+            if !hidden { previous_letter = unit; }
+            let advance = if hidden { 0 } else { advance };
             if character == '\t' { tabs = (tabs + 1).min(2); }
             // A line can end before this character, as after a space.
             let divides = breaks.as_ref().is_some_and(|breaks| breaks[i] != Break::Never) && !character.is_ascii_whitespace();
@@ -216,6 +225,10 @@ impl Engine<'_> {
             let attach_head_space = break_spaces_ascii && ascii_head_open
                 && ascii_fragment && character == ' ';
             if divides {
+                if breaks.as_ref().is_some_and(|breaks| breaks[i] == Break::Hyphen) {
+                    word = word.saturating_add(hyphen);
+                    ascii_fragment_width = ascii_fragment_width.saturating_add(hyphen);
+                }
                 longest = longest.max(word);
                 word = 0;
                 minimum_letter = false;
@@ -306,13 +319,13 @@ impl Engine<'_> {
                     .map_or_else(|| advance.saturating_add(if crate::text::is_word_separator(character) { spacing } else { 0 }), |shape| shape.x(i + 1) - shape.x(i));
                 let placed_width = metric_width.unwrap_or(width).saturating_add(letter_pair);
                 line = line.saturating_add(placed_width);
-                if emergency && (breaks.is_some() || collapsed_word_character(character)) {
+                if emergency && !hidden && (breaks.is_some() || collapsed_word_character(character)) {
                     longest = longest.max(word);
                     let mut buffer = [0; 4];
                     word = font.as_ref().map_or_else(|| advance.saturating_add(if crate::text::is_word_separator(character) { spacing } else { 0 }), |font| font.measure_word_spaced(character.encode_utf8(&mut buffer), spacing));
                 } else { word = word.saturating_add(if bounded_wrap { metric_width.unwrap_or(width) } else { width }).saturating_add(if minimum_letter && unit { letter } else { 0 }); }
                 let fragment_width = placed_width.saturating_sub(if minimum_letter { 0 } else { letter_pair });
-                minimum_letter = unit;
+                if !hidden { minimum_letter = unit; }
                 if pre_wrap_ascii || break_spaces_ascii {
                     ascii_fragment &= breaks.is_some() || collapsed_word_character(character);
                     ascii_fragment_width = ascii_fragment_width.saturating_add(fragment_width);
@@ -320,6 +333,8 @@ impl Engine<'_> {
             }
         }
         preferred = preferred.max(line).min(MAX_WIDTH);
+        // A line can also end behind the text.
+        let behind = if breaks.as_ref().is_some_and(|breaks| breaks.last() == Some(&Break::Hyphen) && breaks.len() > text.chars().count()) { hyphen } else { 0 };
         let ascii_boundaries = !emergency && (pre_wrap_ascii || break_spaces_ascii);
         if ascii_boundaries && ascii_head_open && ascii_fragment { ascii_head = ascii_fragment_width; }
         if !ascii_boundaries { ascii_head = 0; ascii_head_tab = None; }
@@ -354,6 +369,7 @@ impl Engine<'_> {
             first_preferred_tab,
             first_tab_free,
             ascii_tail: if ascii_word { line.clamp(0, MAX_WIDTH) } else { ascii_tail.clamp(0, MAX_WIDTH) },
+            hyphen: behind,
         };
         (Intrinsic {
             preferred,
@@ -504,6 +520,8 @@ impl Engine<'_> {
                     let mut all_ascii_word = !style.display.flex_container() && style.display != Display::Grid;
                     let mut has_ascii_word = false;
                     let (mut ascii_head, mut ascii_tail) = (0i32, 0i32);
+                    // The room for the one that can show behind the last text.
+                    let mut hyphen = 0;
                     let mut ascii_head_tab = None;
                     let mut tabs = 0u8;
                     let mut preferred_tab: Option<(i32, TabStop)> = None;
@@ -549,6 +567,7 @@ impl Engine<'_> {
                             all_ascii_word = false;
                             ascii_head_open = false;
                             ascii_tail = 0;
+                            hyphen = 0;
                             if first_line.is_none() { first_line = Some(line); first_line_content = line_content; }
                             else { middle = middle.max(line); }
                             preferred = preferred.max(line);
@@ -596,6 +615,7 @@ impl Engine<'_> {
                             all_ascii_word = false;
                             ascii_head_open = false;
                             ascii_tail = 0;
+                            hyphen = 0;
                             preferred = preferred.saturating_add(outer);
                             minimum = if style.flex_wrap {
                                 minimum.max(child_min)
@@ -612,6 +632,7 @@ impl Engine<'_> {
                             all_ascii_word = false;
                             ascii_head_open = false;
                             ascii_tail = 0;
+                            hyphen = 0;
                             preferred = preferred.max(line).max(outer);
                             line = 0;
                             last_letter = None;
@@ -706,6 +727,8 @@ impl Engine<'_> {
                                     }
                                     ascii_tail = if fragment.ascii_word { ascii_tail.saturating_add(outer).saturating_add(if ascii_tail > 0 { letter_boundary } else { 0 }) }
                                         else if fragment.trailing_space { 0 } else { fragment.ascii_tail };
+                                    hyphen = fragment.hyphen;
+                                    if hyphen > 0 { minimum = minimum.max(ascii_tail.saturating_add(hyphen)); }
                                 }
                                 all_ascii_word &= fragment.ascii_word
                                     || (!fragment.first_content && !fragment.last_content
@@ -809,6 +832,7 @@ impl Engine<'_> {
                                     all_ascii_word = false;
                                     ascii_head_open = false;
                                     ascii_tail = 0;
+                                    hyphen = 0;
                                 }
                                 if pending_space && line_content && content {
                                     line = line.saturating_add(pending_space_width);
@@ -849,6 +873,7 @@ impl Engine<'_> {
                             first_preferred_tab,
                             first_tab_free,
                             ascii_tail: ascii_tail.clamp(0, MAX_WIDTH),
+                            hyphen,
                         });
                     }
                     if row {

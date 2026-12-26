@@ -119,13 +119,20 @@ fn latin_tracking_original_utf8_run_storage_continuity() {
 #[test]
 fn latin_tracking_guard_unsupported_sequences_and_zero_spacing() {
     // These scalars retain the existing policy; this is no grapheme/cursive claim.
-    for text in ["A\u{ad}B", "A\u{301}B", "A\u{200b}B", "A\tB", "العربية", "é漢字"] {
+    for text in ["A\u{301}B", "A\u{200b}B", "A\tB", "العربية", "é漢字"] {
         let base = Shape::bitmap_word_spaced(text, 2, 0, false, false);
         for spacing in [-3, 2] {
             let s = Shape::bitmap_word_spaced(text, 2, 0, false, false).with_letter_spacing(spacing);
             assert_eq!(s.width(), base.width(), "{text}/{spacing}");
             for i in 0..=s.len() { assert_eq!(s.x(i), base.x(i)); }
         }
+    }
+    // Spacing is added as if a soft hyphen did not exist.
+    // https://www.w3.org/TR/css-text-4/#letter-spacing-property
+    for spacing in [-3, 2] {
+        let [plain, hidden] = ["AB", "A\u{ad}B"].map(|text| Shape::bitmap_word_spaced(text, 2, 0, false, false).with_letter_spacing(spacing));
+        assert_eq!([0, 2, 3].map(|at| hidden.x(at)), [0, 1, 2].map(|at| plain.x(at)), "{spacing}");
+        assert_eq!(hidden.width(), 24 + spacing);
     }
     for text in ["Café", "“Déjà”", "A\u{a0}B"] {
         let a = Shape::bitmap_word_spaced(text, 2, 5, false, false);

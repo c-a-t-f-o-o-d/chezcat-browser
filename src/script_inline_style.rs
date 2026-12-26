@@ -76,6 +76,7 @@ pub(super) const PROPERTIES: &[&str] = &[
     "gap",
     "grid-template-columns",
     "height",
+    "hyphens",
     "image-rendering",
     "inset",
     "justify-content",

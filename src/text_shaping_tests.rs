@@ -657,3 +657,54 @@ fn letters_of_old_korean_have_the_forms_of_their_syllable() {
     let plain = font_of(&[("Plain", fixture_font_with(&more, Vec::new()))]);
     assert_eq!(plain.shape("\u{1112}\u{119e}\u{11ab}").glyph_ids().collect::<Vec<_>>(), [2, 2, 2]);
 }
+
+#[test]
+fn soft_hyphens_are_invisible_until_a_line_ends() {
+    // The rules of the font see the letters next to each other.
+    let font = ruled();
+    for (hidden, plain) in [("of\u{ad}io", "ofio"), ("o\u{ad}V", "oV"), ("A\u{ad}A", "AA")] {
+        assert_eq!(font.shape(hidden).width(), font.shape(plain).width(), "{plain}");
+        assert_eq!(font.measure(hidden), font.measure(plain), "{plain}");
+    }
+    // The own character of the hyphen comes first.
+    for (map, id) in [(vec![(0x2010, 4), (0x2d, 3)], 4), (vec![(0x2d, 3)], 3)] {
+        let font = font_of(&[("Hyphens", fixture_font_with(&map, Vec::new()))]);
+        for rtl in [false, true] {
+            let font = font.clone().with_right_to_left(rtl);
+            let plain = font.shape("A\u{ad}");
+            let (letter, hyphen) = (plain.width(), font.hyphen().width());
+            assert!(letter > 0 && hyphen > 0);
+            let shape = plain.with_hyphen(|own| { assert_eq!(own, rtl); font.hyphen() }, 5);
+            assert_eq!((shape.len(), shape.width()), (2, letter + 5 + hyphen));
+            assert_eq!(shape.glyphs.last().map(|glyph| (glyph.id, glyph.first)), Some((id, 1)));
+            // It stands behind the letter, in the direction of the text.
+            let sides: Vec<i32> = shape.glyphs.iter().map(|glyph| shape.left(glyph)).collect();
+            assert_eq!([sides[0], sides[sides.len() - 1]], if rtl { [hyphen + 5, 0] } else { [0, letter + 5] });
+            // There is only one, and none without a soft hyphen.
+            assert_eq!(shape.with_hyphen(|_| font.hyphen(), 5).width(), letter + 5 + hyphen);
+            assert_eq!(font.shape("A").with_hyphen(|_| font.hyphen(), 5).width(), letter);
+        }
+    }
+}
+
+#[test]
+fn letters_keep_their_joined_forms_where_a_soft_hyphen_divides_them() {
+    let map = [(0x628, 6), (0x2d, 4)];
+    let forms = table(b"arab", &[(b"fina", &[2]), (b"init", &[0]), (b"medi", &[1])], vec![
+        lookup(1, 0, vec![single(&[(6, 2)])]), lookup(1, 0, vec![single(&[(6, 3)])]), lookup(1, 0, vec![single(&[(6, 7)])]),
+    ]);
+    let mut book = Book::empty();
+    book.add("Joining".into(), 400, false, Arc::new(crate::font::Font::parse(&fixture_font_with(&map, vec![(*b"GSUB", forms)])).unwrap())).unwrap();
+    let none = std::collections::HashMap::new();
+    for mode in ["normal", "pre-wrap"] {
+        for text in ["\u{628}\u{628}&shy;\u{628}\u{628}", "\u{628}\u{628}&shy;<b>\u{628}\u{628}</b>"] {
+            let ids = |width: &str| {
+                let doc = crate::html::parse(&format!("<style>body{{margin:0;font:100px/120px Joining}}b{{font-weight:400}}div{{white-space:{mode};width:{width}}}</style><body><div dir=rtl>{text}</div></body>"));
+                let layout = crate::layout::build_viewport_with_fonts(&doc, 1000, 800, 1.0, &std::collections::HashMap::new(), &none, None, &book);
+                layout.runs.iter().filter_map(|run| run.shaped.as_ref()).flat_map(|shape| glyphs(shape)).map(|glyph| glyph.0).collect::<Vec<_>>()
+            };
+            assert_eq!(ids("900px"), [2, 3, 3, 7], "{mode} {text}");
+            assert_eq!(ids("1px"), [2, 3, 4, 3, 7], "{mode} {text}");
+        }
+    }
+}

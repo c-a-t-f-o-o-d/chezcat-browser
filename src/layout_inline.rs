@@ -1,6 +1,7 @@
 //! Inline layout: words, spaces and inline boxes are placed on lines.
 use super::bidi_order::{joined, Level};
 use super::*;
+use crate::text_breaks::Break;
 use crate::text_joining::Place;
 
 impl Engine<'_> {
@@ -39,7 +40,7 @@ impl Engine<'_> {
             && !self.flow.atoms.is_empty()
             && self.flow.x + gap + margin[3] + outer_width + margin[1] > self.flow.right
         {
-            self.finish_line(false, 0);
+            self.end_line_at(Break::Hyphen);
         } else {
             self.flow.x += gap;
         }

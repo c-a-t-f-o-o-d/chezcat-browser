@@ -1,4 +1,4 @@
-//! Scripts read and set `word-break` and `line-break`.
+//! Scripts read and set `word-break`, `line-break` and `hyphens`.
 use super::*;
 
 fn fixture() -> (Document, Forms, Page) {
@@ -47,5 +47,19 @@ s.cssText='word-break:Break-All!important;word-break:normal;line-break:Anywhere;
 is(s.wordBreak,'break-all');is(s.getPropertyPriority('word-break'),'important');is(s.getPropertyPriority('line-break'),'');is(s.length,3);
 is(s.cssText,'word-break: break-all !important; line-break: anywhere; opacity: 0.5;');
 is(s.removeProperty('word-break'),'break-all');is(s.wordBreak,'');is(s.length,2);is(s.item(0),'line-break');
+"#);
+}
+
+#[test]
+fn hyphens_is_inherited_and_keeps_its_values() {
+    run(r#"
+is(c.hyphens,'manual');is(getComputedStyle(document.body).getPropertyValue('HYPHENS'),'manual');
+var p=document.getElementById('parent').style;p.hyphens='Auto';is(p.hyphens,'auto');is(c.hyphens,'auto');is(o.hyphens,'auto');is(c.wordBreak,'break-all');
+for(var v of ['none','manual','auto']){s.hyphens=v.toUpperCase();is(s.hyphens,v);is(c.hyphens,v)}
+for(var v of ['normal','none none','1px']){s.hyphens=v;is(s.hyphens,'auto')}
+for(var v of ['inherit','unset','var(--none)']){s.hyphens='none';is(c.hyphens,'none');s.hyphens=v;is(c.hyphens,'auto')}
+s.hyphens='initial';is(c.hyphens,'manual');
+p.setProperty('--h','NONE');s.hyphens='var(--h)';is(c.hyphens,'none');
+s.cssText='hyphens:Auto!important;hyphens:none';is(s.cssText,'hyphens: auto !important;');is(s.getPropertyPriority('hyphens'),'important');is(s.removeProperty('hyphens'),'auto');is(s.length,0);
 "#);
 }

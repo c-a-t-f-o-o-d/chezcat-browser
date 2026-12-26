@@ -1,11 +1,12 @@
 //! Widths of words, spaces and tabs, and how far a word can be broken.
 use super::*;
+use crate::text_breaks::{Break, SOFT_HYPHEN};
 
 impl Engine<'_> {
     pub(super) fn text_width(&self, text: &str, style: &Style) -> i32 {
         self.font_spec(style).map_or_else(
             || {
-                (text.chars().count().min(MAX_HEIGHT as usize) as i32)
+                (text.chars().filter(|&character| character != SOFT_HYPHEN).count().min(MAX_HEIGHT as usize) as i32)
                     .saturating_mul(GLYPH_ADVANCE * self.scale(style))
             },
             |font| font.measure(text),
@@ -50,9 +51,45 @@ impl Engine<'_> {
         // Without any font so far, the page can still bring its own.
         let waits = if font.is_none() { self.fonts.want(&style.font_families, &style.wanted_font(), text) } else { Default::default() };
         font.map(|font| font.with_right_to_left(rtl).shape_joined(text, joined).with_word_spacing(word))
-            .or_else(|| (word != 0 || letter != 0 || !waits.is_empty())
+            .or_else(|| (word != 0 || letter != 0 || !waits.is_empty() || text.contains(SOFT_HYPHEN))
                 .then(|| Shape::bitmap_word_spaced(text, self.scale(style), word, style.bold, style.italic).waiting(waits)))
             .map(|shape| shape.with_letter_spacing(letter))
+    }
+
+    fn hyphen(&self, style: &Style, rtl: bool) -> Shape {
+        self.font_spec(style).map_or_else(|| Shape::bitmap_word_spaced("-", self.scale(style), 0, style.bold, style.italic), |font| font.with_right_to_left(rtl).hyphen())
+    }
+
+    /// The room for the hyphen of a line that divides a word.
+    pub(super) fn hyphen_width(&self, style: &Style) -> i32 {
+        self.hyphen(style, false).width().saturating_add(self.letter_spacing(style))
+    }
+
+    /// Show the soft hyphen at the end of the line, which ends there.
+    pub(super) fn show_hyphen(&mut self) {
+        let Some(index) = self.previous_content() else { return };
+        let AtomKind::Text(run) = self.atoms[index].kind else { return };
+        let style = self.styles[self.leaves.runs[run].node].clone();
+        if !self.leaves.runs[run].text.ends_with(SOFT_HYPHEN) || !line_breaks::manner(&style).hyphenates() { return; }
+        let Some(shape) = self.leaves.runs[run].shaped.take() else { return };
+        let shape = shape.with_hyphen(|rtl| self.hyphen(&style, rtl), self.letter_spacing(&style));
+        let run = &mut self.leaves.runs[run];
+        let width = shape.width().saturating_sub(run.pixel_width);
+        (run.pixel_width, run.shaped) = (shape.width(), Some(shape));
+        // Elements without content can stand behind it already.
+        let end = self.atoms[index].x.saturating_add(self.atoms[index].width);
+        self.atoms[index].width = self.atoms[index].width.saturating_add(width);
+        for &after in self.flow.atoms.iter().rev().take_while(|&&after| after != index) {
+            self.atoms[after].x = self.atoms[after].x.saturating_add(width);
+        }
+        self.boxes.shift_places(self.inline_context, end, width);
+        self.flow.x = self.flow.x.saturating_add(width).clamp(-MAX_HEIGHT, MAX_HEIGHT);
+    }
+
+    /// End the line at a place that can have a soft hyphen before it.
+    pub(super) fn end_line_at(&mut self, place: Break) {
+        if place == Break::Hyphen { self.show_hyphen(); }
+        self.finish_line(false, 0);
     }
 
     pub(super) fn preserved_word_spacing(&self, text: &str, style: &Style) -> i32 {

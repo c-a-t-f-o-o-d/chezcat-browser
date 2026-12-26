@@ -1129,8 +1129,8 @@ const MISSING_GLYPH: [u8; 7] = [
 
 fn glyph(character: char) -> [u8; 7] {
     match character {
-        // Spaces retain one cell each in this fixed-width font. Soft hyphen is
-        // invisible; discretionary hyphenation belongs to future line layout.
+        // Spaces retain one cell each in this fixed-width font. The end of a
+        // line shows its soft hyphen as another character.
         ' ' | '\u{00a0}' | '\u{00ad}' | '\u{2002}' | '\u{2003}' | '\u{2009}' => [0; 7],
         '!' => [0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0, 0b00100],
         '"' => [0b01010, 0b01010, 0b01010, 0, 0, 0, 0],
