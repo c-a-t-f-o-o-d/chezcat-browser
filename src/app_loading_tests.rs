@@ -743,8 +743,11 @@ fn parser_classic_preparation_error_tasks_run_before_content_ready_without_fetch
         });
     }).unwrap();
     let requests = peer.requests.lock().unwrap();
-    let paths: Vec<_> = requests.iter().map(|(_, path)| path.as_str()).collect();
-    assert_eq!(paths, ["/parser-bad-sources", "/parser-ordinary.js", "/parser-deferred.js"]);
+    let mut paths: Vec<_> = requests.iter().map(|(_, path)| path.as_str()).collect();
+    assert_eq!(paths[0], "/parser-bad-sources");
+    // The scripts of the markup are fetched together.
+    paths.sort();
+    assert_eq!(paths, ["/parser-bad-sources", "/parser-deferred.js", "/parser-ordinary.js"]);
 }
 
 #[test]

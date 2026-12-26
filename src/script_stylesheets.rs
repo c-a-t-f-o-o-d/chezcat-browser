@@ -267,9 +267,12 @@ impl Page {
     /// Send the events of sheets that the parser has reached, or of all.
     pub(super) fn report_reached_sheets(&mut self, doc: &mut Document, forms: &mut Forms, all: bool) {
         if self.state.stylesheets.unreached.is_empty() { return; }
-        let (reached, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.state.stylesheets.unreached).into_iter()
+        let (mut reached, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.state.stylesheets.unreached).into_iter()
             .partition(|&(node, _)| all || doc.nodes.connected(node));
         self.state.stylesheets.unreached = later;
+        // The files arrive in any order, but the parser reaches one link after
+        // the other. It has numbered them in this order.
+        reached.sort_by_key(|&(node, _)| node);
         if !reached.is_empty() { self.state.sheet_settled(); }
         for (node, event) in reached {
             if self.state.writing.dropped(node) { continue; }

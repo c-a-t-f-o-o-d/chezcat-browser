@@ -39,10 +39,14 @@ struct Completion {
     events: Vec<String>,
 }
 
+/// The last place takes only sheets that a script can wait for, so that slow
+/// ones that nothing waits for cannot hold up the page.
+const PLACES: usize = loader::BACKGROUND_FETCH_PARALLELISM + 1;
+
 struct Shared {
     queue: VecDeque<Job>,
     completed: VecDeque<Completion>,
-    active: Option<Arc<AtomicBool>>,
+    active: [Option<Arc<AtomicBool>>; PLACES],
     stopping: bool,
     wake: loader::Wake,
     completed_payload: usize,
@@ -97,7 +101,7 @@ impl Worker {
             Mutex::new(Shared {
                 queue: VecDeque::new(),
                 completed: VecDeque::new(),
-                active: None,
+                active: Default::default(),
                 stopping: false,
                 wake,
                 completed_payload: 0,
@@ -105,56 +109,71 @@ impl Worker {
             }),
             Condvar::new(),
         ));
-        let shared = state.clone();
-        std::thread::Builder::new()
-            .name("stylesheet-loader".into())
-            .spawn(move || loop {
-                let job = {
-                    let mut guard = shared.0.lock().unwrap();
-                    while guard.queue.is_empty() && !guard.stopping {
-                        guard = shared.1.wait(guard).unwrap();
-                    }
-                    if guard.stopping {
-                        return;
-                    }
-                    let job = guard.queue.pop_front().unwrap();
-                    guard.active = Some(job.cancel.clone());
-                    job
-                };
-                let mut events = Vec::new();
-                let result = fetch(&job, &trust, cookies.clone(), &mut events);
-                let wake = {
-                    let mut guard = shared.0.lock().unwrap();
-                    // Source retirement still owes one completion to the
-                    // document counters. Bulk Stop/navigation takes active
-                    // ownership away and resets those counters instead.
-                    let publish = guard.active.take()
-                        .is_some_and(|active| Arc::ptr_eq(&active, &job.cancel));
-                    if guard.stopping {
-                        return;
-                    }
-                    if publish {
-                        guard.requested_payload -= job.request.payload_bytes();
-                        let mut completion = Completion {
-                            epoch: job.epoch,
-                            number: job.request.number,
-                            result,
-                            events,
-                        };
-                        let bytes = completion_payload(&completion);
-                        if bytes > job.request.storage_limit.saturating_sub(worker_storage(&guard)) {
-                            completion.result = Err("Dynamic stylesheet completion storage exhausted.".into());
-                            completion.events = Vec::new();
-                        }
-                        guard.completed_payload += completion_payload(&completion);
-                        guard.completed.push_back(completion);
-                    }
-                    guard.wake.clone()
-                };
-                wake();
-            })
-            .map_err(|error| format!("Cannot start script loader: {error}"))?;
+        for slot in 0..PLACES {
+            let (shared, trust, cookies) = (state.clone(), trust.clone(), cookies.clone());
+            let thread = std::thread::Builder::new()
+                .name(format!("stylesheet-loader-{slot}"))
+                .spawn(move || Self::load(&shared, slot, &trust, &cookies));
+            if let Err(error) = thread {
+                if slot == 0 { return Err(format!("Cannot start style sheet loader: {error}")); }
+                // The threads that did start serve every sheet.
+                break;
+            }
+        }
         Ok(Self { state })
+    }
+
+    fn load(
+        shared: &(Mutex<Shared>, Condvar),
+        slot: usize,
+        trust: &crate::trust::Store,
+        cookies: &Arc<crate::cookies::Session>,
+    ) {
+        loop {
+            let job = {
+                let mut guard = shared.0.lock().unwrap();
+                loop {
+                    if guard.stopping { return; }
+                    let next = guard.queue.iter()
+                        .position(|job| slot < loader::BACKGROUND_FETCH_PARALLELISM || job.request.awaited);
+                    if let Some(job) = next.and_then(|at| guard.queue.remove(at)) {
+                        guard.active[slot] = Some(job.cancel.clone());
+                        break job;
+                    }
+                    guard = shared.1.wait(guard).unwrap();
+                }
+            };
+            let mut events = Vec::new();
+            let result = fetch(&job, trust, cookies.clone(), &mut events);
+            let wake = {
+                let mut guard = shared.0.lock().unwrap();
+                // Source retirement still owes one completion to the
+                // document counters. Bulk Stop/navigation takes active
+                // ownership away and resets those counters instead.
+                let publish = guard.active[slot].take().is_some();
+                if guard.stopping {
+                    return;
+                }
+                if publish {
+                    guard.requested_payload -= job.request.payload_bytes();
+                    let mut completion = Completion {
+                        epoch: job.epoch,
+                        number: job.request.number,
+                        result,
+                        events,
+                    };
+                    let bytes = completion_payload(&completion);
+                    if bytes > job.request.storage_limit.saturating_sub(worker_storage(&guard)) {
+                        completion.result = Err("Dynamic stylesheet completion storage exhausted.".into());
+                        completion.events = Vec::new();
+                    }
+                    guard.completed_payload += completion_payload(&completion);
+                    guard.completed.push_back(completion);
+                }
+                guard.wake.clone()
+            };
+            wake();
+        }
     }
 
     fn submit(&self, job: Job) -> Result<(), String> {
@@ -168,11 +187,12 @@ impl Worker {
         reserve_worker_queue(&mut state.queue, needed, std::mem::size_of::<Job>(), available)?;
         let available = limit.saturating_sub(worker_storage(&state)).saturating_sub(payload);
         let needed = state.completed.len().checked_add(state.queue.len())
-            .and_then(|count| count.checked_add(2)).ok_or("Stylesheet completion size overflow.")?;
+            .and_then(|count| count.checked_add(1 + PLACES)).ok_or("Stylesheet completion size overflow.")?;
         reserve_worker_queue(&mut state.completed, needed, std::mem::size_of::<Completion>() + COMPLETION_ERROR_BYTES, available)?;
         state.requested_payload += payload;
         state.queue.push_back(job);
-        self.state.1.notify_one();
+        // Not every place takes every sheet.
+        self.state.1.notify_all();
         Ok(())
     }
 
@@ -198,7 +218,7 @@ impl Worker {
 
     pub(super) fn cancel(&self) {
         let mut state = self.state.0.lock().unwrap();
-        if let Some(cancel) = state.active.take() {
+        for cancel in state.active.iter_mut().filter_map(Option::take) {
             cancel.store(true, Ordering::Release);
         }
         state.queue.clear();
@@ -221,7 +241,7 @@ impl Drop for Worker {
     fn drop(&mut self) {
         self.cancel();
         self.state.0.lock().unwrap().stopping = true;
-        self.state.1.notify_one();
+        self.state.1.notify_all();
     }
 }
 
@@ -1433,7 +1453,7 @@ ORIGINAL_TRIGGER
         let site=Site::new();let mut app=open(&site,"/home");wait(&mut app,|app|!app.is_loading());
         eval(&mut app,"var replacementLoads=0,replacementErrors=0;sheet.onload=function(){replacementLoads++;};sheet.onerror=function(){replacementErrors++;};sheet.href='/held-redirect.css';");
         wait(&mut app,|_|site.requests.lock().unwrap().iter().any(|path|path=="/held-redirect.css"));
-        let old_cancel=app.dynamic_stylesheets.as_ref().unwrap().state.0.lock().unwrap().active.as_ref().unwrap().clone();
+        let old_cancel=app.dynamic_stylesheets.as_ref().unwrap().state.0.lock().unwrap().active.iter().flatten().next().unwrap().clone();
         eval(&mut app,"sheet.href='/next.css';");assert!(old_cancel.load(Ordering::Acquire));
         site.release();wait(&mut app,|app|!app.is_loading());
         assert!(!site.requests.lock().unwrap().iter().any(|path|path=="/retired-target.css"));
