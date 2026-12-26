@@ -34,6 +34,12 @@ pub(crate) struct TransferOrder {
     pub(crate) storage_limit: usize,
 }
 
+#[cfg(test)]
+crate::wire::wire!(struct TransferOrder {
+    number, target, consumer, origin, outgoing, credentials, redirect, origin_header, target_scope, cache_mode, policy, referrer,
+    integrity, timeout, response_limit, force_preflight, observe_upload, storage_limit,
+});
+
 /// Status and headers of a response.
 pub(crate) struct ReplyHead {
     url: HttpUrl,

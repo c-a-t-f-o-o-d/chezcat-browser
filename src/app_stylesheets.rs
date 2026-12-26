@@ -23,6 +23,9 @@ pub(crate) struct FetchedStylesheet {
 }
 
 #[cfg(test)]
+crate::wire::wire!(struct FetchedStylesheet { bytes, content_type, base });
+
+#[cfg(test)]
 impl FetchedStylesheet {
     pub(super) fn from_test_response(bytes: &[u8], base: Location) -> Self {
         Self { bytes: bytes.to_vec(), content_type: "text/css; charset=utf-8".into(), base }

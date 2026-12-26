@@ -50,7 +50,7 @@ messages!(COMMANDS, command, Command<()>,
     Command::CollectRequests(_) => "CollectRequests" [],
     Command::Background(..) => "Background" [],
     Command::Media(..) => "Media" [],
-    Command::Resource(..) => "Resource" [Unwritten],
+    Command::Resource(..) => "Resource" [],
     Command::NetworkResult(..) => "NetworkResult" [],
     Command::FetchBodyReadResult(..) => "FetchBodyReadResult" [],
     Command::DynamicScript { .. } => "DynamicScript" [],
@@ -83,8 +83,8 @@ messages!(COMPLETIONS, completion, Completion,
     Completion::NavigationAdmitted(_) => "NavigationAdmitted" [],
     Completion::NavigationCancelled(..) => "NavigationCancelled" [],
     Completion::NavigationRejected(_) => "NavigationRejected" [],
-    Completion::Requests(..) => "Requests" [Unwritten],
-    Completion::Resource(_) => "Resource" [Unwritten],
+    Completion::Requests(..) => "Requests" [],
+    Completion::Resource(_) => "Resource" [],
     Completion::Media(_) => "Media" [],
     Completion::DynamicScript(_) => "DynamicScript" [],
     Completion::NetworkResult(_) => "NetworkResult" [],
@@ -119,8 +119,8 @@ fn messages_that_are_not_plain_data_are_known() {
     // A line goes when its messages become plain. None may be added.
     assert_eq!(blocked(COMMANDS, Closure), ["ObserveDocument"]);
     assert!(blocked(COMPLETIONS, Closure).is_empty());
-    assert_eq!(blocked(COMMANDS, Unwritten), ["Install", "InstallNavigation", "PasswordFill", "Resource", "StartAdmitted"]);
-    assert_eq!(blocked(COMPLETIONS, Unwritten), ["Requests", "Resource"]);
+    assert_eq!(blocked(COMMANDS, Unwritten), ["Install", "InstallNavigation", "PasswordFill", "StartAdmitted"]);
+    assert!(blocked(COMPLETIONS, Unwritten).is_empty());
 }
 
 /// Every message without a barrier goes to bytes and back, with every variant

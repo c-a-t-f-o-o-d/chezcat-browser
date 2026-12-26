@@ -2,15 +2,17 @@
 //! Each message that has one crosses as bytes there, so the tests of pages
 //! show that nothing in it depends on memory that both sides share.
 use super::*;
+use crate::csp::ScriptInsertion;
 use crate::html::MetaReferrerPolicy;
 use crate::http::script_referrer::Policy;
-use crate::http::{FormPostEncoding, Request, ScriptMethod, ScriptOriginHeader, ScriptRequest};
+use crate::http::{CorsSettingsMode, FetchMode, FormPostEncoding, Request, ScriptCredentials, ScriptMethod, ScriptOriginHeader, ScriptRedirect, ScriptRequest};
 use crate::http::script_request::ScriptResponseKind;
 use crate::image::Bitmap;
 use crate::javascript::ClassicErrorVisibility;
 use crate::navigation::Location;
 use crate::paint::ClipRect;
-use crate::script_request_core::{Failure, TransferNews};
+use crate::script_request_core::{Consumer, Failure, TargetScope, TransferNews};
+use crate::scripting::{DynamicImage, Navigation as PageNavigation};
 use crate::session_history::ScrollRestoration;
 use crate::url::HttpUrl;
 use crate::wire::{wire, Input};
@@ -42,6 +44,15 @@ wire!(enum Policy { NoReferrer, NoReferrerWhenDowngrade, Origin, OriginWhenCross
 wire!(struct TransferNews { number, news });
 wire!(enum Failure { Network(reason), Timeout, Storage });
 wire!(enum ScriptResponseKind { Basic, Cors, Opaque, OpaqueRedirect });
+wire!(enum Consumer { XmlHttpRequest, Fetch });
+wire!(enum TargetScope { Cors, NoCors, SameOrigin });
+wire!(enum ScriptCredentials { Omit, SameOrigin, Include });
+wire!(enum ScriptRedirect { Follow, Error, Manual });
+wire!(enum FetchMode { Normal, NoStore, FullReload });
+wire!(enum CorsSettingsMode { NoCors, Anonymous, UseCredentials });
+wire!(enum ScriptInsertion { Parser, Created });
+wire!(struct DynamicImage { unmarked, node, generation, source, base, origin, policy });
+wire!(struct PageNavigation { target, request, form_policy, replace, reload, fragment_navigation });
 wire!(struct Bitmap { width, height, pixels });
 wire!(struct ClipRect { left, top, right, bottom });
 
@@ -53,7 +64,7 @@ wire!(some of Command<C> {
     FocusFragment(page_key, request), BeginNavigation(page_key, request, kind), CancelNavigation(pending),
     AdmitNavigation { pending, document_epoch, location, request, redirected, prior_scroll },
     CollectRequests(page_key), Background(ticket, active), NetworkResult(page_key, news), FetchBodyReadResult(page_key, number),
-    DynamicScript { page_key, number, result },
+    Resource(page_key, command), DynamicScript { page_key, number, result },
     Keyboard(page_key, input), NativeInput(page_key, input), Inspector(page_key, command), Media(page_key, command),
     Resume(page_key), ResumeForNavigation(page_key), ResumeCommitted(page_key),
 });
@@ -64,7 +75,7 @@ wire!(some of Completion {
     HistorySelection(target), ScriptHistory(result), HistoryTraversed(commit), HistoryFragment(commit),
     InitialFragment(commit), FocusedFragment(found), NavigationPending(pending, controls), NavigationAdmitted(restoration),
     NavigationCancelled(cancelled, controls), NavigationRejected(reason),
-    DynamicScript(outcome), NetworkResult(outcome), Media(result), Keyboard(outcome), NativeInput(result), Inspector { evaluated, available },
+    Requests(requests, history), Resource(result), DynamicScript(outcome), NetworkResult(outcome), Media(result), Keyboard(outcome), NativeInput(result), Inspector { evaluated, available },
     PasswordFilled(result), Hover, Resumed, Failed(reason), Retired,
 });
 

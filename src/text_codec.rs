@@ -28,6 +28,20 @@ enum Kind {
 /// An encoding identity without exposing the generated index representation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Encoding(Kind);
+/// Encodings cross by their names.
+#[cfg(test)]
+impl crate::wire::Wire for Encoding {
+    fn write(&self, out: &mut Vec<u8>) { self.name().to_owned().write(out); }
+    fn read(input: &mut crate::wire::Input<'_>) -> Result<Self, crate::wire::Broken> {
+        let name = String::read(input)?;
+        Self::label(&name).filter(|encoding| encoding.name() == name).ok_or(crate::wire::Broken::Value)
+    }
+    fn any(pick: &mut crate::wire::Pick) -> Self {
+        let names = ["utf-8", "utf-16le", "utf-16be", "windows-1252", "shift_jis", "x-user-defined", "replacement"];
+        Self::label(names[pick.below(names.len())]).expect("the name is known")
+    }
+}
+
 impl Encoding {
     pub(crate) const UTF8: Self = Self(Kind::Utf8);
     pub(crate) const UTF16LE: Self = Self(Kind::Utf16Le);
