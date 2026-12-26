@@ -15,6 +15,9 @@ fn store() -> MutexGuard<'static, Store> { STORE.lock().unwrap_or_else(PoisonErr
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct DocumentNumber(u64);
 
+#[cfg(test)]
+crate::wire::wire!(struct DocumentNumber(number));
+
 impl DocumentNumber {
     fn keep(document: Box<Document>) -> Self {
         let mut store = store();

@@ -63,6 +63,27 @@ fn a_page_whose_scripts_cannot_start_stays_readable_and_the_next_page_runs() {
     works(&mut app, &working);
 }
 
+/// The first frame can come before the end of the load, which has a status too.
+#[test]
+fn the_end_of_the_load_keeps_the_notice_of_scripts_that_could_not_start() {
+    let refused = file("early-frame", REFUSED);
+    let mut session = crate::app::session::Session::adopt(Box::new(App::new()), crate::app::session::Limits::default())
+        .map_err(|(_, error)| error).unwrap();
+    let tab = session.active(session.window_ids().next().unwrap()).unwrap().unwrap();
+    session.with_tab(tab, |app| {
+        app.set_javascript_enabled(true);
+        app.open(&refused.0);
+        let hold = app.worker.as_ref().unwrap().hold_completion_for_test();
+        wait(app, "the first frame", |app| app.document.title == "Refused"
+            && app.native_page_frame().is_some_and(|frame| frame.start_failure.is_some()));
+        assert!(app.is_loading());
+        assert_eq!(app.status, SCRIPTS_NOT_STARTED);
+        drop(hold);
+        wait(app, "the end of the load", |app| !app.is_loading());
+        stays_readable(app);
+    }).unwrap();
+}
+
 #[test]
 fn a_page_thread_whose_scripts_cannot_start_leaves_the_window_and_other_tabs_working() {
     let (refused, working) = (file("refused-tab", REFUSED), file("working-tab", WORKING));

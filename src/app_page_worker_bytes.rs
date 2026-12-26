@@ -17,7 +17,7 @@ use crate::script_request_core::{Consumer, Failure, TargetScope, TransferNews};
 use crate::scripting::{DynamicImage, Navigation as PageNavigation};
 use crate::session_history::ScrollRestoration;
 use crate::url::HttpUrl;
-use crate::wire::{by_number, read_whole, wire};
+use crate::wire::{by_number, read_whole, wire, Wire};
 
 wire!(struct PageKey { tab, document, generation });
 wire!(struct Ticket { page_key, sequence });
@@ -68,7 +68,11 @@ wire!(struct TextPoint { run, offset });
 wire!(struct SelectPopup { node, highlighted, first, wheel_remainder });
 wire!(struct ClipRect { left, top, right, bottom });
 
+wire!(struct NavigationInstall<C> { pending, epoch, location, request, redirected, prior_scroll, document, sources, policy, context });
+
 wire!(some of Command<C> {
+    Install { document_epoch, document, sources, policy, context }, InstallNavigation(install),
+    StartAdmitted { page_key, document, sources, policy, context },
     FinishLoading(page_key), Timer(page_key), Startup(page_key), Visibility(page_key, visible),
     BeforeUnload(page_key), ValidateBeforeUnloadHistory(page_key, target), Present(page_key), PaintStopped(page_key), Animate(page_key, request),
     SelectHistory(page_key, target), ScriptHistory(page_key, delta, scroll), TraverseSameDocument(page_key, target, scroll),
@@ -91,7 +95,7 @@ wire!(some of Completion {
     PasswordFilled(result), Hover, Resumed, Failed(reason), Retired,
 });
 
-impl<C> Command<C> {
+impl<C: Wire> Command<C> {
     /// What the other side gets of this command.
     pub(super) fn across(self) -> Self {
         let mut bytes = Vec::new();

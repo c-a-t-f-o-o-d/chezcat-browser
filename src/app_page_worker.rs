@@ -123,6 +123,14 @@ pub(crate) struct FragmentFocusRequest {
 
 pub(crate) enum InspectorCommand { Evaluate(String), Clear }
 
+/// What starts a page has a byte form too. Only test builds have it so far.
+#[cfg(not(test))]
+pub(crate) trait Crosses {}
+#[cfg(not(test))]
+impl<T> Crosses for T {}
+#[cfg(test)]
+pub(crate) use crate::wire::Wire as Crosses;
+
 #[cfg(test)]
 impl<C> Command<C> {
     fn trace_label(&self) -> &'static str {
@@ -884,7 +892,7 @@ impl<C, P> PageWorker<C, P> {
         }
     }
 
-    pub(crate) fn try_submit(&mut self, command: Command<C>) -> Result<Ticket, (Refusal, Command<C>)> {
+    pub(crate) fn try_submit(&mut self, command: Command<C>) -> Result<Ticket, (Refusal, Command<C>)> where C: Crosses {
         let stopped_paint = matches!(command, Command::PaintStopped(_));
         let admitting = matches!(&command, Command::AdmitNavigation { .. });
         let starting = matches!(&command, Command::StartAdmitted { .. });

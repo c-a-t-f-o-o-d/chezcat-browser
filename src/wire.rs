@@ -195,10 +195,13 @@ impl Pick {
 
 /// Writes a type field by field, and an enum with the number of its variant first.
 macro_rules! wire {
-    (struct $type:ident { $($field:ident),* $(,)? }) => { $crate::wire::wire!(@struct $type { $($field),* }); };
-    (struct $type:ident ( $($field:ident),* $(,)? )) => { $crate::wire::wire!(@struct $type ( $($field),* )); };
-    (@struct $type:ident $fields:tt) => {
-        impl $crate::wire::Wire for $type {
+    (struct $type:ident { $($field:ident),* $(,)? }) => { $crate::wire::wire!(@struct [] $type, { $($field),* }); };
+    (struct $type:ident ( $($field:ident),* $(,)? )) => { $crate::wire::wire!(@struct [] $type, ( $($field),* )); };
+    (struct $type:ident <$context:ident> { $($field:ident),* $(,)? }) => {
+        $crate::wire::wire!(@struct [<$context: $crate::wire::Wire>] $type<$context>, { $($field),* });
+    };
+    (@struct [$($context:tt)*] $type:ty, $fields:tt) => {
+        impl $($context)* $crate::wire::Wire for $type {
             fn write(&self, out: &mut Vec<u8>) { $crate::wire::wire!(@write self, out, Self $fields); }
             fn read(input: &mut $crate::wire::Input<'_>) -> Result<Self, $crate::wire::Broken> {
                 Ok($crate::wire::wire!(@make ($crate::wire::Wire::read(input)?), Self $fields))
@@ -233,7 +236,7 @@ macro_rules! wire {
     };
     // The variants of a message that have a byte form so far.
     (some of $type:ident <$context:ident> { $($variant:ident $(($($part:ident),*))? $({$($field:ident),*})?),* $(,)? }) => {
-        impl<$context> $type<$context> { $crate::wire::wire!(@some $($variant $(($($part),*))? $({$($field),*})?),*); }
+        impl<$context: $crate::wire::Wire> $type<$context> { $crate::wire::wire!(@some $($variant $(($($part),*))? $({$($field),*})?),*); }
     };
     (some of $type:ident { $($variant:ident $(($($part:ident),*))? $({$($field:ident),*})?),* $(,)? }) => {
         impl $type { $crate::wire::wire!(@some $($variant $(($($part),*))? $({$($field),*})?),*); }

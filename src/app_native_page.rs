@@ -575,8 +575,11 @@ impl App {
         }
     }
 
-    fn show_start_failure(&mut self) {
-        let failed = self.native_page.frame.as_ref().is_some_and(|(_, frame)| frame.start_failure.is_some());
+    /// The first frame and the end of the load come in any order. The later
+    /// one shows this.
+    pub(super) fn show_start_failure(&mut self) {
+        let failed = self.native_page.frame.as_ref().is_some_and(|(ticket, frame)|
+            ticket.page_key.document == self.script_epoch && frame.start_failure.is_some());
         if failed { self.status = super::SCRIPTS_NOT_STARTED.into(); }
     }
 

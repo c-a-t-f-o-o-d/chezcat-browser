@@ -94,6 +94,9 @@ pub(super) fn populate(
 #[derive(Clone, Copy, Debug)]
 pub(super) struct HomeLook { theme: u16, artwork: bool }
 
+#[cfg(test)]
+crate::wire::wire!(struct HomeLook { theme, artwork });
+
 impl HomeLook {
     pub(super) fn new(theme: u16, decorations: bool, location: &Location) -> Self {
         // A packaged home establishes a local root for its bundled SVG assets.

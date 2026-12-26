@@ -1,11 +1,12 @@
 //! The cookies of one document, reached by number. The session with the
 //! cookies of all sites stays with the window. A page holds the number of a
 //! door, which opens for addresses of the document's own origin only.
+//! It closes with the last owner of its number.
 
 use super::Session;
+use crate::loader::numbered::{Number, Numbered, Records};
 use crate::url::{HttpUrl, Origin};
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 
 struct Behind {
     session: Arc<Session>,
@@ -16,35 +17,36 @@ struct Behind {
     generation: u64,
 }
 
-struct Doors { last: u64, open: BTreeMap<u64, Arc<Behind>> }
-static DOORS: Mutex<Doors> = Mutex::new(Doors { last: 0, open: BTreeMap::new() });
+impl Numbered for Arc<Behind> {
+    fn records() -> &'static Mutex<Records<Self>> {
+        static DOORS: Mutex<Records<Arc<Behind>>> = Mutex::new(Records::new());
+        &DOORS
+    }
+    #[cfg(test)]
+    fn sample() -> Self { Self::new(Behind { session: Arc::default(), origin: None, generation: 0 }) }
+}
 
-fn doors() -> MutexGuard<'static, Doors> { DOORS.lock().unwrap_or_else(PoisonError::into_inner) }
-
-/// The number of a door. It closes with its last owner, and no number is used
-/// twice.
+/// The number of a door.
 #[derive(Debug)]
-pub(crate) struct Door(u64);
+pub(crate) struct Door(Number<Arc<Behind>>);
+#[cfg(test)]
+crate::wire::wire!(struct Door(number));
 
 impl Session {
     /// Open a door for a document that comes from this address.
     pub(crate) fn door(self: &Arc<Self>, document: Option<&HttpUrl>) -> Door {
-        let behind = Arc::new(Behind {
+        Door(Number::keep(Arc::new(Behind {
             session: self.clone(),
             origin: document.map(HttpUrl::origin),
             generation: document.and_then(|url| self.context_generation(url).ok()).unwrap_or(0),
-        });
-        let mut doors = doors();
-        doors.last += 1;
-        let number = doors.last;
-        doors.open.insert(number, behind);
-        Door(number)
+        })))
     }
 }
 
 impl Door {
     fn behind(&self, url: &HttpUrl) -> Option<Arc<Behind>> {
-        let behind = doors().open.get(&self.0).cloned()?;
+        // The cookies are read and written when the records are free again.
+        let behind = self.0.with(|behind| behind.clone());
         behind.origin.as_ref().is_some_and(|origin| origin.owns(url)).then_some(behind)
     }
 
@@ -57,14 +59,6 @@ impl Door {
     pub(crate) fn write(&self, url: &HttpUrl, text: &str) -> Result<(), String> {
         let behind = self.behind(url).ok_or("The address is not of the document.")?;
         behind.session.set_document_at_context_generation(url, text, behind.generation)
-    }
-}
-
-impl Drop for Door {
-    // The session can go with its last door, after the lock is free again.
-    fn drop(&mut self) {
-        let behind = doors().open.remove(&self.0);
-        drop(behind);
     }
 }
 

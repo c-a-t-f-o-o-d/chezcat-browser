@@ -18,6 +18,9 @@ pub(super) enum Stop {
     Paints(u64),
 }
 
+#[cfg(test)]
+crate::wire::wire!(enum Stop { Document(generation), Turns(through), Command(sequence), Paints(through) });
+
 /// The signals of one page thread.
 #[derive(Default)]
 pub(super) struct Stops {
@@ -81,6 +84,8 @@ fn open(signals: &Mutex<Signals>) -> MutexGuard<'_, Signals> {
 /// For the window.
 impl Stops {
     pub(super) fn send(&self, stop: Stop) {
+        #[cfg(test)]
+        let stop = crate::wire::across(stop);
         match stop {
             Stop::Document(generation) => open(&self.documents).stop(generation),
             Stop::Command(sequence) => open(&self.commands).stop(sequence),
