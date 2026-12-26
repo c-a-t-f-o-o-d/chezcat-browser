@@ -1,6 +1,6 @@
 //! Font selection, proportional advances and coverage painting. Browser UI
 //! selects its own local font separately from each document's font book.
-use crate::font_shaping::{script, Choice, Manner, Word};
+use crate::font_shaping::{script, Choice, Manner, Stance, Word};
 use crate::fonts::{Book, Face, Slant, Wanted};
 use crate::paint::{Canvas, GLYPH_ADVANCE, GLYPH_HEIGHT};
 use crate::text_breaks::SOFT_HYPHEN;
@@ -38,6 +38,8 @@ pub struct FontSpec {
     ligatures: bool,
     /// Whether all of the text is written from right to left.
     rtl: bool,
+    /// How the letters stand in their line.
+    stance: Stance,
     /// The language that chooses among the forms of the font.
     language: Option<crate::text_language::Tag>,
     /// The features and axes that the text asks for itself.
@@ -111,7 +113,7 @@ impl Pen {
 
 /// Characters of one face and script. The word has the glyphs of a font with
 /// rules, and other characters stand for themselves.
-pub(crate) struct Run { pub(crate) face: Option<Arc<Face>>, pub(crate) first: usize, pub(crate) end: usize, pub(crate) word: Option<Arc<Word>> }
+pub(crate) struct Run { pub(crate) face: Option<Arc<Face>>, pub(crate) script: Option<[u8; 4]>, pub(crate) first: usize, pub(crate) end: usize, pub(crate) word: Option<Arc<Word>> }
 
 /// A word ends for the font after so many characters, at the next one that
 /// can stand alone, and at the latest after the second number of them.
@@ -145,6 +147,7 @@ impl FontSpec {
             math_auto: false,
             ligatures: true,
             rtl: false,
+            stance: Stance::Level,
             language: None,
             settings: None,
             ascii: Default::default(),
@@ -174,7 +177,7 @@ impl FontSpec {
     }
 
     /// What this text asks of the rules of a font.
-    fn choice(&self) -> Choice<'_> { Choice { language: self.language, features: self.settings.as_ref().map_or(&[], |settings| &settings.features) } }
+    fn choice(&self) -> Choice<'_> { Choice { language: self.language, features: self.settings.as_ref().map_or(&[], |settings| &settings.features), stance: self.stance } }
 
     /// The font of the page for a character, or for the text as a whole.
     fn found(&self, families: &[String], character: Option<char>) -> Option<Arc<Face>> {
@@ -185,6 +188,19 @@ impl FontSpec {
     pub(crate) fn with_right_to_left(mut self, rtl: bool) -> Self {
         self.rtl = rtl;
         self
+    }
+
+    /// Shape text for a vertical line.
+    pub(crate) fn with_stance(mut self, stance: Stance) -> Self {
+        (self.stance, self.ascii) = (stance, Default::default());
+        self
+    }
+
+    /// Which characters of a word have a form for upright text in their font.
+    pub(crate) fn standing(&self, word: &[char]) -> Vec<bool> {
+        self.runs(word, [false; 2]).iter().flat_map(|run| word[run.first..run.end].iter().map(|&character| {
+            run.face.as_ref().is_some_and(|face| face.shaper.stands(&face.font, run.script, character, self.choice()))
+        })).collect()
     }
 
     fn manner(&self, joined: [bool; 2]) -> Manner<'_> { Manner { ligatures: self.ligatures, rtl: self.rtl, joined, choice: self.choice() } }
@@ -318,10 +334,10 @@ impl FontSpec {
             if word.iter().all(|character| character.is_ascii() && has & 1 << *character as u32 != 0) {
                 let script = word.iter().find_map(|&character| script(character));
                 let shaped = self.primary.shaper.word(&self.primary.font, script, word, self.manner(joined));
-                return vec![Run { face: Some(self.primary.clone()), first: 0, end: word.len(), word: shaped }];
+                return vec![Run { face: Some(self.primary.clone()), script, first: 0, end: word.len(), word: shaped }];
             }
         }
-        let mut runs: Vec<(Run, Option<[u8; 4]>)> = Vec::new();
+        let mut runs: Vec<Run> = Vec::new();
         let shown: Vec<char> = word.iter().map(|&character| self.shown(character)).collect();
         let mut at = 0;
         while at < shown.len() {
@@ -346,19 +362,19 @@ impl FontSpec {
             let end = if all.is_some() { end } else { at + 1 };
             let face = all.or(first);
             match runs.last_mut() {
-                Some((run, known)) if same(&run.face, &face) && (own.is_none() || known.is_none() || *known == own) => {
+                Some(run) if same(&run.face, &face) && (own.is_none() || run.script.is_none() || run.script == own) => {
                     run.end = end;
-                    *known = known.or(own);
+                    run.script = run.script.or(own);
                 }
-                _ => runs.push((Run { face, first: at, end, word: None }, own)),
+                _ => runs.push(Run { face, script: own, first: at, end, word: None }),
             }
             at = end;
         }
         // Letters of two fonts still join.
         let places = if runs.len() > 1 { places_between(&shown, joined) } else { Vec::new() };
-        runs.into_iter().map(|(mut run, script)| {
+        runs.into_iter().map(|mut run| {
             let joined = places.get(run.first..run.end).map_or(joined, |places| crate::text_joining::joined(places.iter().copied()));
-            run.word = run.face.as_ref().and_then(|face| face.shaper.word(&face.font, script, &shown[run.first..run.end], self.manner(joined)));
+            run.word = run.face.as_ref().and_then(|face| face.shaper.word(&face.font, run.script, &shown[run.first..run.end], self.manner(joined)));
             run
         }).collect()
     }

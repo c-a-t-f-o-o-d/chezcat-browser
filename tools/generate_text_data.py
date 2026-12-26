@@ -229,6 +229,16 @@ def line_classes(breaks, widths, emoji, text):
     return runs
 
 
+ORIENTATIONS = 'R U Tr Tu'.split()
+
+
+def orientations(text):
+    """Runs of one Vertical_Orientation other than R, which is that of the
+    code points without a line."""
+    assert '# @missing: 0000..10FFFF; R' in text
+    return [run for run in break_classes(text, ORIENTATIONS) if run[2]]
+
+
 def points(lines, field):
     """The first and last point of each line, and one of its fields."""
     for fields in lines:
@@ -304,6 +314,8 @@ def generate(source, manifest):
                    line_classes(inputs['LineBreak.txt'], inputs['EastAsianWidth.txt'], inputs['emoji-data.txt'], inputs['UnicodeData.txt'])])
     lines += rows('WIDE_AFFIXES', 'Signs before and after numbers, of the classes PR and PO, that can be as wide as an ideograph.', '(u32, u32)',
                   [f'({first:#x}, {last:#x})' for first, last in wide_affixes(inputs['LineBreak.txt'], inputs['EastAsianWidth.txt'])])
+    lines += rows('ORIENTATIONS', 'How characters stand in vertical text, other than on their side, as the place in ' + ' '.join(ORIENTATIONS) + '.', '(u32, u32, u8)',
+                  [f'({first:#x}, {last:#x}, {value})' for first, last, value in orientations(inputs['VerticalOrientation.txt'])])
     return '\n'.join(lines[:-1]) + '\n'
 
 

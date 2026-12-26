@@ -23,6 +23,14 @@ const CHOSEN: u32 = 1 << 31;
 const SWITCHED: [&Tag; 5] = [b"locl", b"ccmp", b"calt", b"liga", b"clig"];
 /// https://www.w3.org/TR/css-text-3/#letter-spacing-property
 const OPTIONAL: [&Tag; 4] = [b"liga", b"clig", b"dlig", b"hlig"];
+/// Forms and places that are for letters next to each other.
+/// https://learn.microsoft.com/en-us/typography/opentype/spec/featurelist
+const LEVEL: [&Tag; 12] = [b"calt", b"clig", b"liga", b"rclt", b"cswh", b"kern", b"dist", b"curs", b"palt", b"halt", b"cpsp", b"opbd"];
+/// The forms for vertical text. Its orientation chooses one of the first two,
+/// and never the last, which has turned glyphs.
+const TURNED: [&Tag; 3] = [b"vert", b"vrtr", b"vrt2"];
+/// The glyphs that get the form for their orientation.
+const STANDING: u32 = 1 << 30;
 /// The scripts, languages and settings that a face has rules for at a time.
 const MAX_RULES: usize = 64;
 const MYANMAR: Tag = *b"mymr";
@@ -38,6 +46,8 @@ pub(crate) struct Placed {
     pub(crate) glyph: u16,
     pub(crate) x: f32,
     pub(crate) y: f32,
+    /// What the rules add to the height of an upright glyph.
+    pub(crate) down: f32,
     /// The characters that it stands for, together with the other glyphs of
     /// the same ones.
     pub(crate) first: usize,
@@ -75,7 +85,7 @@ impl Word {
 /// The rules for a script and language, if the font has some, and the words in it, apart by
 /// ligatures, direction and the letters that join from outside.
 #[derive(Debug)]
-struct Rules { script: Option<Tag>, language: Option<Tag>, features: Box<[(Tag, u32)]>, plan: Plan, active: bool, kerning: bool, syllables: Option<Syllables>, myanmar: bool, words: [HashMap<Box<[char]>, Arc<Word>>; 16] }
+struct Rules { script: Option<Tag>, language: Option<Tag>, stance: Stance, features: Box<[(Tag, u32)]>, plan: Plan, active: bool, kerning: bool, syllables: Option<Syllables>, myanmar: bool, words: [HashMap<Box<[char]>, Arc<Word>>; 16] }
 
 /// How a font writes the syllables of an Indic script: by its newer or older
 /// rules, with the first stage after the last order and the known consonants.
@@ -97,9 +107,21 @@ impl text_indic::Font for Asked<'_> {
     }
 }
 
+/// How letters stand in their line.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) enum Stance {
+    /// Next to each other, on a line that is not a vertical one.
+    #[default]
+    Level,
+    /// Below each other in vertical text.
+    Upright,
+    /// On their side in vertical text. The painter turns them.
+    Sideways,
+}
+
 /// What a text asks of the rules of its font besides the script.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct Choice<'a> { pub(crate) language: Option<Tag>, pub(crate) features: &'a [(Tag, u32)] }
+pub(crate) struct Choice<'a> { pub(crate) language: Option<Tag>, pub(crate) features: &'a [(Tag, u32)], pub(crate) stance: Stance }
 
 /// How a word is written.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -153,8 +175,8 @@ impl Shaper {
 
     /// The place of the rules for a script in the list.
     fn rules(&self, state: &mut State, font: &Font, script: Option<Tag>, choice: Choice<'_>) -> usize {
-        let Choice { language, features } = self.known(font, choice);
-        if let Some(at) = state.rules.iter().position(|rules| rules.script == script && rules.language == language && *rules.features == *features) { return at; }
+        let Choice { language, features, stance } = self.known(font, choice);
+        if let Some(at) = state.rules.iter().position(|rules| rules.script == script && rules.language == language && rules.stance == stance && *rules.features == *features) { return at; }
         let every = |tags: &[&Tag]| tags.iter().map(|tag| (**tag, ALWAYS)).collect::<Vec<_>>();
         let late = [(*b"liga", LIGATURES), (*b"clig", LIGATURES)];
         let joining = script.is_some_and(|script| script_joins(&script));
@@ -194,17 +216,27 @@ impl Shaper {
         }
         let mut positions = every(&[b"kern", b"dist", b"mark", b"mkmk", b"abvm", b"blwm", b"curs"]);
         // The text has the last word, and the rule of the face the one before.
-        let settings: Vec<_> = self.features.iter().filter(|own| !features.iter().any(|other| other.0 == own.0)).chain(features).copied().collect();
+        let mut settings: Vec<_> = self.features.iter().filter(|own| !features.iter().any(|other| other.0 == own.0)).chain(features).copied().collect();
+        if stance == Stance::Upright {
+            for stage in &mut stages { stage.retain(|feature| !LEVEL.contains(&&feature.0)); }
+            positions.retain(|feature| !LEVEL.contains(&&feature.0));
+            settings.retain(|setting| !LEVEL.contains(&&setting.0));
+            // Letters of equal height are not kerned, and a font with other
+            // heights for them says so.
+            if font.layout().plan(&names, language.as_slice(), &[], &[(*b"vpal", ALWAYS)], font.place()).is_empty() { positions.push((*b"vkrn", ALWAYS)); }
+        }
+        if stance != Stance::Level { settings.retain(|setting| !TURNED.contains(&&setting.0)); }
         for &(tag, value) in &settings {
             // Spaced letters lose their ligatures unless the text itself asks
             // for them.
             let bit = if OPTIONAL.contains(&&tag) && !features.iter().any(|own| own.0 == tag) { LIGATURES } else { CHOSEN };
             choose(&mut stages, &mut positions, tag, value, bit);
         }
+        if stance != Stance::Level { stages.push(vec![(*if stance == Stance::Upright { b"vert" } else { b"vrtr" }, STANDING)]); }
         let mut plan = Tables { values: &settings, ..font.layout() }.plan(&names, language.as_slice(), &stages, &positions, font.place());
         plan.widths = if syllables.is_some() { Widths::Kept } else if clusters || myanmar { Widths::Added } else { Widths::Removed };
         if state.rules.len() >= MAX_RULES { *state = State::default(); }
-        state.rules.push(Rules { script, language, features: features.into(), kerning: self.kerns(features), active: joining || clusters || myanmar || syllables.is_some() || !plan.is_empty(), plan, syllables, myanmar, words: Default::default() });
+        state.rules.push(Rules { script, language, stance, features: features.into(), kerning: stance != Stance::Upright && self.kerns(features), active: joining || clusters || myanmar || syllables.is_some() || !plan.is_empty(), plan, syllables, myanmar, words: Default::default() });
         state.rules.len() - 1
     }
 
@@ -224,6 +256,21 @@ impl Shaper {
         !needs_rules(script) || self.state.lock().is_ok_and(|mut state| {
             let at = self.rules(&mut state, font, script, choice);
             state.rules[at].syllables.is_some() || state.rules[at].myanmar
+        })
+    }
+
+    /// Whether the font has a form of its own for an upright character.
+    pub(crate) fn stands(&self, font: &Font, script: Option<Tag>, character: char, choice: Choice<'_>) -> bool {
+        let glyph = font.glyph_index(character);
+        glyph != 0 && font.has_layout() && self.state.lock().is_ok_and(|mut state| {
+            let at = self.rules(&mut state, font, script, Choice { stance: Stance::Upright, ..choice });
+            let [with, without] = [STANDING, 0].map(|bit| {
+                let mut run = vec![Slot::default()];
+                (run[0].glyph, run[0].features) = (glyph, ALWAYS | bit);
+                font.layout().substitute(&state.rules[at].plan, &mut run, false, |_, _| {});
+                run.iter().map(|slot| slot.glyph).collect::<Vec<_>>()
+            });
+            with != without
         })
     }
 
@@ -285,9 +332,11 @@ fn shape(font: &Font, rules: &Rules, script: Option<Tag>, text: &[char], manner:
     let features = if manner.ligatures { ALWAYS | LIGATURES | CHOSEN } else { ALWAYS | CHOSEN };
     let rtl = manner.rtl;
     let joining = script.filter(script_joins);
-    let places = joining.map(|_| places_between(text, manner.joined)).unwrap_or_default();
+    // Letters below each other do not join.
+    let upright = rules.stance == Stance::Upright;
+    let places = joining.map(|_| if upright { vec![Place::Alone; text.len()] } else { places_between(text, manner.joined) }).unwrap_or_default();
     // Older fonts have the joined forms of Arabic as characters.
-    let old = joining.filter(|script| script == b"arab" && !(2..6).any(|stage| plan.uses(stage))).map(|_| join_between(text, manner.joined)).unwrap_or_default();
+    let old = joining.filter(|script| script == b"arab" && !upright && !(2..6).any(|stage| plan.uses(stage))).map(|_| join_between(text, manner.joined)).unwrap_or_default();
     let mut run: Vec<Slot> = Vec::with_capacity(text.len());
     let mut before = None;
     let mut common = false;
@@ -337,6 +386,7 @@ fn shape(font: &Font, rules: &Rules, script: Option<Tag>, text: &[char], manner:
         if clusters { text_clusters::between(stage, run, &halants); }
         if rules.myanmar { text_myanmar::between(stage, run); }
         if korean { hangul::between(stage, run); }
+        if rules.stance != Stance::Level && stage + 1 == plan.count() { for slot in run.iter_mut() { slot.features |= STANDING; } }
         next = stage + 1;
     });
     // The order does not need rules.
@@ -370,7 +420,7 @@ fn shape(font: &Font, rules: &Rules, script: Option<Tag>, text: &[char], manner:
         let mut own = 0.0;
         for slot in cluster.iter().filter(|slot| slot.hidden == Hidden::No) {
             let left = if rtl { all - pen - slot.advance / units } else { pen };
-            word.glyphs.push(Placed { glyph: slot.glyph, x: left + slot.x / units, y: slot.y / units, first, count });
+            word.glyphs.push(Placed { glyph: slot.glyph, x: left + slot.x / units, y: slot.y / units, down: slot.down / units, first, count });
             pen += slot.advance / units;
             if slot.advance != 0.0 { own += font.advance_units(slot.glyph) / units; }
         }

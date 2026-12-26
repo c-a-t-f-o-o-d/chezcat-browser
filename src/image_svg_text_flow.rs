@@ -3,7 +3,10 @@
 use super::text::{Build, Character};
 use super::text_style::{Flow, Order, Orientation, TextStyle};
 use crate::bidi::{self, control::*};
+use crate::font::vertical::{self, orientation};
+use crate::font_shaping::Stance;
 use crate::text::{FontSpec, Run};
+use crate::text_graphemes;
 use crate::text_joining::{joined, places};
 use std::collections::HashMap;
 use std::ops::Range;
@@ -24,35 +27,10 @@ pub(super) fn controls(order: Order, right: bool) -> (&'static [char], &'static 
     }
 }
 
-/// Characters that stand upright in vertical text. Brackets and dashes turn,
-/// since fonts keep their vertical pictures elsewhere.
-fn stands(character: char) -> bool {
-    match character as u32 {
-        0x3008..=0x3011 | 0x3014..=0x301b | 0x301c | 0x3030 | 0x30a0 | 0x30fc | 0xfe59..=0xfe5e | 0xff08 | 0xff09 | 0xff0d
-        | 0xff1a..=0xff1e | 0xff3b | 0xff3d | 0xff3f | 0xff5b..=0xff60 | 0xff62 | 0xff63 | 0xffe3 => false,
-        0xa7 | 0xa9 | 0xae | 0xb1 | 0xbc..=0xbe | 0xd7 | 0xf7 | 0x1100..=0x11ff | 0x1401..=0x167f | 0x18b0..=0x18ff | 0x2016 | 0x2020 | 0x2021
-        | 0x203b | 0x203c | 0x2042 | 0x2047..=0x2049 | 0x2051 | 0x20dd..=0x20e0 | 0x20e2..=0x20e4 | 0x2100..=0x218f | 0x221e | 0x2234
-        | 0x2235 | 0x2300..=0x2307 | 0x230c..=0x231f | 0x2324..=0x2328 | 0x232b | 0x237d..=0x239a | 0x23be..=0x23cd | 0x23cf
-        | 0x23d1..=0x23db | 0x23e2..=0x2422 | 0x2424..=0x24ff | 0x25a0..=0x2619 | 0x2620..=0x2767 | 0x2776..=0x2793 | 0x2b12..=0x2b2f
-        | 0x2b50..=0x2b59 | 0x2bb8..=0x2bff | 0x2e80..=0xa4cf | 0xa960..=0xa97f | 0xac00..=0xd7ff | 0xe000..=0xfaff | 0xfe10..=0xfe1f
-        | 0xfe30..=0xfe48 | 0xfe50..=0xfe58 | 0xfe5f..=0xfe62 | 0xfe67..=0xfe6f | 0xff01..=0xff60 | 0xffe0..=0xffe7 | 0x13000..=0x1343f
-        | 0x14400..=0x1467f | 0x16fe0..=0x18aff | 0x1b000..=0x1b2ff | 0x1d000..=0x1d1ff | 0x1d300..=0x1d37f | 0x1f000..=0x1f7ff
-        | 0x1f900..=0x1faff | 0x20000..=0x3fffd => true,
-        _ => false,
-    }
-}
-
 impl Build {
     /// Choose the visual order and the picture of every character.
     pub(super) fn arrange(&mut self, root: &TextStyle) {
-        for character in &mut self.characters {
-            let orientation = self.spans[character.span].style.text.orientation;
-            character.upright = self.flow == Flow::Vertical && match orientation {
-                Orientation::Upright => true,
-                Orientation::Sideways => false,
-                Orientation::Mixed => stands(character.source),
-            };
-        }
+        if self.flow == Flow::Vertical { self.stand(); }
         let mut first = true;
         for at in 0..self.characters.len() {
             let source = self.characters[at].source;
@@ -79,7 +57,51 @@ impl Build {
             for (character, level) in self.characters.iter_mut().zip(&levels) { character.right = level % 2 == 1; }
         }
         self.words();
+        for character in self.characters.iter_mut().filter(|character| character.upright && !character.empty) {
+            character.column = character.face.as_ref().and_then(|face| face.font.vertical(character.glyph));
+        }
         for at in 0..self.characters.len() { self.characters[at].advance = self.advance(at); }
+    }
+
+    /// Choose which characters stand upright in vertical text. Those of a
+    /// grapheme cluster do it together.
+    /// https://www.w3.org/TR/css-writing-modes-4/#text-orientation
+    fn stand(&mut self) {
+        let sources: Vec<char> = self.characters.iter().map(|character| character.source).collect();
+        // Characters that lie on their side unless their font has a form for them.
+        let mut asked = vec![false; sources.len()];
+        let starts: Vec<usize> = text_graphemes::starts(&sources).chain([sources.len()]).collect();
+        for cluster in starts.windows(2).map(|ends| ends[0]..ends[1]) {
+            if cluster.is_empty() { continue; }
+            let own = orientation(&sources[cluster.clone()]);
+            let upright = match self.spans[self.characters[cluster.start].span].style.text.orientation {
+                Orientation::Upright => true,
+                Orientation::Sideways => false,
+                Orientation::Mixed => own != vertical::Orientation::Sideways,
+            };
+            asked[cluster.start] = upright && own == vertical::Orientation::FormOrSideways;
+            for character in &mut self.characters[cluster] { character.upright = upright; }
+        }
+        let mut start = 0;
+        while start < sources.len() {
+            let span = self.characters[start].span;
+            let end = start + self.characters[start..].iter().take_while(|character| character.span == span && character.upright).count();
+            if !asked[start..end].contains(&true) { start = end.max(start + 1); continue; }
+            let forms = self.font(span, false, Stance::Upright).map(|font| font.standing(&sources[start..end])).unwrap_or_default();
+            let mut lies = false;
+            for at in start..end {
+                if starts.binary_search(&at).is_ok() { lies = asked[at] && forms.get(at - start) != Some(&true); }
+                if lies { self.characters[at].upright = false; }
+            }
+            start = end;
+        }
+    }
+
+    /// The font of the characters of an element, for one of its lines.
+    fn font(&self, span: usize, right: bool, stance: Stance) -> Option<FontSpec> {
+        let text = &self.spans[span].style.text;
+        Some(FontSpec::matching(&self.book, &text.families, text.wanted.clone(), 1.)?.with_settings(text.settings.clone())
+            .with_ligatures(text.letter == 0.).with_right_to_left(right).with_stance(stance))
     }
 
     /// Give words the glyphs that the rules of their font make. Characters of
@@ -97,22 +119,20 @@ impl Build {
             for at in list.range.clone().take(list.x.len().max(list.y.len())) { placed[at] = true; }
         }
         let places = places(&sources);
-        let alone = |character: &Character| character.upright || matches!(character.source, ' ' | '\t' | '\n' | '\r');
-        let mut fonts: HashMap<(usize, bool), Option<FontSpec>> = HashMap::new();
+        let alone = |character: &Character| matches!(character.source, ' ' | '\t' | '\n' | '\r');
+        let mut fonts: HashMap<(usize, bool, Stance), Option<FontSpec>> = HashMap::new();
         let mut start = 0;
         while start < count {
-            let (span, right) = (self.characters[start].span, self.characters[start].right);
+            let (span, right, upright) = (self.characters[start].span, self.characters[start].right, self.characters[start].upright);
+            let stance = match self.flow { Flow::Vertical if upright => Stance::Upright, Flow::Vertical => Stance::Sideways, _ => Stance::Level };
             let mut end = start + 1;
             if alone(&self.characters[start]) { start = end; continue; }
             while end < count && (!placed[end] || bidi::mark(sources[end])) {
                 let next = &self.characters[end];
-                if next.span != span || next.right != right || alone(next) { break; }
+                if next.span != span || next.right != right || next.upright != upright || alone(next) { break; }
                 end += 1;
             }
-            let font = fonts.entry((span, right)).or_insert_with(|| {
-                let text = &self.spans[span].style.text;
-                Some(FontSpec::matching(&self.book, &text.families, text.wanted.clone(), 1.)?.with_settings(text.settings.clone()).with_ligatures(text.letter == 0.).with_right_to_left(right))
-            });
+            let font = fonts.entry((span, right, stance)).or_insert_with(|| self.font(span, right, stance));
             if let Some(font) = font {
                 for run in font.runs(&sources[start..end], joined(places[start..end].iter().copied())) { self.word(run, start, &sources); }
             }
@@ -134,6 +154,7 @@ impl Build {
                 }
                 if self.characters[at].right { self.show(at, bidi::mirrored(sources[at])); }
             }
+            if self.characters[start].upright { self.stack(start + run.first..start + run.end); }
             return;
         };
         for at in start + run.first..start + run.end {
@@ -160,10 +181,33 @@ impl Build {
             let (from, to) = (edge(first.checked_sub(1)), edge(Some(last)));
             let left = if self.characters[start].right { whole - to } else { from };
             for character in &mut self.characters[begin + first + 1..=begin + last] { character.attached = true; }
+            let down = word.glyphs[range.clone()].iter().map(|glyph| f64::from(glyph.down)).sum();
             let glyphs: Vec<_> = word.glyphs[range].iter().map(|glyph| (glyph.glyph, f64::from(glyph.x) - left, f64::from(glyph.y))).collect();
             let character = &mut self.characters[begin + first];
             (character.glyph, character.empty, character.face) = (glyphs[0].0, false, run.face.clone());
             character.shaped = Some((glyphs, to - from));
+            character.down = down;
+        }
+    }
+
+    /// Draw the marks of upright letters together with them.
+    fn stack(&mut self, range: Range<usize>) {
+        let mut letter = range.start;
+        for at in range {
+            let mark = &self.characters[at];
+            if !mark.attached || at == letter { letter = at; continue; }
+            if mark.empty { continue; }
+            let (glyph, width, face) = (mark.glyph, mark.width(), mark.face.clone());
+            let base = &mut self.characters[letter];
+            let whole = base.width();
+            // Marks without a width of their own reach back over the letter.
+            let left = if width == 0. { whole } else {
+                let ink = face.as_ref().and_then(|face| face.font.bounds(glyph)).map_or(width / 2., |ink| (ink[0] + ink[2]) / 2.);
+                whole / 2. - ink
+            };
+            let own = base.glyph;
+            base.shaped.get_or_insert_with(|| (vec![(own, 0., 0.)], whole)).0.push((glyph, left, 0.));
+            self.clear(at);
         }
     }
 
@@ -187,6 +231,7 @@ impl Build {
         let mut advance = if last && !(character.attached && character.right) { style.text.letter } else { 0. };
         if character.attached && character.right { return advance; }
         if matches!(character.source, ' ' | '\u{a0}') { advance += style.text.word; }
-        advance + style.font_size * if character.upright && !character.attached { 1. } else { character.width() }
+        // Without vertical metrics, an upright letter takes the font size.
+        advance + style.font_size * if character.upright { (character.column.map_or(1., |column| column[0]) + character.down).max(0.) } else { character.width() }
     }
 }

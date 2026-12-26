@@ -111,6 +111,9 @@ pub(crate) fn pairs(first: u16, next: &[(u16, i16)]) -> Vec<u8> {
     build(vec![N(1), Part(cover(&[first])), N(4), N(0), N(1), Part(set)])
 }
 
+/// A change of the height of some glyphs.
+pub(crate) fn shorter(glyphs: &[u16], height: i16) -> Vec<u8> { join([vec![N(1), Part(cover(glyphs)), N(8), N(signed_word(height))]]) }
+
 fn run(glyphs: &[u16]) -> Vec<Slot> {
     glyphs.iter().enumerate().map(|(cluster, &glyph)| Slot { glyph, cluster, features: 1, mark: (30..40).contains(&glyph), advance: 100.0, ..Slot::default() }).collect()
 }
@@ -287,6 +290,13 @@ fn values_and_pairs_move_glyphs() {
     // Place, height and advance.
     let one = join([vec![N(1), Part(cover(&[2])), N(7), N(10), N(signed_word(-20)), N(5)]]);
     assert_eq!(placed(vec![lookup(1, 0, vec![one])], run(&[1, 2, 3]), false), (vec![[0.0, 0.0], [110.0, -20.0], [205.0, 0.0]], 305.0));
+    // The change of the height is for vertical text and moves nothing here.
+    let tall = join([vec![N(1), Part(cover(&[2])), N(10), N(5), N(signed_word(-250))]]);
+    let own = table(b"latn", &[(TEST, &[0])], vec![lookup(1, 0, vec![tall])]);
+    let tables = Tables { positioning: Some(&own), ..Tables::default() };
+    let mut slots = run(&[1, 2]);
+    tables.position(&tables.plan(&[*b"latn"], &[], &[], &features(), &[]), &mut slots, false);
+    assert_eq!(slots.iter().map(|slot| (slot.y, slot.advance, slot.down)).collect::<Vec<_>>(), [(0.0, 100.0, 0.0), (5.0, 100.0, -250.0)]);
     let two = join([vec![N(2), Part(cover(&[2, 3])), N(4), N(2), N(7), N(signed_word(-7))]]);
     assert_eq!(placed(vec![lookup(1, 0, vec![two])], run(&[1, 2, 3]), false).1, 300.0);
     let set = |pairs: &[[u16; 3]]| build(std::iter::once(N(pairs.len() as u16)).chain(pairs.concat().into_iter().map(N)).collect());

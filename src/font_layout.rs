@@ -93,6 +93,8 @@ pub(crate) struct Slot {
     pub(crate) advance: f32,
     pub(crate) x: f32,
     pub(crate) y: f32,
+    /// What the rules add to the height of the glyph in vertical text.
+    pub(crate) down: f32,
     class: u16,
     /// Glyphs of the same ligature have its number. The ligature has as many
     /// components as glyphs went into it, and a mark belongs to one of them.
@@ -153,6 +155,7 @@ pub(crate) struct Plan {
 
 impl Plan {
     /// Whether a stage of substitutions has something to do.
+    pub(crate) fn count(&self) -> usize { self.stages.len() }
     pub(crate) fn uses(&self, stage: usize) -> bool { self.stages.get(stage).is_some_and(|lookups| !lookups.is_empty()) }
     pub(crate) fn is_empty(&self) -> bool { self.positions.is_empty() && self.stages.iter().all(Vec::is_empty) }
 }
@@ -769,23 +772,24 @@ impl<'a> Work<'a> {
         }).unwrap_or(0.0) as f32
     }
 
-    /// Change of x, y and advance. Offsets in it start at `table`.
-    fn value(&self, table: &[u8], at: usize, format: u16) -> Option<[f32; 3]> {
-        let mut out = [0.0; 3];
+    /// Change of x, y, advance and height. Offsets in it start at `table`.
+    fn value(&self, table: &[u8], at: usize, format: u16) -> Option<[f32; 4]> {
+        let mut out = [0.0; 4];
         let mut at = at;
         for bit in 0..8 {
             if format & 1 << bit == 0 { continue; }
-            if let Some(out) = out.get_mut(bit & 3) { *out += if bit < 4 { signed(table, at)? } else { self.change(table, at) }; }
+            out[bit & 3] += if bit < 4 { signed(table, at)? } else { self.change(table, at) };
             at += 2;
         }
         Some(out)
     }
 
-    fn add(&mut self, at: usize, [x, y, advance]: [f32; 3]) {
+    fn add(&mut self, at: usize, [x, y, advance, down]: [f32; 4]) {
         let slot = &mut self.run[at];
         slot.x += x;
         slot.y += y;
         slot.advance += advance;
+        slot.down += down;
     }
 
     fn adjust(&mut self, rules: &[u8], at: usize) -> Option<usize> {

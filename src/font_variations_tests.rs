@@ -5,7 +5,7 @@ use super::*;
 use std::collections::BTreeMap;
 
 pub(in crate::font) fn words(values: &[i32]) -> Vec<u8> { values.iter().flat_map(|value| (*value as u16).to_be_bytes()).collect() }
-fn long(value: u32) -> Vec<u8> { value.to_be_bytes().to_vec() }
+pub(in crate::font) fn long(value: u32) -> Vec<u8> { value.to_be_bytes().to_vec() }
 /// A number of 2.14 bits.
 fn part_of(value: f64) -> i32 { (value * 16384.0).round() as i32 }
 
@@ -40,9 +40,9 @@ pub(in crate::font) fn store(regions: &[&[[f64; 3]]], items: &[&[i32]]) -> Vec<u
     out
 }
 
-struct Tuple { peak: Vec<f64>, sides: Option<(Vec<f64>, Vec<f64>)>, points: Option<Vec<usize>>, deltas: Vec<(i32, i32)> }
+pub(in crate::font) struct Tuple { peak: Vec<f64>, sides: Option<(Vec<f64>, Vec<f64>)>, points: Option<Vec<usize>>, deltas: Vec<(i32, i32)> }
 
-fn tuple(peak: &[f64], points: Option<&[usize]>, deltas: &[(i32, i32)]) -> Tuple {
+pub(in crate::font) fn tuple(peak: &[f64], points: Option<&[usize]>, deltas: &[(i32, i32)]) -> Tuple {
     Tuple { peak: peak.to_vec(), sides: None, points: points.map(<[_]>::to_vec), deltas: deltas.to_vec() }
 }
 
@@ -67,7 +67,7 @@ fn packed_deltas(values: &[i32]) -> Vec<u8> {
 }
 
 /// The table for these glyphs. The first peak of all is a shared one.
-fn gvar(axes: usize, glyphs: &[Vec<Tuple>], wide: bool) -> Vec<u8> {
+pub(in crate::font) fn gvar(axes: usize, glyphs: &[Vec<Tuple>], wide: bool) -> Vec<u8> {
     let shared = glyphs.iter().flatten().next().map(|tuple| tuple.peak.clone()).unwrap_or_default();
     let (mut data, mut offsets) = (Vec::new(), vec![0usize]);
     for tuples in glyphs {
@@ -118,9 +118,9 @@ fn weight_glyphs() -> Vec<Vec<Tuple>> {
     glyphs
 }
 
-const WEIGHT: (&[u8; 4], [f64; 3]) = (b"wght", [100.0, 400.0, 900.0]);
+pub(in crate::font) const WEIGHT: (&[u8; 4], [f64; 3]) = (b"wght", [100.0, 400.0, 900.0]);
 
-fn variable(axes: &[(&[u8; 4], [f64; 3])], more: &[(&[u8; 4], Vec<u8>)]) -> Vec<u8> {
+pub(in crate::font) fn variable(axes: &[(&[u8; 4], [f64; 3])], more: &[(&[u8; 4], Vec<u8>)]) -> Vec<u8> {
     let mut all: BTreeMap<[u8; 4], Vec<u8>> = tables();
     all.insert(*b"fvar", fvar(axes));
     more.iter().for_each(|(tag, data)| { all.insert(**tag, data.clone()); });

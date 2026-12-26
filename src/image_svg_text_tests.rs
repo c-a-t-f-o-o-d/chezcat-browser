@@ -565,3 +565,114 @@ fn scripts_measure_a_ligature_as_one_character() {
     }
     assert_eq!([placed.at(0..4, (120., 90.)), placed.at(0..4, (170., 90.)), placed.at(0..4, (180., 90.))], [Some(1), Some(1), Some(3)]);
 }
+
+/// A font whose V is an ideograph, the vertical form of the o and the turned
+/// form of the A. The o stands for a bracket, a long sound and a small kana.
+fn vertical_file(forms: bool, heights: bool) -> Vec<u8> {
+    use crate::font::layout::tests::{lookup, single, table};
+    let map = [(0x65e5, 3), (0x300c, 4), (0x30fc, 4), (0x3041, 4), (0x301, 5), (0x20dd, 5), (0x31, 3)];
+    let mut tables = Vec::new();
+    if forms { tables.push((*b"GSUB", table(b"DFLT", &[(b"vert", &[0]), (b"vrtr", &[1])], vec![lookup(1, 0, vec![single(&[(4, 3)])]), lookup(1, 0, vec![single(&[(2, 3)])])]))); }
+    if heights { tables.extend(crate::font::vertical::tests::metrics()); }
+    crate::font::tests::fixture_font_with(&map, tables)
+}
+
+/// Vertical text of a size of 50 whose line starts at 200, 10.
+fn down(file: &[u8], attributes: &str, text: &str) -> Bitmap {
+    let source = format!("<svg xmlns='http://www.w3.org/2000/svg' width='400' height='200' font-size='50'><text x='200' y='10' writing-mode='vertical-rl' {attributes}>{text}</text></svg>");
+    with_font_file(file, || super::decode(source.as_bytes(), &|| Ok(()))).unwrap()
+}
+
+#[test]
+fn svg_text_stands_upright_by_the_metrics_of_its_font() {
+    // The V is 34 wide, 40 high and starts 40 above its baseline.
+    let tall = down(&vertical_file(true, true), "", "\u{65e5}\u{65e5}\u{65e5}");
+    assert!(has(&tall, &[(183., 50.), (183., 90.), (183., 130.)], 50.));
+    // Without such metrics each letter takes the font size, and its ascent of
+    // 900 and descent of 200 are fitted into it.
+    let plain = down(&vertical_file(true, false), "", "\u{65e5}\u{65e5}");
+    let first = 10. + 50. * 9. / 11.;
+    assert!(has(&plain, &[(183., first), (183., first + 50.)], 50.));
+    // Spacing and the end of the text follow the heights.
+    let file = vertical_file(true, true);
+    assert!(has(&down(&file, "letter-spacing='10'", "\u{65e5}\u{65e5}"), &[(183., 50.), (183., 100.)], 50.));
+    assert!(has(&down(&file, "text-anchor='end' dy='90'", "\u{65e5}\u{65e5}"), &[(183., 60.), (183., 100.)], 50.));
+    // Twice the length makes the letters twice as high.
+    let long = down(&file, "textLength='80' lengthAdjust='spacingAndGlyphs'", "\u{65e5}");
+    assert_eq!([(186., 23.), (189., 23.), (200., 23.), (200., 85.)].map(|(x, y)| pixel(&long, x, y) >> 24), [255, 255, 0, 255]);
+}
+
+#[test]
+fn svg_text_takes_vertical_forms_and_turns_the_rest_once() {
+    let (file, plain) = (vertical_file(true, true), vertical_file(false, true));
+    let same = |a: Bitmap, b: Bitmap, what: &str| assert!(a.pixels == b.pixels, "{what}");
+    let ideograph = |attributes: &str| down(&file, attributes, "\u{65e5}");
+    // Brackets, long sounds and small letters have a form in this font.
+    for text in ["\u{300c}", "\u{30fc}", "\u{3041}"] { same(down(&file, "", text), ideograph(""), text); }
+    // Without one, a bracket and a long sound lie on their side as Latin
+    // letters do, and a small letter stands.
+    let lying = down(&plain, "", "o");
+    for text in ["\u{300c}", "\u{30fc}"] {
+        same(down(&plain, "", text), down(&plain, "", "o"), text);
+        same(down(&plain, "text-orientation='upright'", text), down(&plain, "", "o"), text);
+    }
+    same(down(&plain, "", "\u{3041}"), down(&plain, "text-orientation='upright'", "o"), "small letter");
+    assert!(lying.pixels != down(&plain, "text-orientation='upright'", "o").pixels);
+    // The A gets its turned form and is turned: up is to the right, and the
+    // middle between ascent and descent is on the line.
+    let turned = down(&file, "", "A");
+    let at = |along: f64, up: f64| pixel(&turned, 200. + (up - 0.35) * 50., 10. + along * 50.) >> 24;
+    assert_eq!([at(0.05, 0.67), at(0.12, 0.67), at(0.34, 0.67), at(0.09, 0.73)], [255, 255, 0, 0]);
+    same(down(&file, "text-orientation='sideways'", "\u{65e5}"), down(&file, "", "A"), "sideways");
+    // Text that lies as a whole is text from left to right that is turned.
+    let whole = |text: &str| {
+        let source = format!("<svg xmlns='http://www.w3.org/2000/svg' width='400' height='200' font-size='50'><text x='200' y='10' writing-mode='sideways-rl'>{text}</text></svg>");
+        with_font_file(&file, || super::decode(source.as_bytes(), &|| Ok(()))).unwrap()
+    };
+    assert!(whole("A").pixels != whole("\u{65e5}").pixels && whole("\u{300c}").pixels == whole("o").pixels);
+    // The page cannot mix the forms, and does not get those of vrt2.
+    for setting in ["&quot;vert&quot; 1", "&quot;vert&quot; 0", "&quot;vrt2&quot; 1", "&quot;vrtr&quot; 0"] {
+        let style = format!("style='font-feature-settings:{setting}'");
+        same(down(&file, &style, "\u{65e5}A\u{300c}o"), down(&file, "", "\u{65e5}A\u{300c}o"), setting);
+    }
+}
+
+#[test]
+fn svg_text_keeps_marks_with_their_upright_letter() {
+    for forms in [false, true] {
+        let file = vertical_file(forms, true);
+        let marked = down(&file, "", "\u{65e5}\u{301}\u{65e5}");
+        assert!(has(&marked, &[(183., 90.)], 50.), "{forms}");
+        // The mark has its picture from 740 to 900 above the baseline.
+        let ink = |image: &Bitmap| (0..10).flat_map(|y| (0..image.width).map(move |x| (x, y))).filter(|(x, y)| image.pixels[y * image.width + x] >> 24 != 0).count();
+        assert!(ink(&marked) > 20 && ink(&down(&file, "", "\u{65e5}\u{65e5}")) == 0, "{forms}");
+        // A circle around it makes a digit stand.
+        assert!(has(&down(&file, "", "1\u{20dd}"), &[(183., 50.)], 50.), "{forms}");
+        assert!(!has(&down(&file, "", "1"), &[(183., 50.)], 50.), "{forms}");
+    }
+}
+
+#[test]
+fn scripts_measure_upright_and_turned_letters_in_one_line() {
+    let text = "<svg xmlns='http://www.w3.org/2000/svg' width='400' height='200' font-size='50'><text x='200' y='10' writing-mode='vertical-rl'>\u{65e5}A\u{300c}</text></svg>";
+    let document = crate::html::parse(&format!("<html><body>{text}</body></html>"));
+    let computed = crate::css::compute_with_environment_and_properties(&document, &std::collections::HashMap::new(), None, None);
+    let root = (0..document.nodes.len()).find(|&at| document.nodes[at].namespace == crate::html::Namespace::Svg).unwrap();
+    let source = crate::app::page_presentation::drawn_source(&document, root, &computed.computed_properties, None).unwrap();
+    let view = View { size: (400, 200), zoom: 1., fonts: None };
+    let placed = with_font_file(&vertical_file(true, true), || placed_text(&source, &view, None, None, &|| Ok(()))).unwrap().remove(0);
+    let near = |a: f64, b: f64| assert!((a - b).abs() < 0.01, "{a} is not {b}");
+    // The upright letters are 40 high, and the turned one is as long as it is
+    // wide. The text has three characters, whatever glyphs stand for them.
+    assert_eq!(placed.len(), 3);
+    let ends = [10., 50., 84., 124.];
+    for unit in 0..3 {
+        let (start, end) = (placed.start(unit).unwrap(), placed.end(unit).unwrap());
+        for (own, wanted) in [(start.0, 200.), (start.1, ends[unit]), (end.0, 200.), (end.1, ends[unit + 1])] { near(own, wanted); }
+        near(placed.length(unit..unit + 1), ends[unit + 1] - ends[unit]);
+        // Each cell reaches over ascent and descent on both sides of the line.
+        let [x, y, width, height] = placed.extent(unit).unwrap();
+        for (own, wanted) in [(x, 172.5), (y, ends[unit]), (width, 55.), (height, ends[unit + 1] - ends[unit])] { near(own, wanted); }
+    }
+    assert_eq!([12., 48., 52., 80., 88., 120., 130.].map(|y| placed.at(0..3, (200., y))), [Some(0), Some(0), Some(1), Some(1), Some(2), Some(2), None]);
+}

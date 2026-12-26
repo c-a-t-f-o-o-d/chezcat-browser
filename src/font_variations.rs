@@ -156,22 +156,40 @@ pub(super) fn item_delta(store: &[u8], weights: &[f64], outer: u16, inner: u16) 
 
 /// What `HVAR` adds to the advance of each glyph.
 pub(super) fn advances(table: &[u8], place: &[i16], glyphs: usize) -> Result<Vec<f64>> {
-    if u16_at(table, 0)? != 1 { return Err("Unknown version of font advances.".into()); }
-    let from = |at: usize| table.get(u32_at(table, at)? as usize..).ok_or_else(|| String::from("Font offset overflow."));
-    let store = from(4)?;
-    let weights = regions(store, place)?;
+    let (store, weights) = measures(table, place)?;
     if u32_at(table, 8)? == 0 { return (0..glyphs).map(|glyph| item_delta(store, &weights, 0, glyph as u16)).collect(); }
-    let map = from(8)?;
+    mapped(table, 8, store, &weights, 0..glyphs)
+}
+
+/// What `VVAR` adds to the height, the top side and the vertical origin of a
+/// glyph, as far as it has changes for them.
+pub(super) fn heights(table: &[u8], place: &[i16], glyph: usize) -> Result<[Option<f64>; 3]> {
+    let (store, weights) = measures(table, place)?;
+    let of = |at: usize| Ok::<_, String>(if u32_at(table, at)? == 0 { None } else { mapped(table, at, store, &weights, glyph..glyph + 1)?.pop() });
+    let height = match of(8)? { Some(height) => height, None => item_delta(store, &weights, 0, glyph as u16)? };
+    Ok([Some(height), of(12)?, of(20)?])
+}
+
+/// The store of a table with changes of measures, and the weights in it.
+fn measures<'a>(table: &'a [u8], place: &[i16]) -> Result<(&'a [u8], Vec<f64>)> {
+    if u16_at(table, 0)? != 1 { return Err("Unknown version of font advances.".into()); }
+    let store = table.get(u32_at(table, 4)? as usize..).ok_or("Font offset overflow.")?;
+    Ok((store, regions(store, place)?))
+}
+
+/// The changes of some glyphs by the map whose offset is at a place of the table.
+fn mapped(table: &[u8], at: usize, store: &[u8], weights: &[f64], glyphs: std::ops::Range<usize>) -> Result<Vec<f64>> {
+    let map = table.get(u32_at(table, at)? as usize..).ok_or("Font offset overflow.")?;
     let form = bytes(map, 0, 4)?;
     if form[0] != 0 { return Err("Unknown map of font advances.".into()); }
     let (count, size, bits) = (usize::from(u16_at(map, 2)?), usize::from(form[1] >> 4 & 3) + 1, u32::from(form[1] & 15) + 1);
     let entries = bytes(map, 4, count * size)?;
     if count == 0 { return Err("Empty map of font advances.".into()); }
-    (0..glyphs).map(|glyph| {
+    glyphs.map(|glyph| {
         // Glyphs past the end use the last entry.
         let entry = entries[glyph.min(count - 1) * size..][..size].iter().fold(0u32, |all, byte| all << 8 | u32::from(*byte));
         let outer = u16::try_from(entry >> bits).map_err(|_| "Invalid map of font advances.")?;
-        item_delta(store, &weights, outer, (entry & ((1 << bits) - 1)) as u16)
+        item_delta(store, weights, outer, (entry & ((1 << bits) - 1)) as u16)
     }).collect()
 }
 

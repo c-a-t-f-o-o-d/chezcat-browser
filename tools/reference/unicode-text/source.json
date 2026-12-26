@@ -51,6 +51,10 @@
       "sha256": "0736451de439ae7baf1425136617da495e09ee5afbe6e394374db7009ea08950",
       "bytes": 2243593
     },
+    "VerticalOrientation.txt": {
+      "sha256": "0803e09669d7aa7137de678e55b848bd418c6632694fa1b05f0b40941103c748",
+      "bytes": 192064
+    },
     "WordBreakProperty.txt": {
       "sha256": "8dbfa17063e11084201f33c3e76d485d3b9166930c71db8e39ed1c9234171aec",
       "bytes": 116210
