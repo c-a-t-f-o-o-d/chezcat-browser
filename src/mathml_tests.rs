@@ -325,3 +325,64 @@ fn text_and_operators_of_formulas_ask_for_their_fonts() {
         assert!(fonts.page_fonts.take_wanted().is_empty());
     }
 }
+
+/// A formula in a font with these characters and rules, at 100 pixels.
+fn with_rules(attributes: &str, content: &str, more: &[(u32, u32)], rules: Vec<([u8; 4], Vec<u8>)>) -> Picture {
+    let mut book = Book::empty();
+    book.add("Rules".into(), 400, false, Arc::new(Font::parse(&crate::font::tests::fixture_font_with(more, rules)).unwrap())).unwrap();
+    let doc = crate::html::parse(&format!("<!doctype html><style>math{{font:100px Rules}}</style><math {attributes}>{content}</math>"));
+    let styles: Vec<_> = crate::css::compute(&doc, &HashMap::new()).into_iter().map(Arc::new).collect();
+    let root = (0..doc.nodes.len()).find(|&node| is_root(&doc, node)).unwrap();
+    layout(&doc, &styles, &book, 1.0, root, &HashMap::new())
+}
+/// Its glyphs from left to right, with their places.
+fn line(picture: &Picture) -> Vec<(u16, f64, f64)> {
+    let mut line: Vec<_> = glyphs(picture).into_iter().map(|(glyph, x, y, _)| (glyph, x, y)).collect();
+    line.sort_by(|a, b| a.1.total_cmp(&b.1));
+    line
+}
+
+#[test]
+fn text_of_formulas_has_the_rules_of_its_font() {
+    use crate::font::layout::tests::{definitions_of, ligatures, lookup, marks_on, single, table};
+    let more = [(0x66, 2), (0x69, 4), (0x301, 5), (0x628, 2)];
+    let rules = || vec![
+        (*b"GDEF", definitions_of(&[[1, 4, 1], [5, 5, 3], [6, 7, 1]])),
+        (*b"GSUB", table(b"DFLT", &[(b"init", &[1]), (b"liga", &[0])], vec![lookup(4, 0, vec![ligatures(&[(2, &[(&[4], 3)])])]), lookup(1, 0, vec![single(&[(2, 3)])])])),
+        (*b"GPOS", table(b"DFLT", &[(b"mark", &[0])], vec![lookup(4, 0, vec![marks_on(&[(5, [350, 740])], &[(4, [300, 400])])])])),
+    ];
+    let of = |content: &str| with_rules("", content, &more, rules());
+    // A ligature, and the letter after it.
+    let word = of("<mtext>fio</mtext>");
+    assert_eq!(line(&word), [(3, 0.0, 0.0), (4, 68.0, 0.0)]);
+    assert_eq!(word.width, 128);
+    assert_eq!(line(&of("<mtext>fi fi</mtext>")), [(3, 0.0, 0.0), (3, 98.0, 0.0)]);
+    assert_eq!(line(&of("<mtext style='font-feature-settings:\"liga\" 0'>fio</mtext>")).len(), 3);
+    // Letters of two elements are apart.
+    assert_eq!(line(&of("<mi mathvariant=normal>f</mi><mi mathvariant=normal>i</mi>")).len(), 2);
+    // The mark has the place that the font gives, and is a part of the ink.
+    let (plain, marked) = (of("<mtext>oo</mtext>"), of("<mtext>o\u{301}o</mtext>"));
+    assert!(line(&marked).contains(&(5, -5.0, 34.0)) && marked.width == plain.width, "{:?}", line(&marked));
+    // The letter at the begin of a word has its own form. It stands on the
+    // right, and the two glyphs kern.
+    assert_eq!(line(&of("<mtext>\u{628}\u{628}</mtext>")), [(2, 0.0, 0.0), (3, 60.0, 0.0)]);
+}
+
+#[test]
+fn text_of_formulas_has_the_order_of_a_line() {
+    // Hebrew letters as V, A and o, and brackets as A and V.
+    let more = [(0x5d0, 3), (0x5d1, 2), (0x5d2, 4), (0x28, 2), (0x29, 3)];
+    let of = |attributes: &str, content: &str| line(&with_rules(attributes, content, &more, Vec::new())).into_iter().map(|glyph| glyph.0).collect::<Vec<_>>();
+    assert_eq!(of("", "<mtext>\u{5d0}\u{5d1}\u{5d2}</mtext>"), [4, 2, 3]);
+    assert_eq!(of("", "<mtext>o\u{5d0}\u{5d1}o</mtext>"), [4, 2, 3, 4]);
+    assert_eq!(of("", "<mtext>\u{5d2}\u{5d0} \u{5d1}</mtext>"), [2, 3, 4]);
+    // A picture that turns around has its partner.
+    assert_eq!(of("", "<mtext>\u{5d2}(\u{5d2}</mtext>"), [4, 3, 4]);
+    assert_eq!(of("", "<mtext>o(o</mtext>"), [4, 2, 4]);
+    // The direction of the formula decides for signs without one.
+    assert_eq!((of("", "<mtext>(o</mtext>"), of("dir=rtl", "<mtext>(o</mtext>")), (vec![2, 4], vec![4, 3]));
+    for stretchy in ["true", "false"] {
+        assert_eq!(of("dir=rtl", &format!("<mo stretchy={stretchy}>(</mo><mi>\u{5d2}</mi>")), [4, 3], "{stretchy}");
+        assert_eq!(of("", &format!("<mo stretchy={stretchy}>(</mo><mi>\u{5d2}</mi>")), [2, 4], "{stretchy}");
+    }
+}

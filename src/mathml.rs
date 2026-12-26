@@ -11,6 +11,8 @@ mod row;
 mod scripts;
 #[path = "mathml_table.rs"]
 mod table;
+#[path = "mathml_text.rs"]
+mod text;
 
 use crate::css::{Display, Length, Position, Style};
 use crate::font::Font;
@@ -760,48 +762,6 @@ impl<'a> Formula<'a> {
             }
         }
         self.line_of_text(&text, style)
-    }
-
-    fn line_of_text(&mut self, text: &str, style: &Style) -> Frame {
-        let metrics = self.metrics(style);
-        let size = metrics.size;
-        let [ascent, descent] = metrics.line();
-        let mut frame = Frame::default();
-        let color = self.color(style);
-        let mut previous: Option<(Arc<Face>, u16)> = None;
-        let mut count = 0;
-        let waits = self.fonts.want(&style.font_families, &style.wanted_font(), text);
-        let mut rest = text.chars();
-        while let Some(character) = rest.next() {
-            // Invisible operators, joiners and variation selectors.
-            if matches!(character as u32, 0x200b..=0x200f | 0x2060..=0x2064 | 0xfe00..=0xfe0f | 0xfeff) { continue; }
-            count += 1;
-            let Some(face) = self.face(style, character) else {
-                previous = None;
-                self.missing(&mut frame, character, size, color);
-                continue;
-            };
-            let glyph = face.font.glyph_before(character, rest.clone().next());
-            if let Some((last, left)) = &previous {
-                if Arc::ptr_eq(last, &face) { frame.width += f64::from(face.font.kerning(*left, glyph, 1.0)) * size; }
-            }
-            let shape = MathFont::new(&face.font).single(glyph);
-            let accent = MathFont::new(&face.font).accent(glyph);
-            let mut drawn = self.shape(&face, &shape, size, true, color);
-            drawn.hold(waits.get(&character));
-            frame.italic = shape.italic * size;
-            frame.accent = accent.map(|at| at * size);
-            if let Some(ink) = drawn.ink { frame.ink = Some(frame.ink.map_or(ink, |own| [own[0].max(ink[0]), own[1].max(ink[1])])); }
-            for mut mark in drawn.marks { mark.x += frame.width; frame.marks.push(mark); }
-            frame.width += drawn.width;
-            previous = Some((face, glyph));
-        }
-        if count != 1 { frame.italic = 0.0; frame.accent = None; }
-        // Text that could wrap is a block with the height of its line. All
-        // other text is as high as its ink.
-        let wraps = text.contains(' ') || count > 1 && text.chars().any(|c| matches!(c as u32, 0x2e80..=0xa4cf | 0xac00..=0xd7a3 | 0xf900..=0xfaff | 0x20000..=0x3ffff));
-        [frame.ascent, frame.descent] = if wraps { [ascent, descent] } else { frame.ink.unwrap_or([0.0; 2]) };
-        frame
     }
 
     /// Remember where the text of a token is. Scripts and table cells may be
