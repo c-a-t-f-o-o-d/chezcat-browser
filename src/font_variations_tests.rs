@@ -46,7 +46,7 @@ pub(in crate::font) fn tuple(peak: &[f64], points: Option<&[usize]>, deltas: &[(
     Tuple { peak: peak.to_vec(), sides: None, points: points.map(<[_]>::to_vec), deltas: deltas.to_vec() }
 }
 
-fn packed_points(points: Option<&[usize]>) -> Vec<u8> {
+pub(in crate::font) fn packed_points(points: Option<&[usize]>) -> Vec<u8> {
     let Some(points) = points else { return vec![0] };
     let mut out = if points.len() > 127 { words(&[0x8000 | points.len() as i32]) } else { vec![points.len() as u8] };
     let mut last = 0;
@@ -58,7 +58,7 @@ fn packed_points(points: Option<&[usize]>) -> Vec<u8> {
     out
 }
 
-fn packed_deltas(values: &[i32]) -> Vec<u8> {
+pub(in crate::font) fn packed_deltas(values: &[i32]) -> Vec<u8> {
     values.iter().flat_map(|value| match value {
         0 => vec![0x80],
         -128..=127 => vec![0, *value as u8],

@@ -194,9 +194,14 @@ fn mapped(table: &[u8], at: usize, store: &[u8], weights: &[f64], glyphs: std::o
 }
 
 /// The fields of `OS/2` (0) and `post` (1) that `MVAR` can change.
-const METRICS: [(&[u8; 4], usize, usize); 19] = [(b"hasc", 0, 68), (b"hdsc", 0, 70), (b"hlgp", 0, 72), (b"hcla", 0, 74), (b"hcld", 0, 76),
+const METRICS: [(&[u8; 4], usize, usize); 29] = [(b"hasc", 0, 68), (b"hdsc", 0, 70), (b"hlgp", 0, 72), (b"hcla", 0, 74), (b"hcld", 0, 76),
     (b"xhgt", 0, 86), (b"cpht", 0, 88), (b"sbxs", 0, 10), (b"sbys", 0, 12), (b"sbxo", 0, 14), (b"sbyo", 0, 16), (b"spxs", 0, 18), (b"spys", 0, 20),
-    (b"spxo", 0, 22), (b"spyo", 0, 24), (b"strs", 0, 26), (b"stro", 0, 28), (b"undo", 1, 8), (b"unds", 1, 10)];
+    (b"spxo", 0, 22), (b"spyo", 0, 24), (b"strs", 0, 26), (b"stro", 0, 28), (b"undo", 1, 8), (b"unds", 1, 10),
+    (b"gsp0", RANGES, 0), (b"gsp1", RANGES, 1), (b"gsp2", RANGES, 2), (b"gsp3", RANGES, 3), (b"gsp4", RANGES, 4),
+    (b"gsp5", RANGES, 5), (b"gsp6", RANGES, 6), (b"gsp7", RANGES, 7), (b"gsp8", RANGES, 8), (b"gsp9", RANGES, 9)];
+
+/// The number of `gasp` among the tables with metrics. Its places are ranges.
+pub(super) const RANGES: usize = usize::MAX;
 
 /// The table, the place in it and the change of each metric of the font.
 pub(super) fn metrics(table: &[u8], place: &[i16]) -> Result<Vec<(usize, usize, f64)>> {
@@ -258,6 +263,49 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// What each part of a tuple store that counts for this place says: its
+/// weight, the numbers that it is for, or nothing for all of them, and its
+/// deltas. The three places are those of the count, the headers and the body.
+fn tuples(data: &[u8], place: &[i16], [count, headers, body]: [usize; 3], shared_peaks: Option<(&[u8], u16)>,
+    each: &mut dyn FnMut(f64, Option<&[usize]>, Reader) -> Result<()>) -> Result<()> {
+    let axes = place.len();
+    let count = u16_at(data, count)?;
+    let (mut headers, mut body) = (Reader { data, at: headers }, Reader { data, at: body });
+    let shared = if count & 0x8000 != 0 { Some(body.points()?) } else { None };
+    for _ in 0..count & 0x0fff {
+        let (size, index) = (usize::from(headers.word()?), headers.word()?);
+        let peak = if index & 0x8000 != 0 { headers.words(axes)? } else {
+            let (peaks, count) = shared_peaks.ok_or("Missing region of a font variation.")?;
+            if index & 0x0fff >= count { return Err("Invalid region of a glyph variation.".into()); }
+            Reader { data: peaks, at: 2 * axes * usize::from(index & 0x0fff) }.words(axes)?
+        };
+        let sides = if index & 0x4000 != 0 { Some((headers.words(axes)?, headers.words(axes)?)) } else { None };
+        let mut own = Reader { data: body.take(size)?, at: 0 };
+        let part: f64 = (0..axes).map(|axis| weight(place[axis], match &sides {
+            Some((start, end)) => [start[axis], peak[axis], end[axis]],
+            None => [peak[axis].min(0), peak[axis], peak[axis].max(0)],
+        })).product();
+        if part == 0.0 { continue; }
+        let private = if index & 0x2000 != 0 { Some(own.points()?) } else { None };
+        each(part, private.as_ref().or(shared.as_ref()).ok_or("Missing points of a glyph variation.")?.as_deref(), own)?;
+    }
+    Ok(())
+}
+
+/// Changes the control values of the programs of a font to those of the place.
+/// https://learn.microsoft.com/en-us/typography/opentype/spec/cvar
+pub(super) fn control_values(table: &[u8], place: &[i16], values: &mut [f64]) -> Result<()> {
+    if u16_at(table, 0)? != 1 { return Ok(()); }
+    tuples(table, place, [4, 8, u16_at(table, 6)?.into()], None, &mut |part, numbers, mut own| {
+        let deltas = own.deltas(numbers.map_or(values.len(), <[usize]>::len))?;
+        for (at, delta) in deltas.into_iter().enumerate() {
+            // An entry can be there more than once.
+            *values.get_mut(numbers.map_or(at, |numbers| numbers[at])).ok_or("Invalid entry of a control value variation.")? += part * delta;
+        }
+        Ok(())
+    })
+}
+
 /// What the instance adds to the points of a glyph. The last four are those of
 /// its horizontal and vertical metrics. With the default outline, points that
 /// have no delta of their own follow their neighbors on the contour.
@@ -271,27 +319,8 @@ pub(super) fn glyph(table: &[u8], place: &[i16], glyph: usize, points: usize, ou
     let base = u32_at(table, 16)? as usize;
     let data = table.get(base..).and_then(|data| data.get(start..end)).ok_or("Invalid offset of a glyph variation.")?;
     let shared_peaks = table.get(u32_at(table, 8)? as usize..).ok_or("Font offset overflow.")?;
-    let count = u16_at(data, 0)?;
-    let mut headers = Reader { data, at: 4 };
-    let mut body = Reader { data, at: u16_at(data, 2)?.into() };
-    let shared = if count & 0x8000 != 0 { Some(body.points()?) } else { None };
     let mut sum: Option<Vec<[f64; 2]>> = None;
-    for _ in 0..count & 0x0fff {
-        let (size, index) = (usize::from(headers.word()?), headers.word()?);
-        let peak = if index & 0x8000 != 0 { headers.words(axes)? } else {
-            let index = usize::from(index & 0x0fff);
-            if index >= usize::from(u16_at(table, 6)?) { return Err("Invalid region of a glyph variation.".into()); }
-            Reader { data: shared_peaks, at: 2 * axes * index }.words(axes)?
-        };
-        let sides = if index & 0x4000 != 0 { Some((headers.words(axes)?, headers.words(axes)?)) } else { None };
-        let mut own = Reader { data: body.take(size)?, at: 0 };
-        let part: f64 = (0..axes).map(|axis| weight(place[axis], match &sides {
-            Some((start, end)) => [start[axis], peak[axis], end[axis]],
-            None => [peak[axis].min(0), peak[axis], peak[axis].max(0)],
-        })).product();
-        if part == 0.0 { continue; }
-        let private = if index & 0x2000 != 0 { Some(own.points()?) } else { None };
-        let numbers = private.as_ref().or(shared.as_ref()).ok_or("Missing points of a glyph variation.")?.as_deref();
+    tuples(data, place, [0, 4, u16_at(data, 2)?.into()], Some((shared_peaks, u16_at(table, 6)?)), &mut |part, numbers, mut own| {
         let found = numbers.map_or(points, <[usize]>::len);
         *work = work.checked_sub(found + points).ok_or("Glyph variations exceed their limit.")?;
         let mut x = own.deltas(2 * found)?;
@@ -299,7 +328,7 @@ pub(super) fn glyph(table: &[u8], place: &[i16], glyph: usize, points: usize, ou
         let sum = sum.get_or_insert_with(|| vec![[0.0; 2]; points]);
         let Some(numbers) = numbers else {
             for (sum, delta) in sum.iter_mut().zip(x.into_iter().zip(y)) { *sum = [sum[0] + part * delta.0, sum[1] + part * delta.1]; }
-            continue;
+            return Ok(());
         };
         let (mut deltas, mut given) = (vec![[0.0; 2]; points], vec![false; points]);
         for (number, delta) in numbers.iter().zip(x.into_iter().zip(y)) {
@@ -310,7 +339,8 @@ pub(super) fn glyph(table: &[u8], place: &[i16], glyph: usize, points: usize, ou
         }
         if let Some(outline) = outline { infer(outline, &mut deltas, &given); }
         for (sum, delta) in sum.iter_mut().zip(deltas) { *sum = [sum[0] + part * delta[0], sum[1] + part * delta[1]]; }
-    }
+        Ok(())
+    })?;
     Ok(sum)
 }
 
