@@ -1,5 +1,5 @@
 //! Our TrueType outline reader and grayscale rasterizer. Font files are data;
-//! no platform text renderer, shaping library or TrueType instruction VM runs.
+//! no platform text renderer or shaping library runs.
 //! Formats: OpenType `head`, `hhea`, `hmtx`, `maxp`, `loca`, `glyf`, `cmap`,
 //! CFF and CFF2 outlines, `kern`, font collections, and the W3C WOFF 1.0 and
 //! 2.0 containers. `name`, `post` and `OS/2` are required and have a few
@@ -22,10 +22,16 @@ type Result<T> = std::result::Result<T, String>;
 mod cff;
 #[path = "font_cmap.rs"]
 mod cmap;
+#[path = "font_fitting.rs"]
+mod fitting;
 #[path = "font_kern.rs"]
 mod kern;
 #[path = "font_layout.rs"]
 pub(crate) mod layout;
+#[path = "font_programs.rs"]
+mod programs;
+#[path = "font_raster.rs"]
+mod raster;
 #[path = "font_variations.rs"]
 mod variations;
 #[path = "font_vertical.rs"]
@@ -125,11 +131,12 @@ impl Default for Budget {
     fn default() -> Self { Self { components: MAX_COMPONENTS, variations: variations::MAX_WORK } }
 }
 
-/// The axes of a variable font, and `gvar`, `HVAR` and `MVAR` in this order.
+/// The axes of a variable font, and `gvar`, `HVAR`, `MVAR` and `cvar` in this
+/// order.
 #[derive(Debug)]
 struct Variable {
     axes: Vec<variations::Axis>,
-    tables: [Option<Table>; 3],
+    tables: [Option<Table>; 4],
 }
 
 /// What differs from the font at the default values of its axes.
@@ -166,6 +173,8 @@ pub struct Font {
     instance: Option<Arc<Instance>>,
     /// MATH, OS/2, post, GDEF, GSUB, GPOS, vhea, vmtx, VORG and VVAR in this order.
     extra: [Option<Table>; 10],
+    gasp: Option<Table>,
+    programs: Option<Arc<fitting::Programs>>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -510,7 +519,7 @@ impl Font {
         let cmap = cmap::read(get(b"cmap")?, tables[b"cmap"].start)?;
         // A font with damaged axes still has its default outlines.
         let axes = get(b"fvar").and_then(|fvar| variations::axes(fvar, get(b"avar").ok())).unwrap_or_default();
-        let variable = (!axes.is_empty()).then(|| Arc::new(Variable { axes, tables: [b"gvar", b"HVAR", b"MVAR"].map(|tag| tables.get(tag).copied()) }));
+        let variable = (!axes.is_empty()).then(|| Arc::new(Variable { axes, tables: [b"gvar", b"HVAR", b"MVAR", b"cvar"].map(|tag| tables.get(tag).copied()) }));
         // Kerning is optional, and so is a table with damage in it. Its values
         // cannot vary, so that it does not count in variable fonts.
         let kern = get(b"kern").ok().filter(|_| variable.is_none()).and_then(|kern| kern::read(kern).ok()).unwrap_or_default();
@@ -528,6 +537,7 @@ impl Font {
         if ascent <= 0 || descent > 0 {
             return Err("Unsupported TrueType vertical metrics.".into());
         }
+        let programs = if version == CFF { None } else { fitting::Programs::read(source, &tables, maxp)? };
         Ok(Self {
             bytes: Arc::from(source),
             outlines: Arc::new(outlines),
@@ -543,6 +553,8 @@ impl Font {
             variable,
             instance: None,
             extra: [b"MATH", b"OS/2", b"post", b"GDEF", b"GSUB", b"GPOS", b"vhea", b"vmtx", b"VORG", b"VVAR"].map(|tag| tables.get(tag).copied()),
+            gasp: tables.get(b"gasp").copied(),
+            programs: programs.map(Arc::new),
         })
     }
 
@@ -615,6 +627,7 @@ impl Font {
                 *value = (f64::from(*value) + change).round() as i16;
             }
         }
+        font.programs = self.programs.as_ref().map(|programs| Arc::new(programs.varied(table(3), &place)));
         font.instance = Some(Arc::new(Instance { place, lines, advances, regions, metrics }));
         Ok(font)
     }
@@ -640,10 +653,13 @@ impl Font {
     }
 
     /// The outline of a glyph in the `glyf` table. Blank glyphs have none.
-    fn glyph_data(&self, glyph: u16) -> Result<&[u8]> {
-        let Outlines::TrueType(glyf, offsets) = &*self.outlines else { return Ok(&[]) };
+    fn glyph_data(&self, glyph: u16) -> Result<&[u8]> { Ok(&self.bytes[self.glyph_place(glyph)?]) }
+
+    /// Where this outline is in the file.
+    fn glyph_place(&self, glyph: u16) -> Result<std::ops::Range<usize>> {
+        let Outlines::TrueType(glyf, offsets) = &*self.outlines else { return Ok(0..0) };
         let ends = offsets.get(usize::from(glyph)).zip(offsets.get(usize::from(glyph) + 1)).ok_or("Glyph index exceeds the font.")?;
-        Ok(&self.table(glyf)[*ends.0 as usize..*ends.1 as usize])
+        Ok(glyf.start + *ends.0 as usize..glyf.start + *ends.1 as usize)
     }
 
     /// What this instance adds to the points of a glyph.
@@ -691,7 +707,7 @@ impl Font {
     /// Coverage of a glyph under separate axis scales and a fractional origin.
     pub(crate) fn coverage(&self, glyph: u16, size: [f64; 2], origin: [f64; 2]) -> Result<GlyphBitmap> {
         let outline = self.outline(glyph, &mut Vec::new(), &mut Budget::default())?;
-        raster(outline, size.map(|size| (size / self.units) as f32), origin.map(|at| at as f32), 0.0)
+        raster::draw(outline, size.map(|size| (size / self.units) as f32), origin.map(|at| at as f32), 0.0, raster::Ink::Gray)
     }
 
     pub fn glyph_index(&self, character: char) -> u16 {
@@ -770,8 +786,14 @@ impl Font {
         if usize::from(glyph) >= self.advances.len() {
             return Err("Glyph index exceeds the font.".into());
         }
+        let advance = self.advance(glyph, size);
+        let wish = self.wish(f64::from(size) / self.units * f64::from(self.file_units));
+        let (fitted, dropouts) = if wish.grid || !wish.gray { self.fitted(glyph, size, wish) } else { (None, None) };
+        let ink = if wish.gray { raster::Ink::Gray } else { raster::Ink::Plain(dropouts) };
+        // Points that a program has moved out of all bounds are of no use.
+        if let Some(bitmap) = fitted.and_then(|outline| raster::draw(outline, [1.0; 2], [0.0; 2], advance, ink).ok()) { return Ok(bitmap); }
         let outline = self.outline(glyph, &mut Vec::new(), &mut Budget::default())?;
-        raster(outline, [self.scale(size); 2], [0.0; 2], self.advance(glyph, size))
+        raster::draw(outline, [self.scale(size); 2], [0.0; 2], advance, ink)
     }
 
     fn outline(&self, glyph: u16, ancestors: &mut Vec<u16>, budget: &mut Budget) -> Result<Outline> {
@@ -818,51 +840,20 @@ impl Font {
         ancestors: &mut Vec<u16>,
         budget: &mut Budget,
     ) -> Result<Outline> {
-        let mut cursor = Cursor::new(data, 10);
         let mut result = Outline::default();
+        let (parts, _) = composite_parts(data)?;
         let glyph = *ancestors.last().ok_or("Composite glyph without a number.")?;
-        let count = if self.instance.is_some() { self.point_count(glyph)? } else { 0 };
-        let changes = self.glyph_changes(glyph, count, None, &mut budget.variations)?.unwrap_or_default();
-        let mut parts = changes.iter().map(|change| change.map(|change| change as f32));
-        let final_flags;
-        loop {
-            let flags = cursor.u16()?;
-            let component = cursor.u16()?;
-            if (flags & 0x00c8).count_ones() > 1 {
-                return Err("Invalid composite glyph flags.".into());
-            }
-            let xy = flags & 2 != 0;
-            let (arg1, arg2) = if flags & 1 != 0 {
-                if xy {
-                    (i32::from(cursor.i16()?), i32::from(cursor.i16()?))
-                } else {
-                    (i32::from(cursor.u16()?), i32::from(cursor.u16()?))
-                }
-            } else if xy {
-                (i32::from(cursor.u8()? as i8), i32::from(cursor.u8()? as i8))
-            } else {
-                (i32::from(cursor.u8()?), i32::from(cursor.u8()?))
-            };
-            let (mut a, mut b, mut c, mut d) = (1.0, 0.0, 0.0, 1.0);
-            if flags & 8 != 0 {
-                a = cursor.f2dot14()?;
-                d = a;
-            } else if flags & 0x40 != 0 {
-                a = cursor.f2dot14()?;
-                d = cursor.f2dot14()?;
-            } else if flags & 0x80 != 0 {
-                a = cursor.f2dot14()?;
-                b = cursor.f2dot14()?;
-                c = cursor.f2dot14()?;
-                d = cursor.f2dot14()?;
-            }
-            let mut child = self.outline(component, ancestors, budget)?;
+        let changes = self.glyph_changes(glyph, parts.len(), None, &mut budget.variations)?.unwrap_or_default();
+        for (index, part) in parts.iter().enumerate() {
+            let (flags, [arg1, arg2], [a, b, c, d]) = (part.flags, part.args, part.matrix);
+            let mut child = self.outline(part.glyph, ancestors, budget)?;
             for point in &mut child.points {
                 let (x, y) = (point.x, point.y);
                 point.x = a * x + c * y;
                 point.y = b * x + d * y;
             }
-            let change = parts.next().unwrap_or_default();
+            let change = changes.get(index).map_or([0.0; 2], |change| change.map(|change| change as f32));
+            let xy = flags & 2 != 0;
             let (mut dx, mut dy) = if xy {
                 (arg1 as f32 + change[0], arg2 as f32 + change[1])
             } else {
@@ -897,20 +888,56 @@ impl Font {
                 .ends
                 .extend(child.ends.into_iter().map(|end| end + offset));
             result.points.extend(child.points);
-            if flags & 0x0020 == 0 {
-                final_flags = flags;
-                break;
-            }
         }
-        if final_flags & 0x0100 != 0 {
-            let instruction_count = usize::from(cursor.u16()?);
-            cursor.skip(instruction_count)?;
-        }
-        if let Some(origin) = changes.get(count).filter(|_| ancestors.len() == 1) {
+        if let Some(origin) = changes.get(parts.len()).filter(|_| ancestors.len() == 1) {
             result.points.iter_mut().for_each(|point| point.x -= origin[0] as f32);
         }
         Ok(result)
     }
+}
+
+/// One glyph in a composite one.
+#[derive(Debug)]
+struct Part { flags: u16, glyph: u16, args: [i32; 2], matrix: [f32; 4] }
+
+/// The parts of a composite glyph, and where its own program is in the data.
+fn composite_parts(data: &[u8]) -> Result<(Vec<Part>, std::ops::Range<usize>)> {
+    let mut cursor = Cursor::new(data, 10);
+    let mut parts = Vec::new();
+    loop {
+        let (flags, glyph) = (cursor.u16()?, cursor.u16()?);
+        if (flags & 0x00c8).count_ones() > 1 { return Err("Invalid composite glyph flags.".into()); }
+        // Offsets have a sign, and numbers of points have none.
+        let args = match flags & 3 {
+            0 => [cursor.u8()?.into(), cursor.u8()?.into()],
+            1 => [cursor.u16()?.into(), cursor.u16()?.into()],
+            2 => [i32::from(cursor.u8()? as i8), i32::from(cursor.u8()? as i8)],
+            _ => [cursor.i16()?.into(), cursor.i16()?.into()],
+        };
+        let mut matrix = [1.0, 0.0, 0.0, 1.0];
+        if flags & 8 != 0 {
+            matrix = [cursor.f2dot14()?, 0.0, 0.0, 0.0];
+            matrix[3] = matrix[0];
+        } else if flags & 0x40 != 0 {
+            matrix = [cursor.f2dot14()?, 0.0, 0.0, cursor.f2dot14()?];
+        } else if flags & 0x80 != 0 {
+            for value in &mut matrix { *value = cursor.f2dot14()?; }
+        }
+        parts.push(Part { flags, glyph, args, matrix });
+        if flags & 0x20 == 0 { break; }
+    }
+    let count = if parts.iter().any(|part| part.flags & 0x100 != 0) { usize::from(cursor.u16()?) } else { 0 };
+    let start = cursor.at;
+    cursor.skip(count)?;
+    Ok((parts, start..start + count))
+}
+
+/// Where the program of a simple glyph is in its data.
+fn simple_program(data: &[u8]) -> Result<std::ops::Range<usize>> {
+    let start = 12 + 2 * usize::from(u16_at(data, 0)?);
+    let count = usize::from(u16_at(data, start - 2)?);
+    bytes(data, start, count)?;
+    Ok(start..start + count)
 }
 
 /// The offsets of the glyphs and the end of the last one.
@@ -1076,175 +1103,6 @@ fn simple_outline(data: &[u8], count: usize) -> Result<Outline> {
         }
     }
     Ok(Outline { points, ends })
-}
-
-#[derive(Clone, Copy)]
-struct Edge {
-    x0: f32,
-    y0: f32,
-    x1: f32,
-    y1: f32,
-}
-fn line(edges: &mut Vec<Edge>, a: Point, b: Point) -> Result<()> {
-    if a.y == b.y {
-        return Ok(());
-    }
-    if edges.len() >= MAX_EDGES {
-        return Err("Flattened glyph edges exceed their limit.".into());
-    }
-    edges.push(Edge {
-        x0: a.x,
-        y0: a.y,
-        x1: b.x,
-        y1: b.y,
-    });
-    Ok(())
-}
-fn middle(a: Point, b: Point) -> Point {
-    Point {
-        x: (a.x + b.x) * 0.5,
-        y: (a.y + b.y) * 0.5,
-        on: true,
-    }
-}
-fn quadratic(edges: &mut Vec<Edge>, a: Point, b: Point, c: Point, depth: u8) -> Result<()> {
-    if depth >= 12 || (a.x - 2.0 * b.x + c.x).abs() + (a.y - 2.0 * b.y + c.y).abs() <= 0.35 {
-        return line(edges, a, c);
-    }
-    let ab = middle(a, b);
-    let bc = middle(b, c);
-    let split = middle(ab, bc);
-    quadratic(edges, a, ab, split, depth + 1)?;
-    quadratic(edges, split, bc, c, depth + 1)
-}
-
-fn raster(mut outline: Outline, scale: [f32; 2], origin: [f32; 2], advance: f32) -> Result<GlyphBitmap> {
-    let empty = || GlyphBitmap {
-        left: 0,
-        top: 0,
-        width: 0,
-        height: 0,
-        coverage: Vec::new(),
-        advance,
-    };
-    if outline.points.is_empty() {
-        return Ok(empty());
-    }
-    let (mut min_x, mut min_y, mut max_x, mut max_y) = (
-        f32::INFINITY,
-        f32::INFINITY,
-        f32::NEG_INFINITY,
-        f32::NEG_INFINITY,
-    );
-    for point in &mut outline.points {
-        point.x = point.x * scale[0] + origin[0];
-        point.y = point.y * -scale[1] + origin[1];
-        min_x = min_x.min(point.x);
-        min_y = min_y.min(point.y);
-        max_x = max_x.max(point.x);
-        max_y = max_y.max(point.y);
-    }
-    if !min_x.is_finite() || !min_y.is_finite() || !max_x.is_finite() || !max_y.is_finite() {
-        return Err("Invalid scaled glyph coordinates.".into());
-    }
-    let left = min_x.floor() as i32 - 1;
-    let top = min_y.floor() as i32 - 1;
-    let width = (max_x.ceil() as i32 - left + 1) as usize;
-    let height = (max_y.ceil() as i32 - top + 1) as usize;
-    if width > 2048
-        || height > 2048
-        || width
-            .checked_mul(height)
-            .is_none_or(|pixels| pixels > MAX_PIXELS)
-    {
-        return Err("Glyph raster dimensions exceed their limit.".into());
-    }
-    let mut edges = Vec::new();
-    let mut first = 0;
-    for end in outline.ends {
-        let contour = &outline.points[first..=end];
-        first = end + 1;
-        let a = contour[0];
-        let last = contour[contour.len() - 1];
-        let start = if a.on {
-            a
-        } else if last.on {
-            last
-        } else {
-            middle(last, a)
-        };
-        let mut current = start;
-        let mut control: Option<Point> = None;
-        for &point in contour {
-            if point.on {
-                if let Some(off) = control.take() {
-                    quadratic(&mut edges, current, off, point, 0)?;
-                } else {
-                    line(&mut edges, current, point)?;
-                }
-                current = point;
-            } else if let Some(off) = control.replace(point) {
-                let implied = middle(off, point);
-                quadratic(&mut edges, current, off, implied, 0)?;
-                current = implied;
-            }
-        }
-        if let Some(off) = control {
-            quadratic(&mut edges, current, off, start, 0)?;
-        } else {
-            line(&mut edges, current, start)?;
-        }
-    }
-    if edges.is_empty() {
-        return Ok(empty());
-    }
-    if height * 4 > MAX_SCAN_WORK / edges.len() {
-        return Err("Glyph raster work exceeds its limit.".into());
-    }
-    let mut accumulation = vec![0u16; width * height];
-    let mut crossings = Vec::with_capacity(edges.len());
-    for row in 0..height {
-        for sample in 0..4 {
-            let y = top as f32 + row as f32 + (sample as f32 + 0.5) / 4.0;
-            crossings.clear();
-            for edge in &edges {
-                if y >= edge.y0.min(edge.y1) && y < edge.y0.max(edge.y1) {
-                    let x = edge.x0 + (y - edge.y0) * (edge.x1 - edge.x0) / (edge.y1 - edge.y0);
-                    crossings.push((x, if edge.y1 > edge.y0 { 1i32 } else { -1i32 }));
-                }
-            }
-            crossings.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
-            let mut winding = 0;
-            let mut previous = 0.0;
-            for &(x, direction) in &crossings {
-                if winding != 0 {
-                    let from = (previous - left as f32).clamp(0.0, width as f32);
-                    let to = (x - left as f32).clamp(from, width as f32);
-                    for column in from.floor() as usize..to.ceil() as usize {
-                        let cover =
-                            (to.min(column as f32 + 1.0) - from.max(column as f32)).max(0.0);
-                        let amount = (cover * 256.0).round() as u16;
-                        let pixel = &mut accumulation[row * width + column];
-                        *pixel = pixel.saturating_add(amount);
-                    }
-                }
-                winding += direction;
-                previous = x;
-            }
-        }
-    }
-    let coverage = accumulation
-        .into_iter()
-        .map(|value| ((u32::from(value) * 255 + 512) / 1024).min(255) as u8)
-        .collect();
-    Ok(GlyphBitmap {
-        left,
-        top,
-        width,
-        height,
-        coverage,
-        advance,
-    })
 }
 
 #[cfg(test)]
