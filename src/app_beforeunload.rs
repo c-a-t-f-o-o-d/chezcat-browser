@@ -1,7 +1,6 @@
 //! Browser-owned preflight before replacing or closing a top-level document.
 use super::{App, Location, NavigationKind};
 use super::page_worker::{Command, PageKey, Refusal, Ticket};
-use crate::javascript::ExecutionInterrupt;
 use crate::http::{FetchMode, Request};
 use crate::session_history::{Traversal, TraversalTarget};
 
@@ -46,7 +45,6 @@ pub(super) struct BeforeUnload {
     document: u64,
     intent: Intent,
     stage: Stage,
-    signal: ExecutionInterrupt,
     history: Option<Traversal>,
     history_revision: Option<u64>,
     restore_stop: bool,
@@ -67,10 +65,13 @@ impl App {
             || self.history_selection_restores_stop()
     }
 
+    /// The page need not finish a check whose answer nobody waits for.
+    fn withdraw_leave_check(&self, check: &BeforeUnload) {
+        if let Stage::Checking(ticket) = &check.stage { self.native_page.withdraw(*ticket); }
+    }
+
     pub(super) fn cancel_beforeunload(&mut self) {
-        if let Some(check) = self.beforeunload.take() {
-            check.signal.cancel();
-        }
+        if let Some(check) = self.beforeunload.take() { self.withdraw_leave_check(&check); }
     }
 
     pub(super) fn retire_hidden_beforeunload_prompt(&mut self) {
@@ -81,7 +82,7 @@ impl App {
 
     fn decline_checked_navigation(&mut self) {
         let Some(check) = self.beforeunload.take() else { return };
-        check.signal.cancel();
+        self.withdraw_leave_check(&check);
         if check.restore_stop && check.document == self.script_epoch {
             self.stop_native_page();
         }
@@ -172,7 +173,6 @@ impl App {
             document: self.script_epoch,
             intent: Intent::Navigate(request),
             stage: if native { Stage::Waiting } else { Stage::Prompt { owner: None, offered: false } },
-            signal: ExecutionInterrupt::new(),
             history,
             history_revision,
             restore_stop,
@@ -213,7 +213,6 @@ impl App {
             document: self.script_epoch,
             intent: Intent::Close,
             stage,
-            signal: ExecutionInterrupt::new(),
             history: None,
             history_revision: None,
             restore_stop,
@@ -302,7 +301,6 @@ impl App {
             }
             self.beforeunload.as_mut().unwrap().document = self.script_epoch;
         }
-        let signal = self.beforeunload.as_ref().unwrap().signal.clone();
         let Some(owner) = self.resume_for_native_input().filter(|owner| owner.document == self.script_epoch) else {
             if self.native_page_key().is_some_and(|owner| owner.document == self.script_epoch)
                 && self.native_page_busy()
@@ -314,7 +312,7 @@ impl App {
         };
         let command = match selection {
             Some(selection) => Command::ValidateBeforeUnloadHistory(owner, selection),
-            None => Command::BeforeUnload(owner, signal),
+            None => Command::BeforeUnload(owner),
         };
         match self.try_native_page_command(command) {
             Ok(ticket) => {

@@ -31,7 +31,6 @@ struct FragmentFocus {
     location: Location,
     entry_revision: u64,
     node: usize,
-    interest: crate::javascript::ExecutionInterrupt,
     stage: FocusStage,
 }
 
@@ -43,7 +42,7 @@ enum FocusStage {
 
 enum InitialFragment {
     Waiting(Location),
-    Submitted { ticket: Ticket, location: Location, interest: crate::javascript::ExecutionInterrupt },
+    Submitted { ticket: Ticket, location: Location },
     Selected(String, IndicatedPart),
     Retired,
 }
@@ -119,16 +118,16 @@ impl App {
             return false;
         }
         if remote.page_key.is_none_or(|old| old.document != page_key.document) {
-            Self::retire_initial_fragment(remote);
+            Self::retire_initial_fragment(remote, &self.native_page);
             remote.action = None;
             remote.selection = None;
             remote.destination = None;
             remote.scroll_when_laid_out = None;
             remote.initial_fragment = None;
         } else if remote.page_key != Some(page_key) && matches!(remote.initial_fragment, Some(InitialFragment::Submitted { .. })) {
-            Self::retire_initial_fragment(remote);
+            Self::retire_initial_fragment(remote, &self.native_page);
         }
-        if remote.page_key != Some(page_key) { Self::retire_fragment_focus(remote); }
+        if remote.page_key != Some(page_key) { Self::retire_fragment_focus(remote, &self.native_page); }
         remote.page_key = Some(page_key);
         true
     }
@@ -280,8 +279,8 @@ impl App {
     pub(super) fn route_native_fragment(&mut self, location: &Location, replace: bool) -> bool {
         let HistorySlot::Worker(remote) = &mut self.history else { return false };
         if remote.action.is_some() { self.status = "A browser history action is pending.".into(); return true; }
-        Self::retire_initial_fragment(remote);
-        Self::retire_fragment_focus(remote);
+        Self::retire_initial_fragment(remote, &self.native_page);
+        Self::retire_fragment_focus(remote, &self.native_page);
         remote.scroll_when_laid_out = None;
         remote.action = Some(HistoryAction::Fragment(remote.controls, location.clone(), replace, self.scroll));
         self.poll_native_history_input();
@@ -333,7 +332,7 @@ impl App {
         let HistorySlot::Worker(remote) = &mut self.history else { return false };
         let target = match target {
             LoadingScroll::Fragment if stopped => {
-                Self::retire_initial_fragment(remote);
+                Self::retire_initial_fragment(remote, &self.native_page);
                 return true;
             }
             LoadingScroll::Fragment => match &remote.initial_fragment {
@@ -348,8 +347,8 @@ impl App {
             },
             LoadingScroll::NamedFragment(name, part) => DeferredScroll::Fragment(name.clone(), *part),
             LoadingScroll::Offset(offset) => {
-                Self::retire_initial_fragment(remote);
-                Self::retire_fragment_focus(remote);
+                Self::retire_initial_fragment(remote, &self.native_page);
+                Self::retire_fragment_focus(remote, &self.native_page);
                 if has_frame {
                     remote.scroll_when_laid_out = None;
                     return false;
@@ -375,17 +374,16 @@ impl App {
         let Some(InitialFragment::Waiting(location)) = &remote.initial_fragment else { return false };
         if remote.page_key != Some(page_key) { return false; }
         if self.location != *location {
-            if let HistorySlot::Worker(remote) = &mut self.history { Self::retire_initial_fragment(remote); }
+            if let HistorySlot::Worker(remote) = &mut self.history { Self::retire_initial_fragment(remote, &self.native_page); }
             return true;
         }
         let location = location.clone();
         if location.fragment.is_none() { return false; }
-        let interest = crate::javascript::ExecutionInterrupt::new();
-        let Ok(ticket) = self.try_native_page_command(Command::InitialFragment(page_key, location.clone(), interest.clone())) else {
+        let Ok(ticket) = self.try_native_page_command(Command::InitialFragment(page_key, location.clone())) else {
             return false;
         };
         if let HistorySlot::Worker(remote) = &mut self.history {
-            remote.initial_fragment = Some(InitialFragment::Submitted { ticket, location, interest });
+            remote.initial_fragment = Some(InitialFragment::Submitted { ticket, location });
         }
         true
     }
@@ -423,15 +421,17 @@ impl App {
         if self.location != *location { return; }
         let HistorySlot::Worker(remote) = &mut self.history else { return; };
         if remote.page_key != Some(page_key) || remote.controls.active_entry_revision() != entry_revision { return; }
-        Self::retire_fragment_focus(remote);
+        Self::retire_fragment_focus(remote, &self.native_page);
         remote.fragment_focus = Some(FragmentFocus {
             page_key, location: location.clone(), entry_revision, node,
-            interest: crate::javascript::ExecutionInterrupt::new(), stage: FocusStage::AwaitingScroll,
+            stage: FocusStage::AwaitingScroll,
         });
     }
 
-    fn retire_fragment_focus(remote: &mut RemoteHistory) {
-        if let Some(focus) = remote.fragment_focus.take() { focus.interest.cancel(); }
+    fn retire_fragment_focus(remote: &mut RemoteHistory, page: &super::native_page::NativePage) {
+        if let Some(FragmentFocus { stage: FocusStage::Submitted(ticket), .. }) = remote.fragment_focus.take() {
+            page.withdraw(ticket);
+        }
     }
 
     pub(super) fn native_fragment_focus_pending(&self) -> bool {
@@ -444,13 +444,13 @@ impl App {
         if self.view != View::Page || self.location != focus.location || focus.page_key != page_key
             || remote.controls.active_entry_revision() != focus.entry_revision
         {
-            Self::retire_fragment_focus(remote);
+            Self::retire_fragment_focus(remote, &self.native_page);
             return true;
         }
         let FocusStage::Ready { focusable, previous_focus, dom_generation } = focus.stage else { return false; };
         let request = FragmentFocusRequest {
             location: focus.location.clone(), entry_revision: focus.entry_revision,
-            node: focus.node, interest: focus.interest.clone(),
+            node: focus.node,
             focusable, previous_focus, dom_generation,
         };
         let result = self.try_native_page_command(Command::FocusFragment(page_key, request));
@@ -461,7 +461,7 @@ impl App {
                 true
             }
             Err((Refusal::Busy, _)) => false,
-            Err(_) => { Self::retire_fragment_focus(remote); true }
+            Err(_) => { Self::retire_fragment_focus(remote, &self.native_page); true }
         }
     }
 
@@ -470,7 +470,7 @@ impl App {
         if remote.fragment_focus.as_ref().is_some_and(|focus| {
             matches!(focus.stage, FocusStage::Submitted(expected) if expected == ticket)
         }) {
-            Self::retire_fragment_focus(remote);
+            Self::retire_fragment_focus(remote, &self.native_page);
             return true;
         }
         false
@@ -485,14 +485,14 @@ impl App {
     pub(super) fn discard_deferred_native_scroll(&mut self) {
         if let HistorySlot::Worker(remote) = &mut self.history {
             remote.scroll_when_laid_out = None;
-            Self::retire_initial_fragment(remote);
-            Self::retire_fragment_focus(remote);
+            Self::retire_initial_fragment(remote, &self.native_page);
+            Self::retire_fragment_focus(remote, &self.native_page);
         }
     }
 
-    fn retire_initial_fragment(remote: &mut RemoteHistory) {
-        if let Some(InitialFragment::Submitted { interest, .. }) = remote.initial_fragment.replace(InitialFragment::Retired) {
-            interest.cancel();
+    fn retire_initial_fragment(remote: &mut RemoteHistory, page: &super::native_page::NativePage) {
+        if let Some(InitialFragment::Submitted { ticket, .. }) = remote.initial_fragment.replace(InitialFragment::Retired) {
+            page.withdraw(ticket);
         }
     }
 
@@ -1004,6 +1004,84 @@ document.addEventListener('beforematch',function(e){
             settle(&mut app, &wake, |app| !app.initial_fragment_pending());
             assert_eq!(app.document.title, title);
             assert_eq!(app.scroll > 1200, !withdraw);
+        }
+    }
+
+    #[test]
+    fn requests_that_the_window_drops_are_withdrawn_from_the_page() {
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Kind { Leave, Reveal, Focus }
+        for (kind, withdraw) in [Kind::Leave, Kind::Reveal, Kind::Focus].into_iter().flat_map(|kind| [(kind, false), (kind, true)]) {
+            let (tab, _) = tabs();
+            let mut app = App::new();
+            app.scripts_enabled = true;
+            let (send, wake) = channel();
+            app.set_load_wake(Arc::new(move || { let _ = send.send(()); }));
+            app.attach_native_page_owner(tab, page_worker::PageWorkers::new(1).unwrap());
+            let base = navigation::address("https://history.test/drop#target", &Location::home()).unwrap();
+            let raw = "<!doctype html><title>Page</title><div style='height:1500px'></div>
+                <div id='target' hidden='until-found'>Reveal this</div><div style='height:1000px'></div>";
+            let mut loaded = loader::local_with_options(&Location::home(), app.load_options()).unwrap();
+            loaded.location = base.clone();
+            loaded.base = base.clone();
+            loaded.base_is_document_url = true;
+            loaded.document = html::parse_loaded_document_with_scripting(raw, true, &|| Ok(())).unwrap();
+            loaded.raw = raw.into();
+            loaded.scripts = vec![loader::Script { node: 0, label: "dropped requests".into(), source:
+                "document.addEventListener('beforematch',function(){document.title+=' revealed';});\
+                 window.onbeforeunload=function(){document.title+=' asked';};".into() }];
+            loaded.initial_viewport = None;
+            assert!(app.finish_navigation(NavigationKind::New, loaded, false));
+            // The first attempt ends before it starts.
+            app.scroll_by(50);
+            settle(&mut app, &wake, |app| !app.initial_fragment_pending());
+            app.test_wait_for_native_page();
+            let page_key = app.native_page_key().unwrap();
+            let (node, generation) = app.test_page_read(|doc, _, page| {
+                doc.fragment_focus_start.set(None);
+                let node = (0..doc.nodes.len()).find(|node| doc.attr(*node, "id") == Some("target")).unwrap();
+                (node, page.and_then(crate::scripting::Page::dom_commit_generation))
+            });
+
+            // The page is busy while the window asks and changes its mind.
+            let (entered, running) = channel();
+            let (release, wait) = channel();
+            app.try_native_page_command(Command::ObserveDocument(page_key, Box::new(move |doc| {
+                doc.document.fragment_target.set(Some(node));
+                entered.send(()).unwrap();
+                wait.recv_timeout(Duration::from_secs(10)).unwrap();
+            }))).map_err(|(reason, _)| reason).unwrap();
+            running.recv_timeout(Duration::from_secs(10)).unwrap();
+            match kind {
+                Kind::Leave => { app.start_close_preflight().unwrap(); }
+                Kind::Reveal => {
+                    let HistorySlot::Worker(remote) = &mut app.history else { panic!("the page thread owns the history") };
+                    remote.initial_fragment = Some(InitialFragment::Waiting(base));
+                    assert!(app.pump_native_initial_fragment(page_key));
+                }
+                Kind::Focus => {
+                    let HistorySlot::Worker(remote) = &mut app.history else { panic!("the page thread owns the history") };
+                    remote.fragment_focus = Some(FragmentFocus {
+                        page_key, location: base, entry_revision: remote.controls.active_entry_revision(), node,
+                        stage: FocusStage::Ready { focusable: false, previous_focus: None, dom_generation: generation },
+                    });
+                    assert!(app.pump_native_fragment_focus(page_key));
+                }
+            }
+            if withdraw {
+                app.cancel_beforeunload();
+                app.discard_deferred_native_scroll();
+            }
+            release.send(()).unwrap();
+            // The answer comes after everything that was asked before it.
+            let (title, start) = app.test_page_read(|doc, _, _| (doc.title.clone(), doc.fragment_focus_start.get()));
+            let done = match kind {
+                Kind::Leave => title == "Page asked",
+                Kind::Reveal => title == "Page revealed",
+                Kind::Focus => start == Some(node),
+            };
+            assert_eq!(done, !withdraw, "{kind:?}: {title}, {start:?}");
+            if withdraw { assert_eq!((title.as_str(), start), ("Page", None)); }
         }
     }
 

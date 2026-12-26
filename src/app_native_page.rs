@@ -74,6 +74,11 @@ pub(super) struct NativePage {
 }
 
 impl NativePage {
+    /// Ends a request of the window that its page thread can still have.
+    pub(super) fn withdraw(&self, ticket: Ticket) {
+        if let Some(worker) = &self.worker { worker.withdraw(ticket); }
+    }
+
     pub(super) fn shown_frame(&mut self, page_key: PageKey) -> Option<&mut NativePageFrame> {
         self.frame.as_mut().filter(|(ticket, _)| ticket.page_key == page_key).map(|(_, frame)| frame)
     }
