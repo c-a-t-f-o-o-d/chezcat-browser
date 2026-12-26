@@ -377,8 +377,9 @@ enum LoadEvent {
 enum StartupStep {
     Source { index: usize, notify_load: bool },
     ExternalError { node: usize, meta_referrer_policy: Option<crate::html::MetaReferrerPolicy> },
-    /// A script from a file that another script wrote.
-    Written(usize),
+    /// A script from a file that the page has asked for. Without a turn,
+    /// another script wrote it.
+    Arriving { node: usize, turn: Option<crate::loader::ParserTurn> },
     Interactive,
 }
 
@@ -387,7 +388,7 @@ impl StartupStep {
     fn parser_node(&self, sources: &[Script]) -> Option<usize> {
         match *self {
             Self::Source { index, .. } => Some(sources[index].node),
-            Self::ExternalError { node, .. } | Self::Written(node) => Some(node),
+            Self::ExternalError { node, .. } | Self::Arriving { node, .. } => Some(node),
             Self::Interactive => None,
         }
     }
@@ -405,10 +406,12 @@ struct StartupBudget {
 }
 
 /// The scripts of a document that still have to run, and what follows them.
-/// It is kept while the parser waits for a script that another one wrote.
+/// It is kept while the parser waits for a script to arrive.
 struct Startup<'a> {
     sources: std::borrow::Cow<'a, [Script]>,
     steps: VecDeque<StartupStep>,
+    /// The parser stands at the end tag of this script, which has not run.
+    reached: Option<usize>,
     budget: StartupBudget,
     /// What the budget had left when the parser began to wait.
     left: Duration,
@@ -443,7 +446,7 @@ impl Startup<'_> {
             }).collect(),
         };
         self.left = self.budget.deadline.saturating_duration_since(Instant::now());
-        Startup { sources: sources.into(), steps: self.steps, budget: self.budget, left: self.left, ordered_parser_steps: self.ordered_parser_steps,
+        Startup { sources: sources.into(), steps: self.steps, reached: self.reached, budget: self.budget, left: self.left, ordered_parser_steps: self.ordered_parser_steps,
             parser_snapshot: self.parser_snapshot, final_meta_referrer_policy: self.final_meta_referrer_policy,
             preparation_errors: self.preparation_errors, module_results: self.module_results, delivery: self.delivery }
     }
@@ -481,6 +484,8 @@ struct State {
     dom: DomState,
     writing: script_document_write::Writing,
     startup: Option<Box<Startup<'static>>>,
+    /// Pictures that have arrived, or failed, before the parser reached them.
+    unreached_images: Vec<(usize, bool)>,
     dynamic: DynamicState,
     stylesheets: StylesheetState,
     images: ImagesState,
@@ -617,6 +622,7 @@ impl State {
             dom: DomState::default(),
             writing: script_document_write::Writing::default(),
             startup: None,
+            unreached_images: Vec::new(),
             dynamic: DynamicState::default(),
             stylesheets: StylesheetState::default(),
             images: ImagesState::default(),
@@ -2140,9 +2146,15 @@ impl Page {
             }
             self.state.error("Initial details toggle", &error);
         }
+        let mut turns = Vec::new();
         if let Some(scripts) = doc.parser_async_scripts.take() {
-            let mut bridge = Bridge { doc, forms, state: &mut self.state };
             for entry in scripts.entries {
+                if let Some(turn) = entry.turn {
+                    turns.push((entry.node, turn));
+                    self.expect_script(doc, forms, entry, scripts.network.clone());
+                    continue;
+                }
+                let mut bridge = Bridge { doc, forms, state: &mut self.state };
                 if bridge.state.execution_interrupt.as_ref().is_some_and(|signal| signal.is_cancelled()) {
                     return Outcome::default();
                 }
@@ -2184,7 +2196,7 @@ impl Page {
         }
         // Capture the loader-admitted order before any script can change the
         // DOM attributes of a later source.
-        let (sequence, mut preparation_errors, ordered_parser_steps) = match self.startup_sequence(doc, sources) {
+        let (sequence, mut preparation_errors, ordered_parser_steps) = match self.startup_sequence(doc, sources, &turns) {
             Ok(startup) => startup,
             Err(error) => {
                 self.state.error("JavaScript startup", &error);
@@ -2233,7 +2245,7 @@ impl Page {
         let steps = sequence.into_iter().chain(inline_error_steps).collect();
         let final_meta_referrer_policy = doc.meta_referrer_policy.take();
         self.run_startup(doc, forms, Startup {
-            sources: sources.into(), steps, budget, left: Duration::ZERO, ordered_parser_steps, parser_snapshot: None,
+            sources: sources.into(), steps, reached: None, budget, left: Duration::ZERO, ordered_parser_steps, parser_snapshot: None,
             final_meta_referrer_policy, preparation_errors, module_results: Default::default(), delivery,
         })
     }
@@ -2241,7 +2253,7 @@ impl Page {
     /// Whether the script that the startup waits for has arrived.
     fn startup_ready(&self) -> bool {
         self.state.startup.as_ref().is_some_and(|startup| match startup.steps.front() {
-            Some(StartupStep::Written(node)) => self.state.writing.answers.contains_key(node),
+            Some(StartupStep::Arriving { node, .. }) => self.state.writing.answers.contains_key(node),
             _ => false,
         })
     }
@@ -2269,24 +2281,19 @@ impl Page {
                 break;
             }
             if step.parser_node(&startup.sources).is_some_and(|node| self.state.writing.dropped(node)) { continue; }
-            // A script that another one wrote can still be on its way.
-            let arrived = matches!(step, StartupStep::Written(_));
-            if let StartupStep::Written(node) = step {
-                if !self.state.writing.answers.contains_key(&node) { return self.wait_for_script(startup, step); }
-                self.state.writing.go_on();
-            }
+            let reached = startup.reached.take();
             // Each startup entry has its own job within the shared allowance.
             // A failed entry cannot poison the next job or reset realm caps.
             let Some((mut host_copy, mut host_work)) = self.begin_startup_job(&startup.budget) else { break };
-            if arrived {
+            if reached.is_some_and(|node| step.parser_node(&startup.sources) == Some(node)) {
                 // The parser stands at the end tag of this script.
             } else if self.state.writing.took_over() && self.state.writing.rest.is_some() {
                 // The parser tells which script comes next.
                 startup.steps.push_front(step);
                 step = loop {
                     if let Some(node) = self.state.writing.waits() {
-                        self.charge_startup_job(&mut startup.budget, host_copy, host_work);
-                        return self.wait_for_script(startup, StartupStep::Written(node));
+                        startup.reached = Some(node);
+                        break StartupStep::Arriving { node, turn: None };
                     }
                     let observed = self.runtime.observes_children();
                     let part = Bridge { doc, forms, state: &mut self.state }.parse_source(observed);
@@ -2316,6 +2323,16 @@ impl Page {
                 let records = self.continue_document(doc, script);
                 if script.is_none() { self.state.writing.rest = None; }
                 if !self.deliver_parser_records(doc, forms, records, &mut startup.budget, &mut host_copy, &mut host_work) { break; }
+            }
+            if let StartupStep::Arriving { node, .. } = step {
+                // The markup before the script is in place while it is on its way.
+                if !self.state.writing.answers.contains_key(&node) {
+                    self.charge_startup_job(&mut startup.budget, host_copy, host_work);
+                    startup.reached = Some(node);
+                    return self.wait_for_script(doc, forms, startup, step);
+                }
+                startup.reached = None;
+                self.state.writing.go_on();
             }
             // Result and readiness listeners share the startup allowance.
             match step {
@@ -2362,12 +2379,22 @@ impl Page {
                     }
                     self.dispatch_parser_event(doc, forms, node, "error");
                 }
-                StartupStep::Written(node) => {
+                StartupStep::Arriving { node, turn } => {
+                    if let Some(turn) = turn.filter(|_| self.state.ready == "loading") {
+                        startup.apply_parser_snapshot(doc, turn.meta_referrer_policy);
+                        self.state.parser_referrer_cursor = startup.ordered_parser_steps.then_some(node);
+                    }
                     let answer = self.state.writing.answers.remove(&node).map(script_resources::OrderedResult::take);
                     let event = match answer {
-                        Some(Ok(script)) if self.admit_source(&script, false) => {
+                        Some(Ok(script)) if self.admit_source(&script, turn.is_some()) => {
                             self.run_script(doc, forms, &script, None);
                             "load"
+                        }
+                        // A file that is missing or refused is not a fault of
+                        // the scripts of the page.
+                        Some(Err(error)) if turn.is_some() => {
+                            self.state.log(&format!("Script node {node} did not load: {error}"));
+                            "error"
                         }
                         Some(Err(error)) => {
                             self.state.error(&format!("Written script node {node}"), &error);
@@ -2424,6 +2451,7 @@ impl Page {
             // Startup hit its hard budget before the readiness notification.
             self.state.ready = "interactive";
         }
+        self.report_reached_images(doc, forms, true);
         match delivery {
             StartupDelivery::NativeWorker => {
                 if !preparation_errors.is_empty() {
@@ -2459,8 +2487,9 @@ impl Page {
     }
 
     /// End the turn until this script arrives.
-    fn wait_for_script(&mut self, mut startup: Startup<'_>, step: StartupStep) -> Outcome {
+    fn wait_for_script(&mut self, doc: &mut Document, forms: &mut Forms, mut startup: Startup<'_>, step: StartupStep) -> Outcome {
         startup.steps.push_front(step);
+        self.report_reached_images(doc, forms, false);
         self.state.startup = Some(Box::new(startup.kept()));
         Outcome { prevented: false, layout_changed: std::mem::take(&mut self.state.changed), errors: self.state.errors }
     }
@@ -2470,7 +2499,7 @@ impl Page {
     fn place_deferred_scripts(&mut self, startup: &mut Startup<'_>) {
         if self.state.writing.deferred().is_empty() { return; }
         let after = startup.steps.iter().position(|step| matches!(step, StartupStep::Interactive)).map_or(startup.steps.len(), |at| at + 1);
-        startup.steps.extend(self.state.writing.deferred().iter().map(|&node| StartupStep::Written(node)));
+        startup.steps.extend(self.state.writing.deferred().iter().map(|&node| StartupStep::Arriving { node, turn: None }));
         let sources = &startup.sources;
         startup.steps.make_contiguous()[after..].sort_by_key(|step| step.parser_node(sources).and_then(|node| self.state.writing.place(node)));
     }
@@ -2678,10 +2707,10 @@ impl Page {
         self.state.execution_interrupt.as_ref().is_some_and(|signal| signal.is_cancelled())
     }
 
-    fn startup_sequence(&mut self, doc: &mut Document, sources: &[Script]) -> Result<(Vec<StartupStep>, Vec<crate::html::ParserScriptFailure>, bool), String> {
+    fn startup_sequence(&mut self, doc: &mut Document, sources: &[Script], turns: &[(usize, crate::loader::ParserTurn)]) -> Result<(Vec<StartupStep>, Vec<crate::html::ParserScriptFailure>, bool), String> {
         use crate::html::ParserScriptFailureDelivery::{Acquisition, PreparationTask};
         let mut failures = std::mem::take(&mut doc.parser_script_failures);
-        let count = sources.len().checked_add(failures.len()).and_then(|count| count.checked_add(1))
+        let count = sources.len().checked_add(failures.len()).and_then(|count| count.checked_add(turns.len())).and_then(|count| count.checked_add(1))
             .ok_or("Classic startup sequence size overflow.")?;
         let bytes = count.checked_mul(std::mem::size_of::<StartupStep>())
             .ok_or("Classic startup sequence backing overflow.")?;
@@ -2697,12 +2726,19 @@ impl Page {
                 && doc.attr(node, "async").is_none()
         };
         for after_parse in [false, true] {
-            let mut pending = failures.iter().filter_map(|failure| match failure.delivery {
-                Acquisition { before_source } => Some((failure, before_source)),
+            let mut turns = turns.iter().copied().peekable();
+            let mut pending = failures.iter().enumerate().filter_map(|(at, failure)| match failure.delivery {
+                Acquisition { before_source } => Some((at, failure, before_source)),
                 PreparationTask => None,
             }).peekable();
             for index in 0..=sources.len() {
-                while let Some((failure, _)) = pending.next_if(|(_, before_source)| *before_source == index) {
+                loop {
+                    let failure = pending.peek().filter(|(_, _, before_source)| *before_source == index).map(|(at, ..)| *at);
+                    if let Some((node, turn)) = turns.next_if(|(_, turn)| turn.before_source == index && failure.is_none_or(|at| turn.before_failure <= at)) {
+                        if deferred(node) == after_parse { sequence.push(StartupStep::Arriving { node, turn: Some(turn) }); }
+                        continue;
+                    }
+                    let Some((_, failure, _)) = pending.next_if(|(_, _, before_source)| *before_source == index) else { break };
                     if deferred(failure.node) == after_parse {
                         sequence.push(StartupStep::ExternalError {
                             node: failure.node, meta_referrer_policy: failure.meta_referrer_policy,
@@ -2731,7 +2767,8 @@ impl Page {
         let ordered_parser_steps = sequence.iter().map_while(|step| match *step {
             StartupStep::Source { index, .. } => Some(sources[index].node),
             StartupStep::ExternalError { node, .. } => Some(node),
-            StartupStep::Written(_) | StartupStep::Interactive => None,
+            StartupStep::Arriving { node, .. } => Some(node),
+            StartupStep::Interactive => None,
         }).is_sorted();
         failures.retain(|failure| matches!(failure.delivery, PreparationTask));
         Ok((sequence, failures, ordered_parser_steps))
@@ -2778,6 +2815,7 @@ impl Page {
             }
             return Outcome::default();
         }
+        self.report_reached_images(doc, forms, true);
         if self.state.pending_load_event.is_none() {
             if self.state.ready != "interactive" {
                 return Outcome::default();

@@ -144,6 +144,9 @@ impl Writing {
         self.waited.insert(node);
     }
 
+    /// The parser will wait for this script of the source.
+    pub(super) fn expect(&mut self, node: usize) { self.waited.insert(node); }
+
     /// Whether a script only runs when its turn in the document comes.
     pub(super) fn owns(&self, node: usize) -> bool { self.waited.contains(&node) || self.deferred.contains(&node) }
 

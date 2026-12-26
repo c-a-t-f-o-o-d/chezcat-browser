@@ -171,6 +171,9 @@ pub(super) fn load_critical_resources(
         // The scripts of a drawing run in order, whatever this attribute says.
         let parser_async = kind == "SCRIPT" && !module && !foreign_script && reference.is_some() && loaded.document.attr(node, "async").is_some();
         let allow_async = allow_parser_async && item.namespace == html::Namespace::Html && loaded.location.url.is_some();
+        // The page asks for these itself and waits for each at its place, so
+        // it can show the markup before them.
+        let handed_over = kind == "SCRIPT" && !module && reference.is_some() && !parser_async && allow_async;
         let label: String = if kind == "SCRIPT" && reference.is_none() {
             format!("inline node {node}")
         } else {
@@ -401,6 +404,9 @@ pub(super) fn load_critical_resources(
                 if parser_async {
                     return Ok("scheduled parser async classic script".to_owned());
                 }
+                if handed_over {
+                    return Ok("scheduled classic script".to_owned());
+                }
                 port.progress(format!("Loading {kind} {label}"));
                 let limit = if kind == "CSS" {
                     stylesheet_limits.sheet_bytes
@@ -453,29 +459,9 @@ pub(super) fn load_critical_resources(
                         media_type(&encoding)
                     ));
                 }
-                if kind == "SCRIPT" && !javascript_mime(&media_type(&encoding)) {
-                    let has_content_type = response.headers.iter().any(|(name, _)|
-                        name.eq_ignore_ascii_case("content-type"));
-                    let nosniff = response.headers.iter()
-                        .filter(|(name, _)| name.eq_ignore_ascii_case("x-content-type-options"))
-                        .flat_map(|(_, value)| http::comma_separated_field_members(value))
-                        .next()
-                        .is_some_and(|value| value.trim_matches([' ', '\t']).eq_ignore_ascii_case("nosniff"));
-                    // Retain the legacy missing-type path only when the server
-                    // has not opted into strict MIME checking. Declared wrong or
-                    // malformed Content-Type remains refused.
-                    if has_content_type || nosniff
-                        || cors_mode == http::CorsSettingsMode::NoCors
-                            && loaded.csp.uses_credentialless_resources() && muted_errors == Some(true) {
-                        return Err(format!(
-                            "External scripts require a JavaScript Content-Type, received {}.",
-                            if encoding.is_empty() {
-                                "no Content-Type"
-                            } else {
-                                &encoding
-                            }
-                        ));
-                    }
+                if kind == "SCRIPT" {
+                    check_script_type(&response.headers, cors_mode == http::CorsSettingsMode::NoCors
+                        && loaded.csp.uses_credentialless_resources() && muted_errors == Some(true))?;
                 }
                 if let Some(metadata) = integrity {
                     crate::subresource_integrity::verify(
@@ -539,12 +525,20 @@ pub(super) fn load_critical_resources(
         if let Some(source) = loaded.scripts.get_mut(before_source) {
             source.label.meta_referrer_policy = meta_referrer_policy;
         }
-        if parser_async && (result.is_ok() || policy_refused) {
+        if parser_async && (result.is_ok() || policy_refused) || handed_over && result.is_ok() {
             check_cancel(cancel)?;
-            let entry = ParserAsyncScript { node, policy_refused };
+            let turn = handed_over.then(|| ParserTurn {
+                before_source: loaded.scripts.len(), before_failure: loaded.document.parser_script_failures.len(), meta_referrer_policy,
+            });
+            let entry = ParserAsyncScript { node, policy_refused, turn };
             if let Err(error) = retain_parser_async_script(loaded, entry, script_payload, capacity.script_storage_bytes, mode, stats.started) {
                 match &mut result {
-                    Ok(_) => result = Err(error),
+                    Ok(_) => {
+                        if handed_over {
+                            parser_script_failure = Some(html::ParserScriptFailureDelivery::Acquisition { before_source: loaded.scripts.len() });
+                        }
+                        result = Err(error);
+                    }
                     Err(reason) => {
                         reason.push(' ');
                         reason.push_str(&error);

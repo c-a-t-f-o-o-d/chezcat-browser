@@ -888,15 +888,17 @@ fn parser_async_classics_leave_content_ready_unblocked_and_delay_window_load() {
         app.test_page_read(|doc, _, page| {
             let page = page.unwrap();
             assert_eq!(page.error_count(), 1, "{}", page.report());
-            assert!(doc.title.starts_with("defer-interactive|"), "{}", doc.title);
+            // An async script runs whenever it arrives, a deferred one before the event.
+            assert!(doc.title.find("defer-interactive|").unwrap() < doc.title.find("content-interactive|").unwrap(), "{}", doc.title);
             assert!(doc.title.ends_with("async-interactive|micro-async|load|micro-load|window-complete|"), "{}", doc.title);
         });
     }).unwrap();
     let requests = peer.requests.lock().unwrap();
     let mut paths: Vec<_> = requests.iter().map(|(_, path)| path.as_str()).collect();
-    assert_eq!(&paths[..2], ["/parser-async", "/async-deferred.js"]);
-    paths[2..].sort_unstable();
-    assert_eq!(&paths[2..], ["/async-fast.js", "/async-held.js", "/parser-missing.js"]);
+    // The script files are asked for at the same time.
+    assert_eq!(paths[0], "/parser-async");
+    paths[1..].sort_unstable();
+    assert_eq!(&paths[1..], ["/async-deferred.js", "/async-fast.js", "/async-held.js", "/parser-missing.js"]);
 }
 
 #[test]
@@ -924,10 +926,11 @@ fn parser_async_completion_is_retired_with_the_stopped_native_document() {
     }).unwrap();
     let requests = peer.requests.lock().unwrap();
     let mut paths: Vec<_> = requests.iter().map(|(_, path)| path.as_str()).collect();
-    assert_eq!(&paths[..2], ["/parser-async-stop", "/async-deferred.js"]);
+    // The script files are asked for at the same time.
+    assert_eq!(paths[0], "/parser-async-stop");
     assert_eq!(paths.pop(), Some("/fresh"));
-    paths[2..].sort_unstable();
-    assert_eq!(&paths[2..], ["/async-held-extra.js", "/async-held.js", "/parser-missing.js"]);
+    paths[1..].sort_unstable();
+    assert_eq!(&paths[1..], ["/async-deferred.js", "/async-held-extra.js", "/async-held.js", "/parser-missing.js"]);
 }
 
 #[test]
@@ -952,9 +955,10 @@ fn parser_async_requests_stay_with_the_document_when_startup_navigation_is_refus
     }).unwrap();
     let requests = peer.requests.lock().unwrap();
     let mut paths: Vec<_> = requests.iter().map(|(_, path)| path.as_str()).collect();
-    assert_eq!(&paths[..2], ["/parser-async-refusal", "/async-deferred.js"]);
-    paths[2..].sort_unstable();
-    assert_eq!(&paths[2..], ["/async-fast.js", "/async-held.js", "/parser-missing.js"]);
+    // The script files are asked for at the same time.
+    assert_eq!(paths[0], "/parser-async-refusal");
+    paths[1..].sort_unstable();
+    assert_eq!(&paths[1..], ["/async-deferred.js", "/async-fast.js", "/async-held.js", "/parser-missing.js"]);
 }
 
 #[test]
