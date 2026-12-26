@@ -103,16 +103,69 @@ pub(super) struct Writing {
     open: Vec<usize>,
     /// Elements of the source that the document never got.
     dropped: HashSet<usize>,
+    /// How many of the texts were there when the script that runs began. What
+    /// it writes comes before the rest of those.
+    level: usize,
+    /// The parser reached the end tag of this script last.
+    ended: Option<usize>,
+    /// Scripts in the order in which the parser reached their end tags.
+    met: Vec<usize>,
+    /// The parser waits for this script, which comes from a file.
+    waits: Option<usize>,
+    /// Every script that it has waited for.
+    waited: HashSet<usize>,
+    /// Written scripts that run after parsing.
+    deferred: Vec<usize>,
+    /// Scripts that have arrived and wait for their turn.
+    pub(super) answers: HashMap<usize, script_resources::OrderedResult>,
 }
 
 impl Writing {
     /// Enter a script, or restore the state before it. The parser waits for
     /// the script at `point`.
-    pub(super) fn enter(&mut self, point: Option<usize>) -> (Option<usize>, bool) {
-        (std::mem::replace(&mut self.point, point), std::mem::replace(&mut self.ignored, point.is_none()))
+    pub(super) fn enter(&mut self, point: Option<usize>) -> (Option<usize>, bool, usize) {
+        let level = self.texts.len();
+        (std::mem::replace(&mut self.point, point), std::mem::replace(&mut self.ignored, point.is_none()), std::mem::replace(&mut self.level, level))
     }
 
-    pub(super) fn leave(&mut self, before: (Option<usize>, bool)) { (self.point, self.ignored) = before; }
+    pub(super) fn leave(&mut self, before: (Option<usize>, bool, usize)) { (self.point, self.ignored, self.level) = before; }
+
+    /// The parser waits for this script to arrive.
+    pub(super) fn waits(&self) -> Option<usize> { self.waits }
+
+    pub(super) fn go_on(&mut self) { (self.waits, self.ended) = (None, None); }
+
+    /// Whether a script is prepared at its end tag. Only then the parser can
+    /// wait for it or keep it for the end.
+    pub(super) fn take_ended(&mut self, node: usize) -> bool { self.ended.take_if(|ended| *ended == node).is_some() && self.wrote_script(node) }
+
+    pub(super) fn wait_for(&mut self, node: usize) {
+        self.waits = Some(node);
+        self.waited.insert(node);
+    }
+
+    /// Whether a script only runs when its turn in the document comes.
+    pub(super) fn owns(&self, node: usize) -> bool { self.waited.contains(&node) || self.deferred.contains(&node) }
+
+    pub(super) fn defer(&mut self, node: usize) { self.deferred.push(node); }
+
+    pub(super) fn deferred(&self) -> &[usize] { &self.deferred }
+
+    /// The place of a script in the order of parsing. Those before the first
+    /// write have none and come first.
+    pub(super) fn place(&self, node: usize) -> Option<usize> { self.met.iter().position(|met| *met == node) }
+
+    /// Forget the rest of the input. Nothing will continue the parser.
+    pub(super) fn abandon(&mut self) {
+        (self.waits, self.parser, self.rest) = (None, None, None);
+        self.answers.clear();
+        self.texts.clear();
+    }
+
+    fn reached(&mut self, script: Option<usize>) {
+        self.ended = script;
+        self.met.extend(script);
+    }
 
     pub(super) fn took_over(&self) -> bool { self.took_over }
 
@@ -203,7 +256,17 @@ impl Bridge<'_> {
         self.state.copies(text.len())?;
         if text.len() > self.state.retained_limit.saturating_sub(self.state.retained) { return Err("Written markup storage allowance exhausted.".into()); }
         if !self.state.writing.took_over { self.take_over_parser(script)?; }
-        self.state.writing.texts.push((text, 0));
+        let writing = &mut self.state.writing;
+        // While the parser waits, text only follows what the same script wrote
+        // before.
+        if let Some((kept, _)) = writing.texts.get_mut(writing.level).filter(|_| writing.waits.is_some()) {
+            if kept.len().saturating_add(text.len()) > self.state.limits.host.string_bytes { return Err("Written markup exceeds the host string limit.".into()); }
+            kept.try_reserve(text.len()).map_err(|_| "Cannot reserve written markup.")?;
+            kept.push_str(&text);
+            writing.level += 1;
+            return Ok(Value::Undefined);
+        }
+        writing.texts.push((text, 0));
         Ok(Value::Undefined)
     }
 
@@ -219,8 +282,13 @@ impl Bridge<'_> {
         Ok(())
     }
 
-    /// Parse the text that was written last, up to the next script in it.
+    /// Parse the text that was written last, up to the next script in it. The
+    /// script before it has returned.
     pub(super) fn parse_written_text(&mut self, observed: bool) -> Option<WrittenMarkup> {
+        if self.state.writing.waits.is_some() {
+            self.state.writing.level = self.state.writing.level.saturating_sub(1);
+            return None;
+        }
         let (text, at) = self.state.writing.texts.pop()?;
         let mut parser = self.state.writing.parser.take()?;
         let result = parser.write(self.doc, &text[at..]);
@@ -229,6 +297,8 @@ impl Bridge<'_> {
             self.state.writing.texts.push((text, at + used));
             node
         });
+        self.state.writing.level = self.state.writing.texts.len();
+        self.state.writing.reached(script);
         let records = self.follow_live_parser(&mut parser, observed);
         self.keep_parser(parser, result.map(|_| ()));
         Some(WrittenMarkup { records, script })
@@ -246,6 +316,7 @@ impl Bridge<'_> {
         let result = parser.advance(self.doc);
         records.extend(self.follow_live_parser(&mut parser, observed));
         let script = result.as_ref().ok().copied().flatten();
+        self.state.writing.reached(script);
         self.keep_parser(parser, result.map(|_| ()));
         if script.is_none() { self.end_source(); }
         WrittenMarkup { records, script }
@@ -382,8 +453,8 @@ impl Page {
         self.state.writing.rest = Some(rest);
     }
 
-    /// Run a script that only exists because of what a script wrote. One with
-    /// an address is fetched and runs later.
+    /// Run a script that only exists because of what a script wrote. The
+    /// parser waits for one with an address.
     pub(super) fn run_written_script(&mut self, doc: &mut Document, forms: &mut Forms, node: usize) {
         let mut bridge = Bridge { doc: &mut *doc, forms: &mut *forms, state: &mut self.state };
         match bridge.prepare_connected_dynamic_script(node) {

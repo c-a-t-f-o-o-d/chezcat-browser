@@ -109,9 +109,21 @@ struct OrderedScript {
     ready: Option<OrderedResult>,
 }
 
-struct OrderedResult {
+/// An answer that waits until its script may run.
+pub(super) struct OrderedResult {
     result: Option<Result<Script, String>>,
     _storage: Option<Lease>,
+}
+
+impl OrderedResult {
+    fn new(result: Result<Script, String>, bytes: usize, used: &Arc<AtomicUsize>, limits: &crate::javascript::limits::Limits) -> Self {
+        let storage = Lease::new(used.clone(), bytes, limits.capacity.script_storage_bytes).ok();
+        Self { result: storage.as_ref().map(|_| result), _storage: storage }
+    }
+
+    pub(super) fn take(self) -> Result<Script, String> {
+        self.result.unwrap_or_else(|| Err("Ordered script completion storage exhausted.".into()))
+    }
 }
 
 #[derive(Default)]
@@ -275,6 +287,7 @@ impl Page {
         self.state.dynamic.ordered_retry = None;
         self.state.content_ready_due = None;
         self.state.parser_preparation_tasks = None;
+        if self.state.startup.take().is_some() { self.state.writing.abandon(); }
         if self.state.pending_load_event.take().is_some() && !self.state.retiring {
             // Stop abandons the remaining notifications after readiness became
             // complete. Later Location requests use ordinary completed-load history.
@@ -296,6 +309,9 @@ impl Page {
             return Outcome::default();
         }
         let Some(order) = request.order else {
+            if self.state.writing.owns(request.node) {
+                return self.complete_written_script(doc, forms, request.node, result);
+            }
             return self.run_dynamic_completion(doc, forms, request, result);
         };
         let ordered = &mut self.state.dynamic.ordered;
@@ -316,13 +332,7 @@ impl Page {
         // The next script waits for no other one. Refusing it for the sake of
         // those behind it would only keep their storage longer.
         let bytes = if next { 0 } else { bytes };
-        let detail = Lease::new(
-            self.state.dynamic.answers.clone(), bytes, self.state.limits.capacity.script_storage_bytes,
-        ).ok();
-        entry.ready = Some(OrderedResult {
-            result: detail.as_ref().map(|_| result),
-            _storage: detail,
-        });
+        entry.ready = Some(OrderedResult::new(result, bytes, &self.state.dynamic.answers, &self.state.limits));
         self.drain_ordered_scripts(doc, forms)
     }
 
@@ -331,7 +341,7 @@ impl Page {
         if self.state.retiring {
             return Outcome::default();
         }
-        let mut outcome = Outcome::default();
+        let mut outcome = self.continue_startup(doc, forms);
         while self.state.dynamic.ordered.front().is_some_and(|entry| entry.ready.is_some()) {
             if self.execution_interrupted() {
                 self.state.dynamic.ordered_retry = Some(Instant::now());
@@ -339,12 +349,47 @@ impl Page {
             }
             let entry = self.state.dynamic.ordered.pop_front().unwrap();
             let ready = entry.ready.unwrap();
-            let result = ready.result.unwrap_or_else(|| Err("Ordered script completion storage exhausted.".into()));
+            let result = ready.take();
             let next = self.run_dynamic_completion(doc, forms, &entry.request, result);
             outcome.layout_changed |= next.layout_changed;
             outcome.errors = outcome.errors.saturating_add(next.errors);
         }
         outcome
+    }
+
+    /// The parser waits for this script, or the script waits for the parser.
+    fn complete_written_script(&mut self, doc: &mut Document, forms: &mut Forms, node: usize, result: Result<Script, String>) -> Outcome {
+        let bytes = match &result {
+            Ok(script) => script.payload_bytes(),
+            Err(error) => error.capacity(),
+        };
+        let bytes = if self.state.writing.waits() == Some(node) { 0 } else { bytes };
+        self.state.dynamic.in_flight = self.state.dynamic.in_flight.saturating_sub(1);
+        // The document was stopped, or its scripts ended before their time.
+        // The latter still loads.
+        if self.state.startup.is_none() {
+            return if self.state.dynamic.load_ready { self.finish_loading(doc, forms) } else { Outcome::default() };
+        }
+        let answer = OrderedResult::new(result, bytes, &self.state.dynamic.answers, &self.state.limits);
+        self.state.writing.answers.insert(node, answer);
+        self.continue_startup(doc, forms)
+    }
+
+    /// Refuse a source that the document has no room for.
+    pub(super) fn admit_source(&mut self, script: &Script, limited_total: bool) -> bool {
+        #[cfg(test)]
+        let limited_total = limited_total || self.state.limits.test_entry_arenas;
+        let capacity = self.state.limits.capacity;
+        let error = if limited_total && script.source.len() > capacity.retained_source.saturating_sub(self.state.dynamic.source_bytes) {
+            format!("Dynamic script document source budget is full ({} MiB).", capacity.retained_source / (1024 * 1024))
+        } else if script.source.len() > capacity.source_bytes {
+            format!("Dynamic script source exceeds the per-script allowance ({} KiB).", capacity.source_bytes / 1024)
+        } else {
+            self.state.dynamic.source_bytes = self.state.dynamic.source_bytes.saturating_add(script.source.len());
+            return true;
+        };
+        self.state.error("Dynamic script", &error);
+        false
     }
 
     fn run_dynamic_completion(
@@ -361,21 +406,10 @@ impl Page {
             // Written text took the element out of the page before it was parsed.
             _ if self.state.writing.dropped(request.node) => "",
             Ok(script) => {
-                let limited_total = request.parser_network.is_some();
-                #[cfg(test)]
-                let limited_total = limited_total || self.state.limits.test_entry_arenas;
-                let total_refused = limited_total && script.source.len() > self.state.limits.capacity.retained_source.saturating_sub(self.state.dynamic.source_bytes);
-                if script.source.len()>self.state.limits.capacity.source_bytes||total_refused
-                {
-                    let error=if total_refused{format!("Dynamic script document source budget is full ({} MiB).",self.state.limits.capacity.retained_source/(1024*1024))}
-                        else{format!("Dynamic script source exceeds the per-script allowance ({} KiB).",self.state.limits.capacity.source_bytes/1024)};
-                    self.state.error("Dynamic script",&error);
-                    "error"
-                } else {
-                    self.state.dynamic.source_bytes=self.state.dynamic.source_bytes.saturating_add(script.source.len());
+                if self.admit_source(&script, request.parser_network.is_some()) {
                     self.run_script(doc, forms, &script, Some(request.node));
                     "load"
-                }
+                } else { "error" }
             }
             Err(error) => {
                 self.state
@@ -520,7 +554,12 @@ impl Bridge<'_> {
         }
         let ordered = kind == ScriptKind::Classic && self.doc.attr(node, "async").is_none()
             && !self.state.dom.force_async.contains(&node);
-        self.queue_external_script(node, kind, ordered, None, false)?;
+        // An empty address only reports an error. The parser goes on.
+        let parsed = self.state.writing.take_ended(node) && ordered && self.doc.attr(node, "src").is_some_and(|source| !source.trim().is_empty());
+        self.queue_external_script(node, kind, ordered && !parsed, None, false)?;
+        if parsed {
+            if self.doc.attr(node, "defer").is_some() { self.state.writing.defer(node); } else { self.state.writing.wait_for(node); }
+        }
         Ok(None)
     }
 
