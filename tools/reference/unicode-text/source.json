@@ -27,6 +27,10 @@
       "sha256": "e2408ff2c92b175b0f7bf62c989bbb54c7b077528fe31f8d69b96fa09e7d61ed",
       "bytes": 41024
     },
+    "EastAsianWidth.txt": {
+      "sha256": "a0cf29eacd00cfcaec4381c6b7c281685f18dbb4e7ff82b4076ccb342ca839aa",
+      "bytes": 204705
+    },
     "GraphemeBreakProperty.txt": {
       "sha256": "0839dcb79e4ac639ecd538b1abf7c9d22e3f9dd265b7e182d33627aa4d75b45a",
       "bytes": 100009
@@ -38,6 +42,10 @@
     "IndicSyllabicCategory.txt": {
       "sha256": "a2b3aacf6b3e7bad4ca351ef985d9543825e20280ff280c25f646d9bc4ce304c",
       "bytes": 86842
+    },
+    "LineBreak.txt": {
+      "sha256": "ae8cf1970c73f3f1a12d77852df96c4b2b1723ca8b388e36bb5739250c6849de",
+      "bytes": 266206
     },
     "UnicodeData.txt": {
       "sha256": "0736451de439ae7baf1425136617da495e09ee5afbe6e394374db7009ea08950",

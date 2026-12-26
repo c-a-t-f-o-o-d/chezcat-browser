@@ -94,7 +94,7 @@ fn empty_leaf_edges_markers_preserve_continuous_ascii_overflow(){
 #[test]
 fn empty_leaf_edges_marker_only_prefix_does_not_wrap_first_word(){
  for mode in ["normal","pre-line"] {for word in ["ab","é中","!?ab"] {
-  let(_,p)=empty_leaf_page(&format!("<div id=box><span id=leaf></span>{word}</div>"),&format!("body{{white-space:{mode}}}#box{{width:20px}}#leaf{{padding-left:1px}}"),1.0,&Book::empty());let text=p.runs.iter().find(|r|!r.text.is_empty()).unwrap();assert_eq!(text.y,p.runs[0].y,"{mode}/{word}");assert_eq!(text.x,1);if word=="ab" {assert!(text.x+text.width()>20);}else{assert_eq!(text.width(),12);let parts=p.runs.iter().filter(|r|!r.text.is_empty()).collect::<Vec<_>>();assert!(parts.len()>1);assert!(parts[1].y>text.y);assert_eq!(parts.iter().map(|r|r.text.as_str()).collect::<String>(),word);}
+  let(_,p)=empty_leaf_page(&format!("<div id=box><span id=leaf></span>{word}</div>"),&format!("body{{white-space:{mode}}}#box{{width:20px}}#leaf{{padding-left:1px}}"),1.0,&Book::empty());let text=p.runs.iter().find(|r|!r.text.is_empty()).unwrap();assert_eq!(text.y,p.runs[0].y,"{mode}/{word}");assert_eq!(text.x,1);if word=="ab" {assert!(text.x+text.width()>20);}else{assert_eq!(text.width(),if word=="!?ab" {24}else{12});let parts=p.runs.iter().filter(|r|!r.text.is_empty()).collect::<Vec<_>>();assert!(parts.len()>1);assert!(parts[1].y>text.y);assert_eq!(parts.iter().map(|r|r.text.as_str()).collect::<String>(),word);}
  }}
 }
 #[test]

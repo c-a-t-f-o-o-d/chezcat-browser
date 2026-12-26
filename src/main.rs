@@ -95,6 +95,7 @@ mod text_language;
 mod text_myanmar;
 mod text_line;
 mod text_unicode_data;
+mod text_breaks;
 mod text_words;
 mod text_codec;
 mod themes;

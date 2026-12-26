@@ -1,6 +1,7 @@
 //! The narrowest and the preferred width of content.
 use super::bidi_order::{joined, joins, Level};
 use super::*;
+use crate::text_breaks::Break;
 use crate::text_joining::Place;
 
 impl Engine<'_> {
@@ -9,10 +10,10 @@ impl Engine<'_> {
         let characters: Vec<char> = if self.orders_text() { text.chars().collect() } else { Vec::new() };
         let levels = (style.spacing_rtl || crate::bidi::needed(&characters)).then(|| crate::bidi::levels(&characters, Some(style.spacing_rtl))
             .into_iter().zip(crate::text_joining::places(&characters)).map(|(level, place)| ([level, u8::from(style.spacing_rtl)], Some(place))).collect::<Vec<_>>());
-        self.collapsed_text_inline_intrinsic(text, levels.as_deref(), style).0
+        self.collapsed_text_inline_intrinsic(text, levels.as_deref(), super::line_breaks::own_breaks(text).as_deref(), style).0
     }
 
-    pub(super) fn collapsed_text_inline_intrinsic(&self, text: &str, levels: Option<&[Level]>, style: &Style) -> (Intrinsic, IntrinsicInline) {
+    pub(super) fn collapsed_text_inline_intrinsic(&self, text: &str, levels: Option<&[Level]>, breaks: Option<&[Break]>, style: &Style) -> (Intrinsic, IntrinsicInline) {
         // Keep the font's one-million-character shaping ceiling across the
         // complete text node, rather than restarting it for every word.
         let text = if text.len() > crate::text::MAX_SHAPED_CHARACTERS {
@@ -34,6 +35,11 @@ impl Engine<'_> {
         let mut first_line = true;
         // How many bytes and characters the words so far take.
         let mut passed = (0, 0);
+        // The part at the end that no line has divided so far, over spaces too.
+        let (mut whole, mut open) = (0i32, true);
+        let wraps = !matches!(style.white_space, WhiteSpace::NoWrap | WhiteSpace::PreLineNoWrap | WhiteSpace::BreakSpacesNoWrap);
+        let breaks = breaks.filter(|_| wraps);
+        if breaks.is_some() { inline.ascii_word = false; }
         // Shape each collapsed word independently, as word() does during layout.
         // Keep the original whole-node shaping ceiling above across all lines.
         for line in text.split_inclusive(|c| matches!(style.white_space, WhiteSpace::PreLine | WhiteSpace::PreLineNoWrap) && matches!(c, '\r' | '\n')) {
@@ -41,10 +47,13 @@ impl Engine<'_> {
             let mut line_last = None;
             inline.ascii_tail = 0;
             for word in line.split_ascii_whitespace() {
-                let width = if let Some(levels) = levels {
+                let mut at = 0;
+                if levels.is_some() || breaks.is_some() {
                     let start = word.as_ptr() as usize - text.as_ptr() as usize;
-                    let at = passed.1 + text[passed.0..start].chars().count();
+                    at = passed.1 + text[passed.0..start].chars().count();
                     passed = (start + word.len(), at + word.chars().count());
+                }
+                let width = if let Some(levels) = levels {
                     self.leveled_width(word, &levels[at..passed.1], style)
                 } else if letter != 0 { self.spaced_shape(word, style, spacing).map_or(0, |shape| shape.width()) } else { font.as_ref().map_or_else(
                     || {
@@ -60,6 +69,26 @@ impl Engine<'_> {
                 let last = self.letter_edge(word.chars().next_back(), style);
                 if first_line && !seen_word { inline.first_letter = first; }
                 let units = word.chars().all(collapsed_word_character);
+                if let Some(breaks) = breaks.map(|breaks| &breaks[at..passed.1]) {
+                    if seen_word { line_width = line_width.saturating_add(space)
+                        .saturating_add(letter_average(line_last, Some(letter)))
+                        .saturating_add(letter_average(Some(letter), first)); }
+                    line_width = line_width.saturating_add(width);
+                    line_last = last;
+                    let undivided = !emergency && !breaks[1..].iter().any(|&at| at != Break::Never);
+                    let parts = if undivided { vec![width] } else { self.unbroken_widths(word, breaks, style) };
+                    for (index, &part) in parts.iter().enumerate() {
+                        let divided = index > 0 || emergency || breaks[0] != Break::Never;
+                        if divided {
+                            if std::mem::take(&mut open) { inline.ascii_head = whole.min(MAX_WIDTH); }
+                            whole = part;
+                        } else { whole = whole.saturating_add(if seen_word { space } else { 0 }).saturating_add(part); }
+                        minimum = minimum.max(whole);
+                    }
+                    inline.ascii_tail = if emergency { 0 } else { whole.min(MAX_WIDTH) };
+                    seen_word = true;
+                    continue;
+                }
                 let ascii_word = units && !emergency;
                 if first_line && !seen_word && !line.starts_with([' ', '\t', '\u{000c}', '\r', '\n']) {
                     inline.ascii_head = if ascii_word { width.min(MAX_WIDTH) } else { 0 };
@@ -87,7 +116,15 @@ impl Engine<'_> {
             inline.last = if forced { 0 } else { line_width.min(MAX_WIDTH) };
             inline.trailing_space = !forced && line.ends_with([' ', '\t', '\u{000c}', '\r', '\n']);
             if forced || inline.trailing_space { inline.ascii_tail = 0; }
+            if forced && breaks.is_some() {
+                if std::mem::take(&mut open) { inline.ascii_head = whole.min(MAX_WIDTH); }
+                whole = 0;
+            }
             preferred = preferred.max(line_width);
+        }
+        if breaks.is_some() && open {
+            inline.ascii_head = whole.min(MAX_WIDTH);
+            inline.ascii_word = inline.first_content && !inline.leading_space && !inline.trailing_space;
         }
         let preferred = preferred.min(MAX_WIDTH);
         (Intrinsic {
@@ -118,9 +155,11 @@ impl Engine<'_> {
         // run boundaries. Retain the
         // existing minimum-content producer and whole-node ceiling.
         let ascii = text.is_ascii();
-        let bounded_wrap = matches!(style.white_space, WhiteSpace::PreWrap | WhiteSpace::BreakSpaces) && preserved_word_text(text);
+        let wraps = matches!(style.white_space, WhiteSpace::PreWrap | WhiteSpace::BreakSpaces);
+        let breaks = if wraps { self.node_breaks(node, text) } else { None };
+        let bounded_wrap = wraps && (breaks.is_some() || preserved_word_text(text));
         let emergency = style.overflow_wrap == css::OverflowWrap::Anywhere && style.overflow_wrap.enabled(style.white_space)
-            && (ascii || bounded_wrap) && text.split_ascii_whitespace().all(|word| word.chars().all(collapsed_word_character));
+            && (ascii || bounded_wrap) && (breaks.is_some() || text.split_ascii_whitespace().all(|word| word.chars().all(collapsed_word_character)));
         let mut ascii_word = !emergency && !text.is_empty();
         let pre_wrap_ascii = bounded_wrap && style.white_space == WhiteSpace::PreWrap;
         let mut break_spaces_ascii = bounded_wrap && style.white_space == WhiteSpace::BreakSpaces;
@@ -149,7 +188,9 @@ impl Engine<'_> {
             let letter_pair = if previous_letter && unit { letter } else { 0 };
             previous_letter = unit;
             if character == '\t' { tabs = (tabs + 1).min(2); }
-            ascii_word &= if bounded_wrap { collapsed_word_character(character) } else { character.is_ascii() && ascii_word_byte(character as u8) };
+            // A line can end before this character, as after a space.
+            let divides = breaks.as_ref().is_some_and(|breaks| breaks[i] != Break::Never) && !character.is_ascii_whitespace();
+            ascii_word &= if breaks.is_some() { !divides && !character.is_ascii_whitespace() } else if bounded_wrap { collapsed_word_character(character) } else { character.is_ascii() && ascii_word_byte(character as u8) };
             if character == '\u{000c}' {
                 break_spaces_ascii = false;
                 // Preferred native measurement uses the same formfeed
@@ -174,7 +215,12 @@ impl Engine<'_> {
             if head_tab.is_some() { ascii_head_tab = head_tab; }
             let attach_head_space = break_spaces_ascii && ascii_head_open
                 && ascii_fragment && character == ' ';
-            if (pre_wrap_ascii || break_spaces_ascii) && matches!(character, ' ' | '\t' | '\u{000c}' | '\r' | '\n') {
+            if divides {
+                longest = longest.max(word);
+                word = 0;
+                minimum_letter = false;
+            }
+            if (pre_wrap_ascii || break_spaces_ascii) && (divides || matches!(character, ' ' | '\t' | '\u{000c}' | '\r' | '\n')) {
                 if ascii_head_open {
                     ascii_head = if ascii_fragment { ascii_fragment_width } else { 0 };
                     ascii_head_open = false;
@@ -260,7 +306,7 @@ impl Engine<'_> {
                     .map_or_else(|| advance.saturating_add(if crate::text::is_word_separator(character) { spacing } else { 0 }), |shape| shape.x(i + 1) - shape.x(i));
                 let placed_width = metric_width.unwrap_or(width).saturating_add(letter_pair);
                 line = line.saturating_add(placed_width);
-                if emergency && collapsed_word_character(character) {
+                if emergency && (breaks.is_some() || collapsed_word_character(character)) {
                     longest = longest.max(word);
                     let mut buffer = [0; 4];
                     word = font.as_ref().map_or_else(|| advance.saturating_add(if crate::text::is_word_separator(character) { spacing } else { 0 }), |font| font.measure_word_spaced(character.encode_utf8(&mut buffer), spacing));
@@ -268,7 +314,7 @@ impl Engine<'_> {
                 let fragment_width = placed_width.saturating_sub(if minimum_letter { 0 } else { letter_pair });
                 minimum_letter = unit;
                 if pre_wrap_ascii || break_spaces_ascii {
-                    ascii_fragment &= collapsed_word_character(character);
+                    ascii_fragment &= breaks.is_some() || collapsed_word_character(character);
                     ascii_fragment_width = ascii_fragment_width.saturating_add(fragment_width);
                 }
             }
@@ -425,7 +471,8 @@ impl Engine<'_> {
             NodeKind::Comment(_) | NodeKind::ProcessingInstruction { .. } | NodeKind::DocumentFragment | NodeKind::DocumentType(_) => Intrinsic::default(),
             NodeKind::Text(text) | NodeKind::Cdata(text) if matches!(style.white_space, WhiteSpace::Normal | WhiteSpace::NoWrap | WhiteSpace::PreLine | WhiteSpace::PreLineNoWrap) => {
                 let levels = self.known_levels(node).filter(|levels| levels.iter().any(|level| level.0[0] % 2 == 1 || joins(level)));
-                let (value, inline) = self.collapsed_text_inline_intrinsic(text, levels.as_deref(), &style);
+                let breaks = self.node_breaks(node, text);
+                let (value, inline) = self.collapsed_text_inline_intrinsic(text, levels.as_deref(), breaks.as_deref(), &style);
                 inline_info = Some(inline);
                 value
             }

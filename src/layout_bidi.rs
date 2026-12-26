@@ -104,7 +104,7 @@ impl<'a> Engine<'a> {
     }
 
     /// The block whose lines hold a node.
-    fn line_container(&self, node: usize) -> usize {
+    pub(super) fn line_container(&self, node: usize) -> usize {
         let mut container = self.parents[node].unwrap_or(node);
         for _ in 0..MAX_DEPTH {
             if !self.in_line(container) { break; }
@@ -210,7 +210,7 @@ impl<'a> Engine<'a> {
         self.edges(style.margin, WIDTH, style, true)[side] != 0 || self.edges(style.padding, WIDTH, style, false)[side] != 0 || self.border(style, WIDTH)[side] != 0
     }
 
-    fn replaced(&self, node: usize, tag: &str) -> bool {
+    pub(super) fn replaced(&self, node: usize, tag: &str) -> bool {
         tag == "img" || self.video(node) || self.canvas(node) || self.vector(node) || forms::kind(self.doc, node).is_some()
     }
 

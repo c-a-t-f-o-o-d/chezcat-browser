@@ -1,0 +1,334 @@
+//! Where the lines of a block can end. The rules look at the characters of a
+//! block once for all inline elements in it, because a place between two
+//! elements depends on the text on both sides.
+//! https://www.w3.org/TR/css-text-3/#line-breaking
+use super::*;
+use crate::text_breaks::{self, Break};
+use std::rc::Rc;
+
+/// What stands between the characters of a block.
+#[derive(Clone, Copy, Debug)]
+enum Piece { Text(usize), Enter(usize), Leave(usize), Box }
+
+/// The characters of a block with the places where lines can end before them.
+struct Lines { text: Vec<char>, breaks: Vec<Break>, pieces: Vec<(usize, Piece)> }
+
+/// The place of a text among the characters of its block.
+#[derive(Clone)]
+pub(super) struct Known { lines: Rc<Lines>, start: usize }
+
+#[derive(Default)]
+pub(super) struct LineBreaks {
+    /// Whether any text has places other than those after its spaces.
+    needed: bool,
+    nodes: HashMap<usize, Option<Known>>,
+}
+
+/// Lines end only at the spaces between these characters, and marks of
+/// quotation look over spaces.
+fn plain(character: char) -> bool {
+    matches!(character, ' ' | '\t' | '\r' | '\n' | '\u{c}') || collapsed_word_character(character) && !matches!(character, '\u{2018}'..='\u{201d}')
+}
+
+impl LineBreaks {
+    pub(super) fn new(doc: &Document) -> Self {
+        let needed = doc.nodes.iter().any(|node| matches!(&node.kind, NodeKind::Text(text) | NodeKind::Cdata(text) if !text.chars().all(plain)));
+        Self { needed, nodes: HashMap::new() }
+    }
+}
+
+impl Lines {
+    /// Find the places once all characters are there.
+    fn find(&mut self) {
+        self.breaks = text_breaks::breaks(&self.text);
+        for at in 0..self.text.len() {
+            // The start of a line that ended here is a place like others.
+            if at.checked_sub(1).is_none_or(|before| matches!(self.text[before], '\n' | '\r')) && self.text[at] != '\n' { self.breaks[at] = Break::Allowed; }
+        }
+        // Lines can end on both sides of a box, whatever stands there.
+        for &(at, piece) in &self.pieces {
+            if !matches!(piece, Piece::Box) { continue; }
+            if let Some(&next) = self.text.get(at + 1).filter(|next| !next.is_ascii_whitespace()) {
+                self.breaks[at + 1] = if text_breaks::holds_boxes(next) { Break::Never } else { Break::Allowed };
+            }
+        }
+    }
+}
+
+fn keeps_spaces(mode: WhiteSpace) -> bool { matches!(mode, WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::BreakSpaces | WhiteSpace::BreakSpacesNoWrap) }
+fn keeps_lines(mode: WhiteSpace) -> bool { keeps_spaces(mode) || matches!(mode, WhiteSpace::PreLine | WhiteSpace::PreLineNoWrap) }
+fn wraps(mode: WhiteSpace) -> bool { matches!(mode, WhiteSpace::Normal | WhiteSpace::PreLine | WhiteSpace::PreWrap | WhiteSpace::BreakSpaces) }
+
+/// The places of a text on its own.
+pub(super) fn own_breaks(text: &str) -> Option<Vec<Break>> {
+    (!text.chars().all(plain)).then(|| text_breaks::breaks(&text.chars().collect::<Vec<_>>()))
+}
+
+impl Engine<'_> {
+    /// Begin with a text, whose characters are placed one after the other.
+    pub(super) fn begin_breaks(&mut self, text: &str) {
+        self.text_at = 0;
+        self.text_breaks = self.known_breaks(self.current_node, text);
+    }
+
+    /// The places of the characters of a node.
+    pub(super) fn node_breaks(&mut self, node: usize, text: &str) -> Option<Vec<Break>> {
+        let known = self.known_breaks(node, text)?;
+        Some(known.lines.breaks[known.start..known.start + text.chars().count()].to_vec())
+    }
+
+    fn known_breaks(&mut self, node: usize, text: &str) -> Option<Known> {
+        if !self.breaks.needed { return own_lines(text); }
+        if !self.breaks.nodes.contains_key(&node) {
+            self.find_breaks(self.line_container(node));
+            self.breaks.nodes.entry(node).or_insert(None);
+        }
+        let own = matches!(&self.doc.nodes[node].kind, NodeKind::Text(own) | NodeKind::Cdata(own) if own.len() == text.len());
+        if own { self.breaks.nodes[&node].clone() } else { own_lines(text) }
+    }
+
+    fn find_breaks(&mut self, container: usize) {
+        let mut lines = Lines { text: Vec::new(), breaks: Vec::new(), pieces: Vec::new() };
+        let mut starts = Vec::new();
+        let mut steps: Vec<(usize, bool)> = self.layout_children(container).iter().rev().map(|&child| (child, true)).collect();
+        while let Some((node, enter)) = steps.pop() {
+            let at = lines.text.len();
+            if !enter {
+                lines.pieces.push((at, Piece::Leave(node)));
+                continue;
+            }
+            let Some(style) = self.styles.get(node) else { continue };
+            match &self.doc.nodes[node].kind {
+                NodeKind::Text(text) | NodeKind::Cdata(text) => {
+                    starts.push((node, at));
+                    lines.pieces.push((at, Piece::Text(node)));
+                    let mode = style.white_space;
+                    lines.text.extend(text.chars().map(|character| match character {
+                        '\n' | '\r' if keeps_lines(mode) => character,
+                        ' ' | '\t' | '\n' | '\r' | '\u{c}' if !keeps_spaces(mode) => ' ',
+                        // A form feed is a blank so far, and ends no line.
+                        '\u{c}' => '\t',
+                        _ => character,
+                    }));
+                }
+                NodeKind::Element { tag, .. } => {
+                    if style.display == Display::None || matches!(style.position, Position::Absolute | Position::Fixed) { continue; }
+                    if tag == "br" || style.display.block_level() {
+                        lines.text.push('\n');
+                    } else if style.display.atomic_inline() || style.skip_contents || self.replaced(node, tag) {
+                        lines.pieces.push((at, Piece::Box));
+                        lines.text.push('\u{fffc}');
+                    } else {
+                        lines.pieces.push((at, Piece::Enter(node)));
+                        steps.push((node, false));
+                        steps.extend(self.layout_children(node).iter().rev().map(|&child| (child, true)));
+                    }
+                }
+                _ => {}
+            }
+        }
+        if lines.text.iter().all(|&character| plain(character) || character == '\u{fffc}') {
+            self.breaks.nodes.extend(starts.into_iter().map(|(node, _)| (node, None)));
+            return;
+        }
+        lines.find();
+        let lines = Rc::new(lines);
+        self.breaks.nodes.extend(starts.into_iter().map(|(node, start)| (node, Some(Known { lines: lines.clone(), start }))));
+    }
+
+    /// The room on the left or right side of an inline element.
+    fn edge_width(&self, node: usize, side: usize) -> i32 {
+        let style = &self.styles[node];
+        let available = (self.flow.right - self.flow.left).max(1);
+        self.edges(style.margin, available, style, true)[side].saturating_add(self.edges(style.padding, available, style, false)[side])
+            .saturating_add(self.border(style, available)[side])
+    }
+
+    /// How much room the text behind a place takes until a line can end. Past
+    /// the width of a line the exact number does not matter.
+    fn ahead(&self, lines: &Lines, from: usize) -> i32 {
+        const MOST: usize = 4_096;
+        const PART: usize = 256;
+        let pieces = &lines.pieces[lines.pieces.partition_point(|piece| piece.0 < from)..];
+        // Mostly a space comes next, and then a line can end.
+        if pieces.first().is_none_or(|piece| piece.0 > from + 1) && lines.text.get(from) == Some(&' ') && lines.breaks.get(from + 1) == Some(&Break::Allowed) { return 0; }
+        let available = self.flow.right.saturating_sub(self.flow.left).max(0);
+        let mut node = self.current_node;
+        let (mut width, mut opening, mut space) = (0i32, 0i32, false);
+        let mut letter = from.checked_sub(1).and_then(|last| self.letter_edge(Some(lines.text[last]), &self.styles[node]));
+        let mut part = String::new();
+        let mut pieces = pieces.iter().peekable();
+        let flush = |part: &mut String, node: usize, width: &mut i32, letter: &mut Option<i32>| {
+            if part.is_empty() { return; }
+            let style = &self.styles[node];
+            let spacing = self.preserved_word_spacing(part, style);
+            let own = self.shape_from(part, style, spacing, false, [false; 2]).map_or_else(|| self.text_width(part, style), |shape| shape.width());
+            *width = width.saturating_add(letter_average(*letter, self.letter_edge(part.chars().next(), style))).saturating_add(own);
+            *letter = self.letter_edge(part.chars().next_back(), style);
+            part.clear();
+        };
+        for at in from..=lines.text.len().min(from + MOST) {
+            while let Some(&(_, piece)) = pieces.next_if(|piece| piece.0 == at) {
+                flush(&mut part, node, &mut width, &mut letter);
+                match piece {
+                    Piece::Text(next) => node = next,
+                    Piece::Enter(next) => opening = opening.saturating_add(self.edge_width(next, if self.styles[next].spacing_rtl { 1 } else { 3 })),
+                    Piece::Leave(next) => width = width.saturating_add(self.edge_width(next, if self.styles[next].spacing_rtl { 3 } else { 1 })),
+                    Piece::Box => return width,
+                }
+            }
+            let Some(&character) = lines.text.get(at) else { break };
+            let style = &self.styles[node];
+            if character == '\n' || character == '\r' || width > available { break; }
+            if character.is_ascii_whitespace() {
+                if keeps_spaces(style.white_space) { break; }
+                space = true;
+                continue;
+            }
+            if lines.breaks[at] != Break::Never && (wraps(style.white_space) || space) { break; }
+            if opening != 0 || space {
+                flush(&mut part, node, &mut width, &mut letter);
+                width = width.saturating_add(std::mem::take(&mut opening)).saturating_add(if std::mem::take(&mut space) { self.collapsed_space_width(style) } else { 0 });
+            }
+            part.push(character);
+            if part.chars().count() >= PART { flush(&mut part, node, &mut width, &mut letter); }
+        }
+        flush(&mut part, node, &mut width, &mut letter);
+        width
+    }
+
+    /// Place a word, or a part of it that has one direction.
+    pub(super) fn broken_word(&mut self, word: &str, style: &Style, link: Option<usize>, known: &Known) {
+        let characters: Vec<char> = word.chars().collect();
+        let from = known.start + self.text_at;
+        self.text_at += characters.len();
+        let previous = self.previous_content();
+        let content = previous.is_some() || self.flow.space_pending || self.flow.preserved_break_after;
+        self.flow.preserved_break_after = false;
+        let space_letter = (self.flow.space_pending && !self.flow.atoms.is_empty()).then_some(self.flow.pending_space_letter);
+        let gap = if space_letter.is_some() {
+            self.flow.pending_space_width.saturating_add(letter_average(self.previous_letter_spacing(), space_letter))
+        } else { 0 };
+        self.flow.space_pending = false;
+        self.place_broken(word, &characters, &known.lines, from, style, link, (gap, space_letter), content);
+    }
+
+    /// Place preserved text without tabs and ends of lines.
+    pub(super) fn broken_pre_text(&mut self, text: &str, style: &Style, link: Option<usize>, known: &Known) {
+        let characters: Vec<char> = text.chars().collect();
+        let from = known.start + self.text_at;
+        self.text_at += characters.len();
+        let content = self.previous_content().is_some();
+        self.place_broken(text, &characters, &known.lines, from, style, link, (0, None), content);
+        self.flow.preserved_break_after = characters.last() == Some(&' ');
+    }
+
+    /// The last box of the line, without the marks of empty elements.
+    pub(super) fn previous_content(&self) -> Option<usize> {
+        self.flow.atoms.last().copied().and_then(|index| match self.atoms[index].kind {
+            AtomKind::Text(run) if self.leaves.runs[run].text.is_empty() => self.flow.empty_inline_predecessor,
+            _ => Some(index),
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn place_broken(&mut self, text: &str, characters: &[char], lines: &Lines, from: usize, style: &Style, link: Option<usize>, (gap, space_letter): (i32, Option<i32>), content: bool) {
+        let count = characters.len();
+        if count == 0 || self.finished() { return; }
+        let breaks = &lines.breaks[from..from + count];
+        let wraps = wraps(style.white_space);
+        let every = style.white_space == WhiteSpace::BreakSpaces;
+        // A line can end before a character. In `break-spaces` it can also end
+        // between two spaces.
+        let ends = |at: usize| breaks[at] == Break::Forced || wraps && (breaks[at] == Break::Allowed || every && at > 0 && characters[at - 1] == ' ');
+        let end = |at: usize| (at + 1..count).find(|&at| ends(at)).unwrap_or(count);
+        // Spaces hang at the end of a line in `pre-wrap`.
+        let solid = |start: usize, end: usize| if every { end - start } else { characters[start..end].iter().rposition(|&character| character != ' ').map_or(0, |last| last + 1) };
+        let advance = self.space_width(style);
+        let shaped = self.spaced_shape(text, style, self.preserved_word_spacing(text, style));
+        let fitting = |start: usize, available: i32| shaped.as_ref().map_or_else(|| (available.max(0) / advance) as usize, |shape| shape.fitting_count(start, available));
+        let ahead = if wraps { self.ahead(lines, from + count) } else { 0 };
+        let fits = |start: usize, end: usize, available: i32| {
+            solid(start, end) <= fitting(start, available.saturating_sub(if end == count && solid(start, end) == end - start { ahead } else { 0 }))
+        };
+        let emergency = style.overflow_wrap.enabled(style.white_space);
+        let boundary = letter_average(space_letter.or_else(|| self.previous_letter_spacing()), self.letter_edge(characters.first().copied(), style));
+        let room = self.flow.right.saturating_sub(self.flow.x).saturating_sub(gap).saturating_sub(boundary);
+        let begins = !self.flow.atoms.is_empty() && content;
+        if begins && breaks[0] == Break::Forced {
+            self.finish_line(true, self.line_height(style));
+        } else if begins && wraps && (breaks[0] == Break::Allowed || every && characters[0] == ' ' && self.flow.preserved_break_after) && !fits(0, end(0), room) {
+            self.finish_line(false, 0);
+        } else {
+            self.flow.x = self.flow.x.saturating_add(gap);
+            self.flow.letter_after_space = space_letter;
+        }
+        let forced: Vec<usize> = (1..count).filter(|&at| breaks[at] == Break::Forced).collect();
+        let mut start = 0;
+        while start < count && !self.finished() {
+            let edge = if start == 0 { self.letter_boundary(text, style) } else { 0 };
+            let available = self.flow.right.saturating_sub(self.flow.x).saturating_sub(edge);
+            // The last place where this line can end.
+            let last = forced.get(forced.partition_point(|&at| at <= start)).copied().unwrap_or(count);
+            let room = fitting(start, available);
+            let mut cut = (!wraps || (if last == count { fits(start, count, available) } else { solid(start, last) <= room })).then_some(last);
+            if cut.is_none() {
+                let mut at = end(start);
+                while at < last && solid(start, at) <= room {
+                    cut = Some(at);
+                    at = end(at);
+                }
+            }
+            let next = match cut {
+                Some(cut) => cut,
+                None if emergency => {
+                    let last = end(start);
+                    if room == 0 && !self.flow.atoms.is_empty() && !(start == 0 && self.goes_on(self.previous_content(), characters[0])) {
+                        self.finish_line(false, 0);
+                        continue;
+                    }
+                    // No line divides a character of the reader.
+                    let whole = crate::text_graphemes::floor(characters, (start + room.max(1)).min(count));
+                    if whole > start { whole } else { crate::text_graphemes::after(characters, start) }.min(last)
+                }
+                None => end(start),
+            };
+            let line = if next - start == count { text.to_owned() } else { characters[start..next].iter().collect() };
+            if keeps_spaces(style.white_space) {
+                for chunk in word_storage_chunks(&line) { self.place_text(chunk.to_owned(), style, link); }
+            } else { self.place_text(line, style, link); }
+            start = next;
+            if start < count {
+                let forced = breaks[start] == Break::Forced;
+                self.finish_line(forced, if forced { self.line_height(style) } else { 0 });
+            }
+        }
+    }
+
+    /// The widths of the parts of a word that no line divides, and whether a
+    /// line can end before it.
+    pub(super) fn unbroken_widths(&self, word: &str, breaks: &[Break], style: &Style) -> Vec<i32> {
+        let mut widths = Vec::new();
+        let mut part = String::new();
+        let emergency = style.overflow_wrap == css::OverflowWrap::Anywhere && style.overflow_wrap.enabled(style.white_space);
+        let measure = |part: &str| self.shape_from(part, style, self.preserved_word_spacing(part, style), false, [false; 2])
+            .map_or_else(|| self.text_width(part, style), |shape| shape.width());
+        for (character, &at) in word.chars().zip(breaks) {
+            let ends = if emergency { !crate::text_graphemes::goes_on(&part, character) } else { at != Break::Never };
+            if !part.is_empty() && ends {
+                widths.push(measure(&part));
+                part.clear();
+            }
+            part.push(character);
+        }
+        if !part.is_empty() { widths.push(measure(&part)); }
+        widths
+    }
+}
+
+fn own_lines(text: &str) -> Option<Known> {
+    if text.chars().all(plain) { return None; }
+    let mut lines = Lines { text: text.chars().collect(), breaks: Vec::new(), pieces: Vec::new() };
+    lines.find();
+    Some(Known { lines: Rc::new(lines), start: 0 })
+}

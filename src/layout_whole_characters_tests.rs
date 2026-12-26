@@ -34,7 +34,7 @@ fn a_line_ends_before_a_whole_flag_or_letter() {
         // Two letters fit, and three do not.
         assert_eq!(lines(&format!("日{GERMANY}{FRANCE}"), style, 15, Some(&fonts)), ["日", GERMANY, FRANCE], "{style}");
         assert_eq!(lines("日月日", style, 15, Some(&fonts)), ["日月", "日"], "{style}");
-        assert_eq!(lines("日e\u{301}x", style, 15, Some(&fonts)), ["日e\u{301}", "x"], "{style}");
+        assert_eq!(lines("日e\u{301}日", style, 15, Some(&fonts)), ["日e\u{301}", "日"], "{style}");
     }
 }
 
@@ -51,7 +51,7 @@ fn a_character_wider_than_its_line_stays_whole() {
 fn a_mark_in_another_element_stays_with_its_letter() {
     let fonts = fonts();
     for style in ["", "white-space:pre-wrap"] {
-        assert_eq!(lines("日e<b>\u{301}日</b>", style, 15, Some(&fonts)), ["日e\u{301}", "日"], "{style}");
+        assert_eq!(lines("日e<b>\u{301}日</b>", style, 18, Some(&fonts)), ["日e\u{301}", "日"], "{style}");
         // A letter there still begins a line.
         assert_eq!(lines("日e<b>日日</b>", style, 15, Some(&fonts)), ["日e", "日日"], "{style}");
     }

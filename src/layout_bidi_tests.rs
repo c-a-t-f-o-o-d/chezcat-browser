@@ -235,7 +235,7 @@ fn letters_join_over_the_borders_of_elements() {
 fn lines_that_divide_a_word_keep_its_forms() {
     let whole = joined_forms("", &"ب".repeat(6), 600).1;
     let step = whole.runs[0].part(1, 2).1;
-    for style in ["", "body{white-space:pre-wrap}"] {
+    for style in ["body{overflow-wrap:anywhere}", "body{overflow-wrap:anywhere;white-space:pre-wrap}"] {
         let (lines, layout) = joined_forms(style, &"ب".repeat(6), 2 * step + 1);
         assert_eq!(lines, [[2, 3], [3, 3], [3, 7]], "{style}");
         assert!(layout.runs.iter().all(|run| run.width() <= 2 * step + 1), "{style}");

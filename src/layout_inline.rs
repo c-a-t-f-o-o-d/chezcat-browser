@@ -273,8 +273,10 @@ impl Engine<'_> {
 
     pub(super) fn text(&mut self, text: &str, style: &Style, link: Option<usize>) -> Option<bool> {
         let levels = self.begin_text(text);
+        self.begin_breaks(text);
         let placed = self.leveled_text(text, levels.as_deref(), style, link);
         self.end_text();
+        self.text_breaks = None;
         placed
     }
 
@@ -290,9 +292,13 @@ impl Engine<'_> {
         let mut strut_only = true;
         let mut unforced = true;
         let mut word = String::new();
-        let place = |engine: &mut Self, word: &str, end: usize, at_node_end: bool| match levels {
-            Some(levels) => engine.ordered_word(word, &levels[end - word.chars().count()..end], style, link, at_node_end),
-            None => engine.word(word, style, link, at_node_end),
+        let place = |engine: &mut Self, word: &str, end: usize, at_node_end: bool| {
+            let start = end - word.chars().count();
+            engine.text_at = start;
+            match levels {
+                Some(levels) => engine.ordered_word(word, &levels[start..end], style, link, at_node_end),
+                None => engine.word(word, style, link, at_node_end),
+            }
         };
         let mut at = 0;
         let mut characters = text.chars().peekable();
@@ -388,16 +394,11 @@ impl Engine<'_> {
     }
 
     pub(super) fn word(&mut self, word: &str, style: &Style, link: Option<usize>, at_node_end: bool) {
+        if let Some(known) = self.text_breaks.clone() { return self.broken_word(word, style, link, &known); }
         let ascii_word = word.chars().all(collapsed_word_character);
         // Empty-inline geometry markers do not introduce word boundaries.
         // Cache their predecessor at emission rather than scanning backward.
-        let previous = self.flow.atoms.last().copied().and_then(|index| {
-            match self.atoms[index].kind {
-                AtomKind::Text(run) if self.leaves.runs[run].text.is_empty() =>
-                    self.flow.empty_inline_predecessor,
-                _ => Some(index),
-            }
-        });
+        let previous = self.previous_content();
         let has_wrap_content = previous.is_some() || self.flow.space_pending
             || self.flow.preserved_break_after;
         let continues_ascii_word = ascii_word && !self.flow.space_pending
@@ -478,7 +479,7 @@ impl Engine<'_> {
 
     /// Whether a character goes on with the text before it in the line, which
     /// can stand in another element.
-    fn goes_on(&self, previous: Option<usize>, first: char) -> bool {
+    pub(super) fn goes_on(&self, previous: Option<usize>, first: char) -> bool {
         previous.is_some_and(|index| match self.atoms[index].kind {
             AtomKind::Text(run) => crate::text_graphemes::goes_on(&self.leaves.runs[run].text, first),
             _ => false,
@@ -499,7 +500,33 @@ impl Engine<'_> {
             self.flow.space_pending = false;
         }
         let tab_space = if text.contains('\t') { self.tab_space_width(self.current_node, style) } else { 0 };
-        if !preserved_word_text(text) || !matches!(style.white_space, WhiteSpace::PreWrap | WhiteSpace::BreakSpaces) {
+        let wraps = matches!(style.white_space, WhiteSpace::PreWrap | WhiteSpace::BreakSpaces);
+        if let Some(known) = self.text_breaks.clone().filter(|_| wraps || text.contains(['\u{b}', '\u{85}', '\u{2028}', '\u{2029}'])) {
+            let (mut rest, mut unforced) = (text, true);
+            while !rest.is_empty() && !self.finished() {
+                let mut bytes = rest.find(['\r', '\n', '\t']).unwrap_or(rest.len());
+                if bytes > 0 {
+                    self.broken_pre_text(&rest[..bytes], style, link, &known);
+                } else if rest.starts_with('\t') {
+                    bytes = 1;
+                    let gap = self.tab_advance(self.flow.x - self.flow.left, style, tab_space);
+                    if style.white_space == WhiteSpace::BreakSpaces && self.flow.preserved_break_after && !self.flow.atoms.is_empty()
+                        && self.flow.x.saturating_add(gap) > self.flow.right { self.finish_line(false, 0); }
+                    self.unwrapped_pre_text("\t", style, link, tab_space);
+                    self.text_at += 1;
+                    self.flow.preserved_break_after = true;
+                } else {
+                    bytes = if rest.starts_with("\r\n") { 2 } else { 1 };
+                    unforced = false;
+                    self.unwrapped_pre_text(&rest[..bytes], style, link, tab_space);
+                    self.text_at += bytes;
+                    self.flow.preserved_break_after = false;
+                }
+                rest = &rest[bytes..];
+            }
+            return unforced && !self.finished();
+        }
+        if !preserved_word_text(text) || !wraps {
             // Keep unsupported Unicode on its existing producer; the admitted
             // Latin-1 letters and NBSP use bounded word-aware opportunities.
             self.flow.preserved_break_after = false;
