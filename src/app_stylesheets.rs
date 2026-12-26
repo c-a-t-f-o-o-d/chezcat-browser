@@ -15,7 +15,19 @@ struct Job {
     cancel: Arc<AtomicBool>,
 }
 
-#[derive(Debug)]
+impl Job {
+    /// Whether one file and one check of it serve both. This holds for sheets
+    /// of the markup only: a script that adds a link asks for its file anew.
+    fn same_file(&self, other: &Self) -> bool {
+        let (one, two) = (&self.request, &other.request);
+        self.epoch == other.epoch && one.parser_network.is_some() && one.parser_network == two.parser_network
+            && one.policy == two.policy && one.policy.same_at(one.policy_node, two.policy_node)
+            && (&one.target, &one.origin, one.mode, &one.nonce, &one.integrity, one.sheet_bytes)
+                == (&two.target, &two.origin, two.mode, &two.nonce, &two.integrity, two.sheet_bytes)
+    }
+}
+
+#[derive(Clone, Debug)]
 pub(crate) struct FetchedStylesheet {
     bytes: Vec<u8>,
     content_type: String,
@@ -46,7 +58,9 @@ const PLACES: usize = loader::BACKGROUND_FETCH_PARALLELISM + 1;
 struct Shared {
     queue: VecDeque<Job>,
     completed: VecDeque<Completion>,
-    active: [Option<Arc<AtomicBool>>; PLACES],
+    active: [Option<Arc<Job>>; PLACES],
+    /// Jobs that get the file of an equal one in `active`.
+    sharing: Vec<Job>,
     stopping: bool,
     wake: loader::Wake,
     completed_payload: usize,
@@ -57,7 +71,7 @@ struct Shared {
 // Every admitted future completion reserves room for a storage-fault message.
 const COMPLETION_ERROR_BYTES: usize = 64;
 fn worker_storage(state: &Shared) -> usize {
-    state.queue.capacity().saturating_mul(std::mem::size_of::<Job>())
+    state.queue.capacity().saturating_add(state.sharing.capacity()).saturating_mul(std::mem::size_of::<Job>())
         .saturating_add(state.completed.capacity().saturating_mul(std::mem::size_of::<Completion>() + COMPLETION_ERROR_BYTES))
         .saturating_add(state.completed_payload)
         .saturating_add(state.requested_payload)
@@ -87,6 +101,19 @@ fn reserve_worker_queue<T>(queue: &mut VecDeque<T>, needed: usize, slot: usize, 
     Ok(())
 }
 
+impl Shared {
+    fn publish(&mut self, job: &Job, result: Result<FetchedStylesheet, String>, events: Vec<String>) {
+        self.requested_payload -= job.request.payload_bytes();
+        let mut completion = Completion { epoch: job.epoch, number: job.request.number, result, events };
+        if completion_payload(&completion) > job.request.storage_limit.saturating_sub(worker_storage(self)) {
+            completion.result = Err("Dynamic stylesheet completion storage exhausted.".into());
+            completion.events = Vec::new();
+        }
+        self.completed_payload += completion_payload(&completion);
+        self.completed.push_back(completion);
+    }
+}
+
 pub(super) struct Worker {
     state: Arc<(Mutex<Shared>, Condvar)>,
 }
@@ -102,6 +129,7 @@ impl Worker {
                 queue: VecDeque::new(),
                 completed: VecDeque::new(),
                 active: Default::default(),
+                sharing: Vec::new(),
                 stopping: false,
                 wake,
                 completed_payload: 0,
@@ -137,7 +165,15 @@ impl Worker {
                     let next = guard.queue.iter()
                         .position(|job| slot < loader::BACKGROUND_FETCH_PARALLELISM || job.request.awaited);
                     if let Some(job) = next.and_then(|at| guard.queue.remove(at)) {
-                        guard.active[slot] = Some(job.cancel.clone());
+                        // The jobs that were queued meanwhile and want the same.
+                        let job = Arc::new(job);
+                        let mut at = 0;
+                        while at < guard.queue.len() {
+                            if !job.same_file(&guard.queue[at]) || guard.sharing.try_reserve(1).is_err() { at += 1; continue; }
+                            let other = guard.queue.remove(at).expect("a place in the queue");
+                            guard.sharing.push(other);
+                        }
+                        guard.active[slot] = Some(job.clone());
                         break job;
                     }
                     guard = shared.1.wait(guard).unwrap();
@@ -155,20 +191,21 @@ impl Worker {
                     return;
                 }
                 if publish {
-                    guard.requested_payload -= job.request.payload_bytes();
-                    let mut completion = Completion {
-                        epoch: job.epoch,
-                        number: job.request.number,
-                        result,
-                        events,
-                    };
-                    let bytes = completion_payload(&completion);
-                    if bytes > job.request.storage_limit.saturating_sub(worker_storage(&guard)) {
-                        completion.result = Err("Dynamic stylesheet completion storage exhausted.".into());
-                        completion.events = Vec::new();
+                    let mut others = Vec::new();
+                    while let Some(at) = guard.sharing.iter().position(|other| job.same_file(other)) {
+                        others.push(guard.sharing.remove(at));
                     }
-                    guard.completed_payload += completion_payload(&completion);
-                    guard.completed.push_back(completion);
+                    if job.cancel.load(Ordering::Acquire) {
+                        // Only this link is gone. The next one asks itself.
+                        for other in others.into_iter().rev() { guard.queue.push_front(other); }
+                        shared.1.notify_all();
+                        guard.publish(&job, result, events);
+                    } else {
+                        // They report in the order of the links.
+                        let copies: Vec<_> = others.iter().map(|_| result.clone()).collect();
+                        guard.publish(&job, result, events);
+                        for (other, copy) in others.iter().zip(copies) { guard.publish(other, copy, Vec::new()); }
+                    }
                 }
                 guard.wake.clone()
             };
@@ -186,10 +223,13 @@ impl Worker {
         let needed = state.queue.len().checked_add(1).ok_or("Stylesheet queue size overflow.")?;
         reserve_worker_queue(&mut state.queue, needed, std::mem::size_of::<Job>(), available)?;
         let available = limit.saturating_sub(worker_storage(&state)).saturating_sub(payload);
-        let needed = state.completed.len().checked_add(state.queue.len())
+        let needed = state.completed.len().checked_add(state.queue.len()).and_then(|count| count.checked_add(state.sharing.len()))
             .and_then(|count| count.checked_add(1 + PLACES)).ok_or("Stylesheet completion size overflow.")?;
         reserve_worker_queue(&mut state.completed, needed, std::mem::size_of::<Completion>() + COMPLETION_ERROR_BYTES, available)?;
+        let shared = state.active.iter().flatten().any(|active| active.same_file(&job) && !active.cancel.load(Ordering::Acquire))
+            && state.sharing.try_reserve(1).is_ok();
         state.requested_payload += payload;
+        if shared { state.sharing.push(job); return Ok(()); }
         state.queue.push_back(job);
         // Not every place takes every sheet.
         self.state.1.notify_all();
@@ -218,10 +258,11 @@ impl Worker {
 
     pub(super) fn cancel(&self) {
         let mut state = self.state.0.lock().unwrap();
-        for cancel in state.active.iter_mut().filter_map(Option::take) {
-            cancel.store(true, Ordering::Release);
+        for job in state.active.iter_mut().filter_map(Option::take) {
+            job.cancel.store(true, Ordering::Release);
         }
         state.queue.clear();
+        state.sharing.clear();
         state.completed.clear();
         state.completed_payload = 0;
         // Taking the active flag away also takes its request out of the count.
@@ -266,7 +307,7 @@ fn fetch(
     let filter = |target: &crate::url::HttpUrl| {
         job.blocking.check(target)?;
         job.request.policy.allows_external_style_redirected_with_mode(
-            usize::MAX,
+            job.request.policy_node,
             job.request.nonce.as_deref(),
             &Location {
                 url: Some(target.clone()),
@@ -291,7 +332,7 @@ fn fetch(
         network.map_or(crate::http::FetchMode::Normal, loader::ParserNetwork::mode),
         job.request.mode,
         &filter,
-        job.request.policy.upgrades_insecure_requests(usize::MAX)?,
+        job.request.policy.upgrades_insecure_requests(job.request.policy_node)?,
         job.request.policy.requires_corp_cross_origin_resources(),
         job.request.policy.uses_credentialless_resources(),
     );
@@ -1148,7 +1189,7 @@ document.head.appendChild(sheet);
         let site=Site::new();let mut app=App::new();
         app.stylesheet_limits=crate::css::StylesheetLimits{sheet_bytes:1500,document_bytes:8192,rules:16};
         app.navigate_location(site.location("/initial-latin"),true);wait(&mut app,|app|!app.is_loading());
-        assert!(app.styles.is_empty());assert!(app.events.iter().any(|event|event.contains("Decoded text exceeds the remaining 1500 byte allowance.")),"{:?}",app.events);
+        assert!(app.styles.is_empty());let report=app.scripting.as_ref().unwrap().report();assert!(report.contains("Decoded text exceeds the remaining 1500 byte allowance."),"{report}");
         app.navigate_location(site.location("/home"),true);wait(&mut app,|app|!app.is_loading());
         assert_eq!(app.document.title,"parser-sheet-window");assert_eq!(app.styles.len(),1);
     }
@@ -1453,7 +1494,7 @@ ORIGINAL_TRIGGER
         let site=Site::new();let mut app=open(&site,"/home");wait(&mut app,|app|!app.is_loading());
         eval(&mut app,"var replacementLoads=0,replacementErrors=0;sheet.onload=function(){replacementLoads++;};sheet.onerror=function(){replacementErrors++;};sheet.href='/held-redirect.css';");
         wait(&mut app,|_|site.requests.lock().unwrap().iter().any(|path|path=="/held-redirect.css"));
-        let old_cancel=app.dynamic_stylesheets.as_ref().unwrap().state.0.lock().unwrap().active.iter().flatten().next().unwrap().clone();
+        let old_cancel=app.dynamic_stylesheets.as_ref().unwrap().state.0.lock().unwrap().active.iter().flatten().next().unwrap().cancel.clone();
         eval(&mut app,"sheet.href='/next.css';");assert!(old_cancel.load(Ordering::Acquire));
         site.release();wait(&mut app,|app|!app.is_loading());
         assert!(!site.requests.lock().unwrap().iter().any(|path|path=="/retired-target.css"));

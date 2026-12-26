@@ -22,6 +22,8 @@ impl Drop for PendingStorage {
 pub struct StylesheetRequest {
     pub limits: crate::css::StylesheetLimits,
     pub node: usize,
+    /// The place that decides which policies of the markup count.
+    pub(crate) policy_node: usize,
     pub generation: u64,
     /// Never changes once the request is made.
     pub(crate) mode: crate::http::StylesheetMode,
@@ -74,6 +76,8 @@ pub(super) struct StylesheetState {
     pub in_flight: usize,
     /// Links that the parser made. Scripts after one wait for its sheet.
     parsed: HashSet<usize>,
+    /// Links whose current request holds back drawing.
+    drawing: HashSet<usize>,
     /// Outcomes of sheets that the parser has not reached yet.
     unreached: Vec<(usize, &'static str)>,
 }
@@ -160,13 +164,25 @@ impl State {
         sheets.parsed.iter().any(|node| sheets.entries.get(node).is_some_and(|entry| entry.asked) && doc.nodes.connected(*node))
     }
 
+    /// Whether a style sheet of the head is on its way. The page shows nothing
+    /// until then.
+    /// https://html.spec.whatwg.org/multipage/dom.html#render-blocked
+    pub(super) fn sheet_holds_drawing(&self, doc: &Document) -> bool {
+        let sheets = &self.stylesheets;
+        sheets.drawing.iter().any(|node| sheets.entries.get(node).is_some_and(|entry| entry.asked)
+            && (self.startup.is_some() || doc.nodes.connected(*node)))
+    }
+
     /// A script can have waited for a sheet that is there, gone or changed.
     fn sheet_settled(&mut self) {
         if self.startup.is_some() { self.dynamic.ordered_retry = Some(std::time::Instant::now()); }
     }
 
     /// The parser made this link.
-    pub(super) fn parsed_link(&mut self, node: usize) { self.stylesheets.parsed.insert(node); }
+    pub(super) fn parsed_link(&mut self, doc: &Document, node: usize) {
+        self.stylesheets.parsed.insert(node);
+        if !crate::loader::in_body(doc, node) { self.stylesheets.drawing.insert(node); }
+    }
 
     pub(super) fn reserve_stylesheet_source_slots(&mut self,added:usize)->Result<(),String>{
         let required=self.stylesheets.sources.len().checked_add(added).ok_or("Stylesheet source count overflow.")?;
@@ -243,8 +259,9 @@ impl Page {
     }
 
     /// Ask for a style sheet of the markup, also before the parser gets to it.
-    pub(super) fn expect_sheet(&mut self, doc: &mut Document, forms: &mut Forms, node: usize, network: &crate::loader::ParserNetwork) {
+    pub(super) fn expect_sheet(&mut self, doc: &mut Document, forms: &mut Forms, node: usize, holds_drawing: bool, network: &crate::loader::ParserNetwork) {
         self.state.stylesheets.parsed.insert(node);
+        if holds_drawing { self.state.stylesheets.drawing.insert(node); }
         let mut bridge = Bridge { doc, forms, state: &mut self.state };
         match bridge.prepare_links(&[node], Some(network)) {
             Ok(links) => bridge.commit_fragment_links(links),
@@ -258,6 +275,9 @@ impl Page {
     /// Whether a style sheet that the parser has reached is on its way.
     /// https://html.spec.whatwg.org/multipage/semantics.html#has-a-style-sheet-that-is-blocking-scripts
     pub(super) fn sheet_holds_scripts(&self, doc: &Document) -> bool { self.state.sheet_holds_scripts(doc) }
+
+    /// Whether nothing of the page can be shown yet.
+    pub(crate) fn holds_drawing(&self, doc: &Document) -> bool { self.state.sheet_holds_drawing(doc) }
 
     /// Whether the event of a sheet comes before the next script.
     pub(super) fn sheet_event_due(&self, doc: &Document) -> bool {
@@ -320,6 +340,7 @@ impl Page {
         self.schedule_fonts();
         let current = self.owns_dynamic_stylesheet(request);
         let mut changed = false;
+        let drawing_held = self.holds_drawing(doc);
         // The rules of a sheet that the parser has not reached apply when it
         // gets there.
         let unreached = self.state.startup.is_some() && request.parser_network.is_some() && !doc.nodes.connected(request.node);
@@ -372,6 +393,8 @@ impl Page {
         if self.state.dynamic.load_ready {
             changed |= self.finish_loading(doc, forms).layout_changed;
         }
+        // The page appears now, also without the rules of a missing sheet.
+        changed |= drawing_held && !self.holds_drawing(doc);
         Outcome {
             prevented: false,
             layout_changed: changed | std::mem::take(&mut self.state.changed),
@@ -529,8 +552,10 @@ impl Bridge<'_> {
             .map(|location| location.source.clone())
             .unwrap_or_else(crate::navigation::Location::home);
         let mode = crate::http::StylesheetMode::from_attribute(key.crossorigin.as_deref());
+        // Only the policies before a link of the markup count for it.
+        let policy_node = if parser_network.is_some() { node } else { usize::MAX };
         let prepare = (|| {
-            let target = self.state.dynamic.policy.upgrade_resource(usize::MAX,
+            let target = self.state.dynamic.policy.upgrade_resource(policy_node,
                 &crate::navigation::resolve(
                     &key.href,
                     self.state.dynamic.base.as_ref().unwrap_or(&origin),
@@ -546,7 +571,7 @@ impl Bridge<'_> {
                 .dynamic
                 .policy
                 .allows_external_style_redirected_with_mode(
-                    usize::MAX, key.nonce.as_deref(), &target, false, mode)?;
+                    policy_node, key.nonce.as_deref(), &target, false, mode)?;
             Ok(target)
         })();
         let (target, error) = match prepare {
@@ -570,6 +595,7 @@ impl Bridge<'_> {
         Ok(Arc::new(StylesheetRequest {
             limits: self.doc.stylesheet_limits,
             node,
+            policy_node,
             generation,
             mode,
             cancel,
@@ -665,6 +691,7 @@ impl Bridge<'_> {
         entry.generation = entry.generation.saturating_add(1);
         entry.key = key.clone();
         entry.asked = false;
+        self.state.stylesheets.drawing.remove(&node);
         let generation = entry.generation;
         let cancel = entry.cancel.clone();
         self.state.sheet_settled();

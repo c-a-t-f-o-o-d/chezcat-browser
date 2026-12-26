@@ -984,6 +984,7 @@ impl App {
         self.address.set(&self.location.display());
         self.status = "Loading stopped.".to_owned();
         self.failed = false;
+        if interrupted { self.show_stopped_page(); }
     }
     fn finish_ready_load_before_replacement(&mut self) -> bool {
         let Some(id) = self.pending.as_ref().filter(|pending|
@@ -6764,11 +6765,13 @@ mod tests {
             let headers = site.headers.lock().unwrap();
             let requests = &headers[start..];
             assert_eq!(requests.len(), 3);
-            let paths: Vec<_> = requests
+            let mut paths: Vec<_> = requests
                 .iter()
                 .map(|r| r.split_whitespace().nth(1).unwrap())
                 .collect();
-            assert_eq!(paths, ["/doc", "/assets/style.css", "/assets/pixel.ppm"]);
+            // The page asks for its sheet while the picture loads.
+            paths[1..].sort();
+            assert_eq!(paths, ["/doc", "/assets/pixel.ppm", "/assets/style.css"]);
             for request in requests {
                 assert_eq!(request.contains("\r\nCache-Control: no-cache\r\n"), force);
                 assert_eq!(request.contains("\r\nPragma: no-cache\r\n"), force);
@@ -6800,18 +6803,19 @@ mod tests {
         assert_eq!(app.history_index, 1);
         assert_eq!(app.location.fragment.as_deref(), Some("target"));
         let headers = site.headers.lock().unwrap();
-        let full_paths: Vec<_> = headers
+        let mut full_paths: Vec<_> = headers
             .iter()
             .filter(|r| r.contains("\r\nCache-Control: no-cache\r\n"))
             .map(|r| r.split_whitespace().nth(1).unwrap())
             .collect();
+        full_paths[2..].sort();
         assert_eq!(
             full_paths,
             [
                 "/redirect",
                 "/doc",
-                "/assets/style.css",
-                "/assets/pixel.ppm"
+                "/assets/pixel.ppm",
+                "/assets/style.css"
             ]
         );
     }

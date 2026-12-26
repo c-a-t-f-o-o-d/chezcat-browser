@@ -673,3 +673,154 @@ fn style_sheets_that_a_script_adds_leave_room_for_one_that_a_script_waits_for() 
         wait(app, "the load event", |app| app.document.title.ends_with(" load") && app.document.title.matches("-load").count() == 7);
     });
 }
+
+const BOX: u32 = 0x4521cd;
+
+/// A page with one box of a color that nothing else has. `head` comes after
+/// the script that listens, `body` after the box.
+fn boxed(head: &str, body: &str) -> String {
+    format!("<!doctype html><title>Waiting</title><script>var log='';onload=function(){{log+=' load'}};setInterval(function(){{document.title=document.querySelectorAll('div').length+log}},20)</script>\
+        {LISTEN}{head}<body><div style='width:300px;height:80px;background:#4521cd'>box</div>{body}")
+}
+
+fn shows(app: &App, color: u32) -> bool { app.raster_current_document().canvas.pixels.contains(&color) }
+
+fn go_on(app: &mut App, time: u64) {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(time) { turn(app); }
+}
+
+#[test]
+fn a_style_sheet_in_the_head_holds_the_picture_and_the_scripts_after_it() {
+    let page = boxed("<script>log+=' before'</script><link id=sheet rel=stylesheet href=/held.css><link id=other rel=stylesheet href=/quick.css><script src=/quick.js></script>",
+        "<script>log+=' '+getComputedStyle(document.querySelector('div')).color</script>");
+    both(|app| {
+        let site = Site::new(&[("/page", &page), ("/held.css", "div{color:rgb(1, 2, 3)}"), ("/quick.css", ""), ("/quick.js", "log+=' file'")]);
+        site.open(app, "/page");
+        wait(app, "the script before the sheet", |app| app.document.title.starts_with("0 before") && ["/held.css", "/quick.css", "/quick.js"].iter().all(|path| site.seen(path)));
+        go_on(app, 150);
+        assert!(app.document.title.starts_with("0 before") && !app.document.title.contains("file"), "{}", app.document.title);
+        site.release();
+        wait(app, "the rest of the page", |app| app.document.title.ends_with(" load") && !app.is_loading());
+        assert!(app.document.title.starts_with("1 before") && app.document.title.ends_with(" file rgb(1, 2, 3) load"), "{}", app.document.title);
+        wait(app, "the picture", |app| shows(app, BOX));
+    });
+}
+
+#[test]
+fn nothing_is_drawn_until_the_style_sheets_of_the_head_are_there_or_missing() {
+    for (sheet, end) in [("/held.css", "1 sheet-load load"), ("/held-gone.css", "1 sheet-error load")] {
+        let page = boxed(&format!("<link id=sheet rel=stylesheet href={sheet}>"), "");
+        both(|app| {
+            let site = Site::new(&[("/page", &page), ("/held.css", "p{}")]);
+            site.open(app, "/page");
+            // The document is complete behind the empty picture.
+            wait(app, "the document", |app| app.document.title == "1" && site.seen(sheet));
+            go_on(app, 150);
+            assert!(!shows(app, BOX), "{sheet}");
+            site.release();
+            wait(app, "the picture", |app| shows(app, BOX));
+            wait(app, "the load event", |app| app.document.title == end);
+        });
+    }
+}
+
+#[test]
+fn a_style_sheet_that_leaves_the_head_or_a_stop_shows_the_page() {
+    let page = boxed("<link id=sheet rel=stylesheet href=/held.css>", "<script></script>");
+    for stop in [false, true] {
+        let page = if stop { page.clone() } else { page.replace("setInterval(", "setTimeout(function(){document.getElementById('sheet').remove()},200);setInterval(") };
+        let page = page.replace("<script></script>", "");
+        both(|app| {
+            let site = Site::new(&[("/page", &page), ("/held.css", "")]);
+            site.open(app, "/page");
+            wait(app, "the document", |app| app.document.title == "1" && site.seen("/held.css"));
+            if stop { assert!(!shows(app, BOX)); app.stop_loading(); }
+            wait(app, if stop { "the picture after the stop" } else { "the picture after the removal" }, |app| shows(app, BOX));
+        });
+    }
+}
+
+#[test]
+fn equal_links_of_the_markup_share_a_file_and_later_policies_count_for_later_links_only() {
+    let page = boxed("<link id=one rel=stylesheet href=/held.css><link id=two rel=stylesheet href=/held.css>", "<link id=three rel=stylesheet href=/held.css>");
+    let strict = boxed("<link id=one rel=stylesheet href=/held.css><meta http-equiv=Content-Security-Policy content=\"style-src 'unsafe-inline'\"><link id=two rel=stylesheet href=/held.css>", "");
+    both(|app| {
+        let site = Site::new(&[("/page", &page), ("/strict", &strict), ("/held.css", RULE)]);
+        site.open(app, "/page");
+        wait(app, "the request", |_| site.seen("/held.css"));
+        go_on(app, 60);
+        site.release();
+        wait(app, "the load event", |app| app.document.title == "1 one-load two-load three-load load");
+        assert_eq!(app.styles.len(), 3);
+        assert_eq!(site.requests.lock().unwrap().iter().filter(|path| *path == "/held.css").count(), 1);
+        site.open(app, "/strict");
+        wait(app, "the load event", |app| app.document.title.ends_with(" load") && app.document.title.contains("error"));
+        assert!(app.document.title.contains(" one-load") && app.document.title.contains(" two-error"), "{}", app.document.title);
+        assert_eq!(site.requests.lock().unwrap().iter().filter(|path| *path == "/held.css").count(), 2);
+    });
+}
+
+#[test]
+fn a_link_that_leaves_does_not_take_the_shared_file_from_the_next_one() {
+    let page = boxed("<link id=one rel=stylesheet href=/held.css><link id=two rel=stylesheet href=/held.css>", "")
+        .replace("setInterval(", "setTimeout(function(){document.getElementById('one').remove();log+=' removed'},150);setInterval(");
+    both(|app| {
+        let site = Site::new(&[("/page", &page), ("/held.css", RULE)]);
+        site.open(app, "/page");
+        wait(app, "the first link to leave", |app| app.document.title == "1 removed" && site.seen("/held.css"));
+        assert!(!shows(app, BOX));
+        site.release();
+        wait(app, "the load event", |app| app.document.title == "1 removed two-load load");
+        assert_eq!(app.styles.len(), 1);
+    });
+}
+
+#[test]
+fn a_page_in_waiting_keeps_the_place_that_a_script_or_the_history_asks_for() {
+    let page = boxed("<link id=sheet rel=stylesheet href=/held.css>", "<p style='height:4000px'>long</p>");
+    let moved = page.replace("setInterval(", "setTimeout(function(){scrollTo(0,300);log+=' moved'},100);setInterval(");
+    both(|app| {
+        let site = Site::new(&[("/page", &page), ("/moved", &moved), ("/held.css", "")]);
+        site.open(app, "/moved");
+        wait(app, "the script", |app| app.document.title == "1 moved" && site.seen("/held.css"));
+        go_on(app, 80);
+        site.release();
+        wait(app, "the place of the script", |app| app.scroll == 300 && app.document.title.ends_with(" load") && !app.is_loading());
+        site.open(app, "/page");
+        wait(app, "the second page", |app| app.document.title == "1 sheet-load load" && !app.is_loading() && shows(app, BOX));
+        site.hold();
+        app.set_scroll(40);
+        go_on(app, 80);
+        let before = site.requests.lock().unwrap().len();
+        app.reload();
+        wait(app, "the page again", |app| app.document.title == "1" && site.requests.lock().unwrap().len() >= before + 2);
+        go_on(app, 80);
+        site.release();
+        wait(app, "the place before", |app| app.scroll == 40 && app.document.title.ends_with(" load") && shows(app, BOX));
+    });
+}
+
+#[test]
+fn a_page_of_the_same_site_stays_visible_until_the_next_one_can_be_drawn() {
+    let old = "<!doctype html><title>Old</title><body style='background:#a92f47'>old";
+    let next = boxed("<link id=sheet rel=stylesheet href=/held.css>", "");
+    let mut session = crate::app::session::Session::adopt(Box::new(App::new()), crate::app::session::Limits::default())
+        .map_err(|(_, error)| error).unwrap();
+    let window = session.window_ids().next().unwrap();
+    let tab = session.active(window).unwrap().unwrap();
+    session.with_tab(tab, |app| for same in [true, false] {
+        let files = [("/old", old), ("/next", next.as_str()), ("/held.css", "")];
+        let (site, other) = (Site::new(&files), Site::new(&files));
+        site.open(app, "/old");
+        wait(app, "the old page", |app| app.document.title == "Old" && shows(app, 0xa92f47));
+        let target = if same { &site } else { &other };
+        target.open(app, "/next");
+        wait(app, "the next document", |app| app.document.title == "1" && target.seen("/held.css"));
+        go_on(app, 80);
+        assert_eq!((shows(app, 0xa92f47), shows(app, BOX)), (same, false));
+        target.release();
+        wait(app, "the next picture", |app| shows(app, BOX));
+        assert!(!shows(app, 0xa92f47));
+    }).unwrap();
+}

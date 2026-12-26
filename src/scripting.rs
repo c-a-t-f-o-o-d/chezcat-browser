@@ -2162,7 +2162,7 @@ impl Page {
         }
         let mut turns = Vec::new();
         if let Some(scripts) = doc.parser_async_scripts.take() {
-            for node in scripts.sheets { self.expect_sheet(doc, forms, node, &scripts.network); }
+            for (node, holds_drawing) in scripts.sheets { self.expect_sheet(doc, forms, node, holds_drawing, &scripts.network); }
             for entry in scripts.entries {
                 if let Some(turn) = entry.turn {
                     turns.push((entry.node, turn));

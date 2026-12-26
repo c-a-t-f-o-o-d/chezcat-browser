@@ -714,6 +714,8 @@ pub(crate) struct ViewportRequest {
     password_location: Location,
     password_base: Location,
     password_verification: bool,
+    /// The window has ended the load, so nothing that waits arrives any more.
+    stopped: bool,
     resolved_scroll: std::cell::Cell<Option<i32>>,
     resolved_scroll_x: std::cell::Cell<Option<i32>>,
     document_scroll: std::cell::Cell<i32>,
@@ -751,7 +753,7 @@ mod bytes {
     use super::*;
     use crate::wire::wire;
     wire!(struct ViewportRequest {
-        cascade_request, password_location, password_base, password_verification, resolved_scroll, resolved_scroll_x, document_scroll,
+        cascade_request, password_location, password_base, password_verification, stopped, resolved_scroll, resolved_scroll_x, document_scroll,
         find, scroll_fragment, fragment, media_node, previous_svg, background_bindings, alternate, environment, script_notice,
         script_report_requested, inspection, epoch, revision, inspected_node, raster, films, svg_files, styles, style_bases, base,
         natural_sizes, fonts, zoom, link_preferences,
@@ -821,6 +823,8 @@ pub(crate) struct NativePageFrame {
     #[cfg(test)]
     pub(crate) viewport: Arc<layout::ViewportLayout>,
     pub(crate) canvas: Canvas,
+    /// The page waits for a style sheet of its head, so the frame is empty.
+    pub(crate) held: bool,
     pub(crate) paint_refused: bool,
     pub(crate) scroll: i32,
     pub(crate) scroll_x: i32,
@@ -855,6 +859,9 @@ impl App {
 
     pub(super) fn raster_current_document(&self) -> DocumentPaint {
         if self.native_page_active() {
+            if let Some(canvas) = self.kept_pixels() {
+                return DocumentPaint { canvas: canvas.copy_surface(super::session::window_ui::STRIP_HEIGHT as usize), refused: false };
+            }
             if let Some(frame) = self.native_paint_frame() {
                 let mut canvas = frame.canvas.copy_surface(super::session::window_ui::STRIP_HEIGHT as usize);
                 if let Some((top, bottom, delta)) = self.native_scroll_preview(frame) {
@@ -923,6 +930,11 @@ impl App {
                 refused: false,
             };
         }
+        if self.view == View::Page && self.scripting.as_ref().is_some_and(|page| page.holds_drawing(&self.document)) {
+            let mut canvas = Canvas::new(self.width as usize, self.height as usize);
+            canvas.fill_rect(0, 0, self.width, self.height, appearance::background_color(self.profile.data().settings.dark_pages, 0xffffff));
+            return DocumentPaint { canvas, refused: false };
+        }
         RasterInputs::from_app(self)
             .paint(
                 &self.document,
@@ -973,6 +985,7 @@ impl App {
             password_location: self.location.clone(),
             password_base: self.base_location.clone(),
             password_verification: false,
+            stopped: self.native_page_stopped(),
             resolved_scroll: std::cell::Cell::new(None),
             resolved_scroll_x: std::cell::Cell::new(None),
             document_scroll: std::cell::Cell::new(self.page_scroll),
@@ -1078,6 +1091,14 @@ impl ViewportRequest {
             document.media_environment = Some(self.environment);
             Ok::<_, String>(document)
         }).transpose()?;
+        // An empty document stands for a page that cannot be shown yet. Its
+        // scripts go on with the real one.
+        let held = alternate.is_none() && !self.stopped && page.scripting.as_ref().is_some_and(|realm| realm.holds_drawing(&page.document));
+        let alternate = alternate.or_else(|| held.then(|| {
+            let mut document = html::parse("");
+            document.media_environment = Some(self.environment);
+            document
+        }));
         check()?;
         let document = alternate.as_ref().unwrap_or(&page.document);
         let no_styles = HashMap::new();
@@ -1188,7 +1209,10 @@ impl ViewportRequest {
                 // Author geometry continues to refer to the live page while
                 // Source or Resources uses a separate native viewport.
                 realm.update_geometry(raster.width - 12, height, self.zoom, sizes);
-                if let Some(target) = realm.take_viewport_scroll_request() { self.document_scroll.set(target); }
+                // The first full frame follows a request of a page in waiting.
+                if !held {
+                    if let Some(target) = realm.take_viewport_scroll_request() { self.document_scroll.set(target); }
+                }
             }
         }
         let (mut viewport, cache) = layout.into_parts();
@@ -1218,7 +1242,7 @@ impl ViewportRequest {
         } else { 0 };
         self.resolved_scroll_x.set(Some(scroll_x));
         viewport.set_root_scroll_x(scroll_x, raster.width - 12);
-        if let Some(realm) = page.scripting.as_mut() {
+        if let Some(realm) = page.scripting.as_mut().filter(|_| !held) {
             realm.set_geometry_scroll(if alternate.is_none() { scroll } else { self.document_scroll.get() });
             if alternate.is_none() { realm.set_geometry_scroll_x(scroll_x); }
         }
@@ -1322,7 +1346,7 @@ impl ViewportRequest {
                 &self.password_location, &self.password_base).ok().map(std::sync::Arc::new)
         } else { None };
         Ok(NativePageFrame {
-            alternate_document_scroll: alternate.as_ref().map(|_| self.document_scroll.get()),
+            alternate_document_scroll: alternate.as_ref().filter(|_| !held).map(|_| self.document_scroll.get()),
             fragment_scroll,
             picker,
             find_matches,
@@ -1351,8 +1375,9 @@ impl ViewportRequest {
             shown: viewport.shown(window),
             #[cfg(test)]
             viewport: viewport.clone(),
-            scroll,
-            scroll_x,
+            // The window keeps its place until there is something to scroll.
+            scroll: if held { raster.scroll } else { scroll },
+            scroll_x: if held { raster.scroll_x } else { scroll_x },
             dom_generation: scripting.and_then(|realm| realm.dom_commit_generation()),
             title: page.document.title.clone(),
             ready,
@@ -1360,6 +1385,7 @@ impl ViewportRequest {
             start_failure: page.start_failure.clone(),
             last_console: last_console.map(str::to_owned),
             canvas: paint.canvas,
+            held,
             paint_refused: paint.refused,
             inspected,
         })

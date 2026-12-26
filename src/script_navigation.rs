@@ -64,6 +64,8 @@ impl Page {
             || !self.state.stylesheets.removed.is_empty()
             || self.state.images.has_changes()
             || self.state.focus_moved()
+            // The parser can go on with what follows a script or a sheet.
+            || self.state.dynamic.ordered_retry.is_some()
     }
 
     pub fn host_error(&mut self, label: &str, error: &str) {

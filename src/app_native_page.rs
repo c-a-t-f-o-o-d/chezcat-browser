@@ -45,6 +45,11 @@ pub(super) struct NativePage {
     document: Option<crate::loader::WaitingDocument>,
     revision: u64,
     frame: Option<(Ticket, NativePageFrame)>,
+    /// What the page before this one showed, for the time until this one
+    /// shows something. Only a page of the same origin gets it.
+    kept: Option<crate::paint::Canvas>,
+    /// The origin of the page in `frame`.
+    shown_origin: Option<crate::url::Origin>,
     pub(super) find_reveal: bool,
     display_area: Option<(super::View, i32, i32)>,
     pub(super) media: super::media_ui::NativeMedia,
@@ -397,6 +402,7 @@ impl App {
         self.native_input = Default::default();
         self.document = crate::html::parse("");
         self.forms = Default::default();
+        self.native_page.kept = None;
         self.scripting = None;
         self.alternate = None;
         self.source = None;
@@ -466,7 +472,7 @@ impl App {
         if let Some(page_key) = self.native_page_key() {
             if page_key.document != self.script_epoch { return Err("The admitted document has changed.".into()); }
             self.native_page.views.as_ref().ok_or("Missing page viewport mailbox.")?.ask(view)?;
-            self.native_page.frame = None;
+            self.keep_shown_pixels();
             // StartAdmitted presents the incoming document itself.
             self.native_page.present = false;
             self.native_page.paint_in_flight = None;
@@ -494,7 +500,7 @@ impl App {
         self.native_page.worker = Some(worker);
         self.native_page.history_return = Some(returned);
         self.native_page.views = Some(views);
-        self.native_page.frame = None;
+        self.keep_shown_pixels();
         self.native_page.revision = revision;
         self.native_page.stopped = false;
         self.native_page.load_cancelled = false;
@@ -511,6 +517,27 @@ impl App {
             }
             Err(_) => unreachable!("the rejected command is returned intact"),
         }
+    }
+
+    /// The new document has the window now. Its address must not stand over the
+    /// picture of another site.
+    fn keep_shown_pixels(&mut self) {
+        let same = self.native_page.shown_origin.is_some()
+            && self.native_page.shown_origin == self.location.url.as_ref().map(|url| url.origin());
+        let shown = self.native_page.frame.take().filter(|(_, frame)| !frame.held && !frame.paint_refused && frame.alternate_document_scroll.is_none())
+            .map(|(_, frame)| frame.canvas);
+        self.native_page.kept = shown.or(self.native_page.kept.take()).filter(|_| same);
+    }
+
+    /// What a stopped page has can be seen now, without what it waited for.
+    pub(super) fn show_stopped_page(&mut self) {
+        if self.native_page.frame.as_ref().is_none_or(|(_, frame)| frame.held) { self.request_visual_update(); }
+    }
+
+    /// The pixels of the page before, while this one has nothing to show.
+    pub(super) fn kept_pixels(&self) -> Option<&crate::paint::Canvas> {
+        if self.view != super::View::Page || self.native_page.frame.as_ref().is_some_and(|(_, frame)| !frame.held) { return None; }
+        self.native_page.kept.as_ref().filter(|canvas| canvas.width == self.width as usize && canvas.height == self.height as usize)
     }
 
     pub(super) fn finish_native_page(&mut self) {
@@ -602,6 +629,8 @@ impl App {
                 let projected_revision = view.value.page.revision;
                 let continued = self.native_page.frame.as_ref().is_some_and(|(ticket, _)| ticket.page_key.document == view.ticket.page_key.document);
                 self.native_page.motion.follow(view.value.page.motion_due, view.ticket.page_key, continued);
+                if !view.value.page.held { self.native_page.kept = None; }
+                self.native_page.shown_origin = self.location.url.as_ref().map(|url| url.origin());
                 self.native_page.frame = Some((view.ticket, view.value.page));
                 if !continued { self.show_start_failure(); }
                 self.adopt_native_find();
