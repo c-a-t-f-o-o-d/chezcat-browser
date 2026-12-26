@@ -7,6 +7,8 @@ pub struct Editor {
     pub cursor: usize,
     pub anchor: usize,
     pub offset: usize,
+    /// How far a text area is scrolled to the side.
+    pub side: i32,
 }
 
 impl Editor {
@@ -22,6 +24,7 @@ impl Editor {
         self.cursor = self.chars.len();
         self.anchor = self.cursor;
         self.offset = 0;
+        self.side = 0;
     }
     pub fn range(&self) -> std::ops::Range<usize> {
         self.cursor.min(self.anchor)..self.cursor.max(self.anchor)

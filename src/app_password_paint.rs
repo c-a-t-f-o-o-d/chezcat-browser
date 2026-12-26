@@ -320,7 +320,7 @@ impl App {
                 }
                 Command::Secret => {
                     let masked = Editor { chars: vec!['*'; passwords.secret.chars.len()],
-                        cursor: passwords.secret.cursor, anchor: passwords.secret.anchor, offset: passwords.secret.offset };
+                        cursor: passwords.secret.cursor, anchor: passwords.secret.anchor, offset: passwords.secret.offset, side: 0 };
                     field_themed(canvas, &masked, control.rect.tuple(), focused, palette);
                 }
                 _ => password_button(canvas, &control, focused, hovered, pressed, palette),

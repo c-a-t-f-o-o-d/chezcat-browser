@@ -83,7 +83,7 @@ impl Bridge<'_>{
    let available=self.state.retained_limit.saturating_sub(self.state.retained);if bytes>available{return Err("Native option selection retained allowance exhausted.".into());}self.state.copies(bytes)?;
    let caption=script_clone_node::copy_text(label)?;let mut chars=Vec::new();chars.try_reserve_exact(count).map_err(|_|"Cannot reserve native option selection editor.")?;
    let retained=chars.capacity().checked_mul(size_of::<char>()).and_then(|n|n.checked_add(caption.capacity())).filter(|n|*n<=available).ok_or("Native option selection retained allowance exhausted.")?;
-   chars.extend(text.chars());Some((caption,crate::editor::Editor{chars,cursor:count,anchor:count,offset:0},retained))
+   chars.extend(text.chars());Some((caption,crate::editor::Editor{chars,cursor:count,anchor:count,offset:0,side:0},retained))
   }else{None};
   script_text_content::deadline(self.state)?;
   let control=self.forms.controls.get_mut(&owner).unwrap();let state=control.select.as_mut().unwrap();state.options[index].dirty_selected=true;state.selected=selected;

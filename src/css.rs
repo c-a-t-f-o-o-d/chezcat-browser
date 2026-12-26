@@ -1562,6 +1562,10 @@ fn compute_cascade(
                 style.width = width;
             }
         }
+        // https://html.spec.whatwg.org/multipage/rendering.html#the-textarea-element-2
+        if tag == "textarea" && doc.attr(index, "wrap").is_some_and(|wrap| wrap.eq_ignore_ascii_case("off")) {
+            style.white_space = WhiteSpace::Pre;
+        }
         if tag == "table" {
             if let Some(spacing) = doc.attr(index, "cellspacing").and_then(html_pixels) {
                 style.border_spacing = [Length::Px(spacing); 2];
@@ -2431,6 +2435,10 @@ fn user_agent(style: &mut Style, tag: &str, link: bool) {
     }
     if tag == "pre" {
         style.white_space = WhiteSpace::Pre;
+    }
+    if tag == "textarea" {
+        style.white_space = WhiteSpace::PreWrap;
+        style.overflow_wrap = OverflowWrap::BreakWord;
     }
     if matches!(tag, "pre" | "code" | "kbd" | "samp" | "tt") {
         style.font_families = vec!["monospace".into()];

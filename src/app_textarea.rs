@@ -1,6 +1,7 @@
 //! Bounded native textarea editing and painting. The shared form value remains
 //! authoritative; visual soft wraps never add characters to submitted values.
 use super::*;
+use crate::text_breaks::SOFT_HYPHEN;
 use crate::text_line::TextLine;
 use std::ops::Range;
 
@@ -12,6 +13,9 @@ pub(super) fn single_line_hint(text:&str)->std::borrow::Cow<'_,str>{
     if text.contains(['\r','\n']){std::borrow::Cow::Owned(text.chars().filter(|&ch|ch!='\r'&&ch!='\n').collect())}else{std::borrow::Cow::Borrowed(text)}
 }
 
+/// More characters than this take no more room without a font.
+const MAX_ROOM: usize = 100_000;
+
 fn line_height(rect: &layout::ControlBox) -> i32 {
     rect.text_font
         .as_ref()
@@ -19,78 +23,51 @@ fn line_height(rect: &layout::ControlBox) -> i32 {
         .max(1)
 }
 
-fn lines(rect: &layout::ControlBox, value: &Editor) -> Vec<Range<usize>> {
-    let available = (rect.width - 12).max(1);
-    let mut rows = Vec::new();
-    let (mut start, mut width) = (0, 0);
-    let mut pen = crate::text::Pen::default();
-    let mut joined = joined_advances(rect, value, 0);
-    for (index, &ch) in value.chars.iter().enumerate() {
-        if ch == '\n' {
-            rows.push(start..index);
-            start = index + 1;
-            width = 0;
-            pen = crate::text::Pen::default();
-            joined = joined_advances(rect, value, start);
-            continue;
-        }
-        if let Some((first, advances)) = &joined {
-            if index > start && advances[index + 1 - first] - advances[start - first] > available {
-                let end = crate::text_graphemes::floor(&value.chars, index);
-                if end > start {
-                    rows.push(start..end);
-                    start = end;
-                }
-            }
-            continue;
-        }
-        let next = rect.text_font.as_ref().map_or_else(
-            || width + GLYPH_ADVANCE * rect.scale,
-            |font| font.advance_pen(&mut pen, ch),
+/// The room for the text of a row.
+fn room(rect: &layout::ControlBox) -> i32 { (rect.width - 12).max(1) }
+
+/// Rows end where the lines of a page can end, and at the end of a paragraph.
+fn rows(rect: &layout::ControlBox, characters: &[char]) -> Vec<Range<usize>> {
+    let hyphen = rect.text_font.as_ref().filter(|_| characters.contains(&SOFT_HYPHEN)).map_or(0, |font| font.hyphen().width());
+    let (mut rows, mut start) = (Vec::new(), 0);
+    for paragraph in characters.split(|&character| character == '\n') {
+        let advances = rect.text_font.as_ref().map_or_else(
+            || (0..=paragraph.len()).map(|at| (at.min(MAX_ROOM) as i32).saturating_mul(GLYPH_ADVANCE * rect.scale)).collect(),
+            |font| font.line(&paragraph.iter().collect::<String>(), rect.rtl).advances(),
         );
-        // A row ends before a whole character of the reader.
-        let end = if next > available { crate::text_graphemes::floor(&value.chars, index) } else { start };
-        if end > start {
-            rows.push(start..end);
-            start = end;
-            pen = crate::text::Pen::default();
-            width = 0;
-            for &ch in &value.chars[start..=index] {
-                width = rect.text_font.as_ref().map_or_else(|| width + GLYPH_ADVANCE * rect.scale, |font| font.advance_pen(&mut pen, ch));
-            }
-        } else {
-            width = next;
-        }
+        rows.extend(rect.rows.rows(paragraph, &advances, room(rect), hyphen).into_iter().map(|row| start + row.start..start + row.end));
+        start += paragraph.len() + 1;
     }
-    rows.push(start..value.chars.len());
     rows
 }
 
-fn paragraph(value: &Editor, index: usize) -> Range<usize> {
-    let start = value.chars[..index].iter().rposition(|&ch| ch == '\n').map_or(0, |at| at + 1);
-    let end = value.chars[index..].iter().position(|&ch| ch == '\n').map_or(value.chars.len(), |at| index + at);
+fn lines(rect: &layout::ControlBox, value: &Editor) -> Vec<Range<usize>> { rows(rect, &value.chars) }
+
+fn paragraph(characters: &[char], index: usize) -> Range<usize> {
+    let start = characters[..index].iter().rposition(|&ch| ch == '\n').map_or(0, |at| at + 1);
+    let end = characters[index..].iter().position(|&ch| ch == '\n').map_or(characters.len(), |at| index + at);
     start..end
 }
 
-/// The room that letters take which join each other or change their order.
-/// Other text is measured letter by letter.
-fn joined_advances(rect: &layout::ControlBox, value: &Editor, start: usize) -> Option<(usize, Vec<i32>)> {
-    let font = rect.text_font.as_ref()?;
-    let characters = &value.chars[paragraph(value, start)];
-    crate::bidi::needed(characters).then(|| (start, font.line(&characters.iter().collect::<String>(), rect.rtl).advances()))
+/// The last place in a row. The one behind a space at its end is already the
+/// first place in the next row.
+fn last_place(characters: &[char], row: &Range<usize>) -> usize {
+    let goes_on = characters.get(row.end).is_some_and(|&next| next != '\n');
+    if goes_on && row.len() > 1 && characters[row.end - 1] == ' ' { row.end - 1 } else { row.end }
 }
 
 /// A row of a paragraph, whose letters all count for the order of the row.
-fn row_line(rect: &layout::ControlBox, value: &Editor, row: &Range<usize>) -> Option<TextLine> {
+fn row_line(rect: &layout::ControlBox, all: &[char], row: &Range<usize>) -> Option<TextLine> {
     let font = rect.text_font.as_ref()?;
-    let paragraph = paragraph(value, row.start);
-    let characters = &value.chars[paragraph.clone()];
+    let paragraph = paragraph(all, row.start);
+    let characters = &all[paragraph.clone()];
     let needed = crate::bidi::needed(characters);
     let rtl = rect.rtl.unwrap_or_else(|| needed && crate::bidi::begins_right_to_left(characters));
-    if !needed && !rtl { return Some(font.line(&row_text(value, row), Some(false))); }
+    let shown = |line: TextLine| if rect.rows.hyphenates(&all[row.clone()], all.get(row.end)) { line.hyphenated(font) } else { line };
+    if !needed && !rtl { return Some(shown(font.line(&row_text(all, row), Some(false)))); }
     let levels = crate::bidi::levels(characters, Some(rtl));
-    let row = row.start - paragraph.start..row.end - paragraph.start;
-    Some(font.leveled_line(&characters[row.clone()], &levels[row], rtl))
+    let own = row.start - paragraph.start..row.end - paragraph.start;
+    Some(shown(font.leveled_line(&characters[own.clone()], &levels[own], rtl)))
 }
 
 /// Where a row begins inside of the text area.
@@ -108,24 +85,26 @@ fn row_for(rows: &[Range<usize>], position: usize) -> usize {
         .unwrap_or(rows.len() - 1)
 }
 
-fn row_text(value: &Editor, row: &Range<usize>) -> String {
-    value.chars[row.clone()].iter().collect()
+fn row_text(characters: &[char], row: &Range<usize>) -> String {
+    characters[row.clone()].iter().collect()
 }
 
 fn x_at(rect: &layout::ControlBox, value: &Editor, row: &Range<usize>, index: usize) -> i32 {
     let offset = index.saturating_sub(row.start).min(row.len());
-    row_line(rect, value, row)
-        .map_or(offset as i32 * GLYPH_ADVANCE * rect.scale, |line| row_left(rect, &line) + line.x(offset))
+    let x = row_line(rect, &value.chars, row)
+        .map_or(offset as i32 * GLYPH_ADVANCE * rect.scale, |line| row_left(rect, &line) + line.x(offset));
+    // Spaces at the end of a row take no room, and the caret waits there.
+    if rect.rows.hangs() && offset > 0 && value.chars[row.start + offset - 1..row.end].iter().all(|&character| character == ' ') { x.clamp(0, room(rect)) } else { x }
 }
 
 fn hit(rect: &layout::ControlBox, value: &Editor, row: &Range<usize>, x: i32) -> usize {
     row.start
-        + row_line(rect, value, row)
+        + row_line(rect, &value.chars, row)
             .map_or_else(
                 || (x.max(0) / (GLYPH_ADVANCE * rect.scale).max(1)) as usize,
                 |line| line.hit(x - row_left(rect, &line)),
             )
-            .min(row.len())
+            .min(last_place(&value.chars, row) - row.start)
 }
 
 pub(super) fn sync(rect: &layout::ControlBox, value: &mut Editor) {
@@ -138,6 +117,10 @@ pub(super) fn sync(rect: &layout::ControlBox, value: &mut Editor) {
     } else if current >= value.offset + visible {
         value.offset = current + 1 - visible;
     }
+    // Only a row that is wider than the box moves to the side.
+    let x = x_at(rect, value, &rows[current], value.cursor);
+    let side = if rect.rows.fits() { 0 } else { value.side };
+    value.side = side.clamp(x.saturating_sub(room(rect)), x);
 }
 
 fn row_at(rect: &layout::ControlBox, value: &Editor, document_y: i32) -> Range<usize> {
@@ -153,14 +136,14 @@ pub(super) fn character_at(
     x: i32,
     document_y: i32,
 ) -> usize {
-    hit(rect, value, &row_at(rect, value, document_y), x - rect.x - 6)
+    hit(rect, value, &row_at(rect, value, document_y), x - rect.x - 6 + value.side)
 }
 
 /// The character that is drawn at a place.
 pub(super) fn character_under(rect: &layout::ControlBox, value: &Editor, x: i32, document_y: i32) -> usize {
     let row = row_at(rect, value, document_y);
-    let x = x - rect.x - 6;
-    let Some(line) = row_line(rect, value, &row) else { return hit(rect, value, &row, x); };
+    let x = x - rect.x - 6 + value.side;
+    let Some(line) = row_line(rect, &value.chars, &row) else { return hit(rect, value, &row, x); };
     row.start + line.under(x - row_left(rect, &line)).min(row.len())
 }
 
@@ -181,7 +164,7 @@ impl App {
         let index = row_for(&rows, value.cursor);
         let position = match key {
             0x24 => rows[index].start,
-            0x23 => rows[index].end,
+            0x23 => last_place(&value.chars, &rows[index]),
             _ => {
                 let next = if key == 0x26 {
                     index.saturating_sub(1)
@@ -226,10 +209,13 @@ pub(super) fn draw(
     let caret_row = row_for(&rows, value.cursor);
     let available_rows = ((rect.height - 4) / height).max(1) as usize + 1;
     if value.chars.is_empty() && !focused {
-        for (index,hint) in hint_lines(placeholder).take(available_rows).enumerate(){
-            let top=y+4+index as i32*height;
-            if let Some(font)=&rect.text_font{let line=font.line(&font.fit(hint,(rect.width-12).max(0)),rect.rtl);line.draw(canvas,rect.x+6+row_left(rect,&line),top,0x75818b);}
-            else{let cells=((rect.width-12)/(GLYPH_ADVANCE*rect.scale).max(1)).max(0)as usize;canvas.text(rect.x+6,top,&fit_text(hint,cells),rect.scale,0x75818b);}
+        let hint: Vec<char> = hint_lines(placeholder).collect::<Vec<_>>().join("\n").chars().collect();
+        for (index, row) in self::rows(rect, &hint).iter().take(available_rows).enumerate() {
+            let top = y + 4 + index as i32 * height;
+            match row_line(rect, &hint, row) {
+                Some(line) => line.draw(canvas, rect.x + 6 + row_left(rect, &line), top, 0x75818b),
+                None => canvas.text(rect.x + 6, top, &row_text(&hint, row), rect.scale, 0x75818b),
+            }
         }
     }
     for (index, row) in rows
@@ -239,8 +225,8 @@ pub(super) fn draw(
         .take(available_rows)
     {
         let top = y + 4 + (index - value.offset) as i32 * height;
-        let line = row_line(rect, value, row);
-        let left = rect.x + 6 + line.as_ref().map_or(0, |line| row_left(rect, line));
+        let line = row_line(rect, &value.chars, row);
+        let left = rect.x + 6 - value.side + line.as_ref().map_or(0, |line| row_left(rect, line));
         let first = selected.start.max(row.start).min(row.end);
         let last = selected.end.max(row.start).min(row.end);
         if focused && first < last {
@@ -258,11 +244,11 @@ pub(super) fn draw(
                 line.draw_range(canvas, left, top, 0x203847, first - row.start..last - row.start);
             }
         } else {
-            canvas.text(left, top, &row_text(value, row), rect.scale, color);
+            canvas.text(left, top, &row_text(&value.chars, row), rect.scale, color);
         }
         if focused && caret_row == index {
             canvas.fill_rect(
-                rect.x + 6 + x_at(rect, value, row, value.cursor),
+                rect.x + 6 - value.side + x_at(rect, value, row, value.cursor),
                 top,
                 1,
                 height,
@@ -336,5 +322,117 @@ mod tests {
             character_at(&rect, value, rect.x + 6, rect.y + 4 + line_height(&rect)),
             rows[1].start
         );
+    }
+
+    /// A text area whose rows hold this many letters of the built-in font.
+    fn area(style: &str, attributes: &str, text: &str, letters: i32) -> (layout::ControlBox, Editor) {
+        let mut app = App::new();
+        app.document = html::parse(&format!("<style>textarea{{{style}}}</style><div style='white-space:nowrap'><textarea {attributes}></textarea></div>"));
+        app.forms = Forms::new(&app.document);
+        app.reflow();
+        let mut rect = app.page.controls[0].clone();
+        rect.text_font = None;
+        rect.width = 12 + letters * GLYPH_ADVANCE * rect.scale;
+        let mut value = Editor::default();
+        value.chars = text.chars().collect();
+        (rect, value)
+    }
+
+    fn rows_of(style: &str, attributes: &str, text: &str, letters: i32) -> Vec<String> {
+        let (rect, value) = area(style, attributes, text, letters);
+        lines(&rect, &value).iter().map(|row| row_text(&value.chars, row)).collect()
+    }
+
+    #[test]
+    fn rows_end_between_words() {
+        assert_eq!(rows_of("", "", "one two three", 7), ["one two ", "three"]);
+        assert_eq!(rows_of("", "", "one two three", 8), ["one two ", "three"]);
+        assert_eq!(rows_of("", "", "one   two", 3), ["one   ", "two"]);
+        assert_eq!(rows_of("", "", "a\n\nb c\n", 9), ["a", "", "b c", ""]);
+        // A word that fits into a row of its own stays whole.
+        assert_eq!(rows_of("", "", "ab cdefgh ij", 6), ["ab ", "cdefgh ", "ij"]);
+        assert_eq!(rows_of("", "", "ab cdefgh", 4), ["ab ", "cdef", "gh"]);
+        assert_eq!(rows_of("", "", "well-known 日月火", 6), ["well-", "known ", "日月火"]);
+        assert_eq!(rows_of("", "", "", 6), [""]);
+        assert_eq!(rows_of("", "", "e\u{301}e\u{301}", 1), ["e\u{301}", "e\u{301}"]);
+    }
+
+    #[test]
+    fn rows_follow_the_style_of_the_page() {
+        assert_eq!(rows_of("word-break:break-all", "", "ab cdefgh", 4), ["ab c", "defg", "h"]);
+        assert_eq!(rows_of("word-break:keep-all", "", "日月 火水", 3), ["日月 ", "火水"]);
+        assert_eq!(rows_of("line-break:anywhere", "", "ab, cd", 2), ["ab", ", ", "cd"]);
+        assert_eq!(rows_of("overflow-wrap:normal", "", "ab cdefgh ij", 4), ["ab ", "cdefgh ", "ij"]);
+        assert_eq!(rows_of("white-space:break-spaces", "", "ab   c", 3), ["ab ", "  c"]);
+        assert_eq!(rows_of("white-space:normal", "", "ab  cd\nef", 4), ["ab  ", "cd", "ef"]);
+        for (style, attributes) in [("", "wrap=off"), ("", "wrap=OFF"), ("white-space:nowrap", ""), ("white-space:pre", "wrap=hard")] {
+            assert_eq!(rows_of(style, attributes, "one two\nthree", 3), ["one two", "three"], "{style} {attributes}");
+        }
+        assert_eq!(rows_of("white-space:pre-wrap", "wrap=off", "one two", 3), ["one ", "two"]);
+        for attributes in ["wrap=soft", "wrap=hard", "wrap"] { assert_eq!(rows_of("", attributes, "one two", 3), ["one ", "two"]); }
+    }
+
+    #[test]
+    fn soft_hyphens_divide_the_words_of_a_text_area() {
+        let (rect, value) = area("", "", "inter\u{ad}national", 9);
+        let rows = lines(&rect, &value);
+        assert_eq!(rows, [0..6, 6..14]);
+        assert!(rect.rows.hyphenates(&value.chars[rows[0].clone()], value.chars.get(rows[0].end)));
+        assert_eq!(rows_of("hyphens:none", "", "in\u{ad}ter\u{ad}n", 8), ["in\u{ad}ter\u{ad}n"]);
+        let (rect, value) = area("hyphens:none", "", "in\u{ad}ter", 4);
+        assert!(lines(&rect, &value).iter().all(|row| !rect.rows.hyphenates(&value.chars[row.clone()], value.chars.get(row.end))));
+    }
+
+    #[test]
+    fn a_divided_word_keeps_its_direction_and_shows_its_hyphen_behind_it() {
+        let hebrew: Vec<char> = "\u{5d0} in\u{ad}ter".chars().collect();
+        let levels = crate::bidi::levels(&hebrew, Some(true));
+        assert_eq!(crate::text_line::parts(&hebrew, &levels, true), [(0..2, 1), (2..8, 2)]);
+        // The row that ends with the soft hyphen.
+        assert_eq!(crate::text_line::parts(&hebrew[..5], &levels[..5], true), [(0..2, 1), (2..5, 2)]);
+        assert_eq!(crate::text_line::parts(&hebrew[..2], &levels[..2], true), [(0..2, 1)]);
+    }
+
+    #[test]
+    fn the_caret_stays_inside_and_in_its_row() {
+        let (rect, mut value) = area("", "", "one   two", 3);
+        let letter = GLYPH_ADVANCE * rect.scale;
+        let rows = lines(&rect, &value);
+        // Spaces hang at the end of the row, and the caret waits at its side.
+        assert_eq!([2, 3, 4, 5].map(|at| x_at(&rect, &value, &rows[0], at)), [2 * letter, 3 * letter, 3 * letter, 3 * letter]);
+        // Behind them the next row begins.
+        assert_eq!((last_place(&value.chars, &rows[0]), row_for(&rows, 6), hit(&rect, &value, &rows[0], 900)), (5, 1, 5));
+        assert_eq!((last_place(&value.chars, &rows[1]), hit(&rect, &value, &rows[1], 900)), (9, 9));
+        value.cursor = 5;
+        sync(&rect, &mut value);
+        assert_eq!(value.side, 0);
+    }
+
+    #[test]
+    fn text_without_wrapping_is_scrolled_to_the_caret() {
+        let (mut rect, mut value) = area("", "wrap=off", "abcdefghij\nkl", 4);
+        rect.height = 80;
+        let letter = GLYPH_ADVANCE * rect.scale;
+        let mut at = |cursor: usize| { value.cursor = cursor; sync(&rect, &mut value); value.side / letter };
+        assert_eq!([at(3), at(4), at(7), at(5), at(3), at(2), at(10), at(12), at(0)], [0, 0, 3, 3, 3, 2, 6, 1, 0]);
+        value.cursor = 10;
+        sync(&rect, &mut value);
+        // The pointer finds the letters where they are drawn.
+        let (left, top) = (rect.x + 6, rect.y + 4);
+        assert_eq!(character_at(&rect, &value, left + letter, top), 7);
+        assert_eq!(character_at(&rect, &value, left, top), 6);
+        value.set("");
+        assert_eq!((value.side, value.offset), (0, 0));
+    }
+
+    #[test]
+    fn long_texts_are_divided_quickly() {
+        for text in ["word and word ".repeat(2_300), "日".repeat(32_000), "a".repeat(32_000), " ".repeat(32_000), "\u{ad}a".repeat(16_000)] {
+            let (rect, value) = area("", "", &text, 40);
+            let start = std::time::Instant::now();
+            let rows = lines(&rect, &value);
+            assert_eq!(rows.iter().map(|row| row.len()).sum::<usize>(), value.chars.len());
+            assert!(start.elapsed().as_secs() < 5);
+        }
     }
 }

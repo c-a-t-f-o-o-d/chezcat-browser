@@ -59,6 +59,7 @@ mod words;
 mod inline;
 #[path = "layout_breaks.rs"]
 mod line_breaks;
+pub(crate) use line_breaks::RowRules;
 #[path = "layout_bidi.rs"]
 mod bidi_order;
 use bidi_order::{Levels, Order, Places};
@@ -581,6 +582,8 @@ pub struct ControlBox {
     /// Whether the text begins on the right side. Without a value, the first
     /// letter of each paragraph decides.
     pub(crate) rtl: Option<bool>,
+    /// Where the rows of a text area end.
+    pub(crate) rows: RowRules,
     pub color: u32,
     pub background: Option<u32>,
     /// One CSS image layer on native button/submit/reset controls. It paints

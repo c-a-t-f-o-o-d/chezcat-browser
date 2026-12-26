@@ -39,7 +39,7 @@ impl Bridge<'_>{
    if bytes>available{return Err("Native OPTION selection retained allowance exhausted.".into());}
    let caption=script_clone_node::copy_text(label)?;let mut chars=Vec::new();chars.try_reserve_exact(count).map_err(|_|"Cannot reserve native OPTION selection editor.")?;
    if chars.capacity().checked_mul(size_of::<char>()).and_then(|n|n.checked_add(caption.capacity())).is_none_or(|n|n>available){return Err("Native OPTION selection retained allowance exhausted.".into());}
-   chars.extend(text.chars());Some((selected,caption,crate::editor::Editor{chars,cursor:count,anchor:count,offset:0}))
+   chars.extend(text.chars());Some((selected,caption,crate::editor::Editor{chars,cursor:count,anchor:count,offset:0,side:0}))
   }else{None};
   script_text_content::deadline(self.state)?;Ok(Some(forms::OptionDefaultPlan{select,option,present,replacement}))
  }
