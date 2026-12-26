@@ -219,7 +219,8 @@ impl Page {
         self.state.executed=self.state.executed.saturating_add(1);
         // The parser waits for the scripts that it runs while it is not done.
         let point = (dynamic_node.is_none() && self.state.ready == "loading").then_some(script.node);
-        let writing = self.state.writing.enter(point);
+        // A script from a file cannot replace the document it belongs to.
+        let writing = self.state.writing.enter(point, point.is_none());
         let previous;
         let result = {
             let mut bridge = Bridge { doc, forms, state: &mut self.state };

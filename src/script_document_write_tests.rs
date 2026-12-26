@@ -117,12 +117,22 @@ fn the_title_follows_the_first_title_element() {
 }
 
 #[test]
-fn a_document_without_a_waiting_parser_is_not_replaced() {
-    let (mut doc, mut forms, mut page) = run("<body><p>a<script>var after=0;document.addEventListener('DOMContentLoaded',function(){try{document.write('gone')}catch(error){after=error.name}});</script>");
-    assert_eq!(body(&doc), "<p>a</>");
-    assert_eq!(page.console_eval(&mut doc, &mut forms, "same(after,'NotSupportedError','refused')").errors, 0, "{}", page.report());
-    assert_eq!(page.console_eval(&mut doc, &mut forms, "document.write('x')").errors, 1);
-    assert_eq!(body(&doc), "<p>a</>");
+fn writing_after_parsing_replaces_the_document() {
+    // Each of these events comes after the parsing. The new page has its own.
+    for (when, before) in [("document.addEventListener('DOMContentLoaded',go)", "interactive content"), ("onload=go", "interactive content complete"),
+        ("document.onreadystatechange=function(){if(document.readyState==='complete')go()}", "interactive content complete"), ("onpageshow=go", "interactive content complete load"), ("setTimeout(go,0)", "interactive content complete load")] {
+        let mut page = Loading::start(&format!("{EVENTS}<body onclick='log.push(1)'><p id=old>a<script>var kept=1;log=[];function go(){{log.push('go');document.write('<title>new</title><p id=p>gone');log.push(document.readyState)}}{when}</script>"));
+        page.page.finish_loading(&mut page.doc, &mut page.forms);
+        page.tasks();
+        let start = page.log().split(" go").next().unwrap().to_owned();
+        assert_eq!(start, before, "{when}");
+        assert_eq!((body(&page.doc).as_str(), page.doc.title.as_str()), ("<p p>gone</>", "new"), "{when}");
+        page.eval(&format!("same(log.slice(log.indexOf('go')).join(),'go,loading','no old listeners');same(kept,1,'window');same(document.getElementById('old'),null,'old');log=[];{RELISTEN}\
+            document.close();same(document.readyState,'interactive','closed');same(log.join(),'interactive','sent at once');document.close();same(document.body.lastChild.id,'p','not twice')"));
+        page.tasks();
+        assert_eq!(page.log(), "interactive content complete load", "{when}: {}", page.page.report());
+        assert!(!page.page.state.dynamic.ordered_retry.is_some_and(|due| due <= Instant::now()));
+    }
 }
 
 #[test]
@@ -139,7 +149,7 @@ fn opening_and_closing_change_nothing_while_the_parser_waits() {
     let (mut doc, mut forms, mut page) = run("<body><p>a<script>same(document.open(),document,'open');document.write('<b>w</b>');same(document.close(),undefined,'close');\
 document.write('x');var failed='';try{document.open('/a','b','c')}catch(error){failed=error.name}same(failed,'NotSupportedError','window');</script>b");
     assert_eq!(body(&doc), "<p>a<b>w</>xb</>");
-    assert_eq!(page.console_eval(&mut doc, &mut forms, "document.close();var late='';try{document.open()}catch(error){late=error.name}same(late,'NotSupportedError','late');same(document.body.childNodes.length,1,'kept')").errors, 0, "{}", page.report());
+    assert_eq!(page.console_eval(&mut doc, &mut forms, "document.close();same(document.body.childNodes.length,1,'kept');document.open();same(document.childNodes.length,0,'emptied');document.close();same(document.body.childNodes.length,0,'new body')").errors, 0, "{}", page.report());
 }
 
 #[test]
@@ -245,12 +255,30 @@ impl Loading {
     fn log(&mut self) -> String {
         let probe = Script { node: 0, source: "document.documentElement.setAttribute('data-log', log.join(' '))".into(), label: "probe".to_owned().into() };
         self.page.run_script(&mut self.doc, &mut self.forms, &probe, Some(0));
-        let root = (0..self.doc.nodes.len()).find(|&node| tag(&self.doc, node) == "html").unwrap();
+        let root = (0..self.doc.nodes.len()).find(|&node| tag(&self.doc, node) == "html" && self.doc.nodes.connected(node)).unwrap();
         self.doc.attr(root, "data-log").unwrap_or_default().to_owned()
+    }
+
+    /// Run all tasks that are due.
+    fn tasks(&mut self) {
+        while self.page.next_timer_deadline().is_some_and(|due| due <= Instant::now() + Duration::from_millis(20)) {
+            // Requests are due too, but the window takes them.
+            if self.page.poll_timer(&mut self.doc, &mut self.forms).is_none() && self.page.next_queued_timer_deadline().is_none_or(|due| due <= Instant::now()) { break; }
+        }
+        self.collect();
+    }
+
+    fn eval(&mut self, source: &str) {
+        let result = self.page.console_eval(&mut self.doc, &mut self.forms, source);
+        assert_eq!(result.errors, 0, "{source}\n{}", self.page.report());
+        self.collect();
     }
 }
 
 const EVENTS: &str = "<script>document.addEventListener('readystatechange',function(){log.push(document.readyState)});document.addEventListener('DOMContentLoaded',function(){log.push('content')});onload=function(){log.push('load')}</script>";
+
+/// The same listeners as in `EVENTS`, for a document that was opened.
+const RELISTEN: &str = "document.addEventListener('readystatechange',function(){log.push(document.readyState)});document.addEventListener('DOMContentLoaded',function(){log.push('content')});onload=function(){log.push('load')};";
 
 #[test]
 fn the_parser_waits_for_a_written_script_from_a_file() {
@@ -307,14 +335,166 @@ fn only_a_script_that_blocks_holds_the_parser() {
 
 #[test]
 fn the_page_goes_on_with_its_tasks_while_the_parser_waits() {
-    let mut page = Loading::start("<body><script>setTimeout(function(){log.push('timer '+document.readyState);var e=document.createElement('u');document.body.appendChild(e);try{document.write('no')}catch(error){log.push(error.name)}},0);\
+    let mut page = Loading::start("<body><script>setTimeout(function(){log.push('timer '+document.readyState);document.body.appendChild(document.createElement('u'))},0);\
         document.write('<script src=x.js><\\/script>');</script><b>b</b>");
-    let due = page.page.next_timer_deadline().unwrap();
-    std::thread::sleep(due.saturating_duration_since(Instant::now()));
-    page.page.poll_timer(&mut page.doc, &mut page.forms).unwrap();
-    assert_eq!(page.log(), "timer loading NotSupportedError");
+    page.tasks();
+    assert_eq!(page.log(), "timer loading");
     page.answer("x.js", Ok("log.push('x')"));
-    assert_eq!((page.log().as_str(), body(&page.doc).as_str()), ("timer loading NotSupportedError x", "<u></><b>b</>"));
+    assert_eq!((page.log().as_str(), body(&page.doc).as_str()), ("timer loading x", "<u></><b>b</>"));
+}
+
+#[test]
+fn a_task_between_two_scripts_replaces_the_document_and_ends_its_parser() {
+    // The parser waits for a script of the source, or for a written one.
+    for waits in ["document.write('<script src=x.js><\\/script>')", "document.write('<script defer src=d.js><\\/script><script async src=x.js><\\/script><script src=y.js><\\/script>')"] {
+        let mut page = Loading::start(&format!("{EVENTS}<title>old</title><body><i>i</i><script>setTimeout(function(){{document.write('<p>new');document.write('<b>b</b>')}},0);{waits}</script><input id=n><script>log.push('next')</script><img src=late.png>"));
+        assert_eq!(body(&page.doc), "<i>i</>");
+        page.tasks();
+        assert_eq!((body(&page.doc).as_str(), page.doc.title.as_str()), ("<p>new<b>b</></>", ""));
+        // Scripts that only the old parser would run stay silent.
+        for file in page.files() { page.answer(&file, Ok(&format!("log.push('{file}')"))); }
+        page.page.finish_loading(&mut page.doc, &mut page.forms);
+        page.eval(&format!("same(log.join(),{},'old scripts');log=[];{RELISTEN}document.write('c');document.close()", if waits.contains("async") { "'x.js'" } else { "''" }));
+        page.tasks();
+        assert_eq!(page.log(), "interactive content complete load", "{}", page.page.report());
+        assert_eq!(body(&page.doc), "<p>new<b>b</>c</>");
+        assert!(page.forms.controls.is_empty());
+        assert_eq!(page.page.state.dynamic.in_flight, 0);
+    }
+}
+
+#[test]
+fn written_scripts_of_an_opened_document_run_in_order() {
+    let mut page = Loading::start("<body>old");
+    page.page.finish_loading(&mut page.doc, &mut page.forms);
+    page.eval("document.open();document.write('<body><i>1</i><script>log.push(\"in\");same(document.open(),document,\"open\");same(document.body.lastChild,document.currentScript,\"kept\");document.write(\"<i>2</i>\");document.close();document.write(\"<i>3</i>\");<\\/script><i>4</i>');\
+        same(document.body.textContent.slice(-3),'234','order');same(document.readyState,'interactive','closed by the inner script');log.push('out')");
+    page.tasks();
+    assert_eq!(page.log(), "in out");
+    assert_eq!(body(&page.doc), "<i>1</><i>2</><i>3</><i>4</>");
+    // Writing now opens a third document. A file holds its parser.
+    page.eval(&format!("log=[];document.write('<i>a</i><script src=x.js><\\/script><i>c</i>');{RELISTEN}document.write('<i>d</i>');same(document.body.lastChild.localName,'script','waits');document.close();same(document.readyState,'loading','not yet');document.write('<i>e</i>')"));
+    page.answer("x.js", Ok("log.push('x');document.open();document.write('<i>b</i>')"));
+    page.tasks();
+    assert_eq!(page.log(), "x interactive content complete load", "{}", page.page.report());
+    assert_eq!(body(&page.doc), "<i>a</><i>b</><i>c</><i>d</><i>e</>");
+}
+
+#[test]
+fn an_open_document_goes_on_with_each_text() {
+    let mut page = Loading::start("<!doctype html><body>old<script>onload=function(){log.push('old load')}</script>");
+    page.page.finish_loading(&mut page.doc, &mut page.forms);
+    page.eval(&format!("same(document.compatMode,'CSS1Compat','old mode');document.write('<scr');{RELISTEN}same(document.documentElement,null,'no element');document.write('ipt src=x.js></scr'+'ipt><p cla')"));
+    page.answer("x.js", Ok("log.push('x')"));
+    assert_eq!(body_or(&page.doc), None);
+    page.eval("document.write('ss=k>t');same(document.body.lastChild.className,'k','one tag');same(document.compatMode,'BackCompat','new mode');same(document.readyState,'loading','open')");
+    page.tasks();
+    assert_eq!(page.log(), "old load x");
+    page.eval("document.write('<!--');document.close()");
+    page.tasks();
+    assert_eq!(page.log(), "old load x interactive content complete load");
+}
+
+/// The body, if there is one.
+fn body_or(doc: &Document) -> Option<String> {
+    (0..doc.nodes.len()).any(|node| tag(doc, node) == "body" && doc.nodes.connected(node)).then(|| body(doc))
+}
+
+#[test]
+fn the_document_has_a_handler_for_its_readiness() {
+    let mut page = Loading::start("<body><script>same(document.onreadystatechange,null,'empty');same('onreadystatechange' in document,true,'in');same('onreadystatechange' in document.body,false,'not of an element');same(window.onreadystatechange,undefined,'not of the window');\
+        document.onreadystatechange=function(event){log.push(document.readyState);same(this,document,'this');same(event.type,'readystatechange','type')}</script>");
+    page.page.finish_loading(&mut page.doc, &mut page.forms);
+    assert_eq!(page.log(), "interactive complete", "{}", page.page.report());
+    page.eval("var f=document.onreadystatechange;same(typeof f,'function','kept');document.onreadystatechange=null;same(document.onreadystatechange,null,'removed')");
+}
+
+#[test]
+fn a_script_from_a_file_does_not_replace_its_document_but_its_event_does() {
+    let mut page = Loading::start("<body><b>b</b><script>var s=document.createElement('script');s.src='a.js';s.onload=function(){document.write('<i>'+(typeof ran)+'</i>')};document.body.appendChild(s)</script>");
+    page.answer("a.js", Ok("var ran=document.body.firstChild.localName;document.write('no');same(document.body.firstChild.localName,ran,'kept');Promise.resolve().then(function(){document.write('no');ran=document.body.childNodes.length})"));
+    assert_eq!(body(&page.doc), "<i>number</>", "{}", page.page.report());
+    page.eval("same(ran>1,true,'also in its promises')");
+    // A script without an address that a script inserts can do it.
+    let mut page = Loading::start("<body><b>b</b>");
+    page.eval("var s=document.createElement('script');s.text='document.write(\"<u>u</u>\")';document.body.appendChild(s)");
+    assert_eq!(body(&page.doc), "<u>u</>");
+}
+
+#[test]
+fn opening_takes_everything_of_the_old_page_with_it() {
+    let mut page = Loading::start("<style>b{color:red}</style><link rel=stylesheet href=a.css><title>t</title><body><p id=p><b id=b>b</b></p><input id=n value=1><video id=v></video>");
+    page.page.finish_loading(&mut page.doc, &mut page.forms);
+    let style = (0..page.doc.nodes.len()).find(|&node| tag(&page.doc, node) == "style").unwrap();
+    assert!(page.page.state.stylesheets.sources.contains_key(&style));
+    page.eval("var b=document.getElementById('b'),p=b.parentNode,n=document.getElementById('n'),root=document.documentElement,seen=[],heard=[];n.value='2';n.focus();\
+        [window,document,b].forEach(function(target){target.addEventListener('x',function(){heard.push(1)});target.onclick=function(){heard.push(2)}});var free=document.createElement('i');free.addEventListener('x',function(){heard.push('free')});\
+        new MutationObserver(function(list){list.forEach(function(r){seen.push(r.target.nodeName+' -'+r.removedNodes.length+' +'+r.addedNodes.length)})}).observe(document,{childList:true});\
+        var range=document.createRange();range.selectNodeContents(b);setTimeout(function(){heard.push('timer')},0);\
+        document.open();same(document.childNodes.length,0,'empty');same(document.body,null,'body');same(document.title,'','title');same(root.parentNode,null,'taken out');same(b.parentNode,p,'whole');\
+        same(range.startContainer,document,'range');same(range.startOffset+range.endOffset,0,'offset');same(document.activeElement,null,'focus');same(n.value,'2','value');\
+        [window,document,b,free].forEach(function(target){target.dispatchEvent(new Event('x'));if(target!==free)target.dispatchEvent(new Event('click'))});same(heard.join(),'free','listeners');same(window.onclick,null,'handler');same(b.onclick,null,'handler of an element')");
+    page.tasks();
+    page.eval("same(heard.join(),'free,timer','the window goes on');same(seen.join(),'#document -2 +0','record');document.write('<p>');document.close();document.body.appendChild(b);same(b.textContent,'b','again')");
+    assert!(!page.page.state.stylesheets.sources.contains_key(&style), "{}", page.page.report());
+    assert_eq!(body(&page.doc), "<p></><b b>b</>");
+}
+
+#[test]
+fn written_elements_of_an_opened_document_work_at_once() {
+    let mut page = Loading::start("<body>old");
+    page.eval("document.write('<body onload=\"log.push(1)\"><form id=f><input id=n value=1 onclick=\"log.push(this.value)\" onfocus=\"log.push(2)\"></form><style>p{color:red}</style><img src=w.png onerror=\"log.push(3)\">');\
+        var n=document.getElementById('n');same(n.form,document.getElementById('f'),'owner');n.dispatchEvent(new Event('click'));n.focus();same(log.join(),'1,2','handlers');same(typeof document.images[0].onerror,'function','picture');same(typeof document.body.onload,'function','window')");
+    run("<body><script>document.write('<button id=b onclick=\"log.push(1)\" onclick=no>');document.getElementById('b').dispatchEvent(new Event('click'));same(log.join(),'1','while the parser waits')</script>");
+    let image = (0..page.doc.nodes.len()).find(|&node| tag(&page.doc, node) == "img").unwrap();
+    assert!(page.page.state.images.entries.contains_key(&image));
+    // The script after a style sheet waits for it.
+    let sheets = page.page.take_dynamic_stylesheets();
+    assert!(sheets.is_empty());
+    page.eval("log=[];document.write('<link rel=stylesheet href=a.css><script>log.push(\"after\")<\\/script>z');same(log.length,0,'waits')");
+    let request = page.page.take_dynamic_stylesheets().pop_front().unwrap();
+    page.eval("document.write('y');document.close()");
+    page.page.complete_dynamic_stylesheet(&mut page.doc, &mut page.forms, &mut Default::default(), &request, Err("gone".into()));
+    page.tasks();
+    assert_eq!(page.log(), "after", "{}", page.page.report());
+    assert!(body(&page.doc).ends_with("zy"), "{}", body(&page.doc));
+}
+
+#[test]
+fn opening_ends_a_navigation_and_does_nothing_while_the_page_is_left() {
+    let mut page = Loading::start("<body><b>b</b><script>['beforeunload','pagehide','unload'].forEach(function(name){addEventListener(name,function(){document.open();document.write('no');document.close();log.push(name+document.body.childNodes.length)})})</script>");
+    page.page.finish_loading(&mut page.doc, &mut page.forms);
+    page.eval("location.href='https://write.test/next'");
+    assert!(page.page.state.navigation.is_some());
+    page.page.begin_document_retirement(&mut page.doc, &mut page.forms, crate::session_history::ScrollRestoration::Auto);
+    assert_eq!(body(&page.doc), "<b>b</>");
+    let mut page = Loading::start("<body>old");
+    page.eval("location.href='https://write.test/next';document.write('new')");
+    assert!(page.page.state.navigation.is_none());
+    assert_eq!(body(&page.doc), "new");
+    // The parser that waits is aborted with the navigation, and nothing can be written any more.
+    let mut page = Loading::start("<body><b>b</b><script src=x.js></script><script>document.write('<script src=y.js><\\/script>')</script>");
+    page.eval("location.href='https://write.test/next';document.open();document.write('no');same(document.childNodes.length,0,'empty');document.close()");
+    page.tasks();
+    assert!(page.page.state.navigation.is_none());
+    assert_eq!((page.page.state.ready, body(&page.doc).as_str()), ("interactive", ""));
+}
+
+#[test]
+fn text_after_an_endless_script_is_parsed_in_a_later_turn() {
+    let mut page = Loading::start("<body>old");
+    page.page.finish_loading(&mut page.doc, &mut page.forms);
+    let signal = crate::javascript::ExecutionInterrupt::new();
+    page.page.set_execution_interrupt(signal.clone());
+    let cancel = std::thread::spawn(move || { std::thread::sleep(Duration::from_millis(30)); signal.cancel(); });
+    page.page.console_eval(&mut page.doc, &mut page.forms, "document.write('<i>i</i><script>log.push(\"in\");for(;;){}<\\/script><b>b</b><script>log.push(\"next\")<\\/script>');");
+    cancel.join().unwrap();
+    assert_eq!(body(&page.doc), "<i>i</>");
+    page.page.set_execution_interrupt(crate::javascript::ExecutionInterrupt::new());
+    page.tasks();
+    assert_eq!((page.log().as_str(), body(&page.doc).as_str()), ("in next", "<i>i</><b>b</>"), "{}", page.page.report());
+    page.eval("document.write('c');document.close()");
+    assert_eq!(body(&page.doc), "<i>i</><b>b</>c");
 }
 
 #[test]

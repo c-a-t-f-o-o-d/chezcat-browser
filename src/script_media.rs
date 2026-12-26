@@ -887,8 +887,8 @@ impl Bridge<'_> {
         object: u32,
         property: &'a str,
     ) -> Option<&'a str> {
-        if property == "onvisibilitychange" {
-            return (object == DOCUMENT).then_some("visibilitychange");
+        if matches!(property, "onvisibilitychange" | "onreadystatechange") {
+            return (object == DOCUMENT).then_some(&property[2..]);
         }
         if matches!(property, "onpageshow" | "onpagehide" | "onunload" | "onbeforeunload"
             | "onpopstate" | "onhashchange" | "onunhandledrejection" | "onrejectionhandled") {

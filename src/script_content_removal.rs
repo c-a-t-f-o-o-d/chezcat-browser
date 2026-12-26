@@ -22,13 +22,15 @@ impl Bridge<'_> {
     /// The nodes that leave a tree together with `root`. A script that has
     /// started goes on, and one that has not started yet still runs.
     /// https://dom.spec.whatwg.org/#concept-node-remove
-    pub(super) fn leaving_subtree(&mut self, root: usize) -> Result<Vec<usize>, String> {
+    pub(super) fn leaving_subtree(&mut self, root: usize) -> Result<Vec<usize>, String> { self.departing_subtree(root, false) }
+
+    fn departing_subtree(&mut self, root: usize, with_page: bool) -> Result<Vec<usize>, String> {
         let (mut nodes, mut stack) = (Vec::new(), vec![root]);
         while let Some(node) = stack.pop() {
             self.state.work(1)?;
             if !self.doc.nodes[node].children.is_empty() { self.own_template_children(node)?; }
             // The page cannot do without its root.
-            if self.doc.nodes[node].namespace == crate::html::Namespace::Html && tag(self.doc, node) == "html" {
+            if !with_page && self.doc.nodes[node].namespace == crate::html::Namespace::Html && tag(self.doc, node) == "html" {
                 let name = prefix(tag(self.doc, node), 64).to_owned();
                 return Err(self.state.exception("NotSupportedError", format!("Removing a {name:?} element from the document is not implemented; no tree was changed.")));
             }
@@ -124,6 +126,51 @@ impl Bridge<'_> {
         }
         if let Some(staged) = change.staged { bytes = bytes.saturating_add((1..staged.nodes.len()).map(|node| text(staged, node)).sum()); }
         if self.state.retained.saturating_add(bytes) > self.state.retained_limit { return Err("Title storage allowance exhausted.".into()); }
+        Ok(())
+    }
+
+    /// Take everything out of the document, with the listeners of the page, and
+    /// give it a parser that scripts write into. After an error nothing has
+    /// changed. The window and its timers stay.
+    /// https://html.spec.whatwg.org/multipage/dynamic-markup-insertion.html#document-open-steps
+    pub(super) fn replace_document(&mut self) -> Result<(), String> {
+        self.state.rebuild(self.doc)?;
+        self.state.work(self.doc.nodes.len())?;
+        let roots = self.doc.nodes[0].children.clone();
+        let mut leaving = Vec::new();
+        for &root in &roots { leaving.extend(self.departing_subtree(root, true)?); }
+        // What the old parser has not reached never comes into the document.
+        let parsing = self.state.startup.is_some() || self.state.writing.rest.is_some();
+        let unparsed: Vec<usize> = (1..self.doc.nodes.len())
+            .filter(|&node| parsing && self.doc.nodes.parent(node).is_none() && !self.state.detached_nodes.contains(&node) && !roots.contains(&node)).collect();
+        let sheets = self.prepare_style_transfers(&[], &leaving, true)?;
+        let form_plan = self.prepare_select_form_change(None, &roots.iter().map(|&root| (root, None)).collect::<Vec<_>>())?;
+        self.state.prepare_range_changes(1, leaving.len())?;
+        let followers = self.prepare_followers(&forms::ContentChange { nodes: &leaving, leaving: leaving.len(), parent: Some(0), ..Default::default() })?;
+        let parser = Box::new(crate::html::LiveParser::open(self.state.node_limit)?);
+        let targets: HashSet<u32> = leaving.iter().map(|&node| node_handle(node)).chain([DOCUMENT, WINDOW]).collect();
+        self.state.retain_listeners(|listener| !targets.contains(&listener.target))?;
+
+        parser.take_document(self.doc);
+        self.state.ranges_remove(0, 0, roots.len(), &leaving);
+        self.doc.nodes.clear_children(0);
+        for &node in &leaving { self.state.detached_nodes.insert(node); }
+        form_plan.commit(self.forms);
+        self.commit_inline_sheet_batch(sheets);
+        self.commit_departure(&leaving);
+        self.commit_followers(followers, &leaving);
+        self.commit_departure(&unparsed);
+        for node in &unparsed { self.forms.controls.remove(node); }
+        self.state.retained = self.state.retained.saturating_sub(self.doc.title.capacity());
+        self.doc.title = String::new();
+        self.state.restart_parsing(parser, unparsed);
+        if !roots.is_empty() {
+            let removed = roots.into_iter().map(node_handle).collect();
+            self.state.writing.emptied_tree(NativeChildListChange { target: DOCUMENT, added: Vec::new(), removed, previous: None, next: None });
+        }
+        self.state.dom_committed();
+        self.state.dirty = true;
+        self.state.layout_changed();
         Ok(())
     }
 
