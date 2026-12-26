@@ -885,7 +885,7 @@ impl Engine<'_> {
                     if row {
                         let gap = self.length(style.gap[1], 0, &style).unwrap_or(0).max(0);
                         let gaps =
-                            gap.saturating_mul(count.saturating_sub(1).min(MAX_FLEX_ITEMS) as i32);
+                            gap.saturating_mul(count.saturating_sub(1).min(MAX_ENTRIES) as i32);
                         preferred = preferred.saturating_add(gaps);
                         if !style.flex_wrap {
                             minimum = minimum.saturating_add(gaps);
@@ -928,15 +928,12 @@ impl Engine<'_> {
                 .length(style.border_spacing[0], 0, &style)
                 .unwrap_or(0)
                 .max(0);
-            let edges = spacing.saturating_mul(columns.len().saturating_add(1).min(129) as i32);
-            let minimum = columns.iter().map(|col| col.0).sum::<i32>();
-            let preferred = columns.iter().map(|col| col.1).sum::<i32>();
+            let edges = spacing.saturating_mul((columns.len() + 1) as i32);
+            let sum = |widths: &mut dyn Iterator<Item = i32>| widths.fold(0, i32::saturating_add);
+            let minimum = sum(&mut columns.iter().map(|col| col.0));
+            let preferred = sum(&mut columns.iter().map(|col| col.1));
             let percent = columns.iter().map(|col| col.2).sum::<f32>();
-            let fixed = columns
-                .iter()
-                .filter(|col| col.2 == 0.0)
-                .map(|col| col.1)
-                .sum::<i32>();
+            let fixed = sum(&mut columns.iter().filter(|col| col.2 == 0.0).map(|col| col.1));
             let mut desired = preferred as f32;
             if percent > 0.0 && percent < 1.0 {
                 desired = desired.max(fixed as f32 / (1.0 - percent));

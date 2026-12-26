@@ -483,7 +483,7 @@ impl Engine<'_> {
             if columns.try_reserve_exact(1).is_err() { group.complete = false; return group; }
             columns.push(super::grid_tracks::Column { left: 0, width }); columns
         };
-        let capacity = entries.len().min(MAX_FLEX_ITEMS);
+        let capacity = entries.len().min(limits::budget().entries);
         if !self.grid_budget.charge(0, capacity.saturating_mul(std::mem::size_of::<GridRow>() + std::mem::size_of::<i32>()))
             || group.rows.try_reserve_exact(capacity).is_err()
             || group.row_heights.try_reserve_exact(capacity).is_err() {
@@ -499,7 +499,7 @@ impl Engine<'_> {
                 // The containing grid content box is the static-position area.
                 self.walk(child, link, depth + 1); continue;
             }
-            if group.rows.len() == MAX_FLEX_ITEMS { group.complete = false; break; }
+            if group.rows.len() >= limits::budget().entries { group.complete = false; break; }
             let column = &columns[entry.columns.start];
             let last = &columns[entry.columns.end - 1];
             let row = entry.row;

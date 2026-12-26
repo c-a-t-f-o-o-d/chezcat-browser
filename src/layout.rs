@@ -32,13 +32,17 @@ const VISITS_PER_NODE: usize = 2;
 const MAX_VISITS: usize = VISITS_PER_NODE * crate::html::MAX_LOADED_DOCUMENT_NODES;
 const MAX_WIDTH: i32 = 32_768;
 const MAX_DEPTH: usize = 128;
-const MAX_FLEX_ITEMS: usize = 2_048;
+/// Items of one flexible box or grid, rows, columns and cells of one table, and
+/// the positioned boxes of a page. Each of them has a node of its own, so that
+/// no document that the parser admits can use this up.
+const MAX_ENTRIES: usize = crate::html::MAX_LOADED_DOCUMENT_NODES;
 const MAX_FLEX_WORK: usize = 4_000_000;
 /// Work that repeated flex layout may add to a page in total: one unit for each
-/// node, and one for each block of text or attribute bytes, read again.
+/// node, and one for each block of text or attribute bytes, read again. A page
+/// has this much and one unit for each of its nodes, so that wrapped columns of
+/// any page can settle their widths once.
 const MAX_FLEX_RELAYOUT: usize = 40_000;
 const RELAYOUT_BYTES_PER_UNIT: usize = 32;
-const MAX_POSITIONED: usize = 2_048;
 #[path = "layout_button_icon.rs"]
 mod button_icon;
 #[path = "layout_block.rs"]
@@ -2065,7 +2069,7 @@ fn format_from(
         last_inline_unforced: None,
         used_margins:HashMap::new(),
         flex_work: limits::flex_work(),
-        flex_relayout: MAX_FLEX_RELAYOUT,
+        flex_relayout: MAX_FLEX_RELAYOUT + doc.nodes.len(),
         columns_final: false,
         assigned_item: None,
         flex_stale: false,
@@ -3182,7 +3186,7 @@ impl<'a> Engine<'a> {
             if matches!(style.position, Position::Absolute | Position::Fixed)
                 && self.positioning != Some(index)
             {
-                if self.pending.len() < MAX_POSITIONED {
+                if self.pending.len() < limits::budget().entries {
                     let fixed = self.viewport_fixed(index);
                     self.pending.push(Pending {
                         node: index,
@@ -4373,7 +4377,7 @@ mod tests {
             assert_eq!(rectangle(&page, 0xff0000), (20, expected_y, 20, 20));
         }
         let mut source = String::from("<style>body{margin:0}.box{position:absolute;left:1e30px;top:-1e30px;width:1px;height:1px;background:red}</style><body>");
-        source.push_str(&"<div class=box></div>".repeat(MAX_POSITIONED + 5));
+        source.push_str(&"<div class=box></div>".repeat(2_053));
         source.push_str("<p>Still here</p></body>");
         let page = layout(&parse(&source), 400);
         assert_eq!(
@@ -4387,7 +4391,7 @@ mod tests {
                     }
                 ))
                 .count(),
-            MAX_POSITIONED
+            2_053
         );
         assert!(page.runs.iter().any(|run| run.text == "Still"));
         assert!(page.height <= MAX_HEIGHT);

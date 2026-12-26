@@ -5,7 +5,6 @@ use super::*;
 impl Engine<'_> {
     pub(super) fn table_caption_minimum(&mut self, index: usize, depth: usize) -> i32 {
         let captions: Vec<_> = self.layout_children(index).iter().copied()
-            .take(table_rows::MAX_TABLE_VISITS)
             .filter(|&node| self.styles[node].display_alias == Some("table-caption")
                 && self.styles[node].display != Display::None
                 && !matches!(self.styles[node].position, Position::Absolute | Position::Fixed))
@@ -32,10 +31,9 @@ impl Engine<'_> {
         &mut self, index: usize, style: &Style, link: Option<usize>, depth: usize,
         x: i32, y: i32, width: i32, bottom: bool,
     ) -> i32 {
-        // Reuse the row collector's visit bound. Keep all admitted captions in
-        // source order, including ones occurring after rows, without DOM edits.
+        // Keep all captions in source order, including ones that occur after
+        // rows, without DOM edits.
         let captions: Vec<_> = self.layout_children(index).iter().copied()
-            .take(table_rows::MAX_TABLE_VISITS)
             .filter(|&node| self.styles[node].display_alias == Some("table-caption")
                 && self.styles[node].caption_bottom == bottom)
             .collect();
@@ -76,9 +74,9 @@ impl Engine<'_> {
     /// Distribute the room between the columns' admitted minimum and maximum.
     #[inline(never)]
     pub(super) fn table_column_widths(columns: &[(i32, i32, f32, bool)], room: i32) -> Vec<i32> {
-        let minimum = columns.iter().map(|col| col.0).sum::<i32>();
+        let minimum = columns.iter().fold(0i32, |sum, col| sum.saturating_add(col.0));
         let mut widths: Vec<_> = columns.iter().map(|col| col.0).collect();
-        let mut spare = (room - minimum).max(0);
+        let mut spare = room.saturating_sub(minimum).max(0);
         // Grow through the admitted minimum, percentage, specified and
         // maximum guesses in order. Only adjacent guesses interpolate;
         // automatic preferred content cannot compete with an earlier stage.
@@ -195,8 +193,8 @@ impl Engine<'_> {
         let gaps = style
             .border_spacing
             .map(|v| self.length(v, 0, style).unwrap_or(0).max(0));
-        let edges = gaps[0] * (columns.len() as i32 + 1);
-        let room = (width - edges).max(0);
+        let edges = gaps[0].saturating_mul(columns.len() as i32 + 1);
+        let room = width.saturating_sub(edges).max(0);
         let widths = Self::table_column_widths(&columns, room);
         let left = self.flow.left;
         self.flow.y = self.flow.y.saturating_add(gaps[1]).min(MAX_HEIGHT);

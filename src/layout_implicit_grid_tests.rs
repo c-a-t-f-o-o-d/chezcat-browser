@@ -286,14 +286,17 @@ fn implicit_grid_budget_charges_layout_work_and_storage_on_success_and_refusal()
 fn implicit_grid_incomplete_tracks_withhold_descendant_metrics_and_keep_outside_sibling() {
     let markup = format!(
         "<div id=grid><div id=first><div id=nested></div></div>{}</div><div id=outside></div>",
-        "<div></div>".repeat(MAX_FLEX_ITEMS)
+        "<div></div>".repeat(2_048)
     );
+    // A page can have more items than this, so the test lowers the limit.
+    limits::BUDGET.set(limits::Budget { entries: 2_048, ..limits::BUDGET_OF_A_PAGE });
     let (doc, layout) = page(
         &markup,
         "#grid{display:grid;height:4098px;width:100px}#outside{width:9px;height:7px}",
         640,
         1.0,
     );
+    limits::BUDGET.set(limits::BUDGET_OF_A_PAGE);
     let mut geometry = crate::script_geometry::Geometry::new(
         640,
         480,
