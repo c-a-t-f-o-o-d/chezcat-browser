@@ -26,6 +26,7 @@ enum SourceKind { Ivf, LocalMatroska, Network }
 /// The element inputs used to check one selected source. Capture them on the
 /// thread owning the actual DOM; origin, policy and local authority stay with
 /// the resource owner.
+#[derive(Clone, Debug)]
 pub(crate) struct VideoElement {
     node: usize,
     unsupported: Option<&'static str>,
@@ -50,6 +51,22 @@ impl VideoElement {
     }
 }
 
+/// The first player of a parsed document.
+#[derive(Clone, Debug)]
+pub(crate) struct AuthoredVideo {
+    pub(crate) node: usize,
+    /// The value of its `src` attribute.
+    pub(crate) source: Option<String>,
+    element: VideoElement,
+}
+
+impl AuthoredVideo {
+    pub(crate) fn find(doc: &Document) -> Option<Self> {
+        let node = authored_node(doc)?;
+        Some(Self { node, source: doc.attr(node, "src").map(str::to_owned), element: VideoElement::capture(doc, node).ok()? })
+    }
+}
+
 pub struct Plan {
     pub retired: Arc<AtomicBool>,
     pub node: usize,
@@ -64,6 +81,13 @@ pub struct Plan {
     network: Option<crate::network_media::Context>,
 }
 impl Plan {
+    pub(crate) fn authored(
+        video: AuthoredVideo, location: &Location, base: &Location, policy: &crate::csp::PolicySet, limits: media::Limits,
+    ) -> Result<Self, String> {
+        let raw = video.source.ok_or("This video slice requires src; source children are not implemented.")?;
+        Self::selected_element(video.element, &raw, Arc::new(AtomicBool::new(false)), location, base, policy, limits, video.node)
+    }
+    #[cfg(test)]
     pub fn new(
         node: usize,
         doc: &Document,
@@ -72,21 +96,10 @@ impl Plan {
         policy: &crate::csp::PolicySet,
         limits: media::Limits,
     ) -> Result<Self, String> {
-        let raw = doc
-            .attr(node, "src")
-            .ok_or("This video slice requires src; source children are not implemented.")?;
-        Self::selected(
-            node,
-            raw,
-            Arc::new(AtomicBool::new(false)),
-            doc,
-            location,
-            base,
-            policy,
-            limits,
-            node,
-        )
+        let video = AuthoredVideo { node, source: doc.attr(node, "src").map(str::to_owned), element: VideoElement::capture(doc, node)? };
+        Self::authored(video, location, base, policy, limits)
     }
+    #[cfg(test)]
     pub fn selected(
         node: usize,
         raw: &str,

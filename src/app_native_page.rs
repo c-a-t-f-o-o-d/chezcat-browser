@@ -2,7 +2,7 @@
 //! The Windows message thread only admits commands and consumes completed work.
 use super::page_presentation::{NativePageFrame, ViewportRequest};
 use super::page_input::HitView;
-use super::page_startup::PageStartup;
+use super::page_startup::{DocumentStart, PageStartup};
 use super::page_worker::{Command, Completion, HistoryReturn, PageKey, PageWorkers, Refusal, ScriptHistoryResult, TabPageWorker, Ticket};
 use super::session::TabId;
 use super::App;
@@ -36,6 +36,9 @@ pub(super) struct NativePage {
     worker: Option<TabPageWorker<NativePageFrame>>,
     history_return: Option<HistoryReturn>,
     view_request: Option<Arc<Mutex<Option<ViewportRequest>>>>,
+    /// The document that the page thread starts, until it reports the end of
+    /// the start. A document that did not start goes with this.
+    document: Option<crate::loader::WaitingDocument>,
     revision: u64,
     frame: Option<(Ticket, NativePageFrame)>,
     pub(super) find_reveal: bool,
@@ -431,9 +434,10 @@ impl App {
     }
 
     pub(super) fn install_native_page(
-        &mut self, context: PageStartup<'static>, sources: Vec<Script>, policy: crate::csp::PolicySet,
-        images_pending: bool, initial: Option<InitialPageWorker>,
+        &mut self, waiting: crate::loader::WaitingDocument, document: DocumentStart, context: PageStartup<'static>,
+        sources: Vec<Script>, policy: crate::csp::PolicySet, images_pending: bool, initial: Option<InitialPageWorker>,
     ) -> Result<(),String> {
+        self.native_page.document = Some(waiting);
         self.retire_native_resources();
         self.native_page.paused_requests = None;
         self.native_page.script_history = None;
@@ -457,7 +461,6 @@ impl App {
             self.native_page.startup_task = None;
             self.native_page.timer = None;
             self.native_page.finish = !images_pending;
-            let document = self.take_native_document();
             let command = Command::StartAdmitted { page_key, document, sources, policy, context };
             self.set_history_worker_key(page_key);
             if self.queue_native_completion(command) { return Ok(()); }
@@ -483,9 +486,6 @@ impl App {
         self.native_page.next_timer = None;
         self.native_page.startup_task = None;
         self.native_page.finish = !images_pending;
-        // Before the first presentation chrome has only the committed title and MIME type.
-        // No page command executes against this display record. The full parsed tree is moved.
-        let document = self.take_native_document();
         let command = Command::Install { document_epoch: self.script_epoch, document, sources, policy, context };
         match self.try_native_page_command(command) {
             Ok(ticket) => { self.set_history_worker_key(ticket.page_key); Ok(()) }
@@ -496,14 +496,6 @@ impl App {
             }
             Err(_) => unreachable!("the rejected command is returned intact"),
         }
-    }
-
-    fn take_native_document(&mut self) -> Box<crate::html::Document> {
-        let mut display = crate::html::parse("");
-        display.title.clone_from(&self.document.title);
-        display.content_type.clone_from(&self.document.content_type);
-        display.scripting_enabled = self.document.scripting_enabled;
-        Box::new(std::mem::replace(&mut self.document, display))
     }
 
     pub(super) fn finish_native_page(&mut self) {
@@ -684,6 +676,10 @@ impl App {
                 let script_history = self.native_page.script_history == Some(ScriptHistoryWork::InFlight(event.ticket));
                 if script_history { self.native_page.script_history = None; }
                 let owner = event.ticket.page_key;
+                // The start is the first command of a document.
+                let started = owner.document == self.script_epoch && self.native_page.document.is_some();
+                let start_failed = started && matches!(event.completion, Completion::Failed(_));
+                if started && !start_failed { self.native_page.document = None; }
                 if owner.document == self.script_epoch && self.native_page_key() == Some(owner) {
                     self.native_page.startup_task = event.startup_task_pending.then_some(owner);
                     if let Some(deadline) = event.timer_update {
@@ -777,6 +773,7 @@ impl App {
                         self.native_page.requests |= result.is_some();
                         self.complete_native_initial_fragment(event.ticket, result);
                     }
+                    Completion::Failed(error) if start_failed => self.fail_native_install(error),
                     Completion::Failed(error) | Completion::NavigationRejected(error) => {
                         if !self.complete_beforeunload(event.ticket, Some(Err(error.clone()))) {
                             self.complete_native_history_selection(event.ticket, None);

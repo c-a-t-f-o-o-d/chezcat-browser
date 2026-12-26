@@ -1,10 +1,11 @@
 //! Bind one admitted document to its native browsing context before any author script.
-use super::{App, inline_svg};
+use super::{home_search, inline_svg, theme_home::HomeLook, App};
 use crate::cookies;
 use crate::embedded_video;
 use crate::fonts::Book;
 use crate::html::Document;
 use crate::image::Bitmap;
+use crate::loader::DocumentNumber;
 use crate::navigation::Location;
 use crate::network_trace::DocumentTiming;
 use crate::script_geometry::{Geometry, Limits};
@@ -13,6 +14,38 @@ use crate::session_history;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
+
+/// Which document starts, and what the window decided about it. The page side
+/// takes the document from its store and applies the rest.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct DocumentStart {
+    pub(super) number: DocumentNumber,
+    pub(super) scripting: bool,
+    pub(super) environment: Option<crate::css::MediaEnvironment>,
+    /// Set for the start page of the browser only.
+    pub(super) home: Option<HomeLook>,
+}
+
+impl DocumentStart {
+    pub(crate) fn open(self) -> Result<Box<Document>, String> {
+        let mut document = self.number.take()?;
+        if let Some(look) = self.home {
+            home_search::populate_build_version(&mut document);
+            look.fill(&mut document);
+        }
+        document.media_environment = self.environment;
+        document.scripting_enabled = self.scripting;
+        Ok(document)
+    }
+
+    /// Lets a finished document wait until a test starts it.
+    #[cfg(test)]
+    pub(crate) fn of(document: Document) -> Self {
+        let (scripting, environment) = (document.scripting_enabled, document.media_environment);
+        let waiting = std::mem::ManuallyDrop::new(crate::loader::WaitingDocument::new(document));
+        Self { number: waiting.number(), scripting, environment, home: None }
+    }
+}
 
 pub(crate) struct PageStartup<'a> {
     location: Cow<'a, Location>,

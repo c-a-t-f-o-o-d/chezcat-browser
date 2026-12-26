@@ -143,6 +143,15 @@ fn secure_origin(location: &Location) -> Result<String, String> {
     crate::password_store::canonical_origin(&location.display())
 }
 
+/// The origin that saved passwords belong to. A page whose sandbox took its
+/// origin has none, whatever its address says.
+fn page_origin(doc: &Document, current: &Location) -> Result<String, String> {
+    if doc.style_policy.document_origin(current)?.is_opaque() {
+        return Err("The sandbox of this page keeps saved passwords away from it.".into());
+    }
+    secure_origin(current)
+}
+
 fn effective_action(
     doc: &Document,
     current: &Location,
@@ -198,7 +207,7 @@ pub fn inspect(
     owner: usize,
     submitter: Option<usize>,
 ) -> Result<FormTarget, String> {
-    let origin = secure_origin(current)?;
+    let origin = page_origin(doc, current)?;
     if !html_tag(doc, owner, "form") || autocomplete_blocked(doc, owner) {
         return Err("This form does not allow password saving or filling.".into());
     }
@@ -352,7 +361,7 @@ fn submitted_field_matches(body: &[u8], name: &str, value: &[char]) -> bool {
 pub(crate) fn displayed_fill_target(
     doc: &Document, forms: &Forms, visible_nodes: &[usize], current: &Location, base: &Location,
 ) -> Result<FillTarget, String> {
-    let origin = secure_origin(current)?;
+    let origin = page_origin(doc, current)?;
     let owners: BTreeSet<_> = forms.controls.iter().filter_map(|(&node, control)| {
         (control.password && control.editable() && visible_nodes.contains(&node))
             .then_some(control.owner).flatten()
@@ -522,6 +531,26 @@ mod tests {
                 owner, None, &submission, true,
             ).is_none());
         }
+    }
+
+    #[test]
+    fn a_sandbox_that_takes_the_origin_gets_no_saved_password_and_offers_none() {
+        for (policy, allowed) in [("sandbox", false), ("sandbox allow-forms allow-scripts", false),
+            ("sandbox allow-forms allow-same-origin", true), ("script-src 'self'", true)] {
+            let mut fixture = Fixture::new(LOGIN);
+            fixture.doc.style_policy = crate::csp::PolicySet::new(&fixture.current);
+            fixture.doc.style_policy.add_header(policy);
+            assert_eq!(fixture.fill("https://login.example.test", "alice").is_ok(), allowed, "{policy}");
+            fixture.forms.script_set_value(fixture.node("p"), "secret").unwrap();
+            assert_eq!(fixture.capture(true).is_some(), allowed, "{policy}");
+        }
+        // Every policy has to leave the origin.
+        let mut fixture = Fixture::new(LOGIN);
+        fixture.doc.style_policy = crate::csp::PolicySet::new(&fixture.current);
+        fixture.doc.style_policy.add_header("sandbox allow-forms allow-same-origin");
+        fixture.doc.style_policy.add_header("sandbox allow-forms");
+        assert_eq!(fixture.fill("https://login.example.test", "alice").err().as_deref(),
+            Some("The sandbox of this page keeps saved passwords away from it."));
     }
 
     #[test]

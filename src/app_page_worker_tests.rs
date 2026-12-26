@@ -20,7 +20,7 @@ fn install(epoch: u64, title: &str, source: Option<&str>) -> Command<()> {
         node: 0, source: text.to_owned(), label: "Local inline script".into(),
     }).collect();
     Command::Install {
-        document_epoch: epoch, document: Box::new(document), sources, policy: PolicySet::default(), context: (),
+        document_epoch: epoch, document: DocumentStart::of(document), sources, policy: PolicySet::default(), context: (),
     }
 }
 
@@ -191,7 +191,7 @@ document.getElementById('d').ontoggle=function(e){
 "#.into(),
     }];
     let installed = submit(&mut worker, Command::Install {
-        document_epoch: 1, document: Box::new(document), sources,
+        document_epoch: 1, document: DocumentStart::of(document), sources,
         policy: PolicySet::default(), context: (),
     });
     let event = next(&mut worker, &wake);
@@ -234,7 +234,7 @@ document.addEventListener('DOMContentLoaded',function(){
 "#.into(),
     }];
     let installed = submit(&mut worker, Command::Install {
-        document_epoch: 1, document: Box::new(document), sources,
+        document_epoch: 1, document: DocumentStart::of(document), sources,
         policy: PolicySet::default(), context: (),
     });
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Installed(Some(Outcome { errors: 0, .. }))));
@@ -729,12 +729,13 @@ fn image_callback_microtasks_publish_timer_before_asset_projection() {
         };
         "#,
     ));
-    let Command::Install { document, .. } = &mut command else { unreachable!() };
-    **document = crate::html::parse_loaded_document_with_scripting(
+    let pictured = crate::html::parse_loaded_document_with_scripting(
         "<!doctype html><title>Original</title><img id='picture' src='/image'>",
         true, &|| Ok(()),
     ).unwrap();
-    let node = (0..document.nodes.len()).find(|&node| document.attr(node, "id") == Some("picture")).unwrap();
+    let node = (0..pictured.nodes.len()).find(|&node| pictured.attr(node, "id") == Some("picture")).unwrap();
+    let Command::Install { document, .. } = &mut command else { unreachable!() };
+    *document = DocumentStart::of(pictured);
     let first = submit(&mut worker, command);
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Installed(Some(Outcome { errors: 0, .. }))));
     assert_eq!(worker.take_presentation().unwrap().value, "Original");
@@ -963,8 +964,8 @@ fn history_event_context(location: &crate::navigation::Location, epoch: u64) -> 
     app.script_epoch = epoch;
     app.page_startup(None, Default::default(), false).into_owned()
 }
-fn history_event_document(script: bool) -> Box<Document> {
-    Box::new(crate::html::parse_loaded_document_with_scripting("<title>History</title>", script, &|| Ok(())).unwrap())
+fn history_event_document(script: bool) -> DocumentStart {
+    DocumentStart::of(crate::html::parse_loaded_document_with_scripting("<title>History</title>", script, &|| Ok(())).unwrap())
 }
 
 #[test]
@@ -1144,7 +1145,7 @@ fn initial_fragment_withdrawal_prevents_queued_author_work() {
     let document = crate::html::parse_loaded_document_with_scripting(
         "<title>ready</title><p id=target hidden=until-found>Target</p>", true, &|| Ok(()),
     ).unwrap();
-    let installed = submit(&mut worker, Command::Install { document_epoch: 9, document: Box::new(document),
+    let installed = submit(&mut worker, Command::Install { document_epoch: 9, document: DocumentStart::of(document),
         sources: vec![Script { node: 0, label: "queued fragment".into(),
             source: "document.addEventListener('beforematch',function(){history.scrollRestoration='manual';document.title+=' revealed';});".into() }],
         policy: PolicySet::default(), context: history_event_context(&start, 9) });
@@ -1256,7 +1257,7 @@ fn fragment_revealing_survives_interrupted_projection_and_refused_navigation() {
     let document = crate::html::parse_loaded_document_with_scripting(
         "<title>ready</title><p id=target hidden=until-found>Target</p>", true, &|| Ok(()),
     ).unwrap();
-    let installed = submit(&mut worker, Command::Install { document_epoch: 9, document: Box::new(document),
+    let installed = submit(&mut worker, Command::Install { document_epoch: 9, document: DocumentStart::of(document),
         sources: vec![Script { node: 0, label: "fragment notification".into(), source: r#"
 document.addEventListener('beforematch',function(){
     queueMicrotask(function(){document.title+=' revealed';});
@@ -1398,7 +1399,7 @@ fn page_worker_selects_a_history_target_without_scripting_or_replaying_a_post() 
     ).map_err(|(error, _)| error).unwrap();
     let document = crate::html::parse_loaded_document_with_scripting("<title>No script</title>", false, &|| Ok(())).unwrap();
     let installed = submit(&mut worker, Command::Install {
-        document_epoch: 9, document: Box::new(document), policy: PolicySet::default(), context, sources: Vec::new(),
+        document_epoch: 9, document: DocumentStart::of(document), policy: PolicySet::default(), context, sources: Vec::new(),
     });
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Installed(None)));
     let view = worker.take_presentation().unwrap().value.history.unwrap();
@@ -1448,7 +1449,7 @@ fn page_worker_restores_the_same_history_mutated_by_startup_and_preserves_it_on_
     assert!(returned.try_take().unwrap().is_none());
     let document = crate::html::parse_loaded_document_with_scripting("<title>Pending</title>", true, &|| Ok(())).unwrap();
     let installed = submit(&mut worker, Command::Install {
-        document_epoch: 17, document: Box::new(document), policy: PolicySet::default(), context,
+        document_epoch: 17, document: DocumentStart::of(document), policy: PolicySet::default(), context,
         sources: vec![Script { node: 0, label: "Inline history fixture".into(),
             source: "if(history.state!==19)throw 'wrong authority';history.replaceState(23,'');document.title='Updated';".into() }],
     });

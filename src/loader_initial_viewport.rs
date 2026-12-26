@@ -8,6 +8,9 @@ pub(crate) struct ViewportRequest {
     pub(crate) height: i32,
     pub(crate) zoom: f32,
     pub(crate) base_fonts: fonts::Book,
+    /// Whether the window lays the page out itself. Otherwise the thread of the
+    /// page does, and a layout made here would be lost.
+    pub(crate) inline: bool,
 }
 
 pub(crate) struct InitialViewport {

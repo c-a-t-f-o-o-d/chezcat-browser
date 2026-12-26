@@ -247,14 +247,15 @@ impl App {
         // their existing stop_audio/suspend_audio resets or pauses the owner.
         if clear_audio { self.install_audio(None); }
     }
-    pub(in crate::app) fn prepare_embedded_video(&mut self) {
+    pub(in crate::app) fn prepare_embedded_video(&mut self, video: Option<crate::embedded_video::AuthoredVideo>) {
         if self.media.is_some() || self.audio.is_some() {
             return;
         }
-        let Some(node) = crate::embedded_video::authored_node(&self.document) else {
+        let Some(video) = video else {
             return;
         };
-        let raw = self.document.attr(node, "src").unwrap_or("").to_owned();
+        let node = video.node;
+        let raw = video.source.clone().unwrap_or_default();
         let mut binding = Embedded {
             retired: Arc::new(AtomicBool::new(false)),
             node,
@@ -273,9 +274,8 @@ impl App {
             self.events.push(format!("VIDEO node {node}: {}",binding.error.as_deref().unwrap_or("Media task queue failed.")));
             self.embedded_video=Some(binding);return;
         }
-        let result = Plan::new(
-            node,
-            &self.document,
+        let result = Plan::authored(
+            video,
             &self.location,
             &self.base_location,
             &self.document_policy,
