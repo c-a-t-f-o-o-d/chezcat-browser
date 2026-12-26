@@ -54,6 +54,8 @@ pub(crate) use cff::tests::hinted_fixture;
 pub(crate) use pictures::tests::{curved_fixture, one_picture, pictures_only};
 #[cfg(test)]
 pub(crate) use documents::tests::one_document;
+#[cfg(test)]
+pub(crate) use fitting::tests::{fitted_bars, plain_sizes};
 
 pub(crate) use color::ColorBitmap;
 
@@ -217,6 +219,9 @@ pub struct GlyphBitmap {
     /// Pen advance for callers drawing one glyph without a separate metrics call.
     #[allow(dead_code)]
     pub advance: f32,
+    /// The left and right edge as the font describes them, and those of the
+    /// outline in the picture, from the pen. Empty glyphs have none.
+    pub ink: Option<[[f32; 2]; 2]>,
 }
 
 fn bytes(data: &[u8], at: usize, count: usize) -> Result<&[u8]> {
@@ -831,7 +836,11 @@ impl Font {
         let (fitted, dropouts) = if wish.grid || !wish.gray { self.fitted(glyph, size, wish) } else { (None, None) };
         let ink = if wish.gray { raster::Ink::Gray } else { raster::Ink::Plain(dropouts) };
         // Points that a program has moved out of all bounds are of no use.
-        if let Some(bitmap) = fitted.and_then(|outline| raster::draw(outline, [1.0; 2], [0.0; 2], advance, ink).ok()) { return Ok(bitmap); }
+        let ideal = self.sides(glyph, size);
+        let edges = fitted.as_ref().and_then(|outline| outline.edges()).map(|edges| [edges[0], edges[2]]);
+        if let Some(bitmap) = fitted.and_then(|outline| raster::draw(outline, [1.0; 2], [0.0; 2], advance, ink).ok()) {
+            return Ok(GlyphBitmap { ink: ideal.zip(edges).map(|(ideal, edges)| [ideal, edges]), ..bitmap });
+        }
         let hinted = match &*self.outlines {
             Outlines::Cff(table, face) if wish.grid => {
                 let regions = self.instance.as_ref().map_or(&[][..], |instance| &instance.regions);
@@ -840,7 +849,19 @@ impl Font {
             _ => None,
         };
         let outline = match hinted { Some(outline) => outline, None => self.outline(glyph, &mut Vec::new(), &mut Budget::default())? };
-        raster::draw(outline, [self.scale(size); 2], [0.0; 2], advance, ink)
+        Ok(GlyphBitmap { ink: ideal.map(|ideal| [ideal; 2]), ..raster::draw(outline, [self.scale(size); 2], [0.0; 2], advance, ink)? })
+    }
+
+    /// The left and the right edge of an outline, in pixels from the pen.
+    fn sides(&self, glyph: u16, size: f32) -> Option<[f32; 2]> {
+        let edges = self.outline_bounds(glyph)?;
+        Some([edges[0], edges[2]].map(|edge| (edge * f64::from(size)) as f32)).filter(|sides| sides.iter().all(|side| side.is_finite()))
+    }
+
+    /// Letters of all shapes have one width, so that lines have columns.
+    pub(crate) fn has_columns(&self) -> bool {
+        let [narrow, wide] = ['i', 'M'].map(|character| self.glyph_index(character));
+        narrow != 0 && wide != 0 && self.advance_units(narrow) == self.advance_units(wide)
     }
 
     fn outline(&self, glyph: u16, ancestors: &mut Vec<u16>, budget: &mut Budget) -> Result<Outline> {

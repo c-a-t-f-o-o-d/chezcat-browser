@@ -61,6 +61,15 @@ const BAR: &[(i32, i32)] = &[(110, 0), (110, 720), (290, 720), (290, 0)];
 /// the rest after them. The same for the height.
 const TO_GRID: &[u8] = &[0x01, 0xb0, 0, 0x2f, 0xb0, 3, 0xc4, 0x31, 0x00, 0xb0, 0, 0x2f, 0xb0, 1, 0xc4, 0x30];
 
+/// A font whose letter A is a bar that nearly fills its place. At 16 pixels it
+/// is 9.6 wide in a place of 10.88, and its program makes that 10.
+pub(crate) fn fitted_bars() -> Vec<u8> {
+    data(&[glyph(&[&[(40, 0), (40, 720), (640, 720), (640, 0)]], TO_GRID)], &[(b"prep", vec![0xb0, 0, 0x21])])
+}
+
+/// A table that asks for text without shades at every size.
+pub(crate) fn plain_sizes() -> ([u8; 4], Vec<u8>) { (*b"gasp", gasp(0, &[(0xffff, 1)])) }
+
 fn places(font: &Font, glyph: u16, size: f32) -> Option<Vec<[f32; 2]>> {
     font.fitted(glyph, size, FULL).0.map(|outline| outline.points.iter().map(|point| [point.x, point.y]).collect())
 }

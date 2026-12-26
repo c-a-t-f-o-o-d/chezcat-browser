@@ -9,6 +9,9 @@ use crate::text_canonical;
 use crate::text_joining::{places_between, script_joins};
 use std::sync::Arc;
 
+#[path = "text_places.rs"]
+mod places;
+
 pub(crate) const MAX_SHAPED_CHARACTERS: usize = 1_000_000;
 
 /// Word separators eligible for extra spacing after whitespace processing.
@@ -90,6 +93,8 @@ pub struct Shape {
     rtl: bool,
     /// The characters whose font is on its way, and how long they stay unseen.
     waits: std::collections::HashMap<char, crate::fonts::Wait>,
+    /// The first pixel of each glyph, from the first time that they are drawn.
+    places: std::sync::OnceLock<Vec<i32>>,
 }
 
 #[derive(Clone, Default)]
@@ -554,7 +559,7 @@ impl FontSpec {
         let (ascent, descent) = self.metrics();
         let mut shape = Shape {
             glyphs: Vec::new(), units: Vec::new(), positions: vec![0], size: self.size, scale: self.scale,
-            ascent, descent, non_monotonic: false, rtl: self.rtl, waits,
+            ascent, descent, non_monotonic: false, rtl: self.rtl, waits, places: Default::default(),
         };
         let mut word = Vec::new();
         let mut x = 0.0f32;
@@ -744,6 +749,7 @@ impl Shape {
     fn spread(mut self, mut spaces: impl FnMut(&Unit) -> [i32; 2]) -> Self {
         let mut offsets = Vec::with_capacity(self.units.len());
         let mut offset = 0i32;
+        self.places = Default::default();
         for (index, unit) in self.units.iter_mut().enumerate() {
             let [before, after] = spaces(unit);
             offset = offset.saturating_add(before).clamp(-1_000_000, 1_000_000);
@@ -763,6 +769,7 @@ impl Shape {
     pub(crate) fn with_hyphen(mut self, hyphen: impl FnOnce(bool) -> Shape, spacing: i32) -> Self {
         let Some(last) = self.units.last_mut().filter(|last| last.character == SOFT_HYPHEN && last.advance == 0.0) else { return self };
         let hyphen = hyphen(self.rtl);
+        self.places = Default::default();
         let place = last.x + spacing as f32;
         let width = hyphen.width().saturating_add(spacing);
         last.advance += width as f32;
@@ -809,7 +816,7 @@ impl Shape {
             positions.push(x.round() as i32);
         }
         Self { glyphs, units, positions, size: (8 * scale) as f32, scale,
-            ascent: GLYPH_HEIGHT * scale, descent: 2 * scale, non_monotonic: false, rtl: false, waits: Default::default() }.with_word_spacing(spacing)
+            ascent: GLYPH_HEIGHT * scale, descent: 2 * scale, non_monotonic: false, rtl: false, waits: Default::default(), places: Default::default() }.with_word_spacing(spacing)
     }
 
     /// Conservative actual ink, including synthetic bold/italic and the
@@ -826,8 +833,7 @@ impl Shape {
                 bounds.bottom = bounds.bottom.max(rect.bottom);
             }
         };
-        for glyph in self.glyphs.iter().filter(|glyph| !unseen(glyph.character)) {
-            let origin = self.left(glyph);
+        for (&origin, glyph) in self.places().iter().zip(&self.glyphs).filter(|(_, glyph)| !unseen(glyph.character)) {
             let up = glyph.y.round() as i32;
             if let Some(face) = &glyph.face {
                 if let Ok(bitmap) = face.glyph(glyph.id, self.size) {
@@ -852,7 +858,7 @@ impl Shape {
     /// Caret positions for text that a picture draws. There is nothing to paint.
     pub(crate) fn placed(positions: Vec<i32>, rtl: bool, ascent: i32, descent: i32) -> Self {
         let non_monotonic = positions.windows(2).any(|pair| pair[1] < pair[0]);
-        Self { glyphs: Vec::new(), units: Vec::new(), positions, size: 1.0, scale: 1, ascent, descent, non_monotonic, rtl, waits: Default::default() }
+        Self { glyphs: Vec::new(), units: Vec::new(), positions, size: 1.0, scale: 1, ascent, descent, non_monotonic, rtl, waits: Default::default(), places: Default::default() }
     }
 
     pub fn width(&self) -> i32 {
@@ -876,9 +882,32 @@ impl Shape {
             .copied()
             .unwrap_or_else(|| self.width())
     }
-    fn left(&self, glyph: &Glyph) -> i32 {
-        let along = if self.rtl { self.width() as f32 - glyph.x } else { glyph.x };
-        along.round() as i32
+    /// Where a glyph starts, from the left side of the text.
+    fn pen(&self, glyph: &Glyph) -> f32 { if self.rtl { self.width() as f32 - glyph.x } else { glyph.x } }
+    #[cfg(test)]
+    fn left(&self, glyph: &Glyph) -> i32 { self.pen(glyph).round() as i32 }
+
+    /// The first pixel of each glyph, from the left side of the text.
+    fn places(&self) -> &[i32] {
+        self.places.get_or_init(|| {
+            let mut column: Option<(&Arc<Face>, bool)> = None;
+            let mut all: Vec<(usize, places::Ink)> = self.glyphs.iter().enumerate().map(|(at, glyph)| {
+                let mut ink = places::Ink { pen: self.pen(glyph), ideal: None, drawn: [0.0; 2], column: false };
+                // Pictures with colors have no program that changes them.
+                let Some(face) = glyph.face.as_ref().filter(|face| !unseen(glyph.character) && !face.font.has_colors()) else { return (at, ink) };
+                let Some([ideal, drawn]) = face.glyph(glyph.id, self.size).ok().and_then(|bitmap| bitmap.ink) else { return (at, ink) };
+                let advance = face.font.advance(glyph.id, self.size);
+                let mirror = |[left, right]: [f32; 2], advance: f32| if glyph.mirrored { [advance - right, advance - left] } else { [left, right] };
+                if column.is_none_or(|(last, _)| !Arc::ptr_eq(last, face)) { column = Some((face, face.font.has_columns())); }
+                ink = places::Ink { ideal: Some(mirror(ideal, advance)), drawn: mirror(drawn, advance.round()), column: column.is_some_and(|column| column.1), ..ink };
+                (at, ink)
+            }).collect();
+            all.sort_by(|a, b| a.1.pen.total_cmp(&b.1.pen));
+            let inks: Vec<places::Ink> = all.iter().map(|entry| entry.1).collect();
+            let mut out = vec![0; all.len()];
+            for ((at, _), place) in all.iter().zip(places::places(&inks)) { out[*at] = place; }
+            out
+        })
     }
     pub fn fitting_count(&self, start: usize, pixels: i32) -> usize {
         let start = start.min(self.len());
@@ -925,7 +954,8 @@ impl Shape {
         end: usize,
     ) {
         let clip = canvas.clip();
-        for glyph in self.glyphs.iter().filter(|glyph| !unseen(glyph.character) && glyph.first < end && start < glyph.first + glyph.count) {
+        for (&place, glyph) in self.places().iter().zip(&self.glyphs).filter(|(_, glyph)| !unseen(glyph.character) && glyph.first < end && start < glyph.first + glyph.count) {
+            let left = x.saturating_add(place);
             if !self.waits.is_empty() && self.waits.get(&glyph.character).is_some_and(crate::fonts::Wait::hides) { continue; }
             // A part of a ligature is the part of the picture above it.
             if glyph.first < start || glyph.first + glyph.count > end {
@@ -933,10 +963,10 @@ impl Shape {
                 let part = crate::paint::ClipRect { left: part[0].min(part[1]), right: part[0].max(part[1]), ..clip };
                 let part = clip.intersect(part);
                 canvas.set_clip(Some(part));
-                self.draw_glyph(canvas, glyph, x, y, color, part);
+                self.draw_glyph(canvas, glyph, left, y, color, part);
                 canvas.set_clip(Some(clip));
             } else {
-                self.draw_glyph(canvas, glyph, x, y, color, clip);
+                self.draw_glyph(canvas, glyph, left, y, color, clip);
             }
         }
     }
@@ -947,8 +977,7 @@ impl Shape {
         (face.font.advance(glyph.id, self.size).round() as i32).saturating_sub(left).saturating_sub(width as i32)
     }
 
-    fn draw_glyph(&self, canvas: &mut Canvas, glyph: &Glyph, x: i32, y: i32, color: u32, clip: crate::paint::ClipRect) {
-        let origin = x.saturating_add(self.left(glyph));
+    fn draw_glyph(&self, canvas: &mut Canvas, glyph: &Glyph, origin: i32, y: i32, color: u32, clip: crate::paint::ClipRect) {
         let y = y.saturating_sub(glyph.y.round() as i32);
         if let Some(face) = &glyph.face {
             // Colors have no bold or slanted form that a painter could make.

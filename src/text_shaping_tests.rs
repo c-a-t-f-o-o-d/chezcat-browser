@@ -819,7 +819,9 @@ fn glyphs_keep_their_own_colors() {
 fn pictures_of_a_font_are_drawn_in_text() {
     let paint = |red: bool, weight: u16, color: u32| {
         let mut book = Book::empty();
-        let font = crate::font::Font::parse(&fixture_font_with(&[], crate::font::one_picture(red))).unwrap();
+        // The font asks for text without shades, so its picture counts.
+        let more = crate::font::one_picture(red).into_iter().chain([crate::font::plain_sizes()]).collect();
+        let font = crate::font::Font::parse(&fixture_font_with(&[], more)).unwrap();
         book.add("Own".into(), 400, false, Arc::new(font)).unwrap();
         let shape = FontSpec::new(&book, &["Own".into()], weight, false, 16.0).unwrap().shape("A");
         let mut canvas = canvas();
@@ -831,6 +833,44 @@ fn pictures_of_a_font_are_drawn_in_text() {
     assert_eq!((paint(false, 400, 0x0000ff), paint(false, 700, 0x0000ff)), (vec![0x0000ff; 4], vec![0x0000ff; 7]));
     // Colors stay as they are.
     assert_eq!((paint(true, 400, 0x0000ff), paint(true, 700, 0x0000ff)), (vec![0xff0000; 6], vec![0xff0000; 6]));
+}
+
+#[test]
+fn fitted_letters_keep_their_gaps() {
+    let mut book = Book::empty();
+    book.add("Bars".into(), 400, false, Arc::new(crate::font::Font::parse(&crate::font::fitted_bars()).unwrap())).unwrap();
+    let font = FontSpec::new(&book, &["Bars".into()], 400, false, 16.0).unwrap();
+    // The ink of the row where every letter is.
+    let row = |shape: &Shape, start: usize, end: usize| {
+        let mut canvas = canvas();
+        shape.draw_range(&mut canvas, 4, 0, 0, start, end);
+        let y = shape.ascent as usize - 4;
+        canvas.pixels[y * 420..][..420].iter().map(|pixel| *pixel != 0xffffff).collect::<Vec<bool>>()
+    };
+    let runs = |row: &[bool]| {
+        let ends: Vec<usize> = (1..row.len()).filter(|&at| row[at] != row[at - 1]).collect();
+        ends.windows(2).map(|pair| pair[1] - pair[0]).collect::<Vec<_>>()
+    };
+    let shape = font.shape(&"A".repeat(30));
+    let whole = row(&shape, 0, 30);
+    // Letters of ten pixels need eleven for each, and there are 10.88. So three
+    // pixels are missing in 29 steps, and no more letters touch than that.
+    let found = runs(&whole);
+    assert!(found.iter().skip(1).step_by(2).all(|gap| *gap == 1), "{found:?}");
+    assert_eq!(whole.iter().filter(|ink| **ink).count(), 300);
+    assert_eq!(found.iter().step_by(2).filter(|ink| **ink == 20).count(), 3);
+    // A part is drawn where it is in the whole, and the caret has its old places.
+    let part = row(&shape, 10, 20);
+    assert!((0..420).all(|at| !part[at] || whole[at]));
+    assert_eq!(part.iter().filter(|ink| **ink).count(), 100);
+    assert_eq!(places(&shape)[..4], [0, 11, 22, 33]);
+    // Space between letters moves them all, and the edges hold the ink.
+    let spaced = font.shape(&"A".repeat(20)).with_letter_spacing(3);
+    assert!(runs(&row(&spaced, 0, 20)).iter().skip(1).step_by(2).all(|gap| (3..=5).contains(gap)));
+    let bounds = spaced.paint_bounds();
+    let ink = row(&spaced, 0, 20);
+    let [first, last] = [ink.iter().position(|ink| *ink), ink.iter().rposition(|ink| *ink)].map(|at| at.unwrap() as i32 - 4);
+    assert!(bounds.left <= first && last < bounds.right);
 }
 
 #[test]
