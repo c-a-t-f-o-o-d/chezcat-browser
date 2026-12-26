@@ -4,6 +4,9 @@
 #[path = "crypto_sha1.rs"]
 pub mod sha1;
 
+#[path = "crypto_hmac_sha1.rs"]
+pub mod hmac_sha1;
+
 #[cfg(test)]
 #[path = "crypto_sha256_vectors.rs"]
 mod sha256_vectors;
