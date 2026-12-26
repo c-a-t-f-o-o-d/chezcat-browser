@@ -18,6 +18,9 @@ impl<T> Records<T> {
 
 pub(crate) trait Numbered: Send + Sized + 'static {
     fn records() -> &'static Mutex<Records<Self>>;
+    /// A record for tests of the messages that name one of this kind.
+    #[cfg(test)]
+    fn sample() -> Self { unreachable!("no message names a record of this kind") }
 }
 
 fn open<T: Numbered>() -> MutexGuard<'static, Records<T>> {
@@ -62,6 +65,20 @@ impl<T: Numbered> Drop for Number<T> {
         drop(records);
         drop(left);
     }
+}
+
+/// Only the number crosses. The reader becomes one more owner of the record.
+#[cfg(test)]
+impl<T: Numbered> crate::wire::Wire for Number<T> {
+    fn write(&self, out: &mut Vec<u8>) { self.0.write(out); }
+    fn read(input: &mut crate::wire::Input<'_>) -> Result<Self, crate::wire::Broken> {
+        let number = u64::read(input)?;
+        let mut records = open::<T>();
+        let record = records.open.get_mut(&number).filter(|_| input.owns()).ok_or(crate::wire::Broken::Value)?;
+        record.0 += 1;
+        Ok(Self(number, PhantomData))
+    }
+    fn any(_: &mut crate::wire::Pick) -> Self { Self::keep(T::sample()) }
 }
 
 impl<T: Numbered> PartialEq for Number<T> {

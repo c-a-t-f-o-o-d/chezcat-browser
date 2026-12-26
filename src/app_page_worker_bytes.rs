@@ -54,7 +54,7 @@ wire!(some of Command<C> {
     AdmitNavigation { pending, document_epoch, location, request, redirected, prior_scroll },
     CollectRequests(page_key), Background(ticket, active), NetworkResult(page_key, news), FetchBodyReadResult(page_key, number),
     DynamicScript { page_key, number, result },
-    Keyboard(page_key, input), Inspector(page_key, command),
+    Keyboard(page_key, input), NativeInput(page_key, input), Inspector(page_key, command), Media(page_key, command),
     Resume(page_key), ResumeForNavigation(page_key), ResumeCommitted(page_key),
 });
 
@@ -64,7 +64,7 @@ wire!(some of Completion {
     HistorySelection(target), ScriptHistory(result), HistoryTraversed(commit), HistoryFragment(commit),
     InitialFragment(commit), FocusedFragment(found), NavigationPending(pending, controls), NavigationAdmitted(restoration),
     NavigationCancelled(cancelled, controls), NavigationRejected(reason),
-    DynamicScript(outcome), NetworkResult(outcome), Keyboard(outcome), Inspector { evaluated, available },
+    DynamicScript(outcome), NetworkResult(outcome), Media(result), Keyboard(outcome), NativeInput(result), Inspector { evaluated, available },
     PasswordFilled(result), Hover, Resumed, Failed(reason), Retired,
 });
 
@@ -72,7 +72,7 @@ impl<C> Command<C> {
     /// What the other side gets of this command.
     pub(super) fn across(self) -> Self {
         let mut bytes = Vec::new();
-        if self.write_some(&mut bytes) { read(&bytes, Self::read_some) } else { self }
+        if self.write_some(&mut bytes) { read(bytes, Self::read_some) } else { self }
     }
 }
 
@@ -80,13 +80,15 @@ impl Completion {
     /// What the other side gets of this result.
     pub(super) fn across(self) -> Self {
         let mut bytes = Vec::new();
-        if self.write_some(&mut bytes) { read(&bytes, Self::read_some) } else { self }
+        if self.write_some(&mut bytes) { read(bytes, Self::read_some) } else { self }
     }
 }
 
-fn read<T>(bytes: &[u8], from: impl Fn(&mut Input<'_>) -> Result<T, crate::wire::Broken>) -> T {
-    let mut input = Input::new(bytes);
+fn read<T>(mut bytes: Vec<u8>, from: impl Fn(&mut Input<'_>) -> Result<T, crate::wire::Broken>) -> T {
+    let mut input = Input::new(&bytes);
     let message = from(&mut input).expect("a page message can be read");
     input.end().expect("a page message is read whole");
+    // A form can hold a password.
+    crate::password_store::erase_vec(&mut bytes);
     message
 }

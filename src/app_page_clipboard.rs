@@ -9,9 +9,23 @@ pub(super) struct Editor{
     id:InputId,node:usize,generation:Option<u64>,stamp:NativeEditorStamp,operation:Operation,
 }
 pub(crate) struct Acknowledgement{id:InputId,value:Option<String>}
-pub(crate) struct Offer{node:Option<usize>,action:Option<PlatformAction>}
+/// All that a page can ask of the clipboard. The window has more actions.
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub(super) enum Take{Copy(String),Cut(String),Paste}
+impl From<Take> for PlatformAction{
+    fn from(take:Take)->Self{match take{Take::Copy(text)=>Self::Copy(text),Take::Cut(text)=>Self::Cut(text),Take::Paste=>Self::Paste}}
+}
+pub(crate) struct Offer{node:Option<usize>,action:Option<Take>}
 impl std::fmt::Debug for Offer{
     fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{f.write_str("Clipboard offer")}
+}
+#[cfg(test)]
+mod bytes{
+    use super::*;
+    use crate::wire::wire;
+    wire!(enum Take{Copy(text),Cut(text),Paste});
+    wire!(struct Offer{node,action});
+    wire!(struct Acknowledgement{id,value});
 }
 pub(super) struct Pending{id:InputId,scope:Rc<()>,ready:Option<Offer>}
 impl Pending{
@@ -29,10 +43,10 @@ impl InputState{
             0x43|0x58 if !control.password=>{
                 let text=control.value.selected();
                 if text.is_empty(){return None;}
-                if key==0x58 && control.editable(){(PlatformAction::Cut(text),Some(Operation::Cut))}
-                else{(PlatformAction::Copy(text),None)}
+                if key==0x58 && control.editable(){(Take::Cut(text),Some(Operation::Cut))}
+                else{(Take::Copy(text),None)}
             }
-            0x56 if control.editable()=>(PlatformAction::Paste,Some(Operation::Paste)),
+            0x56 if control.editable()=>(Take::Paste,Some(Operation::Paste)),
             _=>return None,
         };
         if let Some(operation)=op{
@@ -70,7 +84,7 @@ impl App{
         if let Some(node)=offer.node{
             if frame.input_control!=Some(node){return None;}
         }else if frame.input_control.is_some(){return None;}
-        let action=if let Some(action)=offer.action{action}else{
+        let action=if let Some(action)=offer.action{action.into()}else{
             let selected=self.selected_text();
             if selected.is_empty(){return None;}
             PlatformAction::Copy(selected)
@@ -98,7 +112,7 @@ mod tests{
         doc.document.native_focus.set(Some(field));
         doc.forms.controls.get_mut(&field).unwrap().value.select_all();
         let first=input.begin_clipboard(&doc,id(1),0x58).unwrap();
-        assert!(matches!(first.action,Some(PlatformAction::Cut(text)) if text=="before"));
+        assert!(matches!(first.action,Some(Take::Cut(text)) if text=="before"));
         assert_eq!(doc.forms.controls[&field].value.text(),"before");
         doc.forms.controls.get_mut(&field).unwrap().value.move_to(0,false);
         input.finish_clipboard(&mut doc,Acknowledgement{id:id(1),value:None});
@@ -107,7 +121,7 @@ mod tests{
         input.begin_clipboard(&doc,id(2),0x58).unwrap();
         input.finish_clipboard(&mut doc,Acknowledgement{id:id(2),value:None});
         assert_eq!(doc.forms.controls[&field].value.text(),"");
-        assert!(matches!(input.begin_clipboard(&doc,id(3),0x56).unwrap().action,Some(PlatformAction::Paste)));
+        assert!(matches!(input.begin_clipboard(&doc,id(3),0x56).unwrap().action,Some(Take::Paste)));
         input.finish_clipboard(&mut doc,Acknowledgement{id:id(3),value:Some("after".into())});
         assert_eq!(doc.forms.controls[&field].value.text(),"after");
         doc.document.native_focus.set(Some(password));

@@ -17,6 +17,23 @@ pub struct Candidate {
     secret: Vec<u8>,
 }
 
+/// The user typed it into the page. It crosses to the window once, to be saved.
+#[cfg(test)]
+impl crate::wire::Wire for Candidate {
+    fn write(&self, out: &mut Vec<u8>) {
+        let Self { origin, username, secret } = self;
+        for text in [origin, username] { text.write(out); }
+        secret.write(out);
+    }
+    fn read(input: &mut crate::wire::Input<'_>) -> Result<Self, crate::wire::Broken> {
+        let (origin, username) = (String::read(input)?, String::read(input)?);
+        Ok(Self { origin, username, secret: String::read(input)?.into_bytes() })
+    }
+    fn any(pick: &mut crate::wire::Pick) -> Self {
+        Self { origin: String::any(pick), username: String::any(pick), secret: String::any(pick).into_bytes() }
+    }
+}
+
 impl Candidate {
     pub fn password(&self) -> &str {
         std::str::from_utf8(&self.secret).expect("captured UTF-8 password")

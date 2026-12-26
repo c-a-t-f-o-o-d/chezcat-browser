@@ -9,8 +9,9 @@
 //!
 //! The reader trusts nothing. Bytes that no writer makes give an error.
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 /// Why bytes are not a message.
@@ -41,25 +42,31 @@ pub(crate) trait Wire: Sized {
 }
 
 /// Bytes that are not read yet.
-pub(crate) struct Input<'a>(&'a [u8]);
+pub(crate) struct Input<'a> {
+    rest: &'a [u8],
+    /// Whether a number in them can take part in a record. Bytes that a test
+    /// has changed could name a record of another test.
+    owns: bool,
+}
 
 impl<'a> Input<'a> {
-    pub(crate) fn new(bytes: &'a [u8]) -> Self { Self(bytes) }
+    pub(crate) fn new(bytes: &'a [u8]) -> Self { Self { rest: bytes, owns: true } }
+    pub(crate) fn owns(&self) -> bool { self.owns }
 
     pub(crate) fn take(&mut self, count: usize) -> Result<&'a [u8], Broken> {
-        let (taken, rest) = self.0.split_at_checked(count).ok_or(Broken::Short)?;
-        self.0 = rest;
+        let (taken, rest) = self.rest.split_at_checked(count).ok_or(Broken::Short)?;
+        self.rest = rest;
         Ok(taken)
     }
 
     pub(crate) fn end(self) -> Result<(), Broken> {
-        if self.0.is_empty() { Ok(()) } else { Err(Broken::Long) }
+        if self.rest.is_empty() { Ok(()) } else { Err(Broken::Long) }
     }
 
     /// A list takes room only for entries that the rest of the bytes can hold.
     fn count(&mut self) -> Result<usize, Broken> {
         let count = usize::read(self)?;
-        if count > self.0.len() { Err(Broken::Short) } else { Ok(count) }
+        if count > self.rest.len() { Err(Broken::Short) } else { Ok(count) }
     }
 }
 
@@ -226,6 +233,24 @@ impl Wire for () {
     fn any(_: &mut Pick) -> Self {}
 }
 
+impl Wire for char {
+    fn write(&self, out: &mut Vec<u8>) { u32::from(*self).write(out); }
+    fn read(input: &mut Input<'_>) -> Result<Self, Broken> { Self::from_u32(u32::read(input)?).ok_or(Broken::Value) }
+    fn any(pick: &mut Pick) -> Self { ['a', '\0', 'ä', '𝒳', Self::MAX][pick.below(5)] }
+}
+
+/// Words that the program itself chooses from. No other word can be read.
+const WORDS: [&str; 3] = ["loop", "poster", "autoplay"];
+
+impl Wire for &'static str {
+    fn write(&self, out: &mut Vec<u8>) { (*self).to_owned().write(out); }
+    fn read(input: &mut Input<'_>) -> Result<Self, Broken> {
+        let word = String::read(input)?;
+        WORDS.into_iter().find(|known| *known == word).ok_or(Broken::Value)
+    }
+    fn any(pick: &mut Pick) -> Self { WORDS[pick.below(WORDS.len())] }
+}
+
 impl Wire for bool {
     fn write(&self, out: &mut Vec<u8>) { u8::from(*self).write(out); }
     fn read(input: &mut Input<'_>) -> Result<Self, Broken> {
@@ -342,6 +367,25 @@ impl<T: Wire> Wire for Vec<T> {
     fn any(pick: &mut Pick) -> Self { (0..pick.below(4)).map(|_| T::any(pick)).collect() }
 }
 
+impl<T: Wire> Wire for VecDeque<T> {
+    fn write(&self, out: &mut Vec<u8>) {
+        self.len().write(out);
+        for value in self { value.write(out); }
+    }
+    fn read(input: &mut Input<'_>) -> Result<Self, Broken> { Vec::read(input).map(Into::into) }
+    fn any(pick: &mut Pick) -> Self { Vec::any(pick).into() }
+}
+
+/// A list that never changes. The other side gets a copy of its own.
+impl<T: Wire> Wire for Arc<[T]> {
+    fn write(&self, out: &mut Vec<u8>) {
+        self.len().write(out);
+        T::write_list(self, out);
+    }
+    fn read(input: &mut Input<'_>) -> Result<Self, Broken> { Vec::read(input).map(Into::into) }
+    fn any(pick: &mut Pick) -> Self { Vec::any(pick).into() }
+}
+
 impl<T: Wire> Wire for Box<T> {
     fn write(&self, out: &mut Vec<u8>) { T::write(self, out); }
     fn read(input: &mut Input<'_>) -> Result<Self, Broken> { T::read(input).map(Box::new) }
@@ -352,6 +396,12 @@ impl<A: Wire, B: Wire> Wire for (A, B) {
     fn write(&self, out: &mut Vec<u8>) { self.0.write(out); self.1.write(out); }
     fn read(input: &mut Input<'_>) -> Result<Self, Broken> { Ok((A::read(input)?, B::read(input)?)) }
     fn any(pick: &mut Pick) -> Self { (A::any(pick), B::any(pick)) }
+}
+
+impl<A: Wire, B: Wire, C: Wire> Wire for (A, B, C) {
+    fn write(&self, out: &mut Vec<u8>) { self.0.write(out); self.1.write(out); self.2.write(out); }
+    fn read(input: &mut Input<'_>) -> Result<Self, Broken> { Ok((A::read(input)?, B::read(input)?, C::read(input)?)) }
+    fn any(pick: &mut Pick) -> Self { (A::any(pick), B::any(pick), C::any(pick)) }
 }
 
 /// Checks what every byte form keeps: reading takes exactly what was written
@@ -372,7 +422,7 @@ pub(crate) fn check<T>(value: &T, write: impl Fn(&T, &mut Vec<u8>), read: impl F
     for place in 0..bytes.len() {
         for wrong in [0xff, bytes[place] ^ 1, bytes[place].wrapping_add(0x7f)] {
             let kept = std::mem::replace(&mut bytes[place], wrong);
-            let _ = read(&mut Input::new(&bytes));
+            let _ = read(&mut Input { rest: &bytes, owns: false });
             bytes[place] = kept;
         }
     }
@@ -412,6 +462,11 @@ mod tests {
         same([0usize, usize::MAX]);
         same([true, false]);
         same([()]);
+        same(['a', '\0', '𝒳', char::MAX]);
+        same(WORDS);
+        same([VecDeque::from([1u16, 2]), VecDeque::new()]);
+        same([Arc::<[u8]>::from([1u8, 2])]);
+        same([(1u8, false, "c".to_owned())]);
         same(["".to_owned(), "a\0ä€𝒳".into()]);
         same([PathBuf::new(), PathBuf::from("C:\\ordner\\ä.html")]);
         same([Duration::ZERO, Duration::new(5, 999_999_999)]);
@@ -452,6 +507,8 @@ mod tests {
         assert_eq!(back::<bool>(&[2]), Err(Broken::Value));
         assert_eq!(back::<Option<u8>>(&[2, 0]), Err(Broken::Value));
         assert_eq!(back::<Choice>(&[4]), Err(Broken::Value));
+        assert_eq!(back::<char>(&bytes(&0xd800u32)), Err(Broken::Value));
+        assert_eq!(back::<&'static str>(&bytes(&"other".to_owned())), Err(Broken::Value));
         assert_eq!(back::<String>(&[1, 0, 0, 0, 0, 0, 0, 0, 0xff]), Err(Broken::Value));
         // A length that the message cannot have takes no memory.
         assert_eq!(back::<String>(&bytes(&u64::MAX)), Err(Broken::Short));

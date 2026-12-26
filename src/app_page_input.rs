@@ -75,6 +75,8 @@ impl Numbered for Shown {
         static VIEWS: std::sync::Mutex<Records<Shown>> = std::sync::Mutex::new(Records::new());
         &VIEWS
     }
+    #[cfg(test)]
+    fn sample() -> Self { Self(true) }
 }
 
 pub(crate) type ShownView = Number<Shown>;
@@ -113,6 +115,29 @@ impl HitView {
             scroll_x: frame.scroll_x,
             viewport: frame.viewport.clone(),
         }
+    }
+}
+
+/// Where the window shows a control. The page itself knows its style.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FieldPlace {
+    node: usize,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    scale: i32,
+}
+
+impl FieldPlace {
+    fn of(control: &ControlBox) -> Self {
+        Self { node: control.node, x: control.x, y: control.y, width: control.width, height: control.height, scale: control.scale }
+    }
+
+    /// The control of the last frame of the page, at the place in the window.
+    fn on(self, last: Option<&ControlBox>) -> Option<ControlBox> {
+        let last = last.filter(|control| control.node == self.node)?.clone();
+        Some(ControlBox { x: self.x, y: self.y, width: self.width, height: self.height, scale: self.scale, ..last })
     }
 }
 
@@ -174,7 +199,7 @@ impl Request {
             PageInput::Press { generation, target, rect, .. } if *target == found && element == basis.element => {
                 if let Some(rect) = rect {
                     let Some(fresh) = viewport.controls.iter().find(|control| control.node == rect.node) else { return; };
-                    **rect = fresh.clone();
+                    *rect = FieldPlace::of(fresh);
                 }
                 *generation = Some(current);
             }
@@ -402,7 +427,7 @@ pub(crate) enum PageInput {
     Press {
         generation: Option<u64>,
         target: Target,
-        rect: Option<Box<ControlBox>>,
+        rect: Option<FieldPlace>,
         x: i32,
         y: i32,
         shift: bool,
@@ -428,7 +453,7 @@ pub(crate) enum PageInput {
         generation: Option<u64>,
         press: InputId,
         node: usize,
-        rect: Box<ControlBox>,
+        rect: FieldPlace,
         x: i32,
         y: i32,
     },
@@ -499,6 +524,53 @@ pub(crate) struct InputState {
     summary_press: Option<usize>,
     label_focus: bool,
     text: VecDeque<(InputId, VecDeque<char>, bool)>,
+    /// The control that the last press or drag names, from the last frame.
+    field: Option<ControlBox>,
+}
+
+impl InputState {
+    /// Find what a press or a drag needs from the last frame of this page.
+    pub(super) fn look(&mut self, input: &Request, frame: &HitView) {
+        let node = match &input.action {
+            PageInput::Press { rect: Some(rect), .. } | PageInput::DragField { rect, .. } => rect.node,
+            _ => return,
+        };
+        self.field = frame.viewport.controls.iter().find(|control| control.node == node).cloned();
+    }
+}
+
+#[cfg(test)]
+mod bytes {
+    use super::*;
+    use crate::forms::Submission;
+    use crate::wire::wire;
+    wire!(struct InputId { page_key, sequence });
+    wire!(struct Request { id, action, view, pending_control, background });
+    wire!(struct BackgroundHit { revision, scroll, scroll_x, element, x, y });
+    wire!(struct PointerViewport { width, height, top, bottom, scroll, scroll_x, zoom });
+    wire!(struct PendingControlHit { revision, generation, node, x, y, viewport });
+    wire!(struct FieldPlace { node, x, y, width, height, scale });
+    wire!(struct FocusOrder(stops));
+    wire!(struct TabStop { rank, node, y, height, fixed });
+    wire!(struct TabOrder { generation, order, active_summary, line });
+    wire!(struct FormContext { current, base, policy, home_search, generation, visible });
+    wire!(struct AcceptedForm { current, submission, candidate });
+    wire!(struct Submission { location, request });
+    wire!(struct AnchorMouseInput { button, ctrl, shift, alt, meta, client_x, client_y, screen_x, screen_y });
+    wire!(struct NativeMouseEvent { input, detail });
+    wire!(enum PageInput {
+        Hover { generation, node }, ContextLink { generation, node, href }, Clipboard(answer), Key(input, order, form), Text { key, ch },
+        Press { generation, target, rect, x, y, shift, button, pointer }, Release { generation, press, target, form, image_point, pointer },
+        Anchor { generation, press, node, input, pointer }, DragField { generation, press, node, rect, x, y },
+        PickerKey { input, node }, Choose { node, index, option, generation },
+    });
+    wire!(enum Target { Background, Control(node), Label { node, control }, Content(node), Link(node) });
+    wire!(struct InputResult { id, outcome, effect });
+    wire!(enum Effect {
+        ContextLink { href, download }, Clipboard(offer), Scroll { key, shift }, Address, KeepSelection, Reveal(top, bottom), Submit(form),
+        HomeSearch { current, input }, Message(text), Validation(text), OpenPicker(node), PickerKey { node, key, shift },
+        Anchor { href, download, input },
+    });
 }
 
 fn expected_text(input: &KeyboardInput) -> Option<&str> {
@@ -1190,17 +1262,21 @@ impl InputState {
                             return result;
                         };
                         let clicks = pointer.map(|pointer| pointer.mouse.detail).filter(|&clicks| clicks > 1 && !shift);
-                        if let Some(clicks) = clicks.filter(|_| !prevented && matches!(control.kind, Kind::Text | Kind::TextArea)) {
-                            let place = super::control_character_under(&rect, control, x, y);
-                            let hidden = control.password;
-                            control.value.choose(place, clicks, hidden);
-                        } else if !prevented && matches!(control.kind, Kind::Text | Kind::TextArea) {
-                            let pos = if control.kind == Kind::TextArea {
-                                super::textarea::character_at(&rect, &control.value, x, y)
+                        let text = !prevented && matches!(control.kind, Kind::Text | Kind::TextArea);
+                        // A field that the page has not painted only gets the focus.
+                        if let Some(rect) = rect.on(self.field.as_ref()).filter(|_| text) {
+                            if let Some(clicks) = clicks {
+                                let place = super::control_character_under(&rect, control, x, y);
+                                let hidden = control.password;
+                                control.value.choose(place, clicks, hidden);
                             } else {
-                                super::control_character_at(&rect, control, x)
-                            };
-                            control.value.move_to(pos, shift);
+                                let pos = if control.kind == Kind::TextArea {
+                                    super::textarea::character_at(&rect, &control.value, x, y)
+                                } else {
+                                    super::control_character_at(&rect, control, x)
+                                };
+                                control.value.move_to(pos, shift);
+                            }
                         }
                         Some(node)
                     }
@@ -1326,6 +1402,7 @@ impl InputState {
                     return result;
                 }
                 if let Some(control) = doc.forms.controls.get_mut(&node) {
+                    let Some(rect) = rect.on(self.field.as_ref()) else { return result };
                     let pos = match control.kind {
                         Kind::TextArea => {
                             super::textarea::character_at(&rect, &control.value, x, y)
@@ -1488,7 +1565,7 @@ impl App {
         let hit_node = frame.viewport.element_node_at(hit.x, page_y);
         match &mut request.action {
             PageInput::Press { rect, y, pointer, .. } => {
-                *rect = Some(Box::new(current_rect.clone()));
+                *rect = Some(FieldPlace::of(current_rect));
                 *y = page_y;
                 if let Some(pointer) = pointer { pointer.node = hit_node; }
             }
@@ -1830,8 +1907,7 @@ impl App {
                         .iter()
                         .find(|rect| rect.node == node)
                 })
-                .cloned()
-                .map(Box::new),
+                .map(FieldPlace::of),
             _ => None,
         };
         let Some(revision) = self.native_input_frame().map(|f| f.revision) else {
@@ -1903,7 +1979,7 @@ impl App {
             generation: frame.dom_generation,
             press,
             node,
-            rect: Box::new(rect.clone()),
+            rect: FieldPlace::of(rect),
             x,
             y: y.saturating_sub(self.content_top())
                 .saturating_add(frame.scroll),
@@ -3037,6 +3113,95 @@ form.onformdata = function(e) {
             assert!(app.native_input_pending(),"The fixture must exercise worker backpressure");
             drive(app,&|a|a.native_page_frame().is_some_and(|f|f.title==expected));
         }).unwrap();
+    }
+
+    #[test]
+    fn a_press_and_a_drag_find_letters_with_the_font_of_the_page() {
+        use std::time::{Duration, Instant};
+        let html = "<!doctype html><title>ready</title><input value='iiiiiiiiWWWW' style='width:320px'><textarea style='width:320px'>iiiiiiiiWWWW</textarea>";
+        let mut session = Session::adopt(Box::new(App::new()), Limits::default()).map_err(|(_, error)| error).unwrap();
+        let window = session.window_ids().next().unwrap();
+        session.with_active(window, |app| {
+            app.base_fonts = crate::fonts::Book::system();
+            app.fonts = app.base_fonts.clone();
+            app.resize(500, 400);
+            let mut loaded = crate::loader::local_with_scripts(&crate::navigation::Location::home(), true).unwrap();
+            loaded.location = crate::navigation::address("https://example.test/letters", &crate::navigation::Location::home()).unwrap();
+            loaded.base = loaded.location.clone();
+            loaded.document = crate::html::parse_loaded_document_with_scripting(html, true, &|| Ok(())).unwrap();
+            loaded.raw = html.into();
+            loaded.initial_viewport = None;
+            assert!(app.finish_navigation(crate::app::NavigationKind::New, loaded, false));
+            let drive = |app: &mut App, predicate: &dyn Fn(&App) -> bool| {
+                let deadline = Instant::now() + Duration::from_secs(20);
+                while !predicate(app) {
+                    assert!(Instant::now() < deadline, "Waiting for the page: {} {}", app.status, app.title());
+                    if !app.poll_native_page() { std::thread::sleep(Duration::from_millis(1)); }
+                }
+            };
+            for index in [0, 1] {
+                drive(app, &|app| !app.native_input_pending() && app.native_input_frame().is_some_and(|frame| frame.dom_generation.is_some()));
+                app.end_series();
+                let frame = app.native_input_frame().unwrap();
+                let rect = &frame.viewport.controls[index];
+                let line = rect.text_font.as_ref().expect("the field has a font").line("iiiiiiiiWWWW", Some(false));
+                let (node, wide, narrow) = (rect.node, rect.x + 6 + line.x(8), rect.x + 6 + line.x(2));
+                assert_ne!((wide - rect.x - 6) / (crate::app::GLYPH_ADVANCE * rect.scale), 8, "letters of one width would do too");
+                let y = rect.y + 4 + line.height() / 2 - frame.scroll + app.content_top();
+                let place = move |app: &mut App| app.test_page_read(move |_, forms, _| {
+                    let value = &forms.controls[&node].value;
+                    (value.anchor, value.cursor)
+                });
+                app.pointer_down(wide, y, false);
+                assert_eq!(place(app), (8, 8), "press in field {index}");
+                app.pointer_move(narrow, y, true);
+                assert_eq!(place(app), (8, 2), "drag in field {index}");
+                app.pointer_up(narrow, y);
+            }
+        }).unwrap();
+    }
+
+    #[test]
+    fn a_press_takes_the_control_from_the_last_frame_and_its_place_from_the_window() {
+        let page_key = super::tests::owner();
+        let (document, forms) = { let doc = crate::html::parse("<input value=red>"); let forms = crate::forms::Forms::new(&doc); (doc, forms) };
+        let node = *forms.controls.keys().next().unwrap();
+        let place = |node| FieldPlace { node, x: 1, y: 2, width: 30, height: 4, scale: 3 };
+        let request = |node| Request {
+            id: InputId { page_key, sequence: 1 }, view: None, pending_control: None, background: None,
+            action: PageInput::Press { generation: None, target: Target::Control(node), rect: Some(place(node)), x: 0, y: 0, shift: false, button: 0, pointer: None },
+        };
+        let view = |document: &crate::html::Document| HitView {
+            revision: 1, generation: None, paint_refused: false, scroll: 0, scroll_x: 0,
+            viewport: crate::layout::layout(document, 300).into_parts().0.into(),
+        };
+        let mut state = InputState::default();
+        state.look(&request(node), &view(&document));
+        let shown = state.field.clone().expect("the frame shows the field");
+        assert_ne!((shown.width, shown.scale), (30, 3));
+        let rect = place(node).on(state.field.as_ref()).unwrap();
+        assert_eq!((rect.node, rect.x, rect.y, rect.width, rect.height, rect.scale, rect.color), (node, 1, 2, 30, 4, 3, shown.color));
+        assert_eq!(FieldPlace::of(&rect), place(node));
+        assert!(place(node + 1).on(state.field.as_ref()).is_none());
+        // A frame without the field leaves none of an older frame.
+        state.look(&request(node), &view(&crate::html::parse("<p>no field")));
+        assert!(state.field.is_none());
+    }
+
+    #[test]
+    fn a_press_on_a_field_without_a_frame_only_gives_it_the_focus() {
+        let page_key = super::tests::owner();
+        let mut doc = PageDocument::new(crate::html::parse("<input value=red>"));
+        let node = *doc.forms.controls.keys().next().unwrap();
+        doc.forms.controls.get_mut(&node).unwrap().value.move_to(2, false);
+        let rect = FieldPlace { node, x: 0, y: 0, width: 200, height: 20, scale: 1 };
+        let mut state = InputState::default();
+        let press = InputId { page_key, sequence: 1 };
+        state.execute(&mut doc, press, PageInput::Press { generation: None, target: Target::Control(node), rect: Some(rect), x: 0, y: 0, shift: false, button: 0, pointer: None });
+        assert_eq!(doc.document.native_focus.get(), Some(node));
+        state.execute(&mut doc, InputId { page_key, sequence: 2 }, PageInput::DragField { generation: None, press, node, rect, x: 190, y: 0 });
+        let value = &doc.forms.controls[&node].value;
+        assert_eq!((value.anchor, value.cursor), (2, 2));
     }
 
     #[test]

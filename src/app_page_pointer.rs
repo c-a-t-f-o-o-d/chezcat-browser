@@ -20,6 +20,9 @@ pub(crate) struct Pointer {
     pub(super) moved: bool,
 }
 
+#[cfg(test)]
+crate::wire::wire!(struct Pointer { node, mouse, moved });
+
 /// The press that waits for its release on the page side.
 #[derive(Clone, Copy)]
 pub(super) struct Pressed {
