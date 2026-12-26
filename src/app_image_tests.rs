@@ -82,6 +82,7 @@ impl Site {
                             bytes.extend(std::iter::repeat_n([20, 150, 90], 80 * 64).flatten());
                             bytes
                         }
+                        "/shape.svg" => { mime = "image/svg+xml"; br#"<svg xmlns="http://www.w3.org/2000/svg"><rect id="a" width="2" height="2"/></svg>"#.to_vec() }
                         "/motion.gif" => { mime = "image/gif"; include_bytes!("../pages/images/format-animated.gif").to_vec() }
                         "/bad.ppm" => { mime = "image/x-portable-pixmap"; b"not an image".to_vec() }
                         "/missing.ppm" => { status = "404 Not Found"; b"missing".to_vec() }
@@ -992,6 +993,37 @@ fn image_slot_job(app: &App, site: &Site, background: bool, generation: u64, sou
         blocking: Arc::new(crate::blocking::Policy::new(&app.profile.data().settings.blocking)),
         network: app.network.clone(), cancel: Arc::new(AtomicBool::new(false)), enabled: true,
     }
+}
+
+#[test]
+fn the_thread_that_fetches_a_picture_does_not_decode_it() {
+    let site = Site::new();
+    let app = App::new();
+    let load = |slot, source: &str| {
+        let job = Job { slot, ..image_slot_job(&app, &site, false, 1, source) };
+        let result = fetch(&job, &app.trust, app.cookies.clone(), &mut Vec::new());
+        (result, loader::page_decode::tests::seen())
+    };
+    for slot in [Slot::ScriptImage, Slot::Background, Slot::ResponsiveImage] {
+        let (result, seen) = load(slot, "/two.ppm");
+        assert!(result.unwrap().as_image().is_some());
+        assert_eq!(seen, ["Picture on page-decode"]);
+    }
+    let (result, seen) = load(Slot::ScriptImage, "data:image/x-portable-pixmap,P3%201%201%20255%20255%200%200");
+    assert_eq!(result.unwrap().as_image().unwrap().bitmap.pixels, [0xffff0000]);
+    assert_eq!(seen, ["DataAddress on page-decode", "Picture on page-decode"]);
+    for (slot, seen) in [(Slot::SvgFile, "SvgFile on page-decode"), (Slot::SvgPicture, "SvgPicture on page-decode")] {
+        let (result, ran) = load(slot, "/shape.svg");
+        assert!(matches!(result.unwrap(), Loaded::Svg(_)));
+        assert_eq!(ran, [seen]);
+    }
+    // A damaged picture is refused, and a refused answer never gets there.
+    let (result, seen) = load(Slot::ScriptImage, "/bad.ppm");
+    assert!(result.is_err());
+    assert_eq!(seen, ["Picture on page-decode"]);
+    let (result, seen) = load(Slot::ScriptImage, "/missing.ppm");
+    assert!(result.err().unwrap().contains("HTTP 404"));
+    assert!(seen.is_empty());
 }
 
 fn image_slot_wait(condition: impl Fn() -> bool) {

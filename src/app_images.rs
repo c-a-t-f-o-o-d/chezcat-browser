@@ -1,6 +1,8 @@
-//! Actual, cancelable image fetch/decode work. Only the App thread commits
+//! Actual, cancelable image work. The thread here fetches, the page side
+//! decodes (page_decode.rs). Only the App thread commits
 //! resources and emits events, after checking document and request identities.
 use super::*;
+use crate::loader::page_decode::{decode, DataAddress, Picture, SvgFile, SvgPicture};
 use crate::scripting::DynamicImage;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -184,7 +186,7 @@ fn fetch(job: &Job, trust: &crate::trust::Store, cookies: Arc<crate::cookies::Se
     let bytes = if crate::image_data::is_data(&job.request.source) {
         if file { return Err("A use element cannot draw a data address.".into()); }
         job.request.policy.allows_embedded_image(usize::MAX)?;
-        crate::image_data::prepare(&job.request.source)?.bytes(&check)?
+        decode(DataAddress::Picture(&job.request.source), &check)?
     } else {
         let target = job.request.policy.upgrade_resource(usize::MAX,
             &navigation::resolve(&job.request.source, &job.request.base)?)?;
@@ -214,16 +216,16 @@ fn fetch(job: &Job, trust: &crate::trust::Store, cookies: Arc<crate::cookies::Se
     };
     check()?;
     if file {
-        let sprite = crate::image::SvgSprite::parse(&bytes, &check)?;
+        let sprite = decode(SvgFile(&bytes), &check)?;
         events.push(format!("SVG FILE {}: {} bytes", job.request.source, sprite.bytes()));
         return Ok(Loaded::Svg(svg_sprites::Resource::File(Arc::new(sprite))));
     }
     if job.slot == Slot::SvgPicture {
-        let picture = crate::image::SvgPicture::decode(&bytes, &check)?;
+        let picture = decode(SvgPicture(&bytes), &check)?;
         events.push(format!("SVG PICTURE {}: {picture:?}", job.request.source.chars().take(160).collect::<String>()));
         return Ok(Loaded::Svg(svg_sprites::Resource::Picture(Arc::new(picture))));
     }
-    let mut asset = crate::image::decode_asset_checked(&bytes, &check)?;
+    let mut asset = decode(Picture(&bytes), &check)?;
     loader::fit_image_budget(&mut asset, 0)?;
     let label = match job.slot { Slot::Background => "BACKGROUND", Slot::ScriptImage => "DYNAMIC", _ => "RESPONSIVE" };
     events.push(format!("{label} IMAGE node {}: decoded {} x {} pixels", job.request.node, asset.bitmap.width, asset.bitmap.height));

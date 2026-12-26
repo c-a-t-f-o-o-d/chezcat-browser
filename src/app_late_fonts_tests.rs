@@ -72,6 +72,30 @@ impl Site {
     }
 }
 
+#[test]
+fn the_thread_that_fetches_a_font_does_not_parse_it() {
+    let site = Site::new(&[]);
+    let app = App::new();
+    let origin = navigation::address(&format!("http://{}/page", site.address), &Location::home()).unwrap();
+    let load = |source: &str, bytes: Option<Vec<u8>>| {
+        let face = crate::css::font_faces(&format!("@font-face{{font-family:Own;src:url('{source}')}}")).remove(0);
+        let job = Job {
+            order: Order { id: 1, since: Instant::now(), face: Arc::new(face), base: None, bytes: bytes.map(Arc::new) },
+            base: origin.clone(), origin: origin.clone(), policy: Arc::new(crate::csp::PolicySet::new(&origin)),
+            blocking: Arc::new(crate::blocking::Policy::default()), network: crate::network_trace::Trace::default(),
+        };
+        let worker = Worker::new(app.wake.clone(), app.trust.clone(), app.cookies.clone(), 0);
+        let result = worker.loader.load(&job, &mut Vec::new());
+        (result.is_ok(), crate::loader::page_decode::tests::seen())
+    };
+    let parsed = vec!["Font on page-decode".to_owned()];
+    assert_eq!(load("/font.ttf", None), (true, parsed.clone()));
+    assert_eq!(load("/bad.ttf", None), (false, parsed.clone()));
+    assert_eq!(load("/font.ttf", Some(fixture_font())), (true, parsed.clone()));
+    assert_eq!(load("data:font/ttf,none", None), (false, vec!["DataAddress on page-decode".to_owned(), parsed[0].clone()]));
+    assert_eq!(load("/none.ttf", None), (false, Vec::new()));
+}
+
 impl Drop for Site {
     fn drop(&mut self) {
         self.release();

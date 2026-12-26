@@ -425,6 +425,7 @@ mod completion_tests {
         for (limit, integrity) in [(2, "sha256-wrong"), (2, MATCHING), (1, MATCHING), (2, MATCHING)] {
             Arc::get_mut(&mut request).unwrap().integrity = Some(integrity.to_owned());
             let result=fetch(&job(request.clone(),1),limit,&trust,cookies.clone(),&mut Vec::new());
+            assert_eq!(loader::page_decode::tests::seen(),["Script on page-decode"]);
             if integrity == "sha256-wrong" {
                 assert!(result.err().unwrap().contains("Subresource Integrity digest did not match"));
             }
@@ -568,10 +569,10 @@ fn fetch(
     let check = || {
         if job.cancel.load(Ordering::Relaxed) { Err("Script loading canceled.".into()) } else { Ok(()) }
     };
-    if let Some(metadata) = &job.request.integrity {
-        crate::subresource_integrity::verify(metadata, !fetched.muted_errors, &response.body, &check)?;
-    }
-    let source = loader::decode_script(&response.body, &content_type, job.request.fallback_encoding, source_limit, &check)?;
+    let source = loader::page_decode::decode(loader::page_decode::Script {
+        bytes: &response.body, content_type: &content_type, fallback: job.request.fallback_encoding, limit: source_limit,
+        integrity: job.request.integrity.as_deref(), comparable: !fetched.muted_errors,
+    }, &check)?;
     events.push(format!(
         "DYNAMIC SCRIPT node {}: loaded {} bytes from {}",
         job.request.node,

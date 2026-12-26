@@ -3,6 +3,7 @@
 //! https://www.w3.org/TR/css-fonts-4/#font-display-timeline
 use super::*;
 use crate::fonts::Order;
+use crate::loader::page_decode::{self, decode};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::Instant;
@@ -113,7 +114,7 @@ impl Loader {
     fn load(&self, job: &Job, events: &mut Vec<String>) -> Outcome {
         if let Some(bytes) = &job.order.bytes {
             self.count(bytes.len())?;
-            return crate::font::Font::parse_named(bytes, None).map(Arc::new);
+            return self.decode(bytes, None);
         }
         let mut failures = Vec::new();
         for source in &job.order.face.sources {
@@ -132,6 +133,11 @@ impl Loader {
             }
         }
         Err(if failures.is_empty() { "No supported font source.".into() } else { failures.join("; ") })
+    }
+
+    /// Parsed on the page side, not by the thread that fetches.
+    fn decode(&self, bytes: &[u8], part: Option<&str>) -> Outcome {
+        decode(page_decode::Font { bytes, part }, &|| self.check()).map(Arc::new)
     }
 
     fn check(&self) -> Result<(), String> {
@@ -159,7 +165,7 @@ impl Loader {
         let key = (address, part.clone());
         let known = self.known.lock().map_err(|_| "The font loader has failed.")?.entry(key).or_default().clone();
         let result = known.get_or_init(|| self.bytes(job, source, target.as_ref(), events)
-            .and_then(|bytes| crate::font::Font::parse_named(&bytes, part.as_deref()).map(Arc::new)));
+            .and_then(|bytes| self.decode(&bytes, part.as_deref())));
         self.check()?;
         result.clone()
     }
@@ -168,7 +174,7 @@ impl Loader {
         let limit = TOTAL_BYTES.saturating_sub(self.used.load(Ordering::Relaxed)).min(FONT_BYTES);
         if limit == 0 { return Err("Page font source budget is full (16 MiB).".into()); }
         let bytes = match target {
-            None => crate::image_data::open(source)?.bytes(&|| self.check())?,
+            None => decode(page_decode::DataAddress::Font(source), &|| self.check())?,
             Some(target) => match (&target.url, &job.policy.web_origin(&job.origin)) {
                 (Some(url), Some(origin)) => {
                     let filter = |url: &crate::url::HttpUrl| { self.check()?; job.blocking.check(url) };

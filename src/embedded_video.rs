@@ -3,6 +3,7 @@
 //! Network plans require an immutable document-origin resource context before IO.
 use crate::{
     html::{Document, Namespace, NodeKind},
+    loader::page_decode::{decode, Film},
     media,
     navigation::Location,
 };
@@ -16,6 +17,7 @@ pub struct Asset {
     pub video: media::Asset,
     pub audio: Option<Arc<crate::audio::Clip>>,
 }
+#[cfg(test)]
 impl From<media::Asset> for Asset {
     fn from(video: media::Asset) -> Self { Self { video, audio: None } }
 }
@@ -241,6 +243,11 @@ impl Plan {
                 Ok(())
             }
         };
+        // The page side decodes, this thread only reads.
+        let film = |bytes, audio| {
+            let (video, audio) = decode(Film { bytes, limits: self.limits, audio }, &check)?;
+            Ok::<_, String>(Asset { video, audio })
+        };
         check()?;
         let audio_limits = if self.kind == SourceKind::LocalMatroska {
             if self.source.url.is_some() { return Err("Matroska element audio requires a local source.".into()); }
@@ -254,7 +261,7 @@ impl Plan {
                 let resource = context.load_resource(source, self.limits.input_bytes, cancel)?;
                 check()?;
                 match resource.format {
-                    crate::network_media::Format::Ivf => Asset::from(media::Clip::load(resource.bytes, self.limits, &check)?),
+                    crate::network_media::Format::Ivf => film(resource.bytes, None)?,
                     crate::network_media::Format::MatroskaPcm16 => {
                         if self.muted { return Err("Authored PCM muting is not implemented; the Matroska response was not decoded.".into()); }
                         // The full transfer already observed the media byte cap.
@@ -263,27 +270,20 @@ impl Plan {
                         if resource.bytes.len() > audio_limits.input_bytes {
                             return Err("Muxed network media exceeds its captured audio input byte allowance.".into());
                         }
-                        let asset = crate::matroska::load(resource.bytes, self.limits, audio_limits, &check)?;
-                        Asset { video: asset.video, audio: Some(asset.audio) }
+                        film(resource.bytes, Some(audio_limits))?
                     }
                 }
             } else {
                 // Callers without captured audio authority keep the old
                 // genuine IVF-only Context API and receive no PCM payload.
-                let bytes = context.load(source, self.limits.input_bytes, cancel)?;
-                Asset::from(media::Clip::load(bytes, self.limits, &check)?)
+                film(context.load(source, self.limits.input_bytes, cancel)?, None)?
             }
         } else {
             let bytes = crate::loader::read_local_media_checked(
                 self.source.path.as_ref().ok_or("Missing local video path.")?, input_limit, &check,
             )?;
             check()?;
-            if let Some(audio_limits) = audio_limits {
-                let asset = crate::matroska::load(bytes, self.limits, audio_limits, &check)?;
-                Asset { video: asset.video, audio: Some(asset.audio) }
-            } else {
-                Asset::from(media::Clip::load(bytes, self.limits, &check)?)
-            }
+            film(bytes, audio_limits)?
         };
         check()?;
         Ok(asset)

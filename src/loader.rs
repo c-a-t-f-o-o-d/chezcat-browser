@@ -37,6 +37,8 @@ pub type Wake = Arc<dyn Fn() + Send + Sync>;
 #[path = "loader_initial_viewport.rs"]
 mod initial_viewport;
 pub(crate) use initial_viewport::{InitialViewport, PreparedViewport, ViewportRequest};
+#[path = "page_decode.rs"]
+pub(crate) mod page_decode;
 #[path = "page_store.rs"]
 mod page_store;
 pub(crate) use page_store::{DocumentNumber, WaitingDocument};

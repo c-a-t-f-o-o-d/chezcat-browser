@@ -15,6 +15,7 @@ fn plan(source: &str, attributes: &str, limits: media::Limits) -> Result<Plan, S
 fn authored_local_matroska_payload_contains_actual_original_video_and_pcm_tracks() {
     let asset = plan("scene-inter-av.mkv", "controls", media::Limits::default()).unwrap()
         .with_audio_limits(crate::audio::Limits::default()).load(&AtomicBool::new(false)).unwrap();
+    assert_eq!(crate::loader::page_decode::tests::seen(), ["Film on page-decode"]);
     assert_eq!((asset.video.clip.width, asset.video.clip.height, asset.video.clip.frame_count()), (64, 48, 24));
     assert_eq!(asset.video.clip.duration, Duration::from_secs(3));
     let independent = media::Clip::load(include_bytes!("../tools/fixtures/scene-inter.ivf").to_vec(), media::Limits::default(), &|| Ok(())).unwrap();
