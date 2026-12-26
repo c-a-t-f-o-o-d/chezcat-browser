@@ -41,6 +41,69 @@ fn a_sign_before_fe0e_has_its_text_form() {
     }
 }
 
+/// The fonts of the glyphs that a reader sees.
+fn families(font: &FontSpec, text: &str) -> Vec<String> {
+    font.shape(text).glyphs.iter().filter(|glyph| !unseen(glyph.character)).map(|glyph| glyph.face.as_ref().map_or_else(String::new, |face| face.family.clone())).collect()
+}
+
+/// The pen that measures a line finds the end of what is drawn.
+fn measured(font: &FontSpec, text: &str) {
+    let mut pen = Pen::default();
+    let end = text.chars().map(|character| font.advance_pen(&mut pen, character)).last();
+    assert_eq!((end, font.shape(text).width()), (Some(font.measure(text)), font.measure(text)), "{text:?}");
+}
+
+#[test]
+fn a_selector_finds_the_font_with_its_form_in_the_list() {
+    let map = [&MORE[..], &[(0x2764, 4), (0x31, 4), (0x32, 4), (0x20e3, 4)]].concat();
+    let letters = [&MORE[..], &[(0x2764, 2), (0x31, 2)]].concat();
+    for rules in [rules(), Vec::new()] {
+        let text = || ("Text", fixture_font_with(&letters, rules.clone()));
+        let colors = || ("Colors", fixture_font_with(&map, [rules.clone(), colored()].concat()));
+        let (first, last) = (font_of(&[text(), colors()]), font_of(&[colors(), text()]));
+        for (sign, [one, two]) in [("\u{2764}", ["Text", "Colors"]), ("\u{2764}\u{fe0f}", ["Colors", "Colors"]), ("\u{2764}\u{fe0e}", ["Text", "Text"]),
+            // A digit is a sign only with the one of a key around it.
+            ("1\u{fe0f}", ["Text", "Colors"]), ("1\u{fe0e}", ["Text", "Colors"]),
+            // Another selector asks for nothing that these fonts know.
+            ("\u{2764}\u{fe01}", ["Text", "Colors"])] {
+            for (font, family) in [(&first, one), (&last, two)] {
+                assert_eq!(families(font, sign), [family], "{sign:?}");
+                // Text around it keeps its font.
+                assert_eq!(families(font, &format!("A{sign}o")), [families(font, "A"), vec![family.into()], families(font, "o")].concat(), "{sign:?}");
+                for text in [sign.to_owned(), format!("A{sign}o"), format!("{sign}{sign}V")] { measured(font, &text); }
+            }
+        }
+        for text in ["1\u{fe0f}\u{20e3}", "1\u{20e3}"] {
+            for font in [&first, &last] { assert_eq!(families(font, text), ["Colors", "Colors"], "{text:?}"); }
+            for text in [text.to_owned(), format!("A{text}1V")] { measured(&first, &text); }
+        }
+        // Also when the text font has the sign of the key itself.
+        let keys = fixture_font_with(&[&letters[..], &[(0x20e3, 2)]].concat(), rules.clone());
+        let keys = font_of(&[("Text", keys), colors()]);
+        assert_eq!(families(&keys, "1\u{fe0f}\u{20e3}"), ["Colors", "Colors"]);
+        for text in ["1\u{20e3}", "1\u{fe0e}\u{20e3}"] { assert_eq!(families(&keys, text), ["Text", "Text"], "{text:?}"); }
+        // The fonts of the list are all there is: one of them has to do.
+        assert_eq!(families(&font_of(&[text()]), "\u{2764}\u{fe0f}"), ["Text"]);
+        assert_eq!(families(&font_of(&[colors()]), "\u{2764}\u{fe0e}"), ["Colors"]);
+    }
+}
+
+#[test]
+fn a_font_that_knows_a_sequence_comes_before_one_with_the_character() {
+    let sequences = || ("Sequences", crate::font::tests::sequence_fixture(false));
+    for plain in [("Plain", fixture_font_with(&MORE, Vec::new())), ("Plain", fixture_font_with(&MORE, rules()))] {
+        let font = font_of(&[plain.clone(), sequences()]);
+        for (text, expected) in [("A", ["Plain"]), ("A\u{fe0f}", ["Sequences"]), ("A\u{fe0e}", ["Plain"]), ("A\u{fe00}", ["Plain"]), ("A\u{fe01}", ["Plain"])] {
+            assert_eq!(families(&font, text), expected, "{text:?}");
+            measured(&font, text);
+            measured(&font, &format!("o{text}V"));
+        }
+        // The glyph is the one of the sequence, as in that font alone.
+        assert_eq!(font.shape("A\u{fe0f}").glyph_ids().next(), font_of(&[sequences()]).shape("A\u{fe0f}").glyph_ids().next());
+        assert_ne!(font.shape("A\u{fe0f}").glyph_ids().next(), font.shape("A").glyph_ids().next());
+    }
+}
+
 #[cfg(windows)]
 mod windows {
     use super::*;
@@ -74,6 +137,58 @@ mod windows {
         assert_eq!(family(&font, '\u{1f600}').as_deref(), Some("Own"));
         assert_eq!(family(&font, '\u{1f680}').as_deref(), Some(EMOJI));
         assert!(Book::empty().find(&["Own".into()], &wanted, Some('\u{1f600}')).is_none());
+    }
+
+    #[test]
+    fn a_selector_does_not_bring_the_last_choice_forward() {
+        for name in ["Arial", "Segoe UI", "serif"] {
+            let font = spec(&Book::system(), &[name]);
+            for sign in ["\u{263a}", "\u{2194}", "\u{a9}", "\u{25b6}"] {
+                let usual = families(&font, sign);
+                assert!(usual[0] != EMOJI, "{name} {sign}");
+                for selector in ["\u{fe0f}", "\u{fe0e}"] { assert_eq!(families(&font, &format!("{sign}{selector}")), usual, "{name} {sign}"); }
+            }
+        }
+    }
+
+    #[test]
+    fn the_other_installed_fonts_come_before_the_last_choice() {
+        let mut page = Book::system();
+        // The name of an installed font does not bring a page font to other text.
+        let own = Arc::new(crate::font::Font::parse(&fixture_font_with(&[(0x20e3, 4), (0x10d0, 4)], Vec::new())).unwrap());
+        page.add("Segoe UI".into(), 400, false, own).unwrap();
+        for book in [Book::system(), page] {
+            let font = spec(&book, &["Arial"]);
+            for text in ["\u{20e3}", "\u{10d0}", "1\u{20e3}", "1\u{fe0f}\u{20e3}", "#\u{fe0f}\u{20e3}"] {
+                assert!(families(&font, text).iter().all(|name| name == "Segoe UI"), "{text:?} {:?}", families(&font, text));
+                assert!(font.shape(text).glyphs.iter().all(|glyph| glyph.id > 4), "{text:?}");
+            }
+            for text in ["1", "a\u{301}", "\u{263a}"] { assert!(families(&font, text).iter().all(|name| name != "Segoe UI"), "{text:?}"); }
+        }
+    }
+
+    #[test]
+    fn a_key_stands_around_its_sign() {
+        for (name, rtl) in [("Arial", false), ("Segoe UI", false), ("Tahoma", false), ("Arial", true), ("Tahoma", true)] {
+            let font = spec(&Book::system(), &[name]).with_right_to_left(rtl);
+            for (sign, ring) in [("*", "\u{fe0f}\u{20e3}"), ("*", "\u{20e3}"), ("7", "\u{20e3}"), ("a", "\u{20dd}"), ("a\u{301}", "\u{20dd}")] {
+                let text = format!("{sign}{ring}");
+                let shape = font.shape(&text);
+                let edges = |glyph: &Glyph| {
+                    let [left, _, right, _] = glyph.face.as_ref().unwrap().font.bounds(glyph.id).unwrap().map(|edge| edge as f32 * 20.0);
+                    [shape.pen(glyph) + left, shape.pen(glyph) + right]
+                };
+                let [left, right] = edges(shape.glyphs.iter().find(|glyph| glyph.character >= '\u{20dd}').unwrap_or(&shape.glyphs[0]));
+                // Nothing of it reaches into the text on either side.
+                assert!(left > -1.5 && right < shape.width() as f32 + 1.5, "{name} {text:?} {left} {right} {}", shape.width());
+                for glyph in &shape.glyphs {
+                    let own = edges(glyph);
+                    assert!(own[0] >= left - 0.1 && own[1] <= right + 0.1, "{name} {text:?} {own:?}");
+                }
+                measured(&font, &text);
+                measured(&font, &format!("o{text}o{text}"));
+            }
+        }
     }
 
     #[test]

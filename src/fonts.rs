@@ -740,8 +740,7 @@ impl Book {
 
     /// Parse the small named set once per process; never enumerate it into JS.
     pub fn system() -> Self {
-        static SYSTEM: OnceLock<Book> = OnceLock::new();
-        SYSTEM.get_or_init(load_system).clone()
+        system().clone()
     }
 
     /// A copy for the other side of the page.
@@ -942,22 +941,40 @@ impl Book {
     /// The face for a text, or for one character of it.
     pub(crate) fn find(&self, families: &[String], wanted: &Wanted, character: Option<char>) -> Option<Arc<Face>> {
         // Only the math font has most mathematical letters and symbols.
-        self.first_of(families.iter().map(String::as_str).chain(["serif", "sans-serif", "monospace", "math"]), wanted, character).or_else(|| self.last(character?))
+        self.first_of(families.iter().map(String::as_str).chain(["serif", "sans-serif", "monospace", "math"]), wanted, character).or_else(|| self.other(wanted, character?)).or_else(|| self.last(character?))
     }
 
     /// Mathematical text uses the "math" family before the text families. A
     /// page font under one of these names wins over the system font.
     pub(crate) fn select_math(&self, families: &[String], wanted: &Wanted, character: Option<char>) -> Option<Arc<Face>> {
-        self.first_of(families.iter().map(String::as_str).chain(["math", "serif", "sans-serif", "monospace"]), wanted, character).or_else(|| self.last(character?))
+        self.first_of(families.iter().map(String::as_str).chain(["math", "serif", "sans-serif", "monospace"]), wanted, character).or_else(|| self.other(wanted, character?)).or_else(|| self.last(character?))
     }
 
     /// The first font of the list that is fit for a text. Its faces are looked
     /// up by these characters.
     pub(crate) fn find_for(&self, families: &[String], wanted: &Wanted, characters: &[char], fit: &dyn Fn(&Face) -> bool) -> Option<Arc<Face>> {
-        families.iter().map(String::as_str).chain(["serif", "sans-serif", "monospace", "math"])
-            .find_map(|family| characters.iter().find_map(|&character| self.first_of(std::iter::once(family), wanted, Some(character)).filter(|face| fit(face))))
+        self.find_before_last(families, wanted, characters, fit)
             .or_else(|| characters.iter().find_map(|&character| self.last(character)).filter(|face| fit(face)))
     }
+
+    /// The same without the last choice, which only stands in for characters
+    /// that no other font has.
+    pub(crate) fn find_before_last(&self, families: &[String], wanted: &Wanted, characters: &[char], fit: &dyn Fn(&Face) -> bool) -> Option<Arc<Face>> {
+        families.iter().map(String::as_str).chain(["serif", "sans-serif", "monospace", "math"])
+            .find_map(|family| characters.iter().find_map(|&character| self.first_of(std::iter::once(family), wanted, Some(character)).filter(|face| fit(face))))
+            .or_else(|| self.installed(wanted, characters, fit))
+    }
+
+    /// An installed font for characters that no font of the list has. A page
+    /// font with the name of its family is no such font.
+    fn installed(&self, wanted: &Wanted, characters: &[char], fit: &dyn Fn(&Face) -> bool) -> Option<Arc<Face>> {
+        // Most characters that come here are in none of them.
+        let known = self.system && characters.iter().any(|&character| is_installed(character));
+        matching::SYSTEM.iter().filter(|_| known)
+            .find_map(|family| characters.iter().find_map(|&character| self.best(family.name, wanted, Some(character), true)).filter(|face| fit(face)))
+    }
+
+    fn other(&self, wanted: &Wanted, character: char) -> Option<Arc<Face>> { self.installed(wanted, &[character], &|_| true) }
 
     /// The last choice for a character, after all fonts of the page and the
     /// installed families. No name leads to this font.
@@ -1057,6 +1074,27 @@ fn emoji() -> Option<Arc<Face>> {
 
 #[cfg(windows)]
 fn system_fonts() -> PathBuf { std::env::var_os("WINDIR").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from).join("Fonts") }
+
+fn system() -> &'static Book {
+    static SYSTEM: OnceLock<Book> = OnceLock::new();
+    SYSTEM.get_or_init(load_system)
+}
+
+/// Whether one of the installed families has a character. They stay the same,
+/// so each block of 256 characters asks them once.
+fn is_installed(character: char) -> bool {
+    static BLOCKS: [OnceLock<[u64; 4]>; 0x1100] = [const { OnceLock::new() }; 0x1100];
+    let code = character as u32;
+    let block = BLOCKS[code as usize >> 8].get_or_init(|| {
+        let mut known = [0; 4];
+        for low in 0..256 {
+            let own = char::from_u32(code & !255 | low);
+            if own.is_some_and(|own| system().faces.iter().any(|face| face.supports(own))) { known[low as usize >> 6] |= 1 << (low & 63); }
+        }
+        known
+    });
+    block[code as usize >> 6 & 3] >> (code & 63) & 1 != 0
+}
 
 fn load_system() -> Book {
     let mut book = Book::empty();

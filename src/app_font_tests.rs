@@ -186,3 +186,27 @@ fn pages_and_controls_show_emoji() {
         assert!(colors(markup) > colors(&markup.replace('\u{1f680}', "x")) + 40, "{markup}");
     }
 }
+
+/// A page names a text font and then one with colors. Both have the sign.
+#[cfg(windows)]
+#[test]
+fn pages_and_controls_follow_the_selector_behind_a_sign() {
+    let colored = |markup: &str| {
+        let mut app = App::new();
+        app.base_fonts = crate::fonts::Book::system();
+        let path = std::path::PathBuf::from(std::env::var_os("WINDIR").unwrap()).join("Fonts/seguiemj.ttf");
+        app.base_fonts.add("Colors".into(), 400, false, Arc::new(crate::font::Font::parse(&std::fs::read(path).unwrap()).unwrap())).unwrap();
+        app.fonts = app.base_fonts.clone();
+        app.document = html::parse(&format!("<!DOCTYPE html><style>body,input{{margin:10px;font:24px Arial,Colors;color:#000}}text{{font:24px Arial,Colors}}</style><body>{markup}"));
+        app.forms = Forms::new(&app.document);
+        app.reflow();
+        let canvas = app.draw();
+        let low = app.content_top() as usize;
+        canvas.pixels.chunks(canvas.width).skip(low).take(120).flatten().filter(|&&pixel| (pixel >> 16 & 255).abs_diff(pixel & 255) > 90).count()
+    };
+    for markup in ["<p>ab SIGN cd", "<input value='SIGN'>", "<svg width=80 height=60><text x=5 y=40>SIGN</text></svg>"] {
+        let [text, usual, emoji] = ["\u{263a}\u{fe0e}", "\u{263a}", "\u{263a}\u{fe0f}"].map(|sign| colored(&markup.replace("SIGN", sign)));
+        assert_eq!(text, usual, "{markup}");
+        assert!(emoji > usual + 40, "{markup}");
+    }
+}
