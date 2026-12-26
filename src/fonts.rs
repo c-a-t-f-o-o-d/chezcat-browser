@@ -51,6 +51,8 @@ pub struct Face {
     /// All places that the font can have, and the ones in use.
     extent: Extent,
     instances: Mutex<Vec<(Key, Option<Arc<Face>>)>>,
+    /// The same without colors, for signs that a text wants in their text form.
+    uncolored: OnceLock<Arc<Face>>,
     /// What the rule of the page says about features and axes.
     settings: FontSettings,
 }
@@ -66,7 +68,7 @@ impl Face {
     fn new(font: Arc<Font>, family: String, extent: Extent, place: Place) -> Self {
         Self {
             font, family, place, aliases: Vec::new(), ranges: Vec::new(), web: false,
-            cache: Mutex::new(GlyphCache::default()), shaper: Default::default(), extent, instances: Mutex::new(Vec::new()), settings: FontSettings::default(),
+            cache: Mutex::new(GlyphCache::default()), shaper: Default::default(), extent, instances: Mutex::new(Vec::new()), uncolored: OnceLock::new(), settings: FontSettings::default(),
         }
     }
 
@@ -113,6 +115,15 @@ impl Face {
             Some((*tag, value.clamp(low, high).to_bits()))
         }).collect();
         if axes.is_empty() { self.clone() } else { self.instance((self.place, axes)) }
+    }
+
+    /// The face for a character with this one behind it. A sign that U+FE0E
+    /// follows has its text form, the outline in the color of the text.
+    /// https://www.w3.org/TR/2026/WD-css-fonts-4-20261112/#font-variant-emoji-prop
+    pub(crate) fn before(self: &Arc<Self>, character: char, next: Option<char>) -> Arc<Self> {
+        if next != Some('\u{fe0e}') || !crate::text_graphemes::picture(character) { return self.clone(); }
+        let Some(font) = self.font.uncolored(character) else { return self.clone() };
+        self.uncolored.get_or_init(|| Arc::new(Self::new(Arc::new(font), self.family.clone(), self.extent, self.place).like(self))).clone()
     }
 
     fn instance(self: &Arc<Self>, key: Key) -> Arc<Self> {
@@ -257,7 +268,8 @@ mod measures_tests;
 #[derive(Clone, Debug, Default)]
 pub struct Book {
     faces: Vec<Arc<Face>>,
-    /// Whether this book may use the named system mathematical font.
+    /// Whether this book may use the named system mathematical font, and the
+    /// emoji font for characters that no other one has.
     system: bool,
     pub(crate) page_fonts: PageFonts,
 }
@@ -930,13 +942,13 @@ impl Book {
     /// The face for a text, or for one character of it.
     pub(crate) fn find(&self, families: &[String], wanted: &Wanted, character: Option<char>) -> Option<Arc<Face>> {
         // Only the math font has most mathematical letters and symbols.
-        self.first_of(families.iter().map(String::as_str).chain(["serif", "sans-serif", "monospace", "math"]), wanted, character)
+        self.first_of(families.iter().map(String::as_str).chain(["serif", "sans-serif", "monospace", "math"]), wanted, character).or_else(|| self.last(character?))
     }
 
     /// Mathematical text uses the "math" family before the text families. A
     /// page font under one of these names wins over the system font.
     pub(crate) fn select_math(&self, families: &[String], wanted: &Wanted, character: Option<char>) -> Option<Arc<Face>> {
-        self.first_of(families.iter().map(String::as_str).chain(["math", "serif", "sans-serif", "monospace"]), wanted, character)
+        self.first_of(families.iter().map(String::as_str).chain(["math", "serif", "sans-serif", "monospace"]), wanted, character).or_else(|| self.last(character?))
     }
 
     /// The first font of the list that is fit for a text. Its faces are looked
@@ -944,6 +956,14 @@ impl Book {
     pub(crate) fn find_for(&self, families: &[String], wanted: &Wanted, characters: &[char], fit: &dyn Fn(&Face) -> bool) -> Option<Arc<Face>> {
         families.iter().map(String::as_str).chain(["serif", "sans-serif", "monospace", "math"])
             .find_map(|family| characters.iter().find_map(|&character| self.first_of(std::iter::once(family), wanted, Some(character)).filter(|face| fit(face))))
+            .or_else(|| characters.iter().find_map(|&character| self.last(character)).filter(|face| fit(face)))
+    }
+
+    /// The last choice for a character, after all fonts of the page and the
+    /// installed families. No name leads to this font.
+    fn last(&self, character: char) -> Option<Arc<Face>> {
+        if !self.system || character.is_ascii() { return None; }
+        emoji().filter(|face| face.supports(character))
     }
 
     fn first_of<'n>(&self, families: impl Iterator<Item = &'n str>, wanted: &Wanted, character: Option<char>) -> Option<Arc<Face>> {
@@ -1009,8 +1029,7 @@ pub(crate) fn check_response(status: u16, headers: &[(String, String)]) -> Resul
 
 fn load_math() -> Option<Arc<Face>> {
     #[cfg(windows)]
-    let (path, family) = (std::env::var_os("WINDIR").map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\Windows")).join(r"Fonts\cambria.ttc"), "Cambria Math");
+    let (path, family) = (system_fonts().join("cambria.ttc"), "Cambria Math");
     #[cfg(not(windows))]
     let (path, family) = (PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuMathTeXGyre.ttf"), "DejaVu Math TeX Gyre");
     let bytes = crate::navigation::read_limited(&path, 16 * 1024 * 1024).ok()?;
@@ -1021,11 +1040,29 @@ fn load_math() -> Option<Arc<Face>> {
     Some(Arc::new(face))
 }
 
+/// The emoji font of Windows. It is read when a text first has a character that
+/// no other font has.
+#[cfg(not(windows))]
+fn emoji() -> Option<Arc<Face>> { None }
+
+#[cfg(windows)]
+fn emoji() -> Option<Arc<Face>> {
+    static EMOJI: OnceLock<Option<Arc<Face>>> = OnceLock::new();
+    EMOJI.get_or_init(|| {
+        let bytes = crate::navigation::read_limited(&system_fonts().join("seguiemj.ttf"), 16 * 1024 * 1024).ok()?;
+        let extent = Extent::new(400, false);
+        Some(Arc::new(Face::new(Arc::new(Font::parse(&bytes).ok()?), "Segoe UI Emoji".into(), extent, extent.nearest(&Wanted::new(400, false)))))
+    }).clone()
+}
+
+#[cfg(windows)]
+fn system_fonts() -> PathBuf { std::env::var_os("WINDIR").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from).join("Fonts") }
+
 fn load_system() -> Book {
     let mut book = Book::empty();
     book.system = true;
     #[cfg(windows)]
-    let directory = std::env::var_os("WINDIR").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from).join("Fonts");
+    let directory = system_fonts();
     // Named, conventional data locations for headless QA. No directory scan.
     #[cfg(not(windows))]
     let directory = PathBuf::from("/usr/share/fonts/truetype/dejavu");

@@ -8,6 +8,8 @@ use crate::font::tests::fixture_font_with;
 mod widths;
 #[path = "text_orthography_tests.rs"]
 mod orthography;
+#[path = "font_emoji_tests.rs"]
+mod emoji;
 
 const MORE: [(u32, u32); 4] = [(0x66, 6), (0x69, 4), (0x301, 5), (0x416, 2)];
 

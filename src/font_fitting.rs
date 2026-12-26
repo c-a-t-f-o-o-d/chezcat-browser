@@ -245,7 +245,12 @@ impl Fitting<'_> {
         Some(zone)
     }
 
+    /// The points for the metrics stand on whole pixels before a program runs.
+    /// Fonts measure strokes from them, and only so do their programs give the
+    /// widths that the `hdmx` table of the same font has.
     fn run(&mut self, zone: &mut Zone, program: std::ops::Range<usize>, start: usize) -> Option<()> {
+        let metrics = zone.now.len() - 4;
+        for place in &mut zone.now[metrics..] { *place = place.map(|side| (side + 32) & -64); }
         if program.is_empty() { return Some(()); }
         self.ran = true;
         self.machine.state = self.state;

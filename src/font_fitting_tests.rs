@@ -98,6 +98,33 @@ fn glyph_programs_bring_the_outline_to_the_grid() {
 }
 
 #[test]
+fn programs_find_the_width_of_a_glyph_on_whole_pixels() {
+    // The place of the letter is 10.88 pixels wide, which its program sees as
+    // 11. Points 2 and 3 go there, and point 1 to the top of the line.
+    let program = [0x01, 0xb0, 5, 0x10, 0xb1, 2, 3, 0x3c, 0x3c, 0x00, 0xb0, 6, 0x10, 0xb0, 1, 0x3c];
+    let shown = font(&[glyph(&[BAR], &program)], &[(b"prep", vec![0x22])]);
+    let all = places(&shown, 2, 16.0).unwrap();
+    assert_eq!((all[2][0], all[3][0], all[0][0]), (11.0, 11.0, 1.765625));
+    assert_eq!(all[1][1].fract(), 0.0);
+    // A distance in the outline is the one before that: 4.64 and 10.88.
+    let far = font(&[glyph(&[BAR], &[0x01, 0xb0, 5, 0x10, 0xb0, 3, 0xc0])], &[(b"prep", vec![0x22])]);
+    assert_eq!(places(&far, 2, 16.0).unwrap()[3][0], 11.0 - 399.0 / 64.0);
+    // A stroke of one pixel beside that place is one pixel wide in plain
+    // black. The place of glyph 7 is 700 units wide, 10.5 pixels at 15: there
+    // the stroke would cover the centers of two pixels.
+    let shift = |point: u8| [0xb0, point, 0xb8, 0xff, 0xc0, 0x38];
+    let stroke = [&[0x01, 0xb0, 5, 0x10, 0xb1, 0, 1, 0x3c, 0x3c, 0xb1, 2, 3, 0x3c, 0x3c][..], &shift(0), &shift(1)].concat();
+    let (tag, plain) = plain_sizes();
+    let plain = font(&vec![glyph(&[BAR], &stroke); 6], &[(b"prep", vec![0x22]), (&tag, plain)]);
+    assert_eq!(plain.advance(7, 15.0), 10.5);
+    for size in [14.0, 15.0, 16.0] {
+        let picture = plain.rasterize(7, size).unwrap();
+        let row = picture.height / 2 * picture.width;
+        assert_eq!(picture.coverage[row..row + picture.width].iter().filter(|&&cover| cover == 255).count(), 1, "{size}");
+    }
+}
+
+#[test]
 fn a_failed_program_leaves_the_plain_outline() {
     let good = glyph(&[BAR], TO_GRID);
     let prep = vec![0xb0, 0, 0x21];
