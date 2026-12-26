@@ -56,6 +56,45 @@ fn the_window_makes_its_own_request_from_the_facts_and_counts_it_itself() {
     assert_eq!(count(&window), 0);
 }
 
+/// Stylesheets and other requests have numbers of one row, but one kind can
+/// come to the window before earlier numbers of the other kind.
+#[test]
+fn a_stop_reaches_a_stylesheet_also_when_later_requests_came_first() {
+    let used: Arc<AtomicUsize> = Arc::default();
+    let transfers = Arc::new(Transfers::default());
+    let (sheet, other) = (transfers.number(), transfers.number());
+    let page = page_request(&used, 0);
+    let order = page.order(&transfers, LIMIT);
+    let number = order.number;
+    let later = transfers.number();
+    let window = order.request(used.clone(), LIMIT).unwrap();
+    transfers.admit(number, &window);
+    // Neither stylesheet has come, and the request has.
+    transfers.stop(sheet);
+    let (stopped, going) = (transfers.stop_of(sheet), transfers.stop_of(other));
+    let read = |flags: [&Arc<AtomicBool>; 2]| flags.map(|flag| flag.load(Ordering::Acquire));
+    assert_eq!(read([&stopped, &going]), [true, false]);
+    transfers.stop(other);
+    assert_eq!(read([&stopped, &going]), [true, true]);
+    assert!(!window.cancel.load(Ordering::Acquire));
+
+    // The other way round: a later stylesheet does not hide an abort.
+    let next = page_request(&used, 0);
+    let order = next.order(&transfers, LIMIT);
+    let number = order.number;
+    let last = transfers.stop_of(transfers.number());
+    next.abort();
+    let window = order.request(used, LIMIT).unwrap();
+    transfers.admit(number, &window);
+    assert!(window.cancel.load(Ordering::Acquire) && !last.load(Ordering::Acquire));
+
+    drop((stopped, going));
+    transfers.stop(sheet);
+    assert!(transfers.known().early.is_empty(), "a stop after the end is not kept");
+    transfers.stop(later);
+    assert!(transfers.known().early.is_empty(), "a number below the newest one of its kind is over");
+}
+
 #[test]
 fn an_abort_reaches_only_the_request_with_its_number() {
     let used: Arc<AtomicUsize> = Arc::default();

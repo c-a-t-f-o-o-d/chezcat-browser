@@ -2,14 +2,14 @@
 //! applies CSS and delivers completion events after origin/CSP/MIME checks.
 
 use super::*;
-use crate::scripting::DynamicStylesheet;
+use crate::scripting::{DynamicStylesheet, SheetOrder};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 struct Job {
     epoch: u64,
-    request: DynamicStylesheet,
+    request: SheetOrder,
     blocking: Arc<crate::blocking::Policy>,
     network: crate::network_trace::Trace,
     cancel: Arc<AtomicBool>,
@@ -31,7 +31,7 @@ impl FetchedStylesheet {
 
 struct Completion {
     epoch: u64,
-    request: DynamicStylesheet,
+    number: u64,
     result: Result<FetchedStylesheet, String>,
     events: Vec<String>,
 }
@@ -43,6 +43,8 @@ struct Shared {
     stopping: bool,
     wake: loader::Wake,
     completed_payload: usize,
+    /// Text of the requests that wait or load.
+    requested_payload: usize,
 }
 
 // Every admitted future completion reserves room for a storage-fault message.
@@ -51,6 +53,7 @@ fn worker_storage(state: &Shared) -> usize {
     state.queue.capacity().saturating_mul(std::mem::size_of::<Job>())
         .saturating_add(state.completed.capacity().saturating_mul(std::mem::size_of::<Completion>() + COMPLETION_ERROR_BYTES))
         .saturating_add(state.completed_payload)
+        .saturating_add(state.requested_payload)
 }
 fn completion_payload(completion: &Completion) -> usize {
     let result = match &completion.result {
@@ -95,6 +98,7 @@ impl Worker {
                 stopping: false,
                 wake,
                 completed_payload: 0,
+                requested_payload: 0,
             }),
             Condvar::new(),
         ));
@@ -127,14 +131,15 @@ impl Worker {
                         return;
                     }
                     if publish {
+                        guard.requested_payload -= job.request.payload_bytes();
                         let mut completion = Completion {
                             epoch: job.epoch,
-                            request: job.request,
+                            number: job.request.number,
                             result,
                             events,
                         };
                         let bytes = completion_payload(&completion);
-                        if bytes > completion.request.storage_limit.saturating_sub(worker_storage(&guard)) {
+                        if bytes > job.request.storage_limit.saturating_sub(worker_storage(&guard)) {
                             completion.result = Err("Dynamic stylesheet completion storage exhausted.".into());
                             completion.events = Vec::new();
                         }
@@ -153,13 +158,16 @@ impl Worker {
         let mut state = self.state.0.lock().unwrap();
         if state.stopping { return Err("Dynamic stylesheet worker is stopping.".into()); }
         let limit = job.request.storage_limit;
-        let available = limit.saturating_sub(worker_storage(&state));
+        let payload = job.request.payload_bytes();
+        let available = limit.saturating_sub(worker_storage(&state)).checked_sub(payload)
+            .ok_or("Dynamic stylesheet worker storage exhausted.")?;
         let needed = state.queue.len().checked_add(1).ok_or("Stylesheet queue size overflow.")?;
         reserve_worker_queue(&mut state.queue, needed, std::mem::size_of::<Job>(), available)?;
-        let available = limit.saturating_sub(worker_storage(&state));
+        let available = limit.saturating_sub(worker_storage(&state)).saturating_sub(payload);
         let needed = state.completed.len().checked_add(state.queue.len())
             .and_then(|count| count.checked_add(2)).ok_or("Stylesheet completion size overflow.")?;
         reserve_worker_queue(&mut state.completed, needed, std::mem::size_of::<Completion>() + COMPLETION_ERROR_BYTES, available)?;
+        state.requested_payload += payload;
         state.queue.push_back(job);
         self.state.1.notify_one();
         Ok(())
@@ -193,6 +201,8 @@ impl Worker {
         state.queue.clear();
         state.completed.clear();
         state.completed_payload = 0;
+        // Taking the active flag away also takes its request out of the count.
+        state.requested_payload = 0;
     }
 }
 
@@ -251,7 +261,7 @@ fn fetch(
         .with_resource_filter(&filter);
     let fetched = pool.fetch_stylesheet_upgraded(
         url,
-        job.request.limits.sheet_bytes,
+        job.request.sheet_bytes,
         &origin,
         crate::http::FetchMode::Normal,
         job.request.mode,
@@ -326,12 +336,12 @@ impl App {
             return false;
         };
         let removed = page.take_stylesheet_removals();
-        let requests = page.take_dynamic_stylesheets();
+        let requests = page.take_sheet_orders();
         self.admit_stylesheet_requests(removed, requests)
     }
 
     pub(super) fn admit_stylesheet_requests(
-        &mut self, removed: std::collections::HashSet<usize>, requests: VecDeque<DynamicStylesheet>,
+        &mut self, removed: std::collections::HashSet<usize>, requests: VecDeque<SheetOrder>,
     ) -> bool {
         let mut changed = !requests.is_empty();
         let mut restyle = false;
@@ -344,28 +354,30 @@ impl App {
             self.reflow();
             changed = true;
         }
+        let transfers = self.page_transfers();
         for request in requests {
+            let number = request.number;
             if self.dynamic_stylesheets.is_none() {
                 match Worker::new(self.wake.clone(), self.trust.clone(), self.cookies.clone()) {
                     Ok(worker) => self.dynamic_stylesheets = Some(worker),
                     Err(error) => {
-                        self.finish_dynamic_stylesheet(&request, Err(error));
+                        self.finish_dynamic_stylesheet(number, Err(error));
                         continue;
                     }
                 }
             }
             let job = Job {
                 epoch: self.script_epoch,
-                request: request.clone(),
+                cancel: transfers.stop_of(number),
+                request,
                 blocking: Arc::new(crate::blocking::Policy::new(
                     &self.profile.data().settings.blocking,
                 )),
                 network: self.resource_network.clone(),
-                cancel: request.cancel.clone(),
             };
             match self.dynamic_stylesheets.as_ref().unwrap().submit(job) {
                 Ok(()) => self.pending_stylesheets += 1,
-                Err(error) => self.finish_dynamic_stylesheet(&request, Err(error)),
+                Err(error) => self.finish_dynamic_stylesheet(number, Err(error)),
             }
         }
         changed
@@ -393,22 +405,24 @@ impl App {
         }
         self.pending_stylesheets = self.pending_stylesheets.saturating_sub(1);
         self.events.extend(completion.events);
-        self.finish_dynamic_stylesheet(&completion.request, completion.result);
+        self.finish_dynamic_stylesheet(completion.number, completion.result);
         true
     }
 
     fn finish_dynamic_stylesheet(
         &mut self,
-        request: &DynamicStylesheet,
+        number: u64,
         result: Result<FetchedStylesheet, String>,
     ) {
         if self.native_page_active() {
-            self.enqueue_native_resource(super::page_resource_events::Delivery::Stylesheet(request.clone(), result));
+            self.enqueue_native_resource(super::page_resource_events::Delivery::Stylesheet(number, result));
             return;
         }
         let Some(page) = &mut self.scripting else {
             return;
         };
+        let Some(request) = page.answered_sheet(number) else { return };
+        let request = &request;
         let owned = page.accepts_dynamic_stylesheet(&self.document, request);
         let (result, base) = decode_for_current_document(page, &self.document, request, result, || false);
         let outcome = page.complete_dynamic_stylesheet(
@@ -860,13 +874,13 @@ document.head.appendChild(sheet);
             let outcome = page.console_eval(&mut app.document, &mut app.forms,
                 &format!("sheet.onload=null;sheet.href='{path}';"));
             assert_eq!(outcome.errors, 0, "{}", page.report());
-            let mut requests = page.take_dynamic_stylesheets();
+            let mut requests = page.take_sheet_orders();
             assert_eq!(requests.len(), 1);
             let mut request = requests.pop_front().unwrap();
-            Arc::get_mut(&mut request).unwrap().storage_limit = 16 * 1024;
-            worker.submit(Job { epoch: app.script_epoch, request: request.clone(),
+            request.storage_limit = 16 * 1024;
+            worker.submit(Job { epoch: app.script_epoch, request,
                 blocking: Arc::new(crate::blocking::Policy::new(&app.profile.data().settings.blocking)),
-                network: app.network.clone(), cancel: request.cancel.clone() }).unwrap();
+                network: app.network.clone(), cancel: Arc::default() }).unwrap();
             let deadline = Instant::now() + Duration::from_secs(6);
             let completion = loop {
                 if let Some(completion) = worker.poll() { break completion; }
@@ -878,7 +892,8 @@ document.head.appendChild(sheet);
             } else {
                 assert!(completion.result.unwrap().bytes.windows(b"width:123px".len()).any(|part|part==b"width:123px"));
             }
-            assert_eq!(worker.state.0.lock().unwrap().completed_payload, 0);
+            let state = worker.state.0.lock().unwrap();
+            assert_eq!((state.completed_payload, state.requested_payload), (0, 0));
         }
     }
 
@@ -1155,7 +1170,7 @@ document.head.appendChild(sheet);
         queue_base_change(&mut app,"sheet.onload=null;sheet.href='/base-redirect.css';");
         let older=take_base_completion(&app);
         queue_base_change(&mut app,"sheet.href='/next.css';");
-        let newer=take_base_completion(&app);assert_ne!(older.request.generation,newer.request.generation);
+        let newer=take_base_completion(&app);assert_ne!(older.number,newer.number);
         assert!(app.accept_dynamic_stylesheet(newer));assert_base(&app,node,&site.location("/next.css"));
         let css=app.styles[&node].clone();assert!(app.accept_dynamic_stylesheet(older));
         assert_base(&app,node,&site.location("/next.css"));assert_eq!(app.styles[&node],css);

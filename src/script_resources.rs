@@ -17,7 +17,7 @@ use page_script_orders::AskedScripts;
 pub type DynamicScript=Arc<ScriptRequest>;
 
 pub(crate) struct BrowserRequests {
-    pub(crate) stylesheets: Option<(std::collections::HashSet<usize>, std::collections::VecDeque<DynamicStylesheet>)>,
+    pub(crate) stylesheets: Option<(std::collections::HashSet<usize>, std::collections::VecDeque<SheetOrder>)>,
     pub(crate) images: Option<(std::collections::HashSet<usize>, std::collections::HashSet<usize>, std::collections::VecDeque<DynamicImage>)>,
     pub(crate) native: Option<crate::script_request_core::TransferOrder>,
     pub(crate) more_native: bool,
@@ -184,7 +184,7 @@ impl Page {
         if requests.history_delta.is_some() {
             requests.scripts = self.take_script_orders();
         }
-        requests.stylesheets = Some((self.take_stylesheet_removals(), self.take_dynamic_stylesheets()));
+        requests.stylesheets = Some((self.take_stylesheet_removals(), self.take_sheet_orders()));
         requests.images = Some(self.take_image_changes());
         requests.fetch_body_read = self.next_fetch_body_read();
         if let Some(order) = self.take_transfer_order() {
