@@ -3,7 +3,7 @@
 //! elements depends on the text on both sides.
 //! https://www.w3.org/TR/css-text-3/#line-breaking
 use super::*;
-use crate::text_breaks::{self, Break};
+use crate::text_breaks::{self, Break, Manner};
 use std::rc::Rc;
 
 /// What stands between the characters of a block.
@@ -11,7 +11,7 @@ use std::rc::Rc;
 enum Piece { Text(usize), Enter(usize), Leave(usize), Box }
 
 /// The characters of a block with the places where lines can end before them.
-struct Lines { text: Vec<char>, breaks: Vec<Break>, pieces: Vec<(usize, Piece)> }
+struct Lines { text: Vec<char>, manners: Vec<(usize, Manner)>, breaks: Vec<Break>, pieces: Vec<(usize, Piece)> }
 
 /// The place of a text among the characters of its block.
 #[derive(Clone)]
@@ -30,17 +30,37 @@ fn plain(character: char) -> bool {
     matches!(character, ' ' | '\t' | '\r' | '\n' | '\u{c}') || collapsed_word_character(character) && !matches!(character, '\u{2018}'..='\u{201d}')
 }
 
+/// What an element asks for the lines of its text.
+fn manner(style: &Style) -> Manner {
+    Manner { word: style.word_break, line: style.line_break, east: style.language.is_some_and(crate::text_language::chinese_or_japanese) }
+}
+
 impl LineBreaks {
-    pub(super) fn new(doc: &Document) -> Self {
-        let needed = doc.nodes.iter().any(|node| matches!(&node.kind, NodeKind::Text(text) | NodeKind::Cdata(text) if !text.chars().all(plain)));
+    pub(super) fn new(doc: &Document, styles: &[std::sync::Arc<Style>]) -> Self {
+        let needed = doc.nodes.iter().any(|node| matches!(&node.kind, NodeKind::Text(text) | NodeKind::Cdata(text) if !text.chars().all(plain)))
+            || styles.iter().any(|style| manner(style).divides());
         Self { needed, nodes: HashMap::new() }
     }
 }
 
 impl Lines {
+    /// From here on the text has this manner.
+    fn follow(&mut self, manner: Manner) {
+        if self.manners.last().map_or(Manner::default(), |last| last.1) != manner { self.manners.push((self.text.len(), manner)); }
+    }
+
+    fn manner(&self, at: usize) -> Manner {
+        self.manners[..self.manners.partition_point(|change| change.0 <= at)].last().map_or(Manner::default(), |change| change.1)
+    }
+
+    /// Whether lines end only after spaces.
+    fn plain(&self) -> bool {
+        self.text.iter().all(|&character| plain(character) || character == '\u{fffc}') && !self.manners.iter().any(|change| change.1.divides())
+    }
+
     /// Find the places once all characters are there.
     fn find(&mut self) {
-        self.breaks = text_breaks::breaks(&self.text);
+        self.breaks = text_breaks::breaks(&self.text, &self.manners);
         for at in 0..self.text.len() {
             // The start of a line that ended here is a place like others.
             if at.checked_sub(1).is_none_or(|before| matches!(self.text[before], '\n' | '\r')) && self.text[at] != '\n' { self.breaks[at] = Break::Allowed; }
@@ -49,7 +69,7 @@ impl Lines {
         for &(at, piece) in &self.pieces {
             if !matches!(piece, Piece::Box) { continue; }
             if let Some(&next) = self.text.get(at + 1).filter(|next| !next.is_ascii_whitespace()) {
-                self.breaks[at + 1] = if text_breaks::holds_boxes(next) { Break::Never } else { Break::Allowed };
+                self.breaks[at + 1] = if text_breaks::holds_boxes(next) && self.manner(at).line != css::LineBreak::Anywhere { Break::Never } else { Break::Allowed };
             }
         }
     }
@@ -60,8 +80,9 @@ fn keeps_lines(mode: WhiteSpace) -> bool { keeps_spaces(mode) || matches!(mode, 
 fn wraps(mode: WhiteSpace) -> bool { matches!(mode, WhiteSpace::Normal | WhiteSpace::PreLine | WhiteSpace::PreWrap | WhiteSpace::BreakSpaces) }
 
 /// The places of a text on its own.
-pub(super) fn own_breaks(text: &str) -> Option<Vec<Break>> {
-    (!text.chars().all(plain)).then(|| text_breaks::breaks(&text.chars().collect::<Vec<_>>()))
+pub(super) fn own_breaks(text: &str, style: &Style) -> Option<Vec<Break>> {
+    let manner = manner(style);
+    (manner.divides() || !text.chars().all(plain)).then(|| text_breaks::breaks(&text.chars().collect::<Vec<_>>(), &[(0, manner)]))
 }
 
 impl Engine<'_> {
@@ -78,23 +99,26 @@ impl Engine<'_> {
     }
 
     fn known_breaks(&mut self, node: usize, text: &str) -> Option<Known> {
-        if !self.breaks.needed { return own_lines(text); }
+        if !self.breaks.needed { return own_lines(text, &self.styles[node]); }
         if !self.breaks.nodes.contains_key(&node) {
             self.find_breaks(self.line_container(node));
             self.breaks.nodes.entry(node).or_insert(None);
         }
         let own = matches!(&self.doc.nodes[node].kind, NodeKind::Text(own) | NodeKind::Cdata(own) if own.len() == text.len());
-        if own { self.breaks.nodes[&node].clone() } else { own_lines(text) }
+        if own { self.breaks.nodes[&node].clone() } else { own_lines(text, &self.styles[node]) }
     }
 
     fn find_breaks(&mut self, container: usize) {
-        let mut lines = Lines { text: Vec::new(), breaks: Vec::new(), pieces: Vec::new() };
+        let mut lines = Lines { text: Vec::new(), manners: Vec::new(), breaks: Vec::new(), pieces: Vec::new() };
         let mut starts = Vec::new();
+        // The elements around the next character.
+        let mut around = vec![container];
         let mut steps: Vec<(usize, bool)> = self.layout_children(container).iter().rev().map(|&child| (child, true)).collect();
         while let Some((node, enter)) = steps.pop() {
             let at = lines.text.len();
             if !enter {
                 lines.pieces.push((at, Piece::Leave(node)));
+                around.pop();
                 continue;
             }
             let Some(style) = self.styles.get(node) else { continue };
@@ -103,6 +127,7 @@ impl Engine<'_> {
                     starts.push((node, at));
                     lines.pieces.push((at, Piece::Text(node)));
                     let mode = style.white_space;
+                    lines.follow(manner(style));
                     lines.text.extend(text.chars().map(|character| match character {
                         '\n' | '\r' if keeps_lines(mode) => character,
                         ' ' | '\t' | '\n' | '\r' | '\u{c}' if !keeps_spaces(mode) => ' ',
@@ -117,9 +142,11 @@ impl Engine<'_> {
                         lines.text.push('\n');
                     } else if style.display.atomic_inline() || style.skip_contents || self.replaced(node, tag) {
                         lines.pieces.push((at, Piece::Box));
+                        lines.follow(around.last().and_then(|&node| self.styles.get(node)).map_or(Manner::default(), |style| manner(style)));
                         lines.text.push('\u{fffc}');
                     } else {
                         lines.pieces.push((at, Piece::Enter(node)));
+                        around.push(node);
                         steps.push((node, false));
                         steps.extend(self.layout_children(node).iter().rev().map(|&child| (child, true)));
                     }
@@ -127,7 +154,7 @@ impl Engine<'_> {
                 _ => {}
             }
         }
-        if lines.text.iter().all(|&character| plain(character) || character == '\u{fffc}') {
+        if lines.plain() {
             self.breaks.nodes.extend(starts.into_iter().map(|(node, _)| (node, None)));
             return;
         }
@@ -251,7 +278,7 @@ impl Engine<'_> {
         let fits = |start: usize, end: usize, available: i32| {
             solid(start, end) <= fitting(start, available.saturating_sub(if end == count && solid(start, end) == end - start { ahead } else { 0 }))
         };
-        let emergency = style.overflow_wrap.enabled(style.white_space);
+        let emergency = style.dividing().enabled(style.white_space);
         let boundary = letter_average(space_letter.or_else(|| self.previous_letter_spacing()), self.letter_edge(characters.first().copied(), style));
         let room = self.flow.right.saturating_sub(self.flow.x).saturating_sub(gap).saturating_sub(boundary);
         let begins = !self.flow.atoms.is_empty() && content;
@@ -310,7 +337,7 @@ impl Engine<'_> {
     pub(super) fn unbroken_widths(&self, word: &str, breaks: &[Break], style: &Style) -> Vec<i32> {
         let mut widths = Vec::new();
         let mut part = String::new();
-        let emergency = style.overflow_wrap == css::OverflowWrap::Anywhere && style.overflow_wrap.enabled(style.white_space);
+        let emergency = style.dividing() == css::OverflowWrap::Anywhere && style.dividing().enabled(style.white_space);
         let measure = |part: &str| self.shape_from(part, style, self.preserved_word_spacing(part, style), false, [false; 2])
             .map_or_else(|| self.text_width(part, style), |shape| shape.width());
         for (character, &at) in word.chars().zip(breaks) {
@@ -326,9 +353,9 @@ impl Engine<'_> {
     }
 }
 
-fn own_lines(text: &str) -> Option<Known> {
-    if text.chars().all(plain) { return None; }
-    let mut lines = Lines { text: text.chars().collect(), breaks: Vec::new(), pieces: Vec::new() };
+fn own_lines(text: &str, style: &Style) -> Option<Known> {
+    let mut lines = Lines { text: text.chars().collect(), manners: vec![(0, manner(style))], breaks: Vec::new(), pieces: Vec::new() };
+    if lines.plain() { return None; }
     lines.find();
     Some(Known { lines: Rc::new(lines), start: 0 })
 }

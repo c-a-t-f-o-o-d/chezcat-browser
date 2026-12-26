@@ -10,7 +10,7 @@ impl Engine<'_> {
         let characters: Vec<char> = if self.orders_text() { text.chars().collect() } else { Vec::new() };
         let levels = (style.spacing_rtl || crate::bidi::needed(&characters)).then(|| crate::bidi::levels(&characters, Some(style.spacing_rtl))
             .into_iter().zip(crate::text_joining::places(&characters)).map(|(level, place)| ([level, u8::from(style.spacing_rtl)], Some(place))).collect::<Vec<_>>());
-        self.collapsed_text_inline_intrinsic(text, levels.as_deref(), super::line_breaks::own_breaks(text).as_deref(), style).0
+        self.collapsed_text_inline_intrinsic(text, levels.as_deref(), super::line_breaks::own_breaks(text, style).as_deref(), style).0
     }
 
     pub(super) fn collapsed_text_inline_intrinsic(&self, text: &str, levels: Option<&[Level]>, breaks: Option<&[Break]>, style: &Style) -> (Intrinsic, IntrinsicInline) {
@@ -30,7 +30,7 @@ impl Engine<'_> {
         let letter = self.letter_spacing(style);
         let font = self.font_spec(style);
         let (mut preferred, mut minimum) = (0i32, 0i32);
-        let emergency = style.overflow_wrap == css::OverflowWrap::Anywhere && style.overflow_wrap.enabled(style.white_space);
+        let emergency = style.dividing() == css::OverflowWrap::Anywhere && style.dividing().enabled(style.white_space);
         let mut inline = IntrinsicInline { leading_space_width: space, trailing_space_width: space, leading_space_letter: Some(letter), trailing_space_letter: Some(letter), ascii_word: !emergency && !text.is_empty() && text.chars().all(collapsed_word_character), ..IntrinsicInline::default() };
         let mut first_line = true;
         // How many bytes and characters the words so far take.
@@ -158,7 +158,7 @@ impl Engine<'_> {
         let wraps = matches!(style.white_space, WhiteSpace::PreWrap | WhiteSpace::BreakSpaces);
         let breaks = if wraps { self.node_breaks(node, text) } else { None };
         let bounded_wrap = wraps && (breaks.is_some() || preserved_word_text(text));
-        let emergency = style.overflow_wrap == css::OverflowWrap::Anywhere && style.overflow_wrap.enabled(style.white_space)
+        let emergency = style.dividing() == css::OverflowWrap::Anywhere && style.dividing().enabled(style.white_space)
             && (ascii || bounded_wrap) && (breaks.is_some() || text.split_ascii_whitespace().all(|word| word.chars().all(collapsed_word_character)));
         let mut ascii_word = !emergency && !text.is_empty();
         let pre_wrap_ascii = bounded_wrap && style.white_space == WhiteSpace::PreWrap;

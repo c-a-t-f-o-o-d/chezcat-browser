@@ -2,14 +2,14 @@
 use super::*;
 
 /// Each letter is 12 pixels wide.
-fn page(body: &str, style: &str) -> (Document, Layout) {
+pub(super) fn page(body: &str, style: &str) -> (Document, Layout) {
     let doc = crate::html::parse(&format!("<!doctype html><style>html,body{{margin:0;font-size:16px;line-height:20px}}#box{{{style}}}</style><div id=box>{body}</div>"));
     let layout = build_viewport(&doc, 800, 600, 1.0, &HashMap::new(), &HashMap::new());
     (doc, layout)
 }
 
 /// The text of each line, with the spaces between its parts left out.
-fn lines(body: &str, letters: usize, style: &str) -> Vec<String> {
+pub(super) fn lines(body: &str, letters: usize, style: &str) -> Vec<String> {
     let (_, layout) = page(body, &format!("width:{}px;{style}", letters * 12));
     let mut lines: Vec<(i32, Vec<(i32, String)>)> = Vec::new();
     for run in layout.runs.iter().filter(|run| !run.text.is_empty()) {
@@ -23,13 +23,13 @@ fn lines(body: &str, letters: usize, style: &str) -> Vec<String> {
 }
 
 /// The width of a box that shrinks as far as its text allows.
-fn narrowest(body: &str, style: &str) -> (i32, Layout) {
+pub(super) fn narrowest(body: &str, style: &str) -> (i32, Layout) {
     let (doc, layout) = page(&format!("<div id=in style='{style}'>{body}</div>"), "display:flex;width:1px");
     let node = (0..doc.nodes.len()).find(|&node| doc.attr(node, "id") == Some("in")).unwrap();
     (layout.border_rects[node].unwrap().width, layout)
 }
 
-const MODES: [&str; 4] = ["", "white-space:pre-line", "white-space:pre-wrap", "white-space:break-spaces"];
+pub(super) const MODES: [&str; 4] = ["", "white-space:pre-line", "white-space:pre-wrap", "white-space:break-spaces"];
 
 #[test]
 fn lines_end_at_hyphens_and_between_ideographs() {

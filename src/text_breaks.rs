@@ -1,6 +1,7 @@
 //! Where a line can end.
 //! https://www.unicode.org/reports/tr14/tr14-57.html
-use crate::text_unicode_data::LINE_CLASSES;
+use crate::css::{LineBreak, WordBreak};
+use crate::text_unicode_data::{LINE_CLASSES, WIDE_AFFIXES};
 use Line::*;
 
 /// Line_Break after LB1. Opening and closing quotation marks are apart from
@@ -13,6 +14,22 @@ const LINES: [Line; 49] = [AL, BK, CR, LF, NL, SP, ZW, WJ, GL, CM, ZWJ, OP, CL, 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Break { Never, Allowed, Forced }
 
+/// What the page asks for the lines of a text.
+/// https://www.w3.org/TR/css-text-4/#word-break-property
+/// https://www.w3.org/TR/css-text-4/#line-break-property
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Manner {
+    pub(crate) word: WordBreak,
+    pub(crate) line: LineBreak,
+    /// The text is Chinese or Japanese.
+    pub(crate) east: bool,
+}
+
+impl Manner {
+    /// Whether lines can also end between the letters of a word.
+    pub(crate) fn divides(self) -> bool { self.word == WordBreak::BreakAll || self.line == LineBreak::Anywhere }
+}
+
 /// A character with the marks on it.
 #[derive(Clone, Copy, Debug)]
 struct Unit {
@@ -23,6 +40,11 @@ struct Unit {
     /// Of a script that needs a dictionary to find its words.
     dictionary: bool,
     joiner: bool,
+    /// A letter, a number, or something that lines treat like one.
+    word: bool,
+    /// A sign before or after a number that is as wide as an ideograph.
+    affix: bool,
+    manner: Manner,
 }
 
 /// The classes of ASCII, which most text consists of.
@@ -50,7 +72,29 @@ impl Unit {
         });
         let found = LINES[usize::from(value & 63)];
         let class = match found { SA => AL, SM => CM, CJ => NS, class => class };
-        Self { character, class, wide: value & 64 != 0, reserved: value & 128 != 0, dictionary: found == SA, joiner: class == ZWJ }
+        Self { character, class, wide: value & 64 != 0, reserved: value & 128 != 0, dictionary: found == SA, joiner: class == ZWJ,
+            word: false, affix: false, manner: Manner::default() }
+    }
+
+    /// The same character as the page wants it treated.
+    fn styled(mut self, manner: Manner) -> Self {
+        self.manner = manner;
+        if manner == Manner::default() { return self; }
+        let code = self.character as u32;
+        self.word = matches!(self.class, NU | AL | HL | ID | AK | AP | AS) || self.syllable() || self.character.is_alphanumeric();
+        self.affix = matches!(self.class, PO | PR) && WIDE_AFFIXES.binary_search_by(|&(first, last)| if last < code { std::cmp::Ordering::Less } else if first > code { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Equal }).is_ok();
+        let loose = manner.line == LineBreak::Loose;
+        let ideograph = match self.character {
+            '\u{301c}' | '\u{30a0}' => manner.east && manner.line != LineBreak::Strict,
+            '\u{3005}' | '\u{303b}' | '\u{309d}' | '\u{309e}' | '\u{30fd}' | '\u{30fe}' => loose,
+            '\u{30fb}' | '\u{ff1a}' | '\u{ff1b}' | '\u{ff65}' | '\u{203c}' | '\u{2047}'..='\u{2049}' | '\u{ff01}' | '\u{ff1f}' => loose && manner.east,
+            // Small kana and the mark of a long sound.
+            _ => loose && self.class == NS && self.character.is_alphabetic(),
+        };
+        if manner.word == WordBreak::Manual { self.dictionary = false; }
+        let divided = manner.word == WordBreak::BreakAll && (matches!(self.class, NU | AL | HL | AK | AP | AS) || self.syllable());
+        if ideograph || divided { (self.class, self.dictionary) = (ID, false); }
+        self
     }
     fn quote(self) -> bool { matches!(self.class, QU | QI | QF) }
     fn letter(self) -> bool { matches!(self.class, AL | HL) }
@@ -106,6 +150,19 @@ impl Before {
         None
     }
 
+    /// What the page asks for a place. The character before the place decides,
+    /// because the standard leaves it open between two elements.
+    fn asked(&self, next: Unit) -> Option<Break> {
+        let last = self.last?;
+        let manner = last.manner;
+        if manner.word == WordBreak::KeepAll && last.word && next.word && !(last.dictionary && next.dictionary) { return Some(Break::Never); }
+        if manner.line != LineBreak::Loose { return None; }
+        let (a, b) = (last.class, next.class);
+        let allowed = a == IN && b == IN || last.picture() && matches!(next.character, '\u{2010}' | '\u{2013}')
+            || manner.east && (b == PO && next.affix && !last.quote() || a == PR && last.affix && !next.quote() && !matches!(b, BA | HH | HY | NS | IN | PO));
+        allowed.then_some(Break::Allowed)
+    }
+
     /// Whether a line can end before `next`. `after` gives the units behind it.
     fn rule(&self, next: Unit, after: &mut dyn Iterator<Item = Unit>) -> Break {
         use Break::*;
@@ -126,6 +183,7 @@ impl Before {
         if b == IS { return if a == SP && one.is_some_and(|one| one.class == NU) { Allowed } else { Never }; }
         if matches!(solid.class, CL | CP) && b == NS || solid.class == B2 && b == B2 { return Never; }
         if a == SP { return Allowed; }
+        if let Some(found) = self.asked(next) { return found; }
         if let Some(found) = self.custom(next) { return found; }
         // LB19 and LB19a.
         if matches!(b, QU | QF) || matches!(a, QU | QI) { return Never; }
@@ -168,10 +226,14 @@ impl Before {
 pub(crate) fn holds_boxes(character: char) -> bool { character != '\u{a0}' && matches!(Unit::of(character).class, GL | WJ | ZWJ) }
 
 /// Whether a line can or has to end before each character. The first has none.
-pub(crate) fn breaks(text: &[char]) -> Vec<Break> {
+/// `manners` holds what the page asks from each place on, in their order.
+pub(crate) fn breaks(text: &[char], manners: &[(usize, Manner)]) -> Vec<Break> {
+    let mut manner = Manner::default();
+    let mut changes = manners.iter().peekable();
     // LB9 and LB10: marks belong to what stands before them.
     let mut units: Vec<(usize, Unit)> = Vec::new();
     for (at, &character) in text.iter().enumerate() {
+        while let Some(change) = changes.next_if(|change| change.0 <= at) { manner = change.1; }
         let mut unit = Unit::of(character);
         if matches!(unit.class, CM | ZWJ) {
             if let Some((_, last)) = units.last_mut().filter(|(_, last)| !last.hard() && !matches!(last.class, SP | ZW)) {
@@ -180,7 +242,7 @@ pub(crate) fn breaks(text: &[char]) -> Vec<Break> {
             }
             (unit.class, unit.wide) = (AL, false);
         }
-        units.push((at, unit));
+        units.push((at, unit.styled(manner)));
     }
     let mut whole = vec![false; text.len()];
     for at in crate::text_graphemes::starts(text) { whole[at] = true; }
@@ -188,6 +250,8 @@ pub(crate) fn breaks(text: &[char]) -> Vec<Break> {
     let mut before = Before::default();
     for (index, &(at, unit)) in units.iter().enumerate() {
         let found = before.rule(unit, &mut units[index + 1..].iter().map(|unit| unit.1));
+        let anywhere = before.last.is_some_and(|last| last.manner.line == LineBreak::Anywhere) && !unit.hard();
+        let found = if anywhere && found == Break::Never { Break::Allowed } else { found };
         // No line divides a character of the reader.
         if found == Break::Forced || whole[at] { breaks[at] = found; }
         before.pass(unit);
@@ -202,11 +266,22 @@ mod tests {
     /// The text with `|` where a line can end, and `!` where it has to.
     fn show(text: &str) -> String {
         let text: Vec<char> = text.chars().collect();
-        breaks(&text).into_iter().zip(text).fold(String::new(), |mut all, (at, character)| {
+        breaks(&text, &[]).into_iter().zip(text).fold(String::new(), |mut all, (at, character)| {
             match at { Break::Never => {} Break::Allowed => all.push('|'), Break::Forced => all.push('!') }
             all.push(character);
             all
         })
+    }
+    fn check_as(manner: Manner, cases: &[&str]) {
+        for &case in cases {
+            let text: Vec<char> = case.chars().filter(|c| *c != '|').collect();
+            let found = breaks(&text, &[(0, manner)]).into_iter().zip(&text).fold(String::new(), |mut all, (at, &character)| {
+                if at == Break::Allowed { all.push('|'); }
+                all.push(character);
+                all
+            });
+            assert_eq!(found, case, "{manner:?}");
+        }
     }
     fn check(cases: &[&str]) {
         for &case in cases {
@@ -220,7 +295,7 @@ mod tests {
         assert_eq!(show("a\r\nb\nc\r\rd\u{85}e\u{b}f\u{2028}g"), "a\r\n!b\n!c\r!\r!d\u{85}!e\u{b}!f\u{2028}!g");
         check(&["a |b", "a  |b", "a\u{200b}|b", "a\u{200b} |)", "a\u{2060}b", "一\u{2060}二", "一\u{a0}二", "a \u{2060}b",
             "一\u{301}|二", "一\u{200d}二", "a \u{301}b", "a\u{301}b"]);
-        assert!(breaks(&[]).is_empty());
+        assert!(breaks(&[], &[]).is_empty());
     }
 
     #[test]
@@ -238,13 +313,39 @@ mod tests {
     #[test]
     fn some_signs_follow_the_custom_of_browsers() {
         for text in ["!important", "23/Jan", "http://www.a/b/c", "and/or", "日/月", "-13", "(-13)", "=-13"] { assert_eq!(show(text), text); }
-        let places = |text: &str| breaks(&text.chars().collect::<Vec<_>>()).iter().map(|&at| at == Break::Allowed).collect::<Vec<_>>();
+        let places = |text: &str| breaks(&text.chars().collect::<Vec<_>>(), &[]).iter().map(|&at| at == Break::Allowed).collect::<Vec<_>>();
         assert_eq!(places("a|b"), [false; 3]);
         check(&["23/Jan/|2024", "ABCD-|1234", "1234-|5678", "a |-13", "a! |b", "a/ |b"]);
         // They do not undo what the rules require.
         assert_eq!(show("a/\n"), "a/\n");
         assert_eq!(show("a-\u{2060}1"), "a-\u{2060}1");
         assert_eq!(show("a/\u{200b}b"), "a/\u{200b}|b");
+    }
+
+    #[test]
+    fn word_break_changes_the_places_between_letters() {
+        let word = |word| Manner { word, ..Manner::default() };
+        check_as(word(WordBreak::BreakAll), &["a|b |c|d", "a|b, |c", "(a|b)", "!a|b", "e\u{301}|x", "ก|ข", "한|국", "א|ב", "日|a|1", "a\u{a0}b"]);
+        check_as(word(WordBreak::KeepAll), &["日月、|火", "日月 |火水", "한국", "日1a", "カー日", "日々", "日-|月", "ก|ข", "日\u{200b}|月", "日|「月」|火"]);
+        check_as(word(WordBreak::Manual), &["กขค", "ก\u{200b}|ข", "日|月"]);
+        check_as(word(WordBreak::AutoPhrase), &["日|月", "ab |c"]);
+    }
+
+    #[test]
+    fn line_break_changes_the_places_around_signs() {
+        let line = |line, east| Manner { line, east, ..Manner::default() };
+        check_as(line(LineBreak::Anywhere, false), &["a|\u{a0}|b|,|c", "a| |b", "a|\u{2060}|b", "(|a|)", "e\u{301}|e", "👩\u{200d}🚀|a"]);
+        assert_eq!(breaks(&['a', '\n', 'b'], &[(0, line(LineBreak::Anywhere, false))]), [Break::Never, Break::Never, Break::Forced]);
+        for value in [LineBreak::Auto, LineBreak::Normal] {
+            check_as(line(value, true), &["日|〜|月", "カ|゠|カ", "きゃ", "カー", "日々", "……", "日‐|月", "日・|月", "日！"]);
+            check_as(line(value, false), &["日〜|月"]);
+        }
+        check_as(line(LineBreak::Strict, true), &["日〜|月", "きゃ", "日々", "日・|月", "５％"]);
+        check_as(line(LineBreak::Loose, false), &["き|ゃ", "カ|ー", "日|々", "日…|…", "日|‐|月", "日|–|月", "a‐|b", "日・|月", "日！", "５％", "日〜|月"]);
+        check_as(line(LineBreak::Loose, true), &["日|・|月", "日|：|月", "日|！", "日|？", "５|％", "5|℃", "5%", "￥|５", "€|5", "$5", "（％）", "日、"]);
+        check_as(Manner { word: WordBreak::BreakAll, ..line(LineBreak::Loose, false) }, &["a|‐|b"]);
+        check_as(Manner { word: WordBreak::KeepAll, ..line(LineBreak::Loose, true) }, &["きゃ", "日々"]);
+        check_as(Manner { word: WordBreak::KeepAll, ..line(LineBreak::Anywhere, false) }, &["日|月"]);
     }
 
     #[test]
@@ -257,7 +358,7 @@ mod tests {
     fn long_runs_take_linear_time() {
         for part in [" ", "一", "\u{301}", "🇦", "1,", "“ "] {
             let text: Vec<char> = part.repeat(200_000).chars().collect();
-            assert_eq!(breaks(&text).len(), text.len());
+            assert_eq!(breaks(&text, &[]).len(), text.len());
         }
     }
 }

@@ -443,7 +443,7 @@ impl Engine<'_> {
             return;
         }
         if ascii_word {
-            if style.overflow_wrap.enabled(style.white_space) {
+            if style.dividing().enabled(style.white_space) {
                 self.emergency_ascii(word, style, link);
                 return;
             }
@@ -580,7 +580,7 @@ impl Engine<'_> {
                 b'\t' => {
                     flush(self, &mut chunk, &mut pen, &mut width);
                     let gap = self.tab_advance(self.flow.x - self.flow.left, style, tab_space);
-                    if style.white_space == WhiteSpace::BreakSpaces && (boundary || style.overflow_wrap.enabled(style.white_space)) && !self.flow.atoms.is_empty()
+                    if style.white_space == WhiteSpace::BreakSpaces && (boundary || style.dividing().enabled(style.white_space)) && !self.flow.atoms.is_empty()
                         && self.flow.x.saturating_add(gap) > self.flow.right
                     { self.finish_line(false, 0); }
                     self.unwrapped_pre_text("\t", style, link, tab_space);
@@ -591,7 +591,7 @@ impl Engine<'_> {
                     let mut trial = pen.clone();
                     let next = font.as_ref().map_or(width.saturating_add(advance).saturating_add(spacing).saturating_add(if chunk.chars().next_back().is_some_and(crate::text::letter_unit) { letter } else { 0 }), |font| font.advance_pen_letter_spaced(&mut trial, ' ', spacing, letter));
                     let edge = self.letter_boundary(if chunk.is_empty() { " " } else { &chunk }, style);
-                    if style.white_space == WhiteSpace::BreakSpaces && (boundary || style.overflow_wrap.enabled(style.white_space))
+                    if style.white_space == WhiteSpace::BreakSpaces && (boundary || style.dividing().enabled(style.white_space))
                         && (!self.flow.atoms.is_empty() || !chunk.is_empty())
                         && self.flow.x.saturating_add(edge).saturating_add(next) > self.flow.right
                     {
@@ -624,7 +624,7 @@ impl Engine<'_> {
                             self.finish_line(false, 0);
                         }
                     }
-                    if style.overflow_wrap.enabled(style.white_space) && word.chars().all(collapsed_word_character) {
+                    if style.dividing().enabled(style.white_space) && word.chars().all(collapsed_word_character) {
                         flush(self, &mut chunk, &mut pen, &mut width);
                         self.flow.preserved_break_after = false;
                         self.emergency_ascii(word, style, link);
