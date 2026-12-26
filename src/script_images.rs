@@ -37,6 +37,17 @@ pub(super) struct ImagesState {
 pub(super) struct ImageChange { generation: u64, selected: String, request: Option<DynamicImage> }
 
 impl ImagesState {
+    pub(super) fn clear_requests(&mut self) {
+        self.pending.clear();
+        self.changed.clear();
+        for entry in self.entries.values_mut() {
+            // Stop leaves the displayed resource intact and invalidates any
+            // abandoned completion without manufacturing an error/load event.
+            entry.pending = false;
+            entry.generation = entry.generation.saturating_add(1);
+        }
+    }
+
     pub(super) fn has_changes(&self) -> bool { !self.changed.is_empty() || !self.removed.is_empty() || !self.pending.is_empty() }
 }
 
@@ -179,16 +190,7 @@ impl Page {
         else { Outcome::default() }
     }
 
-    pub(super) fn clear_image_requests(&mut self) {
-        self.state.images.pending.clear();
-        self.state.images.changed.clear();
-        for entry in self.state.images.entries.values_mut() {
-            // Stop leaves the displayed resource intact and invalidates any
-            // abandoned completion without manufacturing an error/load event.
-            entry.pending = false;
-            entry.generation = entry.generation.saturating_add(1);
-        }
-    }
+    pub(super) fn clear_image_requests(&mut self) { self.state.images.clear_requests(); }
 }
 
 impl Bridge<'_> {

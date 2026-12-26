@@ -17,6 +17,8 @@ use page_script_orders::AskedScripts;
 pub type DynamicScript=Arc<ScriptRequest>;
 
 pub(crate) struct BrowserRequests {
+    /// The page stopped everything that it asked for before.
+    pub(crate) stopped: bool,
     pub(crate) stylesheets: Option<(std::collections::HashSet<usize>, std::collections::VecDeque<SheetOrder>)>,
     pub(crate) images: Option<(std::collections::HashSet<usize>, std::collections::HashSet<usize>, std::collections::VecDeque<DynamicImage>)>,
     pub(crate) native: Option<crate::script_request_core::TransferOrder>,
@@ -34,7 +36,7 @@ pub(crate) struct BrowserRequests {
 
 #[cfg(test)]
 crate::wire::wire!(struct BrowserRequests {
-    stylesheets, images, native, more_native, fetch_body_read, validation, navigation, history_delta, more_history, scripts,
+    stopped, stylesheets, images, native, more_native, fetch_body_read, validation, navigation, history_delta, more_history, scripts,
     recollect_document_work, fonts,
 });
 
@@ -150,6 +152,17 @@ pub(super) struct DynamicState {
     pub load_ready: bool,
 }
 
+impl DynamicState {
+    /// Forget the scripts on their way.
+    pub(super) fn stop(&mut self) {
+        self.pending.clear();
+        self.asked.forget();
+        self.ordered = VecDeque::new();
+        self.ordered_storage = None;
+        self.in_flight = 0;
+    }
+}
+
 impl Page {
     /// Move the requests from this turn together, retaining each script's original
     /// origin, policy and storage leases until the browser consumes the batch.
@@ -170,6 +183,7 @@ impl Page {
             self.take_script_orders()
         };
         BrowserRequests {
+            stopped: std::mem::take(&mut self.state.stopped),
             stylesheets: None, images: None,
             native: None,
             more_native: false,
@@ -281,10 +295,7 @@ impl Page {
     }
 
     pub(super) fn discard_script_load_tasks(&mut self) {
-        self.state.dynamic.pending.clear();
-        self.state.dynamic.asked.forget();
-        self.state.dynamic.ordered = VecDeque::new();
-        self.state.dynamic.ordered_storage = None;
+        self.state.dynamic.stop();
         self.state.dynamic.ordered_retry = None;
         self.state.content_ready_due = None;
         self.state.parser_preparation_tasks = None;
@@ -300,7 +311,6 @@ impl Page {
             self.state.dynamic.ordered_retry = Some(Instant::now());
         }
         self.state.load_retry = None;
-        self.state.dynamic.in_flight = 0;
         self.state.dynamic.load_ready = false;
     }
 

@@ -585,6 +585,8 @@ impl App {
         if !batch.is_empty() { self.native_page.scripts = Some(batch.into_iter()); }
     }
 
+    pub(super) fn retire_admitted_native_scripts(&mut self) { self.native_page.scripts = None; }
+
     pub(super) fn native_page_completion_pending(&self) -> bool {
         self.native_page.pending_command.is_some()
     }

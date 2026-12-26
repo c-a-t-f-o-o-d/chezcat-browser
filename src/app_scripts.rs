@@ -719,6 +719,27 @@ impl App {
         self.apply_browser_requests(requests) || scrolled || history_changed
     }
 
+    /// The page called window.stop(). Cancel what is on its way for it. What
+    /// it asked for later follows in the same batch.
+    fn stop_page_requests(&mut self) {
+        self.cancel_classic_script_requests();
+        self.retire_admitted_native_scripts();
+        if let Some(worker) = &self.dynamic_stylesheets { worker.cancel(); }
+        self.pending_stylesheets = 0;
+        if let Some(worker) = &self.dynamic_images { worker.cancel(); }
+        self.pending_images.clear();
+        self.cancel_responsive_images();
+        self.cancel_background_requests();
+        if self.pending.as_ref().is_some_and(|pending| pending.committed) {
+            if let Some(worker) = &self.worker { worker.cancel(); }
+            self.pending = None;
+            self.status = "Loading stopped.".to_owned();
+        }
+        // Nothing holds the load event of a parsed document any more.
+        if self.native_page_active() { self.finish_native_page(); }
+        else if self.page_document_turn().finish_loading().is_some_and(|outcome| outcome.layout_changed) { self.reflow(); }
+    }
+
     fn admit_script_navigation(&mut self) -> bool {
         if self.script_navigation_since.elapsed() >= Duration::from_secs(10) {
             self.script_navigation_since = Instant::now();
@@ -740,10 +761,11 @@ impl App {
 
     pub(super) fn apply_browser_requests(&mut self, batch: crate::scripting::BrowserRequests) -> bool {
         let crate::scripting::BrowserRequests {
-            validation: validation_report, navigation, history_delta, more_history,
+            stopped, validation: validation_report, navigation, history_delta, more_history,
             scripts: requests, recollect_document_work, native, more_native, fetch_body_read, stylesheets, images, fonts,
         } = batch;
-        let mut changed = self.follow_page_focus() || validation_report.is_some() || navigation.is_some() || !requests.is_empty() || native.is_some();
+        let mut changed = self.follow_page_focus() || validation_report.is_some() || navigation.is_some() || !requests.is_empty() || native.is_some() || stopped;
+        if stopped { self.stop_page_requests(); }
         if more_history { self.collect_native_page_effects(); }
         if recollect_document_work && self.native_page_active() { self.collect_native_page_effects(); }
         if let Some(report)=validation_report{self.apply_validation_report(report);}

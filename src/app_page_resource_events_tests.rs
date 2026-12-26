@@ -898,3 +898,66 @@ fn a_document_that_a_script_has_emptied_stays_usable() {
         wait(app, "the old page again", |app| shows(app, 0xa92f47));
     });
 }
+
+/// Ask for files that never come, stop, and ask for others.
+const STOPPING: &str = "<script>['a','b'].forEach(function(name){var x=new XMLHttpRequest;x.open('GET','/held-x'+name);x.onloadend=x.onerror=x.onabort=x.onreadystatechange=function(){note('xhr'+x.readyState)};x.send()});\
+    fetch('/held-f',{referrerPolicy:'no-referrer'}).then(function(){note('fetched')},function(){note('refused')});\
+    function ask(name,held){var i=new Image;i.onload=i.onerror=function(){note(name+'-image')};i.src=held+'.ppm';document.body.appendChild(i);\
+    var s=document.createElement('script');s.src=held+'.js';s.onload=s.onerror=function(){note(name+'-script')};document.body.appendChild(s);\
+    var l=document.createElement('link');l.rel='stylesheet';l.href=held+'.css';l.onload=l.onerror=function(){note(name+'-sheet')};document.body.appendChild(l)}\
+    var done=new XMLHttpRequest;done.open('GET','/quick.js');done.send();\
+    function halt(){log='';var was=done.readyState;stop();if(done.readyState!==was||was===4&&!done.responseText)note('lost');note('stopped');ask('new','/quick');fetch('/quick.js',{referrerPolicy:'no-referrer'}).then(function(){note('new-fetch')})}</script>";
+
+const STOPPED_FILES: [(&str, &str); 11] = [("/held-a.ppm", PICTURE), ("/held-b.ppm", PICTURE), ("/held.ppm", PICTURE), ("/held.js", "note('held')"), ("/held.css", "p{color:red}"), ("/held-a.css", "p{color:red}"),
+    ("/held-f", "x"), ("/held-xa", "x"), ("/quick.ppm", PICTURE), ("/quick.js", "note('quick')"), ("/quick.css", "div{background:#4521cd}")];
+
+/// What the page has noted, in the order of the alphabet.
+fn noted(app: &App) -> Vec<String> {
+    let title = &app.document.title;
+    let mut notes: Vec<String> = title.split('|').next().unwrap().split_whitespace().skip(1).map(str::to_owned).collect();
+    notes.sort();
+    notes
+}
+
+#[test]
+fn a_page_stops_its_files_and_asks_for_new_ones() {
+    // First while the parser waits, then when only files are missing.
+    for (rest, held, paragraphs, states) in [
+        ("<script>setTimeout(halt,500)</script><link rel=stylesheet href=/held-a.css><script src=/held.js></script><p>b</p>", &["/held.js", "/held-a.css"][..], 1, &["complete", "interactive"][..]),
+        ("<script>addEventListener('DOMContentLoaded',function(){ask('old','/held');setTimeout(halt,500)})</script><p>b</p>", &["/held.js", "/held.css", "/held.ppm"][..], 2, &["complete", "load"][..]),
+    ] {
+        let page = format!("<!doctype html><title>Waiting</title>{STATES}{STOPPING}<div style='width:300px;height:80px;background-image:url(/held-b.ppm)'></div><img src=/held-a.ppm onload=\"note('markup')\">{rest}");
+        both(|app| {
+            let site = Site::new(&[("/page", page.as_str())].into_iter().chain(STOPPED_FILES).collect::<Vec<_>>());
+            site.open(app, "/page");
+            wait(app, "the requests", |app| app.document.title.contains(" stopped") || held.iter().chain(&["/held-a.ppm", "/held-f", "/held-xa", "/held-xb"]).all(|path| site.seen(path)));
+            let mut all: Vec<&str> = ["stopped", "new-image", "new-script", "new-sheet", "new-fetch", "quick"].into_iter().chain(states.iter().copied()).collect();
+            all.sort();
+            wait(app, "the new files", |app| noted(app).len() >= all.len() && shows(app, BOX));
+            wait(app, "the end of loading", |app| !app.is_loading());
+            site.release();
+            go_on(app, 300);
+            assert_eq!(noted(app), all, "{}", app.document.title);
+            assert!(app.document.title.starts_with(&format!("{paragraphs} ")) && app.document.title.ends_with("| complete"), "{}", app.document.title);
+            assert!(!app.failed && !app.status.starts_with("Loading http"), "{}", app.status);
+        });
+    }
+}
+
+#[test]
+fn a_page_that_stops_at_once_is_shown_as_far_as_it_got() {
+    let page = "<!doctype html><title>Waiting</title><link rel=stylesheet href=/held.css><div style='width:300px;height:80px;background:#4521cd'>box</div><script>stop();document.title='stopped '+document.readyState</script><p>no</p><script>document.title='no'</script>";
+    let leaves = "<!doctype html><title>Waiting</title><script>location.href='/other';stop();location.href='/next'</script>";
+    both(|app| {
+        let site = Site::new(&[("/page", page), ("/held.css", "div{display:none}"), ("/leaves", leaves), ("/next", "<title>Next</title>")]);
+        site.open(app, "/page");
+        // The script waits for the sheet before it.
+        go_on(app, 200);
+        assert!(!shows(app, BOX));
+        site.release();
+        wait(app, "the stopped page", |app| app.document.title == "stopped complete" && !app.is_loading());
+        site.open(app, "/leaves");
+        wait(app, "the later address", |app| app.document.title == "Next" && !app.is_loading());
+        assert!(!site.seen("/other"));
+    });
+}

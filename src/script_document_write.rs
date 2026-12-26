@@ -59,6 +59,8 @@ fn writable(bridge: &Bridge<'_>, object: u32, args: &[Value]) -> Result<(), Refu
     let writing = &bridge.state.writing;
     match writing.point {
         None => Ok(()),
+        // The text has no effect.
+        Some(_) if writing.aborted => Ok(()),
         Some(script) if writing.took_over || writing.rest.is_some() && bridge.doc.nodes.logs_script(script) => Ok(()),
         Some(_) => refused("document.write needs the source of the document, which is not kept here."),
     }
@@ -121,8 +123,10 @@ pub(super) struct Writing {
     closed: bool,
     /// Observers have not heard yet that the old content is gone.
     emptied: Vec<NativeChildListChange>,
-    /// The document became interactive, and its event is due.
-    interactive: bool,
+    /// The states of readiness that the document goes through now.
+    readiness: VecDeque<&'static str>,
+    /// A script stopped the parser that runs it.
+    halted: bool,
     /// Scripts that have arrived and wait for their turn.
     pub(super) answers: HashMap<usize, script_resources::OrderedResult>,
 }
@@ -174,6 +178,17 @@ impl Writing {
     pub(super) fn place(&self, node: usize) -> Option<usize> { self.met.iter().position(|met| *met == node) }
 
     pub(super) fn abort(&mut self) { self.aborted = true; }
+
+    /// Whether a script stopped the parser that runs it.
+    pub(super) fn halted(&self) -> bool { self.halted }
+
+    pub(super) fn take_halted(&mut self) -> bool { std::mem::take(&mut self.halted) }
+
+    /// The scripts that have not arrived never will.
+    fn give_up_scripts(&mut self) {
+        let missing = self.waited.iter().chain(&self.deferred).filter(|node| !self.answers.contains_key(node));
+        self.dropped.extend(missing);
+    }
 
     /// Forget the rest of the input. Nothing will continue the parser.
     pub(super) fn abandon(&mut self) {
@@ -319,14 +334,42 @@ impl Bridge<'_> {
         if writing.opened && writing.closed && writing.point.is_none() && writing.waits.is_none() && writing.texts.is_empty() {
             records.extend(self.parse_source(observed).records);
             self.state.ready = "interactive";
-            self.state.writing.interactive = true;
+            self.state.writing.readiness.push_back("interactive");
         }
         records
     }
 
     pub(super) fn begin_readiness_event(&mut self) -> Result<Option<usize>, String> {
-        if !std::mem::take(&mut self.state.writing.interactive) { return Ok(None); }
+        let Some(ready) = self.state.writing.readiness.pop_front() else { return Ok(None) };
+        self.state.ready = ready;
         self.begin_trusted_base_event(DOCUMENT, "readystatechange").map(Some)
+    }
+
+    /// Stop loading: cancel the requests of the page and a navigation that
+    /// has not begun, and abort the parser. After parsing, the load event no
+    /// longer waits for the files.
+    /// https://html.spec.whatwg.org/multipage/nav-history-apis.html#dom-window-stop
+    pub(super) fn window_stop(&mut self) {
+        if self.state.retiring { return; }
+        if !self.leaving() { self.state.navigation = None; }
+        self.state.xhr.stop();
+        self.state.stopped_downloads.extend(self.state.fetch.stop());
+        self.state.clear_stylesheet_requests();
+        self.state.images.clear_requests();
+        self.state.dynamic.stop();
+        self.state.stopped = true;
+        if self.state.ready != "loading" {
+            self.state.writing.give_up_scripts();
+            if self.state.startup.is_some() { self.state.dynamic.ordered_retry = Some(Instant::now()); }
+            return;
+        }
+        // A startup that runs has left its place.
+        self.state.writing.halted = self.state.startup.take().is_none();
+        self.state.writing.abandon();
+        self.state.writing.abort();
+        self.state.aborted = false;
+        self.state.ready = "interactive";
+        self.state.writing.readiness.extend(["interactive", "complete"]);
     }
 
     /// The call was checked. A script that the parser does not wait for opens
