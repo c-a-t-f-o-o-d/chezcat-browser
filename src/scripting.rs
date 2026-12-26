@@ -66,10 +66,7 @@ use crate::javascript::{parent_node_interface,child_node_interface};
 use crate::javascript::processing_instruction_interface;
 use crate::javascript::{MEDIA_QUERY_LIST, MEDIA_QUERY_MATCHES, MEDIA_QUERY_MEDIA, MEDIA_QUERY_ADD_LISTENER, MEDIA_QUERY_REMOVE_LISTENER};
 pub use page_navigation::Navigation;
-pub use script_resources::DynamicScript;
-pub(crate) use script_resources::{BrowserRequests, ScriptBatch, ScriptBatchIter};
-#[cfg(test)]
-pub use script_resources::ScriptRequest;
+pub(crate) use script_resources::{BrowserRequests, ScriptOrder};
 use script_resources::DynamicState;
 use script_inert_documents::character_substring;
 use script_inert_documents::text_whole;

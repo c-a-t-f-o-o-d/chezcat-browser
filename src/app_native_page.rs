@@ -56,7 +56,7 @@ pub(super) struct NativePage {
     // Input can resume this worker without resuming an abandoned document load.
     load_cancelled: bool,
     pub(super) background: super::backgrounds::NativeBackground,
-    scripts: Option<crate::scripting::ScriptBatchIter>,
+    scripts: Option<std::vec::IntoIter<crate::scripting::ScriptOrder>>,
     collection: Option<Ticket>,
     script_history: Option<ScriptHistoryWork>,
     paused_requests: Option<(PageKey, crate::scripting::BrowserRequests)>,
@@ -543,7 +543,7 @@ impl App {
         if let Some(command) = self.native_page.pending_command.take() { self.queue_native_completion(command); }
     }
 
-    pub(super) fn admit_native_scripts(&mut self, batch: crate::scripting::ScriptBatch) {
+    pub(super) fn admit_native_scripts(&mut self, batch: Vec<crate::scripting::ScriptOrder>) {
         debug_assert!(self.native_page.scripts.is_none());
         if !batch.is_empty() { self.native_page.scripts = Some(batch.into_iter()); }
     }
