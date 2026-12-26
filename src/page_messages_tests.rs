@@ -2,6 +2,8 @@
 //! from being written to bytes and read back. The page is meant to move to a
 //! process of its own, where only plain data can cross.
 use super::*;
+use super::super::page_startup::PageStartup;
+use crate::wire::Wire;
 use Barrier::*;
 
 /// Why a message is not plain data.
@@ -25,8 +27,8 @@ macro_rules! messages {
     };
 }
 
-messages!(COMMANDS, command, Command<()>,
-    Command::Install { .. } => "Install" [Unwritten],
+messages!(COMMANDS, command, Command<PageStartup<'static>>,
+    Command::Install { .. } => "Install" [],
     Command::FinishLoading(_) => "FinishLoading" [],
     Command::Timer(_) => "Timer" [],
     Command::Startup(_) => "Startup" [],
@@ -45,8 +47,8 @@ messages!(COMMANDS, command, Command<()>,
     Command::BeginNavigation(..) => "BeginNavigation" [],
     Command::CancelNavigation(_) => "CancelNavigation" [],
     Command::AdmitNavigation { .. } => "AdmitNavigation" [],
-    Command::StartAdmitted { .. } => "StartAdmitted" [Unwritten],
-    Command::InstallNavigation(_) => "InstallNavigation" [Unwritten],
+    Command::StartAdmitted { .. } => "StartAdmitted" [],
+    Command::InstallNavigation(_) => "InstallNavigation" [],
     Command::CollectRequests(_) => "CollectRequests" [],
     Command::Background(..) => "Background" [],
     Command::Media(..) => "Media" [],
@@ -105,8 +107,8 @@ const LANES: &[(&str, &[Barrier])] = &[
     ("requested view", &[]),
     ("finished frame", &[Unwritten]),
     ("page load", &[Unwritten]),
-    ("stops", &[Unwritten]),
-    ("transfers", &[Unwritten]),
+    ("stops", &[]),
+    ("transfers", &[]),
 ];
 
 fn blocked<'a>(list: &[(&'a str, &[Barrier])], barrier: Barrier) -> Vec<&'a str> {
@@ -130,9 +132,9 @@ fn messages_that_are_not_plain_data_are_known() {
     // A line goes when its messages become plain. None may be added.
     assert_eq!(blocked(COMMANDS, Closure), ["ObserveDocument"]);
     assert!(blocked(COMPLETIONS, Closure).is_empty());
-    assert_eq!(blocked(COMMANDS, Unwritten), ["Install", "InstallNavigation", "StartAdmitted"]);
+    assert!(blocked(COMMANDS, Unwritten).is_empty());
     assert!(blocked(COMPLETIONS, Unwritten).is_empty());
-    assert_eq!(blocked(LANES, Unwritten), ["finished frame", "page load", "stops", "transfers"]);
+    assert_eq!(blocked(LANES, Unwritten), ["finished frame", "page load"]);
 }
 
 /// Every message without a barrier goes to bytes and back, with every variant
@@ -145,10 +147,11 @@ fn plain_messages_survive_as_bytes() {
     for round in 0.. {
         if round >= 600 && pick.unseen().is_empty() { break; }
         assert!(round < 20_000, "never chosen: {:?}", pick.unseen());
-        let message = Command::<()>::any_some(&mut pick);
+        let message = Command::<PageStartup<'static>>::any_some(&mut pick);
         crate::wire::check(&message, |message, out| assert!(message.write_some(out)), Command::read_some);
         commands.insert(command(&message).0);
         assert_eq!(command(&message), command(&message.across()));
+        crate::wire::check(&Stop::any(&mut pick), Stop::write, Stop::read);
         let message = Completion::any_some(&mut pick);
         crate::wire::check(&message, |message, out| assert!(message.write_some(out)), Completion::read_some);
         completions.insert(completion(&message).0);

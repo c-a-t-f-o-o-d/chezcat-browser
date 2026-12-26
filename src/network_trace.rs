@@ -264,6 +264,13 @@ pub struct DocumentTiming {
     response_end:u64,
     final_headers:u64,
 }
+#[cfg(test)]
+mod bytes {
+    use super::*;
+    use crate::wire::wire;
+    wire!(enum NavigationType { Navigate, Reload, BackForward });
+    wire!(struct DocumentTiming { kind, origin, navigation_start, request_start, response_start, response_end, final_headers });
+}
 impl DocumentTiming {
     pub fn origin(&self)->Instant {self.origin}
     pub fn value(&self,name:&str)->Option<u64> {Some(match name {"navigationStart"=>self.navigation_start,"requestStart"=>self.request_start,"responseStart"=>self.response_start,"responseEnd"=>self.response_end,_=>return None})}

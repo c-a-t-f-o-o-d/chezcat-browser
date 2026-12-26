@@ -66,6 +66,21 @@ fn a_door_opens_the_cookies_of_its_own_origin_only() {
 }
 
 #[test]
+fn a_door_that_was_sent_opens_until_its_last_owner_goes() {
+    let session = Arc::new(Session::default());
+    let address = url("https://example.test/");
+    session.set_document(&address, "ours=1").unwrap();
+    // The first owner goes on the way.
+    let sent = crate::wire::across(session.door(Some(&address)));
+    assert_eq!((sent.read(&address), Arc::strong_count(&session)), ("ours=1".into(), 2));
+    sent.write(&address, "more=1").unwrap();
+    assert_eq!(session.document(&address), "ours=1; more=1");
+    assert_eq!(sent.read(&url("https://other.test/")), "");
+    drop(sent);
+    assert_eq!(Arc::strong_count(&session), 1);
+}
+
+#[test]
 fn a_door_closes_with_its_page_and_lets_the_session_go() {
     let session = Arc::new(Session::default());
     let address = "https://example.test/page";

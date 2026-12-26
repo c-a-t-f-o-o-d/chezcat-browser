@@ -24,7 +24,7 @@ fn install(epoch: u64, title: &str, source: Option<&str>) -> Command<()> {
     }
 }
 
-fn submit<C, P>(worker: &mut PageWorker<C, P>, command: Command<C>) -> Ticket {
+fn submit<C: Crosses, P>(worker: &mut PageWorker<C, P>, command: Command<C>) -> Ticket {
     worker.try_submit(command).map_err(|(reason, _)| reason).unwrap()
 }
 
@@ -86,7 +86,7 @@ fn queued_hover_burst_paints_last_target_without_crossing_keyboard_or_revoked_vi
     assert!(!worker.busy());
 }
 
-fn deliver_content_ready<C, P>(worker: &mut PageWorker<C, P>, wake: &Receiver<()>, page_key: PageKey) {
+fn deliver_content_ready<C: Crosses, P>(worker: &mut PageWorker<C, P>, wake: &Receiver<()>, page_key: PageKey) {
     let ticket = submit(worker, Command::Startup(page_key));
     let event = next(worker, wake);
     assert_eq!(event.ticket, ticket);

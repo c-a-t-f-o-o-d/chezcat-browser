@@ -26,6 +26,18 @@ pub(crate) struct DocumentStart {
     pub(super) home: Option<HomeLook>,
 }
 
+#[cfg(test)]
+mod bytes {
+    use super::*;
+    use crate::wire::wire;
+    type Startup = PageStartup<'static>;
+    wire!(struct DocumentStart { number, scripting, environment, home });
+    wire!(struct Startup {
+        location, base, base_is_document_url, document_epoch, visible, cookies, timing, media, styles, image_sources, present_images,
+        images_pending, native_background_scan, images_enabled, width, height, zoom, natural_sizes, fonts, style_bases, geometry_limits,
+    });
+}
+
 impl DocumentStart {
     pub(crate) fn open(self) -> Result<Box<Document>, String> {
         let mut document = self.number.take()?;

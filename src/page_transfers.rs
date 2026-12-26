@@ -79,6 +79,23 @@ pub(crate) enum Change {
     Stop,
 }
 
+#[cfg(test)]
+crate::wire::wire!(enum Change { Abort, Timeout(millis), Stop });
+
+#[cfg(test)]
+mod bytes {
+    use super::*;
+    use crate::wire::{check, Pick, Wire};
+
+    #[test]
+    fn every_change_of_a_request_survives_as_bytes() {
+        let mut pick = Pick::default();
+        for _ in 0..12 { check(&Change::any(&mut pick), Change::write, Change::read); }
+        assert!(pick.unseen().is_empty());
+        assert_eq!(crate::wire::across((7, Change::Timeout(250))), (7u64, Change::Timeout(250)));
+    }
+}
+
 /// The requests that the window has, by number.
 #[derive(Default)]
 pub(crate) struct Transfers {
@@ -134,6 +151,8 @@ impl Transfers {
     }
 
     pub(super) fn change(&self, number: u64, change: Change) {
+        #[cfg(test)]
+        let (number, change) = crate::wire::across((number, change));
         let mut known = self.known();
         if let Some(reached) = known.sent.get(&number) {
             reached.apply(change);

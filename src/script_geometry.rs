@@ -33,6 +33,8 @@ fn live_checked(forms: &Forms, node: usize) -> Option<bool> {
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct Limits {pub layouts_per_job:usize}
+#[cfg(test)]
+crate::wire::wire!(struct Limits { layouts_per_job });
 impl Default for Limits {fn default()->Self{Self {layouts_per_job:1024}}}
 
 pub struct Geometry {
