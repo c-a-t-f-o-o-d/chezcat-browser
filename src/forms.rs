@@ -512,6 +512,7 @@ impl Control {
         self.value.cursor = self.value.chars.len();
         self.value.anchor = self.value.cursor;
         self.value.offset = 0;
+        self.value.side = 0;
         changed
     }
     pub fn insert(&mut self, text: &str) {
@@ -607,6 +608,7 @@ fn set_form_value(editor: &mut Editor, text: &str, kind: Kind) {
         editor.cursor = editor.chars.len();
         editor.anchor = editor.cursor;
         editor.offset = 0;
+        editor.side = 0;
         return;
     }
     // Textarea API values normalize CR/CRLF to LF. Single-line inputs remove
@@ -623,6 +625,7 @@ fn set_form_value(editor: &mut Editor, text: &str, kind: Kind) {
     editor.cursor = editor.chars.len();
     editor.anchor = editor.cursor;
     editor.offset = 0;
+    editor.side = 0;
 }
 
 #[path="forms_reset.rs"]
@@ -1070,6 +1073,7 @@ impl Forms {
             control.value.cursor = control.value.chars.len();
             control.value.anchor = control.value.cursor;
             control.value.offset = 0;
+            control.value.side = 0;
         }
         control.mark_value_dirty();
         control.last_value_change_user=false;
@@ -1165,7 +1169,7 @@ impl Forms {
                     if control.kind == Kind::Text {
                         control.value.chars.clear(); control.value.chars.extend(control.initial.chars());
                         control.value.cursor=control.value.chars.len(); control.value.anchor=control.value.cursor;
-                        control.value.offset=0; control.text_state.sanitize(&mut control.value);
+                        control.value.offset=0;control.value.side=0; control.text_state.sanitize(&mut control.value);
                     } else {set_form_value(&mut control.value, &control.initial, control.kind);}
                 }
                 if matches!(control.kind, Kind::Text | Kind::TextArea | Kind::Checkbox | Kind::Radio) {

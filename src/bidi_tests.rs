@@ -159,3 +159,15 @@ fn bidi_ends_match_their_begins_beyond_the_last_level() {
     let levels = levels(&chars, Some(false));
     assert_eq!([levels[3], levels[5], levels[7]], [4, 0, 0]);
 }
+
+#[test]
+fn bidi_characters_without_a_class_go_with_the_one_before_them() {
+    let of = |text: &str, base: bool| levels(&text.chars().collect::<Vec<_>>(), Some(base));
+    // A soft hyphen does not take a word apart.
+    assert_eq!(of("\u{5d0} in\u{ad}ter \u{5d1}", true), [1, 1, 2, 2, 2, 2, 2, 2, 1, 1]);
+    assert_eq!(of("a \u{5d0}\u{ad}\u{5d1} b", false), [0, 0, 1, 1, 1, 0, 0]);
+    assert_eq!(of("\u{5d0}1\u{200d}\u{ad}2", true), [1, 2, 2, 2, 2]);
+    // At the end of a paragraph it has the level of the paragraph.
+    assert_eq!(of("\u{5d0} in\u{ad} ", true), [1, 1, 2, 2, 1, 1]);
+    assert_eq!(of("\u{ad}in", true), [1, 2, 2]);
+}

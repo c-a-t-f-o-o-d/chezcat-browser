@@ -301,6 +301,7 @@ fn browser_field_hit(editor: &Editor, pixels: i32, font: Option<&crate::text::Fo
         cursor: editor.cursor,
         anchor: editor.anchor,
         offset: editor.offset,
+        side: 0,
     });
     let visible = mask.as_ref().unwrap_or(editor);
     crate::ui_text::hit(visible, visible.offset, pixels, font)

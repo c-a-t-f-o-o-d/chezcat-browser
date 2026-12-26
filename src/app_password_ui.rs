@@ -276,7 +276,7 @@ impl App {
                             // Scroll by the displayed mask, never by the width
                             // of secret characters hidden behind those marks.
                             let mut masked = Editor { chars: vec!['*'; editor.chars.len()],
-                                cursor: editor.cursor, anchor: editor.anchor, offset: editor.offset };
+                                cursor: editor.cursor, anchor: editor.anchor, offset: editor.offset, side: 0 };
                             crate::ui_text::ensure_visible(&mut masked, width - 16, font.as_ref());
                             editor.offset = masked.offset;
                         } else {

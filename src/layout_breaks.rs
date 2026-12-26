@@ -383,6 +383,76 @@ impl Engine<'_> {
     }
 }
 
+/// What the style of a text area asks for its rows. It keeps every space.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct RowRules { manner: Manner, pub(crate) wraps: bool, every: bool, divides: bool }
+
+impl RowRules {
+    pub(super) fn of(style: &Style) -> Self {
+        let wraps = wraps(style.white_space);
+        Self { manner: manner(style), wraps, every: style.white_space == WhiteSpace::BreakSpaces, divides: wraps && style.dividing() != css::OverflowWrap::Normal }
+    }
+
+    /// Whether every row fits into the box.
+    pub(crate) fn fits(self) -> bool { self.wraps && self.divides }
+
+    /// Whether spaces between two rows hang behind the first one.
+    pub(crate) fn hangs(self) -> bool { self.wraps && !self.every }
+
+    /// Whether a row that ends before this character shows a hyphen.
+    pub(crate) fn hyphenates(self, row: &[char], next: Option<&char>) -> bool {
+        row.len() > 1 && row.last() == Some(&SOFT_HYPHEN) && self.wraps && self.manner.hyphenates() && next.is_some_and(|next| !next.is_ascii_whitespace())
+    }
+
+    /// The rows of a paragraph. `advances` holds the room before each of its
+    /// characters and before its end.
+    pub(crate) fn rows(self, characters: &[char], advances: &[i32], available: i32, hyphen: i32) -> Vec<std::ops::Range<usize>> {
+        let count = characters.len();
+        if count == 0 { return vec![0..0]; }
+        let available = if self.wraps { available } else { i32::MAX };
+        // A form feed is a blank so far, as in the text of a page.
+        let text: Vec<char> = characters.iter().map(|&character| if character == '\u{c}' { '\t' } else { character }).collect();
+        let breaks = text_breaks::breaks(&text, &[(0, self.manner)]);
+        let mut rows = Vec::new();
+        // The last place where this row can end, and the last character that
+        // needs room.
+        let (mut start, mut cut, mut solid) = (0, None, 0);
+        for at in 1..=count {
+            if self.every || characters[at - 1] != ' ' { solid = at; }
+            let place = if at < count { breaks[at] } else { Break::Forced };
+            if place == Break::Never && !(self.every && characters[at - 1] == ' ') { continue; }
+            loop {
+                let width = advances[solid.max(start)] - advances[start];
+                if width.saturating_add(if place == Break::Hyphen { hyphen } else { 0 }) <= available {
+                    cut = Some(at);
+                    break;
+                }
+                // The letters behind it can need less room than the hyphen.
+                if place == Break::Hyphen && width <= available { break; }
+                if let Some(cut) = cut.take() {
+                    rows.push(start..cut);
+                    start = cut;
+                    continue;
+                }
+                let fitting = start + advances[start + 1..=solid].partition_point(|&advance| advance - advances[start] <= available);
+                let whole = crate::text_graphemes::floor(characters, fitting);
+                let end = if whole > start { whole } else { crate::text_graphemes::after(characters, start) };
+                if !self.divides || end >= at {
+                    cut = Some(at);
+                    break;
+                }
+                rows.push(start..end);
+                start = end;
+            }
+            if place == Break::Forced {
+                rows.push(start..at);
+                (start, cut) = (at, None);
+            }
+        }
+        rows
+    }
+}
+
 fn own_lines(text: &str, style: &Style) -> Option<Known> {
     let mut lines = Lines { text: text.chars().collect(), manners: vec![(0, manner(style))], breaks: Vec::new(), pieces: Vec::new() };
     if lines.plain() { return None; }

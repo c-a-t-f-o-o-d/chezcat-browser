@@ -85,6 +85,7 @@ impl Engine<'_> {
             scale,
             text_font: self.font_spec(style),
             rtl: css::field_direction(self.doc, node, style),
+            rows: line_breaks::RowRules::of(style),
             color: style.color,
             background: style.background,
             background_image: if button_padding {
@@ -236,6 +237,7 @@ impl Engine<'_> {
             scale: self.scale(style),
             text_font: self.font_spec(style),
             rtl: Some(style.spacing_rtl),
+            rows: line_breaks::RowRules::of(style),
             color: style.color,
             background: style.background,
             background_image: None,

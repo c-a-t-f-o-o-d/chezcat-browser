@@ -5,6 +5,7 @@
 use crate::bidi;
 use crate::editor::Editor;
 use crate::paint::Canvas;
+use crate::text_breaks::SOFT_HYPHEN;
 use crate::text::{FontSpec, Shape, MAX_SHAPED_CHARACTERS};
 use std::ops::Range;
 
@@ -24,6 +25,8 @@ pub(crate) struct TextLine {
 /// line has the level of the paragraph.
 pub(crate) fn parts(characters: &[char], levels: &[u8], rtl: bool) -> Vec<(Range<usize>, u8)> {
     let end = characters.iter().rposition(|character| !character.is_whitespace() && !bidi::ignorable(*character)).map_or(0, |last| last + 1);
+    // A soft hyphen that divides a word belongs to its letters.
+    let end = if end > 0 && characters.get(end) == Some(&SOFT_HYPHEN) { end + 1 } else { end };
     let mut parts: Vec<(Range<usize>, u8)> = Vec::new();
     for at in 0..characters.len() {
         let level = if at < end { levels[at] } else { u8::from(rtl) };
@@ -69,6 +72,18 @@ impl FontSpec {
 }
 
 impl TextLine {
+    /// Show the soft hyphen that the line ends with.
+    pub(crate) fn hyphenated(mut self, font: &FontSpec) -> Self {
+        let Some(mut last) = self.pieces.pop() else { return self };
+        let before = last.shape.width();
+        last.shape = last.shape.with_hyphen(|rtl| font.clone().with_right_to_left(rtl).hyphen(), 0);
+        let more = last.shape.width() - before;
+        for piece in self.pieces.iter_mut().filter(|piece| piece.x > last.x) { piece.x = piece.x.saturating_add(more); }
+        self.width = self.width.saturating_add(more);
+        self.pieces.push(last);
+        self
+    }
+
     pub(crate) fn width(&self) -> i32 { self.width }
     pub(crate) fn len(&self) -> usize { self.length }
     pub(crate) fn height(&self) -> i32 { self.pieces.iter().map(|piece| piece.shape.height()).max().unwrap_or(0) }

@@ -209,15 +209,18 @@ pub(crate) fn levels(text: &[char], base: Option<bool>) -> Vec<u8> {
     }
     // Separators and white space at the end belong to the paragraph.
     let mut trailing = true;
+    // Other removed characters go with the one before them.
+    // https://www.unicode.org/reports/tr9/#Retaining_Explicit_Formatting_Characters
+    let mut follows = vec![false; text.len()];
     for at in (0..text.len()).rev() {
         match classes[at] {
             B | S => { levels[at] = base; trailing = true; }
             WS | LRI | RLI | FSI | PDI if trailing => levels[at] = base,
-            class if removed(class) => if trailing { levels[at] = base; },
+            class if removed(class) => if trailing { levels[at] = base; } else { follows[at] = true; },
             _ => trailing = false,
         }
     }
-    for at in 1..text.len() { if removed(classes[at]) && levels[at] != base { levels[at] = levels[at - 1]; } }
+    for at in 1..text.len() { if follows[at] { levels[at] = levels[at - 1]; } }
     levels
 }
 
