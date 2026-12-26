@@ -10,6 +10,7 @@ use crate::font::Font;
 pub(crate) enum Constant {
     AxisHeight = 12,
     AccentBaseHeight = 16,
+    FlattenedAccentBaseHeight = 20,
     SubscriptShiftDown = 24,
     SubscriptTopMax = 28,
     SubscriptBaselineDropMin = 32,
@@ -66,6 +67,17 @@ pub(crate) struct Shape {
     pub(crate) italic: f64,
 }
 
+/// A corner of a glyph where a script can stand, numbered by its slot in a
+/// record of the kerning table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(usize)]
+pub(crate) enum Corner { TopRight = 0, TopLeft = 2, BottomRight = 4, BottomLeft = 6 }
+
+impl Shape {
+    /// The size along the stretch axis.
+    pub(crate) fn extent(&self, vertical: bool) -> f64 { if vertical { self.ascent + self.descent } else { self.width } }
+}
+
 const MAX_PARTS: usize = 1024;
 
 pub(crate) struct MathFont<'a> {
@@ -77,8 +89,9 @@ struct Part { glyph: u16, start: f64, end: f64, advance: f64, extender: bool }
 
 impl<'a> MathFont<'a> {
     pub(crate) fn new(font: &'a Font) -> Self {
-        // Only version 1 is defined. Each lookup checks its own bounds.
-        let data = font.math_data().filter(|data| number(data, 0) == Some(1) && offset(data, 0, 4).is_some());
+        // Only version 1 is defined. Each lookup checks its own bounds, so a
+        // damaged part leaves the others in use.
+        let data = font.math_data().filter(|data| number(data, 0) == Some(1));
         Self { font, data }
     }
 
@@ -91,8 +104,12 @@ impl<'a> MathFont<'a> {
     }
 
     pub(crate) fn constant(&self, constant: Constant) -> f64 {
-        let stored = self.data.and_then(|data| signed(data, offset(data, 0, 4)? + constant as usize));
-        stored.map_or_else(|| self.fallback(constant), |value| self.em(value))
+        self.stored(constant).unwrap_or_else(|| self.fallback(constant))
+    }
+
+    /// The constant that the font itself has. Zero is a value like others.
+    pub(crate) fn stored(&self, constant: Constant) -> Option<f64> {
+        self.data.and_then(|data| signed(data, offset(data, 0, 4)? + constant as usize)).map(|value| self.em(value))
     }
 
     fn fallback(&self, constant: Constant) -> f64 {
@@ -127,6 +144,30 @@ impl<'a> MathFont<'a> {
 
     pub(crate) fn italic(&self, glyph: u16) -> f64 { self.glyph_value(0, glyph).unwrap_or(0.0) }
     pub(crate) fn accent(&self, glyph: u16) -> Option<f64> { self.glyph_value(2, glyph) }
+
+    /// How far a script moves at a corner of the glyph, by the height above the
+    /// baseline where the two meet. The layout of MathML Core has no place for
+    /// it, nor for the glyphs that count as tall shapes.
+    /// https://learn.microsoft.com/en-us/typography/opentype/spec/math#mathkerninfo-table
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn kern(&self, glyph: u16, corner: Corner, height: f64) -> Option<f64> {
+        let data = self.data?;
+        let table = offset(data, offset(data, 0, 6)?, 6)?;
+        let index = coverage(data, offset(data, table, 0)?, glyph)?;
+        (index < usize::from(number(data, table + 2)?)).then_some(())?;
+        let kern = offset(data, table, 4 + 8 * index + corner as usize)?;
+        let count = usize::from(number(data, kern)?);
+        let value = |at: usize| signed(data, kern + 2 + 4 * at).map(|value| self.em(value));
+        let mut at = 0;
+        while at < count && height >= value(at)? { at += 1; }
+        value(count + at)
+    }
+
+    /// Whether the glyph is a tall shape, whose scripts follow its ink.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn extended(&self, glyph: u16) -> bool {
+        self.data.and_then(|data| coverage(data, offset(data, offset(data, 0, 6)?, 4)?, glyph)).is_some()
+    }
 
     fn advance(&self, glyph: u16) -> f64 { f64::from(self.font.advance(glyph, 1.0)) }
 
@@ -170,7 +211,7 @@ impl<'a> MathFont<'a> {
     pub(crate) fn stretch(&self, glyph: u16, vertical: bool, target: f64) -> Option<Shape> {
         let construction = self.construction(glyph, vertical)?;
         let base = self.single(glyph);
-        if (if vertical { base.ascent + base.descent } else { base.width }) >= target { return Some(base); }
+        if base.extent(vertical) >= target { return Some(base); }
         let mut last = glyph;
         for (variant, size) in self.variants(construction) {
             last = variant;

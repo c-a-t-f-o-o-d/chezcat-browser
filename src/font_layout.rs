@@ -113,8 +113,10 @@ pub(crate) struct Slot {
 struct Use {
     lookup: u16,
     bits: u32,
-    /// Which one of several glyphs it takes, from 1 on.
+    /// Which one of several glyphs it takes, from 1 on, and whether it takes
+    /// the last one if there are fewer.
     choice: u32,
+    nearest: bool,
     starts: Option<Vec<u64>>,
 }
 
@@ -157,6 +159,12 @@ impl Plan {
     /// Whether a stage of substitutions has something to do.
     pub(crate) fn count(&self) -> usize { self.stages.len() }
     pub(crate) fn uses(&self, stage: usize) -> bool { self.stages.get(stage).is_some_and(|lookups| !lookups.is_empty()) }
+    /// Add the substitutions of another plan for the same font. Features that
+    /// a script requires are in the first plan already.
+    pub(crate) fn follow(&mut self, mut other: Self) {
+        for stage in &mut other.stages { stage.retain(|used| used.bits != u32::MAX); }
+        self.stages.append(&mut other.stages);
+    }
     pub(crate) fn is_empty(&self) -> bool { self.positions.is_empty() && self.stages.iter().all(Vec::is_empty) }
 }
 
@@ -251,11 +259,11 @@ impl<'a> Tables<'a> {
                 let value = self.values.iter().rfind(|feature| tag == feature.0).map_or(1, |feature| feature.1.max(1));
                 let replacement = other.and_then(|other| (0..usize::from(word(other, 4)?)).find(|at| word(other, 6 + 6 * at) == Some(index)).and_then(|at| far(other, 8 + 6 * at)));
                 let Some((lookups, _)) = replacement.or_else(|| part(list, at + 4)).and_then(|feature| counted(feature, 2)) else { continue };
-                out[stage.unwrap_or(0)].extend(lookups.iter().map(|lookup| Use { lookup: u16::from_be_bytes(*lookup), bits, choice: value, starts: None }));
+                out[stage.unwrap_or(0)].extend(lookups.iter().map(|lookup| Use { lookup: u16::from_be_bytes(*lookup), bits, choice: value, nearest: tag == b"ssty", starts: None }));
             }
             for lookups in &mut out {
                 lookups.sort_unstable_by_key(|used| used.lookup);
-                lookups.dedup_by(|next, first| next.lookup == first.lookup && { (first.bits, first.choice) = (first.bits | next.bits, first.choice.max(next.choice)); true });
+                lookups.dedup_by(|next, first| next.lookup == first.lookup && { (first.bits, first.choice, first.nearest) = (first.bits | next.bits, first.choice.max(next.choice), first.nearest | next.nearest); true });
                 for used in lookups { used.starts = part(table, 8).and_then(|table| starts(table, used.lookup, placing)); }
             }
             Some(out)
@@ -280,7 +288,7 @@ impl<'a> Tables<'a> {
         let lookups = part(table, 8).unwrap_or(&[]);
         let limit = run.len() * 8 + MAX_GROWTH;
         Work {
-            lookups, run, rtl, placing, choice: 1, limit, left: MAX_WORK, edits: Vec::new(), ligatures: 0,
+            lookups, run, rtl, placing, choice: 1, nearest: false, limit, left: MAX_WORK, edits: Vec::new(), ligatures: 0,
             classes: definitions.and_then(|table| part(table, 4)), attachments: definitions.and_then(|table| part(table, 10)),
             sets: definitions.filter(|table| word(table, 2).is_some_and(|minor| minor >= 2)).and_then(|table| part(table, 12)),
             store: self.store().zip(Some(regions).filter(|regions| !regions.is_empty())),
@@ -422,6 +430,7 @@ struct Work<'a> {
     placing: bool,
     /// Which one of several glyphs the lookup takes.
     choice: u32,
+    nearest: bool,
     limit: usize,
     left: usize,
     /// Glyphs that came or went: where, and how many.
@@ -498,7 +507,7 @@ impl<'a> Work<'a> {
     fn everywhere(&mut self, used: &Use) {
         if !used.used(self.run) { return; }
         let (index, bits) = (used.lookup, used.bits);
-        self.choice = used.choice;
+        (self.choice, self.nearest) = (used.choice, used.nearest);
         let Some((kind, filter, table)) = self.lookup(index) else { return };
         if !self.placing && rule_kind(false, kind, table) == 8 {
             for at in (0..self.run.len()).rev() {
@@ -600,7 +609,7 @@ impl<'a> Work<'a> {
     fn alternate(&mut self, rules: &[u8], at: usize) -> Option<usize> {
         let (glyphs, _) = counted(self.list(rules, at)?, 0)?;
         // The font has no glyph for a number after its last one.
-        let glyph = u16::from_be_bytes(*glyphs.get(self.choice as usize - 1)?);
+        let glyph = u16::from_be_bytes(*glyphs.get(self.choice as usize - 1).or(glyphs.last().filter(|_| self.nearest))?);
         self.replace(at, glyph, None);
         Some(at + 1)
     }

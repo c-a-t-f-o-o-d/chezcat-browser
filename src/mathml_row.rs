@@ -118,8 +118,8 @@ impl Formula<'_> {
             let character = self.turned(character, self.rtl(node), style);
             let inline = stretches_inline(character);
             let stretched = match stretch {
-                Stretch::Inline(target) if operator.entry.stretchy && inline => self.stretched(character, style, false, target),
-                Stretch::Block(above, below) if operator.entry.stretchy && !inline => self.fence(character, style, operator, [above, below]),
+                Stretch::Inline(target) if operator.entry.stretchy && inline => self.stretched(character, node, false, target),
+                Stretch::Block(above, below) if operator.entry.stretchy && !inline => self.fence(character, node, operator, [above, below]),
                 _ => None,
             };
             if let Some(frame) = stretched { return frame; }
@@ -127,7 +127,7 @@ impl Formula<'_> {
                 if let Some(frame) = self.display_form(character, style) { return frame; }
             }
         }
-        self.line_of_text(&text, style)
+        self.line_of_text(&text, node)
     }
 
     fn display_form(&mut self, character: char, style: &Style) -> Option<Frame> {
@@ -144,14 +144,14 @@ impl Formula<'_> {
     }
 
     /// Stretch an operator vertically over the ink of its row.
-    fn fence(&mut self, character: char, style: &Style, operator: Operator, target: [f64; 2]) -> Option<Frame> {
-        let axis = self.metrics(style).axis();
+    fn fence(&mut self, character: char, node: usize, operator: Operator, target: [f64; 2]) -> Option<Frame> {
+        let axis = self.metrics(self.style(node)).axis();
         let [mut above, mut below] = target;
         if operator.entry.symmetric {
             let half = (above - axis).max(below + axis);
             (above, below) = (half + axis, half - axis);
         }
-        let natural = self.stretched(character, style, true, 0.0)?;
+        let natural = self.stretched(character, node, true, 0.0)?;
         let height = natural.above() + natural.below();
         let minimum = operator.minimum.px(height).max(0.0);
         let maximum = operator.maximum.map_or(f64::INFINITY, |value| value.px(height)).max(minimum);
@@ -164,7 +164,7 @@ impl Formula<'_> {
             above = ((above - axis) * limit / total + axis).max(0.0);
             below = limit - above;
         }
-        let mut frame = self.stretched(character, style, true, (above + below).min(super::MAX_SIDE))?;
+        let mut frame = self.stretched(character, node, true, (above + below).min(super::MAX_SIDE))?;
         let shift = ((frame.ascent - frame.descent) - (above - below)) / 2.0;
         for mark in &mut frame.marks { mark.y += shift; }
         frame.ascent -= shift;
@@ -266,7 +266,7 @@ impl Formula<'_> {
         let gap = metrics.px(if style.math.compact { RadicalVerticalGap } else { RadicalDisplayStyleVerticalGap });
         let extra = metrics.px(RadicalExtraAscender);
         let target = (thickness + gap + base.above() + base.below()).min(super::MAX_SIDE);
-        let mut surd = self.stretched('√', style, true, target).unwrap_or_default();
+        let mut surd = self.stretched('√', node, true, target).unwrap_or_default();
         let size = surd.ascent + surd.descent;
         let ascent = base.ascent.max(base.above() + gap + thickness + extra);
         let descent = base.descent.max(size + extra - ascent);

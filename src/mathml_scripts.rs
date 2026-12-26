@@ -99,11 +99,22 @@ impl Formula<'_> {
         if self.style(node).math.compact && core.is_some_and(|core| self.known(core).entry.movable) {
             return self.scripts(node, base, &[(under, over)], &[], stretch);
         }
+        // A letter below an accent has no dot.
+        let accent = over.filter(|_| self.truth(node, "accent") == Some(true));
+        if let Some(letter) = accent.and_then(|_| self.sole(base)) { self.forms.insert(letter, *b"dtls"); }
         // Boxes that do not stretch give the width of those that do.
         let mut frames: Vec<Option<Frame>> = children.iter().map(|_| None).collect();
         if stretch != Stretch::None { frames[0] = Some(self.frame(base, stretch)); }
         let mut later = Vec::new();
         for (index, &child) in children.iter().enumerate() {
+            // Accents above tall letters are flat.
+            if let (Some(Some(tall)), Some(sign)) = (frames.first(), accent.filter(|&accent| accent == child)) {
+                let metrics = self.metrics(self.style(node));
+                let limit = metrics.face.as_ref().and_then(|face| super::MathFont::new(&face.font).stored(FlattenedAccentBaseHeight));
+                if !self.large(base) && limit.is_some_and(|limit| tall.above() > limit * metrics.size) {
+                    if let Some(sign) = self.sole(sign) { self.forms.insert(sign, *b"flac"); }
+                }
+            }
             if frames[index].is_some() { continue; }
             if self.stretchy(child, true) { later.push(index); } else { frames[index] = Some(self.frame(child, Stretch::None)); }
         }

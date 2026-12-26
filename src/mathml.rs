@@ -421,6 +421,8 @@ struct Formula<'a> {
     cores: HashMap<usize, Option<usize>>,
     blanks: HashMap<usize, bool>,
     operators: HashMap<usize, Operator>,
+    /// Tokens below or above others that need a form of their own.
+    forms: HashMap<usize, crate::font::layout::Tag>,
     page: &'a HashMap<usize, PageBox>,
     marks: usize,
     nesting: usize,
@@ -428,7 +430,7 @@ struct Formula<'a> {
 
 pub(crate) fn layout(doc: &Document, styles: &[Arc<Style>], fonts: &Book, zoom: f32, root: usize, page: &HashMap<usize, PageBox>) -> Picture {
     let mut formula = Formula { doc, styles, fonts, zoom: f64::from(zoom), cores: HashMap::new(), blanks: HashMap::new(),
-        operators: HashMap::new(), page, marks: 0, nesting: 0 };
+        operators: HashMap::new(), forms: HashMap::new(), page, marks: 0, nesting: 0 };
     let frame = formula.content(root, Stretch::None);
     // Slanted letters and large operators can reach outside of their box.
     let (left, right) = frame.marks.iter().map(Mark::extent).fold((0.0f64, frame.width), |(a, b), (c, d)| (a.min(c), b.max(d)));
@@ -778,7 +780,7 @@ impl<'a> Formula<'a> {
                 if self.face(style, italic).is_some() { text = italic.to_string(); }
             }
         }
-        self.line_of_text(&text, style)
+        self.line_of_text(&text, node)
     }
 
     /// Remember where the text of a token is. Scripts and table cells may be
@@ -839,7 +841,12 @@ impl<'a> Formula<'a> {
 
     /// Stretch one character. A font without larger forms, here or in the
     /// mathematical font, gives a scaled glyph.
-    fn stretched(&mut self, character: char, style: &Style, vertical: bool, target: f64) -> Option<Frame> {
+    fn stretched(&mut self, character: char, node: usize, vertical: bool, target: f64) -> Option<Frame> {
+        let style = self.style(node);
+        let settings = self.settings(node);
+        // Flat accents replace the form that has the right size.
+        let flat = self.forms.get(&node) == Some(b"flac") && text::features(&settings).contains(&(*b"flac", 1));
+        let usual: Vec<_> = text::features(&settings).iter().copied().filter(|feature| feature.0 != *b"flac").collect();
         let size = f64::from(style.font_size) * self.zoom;
         if size <= 0.0 { return None; }
         let color = self.color(style);
@@ -848,13 +855,20 @@ impl<'a> Formula<'a> {
         for face in std::iter::once(own.clone()).chain(self.fonts.math()) {
             let glyph = face.font.glyph_index(character);
             if glyph == 0 { continue; }
-            if let Some(shape) = MathFont::new(&face.font).stretch(glyph, vertical, target / size) {
+            let math = MathFont::new(&face.font);
+            let form = face.shaper.letter(&face.font, character, glyph, &usual);
+            let own = (form != glyph).then(|| math.stretch(form, vertical, target / size).or_else(|| Some(math.single(form)).filter(|shape| shape.extent(vertical) * size >= target))).flatten();
+            if let Some(mut shape) = own.or_else(|| math.stretch(glyph, vertical, target / size)) {
+                if let (true, [(part, _)]) = (flat, &shape.parts[..]) {
+                    let other = face.shaper.letter(&face.font, character, *part, &[(*b"flac", 1)]);
+                    if other != *part { shape = math.single(other); }
+                }
                 let mut frame = self.shape(&face, &shape, size, vertical, color);
                 frame.hold(waits.get(&character));
                 return Some(frame);
             }
         }
-        let glyph = own.font.glyph_index(character);
+        let glyph = own.shaper.letter(&own.font, character, own.font.glyph_index(character), text::features(&settings));
         let shape = MathFont::new(&own.font).single(glyph);
         let mut frame = self.shape(&own, &shape, size, vertical, color);
         frame.hold(waits.get(&character));
