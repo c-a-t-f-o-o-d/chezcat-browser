@@ -173,7 +173,7 @@ fn absolute_caption_intrinsic_keeps_constrained_explicit_and_nowrap_width_rules(
 fn absolute_caption_intrinsic_preserves_collapsed_and_preserved_whitespace_modes() {
     let fonts = fonts();
     let (document, page) = page(
-        "<p id=normal class=caption>A o</p><p id=collapsed class=caption>  A \t\r\n\u{000c} o  </p>\
+        "<p id=normal class=caption>A o</p><p id=collapsed class=caption>  A \t\r\n o  </p>\
          <p id=nowrap class=caption>A o</p><p id=nbsp class=caption>A&nbsp;o</p>\
          <p id=pre class=caption>A o</p><p id=prewrap class=caption>A o</p>",
         "#collapsed{left:160px}#nowrap{left:300px;white-space:nowrap}\

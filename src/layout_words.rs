@@ -250,9 +250,7 @@ impl Engine<'_> {
                             &mut width, &mut letter, &mut remaining)?;
                         if length < text.len() {
                             let delimiter = text.as_bytes()[length];
-                            return (matches!(delimiter, b' ' | b'\t' | b'\r' | b'\n')
-                                || delimiter == 0x0c && matches!(next_style.white_space, WhiteSpace::Normal | WhiteSpace::PreLine))
-                                .then_some(width);
+                            return matches!(delimiter, b' ' | b'\t' | b'\r' | b'\n').then_some(width);
                         }
                     }
                     NodeKind::Element { tag, .. } => {

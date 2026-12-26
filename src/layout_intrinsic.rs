@@ -1,7 +1,7 @@
 //! The narrowest and the preferred width of content.
 use super::bidi_order::{joined, joins, Level};
 use super::*;
-use crate::text_breaks::{Break, SOFT_HYPHEN};
+use crate::text_breaks::{self, Break, SEPARATORS, SOFT_HYPHEN};
 use crate::text_joining::Place;
 
 impl Engine<'_> {
@@ -42,11 +42,12 @@ impl Engine<'_> {
         if breaks.is_some() { inline.ascii_word = false; }
         // Shape each collapsed word independently, as word() does during layout.
         // Keep the original whole-node shaping ceiling above across all lines.
-        for line in text.split_inclusive(|c| matches!(style.white_space, WhiteSpace::PreLine | WhiteSpace::PreLineNoWrap) && matches!(c, '\r' | '\n')) {
+        let keeps_lines = matches!(style.white_space, WhiteSpace::PreLine | WhiteSpace::PreLineNoWrap);
+        for line in text.split_inclusive(|c| keeps_lines && matches!(c, '\r' | '\n') || SEPARATORS.contains(&c)) {
             let (mut line_width, mut seen_word) = (0i32, false);
             let mut line_last = None;
             inline.ascii_tail = 0;
-            for word in line.split_ascii_whitespace() {
+            for word in line.split(text_breaks::blank).filter(|word| !word.is_empty()) {
                 let mut at = 0;
                 if levels.is_some() || breaks.is_some() {
                     let start = word.as_ptr() as usize - text.as_ptr() as usize;
@@ -90,7 +91,7 @@ impl Engine<'_> {
                     continue;
                 }
                 let ascii_word = units && !emergency;
-                if first_line && !seen_word && !line.starts_with([' ', '\t', '\u{000c}', '\r', '\n']) {
+                if first_line && !seen_word && !line.starts_with(text_breaks::blank) {
                     inline.ascii_head = if ascii_word { width.min(MAX_WIDTH) } else { 0 };
                 }
                 inline.ascii_tail = if ascii_word { width.min(MAX_WIDTH) } else { 0 };
@@ -105,16 +106,16 @@ impl Engine<'_> {
             if first_line {
                 inline.first = line_width.min(MAX_WIDTH);
                 inline.first_content = seen_word;
-                inline.leading_space = line.starts_with([' ', '\t', '\u{000c}', '\r', '\n']);
+                inline.leading_space = line.starts_with(text_breaks::blank);
                 first_line = false;
             }
-            let forced = matches!(style.white_space, WhiteSpace::PreLine | WhiteSpace::PreLineNoWrap) && line.ends_with(['\r', '\n']);
+            let forced = keeps_lines && line.ends_with(['\r', '\n']) || line.ends_with(SEPARATORS);
             if inline.breaks && forced { inline.middle = inline.middle.max(line_width.min(MAX_WIDTH)); }
             inline.breaks |= forced;
             inline.last_content = !forced && seen_word;
             inline.last_letter = if forced { None } else { line_last };
             inline.last = if forced { 0 } else { line_width.min(MAX_WIDTH) };
-            inline.trailing_space = !forced && line.ends_with([' ', '\t', '\u{000c}', '\r', '\n']);
+            inline.trailing_space = !forced && line.ends_with(text_breaks::blank);
             if forced || inline.trailing_space { inline.ascii_tail = 0; }
             if forced && breaks.is_some() {
                 if std::mem::take(&mut open) { inline.ascii_head = whole.min(MAX_WIDTH); }
@@ -165,17 +166,16 @@ impl Engine<'_> {
         let breaks = if wraps { self.node_breaks(node, text) } else { None };
         let bounded_wrap = wraps && (breaks.is_some() || preserved_word_text(text));
         let emergency = style.dividing() == css::OverflowWrap::Anywhere && style.dividing().enabled(style.white_space)
-            && (ascii || bounded_wrap) && (breaks.is_some() || text.split_ascii_whitespace().all(|word| word.chars().all(collapsed_word_character)));
+            && (ascii || bounded_wrap) && (breaks.is_some() || text.split(text_breaks::blank).all(|word| word.chars().all(collapsed_word_character)));
         let mut ascii_word = !emergency && !text.is_empty();
         let pre_wrap_ascii = bounded_wrap && style.white_space == WhiteSpace::PreWrap;
-        let mut break_spaces_ascii = bounded_wrap && style.white_space == WhiteSpace::BreakSpaces;
+        let break_spaces_ascii = bounded_wrap && style.white_space == WhiteSpace::BreakSpaces;
         let (mut ascii_head, mut ascii_fragment_width) = (0i32, 0i32);
         let mut ascii_head_tab = None;
         let mut tabs = 0u8;
         let mut preferred_tab = None;
         let mut first_preferred_tab = None;
         let mut first_tab_free = false;
-        let mut native_formfeed_seen = false;
         // Bitmap fallback uses the same fixed advance for every Unicode
         // scalar, so its tab phases share the existing ASCII summaries.
         let native_preserved = matches!(style.white_space, WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::BreakSpaces | WhiteSpace::BreakSpacesNoWrap);
@@ -198,15 +198,8 @@ impl Engine<'_> {
             let advance = if hidden { 0 } else { advance };
             if character == '\t' { tabs = (tabs + 1).min(2); }
             // A line can end before this character, as after a space.
-            let divides = breaks.as_ref().is_some_and(|breaks| breaks[i] != Break::Never) && !character.is_ascii_whitespace();
-            ascii_word &= if breaks.is_some() { !divides && !character.is_ascii_whitespace() } else if bounded_wrap { collapsed_word_character(character) } else { character.is_ascii() && ascii_word_byte(character as u8) };
-            if character == '\u{000c}' {
-                break_spaces_ascii = false;
-                // Preferred native measurement uses the same formfeed
-                // pen advance as uninterrupted preserved placement.
-                // Minimum boundaries and Unicode soft wraps stay separate.
-                native_formfeed_seen |= font.is_some();
-            }
+            let divides = breaks.as_ref().is_some_and(|breaks| breaks[i] != Break::Never) && !text_breaks::blank(character);
+            ascii_word &= if breaks.is_some() { !divides && !text_breaks::blank(character) && !SEPARATORS.contains(&character) } else if bounded_wrap { collapsed_word_character(character) } else { character.is_ascii() && ascii_word_byte(character as u8) };
             // Reuse the same metrics for the existing word and placed
             // tab consumers, and retain the first tab's local prefix.
             let tab = if preferred_tab_allowed && character == '\t' {
@@ -233,7 +226,7 @@ impl Engine<'_> {
                 word = 0;
                 minimum_letter = false;
             }
-            if (pre_wrap_ascii || break_spaces_ascii) && (divides || matches!(character, ' ' | '\t' | '\u{000c}' | '\r' | '\n')) {
+            if (pre_wrap_ascii || break_spaces_ascii) && (divides || text_breaks::blank(character)) {
                 if ascii_head_open {
                     ascii_head = if ascii_fragment { ascii_fragment_width } else { 0 };
                     ascii_head_open = false;
@@ -243,7 +236,7 @@ impl Engine<'_> {
             }
             // Keep precise native Unicode metadata within the existing
             // whole-node shaping ceiling. Placement chunks by UTF8 bytes.
-            if (!ascii || native_formfeed_seen) && font.is_some() && i >= crate::text::MAX_SHAPED_CHARACTERS {
+            if !ascii && font.is_some() && i >= crate::text::MAX_SHAPED_CHARACTERS {
                 preferred_tab_allowed = false;
             }
             if bounded_wrap && segment_bytes + character.len_utf8() > 4_096 {
@@ -275,22 +268,14 @@ impl Engine<'_> {
                     delta
                 })
             } else { None };
-            if matches!(character, '\r' | '\n' | '\t') || segment_bytes >= 4_096 {
+            let separates = SEPARATORS.contains(&character);
+            if separates || matches!(character, '\r' | '\n' | '\t') || segment_bytes >= 4_096 {
                 pen = crate::text::Pen::default();
                 segment_width = 0;
                 segment_bytes = 0;
             }
             if !matches!(character, '\r' | '\n') { line_content = true; }
-            if matches!(character, '\r' | '\n') {
-                if first_line.is_none() { first_tab_free = tabs == 0 && preferred_tab_allowed; first_preferred_tab = if preferred_tab_allowed { preferred_tab } else { None }; first_line = Some(line); first_line_content = line_content; }
-                else { middle = middle.max(line); }
-                longest = longest.max(word);
-                preferred = preferred.max(line);
-                line = 0;
-                word = 0;
-                minimum_letter = false;
-                line_content = false;
-            } else if matches!(character, ' ' | '\t' | '\u{000c}') {
+            if matches!(character, ' ' | '\t') {
                 if style.white_space == WhiteSpace::BreakSpaces {
                     // A break follows each preserved space/tab, so the
                     // character still belongs to the preceding unbroken
@@ -313,7 +298,7 @@ impl Engine<'_> {
                 // Break-spaces can wrap after this space, so its
                 // advance belongs to the preceding boundary fragment.
                 if attach_head_space { ascii_head = ascii_head.saturating_add(placed_gap); }
-            } else {
+            } else if !matches!(character, '\r' | '\n') {
                 let width = shaped
                     .as_ref()
                     .map_or_else(|| advance.saturating_add(if crate::text::is_word_separator(character) { spacing } else { 0 }), |shape| shape.x(i + 1) - shape.x(i));
@@ -330,6 +315,22 @@ impl Engine<'_> {
                     ascii_fragment &= breaks.is_some() || collapsed_word_character(character);
                     ascii_fragment_width = ascii_fragment_width.saturating_add(fragment_width);
                 }
+            }
+            // A separator still belongs to the line that it ends.
+            if separates || matches!(character, '\r' | '\n') {
+                if separates && ascii_head_open {
+                    ascii_head = if ascii_fragment { ascii_fragment_width } else { 0 };
+                    ascii_head_open = false;
+                }
+                if separates { (ascii_fragment, ascii_fragment_width) = (true, 0); }
+                if first_line.is_none() { first_tab_free = tabs == 0 && preferred_tab_allowed; first_preferred_tab = if preferred_tab_allowed { preferred_tab } else { None }; first_line = Some(line); first_line_content = line_content; }
+                else { middle = middle.max(line); }
+                longest = longest.max(word);
+                preferred = preferred.max(line);
+                line = 0;
+                word = 0;
+                minimum_letter = false;
+                line_content = false;
             }
         }
         preferred = preferred.max(line).min(MAX_WIDTH);
@@ -675,16 +676,21 @@ impl Engine<'_> {
                                 // contribution by this fragment's translated
                                 // own-origin maximum without changing its word
                                 // or minimum-boundary producers.
-                                if margin[3] > 0 && (margin[1] >= 0 || trailing_phase) {
+                                // Each margin belongs to one line of a fragment
+                                // that a line ends in, not to its longest word.
+                                if margin[3] >= 0 && (margin[1] >= 0 || trailing_phase) {
                                     let own_preferred = if fragment.breaks {
-                                        fragment.first_preferred_tab.map(|(local, tab)| {
-                                            let first = fragment.first.saturating_add(margin[3])
+                                        let start = fragment.first.saturating_add(margin[3]);
+                                        let first = match fragment.first_preferred_tab {
+                                            Some((local, tab)) => Some(start
                                                 .saturating_add(tab.advance(margin[3].saturating_add(local)))
-                                                .saturating_sub(tab.advance(local)).max(0);
-                                            first.max(fragment.middle)
-                                                .max(fragment.last.saturating_add(margin[1]))
-                                        })
-                                    } else { fragment.preferred_tab.map(|(local, tab)| {
+                                                .saturating_sub(tab.advance(local)).max(0)),
+                                            None if margin[3] == 0 || fragment.tabs == 0 || fragment.first_tab_free => Some(start),
+                                            None => None,
+                                        };
+                                        first.map(|first| first.max(fragment.middle)
+                                                .max(fragment.last.saturating_add(margin[1])))
+                                    } else if margin[3] == 0 { None } else { fragment.preferred_tab.map(|(local, tab)| {
                                         outer
                                             .saturating_add(tab.advance(margin[3].saturating_add(local)))
                                             .saturating_sub(tab.advance(local)).max(0)

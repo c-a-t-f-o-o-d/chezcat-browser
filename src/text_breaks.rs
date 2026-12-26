@@ -21,6 +21,13 @@ pub(crate) enum Break {
     Forced,
 }
 
+/// Characters that end their line, whatever the page says about its spaces.
+/// https://www.w3.org/TR/css-text-3/#line-break-details
+pub(crate) const SEPARATORS: [char; 5] = ['\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}'];
+
+/// White space of a page. A form feed is none.
+pub(crate) fn blank(character: char) -> bool { matches!(character, ' ' | '\t' | '\n' | '\r') }
+
 /// The character that lets a word go on in the next line.
 pub(crate) const SOFT_HYPHEN: char = '\u{ad}';
 

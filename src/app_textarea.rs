@@ -1,7 +1,7 @@
 //! Bounded native textarea editing and painting. The shared form value remains
 //! authoritative; visual soft wraps never add characters to submitted values.
 use super::*;
-use crate::text_breaks::SOFT_HYPHEN;
+use crate::text_breaks::{SEPARATORS, SOFT_HYPHEN};
 use crate::text_line::TextLine;
 use std::ops::Range;
 
@@ -50,10 +50,11 @@ fn paragraph(characters: &[char], index: usize) -> Range<usize> {
 }
 
 /// The last place in a row. The one behind a space at its end is already the
-/// first place in the next row.
+/// first place in the next row, and so is the one behind a separator.
 fn last_place(characters: &[char], row: &Range<usize>) -> usize {
     let goes_on = characters.get(row.end).is_some_and(|&next| next != '\n');
-    if goes_on && row.len() > 1 && characters[row.end - 1] == ' ' { row.end - 1 } else { row.end }
+    let Some(last) = characters[row.clone()].last() else { return row.end };
+    if SEPARATORS.contains(last) || goes_on && row.len() > 1 && *last == ' ' { row.end - 1 } else { row.end }
 }
 
 /// A row of a paragraph, whose letters all count for the order of the row.
@@ -370,6 +371,18 @@ mod tests {
         }
         assert_eq!(rows_of("white-space:pre-wrap", "wrap=off", "one two", 3), ["one ", "two"]);
         for attributes in ["wrap=soft", "wrap=hard", "wrap"] { assert_eq!(rows_of("", attributes, "one two", 3), ["one ", "two"]); }
+    }
+
+    #[test]
+    fn separators_end_the_rows_of_a_text_area() {
+        for separator in SEPARATORS {
+            for (style, attributes) in [("", ""), ("", "wrap=off"), ("white-space:break-spaces", "")] {
+                assert_eq!(rows_of(style, attributes, &format!("ab{separator}cd{separator}{separator}"), 9), [format!("ab{separator}"), format!("cd{separator}"), separator.to_string(), String::new()]);
+            }
+            let (rect, value) = area("", "", &format!("ab{separator}cd"), 9);
+            let rows = lines(&rect, &value);
+            assert_eq!((last_place(&value.chars, &rows[0]), last_place(&value.chars, &rows[1]), row_for(&rows, 3)), (2, 5, 1));
+        }
     }
 
     #[test]
