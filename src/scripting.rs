@@ -2704,38 +2704,44 @@ impl Page {
     /// small global environment. Legacy implicit form/element name scope is
     /// unsupported. Compilation invokes no author code and cannot mutate tree
     /// order. False means that no more handlers fit.
+    /// Whether the handler of this attribute becomes a function when the
+    /// element is parsed. The text of the others is kept until it is needed.
+    fn compiles_handler(&self, doc: &Document, node: usize, name: &str) -> bool {
+        let (script, body) = (html_script_element(doc, node), html_window_error_element(doc, node));
+        match name {
+            "onload" => script || body,
+            "onpageshow" | "onpagehide" | "onunload" | "onbeforeunload" | "onpopstate" | "onhashchange" => body,
+            "onclick" | "onauxclick" | "oninput" | "onchange" | "onsubmit" | "onformdata" | "onreset" | "oninvalid"
+            | "ontoggle" | "onkeydown" | "onkeyup" | "onfocus" | "onblur" => true,
+            "onerror" if script || body => true,
+            "onunhandledrejection" | "onrejectionhandled" if body => true,
+            _ => self.state.embedded_video.as_ref().is_some_and(|video| video.node == node),
+        }
+    }
+
     fn install_content_handlers(&mut self, doc: &Document, policy: &crate::csp::PolicySet, node: usize, only: Option<&str>) -> bool {
         let animation = doc.is_animation(node);
         if !self.install_text_handlers(doc, policy, node, only) { return false; }
         if doc.nodes[node].namespace != crate::html::Namespace::Html && !animation {
             return true;
         }
-        let script_element = html_script_element(doc, node);
         let window_error_element = html_window_error_element(doc, node);
         for &name in COMPILED_HANDLERS {
             let timed = script_svg_time::handler_attribute(name);
             if timed.is_some() != animation { continue; }
-            if timed.is_none() && !matches!(name,"onclick"|"onauxclick"|"oninput"|"onchange"|"onsubmit"|"onformdata"|"onreset"|"oninvalid"|"onload"|"onpageshow"|"onpagehide"|"onunload"|"onbeforeunload"|"onpopstate"|"onhashchange"|"ontoggle"|"onkeydown"|"onkeyup"|"onfocus"|"onblur")
-                && !((script_element || window_error_element) && name == "onerror")
-                && !(window_error_element && matches!(name, "onunhandledrejection" | "onrejectionhandled"))
-                && !self.state.embedded_video.as_ref().is_some_and(|video|video.node==node) {continue;}
+            if timed.is_none() && !self.compiles_handler(doc, node, name) { continue; }
             if only.is_some_and(|only| only != name) { continue; }
             let Some(source) = doc.attr(node, name) else {
                 continue;
             };
             let window_error_handler = name == "onerror" && window_error_element;
             let target = if window_error_handler || matches!(name, "onunhandledrejection" | "onrejectionhandled") && window_error_element
-                || matches!(name, "onload" | "onpageshow" | "onpagehide" | "onunload" | "onbeforeunload" | "onpopstate" | "onhashchange") && tag(doc, node) == "body"
+                || matches!(name, "onload" | "onpageshow" | "onpagehide" | "onunload" | "onbeforeunload" | "onpopstate" | "onhashchange") && window_error_element
             {
                 WINDOW
             } else {
                 node_handle(node)
             };
-            if matches!(name, "onload" | "onpageshow" | "onpagehide" | "onunload" | "onbeforeunload" | "onpopstate" | "onhashchange") && target != WINDOW {
-                if !(script_element && name == "onload") {
-                    continue;
-                }
-            }
             let label = format!("inline {name} on node {node}");
             if source.len() > MAX_HANDLER_BYTES {
                 self.state
@@ -4016,7 +4022,7 @@ impl Bridge<'_> {
         // HTML style sheet media is a live reference to the element's media
         // attribute. Type and nonce are checked when updating the style block
         // on connection; changing either attribute alone does not update it.
-        let sheet_media = self.style_block(node) && name.html_is("media");
+        let sheet_media = (self.style_block(node) || self.dom_stylesheet(node)) && name.html_is("media");
         let repaint_sheet = sheet_media && self.doc.nodes.connected(node)
             && self.doc.attr(node, "media") != value.as_deref();
         let input = match input{script_attr::InputPreparation::Pending=>self.prepare_input_attribute(node,&name,value.as_deref())?,script_attr::InputPreparation::Ready(input)=>input};
@@ -4507,7 +4513,7 @@ impl Bridge<'_> {
     fn handler_target(&self, object: u32, event: &str) -> u32 {
         if matches!(event, "error" | "unhandledrejection" | "rejectionhandled") && node_index(object).is_some_and(|node| {
             self.dom_accessible(node) && html_window_error_element(self.doc, node)
-        }) || matches!(event, "load" | "pageshow" | "pagehide" | "beforeunload" | "unload" | "popstate" | "hashchange") && node_index(object).is_some_and(|node| tag(self.doc, node) == "body") {
+        }) || matches!(event, "load" | "pageshow" | "pagehide" | "beforeunload" | "unload" | "popstate" | "hashchange") && node_index(object).is_some_and(|node| html_window_error_element(self.doc, node)) {
             WINDOW
         } else {
             object
@@ -12674,6 +12680,29 @@ document.onkeyup=function(e){if(e.key!=='A' || e.type!=='keyup')throw Error('rel
         page.start_with_policy(&mut doc, &mut forms, &[], &policy);
         assert!(page.report().contains("Content Security Policy"), "{}", page.report());
         assert!(page.state.listeners.iter().all(|listener| listener.target != WINDOW || listener.event != "error"));
+    }
+
+    #[test]
+    fn handlers_of_the_markup_follow_the_policy_and_the_window_of_a_frameset() {
+        let markup = "<body><img id=a onload=\"document.title+='a'\"><link id=b onerror=\"document.title+='b'\"><video id=c onplay=\"document.title+='c'\"></video><video id=d onplay=\"document.title+='d'\"></video><svg id=e onload=\"document.title+='e'\"></svg></body>";
+        let probe = "for (var part of [['a','load'],['b','error'],['c','play'],['d','play'],['e','load']]) document.getElementById(part[0]).dispatchEvent(new Event(part[1]))";
+        for (header, title) in [("", "abcde"), ("script-src 'self'", "")] {
+            let mut doc = html::parse(markup);
+            doc.scripting_enabled = true;
+            let mut forms = Forms::new(&doc);
+            let mut page = Page::for_test();
+            let mut policy = crate::csp::PolicySet::default();
+            if !header.is_empty() { policy.add_header(header); }
+            page.start_with_policy(&mut doc, &mut forms, &[Script { node: 0, source: probe.into(), label: "Probe".into() }], &policy);
+            assert_eq!(doc.title, title, "{}", page.report());
+            assert_eq!(page.report().contains("Content Security Policy"), !header.is_empty());
+        }
+        let mut doc = html::parse("<html><head></head><frameset onload=\"document.title+=' '+event.type+(this===window)\" onpageshow=\"document.title+=' '+event.type\"></frameset></html>");
+        doc.scripting_enabled = true;
+        let mut forms = Forms::new(&doc);
+        let mut page = Page::for_test();
+        page.start(&mut doc, &mut forms, &[]);
+        assert_eq!(doc.title, "loadtrue pageshow", "{}", page.report());
     }
 
     #[test]

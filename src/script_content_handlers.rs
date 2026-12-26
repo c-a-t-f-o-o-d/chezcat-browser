@@ -95,7 +95,7 @@ impl Page {
         for attr in attrs {
             let Some(event) = content_event(doc, node, &attr.name) else { continue };
             let name = attr.name.qualified.as_str();
-            let compiled = COMPILED_HANDLERS.contains(&name) && (!foreign || script_svg_time::handler_attribute(name).is_some());
+            let compiled = COMPILED_HANDLERS.contains(&name) && if foreign { script_svg_time::handler_attribute(name).is_some() } else { self.compiles_handler(doc, node, name) };
             if compiled || only.is_some_and(|only| only != name) { continue; }
             let label = format!("inline {name} on node {node}");
             let source = attr.value.as_str();
