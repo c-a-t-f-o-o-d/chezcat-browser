@@ -164,6 +164,58 @@ def break_classes(text, names):
     return runs
 
 
+LINES = ('AL BK CR LF NL SP ZW WJ GL CM ZWJ OP CL CP EX SY IS QU QI QF NS CJ B2 BA HH HY BB HL IN NU PR PO ID EB EM CB RI '
+         'AK AP AS VF VI JL JV JT H2 H3 SA SM').split()
+
+
+def line_classes(breaks, widths, emoji, text):
+    """Runs of one Line_Break. AI, SG and XX are AL. Opening and closing
+    quotation marks are QI and QF, and the marks among SA are SM. 64 is added
+    for East Asian width F, W and H, and 128 for reserved pictures."""
+    categories = {}
+    start = None
+    for line in text.splitlines():
+        fields = line.split(';')
+        point = int(fields[0], 16)
+        if fields[1].endswith(', First>'):
+            start = point
+            continue
+        for assigned in range(point if start is None else start, point + 1):
+            categories[assigned] = fields[2]
+        start = None
+    values = {}
+    for first, last, value in points(records(breaks), 1):
+        for point in range(first, last + 1):
+            category = categories.get(point)
+            if value in ('AI', 'SG', 'XX'):
+                name = 'AL'
+            elif value == 'SA' and category in ('Mn', 'Mc'):
+                name = 'SM'
+            elif value == 'QU':
+                name = {'Pi': 'QI', 'Pf': 'QF'}.get(category, 'QU')
+            else:
+                name = value
+            assert point not in values
+            values[point] = LINES.index(name)
+    for first, last, value in points(records(widths), 1):
+        if value in ('F', 'W', 'H'):
+            for point in range(first, last + 1):
+                values[point] = values.get(point, 0) | 64
+    for first, last, value in points(records(emoji), 1):
+        if value == 'Extended_Pictographic':
+            for point in range(first, last + 1):
+                if point not in categories:
+                    values[point] = values.get(point, 0) | 128
+    runs = []
+    for point in sorted(values):
+        value = values[point]
+        if value and runs and runs[-1][1] + 1 == point and runs[-1][2] == value:
+            runs[-1] = (runs[-1][0], point, value)
+        elif value:
+            runs.append((point, point, value))
+    return runs
+
+
 def points(lines, field):
     """The first and last point of each line, and one of its fields."""
     for fields in lines:
@@ -233,6 +285,10 @@ def generate(source, manifest):
                    grapheme_classes(inputs['GraphemeBreakProperty.txt'], inputs['DerivedCoreProperties.txt'], inputs['emoji-data.txt'])])
     lines += rows('WORD_CLASSES', 'What characters are for the rules of words, as the place in ' + ' '.join(WORDS) + '.', '(u32, u32, u8)',
                   [f'({first:#x}, {last:#x}, {value})' for first, last, value in break_classes(inputs['WordBreakProperty.txt'], WORDS)])
+    lines += rows('LINE_CLASSES', 'What characters are for the rules of line breaks, as the place in ' + ' '.join(LINES)
+                  + '. 64 is added for wide characters, and 128 for reserved pictures.', '(u32, u32, u8)',
+                  [f'({first:#x}, {last:#x}, {value})' for first, last, value in
+                   line_classes(inputs['LineBreak.txt'], inputs['EastAsianWidth.txt'], inputs['emoji-data.txt'], inputs['UnicodeData.txt'])])
     return '\n'.join(lines[:-1]) + '\n'
 
 

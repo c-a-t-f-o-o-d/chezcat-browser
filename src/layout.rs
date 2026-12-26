@@ -57,6 +57,8 @@ use leaves::{ImageLeaf, LeafCounts, Leaves};
 mod words;
 #[path = "layout_inline.rs"]
 mod inline;
+#[path = "layout_breaks.rs"]
+mod line_breaks;
 #[path = "layout_bidi.rs"]
 mod bidi_order;
 use bidi_order::{Levels, Order, Places};
@@ -1568,6 +1570,11 @@ struct Engine<'a> {
     flow: Flow,
     atoms: Vec<Atom>,
     levels: Levels,
+    breaks: line_breaks::LineBreaks,
+    /// Where the lines of the text that is being placed can end, and how many
+    /// of its characters have their place.
+    text_breaks: Option<line_breaks::Known>,
+    text_at: usize,
     /// The level of the text that is being placed, and of its paragraph.
     text_level: Option<[u8; 2]>,
     /// How the letters that are not placed yet join, if some do.
@@ -2031,6 +2038,9 @@ fn format_from(
     let levels = Levels::new(doc, &styles);
     let mut engine = Engine {
         levels,
+        breaks: line_breaks::LineBreaks::new(doc),
+        text_breaks: None,
+        text_at: 0,
         text_level: None,
         text_places: Places::new(),
         interrupt,
@@ -5225,6 +5235,10 @@ mod preserved_boundary_tests;
 #[cfg(test)]
 #[path="layout_identifier_wrap_tests.rs"]
 mod identifier_wrap_tests;
+
+#[cfg(test)]
+#[path="layout_line_break_tests.rs"]
+mod line_break_tests;
 
 #[cfg(test)]
 #[path="layout_ascii_word_break_tests.rs"]
