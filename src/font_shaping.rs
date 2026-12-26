@@ -7,7 +7,7 @@ use crate::text_canonical;
 use crate::text_clusters;
 use crate::text_indic::{self, Forms};
 use crate::text_myanmar;
-use crate::text_joining::{join, places, script_joins, Form, Place};
+use crate::text_joining::{join_between, places_between, script_joins, Form, Place};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -71,9 +71,9 @@ impl Word {
 }
 
 /// The rules for a script and language, if the font has some, and the words in it, apart by
-/// ligatures and direction.
+/// ligatures, direction and the letters that join from outside.
 #[derive(Debug)]
-struct Rules { script: Option<Tag>, language: Option<Tag>, features: Box<[(Tag, u32)]>, plan: Plan, active: bool, kerning: bool, syllables: Option<Syllables>, myanmar: bool, words: [HashMap<Box<[char]>, Arc<Word>>; 4] }
+struct Rules { script: Option<Tag>, language: Option<Tag>, features: Box<[(Tag, u32)]>, plan: Plan, active: bool, kerning: bool, syllables: Option<Syllables>, myanmar: bool, words: [HashMap<Box<[char]>, Arc<Word>>; 16] }
 
 /// How a font writes the syllables of an Indic script: by its newer or older
 /// rules, with the first stage after the last order and the known consonants.
@@ -101,7 +101,7 @@ pub(crate) struct Choice<'a> { pub(crate) language: Option<Tag>, pub(crate) feat
 
 /// How a word is written.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Manner<'a> { pub(crate) ligatures: bool, pub(crate) rtl: bool, pub(crate) choice: Choice<'a> }
+pub(crate) struct Manner<'a> { pub(crate) ligatures: bool, pub(crate) rtl: bool, pub(crate) joined: [bool; 2], pub(crate) choice: Choice<'a> }
 
 #[derive(Debug, Default)]
 struct State { rules: Vec<Rules>, count: usize }
@@ -233,7 +233,7 @@ impl Shaper {
         let mut letters = None;
         let possible = Self::possible(font, script);
         if !possible { letters = Some(fitted()?); }
-        let kind = usize::from(manner.ligatures) + 2 * usize::from(manner.rtl);
+        let kind = [manner.ligatures, manner.rtl, manner.joined[0], manner.joined[1]].iter().rev().fold(0, |kind, &part| 2 * kind + usize::from(part));
         let mut state = self.state.lock().ok()?;
         let at = self.rules(&mut state, font, script, manner.choice);
         let own = &state.rules[at];
@@ -280,9 +280,9 @@ fn shape(font: &Font, rules: &Rules, script: Option<Tag>, text: &[char], manner:
     let features = if manner.ligatures { ALWAYS | LIGATURES | CHOSEN } else { ALWAYS | CHOSEN };
     let rtl = manner.rtl;
     let joining = script.filter(script_joins);
-    let places = joining.map(|_| places(text)).unwrap_or_default();
+    let places = joining.map(|_| places_between(text, manner.joined)).unwrap_or_default();
     // Older fonts have the joined forms of Arabic as characters.
-    let old = joining.filter(|script| script == b"arab" && !(2..6).any(|stage| plan.uses(stage))).map(|_| join(text)).unwrap_or_default();
+    let old = joining.filter(|script| script == b"arab" && !(2..6).any(|stage| plan.uses(stage))).map(|_| join_between(text, manner.joined)).unwrap_or_default();
     let mut run: Vec<Slot> = Vec::with_capacity(text.len());
     let mut before = None;
     let mut common = false;

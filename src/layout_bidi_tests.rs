@@ -183,3 +183,77 @@ fn lines_that_find_their_direction_are_aligned_by_it() {
     assert_eq!(of("text-align:left"), [0, 0, 0]);
     assert_eq!(of("text-align:center"), [54, 54, 54]);
 }
+
+/// The glyphs of the letters on each line in reading order. Beh is 6 on its
+/// own, 2 at the begin of a word, 3 inside and 7 at the end. Alef is 4 on its
+/// own and 1 at the end.
+fn joined_forms(style: &str, body: &str, width: i32) -> (Vec<Vec<u16>>, Layout) {
+    use crate::font::layout::tests::{lookup, single, table};
+    let forms = table(b"arab", &[(b"fina", &[2]), (b"init", &[0]), (b"medi", &[1])], vec![
+        lookup(1, 0, vec![single(&[(6, 2)])]), lookup(1, 0, vec![single(&[(6, 3)])]), lookup(1, 0, vec![single(&[(4, 1), (6, 7)])]),
+    ]);
+    let file = fixture_font_with(&[(0x628, 6), (0x627, 4), (0x64e, 5)], vec![(*b"GSUB", forms)]);
+    let mut fonts = Book::empty();
+    fonts.add("Join".into(), 400, false, std::sync::Arc::new(crate::font::Font::parse(&file).unwrap())).unwrap();
+    let doc = crate::html::parse(&format!("<style>body{{margin:0;font:10px/20px Join}}{style}</style><body>{body}</body>"));
+    let layout = build_viewport_with_fonts(&doc, width, 400, 1.0, &HashMap::new(), &HashMap::new(), None, &fonts);
+    let mut lines: BTreeMap<i32, Vec<u16>> = BTreeMap::new();
+    for run in &layout.runs {
+        let Some(shape) = &run.shaped else { continue };
+        lines.entry(run.y).or_default().extend(shape.glyph_ids().filter(|id| [1, 2, 3, 4, 6, 7].contains(id)));
+    }
+    (lines.into_values().collect(), layout)
+}
+
+#[test]
+fn letters_join_over_the_borders_of_elements() {
+    let one = |style: &str, body: &str| {
+        let (lines, _) = joined_forms(style, body, 600);
+        assert_eq!(lines.len(), 1, "{body}");
+        lines.concat()
+    };
+    for body in ["ببب", "ب<b>ب</b>ب", "<a href=x>بب</a>ب", "ب<i><b>ب</b></i>ب", "ب<b></b>ب<!-- -->ب", "ب<span style='position:absolute'></span>بب", "ب<b>بَ</b>ب"] {
+        assert_eq!(one("b{color:red}", body), [2, 3, 7], "{body}");
+        assert_eq!(one("b{color:red}body{white-space:pre-wrap}", body), [2, 3, 7], "{body}");
+        assert_eq!(one("b{color:red}body{white-space:pre}", body), [2, 3, 7], "{body}");
+    }
+    assert_eq!(one("", "با<b>ب</b> <b>ب</b>ب"), [2, 1, 6, 2, 7]);
+    assert_eq!(one("", "ب<b> ب</b>"), [6, 6]);
+    // Not over a gap, an isolated element, a box or a line break.
+    for style in ["margin-left:1px", "padding-left:1px", "border-left:1px solid", "margin-left:-1px"] {
+        assert_eq!(one(&format!("b{{{style}}}"), "ب<b>ب</b>ب"), [6, 2, 7], "{style}");
+    }
+    for style in ["margin-right:1px", "padding-right:1px"] { assert_eq!(one(&format!("b{{{style}}}"), "ب<b>ب</b>ب"), [2, 7, 6], "{style}"); }
+    assert_eq!(one("b{border-left:2px none;padding:3px 0;margin:4px 0}", "ب<b>ب</b>ب"), [2, 3, 7]);
+    assert_eq!(one("", "ب<bdi>ب</bdi>ب"), [6, 6, 6]);
+    assert_eq!(one("b{display:inline-block}", "ب<b>ب</b>ب"), [6, 6, 6]);
+    assert_eq!(joined_forms("", "ب<br>ب", 600).0, [[6], [6]]);
+    assert_eq!(joined_forms("b{display:block}", "ب<b>ب</b>ب", 600).0, [[6], [6], [6]]);
+}
+
+#[test]
+fn lines_that_divide_a_word_keep_its_forms() {
+    let whole = joined_forms("", &"ب".repeat(6), 600).1;
+    let step = whole.runs[0].part(1, 2).1;
+    for style in ["", "body{white-space:pre-wrap}"] {
+        let (lines, layout) = joined_forms(style, &"ب".repeat(6), 2 * step + 1);
+        assert_eq!(lines, [[2, 3], [3, 3], [3, 7]], "{style}");
+        assert!(layout.runs.iter().all(|run| run.width() <= 2 * step + 1), "{style}");
+    }
+    // Ends of lines and tabs are not letters.
+    assert_eq!(joined_forms("body{white-space:pre-wrap}", "بب\n\nب\tبب\r\nب<b>ب</b>", 600).0.concat(), [2, 7, 6, 2, 7, 2, 7]);
+}
+
+#[test]
+fn the_width_of_joined_letters_is_that_of_their_line() {
+    // The letter alone has another width than the letters that join.
+    let width = |text: &str| joined_forms("", text, 600).1.runs[0].width();
+    assert_ne!(width("ببب"), 3 * width("ب"));
+    for (style, body) in [("", "ب<b>ب</b>ب"), ("white-space:pre-wrap", "ب<b>ب</b>ب"), ("white-space:pre", "با<b>ب</b>ب"), ("", "ببب")] {
+        let (lines, layout) = joined_forms(&format!("p{{display:inline-block;margin:0;background:#0000ff;{style}}}"), &format!("<p>{body}</p>"), 600);
+        assert_eq!(lines.len(), 1, "{style} {body}");
+        let width: i32 = layout.runs.iter().map(|run| run.width()).sum();
+        let room = layout.items.iter().find_map(|item| match item { PaintItem::Rect { width, color: 0x0000ff, .. } => Some(*width), _ => None }).unwrap();
+        assert_eq!(room, width, "{style} {body}");
+    }
+}

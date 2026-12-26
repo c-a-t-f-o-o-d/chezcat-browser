@@ -4,7 +4,7 @@ use super::text::{Build, Character};
 use super::text_style::{Flow, Order, Orientation, TextStyle};
 use crate::bidi::{self, control::*};
 use crate::text::{FontSpec, Run};
-use crate::text_joining::{places, Place};
+use crate::text_joining::{joined, places};
 use std::collections::HashMap;
 use std::ops::Range;
 
@@ -96,7 +96,7 @@ impl Build {
         for list in &self.lists {
             for at in list.range.clone().take(list.x.len().max(list.y.len())) { placed[at] = true; }
         }
-        let joined = places(&sources);
+        let places = places(&sources);
         let alone = |character: &Character| character.upright || matches!(character.source, ' ' | '\t' | '\n' | '\r');
         let mut fonts: HashMap<(usize, bool), Option<FontSpec>> = HashMap::new();
         let mut start = 0;
@@ -114,23 +114,17 @@ impl Build {
                 Some(FontSpec::matching(&self.book, &text.families, text.wanted.clone(), 1.)?.with_settings(text.settings.clone()).with_ligatures(text.letter == 0.).with_right_to_left(right))
             });
             if let Some(font) = font {
-                let letters = || joined[start..end].iter().filter(|place| **place != Place::None);
-                let before = letters().next().is_some_and(|place| matches!(place, Place::Middle | Place::Last));
-                let after = letters().next_back().is_some_and(|place| matches!(place, Place::First | Place::Middle));
-                let word: Vec<char> = before.then_some('\u{200d}').into_iter().chain(sources[start..end].iter().copied()).chain(after.then_some('\u{200d}')).collect();
-                for run in font.runs(&word) { self.word(run, start, usize::from(before), &sources); }
+                for run in font.runs(&sources[start..end], joined(places[start..end].iter().copied())) { self.word(run, start, &sources); }
             }
             start = end;
         }
     }
 
     /// Put the glyphs of one font on their characters. The text begins at
-    /// `start`, after some characters that only stand for their neighbors.
-    fn word(&mut self, run: Run, start: usize, before: usize, sources: &[char]) {
-        let end = self.characters.len();
-        let own = |at: usize| (at >= before).then(|| start + at - before).filter(|&at| at < end);
+    /// `start`.
+    fn word(&mut self, run: Run, start: usize, sources: &[char]) {
         let Some(word) = run.word else {
-            for at in (run.first..run.end).filter_map(own) {
+            for at in start + run.first..start + run.end {
                 if self.characters[at].empty { continue; }
                 if let Some(face) = &run.face {
                     let next = sources.get(at + 1).copied();
@@ -142,10 +136,11 @@ impl Build {
             }
             return;
         };
-        for at in (run.first..run.end).filter_map(own) {
+        for at in start + run.first..start + run.end {
             let character = &mut self.characters[at];
             (character.word, character.empty, character.face) = (start + 1, true, None);
         }
+        let begin = start + run.first;
         let whole = f64::from(word.width());
         // A mark belongs to its letter: the first and last character of each
         // group, and its first and last glyph.
@@ -153,7 +148,7 @@ impl Build {
         let mut done = 0;
         for glyphs in word.glyphs.chunk_by(|a, b| a.first == b.first) {
             let (first, last) = (glyphs[0].first, glyphs[0].first + glyphs[0].count.max(1) - 1);
-            let mark = own(run.first + first).is_some_and(|at| self.characters[at].attached);
+            let mark = self.characters[begin + first].attached;
             done += glyphs.len();
             match groups.last_mut().filter(|_| mark) {
                 Some(group) => (group.1, group.2.end) = (last, done),
@@ -164,11 +159,9 @@ impl Build {
             let edge = |at: Option<usize>| at.and_then(|at| word.edges.get(at)).map_or(0., |edge| f64::from(*edge));
             let (from, to) = (edge(first.checked_sub(1)), edge(Some(last)));
             let left = if self.characters[start].right { whole - to } else { from };
-            let mut characters = (run.first + first..=run.first + last).filter_map(own);
-            let Some(head) = characters.next() else { continue };
-            for at in characters { self.characters[at].attached = true; }
+            for character in &mut self.characters[begin + first + 1..=begin + last] { character.attached = true; }
             let glyphs: Vec<_> = word.glyphs[range].iter().map(|glyph| (glyph.glyph, f64::from(glyph.x) - left, f64::from(glyph.y))).collect();
-            let character = &mut self.characters[head];
+            let character = &mut self.characters[begin + first];
             (character.glyph, character.empty, character.face) = (glyphs[0].0, false, run.face.clone());
             character.shaped = Some((glyphs, to - from));
         }

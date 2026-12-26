@@ -39,16 +39,17 @@ impl Engine<'_> {
     }
 
     pub(super) fn spaced_shape(&self, text: &str, style: &Style, word: i32) -> Option<Shape> {
-        self.shape_from(text, style, word, self.places_right_to_left())
+        self.shape_from(text, style, word, self.places_right_to_left(), self.text_joined(text))
     }
 
-    /// Shape text of one direction with its word and letter spacing.
-    pub(super) fn shape_from(&self, text: &str, style: &Style, word: i32, rtl: bool) -> Option<Shape> {
+    /// Shape text of one direction with its word and letter spacing. `joined`
+    /// tells whether letters before and after it join to it.
+    pub(super) fn shape_from(&self, text: &str, style: &Style, word: i32, rtl: bool, joined: [bool; 2]) -> Option<Shape> {
         let letter = self.letter_spacing(style);
         let font = self.font_spec(style);
         // Without any font so far, the page can still bring its own.
         let waits = if font.is_none() { self.fonts.want(&style.font_families, &style.wanted_font(), text) } else { Default::default() };
-        font.map(|font| font.with_right_to_left(rtl).shape(text).with_word_spacing(word))
+        font.map(|font| font.with_right_to_left(rtl).shape_joined(text, joined).with_word_spacing(word))
             .or_else(|| (word != 0 || letter != 0 || !waits.is_empty())
                 .then(|| Shape::bitmap_word_spaced(text, self.scale(style), word, style.bold, style.italic).waiting(waits)))
             .map(|shape| shape.with_letter_spacing(letter))

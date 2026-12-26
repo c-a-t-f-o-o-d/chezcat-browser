@@ -1,5 +1,7 @@
 //! Inline layout: words, spaces and inline boxes are placed on lines.
+use super::bidi_order::{joined, Level};
 use super::*;
+use crate::text_joining::Place;
 
 impl Engine<'_> {
     pub(super) fn inline_block(&mut self, index: usize, style: &Style, link: Option<usize>, depth: usize) {
@@ -270,14 +272,14 @@ impl Engine<'_> {
     }
 
     pub(super) fn text(&mut self, text: &str, style: &Style, link: Option<usize>) -> Option<bool> {
-        let levels = self.begin_text();
+        let levels = self.begin_text(text);
         let placed = self.leveled_text(text, levels.as_deref(), style, link);
-        self.text_level = None;
+        self.end_text();
         placed
     }
 
     /// Place a text whose characters have these levels, or all the same one.
-    fn leveled_text(&mut self, text: &str, levels: Option<&[[u8; 2]]>, style: &Style, link: Option<usize>) -> Option<bool> {
+    fn leveled_text(&mut self, text: &str, levels: Option<&[Level]>, style: &Style, link: Option<usize>) -> Option<bool> {
         if matches!(style.white_space, WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::BreakSpaces | WhiteSpace::BreakSpacesNoWrap) {
             let unforced = match levels {
                 Some(levels) => self.ordered_pre_text(text, levels, style, link),
@@ -315,7 +317,7 @@ impl Engine<'_> {
                     place(self, &word, at - 1, false);
                     word.clear();
                 }
-                if !self.flow.space_pending { self.flow.gap_level = levels.map_or(self.text_level, |levels| Some(levels[at - 1])).map(|level| level[0]); self.flow.pending_space_width = self.collapsed_space_width(style); self.flow.pending_space_letter = self.letter_spacing(style); }
+                if !self.flow.space_pending { self.flow.gap_level = levels.map_or(self.text_level, |levels| Some(levels[at - 1].0)).map(|level| level[0]); self.flow.pending_space_width = self.collapsed_space_width(style); self.flow.pending_space_letter = self.letter_spacing(style); }
                 self.flow.space_pending = true;
                 self.separate(" ");
                 if self.finished() {
@@ -613,16 +615,22 @@ impl Engine<'_> {
         };
         let bounded_wrap = matches!(style.white_space, WhiteSpace::PreWrap | WhiteSpace::BreakSpaces) && preserved_word_text(text);
         let wrap = !text.is_ascii() && !bounded_wrap && matches!(style.white_space, WhiteSpace::PreWrap | WhiteSpace::BreakSpaces);
-        let mut characters = text.chars().peekable();
+        let mut characters = text.chars().enumerate().peekable();
         let mut unforced = true;
-        while let Some(character) = characters.next() {
+        let places: Vec<Option<Place>> = if wrap { self.text_places.iter().copied().collect() } else { Vec::new() };
+        let mut last = Place::None;
+        while let Some((at, character)) = characters.next() {
+            // How the text joins if a line begins or ends with this character.
+            let begin = || crate::text::Pen::after(places.get(at..).is_some_and(|places| joined(places.iter())[0]));
+            if let Some(&place) = places.get(at).filter(|place| **place != Some(Place::None)) { last = place.unwrap_or(Place::None); }
+            let goes_on = matches!(last, Place::First | Place::Middle);
             if self.finished() {
                 unforced = false;
                 break;
             }
             if character == '\n' || character == '\r' {
                 unforced = false;
-                if character == '\r' && characters.peek() == Some(&'\n') {
+                if character == '\r' && characters.peek().is_some_and(|next| next.1 == '\n') {
                     characters.next();
                 }
                 flush(self, &mut chunk);
@@ -666,16 +674,20 @@ impl Engine<'_> {
                 pen = crate::text::Pen::default();
             }
             let pair = chunk.chars().next_back().is_some_and(crate::text::letter_unit) && crate::text::letter_unit(character);
+            if chunk.is_empty() { pen = begin(); }
             let mut next_width = font.as_ref().map_or(chunk_width.saturating_add(advance).saturating_add(if crate::text::is_word_separator(character) { spacing } else { 0 }).saturating_add(if pair { letter } else { 0 }), |font| {
                 font.feed_spaced(&mut pen, character, spacing, letter);
                 // Only text that can wrap here has to know its width.
-                if wrap { font.pen_width(&mut pen) } else { 0 }
+                if wrap { font.pen_width_joined(&mut pen, goes_on) } else { 0 }
             });
             let edge = if chunk.is_empty() { letter_average(self.flow.letter_after_space.or_else(|| self.previous_letter_spacing()), self.letter_edge(Some(character), style)) } else { self.letter_boundary(&chunk, style) };
             if wrap && self.flow.x.saturating_add(edge).saturating_add(next_width) > self.flow.right {
                 flush(self, &mut chunk);
-                pen = crate::text::Pen::default();
-                next_width = font.as_ref().map_or(advance.saturating_add(if crate::text::is_word_separator(character) { spacing } else { 0 }), |font| font.advance_pen_letter_spaced(&mut pen, character, spacing, letter));
+                pen = begin();
+                next_width = font.as_ref().map_or(advance.saturating_add(if crate::text::is_word_separator(character) { spacing } else { 0 }), |font| {
+                    font.feed_spaced(&mut pen, character, spacing, letter);
+                    font.pen_width_joined(&mut pen, goes_on)
+                });
                 self.finish_line(false, 0);
             }
             chunk.push(character);
@@ -741,9 +753,11 @@ impl Engine<'_> {
 
     pub(super) fn place_text(&mut self, text: String, style: &Style, link: Option<usize>) {
         let x = self.flow.x.saturating_add(self.letter_boundary(&text, style)).clamp(-MAX_HEIGHT, MAX_HEIGHT);
+        let places = text.chars().count();
         let Some(run) = self.add_run(text, x, self.flow.y, style, link) else {
             return;
         };
+        self.pass_text(places);
         self.flow.x = x;
         self.flow.letter_after_space = None;
         let width = self.leaves.runs[run].width();
