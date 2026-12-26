@@ -412,6 +412,8 @@ struct Startup<'a> {
     steps: VecDeque<StartupStep>,
     /// The parser stands at the end tag of this script, which has not run.
     reached: Option<usize>,
+    /// The turn was interrupted, so the rest does not wait for an answer.
+    interrupted: bool,
     budget: StartupBudget,
     /// What the budget had left when the parser began to wait.
     left: Duration,
@@ -446,7 +448,7 @@ impl Startup<'_> {
             }).collect(),
         };
         self.left = self.budget.deadline.saturating_duration_since(Instant::now());
-        Startup { sources: sources.into(), steps: self.steps, reached: self.reached, budget: self.budget, left: self.left, ordered_parser_steps: self.ordered_parser_steps,
+        Startup { sources: sources.into(), steps: self.steps, reached: self.reached, interrupted: self.interrupted, budget: self.budget, left: self.left, ordered_parser_steps: self.ordered_parser_steps,
             parser_snapshot: self.parser_snapshot, final_meta_referrer_policy: self.final_meta_referrer_policy,
             preparation_errors: self.preparation_errors, module_results: self.module_results, delivery: self.delivery }
     }
@@ -582,6 +584,8 @@ struct State {
     current_script: Option<usize>,
     // readyState becomes complete BEFORE the load callbacks/checkpoints.
     document_complete: bool,
+    /// The parser was aborted, and the document does not know it yet.
+    aborted: bool,
     pending_load_event: Option<LoadEvent>,
     load_retry: Option<Instant>,
     page_showing: bool,
@@ -594,6 +598,8 @@ struct State {
 }
 
 impl State {
+    fn interrupted(&self) -> bool { self.execution_interrupt.as_ref().is_some_and(|signal| signal.is_cancelled()) }
+
     /// Ends a native operation with a DOMException. Returns its message, which
     /// the operation gives back as its error.
     fn exception(&mut self, name: &'static str, message: String) -> String {
@@ -719,6 +725,7 @@ impl State {
             background_tracking: false,
             initial_background_scan: None,
             document_complete: false,
+            aborted: false,
             pending_load_event: None,
             load_retry: None,
             page_showing: false,
@@ -1253,6 +1260,10 @@ impl Page {
             self.clear_history_tasks();
             self.clear_history_traversals();
         }
+        self.watch_interrupt(signal);
+    }
+
+    fn watch_interrupt(&mut self, signal: crate::javascript::ExecutionInterrupt) {
         if let Some(geometry) = &mut self.state.geometry {
             geometry.set_execution_interrupt(Some(signal.clone()));
         }
@@ -1648,9 +1659,11 @@ impl Page {
     }
 
     pub(crate) fn native_startup_task_pending(&self) -> bool {
-        !self.state.retiring && (self.state.content_ready_due.is_some()
+        !self.state.retiring && (self.state.content_ready_due.is_some() || self.startup_interrupted()
             || (self.state.ready == "interactive" && self.state.load_retry.is_some()))
     }
+
+    fn startup_interrupted(&self) -> bool { self.state.startup.as_ref().is_some_and(|startup| startup.interrupted) }
 
     pub(crate) fn poll_native_startup(&mut self, doc: &mut Document, forms: &mut Forms) -> Option<Outcome> {
         if !self.state.enabled || !doc.scripting_enabled || self.state.retiring {
@@ -1660,6 +1673,7 @@ impl Page {
         if self.state.content_ready_due.is_some_and(|due| due <= now) {
             return Some(self.dispatch_next_startup_event(doc, forms));
         }
+        if self.startup_interrupted() { return Some(self.drain_ordered_scripts(doc, forms)); }
         if self.state.ready == "interactive" && self.state.load_retry.is_some_and(|due| due <= now) {
             return Some(self.finish_loading(doc, forms));
         }
@@ -2246,7 +2260,7 @@ impl Page {
         let steps = sequence.into_iter().chain(inline_error_steps).collect();
         let final_meta_referrer_policy = doc.meta_referrer_policy.take();
         self.run_startup(doc, forms, Startup {
-            sources: sources.into(), steps, reached: None, budget, left: Duration::ZERO, ordered_parser_steps, parser_snapshot: None,
+            sources: sources.into(), steps, reached: None, interrupted: false, budget, left: Duration::ZERO, ordered_parser_steps, parser_snapshot: None,
             final_meta_referrer_policy, preparation_errors, module_results: Default::default(), delivery,
         })
     }
@@ -2255,20 +2269,25 @@ impl Page {
     /// style sheets before it.
     fn startup_ready(&self, doc: &Document) -> bool {
         self.state.startup.as_ref().is_some_and(|startup| match startup.steps.front() {
-            Some(StartupStep::Arriving { node, .. }) => self.state.writing.answers.contains_key(node),
-            Some(_) => true,
-            None => false,
-        }) && !self.sheet_holds_scripts(doc)
+            Some(StartupStep::Arriving { node, .. }) => self.state.writing.answers.contains_key(node) && !self.sheet_holds_scripts(doc),
+            Some(StartupStep::Source { .. }) => !self.sheet_holds_scripts(doc),
+            // An interrupted turn can leave only the end of the startup.
+            _ => true,
+        })
     }
 
     /// Go on with the scripts of the document if the next one has arrived.
     fn continue_startup(&mut self, doc: &mut Document, forms: &mut Forms) -> Outcome {
-        if self.state.retiring || !self.startup_ready(doc) { return Outcome::default(); }
+        if self.state.retiring || !self.startup_ready(doc) {
+            if let Some(startup) = &mut self.state.startup { startup.interrupted = false; }
+            return Outcome::default();
+        }
         if self.execution_interrupted() {
             self.state.dynamic.ordered_retry = Some(Instant::now());
             return Outcome::default();
         }
         let Some(mut startup) = self.state.startup.take() else { return Outcome::default() };
+        startup.interrupted = false;
         let before = self.state.errors;
         startup.budget.deadline = Instant::now() + startup.left;
         let outcome = self.run_startup(doc, forms, *startup);
@@ -2281,6 +2300,7 @@ impl Page {
     fn run_startup(&mut self, doc: &mut Document, forms: &mut Forms, mut startup: Startup<'_>) -> Outcome {
         'steps: while let Some(mut step) = startup.steps.pop_front() {
             if self.execution_interrupted() {
+                startup.steps.push_front(step);
                 break;
             }
             if step.parser_node(&startup.sources).is_some_and(|node| self.state.writing.dropped(node)) { continue; }
@@ -2299,8 +2319,11 @@ impl Page {
                         break StartupStep::Arriving { node, turn: None };
                     }
                     let observed = self.runtime.observes_children();
-                    let part = Bridge { doc, forms, state: &mut self.state }.parse_source(observed);
-                    self.install_added_handlers(doc);
+                    let part = self.uninterrupted(|page| {
+                        let part = Bridge { doc: &mut *doc, forms: &mut *forms, state: &mut page.state }.parse_source(observed);
+                        page.install_added_handlers(doc);
+                        part
+                    });
                     if !self.deliver_parser_records(doc, forms, part.records, &mut startup.budget, &mut host_copy, &mut host_work) { break 'steps; }
                     let parsing = startup.steps.iter().position(|step| matches!(step, StartupStep::Interactive)).unwrap_or(startup.steps.len());
                     let Some(node) = part.script else {
@@ -2315,7 +2338,7 @@ impl Page {
                     if let Some(step) = known.and_then(|at| startup.steps.remove(at)) { break step; }
                     if !self.state.writing.wrote_script(node) { continue; }
                     self.run_written_script(doc, forms, node);
-                    self.install_added_handlers(doc);
+                    self.uninterrupted(|page| page.install_added_handlers(doc));
                     self.charge_startup_job(&mut startup.budget, host_copy, host_work);
                     if self.execution_interrupted() { break 'steps; }
                     let Some(next) = self.begin_startup_job(&startup.budget) else { break 'steps };
@@ -2323,9 +2346,15 @@ impl Page {
                 };
             } else if self.state.writing.rest.is_some() {
                 let script = step.parser_node(&startup.sources).filter(|_| self.state.ready == "loading");
-                let records = self.continue_document(doc, script);
+                let records = self.uninterrupted(|page| page.continue_document(doc, script));
                 if script.is_none() { self.state.writing.rest = None; }
                 if !self.deliver_parser_records(doc, forms, records, &mut startup.budget, &mut host_copy, &mut host_work) { break; }
+            }
+            if self.execution_interrupted() {
+                // The parser has passed the start of this script.
+                startup.reached = step.parser_node(&startup.sources);
+                startup.steps.push_front(step);
+                break;
             }
             // A script sees the rules of every style sheet before it, and runs
             // after their events.
@@ -2420,43 +2449,22 @@ impl Page {
                 }
             }
             self.state.parser_referrer_cursor = None;
-            self.install_added_handlers(doc);
+            self.uninterrupted(|page| page.install_added_handlers(doc));
             self.charge_startup_job(&mut startup.budget, host_copy, host_work);
         }
+        if self.execution_interrupted() { return self.keep_interrupted_startup(doc, startup); }
         self.state.writing.go_on();
-        // The markup is complete, so a script that stops the startup does not
-        // cut the document short. Nor does a navigation, which gives this
-        // document back when it fails.
+        // The markup is complete, so scripts that use up the allowance do not
+        // cut the document short.
         if self.state.writing.rest.is_some() {
-            let signal = self.state.execution_interrupt.clone();
-            if signal.is_some() { self.set_execution_interrupt(crate::javascript::ExecutionInterrupt::new()); }
-            self.begin_job();
-            let mut records = Vec::new();
-            if self.state.writing.took_over() {
-                let observed = self.runtime.observes_children();
-                loop {
-                    let part = Bridge { doc, forms, state: &mut self.state }.parse_source(observed);
-                    records.extend(part.records);
-                    let Some(script) = part.script else { break };
-                    Bridge { doc, forms, state: &mut self.state }.never_start(script);
-                }
-                self.install_added_handlers(doc);
-            } else {
-                records = self.continue_document(doc, None);
-            }
-            self.state.writing.rest = None;
-            // The next job calls the observers.
-            let queued = self.runtime.queue_parser_changes(records.into_iter(), &mut Bridge { doc, forms, state: &mut self.state });
-            if let Err(error) = queued { self.state.error("Parser mutation records", &error); }
-            if let Some(signal) = signal { self.set_execution_interrupt(signal); }
+            self.uninterrupted(|page| page.finish_markup(doc, forms));
         }
-        // An interrupted startup turn can leave the same document installed
-        // for a later turn. It must never keep a parser callback's snapshot.
+        if self.execution_interrupted() {
+            startup.steps.clear();
+            return self.keep_interrupted_startup(doc, startup);
+        }
         if self.state.ready == "loading" { startup.apply_parser_snapshot(doc, startup.final_meta_referrer_policy); }
         let Startup { budget, preparation_errors, delivery, .. } = startup;
-        if self.execution_interrupted() {
-            return Outcome::default();
-        }
         if self.state.ready == "loading" {
             // Startup hit its hard budget before the readiness notification.
             self.state.ready = "interactive";
@@ -2497,6 +2505,50 @@ impl Page {
         }
     }
 
+    /// Parse what is left without its scripts.
+    fn finish_markup(&mut self, doc: &mut Document, forms: &mut Forms) {
+        self.begin_job();
+        let mut records = Vec::new();
+        if self.state.writing.took_over() {
+            let observed = self.runtime.observes_children();
+            loop {
+                let part = Bridge { doc, forms, state: &mut self.state }.parse_source(observed);
+                records.extend(part.records);
+                let Some(script) = part.script else { break };
+                Bridge { doc, forms, state: &mut self.state }.never_start(script);
+            }
+            self.install_added_handlers(doc);
+        } else {
+            records = self.continue_document(doc, None);
+        }
+        self.state.writing.rest = None;
+        // The next job calls the observers.
+        let queued = self.runtime.queue_parser_changes(records.into_iter(), &mut Bridge { doc, forms, state: &mut self.state });
+        if let Err(error) = queued { self.state.error("Parser mutation records", &error); }
+    }
+
+    /// A navigation that may still fail or Stop interrupted the turn. The
+    /// next turn goes on, unless the parser is aborted by then.
+    fn keep_interrupted_startup(&mut self, doc: &mut Document, mut startup: Startup<'_>) -> Outcome {
+        // Other work of this document must not see a parser callback's snapshot.
+        if self.state.ready == "loading" { startup.apply_parser_snapshot(doc, startup.final_meta_referrer_policy); }
+        startup.interrupted = true;
+        self.state.startup = Some(Box::new(startup.kept()));
+        self.state.dynamic.ordered_retry = Some(Instant::now());
+        Outcome { prevented: false, layout_changed: std::mem::take(&mut self.state.changed), errors: self.state.errors }
+    }
+
+    /// An aborted parser leaves the document as far as it got. Its readiness
+    /// ends here, and the events of a finished load do not come.
+    fn finish_abort(&mut self, doc: &mut Document, forms: &mut Forms) -> Outcome {
+        self.begin_job();
+        let before = self.state.errors;
+        self.state.aborted = false;
+        self.update_readiness(doc, forms, "interactive");
+        self.update_readiness(doc, forms, "complete");
+        Outcome { prevented: false, layout_changed: std::mem::take(&mut self.state.changed), errors: self.state.errors.saturating_sub(before) }
+    }
+
     /// End the turn until this script and the style sheets before it arrive.
     fn wait_for_script(&mut self, doc: &mut Document, forms: &mut Forms, mut startup: Startup<'_>, step: StartupStep) -> Outcome {
         startup.steps.push_front(step);
@@ -2530,18 +2582,31 @@ impl Page {
         budget: &mut StartupBudget, host_copy: &mut usize, host_work: &mut usize) -> bool {
         let mut records = records.into_iter();
         while records.len() > 0 {
-            let mut bridge = Bridge { doc, forms, state: &mut self.state };
-            if let Err(error) = self.runtime.queue_parser_changes(records.by_ref().take(PARSER_RECORDS), &mut bridge) {
+            let part = records.by_ref().take(PARSER_RECORDS);
+            if let Err(error) = self.uninterrupted(|page| page.runtime.queue_parser_changes(part, &mut Bridge { doc: &mut *doc, forms: &mut *forms, state: &mut page.state })) {
                 self.state.error("Parser mutation records", &error);
                 return true;
             }
-            self.microtask_checkpoint(doc, forms);
+            if !self.execution_interrupted() { self.microtask_checkpoint(doc, forms); }
             self.charge_startup_job(budget, *host_copy, *host_work);
-            if self.execution_interrupted() { return false; }
+            if self.execution_interrupted() {
+                // The observers hear of the rest in the next turn.
+                self.begin_job();
+                continue;
+            }
             let Some(next) = self.begin_startup_job(budget) else { return false };
             (*host_copy, *host_work) = next;
         }
         true
+    }
+
+    /// The parser does its own work to the end. An interruption counts after it.
+    fn uninterrupted<R>(&mut self, work: impl FnOnce(&mut Self) -> R) -> R {
+        let Some(signal) = self.state.execution_interrupt.clone() else { return work(self) };
+        self.watch_interrupt(crate::javascript::ExecutionInterrupt::new());
+        let result = work(self);
+        self.watch_interrupt(signal);
+        result
     }
 
     /// Put the parsed nodes up to the end tag of a script in place, or all
@@ -2715,9 +2780,7 @@ impl Page {
         }
     }
 
-    fn execution_interrupted(&self) -> bool {
-        self.state.execution_interrupt.as_ref().is_some_and(|signal| signal.is_cancelled())
-    }
+    fn execution_interrupted(&self) -> bool { self.state.interrupted() }
 
     fn startup_sequence(&mut self, doc: &mut Document, sources: &[Script], turns: &[(usize, crate::loader::ParserTurn)]) -> Result<(Vec<StartupStep>, Vec<crate::html::ParserScriptFailure>, bool), String> {
         use crate::html::ParserScriptFailureDelivery::{Acquisition, PreparationTask};
@@ -11924,7 +11987,7 @@ mod tests {
     }
 
     #[test]
-    fn an_interrupted_startup_leaves_the_whole_document_with_its_handlers() {
+    fn an_interrupted_startup_goes_on_in_the_next_turn() {
         use crate::javascript::ExecutionInterrupt;
         let mut doc = html::parse_loaded_document_with_scripting(
             "<p>1<script>var ran = true;</script><p id=late onclick='1'>2<body onhashchange='1'>", true, &|| Ok(())).unwrap();
@@ -11941,13 +12004,15 @@ mod tests {
         let source = Script { node, label: "inline".into(), source: "var ran = true;".into() };
         page.start_native_page(&mut doc, &mut forms, &[source], &crate::csp::PolicySet::default());
         assert_eq!(page.error_count(), 0, "{}", page.report());
-        assert_eq!(format!("{:?}", doc.nodes), whole);
+        assert_ne!(format!("{:?}", doc.nodes), whole);
         assert!(page.execution_interrupted());
-        // The navigation failed, so this document goes on.
+        // The navigation failed, so the parser of this document goes on.
         page.set_execution_interrupt(ExecutionInterrupt::new());
+        page.poll_timer(&mut doc, &mut forms).unwrap();
+        assert_eq!(format!("{:?}", doc.nodes), whole);
         page.console_eval(&mut doc, &mut forms,
             "document.title = [typeof ran, typeof document.getElementById('late').onclick, typeof window.onhashchange].join();");
-        assert_eq!(doc.title, "undefined,function,function", "{}", page.report());
+        assert_eq!(doc.title, "boolean,function,function", "{}", page.report());
     }
 
     #[test]

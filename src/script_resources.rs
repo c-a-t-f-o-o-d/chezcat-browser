@@ -293,6 +293,11 @@ impl Page {
             // complete. Later Location requests use ordinary completed-load history.
             self.state.document_complete = true;
         }
+        if !self.state.retiring && self.state.enabled && self.state.ready == "loading" {
+            self.state.aborted = true;
+            self.state.writing.abort();
+            self.state.dynamic.ordered_retry = Some(Instant::now());
+        }
         self.state.load_retry = None;
         self.state.dynamic.in_flight = 0;
         self.state.dynamic.load_ready = false;
@@ -341,7 +346,11 @@ impl Page {
         if self.state.retiring {
             return Outcome::default();
         }
-        let mut outcome = self.continue_startup(doc, forms);
+        if self.state.aborted && self.execution_interrupted() {
+            self.state.dynamic.ordered_retry = Some(Instant::now());
+            return Outcome::default();
+        }
+        let mut outcome = if self.state.aborted { self.finish_abort(doc, forms) } else { self.continue_startup(doc, forms) };
         while self.state.dynamic.ordered.front().is_some_and(|entry| entry.ready.is_some()) {
             if self.execution_interrupted() {
                 self.state.dynamic.ordered_retry = Some(Instant::now());
@@ -565,7 +574,7 @@ impl Bridge<'_> {
             return Ok(None);
         }
         if can_execute_inline && kind == ScriptKind::Classic && self.doc.attr(node, "src").is_none() {
-            if self.state.writing.take_ended(node) && self.state.sheet_holds_scripts(self.doc) {
+            if self.state.writing.take_ended(node) && (self.state.interrupted() || self.state.sheet_holds_scripts(self.doc)) {
                 self.keep_written_inline(node);
                 return Ok(None);
             }
@@ -583,7 +592,7 @@ impl Bridge<'_> {
     }
 
     /// A written script without an address is ready, but a style sheet before
-    /// it is not. The parser waits at its end tag.
+    /// it is not, or the turn has ended. The parser waits at its end tag.
     fn keep_written_inline(&mut self, node: usize) {
         match self.prepare_connected_inline_source(node) {
             Ok((source, _)) => {

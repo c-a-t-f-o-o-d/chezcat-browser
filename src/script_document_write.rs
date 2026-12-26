@@ -49,11 +49,12 @@ fn markup(bridge: &Bridge<'_>, object: u32, _: &[Value]) -> Result<(), Refusal> 
     Ok(())
 }
 
-/// Opening a document does nothing while a script of its parser runs.
+/// Opening a document does nothing while a script of its parser runs, or
+/// after its parser was aborted.
 fn openable(bridge: &Bridge<'_>, object: u32, args: &[Value]) -> Result<(), Refusal> {
     markup(bridge, object, args)?;
     if args.len() > 2 { return refused("Opening a window through a document is not implemented."); }
-    if object != DOCUMENT || bridge.state.writing.point.is_none() { return refused(REPLACING); }
+    if object != DOCUMENT || bridge.state.writing.point.is_none() && !bridge.state.writing.aborted { return refused(REPLACING); }
     Ok(())
 }
 
@@ -62,6 +63,7 @@ fn writable(bridge: &Bridge<'_>, object: u32, args: &[Value]) -> Result<(), Refu
     if object != DOCUMENT { return refused("Writing into a document without a window is not implemented."); }
     let writing = &bridge.state.writing;
     match writing.point {
+        None if writing.aborted => Ok(()),
         // A script from a file cannot replace the document it belongs to.
         None if writing.ignored => Ok(()),
         None => refused(REPLACING),
@@ -118,6 +120,8 @@ pub(super) struct Writing {
     waited: HashSet<usize>,
     /// Written scripts that run after parsing.
     deferred: Vec<usize>,
+    /// Writing has no effect after the parser was aborted.
+    aborted: bool,
     /// Scripts that have arrived and wait for their turn.
     pub(super) answers: HashMap<usize, script_resources::OrderedResult>,
 }
@@ -166,6 +170,8 @@ impl Writing {
     /// The place of a script in the order of parsing. Those before the first
     /// write have none and come first.
     pub(super) fn place(&self, node: usize) -> Option<usize> { self.met.iter().position(|met| *met == node) }
+
+    pub(super) fn abort(&mut self) { self.aborted = true; }
 
     /// Forget the rest of the input. Nothing will continue the parser.
     pub(super) fn abandon(&mut self) {
