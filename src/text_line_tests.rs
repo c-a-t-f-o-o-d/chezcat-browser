@@ -33,6 +33,22 @@ fn places_follow_the_order_of_the_levels() {
 }
 
 #[test]
+fn a_click_finds_the_nearest_whole_character() {
+    let font = font();
+    // The mark has room of its own here, and the letter with it has 12 pixels.
+    let line = font.line("bc\u{301}d", None);
+    let width = line.x(3) - line.x(1);
+    for x in 0..=line.width() {
+        let at = line.hit(x);
+        assert_ne!(at, 2, "{x}");
+        if x > line.x(1) && x < line.x(3) { assert_eq!(at, if x < line.x(1) + width / 2 { 1 } else { 3 }, "{x}"); }
+    }
+    let flags = font.line("\u{1f1e9}\u{1f1ea}\u{1f1eb}\u{1f1f7}", None);
+    assert!((0..=flags.width()).all(|x| flags.hit(x) % 2 == 0));
+    assert_eq!(flags.hit(flags.width()), 4);
+}
+
+#[test]
 fn a_place_leads_back_to_its_character() {
     let font = font();
     for (text, rtl) in [("bc", None), ("בגד", None), ("bc בג d", None), ("bc בג d", Some(true)), ("ב12", None)] {

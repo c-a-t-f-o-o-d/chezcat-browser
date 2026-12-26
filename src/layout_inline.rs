@@ -408,6 +408,7 @@ impl Engine<'_> {
                 _ => false,
             });
         self.flow.preserved_break_after = false;
+        let goes_on = !self.flow.space_pending && word.chars().next().is_some_and(|first| self.goes_on(previous, first));
         let advance = self.space_width(style);
         let spacing = self.preserved_word_spacing(word, style);
         let shaped = self.spaced_shape(word, style, spacing);
@@ -426,7 +427,7 @@ impl Engine<'_> {
             && matches!(style.white_space, WhiteSpace::Normal | WhiteSpace::PreLine) {
             self.fragmented_ascii_word_width(word, style).unwrap_or(word_width)
         } else { word_width }.saturating_add(self.flow.ahead);
-        if !self.flow.glued && !matches!(style.white_space, WhiteSpace::NoWrap | WhiteSpace::PreLineNoWrap | WhiteSpace::BreakSpacesNoWrap)
+        if !self.flow.glued && !goes_on && !matches!(style.white_space, WhiteSpace::NoWrap | WhiteSpace::PreLineNoWrap | WhiteSpace::BreakSpacesNoWrap)
             && !self.flow.atoms.is_empty() && has_wrap_content && !continues_ascii_word
             && self.flow.x.saturating_add(gap).saturating_add(boundary).saturating_add(wrap_width) > self.flow.right
         {
@@ -463,6 +464,9 @@ impl Engine<'_> {
                     |shape| shape.fitting_count(offset, available).max(1),
                 )
                 .min(characters.len() - offset);
+            // No line divides a character of the reader.
+            let end = crate::text_graphemes::floor(&characters, offset + count);
+            let count = if end > offset { end } else { crate::text_graphemes::after(&characters, offset) } - offset;
             let text: String = characters[offset..offset + count].iter().collect();
             self.place_text(text, style, link);
             offset += count;
@@ -470,6 +474,15 @@ impl Engine<'_> {
                 self.finish_line(false, 0);
             }
         }
+    }
+
+    /// Whether a character goes on with the text before it in the line, which
+    /// can stand in another element.
+    fn goes_on(&self, previous: Option<usize>, first: char) -> bool {
+        previous.is_some_and(|index| match self.atoms[index].kind {
+            AtomKind::Text(run) => crate::text_graphemes::goes_on(&self.leaves.runs[run].text, first),
+            _ => false,
+        })
     }
 
     pub(super) fn pre_text(&mut self, text: &str, style: &Style, link: Option<usize>) -> bool {
@@ -619,9 +632,15 @@ impl Engine<'_> {
         let mut unforced = true;
         let places: Vec<Option<Place>> = if wrap { self.text_places.iter().copied().collect() } else { Vec::new() };
         let mut last = Place::None;
+        // Where the character of the reader begins that is read now, in the
+        // text and in the chunk. It has no place of its own in a chunk that
+        // begins later.
+        let mut whole = crate::text_graphemes::Boundaries::default();
+        let mut open = None;
         while let Some((at, character)) = characters.next() {
             // How the text joins if a line begins or ends with this character.
-            let begin = || crate::text::Pen::after(places.get(at..).is_some_and(|places| joined(places.iter())[0]));
+            let begin = |at: usize| crate::text::Pen::after(places.get(at..).is_some_and(|places| joined(places.iter())[0]));
+            if whole.starts(character) && !(wrap && at == 0 && self.goes_on(self.flow.atoms.last().copied(), character)) { open = Some((at, chunk.len())); }
             if let Some(&place) = places.get(at).filter(|place| **place != Some(Place::None)) { last = place.unwrap_or(Place::None); }
             let goes_on = matches!(last, Place::First | Place::Middle);
             if self.finished() {
@@ -674,20 +693,26 @@ impl Engine<'_> {
                 pen = crate::text::Pen::default();
             }
             let pair = chunk.chars().next_back().is_some_and(crate::text::letter_unit) && crate::text::letter_unit(character);
-            if chunk.is_empty() { pen = begin(); }
+            if chunk.is_empty() { pen = begin(at); }
             let mut next_width = font.as_ref().map_or(chunk_width.saturating_add(advance).saturating_add(if crate::text::is_word_separator(character) { spacing } else { 0 }).saturating_add(if pair { letter } else { 0 }), |font| {
                 font.feed_spaced(&mut pen, character, spacing, letter);
                 // Only text that can wrap here has to know its width.
                 if wrap { font.pen_width_joined(&mut pen, goes_on) } else { 0 }
             });
             let edge = if chunk.is_empty() { letter_average(self.flow.letter_after_space.or_else(|| self.previous_letter_spacing()), self.letter_edge(Some(character), style)) } else { self.letter_boundary(&chunk, style) };
-            if wrap && self.flow.x.saturating_add(edge).saturating_add(next_width) > self.flow.right {
+            if let Some((first, cut)) = open.filter(|open| wrap && (open.1 > 0 || !self.flow.atoms.is_empty())
+                && self.flow.x.saturating_add(edge).saturating_add(next_width) > self.flow.right) {
+                // The line ends before a whole character of the reader.
+                let rest = chunk.split_off(cut);
                 flush(self, &mut chunk);
-                pen = begin();
-                next_width = font.as_ref().map_or(advance.saturating_add(if crate::text::is_word_separator(character) { spacing } else { 0 }), |font| {
-                    font.feed_spaced(&mut pen, character, spacing, letter);
+                chunk = rest;
+                pen = begin(first);
+                let blank = |character| advance.saturating_add(if crate::text::is_word_separator(character) { spacing } else { 0 });
+                next_width = font.as_ref().map_or_else(|| chunk.chars().chain([character]).map(blank).fold(0, i32::saturating_add), |font| {
+                    for character in chunk.chars().chain([character]) { font.feed_spaced(&mut pen, character, spacing, letter); }
                     font.pen_width_joined(&mut pen, goes_on)
                 });
+                open = Some((first, 0));
                 self.finish_line(false, 0);
             }
             chunk.push(character);
@@ -697,6 +722,7 @@ impl Engine<'_> {
                 flush(self, &mut chunk);
                 chunk_width = 0;
                 pen = crate::text::Pen::default();
+                open = None;
             }
         }
         flush(self, &mut chunk);
@@ -939,3 +965,7 @@ impl Engine<'_> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "layout_whole_characters_tests.rs"]
+mod whole_character_tests;

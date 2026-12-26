@@ -108,6 +108,53 @@ def combining_classes(text):
     return runs
 
 
+GRAPHEMES = ('Other CR LF Control ZWJ Regional_Indicator Prepend SpacingMark Extend ExtendAlone Linker LinkLetter Consonant '
+             'Pictographic L V T LV LVT').split()
+
+
+def grapheme_classes(breaks, derived, emoji):
+    """Runs of one Grapheme_Cluster_Break, divided further where the rules ask
+    for Indic_Conjunct_Break or Extended_Pictographic. The syllables of Hangul
+    follow from their code points and are left out."""
+    classes, conjuncts = {}, {}
+    for first, last, value in points(records(breaks), 1):
+        classes.update(dict.fromkeys(range(first, last + 1), value))
+    for first, last, value in points((fields for fields in records(derived) if fields[1] == 'InCB'), 2):
+        conjuncts.update(dict.fromkeys(range(first, last + 1), value))
+    pictures = {point for first, last, value in points(records(emoji), 1) if value == 'Extended_Pictographic' for point in range(first, last + 1)}
+    runs = []
+    for point in sorted(set(classes) | set(conjuncts) | pictures):
+        if 0xd800 <= point <= 0xdfff or 0xac00 <= point <= 0xd7a3:
+            continue
+        value, conjunct = classes.get(point, 'Other'), conjuncts.get(point)
+        if point in pictures:
+            assert value == 'Other' and conjunct is None, hex(point)
+            value = 'Pictographic'
+        elif conjunct == 'Consonant':
+            assert value == 'Other', hex(point)
+            value = 'Consonant'
+        elif conjunct == 'Linker':
+            assert value in ('Extend', 'Other'), hex(point)
+            value = 'Linker' if value == 'Extend' else 'LinkLetter'
+        elif conjunct == 'Extend':
+            assert value in ('Extend', 'ZWJ'), hex(point)
+        elif value == 'Extend':
+            value = 'ExtendAlone'
+        value = GRAPHEMES.index(value)
+        if runs and runs[-1][1] + 1 == point and runs[-1][2] == value:
+            runs[-1] = (runs[-1][0], point, value)
+        else:
+            runs.append((point, point, value))
+    return runs
+
+
+def points(lines, field):
+    """The first and last point of each line, and one of its fields."""
+    for fields in lines:
+        ends = [int(end, 16) for end in fields[0].split('..')]
+        yield ends[0], ends[-1], fields[field]
+
+
 def rows(name, note, kind, items):
     lines = [f'/// {note}', f'pub(crate) const {name}: &[{kind}] = &[']
     row = '   '
@@ -165,6 +212,9 @@ def generate(source, manifest):
                   [f'({point:#x}, {first:#x}, {second:#x})' for point, first, second in canonical_parts(inputs['UnicodeData.txt'])])
     lines += rows('COMBINING_CLASSES', 'Marks with their canonical combining class.', '(u32, u32, u8)',
                   [f'({first:#x}, {last:#x}, {value})' for first, last, value in combining_classes(inputs['UnicodeData.txt'])])
+    lines += rows('GRAPHEME_CLASSES', 'What characters are for the rules of grapheme clusters, as the place in ' + ' '.join(GRAPHEMES) + '.', '(u32, u32, u8)',
+                  [f'({first:#x}, {last:#x}, {value})' for first, last, value in
+                   grapheme_classes(inputs['GraphemeBreakProperty.txt'], inputs['DerivedCoreProperties.txt'], inputs['emoji-data.txt'])])
     return '\n'.join(lines[:-1]) + '\n'
 
 
