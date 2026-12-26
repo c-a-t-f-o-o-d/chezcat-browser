@@ -1,6 +1,7 @@
 //! Antialiased coverage of paths and clips. Each row costs the edges that
 //! cross it and the pixels it paints, not the size of the path or the canvas.
 use super::*;
+use crate::drawing_targets::{Area, Edge, Outline, Step};
 
 /// Whole pixels from left and top up to right and bottom.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -66,23 +67,6 @@ impl Rect {
             right: clamp(bounds.right.ceil(), self.left, self.right),
             bottom: clamp(bounds.bottom.ceil(), self.top, self.bottom),
         }
-    }
-}
-
-struct Edge {
-    from: Point,
-    to: Point,
-}
-impl Edge {
-    fn top(&self) -> f64 {
-        self.from.1.min(self.to.1)
-    }
-    fn bottom(&self) -> f64 {
-        self.from.1.max(self.to.1)
-    }
-    fn at(&self, y: f64) -> (f64, i32) {
-        let (a, b) = (self.from, self.to);
-        (a.0 + (y - a.1) * (b.0 - a.0) / (b.1 - a.1), if b.1 > a.1 { 1 } else { -1 })
     }
 }
 
@@ -294,28 +278,28 @@ impl Clip {
         }
     }
 
-    /// Whether the clip shows a point.
-    pub(super) fn contains(&self, (x, y): Point) -> bool {
-        match self {
-            Self::Empty => false,
-            Self::Shape(scan) => {
-                if !scan.bounds.is_some_and(|b| x >= b.left && x < b.right && y >= b.top && y < b.bottom) {
-                    return false;
+    /// The same part of the drawing as plain data.
+    pub(super) fn area(self) -> Area {
+        fn add(clip: Clip, steps: &mut Vec<Step>) {
+            match clip {
+                Clip::Shape(Scan { edges, bounds: Some(Bounds { left, top, right, bottom }), even_odd, .. }) =>
+                    steps.push(Step::Outline(Outline { edges, bounds: [left, top, right, bottom], even_odd })),
+                Clip::Empty | Clip::Shape(_) => steps.push(Step::Any(0)),
+                Clip::Union(children) => {
+                    let count = children.len();
+                    for child in children { add(child, steps); }
+                    steps.push(Step::Any(count));
                 }
-                let above = scan.edges.partition_point(|edge| edge.top() <= y);
-                let (mut winding, mut count) = (0, 0);
-                for edge in scan.edges[..above].iter().filter(|edge| edge.bottom() > y) {
-                    let (at, delta) = edge.at(y);
-                    if at <= x {
-                        winding += delta;
-                        count += 1;
-                    }
+                Clip::Intersection(one, two) => {
+                    add(*one, steps);
+                    add(*two, steps);
+                    steps.push(Step::All(2));
                 }
-                if scan.even_odd { count % 2 != 0 } else { winding != 0 }
             }
-            Self::Union(children) => children.iter().any(|child| child.contains((x, y))),
-            Self::Intersection(a, b) => a.contains((x, y)) && b.contains((x, y)),
         }
+        let mut steps = Vec::new();
+        add(self, &mut steps);
+        Area(steps)
     }
 
     /// How many edges the clip holds.

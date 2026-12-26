@@ -308,6 +308,20 @@ fn window_motion_starts_again_on_the_next_page() {
 }
 
 #[test]
+fn window_pointer_meets_moving_shapes_where_it_shows_them() {
+    let folder = Folder::page("svg-targets", "<!doctype html><title>Page</title><style>body{margin:0}svg{display:block}</style>
+        <svg width=100 height=20><a href=next><rect width=10 height=20 fill=red><animate attributeName=x from=0 to=80 dur=1s fill=freeze /></rect></a></svg>");
+    native(&folder, |app, wake| {
+        let revision = app.native_page_frame().unwrap().revision;
+        until(app, wake, |app| app.next_svg_frame().is_none() && app.native_motion_due().is_none() && !app.native_page.motion.in_flight()
+            && app.native_page_frame().is_some_and(|frame| frame.canvas.pixels[app.content_top() as usize * app.width as usize + 85] & 0xffffff == 0xff0000));
+        let frame = app.native_page_frame().unwrap();
+        assert_eq!(frame.revision, revision, "no new layout");
+        assert_eq!([5, 45, 85].map(|x| frame.shown.link_at(x, 10)), [None, None, Some("next")]);
+    });
+}
+
+#[test]
 fn window_ignores_pixels_of_an_earlier_view() {
     let folder = Folder::page("motion-old", SPINNER);
     native(&folder, |app, wake| {

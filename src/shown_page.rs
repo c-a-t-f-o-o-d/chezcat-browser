@@ -2,7 +2,8 @@
 //! links and pictures are, and what a pointer meets. The page makes this copy
 //! of its layout for every frame. Everything else about a layout stays there.
 use crate::css::BackgroundImage;
-use crate::image::{Drawing, Placed};
+use crate::drawing_targets::Targets;
+use crate::image::Placed;
 use crate::layout::LayoutLimit;
 use crate::paint::{ClipRect, GLYPH_ADVANCE};
 use std::collections::HashMap;
@@ -82,7 +83,6 @@ pub(crate) trait ShownContent {
     fn parts(&self) -> Box<dyn DoubleEndedIterator<Item = Part> + '_>;
     fn control(&self, node: usize) -> Option<ControlPlace>;
     fn backgrounds(&self) -> Box<dyn Iterator<Item = (usize, &BackgroundImage)> + '_>;
-    fn drawing(&self, node: usize) -> Option<&Drawing>;
     fn hit(&self, x: i32, y: i32) -> Option<Hit<'_>>;
 
     fn element_node_at(&self, x: i32, y: i32) -> Option<usize> { self.hit(x, y).map(|hit| hit.node).filter(|node| *node != 0) }
@@ -143,7 +143,8 @@ pub(crate) struct Aims {
     pub(crate) regions: Vec<Region>,
     /// Link elements with their addresses.
     pub(crate) links: Vec<(usize, String)>,
-    pub(crate) drawings: HashMap<usize, Arc<Drawing>>,
+    /// The targets of the drawings that the window shows.
+    pub(crate) drawings: HashMap<usize, Arc<Targets>>,
     /// The elements of a formula with their boxes: left, top, width, height.
     pub(crate) formulas: HashMap<usize, Vec<(usize, [f64; 4])>>,
     pub(crate) insets: HashMap<usize, Vec<Inset>>,
@@ -264,7 +265,6 @@ impl ShownContent for ShownPage {
     fn parts(&self) -> Box<dyn DoubleEndedIterator<Item = Part> + '_> { Box::new(self.parts.iter().copied()) }
     fn control(&self, node: usize) -> Option<ControlPlace> { self.controls.iter().find(|control| control.node == node).copied() }
     fn backgrounds(&self) -> Box<dyn Iterator<Item = (usize, &BackgroundImage)> + '_> { Box::new(self.backgrounds.iter().map(|(node, image)| (*node, image))) }
-    fn drawing(&self, node: usize) -> Option<&Drawing> { self.aims.drawings.get(&node).map(|drawing| &**drawing) }
     fn hit(&self, x: i32, y: i32) -> Option<Hit<'_>> { self.aims.hit(x, y) }
 }
 

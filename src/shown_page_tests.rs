@@ -116,3 +116,20 @@ fn a_page_that_nests_too_deep_or_names_missing_places_is_refused() {
     }
     assert_eq!(across(ShownPage { height: 7, ..ShownPage::default() }).height, 7);
 }
+
+#[test]
+fn only_drawings_that_the_window_shows_send_their_targets() {
+    with_page("<!doctype html><style>body{margin:0}svg{display:block}</style>
+        <svg id=top width=100 height=100><circle cx=50 cy=50 r=40 /></svg><div style='height:900px'></div>
+        <svg id=below width=100 height=100><circle cx=50 cy=50 r=40 /></svg>", |layout, copy| {
+        assert_eq!((layout.drawings.len(), copy.aims.drawings.len()), (2, 1));
+        // The corner belongs to the drawing and the middle to the circle.
+        let nodes = |page: &dyn ShownContent, y| [(1, y + 1), (50, y + 50)].map(|(x, y)| page.element_node_at(x, y));
+        let [corner, middle] = nodes(copy, 0);
+        assert_ne!(corner, middle);
+        assert_eq!(nodes(layout, 0), [corner, middle]);
+        let [corner, middle] = nodes(layout, 1000);
+        assert_ne!(corner, middle);
+        assert_eq!(nodes(copy, 1000), [corner, corner]);
+    });
+}
