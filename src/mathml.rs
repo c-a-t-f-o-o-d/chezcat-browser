@@ -157,12 +157,20 @@ pub(crate) struct Word {
     pub(crate) text: String,
     pub(crate) x: i32,
     pub(crate) y: i32,
-    pub(crate) width: i32,
+    /// Where each character starts and the last one ends, from the side where
+    /// the text begins.
+    pub(crate) places: Vec<i32>,
+    pub(crate) right_to_left: bool,
     pub(crate) ascent: i32,
     pub(crate) descent: i32,
     /// The page lays out this element itself. The place is its margin box.
     pub(crate) page: bool,
 }
+
+/// Letters of one direction beside each other, with the first one of them in
+/// the text of the token. The places count from the side where they begin.
+#[derive(Clone, Debug)]
+struct Letters { first: usize, right: bool, places: Vec<f64> }
 
 #[derive(Clone, Debug)]
 enum Ink {
@@ -170,8 +178,10 @@ enum Ink {
     /// that this glyph joins, so both move to the same pixel row.
     Glyph { font: Arc<Font>, glyph: u16, size: [f64; 2], tie: Option<f64>, wait: Option<Wait> },
     Rule { width: f64, height: f64 },
-    /// The place of a token. It paints nothing.
-    Token { node: usize, width: f64, line: [f64; 2], page: bool },
+    /// The place of a token, and of its letters. It paints nothing.
+    Token { node: usize, width: f64, line: [f64; 2], page: bool, letters: Vec<(f64, Letters)> },
+    /// The letters of a token until its place is known.
+    Letters(Letters),
     /// The border box of an element. It paints nothing either.
     Part(Box<Part>),
     /// Everything up to the end mark moves by the offsets of this element.
@@ -186,7 +196,7 @@ impl Mark {
     fn extent(&self) -> (f64, f64) {
         match &self.ink {
             Ink::Rule { width, .. } | Ink::Token { width, .. } => (self.x, self.x + width),
-            Ink::Part(_) | Ink::Moved { .. } => (f64::INFINITY, f64::NEG_INFINITY),
+            Ink::Part(_) | Ink::Moved { .. } | Ink::Letters(_) => (f64::INFINITY, f64::NEG_INFINITY),
             Ink::Glyph { font, glyph, size, .. } => font.bounds(*glyph).map_or((self.x, self.x), |edges| {
                 let (a, b) = (self.x + edges[0] * size[0], self.x + edges[2] * size[0]);
                 (a.min(b), a.max(b))
@@ -260,7 +270,7 @@ impl Picture {
             if !active() { return Err("Formula painting cancelled.".into()); }
             let (x, y) = (mark.x + f64::from(left), mark.y + f64::from(self.ascent + above));
             match &mark.ink {
-                Ink::Token { .. } | Ink::Part(_) | Ink::Moved { .. } => {}
+                Ink::Token { .. } | Ink::Part(_) | Ink::Moved { .. } | Ink::Letters(_) => {}
                 Ink::Rule { width, height } => rule(&mut bitmap, x, y, *width, *height, mark.color),
                 // Text that waits for its font keeps its place unseen.
                 Ink::Glyph { wait: Some(wait), .. } if wait.hides() => {}
@@ -356,7 +366,7 @@ impl Frame {
                 Ink::Glyph { size, .. } => size[0] = -size[0],
                 Ink::Rule { width, .. } | Ink::Token { width, .. } => mark.x -= *width,
                 Ink::Part(part) => mark.x -= part.width,
-                Ink::Moved { .. } => {}
+                Ink::Moved { .. } | Ink::Letters(_) => {}
             }
         }
     }
@@ -434,7 +444,7 @@ pub(crate) fn layout(doc: &Document, styles: &[Arc<Style>], fonts: &Book, zoom: 
         match mark.ink {
             Ink::Part(part) => parts.push(Part { x: mark.x, y: mark.y + ascent, ..*part }),
             Ink::Token { .. } => tokens.push(mark),
-            Ink::Moved { .. } => {}
+            Ink::Moved { .. } | Ink::Letters(_) => {}
             _ => marks.push(mark),
         }
     }
@@ -623,7 +633,7 @@ impl<'a> Formula<'a> {
 
     fn still(&mut self, node: usize, stretch: Stretch) -> Frame {
         if let Some(&PageBox { width, ascent, descent }) = self.page.get(&node) {
-            let ink = Ink::Token { node, width, line: [ascent, descent], page: true };
+            let ink = Ink::Token { node, width, line: [ascent, descent], page: true, letters: Vec::new() };
             return Frame { width, ascent, descent, ink: Some([ascent, descent]), marks: vec![Mark { ink, x: 0.0, y: 0.0, color: 0 }], ..Frame::default() };
         }
         let content = self.content(node, stretch);
@@ -653,7 +663,14 @@ impl<'a> Formula<'a> {
         let style = self.style(node);
         if token(self.tag(node)) && style.visible && !self.text(node).is_empty() {
             let line = self.metrics(style).line();
-            frame.marks.push(Mark { ink: Ink::Token { node, width: frame.width, line, page: false }, x: 0.0, y: 0.0, color: 0 });
+            let mut letters = Vec::new();
+            frame.marks.retain_mut(|mark| {
+                let Ink::Letters(own) = &mut mark.ink else { return true };
+                letters.push((mark.x, Letters { places: std::mem::take(&mut own.places), ..*own }));
+                false
+            });
+            letters.sort_by_key(|own| own.1.first);
+            frame.marks.push(Mark { ink: Ink::Token { node, width: frame.width, line, page: false, letters }, x: 0.0, y: 0.0, color: 0 });
         }
         frame
     }
@@ -770,15 +787,23 @@ impl<'a> Formula<'a> {
         let places: HashMap<usize, &Mark> = tokens.iter().filter_map(|mark| match mark.ink { Ink::Token { node, .. } => Some((node, mark)), _ => None }).collect();
         let (mut words, mut stack) = (Vec::with_capacity(tokens.len()), vec![root]);
         while let Some(at) = stack.pop() {
-            let Some(Mark { ink: Ink::Token { width, line: [ascent, descent], page, .. }, x, y, .. }) = places.get(&at) else {
+            let Some(Mark { ink: Ink::Token { width, line: [ascent, descent], page, letters, .. }, x, y, .. }) = places.get(&at) else {
                 stack.extend(self.doc.nodes[at].children.iter().rev());
                 continue;
             };
             let pixel = |value: f64| value.round().clamp(-MAX_SIDE, MAX_SIDE) as i32;
             let node = self.doc.nodes[at].children.iter().copied().find(|&child| matches!(self.doc.nodes[child].kind, NodeKind::Text(_) | NodeKind::Cdata(_)));
             let (node, text) = if *page { (at, String::new()) } else { (node.unwrap_or(at), self.text(at)) };
-            words.push(Word { node, text, x: pixel(*x), y: pixel(above + y - ascent),
-                width: pixel(x + width) - pixel(*x), ascent: pixel(*ascent), descent: pixel(*descent), page: *page });
+            let count = text.chars().count();
+            // One large operator covers its place evenly.
+            let even = [(0.0, Letters { first: 0, right: false, places: (0..=count).map(|at| width * at as f64 / count.max(1) as f64).collect() })];
+            for (from, own) in if letters.is_empty() { &even[..] } else { &letters[..] } {
+                let all = own.places.last().copied().unwrap_or(0.0);
+                let (left, right) = (pixel(x + from), pixel(x + from + all));
+                let place = |&at: &f64| if own.right { right - pixel(x + from + all - at) } else { pixel(x + from + at) - left };
+                words.push(Word { node, text: text.chars().skip(own.first).take(own.places.len().saturating_sub(1)).collect(), x: left, y: pixel(above + y - ascent),
+                    places: own.places.iter().map(place).collect(), right_to_left: own.right, ascent: pixel(*ascent), descent: pixel(*descent), page: *page });
+            }
         }
         words
     }

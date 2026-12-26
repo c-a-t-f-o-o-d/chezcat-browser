@@ -116,7 +116,7 @@ impl Engine<'_> {
                 continue;
             }
             let Some(place) = places.next() else { continue };
-            let shape = Shape::placed(word.text.chars().count(), word.width, word.ascent, word.descent);
+            let shape = Shape::placed(word.places.clone(), word.right_to_left, word.ascent, word.descent);
             self.text_leaf_at(TextRun {
                 node: word.node, x: x + word.x, y: y + word.y, text: word.text.clone(), scale: 1, color: style.color,
                 bold: false, italic: false, underline: false,

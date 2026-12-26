@@ -524,3 +524,16 @@ fn mathml_page_relative_parts_take_their_content_along() {
     let over = app.page.formulas[&node(&app, "m")].over;
     assert!(over.iter().all(|room| *room <= 4_096), "{over:?}");
 }
+
+#[test]
+fn mathml_page_selection_in_a_formula_follows_its_letters() {
+    let app = open("", "<math><mtext>Vo</mtext><mfrac><mn>1</mn><mtext>oV</mtext></mfrac></math>");
+    let places = |text: &str| {
+        let run = app.page.runs.iter().find(|run| run.text == text).unwrap();
+        let shape = run.shaped.as_ref().unwrap();
+        ([0, 1, 2].map(|at| shape.x(at)), [16, 18, 31, 33, 50].map(|x| shape.hit(x)))
+    };
+    assert_eq!(places("Vo"), ([0, 34, 64], [0, 1, 1, 1, 2]));
+    // The letters of a fraction in a line are smaller.
+    assert_eq!(places("oV").0[1], 21);
+}

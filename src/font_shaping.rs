@@ -11,6 +11,8 @@ use crate::text_joining::{join_between, places_between, script_joins, Form, Plac
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
+#[path = "text_hangul.rs"]
+mod hangul;
 
 const ALWAYS: u32 = 1;
 pub(crate) const LIGATURES: u32 = 2;
@@ -161,6 +163,8 @@ impl Shaper {
         if clusters {
             let forms = FORMS.map(|(tag, _, bit)| (*tag, bit));
             stages = text_clusters::stages(if joining { &forms } else { &[] }, ALWAYS, LIGATURES);
+        } else if script == Some(hangul::SCRIPT) {
+            stages = hangul::stages(ALWAYS, LIGATURES);
         } else if joining {
             // Each form is complete before the next one, and ligatures come
             // after all of them.
@@ -231,7 +235,8 @@ impl Shaper {
         let fitted = || text_canonical::fitted(text, &has).filter(|_| !own_order || !text.iter().all(|&character| has(character)));
         // Text with other characters for the same does not need rules.
         let mut letters = None;
-        let possible = Self::possible(font, script);
+        let toned = script == Some(hangul::SCRIPT) && hangul::toned(text);
+        let possible = Self::possible(font, script) || toned;
         if !possible { letters = Some(fitted()?); }
         let kind = [manner.ligatures, manner.rtl, manner.joined[0], manner.joined[1]].iter().rev().fold(0, |kind, &part| 2 * kind + usize::from(part));
         let mut state = self.state.lock().ok()?;
@@ -244,7 +249,7 @@ impl Shaper {
                 let (characters, places): (Vec<char>, Vec<usize>) = letters.into_iter().unzip();
                 shape(font, own, script, &characters, manner).placed(&places, text.len())
             }
-            None if own.active => shape(font, own, script, text, manner),
+            None if own.active || toned => shape(font, own, script, text, manner),
             None => return None,
         });
         if text.len() > MAX_REMEMBERED { return Some(word); }
@@ -324,11 +329,14 @@ fn shape(font: &Font, rules: &Rules, script: Option<Tag>, text: &[char], manner:
     let clusters = text_clusters::covers(script);
     let halants = if clusters { text_clusters::arrange(&mut run, text, &glyph); text_clusters::halants(text, &glyph) } else { Vec::new() };
     if rules.myanmar { text_myanmar::arrange(&mut run, text, &glyph); }
+    let korean = script == Some(hangul::SCRIPT);
+    if korean { hangul::arrange(&mut run, text, hangul::forms().any(|stage| plan.uses(stage)), &glyph, &|glyph| font.advance_units(glyph)); }
     let mut next = 0;
     tables.substitute(plan, &mut run, rtl, |stage, run| {
         if let Some(own) = syllables.filter(|own| own.last == stage) { text_indic::finish(own.script, run); }
         if clusters { text_clusters::between(stage, run, &halants); }
         if rules.myanmar { text_myanmar::between(stage, run); }
+        if korean { hangul::between(stage, run); }
         next = stage + 1;
     });
     // The order does not need rules.
@@ -369,9 +377,10 @@ fn shape(font: &Font, rules: &Rules, script: Option<Tag>, text: &[char], manner:
         // Damaged fonts cannot move the text back or very far.
         let width = (pen - start).clamp(0.0, 16.0 * count as f32);
         let letters = |text: &[char]| text.iter().filter(|&&character| !crate::bidi::mark(character) && !text_indic::sign(character) && !text_clusters::sign(character) && !crate::text::unseen(character)).count();
-        let all = letters(&text[first..end]).max(1) as f32;
+        let one = korean && hangul::whole(&text[first..end]);
+        let all = if one { 1.0 } else { letters(&text[first..end]).max(1) as f32 };
         for at in first..end {
-            let part = letters(&text[first..=at]).max(1) as f32 / all;
+            let part = if one { 1.0 } else { letters(&text[first..=at]).max(1) as f32 / all };
             word.edges.push(start + width * part);
             word.free.push(start + if part < 1.0 { width * part } else { own });
         }

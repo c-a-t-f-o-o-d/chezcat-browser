@@ -6,6 +6,10 @@ use crate::bidi;
 use crate::font_shaping::Word as Shaped;
 use crate::text::FontSpec;
 
+/// Neighbors of one direction from left to right, each with the place of its
+/// first character and of the one after it.
+struct Part { range: std::ops::Range<usize>, right: bool, pieces: Vec<(std::ops::Range<usize>, Piece)> }
+
 /// What stands next to each other on the line.
 enum Piece {
     /// A word with the rules of its font, and its characters.
@@ -27,42 +31,65 @@ impl Formula<'_> {
         let waits = self.fonts.want(&style.font_families, &style.wanted_font(), text);
         let mut frame = Frame::default();
         let mut previous: Option<(Arc<Face>, u16)> = None;
-        for piece in self.pieces(&characters, count, style) {
-            match piece {
-                Piece::Word { face, word, characters } => {
-                    previous = None;
-                    for placed in &word.glyphs {
-                        let (x, y) = (frame.width + f64::from(placed.x) * size, -f64::from(placed.y) * size);
-                        let mut drawn = self.shape(&face, &MathFont::new(&face.font).single(placed.glyph), size, true, color);
-                        drawn.hold(characters.get(placed.first).and_then(|character| waits.get(character)));
-                        if let Some([above, below]) = drawn.ink { frame.cover([above - y, below + y]); }
-                        for mut mark in drawn.marks {
-                            (mark.x, mark.y) = (mark.x + x, mark.y + y);
-                            frame.marks.push(mark);
+        for part in self.parts(&characters, count, style) {
+            let left = frame.width;
+            // The left side of each piece, and where its characters end.
+            let mut ends: Vec<(std::ops::Range<usize>, f64, Vec<f64>)> = Vec::with_capacity(part.pieces.len());
+            for (range, piece) in part.pieces {
+                let own = match piece {
+                    Piece::Word { face, word, characters } => {
+                        previous = None;
+                        for placed in &word.glyphs {
+                            let (x, y) = (frame.width + f64::from(placed.x) * size, -f64::from(placed.y) * size);
+                            let mut drawn = self.shape(&face, &MathFont::new(&face.font).single(placed.glyph), size, true, color);
+                            drawn.hold(characters.get(placed.first).and_then(|character| waits.get(character)));
+                            if let Some([above, below]) = drawn.ink { frame.cover([above - y, below + y]); }
+                            for mut mark in drawn.marks {
+                                (mark.x, mark.y) = (mark.x + x, mark.y + y);
+                                frame.marks.push(mark);
+                            }
                         }
+                        let from = frame.width;
+                        frame.width += f64::from(word.width()) * size;
+                        (from, word.edges.iter().map(|&edge| f64::from(edge) * size).collect())
                     }
-                    frame.width += f64::from(word.width()) * size;
-                }
-                Piece::Letter { found: None, character } => {
-                    previous = None;
-                    self.missing(&mut frame, character, size, color);
-                }
-                Piece::Letter { found: Some((face, glyph)), character } => {
-                    if let Some((last, left)) = &previous {
-                        if Arc::ptr_eq(last, &face) { frame.width += f64::from(face.font.kerning(*left, glyph, 1.0)) * size; }
+                    Piece::Letter { found: None, character } => {
+                        previous = None;
+                        let from = frame.width;
+                        self.missing(&mut frame, character, size, color);
+                        (from, vec![frame.width - from])
                     }
-                    let shape = MathFont::new(&face.font).single(glyph);
-                    let accent = MathFont::new(&face.font).accent(glyph);
-                    let mut drawn = self.shape(&face, &shape, size, true, color);
-                    drawn.hold(waits.get(&character));
-                    frame.italic = shape.italic * size;
-                    frame.accent = accent.map(|at| at * size);
-                    if let Some(ink) = drawn.ink { frame.cover(ink); }
-                    for mut mark in drawn.marks { mark.x += frame.width; frame.marks.push(mark); }
-                    frame.width += drawn.width;
-                    previous = Some((face, glyph));
-                }
+                    Piece::Letter { found: Some((face, glyph)), character } => {
+                        if let Some((last, left)) = &previous {
+                            if Arc::ptr_eq(last, &face) { frame.width += f64::from(face.font.kerning(*left, glyph, 1.0)) * size; }
+                        }
+                        let shape = MathFont::new(&face.font).single(glyph);
+                        let accent = MathFont::new(&face.font).accent(glyph);
+                        let mut drawn = self.shape(&face, &shape, size, true, color);
+                        drawn.hold(waits.get(&character));
+                        frame.italic = shape.italic * size;
+                        frame.accent = accent.map(|at| at * size);
+                        if let Some(ink) = drawn.ink { frame.cover(ink); }
+                        for mut mark in drawn.marks { mark.x += frame.width; frame.marks.push(mark); }
+                        let from = frame.width;
+                        frame.width += drawn.width;
+                        previous = Some((face, glyph));
+                        (from, vec![drawn.width])
+                    }
+                };
+                ends.push((range, own.0, own.1));
             }
+            // Characters without a picture end where the one before them does.
+            if part.right { ends.reverse(); }
+            let mut places = vec![0.0];
+            for (range, from, own) in ends {
+                let from = if part.right { frame.width - from - own.last().copied().unwrap_or(0.0) } else { from - left };
+                let before = places[places.len() - 1];
+                places.resize(range.start - part.range.start + 1, before);
+                places.extend(own.iter().map(|end| from + end));
+            }
+            places.resize(part.range.len() + 1, frame.width - left);
+            frame.marks.push(Mark { ink: Ink::Letters(Letters { first: part.range.start, right: part.right, places }), x: left, y: 0.0, color: 0 });
         }
         if count != 1 { frame.italic = 0.0; frame.accent = None; }
         // Text that could wrap is a block with the height of its line. All
@@ -73,7 +100,7 @@ impl Formula<'_> {
     }
 
     /// The text from left to right.
-    fn pieces(&self, characters: &[char], count: usize, style: &Style) -> Vec<Piece> {
+    fn parts(&self, characters: &[char], count: usize, style: &Style) -> Vec<Part> {
         let levels = if style.spacing_rtl || bidi::needed(characters) { bidi::levels(characters, Some(style.spacing_rtl)) } else { vec![0; characters.len()] };
         let mut parts: Vec<(std::ops::Range<usize>, u8)> = Vec::new();
         for (at, &level) in levels.iter().enumerate() {
@@ -86,40 +113,42 @@ impl Formula<'_> {
         let families: Vec<String> = style.font_families.iter().cloned().chain(["math".into()]).collect();
         let font = (count > 1).then(|| FontSpec::matching(self.fonts, &families, style.wanted_font(), 1.0)).flatten()
             .map(|font| font.with_language(style.language).with_settings(style.font_settings.clone()));
-        let mut line = Vec::with_capacity(characters.len());
+        let mut line = Vec::with_capacity(parts.len());
         for at in bidi::order(&parts.iter().map(|part| part.1).collect::<Vec<_>>()) {
             let (part, level) = parts[at].clone();
             let right = level % 2 == 1;
             let font = font.clone().map(|font| font.with_right_to_left(right));
             let mut own = Vec::new();
-            for word in characters[part].split_inclusive(|character| *character == ' ') {
+            let mut start = part.start;
+            for word in characters[part.clone()].split_inclusive(|character| *character == ' ') {
                 let letters = word.strip_suffix(&[' ']).unwrap_or(word);
                 match &font {
                     Some(font) => for run in font.runs(letters, [false; 2]) {
                         let letters = &letters[run.first..run.end];
                         match (run.face, run.word) {
-                            (Some(face), Some(word)) => own.push(Piece::Word { face, word, characters: letters.to_vec() }),
-                            _ => self.letters(letters, right, style, &mut own),
+                            (Some(face), Some(word)) => own.push((start + run.first..start + run.end, Piece::Word { face, word, characters: letters.to_vec() })),
+                            _ => self.letters(letters, start + run.first, right, style, &mut own),
                         }
                     },
-                    None => self.letters(letters, right, style, &mut own),
+                    None => self.letters(letters, start, right, style, &mut own),
                 }
-                self.letters(&word[letters.len()..], right, style, &mut own);
+                self.letters(&word[letters.len()..], start + letters.len(), right, style, &mut own);
+                start += word.len();
             }
             if right { own.reverse(); }
-            line.append(&mut own);
+            line.push(Part { range: part, right, pieces: own });
         }
         line
     }
 
-    fn letters(&self, letters: &[char], right: bool, style: &Style, line: &mut Vec<Piece>) {
+    fn letters(&self, letters: &[char], start: usize, right: bool, style: &Style, line: &mut Vec<(std::ops::Range<usize>, Piece)>) {
         for (at, &character) in letters.iter().enumerate().filter(|(_, character)| !invisible(**character)) {
             let shown = self.turned(character, right, style);
             let found = self.face(style, shown).map(|face| {
                 let glyph = face.font.glyph_before(shown, letters.get(at + 1).copied());
                 (face, glyph)
             });
-            line.push(Piece::Letter { found, character: shown });
+            line.push((start + at..start + at + 1, Piece::Letter { found, character: shown }));
         }
     }
 
