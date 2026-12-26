@@ -827,3 +827,19 @@ fn pictures_of_a_font_are_drawn_in_text() {
     // Colors stay as they are.
     assert_eq!((paint(true, 400, 0x0000ff), paint(true, 700, 0x0000ff)), (vec![0xff0000; 6], vec![0xff0000; 6]));
 }
+
+#[test]
+fn documents_of_a_font_are_drawn_in_text() {
+    let font = Arc::new(crate::font::Font::parse(&fixture_font_with(&[], crate::font::one_document())).unwrap());
+    let mut book = Book::empty();
+    book.add("Own".into(), 400, false, font).unwrap();
+    let paint = |weight: u16, color: u32| {
+        let shape = FontSpec::new(&book, &["Own".into()], weight, false, 16.0).unwrap().shape("A");
+        let mut canvas = canvas();
+        shape.draw(&mut canvas, 0, 0, color);
+        [color, 0xff0000].map(|color| canvas.pixels.iter().filter(|pixel| **pixel == color).count())
+    };
+    // One square has the color of each text, one after the other, and the
+    // other one is red. A bold form is not made up.
+    assert_eq!([paint(400, 0x0000ff), paint(400, 0x00ff00), paint(700, 0x0000ff)], [[16, 16]; 3]);
+}

@@ -2,7 +2,7 @@
 //! three pixels wide and two high: `# #` above ` ##`.
 use super::super::fitting::tests::{data, glyph};
 use super::super::tests::{sfnt, tables};
-use super::super::variations::tests::{long, words};
+use super::super::variations::tests::{fvar, long, words, WEIGHT};
 use super::*;
 use crate::compression::{adler32, crc32};
 
@@ -107,6 +107,17 @@ fn own_table(flags: i32, sizes: &[(i32, i32, Vec<(usize, Vec<u8>)>)]) -> Vec<u8>
         out.extend([words(&[*side, *density]), places, data].concat());
     }
     [words(&[1, flags]), long(sizes.len() as u32), heads, out].concat()
+}
+
+/// A font with weights and with one picture. The contours of its glyph 2 end
+/// with a control point, begin with one, and have two side by side. Those of
+/// glyph 3 have no other points.
+pub(crate) fn curved_fixture() -> Vec<u8> {
+    let off = |mut glyph: Vec<u8>, contours: usize, points: &[usize]| { points.iter().for_each(|point| glyph[12 + 2 * contours + point] = 0); glyph };
+    let curved = glyph(&[&[(0, 0), (0, 400), (400, 200)], &[(-400, 200), (0, 400), (0, 0)], &[(100, -100), (300, -100), (300, -300)]], &[]);
+    let round = glyph(&[&[(0, 0), (0, 400), (400, 400), (400, 0)]], &[]);
+    let pictures = own_table(1, &[(20, 72, [2, 3].map(|glyph| (glyph, picture([0, 0], b"png ", png(2, &[RED; 4], &[])))).to_vec())]);
+    data(&[off(curved, 3, &[2, 3, 7, 8]), off(round, 1, &[0, 1, 2, 3])], &[(b"fvar", fvar(&[WEIGHT])), (b"sbix", pictures)])
 }
 
 fn picture(offset: [i32; 2], name: &[u8; 4], data: Vec<u8>) -> Vec<u8> { [words(&offset), name.to_vec(), data].concat() }
@@ -289,6 +300,11 @@ fn pictures_of_the_other_table_have_kinds() {
     assert_eq!([6, 7].map(|glyph| place(&color(&font, glyph, 20.0).unwrap())), [(3, -6, 2, 2, BLUE); 2]);
     assert_eq!(place(&color(&font, 5, 40.0).unwrap()), (6, -12, 4, 4, BLUE));
     assert!(color(&font, 4, 20.0).is_none() && !shades(&font, 4, 20.0).3.is_empty());
+    // Data can be filled up to a multiple of some bytes.
+    for more in 1..5 {
+        let filled = [square(RED), vec![0; more]].concat();
+        assert_eq!(color(&one_size(1, vec![(5, picture([0, 0], b"png ", filled))]), 5, 20.0).unwrap().pixels, [RED; 4]);
+    }
     // The kind has to be known and that of the data, and glyphs that name each
     // other have no picture.
     let gif = b"GIF89a\x01\0\x01\0\0\0\0;".to_vec();
@@ -304,6 +320,18 @@ fn pictures_of_the_other_table_have_kinds() {
     assert_eq!(with.pixels.iter().filter(|pixel| **pixel >> 24 != 0).count(), 6);
     assert_eq!((without.pixels, without.foreground), (vec![RED; 4], false));
     assert_eq!(both(1)[0].pixels, [RED; 4]);
+}
+
+#[test]
+fn contours_can_begin_and_end_with_control_points() {
+    let font = Font::parse(&curved_fixture()).unwrap();
+    // The picture begins at the corner of the curves.
+    let place = |glyph: u16| color(&font, glyph, 20.0).map(|image| (image.left, image.top, image.pixels));
+    assert_eq!([place(2), place(3)], [Some((-4, 3, vec![RED; 4])), Some((0, -2, vec![RED; 4]))]);
+    // Other weights take the edges from the curves as well.
+    let heavy = font.instance(&[(*b"wght", 900.0)]).unwrap();
+    let edges = |glyph: u16| heavy.bounds(glyph).unwrap().map(|edge| (edge * 1000.0).round());
+    assert_eq!([edges(2), edges(3)], [[-200.0, -233.0, 300.0, 400.0], [0.0, 0.0, 400.0, 400.0]]);
 }
 
 #[test]

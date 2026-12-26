@@ -81,6 +81,9 @@ pub(crate) use computed_paint::PaintValues;
 #[path="image_svg_hit.rs"]
 mod hit;
 pub(crate) use hit::{Drawing, DrawnElement, DrawnSource, View};
+#[path = "image_svg_glyph.rs"]
+mod glyph;
+pub(crate) use glyph::{GlyphDocument, GlyphView};
 #[path = "image_svg_sprite.rs"]
 mod sprite;
 pub(crate) use sprite::Sprite;
@@ -2922,6 +2925,17 @@ struct Target<'a> {
     given: &'a [(usize, timing::Given)],
     /// The content of foreign elements.
     insets: Option<&'a Insets>,
+    /// A glyph of a font in place of a file.
+    glyph: Option<&'a glyph::Glyph>,
+}
+
+impl Target<'_> {
+    /// What the root inherits.
+    fn initial(&self, window: Point) -> Style {
+        let mut style = Style { window: Some(window), ..Style::default() };
+        if let Some(glyph) = self.glyph { (style.color, style.variables) = (glyph.color, glyph.variables.clone()); }
+        style
+    }
 }
 
 fn rasterize(
@@ -2939,8 +2953,8 @@ fn rasterize(
     let mut pixels = reserved(count)?;
     pixels.resize(count, 0);
     renderer.work.scissor = Rect::sized(width, height);
-    let initial = Style { window: Some(renderer.root.1), ..Style::default() };
-    if geometry.is_none() { renderer.lay_out_file(data, target.used, &initial, matrix)?; }
+    let initial = target.initial(renderer.root.1);
+    if geometry.is_none() && target.glyph.is_none() { renderer.lay_out_file(data, target.used, &initial, matrix)?; }
     renderer.element(0, &initial, matrix, &mut pixels, None)?;
     check()?;
     Ok(SvgRaster::Painted(Bitmap {
@@ -3015,7 +3029,10 @@ fn prepare<'a>(
         check,
     };
     check()?;
-    let mut nodes = parse_xml(text, geometry.is_none(), &mut work)?;
+    let mut nodes = match target.glyph {
+        Some(glyph) => { work.tick(glyph.nodes.len())?; glyph.nodes.clone() }
+        None => parse_xml(text, geometry.is_none(), &mut work)?,
+    };
     // Inline markup supplies one record per element. Characters use the values
     // of the element that contains them.
     let geometry = match geometry {
@@ -3048,16 +3065,26 @@ fn prepare<'a>(
     let root = &nodes[0];
     let view_box = parse_view_box(root)?;
     let scalable_view_box = view_box.filter(|[_, _, width, height]| *width > 0. && *height > 0.);
-    let fallback = scalable_view_box.map_or((300., 150.), |[_, _, width, height]| (width, height));
+    let fallback = match target.glyph {
+        Some(glyph) => (glyph.units, glyph.units),
+        None => scalable_view_box.map_or((300., 150.), |[_, _, width, height]| (width, height)),
+    };
     let context = geometry.as_ref().and_then(|values| values[0]);
     let rules = stylesheet::matched(&nodes, surroundings(root, used, context)?, &mut work)?;
-    let root_style = computed(root, &Style { window: Some(fallback), ..Style::default() }, &rules[0], fallback, true, context, None)?;
-    let (width, height) = measured(root, &root_style, used)?;
+    let root_style = computed(root, &target.initial(fallback), &rules[0], fallback, true, context, None)?;
+    let (width, height) = match target.glyph {
+        // The square of the font size is the window of a glyph.
+        Some(_) => (geometry::resolve(&root_style, "width", fallback.0)?.unwrap_or(fallback.0), geometry::resolve(&root_style, "height", fallback.1)?.unwrap_or(fallback.1)),
+        None => measured(root, &root_style, used)?,
+    };
     if !width.is_finite() || !height.is_finite() || width < 0. || height < 0. {
         return Err("SVG image dimensions must be positive.".into());
     }
-    let size = if used.is_some() { (width, height) } else { (width.ceil(), height.ceil()) };
-    let (width, height) = target.used.unwrap_or((size.0 as usize, size.1 as usize));
+    let size = if used.is_some() || target.glyph.is_some() { (width, height) } else { (width.ceil(), height.ceil()) };
+    let (width, height) = match target.glyph {
+        Some(glyph) => if width > 0. && height > 0. { glyph.canvas } else { (0, 0) },
+        None => target.used.unwrap_or((size.0 as usize, size.1 as usize)),
+    };
     if width == 0 || height == 0 {
         // Retain the per-axis image limit even when no pixels are allocated.
         dimensions(width.max(1), height.max(1))?;
@@ -3080,7 +3107,8 @@ fn prepare<'a>(
     let (view, viewport) = viewbox(root, scalable_view_box, size.0, size.1)?;
     // The outermost element is a CSS box, which transforms about its center.
     let outer = root_style.transform.matrix(root.attr("transform"), (0., 0.), size, "50% 50%", root_style.units())?;
-    let outer = Matrix([width as f64 / size.0, 0., 0., height as f64 / size.1, 0., 0.]).multiply(outer)?;
+    let canvas = target.glyph.map_or(Matrix([width as f64 / size.0, 0., 0., height as f64 / size.1, 0., 0.]), |glyph| glyph.matrix);
+    let outer = canvas.multiply(outer)?;
     let matrix = outer.multiply(view)?;
     let mut ids = HashMap::new();
     for (index, node) in nodes.iter().enumerate() {
@@ -3126,7 +3154,7 @@ fn prepare<'a>(
         frame,
         work,
     };
-    let mut stack = vec![(0usize, Style { window: Some(size), ..Style::default() })];
+    let mut stack = vec![(0usize, target.initial(size))];
     while let Some((index, parent)) = stack.pop() {
         let style = if index != 0 && (document::inert(&renderer.nodes[index].name) || renderer.nodes[index].name == "#text") {
             parent.clone()

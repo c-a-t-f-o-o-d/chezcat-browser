@@ -26,6 +26,8 @@ mod cmap;
 mod color;
 #[path = "font_color_paint.rs"]
 mod color_paint;
+#[path = "font_documents.rs"]
+mod documents;
 #[path = "font_fitting.rs"]
 mod fitting;
 #[path = "font_kern.rs"]
@@ -47,7 +49,9 @@ mod woff2;
 #[cfg(test)]
 pub(crate) use woff2::tests::fixture_woff2;
 #[cfg(test)]
-pub(crate) use pictures::tests::one_picture;
+pub(crate) use pictures::tests::{curved_fixture, one_picture};
+#[cfg(test)]
+pub(crate) use documents::tests::one_document;
 
 pub(crate) use color::ColorBitmap;
 
@@ -187,6 +191,7 @@ pub struct Font {
     programs: Option<Arc<fitting::Programs>>,
     colors: Option<Arc<color::Colors>>,
     pictures: Option<Arc<pictures::Pictures>>,
+    documents: Option<Arc<documents::Documents>>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -574,6 +579,7 @@ impl Font {
             programs: programs.map(Arc::new),
             colors: color::Colors::read(source, &tables).map(Arc::new),
             pictures: pictures.map(Arc::new),
+            documents: documents::Documents::read(source, &tables).map(Arc::new),
         })
     }
 
@@ -1033,22 +1039,33 @@ struct Outline {
 
 impl Outline {
     /// Left, bottom, right and top edges of the curves. Control points can lie
-    /// outside of them. Only for contours that start on the curve and have a
-    /// point on it after each control point.
+    /// outside of them. Contours are closed, can begin anywhere, and have a
+    /// point halfway between two control points.
     fn edges(&self) -> Option<[f32; 4]> {
-        let first = self.points.first()?;
-        let mut edges = [first.x, first.y, first.x, first.y];
-        let mut add = |x: f32, y: f32| edges = [edges[0].min(x), edges[1].min(y), edges[2].max(x), edges[3].max(y)];
-        for (at, point) in self.points.iter().enumerate() {
-            if point.on { add(point.x, point.y); continue; }
-            let (a, c) = (self.points[at - 1], self.points[at + 1]);
-            let turn = |a: f32, b: f32, c: f32| {
-                let t = ((a - b) / (a - 2.0 * b + c)).clamp(0.0, 1.0);
-                if t.is_finite() { (1.0 - t) * (1.0 - t) * a + 2.0 * t * (1.0 - t) * b + t * t * c } else { a }
-            };
-            add(turn(a.x, point.x, c.x), turn(a.y, point.y, c.y));
+        let mut edges: Option<[f32; 4]> = None;
+        let mut add = |x: f32, y: f32| edges = Some(edges.map_or([x, y, x, y], |[a, b, c, d]| [a.min(x), b.min(y), c.max(x), d.max(y)]));
+        let mut start = 0;
+        for &end in &self.ends {
+            let contour = self.points.get(start..=end)?;
+            start = end + 1;
+            for (at, point) in contour.iter().enumerate() {
+                if point.on { add(point.x, point.y); continue; }
+                let beside = |other: usize| {
+                    let other = contour[other % contour.len()];
+                    if other.on { [other.x, other.y] } else { [(other.x + point.x) / 2.0, (other.y + point.y) / 2.0] }
+                };
+                let (a, c) = (beside(at + contour.len() - 1), beside(at + 1));
+                let turn = |a: f32, b: f32, c: f32| {
+                    let t = ((a - b) / (a - 2.0 * b + c)).clamp(0.0, 1.0);
+                    if t.is_finite() { (1.0 - t) * (1.0 - t) * a + 2.0 * t * (1.0 - t) * b + t * t * c } else { a }
+                };
+                // The ends count for a control point next to another one.
+                add(a[0], a[1]);
+                add(turn(a[0], point.x, c[0]), turn(a[1], point.y, c[1]));
+                add(c[0], c[1]);
+            }
         }
-        Some(edges)
+        edges
     }
 }
 
