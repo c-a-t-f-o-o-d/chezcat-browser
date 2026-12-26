@@ -74,7 +74,7 @@ pub(crate) use measure::{element_box, element_shape, own_shape, placed_elements,
 mod geometry;
 #[path = "image_svg_blend.rs"]
 mod svg_blend;
-use svg_blend::BlendMode;
+pub(crate) use svg_blend::BlendMode;
 #[path="image_svg_computed_paint.rs"]
 mod computed_paint;
 pub(crate) use computed_paint::PaintValues;

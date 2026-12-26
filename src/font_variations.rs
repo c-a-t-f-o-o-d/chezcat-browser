@@ -177,19 +177,26 @@ fn measures<'a>(table: &'a [u8], place: &[i16]) -> Result<(&'a [u8], Vec<f64>)> 
     Ok((store, regions(store, place)?))
 }
 
+/// Which item of a store an index map gives for an index. Indexes past the end
+/// use the last entry.
+pub(super) fn map_entry(map: &[u8], index: u32) -> Result<(u16, u16)> {
+    let form = bytes(map, 0, 2)?;
+    let (count, start) = match form[0] { 0 => (u32::from(u16_at(map, 2)?), 4), 1 => (u32_at(map, 2)?, 6), _ => return Err("Unknown map of a font variation.".into()) };
+    let (size, bits) = (usize::from(form[1] >> 4 & 3) + 1, u32::from(form[1] & 15) + 1);
+    let last = count.checked_sub(1).ok_or("Empty map of a font variation.")?;
+    let entry = bytes(map, start + index.min(last) as usize * size, size)?.iter().fold(0u32, |all, byte| all << 8 | u32::from(*byte));
+    Ok((u16::try_from(entry >> bits).map_err(|_| "Invalid map of a font variation.")?, (entry & ((1 << bits) - 1)) as u16))
+}
+
 /// The changes of some glyphs by the map whose offset is at a place of the table.
 fn mapped(table: &[u8], at: usize, store: &[u8], weights: &[f64], glyphs: std::ops::Range<usize>) -> Result<Vec<f64>> {
     let map = table.get(u32_at(table, at)? as usize..).ok_or("Font offset overflow.")?;
     let form = bytes(map, 0, 4)?;
     if form[0] != 0 { return Err("Unknown map of font advances.".into()); }
-    let (count, size, bits) = (usize::from(u16_at(map, 2)?), usize::from(form[1] >> 4 & 3) + 1, u32::from(form[1] & 15) + 1);
-    let entries = bytes(map, 4, count * size)?;
-    if count == 0 { return Err("Empty map of font advances.".into()); }
+    bytes(map, 4, usize::from(u16_at(map, 2)?) * (usize::from(form[1] >> 4 & 3) + 1))?;
     glyphs.map(|glyph| {
-        // Glyphs past the end use the last entry.
-        let entry = entries[glyph.min(count - 1) * size..][..size].iter().fold(0u32, |all, byte| all << 8 | u32::from(*byte));
-        let outer = u16::try_from(entry >> bits).map_err(|_| "Invalid map of font advances.")?;
-        item_delta(store, weights, outer, (entry & ((1 << bits) - 1)) as u16)
+        let (outer, inner) = map_entry(map, glyph as u32)?;
+        item_delta(store, weights, outer, inner)
     }).collect()
 }
 

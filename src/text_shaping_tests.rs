@@ -774,3 +774,38 @@ fn letters_below_each_other_are_not_joined_or_kerned() {
     let both = table(b"DFLT", &[(b"vkrn", &[0]), (b"vpal", &[1])], vec![lookup(1, 0, vec![shorter(&[3], -30)]), lookup(1, 0, vec![shorter(&[3], -50)])]);
     assert_eq!(standing(&vertical_font(vec![(*b"GPOS", both)]), "\u{65e5}", Stance::Upright)[0].3, 0);
 }
+
+#[test]
+fn a_joiner_does_not_hide_the_picture_after_it() {
+    // The joiner and the letter after it are one glyph of their own.
+    let rules = vec![(*b"GSUB", table(b"latn", &[(b"liga", &[0])], vec![lookup(4, 0, vec![ligatures(&[(5, &[(&[4], 7)])])])]))];
+    let shape = font_of(&[("Joined", fixture_font_with(&[(0x69, 4), (0x200d, 5)], rules))]).shape("i\u{200d}i");
+    assert_eq!(shape.glyphs.iter().map(|glyph| (glyph.id, glyph.character, glyph.first, glyph.count)).collect::<Vec<_>>(), [(4, 'i', 0, 1), (7, 'i', 1, 2)]);
+    let inked = |from: usize, to: usize| { let mut canvas = canvas(); shape.draw_range(&mut canvas, 0, 0, 0, from, to); canvas.pixels.iter().filter(|pixel| **pixel != 0xffffff).count() };
+    assert!(inked(0, 3) > inked(0, 1));
+}
+
+#[test]
+fn glyphs_keep_their_own_colors() {
+    // Glyph 2 is a green square of another glyph, and glyph 4 has the color of
+    // the text.
+    let words = |values: &[u16]| values.iter().flat_map(|value| value.to_be_bytes()).collect::<Vec<u8>>();
+    let colors = vec![(*b"CPAL", [words(&[0, 1, 1, 1, 0, 14, 0]), vec![0, 255, 0, 255]].concat()), (*b"COLR", words(&[0, 2, 0, 14, 0, 26, 2, 2, 0, 1, 4, 1, 1, 2, 0, 4, 0xffff]))];
+    let data = fixture_font_with(&MORE, colors);
+    let paint = |bold: bool, text: &str, color: u32| {
+        let mut book = Book::empty();
+        book.add("Own".into(), 400, false, Arc::new(crate::font::Font::parse(&data).unwrap())).unwrap();
+        let shape = FontSpec::new(&book, &["Own".into()], if bold { 700 } else { 400 }, bold, 100.0).unwrap().shape(text);
+        let mut canvas = canvas();
+        shape.draw(&mut canvas, 0, 0, color);
+        canvas.pixels
+    };
+    let count = |pixels: &[u32], color: u32| pixels.iter().filter(|pixel| **pixel == color).count();
+    let plain = paint(false, "\u{416}", 0xff0000);
+    assert!(count(&plain, 0x00ff00) > 100 && count(&plain, 0xff0000) == 0);
+    // Neither the text's color nor a weight or slant that the font lacks has
+    // an effect.
+    assert!(plain == paint(false, "\u{416}", 0x0000ff) && plain == paint(true, "\u{416}", 0xff0000));
+    let [red, blue] = [0xff0000, 0x0000ff].map(|color| paint(false, "i", color));
+    assert!(count(&red, 0xff0000) > 100 && count(&red, 0xff0000) == count(&blue, 0x0000ff));
+}

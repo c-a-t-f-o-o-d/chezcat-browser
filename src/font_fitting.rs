@@ -258,4 +258,4 @@ impl Fitting<'_> {
 
 #[cfg(test)]
 #[path = "font_fitting_tests.rs"]
-mod tests;
+pub(super) mod tests;

@@ -1,7 +1,7 @@
 //! Local and page font selection and a bounded glyph cache. System font files are input
 //! data; all parsing, measuring and rasterization belongs to our font module.
 use crate::css::FontSettings;
-use crate::font::{Font, GlyphBitmap};
+use crate::font::{ColorBitmap, Font, GlyphBitmap};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
@@ -20,7 +20,21 @@ const MAX_CACHE_GLYPHS: usize = 1024;
 #[derive(Debug, Default)]
 struct GlyphCache {
     images: HashMap<(u16, u16), Result<Arc<GlyphBitmap>, String>>,
+    /// Pictures with colors, by glyph and size, and by the color of the text
+    /// where it is in them. Glyphs without colors are here too.
+    colors: HashMap<(u16, u16, Option<u32>), Option<Arc<ColorBitmap>>>,
     bytes: usize,
+}
+
+impl GlyphCache {
+    fn make_room(&mut self, bytes: usize) {
+        if self.images.len() + self.colors.len() >= MAX_CACHE_GLYPHS || self.bytes.saturating_add(bytes) > MAX_CACHE_BYTES {
+            self.images.clear();
+            self.colors.clear();
+            self.bytes = 0;
+        }
+        self.bytes += bytes;
+    }
 }
 
 #[derive(Debug)]
@@ -170,14 +184,24 @@ impl Face {
             if let Some(previous) = cache.images.get(&key) {
                 return previous.clone();
             }
-            if cache.images.len() >= MAX_CACHE_GLYPHS
-                || cache.bytes.saturating_add(bytes) > MAX_CACHE_BYTES
-            {
-                cache.images.clear();
-                cache.bytes = 0;
-            }
-            cache.bytes += bytes;
+            cache.make_room(bytes);
             cache.images.insert(key, image.clone());
+        }
+        image
+    }
+
+    /// The picture of a glyph with its own colors, next to text of this color.
+    pub(crate) fn color_glyph(&self, glyph: u16, size: f32, text: u32) -> Option<Arc<ColorBitmap>> {
+        if !self.font.has_colors() || !(0.25..=512.0).contains(&size) { return None; }
+        let key = (size * 64.0).round().max(1.0) as u16;
+        if let Ok(cache) = self.cache.lock() {
+            for text in [None, Some(text)] { if let Some(image) = cache.colors.get(&(glyph, key, text)) { return image.clone(); } }
+        }
+        let image = self.font.color_glyph(glyph, f32::from(key) / 64.0, text).map(Arc::new);
+        let bytes = image.as_ref().map_or(0, |image| 4 * image.pixels.len());
+        if let Some(mut cache) = self.cache.lock().ok().filter(|_| bytes <= MAX_CACHE_BYTES) {
+            cache.make_room(bytes);
+            cache.colors.insert((glyph, key, image.as_ref().filter(|image| image.foreground).map(|_| text)), image.clone());
         }
         image
     }

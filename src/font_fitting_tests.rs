@@ -6,7 +6,7 @@ use super::*;
 const FULL: Wish = Wish { grid: true, gray: true };
 
 /// A glyph with contours of straight lines and a program.
-fn glyph(contours: &[&[(i32, i32)]], program: &[u8]) -> Vec<u8> {
+pub(in crate::font) fn glyph(contours: &[&[(i32, i32)]], program: &[u8]) -> Vec<u8> {
     let points: Vec<_> = contours.iter().copied().flatten().copied().collect();
     let edge = |side: fn(&(i32, i32)) -> i32, most: bool| { let all = points.iter().map(side); if most { all.max() } else { all.min() }.unwrap() };
     let mut out = words(&[contours.len() as i32, edge(|p| p.0, false), edge(|p| p.1, false), edge(|p| p.0, true), edge(|p| p.1, true)]);
@@ -35,7 +35,7 @@ fn composite(parts: &[(i32, i32, [i32; 2])], program: &[u8]) -> Vec<u8> {
 
 /// A font of 1000 units with these glyphs from the third one on. Its tables
 /// have room for four cells of storage and eight points of the twilight zone.
-fn data(glyphs: &[Vec<u8>], more: &[(&[u8; 4], Vec<u8>)]) -> Vec<u8> {
+pub(in crate::font) fn data(glyphs: &[Vec<u8>], more: &[(&[u8; 4], Vec<u8>)]) -> Vec<u8> {
     let mut all = tables();
     let (mut glyf, mut loca) = (Vec::new(), vec![0u8; 8]);
     for index in 0..6 {
