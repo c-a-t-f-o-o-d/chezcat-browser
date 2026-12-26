@@ -96,7 +96,7 @@ impl Decoration {
 impl Engine<'_> {
     /// Form the fragments of the decorations whose lines are complete.
     pub(super) fn close_fragments(&mut self) {
-        let mut remaining = MAX_ITEMS.saturating_sub(self.drawn + self.decoration_items);
+        let mut remaining = limits::budget().items.saturating_sub(self.drawn + self.decoration_items);
         for decoration in &mut self.decorations[self.decoration_cursor..] {
             if remaining == 0 {
                 break;
@@ -168,7 +168,7 @@ impl Engine<'_> {
     /// Insert the drawing of the fragments below the content they surround.
     pub(super) fn finish_decorations(&mut self) {
         let mut inserted: BTreeMap<usize, Vec<DecorationGroup>> = BTreeMap::new();
-        let mut remaining = MAX_ITEMS.saturating_sub(self.layout.items.len());
+        let mut remaining = limits::budget().items.saturating_sub(self.layout.items.len());
         for index in 0..self.decorations.len() {
             if remaining == 0 {
                 self.reached(LayoutLimit::PaintItems, self.decorations[index].node);
@@ -203,7 +203,7 @@ impl Engine<'_> {
         let original_opacity = std::mem::take(&mut self.opacity_items);
         let has_opacity = !original_opacity.is_empty();
         let mut ordered =
-            Vec::with_capacity(original.len() + MAX_ITEMS.saturating_sub(remaining).min(8_192));
+            Vec::with_capacity(original.len() + limits::budget().items.saturating_sub(remaining).min(8_192));
         for (index, item) in original.into_iter().enumerate() {
             if let Some(groups) = inserted.remove(&index) {
                 for group in groups {

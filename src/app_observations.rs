@@ -202,8 +202,8 @@ mod page_limit_tests {
         assert_eq!(whole.page_limit_notice(), None);
         assert!(!whole.activity_report().contains("LAYOUT:"));
 
-        let mut cut = open("cut", &"<br>".repeat(41_000));
-        let notice = "Part of this page is not shown. Layout limit: 40,000 boxes.";
+        let mut cut = open("cut", &"<div style='height:10000px'></div>".repeat(1_700));
+        let notice = "Part of this page is not shown. Layout limit: a height of 16,777,216 pixels.";
         assert_eq!(cut.page_limit_notice().as_deref(), Some(notice));
         assert!(cut.activity_report().contains(&format!("LAYOUT: {notice}\n")));
         assert!(cut.activity_report_export().contains(notice));

@@ -179,9 +179,9 @@ impl Engine<'_> {
     }
 
     pub(super) fn image_control(&mut self, node: usize, style: &Style) {
-        if self.leaves.controls.len() >= forms::MAX_CONTROLS || self.drawn >= MAX_ITEMS
+        if self.leaves.controls.len() >= forms::MAX_CONTROLS || self.drawn >= limits::budget().items
         {
-            self.reached(if self.drawn >= MAX_ITEMS { LayoutLimit::PaintItems } else { LayoutLimit::Controls }, node);
+            self.reached(if self.drawn >= limits::budget().items { LayoutLimit::PaintItems } else { LayoutLimit::Controls }, node);
             return;
         }
         let available = (self.flow.right - self.flow.left).max(1);
@@ -573,7 +573,7 @@ impl Engine<'_> {
     }
 
     pub(super) fn image(&mut self, node: usize, style: &Style, link: Option<usize>, depth: usize) {
-        if self.drawn >= MAX_ITEMS {
+        if self.drawn >= limits::budget().items {
             return;
         }
         if self.math(node) { self.measure_formula(node, depth); }

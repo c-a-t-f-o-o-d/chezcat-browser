@@ -64,8 +64,11 @@ fn boxes_draw_no_more_than_the_limit_allows() {
     };
     let few = page(100);
     assert_eq!(few.items.iter().filter(|item| matches!(item, PaintItem::Rect { .. })).count(), 500);
-    let lines: String = "a<br>".repeat(90_000);
-    let (_, many) = self::page(&format!("<style>.b{{display:block;background:#010101;border:1px solid #020202}}</style>{}{lines}", one.repeat(30_000)));
-    assert!(many.items.len() <= MAX_ITEMS, "{}", many.items.len());
+    let items = 2_500;
+    limits::BUDGET.set(limits::Budget { items, ..limits::BUDGET_OF_A_PAGE });
+    let lines: String = "a<br>".repeat(900);
+    let (_, many) = self::page(&format!("<style>.b{{display:block;background:#010101;border:1px solid #020202}}</style>{}{lines}", one.repeat(300)));
+    limits::BUDGET.set(limits::BUDGET_OF_A_PAGE);
+    assert!(many.items.len() <= items, "{}", many.items.len());
     assert!(many.reached_limit.get().is_some());
 }

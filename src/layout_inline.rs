@@ -428,7 +428,7 @@ impl Engine<'_> {
         } else { 0 };
         let boundary = letter_average(space_letter.or_else(|| self.previous_letter_spacing()), self.letter_edge(word.chars().next(), style));
         let word_width = shaped.as_ref().map_or_else(
-            || (characters.len().min(MAX_HEIGHT as usize) as i32).saturating_mul(advance),
+            || (characters.len().min(MAX_TEXT_WIDTH as usize) as i32).saturating_mul(advance),
             Shape::width,
         );
         let wrap_width = if at_node_end && ascii_word && self.flow.space_pending
@@ -786,7 +786,7 @@ impl Engine<'_> {
         style: &Style,
         link: Option<usize>,
     ) -> Option<usize> {
-        if self.leaves.runs.len() == MAX_RUNS || self.drawn >= MAX_ITEMS {
+        if self.leaves.runs.len() == limits::budget().runs || self.drawn >= limits::budget().items {
             return None;
         }
         let scale = self.scale(style);
@@ -794,7 +794,7 @@ impl Engine<'_> {
         let shaped = self.spaced_shape(&text, style, spacing);
         let pixel_width = shaped.as_ref().map_or_else(
             || {
-                (text.chars().count().min(MAX_HEIGHT as usize) as i32)
+                (text.chars().count().min(MAX_TEXT_WIDTH as usize) as i32)
                     .saturating_mul(GLYPH_ADVANCE * scale)
             },
             Shape::width,

@@ -110,7 +110,7 @@ impl Engine<'_> {
     /// Take the next places in the display list, as many as the limit allows.
     fn reserve(&mut self, wanted: usize, content: Content) -> Drawing {
         let first = self.drawn;
-        let count = wanted.min(MAX_ITEMS.saturating_sub(first));
+        let count = wanted.min(limits::budget().items.saturating_sub(first));
         self.drawn += count;
         Drawing { first, count, content }
     }

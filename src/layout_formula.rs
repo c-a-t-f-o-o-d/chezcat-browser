@@ -96,7 +96,7 @@ impl Engine<'_> {
     /// Places in the display list for the text of a formula.
     pub(super) fn formula_text_places(&mut self, node: usize) -> std::ops::Range<usize> {
         let count = self.formula(node).words.iter().filter(|word| !word.page).count()
-            .min(MAX_RUNS.saturating_sub(self.leaves.runs.len())).min(MAX_ITEMS.saturating_sub(self.drawn));
+            .min(limits::budget().runs.saturating_sub(self.leaves.runs.len())).min(limits::budget().items.saturating_sub(self.drawn));
         let first = self.keep_places(count);
         first..first + count
     }

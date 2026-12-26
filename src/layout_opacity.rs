@@ -7,6 +7,11 @@ pub(super) struct Context {
     opacity: f64,
 }
 
+/// Enough for each page that fits the other limits: every node and edge once,
+/// and every item in all of the boxes around it and in two sorted scenes.
+const MAX_WORK: usize = 44 * crate::html::MAX_LOADED_DOCUMENT_NODES
+    + MAX_ITEMS * (MAX_DEPTH + 2 * (16 + 4 * (MAX_ITEMS.ilog2() as usize + 2)));
+
 struct Frame {
     node: usize,
     context: usize,
@@ -48,7 +53,7 @@ impl Engine<'_> {
             .saturating_add(scene.saturating_mul(16 + 4 * (scene.max(1).ilog2() as usize + 1)));
         // Reuse the finite scene-work envelope. Refuse the complete frame
         // rather than paint an unbounded or partially grouped prefix.
-        if work > MAX_FLEX_WORK {
+        if work > MAX_WORK {
             self.layout.opacity_unavailable = true;
             return Ok(());
         }

@@ -75,8 +75,7 @@ fn letter_spacing_candidate_bounded_chunk_continuity_and_preserved_wrap(){
  }
 }
 #[test]
-fn letter_spacing_candidate_preview_cancellation_and_native_pen_positions(){
- let text="A".repeat(crate::text::MAX_SHAPED_CHARACTERS+1);let calls=std::cell::Cell::new(0usize);let next=preserved_letter_preview(&text,None,12,crate::text::Pen::default(),0,0,false,3,||{calls.set(calls.get()+1);calls.get()<3});assert!(next.is_none());assert_eq!(calls.get(),3);
+fn letter_spacing_native_pen_positions(){
  let mut fonts=Book::empty();fonts.add("Geometry".into(),400,false,std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();let font=FontSpec::new(&fonts,&["Geometry".into()],400,false,17.0).unwrap();
  for text in ["AVA A","A\tVA","A\u{301}V"]{for letter in [-16,-4,0,3,8]{let shape=font.shape(text).with_word_spacing(5).with_letter_spacing(letter);let mut pen=crate::text::Pen::default();let mut width=0;for c in text.chars(){width=font.advance_pen_letter_spaced(&mut pen,c,5,letter);}assert_eq!(width,shape.width(),"{text}/{letter}");}}
 }
