@@ -105,7 +105,7 @@ messages!(COMPLETIONS, completion, Completion,
 /// `PasswordFill` has a whole view in it, so the round trip covers that too.
 const LANES: &[(&str, &[Barrier])] = &[
     ("requested view", &[]),
-    ("finished frame", &[Unwritten]),
+    ("finished frame", &[]),
     ("page load", &[]),
     ("stops", &[]),
     ("transfers", &[]),
@@ -134,7 +134,7 @@ fn messages_that_are_not_plain_data_are_known() {
     assert!(blocked(COMPLETIONS, Closure).is_empty());
     assert!(blocked(COMMANDS, Unwritten).is_empty());
     assert!(blocked(COMPLETIONS, Unwritten).is_empty());
-    assert_eq!(blocked(LANES, Unwritten), ["finished frame"]);
+    assert!(blocked(LANES, Unwritten).is_empty());
 }
 
 /// Every message without a barrier goes to bytes and back, with every variant

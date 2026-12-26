@@ -35,18 +35,30 @@ fn native_hover_and_scroll_share_diagnostics_until_script_or_timer_execution() {
     session.with_active(window, |app| {
         app.resize(640, 440);
         install_cursor_page(app, "<!doctype html><style>body{margin:0}p{height:1200px}p:hover{color:green}</style><p>Pointer test</p>");
-        let report = |app: &App| app.native_page_frame().unwrap().script_report.clone().unwrap();
+        // The text that the page keeps. The window has a copy of its own.
+        let report = |app: &mut App| {
+            let page_key = app.native_page_key().unwrap();
+            let (send, receive) = std::sync::mpsc::channel();
+            app.try_native_page_command(Command::ObserveDocument(page_key, Box::new(move |page| {
+                send.send(page.script_report.clone()).unwrap();
+            }))).map_err(|(reason, _)| reason).unwrap();
+            let kept = receive.recv_timeout(std::time::Duration::from_secs(12)).unwrap();
+            app.test_wait_for_native_page();
+            kept
+        };
+        let shown = |app: &App| app.native_page_frame().unwrap().script_report.clone().unwrap();
         // Drain startup and resource collection before the first pure paint.
         assert!(app.request_visual_update());
         app.test_wait_for_native_page();
-        let first = report(app);
+        let first = report(app).unwrap();
+        assert_eq!(first, shown(app));
         app.pointer_move(30, app.content_top() + 50, false);
         app.test_wait_for_native_page();
-        assert!(Arc::ptr_eq(&first, &report(app)));
+        assert!(Arc::ptr_eq(&first, &report(app).unwrap()));
         app.scroll_by(60);
         app.test_wait_for_native_page();
         assert_eq!(app.native_page_frame().unwrap().scroll, 60);
-        assert!(Arc::ptr_eq(&first, &report(app)));
+        assert!(Arc::ptr_eq(&first, &report(app).unwrap()));
 
         let page_key = app.native_page_key().unwrap();
         app.try_native_page_command(Command::Inspector(page_key, InspectorCommand::Evaluate(
@@ -54,8 +66,8 @@ fn native_hover_and_scroll_share_diagnostics_until_script_or_timer_execution() {
         ))).map_err(|(reason, _)| reason).unwrap();
         app.try_native_page_command(Command::Timer(page_key)).map_err(|(reason, _)| reason).unwrap();
         app.test_wait_for_native_page();
-        let changed = report(app);
-        assert!(!Arc::ptr_eq(&first, &changed));
+        assert!(report(app).is_none_or(|kept| !Arc::ptr_eq(&first, &kept)));
+        let changed = shown(app);
         assert!(changed.contains("direct output") && changed.contains("timer output"));
         assert!(!first.contains("direct output"));
     }).unwrap();

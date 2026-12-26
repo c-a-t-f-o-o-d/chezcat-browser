@@ -157,6 +157,16 @@ pub(super) struct InspectionFrame {
     data: Snapshot,
 }
 
+#[cfg(test)]
+mod frame_bytes {
+    use super::*;
+    use crate::wire::wire;
+    wire!(struct Row { text, node, depth, children, number, color });
+    // The page has no view of the network.
+    wire!(struct Snapshot { rows, details, label, total, truncated } apart { network });
+    wire!(struct InspectionFrame { key, data });
+}
+
 enum SnapshotRead<'a> {
     Local(Ref<'a, Snapshot>),
     Worker(&'a Snapshot),

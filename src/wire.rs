@@ -201,8 +201,8 @@ macro_rules! wire {
         $crate::wire::wire!(@struct [<$context: $crate::wire::Wire>] $type<$context>, { $($field),* });
     };
     // Fields that stay on their side. The other side gets their defaults.
-    (struct $type:ident <$context:ident> { $($field:ident),* $(,)? } apart { $($apart:ident),* $(,)? }) => {
-        impl<$context: $crate::wire::Wire> $crate::wire::Wire for $type<$context> {
+    (struct $type:ident $(<$context:ident>)? { $($field:ident),* $(,)? } apart { $($apart:ident),* $(,)? }) => {
+        impl$(<$context: $crate::wire::Wire>)? $crate::wire::Wire for $type$(<$context>)? {
             fn write(&self, out: &mut Vec<u8>) {
                 let Self { $($field),*, $($apart: _),* } = self;
                 $($crate::wire::Wire::write($field, out);)*
@@ -320,10 +320,23 @@ macro_rules! numbers {
             match pick.below(4) { 0 => Self::MIN, 1 => Self::MAX, _ => pick.number() as Self }
         }
         fn write_list(list: &[Self], out: &mut Vec<u8>) {
+            // The pixels of a frame are many. One copy takes them all.
+            #[cfg(target_endian = "little")]
+            // SAFETY: every bit of an integer is set, and a byte has no alignment.
+            out.extend_from_slice(unsafe { list.align_to::<u8>() }.1);
+            #[cfg(target_endian = "big")]
             out.extend(list.iter().flat_map(|number| number.to_le_bytes()));
         }
         fn read_list(count: usize, input: &mut Input<'_>) -> Result<Vec<Self>, Broken> {
             let bytes = input.take(count.checked_mul(size_of::<Self>()).ok_or(Broken::Short)?)?;
+            #[cfg(target_endian = "little")]
+            {
+                let mut list = vec![0; count];
+                // SAFETY: any bytes are an integer. No byte is before or after the integers.
+                unsafe { list.align_to_mut::<u8>() }.1.copy_from_slice(bytes);
+                Ok(list)
+            }
+            #[cfg(target_endian = "big")]
             Ok(bytes.chunks_exact(size_of::<Self>()).map(|number| Self::from_le_bytes(number.try_into().unwrap())).collect())
         }
     })* };
@@ -349,7 +362,7 @@ impl Wire for char {
 }
 
 /// Words that the program itself chooses from. No other word can be read.
-const WORDS: [&str; 3] = ["loop", "poster", "autoplay"];
+const WORDS: [&str; 6] = ["loop", "poster", "autoplay", "loading", "interactive", "complete"];
 
 impl Wire for &'static str {
     fn write(&self, out: &mut Vec<u8>) { (*self).to_owned().write(out); }
@@ -499,6 +512,12 @@ impl<T: Wire> Wire for Arc<[T]> {
     }
     fn read(input: &mut Input<'_>) -> Result<Self, Broken> { Vec::read(input).map(Into::into) }
     fn any(pick: &mut Pick) -> Self { Vec::any(pick).into() }
+}
+
+impl Wire for Arc<str> {
+    fn write(&self, out: &mut Vec<u8>) { self.as_bytes().len().write(out); out.extend_from_slice(self.as_bytes()); }
+    fn read(input: &mut Input<'_>) -> Result<Self, Broken> { String::read(input).map(Into::into) }
+    fn any(pick: &mut Pick) -> Self { String::any(pick).into() }
 }
 
 impl<T: Wire> Wire for Arc<T> {

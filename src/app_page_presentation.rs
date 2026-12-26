@@ -12,6 +12,9 @@ use std::sync::Arc;
 
 type Images = HashMap<usize, Arc<Bitmap>>;
 
+#[cfg(test)]
+#[path = "app_page_frame_bytes.rs"]
+mod frame_bytes;
 #[path = "app_page_find.rs"]
 pub(super) mod find;
 

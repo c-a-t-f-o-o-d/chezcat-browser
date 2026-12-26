@@ -21,6 +21,8 @@ use crate::wire::{by_number, read_whole, wire, Wire};
 
 wire!(struct PageKey { tab, document, generation });
 wire!(struct Ticket { page_key, sequence });
+wire!(struct Presentation<P> { ticket, value });
+wire!(struct PageView<P> { page, base, history });
 wire!(struct FragmentFocusRequest { location, entry_revision, node, focusable, previous_focus, dom_generation });
 wire!(enum InspectorCommand { Evaluate(source), Clear });
 wire!(struct HistoryCommit { target, controls, updated, fragment_target });
@@ -100,6 +102,19 @@ impl<C: Wire> Command<C> {
     pub(super) fn across(self) -> Self {
         let mut bytes = Vec::new();
         if self.write_some(&mut bytes) { read_whole(bytes, Self::read_some) } else { self }
+    }
+}
+
+impl<P: Wire> Presentation<P> {
+    /// What the window gets of a finished frame. All of it is on the screen or
+    /// for the window, so nothing has to be erased here.
+    pub(super) fn across(self) -> Self {
+        let mut bytes = Vec::new();
+        self.write(&mut bytes);
+        let mut input = crate::wire::Input::new(&bytes);
+        let view = Self::read(&mut input).expect("a frame can be read");
+        input.end().expect("a frame is read whole");
+        view
     }
 }
 

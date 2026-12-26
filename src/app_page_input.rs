@@ -21,6 +21,14 @@ pub(super) struct Picker {
     highlighted: Option<usize>,
     generation: Option<u64>,
 }
+#[cfg(test)]
+mod picker_bytes {
+    use super::*;
+    use crate::app::SelectPopupBox;
+    use crate::wire::wire;
+    wire!(struct SelectPopupBox { x, y, width, height, row_height, visible, scale });
+    wire!(struct Picker { node, bounds, rows, highlighted, generation });
+}
 impl Picker {
     pub(super) fn capture(
         node: usize,
