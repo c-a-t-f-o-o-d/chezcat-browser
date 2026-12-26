@@ -1433,6 +1433,7 @@ impl App {
                     Ok(end) if pending.committed => {
                         self.events.extend(end.events);
                         self.set_load_status(&end.notice, end.skipped);
+                        self.show_start_failure();
                         let outcome = if self.native_page_active() { self.finish_native_page(); None }
                             else { self.page_document_turn().finish_loading() };
                         if outcome.is_some_and(|outcome| outcome.layout_changed) {
