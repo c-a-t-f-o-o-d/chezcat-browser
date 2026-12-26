@@ -3,6 +3,7 @@
 //! from the facts, and both sides count only what they hold themselves. Data
 //! comes back under the number. An abort or a new timeout takes the number the
 //! other way at once, also while the script that asked for it still runs.
+//! Stylesheets have numbers of the same row and are stopped here too.
 
 use super::*;
 use std::collections::BTreeMap;
@@ -64,6 +65,8 @@ pub(crate) struct TransferNews {
 pub(crate) enum Change {
     Abort,
     Timeout(u32),
+    /// Of a stylesheet.
+    Stop,
 }
 
 /// The requests that the window has, by number.
@@ -76,35 +79,61 @@ pub(crate) struct Transfers {
 
 #[derive(Default)]
 struct Known {
-    /// The worker owns the requests.
-    sent: BTreeMap<u64, Weak<Request>>,
-    /// The last number that came, and changes that came before their request.
-    newest: u64,
+    /// The workers own what is behind the numbers.
+    sent: BTreeMap<u64, Reached>,
+    /// The last numbers that came, of a request and of a stylesheet. Each
+    /// kind comes in the order of its numbers, but one can overtake the other.
+    newest: [u64; 2],
+    /// Changes that came before their request.
     early: Vec<(u64, Change)>,
 }
 
-impl Change {
-    fn apply(self, request: &Request) {
+/// What a number reaches in the window.
+enum Reached {
+    Request(Weak<Request>),
+    /// The flag that stops a stylesheet.
+    Stop(Weak<AtomicBool>),
+}
+
+impl Reached {
+    fn gone(&self) -> bool {
         match self {
-            Self::Abort => request.abort(),
-            Self::Timeout(millis) => request.timeout.set(millis),
+            Self::Request(request) => request.strong_count() == 0,
+            Self::Stop(stop) => stop.strong_count() == 0,
+        }
+    }
+
+    /// A change of the other kind has a number of the other kind, so that it
+    /// never comes here.
+    fn apply(&self, change: Change) {
+        match (self, change) {
+            (Self::Request(request), Change::Abort) => { if let Some(request) = request.upgrade() { request.abort(); } }
+            (Self::Request(request), Change::Timeout(millis)) => {
+                if let Some(request) = request.upgrade() { request.timeout.set(millis); }
+            }
+            (Self::Stop(stop), Change::Stop) => { if let Some(stop) = stop.upgrade() { stop.store(true, Ordering::Release); } }
+            (Self::Request(_), Change::Stop) | (Self::Stop(_), _) => {}
         }
     }
 }
 
 /// For the page.
 impl Transfers {
-    fn number(&self) -> u64 {
+    pub(crate) fn number(&self) -> u64 {
         self.last.fetch_add(1, Ordering::Relaxed) + 1
     }
 
     pub(super) fn change(&self, number: u64, change: Change) {
         let mut known = self.known();
-        if let Some(request) = known.sent.get(&number).and_then(Weak::upgrade) {
-            change.apply(&request);
-        } else if number > known.newest {
+        if let Some(reached) = known.sent.get(&number) {
+            reached.apply(change);
+        } else if number > known.newest[usize::from(change == Change::Stop)] {
             known.early.push((number, change));
         }
+    }
+
+    pub(crate) fn stop(&self, number: u64) {
+        self.change(number, Change::Stop);
     }
 }
 
@@ -116,14 +145,27 @@ impl Transfers {
     }
 
     fn admit(&self, number: u64, request: &Arc<Request>) {
+        self.enter(number, Reached::Request(Arc::downgrade(request)));
+    }
+
+    fn enter(&self, number: u64, reached: Reached) {
         let mut known = self.known();
-        known.sent.retain(|_, request| request.strong_count() != 0);
-        known.sent.insert(number, Arc::downgrade(request));
-        known.newest = known.newest.max(number);
+        known.sent.retain(|_, reached| !reached.gone());
         for (_, change) in known.early.iter().filter(|(early, _)| *early == number) {
-            change.apply(request);
+            reached.apply(*change);
         }
-        known.early.retain(|(early, _)| *early > number);
+        let sheet = matches!(reached, Reached::Stop(_));
+        known.sent.insert(number, reached);
+        let newest = &mut known.newest[usize::from(sheet)];
+        *newest = number.max(*newest);
+        known.early.retain(|&(early, change)| early > number || (change == Change::Stop) != sheet);
+    }
+
+    /// The flag that stops the stylesheet with this number.
+    pub(crate) fn stop_of(&self, number: u64) -> Arc<AtomicBool> {
+        let stop = Arc::new(AtomicBool::new(false));
+        self.enter(number, Reached::Stop(Arc::downgrade(&stop)));
+        stop
     }
 }
 

@@ -75,6 +75,7 @@ use crate::javascript::node_normalize_interface;
 use crate::javascript::character_data_interface;
 
 pub use script_stylesheets::DynamicStylesheet;
+pub(crate) use script_stylesheets::SheetOrder;
 use script_stylesheets::StylesheetState;
 pub(crate) use script_media::event_name as media_event_name;
 pub use script_images::DynamicImage;

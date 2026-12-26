@@ -843,10 +843,9 @@ mod tests {
         (location, server)
     }
 
-    /// One request runs at a time. The second one gets its turn only when the
-    /// abort in the page has ended the transfer of the first.
-    #[test]
-    fn an_abort_in_the_page_ends_the_transfer_of_the_window() {
+    /// One request of a kind runs at a time. The second one gets its turn only
+    /// when the page has ended the transfer of the first.
+    fn the_next_request_gets_its_turn(first: &str, second: &str) {
         use std::io::{BufRead, BufReader, Write};
 
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -863,7 +862,7 @@ mod tests {
                 assert!(line.starts_with(&format!("GET {name} ")), "{line}");
                 while line != "\r\n" { line.clear(); assert_ne!(reader.read_line(&mut line).unwrap(), 0); }
                 if name == "/next" {
-                    reader.get_mut().write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 4\r\n\r\nnext").unwrap();
+                    reader.get_mut().write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/css\r\nConnection: close\r\nContent-Length: 4\r\n\r\nnext").unwrap();
                 }
                 held.push(reader);
                 arrived.send(()).unwrap();
@@ -888,12 +887,33 @@ mod tests {
                     std::thread::sleep(Duration::from_millis(1));
                 }
             };
-            run(app, "var held=new XMLHttpRequest();held.open('GET','/held');held.onload=()=>document.title='held';held.send();");
+            run(app, first);
             settle(app, "the first request", &mut |_| first_arrived.try_recv().is_ok());
-            run(app, "held.abort();var next=new XMLHttpRequest();next.open('GET','/next');next.onload=()=>document.title=next.responseText;next.send();");
+            run(app, second);
             settle(app, "the second reply", &mut |app| app.test_page_read(|document, _, _| document.title == "next"));
         }).unwrap();
         server.join().unwrap();
+    }
+
+    #[test]
+    fn an_abort_in_the_page_ends_the_transfer_of_the_window() {
+        the_next_request_gets_its_turn(
+            "var held=new XMLHttpRequest();held.open('GET','/held');held.onload=()=>document.title='held';held.send();",
+            "held.abort();var next=new XMLHttpRequest();next.open('GET','/next');next.onload=()=>document.title=next.responseText;next.send();");
+    }
+
+    #[test]
+    fn a_new_address_in_the_page_ends_the_stylesheet_request_of_the_window() {
+        the_next_request_gets_its_turn(
+            "var link=document.createElement('link');link.rel='stylesheet';link.href='/held';link.onload=()=>document.title='held';document.head.appendChild(link);",
+            "link.onload=()=>document.title='next';link.href='/next';");
+    }
+
+    #[test]
+    fn a_removed_link_ends_the_stylesheet_request_of_the_window() {
+        the_next_request_gets_its_turn(
+            "function add(name){var link=document.createElement('link');link.rel='stylesheet';link.href='/'+name;link.onload=()=>document.title=name;document.head.appendChild(link);return link}var held=add('held');",
+            "held.remove();add('next');");
     }
 
     #[test]
