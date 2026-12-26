@@ -159,6 +159,36 @@ impl Runtime {
   let node=self.iterator_preceding(root,to_remove,removed,host)?.ok_or_else(||Fault::new("NodeIterator removal predecessor is unavailable."))?;
   Ok(Pointer{node,before:false})
  }
+ /// Move the pointers out of nodes that the parser took from their place. The
+ /// change is made already, so the record tells where the nodes were. Their
+ /// new place does not count.
+ /// https://dom.spec.whatwg.org/#nodeiterator-pre-removing-steps
+ pub(in crate::javascript) fn follow_parser_removal(&mut self,change:&NativeChildListChange,host:&mut dyn Host)->Result<(),Fault>{
+  if !self.node_iterators.has_states(){return Ok(());}
+  for &gone in &change.removed{
+   let states:Vec<_>=self.node_iterators.states.iter().map(|(&id,state)|(id,state.root,state.reference,state.candidate)).collect();
+   for (id,root,reference,candidate) in states{
+    if self.iterator_ancestor(gone,root,&[],host)?{continue;}
+    let mut adjusted=[Some(reference),candidate];
+    for pointer in adjusted.iter_mut().flatten(){
+     if !self.iterator_ancestor(gone,pointer.node,&[],host)?{continue;}
+     let next=match change.next{Some(next)=>Some(next),None=>self.iterator_following(root,change.target,false,&[gone],host)?};
+     *pointer=match (pointer.before,next){
+      (true,Some(node))=>Pointer{node,before:true},
+      _=>{
+       let mut node=change.previous.unwrap_or(change.target);
+       if change.previous.is_some(){while let Some(child)=self.iterator_virtual_link(node,"lastChild",&[gone],host)?{node=child;}}
+       Pointer{node,before:false}
+      }
+     };
+    }
+    let state=self.node_iterators.states.get_mut(&id).expect("known iterator");
+    if let Some(reference)=adjusted[0]{state.reference=reference;}
+    state.candidate=adjusted[1];
+   }
+  }
+  Ok(())
+ }
  pub(in crate::javascript) fn prepare_iterator_removals<'a,I>(&mut self,changes:I,host:&mut dyn Host)->Result<Option<RemovalPlan>,Fault>
  where I:Iterator<Item=&'a NativeChildListChange>+Clone{
   if !self.node_iterators.has_states(){return Ok(None);}

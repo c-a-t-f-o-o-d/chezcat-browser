@@ -1128,6 +1128,14 @@ pub struct NativeChildListChange {
     pub next: Option<u32>,
 }
 
+/// A change of the parser that observers can hear of.
+pub enum NativeParserChange {
+    Children(NativeChildListChange),
+    /// A Text node had this data before.
+    Text(u32, Value),
+    Attribute(u32, NativeAttributeChange),
+}
+
 pub struct NativeInsertionAttribute {
     pub target: u32,
     pub root: u32,
@@ -1181,7 +1189,7 @@ pub struct PreparedInlineClassic {
 
 /// What the parser did with a part of written markup.
 pub struct WrittenMarkup {
-    pub(crate) records: Vec<NativeChildListChange>,
+    pub(crate) records: Vec<NativeParserChange>,
     /// The parser stopped at the end tag of this script.
     pub(crate) script: Option<usize>,
 }
@@ -1191,7 +1199,7 @@ pub trait Host {
     fn parse_written_markup(&mut self, _observed: bool) -> Option<WrittenMarkup> { None }
     /// Finish what opening, writing or closing a document has left to do.
     /// Returns the changes that observers have to hear of.
-    fn settle_document(&mut self, _observed: bool) -> Vec<NativeChildListChange> { Vec::new() }
+    fn settle_document(&mut self, _observed: bool) -> Vec<NativeParserChange> { Vec::new() }
     /// The event of a document that a script has closed.
     fn begin_readiness_event(&mut self) -> Result<Option<usize>, String> { Ok(None) }
     /// The answers that arrive for requests which window.stop() has cancelled.
@@ -6497,7 +6505,7 @@ impl Runtime {
     /// Parse what document.write was given. Each script in it runs, and can
     /// write itself, before the text after it is parsed.
     fn run_written_markup(&mut self, host: &mut dyn Host) -> Result<(), Fault> {
-        while let Some(part) = host.parse_written_markup(self.observes_children()) {
+        while let Some(part) = host.parse_written_markup(self.observes_parser()) {
             if !part.records.is_empty() { self.queue_parser_changes(part.records.into_iter(), host).map_err(Fault::new)?; }
             let Some(node) = part.script else { break };
             self.run_dynamic_script_candidates(DynamicScriptCandidates { first: Some(node), ..DynamicScriptCandidates::default() }, host)?;
@@ -6506,7 +6514,7 @@ impl Runtime {
     }
 
     fn settle_document(&mut self, host: &mut dyn Host) -> Result<(), Fault> {
-        let records = host.settle_document(self.observes_children());
+        let records = host.settle_document(self.observes_parser());
         if !records.is_empty() { self.queue_parser_changes(records.into_iter(), host).map_err(Fault::new)?; }
         for download in host.take_stopped_downloads() { self.discard_live_download(&download); }
         while let Some(token) = host.begin_readiness_event().map_err(Fault::new)? { self.dispatch_native_event(token, host)?; }

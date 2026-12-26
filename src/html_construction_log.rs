@@ -47,6 +47,9 @@ pub(crate) enum Played {
     Move(Moved),
     /// An element got this attribute from a repeated tag.
     Attribute(usize, String),
+    /// A Text node got more characters. Its data had this length before, in
+    /// bytes, or in units if it has a lone surrogate.
+    Text(usize, usize),
 }
 
 fn small(node: usize) -> Result<u32, String> { u32::try_from(node).map_err(|_| "HTML node number overflow.".into()) }
@@ -173,8 +176,10 @@ impl NodeStore {
                     }
                 }
                 Change::Text { node, text, .. } => {
-                    let text = std::mem::take(text);
-                    self.join_text(*node as usize, &text);
+                    let (node, text) = (*node as usize, std::mem::take(text));
+                    let length = match &self[node].kind { NodeKind::Text(known) => known.raw_units().map_or(known.as_str().len(), <[u16]>::len), _ => 0 };
+                    self.join_text(node, &text);
+                    played(self, Played::Text(node, length));
                 }
                 Change::Attributes { node, taken, .. } => {
                     let node = *node as usize;

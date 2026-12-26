@@ -528,12 +528,35 @@ impl Runtime {
         Ok(())
     }
 
-    pub(crate) fn observes_children(&self) -> bool { self.mutations.observes_tree_mutations() }
+    /// Whether anything in the page follows the changes of the parser.
+    pub(crate) fn observes_parser(&self) -> bool { !self.mutations.targets.is_empty() || self.node_iterators.has_states() }
+
+    fn push_parser_records(&mut self, entries: &mut Vec<(usize, Record)>, change: NativeParserChange, host: &mut dyn Host) -> Result<(), Fault> {
+        match change {
+            NativeParserChange::Children(change) => {
+                self.follow_parser_removal(&change, host)?;
+                self.push_child_records(entries, change, host)
+            }
+            NativeParserChange::Text(target, old) => {
+                let observers = self.matching_observers(target, false, None, host)?;
+                entries.try_reserve(observers.len()).map_err(|_| Fault::new("Cannot reserve character-data records."))?;
+                for (observer, old_value) in observers {
+                    let old_value = if old_value { self.copy_value(&old)? } else { Value::Null };
+                    entries.push((observer, Record { target, old_value, child_list: None, attribute: None, added_nodes: None, removed_nodes: None }));
+                }
+                Ok(())
+            }
+            NativeParserChange::Attribute(target, change) => {
+                let observers = self.matching_observers(target, false, Some(&change), host)?;
+                self.push_attribute_records(entries, target, change, observers)
+            }
+        }
+    }
 
     /// Queue records of changes that the parser has already made.
-    pub(crate) fn queue_parser_changes(&mut self, changes: impl Iterator<Item = NativeChildListChange>, host: &dyn Host) -> Result<(), String> {
+    pub(crate) fn queue_parser_changes(&mut self, changes: impl Iterator<Item = NativeParserChange>, host: &mut dyn Host) -> Result<(), String> {
         let mut entries = Vec::new();
-        for change in changes { self.push_child_records(&mut entries, change, host).map_err(Fault::display)?; }
+        for change in changes { self.push_parser_records(&mut entries, change, host).map_err(Fault::display)?; }
         match self.prepare_mutation_records(0, 0, entries).map_err(Fault::display)? {
             Some(pending) => self.finish_mutation_records(pending, true).map_err(Fault::display),
             None => Ok(()),

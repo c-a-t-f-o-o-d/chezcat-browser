@@ -159,6 +159,10 @@ impl Tree {
         if known.raw_units().is_some() { return Ok(false); }
         let length = known.as_str().len();
         nodes.append_text(previous, text)?;
+        if let Some(events) = &self.events {
+            if !matches!(events.last(), Some(Played::Text(last, _)) if *last == previous) { self.event(Played::Text(previous, length))?; }
+            return Ok(true);
+        }
         self.log(|log| log.text(previous, length))?;
         Ok(true)
     }
