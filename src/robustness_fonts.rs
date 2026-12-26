@@ -6,8 +6,9 @@ use crate::font::Font;
 use std::sync::OnceLock;
 
 /// The project's own test face as a plain file and in its packed container,
-/// the same face with further characters mapped, and one with weights, a
-/// picture, and contours that begin and end with control points.
+/// the same face with further characters mapped, one with weights, a picture,
+/// and contours that begin and end with control points, and one with CFF
+/// outlines and hints.
 fn seeds() -> &'static [&'static [u8]] {
     static SEEDS: OnceLock<Vec<&'static [u8]>> = OnceLock::new();
     SEEDS.get_or_init(|| {
@@ -18,6 +19,7 @@ fn seeds() -> &'static [&'static [u8]] {
             // The driver keeps its seeds for the whole run.
             Box::leak(mapped.into_boxed_slice()),
             Box::leak(crate::font::curved_fixture().into_boxed_slice()),
+            Box::leak(crate::font::hinted_fixture().into_boxed_slice()),
         ]
     })
 }
@@ -149,7 +151,7 @@ fn read_and_refuse_new_faces(input: &[u8]) {
 
 #[test]
 fn every_font_seed_is_well_formed() {
-    assert_eq!(seed_faces().len(), 4);
+    assert_eq!(seed_faces().len(), 5);
     for seed in seeds() {
         let font = Font::parse(seed).unwrap();
         // The seeds have outlines to change: a glyph of the face draws something.

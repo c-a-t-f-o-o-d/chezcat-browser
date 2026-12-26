@@ -3,13 +3,19 @@
 //! #5177, The Type 2 Charstring Format, and
 //! https://learn.microsoft.com/en-us/typography/opentype/spec/cff2
 //!
-//! Hints are read over, because outlines are drawn without grid fitting.
+//! Hints count only for the pixels of a size, in `fitted`.
 use super::{bytes, u16_at, u32_at, variations, Outline, Point, Result, MAX_CONTOURS, MAX_POINTS};
+
+#[path = "font_cff_hints.rs"]
+mod hints;
+use hints::{Hints, Values};
 
 /// Numbers and operators that one glyph may take. Subroutines can call each
 /// other, so that the size of the table is no bound.
 const MAX_STEPS: usize = 1 << 20;
 const MAX_CALLS: usize = 10;
+/// Bytes of a dictionary that is read for each fitted glyph.
+const MAX_VALUES: usize = 4096;
 const MAX_STACK: usize = 513;
 const MAX_COORDINATE: f64 = 1_048_576.0;
 
@@ -19,6 +25,7 @@ const CHAR_STRINGS: u16 = 17;
 const PRIVATE: u16 = 18;
 const SUBROUTINES: u16 = 19;
 const VARIATION: u16 = 22;
+const BLEND: u16 = 23;
 const VARIATIONS: u16 = 24;
 const CHAR_STRING_TYPE: u16 = 12 << 8 | 6;
 const FONT_MATRIX: u16 = 12 << 8 | 7;
@@ -80,7 +87,12 @@ fn integer(first: u8, rest: &[u8]) -> Result<Option<(f64, usize)>> {
 struct Dict(Vec<(u16, Vec<f64>)>);
 
 impl Dict {
-    fn parse(data: &[u8]) -> Result<Self> {
+    fn parse(data: &[u8]) -> Result<Self> { Self::varied(data, None) }
+
+    /// The entries in an instance, with the weights of the regions of a part of
+    /// the variation store.
+    fn varied(data: &[u8], weights: Option<&dyn Fn(usize) -> Result<Vec<f64>>>) -> Result<Self> {
+        let (mut part, mut regions) = (0, None);
         let (mut out, mut operands, mut at) = (Vec::new(), Vec::new(), 0);
         while let Some(&first) = data.get(at) {
             at += 1;
@@ -114,6 +126,12 @@ impl Dict {
                     operator = 12 << 8 | u16::from(bytes(data, at, 1)?[0]);
                     at += 1;
                 }
+                if let (Some(weights), BLEND) = (weights, operator) {
+                    if regions.is_none() { regions = Some(weights(part)?); }
+                    blend(&mut operands, regions.as_deref().unwrap_or_default())?;
+                    continue;
+                }
+                if operator == VARIATION { part = operands.last().map_or(0, |part| *part as usize); }
                 out.push((operator, std::mem::take(&mut operands)));
             } else {
                 return Err("Invalid CFF dictionary.".into());
@@ -144,6 +162,8 @@ struct Part {
     variation: usize,
     /// To units of the font, unless these are the same.
     matrix: Option<[f64; 6]>,
+    /// The dictionary with the values for hints.
+    private: std::ops::Range<usize>,
 }
 
 #[derive(Debug)]
@@ -189,9 +209,10 @@ impl Face {
         let list = Index::parse(table, top.place(CHAR_STRINGS, 0)?.ok_or("Missing CFF charstrings.")?, two)?.0;
         if list.count != glyphs { return Err("CFF glyph count does not match the font.".into()); }
         let part = |dict: &Dict, outer: Option<[f64; 6]>| -> Result<Part> {
-            let (mut subroutines, mut variation) = (Index::default(), 0);
+            let (mut subroutines, mut variation, mut values) = (Index::default(), 0, 0..0);
             if let (Some(size), Some(at)) = (dict.place(PRIVATE, 1)?, dict.place(PRIVATE, 0)?) {
                 let private = Dict::parse(bytes(table, at, size)?)?;
+                values = at..at + size;
                 if two { variation = private.place(VARIATION, 0)?.unwrap_or(0); }
                 if let Some(offset) = private.place(SUBROUTINES, 0)? {
                     subroutines = Index::parse(table, at.checked_add(offset).ok_or("Font offset overflow.")?, two)?.0;
@@ -199,7 +220,7 @@ impl Face {
             }
             let own = if two { None } else { dict.matrix()? };
             let matrix = match (own, outer) { (Some(own), Some(outer)) => Some(product(own, outer)), (own, outer) => own.or(outer) };
-            Ok(Part { subroutines, variation, matrix: matrix.map(|matrix| matrix.map(|value| value * f64::from(units))).filter(|matrix| !is_identity(matrix)) })
+            Ok(Part { subroutines, variation, private: values, matrix: matrix.map(|matrix| matrix.map(|value| value * f64::from(units))).filter(|matrix| !is_identity(matrix)) })
         };
         let (parts, select) = if two || top.get(COLLECTION).is_some() {
             let list = Index::parse(table, top.place(PARTS, 0)?.ok_or("Missing CFF font dictionaries.")?, two)?.0;
@@ -227,14 +248,29 @@ impl Face {
     pub(super) fn outline(&self, table: &[u8], glyph: u16, weights: &[f64]) -> Result<Outline> {
         let mut out = Outline::default();
         let mut steps = MAX_STEPS;
-        self.draw(table, usize::from(glyph), [0.0; 2], &mut out, &mut steps, false, weights)?;
+        self.draw(table, usize::from(glyph), [0.0; 2], &mut out, &mut steps, None, weights, false)?;
         Ok(out)
     }
 
-    fn draw(&self, table: &[u8], glyph: usize, from: [f64; 2], out: &mut Outline, steps: &mut usize, inside: bool, weights: &[f64]) -> Result<()> {
+    /// The outline with its hints for this many pixels for each unit.
+    pub(super) fn fitted(&self, table: &[u8], glyph: u16, weights: &[f64], scale: f64) -> Result<Outline> {
+        let part = &self.parts[self.select.part(table, glyph.into())?];
+        // Turned or slanted glyphs have no horizontal stems.
+        let [_, turn, _, height, _, up] = part.matrix.unwrap_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+        if turn != 0.0 || height <= 0.0 || up != 0.0 || part.private.len() > MAX_VALUES { return self.outline(table, glyph, weights); }
+        let regions = |part: usize| variations::part_weights(self.store(table).ok_or("Missing CFF variation store.")?, weights, part);
+        let values = Values::read(&Dict::varied(&table[part.private.clone()], self.two.then_some(&regions))?);
+        let mut out = Outline::default();
+        self.draw(table, usize::from(glyph), [0.0; 2], &mut out, &mut { MAX_STEPS }, Some((&values, scale * height)), weights, false)?;
+        Ok(out)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw(&self, table: &[u8], glyph: usize, from: [f64; 2], out: &mut Outline, steps: &mut usize, fit: Option<(&Values, f64)>, weights: &[f64], inside: bool) -> Result<()> {
         let part = &self.parts[self.select.part(table, glyph)?];
         let first = out.points.len();
-        let mut pen = Pen { face: self, table, local: part.subroutines, stack: Vec::new(), stems: 0, at: from, open: false, store: [0.0; 32], out, steps, inside, weights, variation: part.variation, blend: None };
+        let mut pen = Pen { face: self, table, local: part.subroutines, stack: Vec::new(), stems: 0, at: from, open: false, store: [0.0; 32], out, steps, inside, weights, variation: part.variation, blend: None, fit,
+            hints: fit.map(|(values, scale)| Hints::new(values.clone(), scale, from[1])), last: from };
         pen.run(self.glyphs.get(table, glyph)?, 0)?;
         pen.close();
         if let Some([a, b, c, d, e, f]) = part.matrix.filter(|_| !inside) {
@@ -360,6 +396,24 @@ struct Pen<'a> {
     variation: usize,
     /// The weights of the regions that this glyph uses, once they are needed.
     blend: Option<Vec<f64>>,
+    fit: Option<(&'a Values, f64)>,
+    hints: Option<Hints>,
+    /// The last point of the contour, where the hints of its time have put it.
+    last: [f64; 2],
+}
+
+/// Some values, and then for each of them a delta for every region, with their
+/// number at the end. Returns how many deltas there were.
+fn blend(stack: &mut Vec<f64>, weights: &[f64]) -> Result<usize> {
+    let count = stack.pop().filter(|count| *count >= 0.0 && count.fract() == 0.0 && *count <= MAX_STACK as f64).ok_or(ARGUMENTS)? as usize;
+    let first = stack.len().checked_sub(count * (weights.len() + 1)).ok_or(ARGUMENTS)?;
+    for at in 0..count {
+        let deltas = &stack[first + count + at * weights.len()..][..weights.len()];
+        let change: f64 = deltas.iter().zip(weights).map(|(delta, weight)| delta * weight).sum();
+        stack[first + at] += change;
+    }
+    stack.truncate(first + count);
+    Ok(count * weights.len())
 }
 
 const ARGUMENTS: &str = "Wrong number of arguments in a CFF charstring.";
@@ -389,12 +443,20 @@ impl Pen<'_> {
                     if number < 0.0 || number.fract() != 0.0 { return Err("Invalid CFF subroutine number.".into()); }
                     if self.run(list.get(self.table, number as usize)?, depth + 1)? { return Ok(true); }
                 }
-                1 | 3 | 18 | 23 => self.stems(),
+                1 | 18 => {
+                    if let Some(hints) = &mut self.hints { hints.stems(&self.stack[self.stack.len() % 2..]); }
+                    self.stems();
+                }
+                3 | 23 => self.stems(),
                 19 | 20 => {
                     // Numbers before a mask are vertical stems.
                     self.stems();
-                    at += self.stems.div_ceil(8);
-                    if at > code.len() { return Err("Truncated CFF charstring.".into()); }
+                    let mask = code.get(at..at + self.stems.div_ceil(8)).ok_or("Truncated CFF charstring.")?;
+                    at += mask.len();
+                    if let Some(hints) = &mut self.hints {
+                        *self.steps = self.steps.checked_sub(self.stems).ok_or("A CFF charstring exceeds its limit.")?;
+                        hints.mask(mask, first == 20);
+                    }
                 }
                 12 => {
                     let second = bytes(code, at, 1)?[0];
@@ -419,24 +481,13 @@ impl Pen<'_> {
         Ok(false)
     }
 
-    /// Some values, and then for each of them a delta for every region.
     fn blend(&mut self) -> Result<()> {
-        let count = self.pop()?;
         if self.blend.is_none() {
             let store = self.face.store(self.table).ok_or("Missing CFF variation store.")?;
             self.blend = Some(variations::part_weights(store, self.weights, self.variation)?);
         }
-        let weights = self.blend.as_deref().unwrap_or_default();
-        let first = Some(count).filter(|count| *count >= 0.0 && count.fract() == 0.0 && *count <= MAX_STACK as f64)
-            .and_then(|count| self.stack.len().checked_sub(count as usize * (weights.len() + 1))).ok_or(ARGUMENTS)?;
-        let count = count as usize;
-        for at in 0..count {
-            let deltas = &self.stack[first + count + at * weights.len()..][..weights.len()];
-            let change: f64 = deltas.iter().zip(weights).map(|(delta, weight)| delta * weight).sum();
-            self.stack[first + at] += change;
-        }
-        *self.steps = self.steps.checked_sub(count * weights.len()).ok_or("A CFF charstring exceeds its limit.")?;
-        self.stack.truncate(first + count);
+        let used = blend(&mut self.stack, self.blend.as_deref().unwrap_or_default())?;
+        *self.steps = self.steps.checked_sub(used).ok_or("A CFF charstring exceeds its limit.")?;
         Ok(())
     }
 
@@ -592,9 +643,10 @@ impl Pen<'_> {
     /// Two glyphs of the standard encoding, the second one moved.
     fn accent(&mut self, by: [f64; 2], base: f64, accent: f64) -> Result<()> {
         if self.inside { return Err("CFF accents are nested.".into()); }
+        let fit = self.fit;
         for (code, from) in [(base, [0.0; 2]), (accent, by)] {
             let glyph = self.face.standard(self.table, code)?;
-            self.face.draw(self.table, glyph, from, self.out, self.steps, true, self.weights)?;
+            self.face.draw(self.table, glyph, from, self.out, self.steps, fit, self.weights, true)?;
         }
         Ok(())
     }
@@ -607,9 +659,16 @@ impl Pen<'_> {
         if self.at.iter().any(|value| value.abs() > MAX_COORDINATE) { return Err("Glyph coordinate exceeds its limit.".into()); }
         Ok(())
     }
+    /// Where the hints move a point.
+    fn placed(&mut self, [x, y]: [f64; 2]) -> Result<[f64; 2]> {
+        let Some(hints) = &mut self.hints else { return Ok([x, y]) };
+        *self.steps = self.steps.checked_sub(hints.cost()).ok_or("A CFF charstring exceeds its limit.")?;
+        Ok([x, hints.height(y)])
+    }
     fn point(&mut self, [x, y]: [f64; 2], on: bool) -> Result<()> {
         if self.out.points.len() >= MAX_POINTS { return Err("Glyph points exceed their limit.".into()); }
         self.out.points.push(Point { x: x as f32, y: y as f32, on });
+        self.last = [x, y];
         Ok(())
     }
     fn go(&mut self, by: [f64; 2]) -> Result<()> {
@@ -621,12 +680,14 @@ impl Pen<'_> {
         if self.open { return Ok(()); }
         if self.out.ends.len() >= MAX_CONTOURS { return Err("Glyph contours exceed their limit.".into()); }
         self.open = true;
-        self.point(self.at, true)
+        let at = self.placed(self.at)?;
+        self.point(at, true)
     }
     fn line(&mut self, by: [f64; 2]) -> Result<()> {
         self.start()?;
         self.step(by)?;
-        self.point(self.at, true)
+        let at = self.placed(self.at)?;
+        self.point(at, true)
     }
     fn lines(&mut self, steps: &[f64]) -> Result<()> { steps.as_chunks::<2>().0.iter().try_for_each(|step| self.line(*step)) }
     fn curves(&mut self, steps: &[f64]) -> Result<()> { steps.as_chunks::<6>().0.iter().try_for_each(|step| self.curve(*step)) }
@@ -641,6 +702,9 @@ impl Pen<'_> {
             self.step(by)?;
             corners[corner + 1] = self.at;
         }
+        // Other hints can have come since the last point, which stays.
+        corners[0] = self.last;
+        for corner in &mut corners[1..] { *corner = self.placed(*corner)?; }
         // The curve is ((s t + r) t + q) t + p.
         let part = |axis: usize| {
             let [p, one, two, end] = corners.map(|corner| corner[axis]);
@@ -660,7 +724,7 @@ impl Pen<'_> {
                 (value(start) + value(end)) / 2.0 + (slope(start) - slope(end)) * step / 4.0
             });
             self.point(control, false)?;
-            let end = if index == parts as usize { self.at } else { axes.map(|[p, q, r, s]| { let t = index as f64 * step; ((s * t + r) * t + q) * t + p }) };
+            let end = if index == parts as usize { corners[3] } else { axes.map(|[p, q, r, s]| { let t = index as f64 * step; ((s * t + r) * t + q) * t + p }) };
             self.point(end, true)?;
         }
         Ok(())
