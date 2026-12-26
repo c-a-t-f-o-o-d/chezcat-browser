@@ -729,6 +729,14 @@ impl Font {
         self.outline_bounds(glyph).or_else(|| self.picture_bounds(glyph))
     }
 
+    /// This font with outlines only, if it has colors and an outline for the
+    /// character.
+    pub(crate) fn uncolored(&self, character: char) -> Option<Self> {
+        if !self.has_colors() { return None; }
+        self.outline_bounds(self.glyph_index(character))?;
+        Some(Self { colors: None, pictures: None, documents: None, edges: Default::default(), ..self.clone() })
+    }
+
     fn outline_bounds(&self, glyph: u16) -> Option<[f64; 4]> {
         // The file has the edges of default TrueType outlines.
         if self.instance.is_some() || matches!(*self.outlines, Outlines::Cff(..)) {

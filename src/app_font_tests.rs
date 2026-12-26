@@ -165,3 +165,24 @@ fn text_from_right_to_left_is_selected_where_it_is_painted() {
     // The first letter stands on the right side.
     assert_eq!(marked, (edges[1]..edges[0]).collect::<Vec<_>>());
 }
+
+/// Characters that no other font has come from the emoji font in every kind of
+/// text of a page.
+#[cfg(windows)]
+#[test]
+fn pages_and_controls_show_emoji() {
+    let colors = |markup: &str| {
+        let mut app = App::new();
+        app.base_fonts = crate::fonts::Book::system();
+        app.fonts = app.base_fonts.clone();
+        app.document = html::parse(&format!("<!DOCTYPE html><style>body{{margin:10px;font:24px Arial;color:#000}}</style><body>{markup}"));
+        app.forms = Forms::new(&app.document);
+        app.reflow();
+        let canvas = app.draw();
+        let low = app.content_top() as usize;
+        canvas.pixels.chunks(canvas.width).skip(low).take(120).flatten().filter(|&&pixel| (pixel >> 16 & 255).abs_diff(pixel & 255) > 90).count()
+    };
+    for markup in ["<p>ab \u{1f680} cd", "<input value='\u{1f680}'>", "<button>\u{1f680}</button>", "<textarea>\u{1f680}</textarea>", "<svg width=80 height=60><text x=5 y=40>\u{1f680}</text></svg>"] {
+        assert!(colors(markup) > colors(&markup.replace('\u{1f680}', "x")) + 40, "{markup}");
+    }
+}

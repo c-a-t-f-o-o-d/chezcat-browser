@@ -379,7 +379,7 @@ impl FontSpec {
             let first = self.face(shown[at]).map(|face| self.writing(face, own, &shown[at..end]));
             let all = first.clone().filter(has).or_else(|| if cluster.len() < 2 { self.divided(shown[at]) } else { self.drawing(&cluster) });
             let end = if all.is_some() { end } else { at + 1 };
-            let face = all.or(first);
+            let face = all.or(first).map(|face| face.before(shown[at], shown.get(at + 1).copied()));
             match runs.last_mut() {
                 Some(run) if same(&run.face, &face) && together(run.script, own).is_some() => {
                     run.end = end;
@@ -460,6 +460,7 @@ impl FontSpec {
         pen.word.clear();
         if unseen(character) {
             if let Some((face, glyph)) = &mut pen.previous {
+                *face = face.before(pen.previous_character, Some(character));
                 if let Some(variant) = face.font.variant(pen.previous_character, character) {
                     let width = |glyph| face.font.advance(glyph, self.size).clamp(0.0, 8192.0);
                     pen.x = (pen.x + width(variant) - width(*glyph)).clamp(pen.previous_x, 1_000_000.0);
@@ -665,6 +666,7 @@ impl FontSpec {
             // has a place for the caret.
             if let Some(last) = previous.map(|at| &mut shape.glyphs[at]).filter(|last| last.first + 1 == shape.units.len()) {
                 let base = self.shown(last.character);
+                last.face = last.face.as_ref().map(|face| face.before(base, Some(character)));
                 if let Some((face, variant)) = last.face.as_ref().and_then(|face| Some((face, face.font.variant(base, character)?))) {
                     let advance = face.font.advance(variant, self.size).clamp(0.0, 8192.0);
                     last.id = variant;
