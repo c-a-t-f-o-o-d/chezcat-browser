@@ -3,7 +3,7 @@
 use super::{App, Canvas, Focus, View};
 use crate::image::Bitmap;
 use crate::media::{self, Clock};
-use crate::media_tasks::{self, Shared as MediaTasks, Scope as MediaScope, Task as MediaTask};
+use crate::media_tasks::{Film, Tasks as MediaTasks, Scope as MediaScope, Task as MediaTask};
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool,Ordering};
@@ -15,7 +15,7 @@ mod page_owner;
 pub(crate) use page_owner::{PageMediaCommand, PageMediaResult, NativeMedia, run_page_media};
 
 pub(super) struct Embedded {
-    retired:Arc<AtomicBool>,
+    film:Film,
     node:usize,raw:String,source:String,plan:Option<Arc<crate::embedded_video::Plan>>,network:u8,
     error:Option<String>,aborted:bool,tasks:MediaTasks,last_update:Duration,
     script_play_intent:Option<Instant>,
@@ -433,17 +433,15 @@ mod tests {
     include!("app_interframe_av_tests.rs");
 }
 impl Embedded {
-    fn task_scope(&self) -> MediaScope { MediaScope {node:self.node,retired:self.retired.clone()} }
+    fn task_scope(&self) -> MediaScope { MediaScope {node:self.node,film:self.film.clone()} }
     fn fail_tasks(&mut self, problem:String) {
         // App captures owned Promise outcomes before erasing this source FIFO.
         self.plan=None;self.network=3;self.aborted=true;self.script_play_intent=None;self.error=Some(problem);
     }
     fn enqueue_events(&mut self, events:impl IntoIterator<Item=&'static str>) -> bool {
         let scope=self.task_scope();
-        let result=self.tasks.lock().map_err(|_|"Media task queue is unavailable.".to_owned()).and_then(|mut tasks| {
-            for event in events {tasks.enqueue(scope.clone(),None,Some(MediaTask::Single(event)))?;}
-            Ok(())
-        });
+        let result=events.into_iter().try_for_each(|event|
+            self.tasks.enqueue(scope.clone(),None,Some(MediaTask::Single(event))).map(|_|()));
         if let Err(problem)=result {self.fail_tasks(problem);false}else{true}
     }
 }
@@ -488,8 +486,7 @@ impl Player {
     fn queue_dom_event(&mut self,event:&'static str){
         let Some((tasks,scope))=&self.task_binding else {return;};
         // Commit at the actual native event time. No separate Player event lane.
-        let result=tasks.lock().map_err(|_|"Media task queue is unavailable.".to_owned())
-            .and_then(|mut tasks|tasks.enqueue(scope.clone(),None,Some(MediaTask::Single(event))).map(|_|()));
+        let result=tasks.enqueue(scope.clone(),None,Some(MediaTask::Single(event)));
         if let Err(problem)=result {self.fail_task_queue(problem);}
     }
     fn publish_initial_data(&mut self) {
@@ -836,7 +833,7 @@ impl App {
         self.media_worker
             .as_ref()
             .unwrap()
-            .submit_for_source(player.clip.clone(), player.generation, index,self.embedded_video.as_ref().filter(|_|player.embedded).map(|v|v.retired.clone()));
+            .submit_for_source(player.clip.clone(), player.generation, index,self.embedded_video.as_ref().filter(|_|player.embedded).map(|v|v.film.flag()));
     }
     pub(super) fn poll_media(&mut self) -> bool {
         let paused = self.apply_media_pause();
@@ -1109,8 +1106,8 @@ impl App {
         if self.embedded_video_retired() || !self.media_surface_visible() { return None; }
         Some(EmbeddedBar { node: player.node, state: self.media_control_state()?, font: self.ui_font_spec(2) })
     }
-    pub(super) fn embedded_retirement_signal(&self) -> Option<Arc<AtomicBool>> {
-        self.embedded_video.as_ref().map(|binding| binding.retired.clone())
+    pub(super) fn embedded_film(&self) -> Option<Film> {
+        self.embedded_video.as_ref().map(|binding| binding.film.clone())
     }
     fn media_control_state(&self) -> Option<ControlState> {
         if self.synchronized_media() {

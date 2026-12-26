@@ -3,11 +3,12 @@
 use super::*;
 use crate::app::page_document::PageDocument;
 use crate::app::page_worker::{Command, PageKey, Ticket};
-use crate::embedded_video::{Completion as Decoded, Plan, Selection, Snapshot, VideoElement};
-use crate::media_tasks::Shared;
+use crate::embedded_video::{Completion as Decoded, Selection, Snapshot, VideoElement};
+use crate::media_tasks::{Film, Tasks};
 
 pub(crate) struct PageMediaCommand {
-    decoded: Option<(Arc<Plan>, bool)>,
+    /// The film that has loaded, its element, and whether it can play.
+    decoded: Option<(Film, usize, bool)>,
     snapshot: Option<Snapshot>,
     ready: bool,
     native_pause: bool,
@@ -16,10 +17,11 @@ pub(crate) struct PageMediaCommand {
 }
 
 pub(crate) struct PageMediaResult {
-    decoded: Option<(Arc<Plan>, bool, Option<f64>)>,
-    source: Option<Arc<AtomicBool>>,
+    /// Whether the element still wants the film, and where it starts.
+    decoded: Option<(Film, bool, Option<f64>)>,
+    source: Option<Film>,
     selection: Option<(Selection, Result<VideoElement,String>)>,
-    tasks: Option<Shared>,
+    tasks: Option<Tasks>,
     pending_plays: usize,
     fault: Option<String>,
 }
@@ -40,19 +42,19 @@ pub(crate) fn run_page_media(doc: &mut PageDocument, command: PageMediaCommand) 
         source: command
             .snapshot
             .as_ref()
-            .map(|snapshot| snapshot.retired.clone()),
+            .map(|snapshot| snapshot.film.clone()),
         selection: None,
         tasks: None,
         pending_plays: 0,
         fault: None,
     };
-    if let Some((plan, has_metadata)) = command.decoded {
-        let eligible = !plan.retired.load(Ordering::Acquire)
-            && doc.scripting.as_ref().and_then(|page| page.player_node()).or_else(|| crate::embedded_video::authored_node(&doc.document)) == Some(plan.node);
+    if let Some((film, node, has_metadata)) = command.decoded {
+        let eligible = !film.retired()
+            && doc.scripting.as_ref().and_then(|page| page.player_node()).or_else(|| crate::embedded_video::authored_node(&doc.document)) == Some(node);
         let start = if eligible && has_metadata {
-            doc.scripting.as_mut().and_then(|page| page.take_media_default_start(&plan.retired))
+            doc.scripting.as_mut().and_then(|page| page.take_media_default_start(&film))
         } else { None };
-        result.decoded = Some((plan, eligible, start));
+        result.decoded = Some((film, eligible, start));
     }
     let Some(page) = doc.scripting.as_mut() else {
         return result;
@@ -62,9 +64,9 @@ pub(crate) fn run_page_media(doc: &mut PageDocument, command: PageMediaCommand) 
     }
     if let Some(snapshot) = command
         .snapshot
-        .filter(|s| !s.retired.load(Ordering::Acquire))
+        .filter(|s| !s.film.retired())
     {
-        let scope = snapshot.retired.clone();
+        let scope = snapshot.film.clone();
         let queue = snapshot.tasks.clone();
         let node = snapshot.node;
         page.set_embedded_video(Some(snapshot));
@@ -76,28 +78,21 @@ pub(crate) fn run_page_media(doc: &mut PageDocument, command: PageMediaCommand) 
         }
         if let Err(problem) = page.pause_player_outside(&mut doc.document, &mut doc.forms) { result.fault = Some(problem); }
         for _ in 0..command.notifications {
-            if scope.load(Ordering::Acquire) || result.fault.is_some() {
+            if scope.retired() || result.fault.is_some() {
                 break;
             }
-            let next = match queue.lock() {
-                Ok(mut fifo) => fifo.take_task(),
-                Err(_) => {
-                    result.fault = Some("Media task queue is unavailable.".into());
-                    break;
-                }
-            };
-            let Some((_, source, task)) = next else {
+            let Some((_, source, task)) = queue.take_task() else {
                 break;
             };
             if source.node != node
-                || !Arc::ptr_eq(&source.retired, &scope)
-                || source.retired.load(Ordering::Acquire)
+                || source.film != scope
+                || source.film.retired()
             {
                 continue;
             }
             page.dispatch_media_task(&mut doc.document, &mut doc.forms, node, task);
         }
-        if command.ready && !scope.load(Ordering::Acquire) {
+        if command.ready && !scope.retired() {
             page.finish_loading(&mut doc.document, &mut doc.forms);
         }
     }
@@ -118,7 +113,8 @@ pub(crate) fn run_page_media(doc: &mut PageDocument, command: PageMediaCommand) 
 
 #[derive(Default)]
 pub(crate) struct NativeMedia {
-    decoded: Option<Decoded>,
+    /// A load that waits for the word of the page, with the film it was for.
+    decoded: Option<(Film, Decoded)>,
     page_key: Option<PageKey>,
     inflight: Option<Ticket>,
     observed: Option<Snapshot>,
@@ -128,7 +124,7 @@ pub(crate) struct NativeMedia {
 }
 
 fn changed(old: &Snapshot, new: &Snapshot) -> bool {
-    !Arc::ptr_eq(&old.retired, &new.retired)
+    old.film!=new.film
         || old.node != new.node
         || old.width != new.width
         || old.height != new.height
@@ -148,9 +144,9 @@ fn changed(old: &Snapshot, new: &Snapshot) -> bool {
 }
 
 impl App {
-    pub(super) fn check_native_media_completion(&mut self, decoded: Decoded) -> bool {
+    pub(super) fn check_native_media_completion(&mut self, film: Film, decoded: Decoded) -> bool {
         self.sync_worker_media_key();
-        self.native_page.media.decoded = Some(decoded);
+        self.native_page.media.decoded = Some((film, decoded));
         self.submit_worker_media();
         true
     }
@@ -205,8 +201,7 @@ impl App {
         }
         let notifications = snapshot
             .as_ref()
-            .and_then(|s| s.tasks.lock().ok().map(|queue| queue.count_tasks()))
-            .unwrap_or(0);
+            .map_or(0, |s| s.tasks.count_tasks());
         let physical = snapshot.as_ref().is_some_and(|new| {
             self.native_page
                 .media
@@ -226,9 +221,10 @@ impl App {
         let ready = self
             .embedded_video
             .as_ref()
-            .is_some_and(|s| s.plan.is_none() && !s.aborted && !s.retired.load(Ordering::Acquire));
+            .is_some_and(|s| s.plan.is_none() && !s.aborted && !s.film.retired());
         let command = PageMediaCommand {
-            decoded: self.native_page.media.decoded.as_ref().map(|decoded| (decoded.plan.clone(), decoded.result.is_ok())),
+            decoded: self.native_page.media.decoded.as_ref()
+                .map(|(film, decoded)| (film.clone(), decoded.plan.node, decoded.result.is_ok())),
             snapshot: snapshot.clone(),
             ready,
             native_pause: self.native_page.media.want_pause,
@@ -255,15 +251,14 @@ impl App {
         if let Some((selection, element)) = result.selection {
             self.apply_media_selection(selection, result.tasks, element);
         }
-        if let Some((plan, eligible, start)) = result.decoded {
-            if self.native_page.media.decoded.as_ref().is_some_and(|done| Arc::ptr_eq(&done.plan, &plan)) {
-                let done = self.native_page.media.decoded.take().unwrap();
+        if let Some((film, eligible, start)) = result.decoded {
+            if let Some((_, done)) = self.native_page.media.decoded.take_if(|(held, _)| *held == film) {
                 self.accept_checked_embedded_video(done, eligible, start);
             }
         }
         let same_source = match (&self.embedded_video, &result.source) {
             (Some(binding), Some(source)) => {
-                Arc::ptr_eq(&binding.retired, source) && !source.load(Ordering::Acquire)
+                binding.film == *source && !source.retired()
             }
             (None, None) => true,
             _ => false,
@@ -378,6 +373,34 @@ mod tests {
             wait(app, "back", &|app| shown(app, node) && app.native_page_frame().is_some_and(|frame| frame.title == "Back true 4"));
             assert!(app.media_control_rect().is_some());
             assert_eq!(app.native_page_frame().unwrap().script_errors, 0);
+        }).unwrap();
+    }
+
+    #[test]
+    fn a_load_of_an_earlier_source_ends_under_its_own_number() {
+        let mut session = Session::adopt(Box::new(App::new()), Limits::default()).map_err(|(_, error)| error).unwrap();
+        let window = session.window_ids().next().unwrap();
+        let tab = session.active(window).unwrap().unwrap();
+        session.with_tab(tab, |app| {
+            app.scripts_enabled = true;
+            app.resize(640, 800);
+            app.open(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tools/fixtures/authored-video.html"));
+            let deadline = Instant::now() + Duration::from_secs(20);
+            let wait = |app: &mut App, what: &str, ready: &dyn Fn(&App) -> bool| while !ready(app) {
+                assert!(Instant::now() < deadline, "{what}: {}", app.media_report());
+                if !app.poll_load() { std::thread::sleep(Duration::from_millis(1)); }
+            };
+            wait(app, "load", &|app| app.embedded_video.as_ref().is_some_and(|video| video.plan.is_some()));
+            let plan = app.embedded_video.as_ref().unwrap().plan.clone().unwrap();
+            wait(app, "video", &|app| app.media.is_some() && app.native_page.media.inflight.is_none());
+            // The load of the source before this one came late.
+            let earlier = Film::new();
+            app.native_page.media.decoded = Some((earlier.clone(), Decoded { plan, result: Err("late".into()) }));
+            app.submit_worker_media();
+            wait(app, "answer", &|app| app.native_page.media.decoded.is_none() && app.native_page.media.inflight.is_none());
+            let video = app.embedded_video.as_ref().unwrap();
+            assert!(video.film != earlier && !video.film.retired() && !video.aborted && video.error.is_none());
+            assert!(app.media.as_ref().unwrap().error.is_none());
         }).unwrap();
     }
 

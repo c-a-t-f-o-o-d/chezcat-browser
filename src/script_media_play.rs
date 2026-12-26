@@ -1,9 +1,8 @@
 //! One authored player's genuine pending play Promises and captured task lists.
 //! Runtime alone creates and settles tokens; this registry only preserves order.
 use crate::javascript::NativePromise;
-use crate::media_tasks::{Control, Scope, Shared, Task};
+use crate::media_tasks::{Control, Scope, Task, Tasks};
 use std::collections::VecDeque;
-use std::sync::{atomic::Ordering, Arc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Rejection { Abort, NotSupported }
@@ -53,10 +52,6 @@ pub(super) struct State {
     next: u64,
 }
 
-fn same_scope(left: &Scope, right: &Scope) -> bool {
-    left.node == right.node && Arc::ptr_eq(&left.retired, &right.retired)
-}
-
 impl State {
     /// Preflight storage before creating a native Promise or changing playback.
     /// The effects allocation covers every admitted token, wherever it resides,
@@ -76,7 +71,7 @@ impl State {
     pub(super) fn push_pending(
         &mut self, scope: Scope, token: NativePromise, limit: usize,
     ) -> Result<(), String> {
-        if scope.retired.load(Ordering::Relaxed) { return Err("Play source is retired.".into()); }
+        if scope.film.retired() { return Err("Play source is retired.".into()); }
         if !self.same_source(&scope) { return Err("Pending play Promises belong to another source.".into()); }
         self.reserve_pending(limit)?;
         if self.pending_scope.is_none() { self.pending_scope = Some(scope); }
@@ -99,11 +94,11 @@ impl State {
 
     /// Whether a new pending Promise may join this element-pending list.
     pub(super) fn same_source(&self, scope: &Scope) -> bool {
-        self.pending_scope.as_ref().map_or(true, |owner| same_scope(owner, scope))
+        self.pending_scope.as_ref().is_none_or(|owner| owner == scope)
     }
 
     pub(super) fn pending_for_source(&self, scope: &Scope) -> usize {
-        self.pending_scope.as_ref().filter(|owner| same_scope(owner, scope))
+        self.pending_scope.as_ref().filter(|owner| *owner == scope)
             .map_or(0, |_| self.pending.len())
     }
 
@@ -111,38 +106,37 @@ impl State {
     /// leaves all tokens pending; None means no task or control was enqueued.
     pub(super) fn capture_pending(
         &mut self, scope: &Scope, kind: BatchKind, control: Option<Control>,
-        tasks: &Shared, limit: usize,
+        tasks: &Tasks, limit: usize,
     ) -> Result<Option<u64>, String> {
         self.capture_pending_with_prefix(scope,kind,control,None,tasks,limit)
     }
 
     pub(super) fn capture_pending_with_prefix(
         &mut self,scope:&Scope,kind:BatchKind,control:Option<Control>,prefix:Option<Task>,
-        tasks:&Shared,limit:usize,
+        tasks:&Tasks,limit:usize,
     )->Result<Option<u64>,String> {
         if !self.same_source(scope) { return Err("Pending play Promises belong to another source.".into()); }
         if self.pending_for_source(scope) == 0 { return Ok(None); }
-        if scope.retired.load(Ordering::Relaxed) { return Err("Play source is retired.".into()); }
+        if scope.film.retired() { return Err("Play source is retired.".into()); }
         if self.batches.len() >= limit { return Err("Play Promise task allowance reached.".into()); }
         let id = self.next.checked_add(1).ok_or("Play Promise task identity exhausted.")?;
         self.batches.try_reserve(1).map_err(|_| "Could not retain the play Promise task.")?;
-        let mut queue = tasks.lock().map_err(|_| "Media task queue is unavailable.")?;
-        queue.set_limit(limit);
+        tasks.set_limit(limit);
         if let Some(prefix)=prefix {
-            queue.enqueue_many(scope.clone(),&[(control,Some(prefix)),(None,Some(kind.task(id,None)))])?;
-        } else {queue.enqueue(scope.clone(), control, Some(kind.task(id, control)))?;}
+            tasks.enqueue_many(scope.clone(),&[(control,Some(prefix)),(None,Some(kind.task(id,None)))])?;
+        } else {tasks.enqueue(scope.clone(), control, Some(kind.task(id, control)))?;}
+        // Only this document takes tasks, so none is taken before its batch is here.
         let tokens = std::mem::take(&mut self.pending);
         let owner = self.pending_scope.take().expect("nonempty pending play list has its source");
         self.batches.push_back(Batch { id, scope: owner, kind, tokens, phase: Phase::Queued });
         self.next = id;
-        drop(queue); // no consumer can take the task before its batch is visible
         Ok(Some(id))
     }
 
     pub(super) fn start_batch(&mut self, id: u64, scope: &Scope) -> bool {
-        if scope.retired.load(Ordering::Relaxed) { return false; }
+        if scope.film.retired() { return false; }
         let Some(batch) = self.batches.iter_mut().find(|batch| batch.id == id) else { return false; };
-        if batch.phase != Phase::Queued || !same_scope(&batch.scope, scope) { return false; }
+        if batch.phase != Phase::Queued || batch.scope != *scope { return false; }
         batch.phase = Phase::Started;
         true
     }
@@ -164,7 +158,7 @@ impl State {
     pub(super) fn prepare_source_reset(&self, scope: &Scope) -> Result<(), String> {
         let mut needed = self.pending_for_source(scope);
         for batch in &self.batches {
-            if batch.phase == Phase::Queued && same_scope(&batch.scope, scope) {
+            if batch.phase == Phase::Queued && batch.scope == *scope {
                 needed = needed.checked_add(batch.tokens.len()).ok_or("Play reset count exhausted.")?;
             }
         }
@@ -181,7 +175,7 @@ impl State {
     pub(super) fn reset_source(&mut self, scope: &Scope) {
         let effects = &mut self.effects;
         self.batches.retain_mut(|batch| {
-            if batch.phase != Phase::Queued || !same_scope(&batch.scope, scope) { return true; }
+            if batch.phase != Phase::Queued || batch.scope != *scope { return true; }
             let rejection = batch.kind.rejection();
             debug_assert!(batch.tokens.len() <= effects.capacity() - effects.len());
             for token in batch.tokens.drain(..) { effects.push_back(Effect { token, rejection }); }
