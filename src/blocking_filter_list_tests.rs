@@ -164,10 +164,8 @@ fn shared_suffix_does_not_force_a_single_bucket() {
 }
 
 #[test]
-#[ignore = "manual timing"]
-fn generated_list_timing() {
+fn a_list_of_100000_rules_is_read_and_decides_requests() {
     use std::fmt::Write;
-    use std::time::Instant;
 
     let mut data = String::new();
     for n in 0..100_000 {
@@ -179,14 +177,9 @@ fn generated_list_timing() {
         let prefix = if i % 2 == 0 { "ad" } else { "ok" };
         url(&format!("https://{prefix}{n:06}.test/path"))
     }).collect();
-    let start = Instant::now();
     let filters = list(&data);
-    let read = start.elapsed();
     assert_eq!(filters.entries.len(), 100_000);
     assert!(filters.skipped.is_empty());
-    let start = Instant::now();
     let count = requests.iter().filter(|r| matches!(filters.decide(r, &document, Script), Refused(_))).count();
-    let elapsed = start.elapsed();
     assert_eq!(count, 5000);
-    println!("{} bytes, read {read:?}, 10000 decisions {elapsed:?}", data.len());
 }
