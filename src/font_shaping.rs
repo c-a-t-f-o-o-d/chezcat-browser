@@ -386,7 +386,8 @@ impl Shaper {
         // Text with other characters for the same does not need rules.
         let mut letters = None;
         let toned = script == Some(hangul::SCRIPT) && hangul::toned(text);
-        let possible = Self::possible(font, script) || toned;
+        let ringed = text.iter().skip(1).any(|&character| rings(character));
+        let possible = Self::possible(font, script) || toned || ringed;
         if !possible { letters = Some(fitted()?); }
         let kind = [manner.ligatures, manner.rtl, manner.joined[0], manner.joined[1]].iter().rev().fold(0, |kind, &part| 2 * kind + usize::from(part));
         let mut state = self.state.lock().ok()?;
@@ -399,7 +400,7 @@ impl Shaper {
                 let (characters, places): (Vec<char>, Vec<usize>) = letters.into_iter().unzip();
                 shape(font, own, script, &characters, manner).placed(&places, text.len())
             }
-            None if own.active || toned => shape(font, own, script, text, manner),
+            None if own.active || toned || ringed => shape(font, own, script, text, manner),
             None => return None,
         });
         if text.len() > MAX_REMEMBERED { return Some(word); }
@@ -511,6 +512,7 @@ fn shape(font: &Font, rules: &Rules, script: Option<Tag>, text: &[char], manner:
         }
     }
     tables.position(plan, &mut run, rtl);
+    if rules.stance == Stance::Level { surround(font, &mut run, text, rtl); }
 
     let units = font.units() as f32;
     let mut word = Word { glyphs: Vec::with_capacity(run.len()), edges: Vec::with_capacity(text.len()), free: Vec::with_capacity(text.len()) };
@@ -544,6 +546,30 @@ fn shape(font: &Font, rules: &Rules, script: Option<Tag>, text: &[char], manner:
     word.edges.resize(text.len(), start);
     word.free.resize(text.len(), start);
     word
+}
+
+/// Whether a character is drawn around the one before it.
+/// https://www.unicode.org/versions/Unicode18.0.0/core-spec/chapter-7/#G19663
+pub(crate) fn rings(character: char) -> bool { matches!(character, '\u{20dd}'..='\u{20e0}' | '\u{20e2}'..='\u{20e4}') }
+
+/// Put circles, squares and keys around their character where the font has no
+/// place for them. The character gets the room that they need.
+fn surround(font: &Font, run: &mut [Slot], text: &[char], rtl: bool) {
+    let units = font.units() as f32;
+    for at in 1..run.len() {
+        let ring = &run[at];
+        if !rings(text[ring.cluster]) || ring.hidden != Hidden::No || ring.advance != 0.0 || (ring.x, ring.y) != (0.0, 0.0) { continue; }
+        let Some(base) = (0..at).rev().find(|&before| run[before].hidden == Hidden::No && !run[before].mark) else { continue };
+        let Some([left, _, right, _]) = font.bounds(ring.glyph).map(|edges| edges.map(|edge| edge as f32 * units)) else { continue };
+        let room = ((right - left - run[base].advance) / 2.0).clamp(0.0, 2.0 * units);
+        run[base].advance += 2.0 * room;
+        run[base].alone += 2.0 * room;
+        run[base].x += room;
+        // The pen of a mark is at the end of its character.
+        let back = if rtl { 1.0 } else { -1.0 };
+        for mark in &mut run[base + 1..at] { mark.x += back * room; }
+        run[at].x = back * run[base].advance / 2.0 - (left + right) / 2.0;
+    }
 }
 
 /// Choose the signs that get half of their width and the glyphs with kerning.

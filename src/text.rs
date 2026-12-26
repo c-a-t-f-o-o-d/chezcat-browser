@@ -28,6 +28,20 @@ pub(crate) fn unseen(character: char) -> bool {
     matches!(character, SOFT_HYPHEN | '\u{2028}' | '\u{2029}') || character >= '\u{61c}' && crate::bidi::ignorable(character)
 }
 
+/// The sign of a key around the character before it.
+const KEY: char = '\u{20e3}';
+
+/// Whether a character goes on with the one before it. A digit waits for the
+/// sign of a key behind the selector.
+fn follows(before: char, character: char) -> bool {
+    text_canonical::follows(before, character) || character == KEY && !before.is_whitespace()
+        || character == '\u{fe0f}' && matches!(before, '0'..='9' | '#' | '*')
+}
+
+/// Whether a character asks for a form of the one before it.
+/// https://www.unicode.org/versions/Unicode18.0.0/core-spec/chapter-23/#G19053
+fn is_selector(character: char) -> bool { matches!(character, '\u{180b}'..='\u{180d}' | '\u{180f}' | '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}') }
+
 #[derive(Clone, Debug)]
 pub struct FontSpec {
     book: Book,
@@ -219,8 +233,10 @@ impl FontSpec {
 
     /// The glyph of a character that stands for itself. Brackets and the
     /// like turn around in text from right to left.
-    fn plain_glyph(&self, face: &Face, character: char) -> u16 {
+    /// `next` can be a selector for its form.
+    fn plain_glyph(&self, face: &Face, character: char, next: Option<char>) -> u16 {
         let shown = self.shown(character);
+        if let Some(own) = next.filter(|&next| is_selector(next)).and_then(|next| face.font.variant(shown, next)) { return own; }
         let turned = if self.rtl { crate::bidi::mirrored(shown) } else { shown };
         let id = face.font.glyph_index(turned);
         if id == 0 && turned != shown { face.font.glyph_index(shown) } else { id }
@@ -322,6 +338,34 @@ impl FontSpec {
             .map(|face| face.varied(self.settings.as_ref()))
     }
 
+    /// The font for a character with a selector behind it, if the list has one
+    /// for the form that it asks for: a font that knows the sequence, one with
+    /// colors for the form of an emoji, and one without for the form of a text.
+    /// `key` says that the sign of a key goes around the character. The other
+    /// selectors have no part in the choice of a font.
+    /// https://www.w3.org/TR/2026/WD-css-fonts-4-20261112/#cluster-matching
+    fn selected(&self, character: char, selector: char, key: bool) -> Option<Arc<Face>> {
+        if !matches!(selector, '\u{fe0e}' | '\u{fe0f}') { return None; }
+        let first = |fit: &dyn Fn(&Face) -> bool| self.book.find_before_last(&self.families, &self.wanted, &[character], fit).map(|face| face.varied(self.settings.as_ref()));
+        let colored = |face: &Face| face.color_glyph(face.font.glyph_index(character), 16.0, 0).is_some();
+        let sign = crate::text_graphemes::picture(character) || key;
+        match selector {
+            '\u{fe0f}' if sign => first(&|face| (colored(face) || key && face.font.has_colors()) && (!key || face.supports(KEY))),
+            '\u{fe0e}' if sign => first(&|face| !colored(face) && (!key || face.supports(KEY))),
+            _ => None,
+        }.or_else(|| first(&|face| face.font.variant(character, selector).is_some()))
+    }
+
+    /// The font and the glyph of a character that stands for itself, once a
+    /// selector follows it.
+    fn reselected(&self, face: &Arc<Face>, glyph: u16, character: char, selector: char) -> (Arc<Face>, u16) {
+        if !is_selector(selector) { return (face.clone(), glyph); }
+        let chosen = self.selected(character, selector, false).unwrap_or_else(|| face.clone()).before(character, Some(selector));
+        let usual = if Arc::ptr_eq(&chosen, face) { glyph } else { chosen.font.glyph_index(character) };
+        let glyph = chosen.font.variant(character, selector).unwrap_or(usual);
+        (chosen, glyph)
+    }
+
     /// A font with the parts of a character that no font has.
     fn divided(&self, character: char) -> Option<Arc<Face>> {
         text_canonical::first(character).and_then(|_| self.drawing(&[character]))
@@ -331,7 +375,7 @@ impl FontSpec {
     fn joins(&self, word: &[char], character: char) -> bool {
         let Some(&last) = word.last() else { return false };
         if word.len() >= WORD[1] { return false; }
-        if attached(character) || text_canonical::follows(last, character) { return true; }
+        if attached(character) || follows(last, character) { return true; }
         let space = |character: char| character != '\u{3000}' && character.is_whitespace() || is_word_separator(character);
         !space(last) && !space(character) && (word.len() < WORD[0] || last == '\u{200d}' || links(last) || self.rtl || eastern(last) && eastern(character)) && self.ruled(character)
     }
@@ -361,7 +405,7 @@ impl FontSpec {
         let mut at = 0;
         while at < shown.len() {
             let attached = |mut from: usize| {
-                while from < shown.len() && (attached(shown[from]) || text_canonical::follows(shown[from - 1], shown[from])) { from += 1; }
+                while from < shown.len() && (attached(shown[from]) || follows(shown[from - 1], shown[from])) { from += 1; }
                 from
             };
             let mut end = attached(at + 1);
@@ -376,7 +420,9 @@ impl FontSpec {
             let cluster: Vec<char> = if end == at + 1 { Vec::new() } else { std::iter::once(&shown[at]).chain(marks()).copied().collect() };
             let has = |face: &Arc<Face>| cluster.len() < 2 || text_canonical::drawn(&cluster, &|character| face.supports(character));
             // One font draws a letter and its marks, if there is one.
-            let first = self.face(shown[at]).map(|face| self.writing(face, own, &shown[at..end]));
+            let next = shown.get(at + 1).copied().filter(|&next| is_selector(next));
+            let first = next.and_then(|next| self.selected(shown[at], next, shown.get(at + 2) == Some(&KEY))).or_else(|| self.face(shown[at]))
+                .map(|face| self.writing(face, own, &shown[at..end]));
             let all = first.clone().filter(has).or_else(|| if cluster.len() < 2 { self.divided(shown[at]) } else { self.drawing(&cluster) });
             let end = if all.is_some() { end } else { at + 1 };
             let face = all.or(first).map(|face| face.before(shown[at], shown.get(at + 1).copied()));
@@ -399,9 +445,9 @@ impl FontSpec {
     }
 
     /// The advance of a character that stands for itself.
-    fn plain_advance(&self, face: &Option<Arc<Face>>, character: char) -> f32 {
+    fn plain_advance(&self, face: &Option<Arc<Face>>, character: char, next: Option<char>) -> f32 {
         if unseen(character) { return 0.0; }
-        face.as_ref().map_or((GLYPH_ADVANCE * self.scale) as f32, |face| face.font.advance(self.plain_glyph(face, character), self.size).clamp(0.0, 8192.0))
+        face.as_ref().map_or((GLYPH_ADVANCE * self.scale) as f32, |face| face.font.advance(self.plain_glyph(face, character, next), self.size).clamp(0.0, 8192.0))
     }
 
     /// Where a word ends that starts here. This adds in the same order as
@@ -409,7 +455,7 @@ impl FontSpec {
     fn word_end(&self, word: &[char], start: f32, joined: [bool; 2]) -> f32 {
         self.runs(word, joined).iter().fold(start, |x, run| match &run.word {
             Some(word) => x + word.width() * self.size,
-            None => word[run.first..run.end].iter().fold(x, |x, &character| x + self.plain_advance(&run.face, character)),
+            None => (run.first..run.end).fold(x, |x, at| x + self.plain_advance(&run.face, word[at], word.get(at + 1).copied())),
         }).min(1_000_000.0)
     }
 
@@ -443,7 +489,7 @@ impl FontSpec {
             return;
         }
         self.settle(pen, false);
-        if pen.word.is_empty() && !self.math_auto && pen.previous.is_some() && !unseen(pen.previous_character) && text_canonical::follows(pen.previous_character, character) {
+        if pen.word.is_empty() && !self.math_auto && pen.previous.is_some() && !unseen(pen.previous_character) && follows(pen.previous_character, character) {
             // The letter before it can become another one.
             pen.word.extend([pen.previous_character, character]);
             (pen.start, pen.previous, pen.open, pen.word_joined) = (pen.previous_x, None, true, false);
@@ -460,12 +506,10 @@ impl FontSpec {
         pen.word.clear();
         if unseen(character) {
             if let Some((face, glyph)) = &mut pen.previous {
-                *face = face.before(pen.previous_character, Some(character));
-                if let Some(variant) = face.font.variant(pen.previous_character, character) {
-                    let width = |glyph| face.font.advance(glyph, self.size).clamp(0.0, 8192.0);
-                    pen.x = (pen.x + width(variant) - width(*glyph)).clamp(pen.previous_x, 1_000_000.0);
-                    *glyph = variant;
-                }
+                let width = |face: &Face, glyph| face.font.advance(glyph, self.size).clamp(0.0, 8192.0);
+                let before = width(face, *glyph);
+                (*face, *glyph) = self.reselected(face, *glyph, pen.previous_character, character);
+                pen.x = (pen.x + width(face, *glyph) - before).clamp(pen.previous_x, 1_000_000.0);
             }
             // A selector only belongs to the character right before it.
             pen.previous_character = character;
@@ -474,7 +518,7 @@ impl FontSpec {
         let shown = self.shown(character);
         pen.previous_character = shown;
         if let Some(face) = self.face(shown) {
-            let id = self.plain_glyph(&face, character);
+            let id = self.plain_glyph(&face, character, None);
             if let Some((before, glyph)) = &pen.previous {
                 if Arc::ptr_eq(before, &face) {
                     pen.x = (pen.x + self.kerning(&face, *glyph, id))
@@ -578,7 +622,7 @@ impl FontSpec {
                 x = self.place_word(&mut shape, &word, x, [std::mem::take(&mut before), false]);
                 word.clear();
                 previous = None;
-            } else if let Some(at) = previous.filter(|&at| !self.math_auto && shape.glyphs[at].first + 1 == shape.units.len() && text_canonical::follows(shape.glyphs[at].character, character)) {
+            } else if let Some(at) = previous.filter(|&at| !self.math_auto && shape.glyphs[at].first + 1 == shape.units.len() && follows(shape.glyphs[at].character, character)) {
                 // The letter before it can become another one.
                 shape.glyphs.truncate(at);
                 shape.positions.pop();
@@ -644,10 +688,11 @@ impl FontSpec {
                     }
                     x += shaped.width() * self.size;
                 }
-                None => for &character in &word[run.first..run.end] {
-                    let advance = self.plain_advance(&run.face, character);
+                None => for at in run.first..run.end {
+                    let (character, next) = (word[at], word.get(at + 1).copied());
+                    let advance = self.plain_advance(&run.face, character, next);
                     if !unseen(character) {
-                        let id = run.face.as_ref().map_or(0, |face| self.plain_glyph(face, character));
+                        let id = run.face.as_ref().map_or(0, |face| self.plain_glyph(face, character, next));
                         shape.glyphs.push(self.glyph(&run.face, id, character, shape.units.len(), if self.rtl { x + advance } else { x }));
                     }
                     shape.units.push(Unit { character, x, advance });
@@ -665,17 +710,19 @@ impl FontSpec {
             // The glyph right before it can change its form. This one only
             // has a place for the caret.
             if let Some(last) = previous.map(|at| &mut shape.glyphs[at]).filter(|last| last.first + 1 == shape.units.len()) {
-                let base = self.shown(last.character);
-                last.face = last.face.as_ref().map(|face| face.before(base, Some(character)));
-                if let Some((face, variant)) = last.face.as_ref().and_then(|face| Some((face, face.font.variant(base, character)?))) {
-                    let advance = face.font.advance(variant, self.size).clamp(0.0, 8192.0);
-                    last.id = variant;
-                    if let Some(unit) = shape.units.last_mut() {
-                        unit.advance = advance;
-                        x = (unit.x + advance).min(1_000_000.0);
+                if let Some(face) = last.face.clone().filter(|_| is_selector(character)) {
+                    let (chosen, id) = self.reselected(&face, last.id, self.shown(last.character), character);
+                    if id != last.id || !Arc::ptr_eq(&chosen, &face) {
+                        let advance = chosen.font.advance(id, self.size).clamp(0.0, 8192.0);
+                        if let Some(unit) = shape.units.last_mut() {
+                            unit.advance = advance;
+                            x = (unit.x + advance).min(1_000_000.0);
+                        }
+                        let chosen = Some(chosen);
+                        *last = self.glyph(&chosen, id, last.character, last.first, if self.rtl { x } else { last.x });
+                        if let Some(end) = shape.positions.last_mut() { *end = x.round() as i32; }
+                        self.cover(shape, &chosen);
                     }
-                    if self.rtl { last.x = x; }
-                    if let Some(end) = shape.positions.last_mut() { *end = x.round() as i32; }
                 }
             }
             shape.units.push(Unit { character, x, advance: 0.0 });
@@ -684,7 +731,7 @@ impl FontSpec {
         }
         let shown = self.shown(character);
         let face = self.face(shown);
-        let id = face.as_ref().map_or(0, |face| self.plain_glyph(face, character));
+        let id = face.as_ref().map_or(0, |face| self.plain_glyph(face, character, None));
         if let (Some(face), Some(before)) = (&face, previous.map(|at| &shape.glyphs[at])) {
             if before.face.as_ref().is_some_and(|before| Arc::ptr_eq(before, face)) {
                 // Caret positions stay monotonic even for hostile kern tables.
@@ -696,7 +743,7 @@ impl FontSpec {
             }
         }
         self.cover(shape, &face);
-        let advance = self.plain_advance(&face, character);
+        let advance = self.plain_advance(&face, character, None);
         *previous = Some(shape.glyphs.len());
         shape.glyphs.push(self.glyph(&face, id, character, shape.units.len(), if self.rtl { x + advance } else { x }));
         shape.units.push(Unit { character, x, advance });
