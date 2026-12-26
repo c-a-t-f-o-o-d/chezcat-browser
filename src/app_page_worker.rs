@@ -581,12 +581,12 @@ impl PageWorkers {
                 // command, and never wait for another move before painting.
                 let obsolete_hover = if let Command::NativeInput(_, input) = &command {
                     input.hover_basis().is_some_and(|(generation, view)| {
-                        if !view.load(Ordering::Acquire) { return true; }
+                        if !view.is_shown() { return true; }
                         pending = incoming.try_recv().ok();
                         pending.as_ref().is_some_and(|next| match &next.command {
                             Command::NativeInput(page_key, input) if *page_key == ticket.page_key =>
                                 input.hover_basis().is_some_and(|(next_generation, next_view)|
-                                    generation == next_generation && Arc::ptr_eq(view, next_view)),
+                                    generation == next_generation && view == next_view),
                             _ => false,
                         })
                     })

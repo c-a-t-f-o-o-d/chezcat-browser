@@ -17,6 +17,8 @@ mod document_encoding;
 mod document_source;
 #[path = "page_load.rs"]
 mod page_load;
+#[path = "numbered.rs"]
+pub(crate) mod numbered;
 #[path = "page_port.rs"]
 mod page_port;
 #[path = "page_resources.rs"]
@@ -245,7 +247,7 @@ const PARSER_SCRIPT_FAILURE_SLOT: usize = std::mem::size_of::<html::ParserScript
 #[derive(Debug)]
 pub(crate) struct ParserAsyncScripts {
     pub(crate) entries: Vec<ParserAsyncScript>,
-    pub(crate) network: Arc<ParserAsyncNetwork>,
+    pub(crate) network: ParserNetwork,
 }
 
 #[derive(Debug)]
@@ -256,14 +258,29 @@ pub(crate) struct ParserAsyncScript {
 
 #[derive(Debug)]
 pub(crate) struct ParserAsyncNetwork {
-    pub(crate) mode: http::FetchMode,
-    pub(crate) started: Instant,
+    mode: http::FetchMode,
+    started: Instant,
     allowance: Arc<NetworkAllowance>,
 }
 
-impl ParserAsyncNetwork {
+impl numbered::Numbered for ParserAsyncNetwork {
+    fn records() -> &'static std::sync::Mutex<numbered::Records<Self>> {
+        static NETWORKS: std::sync::Mutex<numbered::Records<ParserAsyncNetwork>> = std::sync::Mutex::new(numbered::Records::new());
+        &NETWORKS
+    }
+}
+
+/// The page passes on the number with each async script of its parser.
+pub(crate) type ParserNetwork = numbered::Number<ParserAsyncNetwork>;
+
+impl numbered::Number<ParserAsyncNetwork> {
+    pub(crate) fn mode(&self) -> http::FetchMode { self.with(|network| network.mode) }
+
+    fn allowance(&self) -> Arc<NetworkAllowance> { self.with(|network| network.allowance.clone()) }
+
     pub(crate) fn reserve(&self, limit: usize, cancel: &AtomicBool) -> Result<NetworkReservation, String> {
-        self.allowance.reserve(limit, self.started, cancel)
+        let started = self.with(|network| network.started);
+        self.allowance().reserve(limit, started, cancel)
     }
 }
 
@@ -348,7 +365,7 @@ fn retain_parser_async_script(loaded: &mut Loaded, entry: ParserAsyncScript, scr
         .saturating_add(loaded.scripts.capacity().saturating_mul(std::mem::size_of::<Script>()));
     let scripts = loaded.document.parser_async_scripts.get_or_insert_with(|| ParserAsyncScripts {
         entries: Vec::new(),
-        network: Arc::new(ParserAsyncNetwork { mode, started, allowance: Arc::new(NetworkAllowance::default()) }),
+        network: ParserNetwork::keep(ParserAsyncNetwork { mode, started, allowance: Arc::new(NetworkAllowance::default()) }),
     });
     if scripts.entries.len() == scripts.entries.capacity() {
         let available = limit.saturating_sub(used);
@@ -1928,16 +1945,17 @@ mod tests {
     fn parser_async_and_image_transfers_share_a_bounded_resource_allowance() {
         let allowance = Arc::new(NetworkAllowance::default());
         allowance.state.lock().unwrap().unspent = 20;
-        let network = ParserAsyncNetwork {
-            mode: http::FetchMode::FullReload, started: Instant::now(), allowance: allowance.clone(),
-        };
+        let started = Instant::now();
+        let network = ParserNetwork::keep(ParserAsyncNetwork {
+            mode: http::FetchMode::FullReload, started, allowance: allowance.clone(),
+        });
         let cancel = AtomicBool::new(false);
         let mut script = network.reserve(12, &cancel).unwrap();
         assert_eq!(script.limit(), 12);
         let (ready, observed) = std::sync::mpsc::channel();
         std::thread::scope(|scope| {
             scope.spawn(|| {
-                let mut images = allowance.reserve(16, network.started, &cancel).unwrap();
+                let mut images = allowance.reserve(16, started, &cancel).unwrap();
                 ready.send(images.limit()).unwrap();
                 images.charge(5);
             });
@@ -1947,9 +1965,9 @@ mod tests {
             assert_eq!(observed.recv_timeout(Duration::from_secs(2)).unwrap(), 16);
         });
         assert_eq!(allowance.state.lock().unwrap().unspent, 13);
-        let expired = ParserAsyncNetwork {
-            mode: network.mode, started: Instant::now() - Duration::from_secs(46), allowance,
-        };
+        let expired = ParserNetwork::keep(ParserAsyncNetwork {
+            mode: network.mode(), started: Instant::now() - Duration::from_secs(46), allowance,
+        });
         assert!(expired.reserve(1, &cancel).is_err());
         assert!(network.reserve(1, &AtomicBool::new(true)).is_err());
     }

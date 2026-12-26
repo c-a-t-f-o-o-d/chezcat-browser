@@ -7,10 +7,8 @@ use Barrier::*;
 /// Why a message is not plain data.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Barrier {
-    /// The startup configuration, which holds the progress of the fonts.
-    Context,
-    /// A counter, flag or record in memory that both sides hold.
-    Shared,
+    /// The fonts of the page. Both sides change their progress.
+    Fonts,
     /// A closure, in test builds only.
     Closure,
 }
@@ -28,7 +26,7 @@ macro_rules! messages {
 }
 
 messages!(COMMANDS, command, Command<()>,
-    Command::Install { .. } => "Install" [Context],
+    Command::Install { .. } => "Install" [Fonts],
     Command::FinishLoading(_) => "FinishLoading" [],
     Command::Timer(_) => "Timer" [],
     Command::Startup(_) => "Startup" [],
@@ -47,19 +45,19 @@ messages!(COMMANDS, command, Command<()>,
     Command::BeginNavigation(..) => "BeginNavigation" [],
     Command::CancelNavigation(_) => "CancelNavigation" [],
     Command::AdmitNavigation { .. } => "AdmitNavigation" [],
-    Command::StartAdmitted { .. } => "StartAdmitted" [Context],
-    Command::InstallNavigation(_) => "InstallNavigation" [Context],
+    Command::StartAdmitted { .. } => "StartAdmitted" [Fonts],
+    Command::InstallNavigation(_) => "InstallNavigation" [Fonts],
     Command::CollectRequests(_) => "CollectRequests" [],
     Command::Background(..) => "Background" [],
     Command::Media(..) => "Media" [],
-    Command::Resource(..) => "Resource" [Shared],
+    Command::Resource(..) => "Resource" [Fonts],
     Command::NetworkResult(..) => "NetworkResult" [],
     Command::FetchBodyReadResult(..) => "FetchBodyReadResult" [],
     Command::DynamicScript { .. } => "DynamicScript" [],
     Command::Keyboard(..) => "Keyboard" [],
     Command::Inspector(..) => "Inspector" [],
-    Command::NativeInput(..) => "NativeInput" [Shared],
-    Command::PasswordFill(..) => "PasswordFill" [Shared],
+    Command::NativeInput(..) => "NativeInput" [],
+    Command::PasswordFill(..) => "PasswordFill" [Fonts],
     Command::Resume(_) => "Resume" [],
     Command::ResumeForNavigation(_) => "ResumeForNavigation" [],
     Command::ResumeCommitted(_) => "ResumeCommitted" [],
@@ -85,8 +83,8 @@ messages!(COMPLETIONS, completion, Completion,
     Completion::NavigationAdmitted(_) => "NavigationAdmitted" [],
     Completion::NavigationCancelled(..) => "NavigationCancelled" [],
     Completion::NavigationRejected(_) => "NavigationRejected" [],
-    Completion::Requests(..) => "Requests" [Shared],
-    Completion::Resource(_) => "Resource" [Shared],
+    Completion::Requests(..) => "Requests" [Fonts],
+    Completion::Resource(_) => "Resource" [],
     Completion::Media(_) => "Media" [],
     Completion::DynamicScript(_) => "DynamicScript" [],
     Completion::NetworkResult(_) => "NetworkResult" [],
@@ -117,11 +115,8 @@ fn messages_that_are_not_plain_data_are_known() {
         assert_eq!(names.len(), list.len(), "a message is listed twice");
     }
     // A line goes when its messages become plain. None may be added.
-    assert_eq!(blocked(COMMANDS, Context), ["Install", "StartAdmitted", "InstallNavigation"]);
-    assert_eq!(blocked(COMMANDS, Shared), ["Resource", "NativeInput", "PasswordFill"]);
+    assert_eq!(blocked(COMMANDS, Fonts), ["Install", "StartAdmitted", "InstallNavigation", "Resource", "PasswordFill"]);
     assert_eq!(blocked(COMMANDS, Closure), ["ObserveDocument"]);
-    assert_eq!(blocked(COMPLETIONS, Shared), ["Requests", "Resource"]);
-    for barrier in [Context, Closure] {
-        assert!(blocked(COMPLETIONS, barrier).is_empty(), "{barrier:?}");
-    }
+    assert_eq!(blocked(COMPLETIONS, Fonts), ["Requests"]);
+    assert!(blocked(COMPLETIONS, Closure).is_empty());
 }

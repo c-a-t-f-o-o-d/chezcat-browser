@@ -2,7 +2,7 @@
 //! TLS, redirect and storage checks. The page owner validates the current DOM
 //! generation and runs all resource callbacks before publishing accepted assets.
 use super::*;
-use super::animation::ImageBudget;
+use super::animation::{Admitted, ImageBudget, Measure};
 use super::page_document::PageDocument;
 use super::page_worker::{Command, PageKey, Refusal, Ticket};
 use super::style_jobs::FetchedStylesheet;
@@ -25,14 +25,16 @@ pub(crate) enum Delivery {
 
 pub(crate) enum ResourceCommand {
     Stylesheet(u64, Result<FetchedStylesheet, String>, HashMap<usize, String>),
-    Image(DynamicImage, Result<DecodedImage, String>, ImageBudget),
-    Initial { update: loader::ImageUpdate, budget: ImageBudget, dispatch_events: bool },
+    Image(DynamicImage, Result<Measure, String>, ImageBudget),
+    /// The pictures of the parser by node, and in source order whether each has loaded.
+    Initial { pictures: HashMap<usize, Measure>, outcomes: Vec<(usize, bool)>, budget: ImageBudget, dispatch_events: bool },
     Fonts(crate::fonts::Book),
 }
 
 pub(crate) enum ResourceResult {
     Stylesheet { node: usize, source: Option<(String, Location)>, removed: HashSet<usize> },
-    Images { current: Vec<(usize, Option<DecodedImage>)>, events: Vec<String>, parser: bool },
+    /// How the pictures of these nodes enter the document, if they do.
+    Images { current: Vec<(usize, Option<Admitted>)>, events: Vec<String>, parser: bool },
     Fonts,
     Retired,
 }
@@ -81,32 +83,31 @@ impl ResourceCommand {
                 let Some(page) = page else { return ResourceResult::Retired };
                 if !page.current_image_request(&request) { return ResourceResult::Retired; }
                 let mut events = Vec::new();
-                let result = response.and_then(|mut asset| { budget.admit(request.node, &mut asset, false)?; Ok(asset) });
-                let asset = match result {
-                    Ok(asset) => Some(asset),
+                let asset = match response.and_then(|measure| budget.admit(request.node, false, measure)) {
+                    Ok(admitted) => Some(admitted),
                     Err(error) => { events.push(format!("DYNAMIC IMAGE node {}: {error}", request.node)); budget.remove(request.node); None }
                 };
-                page.set_native_image_dimensions(request.node, budget.sizes().get(&request.node).copied());
+                page.set_native_image_dimensions(request.node, budget.natural_size(request.node));
                 page.settle_dynamic_image(&request, asset.is_some());
                 page.finish_image_event(&mut doc.document, &mut doc.forms, request.node, asset.is_some());
                 let current = if page.matches_image_generation(request.node, request.generation) { vec![(request.node, asset)] } else { Vec::new() };
                 ResourceResult::Images { current, events, parser: false }
             }
-            Self::Initial { mut update, mut budget, dispatch_events } => {
+            Self::Initial { mut pictures, outcomes: arrived, mut budget, dispatch_events } => {
                 let mut current = Vec::new();
+                let mut events = Vec::new();
                 let mut outcomes = Vec::new();
                 let mut page = page;
                 // The existing loader settles all current images before the
                 // first handler. An earlier handler may change a later source.
-                for (node, loaded) in update.outcomes {
+                for (node, loaded) in arrived {
                     if signal.is_cancelled() { return ResourceResult::Retired; }
                     if page.as_ref().is_some_and(|p| !p.initial_image_current(node)) { continue; }
                     let mut success = loaded;
-                    let asset = loaded.then(|| update.images.remove(&node)).flatten().and_then(|bitmap| {
-                        let mut asset = DecodedImage { bitmap, animation: update.animations.remove(&node), notice: None };
-                        match budget.admit(node, &mut asset, true) {
-                            Ok(()) => Some(asset),
-                            Err(error) => { success = false; update.events.push(format!("IMAGE node {node}: {error}")); None }
+                    let asset = loaded.then(|| pictures.remove(&node)).flatten().and_then(|measure| {
+                        match budget.admit(node, false, measure) {
+                            Ok(admitted) => Some(admitted),
+                            Err(error) => { success = false; events.push(format!("IMAGE node {node}: {error}")); None }
                         }
                     });
                     if let Some(page) = page.as_mut() { page.settle_initial_image(node, success); }
@@ -114,9 +115,8 @@ impl ResourceCommand {
                     if dispatch_events { outcomes.push((node, success)); }
                 }
                 if let Some(page) = page {
-                    let sizes = budget.sizes();
                     for (node, asset) in &current {
-                        if asset.is_some() { page.set_native_image_dimensions(*node, sizes.get(node).copied()); }
+                        if asset.is_some() { page.set_native_image_dimensions(*node, budget.natural_size(*node)); }
                     }
                     for (node, success) in outcomes {
                         if signal.is_cancelled() { return ResourceResult::Retired; }
@@ -126,7 +126,7 @@ impl ResourceCommand {
                     }
                     current.retain(|(node, _)| page.initial_image_current(*node));
                 }
-                ResourceResult::Images { current, events: update.events, parser: true }
+                ResourceResult::Images { current, events, parser: true }
             }
         }
     }
@@ -137,7 +137,13 @@ pub(super) struct Broker {
     queued: VecDeque<(PageKey, Delivery)>,
     prepared: Option<(PageKey, Box<ResourceCommand>)>,
     active: Option<Ticket>,
+    /// The pictures that the prepared or active command tells the page about.
+    pictures: Pictures,
 }
+
+/// Decoded pictures stay in the window. The page says which of them it takes.
+#[derive(Default)]
+pub(super) struct Pictures { assets: HashMap<usize, DecodedImage>, events: Vec<String> }
 
 impl App {
     pub(super) fn native_resources_pending(&self) -> bool {
@@ -167,7 +173,10 @@ impl App {
         // Initial parser resources are still needed in script-disabled pages.
         match self.native_resources.prepared.as_mut().map(|(_, command)| command.as_mut()) {
             Some(ResourceCommand::Initial { dispatch_events, .. }) => *dispatch_events = false,
-            Some(_) => self.native_resources.prepared = None,
+            Some(_) => {
+                self.native_resources.prepared = None;
+                self.native_resources.pictures = Pictures::default();
+            }
             None => {}
         }
         self.native_resources.queued.retain(|(_, delivery)| matches!(delivery, Delivery::Initial(..)));
@@ -197,6 +206,31 @@ impl App {
         (self.wake)();
     }
 
+    fn resource_command(&self, delivery: Delivery) -> (ResourceCommand, Pictures) {
+        let mut pictures = Pictures::default();
+        let command = match delivery {
+            Delivery::Stylesheet(number, result) => ResourceCommand::Stylesheet(number, result, self.styles.clone()),
+            Delivery::Image(request, result) => {
+                let result = result.map(|asset| { pictures.assets.insert(request.node, asset); });
+                let (budget, mut sizes) = self.image_sizes(pictures.assets.iter().map(|(&node, asset)| (node, asset)), false);
+                let result = result.map(|()| sizes.remove(&request.node).expect("the picture was measured"));
+                ResourceCommand::Image(request, result, budget)
+            }
+            Delivery::Fonts => ResourceCommand::Fonts(self.fonts.clone()),
+            Delivery::Initial(mut update) => {
+                pictures.assets = update.images.into_iter().map(|(node, bitmap)|
+                    (node, DecodedImage { bitmap, animation: update.animations.remove(&node), notice: None })).collect();
+                pictures.events = update.events;
+                let (budget, sizes) = self.image_sizes(pictures.assets.iter().map(|(&node, asset)| (node, asset)), true);
+                ResourceCommand::Initial {
+                    pictures: sizes, outcomes: update.outcomes, budget,
+                    dispatch_events: self.scripts_enabled && self.document.scripting_enabled,
+                }
+            }
+        };
+        (command, pictures)
+    }
+
     pub(super) fn poll_native_resources(&mut self) -> bool {
         // A successful committed resume rebinds unsent deliveries only when its
         // exact acknowledgement arrives. Do not discard the old owner's queue
@@ -208,16 +242,8 @@ impl App {
         let (page_key, command) = if let Some(ready) = self.native_resources.prepared.take() { ready } else {
             let Some((page_key, delivery)) = self.native_resources.queued.pop_front() else { return false };
             if self.native_page_key() != Some(page_key) || page_key.document != self.script_epoch { return true; }
-            let command = match delivery {
-                Delivery::Stylesheet(number, result) => ResourceCommand::Stylesheet(number, result, self.styles.clone()),
-                Delivery::Image(request, result) => ResourceCommand::Image(request, result, self.image_budget_snapshot()),
-                Delivery::Fonts => ResourceCommand::Fonts(self.fonts.clone()),
-                Delivery::Initial(update) => ResourceCommand::Initial {
-                    update,
-                    budget: self.image_budget_snapshot(),
-                    dispatch_events: self.scripts_enabled && self.document.scripting_enabled,
-                },
-            };
+            let (command, pictures) = self.resource_command(delivery);
+            self.native_resources.pictures = pictures;
             (page_key, Box::new(command))
         };
         if self.native_page_key() != Some(page_key) || page_key.document != self.script_epoch { return true; }
@@ -236,6 +262,7 @@ impl App {
     pub(super) fn accept_native_resource(&mut self, ticket: Ticket, result: ResourceResult) {
         if self.native_resources.active != Some(ticket) { return; }
         self.native_resources.active = None;
+        let mut pictures = std::mem::take(&mut self.native_resources.pictures);
         if self.native_page_key() != Some(ticket.page_key) || self.script_epoch != ticket.page_key.document { return; }
         match result {
             ResourceResult::Stylesheet { node, source, removed } => {
@@ -245,8 +272,14 @@ impl App {
                 if let Some((source, base)) = source { self.styles.insert(node, source); self.style_bases.insert(node, base); }
             }
             ResourceResult::Images { current, events, parser } => {
+                self.events.append(&mut pictures.events);
                 self.events.extend(events);
-                for (node, asset) in current {
+                for (node, admitted) in current {
+                    let asset = admitted.and_then(|admitted| {
+                        let mut asset = pictures.assets.remove(&node)?;
+                        admitted.apply(&mut asset);
+                        Some(asset)
+                    });
                     if let Some(asset) = asset {
                         self.animations.remove(&node);
                         self.images.insert(node, asset.bitmap);

@@ -23,7 +23,7 @@ pub(crate) struct ScriptOrder {
     pub(crate) source_limit: usize,
     pub(crate) storage_limit: usize,
     pub(crate) error: Option<String>,
-    pub(crate) parser_network: Option<Arc<loader::ParserAsyncNetwork>>,
+    pub(crate) parser_network: Option<loader::ParserNetwork>,
 }
 
 impl ScriptOrder {

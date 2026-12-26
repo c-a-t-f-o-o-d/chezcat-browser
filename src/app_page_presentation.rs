@@ -615,7 +615,7 @@ impl CascadeDocumentKey {
 /// One completed cascade on the document's owning thread. The request token
 /// identifies the captured stylesheet sources and media environment.
 pub(super) struct CachedViewportCascade {
-    request: Arc<()>,
+    request: u64,
     key: CascadeDocumentKey,
     style_policy: crate::csp::PolicySet,
     withheld_styles: HashSet<usize>,
@@ -638,7 +638,7 @@ impl CachedViewportCascade {
     }
 
     fn capture(
-        request: &Arc<()>,
+        request: u64,
         key: CascadeDocumentKey,
         document: &Document,
         source: &crate::css::CascadeOutput,
@@ -669,7 +669,7 @@ impl CachedViewportCascade {
             return None;
         }
         Some(Self {
-            request: request.clone(),
+            request,
             key,
             style_policy: document.style_policy.clone(),
             withheld_styles: document.withheld_inline_styles.clone(),
@@ -681,11 +681,11 @@ impl CachedViewportCascade {
 
     fn reuse(
         &self,
-        request: &Arc<()>,
+        request: u64,
         key: &CascadeDocumentKey,
         document: &Document,
     ) -> Option<crate::css::CascadeOutput> {
-        if !Arc::ptr_eq(&self.request, request) || &self.key != key
+        if self.request != request || &self.key != key
             || self.style_policy != document.style_policy
             || self.withheld_styles != document.withheld_inline_styles
             || self.style_authorizations != document.cssom_style_authorized
@@ -697,9 +697,15 @@ impl CachedViewportCascade {
     }
 }
 
+fn next_cascade_request() -> u64 {
+    static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    LAST.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+}
+
 /// One shell presentation revision covers input, resource state and viewport changes.
 pub(crate) struct ViewportRequest {
-    cascade_request: Arc<()>,
+    /// No other request has this number.
+    cascade_request: u64,
     password_location: Location,
     password_base: Location,
     password_verification: bool,
@@ -928,7 +934,7 @@ impl App {
                 }
             });
         Some(ViewportRequest {
-            cascade_request: Arc::new(()),
+            cascade_request: next_cascade_request(),
             password_location: self.location.clone(),
             password_base: self.base_location.clone(),
             password_verification: false,
@@ -1046,7 +1052,7 @@ impl ViewportRequest {
             CascadeDocumentKey::read(page)
         } else { None };
         let reusable_cascade = cascade_key.as_ref().and_then(|key| {
-            page.viewport_cascade.as_ref()?.reuse(&self.cascade_request, key, document)
+            page.viewport_cascade.as_ref()?.reuse(self.cascade_request, key, document)
         });
         let reused_cascade = reusable_cascade.is_some();
         page.svg.supply(&self.svg_files);
@@ -1066,7 +1072,7 @@ impl ViewportRequest {
         if cache_allowed && !reused_cascade {
             page.viewport_cascade = shared_cascade.as_ref().and_then(|cascade| {
                 let key = cascade_key.or_else(|| CascadeDocumentKey::read(page))?;
-                CachedViewportCascade::capture(&self.cascade_request, key, document, cascade)
+                CachedViewportCascade::capture(self.cascade_request, key, document, cascade)
             });
         }
         let mut fonts = match page.scripting.as_mut().filter(|_| alternate.is_none()) {
@@ -1569,8 +1575,8 @@ mod tests {
         let resized = smaller.render(&mut page, &signal).unwrap();
         assert_eq!(resized.canvas.width, 520);
         assert_eq!(width(&resized), 42);
-        assert!(Arc::ptr_eq(&page.viewport_cascade.as_ref().unwrap().request, &smaller.cascade_request));
-        assert!(!Arc::ptr_eq(&viewport.cascade_request, &smaller.cascade_request));
+        assert_eq!(page.viewport_cascade.as_ref().unwrap().request, smaller.cascade_request);
+        assert_ne!(viewport.cascade_request, smaller.cascade_request);
         let before_svg = resized.inline_images[&icon].pixels.clone();
         let scan_count = page.svg.source_scans_for_test();
         let changed_svg = page.scripting.as_mut().unwrap().console_eval(&mut page.document, &mut page.forms,

@@ -29,22 +29,25 @@ fn parser_image_callbacks_retire_superseded_sources_before_window_load() {
     let second = (0..doc.document.nodes.len()).find(|&n| doc.document.attr(n,"id")==Some("second")).unwrap();
     let update = loader::ImageUpdate { images: HashMap::from([(first, bitmap(4)), (second, bitmap(9))]),
         animations: HashMap::new(), outcomes: vec![(first,true), (second,true)], events: Vec::new(), skipped: 0 };
-    let ResourceResult::Images { current, .. } = ResourceCommand::Initial { update, budget: app.image_budget_snapshot(), dispatch_events: true }.deliver(&mut doc)
+    let mut command = app.resource_command(Delivery::Initial(update)).0;
+    let ResourceCommand::Initial { dispatch_events, .. } = &mut command else { unreachable!() };
+    *dispatch_events = true;
+    let ResourceResult::Images { current, .. } = command.deliver(&mut doc)
         else { panic!("parser images did not return") };
     assert_eq!(current.iter().map(|(node, _)| *node).collect::<Vec<_>>(), [first]);
     doc.turn().finish_loading();
     assert_eq!(doc.document.title, "waiting");
     let request = doc.scripting.as_mut().unwrap().take_image_changes().2.pop_front().unwrap();
     let asset = DecodedImage { bitmap: bitmap(7), animation: None, notice: None };
-    let ResourceResult::Images { current, .. } = ResourceCommand::Image(request.clone(), Ok(asset), app.image_budget_snapshot()).deliver(&mut doc)
+    let ResourceResult::Images { current, .. } = app.resource_command(Delivery::Image(request.clone(), Ok(asset))).0.deliver(&mut doc)
         else { panic!("replacement image did not return") };
     assert_eq!(current[0].0, second);
-    assert_eq!(current[0].1.as_ref().unwrap().bitmap.width, 7);
+    assert_eq!(current[0].1, Some(Admitted::Whole));
     let page = doc.scripting.as_mut().unwrap();
     page.set_background_pending(false);
     page.finish_background_loading(&mut doc.document, &mut doc.forms);
     assert_eq!(doc.document.title, "ab-load", "{}", page.report());
-    assert!(matches!(ResourceCommand::Image(request, Err("late".into()), app.image_budget_snapshot()).deliver(&mut doc), ResourceResult::Retired));
+    assert!(matches!(app.resource_command(Delivery::Image(request, Err("late".into()))).0.deliver(&mut doc), ResourceResult::Retired));
 }
 
 #[test]
@@ -59,14 +62,48 @@ fn parser_image_settlement_can_apply_pixels_without_author_callbacks() {
         images: HashMap::from([(node, bitmap(4))]), animations: HashMap::new(),
         outcomes: vec![(node, true)], events: Vec::new(), skipped: 0,
     };
-    let command = ResourceCommand::Initial { update, budget: app.image_budget_snapshot(), dispatch_events: false };
+    let (mut command, pictures) = app.resource_command(Delivery::Initial(update));
+    let ResourceCommand::Initial { dispatch_events, .. } = &mut command else { unreachable!() };
+    *dispatch_events = false;
     let ResourceResult::Images { current, parser: true, .. } = command.deliver(&mut doc) else {
         panic!("Parser image did not settle");
     };
     assert_eq!(current.len(), 1);
     assert_eq!(current[0].0, node);
-    assert_eq!(current[0].1.as_ref().unwrap().bitmap.width, 4);
+    assert_eq!(current[0].1, Some(Admitted::Whole));
+    assert_eq!(pictures.assets[&node].bitmap.width, 4);
     assert_eq!(doc.document.title, "waiting");
+}
+
+#[test]
+fn a_page_admits_pictures_by_their_sizes_and_keeps_an_animation_static_that_does_not_fit() {
+    let (mut app, mut doc) = resource_document(
+        "<title>waiting</title><img id='one' src='/one'><img id='two' src='/two'><img id='three' src='/three'>",
+        "var names='';for(var id of ['one','two','three']){var image=document.getElementById(id);image.onload=image.onerror=function(e){names+=this.id+' '+e.type+' '+this.naturalWidth+';';document.title=names;};}");
+    let node = |doc: &PageDocument, id: &str| (0..doc.document.nodes.len()).find(|&n| doc.document.attr(n, "id") == Some(id)).unwrap();
+    let [one, two, three] = ["one", "two", "three"].map(|id| node(&doc, id));
+    // Four such pictures are all that a document can have.
+    let large = || Arc::new(Bitmap { width: 2048, height: 2048, pixels: vec![0; 2048 * 2048] });
+    for background in 0..3 { app.backgrounds.insert(background, large()); }
+    let first = large();
+    let frames = [first.clone(), large()].map(|bitmap| crate::image::ImageFrame { bitmap, delay_ms: 100 }).into();
+    let update = loader::ImageUpdate {
+        images: HashMap::from([(one, first.clone()), (two, first), (three, bitmap(5))]),
+        animations: HashMap::from([(one, Arc::new(crate::image::Animation { frames, plays: None, film: None }))]),
+        outcomes: vec![(one, true), (two, true), (three, true)], events: vec!["arrived".into()], skipped: 0,
+    };
+    let (mut command, mut pictures) = app.resource_command(Delivery::Initial(update));
+    let ResourceCommand::Initial { dispatch_events, .. } = &mut command else { unreachable!() };
+    *dispatch_events = true;
+    let ResourceResult::Images { current, events, .. } = command.deliver(&mut doc) else { panic!("the pictures did not settle") };
+    assert_eq!(current, [(one, Some(Admitted::WithoutMotion)), (two, Some(Admitted::Whole)), (three, None)]);
+    assert_eq!(events, [format!("IMAGE node {three}: Decoded image budget exceeded (64 MiB).")]);
+    assert_eq!(pictures.events, ["arrived"]);
+    assert_eq!(doc.document.title, "one load 2048;two load 2048;three error 0;");
+    let asset = pictures.assets.get_mut(&one).unwrap();
+    assert!(asset.animation.is_some());
+    Admitted::WithoutMotion.apply(asset);
+    assert!(asset.animation.is_none() && asset.notice.as_ref().is_some_and(|notice| notice.contains("kept static")));
 }
 
 #[test]

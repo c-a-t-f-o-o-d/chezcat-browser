@@ -41,83 +41,142 @@ impl Playback {
     }
 }
 
-fn image_union_bytes<'a>(
-    images: &HashMap<usize, Arc<Bitmap>>, backgrounds: &HashMap<usize, Arc<Bitmap>>,
-    animations: impl Iterator<Item = ((usize, bool), &'a Arc<Animation>)>, excluded: usize,
-    background: bool, asset: &crate::image::DecodedImage,
-) -> Result<usize, String> {
+/// A bitmap by its number in one delivery, and its bytes. References to the
+/// same bitmap have the same number, so that it counts once.
+type Part = (u64, usize);
+
+#[derive(Default)]
+struct Numbering { bitmaps: HashMap<*const Bitmap, u64>, animations: HashMap<*const Animation, u64> }
+
+impl Numbering {
+    fn part(&mut self, bitmap: &Arc<Bitmap>) -> Part {
+        let next = self.bitmaps.len() as u64;
+        (*self.bitmaps.entry(Arc::as_ptr(bitmap)).or_insert(next), bitmap.pixels.len() * 4)
+    }
+
+    fn motion(&mut self, animation: &Arc<Animation>) -> Motion {
+        let next = self.animations.len() as u64;
+        Motion {
+            number: *self.animations.entry(Arc::as_ptr(animation)).or_insert(next),
+            frames: animation.frames.iter().map(|frame| self.part(&frame.bitmap)).collect(),
+            film: animation.film.as_ref().map(|film| film.bytes()),
+        }
+    }
+}
+
+struct Motion {
+    number: u64,
+    frames: Vec<Part>,
+    /// The bytes of a file that draws its own frames.
+    film: Option<usize>,
+}
+
+/// What the admission of a decoded picture needs to know, without its pixels.
+pub(crate) struct Measure {
+    still: Part,
+    motion: Option<Motion>,
+    natural: Option<(usize, usize)>,
+    fault: Option<String>,
+}
+
+/// How a picture enters its document.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Admitted { Whole, WithoutMotion }
+
+impl Admitted {
+    pub(super) fn apply(self, asset: &mut crate::image::DecodedImage) {
+        if self == Self::WithoutMotion {
+            asset.animation = None;
+            asset.notice = Some("Animation kept static to stay within the document's 64 MiB decoded image budget.".into());
+        }
+    }
+}
+
+/// The sizes of all pictures of a document, by node and whether it is a
+/// background. The page admits new ones in source order.
+#[derive(Default)]
+pub(crate) struct ImageBudget {
+    stills: HashMap<(usize, bool), Part>,
+    motions: HashMap<(usize, bool), Motion>,
+    natural: HashMap<usize, (usize, usize)>,
+}
+
+impl ImageBudget {
+    /// The bytes of the document with this picture at its place.
+    fn total(&self, place: (usize, bool), still: Part, motion: Option<&Motion>) -> Result<usize, String> {
+        let motions = || self.motions.iter().filter(|(&key, _)| key != place).map(|(_, motion)| motion).chain(motion);
+        let parts = self.stills.iter().filter(|(&key, _)| key != place).map(|(_, &part)| part)
+            .chain([still]).chain(motions().flat_map(|motion| motion.frames.iter().copied()));
         let mut seen = HashSet::new();
         let mut bytes = 0usize;
-        let mut films: Vec<&Arc<Animation>> = Vec::new();
-        let mut count = |bitmap: &Arc<Bitmap>| -> Result<(), String> {
-            let pointer = Arc::as_ptr(bitmap);
-            if !seen.contains(&pointer) {
-                seen.try_reserve(1).map_err(|_| "Cannot reserve document image accounting.")?;
-                seen.insert(pointer);
-                bytes = bytes.checked_add(bitmap.pixels.len().checked_mul(4).ok_or("Image byte count overflow.")?).ok_or("Image byte count overflow.")?;
-            }
-            Ok(())
-        };
-        for (&node, bitmap) in images { if background || node != excluded { count(bitmap)?; } }
-        for (&node, bitmap) in backgrounds { if !background || node != excluded { count(bitmap)?; } }
-        for (node, animation) in animations {
-            if node != (excluded, background) { for frame in &animation.frames { count(&frame.bitmap)?; } films.push(animation); }
+        for (number, size) in parts {
+            seen.try_reserve(1).map_err(|_| "Cannot reserve document image accounting.")?;
+            if seen.insert(number) { bytes = bytes.checked_add(size).ok_or("Image byte count overflow.")?; }
         }
-        count(&asset.bitmap)?;
-        if let Some(animation) = &asset.animation { for frame in &animation.frames { count(&frame.bitmap)?; } films.push(animation); }
-        films.retain(|animation| animation.film.is_some());
-        films.sort_unstable_by_key(|animation| Arc::as_ptr(animation));
-        films.dedup_by_key(|animation| Arc::as_ptr(animation));
-        for film in films.iter().filter_map(|animation| animation.film.as_ref()) {
-            bytes = bytes.checked_add(film.bytes()).ok_or("Image byte count overflow.")?;
+        seen.clear();
+        for (number, size) in motions().filter_map(|motion| Some((motion.number, motion.film?))) {
+            if seen.insert(number) { bytes = bytes.checked_add(size).ok_or("Image byte count overflow.")?; }
         }
         Ok(bytes)
     }
 
-fn fit_image(asset: &mut crate::image::DecodedImage, total: impl Fn(&crate::image::DecodedImage) -> Result<usize, String>) -> Result<(), String> {
-        asset.retained_bytes()?;
-        if total(asset)? > loader::MAX_DECODED_IMAGE_BYTES && asset.animation.is_some() {
-            asset.animation = None;
-            asset.notice = Some("Animation kept static to stay within the document's 64 MiB decoded image budget.".into());
+    pub(super) fn admit(&mut self, node: usize, background: bool, measure: Measure) -> Result<Admitted, String> {
+        let Measure { still, mut motion, natural, fault } = measure;
+        if let Some(fault) = fault { return Err(fault); }
+        let place = (node, background);
+        let mut admitted = Admitted::Whole;
+        let mut total = self.total(place, still, motion.as_ref())?;
+        if total > loader::MAX_DECODED_IMAGE_BYTES && motion.take().is_some() {
+            admitted = Admitted::WithoutMotion;
+            total = self.total(place, still, None)?;
         }
-        if total(asset)? > loader::MAX_DECODED_IMAGE_BYTES { return Err("Decoded image budget exceeded (64 MiB).".into()); }
-        Ok(())
-    }
-
-/// Shares immutable frames while the page owner admits a parser batch in source order.
-pub(crate) struct ImageBudget {
-    images: HashMap<usize, Arc<Bitmap>>,
-    backgrounds: HashMap<usize, Arc<Bitmap>>,
-    /// By node, and whether it is a background.
-    animations: HashMap<(usize, bool), Arc<Animation>>,
-    densities: HashMap<usize, f64>,
-}
-
-impl ImageBudget {
-    pub(super) fn admit(&mut self, node: usize, asset: &mut crate::image::DecodedImage, parser: bool) -> Result<(), String> {
-        fit_image(asset, |candidate| image_union_bytes(&self.images, &self.backgrounds,
-            self.animations.iter().map(|(&key, animation)| (key, animation)), node, false, candidate))?;
-        self.images.insert(node, asset.bitmap.clone());
-        if !parser { self.densities.insert(node, 1.0); }
-        if let Some(animation) = &asset.animation { self.animations.insert((node, false), animation.clone()); }
-        else { self.animations.remove(&(node, false)); }
-        Ok(())
+        if total > loader::MAX_DECODED_IMAGE_BYTES { return Err("Decoded image budget exceeded (64 MiB).".into()); }
+        self.stills.insert(place, still);
+        match motion {
+            Some(motion) => self.motions.insert(place, motion),
+            None => self.motions.remove(&place),
+        };
+        if let Some(natural) = natural { self.natural.insert(node, natural); }
+        Ok(admitted)
     }
 
     pub(super) fn remove(&mut self, node: usize) {
-        self.images.remove(&node);
-        self.animations.remove(&(node, false));
-        self.densities.remove(&node);
+        self.stills.remove(&(node, false));
+        self.motions.remove(&(node, false));
+        self.natural.remove(&node);
     }
 
-    pub(super) fn sizes(&self) -> HashMap<usize, (usize, usize)> { super::natural_image_sizes(&self.images, &self.densities) }
+    pub(super) fn natural_size(&self, node: usize) -> Option<(usize, usize)> { self.natural.get(&node).copied() }
 }
 
 impl App {
-    pub(super) fn image_budget_snapshot(&self) -> ImageBudget {
-        ImageBudget { images: self.images.clone(), backgrounds: self.backgrounds.clone(),
-            animations: self.retained_animations().map(|(key, animation)| (key, animation.clone())).collect(),
-            densities: self.image_densities.clone() }
+    /// The sizes of what the document has and of new pictures. A picture has
+    /// the density that its element chose, if it comes from the parser.
+    pub(super) fn image_sizes<'a>(
+        &self, new: impl IntoIterator<Item = (usize, &'a crate::image::DecodedImage)>, parser: bool,
+    ) -> (ImageBudget, HashMap<usize, Measure>) {
+        let mut numbers = Numbering::default();
+        let stills = self.images.iter().map(|(&node, bitmap)| ((node, false), bitmap))
+            .chain(self.backgrounds.iter().map(|(&node, bitmap)| ((node, true), bitmap)))
+            .map(|(place, bitmap)| (place, numbers.part(bitmap))).collect();
+        let motions = self.retained_animations().map(|(place, animation)| (place, numbers.motion(animation))).collect();
+        let none = HashMap::new();
+        let densities = if parser { &self.image_densities } else { &none };
+        let new = new.into_iter().map(|(node, asset)| (node, Measure {
+            still: numbers.part(&asset.bitmap),
+            motion: asset.animation.as_ref().map(|animation| numbers.motion(animation)),
+            natural: super::natural_image_sizes(&HashMap::from([(node, asset.bitmap.clone())]), densities).remove(&node),
+            fault: asset.retained_bytes().err(),
+        })).collect();
+        let natural = super::natural_image_sizes(&self.images, &self.image_densities);
+        (ImageBudget { stills, motions, natural }, new)
+    }
+
+    fn fit_picture(&self, node: usize, background: bool, asset: &mut crate::image::DecodedImage) -> Result<(), String> {
+        let (mut budget, mut new) = self.image_sizes([(node, &*asset)], false);
+        let measure = new.remove(&node).expect("the picture was measured");
+        budget.admit(node, background, measure)?.apply(asset);
+        Ok(())
     }
 
     fn retained_animations(&self) -> impl Iterator<Item = ((usize, bool), &Arc<Animation>)> {
@@ -126,16 +185,12 @@ impl App {
                 .map(|(&node, (animation, _))| ((node, true), animation)))
     }
 
-    pub(super) fn image_union_bytes(&self, excluded: usize, background: bool, asset: &crate::image::DecodedImage) -> Result<usize, String> {
-        image_union_bytes(&self.images, &self.backgrounds, self.retained_animations(), excluded, background, asset)
-    }
-
     pub(super) fn fit_document_image(&self, node: usize, asset: &mut crate::image::DecodedImage) -> Result<(), String> {
-        fit_image(asset, |candidate| self.image_union_bytes(node, false, candidate))
+        self.fit_picture(node, false, asset)
     }
 
     pub(super) fn fit_document_background(&self, node: usize, asset: &mut crate::image::DecodedImage) -> Result<(), String> {
-        fit_image(asset, |candidate| self.image_union_bytes(node, true, candidate))
+        self.fit_picture(node, true, asset)
     }
 
     /// A reused resource has one time origin, even if references arrive
