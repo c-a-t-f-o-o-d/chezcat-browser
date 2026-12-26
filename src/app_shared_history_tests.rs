@@ -78,7 +78,7 @@ fn shared_history_apps_record_latest_policy_without_merging_page_session_history
     let three = fixture.page("three.html", "Original three"); let (mut first, mut peer) = pair(&shared);
     first.open(&one); peer.open(&two);
     options(&mut peer); click(&mut peer, Action::RecordHistory); click(&mut peer, Action::ApplyHistory);
-    assert!(!peer.browsing_history.data().policy.enabled);
+    assert!(!peer.browsing_history.data().policy.enabled, "{:?}", peer.browser_panel.as_ref().map(|panel| &panel.error));
     assert!(first.browsing_history.data().policy.enabled, "This control requires a genuinely old App observation");
     let before = first.history.len(); first.open(&three);
     assert!(!first.failed); assert_eq!(first.history.len(), before+1);
@@ -230,4 +230,18 @@ fn shared_history_unchanged_snapshot_sync_preserves_a_valid_open_press() {
         assert_eq!(app.document.title, "Selected history destination");
         assert!(!app.failed);
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn history_settings_are_saved_while_another_program_reads_the_file() {
+    use crate::profile::file_replacement::tests::{Reader, MOMENT};
+    let fixture = Fixture::new(); let shared = fixture.shared(enabled()); let (mut app, _peer) = pair(&shared);
+    options(&mut app); click(&mut app, Action::RecordHistory);
+    let reader = Reader::of(&fixture.history(), MOMENT);
+    click(&mut app, Action::ApplyHistory);
+    assert!(app.browser_panel.as_ref().is_none_or(|panel| panel.error.is_empty()), "{}", app.browser_panel.as_ref().unwrap().error);
+    assert_eq!(app.status, "History settings saved.");
+    reader.end();
+    assert!(!crate::history::Store::open(fixture.history()).unwrap().data().policy.enabled);
 }

@@ -294,16 +294,23 @@ impl Store {
         // cleanup targets only the staged file opened by this writer.
         #[cfg(not(windows))]
         staged.file.take();
-        self.check_original(path)?;
+        let unchanged = || {
+            self.check_original(path)?;
+            #[cfg(windows)]
+            {
+                self.check_selected_parent(path)?;
+                let selected_parent = self.selected_parent.as_deref().ok_or("The selected password-vault folder is unavailable.")?;
+                ensure_vault_writer_parent(_lock.file.as_ref().unwrap(), selected_parent)?;
+                ensure_vault_writer_parent(staged.file.as_ref().unwrap(), selected_parent)?;
+            }
+            Ok(())
+        };
+        unchanged()?;
         #[cfg(windows)]
         {
-            self.check_selected_parent(path)?;
-            let selected_parent = self.selected_parent.as_deref().ok_or("The selected password-vault folder is unavailable.")?;
-            ensure_vault_writer_parent(_lock.file.as_ref().unwrap(), selected_parent)?;
-            ensure_vault_writer_parent(staged.file.as_ref().unwrap(), selected_parent)?;
+            crate::profile::file_replacement::replace(staged.file.as_ref().unwrap(), path, "the encrypted vault", unchanged)?;
+            staged.installed = true;
         }
-        #[cfg(windows)]
-        install_owned_stage(&mut staged, path)?;
         #[cfg(not(windows))]
         {
             fs::rename(&staged.path, path)
@@ -701,54 +708,6 @@ fn remove_owned_stage_file(file: &File) -> std::io::Result<()> {
         )
     };
     if done == 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
-}
-
-#[cfg(windows)]
-fn install_owned_stage(staged: &mut Temporary, destination: &Path) -> Result<(), String> {
-    use std::ffi::c_void;
-    use std::os::windows::ffi::OsStrExt;
-    use std::os::windows::io::AsRawHandle;
-
-    #[repr(C)]
-    struct FileRenameInfo {
-        replace_if_exists: u32,
-        root_directory: *mut c_void,
-        file_name_length: u32,
-        file_name: [u16; 1],
-    }
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn SetFileInformationByHandle(
-            file: *mut c_void, class: i32, information: *const c_void, length: u32,
-        ) -> i32;
-    }
-    let file = staged.file.as_ref().ok_or("The opened vault stage is unavailable.")?;
-    let name: Vec<u16> = destination.as_os_str().encode_wide().chain(Some(0)).collect();
-    let name_bytes = (name.len() - 1) * std::mem::size_of::<u16>();
-    let offset = std::mem::offset_of!(FileRenameInfo, file_name);
-    let buffer_bytes = offset + name.len() * std::mem::size_of::<u16>();
-    let mut buffer = vec![0u64; buffer_bytes.div_ceil(std::mem::size_of::<u64>())];
-    let info = buffer.as_mut_ptr().cast::<FileRenameInfo>();
-    unsafe {
-        (*info).replace_if_exists = 1;
-        (*info).root_directory = std::ptr::null_mut();
-        (*info).file_name_length = name_bytes as u32;
-        std::ptr::copy_nonoverlapping(
-            name.as_ptr(),
-            std::ptr::addr_of_mut!((*info).file_name).cast::<u16>(),
-            name.len(),
-        );
-    }
-    // Move the browser-owned opened ciphertext, even if a different file now
-    // occupies its former stage pathname. Never install that other file.
-    let moved = unsafe {
-        SetFileInformationByHandle(file.as_raw_handle(), 3, info.cast(), buffer_bytes as u32)
-    };
-    if moved == 0 {
-        return Err(format!("Cannot replace the encrypted vault: {}", std::io::Error::last_os_error()));
-    }
-    staged.installed = true;
-    Ok(())
 }
 
 struct WriterLock {

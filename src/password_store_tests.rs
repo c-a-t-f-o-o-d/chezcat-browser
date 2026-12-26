@@ -468,7 +468,8 @@ fn substituted_stage_name_must_not_install_foreign_vault_bytes() {
     fs::write(&stage.path, b"foreign staged bytes").unwrap();
     let replacement = stage.path.clone();
 
-    install_owned_stage(&mut stage, &vault).unwrap();
+    crate::profile::file_replacement::replace(stage.file.as_ref().unwrap(), &vault, "the encrypted vault", || Ok(())).unwrap();
+    stage.installed = true;
     assert_eq!(fs::read(&vault).unwrap(), b"owned encrypted bytes");
     assert_eq!(fs::read(&replacement).unwrap(), b"foreign staged bytes");
 }
@@ -584,5 +585,19 @@ fn a_password_save_cut_short_by_an_abnormal_exit_is_recovered() {
     store.commit_with(2, saved(), || ()).unwrap();
     assert!(!lock.exists());
     assert_eq!(fixture.reload().entries.len(), 1);
+    assert_eq!(fs::read_dir(&fixture.root).unwrap().count(), 1);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_password_save_waits_for_a_program_that_reads_the_file() {
+    use crate::profile::file_replacement::tests::{Reader, MOMENT};
+    let fixture = Fixture::new();
+    let mut store = fixture.new_store();
+    store.commit_with(2, vec![entry(1, "https://example.com", "Ada", "secret")], || ()).unwrap();
+    let reader = Reader::of(&fixture.path(), MOMENT);
+    store.commit_with(3, vec![entry(2, "https://example.com", "Eve", "other")], || ()).unwrap();
+    reader.end();
+    assert_eq!(fixture.reload().entries[0].id, 2);
     assert_eq!(fs::read_dir(&fixture.root).unwrap().count(), 1);
 }
