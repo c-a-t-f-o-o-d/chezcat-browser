@@ -1,6 +1,7 @@
 //! Text in a font with its own rules: ligatures, kerning and marks.
 use super::*;
-use crate::font::layout::tests::{definitions_of, ligatures, lookup, marks_on, multiple, pairs, single, table, table_in};
+use crate::font::layout::tests::{definitions_of, shorter, ligatures, lookup, marks_on, multiple, pairs, single, table, table_in};
+use crate::font::layout::Tag;
 use crate::font::tests::fixture_font_with;
 
 const MORE: [(u32, u32); 4] = [(0x66, 6), (0x69, 4), (0x301, 5), (0x416, 2)];
@@ -707,4 +708,69 @@ fn letters_keep_their_joined_forms_where_a_soft_hyphen_divides_them() {
             assert_eq!(ids("1px"), [2, 3, 4, 3, 7], "{mode} {text}");
         }
     }
+}
+
+/// The V is the vertical form of the o and the turned form of the A. The
+/// diamond is the form of the V in fonts that turn all glyphs themselves.
+fn vertical_font(more: Vec<([u8; 4], Vec<u8>)>) -> FontSpec {
+    let map = [(0x65e5, 3), (0x300c, 4), (0x301c, 2), (0x66, 6), (0x69, 4), (0x628, 6), (0x301, 5)];
+    let forms = table(b"DFLT", &[(b"calt", &[0]), (b"fina", &[1]), (b"isol", &[2]), (b"vert", &[3]), (b"vrt2", &[4]), (b"vrtr", &[5])], vec![
+        lookup(1, 0, vec![single(&[(3, 2)])]), lookup(1, 0, vec![single(&[(6, 2)])]), lookup(1, 0, vec![single(&[(6, 7)])]),
+        lookup(1, 0, vec![single(&[(4, 3)])]), lookup(1, 0, vec![single(&[(3, 7), (2, 7), (4, 7)])]), lookup(1, 0, vec![single(&[(2, 3)])]),
+    ]);
+    font_of(&[("Vertical", fixture_font_with(&map, [vec![(*b"GSUB", forms)], more].concat()))])
+}
+
+/// The glyphs of a text with their places and heights in hundredths.
+fn standing(font: &FontSpec, text: &str, stance: Stance) -> Vec<(u16, i32, i32, i32)> {
+    let text: Vec<char> = text.chars().collect();
+    font.clone().with_stance(stance).runs(&text, [false; 2]).iter().flat_map(|run| run.word.as_ref().unwrap().glyphs.clone())
+        .map(|glyph| (glyph.glyph, (glyph.x * 100.0).round() as i32, (glyph.y * 100.0).round() as i32, (glyph.down * 100.0).round() as i32)).collect()
+}
+fn forms(font: &FontSpec, text: &str, stance: Stance) -> Vec<u16> { standing(font, text, stance).iter().map(|glyph| glyph.0).collect() }
+
+#[test]
+fn a_glyph_takes_the_form_for_its_stance_and_never_two() {
+    let font = vertical_font(Vec::new());
+    // The V becomes an A by its neighbors only where letters stand side by side.
+    for (stance, expected) in [(Stance::Level, vec![2, 4, 2]), (Stance::Upright, vec![2, 3, 3]), (Stance::Sideways, vec![3, 4, 3])] {
+        assert_eq!(forms(&font, "Ao\u{65e5}", stance), expected, "{stance:?}");
+    }
+    // The page cannot ask for the form of another stance, or for glyphs that
+    // the font has turned.
+    for tag in [b"vert", b"vrtr", b"vrt2", b"calt"] {
+        for value in [0, 1] {
+            let settings = crate::css::FontSettings { features: vec![(*tag, value)], ..Default::default() };
+            let own = font.clone().with_settings(Some(Arc::new(settings)));
+            assert_eq!(forms(&own, "Ao\u{65e5}", Stance::Upright), [2, 3, 3], "{tag:?} {value}");
+            if tag != b"calt" { assert_eq!(forms(&own, "Ao\u{65e5}", Stance::Sideways), [3, 4, 3], "{tag:?} {value}"); }
+        }
+    }
+    // Which characters have a form for upright text.
+    let word: Vec<char> = "Ao\u{65e5}\u{300c}\u{301c}".chars().collect();
+    assert_eq!(font.standing(&word), [false, true, false, true, false]);
+    assert_eq!(font_of(&[("Plain", fixture_font_with(&[(0x300c, 4)], Vec::new()))]).standing(&['\u{300c}']), [false]);
+    // The same words side by side do not take the glyphs of the other ones.
+    assert_eq!(forms(&font, "Ao\u{65e5}", Stance::Level), [2, 4, 2]);
+}
+
+#[test]
+fn letters_below_each_other_are_not_joined_or_kerned() {
+    let font = vertical_font(Vec::new());
+    assert_eq!(forms(&font, "\u{628}\u{628}", Stance::Upright), [7, 7]);
+    // Kerning of the letters A and V moves nothing in upright text.
+    let kerned = font_of(&[("Kerned", fixture_font_with(&[], vec![(*b"GSUB", table(b"DFLT", &[(b"vert", &[0]), (b"vrtr", &[0])], vec![lookup(1, 0, vec![single(&[(4, 7)])])]))]))]);
+    assert_eq!(standing(&kerned, "AV", Stance::Sideways)[1].1, 60);
+    assert_eq!(standing(&kerned, "AV", Stance::Upright)[1].1, 68);
+    let spaced = |tag: &Tag, more: &[(Tag, u32)]| {
+        let rules = table(b"DFLT", &[(tag, &[0])], vec![lookup(1, 0, vec![shorter(&[3], -30)])]);
+        let settings = crate::css::FontSettings { features: more.to_vec(), ..Default::default() };
+        standing(&vertical_font(vec![(*b"GPOS", rules)]).with_settings(Some(Arc::new(settings))), "\u{65e5}", Stance::Upright)[0].3
+    };
+    // Vertical kerning is on until the page turns it off, and other heights
+    // wait for the page.
+    assert_eq!([spaced(b"vkrn", &[]), spaced(b"vkrn", &[(*b"vkrn", 0)])], [-3, 0]);
+    assert_eq!([spaced(b"vpal", &[]), spaced(b"vpal", &[(*b"vpal", 1)])], [0, -3]);
+    let both = table(b"DFLT", &[(b"vkrn", &[0]), (b"vpal", &[1])], vec![lookup(1, 0, vec![shorter(&[3], -30)]), lookup(1, 0, vec![shorter(&[3], -50)])]);
+    assert_eq!(standing(&vertical_font(vec![(*b"GPOS", both)]), "\u{65e5}", Stance::Upright)[0].3, 0);
 }

@@ -48,6 +48,10 @@ pub(super) struct Character {
     pub(super) empty: bool,
     /// Not turned in vertical text.
     pub(super) upright: bool,
+    /// The height of an upright glyph and its start above the baseline, in em,
+    /// if the font has them, and what the rules of the font add to the height.
+    pub(super) column: Option<[f64; 2]>,
+    pub(super) down: f64,
     /// In a run from right to left.
     pub(super) right: bool,
     /// Part of the character before it, and never placed on its own.
@@ -344,7 +348,7 @@ impl Build {
             let glyph = face.as_ref().map_or(0, |face| face.font.glyph_before(character, rest.clone().next()));
             self.characters.push(Character {
                 span, source: character, face, glyph, shaped: None, word: 0, empty: false, upright: false, right: false, attached: false, chunk: 0, space,
-                x: 0., y: 0., advance: 0., kern: 0., natural: 0., stretch: 1., rotate: 0., hidden: false, wait: None, absolute: (None, None),
+                x: 0., y: 0., advance: 0., kern: 0., natural: 0., column: None, down: 0., stretch: 1., rotate: 0., hidden: false, wait: None, absolute: (None, None),
             });
         }
         Ok(())
@@ -580,7 +584,8 @@ impl Build {
                 let glyphs = character.shaped.as_ref().map_or(&single[..], |shaped| &shaped.0);
                 // An upright glyph stands in the middle of the line, below its position.
                 let (sine, cosine) = character.rotate.to_radians().sin_cos();
-                let (middle, top) = (character.width() * size / 2. + self.spans[span].shift, size * ascent / (ascent + descent).max(0.01));
+                let start = character.column.map_or_else(|| ascent / (ascent + descent).max(0.01), |column| column[1]);
+                let (middle, top) = (character.width() * size / 2. + self.spans[span].shift, size * start);
                 let stand = |x: f64, y: f64| {
                     let (x, y) = (x - middle, (y + top) * character.stretch);
                     (character.x + x * cosine - y * sine, character.y + x * sine + y * cosine)

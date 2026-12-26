@@ -138,8 +138,11 @@ impl Source {
 fn draw(text: &str) -> Result<Vec<Vec<(f32, f32, bool)>>> { Source::new(&[text]).draw(0) }
 
 /// The tables of the project's test font with other outlines.
-fn font(source: &Source) -> Vec<u8> {
+fn font(source: &Source) -> Vec<u8> { font_with(source, Vec::new()) }
+
+fn font_with(source: &Source, more: Vec<([u8; 4], Vec<u8>)>) -> Vec<u8> {
     let mut all = tables();
+    all.extend(more);
     all.remove(b"glyf");
     all.remove(b"loca");
     all.get_mut(b"maxp").unwrap().splice(.., [&[0, 0, 0x50, 0][..], &(source.glyphs.len() as u16).to_be_bytes()].concat());
@@ -161,6 +164,7 @@ fn letters(two: bool) -> Source {
 
 /// The letters as a font file with either kind of table.
 pub(in crate::font) fn letter_font(two: bool) -> Vec<u8> { font(&letters(two)) }
+pub(in crate::font) fn letter_font_with(two: bool, more: Vec<([u8; 4], Vec<u8>)>) -> Vec<u8> { font_with(&letters(two), more) }
 
 #[test]
 fn cff_letters_have_the_points_and_pixels_of_the_true_type_font() {

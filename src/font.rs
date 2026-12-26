@@ -28,6 +28,8 @@ mod kern;
 pub(crate) mod layout;
 #[path = "font_variations.rs"]
 mod variations;
+#[path = "font_vertical.rs"]
+pub(crate) mod vertical;
 #[path = "font_woff2.rs"]
 mod woff2;
 #[cfg(test)]
@@ -162,8 +164,8 @@ pub struct Font {
     kern: Arc<kern::Kern>,
     variable: Option<Arc<Variable>>,
     instance: Option<Arc<Instance>>,
-    /// MATH, OS/2, post, GDEF, GSUB and GPOS in this order.
-    extra: [Option<Table>; 6],
+    /// MATH, OS/2, post, GDEF, GSUB, GPOS, vhea, vmtx, VORG and VVAR in this order.
+    extra: [Option<Table>; 10],
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -540,7 +542,7 @@ impl Font {
             kern: Arc::new(kern),
             variable,
             instance: None,
-            extra: [b"MATH", b"OS/2", b"post", b"GDEF", b"GSUB", b"GPOS"].map(|tag| tables.get(tag).copied()),
+            extra: [b"MATH", b"OS/2", b"post", b"GDEF", b"GSUB", b"GPOS", b"vhea", b"vmtx", b"VORG", b"VVAR"].map(|tag| tables.get(tag).copied()),
         })
     }
 
