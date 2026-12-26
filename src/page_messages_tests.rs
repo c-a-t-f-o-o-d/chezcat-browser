@@ -9,6 +9,8 @@ use Barrier::*;
 enum Barrier {
     /// A closure, in test builds only.
     Closure,
+    /// It is plain data, but nobody wrote its byte form yet.
+    Unwritten,
 }
 
 /// One table gives the names and the match. A variant that is missing here is
@@ -24,7 +26,7 @@ macro_rules! messages {
 }
 
 messages!(COMMANDS, command, Command<()>,
-    Command::Install { .. } => "Install" [],
+    Command::Install { .. } => "Install" [Unwritten],
     Command::FinishLoading(_) => "FinishLoading" [],
     Command::Timer(_) => "Timer" [],
     Command::Startup(_) => "Startup" [],
@@ -43,19 +45,19 @@ messages!(COMMANDS, command, Command<()>,
     Command::BeginNavigation(..) => "BeginNavigation" [],
     Command::CancelNavigation(_) => "CancelNavigation" [],
     Command::AdmitNavigation { .. } => "AdmitNavigation" [],
-    Command::StartAdmitted { .. } => "StartAdmitted" [],
-    Command::InstallNavigation(_) => "InstallNavigation" [],
+    Command::StartAdmitted { .. } => "StartAdmitted" [Unwritten],
+    Command::InstallNavigation(_) => "InstallNavigation" [Unwritten],
     Command::CollectRequests(_) => "CollectRequests" [],
     Command::Background(..) => "Background" [],
-    Command::Media(..) => "Media" [],
-    Command::Resource(..) => "Resource" [],
+    Command::Media(..) => "Media" [Unwritten],
+    Command::Resource(..) => "Resource" [Unwritten],
     Command::NetworkResult(..) => "NetworkResult" [],
     Command::FetchBodyReadResult(..) => "FetchBodyReadResult" [],
     Command::DynamicScript { .. } => "DynamicScript" [],
     Command::Keyboard(..) => "Keyboard" [],
     Command::Inspector(..) => "Inspector" [],
-    Command::NativeInput(..) => "NativeInput" [],
-    Command::PasswordFill(..) => "PasswordFill" [],
+    Command::NativeInput(..) => "NativeInput" [Unwritten],
+    Command::PasswordFill(..) => "PasswordFill" [Unwritten],
     Command::Resume(_) => "Resume" [],
     Command::ResumeForNavigation(_) => "ResumeForNavigation" [],
     Command::ResumeCommitted(_) => "ResumeCommitted" [],
@@ -81,14 +83,14 @@ messages!(COMPLETIONS, completion, Completion,
     Completion::NavigationAdmitted(_) => "NavigationAdmitted" [],
     Completion::NavigationCancelled(..) => "NavigationCancelled" [],
     Completion::NavigationRejected(_) => "NavigationRejected" [],
-    Completion::Requests(..) => "Requests" [],
-    Completion::Resource(_) => "Resource" [],
-    Completion::Media(_) => "Media" [],
+    Completion::Requests(..) => "Requests" [Unwritten],
+    Completion::Resource(_) => "Resource" [Unwritten],
+    Completion::Media(_) => "Media" [Unwritten],
     Completion::DynamicScript(_) => "DynamicScript" [],
     Completion::NetworkResult(_) => "NetworkResult" [],
     Completion::Keyboard(_) => "Keyboard" [],
     Completion::Inspector { .. } => "Inspector" [],
-    Completion::NativeInput(_) => "NativeInput" [],
+    Completion::NativeInput(_) => "NativeInput" [Unwritten],
     Completion::PasswordFilled(_) => "PasswordFilled" [],
     Completion::Hover => "Hover" [],
     Completion::Resumed => "Resumed" [],
@@ -97,7 +99,9 @@ messages!(COMPLETIONS, completion, Completion,
 );
 
 fn blocked<'a>(list: &[(&'a str, &[Barrier])], barrier: Barrier) -> Vec<&'a str> {
-    list.iter().filter(|(_, barriers)| barriers.contains(&barrier)).map(|(name, _)| *name).collect()
+    let mut names: Vec<_> = list.iter().filter(|(_, barriers)| barriers.contains(&barrier)).map(|(name, _)| *name).collect();
+    names.sort_unstable();
+    names
 }
 
 #[test]
@@ -115,4 +119,44 @@ fn messages_that_are_not_plain_data_are_known() {
     // A line goes when its messages become plain. None may be added.
     assert_eq!(blocked(COMMANDS, Closure), ["ObserveDocument"]);
     assert!(blocked(COMPLETIONS, Closure).is_empty());
+    assert_eq!(blocked(COMMANDS, Unwritten), ["Install", "InstallNavigation", "Media", "NativeInput", "PasswordFill",
+        "Resource", "StartAdmitted"]);
+    assert_eq!(blocked(COMPLETIONS, Unwritten), ["Media", "NativeInput", "Requests", "Resource"]);
+}
+
+/// Every message without a barrier goes to bytes and back, with every variant
+/// of every type in it.
+#[test]
+fn plain_messages_survive_as_bytes() {
+    let mut pick = crate::wire::Pick::default();
+    let (mut commands, mut completions) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
+    // Rare choices lie deep. A fixed row of choices ends the loop at the same round every time.
+    for round in 0.. {
+        if round >= 600 && pick.unseen().is_empty() { break; }
+        assert!(round < 20_000, "never chosen: {:?}", pick.unseen());
+        let message = Command::<()>::any_some(&mut pick);
+        crate::wire::check(&message, |message, out| assert!(message.write_some(out)), Command::read_some);
+        commands.insert(command(&message).0);
+        assert_eq!(command(&message), command(&message.across()));
+        let message = Completion::any_some(&mut pick);
+        crate::wire::check(&message, |message, out| assert!(message.write_some(out)), Completion::read_some);
+        completions.insert(completion(&message).0);
+        assert_eq!(completion(&message), completion(&message.across()));
+    }
+    let plain = |list: &[(&'static str, &[Barrier])]| list.iter().filter(|(_, barriers)| barriers.is_empty())
+        .map(|(name, _)| *name).collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(commands, plain(COMMANDS));
+    assert_eq!(completions, plain(COMPLETIONS));
+}
+
+#[test]
+fn a_message_without_a_byte_form_crosses_as_it_is() {
+    let (_session, tab, _) = super::tests::session_tabs();
+    let page_key = PageKey { tab, document: 1, generation: 1 };
+    let (sender, seen) = mpsc::channel::<()>();
+    let observe = Command::<()>::ObserveDocument(page_key, Box::new(move |_| drop(sender)));
+    let mut bytes = Vec::new();
+    assert!(!observe.write_some(&mut bytes) && bytes.is_empty());
+    assert!(matches!(observe.across(), Command::ObserveDocument(key, _) if key == page_key));
+    assert_eq!(seen.try_recv(), Err(TryRecvError::Disconnected));
 }

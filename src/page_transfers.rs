@@ -43,6 +43,8 @@ pub(crate) struct ReplyHead {
     status_text: String,
     headers: Vec<(String, String)>,
 }
+#[cfg(test)]
+crate::wire::wire!(struct ReplyHead { url, redirected, kind, status, status_text, headers });
 
 /// What the window tells about a request.
 pub(crate) enum News {
@@ -53,6 +55,8 @@ pub(crate) enum News {
     Finished { head: ReplyHead, bytes: Vec<u8>, encoded_body_bytes: usize, fragment: Option<String> },
     Failed(Failure),
 }
+#[cfg(test)]
+crate::wire::wire!(enum News { UploadSent, Headers(head), Body { bytes, whole }, Finished { head, bytes, encoded_body_bytes, fragment }, Failed(failure) });
 
 /// News for the request with this number.
 pub(crate) struct TransferNews {

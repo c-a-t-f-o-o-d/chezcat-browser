@@ -106,6 +106,8 @@ mod trust;
 mod ui;
 mod ui_text;
 mod url;
+#[cfg(test)]
+mod wire;
 mod x509;
 
 use std::io::Write;

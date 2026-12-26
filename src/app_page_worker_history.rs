@@ -21,6 +21,8 @@ pub(crate) struct PendingNavigation {
     pub(crate) page_key: PageKey,
     request: u64,
 }
+#[cfg(test)]
+crate::wire::wire!(struct PendingNavigation { page_key, request });
 
 impl PendingNavigation {
     pub(crate) fn request(self) -> u64 { self.request }

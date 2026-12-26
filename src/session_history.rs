@@ -349,6 +349,8 @@ pub(crate) struct TraversalView {
     index: usize,
     len: usize,
 }
+#[cfg(test)]
+crate::wire::wire!(struct TraversalView { scroll_restoration, document, revision, active_entry_revision, pending, index, len });
 
 #[derive(Debug)]
 pub(crate) struct HistoryPresentation {
@@ -357,6 +359,8 @@ pub(crate) struct HistoryPresentation {
     url: Option<crate::url::HttpUrl>,
     fragment: Option<String>,
 }
+#[cfg(test)]
+crate::wire::wire!(struct HistoryPresentation { address, controls, url, fragment });
 
 impl HistoryPresentation {
     pub(crate) fn update_location(&self, location: &mut Location) -> bool {
@@ -375,6 +379,8 @@ pub(crate) struct Traversal {
     observed: TraversalView,
     target: usize,
 }
+#[cfg(test)]
+crate::wire::wire!(struct Traversal { observed, target });
 
 /// Trusted navigation data for the owning tab. Script history.state stays in the stack.
 pub(crate) struct TraversalTarget {
@@ -386,6 +392,8 @@ pub(crate) struct TraversalTarget {
     scroll: i32,
     document: u64,
 }
+#[cfg(test)]
+crate::wire::wire!(struct TraversalTarget { selection, index, location, request, restored_scroll, scroll, document });
 
 impl std::fmt::Debug for TraversalTarget {
     fn fmt(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

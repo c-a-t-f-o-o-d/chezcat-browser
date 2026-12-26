@@ -1,0 +1,92 @@
+//! The byte form of the messages between the window and a page, in test builds.
+//! Each message that has one crosses as bytes there, so the tests of pages
+//! show that nothing in it depends on memory that both sides share.
+use super::*;
+use crate::html::MetaReferrerPolicy;
+use crate::http::script_referrer::Policy;
+use crate::http::{FormPostEncoding, Request, ScriptMethod, ScriptOriginHeader, ScriptRequest};
+use crate::http::script_request::ScriptResponseKind;
+use crate::image::Bitmap;
+use crate::javascript::ClassicErrorVisibility;
+use crate::navigation::Location;
+use crate::paint::ClipRect;
+use crate::script_request_core::{Failure, TransferNews};
+use crate::session_history::ScrollRestoration;
+use crate::url::HttpUrl;
+use crate::wire::{wire, Input};
+
+wire!(struct PageKey { tab, document, generation });
+wire!(struct Ticket { page_key, sequence });
+wire!(struct FragmentFocusRequest { location, entry_revision, node, focusable, previous_focus, dom_generation });
+wire!(enum InspectorCommand { Evaluate(source), Clear });
+wire!(struct HistoryCommit { target, controls, updated, fragment_target });
+wire!(struct InitialFragmentCommit { target, history, selection_entry_revision });
+wire!(enum ScriptHistoryResult { Noop, Reload(history), SameDocument(commit), CrossDocument(target, controls) });
+wire!(enum Navigation { New, Replace, Reload, Traverse(target) });
+wire!(struct KeyboardInput { down, target, key, code, ctrl, shift, alt, meta, repeat, location, key_code, caps_lock, num_lock, scroll_lock, alt_graph });
+wire!(struct Outcome { prevented, layout_changed, errors });
+wire!(enum IndicatedPart { Top, Element(node), Missing });
+wire!(struct Location { path, url, fragment, root });
+wire!(struct HttpUrl { secure, host, port, path, query });
+wire!(enum ScrollRestoration { Auto, Manual });
+wire!(enum Request { Get, Script { request, origin, origin_header }, FormPost { body, origin, encoding } });
+wire!(struct ScriptRequest { method, headers, body });
+wire!(enum ScriptMethod { Get, Head, Post, Put, Patch, Delete, Options, Extension(name) });
+wire!(enum ScriptOriginHeader { Owner, Null });
+wire!(enum FormPostEncoding { UrlEncoded, PlainText, Multipart(boundary) });
+
+wire!(struct Script { node, source, label });
+wire!(enum ClassicErrorVisibility { DiagnosticOnly, Report, Muted });
+wire!(enum MetaReferrerPolicy { Parsed { node, policy }, Changed(policy) });
+wire!(enum Policy { NoReferrer, NoReferrerWhenDowngrade, Origin, OriginWhenCrossOrigin, SameOrigin, StrictOrigin, StrictOriginWhenCrossOrigin, UnsafeUrl });
+wire!(struct TransferNews { number, news });
+wire!(enum Failure { Network(reason), Timeout, Storage });
+wire!(enum ScriptResponseKind { Basic, Cors, Opaque, OpaqueRedirect });
+wire!(struct Bitmap { width, height, pixels });
+wire!(struct ClipRect { left, top, right, bottom });
+
+wire!(some of Command<C> {
+    FinishLoading(page_key), Timer(page_key), Startup(page_key), Visibility(page_key, visible),
+    BeforeUnload(page_key), ValidateBeforeUnloadHistory(page_key, target), Present(page_key), PaintStopped(page_key), Animate(page_key, request),
+    SelectHistory(page_key, target), ScriptHistory(page_key, delta, scroll), TraverseSameDocument(page_key, target, scroll),
+    Fragment(page_key, controls, location, replace, scroll), InitialFragment(page_key, location),
+    FocusFragment(page_key, request), BeginNavigation(page_key, request, kind), CancelNavigation(pending),
+    AdmitNavigation { pending, document_epoch, location, request, redirected, prior_scroll },
+    CollectRequests(page_key), Background(ticket, active), NetworkResult(page_key, news), FetchBodyReadResult(page_key, number),
+    DynamicScript { page_key, number, result },
+    Keyboard(page_key, input), Inspector(page_key, command),
+    Resume(page_key), ResumeForNavigation(page_key), ResumeCommitted(page_key),
+});
+
+wire!(some of Completion {
+    Installed(outcome), Finished(outcome), Timer(outcome), Visibility,
+    BeforeUnload(leave, history), BeforeUnloadHistory(target), Presented { projected }, Moved(areas),
+    HistorySelection(target), ScriptHistory(result), HistoryTraversed(commit), HistoryFragment(commit),
+    InitialFragment(commit), FocusedFragment(found), NavigationPending(pending, controls), NavigationAdmitted(restoration),
+    NavigationCancelled(cancelled, controls), NavigationRejected(reason),
+    DynamicScript(outcome), NetworkResult(outcome), Keyboard(outcome), Inspector { evaluated, available },
+    PasswordFilled(result), Hover, Resumed, Failed(reason), Retired,
+});
+
+impl<C> Command<C> {
+    /// What the other side gets of this command.
+    pub(super) fn across(self) -> Self {
+        let mut bytes = Vec::new();
+        if self.write_some(&mut bytes) { read(&bytes, Self::read_some) } else { self }
+    }
+}
+
+impl Completion {
+    /// What the other side gets of this result.
+    pub(super) fn across(self) -> Self {
+        let mut bytes = Vec::new();
+        if self.write_some(&mut bytes) { read(&bytes, Self::read_some) } else { self }
+    }
+}
+
+fn read<T>(bytes: &[u8], from: impl Fn(&mut Input<'_>) -> Result<T, crate::wire::Broken>) -> T {
+    let mut input = Input::new(bytes);
+    let message = from(&mut input).expect("a page message can be read");
+    input.end().expect("a page message is read whole");
+    message
+}
