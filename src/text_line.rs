@@ -162,11 +162,12 @@ pub(crate) fn arrow(editor: &mut Editor, rtl: Option<bool>, right: bool, extend:
     }
     let parts = parts(characters, &bidi::levels(characters, Some(rtl)), rtl);
     let levels: Vec<u8> = parts.iter().map(|part| part.1).collect();
+    let starts: Vec<usize> = crate::text_graphemes::starts(characters).collect();
     let mut places = Vec::with_capacity(characters.len() + 1);
     for at in bidi::order(&levels) {
         let (range, level) = &parts[at];
-        // There is no place between a letter and its marks.
-        let mut own: Vec<usize> = range.clone().filter(|&at| at == cursor - first || !bidi::mark(characters[at])).collect();
+        // There is no place inside of a character of the reader.
+        let mut own: Vec<usize> = range.clone().filter(|at| *at == cursor - first || starts.binary_search(at).is_ok()).collect();
         if range.end == characters.len() { own.push(range.end); }
         if level % 2 == 1 { own.reverse(); }
         places.extend(own);

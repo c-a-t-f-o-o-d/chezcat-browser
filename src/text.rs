@@ -659,18 +659,18 @@ impl FontSpec {
         }
         let suffix = "...";
         let allowance = (pixels - self.measure(suffix)).max(0);
-        let mut count = shape.fitting_count(0, allowance);
+        // No part of a character of the reader stands alone.
+        let characters: Vec<char> = text.chars().collect();
+        let whole = |count: usize| crate::text_graphemes::floor(&characters, count);
+        let mut count = whole(shape.fitting_count(0, allowance));
         if pixels < self.measure(suffix) {
-            return text
-                .chars()
-                .take(shape.fitting_count(0, pixels.max(0)))
-                .collect();
+            return characters[..whole(shape.fitting_count(0, pixels.max(0)))].iter().collect();
         }
         // Joining a prefix and an ellipsis introduces a new kerning pair.
         while count > 0 {
             let joined: String = text.chars().take(count).chain(suffix.chars()).collect();
             if self.measure(&joined) <= pixels { return joined; }
-            count -= 1;
+            count = whole(count - 1);
         }
         text.chars().take(count).chain(suffix.chars()).collect()
     }
@@ -828,21 +828,26 @@ impl Shape {
             .take_while(|unit| (unit.x + unit.advance - origin).round() as i32 <= pixels.max(0))
             .count()
     }
+    /// The nearest edge of a character of the reader.
     pub fn hit(&self, x: i32) -> usize {
         let x = if self.rtl { self.width().saturating_sub(x) } else { x };
+        // Places alone do not tell which characters they belong to.
+        let places: Vec<usize> = if self.units.is_empty() { (0..self.positions.len()).collect() } else {
+            let characters: Vec<char> = self.units.iter().map(|unit| unit.character).collect();
+            crate::text_graphemes::starts(&characters).chain([characters.len()]).collect()
+        };
         if self.non_monotonic {
             // Signed spacing can move a later caret behind an earlier one.
             let (mut best, mut distance) = (0, i64::MAX);
-            for (index, &position) in self.positions.iter().enumerate() {
-                let next = (i64::from(x) - i64::from(position)).abs();
+            for &index in &places {
+                let next = (i64::from(x) - i64::from(self.positions[index])).abs();
                 if next <= distance { best = index; distance = next; }
             }
             return best;
         }
-        self.positions
-            .windows(2)
-            .take_while(|pair| x >= pair[0] + (pair[1] - pair[0]) / 2)
-            .count()
+        let edge = |index: usize| self.positions[index];
+        let passed = places.windows(2).take_while(|pair| x >= edge(pair[0]) + (edge(pair[1]) - edge(pair[0])) / 2).count();
+        places[passed]
     }
     pub fn draw(&self, canvas: &mut Canvas, x: i32, y: i32, color: u32) {
         self.draw_range(canvas, x, y, color, 0, self.len());

@@ -36,8 +36,11 @@ fn lines(rect: &layout::ControlBox, value: &Editor) -> Vec<Range<usize>> {
         }
         if let Some((first, advances)) = &joined {
             if index > start && advances[index + 1 - first] - advances[start - first] > available {
-                rows.push(start..index);
-                start = index;
+                let end = crate::text_graphemes::floor(&value.chars, index);
+                if end > start {
+                    rows.push(start..end);
+                    start = end;
+                }
             }
             continue;
         }
@@ -45,16 +48,16 @@ fn lines(rect: &layout::ControlBox, value: &Editor) -> Vec<Range<usize>> {
             || width + GLYPH_ADVANCE * rect.scale,
             |font| font.advance_pen(&mut pen, ch),
         );
-        if next > available && index > start {
-            rows.push(start..index);
-            start = index;
+        // A row ends before a whole character of the reader.
+        let end = if next > available { crate::text_graphemes::floor(&value.chars, index) } else { start };
+        if end > start {
+            rows.push(start..end);
+            start = end;
             pen = crate::text::Pen::default();
-            width = rect
-                .text_font
-                .as_ref()
-                .map_or(GLYPH_ADVANCE * rect.scale, |font| {
-                    font.advance_pen(&mut pen, ch)
-                });
+            width = 0;
+            for &ch in &value.chars[start..=index] {
+                width = rect.text_font.as_ref().map_or_else(|| width + GLYPH_ADVANCE * rect.scale, |font| font.advance_pen(&mut pen, ch));
+            }
         } else {
             width = next;
         }
@@ -261,6 +264,30 @@ pub(super) fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rows_end_before_whole_characters() {
+        let mut app = App::new();
+        app.document = html::parse("<textarea id=q cols=3 rows=2></textarea>");
+        app.forms = Forms::new(&app.document);
+        app.reflow();
+        let mut rect = app.page.controls[0].clone();
+        let mut value = Editor::default();
+        // A flag, a letter with a mark, and the same between letters of the other direction.
+        for text in ["x\u{1f1e9}\u{1f1ea}\u{1f1eb}\u{1f1f7}xe\u{301}x", "\u{5d0}\u{5d1}\u{5b8}\u{5d2}\u{1f1e9}\u{1f1ea}\u{5d0}"] {
+            value.set(text);
+            let starts: Vec<usize> = crate::text_graphemes::starts(&value.chars).collect();
+            let mut divided = false;
+            for width in 13..120 {
+                rect.width = width;
+                let rows = lines(&rect, &value);
+                assert!(rows.iter().all(|row| starts.contains(&row.start)), "{width} {rows:?}");
+                assert_eq!(rows.iter().map(|row| row.len()).sum::<usize>(), value.chars.len(), "{width}");
+                divided |= rows.len() > 1;
+            }
+            assert!(divided);
+        }
+    }
 
     #[test]
     fn textarea_wraps_without_changing_values_and_hit_testing_tracks_visible_rows() {

@@ -1,4 +1,6 @@
 //! Bounded single-line editing for the address and find fields.
+use crate::text_graphemes;
+
 #[derive(Default)]
 pub struct Editor {
     pub chars: Vec<char>,
@@ -55,18 +57,21 @@ impl Editor {
     }
     pub fn backspace(&mut self) {
         if !self.delete_selection() && self.cursor > 0 {
-            self.cursor -= 1;
-            self.chars.remove(self.cursor);
+            let end = self.cursor.min(self.chars.len());
+            self.cursor = text_graphemes::before(&self.chars, end);
+            self.chars.drain(self.cursor..end);
             self.anchor = self.cursor;
         }
     }
     pub fn delete(&mut self) {
         if !self.delete_selection() && self.cursor < self.chars.len() {
-            self.chars.remove(self.cursor);
+            let end = text_graphemes::after(&self.chars, self.cursor);
+            self.chars.drain(self.cursor..end);
         }
     }
     pub fn move_to(&mut self, position: usize, extend: bool) {
-        self.cursor = position.min(self.chars.len());
+        // There is no place inside of a character of the reader.
+        self.cursor = text_graphemes::floor(&self.chars, position);
         if !extend {
             self.anchor = self.cursor;
         }
@@ -75,7 +80,7 @@ impl Editor {
         let n = if !extend && !self.range().is_empty() {
             self.range().start
         } else {
-            self.cursor.saturating_sub(1)
+            text_graphemes::before(&self.chars, self.cursor)
         };
         self.move_to(n, extend);
     }
@@ -83,7 +88,7 @@ impl Editor {
         let n = if !extend && !self.range().is_empty() {
             self.range().end
         } else {
-            self.cursor + 1
+            text_graphemes::after(&self.chars, self.cursor)
         };
         self.move_to(n, extend);
     }
@@ -118,6 +123,24 @@ mod tests {
         e.select_all();
         e.backspace();
         assert_eq!(e.text(), "");
+    }
+
+    #[test]
+    fn the_caret_and_deletion_keep_characters_of_the_reader_whole() {
+        // A flag, a family, a letter with a mark, a conjunct and a syllable.
+        let parts = ["\u{1f1e9}\u{1f1ea}", "\u{1f469}\u{200d}\u{1f467}", "e\u{301}", "\u{915}\u{94d}\u{937}", "\u{1100}\u{1161}", "x"];
+        let mut e = Editor::default();
+        e.set(&parts.concat());
+        for part in parts.iter().rev() { e.left(true); assert_eq!(e.selected().strip_prefix(part).map(|_| ()), Some(())); }
+        assert_eq!(e.cursor, 0);
+        e.move_to(0, false);
+        let mut places = vec![0];
+        while e.cursor < e.chars.len() { e.right(false); places.push(e.cursor); }
+        assert_eq!(places, [0, 2, 5, 7, 10, 12, 13]);
+        for count in (0..parts.len()).rev() { e.backspace(); assert_eq!(e.text(), parts[..count].concat()); }
+        e.set(&parts.concat());
+        e.move_to(0, false);
+        for count in 1..=parts.len() { e.delete(); assert_eq!(e.text(), parts[count..].concat()); }
     }
 
     #[test]

@@ -128,6 +128,10 @@ pub(crate) fn ensure_visible(editor: &mut Editor, pixels: i32, font: Option<&Fon
         // Recheck the newly shaped substring. Rebasing fractional advances
         // can change a rounded pixel boundary even for an unchanged face.
     }
+    // The text that is shown starts with a whole character.
+    if crate::text_graphemes::floor(&editor.chars, editor.offset) != editor.offset {
+        editor.offset = crate::text_graphemes::after(&editor.chars, editor.offset).min(cursor);
+    }
 }
 
 pub(crate) fn hit(editor: &Editor, offset: usize, pixels: i32, font: Option<&FontSpec>) -> usize {
@@ -174,6 +178,22 @@ mod tests {
         editor.insert("a", 32_768);
         ensure_visible(&mut editor, 48, None);
         assert_eq!(editor.offset, 0);
+    }
+
+    #[test]
+    fn fields_and_labels_show_whole_characters() {
+        let font = fixture();
+        let flags = "\u{1f1e9}\u{1f1ea}\u{1f1eb}\u{1f1f7}\u{1f1ee}\u{1f1f9}";
+        let mut editor = Editor::default();
+        editor.set(flags);
+        for pixels in 0..font.measure(flags) {
+            editor.offset = 0;
+            ensure_visible(&mut editor, pixels, Some(&font));
+            assert_eq!(editor.offset % 2, 0, "{pixels}");
+            let label = font.fit(flags, pixels);
+            assert_eq!(label.trim_end_matches('.').chars().count() % 2, 0, "{pixels} {label}");
+            assert!(font.measure(&label) <= pixels);
+        }
     }
 
     #[test]
