@@ -386,3 +386,25 @@ fn text_of_formulas_has_the_order_of_a_line() {
         assert_eq!(of("", &format!("<mo stretchy={stretchy}>(</mo><mi>\u{5d2}</mi>")), [2, 4], "{stretchy}");
     }
 }
+
+#[test]
+fn text_of_formulas_knows_the_place_of_each_letter() {
+    use crate::font::layout::tests::{ligatures, lookup, table};
+    let more = [(0x66, 2), (0x69, 4), (0x5d0, 3), (0x5d1, 2)];
+    let rules = || vec![(*b"GSUB", table(b"latn", &[(b"liga", &[0])], vec![lookup(4, 0, vec![ligatures(&[(2, &[(&[4], 3)])])])]))];
+    let of = |attributes: &str, content: &str| with_rules(attributes, content, &more, rules()).words.into_iter().map(|word| (word.text, word.x, word.places, word.right_to_left)).collect::<Vec<_>>();
+    let word = |text: &str, x: i32, places: &[i32], right: bool| (text.to_string(), x, places.to_vec(), right);
+    // The letters of a ligature share it, and others have their own width.
+    assert_eq!(of("", "<mtext>fio</mtext>"), [word("fio", 0, &[0, 34, 68, 128], false)]);
+    assert_eq!(of("", "<mtext>o o</mtext>"), [word("o o", 0, &[0, 60, 90, 150], false)]);
+    // Invisible characters take no room.
+    assert_eq!(of("", "<mtext>o\u{2063}o</mtext>")[0].2, [0, 60, 60, 120]);
+    // Parts of another direction count from their right side. They follow each
+    // other in the order of the text.
+    let mixed = of("", "<mtext>o\u{5d0}\u{5d1}o</mtext>");
+    assert_eq!(mixed, [word("o", 0, &[0, 60], false), word("\u{5d0}\u{5d1}", 60, &[0, 68, 128], true), word("o", 188, &[0, 60], false)]);
+    let texts: Vec<_> = of("dir=rtl", "<mtext>\u{5d0}o</mtext>").into_iter().map(|word| (word.0, word.1)).collect();
+    assert_eq!(texts, [("\u{5d0}".to_string(), 60), ("o".to_string(), 0)]);
+    // A token keeps its letters where the formula puts it.
+    assert_eq!(of("", "<mn>A</mn><mtext>fio</mtext>")[1], word("fio", 68, &[0, 34, 68, 128], false));
+}

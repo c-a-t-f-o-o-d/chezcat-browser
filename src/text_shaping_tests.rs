@@ -635,3 +635,25 @@ fn a_letter_with_a_dot_that_the_font_lacks_keeps_its_syllable() {
         assert!(shape.glyphs.iter().all(|glyph| (glyph.first, glyph.count) == (0, count)) && shape.len() == count);
     }
 }
+
+#[test]
+fn letters_of_old_korean_have_the_forms_of_their_syllable() {
+    // All letters have the picture of an A, and a form for each place.
+    let more = [(0x1112, 2), (0x119e, 2), (0x11ab, 2), (0x115f, 1), (0x1160, 1), (0xac00, 7), (0x302e, 5)];
+    let rules = vec![(*b"GSUB", table(b"hang", &[(b"ljmo", &[0]), (b"tjmo", &[2]), (b"vjmo", &[1])],
+        vec![lookup(1, 0, vec![single(&[(2, 3)])]), lookup(1, 0, vec![single(&[(2, 4)])]), lookup(1, 0, vec![single(&[(2, 6)])])]))];
+    let font = font_of(&[("Rules", fixture_font_with(&more, rules))]);
+    let shape = font.shape("\u{1112}\u{119e}\u{11ab}\u{ac00}");
+    assert_eq!(shape.glyph_ids().collect::<Vec<_>>(), [3, 4, 6, 7]);
+    // The caret stands beside the syllable and not inside of it.
+    let places = places(&shape);
+    assert!(places[1] == places[3] && places[0] < places[1] && places[3] < places[4], "{places:?}");
+    // The usual features come after the forms, also between syllables.
+    let rules = vec![(*b"GSUB", table(b"hang", &[(b"liga", &[1]), (b"ljmo", &[0]), (b"rlig", &[2])],
+        vec![lookup(1, 0, vec![single(&[(2, 3)])]), lookup(4, 0, vec![ligatures(&[(7, &[(&[7], 6)])])]), lookup(1, 0, vec![single(&[(3, 4)])])]))];
+    let font = font_of(&[("Rules", fixture_font_with(&more, rules))]);
+    assert_eq!(font.shape("\u{1112}\u{119e}\u{ac00}\u{ac00}").glyph_ids().collect::<Vec<_>>(), [4, 2, 6]);
+    // A font without rules keeps the letters as they are.
+    let plain = font_of(&[("Plain", fixture_font_with(&more, Vec::new()))]);
+    assert_eq!(plain.shape("\u{1112}\u{119e}\u{11ab}").glyph_ids().collect::<Vec<_>>(), [2, 2, 2]);
+}
