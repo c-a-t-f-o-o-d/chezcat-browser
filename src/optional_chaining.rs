@@ -523,6 +523,11 @@ impl Runtime {
                 let function = self.read_super_property(base, &receiver, &name, host)?;
                 Ok(CallTarget { function: Some(function), receiver, name: Some(name.into_string()) })
             }
+            Reference::Binding(scope, name) if self.is_object_scope(scope) => {
+                let receiver = self.scope_object(scope).expect("object scope");
+                let function = self.object_scope_get(receiver.clone(), &name, host)?;
+                Ok(CallTarget { function: Some(function), receiver, name: Some(name) })
+            }
             reference => {
                 let function = self.read_reference(&reference, host)?;
                 Ok(CallTarget {

@@ -141,32 +141,6 @@ const MAX_LOG_BYTES: usize = 32 * 1024;
 const MAX_LOG_LINE: usize = 2048;
 const MAX_HANDLER_BYTES: usize = 8192;
 /// Handlers of parsed elements that are compiled at once.
-const COMPILED_HANDLERS: &[&str] = &[
-    "onclick",
-    "onauxclick",
-    "oninput",
-    "onchange",
-    "onsubmit",
-    "onformdata",
-    "onreset",
-    "oninvalid",
-    "onload",
-    "onpageshow",
-    "onpagehide",
-    "onunload",
-    "onbeforeunload",
-    "onpopstate",
-    "onhashchange",
-    "onunhandledrejection",
-    "onrejectionhandled",
-    "ontoggle",
-    "onkeydown",
-    "onkeyup",
-    "onfocus", "onblur",
-    "onerror","onloadstart","onabort","onemptied","ondurationchange","onloadedmetadata","onloadeddata",
-    "oncanplay","oncanplaythrough","onplay","onplaying","onwaiting","onpause","onseeking","onseeked","ontimeupdate","onended",
-    "onbegin", "onend", "onrepeat",
-];
 #[cfg(test)]
 const MAX_TIMERS: usize = 64;
 #[cfg(test)]
@@ -2704,85 +2678,6 @@ impl Page {
     /// small global environment. Legacy implicit form/element name scope is
     /// unsupported. Compilation invokes no author code and cannot mutate tree
     /// order. False means that no more handlers fit.
-    /// Whether the handler of this attribute becomes a function when the
-    /// element is parsed. The text of the others is kept until it is needed.
-    fn compiles_handler(&self, doc: &Document, node: usize, name: &str) -> bool {
-        let (script, body) = (html_script_element(doc, node), html_window_error_element(doc, node));
-        match name {
-            "onload" => script || body,
-            "onpageshow" | "onpagehide" | "onunload" | "onbeforeunload" | "onpopstate" | "onhashchange" => body,
-            "onclick" | "onauxclick" | "oninput" | "onchange" | "onsubmit" | "onformdata" | "onreset" | "oninvalid"
-            | "ontoggle" | "onkeydown" | "onkeyup" | "onfocus" | "onblur" => true,
-            "onerror" if script || body => true,
-            "onunhandledrejection" | "onrejectionhandled" if body => true,
-            _ => self.state.embedded_video.as_ref().is_some_and(|video| video.node == node),
-        }
-    }
-
-    fn install_content_handlers(&mut self, doc: &Document, policy: &crate::csp::PolicySet, node: usize, only: Option<&str>) -> bool {
-        let animation = doc.is_animation(node);
-        if !self.install_text_handlers(doc, policy, node, only) { return false; }
-        if doc.nodes[node].namespace != crate::html::Namespace::Html && !animation {
-            return true;
-        }
-        let window_error_element = html_window_error_element(doc, node);
-        for &name in COMPILED_HANDLERS {
-            let timed = script_svg_time::handler_attribute(name);
-            if timed.is_some() != animation { continue; }
-            if timed.is_none() && !self.compiles_handler(doc, node, name) { continue; }
-            if only.is_some_and(|only| only != name) { continue; }
-            let Some(source) = doc.attr(node, name) else {
-                continue;
-            };
-            let window_error_handler = name == "onerror" && window_error_element;
-            let target = if window_error_handler || matches!(name, "onunhandledrejection" | "onrejectionhandled") && window_error_element
-                || matches!(name, "onload" | "onpageshow" | "onpagehide" | "onunload" | "onbeforeunload" | "onpopstate" | "onhashchange") && window_error_element
-            {
-                WINDOW
-            } else {
-                node_handle(node)
-            };
-            let label = format!("inline {name} on node {node}");
-            if source.len() > MAX_HANDLER_BYTES {
-                self.state
-                    .error(&label, "Inline event handler exceeds 8 KiB.");
-                continue;
-            }
-            if let Err(error) = policy.allows_attribute(source) {
-                self.state.error(&label, &error);
-                continue;
-            }
-            if self.state.listener_limit_reached() {
-                self.state
-                    .error(&label, "Event listener limit reached (64 per document).");
-                return false;
-            }
-            let result = if window_error_handler {
-                self.runtime.compile_window_error_handler(source)
-            } else {
-                self.runtime.compile_handler(source)
-            };
-            match result {
-                Ok(function @ Value::Function(_)) => {
-                    if let Err(error) = self.state.add_listener(
-                        target,
-                        timed.unwrap_or(&name[2..]),
-                        function,
-                        true,
-                        ListenerOptions::default(),
-                    ) {
-                        self.state.error(&label, &error);
-                    }
-                }
-                Ok(_) => self
-                    .state
-                    .error(&label, "Handler did not compile to a function."),
-                Err(error) => self.state.error(&label, &error),
-            }
-        }
-        true
-    }
-
     fn begin_startup_job(&mut self, budget: &StartupBudget) -> Option<(usize, usize)> {
         if budget.steps == 0 || budget.copies == 0 || budget.regexp == 0 || budget.host == 0
             || Instant::now() >= budget.deadline
@@ -4511,12 +4406,9 @@ impl Bridge<'_> {
     }
 
     fn handler_target(&self, object: u32, event: &str) -> u32 {
-        if matches!(event, "error" | "unhandledrejection" | "rejectionhandled") && node_index(object).is_some_and(|node| {
-            self.dom_accessible(node) && html_window_error_element(self.doc, node)
-        }) || matches!(event, "load" | "pageshow" | "pagehide" | "beforeunload" | "unload" | "popstate" | "hashchange") && node_index(object).is_some_and(|node| html_window_error_element(self.doc, node)) {
-            WINDOW
-        } else {
-            object
+        match node_index(object) {
+            Some(node) if self.dom_accessible(node) && script_content_handlers::handler_owner(self.doc, node, event) == WINDOW => WINDOW,
+            _ => object,
         }
     }
 
@@ -9001,6 +8893,7 @@ impl Host for Bridge<'_> {
     fn next_event_callback(&mut self,token:usize)->Result<Option<crate::javascript::EventCallback>,String>{self.next_synthetic_callback(token)}
     fn pending_content_handler(&mut self, object: u32, property: &str) -> Result<Option<crate::javascript::ContentHandler>, String> { self.waiting_handler(object, property) }
     fn event_handler_member(&mut self, object: u32, property: &str) -> bool { !matches!(object, WINDOW) && self.dom_handler_event(object, property).is_some() }
+    fn content_handler_scopes(&mut self, slot: usize) -> Vec<u32> { self.handler_scopes(slot) }
     fn content_handler_made(&mut self, slot: usize, function: Value) { self.state.handler_made(slot, function); }
     fn content_handler_error(&mut self, message: &str) { self.state.error("Event handler attribute", message); }
     fn released_content_handlers(&mut self) -> Vec<usize> { std::mem::take(&mut self.state.released_handlers) }
@@ -9514,8 +9407,7 @@ impl Host for Bridge<'_> {
                 Ok(self.handler_target(object, event) == WINDOW
                     || self.element_result_handler_target(object))
             } else {
-                self.handler_event_target(object, event)?;
-                Ok(true)
+                Ok(self.handler_event_target(self.handler_target(object, event), event).is_ok())
             };
         }
         if object == WINDOW {
@@ -14910,8 +14802,12 @@ window.addEventListener('load',()=>{order+='-load';});"#],
     #[test]
     fn inert_and_blocked_handlers_never_execute_and_inline_breakout_is_rejected() {
         let source = "<body><template><button id=inactive onclick=\"document.title='bad'\">Hidden</button></template><noscript><button id=fallback onclick=\"document.title='bad'\">Fallback</button></noscript><button id=b onclick=\"});document.title='escaped';(function(){\">Go</button><p id=out></p></body>";
-        let (doc, _, page, result) = setup(source, &["document.getElementById('out').textContent=String(document.getElementById('inactive') === null && document.getElementById('fallback') === null);"]);
-        assert_eq!(result.errors, 1, "{}", page.report());
+        let (mut doc, mut forms, mut page, result) = setup(source, &["document.getElementById('out').textContent=String(document.getElementById('inactive') === null && document.getElementById('fallback') === null);"]);
+        assert_eq!(result.errors, 0, "{}", page.report());
+        // The text becomes a function when it is first needed.
+        let button = id(&doc, "b");
+        assert_eq!(click(&mut page, &mut doc, &mut forms, button).errors, 1, "{}", page.report());
+        assert_eq!(click(&mut page, &mut doc, &mut forms, button).errors, 0, "{}", page.report());
         assert_eq!(doc.title, "");
         assert_eq!(text(&doc, id(&doc, "out")), "true");
         let mut doc = html::parse("<body onload=\"document.title='ran'\"><button id=b onclick=\"document.title='ran'\">Go</button></body>");

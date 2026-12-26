@@ -327,9 +327,9 @@ impl Runtime {
                 let scope = match mode {
                     Mode::Initialize(scope) => scope,
                     Mode::Var(scope) => self
-                        .lookup(environment, name)?
+                        .resolve(environment, name, host)?
                         .filter(|found| {
-                            self.environment(*found).catch_parameter.as_deref() == Some(name)
+                            self.is_object_scope(*found) || self.environment(*found).catch_parameter.as_deref() == Some(name)
                         })
                         .unwrap_or(scope),
                     Mode::Assign => {

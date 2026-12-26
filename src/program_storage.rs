@@ -69,7 +69,7 @@ impl Program {
             tick()?;let owned=match &statement.kind {
                 StmtKind::Block(body)=>arena(body),StmtKind::Declare(_,declarations)=>arena(declarations),StmtKind::Function(name,_)=>name.capacity(),
                 StmtKind::Switch{cases,body,..}=>arena(cases).saturating_add(arena(body)),
-                StmtKind::Empty|StmtKind::Expr(_)|StmtKind::If(..)|StmtKind::While(..)|StmtKind::DoWhile(..)|StmtKind::For(..)|StmtKind::ForIn(..)|StmtKind::ForOf(..)|StmtKind::Return(_)|StmtKind::Yield(_)|StmtKind::YieldFrom(_)|StmtKind::Throw(_)|StmtKind::Try(..)|StmtKind::Break(_)|StmtKind::Continue(_)=>0,
+                StmtKind::Empty|StmtKind::Expr(_)|StmtKind::If(..)|StmtKind::While(..)|StmtKind::With(..)|StmtKind::DoWhile(..)|StmtKind::For(..)|StmtKind::ForIn(..)|StmtKind::ForOf(..)|StmtKind::Return(_)|StmtKind::Yield(_)|StmtKind::YieldFrom(_)|StmtKind::Throw(_)|StmtKind::Try(..)|StmtKind::Break(_)|StmtKind::Continue(_)=>0,
             };bytes=bytes.saturating_add(owned);
         }
         for template in &self.templates {

@@ -291,6 +291,7 @@ enum State<'p> {
     Callee { arguments: &'p [Argument], direct_eval: bool, construct: bool },
     StartSuper { target: super::derived_context::SuperCallTarget, arguments: &'p [Argument] },
     SuperCallee(&'p [Argument]),
+    ScopeCallee { name: &'p str, receiver: Value, arguments: &'p [Argument] },
     MemberBase { key: ExprId, arguments: &'p [Argument] },
     MemberKey { receiver: Value, arguments: &'p [Argument] },
     GroupedCall(&'p [Argument]),
@@ -303,7 +304,7 @@ impl State<'_> {
     fn pending_bytes(&self) -> usize {
         match self {
             Self::BinaryRight { left, .. } => pending_value_bytes(left),
-            Self::ReadKey { receiver, .. } | Self::MemberKey { receiver, .. }
+            Self::ReadKey { receiver, .. } | Self::MemberKey { receiver, .. } | Self::ScopeCallee { receiver, .. }
                 | Self::ChainKey { receiver, .. } => pending_value_bytes(receiver),
             Self::AssignmentValue { reference, before, .. } => {
                 let retained = match reference {
@@ -325,7 +326,7 @@ impl State<'_> {
     fn root_edges(&self, add: &mut impl FnMut(Edge)) {
         match self {
             Self::BinaryRight { left, .. } => Edge::value(left, add),
-            Self::ReadKey { receiver, .. } | Self::MemberKey { receiver, .. }
+            Self::ReadKey { receiver, .. } | Self::MemberKey { receiver, .. } | Self::ScopeCallee { receiver, .. }
                 | Self::ChainKey { receiver, .. } => Edge::value(receiver, add),
             Self::AssignmentValue { reference, before, .. } => {
                 Edge::reference(reference, add);
@@ -1074,7 +1075,7 @@ impl Runtime {
         if matches!(mode, Mode::Reference) {
             return match &program.exprs[id].kind {
                 ExprKind::Name(name) => Ok(Transition::Done(Completion::Reference(
-                    match self.lookup(env, name)? {
+                    match self.resolve(env, name, host)? {
                         Some(scope) => Reference::Binding(scope, name.clone()),
                         None if self.global_exists(name, host)? => Reference::Global(name.clone()),
                         None => Reference::Missing(name.clone()),
@@ -1107,8 +1108,14 @@ impl Runtime {
                 } else {
                     if *op == "typeof" {
                         if let ExprKind::Name(name) = &program.exprs[*argument].kind {
-                            if self.lookup(env, name)?.is_none() && !self.global_exists(name, host)? {
-                                return Ok(done(Value::String("undefined".into())));
+                            match self.resolve(env, name, host)? {
+                                // The object of the scope is asked once.
+                                Some(scope) if self.is_object_scope(scope) => {
+                                    let value = self.read_binding(scope, name, host)?;
+                                    return Ok(Transition::Resume(State::Unary(*op), Completion::Value(value)));
+                                }
+                                None if !self.global_exists(name, host)? => return Ok(done(Value::String("undefined".into()))),
+                                _ => {}
                             }
                         }
                     }
@@ -1157,6 +1164,11 @@ impl Runtime {
                 }
                 ExprKind::OptionalChain(..) => Transition::Child(Request::Chain(*callee), State::GroupedCall(arguments)),
                 ExprKind::SuperMember(_) => Transition::Child(Request::Reference(*callee), State::SuperCallee(arguments)),
+                ExprKind::Name(name) if name != "eval" => match self.object_scope_callee(name, env, host)? {
+                    Some((Some(receiver), function)) => Transition::Resume(State::ScopeCallee { name, receiver, arguments }, Completion::Value(function)),
+                    Some((None, function)) => Transition::Resume(State::Callee { arguments, direct_eval: false, construct: false }, Completion::Value(function)),
+                    None => Transition::Child(Request::Value(*callee), State::Callee { arguments, direct_eval: false, construct: false }),
+                },
                 kind => Transition::Child(Request::Value(*callee), State::Callee { arguments,
                     direct_eval: matches!(kind, ExprKind::Name(name) if name == "eval"), construct: false }),
             },
@@ -1182,7 +1194,7 @@ impl Runtime {
         match state {
             state @ (State::Callee { .. } | State::MemberBase { .. }
                 | State::MemberKey { .. } | State::GroupedCall(_)
-                | State::StartSuper { .. } | State::SuperCallee(_)
+                | State::StartSuper { .. } | State::SuperCallee(_) | State::ScopeCallee { .. }
                 | State::Argument(_) | State::ChainNext { .. } | State::ChainKey { .. }) =>
                 self.resume_heap_call(program, state, completion, scratch, env, this, host),
             state => self.resume_heap_value(program, state, completion, scratch, env, this, host),
@@ -1262,7 +1274,7 @@ impl Runtime {
                 let candidate = if op == "=" {
                     self.direct_object_closure_assignment(program, right, &reference, &result)
                 } else { None };
-                let scope_candidate = if op == "=" && matches!(&reference, Reference::Binding(_, _)) {
+                let scope_candidate = if op == "=" && matches!(&reference, Reference::Binding(scope, _) if !self.is_object_scope(*scope)) {
                     self.fresh_anonymous_scope_closure(program, right, &result)
                 } else { None };
                 let write = AssignmentWrite {
@@ -1280,7 +1292,7 @@ impl Runtime {
                     && available <= limit / 4;
                 if self.transient_roots.inhibited == 1
                     && (occupied >= limit.saturating_sub(limit / 8) || window_pressure)
-                    && !matches!(&write.reference, Reference::Binding(..))
+                    && !matches!(&write.reference, Reference::Binding(scope, _) if !self.is_object_scope(*scope))
                 {
                     Ok(Transition::WriteAssignment(write))
                 } else {
@@ -1334,6 +1346,11 @@ impl Runtime {
                 let Reference::SuperProperty { receiver, name, .. } = reference else { unreachable!() };
                 self.next_heap_argument(Call { target: Target::Member {
                     receiver, key: PropertyKey::String(name.into_string()), function: Some(function),
+                }, arguments, index: 0, start: scratch.arguments.len(), after: AfterCall::Value }, scratch, env, this, host)
+            }
+            State::ScopeCallee { name, receiver, arguments } => {
+                self.next_heap_argument(Call { target: Target::Member {
+                    receiver, key: PropertyKey::String(name.into()), function: Some(value(completion)),
                 }, arguments, index: 0, start: scratch.arguments.len(), after: AfterCall::Value }, scratch, env, this, host)
             }
             State::Callee { arguments, direct_eval, construct } => {

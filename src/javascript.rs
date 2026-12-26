@@ -411,6 +411,8 @@ pub(crate) mod xhr_interface;
 pub(crate) mod file_reader_interface;
 #[path = "event_listener.rs"]
 mod event_listener;
+#[path = "object_scopes.rs"]
+mod object_scopes;
 #[path = "content_handlers.rs"]
 mod content_handlers;
 pub(crate) use content_handlers::ContentHandler;
@@ -1414,6 +1416,9 @@ pub trait Host {
     fn pending_content_handler(&mut self, _object: u32, _property: &str) -> Result<Option<ContentHandler>, String> { Ok(None) }
     /// Whether the property holds an event handler.
     fn event_handler_member(&mut self, _object: u32, _property: &str) -> bool { false }
+    /// The objects whose properties are names in this handler, the outermost
+    /// first.
+    fn content_handler_scopes(&mut self, _slot: usize) -> Vec<u32> { Vec::new() }
     fn content_handler_made(&mut self, _slot: usize, _function: Value) {}
     fn content_handler_error(&mut self, _message: &str) {}
     /// Functions that no slot holds any longer.
@@ -3407,6 +3412,7 @@ enum StmtKind {
     Function(String, usize),
     If(ExprId, StmtId, Option<StmtId>),
     While(ExprId, StmtId),
+    With(ExprId, StmtId),
     DoWhile(StmtId, ExprId),
     For(Option<StmtId>, Option<ExprId>, Option<ExprId>, StmtId),
     ForIn(StmtId, ExprId, StmtId),
@@ -4235,6 +4241,22 @@ impl Parser {
             self.need(")")?;
             let body = self.loop_body(id)?;
             StmtKind::While(condition, body)
+        } else if self.is("with") {
+            if self.strict { return Err(self.error("The with statement is forbidden in strict code.")); }
+            self.eat("with");
+            self.need("(")?;
+            let object = self.expression()?;
+            self.need(")")?;
+            // A declaration is no body, also one of a kind that is not supported.
+            if self.async_function_ahead() { return Err(self.error("Use a block around a lexical or function declaration in a branch or loop.")); }
+            // Here let is a name, except before a bracket.
+            let body = if self.is("let") && !self.next_is("[") {
+                let at = self.at();
+                let name = self.expression()?;
+                self.semi()?;
+                self.stmt(StmtKind::Expr(name), at)?
+            } else { self.statement()? };
+            StmtKind::With(object, body)
         } else if self.eat("do") {
             let body = self.loop_body(id)?;
             self.need("while")?;
@@ -4695,7 +4717,9 @@ impl Parser {
                     "false" => ExprKind::Literal(Value::Bool(false)),
                     "null" => ExprKind::Literal(Value::Null),
                     "this" => ExprKind::This,
-                    _ if !reserved(&word) => ExprKind::Name(word),
+                    "let" if self.strict => return Err(self.error("let is reserved in strict code.")),
+                    // Only strict code reserves let.
+                    _ if !reserved(&word) || word == "let" => ExprKind::Name(word),
                     _ => {
                         return Err(Fault::new(format!("Unsupported syntax {word:?}."))
                             .at(&self.program.source, at))
@@ -5128,7 +5152,7 @@ fn walk_var_scope<E>(
                 }
                 pending.extend(finally);
             }
-            StmtKind::While(_, body) | StmtKind::DoWhile(body, _) => pending.push(*body),
+            StmtKind::While(_, body) | StmtKind::With(_, body) | StmtKind::DoWhile(body, _) => pending.push(*body),
             StmtKind::For(initial, _, _, body) => {
                 pending.extend(initial);
                 pending.push(*body);
@@ -5277,10 +5301,11 @@ fn validate_program(program: &Program, goal: SourceGoal) -> Result<(), Fault> {
                 }
             }
             StmtKind::While(_, body)
+            | StmtKind::With(_, body)
             | StmtKind::DoWhile(body, _)
             | StmtKind::For(_, _, _, body)
             | StmtKind::ForIn(_, _, body)
-            | StmtKind::ForOf(_, _, body, _) => validate_body(program, *body)?,
+            | StmtKind::ForOf(_, _, body, _) => validate_loop_body(program, *body)?,
             StmtKind::Try(_, Some((Some(pattern), body)), _) => {
                 let StmtKind::Block(body) = &program.stmts[*body].kind else {
                     unreachable!()
@@ -5327,6 +5352,15 @@ fn validate_program(program: &Program, goal: SourceGoal) -> Result<(), Fault> {
     Ok(())
 }
 
+/// The body of a loop or of `with` is never a declaration.
+fn validate_loop_body(program: &Program, body: StmtId) -> Result<(), Fault> {
+    if matches!(program.stmts[body].kind, StmtKind::Declare(Declaration::Let | Declaration::Const, _) | StmtKind::Function(_, _)) {
+        return Err(Fault::exception("SyntaxError", "Use a block around a lexical or function declaration in a branch or loop.")
+            .at_program(program, program.stmts[body].at));
+    }
+    Ok(())
+}
+
 fn validate_body(program: &Program, body: StmtId) -> Result<(), Fault> {
     if matches!(
         program.stmts[body].kind,
@@ -5363,6 +5397,8 @@ struct Environment {
     invocation: Option<derived_context::Data>,
     parent: Option<usize>,
     function_scope: bool,
+    /// The names are the properties of an object.
+    object: bool,
     catch_parameter: Option<String>,
     bindings: BTreeMap<String, Binding>,
 }
@@ -5867,6 +5903,7 @@ impl Runtime {
                 arguments: None,
                 invocation: None,
                 parent: None,
+                object: false,
                 function_scope: true,
                 catch_parameter: None,
                 bindings: BTreeMap::new(),
@@ -7199,20 +7236,23 @@ impl Runtime {
     /// Compile an event-handler body without running it. Requiring the exact
     /// wrapper AST prevents an attribute from closing the wrapper and executing
     /// statements while the host is only registering callbacks.
+    #[cfg(test)]
     pub fn compile_handler(&mut self, source: &str) -> Result<Value, String> {
         self.compile_handler_with_parameters(source, &["event"])
     }
 
+    #[cfg(test)]
     pub(crate) fn compile_window_error_handler(&mut self, source: &str) -> Result<Value, String> {
         self.compile_handler_with_parameters(source, &["event", "source", "lineno", "colno", "error"])
     }
 
+    #[cfg(test)]
     fn compile_handler_with_parameters(&mut self, source: &str, parameters: &[&str]) -> Result<Value, String> {
         let result = (|| {
             if source.len() > self.limits.capacity.source_bytes {
                 return Err(Fault::new(format!("Script source limit reached ({} KiB).", self.limits.capacity.source_bytes / 1024)));
             }
-            self.handler_function(source, parameters)
+            self.handler_function(source, parameters, &[])
         })();
         if result
             .as_ref()
@@ -7226,7 +7266,9 @@ impl Runtime {
         result.map_err(|error| self.display_fault(error))
     }
 
-    fn handler_function(&mut self, source: &str, parameters: &[&str]) -> Result<Value, Fault> {
+    /// Names are looked up on the objects of `scopes`, the last one first, and
+    /// then in the global scope.
+    fn handler_function(&mut self, source: &str, parameters: &[&str], scopes: &[u32]) -> Result<Value, Fault> {
         let wrapped = format!("(function({}) {{\n{source}\n}})", parameters.join(", "));
         let program = self.register_program_invocation(
             &wrapped, Some(parameters), false, false, false, false, None, SourceGoal::Script,
@@ -7237,7 +7279,18 @@ impl Runtime {
         let ExprKind::Function(template) = program.exprs[expression].kind else {
             unreachable!()
         };
-        self.make_function(&program, template, self.global_environment, &Value::Undefined)
+        let mut environment = self.global_environment;
+        let mut made = Vec::new();
+        let result = (|| {
+            for &object in scopes {
+                environment = self.new_object_scope(environment, Value::Host(object))?;
+                made.push(environment);
+            }
+            self.make_function(&program, template, environment, &Value::Undefined)
+        })();
+        // A function keeps its scopes. Without one, nothing needs them.
+        for scope in made.into_iter().rev() { self.release_environment(scope); }
+        result
     }
 
     pub fn invoke(
@@ -7505,6 +7558,7 @@ impl Runtime {
             invocation: None,
             parent: Some(parent),
             function_scope,
+            object: false,
             catch_parameter: None,
             bindings: BTreeMap::new(),
         });
@@ -7606,22 +7660,34 @@ impl Runtime {
         self.value_bytes = self.value_bytes - old_bytes + new_bytes;
         Ok(())
     }
+    fn resolve(&mut self, env: usize, name: &str, host: &mut dyn Host) -> Result<Option<usize>, Fault> {
+        self.lookup_binding(env, name, host, |scope, _, _| scope)
+    }
+
+    /// Look in one scope with bindings of its own.
     fn lookup(&mut self, env: usize, name: &str) -> Result<Option<usize>, Fault> {
-        self.lookup_binding(env, name, |scope, _, _| scope)
+        self.step()?;
+        self.work_as(name.len(), WorkKind::LookupName)?;
+        if env == self.global_environment { self.ensure_global_intrinsics(name)?; }
+        Ok(self.environment(env).bindings.contains_key(name).then_some(env))
     }
 
     fn lookup_binding<T>(
         &mut self,
         mut env: usize,
         name: &str,
+        host: &mut dyn Host,
         found: impl FnOnce(usize, &Environment, &Binding) -> T,
     ) -> Result<Option<T>, Fault> {
         loop {
             self.step()?;
             self.work_as(name.len(), WorkKind::LookupName)?;
             if env == self.global_environment { self.ensure_global_intrinsics(name)?; }
+            let own = if self.environment(env).object {
+                if self.object_scope_has(env, name, host)? { "" } else { env = self.environment(env).parent.expect("scope around an object"); continue }
+            } else { name };
             let current = self.environment(env);
-            if let Some(binding) = current.bindings.get(name) {
+            if let Some(binding) = current.bindings.get(own) {
                 return Ok(Some(found(env, current, binding)));
             }
             let Some(parent) = current.parent else {
@@ -7633,10 +7699,10 @@ impl Runtime {
 
     fn read_name(&mut self, env: usize, name: &str, host: &mut dyn Host) -> Result<Value, Fault> {
         let global = self.global_environment;
-        let resolved = self.lookup_binding(env, name, |scope, current, binding| {
+        let resolved = self.lookup_binding(env, name, host, |scope, current, binding| {
             // Global bindings can delegate to the host, and arguments can
             // require materialization before reading the stored value.
-            let value = if scope != global && (name != "arguments" || current.arguments.is_none()) {
+            let value = if scope != global && !current.object && (name != "arguments" || current.arguments.is_none()) {
                 binding.value.as_ref().filter(|value| value.bytes() == 0).cloned()
             } else {
                 None
@@ -7649,13 +7715,16 @@ impl Runtime {
                 Ok(value)
             }
             Some((scope, None)) => self.read_binding(scope, name, host),
-            None if self.global_exists(name, host)? => self.global_value(name, host),
-            None => Err(Fault::exception(
-                "ReferenceError",
-                format!("{name} is not defined."),
-            )),
+            None => self.read_global_name(name, host),
         }
     }
+
+    /// Read a name that no scope has a binding for.
+    fn read_global_name(&mut self, name: &str, host: &mut dyn Host) -> Result<Value, Fault> {
+        if self.global_exists(name, host)? { return self.global_value(name, host); }
+        Err(Fault::exception("ReferenceError", format!("{name} is not defined.")))
+    }
+
     fn global_binding(&self, name: &str) -> bool {
         self.environment(self.global_environment)
             .bindings
@@ -7738,7 +7807,9 @@ impl Runtime {
         name: &str,
         host: &mut dyn Host,
     ) -> Result<Value, Fault> {
-        if env == self.global_environment
+        if let Some(object) = self.scope_object(env) {
+            self.object_scope_get(object, name, host)
+        } else if env == self.global_environment
             && self.browser_global.is_some()
             && self.global_binding(name)
             && self.host_owns_global(name, host)
@@ -7757,7 +7828,9 @@ impl Runtime {
         initialize: bool,
         host: &mut dyn Host,
     ) -> Result<(), Fault> {
-        if env == self.global_environment
+        if let Some(object) = self.scope_object(env) {
+            self.object_scope_set(object, name, value, host)
+        } else if env == self.global_environment
             && self.is_operation_global(name)
             && !self.environment(self.global_environment).bindings.contains_key(name)
         {
@@ -9677,6 +9750,17 @@ impl Runtime {
             StmtKind::While(_, _) | StmtKind::DoWhile(_, _) => {
                 self.while_statement(program, id, env, this, host)
             }
+            StmtKind::With(object, body) => {
+                let value = self.eval(program, *object, env, this, host)?;
+                let scope = self.with_scope(env, value)?;
+                let result = self.publish_statement_inputs(scope, this, None).and_then(|marker| {
+                    let result = self.statement(program, *body, scope, this, host);
+                    self.restore_root_marker(marker);
+                    result
+                });
+                self.release_environment(scope);
+                result.map(|control| control.update_empty(Some(Value::Undefined)))
+            }
             StmtKind::For(_, _, _, _) => self.for_statement(program, id, env, this, host),
             StmtKind::ForIn(_, _, _) | StmtKind::ForOf(_, _, _, false) => {
                 self.for_each_statement(program, id, env, this, host)
@@ -10623,7 +10707,7 @@ impl Runtime {
             }
             ExprKind::TemplateObject(site) => self.eval_template_object(program, site),
             ExprKind::RegExp(expression) => self.regexp_object(expression.clone()),
-            ExprKind::Name(name) => match self.lookup(env, name)? {
+            ExprKind::Name(name) => match self.resolve(env, name, host)? {
                 Some(scope) => self.read_binding(scope, name, host),
                 None if self.global_exists(name, host)? => self.global_value(name, host),
                 None => Err(Fault::exception(
@@ -10770,7 +10854,7 @@ impl Runtime {
                 }
                 if *op == "typeof" {
                     if let ExprKind::Name(name) = &program.exprs[*argument].kind {
-                        if self.lookup(env, name)?.is_none() && !self.global_exists(name, host)? {
+                        if self.resolve(env, name, host)?.is_none() && !self.global_exists(name, host)? {
                             return Ok(Value::String("undefined".into()));
                         }
                     }
@@ -11396,7 +11480,7 @@ impl Runtime {
     ) -> Result<Reference, Fault> {
         self.step()?;
         match &program.exprs[expression].kind {
-            ExprKind::Name(name) => Ok(match self.lookup(env, name)? {
+            ExprKind::Name(name) => Ok(match self.resolve(env, name, host)? {
                 Some(scope) => Reference::Binding(scope, name.clone()),
                 None if self.global_exists(name, host)? => Reference::Global(name.clone()),
                 None => Reference::Missing(name.clone()),
@@ -11670,7 +11754,10 @@ impl Runtime {
             {
                 self.delete_global(&name, host)?
             }
-            Reference::Binding(_, _) => false,
+            Reference::Binding(scope, name) => match self.scope_object(scope) {
+                Some(object) => return self.delete_reference_with_strict(Reference::Property(object, name), host, strict),
+                None => false,
+            },
             Reference::Global(name) => self.delete_global(&name, host)?,
             Reference::Property(Value::Host(handle), name) if self.is_browser_global(handle) => {
                 self.delete_global(&name, host)?

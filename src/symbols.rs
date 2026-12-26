@@ -170,6 +170,11 @@ impl Runtime {
         let unscopables=if let Some(key)=self.symbol_unscopables{key}else{let Value::Symbol(key)=self.new_symbol(Some("Symbol.unscopables".into()),false)? else{unreachable!()};key};
         self.symbol_unscopables=Some(unscopables);
         self.store_property(owner,"unscopables".into(),Value::Symbol(unscopables),Some((false,false,false)))?;
+        // https://tc39.es/ecma262/#sec-array.prototype-%symbol.unscopables%
+        if let Some(array) = self.array_prototype {
+            self.define_node_unscopables(array, &["at", "copyWithin", "entries", "fill", "find", "findIndex", "findLast", "findLastIndex",
+                "flat", "flatMap", "includes", "keys", "toReversed", "toSorted", "toSpliced", "values"])?;
+        }
         self.store_property(owner, "toStringTag".into(), Value::Symbol(key), Some((false, false, false)))?;
         let key = if let Some(key) = self.symbol_species { key } else {
             let Value::Symbol(key) = self.new_symbol(Some("Symbol.species".into()), false)? else { unreachable!() };

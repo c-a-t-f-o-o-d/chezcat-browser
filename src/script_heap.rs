@@ -44,7 +44,7 @@ impl Vacant for Option<String> { fn vacant() -> Self { None } }
 impl Vacant for Option<Environment> {
     fn vacant() -> Self { None }
     fn lost() -> Self {
-        Some(Environment { next_order: 0, captured: true, arguments: None, invocation: None, parent: None,
+        Some(Environment { next_order: 0, captured: true, arguments: None, invocation: None, parent: None, object: false,
             function_scope: true, catch_parameter: None, bindings: BTreeMap::new() })
     }
 }

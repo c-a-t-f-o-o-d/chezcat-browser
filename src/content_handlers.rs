@@ -17,8 +17,9 @@ impl Runtime {
     /// null, and the host hears of the error.
     pub(super) fn content_handler(&mut self, handler: ContentHandler, host: &mut dyn Host) -> Result<Value, Fault> {
         for id in host.released_content_handlers() { self.content_handlers.remove(&id); }
+        let scopes = host.content_handler_scopes(handler.slot);
         let parameters: &[&str] = if handler.window_error { &["event", "source", "lineno", "colno", "error"] } else { &["event"] };
-        let made = self.with_intrinsic_realm(None, |runtime| runtime.handler_function(&handler.source, parameters));
+        let made = self.with_intrinsic_realm(None, |runtime| runtime.handler_function(&handler.source, parameters, &scopes));
         let value = match made {
             Ok(value) => value,
             Err(fault) if fault.exception.is_some() => {

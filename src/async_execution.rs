@@ -1009,7 +1009,7 @@ impl Runtime {
                             None
                         };
                         let call = if let Some(callee) = callee {
-                            let function = self.eval(&frame.program, callee, environment, &frame.this, host)?;
+                            let function = self.waiting_callee(&frame.program, callee, environment, &frame.this, host)?;
                             self.push_transient_value(&function)?;
                             self.await_storage(
                                 retained.saturating_add(function.bytes()),
@@ -1100,7 +1100,7 @@ impl Runtime {
         let (callee, _, kind) = async_plan::plain_call_parts(&frame.program, site.call)
             .expect("compiled async argument call");
         let environment = frame.environment()?;
-        let function = self.eval(&frame.program, callee, environment, &frame.this, host)?;
+        let function = self.waiting_callee(&frame.program, callee, environment, &frame.this, host)?;
         if matches!(kind, async_plan::PlainCallKind::Optional) {
             self.step()?;
             if matches!(function, Value::Null | Value::Undefined) {

@@ -25,7 +25,23 @@ pub(super) fn content_event<'a>(doc: &Document, node: usize, name: &'a crate::ht
     script_element_properties::event_handler_content_attribute(tag, name).then(|| &name.qualified[2..])
 }
 
+/// The object that has the handler of an attribute. Some handlers of a body or
+/// a frameset belong to the window.
+pub(super) fn handler_owner(doc: &Document, node: usize, event: &str) -> u32 {
+    let window = matches!(event, "error" | "unhandledrejection" | "rejectionhandled" | "load" | "pageshow" | "pagehide" | "beforeunload" | "unload" | "popstate" | "hashchange");
+    if window && html_window_error_element(doc, node) { WINDOW } else { node_handle(node) }
+}
+
 impl Bridge<'_> {
+    /// The scopes of the function that a handler attribute becomes, the
+    /// outermost first. A handler of the window has only the global scope.
+    /// https://html.spec.whatwg.org/multipage/webappapis.html#getting-the-current-value-of-the-event-handler
+    pub(super) fn handler_scopes(&mut self, slot: usize) -> Vec<u32> {
+        let Some(node) = self.state.listeners.iter().find(|listener| listener.serial == slot).and_then(|listener| node_index(listener.target)) else { return Vec::new() };
+        let form = self.forms.controls.get(&node).and_then(|control| control.owner);
+        [Some(DOCUMENT), form.map(node_handle), Some(node_handle(node))].into_iter().flatten().collect()
+    }
+
     fn content_handler_event<'a>(&self, node: usize, name: &'a crate::html::AttributeName) -> Option<&'a str> { content_event(self.doc, node, name) }
 
     /// Follow a change of an attribute. New text keeps the place of the old
@@ -87,22 +103,20 @@ impl Bridge<'_> {
 }
 
 impl Page {
-    /// Keep the text of the other handlers of a parsed element. False means
-    /// that no more handlers fit.
-    pub(super) fn install_text_handlers(&mut self, doc: &Document, policy: &crate::csp::PolicySet, node: usize, only: Option<&str>) -> bool {
+    /// Keep the text of the handlers of a parsed element. False means that no
+    /// more handlers fit.
+    pub(super) fn install_content_handlers(&mut self, doc: &Document, policy: &crate::csp::PolicySet, node: usize, only: Option<&str>) -> bool {
         let NodeKind::Element { attrs, .. } = &doc.nodes[node].kind else { return true };
-        let foreign = doc.nodes[node].namespace != crate::html::Namespace::Html;
         for attr in attrs {
             let Some(event) = content_event(doc, node, &attr.name) else { continue };
             let name = attr.name.qualified.as_str();
-            let compiled = COMPILED_HANDLERS.contains(&name) && if foreign { script_svg_time::handler_attribute(name).is_some() } else { self.compiles_handler(doc, node, name) };
-            if compiled || only.is_some_and(|only| only != name) { continue; }
+            if only.is_some_and(|only| only != name) { continue; }
             let label = format!("inline {name} on node {node}");
             let source = attr.value.as_str();
             if source.len() > MAX_HANDLER_BYTES { self.state.error(&label, "Inline event handler exceeds 8 KiB."); continue; }
             if let Err(error) = policy.allows_attribute(source) { self.state.error(&label, &error); continue; }
             if self.state.listener_limit_reached() { self.state.error(&label, "Event listener limit reached (64 per document)."); return false; }
-            if let Err(error) = self.state.add_listener(node_handle(node), event, Value::String(source.to_owned()), true, ListenerOptions::default()) { self.state.error(&label, &error); }
+            if let Err(error) = self.state.add_listener(handler_owner(doc, node, event), event, Value::String(source.to_owned()), true, ListenerOptions::default()) { self.state.error(&label, &error); }
         }
         true
     }

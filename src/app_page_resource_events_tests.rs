@@ -1019,3 +1019,15 @@ fn a_change_of_the_media_while_a_style_sheet_loads_does_not_hide_the_page() {
         }
     });
 }
+
+#[test]
+fn a_handler_submits_the_form_of_its_element_by_name() {
+    let page = "<!doctype html><title>Waiting</title><form action=/next><input name=q value=first><select name=s onchange=\"form.q.value=value;form.submit()\"><option value=1>1<option value=2>2</select></form>\
+        <script>var s=document.querySelector('select');with(s){value='2'}s.dispatchEvent(new Event('change'))</script>";
+    both(|app| {
+        let site = Site::new(&[("/page", page), ("/next?q=2&s=2", "<!doctype html><title>Sent</title><p>sent")]);
+        site.open(app, "/page");
+        wait(app, "the next page", |app| app.document.title == "Sent");
+        assert!(site.seen("/next?q=2&s=2"));
+    });
+}
