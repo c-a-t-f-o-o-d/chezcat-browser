@@ -153,9 +153,9 @@ impl<'a> Engine<'a> {
                     let lines = matches!(style.white_space, WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::BreakSpaces
                         | WhiteSpace::BreakSpacesNoWrap | WhiteSpace::PreLine | WhiteSpace::PreLineNoWrap);
                     for (at, character) in text.chars().enumerate() {
-                        let ends = matches!(character, '\n' | '\r') && lines;
+                        let ends = matches!(character, '\n' | '\r') && lines || matches!(character, '\u{85}' | '\u{2029}');
                         // Other separators of paragraphs do not end a line.
-                        paragraph.text.push(if !ends && matches!(character, '\n' | '\r' | '\u{1c}'..='\u{1e}' | '\u{85}' | '\u{2029}') { ' ' } else { character });
+                        paragraph.text.push(if !ends && matches!(character, '\n' | '\r' | '\u{1c}'..='\u{1e}') { ' ' } else { character });
                         paragraph.from.push(Some((node, at)));
                         if ends { finish(&mut paragraph, &open, &mut found); }
                     }

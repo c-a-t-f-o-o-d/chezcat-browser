@@ -1,7 +1,7 @@
 //! Inline layout: words, spaces and inline boxes are placed on lines.
 use super::bidi_order::{joined, Level};
 use super::*;
-use crate::text_breaks::Break;
+use crate::text_breaks::{self, Break, SEPARATORS};
 use crate::text_joining::Place;
 
 impl Engine<'_> {
@@ -319,7 +319,7 @@ impl Engine<'_> {
                 if self.finished() { return None; }
                 continue;
             }
-            if matches!(character, ' ' | '\t' | '\r' | '\n' | '\u{000c}') {
+            if text_breaks::blank(character) {
                 if !word.is_empty() {
                     place(self, &word, at - 1, false);
                     word.clear();
@@ -333,6 +333,13 @@ impl Engine<'_> {
             } else {
                 strut_only = false;
                 word.push(character);
+                if SEPARATORS.contains(&character) {
+                    unforced = false;
+                    place(self, &word, at, false);
+                    word.clear();
+                    if self.finished() { return None; }
+                    self.finish_line(true, self.line_height(style));
+                }
             }
         }
         if !word.is_empty() {
@@ -488,6 +495,19 @@ impl Engine<'_> {
     }
 
     pub(super) fn pre_text(&mut self, text: &str, style: &Style, link: Option<usize>) -> bool {
+        let mut unforced = true;
+        for part in text.split_inclusive(SEPARATORS) {
+            unforced &= self.pre_part(part, style, link);
+            if part.ends_with(SEPARATORS) && !self.finished() {
+                unforced = false;
+                self.flow.preserved_break_after = false;
+                self.finish_line(true, self.line_height(style));
+            }
+        }
+        unforced && !self.finished()
+    }
+
+    fn pre_part(&mut self, text: &str, style: &Style, link: Option<usize>) -> bool {
         if text.is_empty() || self.finished() { return !self.finished(); }
         if self.flow.space_pending {
             // A collapsed space before preserved content still owns its advance.
@@ -502,7 +522,7 @@ impl Engine<'_> {
         }
         let tab_space = if text.contains('\t') { self.tab_space_width(self.current_node, style) } else { 0 };
         let wraps = matches!(style.white_space, WhiteSpace::PreWrap | WhiteSpace::BreakSpaces);
-        if let Some(known) = self.text_breaks.clone().filter(|_| wraps || text.contains(['\u{b}', '\u{85}', '\u{2028}', '\u{2029}'])) {
+        if let Some(known) = self.text_breaks.clone().filter(|_| wraps) {
             let (mut rest, mut unforced) = (text, true);
             while !rest.is_empty() && !self.finished() {
                 let mut bytes = rest.find(['\r', '\n', '\t']).unwrap_or(rest.len());

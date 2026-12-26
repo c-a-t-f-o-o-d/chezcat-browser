@@ -3,7 +3,7 @@
 //! elements depends on the text on both sides.
 //! https://www.w3.org/TR/css-text-3/#line-breaking
 use super::*;
-use crate::text_breaks::{self, Break, Manner, SOFT_HYPHEN};
+use crate::text_breaks::{self, SEPARATORS, Break, Manner, SOFT_HYPHEN};
 use std::rc::Rc;
 
 /// What stands between the characters of a block.
@@ -27,7 +27,7 @@ pub(super) struct LineBreaks {
 /// Lines end only at the spaces between these characters, and marks of
 /// quotation look over spaces.
 fn plain(character: char) -> bool {
-    matches!(character, ' ' | '\t' | '\r' | '\n' | '\u{c}') || collapsed_word_character(character) && !matches!(character, '\u{2018}'..='\u{201d}')
+    text_breaks::blank(character) || collapsed_word_character(character) && !matches!(character, '\u{2018}'..='\u{201d}')
 }
 
 /// What an element asks for the lines of its text.
@@ -64,12 +64,12 @@ impl Lines {
         self.breaks = text_breaks::breaks(&self.text, &self.manners);
         for at in 0..self.text.len() {
             // The start of a line that ended here is a place like others.
-            if at.checked_sub(1).is_none_or(|before| matches!(self.text[before], '\n' | '\r')) && self.text[at] != '\n' { self.breaks[at] = Break::Allowed; }
+            if at.checked_sub(1).is_none_or(|before| matches!(self.text[before], '\n' | '\r') || SEPARATORS.contains(&self.text[before])) && self.text[at] != '\n' { self.breaks[at] = Break::Allowed; }
         }
         // Lines can end on both sides of a box, whatever stands there.
         for &(at, piece) in &self.pieces {
             if !matches!(piece, Piece::Box) { continue; }
-            if let Some(&next) = self.text.get(at + 1).filter(|next| !next.is_ascii_whitespace()) {
+            if let Some(&next) = self.text.get(at + 1).filter(|next| !text_breaks::blank(**next)) {
                 self.breaks[at + 1] = if text_breaks::holds_boxes(next) && self.manner(at).line != css::LineBreak::Anywhere { Break::Never } else { Break::Allowed };
             }
         }
@@ -132,9 +132,7 @@ impl Engine<'_> {
                     lines.follow(manner(style));
                     lines.text.extend(text.chars().map(|character| match character {
                         '\n' | '\r' if keeps_lines(mode) => character,
-                        ' ' | '\t' | '\n' | '\r' | '\u{c}' if !keeps_spaces(mode) => ' ',
-                        // A form feed is a blank so far, and ends no line.
-                        '\u{c}' => '\t',
+                        ' ' | '\t' | '\n' | '\r' if !keeps_spaces(mode) => ' ',
                         _ => character,
                     }));
                 }
@@ -217,7 +215,7 @@ impl Engine<'_> {
             let Some(&character) = lines.text.get(at) else { break };
             let style = &self.styles[node];
             if character == '\n' || character == '\r' || width > available { break; }
-            if character.is_ascii_whitespace() {
+            if text_breaks::blank(character) {
                 if keeps_spaces(style.white_space) { break; }
                 space = true;
                 continue;
@@ -231,6 +229,7 @@ impl Engine<'_> {
                 width = width.saturating_add(std::mem::take(&mut opening)).saturating_add(if std::mem::take(&mut space) { self.collapsed_space_width(style) } else { 0 });
             }
             part.push(character);
+            if SEPARATORS.contains(&character) { break; }
             last = node;
             if part.chars().count() >= PART { flush(&mut part, node, &mut width, &mut letter); }
         }
@@ -238,7 +237,8 @@ impl Engine<'_> {
         width
     }
 
-    /// Place a word, or a part of it that has one direction.
+    /// Place a word, or a part of it that has one direction. A separator of
+    /// lines can only be its last character.
     pub(super) fn broken_word(&mut self, word: &str, style: &Style, link: Option<usize>, known: &Known) {
         let characters: Vec<char> = word.chars().collect();
         let from = known.start + self.text_at;
@@ -281,7 +281,7 @@ impl Engine<'_> {
         let every = style.white_space == WhiteSpace::BreakSpaces;
         // A line can end before a character. In `break-spaces` it can also end
         // between two spaces.
-        let ends = |at: usize| breaks[at] == Break::Forced || wraps && (breaks[at].soft() || every && at > 0 && characters[at - 1] == ' ');
+        let ends = |at: usize| wraps && (breaks[at].soft() || every && at > 0 && characters[at - 1] == ' ');
         let end = |at: usize| (at + 1..count).find(|&at| ends(at)).unwrap_or(count);
         // Spaces hang at the end of a line in `pre-wrap`.
         let solid = |start: usize, end: usize| if every { end - start } else { characters[start..end].iter().rposition(|&character| character != ' ').map_or(0, |last| last + 1) };
@@ -307,28 +307,31 @@ impl Engine<'_> {
             }
             true
         };
+        // A long text is stored in parts. Each of them has whole pixels, and
+        // together they decide whether it fits.
+        let near = room.saturating_add((text.len() / 4_096 + 1) as i32);
+        let parts_width = (keeps_spaces(style.white_space) && text.len() > 4_096 && !fits(0, count, room) && fits(0, count, near)).then(|| {
+            word_storage_chunks(text).fold(ahead, |width, part| {
+                width.saturating_add(self.spaced_shape(part, style, self.preserved_word_spacing(part, style)).map_or(MAX_WIDTH, |shape| shape.width()))
+            })
+        });
         let emergency = style.dividing().enabled(style.white_space);
         let begins = !self.flow.atoms.is_empty() && content;
-        if begins && breaks[0] == Break::Forced {
-            self.finish_line(true, self.line_height(style));
-        } else if begins && wraps && (breaks[0].soft() || every && characters[0] == ' ' && self.flow.preserved_break_after) && !some_fits(0, room) {
+        if begins && wraps && (breaks[0].soft() || every && characters[0] == ' ' && self.flow.preserved_break_after) && !some_fits(0, room) {
             self.end_line_at(breaks[0]);
         } else {
             self.flow.x = self.flow.x.saturating_add(gap);
             self.flow.letter_after_space = space_letter;
         }
-        let forced: Vec<usize> = (1..count).filter(|&at| breaks[at] == Break::Forced).collect();
         let mut start = 0;
         while start < count && !self.finished() {
             let edge = if start == 0 { self.letter_boundary(text, style) } else { 0 };
             let available = self.flow.right.saturating_sub(self.flow.x).saturating_sub(edge);
-            // The last place where this line can end.
-            let last = forced.get(forced.partition_point(|&at| at <= start)).copied().unwrap_or(count);
             let room = fitting(start, available);
-            let mut cut = (!wraps || (if last == count { fits(start, count, available) } else { solid(start, last) <= room })).then_some(last);
+            let mut cut = (!wraps || fits(start, count, available) || start == 0 && parts_width.is_some_and(|width| width <= available)).then_some(count);
             if cut.is_none() {
                 let mut at = end(start);
-                while at < last && solid(start, at) <= room {
+                while at < count && solid(start, at) <= room {
                     if breaks[at] != Break::Hyphen || fits(start, at, available) { cut = Some(at); }
                     at = end(at);
                 }
@@ -355,9 +358,7 @@ impl Engine<'_> {
                 for chunk in word_storage_chunks(&line) { self.place_text(chunk.to_owned(), style, link); }
             } else { self.place_text(line, style, link); }
             start = next;
-            if start < count {
-                if breaks[start] == Break::Forced { self.finish_line(true, self.line_height(style)); } else { self.end_line_at(breaks[start]); }
-            }
+            if start < count { self.end_line_at(breaks[start]); }
         }
     }
 
@@ -401,7 +402,7 @@ impl RowRules {
 
     /// Whether a row that ends before this character shows a hyphen.
     pub(crate) fn hyphenates(self, row: &[char], next: Option<&char>) -> bool {
-        row.len() > 1 && row.last() == Some(&SOFT_HYPHEN) && self.wraps && self.manner.hyphenates() && next.is_some_and(|next| !next.is_ascii_whitespace())
+        row.len() > 1 && row.last() == Some(&SOFT_HYPHEN) && self.wraps && self.manner.hyphenates() && next.is_some_and(|next| !text_breaks::blank(*next))
     }
 
     /// The rows of a paragraph. `advances` holds the room before each of its
@@ -410,9 +411,7 @@ impl RowRules {
         let count = characters.len();
         if count == 0 { return vec![0..0]; }
         let available = if self.wraps { available } else { i32::MAX };
-        // A form feed is a blank so far, as in the text of a page.
-        let text: Vec<char> = characters.iter().map(|&character| if character == '\u{c}' { '\t' } else { character }).collect();
-        let breaks = text_breaks::breaks(&text, &[(0, self.manner)]);
+        let breaks = text_breaks::breaks(characters, &[(0, self.manner)]);
         let mut rows = Vec::new();
         // The last place where this row can end, and the last character that
         // needs room.
@@ -449,6 +448,8 @@ impl RowRules {
                 (start, cut) = (at, None);
             }
         }
+        // Behind a separator at the end the next row has begun.
+        if text_breaks::SEPARATORS.contains(&characters[count - 1]) { rows.push(count..count); }
         rows
     }
 }

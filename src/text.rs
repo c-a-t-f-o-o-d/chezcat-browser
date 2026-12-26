@@ -16,11 +16,12 @@ pub(crate) fn is_word_separator(character: char) -> bool {
     matches!(character, ' ' | '\u{00a0}' | '\u{1361}' | '\u{10100}' | '\u{10101}' | '\u{1039f}' | '\u{1091f}')
 }
 
-/// Joiners, soft hyphens, marks for the direction of text and variation
-/// selectors. They
-/// change other characters and have no picture or width of their own.
+/// Joiners, soft hyphens, marks for the direction of text, variation
+/// selectors, and the separators of lines and paragraphs. They change other
+/// characters or end a line, and have no picture or width of their own. Some
+/// fonts have the label of the code charts for them.
 pub(crate) fn unseen(character: char) -> bool {
-    character == SOFT_HYPHEN || character >= '\u{61c}' && crate::bidi::ignorable(character)
+    matches!(character, SOFT_HYPHEN | '\u{2028}' | '\u{2029}') || character >= '\u{61c}' && crate::bidi::ignorable(character)
 }
 
 #[derive(Clone, Debug)]

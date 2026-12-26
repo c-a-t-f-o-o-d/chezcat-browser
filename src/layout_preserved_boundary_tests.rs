@@ -45,9 +45,11 @@ fn preserved_boundary_guard_projected_children_and_unsupported_whitespace_keep_f
  for mode in ["pre-wrap","break-spaces"]{
   let rule=format!("white-space:{mode}");
   let(_,p)=page("a ab<details style='display:inline'><summary style='display:inline'></summary>hiddenword</details>",&rule,48,None);let(_,q)=page("a ab",&rule,48,None);assert_eq!(glyphs(&p),glyphs(&q),"projected closed children/{mode}");
-  for suffix in ["<span style='white-space:pre'>cd</span>","<span style='white-space:normal'>cd</span>","<span>cd\u{000c}</span>"]{
+  for suffix in ["<span style='white-space:pre'>cd</span>","<span style='white-space:normal'>cd</span>"]{
    let(_,p)=page(&format!("a ab{suffix}"),&rule,48,None);assert_eq!(glyphs(&p)[1],('a',24,1),"unsupported suffix must retain placement fallback/{mode}/{suffix}");
   }
+  // A separator of lines is a part of the word before it.
+  let(_,p)=page("a ab<span>cd\u{000c}</span>",&rule,48,None);let(_,q)=page("a <br>ab<span>cd\u{000c}</span>",&rule,48,None);assert_eq!(glyphs(&p),glyphs(&q),"{mode}");
  }
 }
 #[test]

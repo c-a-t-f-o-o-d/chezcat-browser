@@ -96,10 +96,74 @@ fn a_long_word_is_divided_only_when_asked() {
 
 #[test]
 fn separators_of_lines_end_them_everywhere() {
-    for style in ["", "white-space:nowrap", "white-space:pre", "white-space:pre-wrap", "white-space:break-spaces"] {
-        let found = lines("ab\u{2028}cd<b>\u{85}ef</b>", 20, style);
-        assert_eq!(found.len(), 3, "{style} {found:?}");
-        assert!(found[0].starts_with("ab") && found[1].starts_with("cd") && found[2].ends_with("ef"), "{style} {found:?}");
+    for style in ["", "white-space:nowrap", "white-space:pre-line", "white-space:pre", "white-space:pre-wrap", "white-space:break-spaces"] {
+        for s in crate::text_breaks::SEPARATORS {
+            let of = |body: &str| lines(body, 20, style).iter().map(|line| line.replace(' ', "")).collect::<Vec<_>>();
+            assert_eq!(of(&format!("ab{s}cd<b>{s}ef</b>")), [format!("ab{s}"), format!("cd{s}"), "ef".into()], "{style} {s:?}");
+            // Also before a space, a box and the next element.
+            assert_eq!(of(&format!("ab{s} cd {s}{s}ef")), [format!("ab{s}"), format!("cd{s}"), s.to_string(), "ef".into()], "{style} {s:?}");
+            for next in ["<i style='display:inline-block;width:12px;height:5px'></i>cd", "<b>cd</b>", "<b style='padding:3px'></b>cd", "<br>cd"] {
+                let found = of(&format!("<b>ab{s}</b>{next}"));
+                assert_eq!(found, [format!("ab{s}"), "cd".into()], "{style} {s:?} {next}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_pointer_finds_each_letter_on_the_line_that_was_fitted() {
+    let mut fonts = Book::empty();
+    fonts.add("Geometry".into(), 400, false, std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();
+    let body = "AVAV-AV oo\u{2028}AVA\u{c}日月、火水 AV\u{ad}AV (AV)AVAVAVAV";
+    for (book, width) in [(Book::empty(), 60), (fonts, 48)] {
+        for style in MODES.map(|mode| format!("{mode};overflow-wrap:anywhere")) {
+            let doc = crate::html::parse(&format!("<!doctype html><style>body{{margin:0}}div{{font:16px Geometry;width:{width}px;{style}}}</style><div>{body}</div>"));
+            let layout = build_viewport_with_fonts(&doc, 800, 600, 1.0, &HashMap::new(), &HashMap::new(), None, &book);
+            // The lines hold all of the text once and in its order.
+            let shown: String = layout.runs.iter().flat_map(|run| run.text.chars()).filter(|character| *character != ' ').collect();
+            assert_eq!(shown, body.replace(' ', ""), "{style}");
+            assert!(layout.runs.iter().map(|run| run.y).collect::<std::collections::BTreeSet<_>>().len() >= 6, "{style}");
+            for run in &layout.runs {
+                assert!(run.text.trim_end().is_empty() || run.x + run.advance_to(run.text.trim_end().chars().count()) <= width.max(run.advance_to(1)), "{style} {:?}", run.text);
+                for index in 0..run.text.chars().count() {
+                    let (left, room) = run.part(index, index + 1);
+                    if room < 4 { continue; }
+                    assert_eq!([run.character_at(left - run.x + 1), run.character_at(left - run.x + room - 1)], [index, index + 1], "{style} {:?} {index}", run.text);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn separators_of_lines_and_paragraphs_have_no_picture() {
+    let mut fonts = Book::empty();
+    fonts.add("Geometry".into(), 400, false, std::sync::Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();
+    let widths = |body: &str, mode: &str| {
+        let doc = crate::html::parse(&format!("<!doctype html><style>div{{font:16px Geometry;white-space:{mode};display:inline-block}}</style><div>{body}</div>"));
+        let layout = build_viewport_with_fonts(&doc, 800, 600, 1.0, &HashMap::new(), &HashMap::new(), None, &fonts);
+        layout.runs.iter().map(|run| (run.y, run.x, run.width())).collect::<Vec<_>>()
+    };
+    for mode in ["normal", "pre", "pre-wrap"] {
+        for s in ["\u{2028}", "\u{2029}"] { assert_eq!(widths(&format!("AV{s}o"), mode), widths("AV<br>o", mode), "{mode}"); }
+        // Control characters have to show.
+        assert!(widths("AV\u{b}o", mode)[0].2 > widths("AV<br>o", mode)[0].2, "{mode}");
+    }
+}
+
+#[test]
+fn a_box_is_as_wide_as_the_longest_line_that_separators_leave() {
+    for style in ["", "white-space:nowrap", "white-space:pre-line", "white-space:pre", "white-space:pre-wrap", "white-space:break-spaces"] {
+        for s in crate::text_breaks::SEPARATORS {
+            for (body, letters) in [(format!("abcd{s}ef"), 5), (format!("ab<b>cd{s}e</b>fgh"), 5), (format!("ab{s}cd<b>ef</b>gh"), 6), (format!("a{s}bcdef{s}gh"), 6), (format!("ab{s}<b>{s}cdef</b>"), 4)] {
+                let (doc, layout) = page(&format!("<div id=in style='{style}'>{body}</div>"), "display:flex;width:700px");
+                let node = (0..doc.nodes.len()).find(|&node| doc.attr(node, "id") == Some("in")).unwrap();
+                let placed = layout.runs.iter().map(|run| run.x + run.width()).max().unwrap();
+                assert_eq!((layout.border_rects[node].unwrap().width, placed), (letters * 12, letters * 12), "{style} {body:?}");
+                // The narrowest width divides no word here.
+                assert_eq!(narrowest(&body, style).0, letters * 12, "{style} {body:?}");
+            }
+        }
     }
 }
 
