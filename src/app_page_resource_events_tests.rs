@@ -566,3 +566,81 @@ fn a_page_keeps_its_place_when_a_style_sheet_moves_the_text() {
         wait(app, "the second load", |app| !app.is_loading() && app.scroll == 300);
     });
 }
+
+/// Every change of the readiness and every event of a load.
+const STATES: &str = "<script>var log='';function note(what){log+=what+' '}\
+    document.addEventListener('readystatechange',function(){note(document.readyState)});document.addEventListener('DOMContentLoaded',function(){note('content')});onload=function(){note('load')};\
+    setInterval(function(){document.title=document.querySelectorAll('p').length+' '+log+'| '+document.readyState},20)</script><p>a</p>";
+
+/// Go on with the document as a click in it does.
+fn touch(app: &mut App) {
+    app.pointer_down(200, 400, false);
+    app.pointer_up(200, 400);
+}
+
+#[test]
+fn a_stopped_document_is_complete_without_the_events_of_a_load() {
+    let page = format!("<!doctype html><title>Waiting</title>{STATES}<script src=/held.js></script><p>b</p><script>note('next')</script>");
+    both(|app| {
+        let site = Site::new(&[("/page", &page), ("/held.js", "note('held')")]);
+        site.open(app, "/page");
+        wait(app, "the page before the script", |app| app.document.title == "1 | loading" && site.seen("/held.js"));
+        app.stop_loading();
+        site.release();
+        touch(app);
+        wait(app, "the readiness", |app| app.document.title == "1 interactive complete | complete");
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(200) { turn(app); }
+        assert_eq!(app.document.title, "1 interactive complete | complete");
+    });
+}
+
+#[test]
+fn a_stop_during_a_script_keeps_the_document_as_it_is() {
+    let page = format!("<!doctype html><title>Waiting</title>{STATES}<script src=/held.js></script><p>b</p><script>document.title='running';for(;;){{}}</script><p>c</p><script>note('next')</script>");
+    let mut session = crate::app::session::Session::adopt(Box::new(App::new()), crate::app::session::Limits::default()).map_err(|(_, error)| error).unwrap();
+    let window = session.window_ids().next().unwrap();
+    let tab = session.active(window).unwrap().unwrap();
+    session.with_tab(tab, |app| {
+        let site = Site::new(&[("/page", &page), ("/held.js", "note('held')")]);
+        site.open(app, "/page");
+        wait(app, "the page before the script", |app| app.document.title == "1 | loading" && site.seen("/held.js"));
+        site.release();
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(300) { turn(app); }
+        app.stop_loading();
+        touch(app);
+        wait(app, "the readiness", |app| app.document.title == "2 held interactive complete | complete");
+    }).unwrap();
+}
+
+#[test]
+fn a_script_can_leave_the_page_while_the_parser_waits() {
+    let page = format!("<!doctype html><title>Waiting</title>{STATES}<script>setTimeout(function(){{note('leaves');location.href='/heldnext'}},60)</script><script src=/held.js></script><p>b</p>");
+    both(|app| {
+        let site = Site::new(&[("/page", &page), ("/held.js", "note('held');new Image().src='/late.ppm'"), ("/heldnext", "<title>Next</title>")]);
+        site.open(app, "/page");
+        wait(app, "the request of the next page", |_| site.seen("/heldnext"));
+        site.release();
+        wait(app, "the next page", |app| app.document.title == "Next" && !app.is_loading());
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(200) { turn(app); }
+        assert_eq!((app.document.title.as_str(), site.seen("/late.ppm")), ("Next", false));
+    });
+}
+
+#[test]
+fn the_parser_goes_on_when_the_page_cannot_be_left() {
+    let page = format!("<!doctype html><title>Waiting</title>{STATES}<script>setTimeout(function(){{note('leaves');location.href='/heldnext.js'}},60)</script><script src=/held.js></script><p>b</p><script>note('next')</script><p>c</p>");
+    let mut session = crate::app::session::Session::adopt(Box::new(App::new()), crate::app::session::Limits::default()).map_err(|(_, error)| error).unwrap();
+    let window = session.window_ids().next().unwrap();
+    let tab = session.active(window).unwrap().unwrap();
+    session.with_tab(tab, |app| {
+        let site = Site::new(&[("/page", &page), ("/held.js", "note('held')")]);
+        site.open(app, "/page");
+        wait(app, "the request of the next page", |_| site.seen("/heldnext.js"));
+        site.release();
+        wait(app, "the load event", |app| app.document.title.ends_with("load | complete"));
+        assert_eq!(app.document.title, "3 leaves held next interactive content complete load | complete");
+    }).unwrap();
+}

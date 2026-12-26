@@ -367,3 +367,61 @@ fn written_scripts_with_defer_run_between_those_of_the_source() {
     page.answer("d.js", Ok("log.push('d')"));
     assert_eq!(page.log(), "inline p d q", "{}", page.page.report());
 }
+
+/// Interrupt the scripts while the answer runs, as a navigation or Stop does.
+fn interrupt(page: &mut Loading, file: &str, source: &str) {
+    let signal = crate::javascript::ExecutionInterrupt::new();
+    page.page.set_execution_interrupt(signal.clone());
+    let cancel = std::thread::spawn(move || { std::thread::sleep(Duration::from_millis(30)); signal.cancel(); });
+    page.answer(file, Ok(source));
+    cancel.join().unwrap();
+    assert!(page.page.execution_interrupted());
+}
+
+/// The interrupted script has written an element, a script and text.
+const WRITES: &str = "log.push('x');document.write('<u>u</u><script>log.push(\"written\")<\\/script><s>s</s>');for(;;){}";
+
+#[test]
+fn the_parser_goes_on_when_the_navigation_that_interrupted_it_fails() {
+    let mut page = Loading::start(&format!("{EVENTS}<body><script src=y.js defer>log.push('deferred')</script><script>document.write('<script src=x.js><\\/script>')</script><b>b</b><script>log.push('next')</script><p>p</p>"));
+    interrupt(&mut page, "x.js", WRITES);
+    assert_eq!(body(&page.doc), "<u>u</><s>s</>");
+    page.page.set_execution_interrupt(crate::javascript::ExecutionInterrupt::new());
+    assert!(page.page.next_timer_deadline().is_some_and(|due| due <= Instant::now()));
+    page.page.poll_timer(&mut page.doc, &mut page.forms).unwrap();
+    assert_eq!(page.log(), "x written next interactive deferred content", "{}", page.page.report());
+    assert_eq!(body(&page.doc), "<u>u</><s>s</><b>b</><p>p</>");
+    page.page.finish_loading(&mut page.doc, &mut page.forms);
+    assert_eq!(page.log(), "x written next interactive deferred content complete load");
+}
+
+#[test]
+fn an_aborted_parser_leaves_the_document_as_far_as_it_got() {
+    for during in [false, true] {
+        let mut page = Loading::start(&format!("{EVENTS}<body><script>document.write('<script src=x.js><\\/script>')</script><b>b</b><script>log.push('next')</script>"));
+        page.page.finish_loading(&mut page.doc, &mut page.forms);
+        if during { interrupt(&mut page, "x.js", "log.push('x');document.write('<u>u</u>');for(;;){}"); }
+        page.page.clear_host_requests();
+        page.page.set_execution_interrupt(crate::javascript::ExecutionInterrupt::new());
+        while page.page.next_timer_deadline().is_some_and(|due| due <= Instant::now()) { page.page.poll_timer(&mut page.doc, &mut page.forms); }
+        page.page.finish_loading(&mut page.doc, &mut page.forms);
+        let expected = if during { ("x interactive complete", "<u>u</>") } else { ("interactive complete", "") };
+        assert_eq!((page.log().as_str(), body(&page.doc).as_str()), expected, "{}", page.page.report());
+        // The document goes on without its parser.
+        let result = page.page.console_eval(&mut page.doc, &mut page.forms, "document.write('<i>late</i>');document.body.appendChild(document.createElement('em'))");
+        assert_eq!(result.errors, 0, "{}", page.page.report());
+        assert_eq!(body(&page.doc), format!("{}<em></>", expected.1));
+    }
+}
+
+#[test]
+fn observers_hear_of_everything_that_was_parsed_around_an_interruption() {
+    let many = "<i></i>".repeat(PARSER_RECORDS * 2);
+    let mut page = Loading::start(&format!("<body><script>var seen=0;new MutationObserver(function(list){{list.forEach(function(r){{seen+=[].filter.call(r.addedNodes,function(n){{return n.localName==='i'}}).length}});if(window.hang){{hang=false;for(;;){{}}}}}}).observe(document.body,{{childList:true}});var hang=false;</script>\
+<script>document.write('<script src=x.js><\\/script>')</script>{many}<script>log.push(seen)</script>"));
+    interrupt(&mut page, "x.js", "log.push('x');hang=true");
+    page.page.set_execution_interrupt(crate::javascript::ExecutionInterrupt::new());
+    assert_eq!(page.page.console_eval(&mut page.doc, &mut page.forms, "hang=false").errors, 0, "{}", page.page.report());
+    page.page.poll_timer(&mut page.doc, &mut page.forms).unwrap();
+    assert_eq!(page.log(), format!("x {}", PARSER_RECORDS * 2), "{}", page.page.report());
+}
