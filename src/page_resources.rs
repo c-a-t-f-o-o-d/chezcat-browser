@@ -1019,7 +1019,7 @@ pub(super) fn load_images(
     stats: &mut LoadStats,
     cancel: &AtomicBool,
     port: &Port,
-    deliver: &mut dyn FnMut(Delivery) -> Result<(), String>,
+    deliver: &mut dyn FnMut(ImageUpdate) -> Result<(), String>,
 ) -> Result<(), String> {
     let mut cache = HashMap::<ResourceKey, ResourceOutcome>::new();
     let mut prefetched = HashMap::<ResourceKey, Result<Fetched, String>>::new();
@@ -1273,7 +1273,7 @@ pub(super) fn retain_image_outcome(
 
 fn publish_images(
     update: &mut ImageUpdate,
-    deliver: &mut dyn FnMut(Delivery) -> Result<(), String>,
+    deliver: &mut dyn FnMut(ImageUpdate) -> Result<(), String>,
 ) -> Result<(), String> {
     if !update.images.is_empty() || !update.events.is_empty() || !update.outcomes.is_empty() || update.skipped != 0 {
         let ready = std::mem::replace(
@@ -1286,7 +1286,7 @@ fn publish_images(
                 skipped: 0,
             },
         );
-        deliver(Delivery::Images(ready))?;
+        deliver(ready)?;
     }
     Ok(())
 }

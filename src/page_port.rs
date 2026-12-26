@@ -9,6 +9,9 @@ use std::sync::mpsc;
 #[cfg(test)]
 #[path = "page_port_tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "page_port_bytes.rs"]
+mod bytes;
 
 /// The kinds of resources that a page loads before and right after it shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -64,7 +67,7 @@ pub(super) enum Ask {
     Unspent,
     /// A part of the load for the window. The network view has every entry
     /// from before it.
-    Deliver(Delivery),
+    Deliver(Part),
 }
 
 /// The parts of a response that the page side reads.
@@ -151,11 +154,15 @@ impl Port {
     pub(super) fn stopped(&self) -> Arc<AtomicBool> { self.stop.with(|stop| stop.0.clone()) }
 
     fn tell(&self, note: Ask) {
+        #[cfg(test)]
+        let note = bytes::asked(note);
         // Without a network side, the next question reports it.
         let _ = self.asks.send(note);
     }
 
     fn ask(&self, question: Ask) -> Result<Answer, String> {
+        #[cfg(test)]
+        let question = bytes::asked(question);
         self.asks.send(question).map_err(|_| ENDED)?;
         self.answers.recv().map_err(|_| ENDED.into())
     }
@@ -180,7 +187,7 @@ impl Port {
     pub(super) fn unspent(&self) -> Result<usize, String> {
         match self.ask(Ask::Unspent)? { Answer::Unspent(bytes) => Ok(bytes), _ => Err(ENDED.into()) }
     }
-    pub(super) fn deliver(&self, part: Delivery) -> Result<(), String> { self.done(Ask::Deliver(part)) }
+    pub(super) fn deliver(&self, part: Part) -> Result<(), String> { self.done(Ask::Deliver(part)) }
     pub(super) fn check(&self, url: &HttpUrl) -> Result<(), String> { self.done(Ask::Check(url.clone())) }
     pub(super) fn script(&self, wanted: WantedText) -> Result<Fetched, Refused> { self.fetched(Ask::Script(wanted)) }
     pub(super) fn stylesheet(&self, wanted: WantedText) -> Result<Fetched, Refused> { self.fetched(Ask::Stylesheet(wanted)) }
@@ -256,7 +263,11 @@ impl<'a, 'p> Network<'a, 'p> {
                 if self.cancel.load(Ordering::Relaxed) {
                     if let Some(stop) = stop.take() { stop.with(|stop| stop.0.store(true, Ordering::Relaxed)); }
                 }
-                if let Some(answer) = answer { let _ = outbox.send(answer); }
+                if let Some(answer) = answer {
+                    #[cfg(test)]
+                    let answer = crate::wire::across(answer);
+                    let _ = outbox.send(answer);
+                }
             }
             Ok(page.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
         })
@@ -283,9 +294,14 @@ impl<'a, 'p> Network<'a, 'p> {
     }
 
     /// The measurements of the requests stay on this side.
-    fn traced(&self, mut part: Delivery) -> Delivery {
-        if let Delivery::Document(loaded) = &mut part { loaded.network = Some(self.pool.network_trace().clone()); }
-        part
+    fn traced(&self, part: Part) -> Delivery {
+        match part {
+            Part::Document(mut loaded) => {
+                loaded.network = Some(self.pool.network_trace().clone());
+                Delivery::Document(loaded)
+            }
+            Part::Images(update) => Delivery::Images(update),
+        }
     }
 
     fn answer(&mut self, ask: Ask, deliver: &mut Deliver<'_>) -> Option<Answer> {

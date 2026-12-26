@@ -57,6 +57,8 @@ pub struct Clip {
     pub duration: Duration,
     limits: Limits,
 }
+#[cfg(test)]
+crate::wire::by_number!(Clip, Clip { data: Vec::new(), frames: Vec::new(), width: 1, height: 1, duration: Duration::ZERO, limits: Limits::default() });
 impl std::fmt::Debug for Clip {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Clip")

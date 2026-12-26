@@ -319,7 +319,7 @@ fn a_page_side_without_a_network_side_fails_every_question() {
     let url = navigation::address("http://127.0.0.1:1/", &Location::home()).unwrap().url.unwrap();
     port.progress("lost".into());
     assert_eq!(port.unspent().unwrap_err(), ENDED);
-    assert_eq!(port.deliver(Delivery::Images(pictures())).unwrap_err(), ENDED);
+    assert_eq!(port.deliver(Part::Images(pictures())).unwrap_err(), ENDED);
     assert_eq!(port.check(&url).unwrap_err(), ENDED);
     assert_eq!(port.script(text(url.clone())).unwrap_err().message, ENDED);
     let images = port.images(vec![WantedImage { url, node: 0, unmarked: true }; 2], 10);

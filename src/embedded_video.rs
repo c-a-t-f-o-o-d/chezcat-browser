@@ -365,6 +365,7 @@ mod bytes {
     });
     wire!(struct Selection { node, film, raw, uri, error, abort, emptied, timeupdate, media_source });
     wire!(struct VideoElement { node, unsupported, credentials, muted });
+    wire!(struct AuthoredVideo { node, source, element });
     wire!(enum ClockKind { WallTime, AcknowledgedPcm });
     wire!(enum MediaCredentials { SameOrigin, Include });
 }

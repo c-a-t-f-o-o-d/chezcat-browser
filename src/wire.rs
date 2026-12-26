@@ -200,6 +200,23 @@ macro_rules! wire {
     (struct $type:ident <$context:ident> { $($field:ident),* $(,)? }) => {
         $crate::wire::wire!(@struct [<$context: $crate::wire::Wire>] $type<$context>, { $($field),* });
     };
+    // Fields that stay on their side. The other side gets their defaults.
+    (struct $type:ident <$context:ident> { $($field:ident),* $(,)? } apart { $($apart:ident),* $(,)? }) => {
+        impl<$context: $crate::wire::Wire> $crate::wire::Wire for $type<$context> {
+            fn write(&self, out: &mut Vec<u8>) {
+                let Self { $($field),*, $($apart: _),* } = self;
+                $($crate::wire::Wire::write($field, out);)*
+            }
+            fn read(input: &mut $crate::wire::Input<'_>) -> Result<Self, $crate::wire::Broken> {
+                $(let $field = $crate::wire::Wire::read(input)?;)*
+                Ok(Self { $($field),*, $($apart: Default::default()),* })
+            }
+            fn any(pick: &mut $crate::wire::Pick) -> Self {
+                $(let $field = $crate::wire::Wire::any(pick);)*
+                Self { $($field),*, $($apart: Default::default()),* }
+            }
+        }
+    };
     (@struct [$($context:tt)*] $type:ty, $fields:tt) => {
         impl $($context)* $crate::wire::Wire for $type {
             fn write(&self, out: &mut Vec<u8>) { $crate::wire::wire!(@write self, out, Self $fields); }

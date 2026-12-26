@@ -1,17 +1,24 @@
 //! The parsed documents that wait on the page side for their start. The window
 //! gets the number of a document and the facts it needs, and never the tree.
+use super::numbered::{reach, Number, Numbered, Records};
 use super::Loaded;
 use crate::embedded_video::AuthoredVideo;
 use crate::html::Document;
-use std::collections::BTreeMap;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::Mutex;
 
-struct Store { last: u64, waiting: BTreeMap<u64, Box<Document>> }
-static STORE: Mutex<Store> = Mutex::new(Store { last: 0, waiting: BTreeMap::new() });
+/// A document until the page side takes it.
+struct Tree(Option<Box<Document>>);
 
-fn store() -> MutexGuard<'static, Store> { STORE.lock().unwrap_or_else(PoisonError::into_inner) }
+impl Numbered for Tree {
+    fn records() -> &'static Mutex<Records<Self>> {
+        static WAITING: Mutex<Records<Tree>> = Mutex::new(Records::new());
+        &WAITING
+    }
+    #[cfg(test)]
+    fn sample() -> Self { Self(None) }
+}
 
-/// Names one document of the store. No number is used twice.
+/// Names one document that waits, and does not keep it. No number is used twice.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct DocumentNumber(u64);
 
@@ -19,35 +26,27 @@ pub(crate) struct DocumentNumber(u64);
 crate::wire::wire!(struct DocumentNumber(number));
 
 impl DocumentNumber {
-    fn keep(document: Box<Document>) -> Self {
-        let mut store = store();
-        store.last += 1;
-        let number = store.last;
-        store.waiting.insert(number, document);
-        Self(number)
-    }
-
-    fn remove(self) -> Option<Box<Document>> { store().waiting.remove(&self.0) }
-
     /// The page side takes each document once.
     pub(crate) fn take(self) -> Result<Box<Document>, String> {
-        self.remove().ok_or_else(|| "The loaded document is no longer available.".into())
+        reach(self.0, |tree: &mut Tree| tree.0.take()).flatten().ok_or_else(|| "The loaded document is no longer available.".into())
     }
 
     #[cfg(test)]
-    pub(crate) fn is_waiting(self) -> bool { store().waiting.contains_key(&self.0) }
+    pub(crate) fn is_waiting(self) -> bool { reach(self.0, |tree: &mut Tree| tree.0.is_some()) == Some(true) }
 }
 
 /// What the window knows about a document that waits. A document that nobody
-/// took goes away with this.
+/// took goes away with the last of these.
 #[derive(Debug)]
 pub(crate) struct WaitingDocument {
-    number: DocumentNumber,
+    tree: Number<Tree>,
     pub(crate) title: String,
     pub(crate) content_type: String,
     /// The first player in the markup.
     pub(crate) video: Option<AuthoredVideo>,
 }
+#[cfg(test)]
+crate::wire::wire!(struct WaitingDocument { tree, title, content_type, video });
 
 impl WaitingDocument {
     pub(crate) fn new(document: Document) -> Self {
@@ -55,16 +54,11 @@ impl WaitingDocument {
             title: document.title.clone(),
             content_type: document.content_type.clone(),
             video: AuthoredVideo::find(&document),
-            number: DocumentNumber::keep(Box::new(document)),
+            tree: Number::keep(Tree(Some(Box::new(document)))),
         }
     }
 
-    pub(crate) fn number(&self) -> DocumentNumber { self.number }
-}
-
-impl Drop for WaitingDocument {
-    // The tree goes after the lock of the store is free again.
-    fn drop(&mut self) { drop(self.number.remove()); }
+    pub(crate) fn number(&self) -> DocumentNumber { DocumentNumber(self.tree.number()) }
 }
 
 impl<D> Loaded<D> {
@@ -151,6 +145,17 @@ mod tests {
         drop(waiting);
         assert!(!number.is_waiting());
         assert!(number.take().is_err());
+    }
+
+    #[test]
+    fn a_document_waits_while_its_facts_cross() {
+        let waiting = crate::wire::across(WaitingDocument::new(document("<title>Sent</title><video src=a>")));
+        assert_eq!((waiting.title.as_str(), waiting.content_type.as_str()), ("Sent", "text/html"));
+        assert_eq!(waiting.video.as_ref().unwrap().source.as_deref(), Some("a"));
+        let number = waiting.number();
+        assert!(number.is_waiting());
+        assert_eq!(number.take().unwrap().title, "Sent");
+        assert!(!number.is_waiting());
     }
 
     #[test]
