@@ -502,6 +502,7 @@ fn until(app: &mut App, condition: impl Fn(&App) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(3);
     while !condition(app) {
         app.poll_load();
+        if !condition(app) && app.next_page_timer().is_some_and(|due| due <= Instant::now()) { app.poll_page_timer(); }
         assert!(Instant::now() < deadline, "{}", app.status);
         std::thread::sleep(Duration::from_millis(1));
     }
@@ -529,6 +530,11 @@ fn displayed(app: &App) -> bool {
     app.pending
         .as_ref()
         .is_some_and(|pending| pending.committed)
+}
+
+/// The document is there and its scripts have run. They wait for the sheet.
+fn started(app: &App) -> bool {
+    displayed(app) && app.document.title == "Interactive page"
 }
 
 #[test]
@@ -1053,7 +1059,7 @@ fn styled_document_accepts_input_and_timers_before_images_then_fires_load_once()
         )
         .unwrap();
     app.open_address(&peer.url("/page"));
-    until(&mut app, displayed);
+    until(&mut app, started);
     assert!(app.is_loading() && app.images.is_empty());
     assert_eq!(app.document.title, "Interactive page");
     assert_eq!(app.browsing_history.data().entries.len(), 1);
@@ -1147,7 +1153,7 @@ fn stop_retains_the_interactive_page_and_replacement_discards_late_images() {
     let peer = Peer::new();
     let mut app = App::new();
     app.open_address(&peer.url("/page"));
-    until(&mut app, displayed);
+    until(&mut app, started);
     app.stop_loading();
     assert!(!app.is_loading());
     assert_eq!(app.document.title, "Interactive page");
@@ -1231,7 +1237,7 @@ fn resource_updates_preserve_address_and_find_editing() {
     let peer = Peer::new();
     let mut app = App::new();
     app.open_address(&peer.url("/page"));
-    until(&mut app, displayed);
+    until(&mut app, started);
     app.show_resources();
     assert!(app.view == View::Resources);
     app.key(0x46, true, false, false);
@@ -1259,7 +1265,7 @@ fn deferred_load_cannot_leave_keyboard_focus_in_a_hidden_control() {
     let peer = Peer::new();
     let mut app = App::new();
     app.open_address(&peer.url("/hide"));
-    until(&mut app, displayed);
+    until(&mut app, started);
     let entry = id(&app, "entry");
     app.focus_control(entry);
     assert!(app.focus == Focus::Control(entry));

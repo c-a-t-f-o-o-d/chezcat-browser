@@ -419,7 +419,7 @@ impl Bridge<'_> {
             let result = match tag(self.doc, node) {
                 "img" => self.prepare_image_connections(&[node], true).map(|plans| self.commit_image_connections(plans)),
                 "style" => self.prepare_style_transfers(&[node], &[], true).map(|sheets| self.commit_inline_sheet_batch(sheets)),
-                "link" => { self.state.parsed_link(node); self.queue_dynamic_stylesheet(node) }
+                "link" => { let queued = self.queue_dynamic_stylesheet(node); self.state.parsed_link(self.doc, node); queued }
                 "meta" => { self.connect_written_meta(node); Ok(()) }
                 "base" => {
                     if self.doc.first_base() == Some(node) { self.follow_base(Some(node)); }

@@ -123,6 +123,7 @@ fn wait(app: &mut App) {
     while app.is_loading() && Instant::now() < deadline {
         app.poll_load();
         if app.is_loading() {
+            if app.next_page_timer().is_some_and(|due| due <= Instant::now()) { app.poll_page_timer(); }
             std::thread::sleep(Duration::from_millis(2));
         }
     }
@@ -478,5 +479,8 @@ fn document_encoding_app_xhtml_response_opens_with_its_encoding_and_resources() 
     assert!(app.activity_report().contains("XML error on line 1 at column "), "{}", app.activity_report());
     // The address of the document type is never asked for, and the script of
     // the wrong document neither.
-    assert_eq!(site.requests(), ["/header", "/page.css", "/page.js", "/declared", "/page.css", "/page.js", "/policy", "/page.css", "/drawing", "/gone.js", "/wrong"]);
+    let mut requests = site.requests();
+    // A page asks for its sheet and its script at the same time.
+    for files in [1..3, 4..6] { requests[files].sort(); }
+    assert_eq!(requests, ["/header", "/page.css", "/page.js", "/declared", "/page.css", "/page.js", "/policy", "/page.css", "/drawing", "/gone.js", "/wrong"]);
 }

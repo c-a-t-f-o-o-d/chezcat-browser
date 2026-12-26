@@ -12,6 +12,7 @@ pub(crate) struct SheetOrder {
     /// The number of the request in its page. The answer names it.
     pub(crate) number: u64,
     pub(crate) node: usize,
+    pub(crate) policy_node: usize,
     pub(crate) mode: crate::http::StylesheetMode,
     pub(crate) target: crate::navigation::Location,
     pub(crate) origin: crate::navigation::Location,
@@ -29,7 +30,7 @@ pub(crate) struct SheetOrder {
 }
 
 #[cfg(test)]
-crate::wire::wire!(struct SheetOrder { number, node, mode, target, origin, nonce, integrity, policy, error, sheet_bytes, storage_limit, parser_network, awaited });
+crate::wire::wire!(struct SheetOrder { number, node, policy_node, mode, target, origin, nonce, integrity, policy, error, sheet_bytes, storage_limit, parser_network, awaited });
 
 impl SheetOrder {
     /// The bytes that this copy owns besides its slot. All sheets of a
@@ -73,6 +74,7 @@ impl Page {
             let order = SheetOrder {
                 number: transfers.number(),
                 node: request.node,
+                policy_node: request.policy_node,
                 mode: request.mode,
                 target: request.target.clone(),
                 origin: request.origin.clone(),

@@ -498,7 +498,7 @@ impl App {
 
     pub(super) fn accept_native_frame_scroll(&mut self) -> bool {
         if self.view != View::Page || self.native_page_stopped() { return false; }
-        let Some(frame) = self.native_page_frame() else { return false };
+        let Some(frame) = self.native_page_frame().filter(|frame| !frame.held) else { return false };
         let rendered_scroll = frame.scroll;
         let rendered_scroll_x = frame.scroll_x;
         let dom_generation = frame.dom_generation;

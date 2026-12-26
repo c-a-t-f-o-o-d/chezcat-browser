@@ -255,7 +255,7 @@ pub(super) fn open(
 }
 
 /// The page side of a load, from the received bytes to the last picture. The
-/// document goes out once its style sheets, fonts and scripts are here.
+/// document goes out once everything is here that it does not ask for itself.
 pub(super) fn load(
     received: ReceivedDocument,
     options: &PageOptions,
@@ -302,7 +302,7 @@ pub(super) fn load(
     load_critical_resources(&mut loaded, &mut stats, cancel, port, options.mode, options.script_capacity, options.stylesheet_limits, options.parser_async_scripts)?;
     check_cancel(cancel)?;
     loaded.events.push(format!(
-        "DISPLAY READY: {} ms after document request; CSS of the head ready; other style sheets, script files, fonts and images can load afterward.",
+        "DISPLAY READY: {} ms after document request; style sheets, script files, fonts and images can load afterward.",
         started.elapsed().as_millis()
     ));
     let base = loaded.base.clone();

@@ -250,8 +250,9 @@ const PARSER_SCRIPT_FAILURE_SLOT: usize = std::mem::size_of::<html::ParserScript
 #[derive(Debug)]
 pub(crate) struct ParserAsyncScripts {
     pub(crate) entries: Vec<ParserAsyncScript>,
-    /// The style sheets of the body, which the page asks for itself too.
-    pub(crate) sheets: Vec<usize>,
+    /// The style sheets that the page asks for itself too, and whether each
+    /// holds back drawing. Those of the head do.
+    pub(crate) sheets: Vec<(usize, bool)>,
     pub(crate) network: ParserNetwork,
 }
 
@@ -403,11 +404,16 @@ fn resources_of_page(doc: &mut Document, mode: http::FetchMode, started: Instant
     })
 }
 
+pub(crate) fn in_body(doc: &Document, node: usize) -> bool {
+    doc.nodes.ancestors(node).any(|node| doc.nodes[node].namespace == html::Namespace::Html && html::resource_name(&doc.nodes[node]) == "body")
+}
+
 /// Leave a style sheet of the markup to the page.
 fn retain_parser_sheet(doc: &mut Document, node: usize, mode: http::FetchMode, started: Instant) -> Result<(), String> {
+    let holds_drawing = !in_body(doc, node);
     let sheets = &mut resources_of_page(doc, mode, started).sheets;
     sheets.try_reserve(1).map_err(|_| "Could not reserve the style sheets of the page.")?;
-    sheets.push(node);
+    sheets.push((node, holds_drawing));
     Ok(())
 }
 

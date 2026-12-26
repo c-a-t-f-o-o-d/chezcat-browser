@@ -328,6 +328,14 @@ impl PolicySet {
             .filter(move |policy| node >= policy.start))
     }
 
+    /// Whether the same policies count at two places of the markup.
+    pub(crate) fn same_at(&self, one: usize, other: usize) -> bool {
+        match (self.active(one), self.active(other)) {
+            (Ok(one), Ok(other)) => one.map(|policy| policy.start).eq(other.map(|policy| policy.start)),
+            _ => false,
+        }
+    }
+
     pub fn allows_inline(
         &self,
         node: usize,

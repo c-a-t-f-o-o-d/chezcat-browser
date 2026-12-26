@@ -174,9 +174,9 @@ pub(super) fn load_critical_resources(
         // The page asks for these itself and waits for each at its place, so
         // it can show the markup before them.
         let handed_over = kind == "SCRIPT" && !module && reference.is_some() && !parser_async && allow_async;
-        // A style sheet in the body does not hold back the picture of the
-        // page, only the scripts after it.
-        let later_sheet = kind == "CSS" && allow_async && loaded.scripting_blocked.is_none() && in_body(&loaded.document, node);
+        // Style sheets too. Each holds back the scripts after it, and those of
+        // the head hold back the picture of the page.
+        let later_sheet = kind == "CSS" && allow_async && loaded.scripting_blocked.is_none();
         let label: String = if kind == "SCRIPT" && reference.is_none() {
             format!("inline node {node}")
         } else {
@@ -591,10 +591,6 @@ pub(super) fn load_critical_resources(
     load_fonts(loaded, &style_bases, stats, cancel, port, allow_parser_async)?;
     loaded.style_bases = style_bases;
     Ok(())
-}
-
-fn in_body(doc: &Document, node: usize) -> bool {
-    doc.nodes.ancestors(node).any(|node| doc.nodes[node].namespace == html::Namespace::Html && html::resource_name(&doc.nodes[node]) == "body")
 }
 
 fn parser_referrer_policies(
