@@ -91,6 +91,8 @@ pub(crate) struct Slot {
     /// The place in a syllable. Rules for forms stay within one syllable.
     pub(crate) part: Part,
     pub(crate) advance: f32,
+    /// What the rules add to the width of the glyph whatever stands next to it.
+    pub(crate) alone: f32,
     pub(crate) x: f32,
     pub(crate) y: f32,
     /// What the rules add to the height of the glyph in vertical text.
@@ -126,6 +128,9 @@ impl Use {
             set.get(usize::from(slot.glyph >> 6)).is_some_and(|word| word >> (slot.glyph & 63) & 1 != 0)
         })
     }
+    /// Whether the feature that brought the lookup is not one that the font
+    /// needs for all of its text.
+    fn optional(&self) -> bool { self.bits != u32::MAX }
     fn used(&self, run: &[Slot]) -> bool { run.iter().any(|slot| self.can_start(slot)) }
 }
 
@@ -165,8 +170,15 @@ impl Plan {
         for stage in &mut other.stages { stage.retain(|used| used.bits != u32::MAX); }
         self.stages.append(&mut other.stages);
     }
+    /// Whether a feature that places glyphs has something to do.
+    pub(crate) fn places(&self) -> bool { self.positions.iter().any(Use::optional) }
+    /// Whether such a feature can change the place of a glyph.
+    pub(crate) fn moves(&self, slot: &Slot) -> bool { self.positions.iter().any(|used| used.optional() && used.can_start(slot)) }
     pub(crate) fn is_empty(&self) -> bool { self.positions.is_empty() && self.stages.iter().all(Vec::is_empty) }
 }
+
+/// The bit of glyphs that change for what stands next to them.
+pub(crate) const NEXT: u32 = 1 << 25;
 
 /// A feature and the bits of the slots that it applies to.
 pub(crate) type Feature = (Tag, u32);
@@ -515,10 +527,13 @@ impl<'a> Work<'a> {
             }
             return;
         }
+        let alone = self.placing && bits != NEXT && rule_kind(true, kind, table) == 1;
         let mut at = 0;
         while at < self.run.len() && self.left > 0 {
             let slot = &self.run[at];
+            let before = slot.advance;
             let next = if used.can_start(slot) && !self.passes(filter, slot) { self.apply(index, at, bits, 0) } else { None };
+            if alone && next.is_some() { self.run[at].alone += self.run[at].advance - before; }
             self.edits.clear();
             at = next.unwrap_or(at + 1);
         }
@@ -546,7 +561,7 @@ impl<'a> Work<'a> {
                 (false, 6) | (true, 8) => self.context(rules, at, filter, bits, depth, true),
                 (false, 8) => self.reverse(rules, at, filter),
                 (true, 1) => self.adjust(rules, at),
-                (true, 2) => self.pair(rules, at, filter),
+                (true, 2) => self.pair(rules, at, filter, bits),
                 (true, 3) => self.cursive(rules, at, filter),
                 (true, 4) => self.on_base(rules, at),
                 (true, 5) => self.on_ligature(rules, at),
@@ -813,9 +828,9 @@ impl<'a> Work<'a> {
         Some(at + 1)
     }
 
-    fn pair(&mut self, rules: &[u8], at: usize, filter: Filter) -> Option<usize> {
+    fn pair(&mut self, rules: &[u8], at: usize, filter: Filter, bits: u32) -> Option<usize> {
         let place = covered(part(rules, 2)?, self.run[at].glyph)?;
-        let second = self.step(at, true, filter, false, None)?;
+        let second = self.step(at, true, filter, false, None).filter(|&second| self.run[second].features & bits != 0)?;
         let (left, right) = (self.run[at].glyph, self.run[second].glyph);
         let formats = [word(rules, 4)?, word(rules, 6)?];
         let sizes = formats.map(|format| 2 * format.count_ones() as usize);

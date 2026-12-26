@@ -4,6 +4,8 @@ use crate::font::layout::tests::{definitions_of, shorter, ligatures, lookup, mar
 use crate::font::layout::Tag;
 use crate::font::tests::fixture_font_with;
 
+#[path = "text_widths_tests.rs"]
+mod widths;
 #[path = "text_orthography_tests.rs"]
 mod orthography;
 

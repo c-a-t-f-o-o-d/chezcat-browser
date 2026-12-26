@@ -1,6 +1,7 @@
 //! Font selection, proportional advances and coverage painting. Browser UI
 //! selects its own local font separately from each document's font book.
-use crate::font_shaping::{script, Choice, Manner, Stance, Word};
+use crate::font_shaping::spacing::eastern;
+use crate::font_shaping::{script, script_or_signs, together, Choice, Manner, Stance, Word};
 use crate::fonts::{Book, Face, Slant, Wanted};
 use crate::paint::{Canvas, GLYPH_ADVANCE, GLYPH_HEIGHT};
 use crate::text_breaks::SOFT_HYPHEN;
@@ -296,7 +297,7 @@ impl FontSpec {
             if has & bit != 0 { return rules & bit != 0; }
         } else if unseen(character) || !self.rtl && crate::bidi::needed(&[character]) && !(self.split && !script(character).is_some_and(|script| script_joins(&script))) { return false; }
         let shown = self.shown(character);
-        let script = script(shown);
+        let script = script_or_signs(shown);
         // Another font can have the rules for a syllable.
         self.face(shown).map_or_else(|| self.divided(shown).is_some(), |face| face.shaper.active(&face.font, script, self.choice()) || crate::font_shaping::needs_rules(script))
     }
@@ -326,8 +327,8 @@ impl FontSpec {
         let Some(&last) = word.last() else { return false };
         if word.len() >= WORD[1] { return false; }
         if attached(character) || text_canonical::follows(last, character) { return true; }
-        let space = |character: char| character.is_whitespace() || is_word_separator(character);
-        !space(last) && !space(character) && (word.len() < WORD[0] || last == '\u{200d}' || links(last) || self.rtl) && self.ruled(character)
+        let space = |character: char| character != '\u{3000}' && character.is_whitespace() || is_word_separator(character);
+        !space(last) && !space(character) && (word.len() < WORD[0] || last == '\u{200d}' || links(last) || self.rtl || eastern(last) && eastern(character)) && self.ruled(character)
     }
 
     /// The first font of the list that has rules for a syllable of several
@@ -365,7 +366,7 @@ impl FontSpec {
                 end = attached(end + 1);
             }
             // Signs can stand on a space that has no script.
-            let own = script_of(at).or_else(|| (at + 1..end).find_map(script_of));
+            let own = script_of(at).or_else(|| (at + 1..end).find_map(script_of)).or_else(|| script_or_signs(shown[at]));
             let marks = || shown[at + 1..end].iter().filter(|&&character| !unseen(character));
             let cluster: Vec<char> = if end == at + 1 { Vec::new() } else { std::iter::once(&shown[at]).chain(marks()).copied().collect() };
             let has = |face: &Arc<Face>| cluster.len() < 2 || text_canonical::drawn(&cluster, &|character| face.supports(character));
@@ -375,9 +376,9 @@ impl FontSpec {
             let end = if all.is_some() { end } else { at + 1 };
             let face = all.or(first);
             match runs.last_mut() {
-                Some(run) if same(&run.face, &face) && (own.is_none() || run.script.is_none() || run.script == own) => {
+                Some(run) if same(&run.face, &face) && together(run.script, own).is_some() => {
                     run.end = end;
-                    run.script = run.script.or(own);
+                    run.script = together(run.script, own).flatten();
                 }
                 _ => runs.push(Run { face, script: own, first: at, end, word: None }),
             }

@@ -1,7 +1,7 @@
 //! Glyphs and places of words by the rules of their font: ligatures, other
 //! forms by context, kerning, and marks on their letters.
 //! https://learn.microsoft.com/en-us/typography/script-development/standard
-use crate::font::layout::{Feature, Hidden, Plan, Slot, Tables, Tag, Widths};
+use crate::font::layout::{Feature, Hidden, Plan, Slot, Tables, Tag, Widths, NEXT};
 use crate::font::Font;
 use crate::text_canonical;
 use crate::text_clusters;
@@ -13,6 +13,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 #[path = "text_hangul.rs"]
 mod hangul;
+#[path = "text_spacing.rs"]
+pub(crate) mod spacing;
 
 const ALWAYS: u32 = 1;
 pub(crate) const LIGATURES: u32 = 2;
@@ -25,7 +27,7 @@ const SWITCHED: [&Tag; 5] = [b"locl", b"ccmp", b"calt", b"liga", b"clig"];
 const OPTIONAL: [&Tag; 4] = [b"liga", b"clig", b"dlig", b"hlig"];
 /// Forms and places that are for letters next to each other.
 /// https://learn.microsoft.com/en-us/typography/opentype/spec/featurelist
-const LEVEL: [&Tag; 12] = [b"calt", b"clig", b"liga", b"rclt", b"cswh", b"kern", b"dist", b"curs", b"palt", b"halt", b"cpsp", b"opbd"];
+const LEVEL: [&Tag; 14] = [b"chws", b"apkn", b"calt", b"clig", b"liga", b"rclt", b"cswh", b"kern", b"dist", b"curs", b"palt", b"halt", b"cpsp", b"opbd"];
 /// The forms for vertical text. Its orientation chooses one of the first two,
 /// and never the last, which has turned glyphs.
 const TURNED: [&Tag; 3] = [b"vert", b"vrtr", b"vrt2"];
@@ -42,6 +44,18 @@ const SIDES: [(&Tag, u32); 4] = [(b"ltra", TO_RIGHT), (b"ltrm", TO_RIGHT), (b"rt
 const TO_RIGHT: u32 = 1 << 29;
 const TO_LEFT: u32 = 1 << 28;
 const MIRRORED: u32 = 1 << 27;
+/// The features that change the widths of glyphs side by side and the heights
+/// of glyphs below each other.
+/// https://learn.microsoft.com/en-us/typography/opentype/spec/featurelist
+struct Widening { kerning: &'static Tag, proportional: &'static Tag, companion: &'static Tag, contextual: &'static Tag, half: &'static Tag, fixed: &'static [&'static Tag], free: &'static [&'static Tag] }
+const WIDTHS: Widening = Widening { kerning: b"kern", proportional: b"palt", companion: b"apkn", contextual: b"chws", half: b"halt", fixed: &[b"chws", b"fwid", b"halt", b"hwid", b"qwid", b"twid", b"tnum"], free: &[b"palt", b"pwid", b"pkna"] };
+const HEIGHTS: Widening = Widening { kerning: b"vkrn", proportional: b"vpal", companion: b"vapk", contextual: b"vchw", half: b"vhal", fixed: &[b"vchw", b"vhal"], free: &[b"vpal", b"valt"] };
+/// Glyphs that are kerned unless the page says otherwise.
+const KERNED: u32 = 1 << 26;
+/// Signs without a script between Chinese, Japanese or Korean letters.
+const SIGNS: Tag = *b"sign";
+/// The scripts whose letters are all equally wide.
+const EVEN: [Tag; 9] = [SIGNS, *b"hani", *b"hira", *b"kana", *b"hang", *b"bopo", *b"yiii", *b"nshu", *b"tang"];
 /// The scripts, languages and settings that a face has rules for at a time.
 const MAX_RULES: usize = 64;
 const MYANMAR: Tag = *b"mymr";
@@ -96,7 +110,19 @@ impl Word {
 /// The rules for a script and language, if the font has some, and the words in it, apart by
 /// ligatures, direction and the letters that join from outside.
 #[derive(Debug)]
-struct Rules { script: Option<Tag>, language: Option<Tag>, stance: Stance, features: Box<[(Tag, u32)]>, plan: Plan, stages: usize, active: bool, kerning: bool, syllables: Option<Syllables>, myanmar: bool, words: [HashMap<Box<[char]>, Arc<Word>>; 16] }
+struct Rules { widths: Fitted, script: Option<Tag>, language: Option<Tag>, stance: Stance, features: Box<[(Tag, u32)]>, plan: Plan, stages: usize, active: bool, kerning: bool, syllables: Option<Syllables>, myanmar: bool, words: [HashMap<Box<[char]>, Arc<Word>>; 16] }
+
+/// What the rules do with letters and signs that are equally wide.
+#[derive(Debug, Default)]
+struct Fitted {
+    /// The font has other widths for these glyphs, and the page does not ask
+    /// for them. They are not kerned.
+    even: Option<Plan>,
+    /// Halves the signs that `spacing` names.
+    half: Option<Plan>,
+    /// The signs have other spaces between them, or all glyphs fixed widths.
+    unkerned: bool,
+}
 
 /// How a font writes the syllables of an Indic script: by its newer or older
 /// rules, with the first stage after the last order and the known consonants.
@@ -229,17 +255,18 @@ impl Shaper {
             let first = stages.iter().position(|stage| stage.iter().any(|feature| [b"locl", b"ccmp"].contains(&&feature.0))).unwrap_or(0);
             stages[first].extend(SIDES.map(|(tag, bit)| (*tag, bit)));
         }
-        let mut positions = every(&[b"kern", b"dist", b"mark", b"mkmk", b"abvm", b"blwm", b"curs"]);
+        let upright = stance == Stance::Upright;
+        let (own, others) = if upright { (&HEIGHTS, &WIDTHS) } else { (&WIDTHS, &HEIGHTS) };
+        let mut positions = every(&[own.kerning, b"dist", b"mark", b"mkmk", b"abvm", b"blwm", b"curs"]);
         // The text has the last word, and the rule of the face the one before.
         let mut settings: Vec<_> = self.features.iter().filter(|own| !features.iter().any(|other| other.0 == own.0)).chain(features).copied().collect();
-        if stance == Stance::Upright {
+        settings.retain(|setting| ![others.kerning, others.proportional, others.companion, others.contextual, others.half].contains(&&setting.0));
+        if upright {
             for stage in &mut stages { stage.retain(|feature| !LEVEL.contains(&&feature.0)); }
             positions.retain(|feature| !LEVEL.contains(&&feature.0));
             settings.retain(|setting| !LEVEL.contains(&&setting.0));
-            // Letters of equal height are not kerned, and a font with other
-            // heights for them says so.
-            if font.layout().plan(&names, language.as_slice(), &[], &[(*b"vpal", ALWAYS)], font.place()).is_empty() { positions.push((*b"vkrn", ALWAYS)); }
         }
+        let widths = self.widths(own, script, |tag| font.layout().plan(&names, language.as_slice(), &[], &[(*tag, ALWAYS)], font.place()), &mut positions, &mut settings);
         if stance != Stance::Level { settings.retain(|setting| !TURNED.contains(&&setting.0)); }
         let mut formula = Vec::new();
         for &(tag, value) in &settings {
@@ -256,8 +283,42 @@ impl Shaper {
         if !formula.is_empty() { plan.follow(tables.plan(&[*b"math"], &[], &[formula], &[], font.place())); }
         plan.widths = if syllables.is_some() { Widths::Kept } else if clusters || myanmar { Widths::Added } else { Widths::Removed };
         if state.rules.len() >= MAX_RULES { *state = State::default(); }
-        state.rules.push(Rules { script, language, stance, features: features.into(), kerning: stance != Stance::Upright && self.kerns(features), active: joining || clusters || myanmar || syllables.is_some() || !plan.is_empty(), plan, stages, syllables, myanmar, words: Default::default() });
+        state.rules.push(Rules { script, language, stance, features: features.into(), kerning: !upright && !widths.unkerned && self.kerns(features), active: widths.even.is_some() || joining || clusters || myanmar || syllables.is_some() || !plan.is_empty(), plan, stages, syllables, myanmar, widths, words: Default::default() });
         state.rules.len() - 1
+    }
+
+    /// Choose one way to fit equally wide letters and signs together. What the
+    /// page asks for comes first.
+    /// https://learn.microsoft.com/en-us/typography/opentype/spec/features_ko#tag-kern
+    fn widths(&self, own: &Widening, script: Option<Tag>, plan: impl Fn(&Tag) -> Plan, positions: &mut Vec<Feature>, settings: &mut Vec<(Tag, u32)>) -> Fitted {
+        let has = |tag: &Tag| Some(plan(tag)).filter(Plan::places);
+        let asked = |tag: &Tag| settings.iter().rfind(|setting| setting.0 == *tag).map(|setting| setting.1 != 0);
+        let any = |tags: &[&Tag]| tags.iter().any(|tag| asked(tag) == Some(true));
+        let other = |tags: &[&Tag]| tags.iter().any(|tag| ![own.contextual, b"tnum"].contains(tag) && asked(tag) == Some(true));
+        let letters = script.is_some_and(|script| EVEN.contains(&script));
+        let (kerning, proportional) = (asked(own.kerning), asked(own.proportional) == Some(true));
+        let mut fitted = Fitted::default();
+        let mut more = Vec::new();
+        // This kerning is for the other widths alone.
+        if proportional && !any(own.fixed) && asked(own.companion) != Some(false) && has(own.proportional).is_some() { more.push((*own.companion, ALWAYS)); }
+        let mut contextual = false;
+        if letters && kerning != Some(true) && asked(own.contextual) != Some(false) && !other(own.fixed) && !other(own.free) {
+            contextual = has(own.contextual).is_some();
+            if contextual { more.push((*own.contextual, ALWAYS)); }
+            else if asked(own.half) != Some(false) {
+                fitted.half = has(own.half);
+                if fitted.half.is_some() { more.push((*own.half, NEXT)); }
+            }
+        }
+        if kerning.is_none() {
+            fitted.unkerned = letters && (contextual || any(own.fixed));
+            if !proportional && has(own.companion).is_none() { fitted.even = has(own.proportional); }
+            if fitted.unkerned { positions.retain(|feature| feature.0 != *own.kerning); }
+            else if fitted.even.is_some() || fitted.half.is_some() { for feature in positions.iter_mut().filter(|feature| feature.0 == *own.kerning) { feature.1 = KERNED; } }
+        }
+        settings.retain(|setting| setting.0 != *own.companion);
+        positions.extend(more);
+        fitted
     }
 
     /// Whether there can be rules for a script without a look at them.
@@ -434,12 +495,13 @@ fn shape(font: &Font, rules: &Rules, script: Option<Tag>, text: &[char], manner:
     });
     // The order does not need rules.
     if clusters { for stage in next..=text_clusters::ORDERED { text_clusters::between(stage, &mut run, &halants); } }
+    fit(&tables, &rules.widths, &mut run, text, upright, font.units() as f32);
     for slot in run.iter_mut().filter(|slot| slot.hidden == Hidden::No) { slot.advance = font.advance_units(slot.glyph); }
     if !plan.kerning && rules.kerning {
         let mut left: Option<usize> = None;
         for at in 0..run.len() {
             if run[at].mark || run[at].hidden != Hidden::No { continue; }
-            if let Some(before) = left {
+            if let Some(before) = left.filter(|&before| run[before].features & run[at].features & KERNED != 0) {
                 // The table has the glyph on the left first. The space is the
                 // one in front of the later glyph.
                 if rtl { run[at].advance += font.kerning_units(run[at].glyph, run[before].glyph); }
@@ -465,7 +527,7 @@ fn shape(font: &Font, rules: &Rules, script: Option<Tag>, text: &[char], manner:
             let left = if rtl { all - pen - slot.advance / units } else { pen };
             word.glyphs.push(Placed { glyph: slot.glyph, x: left + slot.x / units, y: slot.y / units, down: slot.down / units, first, count });
             pen += slot.advance / units;
-            if slot.advance != 0.0 { own += font.advance_units(slot.glyph) / units; }
+            if slot.advance != 0.0 { own += (font.advance_units(slot.glyph) + slot.alone) / units; }
         }
         // Damaged fonts cannot move the text back or very far.
         let width = (pen - start).clamp(0.0, 16.0 * count as f32);
@@ -483,6 +545,41 @@ fn shape(font: &Font, rules: &Rules, script: Option<Tag>, text: &[char], manner:
     word.free.resize(text.len(), start);
     word
 }
+
+/// Choose the signs that get half of their width and the glyphs with kerning.
+fn fit(tables: &Tables<'_>, widths: &Fitted, run: &mut [Slot], text: &[char], upright: bool, units: f32) {
+    let mut halved = false;
+    if let Some(half) = &widths.half {
+        // The font moves a sign from its middle to the start.
+        let centered = |at: usize| run.iter().find(|slot| slot.cluster == at).is_some_and(|slot| {
+            let mut one = vec![Slot::default()];
+            (one[0].glyph, one[0].features) = (slot.glyph, ALWAYS);
+            tables.position(half, &mut one, false);
+            8.0 * if upright { one[0].y } else { one[0].x }.abs() > units
+        });
+        let signs = spacing::halved(text, centered);
+        for slot in run.iter_mut().filter(|slot| signs[slot.cluster] && half.moves(slot)) {
+            slot.features |= NEXT;
+            halved = true;
+        }
+    }
+    if halved { return; }
+    for slot in run { if !widths.even.as_ref().is_some_and(|even| even.moves(slot)) { slot.features |= KERNED; } }
+}
+
+/// Whether two scripts can be in one run, and the script of that run.
+pub(crate) fn together(one: Option<Tag>, other: Option<Tag>) -> Option<Option<Tag>> {
+    match (one, other) {
+        (Some(one), Some(other)) if one == other || [one, other] == [*b"hira", *b"kana"] || [one, other] == [*b"kana", *b"hira"] => Some(Some(one)),
+        (Some(SIGNS), Some(own)) | (Some(own), Some(SIGNS)) => EVEN.contains(&own).then_some(Some(own)),
+        (Some(_), Some(_)) => None,
+        _ => Some(one.or(other)),
+    }
+}
+
+/// The script of a character, also of the signs between Chinese, Japanese and
+/// Korean letters.
+pub(crate) fn script_or_signs(character: char) -> Option<Tag> { script(character).or_else(|| spacing::eastern(character).then_some(SIGNS)) }
 
 /// The script of a character by its code in ISO 15924. Characters that many
 /// scripts have in common are in none.
@@ -506,6 +603,7 @@ pub(crate) fn script(character: char) -> Option<Tag> {
 /// https://learn.microsoft.com/en-us/typography/opentype/spec/scripttags
 fn tags(script: Option<Tag>) -> Vec<Tag> {
     let Some(script) = script else { return Vec::new() };
+    if script == SIGNS { return vec![*b"kana", *b"hani", *b"hang", *b"bopo"]; }
     let newer: Option<Tag> = Some(match &script {
         b"beng" => *b"bng2", b"deva" => *b"dev2", b"gujr" => *b"gjr2", b"guru" => *b"gur2", b"knda" => *b"knd2",
         b"mlym" => *b"mlm2", b"orya" => *b"ory2", b"taml" => *b"tml2", b"telu" => *b"tel2", b"mymr" => *b"mym2",
