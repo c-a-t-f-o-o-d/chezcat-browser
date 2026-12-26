@@ -8,12 +8,6 @@ use crate::css::Style;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Role { Row, Scripts, Other }
 
-fn mirrored(character: char) -> char {
-    const PAIRS: [(char, char); 14] = [('(', ')'), ('[', ']'), ('{', '}'), ('<', '>'), ('«', '»'), ('≤', '≥'), ('⌈', '⌉'), ('⌊', '⌋'),
-        ('⟨', '⟩'), ('⟦', '⟧'), ('⟪', '⟫'), ('⟮', '⟯'), ('∈', '∋'), ('⊂', '⊃')];
-    PAIRS.iter().find_map(|&(a, b)| if a == character { Some(b) } else if b == character { Some(a) } else { None }).unwrap_or(character)
-}
-
 impl Formula<'_> {
     pub(super) fn rtl(&self, node: usize) -> bool { self.style(node).spacing_rtl }
 
@@ -118,10 +112,10 @@ impl Formula<'_> {
     pub(super) fn operator(&mut self, node: usize, stretch: Stretch) -> Frame {
         let style = self.style(node);
         let operator = self.known(node);
-        let mut text = self.text(node).replace('-', "\u{2212}");
-        if self.rtl(node) { text = text.chars().map(mirrored).collect(); }
+        let text = self.text(node).replace('-', "\u{2212}");
         let mut chars = text.chars();
         if let (Some(character), None) = (chars.next(), chars.next()) {
+            let character = self.turned(character, self.rtl(node), style);
             let inline = stretches_inline(character);
             let stretched = match stretch {
                 Stretch::Inline(target) if operator.entry.stretchy && inline => self.stretched(character, style, false, target),
