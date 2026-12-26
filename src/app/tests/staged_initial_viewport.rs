@@ -94,3 +94,30 @@ fn native_resize_keeps_painted_hits_then_adopts_worker_layout_of_the_live_script
     assert!(app.page.runs.iter().any(|r| r.text == "Fast"));
     assert!(app.page.runs.iter().all(|r| r.text != "Go"));
 }
+
+#[test]
+fn a_page_with_its_own_thread_is_not_laid_out_by_the_loader() {
+    let site = LiveSite::new();
+    let address = format!("{}/initial-viewport", site.url);
+    let colored = |pixels: &[u32]| pixels.iter().filter(|pixel| **pixel & 0xffffff == 0x228844).count();
+    let mut inline = App::new();
+    inline.resize(640, 480);
+    inline.open_address(&address);
+    inline.wait_for_load();
+    let expected = colored(&inline.draw().pixels);
+    assert!(expected > 400);
+    let mut session = crate::app::session::Session::adopt(Box::new(App::new()), crate::app::session::Limits::default())
+        .map_err(|(_, error)| error).unwrap();
+    let window = session.window_ids().next().unwrap();
+    session.with_active(window, |app| {
+        app.resize(640, 480);
+        app.open_address(&address);
+        let poll = document_delivery(app);
+        let loaded = &poll.document.as_ref().unwrap().1;
+        assert!(loaded.initial_viewport.is_none() && loaded.stylesheet_cache.is_none());
+        assert!(app.apply_loader_poll(poll));
+        app.wait_for_load();
+        // The page thread makes the only layout, with the same result.
+        assert_eq!(colored(&app.native_page_frame().expect("a painted page").canvas.pixels), expected);
+    }).unwrap();
+}

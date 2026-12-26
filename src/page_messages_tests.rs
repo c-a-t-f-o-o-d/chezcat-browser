@@ -7,8 +7,6 @@ use Barrier::*;
 /// Why a message is not plain data.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Barrier {
-    /// A parsed document.
-    Tree,
     /// A stop signal that both sides hold.
     Interrupt,
     /// An allowance that returns its bytes when it is dropped.
@@ -34,7 +32,7 @@ macro_rules! messages {
 }
 
 messages!(COMMANDS, command, Command<()>,
-    Command::Install { .. } => "Install" [Tree Context],
+    Command::Install { .. } => "Install" [Context],
     Command::FinishLoading(_) => "FinishLoading" [],
     Command::Timer(_) => "Timer" [],
     Command::Startup(_) => "Startup" [],
@@ -53,8 +51,8 @@ messages!(COMMANDS, command, Command<()>,
     Command::BeginNavigation(..) => "BeginNavigation" [],
     Command::CancelNavigation(_) => "CancelNavigation" [],
     Command::AdmitNavigation { .. } => "AdmitNavigation" [],
-    Command::StartAdmitted { .. } => "StartAdmitted" [Tree Context],
-    Command::InstallNavigation(_) => "InstallNavigation" [Tree Context],
+    Command::StartAdmitted { .. } => "StartAdmitted" [Context],
+    Command::InstallNavigation(_) => "InstallNavigation" [Context],
     Command::CollectRequests(_) => "CollectRequests" [],
     Command::Background(..) => "Background" [],
     Command::Media(..) => "Media" [Shared],
@@ -122,7 +120,6 @@ fn messages_that_are_not_plain_data_are_known() {
         assert_eq!(names.len(), list.len(), "a message is listed twice");
     }
     // A line goes when its messages become plain. None may be added.
-    assert_eq!(blocked(COMMANDS, Tree), ["Install", "StartAdmitted", "InstallNavigation"]);
     assert_eq!(blocked(COMMANDS, Context), ["Install", "StartAdmitted", "InstallNavigation"]);
     assert_eq!(blocked(COMMANDS, Interrupt), ["BeforeUnload", "InitialFragment", "FocusFragment"]);
     assert_eq!(blocked(COMMANDS, Lease), ["NetworkResult", "DynamicScript"]);
@@ -130,7 +127,7 @@ fn messages_that_are_not_plain_data_are_known() {
     assert_eq!(blocked(COMMANDS, Closure), ["ObserveDocument"]);
     assert_eq!(blocked(COMPLETIONS, Lease), ["Requests"]);
     assert_eq!(blocked(COMPLETIONS, Shared), ["Requests", "Resource", "Media"]);
-    for barrier in [Tree, Context, Interrupt, Closure] {
+    for barrier in [Context, Interrupt, Closure] {
         assert!(blocked(COMPLETIONS, barrier).is_empty(), "{barrier:?}");
     }
 }

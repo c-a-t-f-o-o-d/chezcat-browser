@@ -37,6 +37,9 @@ pub type Wake = Arc<dyn Fn() + Send + Sync>;
 #[path = "loader_initial_viewport.rs"]
 mod initial_viewport;
 pub(crate) use initial_viewport::{InitialViewport, PreparedViewport, ViewportRequest};
+#[path = "page_store.rs"]
+mod page_store;
+pub(crate) use page_store::{DocumentNumber, WaitingDocument};
 
 pub(crate) fn read_local_media(path: &std::path::Path, limit: usize, cancel: &AtomicBool) -> Result<Vec<u8>, String> {
     read_local_media_checked(path,limit,&||check_cancel(cancel))
@@ -388,7 +391,9 @@ fn retain_parser_script_failure(loaded: &mut Loaded, failure: html::ParserScript
     Ok(())
 }
 
-pub struct Loaded {
+/// A loaded page. On the page side it holds the document. The window gets the
+/// facts of a document that waits there.
+pub struct Loaded<D = Document> {
     /// A local desktop navigation retains parser images before document startup.
     pub(crate) assembled_local: bool,
     pub document_timing:Option<crate::network_trace::DocumentTiming>,
@@ -404,7 +409,7 @@ pub struct Loaded {
     pub document_redirected: bool,
     pub base: Location,
     pub base_is_document_url: bool,
-    pub document: Document,
+    pub document: D,
     pub raw: String,
     pub styles: HashMap<usize, String>,
     pub(crate) stylesheet_cache: Option<Box<css::PreparedStylesheetCache>>,
@@ -449,7 +454,7 @@ pub struct LoadEnd {
 pub struct Poll {
     pub download: Option<(u64, http::Response)>,
     pub progress: Option<(u64, String)>,
-    pub document: Option<(u64, Loaded)>,
+    pub(crate) document: Option<(u64, Loaded<WaitingDocument>)>,
     pub images: Option<(u64, ImageUpdate)>,
     pub completed: Option<Completion>,
 }
@@ -475,7 +480,7 @@ struct WorkerState {
     request: Option<Request>,
     active: Option<Arc<AtomicBool>>,
     standby_started: bool,
-    document: Option<(u64, Loaded)>,
+    document: Option<(u64, Loaded<WaitingDocument>)>,
     images: Option<(u64, ImageUpdate)>,
     completed: Option<Completion>,
     #[cfg(test)]
@@ -583,28 +588,31 @@ impl Worker {
                         check_cancel(&request.cancel)?;
                         // Keep parsing outside the mailbox lock so Stop and a
                         // replacement can retire this request during preparation.
-                        if let Some(viewport) = &request.viewport {
+                        let inline = request.viewport.as_ref().is_none_or(|viewport| viewport.inline);
+                        if let Some(viewport) = request.viewport.as_ref().filter(|_| inline) {
                             viewport.prepare(loaded, &request.cancel)?;
                         }
-                        if loaded.initial_viewport.is_none() {
+                        if inline && loaded.initial_viewport.is_none() {
                             loaded.stylesheet_cache = css::PreparedStylesheetCache::for_loaded_document(
                                 &loaded.document, &loaded.styles,
                             );
                         }
                     }
+                    let (document, delivery) = match delivery {
+                        Delivery::Document(loaded) => (Some((request.id, loaded.wait())), None),
+                        other => (None, Some(other)),
+                    };
                     let wake = {
                         let mut guard = state.0.lock().unwrap();
                         if guard.stopping || request.cancel.load(Ordering::Relaxed) {
                             return Err("Navigation canceled.".to_owned());
                         }
                         match delivery {
-                            Delivery::Download(response) => {
+                            None | Some(Delivery::Document(_)) => guard.document = document,
+                            Some(Delivery::Download(response)) => {
                                 guard.download = Some((request.id, *response));
                             }
-                            Delivery::Document(loaded) => {
-                                guard.document = Some((request.id, *loaded));
-                            }
-                            Delivery::Images(update) => {
+                            Some(Delivery::Images(update)) => {
                                 if let Some((id, queued)) = &mut guard.images {
                                     debug_assert_eq!(*id, request.id);
                                     queued.images.extend(update.images);
@@ -956,6 +964,18 @@ pub fn local_with_scripts(location: &Location, scripts_enabled: bool) -> Result<
             ..LoadOptions::default()
         },
     )
+}
+
+/// Opens a local page for the window. Its document stays on the page side.
+pub(crate) fn open_local(location: &Location, options: LoadOptions) -> Result<Loaded<WaitingDocument>, String> {
+    let mut opened = None;
+    load_request_progressively(location, &http::Request::Get, &AtomicBool::new(false), &|_| {},
+        &trust::Store::unconfigured(), http::FetchMode::Normal, options, crate::network_trace::Trace::default(),
+        Arc::new(crate::cookies::Session::default()), true, &mut |delivery| match delivery {
+            Delivery::Document(loaded) => { opened = Some(loaded.wait()); Ok(()) }
+            _ => Err("A local page has no attachment.".into()),
+        })?;
+    opened.ok_or_else(|| "The page load ended without a document.".into())
 }
 
 pub fn local_with_options(location: &Location, options: LoadOptions) -> Result<Loaded, String> {
@@ -3547,11 +3567,12 @@ throw new Error('hidden detail');
         assert_eq!(document.document.title, "Staged page");
         assert_eq!(document.styles.len(), 1);
         let prepared = document.stylesheet_cache.take().expect("worker prepared the staged stylesheet").into_cache();
+        let tree = document.document.number().take().unwrap();
         let cascade = css::compute_with_environment_and_properties_cached(
-            &document.document, &document.styles, None, document.document.media_environment, Some(&prepared),
+            &tree, &document.styles, None, tree.media_environment, Some(&prepared),
         );
         assert!(prepared.shares_rules(cascade.stylesheet_cache.as_ref().unwrap()));
-        let paragraph = document.document.nodes.iter().position(|node| {
+        let paragraph = tree.nodes.iter().position(|node| {
             matches!(&node.kind, NodeKind::Element { tag, .. } if tag == "p")
         }).unwrap();
         assert_eq!(cascade.styles[paragraph].color, 0x123456);
