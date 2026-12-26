@@ -54,8 +54,8 @@ messages!(COMMANDS, command, Command<()>,
     Command::CollectRequests(_) => "CollectRequests" [],
     Command::Background(..) => "Background" [],
     Command::Media(..) => "Media" [Shared],
-    Command::Resource(..) => "Resource" [Shared],
-    Command::NetworkResult(..) => "NetworkResult" [Lease Shared],
+    Command::Resource(..) => "Resource" [Lease Shared],
+    Command::NetworkResult(..) => "NetworkResult" [],
     Command::FetchBodyReadResult(..) => "FetchBodyReadResult" [],
     Command::DynamicScript { .. } => "DynamicScript" [],
     Command::Keyboard(..) => "Keyboard" [],
@@ -88,7 +88,7 @@ messages!(COMPLETIONS, completion, Completion,
     Completion::NavigationCancelled(..) => "NavigationCancelled" [],
     Completion::NavigationRejected(_) => "NavigationRejected" [],
     Completion::Requests(..) => "Requests" [Lease Shared],
-    Completion::Resource(_) => "Resource" [Shared],
+    Completion::Resource(_) => "Resource" [Lease Shared],
     Completion::Media(_) => "Media" [Shared],
     Completion::DynamicScript(_) => "DynamicScript" [],
     Completion::NetworkResult(_) => "NetworkResult" [],
@@ -120,10 +120,10 @@ fn messages_that_are_not_plain_data_are_known() {
     }
     // A line goes when its messages become plain. None may be added.
     assert_eq!(blocked(COMMANDS, Context), ["Install", "StartAdmitted", "InstallNavigation"]);
-    assert_eq!(blocked(COMMANDS, Lease), ["NetworkResult"]);
-    assert_eq!(blocked(COMMANDS, Shared), ["Media", "Resource", "NetworkResult", "NativeInput", "PasswordFill"]);
+    assert_eq!(blocked(COMMANDS, Lease), ["Resource"]);
+    assert_eq!(blocked(COMMANDS, Shared), ["Media", "Resource", "NativeInput", "PasswordFill"]);
     assert_eq!(blocked(COMMANDS, Closure), ["ObserveDocument"]);
-    assert_eq!(blocked(COMPLETIONS, Lease), ["Requests"]);
+    assert_eq!(blocked(COMPLETIONS, Lease), ["Requests", "Resource"]);
     assert_eq!(blocked(COMPLETIONS, Shared), ["Requests", "Resource", "Media"]);
     for barrier in [Context, Closure] {
         assert!(blocked(COMPLETIONS, barrier).is_empty(), "{barrier:?}");

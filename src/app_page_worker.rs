@@ -3,6 +3,7 @@
 #[path = "page_stops.rs"]
 mod page_stops;
 use page_stops::{Stop, Stops};
+use crate::script_request_core::Transfers;
 use super::page_document::PageDocument;
 use super::page_input::{InputResult, InputState, Request as InputRequest};
 use super::page_resource_events::ResourceResult;
@@ -90,7 +91,7 @@ pub(crate) enum Command<C> {
     Background(Ticket, bool),
     Media(PageKey, super::media_ui::PageMediaCommand),
     Resource(PageKey, Box<super::page_resource_events::ResourceCommand>),
-    NetworkResult(PageKey, crate::script_request_core::Completion),
+    NetworkResult(PageKey, crate::script_request_core::TransferNews),
     FetchBodyReadResult(PageKey, u64),
     DynamicScript {
         page_key: PageKey,
@@ -514,6 +515,8 @@ impl PageWorkers {
         let outgoing = published.clone();
         let stops = Arc::new(Stops::default());
         let page_stops = stops.clone();
+        let transfers = Arc::new(Transfers::default());
+        let page_transfers = transfers.clone();
         // Page scripts moved off the executable entry thread. Match its already
         // qualified eight-MiB reservation instead of Rust's smaller default.
         // Native measured headroom, work/cancellation guards and the bounded
@@ -554,6 +557,7 @@ impl PageWorkers {
                 }
                 let mut bind = |context, page: &mut Page, document: &Document, page_key| {
                     configure(context, page, document, page_key)?;
+                    page.connect_transfers(&page_transfers);
                     page.set_execution_interrupt(turn.clone());
                     Ok(())
                 };
@@ -737,7 +741,7 @@ impl PageWorkers {
         Ok(PageWorker {
             #[cfg(test)]
             recent: [(0, ""); 12],
-            stops, skipped_paints: Cell::new(0), interrupted: Cell::new(0), stopped_paint: None,
+            stops, transfers, skipped_paints: Cell::new(0), interrupted: Cell::new(0), stopped_paint: None,
             tab, pool: self.0.clone(), commands, events, close, published, capacity: queue_capacity,
             outstanding: 0, waiting, deferred_resume: None, pending_install: None, prior_document: None, starting_admitted: None, sequence: 0, active: None,
             initial_generation: None,
@@ -766,6 +770,7 @@ pub(crate) struct PageWorker<C, P> {
     #[cfg(test)]
     recent: [(u64, &'static str); 12],
     stops: Arc<Stops>,
+    transfers: Arc<Transfers>,
     /// The last turn and the last repaint that this window has stopped.
     interrupted: Cell<u64>,
     skipped_paints: Cell<u64>,
@@ -870,6 +875,8 @@ impl<C, P> PageWorker<C, P> {
             if !paint.stopped.replace(true) { self.stops.send(Stop::Command(paint.ticket.sequence)); }
         }
     }
+
+    pub(super) fn transfers(&self) -> Arc<Transfers> { self.transfers.clone() }
 
     /// Ends one command, before or while it runs. The result still comes.
     pub(super) fn withdraw(&self, ticket: Ticket) {
@@ -1362,7 +1369,7 @@ fn run<C>(
             Ok(Completion::Requests(requests, committed))
         }
         Command::NetworkResult(_, result) => {
-            let outcome = doc.scripting.as_mut().map(|page| page.complete_native_request(&mut doc.document, &mut doc.forms, result));
+            let outcome = doc.scripting.as_mut().map(|page| page.complete_transfer(&mut doc.document, &mut doc.forms, result));
             Ok(Completion::NetworkResult(outcome))
         }
         Command::FetchBodyReadResult(_, generation) => {

@@ -74,6 +74,11 @@ pub(super) struct NativePage {
 }
 
 impl NativePage {
+    /// Where the page thread reaches the requests that this window sent for it.
+    pub(super) fn transfers(&self) -> Option<std::sync::Arc<crate::script_request_core::Transfers>> {
+        self.worker.as_ref().map(TabPageWorker::transfers)
+    }
+
     /// Ends a request of the window that its page thread can still have.
     pub(super) fn withdraw(&self, ticket: Ticket) {
         if let Some(worker) = &self.worker { worker.withdraw(ticket); }

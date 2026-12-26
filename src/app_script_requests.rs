@@ -1,6 +1,6 @@
 //! App integration for the shared asynchronous script request worker.
 use super::*;
-use crate::script_request_core::{Completion, Delivery, Failure, Worker};
+use crate::script_request_core::{TransferNews, TransferOrder, Worker};
 impl App {
     pub(super) fn process_native_script_requests(&mut self) -> bool {
         if self.script_jobs_paused() || self.native_page_stopped() {
@@ -15,60 +15,53 @@ impl App {
             let Some(page) = &mut self.scripting else {
                 break;
             };
-            let Some(request) = page.take_native_request() else {
+            let Some(order) = page.take_transfer_order() else {
                 break;
             };
-            let (used, limit) = page.native_request_storage();
-            changed |= self.submit_page_network_request(request, used, limit);
+            changed |= self.submit_page_network_request(order);
         }
         changed
     }
 
-    pub(super) fn submit_page_network_request(
-        &mut self, request: std::sync::Arc<crate::script_request_core::Request>,
-        used: std::sync::Arc<std::sync::atomic::AtomicUsize>, limit: usize,
-    ) -> bool {
-            if request.cancel.load(std::sync::atomic::Ordering::Acquire) { return false; }
-            if self.script_requests.is_none() {
-                match Worker::new(
-                    self.wake.clone(),
-                    self.trust.clone(),
-                    self.cookies.clone(),
-                    used,
-                    limit,
-                ) {
-                    Ok(worker) => self.script_requests = Some(worker),
-                    Err(error) => {
-                        self.events
-                            .push(format!("Script request worker refused: {error}"));
-                        self.finish_native_script_request(Completion {
-                            epoch: self.script_epoch,
-                            request,
-                            delivery: Delivery::Finished(Err(Failure::Storage), None),
-                        });
-                        return true;
-                    }
+    /// Send a request of the page. The window counts it with its replies in
+    /// an allowance of its own.
+    pub(super) fn submit_page_network_request(&mut self, order: TransferOrder) -> bool {
+        let number = order.number;
+        if self.script_requests.is_none() {
+            match Worker::new(self.wake.clone(), self.trust.clone(), self.cookies.clone(),
+                Default::default(), order.storage_limit) {
+                Ok(worker) => self.script_requests = Some(worker),
+                Err(error) => {
+                    self.events.push(format!("Script request worker refused: {error}"));
+                    self.finish_page_transfer(TransferNews::refused(number));
+                    return true;
                 }
             }
-            let result = self.script_requests.as_ref().unwrap().submit(
-                self.script_epoch,
-                request.clone(),
-                std::sync::Arc::new(crate::blocking::Policy::new(
-                    &self.profile.data().settings.blocking,
-                )),
-                self.resource_network.clone(),
-            );
-            if let Err(error) = result {
-                self.events
-                    .push(format!("Script request queue refused: {error}"));
-                self.finish_native_script_request(Completion {
-                    epoch: self.script_epoch,
-                    request,
-                    delivery: Delivery::Finished(Err(Failure::Storage), None),
-                });
-            }
+        }
+        let transfers = self.page_transfers();
+        let worker = self.script_requests.as_ref().unwrap();
+        let result = match worker.admit(order, &transfers) {
+            // The page gave it up while it was on its way.
+            Ok(request) if request.cancel.load(std::sync::atomic::Ordering::Acquire) => return false,
+            Ok(request) => worker.submit(self.script_epoch, request,
+                std::sync::Arc::new(crate::blocking::Policy::new(&self.profile.data().settings.blocking)),
+                self.resource_network.clone()),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = result {
+            self.events.push(format!("Script request queue refused: {error}"));
+            self.finish_page_transfer(TransferNews::refused(number));
+        }
         true
     }
+
+    /// Where the page reaches its requests by number.
+    fn page_transfers(&self) -> std::sync::Arc<crate::script_request_core::Transfers> {
+        self.native_page.transfers()
+            .or_else(|| self.scripting.as_ref().map(crate::scripting::Page::transfers))
+            .unwrap_or_default()
+    }
+
     fn native_script_results_paused(&self) -> bool {
         self.native_page_completion_pending() || self.script_jobs_paused() || self.native_page_stopped()
     }
@@ -93,18 +86,18 @@ impl App {
         if completion.epoch != self.script_epoch {
             return false;
         }
-        self.finish_native_script_request(completion);
+        self.finish_page_transfer(completion.into());
         true
     }
-    fn finish_native_script_request(&mut self, completion: Completion) {
+    fn finish_page_transfer(&mut self, news: TransferNews) {
         if let Some(page_key) = self.native_page_key() {
-            self.queue_native_completion(page_worker::Command::NetworkResult(page_key, completion));
+            self.queue_native_completion(page_worker::Command::NetworkResult(page_key, news));
             return;
         }
         let Some(page) = &mut self.scripting else {
             return;
         };
-        let outcome = page.complete_native_request(&mut self.document, &mut self.forms, completion);
+        let outcome = page.complete_transfer(&mut self.document, &mut self.forms, news);
         self.apply_network_script_outcome(outcome);
     }
 

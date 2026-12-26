@@ -429,11 +429,11 @@ mod tests {
             assert!(matches!(receive(app, evaluate).completion, Completion::Inspector { evaluated: true, available: true }));
             let collect = app.try_native_page_command(Command::CollectRequests(source)).map_err(|(reason, _)| reason).unwrap();
             let Completion::Requests(Some(batch), _) = receive(app, collect).completion else { panic!("No browser requests") };
-            let (request, used, limit) = batch.native.expect("XHR request was not leased");
+            let order = batch.native.expect("XHR request was not collected");
             let (worker_wake, worker_done) = mpsc::channel();
             app.script_requests = Some(Worker::new(Arc::new(move || { let _ = worker_wake.send(()); }),
-                app.trust.clone(), app.cookies.clone(), used.clone(), limit).unwrap());
-            assert!(app.submit_page_network_request(request, used, limit));
+                app.trust.clone(), app.cookies.clone(), Default::default(), order.storage_limit).unwrap());
+            assert!(app.submit_page_network_request(order));
 
             let id = app.next_request + 1;
             app.pending = Some(crate::app::Pending {
@@ -843,6 +843,59 @@ mod tests {
         (location, server)
     }
 
+    /// One request runs at a time. The second one gets its turn only when the
+    /// abort in the page has ended the transfer of the first.
+    #[test]
+    fn an_abort_in_the_page_ends_the_transfer_of_the_window() {
+        use std::io::{BufRead, BufReader, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let location = crate::navigation::address(&format!("http://{}/page", listener.local_addr().unwrap()), &Location::home()).unwrap();
+        let (arrived, first_arrived) = std::sync::mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let mut held = Vec::new();
+            for name in ["/held", "/next"] {
+                let (stream, _) = listener.accept().unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+                let mut reader = BufReader::new(stream);
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                assert!(line.starts_with(&format!("GET {name} ")), "{line}");
+                while line != "\r\n" { line.clear(); assert_ne!(reader.read_line(&mut line).unwrap(), 0); }
+                if name == "/next" {
+                    reader.get_mut().write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 4\r\n\r\nnext").unwrap();
+                }
+                held.push(reader);
+                arrived.send(()).unwrap();
+            }
+        });
+        let mut session = Session::adopt(Box::new(App::new()), Limits::default()).map_err(|(_, e)| e).unwrap();
+        let window = session.window_ids().next().unwrap();
+        session.with_active(window, |app| {
+            install_committed_page_at(app, &location);
+            let page_key = app.native_page_key().unwrap();
+            let run = |app: &mut App, source: &str| {
+                let ticket = app.try_native_page_command(Command::Inspector(page_key, InspectorCommand::Evaluate(source.into())))
+                    .map_err(|(reason, _)| reason).unwrap();
+                assert!(matches!(receive(app, ticket).completion, Completion::Inspector { evaluated: true, available: true }));
+                app.collect_native_page_effects();
+            };
+            let settle = |app: &mut App, what: &str, done: &mut dyn FnMut(&mut App) -> bool| {
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while !done(app) {
+                    app.poll_load();
+                    assert!(Instant::now() < deadline, "{what} did not come");
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            };
+            run(app, "var held=new XMLHttpRequest();held.open('GET','/held');held.onload=()=>document.title='held';held.send();");
+            settle(app, "the first request", &mut |_| first_arrived.try_recv().is_ok());
+            run(app, "held.abort();var next=new XMLHttpRequest();next.open('GET','/next');next.onload=()=>document.title=next.responseText;next.send();");
+            settle(app, "the second reply", &mut |app| app.test_page_read(|document, _, _| document.title == "next"));
+        }).unwrap();
+        server.join().unwrap();
+    }
+
     #[test]
     fn xhr_from_the_same_turn_as_fragment_navigation_is_recollected() {
         let (location, server) = serve_xhr();
@@ -872,7 +925,7 @@ mod tests {
     #[test]
     fn parked_xhr_completion_waits_for_navigation_recovery_and_is_discarded_on_stop() {
         use crate::http::{FetchMode, Request};
-        use crate::script_request_core::{Completion as NetworkCompletion, Delivery, Failure, Worker};
+        use crate::script_request_core::{TransferNews, Worker};
 
         for stop in [false, true] {
             let mut session = Session::adopt(Box::new(App::new()), Limits::default()).map_err(|(_, e)| e).unwrap();
@@ -886,11 +939,9 @@ mod tests {
                 assert!(matches!(receive(app, evaluate).completion, Completion::Inspector { evaluated: true, available: true }));
                 let collect = app.try_native_page_command(Command::CollectRequests(source)).map_err(|(reason, _)| reason).unwrap();
                 let Completion::Requests(Some(batch), _) = receive(app, collect).completion else { panic!("No browser requests") };
-                let (request, used, limit) = batch.native.expect("XHR request was not leased");
-                app.script_requests = Some(Worker::new(app.wake.clone(), app.trust.clone(), app.cookies.clone(), used, limit).unwrap());
-                app.native_page.pending_command = Some(Command::NetworkResult(source, NetworkCompletion {
-                    epoch: source.document, request: request.clone(), delivery: Delivery::Finished(Err(Failure::Timeout), None),
-                }));
+                let order = batch.native.expect("XHR request was not collected");
+                app.script_requests = Some(Worker::new(app.wake.clone(), app.trust.clone(), app.cookies.clone(), Default::default(), order.storage_limit).unwrap());
+                app.native_page.pending_command = Some(Command::NetworkResult(source, TransferNews::timed_out(order.number)));
                 app.pending = Some(crate::app::Pending {
                     id: app.next_request + 1, location, kind: NavigationKind::New, mode: FetchMode::Normal,
                     request: Request::Get, attachment_policy: None, committed: false, scroll_target: None,
@@ -920,7 +971,7 @@ mod tests {
                     assert!(matches!(receive(app, accepted).completion, Completion::Resumed));
                     assert!(app.finish_native_resume(accepted, true));
                     assert!(matches!(&app.native_page.pending_command, Some(Command::NetworkResult(page_key, held))
-                        if *page_key == accepted.page_key && std::sync::Arc::ptr_eq(&held.request, &request)));
+                        if *page_key == accepted.page_key && held.number == order.number));
                 }
                 app.test_wait_for_native_page();
                 assert!(!app.native_page_completion_pending());

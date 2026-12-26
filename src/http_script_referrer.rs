@@ -80,6 +80,7 @@ enum Detail {
     Full,
 }
 
+#[derive(Clone)]
 pub(crate) struct Spec {
     policy: Policy,
     source_authority: SourceAuthority,
