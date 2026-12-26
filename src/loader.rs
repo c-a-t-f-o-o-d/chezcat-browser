@@ -186,6 +186,8 @@ pub struct ScriptLabel {
     pub(crate) module: bool,
     pub(crate) meta_referrer_policy: Option<html::MetaReferrerPolicy>,
 }
+#[cfg(test)]
+crate::wire::wire!(struct ScriptLabel { text, error_visibility, network, module, meta_referrer_policy });
 
 impl ScriptLabel {
     pub(crate) fn parser_inline(text: String) -> Self {

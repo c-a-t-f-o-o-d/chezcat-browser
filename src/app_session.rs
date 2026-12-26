@@ -16,6 +16,8 @@ pub(crate) use close::{CloseProgress, CloseQuestion};
 static NEXT_SESSION:AtomicU64=AtomicU64::new(0);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TabId {generation:u64,serial:u64}
+#[cfg(test)]
+crate::wire::wire!(struct TabId { generation, serial });
 impl TabId {
     /// Diagnostic local serial only; routing must retain the complete typed ID.
     pub fn value(self)->u64{self.serial}
