@@ -22,6 +22,10 @@ mod hmac_sha256_vectors;
 mod hmac_sha384_vectors;
 
 #[cfg(test)]
+#[path = "crypto_hkdf_sha256_vectors.rs"]
+mod hkdf_sha256_vectors;
+
+#[cfg(test)]
 #[path = "crypto_sha256_vectors.rs"]
 mod sha256_vectors;
 
