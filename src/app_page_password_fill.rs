@@ -18,6 +18,8 @@ impl Numbered for Grant {
         static GRANTS: Mutex<Records<Grant>> = Mutex::new(Records::new());
         &GRANTS
     }
+    #[cfg(test)]
+    fn sample() -> Self { Self::Armed }
 }
 
 impl Number<Grant> {
@@ -59,6 +61,15 @@ pub(in crate::app) struct AuthorizedFill {
     username: String,
     secret: SecretText,
     guard: Number<Grant>,
+}
+
+/// The one password that the user has allowed crosses once, for this form.
+#[cfg(test)]
+mod bytes {
+    use super::*;
+    use crate::wire::wire;
+    wire!(struct AuthorizedFill { prepared, username, secret, guard });
+    wire!(struct Prepared { basis, revision, scroll, current, base, target, saved_username });
 }
 
 impl App {

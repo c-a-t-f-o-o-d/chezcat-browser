@@ -10,11 +10,15 @@ use crate::loader::Script;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+#[path = "app_page_view_lane.rs"]
+mod view_lane;
+use view_lane::ViewLane;
+
 type PageCommand = Command<PageStartup<'static>>;
 pub(super) struct InitialPageWorker {
     worker: TabPageWorker<NativePageFrame>,
     handoff: super::page_worker::HistoryHandoff,
-    mailbox: Arc<Mutex<Option<ViewportRequest>>>,
+    views: ViewLane,
 }
 #[path = "app_native_page_navigation.rs"]
 mod navigation;
@@ -35,7 +39,7 @@ pub(super) struct NativePage {
     owner: Option<(TabId, PageWorkers)>,
     worker: Option<TabPageWorker<NativePageFrame>>,
     history_return: Option<HistoryReturn>,
-    view_request: Option<Arc<Mutex<Option<ViewportRequest>>>>,
+    views: Option<ViewLane>,
     /// The document that the page thread starts, until it reports the end of
     /// the start. A document that did not start goes with this.
     document: Option<crate::loader::WaitingDocument>,
@@ -287,9 +291,8 @@ impl App {
         // A burst of wheel events can otherwise duplicate every stylesheet,
         // image binding and inspection input before the owner reads any of it.
         let Some(revision) = self.native_page.revision.checked_add(1) else { return };
-        let updated = self.native_page.view_request.as_ref()
-            .and_then(|slot| slot.lock().ok())
-            .and_then(|mut slot| slot.as_mut().map(|view| view.update_pending_scroll(self, revision)))
+        let updated = self.native_page.views.as_ref()
+            .and_then(|views| views.change(|view| view.update_pending_scroll(self, revision)))
             .unwrap_or(false);
         if updated {
             self.invalidate_native_input_view();
@@ -314,10 +317,7 @@ impl App {
         if !self.native_page_active() { return false }
         let Some(revision) = self.native_page.revision.checked_add(1) else { return false };
         let Some(request) = self.capture_viewport_request(revision, None) else { return false };
-        let Some(mailbox) = &self.native_page.view_request else { return false };
-        let Ok(mut slot) = mailbox.lock() else { return false };
-        *slot = Some(request);
-        drop(slot);
+        if !self.native_page.views.as_ref().is_some_and(|views| views.ask(request).is_ok()) { return false; }
         self.invalidate_native_input_view();
         self.native_page.revision = revision;
         self.native_page.present = true;
@@ -340,15 +340,13 @@ impl App {
             return Err("The displayed document does not own the current session entry.".into());
         }
         drop(state);
-        let mailbox = Arc::new(Mutex::new(None::<ViewportRequest>));
-        let incoming = mailbox.clone();
+        let views = ViewLane::default();
+        let incoming = views.clone();
         let mut view = None;
         let shown = Arc::new(Mutex::new(None::<HitView>));
         let last = shown.clone();
         let (mut worker, handoff) = pool.reserve_with_pointer_view(*tab, 16, self.wake.clone(), move |doc, signal| {
-            // Release the mailbox before dropping the old request or rendering.
-            let next = incoming.lock().map_err(|_| "Page viewport mailbox is unavailable.")?.take();
-            if let Some(next) = next { view = Some(next); }
+            if let Some(next) = incoming.take()? { view = Some(next); }
             let frame = view.as_ref().ok_or("Missing initial page viewport.")?.render(doc, signal)?;
             *shown.lock().map_err(|_| "The displayed page view is unavailable.")? = Some(HitView::of(&frame));
             Ok(frame)
@@ -360,7 +358,7 @@ impl App {
         })
             .map_err(|error| error.to_string())?;
         worker.reserve_initial_generation().map_err(|reason| format!("Cannot reserve document identity: {reason:?}"))?;
-        Ok(Some(InitialPageWorker { worker, handoff, mailbox }))
+        Ok(Some(InitialPageWorker { worker, handoff, views }))
     }
 
     pub(super) fn waiting_for_native_history(&self) -> bool {
@@ -460,8 +458,7 @@ impl App {
         let view = self.capture_viewport_request(revision, None).ok_or("Missing initial page viewport.")?;
         if let Some(page_key) = self.native_page_key() {
             if page_key.document != self.script_epoch { return Err("The admitted document has changed.".into()); }
-            let mailbox = self.native_page.view_request.as_ref().ok_or("Missing page viewport mailbox.")?;
-            *mailbox.lock().map_err(|_| "Page viewport mailbox is unavailable.")? = Some(view);
+            self.native_page.views.as_ref().ok_or("Missing page viewport mailbox.")?.ask(view)?;
             self.native_page.frame = None;
             // StartAdmitted presents the incoming document itself.
             self.native_page.present = false;
@@ -477,8 +474,8 @@ impl App {
             if self.queue_native_completion(command) { return Ok(()); }
             return Err("The admitted document could not start on its page worker.".into());
         }
-        let InitialPageWorker { worker, handoff, mailbox } = initial.ok_or("Missing reserved document worker.")?;
-        *mailbox.lock().map_err(|_| "Page viewport mailbox is unavailable.")? = Some(view);
+        let InitialPageWorker { worker, handoff, views } = initial.ok_or("Missing reserved document worker.")?;
+        views.ask(view)?;
         let history = self.take_history_for_worker(tab)?;
         let returned = match handoff.transfer(history) {
             Ok(returned) => returned,
@@ -489,7 +486,7 @@ impl App {
         };
         self.native_page.worker = Some(worker);
         self.native_page.history_return = Some(returned);
-        self.native_page.view_request = Some(mailbox);
+        self.native_page.views = Some(views);
         self.native_page.frame = None;
         self.native_page.revision = revision;
         self.native_page.stopped = false;

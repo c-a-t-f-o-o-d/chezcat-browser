@@ -39,9 +39,6 @@ pub struct Face {
     instances: Mutex<Vec<(Key, Option<Arc<Face>>)>>,
     /// What the rule of the page says about features and axes.
     settings: FontSettings,
-    /// No other face has this number.
-    #[cfg(test)]
-    number: u64,
 }
 
 /// A place, and the axes that a text sets itself, with the bits of a number.
@@ -56,8 +53,6 @@ impl Face {
         Self {
             font, family, place, aliases: Vec::new(), ranges: Vec::new(), web: false,
             cache: Mutex::new(GlyphCache::default()), shaper: Default::default(), extent, instances: Mutex::new(Vec::new()), settings: FontSettings::default(),
-            #[cfg(test)]
-            number: next_number(),
         }
     }
 
@@ -1408,7 +1403,6 @@ mod bytes {
     use super::*;
     use crate::css::{FontFace, FontSource};
     use crate::wire::{wire, Broken, Input, Pick, Wire};
-    use std::sync::Weak;
 
     wire!(enum Slants { Italic, Oblique(low, high) });
     wire!(enum Display { Auto, Block, Swap, Fallback, Optional });
@@ -1420,33 +1414,8 @@ mod bytes {
     wire!(enum FontSource { Local(name), Url { url, format, unsupported_technology } });
     wire!(struct FontFace { family, weight, heaviest, widths, slants, sources, ranges, display, family_display, measures, settings, error });
 
-    /// A font by its number.
-    struct Known(Arc<Face>);
-
-    static KNOWN: Mutex<std::collections::BTreeMap<u64, Weak<Face>>> = Mutex::new(std::collections::BTreeMap::new());
-
-    impl Wire for Known {
-        fn write(&self, out: &mut Vec<u8>) {
-            let mut known = KNOWN.lock().unwrap();
-            known.retain(|_, face| face.strong_count() > 0);
-            known.insert(self.0.number, Arc::downgrade(&self.0));
-            self.0.number.write(out);
-        }
-        fn read(input: &mut Input<'_>) -> Result<Self, Broken> {
-            let number = u64::read(input)?;
-            KNOWN.lock().unwrap().get(&number).and_then(Weak::upgrade).map(Self).ok_or(Broken::Value)
-        }
-        fn any(pick: &mut Pick) -> Self {
-            static FONT: OnceLock<Arc<Font>> = OnceLock::new();
-            let font = FONT.get_or_init(|| Arc::new(Font::parse(&crate::font::tests::fixture_font()).unwrap())).clone();
-            // The caller has it no longer than this value, so the font stays.
-            static FACES: OnceLock<[Arc<Face>; 2]> = OnceLock::new();
-            let faces = FACES.get_or_init(|| ["A", "B"].map(|name| {
-                Arc::new(Face::of_page(name.into(), Extent::new(400, false), font.clone(), Vec::new(), FontSettings::default()))
-            }));
-            Self(faces[pick.below(2)].clone())
-        }
-    }
+    crate::wire::by_number!(Face, Face::of_page("A".into(), Extent::new(400, false),
+        Arc::new(Font::parse(&crate::font::tests::fixture_font()).unwrap()), Vec::new(), FontSettings::default()));
 
     impl Wire for PageFace {
         fn write(&self, out: &mut Vec<u8>) {
@@ -1460,7 +1429,7 @@ mod bytes {
             face.write(out);
             Progress::of(progress).write(out);
             since.get().copied().write(out);
-            font.clone().map(Known).write(out);
+            font.write(out);
             asked.load(Ordering::Relaxed).write(out);
             bytes.write(out);
         }
@@ -1471,7 +1440,7 @@ mod bytes {
             let extent = face.extent();
             let progress = Arc::new(AtomicU8::new(Progress::read(input)? as u8));
             let since = Arc::new(Option::<Instant>::read(input)?.map_or_else(OnceLock::new, OnceLock::from));
-            let font = Option::<Known>::read(input)?.map(|known| known.0);
+            let font = Wire::read(input)?;
             let asked = Arc::new(AtomicBool::new(Wire::read(input)?));
             Ok(Self { id, standing, rule, face, changed, extent, progress, since, font, first, asked, bytes: Wire::read(input)?, held: Default::default() })
         }
@@ -1479,7 +1448,7 @@ mod bytes {
             let mut face = Self { standing: Wire::any(pick), changed: Wire::any(pick), bytes: Wire::any(pick), ..Self::new(Wire::any(pick), Wire::any(pick)) };
             face.face = Wire::any(pick);
             face.extent = face.face.extent();
-            face.font = Option::<Known>::any(pick).map(|known| known.0);
+            face.font = Wire::any(pick);
             face
         }
     }
@@ -1503,17 +1472,15 @@ mod bytes {
     impl Wire for Book {
         fn write(&self, out: &mut Vec<u8>) {
             let Self { faces, system, page_fonts } = self;
-            faces.iter().cloned().map(Known).collect::<Vec<_>>().write(out);
+            faces.write(out);
             system.write(out);
             page_fonts.write(out);
         }
         fn read(input: &mut Input<'_>) -> Result<Self, Broken> {
-            let faces = Vec::<Known>::read(input)?.into_iter().map(|known| known.0).collect();
-            Ok(Self { faces, system: Wire::read(input)?, page_fonts: Wire::read(input)? })
+            Ok(Self { faces: Wire::read(input)?, system: Wire::read(input)?, page_fonts: Wire::read(input)? })
         }
         fn any(pick: &mut Pick) -> Self {
-            let faces = Vec::<Known>::any(pick).into_iter().map(|known| known.0).collect();
-            Self { faces, system: Wire::any(pick), page_fonts: Wire::any(pick) }
+            Self { faces: Wire::any(pick), system: Wire::any(pick), page_fonts: Wire::any(pick) }
         }
     }
 }

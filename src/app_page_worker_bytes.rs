@@ -7,7 +7,9 @@ use crate::html::MetaReferrerPolicy;
 use crate::http::script_referrer::Policy;
 use crate::http::{CorsSettingsMode, FetchMode, FormPostEncoding, Request, ScriptCredentials, ScriptMethod, ScriptOriginHeader, ScriptRedirect, ScriptRequest};
 use crate::http::script_request::ScriptResponseKind;
-use crate::image::Bitmap;
+use crate::app::{svg_animation::Layer, Focus, SelectPopup, Selection, TextPoint, View};
+use crate::css::{Hover, MediaEnvironment};
+use crate::image::{Animation, Bitmap};
 use crate::javascript::ClassicErrorVisibility;
 use crate::navigation::Location;
 use crate::paint::ClipRect;
@@ -15,7 +17,7 @@ use crate::script_request_core::{Consumer, Failure, TargetScope, TransferNews};
 use crate::scripting::{DynamicImage, Navigation as PageNavigation};
 use crate::session_history::ScrollRestoration;
 use crate::url::HttpUrl;
-use crate::wire::{wire, Input};
+use crate::wire::{by_number, read_whole, wire};
 
 wire!(struct PageKey { tab, document, generation });
 wire!(struct Ticket { page_key, sequence });
@@ -53,7 +55,17 @@ wire!(enum CorsSettingsMode { NoCors, Anonymous, UseCredentials });
 wire!(enum ScriptInsertion { Parser, Created });
 wire!(struct DynamicImage { unmarked, node, generation, source, base, origin, policy });
 wire!(struct PageNavigation { target, request, form_policy, replace, reload, fragment_navigation });
-wire!(struct Bitmap { width, height, pixels });
+// Pictures are decoded on the page side, and nobody changes them later.
+by_number!(Bitmap { width, height, pixels }, Bitmap { width: 1, height: 1, pixels: vec![0xff00_0000] });
+by_number!(Animation, Animation { frames: Vec::new(), plays: None, film: None });
+wire!(enum Layer { Image, Background });
+wire!(struct MediaEnvironment { width, height, hover });
+wire!(enum Hover { Unknown, None, Hover });
+wire!(enum Focus { Page, Address, Find, Control(node) });
+wire!(enum View { Page, Source, Resources });
+wire!(struct Selection { start, end });
+wire!(struct TextPoint { run, offset });
+wire!(struct SelectPopup { node, highlighted, first, wheel_remainder });
 wire!(struct ClipRect { left, top, right, bottom });
 
 wire!(some of Command<C> {
@@ -65,7 +77,7 @@ wire!(some of Command<C> {
     AdmitNavigation { pending, document_epoch, location, request, redirected, prior_scroll },
     CollectRequests(page_key), Background(ticket, active), NetworkResult(page_key, news), FetchBodyReadResult(page_key, number),
     Resource(page_key, command), DynamicScript { page_key, number, result },
-    Keyboard(page_key, input), NativeInput(page_key, input), Inspector(page_key, command), Media(page_key, command),
+    Keyboard(page_key, input), NativeInput(page_key, input), PasswordFill(page_key, fill, view), Inspector(page_key, command), Media(page_key, command),
     Resume(page_key), ResumeForNavigation(page_key), ResumeCommitted(page_key),
 });
 
@@ -83,7 +95,7 @@ impl<C> Command<C> {
     /// What the other side gets of this command.
     pub(super) fn across(self) -> Self {
         let mut bytes = Vec::new();
-        if self.write_some(&mut bytes) { read(bytes, Self::read_some) } else { self }
+        if self.write_some(&mut bytes) { read_whole(bytes, Self::read_some) } else { self }
     }
 }
 
@@ -91,15 +103,6 @@ impl Completion {
     /// What the other side gets of this result.
     pub(super) fn across(self) -> Self {
         let mut bytes = Vec::new();
-        if self.write_some(&mut bytes) { read(bytes, Self::read_some) } else { self }
+        if self.write_some(&mut bytes) { read_whole(bytes, Self::read_some) } else { self }
     }
-}
-
-fn read<T>(mut bytes: Vec<u8>, from: impl Fn(&mut Input<'_>) -> Result<T, crate::wire::Broken>) -> T {
-    let mut input = Input::new(&bytes);
-    let message = from(&mut input).expect("a page message can be read");
-    input.end().expect("a page message is read whole");
-    // A form can hold a password.
-    crate::password_store::erase_vec(&mut bytes);
-    message
 }

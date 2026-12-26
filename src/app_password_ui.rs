@@ -59,6 +59,8 @@ pub(super) enum Mode {
 /// An owned short-lived secret, deliberately without Debug or Clone.
 /// Wiping is best effort; it cannot erase OS clipboard history or other copies.
 pub(crate) struct SecretText(String);
+#[cfg(test)]
+crate::wire::wire!(struct SecretText(text));
 impl SecretText {
     fn new(value: String) -> Self { Self(value) }
     pub(crate) fn as_str(&self) -> &str { &self.0 }

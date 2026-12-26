@@ -67,6 +67,16 @@ pub struct FillTarget {
     pub username_before: String,
 }
 
+#[cfg(test)]
+mod bytes {
+    use super::*;
+    use crate::wire::wire;
+    wire!(struct FillTarget { form, username_before });
+    wire!(struct FormTarget {
+        origin, owner, username_node, password_node, action, username_name, password_name, username_max_length, username_email, password_max_length,
+    });
+}
+
 impl FillTarget {
     /// Revalidate immediately before writing. After the caller writes a username
     /// and runs its input/change handlers, pass exactly that username as Some.

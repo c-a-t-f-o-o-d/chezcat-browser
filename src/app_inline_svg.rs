@@ -596,7 +596,7 @@ pub(super) struct SvgTurn {
 impl WorkerSvg {
     /// Supply the files that have arrived. Drawings change with them.
     pub(super) fn supply(&mut self, available: &super::svg_sprites::Available) {
-        if !std::sync::Arc::ptr_eq(&self.files.available, available) {
+        if !super::svg_sprites::same(&self.files.available, available) {
             self.files.available = available.clone();
             self.source_scan_complete = false;
         }
