@@ -3,7 +3,7 @@ use super::*;
 fn letters(text: &str) -> Vec<Letter> {
     text.split_whitespace().map(|name| {
         let (class, mark) = match name {
-            "B" => (Base, false), "GB" => (Placeholder, false), "IND" => (Single, false), "N" => (Number, false),
+            "B" => (Base, false), "GB" => (Placeholder, false), "IND" => (Single, false), "N" => (Number, false), "S" => (Symbol, false),
             "R" => (Repha, false), "CS" => (Stacker, false), "SUB" => (Subjoined, true), "H" => (Halant, true), "HN" => (NumberJoiner, true),
             "RK" => (Killer, true), "VS" => (Selector, true), "CMA" => (ModifierAbove, true), "CMB" => (ModifierBelow, true),
             "MF" => (MedialFront, true), "MA" => (MedialAbove, true), "MB" => (MedialBelow, true), "MP" => (MedialAfter, true),
@@ -11,6 +11,7 @@ fn letters(text: &str) -> Vec<Letter> {
             "TF" => (ToneFront, true), "TA" => (ToneAbove, true), "TB" => (ToneBelow, true), "TP" => (ToneAfter, true),
             "FA" => (FinalAbove, true), "FB" => (FinalBelow, true), "FP" => (FinalAfter, true), "FM" => (FinalSign, true),
             "CGJ" => (GraphemeJoiner, true), "J" => (Joiner, false), "NJ" => (NonJoiner, false),
+            "G" => (Hieroglyph, false), "HR" => (Mirror, true), "HM" => (Damage, true), "+" => (PartJoiner, false), "(" => (Open, false), ")" => (Close, false),
             _ => panic!("{name}"),
         };
         Letter { class, mark }
@@ -58,8 +59,13 @@ fn a_halant_without_a_letter_behind_it_ends_the_cluster() {
 }
 
 #[test]
-fn numbers_and_single_letters_have_small_clusters() {
-    check(&[("N HN N VS HN", "N HN N VS HN"), ("N HN B", "N HN | B"), ("IND VS VA", "IND VS | o VA"), ("IND IND", "IND | IND"), ("VS B", "o VS | B")]);
+fn numbers_symbols_and_single_letters_have_small_clusters() {
+    check(&[("N HN N VS HN", "N HN N VS HN"), ("N HN B", "N HN | B"), ("S VS CMA CMB VA", "S VS CMA CMB | o VA"), ("IND VS VA", "IND VS | o VA"), ("IND IND", "IND | IND"), ("VS B", "o VS | B")]);
+}
+
+#[test]
+fn hieroglyphs_join_and_nest() {
+    check(&[("( ( G VS HR HM ) ) + G + ( G )", "( ( G VS HR HM ) ) + G + ( G )"), ("G G", "G | G"), ("G +", "G +"), ("( B", "( | B"), (") G", ") | G"), ("G HM HR", "G HM | o HR")]);
 }
 
 #[test]
@@ -93,7 +99,7 @@ fn signs_go_in_front_but_not_past_a_halant() {
 
 #[test]
 fn every_text_ends() {
-    let names = "B GB IND N R CS SUB H HN RK VS CMA CMB MF MP VF VA TF TP FA FM CGJ J NJ".split(' ').collect::<Vec<_>>();
+    let names = "B GB IND N R CS SUB H HN RK VS CMA CMB MF MP VF VA TF TP FA FM CGJ J NJ S G HR HM + ( )".split(' ').collect::<Vec<_>>();
     let mut seed = 7usize;
     for _ in 0..20_000 {
         let text = (0..9).map(|_| { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); names[(seed >> 33) % names.len()] }).collect::<Vec<_>>().join(" ");
@@ -156,18 +162,110 @@ fn words_have_their_clusters_and_order() {
     ] { assert_eq!(arranged(text), wanted, "{text:?}"); }
 }
 
+/// The fields of a data file, without its comments.
+fn records(file: &str) -> impl Iterator<Item = (std::ops::RangeInclusive<u32>, &str)> {
+    file.lines().filter_map(|line| line.split('#').next()?.split_once(';')).map(|(points, value)| {
+        let point = |text: &str| u32::from_str_radix(text.trim(), 16).unwrap();
+        let (first, last) = points.split_once("..").unwrap_or((points, points));
+        (point(first)..=point(last), value.trim())
+    })
+}
+
+#[test]
+fn the_tables_are_those_of_the_data_files() {
+    let folder = |name| match name {
+        0 => include_str!("../tools/reference/shaping-data/IndicSyllabicCategory-Additional.txt"),
+        _ => include_str!("../tools/reference/shaping-data/IndicPositionalCategory-Additional.txt"),
+    };
+    for (at, ranges, names) in [(0, CLUSTER_KINDS, CLUSTER_KIND_NAMES), (1, CLUSTER_SIDES, CLUSTER_SIDE_NAMES)] {
+        let mut count = 0;
+        for (points, value) in records(folder(at)) {
+            for point in points {
+                count += 1;
+                assert_eq!(crate::text_indic::named(point, ranges, names), Some(value), "{point:x}");
+            }
+        }
+        assert_eq!(ranges.iter().map(|range| range.1 - range.0 + 1).sum::<u32>(), count);
+    }
+    let listed = include_str!("../tools/reference/shaping-data/IndicShapingInvalidCluster.txt").lines().filter_map(|line| line.split('#').next()?.split_once(';'));
+    let mut count = 0;
+    for (points, _) in listed {
+        let text: Vec<char> = points.split_whitespace().map(|point| char::from_u32(u32::from_str_radix(point, 16).unwrap()).unwrap()).collect();
+        count += 1;
+        let found = invalid(&text);
+        // The start of some, or their end, is listed on its own.
+        assert!(found == [text.len() - 1] || text.len() == 3 && (found == [1] || found == [1, 2]), "{points}");
+        assert_eq!(invalid(&[&['x'], &text[..], &['x']].concat()), found.iter().map(|at| at + 1).collect::<Vec<_>>());
+        assert!(invalid(&[&text[..1], &['\u{34f}'], &text[1..]].concat()).is_empty() || text.len() == 3, "{points}");
+    }
+    assert_eq!(count, INVALID_CLUSTERS.len());
+    assert!(INVALID_CLUSTERS.is_sorted());
+}
+
 #[test]
 fn every_sign_of_the_scripts_has_a_class() {
-    let mut open = Vec::new();
+    let (mut open, mut single) = (Vec::new(), Vec::new());
     let mut scripts = std::collections::BTreeSet::new();
-    for character in ('\u{900}'..='\u{1ffff}').filter(|&character| covers(crate::font_shaping::script(character))) {
+    for character in ('\u{700}'..='\u{1ffff}').filter(|&character| covers(crate::font_shaping::script(character))) {
         scripts.insert(crate::font_shaping::script(character).unwrap());
-        if letter(character).class == GraphemeJoiner { open.push(character as u32); }
-        assert!(!letter(character).mark || !matches!(letter(character).class, Base | Placeholder | Single), "{character:?}");
+        let Letter { class, mark } = letter(character);
+        if class == GraphemeJoiner { open.push(character as u32); }
+        if class == Single && character.is_alphabetic() { single.push(character as u32); }
+        // The data makes a sign that stands alone of one mark, and a letter of
+        // the other one.
+        assert!(!mark || !matches!(class, Base | Placeholder | Single) || matches!(character, '\u{f7f}' | '\u{16fe4}'), "{character:?}");
     }
-    // The musical signs of Balinese have none in Unicode.
-    assert_eq!(open, (0x1b6b..=0x1b73).collect::<Vec<_>>());
-    assert!(scripts.len() >= 38, "{scripts:?}");
+    // Mongolian selectors choose a form. The others have no kind in the data:
+    // signs of Tibetan astrology, one of Tai Tham, and the vowels of Tai Yo.
+    let known = [0xf18, 0xf19, 0xf3e, 0xf3f, 0x180b, 0x180c, 0x180d, 0x180f, 0x1a5a, 0x1e6e3, 0x1e6e6, 0x1e6ee, 0x1e6ef, 0x1e6f5];
+    assert_eq!(open, known);
+    // Letters of these scripts can have signs.
+    for script in [b"tibt", b"cakm", b"lana", b"mong", b"nkoo", b"adlm", b"rohg", b"plrd", b"hmnp", b"khar", b"limb", b"cham", b"zanb", b"tutg"] {
+        assert!(scripts.contains(script), "{script:?}");
+        let alone = single.iter().filter(|&&code| crate::font_shaping::script(char::from_u32(code).unwrap()) == Some(*script)).count();
+        assert!(alone <= if script == b"plrd" { 14 } else { 3 }, "{script:?} {alone}");
+    }
+    assert_eq!(scripts.len(), 88);
+}
+
+/// The same for text whose characters have more than 16 bits. The glyphs have
+/// their last 16.
+fn arranged_as(text: &str, wanted: &str) {
+    let short = |text: &str| text.chars().map(|character| char::from_u32(character as u32 & 0xffff).unwrap()).collect::<String>();
+    assert_eq!(arranged(text), short(wanted), "{text}");
+}
+
+#[test]
+fn scripts_with_data_of_their_own_have_their_clusters() {
+    for (text, wanted) in [
+        // Tibetan: letters below, the sign that makes a vowel long before the
+        // vowel, and signs above, in one cluster.
+        ("\u{f67}\u{f71}\u{f74}\u{f83}", "\u{f67}\u{f71}\u{f74}\u{f83}"), ("\u{f66}\u{f92}\u{fb2}\u{f74}\u{f56}", "\u{f66}\u{f92}\u{fb2}\u{f74}|\u{f56}"),
+        ("\u{f7a}", "\u{25cc}\u{f7a}"),
+        // Cham, Chakma and Tai Tham: a vowel in front.
+        ("\u{aa06}\u{aa2f}", "\u{aa2f}\u{aa06}"), ("\u{11107}\u{1112c}", "\u{1112c}\u{11107}"), ("\u{1a20}\u{1a6e}", "\u{1a6e}\u{1a20}"),
+        // Chakma: a letter below another one.
+        ("\u{1111f}\u{11133}\u{11126}\u{1112c}", "\u{1111f}\u{11133}\u{1112c}\u{11126}"),
+        // Miao, NKo, Adlam and Mongolian have letters without categories in Unicode.
+        ("\u{16f00}\u{16f58}\u{16f90}", "\u{16f00}\u{16f58}\u{16f90}"), ("\u{7de}\u{7ca}\u{7f2}\u{7eb}", "\u{7de}|\u{7ca}\u{7f2}\u{7eb}"),
+        ("\u{1e900}\u{1e944}", "\u{1e900}\u{1e944}"), ("\u{1820}\u{180b}\u{1820}", "\u{1820}\u{180b}|\u{1820}"),
+        // Hieroglyphs that are joined, and in brackets.
+        ("\u{132aa}\u{13430}\u{133cf}\u{1328b}", "\u{132aa}\u{13430}\u{133cf}|\u{1328b}"), ("[\u{131cb}\u{13440}]", "[\u{131cb}\u{13440}]"),
+        // Balinese signs of music.
+        ("\u{1b61}\u{1b6b}\u{1b61}", "\u{1b61}\u{1b6b}|\u{1b61}"),
+    ] { arranged_as(text, wanted); }
+}
+
+#[test]
+fn a_vowel_with_a_sign_that_looks_like_another_one_has_a_circle() {
+    for (text, wanted) in [
+        ("\u{d91}\u{dca}", "\u{d91}|\u{25cc}\u{dca}"), ("\u{d85}\u{dcf}\u{d9a}", "\u{d85}|\u{25cc}\u{dcf}|\u{d9a}"), ("\u{d9a}\u{dcf}", "\u{d9a}\u{dcf}"),
+        // The second sign has two parts, and one of them goes in front.
+        ("\u{d91}\u{dda}", "\u{d91}|\u{dd9}\u{25cc}\u{dca}"), ("\u{ddc}\u{dcf}", "\u{dd9}\u{25cc}\u{dcf}|\u{25cc}\u{dcf}"),
+        ("\u{11481}\u{114b0}", "\u{11481}|\u{25cc}\u{114b0}"), ("\u{11600}\u{11639}", "\u{11600}|\u{25cc}\u{11639}"),
+        // A joiner for graphemes between them says that this is meant.
+        ("\u{d85}\u{34f}\u{dcf}", "\u{d85}\u{34f}\u{dcf}"),
+    ] { arranged_as(text, wanted); }
 }
 
 #[test]

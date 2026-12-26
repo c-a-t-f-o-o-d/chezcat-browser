@@ -212,22 +212,35 @@ pub(crate) fn arrange(script: Script, newer: bool, run: &mut Vec<Slot>, text: &[
     let mut letters: Vec<Letter> = Vec::with_capacity(run.len() + 8);
     for slot in run.drain(..) { push(&mut letters, text[slot.cluster], slot, font); }
     let mut out: Vec<Letter> = Vec::with_capacity(letters.len() + 4);
+    let invalid = crate::text_clusters::invalid(text);
+    let cut = |at: usize| at > 0 && letters.get(at).is_some_and(|letter| letters[at - 1].slot.cluster != letter.slot.cluster && invalid.contains(&letter.slot.cluster));
     let (mut start, mut syllable) = (0, 0);
     while start < letters.len() {
         syllable += 1;
-        let kinds: Vec<Kind> = letters[start..].iter().take(MAX_SYLLABLE).map(|letter| letter.kind).collect();
+        let kinds: Vec<Kind> = letters[start..].iter().enumerate().take(MAX_SYLLABLE).take_while(|&(at, _)| at == 0 || !cut(start + at)).map(|(_, letter)| letter.kind).collect();
+        let carrier = font.glyph('\u{25cc}');
+        let lost = matches!(kinds[0], Kind::Nukta | Kind::Halant | Kind::Sign | Kind::Modifier | Kind::Accent);
+        let circle = |letter: &Letter| {
+            let mut slot = letter.slot.clone();
+            (slot.glyph, slot.hidden) = (carrier, Hidden::No);
+            Letter { slot, character: '\u{25cc}', kind: Kind::Carrier }
+        };
+        // A letter that must not follow the syllable before it has a circle
+        // of its own in front.
+        if carrier != 0 && !lost && cut(start) {
+            let mut own = circle(&letters[start]);
+            own.slot.part.syllable = syllable;
+            own.slot.features = own.slot.features & (ligatures | !crate::font_shaping::LIGATURES) | LOCAL | BASIC | SHOWN;
+            out.push(own);
+            syllable += 1;
+        }
         let first = out.len();
         if kinds[0] == Kind::Other {
             let count = letters[start..].iter().take_while(|letter| letter.kind == Kind::Other).count();
             out.extend_from_slice(&letters[start..start + count]);
             start += count;
         } else {
-            let carrier = font.glyph('\u{25cc}');
-            if carrier != 0 && matches!(kinds[0], Kind::Nukta | Kind::Halant | Kind::Sign | Kind::Modifier | Kind::Accent) {
-                let mut slot = letters[start].slot.clone();
-                (slot.glyph, slot.hidden) = (carrier, Hidden::No);
-                out.push(Letter { slot, character: '\u{25cc}', kind: Kind::Carrier });
-            }
+            if carrier != 0 && lost { out.push(circle(&letters[start])); }
             let end = start + end(&kinds, script.is_ra(letters[start].character));
             out.extend_from_slice(&letters[start..end]);
             let begins = start == 0 || letters[start - 1].kind == Kind::Other && !letters[start - 1].character.is_alphanumeric();

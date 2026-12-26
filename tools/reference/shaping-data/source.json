@@ -1,0 +1,24 @@
+{
+  "repository": "https://github.com/microsoft/font-tools",
+  "commit": "d06068439ff23fff99bfd058a5ab44a43183ecd9",
+  "folder": "USE",
+  "license": {
+    "file": "notices/Microsoft-font-tools-LICENSE.txt",
+    "sha256": "9906940f61b1f0b533fa7d99baf55178b2808fbe113ea51dfbfad8572ccd5f2b",
+    "bytes": 1162
+  },
+  "files": {
+    "IndicPositionalCategory-Additional.txt": {
+      "sha256": "58153c312c6a14851101d109ce5978c4aa81d09ac8ad97842ab10bb5b899747d",
+      "bytes": 7911
+    },
+    "IndicShapingInvalidCluster.txt": {
+      "sha256": "ae9af46acaa14c0f6e991ab063cdf9501e09c04161b1e3857941de32a57b08db",
+      "bytes": 7574
+    },
+    "IndicSyllabicCategory-Additional.txt": {
+      "sha256": "1f1d8748ebdf3e348bf7893ea0d5f3ac2544c6448a81457063c744e6faf431fa",
+      "bytes": 15935
+    }
+  }
+}

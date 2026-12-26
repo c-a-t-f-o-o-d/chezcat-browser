@@ -262,7 +262,9 @@ impl Shaper {
         let mut settings: Vec<_> = self.features.iter().filter(|own| !features.iter().any(|other| other.0 == own.0)).chain(features).copied().collect();
         settings.retain(|setting| ![others.kerning, others.proportional, others.companion, others.contextual, others.half].contains(&&setting.0));
         if upright {
-            for stage in &mut stages { stage.retain(|feature| !LEVEL.contains(&&feature.0)); }
+            // The general model has its required ligatures side by side only:
+            // https://learn.microsoft.com/en-us/typography/script-development/use
+            for stage in &mut stages { stage.retain(|feature| !LEVEL.contains(&&feature.0) && !(clusters && feature.0 == *b"rlig")); }
             positions.retain(|feature| !LEVEL.contains(&&feature.0));
             settings.retain(|setting| !LEVEL.contains(&&setting.0));
         }
@@ -615,7 +617,7 @@ pub(crate) fn script(character: char) -> Option<Tag> {
     let scripts = SCRIPTS.get_or_init(|| {
         let mut all: Vec<_> = crate::javascript::regexp::scripts()
             .filter_map(|(name, ranges)| Some((<Tag>::try_from(name.to_ascii_lowercase().as_bytes()).ok()?, ranges)))
-            .filter(|(tag, _)| ![b"zyyy", b"zinh", b"zzzz", b"qaai", b"qaac", b"hrkt"].contains(&tag))
+            .filter(|(tag, _)| ![b"zyyy", b"zinh", b"zzzz", b"qaai", b"qaac", b"hrkt", b"miao"].contains(&tag))
             .flat_map(|(tag, ranges)| ranges.iter().map(move |&(first, last)| (first, last, tag))).collect();
         all.sort_unstable();
         all
@@ -647,7 +649,7 @@ mod tests {
     fn scripts_have_their_names_in_fonts() {
         let own = |character| script(character).map(|tag| String::from_utf8(tag.to_vec()).unwrap());
         for (character, tag) in [('a', "latn"), ('\u{e9}', "latn"), ('\u{3b1}', "grek"), ('\u{416}', "cyrl"), ('\u{5d0}', "hebr"), ('\u{628}', "arab"),
-            ('\u{915}', "deva"), ('\u{e01}', "thai"), ('\u{4e00}', "hani"), ('\u{3042}', "hira"), ('\u{30a2}', "kana"), ('\u{ac00}', "hang"), ('\u{10330}', "goth")] {
+            ('\u{915}', "deva"), ('\u{e01}', "thai"), ('\u{4e00}', "hani"), ('\u{3042}', "hira"), ('\u{30a2}', "kana"), ('\u{ac00}', "hang"), ('\u{10330}', "goth"), ('\u{16f00}', "plrd")] {
             assert_eq!(own(character).as_deref(), Some(tag), "{character:?}");
         }
         for common in ['1', ' ', '-', '\u{301}', '\u{200d}', '\u{3001}', '\u{1f600}', '\u{378}'] { assert_eq!(own(common), None, "{common:?}"); }

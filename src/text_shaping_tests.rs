@@ -532,6 +532,27 @@ fn a_font_forms_clusters_in_their_stages() {
 }
 
 #[test]
+fn clusters_in_vertical_text_have_its_forms_and_no_ligatures() {
+    let pair = || lookup(4, 0, vec![ligatures(&[(2, &[(&[2], 7)])])]);
+    let to = |glyph| lookup(1, 0, vec![single(&[(2, glyph)])]);
+    let two = "\u{d9a}\u{d9a}";
+    for (tag, upright) in [(b"rlig", vec![2, 2]), (b"liga", vec![2, 2]), (b"clig", vec![2, 2]), (b"abvs", vec![7]), (b"akhn", vec![2, 2])] {
+        let font = sinhala(&[(tag, &[0])], vec![pair()]);
+        assert_eq!(forms(&font, two, Stance::Upright), upright, "{tag:?}");
+        // Text on its side has the rules of a line.
+        let level = forms(&font, two, Stance::Level);
+        assert_eq!(forms(&font, two, Stance::Sideways), level, "{tag:?}");
+        assert_eq!(level, if tag == b"akhn" { vec![2, 2] } else { vec![7] }, "{tag:?}");
+    }
+    // Each stance has its own form, after the signs have their order, and the
+    // glyphs that a font has turned are not used.
+    let font = sinhala(&[(b"vert", &[0]), (b"vrt2", &[1]), (b"vrtr", &[2])], vec![to(3), to(4), to(6)]);
+    for (stance, wanted) in [(Stance::Level, [5, 2]), (Stance::Upright, [5, 3]), (Stance::Sideways, [5, 6])] {
+        assert_eq!(forms(&font, "\u{d9a}\u{dd9}", stance), wanted, "{stance:?}");
+    }
+}
+
+#[test]
 fn rules_give_marks_their_width_in_clusters() {
     let width = |rules| font_of(&[("Sinhala", fixture_font_with(&SINHALA, rules))]).measure("\u{d9a}\u{dd9}");
     let marks = || (*b"GDEF", definitions_of(&[[1, 4, 1], [5, 5, 3], [6, 7, 1]]));

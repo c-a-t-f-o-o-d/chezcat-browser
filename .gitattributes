@@ -37,6 +37,8 @@
 *.zip binary
 results/** -text
 tools/reference/test262/** -text
+tools/reference/shaping-data/*.txt -text
+notices/Microsoft-font-tools-LICENSE.txt -text
 SOURCE_REVISION export-subst
 
 LICENSE text eol=lf
