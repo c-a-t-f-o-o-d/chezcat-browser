@@ -161,7 +161,7 @@ impl State {
 
     pub(super) fn sheet_holds_scripts(&self, doc: &Document) -> bool {
         let sheets = &self.stylesheets;
-        sheets.parsed.iter().any(|node| sheets.entries.get(node).is_some_and(|entry| entry.asked) && doc.nodes.connected(*node))
+        sheets.parsed.iter().any(|&node| sheets.entries.get(&node).is_some_and(|entry| entry.asked) && media_applies(doc, node) && doc.nodes.connected(node))
     }
 
     /// Whether a style sheet of the head is on its way. The page shows nothing
@@ -169,8 +169,8 @@ impl State {
     /// https://html.spec.whatwg.org/multipage/dom.html#render-blocked
     pub(super) fn sheet_holds_drawing(&self, doc: &Document) -> bool {
         let sheets = &self.stylesheets;
-        sheets.drawing.iter().any(|node| sheets.entries.get(node).is_some_and(|entry| entry.asked)
-            && (self.startup.is_some() || doc.nodes.connected(*node)))
+        sheets.drawing.iter().any(|&node| sheets.entries.get(&node).is_some_and(|entry| entry.asked) && media_applies(doc, node)
+            && (self.startup.is_some() || doc.nodes.connected(node)))
     }
 
     pub(super) fn clear_stylesheet_requests(&mut self) {
@@ -262,8 +262,10 @@ impl Page {
 
     /// Ask for a style sheet of the markup, also before the parser gets to it.
     pub(super) fn expect_sheet(&mut self, doc: &mut Document, forms: &mut Forms, node: usize, holds_drawing: bool, network: &crate::loader::ParserNetwork) {
-        self.state.stylesheets.parsed.insert(node);
-        if holds_drawing { self.state.stylesheets.drawing.insert(node); }
+        // A later change of the media does not hold back what goes on already.
+        let applies = media_applies(doc, node);
+        if applies { self.state.stylesheets.parsed.insert(node); }
+        if applies && holds_drawing { self.state.stylesheets.drawing.insert(node); }
         let mut bridge = Bridge { doc, forms, state: &mut self.state };
         match bridge.prepare_links(&[node], Some(network)) {
             Ok(links) => bridge.commit_fragment_links(links),
@@ -353,7 +355,7 @@ impl Page {
                 // The immutable fetch profile still applies to this complete
                 // source; document retention uses the current connected set.
                 request.limits.accept(&source,crate::css::StylesheetUsage::default())?;
-                if !unreached { crate::css::check_stylesheet_candidate(doc,styles,request.node,&source)?; }
+                if !unreached && media_applies(doc, request.node) { crate::css::check_stylesheet_candidate(doc,styles,request.node,&source)?; }
                 let (record, total) = self.state.prepare_stylesheet_source(request.node, &source, doc.stylesheet_limits)?;
                 Ok((source,record,total))
             });
@@ -404,6 +406,10 @@ impl Page {
         }
     }
 }
+
+/// Whether the rules of a sheet apply on this screen. One for other media is
+/// loaded too, but nothing waits for it.
+fn media_applies(doc: &Document, node: usize) -> bool { crate::css::media_supported(doc.attr(node, "media").unwrap_or("")) }
 
 /// Attributes of a link that decide which file it needs and how it applies.
 pub(super) fn link_resource_attribute(name: &str) -> bool {
@@ -506,7 +512,6 @@ impl Bridge<'_> {
 
     fn stylesheet_key(&mut self, node: usize, active: bool) -> Result<Option<SheetKey>, String> {
         let rel = self.doc.attr(node, "rel").unwrap_or("");
-        let media = self.doc.attr(node, "media").unwrap_or("");
         let kind = self.doc.attr(node, "type").unwrap_or("").trim();
         let href = self.doc.attr(node, "href").unwrap_or("");
         let enabled = active
@@ -518,7 +523,6 @@ impl Bridge<'_> {
                 .split_ascii_whitespace()
                 .any(|word| word.eq_ignore_ascii_case("alternate"))
             && (kind.is_empty() || kind.eq_ignore_ascii_case("text/css"))
-            && crate::css::media_supported(media)
             && !href.trim().is_empty();
         if enabled {
             // A key is retained beside the DOM attributes and cloned into a
@@ -684,6 +688,8 @@ impl Bridge<'_> {
         let retained_source = self.state.stylesheets.sources.contains_key(&node);
         let entry = self.state.stylesheets.entries.entry(node).or_default();
         if entry.key == key && !(key.is_none() && retained_source) {
+            // A sheet for other media holds nothing back.
+            self.state.sheet_settled();
             return Ok(());
         }
         // Retire the exact old source before a worker can follow another hop.
@@ -1010,7 +1016,7 @@ mod source_lifetime_tests {
         }
     }
     #[test]
-    fn stylesheet_media_retires_dark_requests_and_updates_connected_inline_palette() {
+    fn stylesheet_media_keeps_requests_and_updates_connected_palettes() {
         let (mut doc, mut forms, mut page) = start();
         let old = page.take_dynamic_stylesheets().pop_front().unwrap();
         eval(&mut doc,&mut forms,&mut page,r#"
@@ -1020,19 +1026,26 @@ mod source_lifetime_tests {
             inline.textContent='#target{width:47px}';
             document.head.appendChild(inline);
         "#);
-        assert!(!page.owns_dynamic_stylesheet(&old));
-        assert!(old.cancel.load(Ordering::Acquire));
+        // The file is loaded for any media, and only once.
+        assert!(page.owns_dynamic_stylesheet(&old));
+        assert!(!old.cancel.load(Ordering::Acquire));
         assert!(page.take_dynamic_stylesheets().is_empty());
+        let mut styles = HashMap::new();
+        page.complete_dynamic_stylesheet(&mut doc,&mut forms,&mut styles,&old,Ok("#target{height:31px}".into()));
+        eval(&mut doc,&mut forms,&mut page,"if(loads!==1||errors!==0)throw 'sheet for other media';");
+        let computed = |doc: &Document, styles: &HashMap<usize,String>| crate::css::compute(doc, styles);
         let target = (0..doc.nodes.len()).find(|&n| doc.attr(n,"id") == Some("target")).unwrap();
         let width = |doc: &Document| crate::css::compute(doc, &HashMap::new())[target].width;
         assert_eq!(width(&doc), crate::css::Length::Auto);
+        assert_eq!(computed(&doc, &styles)[target].height, crate::css::Length::Auto);
         eval(&mut doc,&mut forms,&mut page,r#"
             sheet.media='(prefers-color-scheme: light)';
             inline.media='(prefers-color-scheme: light)';
         "#);
-        let next = page.take_dynamic_stylesheets().pop_front().unwrap();
-        assert!(page.owns_dynamic_stylesheet(&next));
+        assert!(page.take_dynamic_stylesheets().is_empty());
         assert_eq!(width(&doc), crate::css::Length::Px(47.0));
+        assert_eq!(computed(&doc, &styles)[target].height, crate::css::Length::Px(31.0));
+        eval(&mut doc,&mut forms,&mut page,"if(loads!==1||errors!==0)throw 'sheet loaded again';");
     }
     #[test]
     fn stylesheet_disable_detach_and_stop_retire_active_source_without_phantom_tasks() {

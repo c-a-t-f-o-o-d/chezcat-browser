@@ -961,3 +961,61 @@ fn a_page_that_stops_at_once_is_shown_as_far_as_it_got() {
         assert!(!site.seen("/other"));
     });
 }
+
+#[test]
+fn load_and_error_handlers_in_the_markup_run() {
+    let page = format!("<!doctype html><title>Waiting</title>{STATES}<link rel=stylesheet href=/quick.css onload=\"note(this.localName+'-'+event.type)\"><link rel=stylesheet href=/none.css onerror=\"note('sheet-'+event.type)\" onload=\"note('no')\">\
+        <img id=i src=/quick.ppm onload=\"note(this.id+this.width+typeof this.onload+event.type)\"><img src=/none.ppm onload=\"note('no')\" onerror=\"note(this.nodeName+event.type)\"><img id=gone src=/held.ppm onload=\"note('no')\">\
+        <script>note(typeof document.getElementById('i').onload+typeof document.images[1].onerror);document.getElementById('gone').removeAttribute('onload')</script>");
+    both(|app| {
+        let site = Site::new(&[("/page", &page), ("/quick.css", ""), ("/quick.ppm", PICTURE), ("/held.ppm", PICTURE)]);
+        site.open(app, "/page");
+        wait(app, "the slow picture", |app| site.seen("/held.ppm") && app.document.title.contains("IMGerror"));
+        site.release();
+        wait(app, "the load event", |app| app.document.title.ends_with(" load | complete"));
+        let notes = noted(app);
+        for note in ["link-load", "sheet-error", "i1functionload", "IMGerror", "functionfunction", "load"] {
+            assert_eq!(notes.iter().filter(|known| *known == note).count(), 1, "{note}: {}", app.document.title);
+        }
+        assert!(!notes.iter().any(|note| note == "no"), "{}", app.document.title);
+    });
+}
+
+#[test]
+fn a_style_sheet_for_print_is_loaded_aside_and_applies_when_its_media_changes() {
+    let page = format!("<!doctype html><title>Waiting</title>{STATES}<link rel=stylesheet media=print href=/held.css onload=\"note('sheet');this.media='all'\"><link rel=stylesheet media=print href=/quick.css>\
+        <script>note('script')</script><script src=/quick.js></script><div style='width:300px;height:80px;background:#4521cd'></div><b></b>");
+    both(|app| {
+        let site = Site::new(&[("/page", &page), ("/held.css", "b{display:block;width:300px;height:80px;background:#13a7c6}"), ("/quick.css", "div{display:none}"), ("/quick.js", "note('file')")]);
+        site.open(app, "/page");
+        // Neither the picture nor the scripts wait, but the load event does.
+        wait(app, "the page without the sheet", |app| shows(app, BOX) && app.document.title == "1 script file interactive content | interactive" && site.seen("/held.css") && site.seen("/quick.css"));
+        go_on(app, 150);
+        assert!(!shows(app, 0x13a7c6) && !app.document.title.contains(" load"));
+        site.release();
+        wait(app, "the rules of the sheet", |app| shows(app, 0x13a7c6) && app.document.title == "1 script file interactive content sheet complete load | complete");
+        // The other one is for paper.
+        assert!(shows(app, BOX));
+    });
+}
+
+#[test]
+fn a_change_of_the_media_while_a_style_sheet_loads_does_not_hide_the_page() {
+    // The second page stops waiting when its sheet is no longer for the screen.
+    let page = |media: &str, next: &str| format!("<!doctype html><title>Waiting</title>{STATES}<script>setTimeout(()=>{{var link=document.querySelector('link');link.media='{next}';note(link.media)}},400)</script>\
+        <link rel=stylesheet media='{media}' href=/held.css><body><div style='width:300px;height:80px;background:#4521cd'></div><b></b>");
+    both(|app| {
+        for (media, next) in [("print", "all"), ("all", "print")] {
+            let page = page(media, next);
+            let site = Site::new(&[("/page", &page), ("/held.css", "b{display:block;width:300px;height:80px;background:#13a7c6}")]);
+            site.open(app, "/page");
+            wait(app, "the change of the media", |app| app.document.title.contains(next));
+            wait(app, "the page without the sheet", |app| shows(app, BOX));
+            go_on(app, 150);
+            assert!(shows(app, BOX) && !shows(app, 0x13a7c6) && !app.document.title.contains(" load"), "{media}");
+            site.release();
+            wait(app, "the load event", |app| app.document.title.ends_with(" load | complete"));
+            wait(app, "the rules of the sheet", |app| shows(app, 0x13a7c6) == (next == "all") && shows(app, BOX));
+        }
+    });
+}

@@ -250,7 +250,9 @@ pub(super) fn load_critical_resources(
                 return Err("Empty resource reference.".to_owned());
             }
             if kind == "CSS" {
-                if !css::media_supported(loaded.document.attr(node, "media").unwrap_or("")) {
+                // The page also loads the sheets for other media. A script can
+                // make them apply.
+                if !later_sheet && !css::media_supported(loaded.document.attr(node, "media").unwrap_or("")) {
                     return Err("Stylesheet media is inactive or unsupported.".to_owned());
                 }
                 if loaded.document.attr(node, "rel").is_some_and(|value| {
