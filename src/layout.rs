@@ -418,8 +418,8 @@ impl TextRun {
         if self.text == "\t" { return usize::from(x.saturating_mul(2) >= self.pixel_width); }
         self.shaped.as_ref().map_or_else(
             || {
-                let advance = GLYPH_ADVANCE * self.scale;
-                (((x + advance / 2).max(0) / advance) as usize).min(self.text.chars().count())
+                let characters: Vec<char> = self.text.chars().collect();
+                crate::text_graphemes::nearest(&characters, GLYPH_ADVANCE * self.scale, x)
             },
             |shape| shape.hit(x),
         )

@@ -136,8 +136,11 @@ pub(crate) fn ensure_visible(editor: &mut Editor, pixels: i32, font: Option<&Fon
 
 /// The character that is drawn at a place of a field.
 pub(crate) fn under(editor: &Editor, offset: usize, pixels: i32, font: Option<&FontSpec>) -> usize {
-    let Some(font) = font else { return hit(editor, offset, pixels, None); };
     let offset = offset.min(editor.chars.len());
+    let Some(font) = font else {
+        let place = offset + (pixels.max(0) / (GLYPH_ADVANCE * 2)) as usize;
+        return crate::text_graphemes::floor(&editor.chars, place);
+    };
     let text: String = editor.chars[offset..].iter().collect();
     offset.saturating_add(font.line(&text, Some(false)).under(pixels.max(0))).min(editor.chars.len())
 }
@@ -148,7 +151,7 @@ pub(crate) fn hit(editor: &Editor, offset: usize, pixels: i32, font: Option<&Fon
         let text: String = editor.chars[offset..].iter().collect();
         font.line(&text, Some(false)).hit(pixels.max(0))
     } else {
-        (pixels.max(0) / (GLYPH_ADVANCE * 2)) as usize
+        crate::text_graphemes::nearest(&editor.chars[offset..], GLYPH_ADVANCE * 2, pixels)
     };
     offset.saturating_add(index).min(editor.chars.len())
 }
@@ -181,7 +184,9 @@ mod tests {
         editor.set("abcdef");
         ensure_visible(&mut editor, 48, None);
         assert_eq!(editor.offset, 2);
-        assert_eq!(hit(&editor, editor.offset, 23, None), 3);
+        // The nearest edge counts, as in a field with a font.
+        assert_eq!([17, 18, 23, 24].map(|pixels| hit(&editor, editor.offset, pixels, None)), [3, 4, 4, 4]);
+        assert_eq!([0, 11, 12, 23, 24].map(|pixels| under(&editor, editor.offset, pixels, None)), [2, 2, 3, 3, 4]);
         editor.select_all();
         editor.insert("a", 32_768);
         ensure_visible(&mut editor, 48, None);

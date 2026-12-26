@@ -4692,14 +4692,18 @@ fn control_character_at(rect: &layout::ControlBox, control: &crate::forms::Contr
         let line = font.line(&control.display_text(), rect.rtl);
         line.hit(x - rect.x - 6 - line.origin((rect.width - 12).max(0), value.offset))
     } else {
-        value.offset + ((x - rect.x - 6).max(0) / (GLYPH_ADVANCE * rect.scale)) as usize
+        value.offset + crate::text_graphemes::nearest(value.chars.get(value.offset..).unwrap_or_default(), GLYPH_ADVANCE * rect.scale, x - rect.x - 6)
     }
 }
 
 /// The character that is drawn at a place of a field.
 fn control_character_under(rect: &layout::ControlBox, control: &crate::forms::Control, x: i32, document_y: i32) -> usize {
     if control.kind == Kind::TextArea { return textarea::character_under(rect, &control.value, x, document_y); }
-    let Some(font) = &rect.text_font else { return control_character_at(rect, control, x); };
+    let Some(font) = &rect.text_font else {
+        let value = &control.value;
+        let place = value.offset + ((x - rect.x - 6).max(0) / (GLYPH_ADVANCE * rect.scale)) as usize;
+        return crate::text_graphemes::floor(&value.chars, place);
+    };
     let line = font.line(&control.display_text(), rect.rtl);
     line.under(x - rect.x - 6 - line.origin((rect.width - 12).max(0), control.value.offset))
 }
