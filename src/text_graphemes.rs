@@ -31,6 +31,9 @@ fn class(character: char) -> Class {
     GRAPHEME_CLASSES.get(at).filter(|range| range.0 <= code).map_or(Other, |range| CLASSES[usize::from(range.2)])
 }
 
+/// Whether a character is Extended_Pictographic.
+pub(crate) fn picture(character: char) -> bool { class(character) == Picture }
+
 /// Finds the boundaries of a text from its start.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Boundaries {

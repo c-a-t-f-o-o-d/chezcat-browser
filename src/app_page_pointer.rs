@@ -204,17 +204,79 @@ impl App {
         input
     }
 
-    /// Counts the press in its series and describes it.
-    pub(super) fn press_pointer(&mut self, node: Option<usize>, x: i32, y: i32, shift: bool, button: u8) -> Pointer {
-        let input = self.native_input.press_mouse.take().unwrap_or(AnchorMouseInput {
-            shift, screen_x: f64::from(x), screen_y: f64::from(y), ..Default::default()
-        });
+    /// Counts a press in its series.
+    pub(in crate::app) fn count_press(&mut self, x: i32, y: i32, button: u8) -> u8 {
         let at = Instant::now();
         let count = self.native_input.series.filter(|last| {
             last.button == button && at.duration_since(last.at) <= SERIES_TIME
                 && last.x.abs_diff(x) <= SERIES_REACH && last.y.abs_diff(y) <= SERIES_REACH
         }).map_or(1, |last| last.count.checked_add(1).unwrap_or(1));
         self.native_input.series = Some(Series { at, x, y, button, count });
+        count
+    }
+
+    /// When the last press was counted, and its place in the series.
+    pub(in crate::app) fn counted_press(&self) -> Option<(Instant, u8)> { self.native_input.series.map(|series| (series.at, series.count)) }
+
+    pub(in crate::app) fn end_series(&mut self) { self.native_input.series = None; }
+
+    /// How many presses without Shift the last series has. The first one places
+    /// the caret, and the next ones choose words and paragraphs.
+    pub(in crate::app) fn choosing(&self, shift: bool) -> Option<u8> {
+        self.native_input.series.map(|series| series.count).filter(|&count| count > 1 && !shift)
+    }
+
+    /// What a series of presses chose stays until the mouse leaves its place.
+    pub(in crate::app) fn keeps_choice(&self, x: i32, y: i32) -> bool {
+        self.native_input.series.is_some_and(|last| last.count > 1 && last.x.abs_diff(x) <= SERIES_REACH && last.y.abs_diff(y) <= SERIES_REACH)
+    }
+
+    /// The word or the paragraph of the page at a place.
+    pub(in crate::app) fn chosen_text(&self, x: i32, y: i32, clicks: u8) -> Option<crate::app::Selection> {
+        use crate::app::TextPoint;
+        const REACH: usize = 32_768;
+        let point = self.point_at(x, y)?;
+        let (page, scroll) = self.displayed_pointer_layout(y)?;
+        let run = page.runs.get(point.run)?;
+        let y = y - self.content_top() + scroll;
+        if y < run.y || y >= run.y.saturating_add(run.height()) { return None; }
+        // The nearest edge can be the one behind the character.
+        let mut offset = point.offset;
+        for first in (0..point.offset).rev() {
+            let (left, width) = run.part(first, point.offset);
+            if width == 0 { continue; }
+            if (left..left.saturating_add(width)).contains(&x) { offset = first; }
+            break;
+        }
+        // The lines of one paragraph, with the spaces that stand between runs.
+        let first = (1..=point.run).rev().scan(0, |length, at| {
+            *length += page.runs[at - 1].text.len();
+            (page.runs[at].separator_before != "\n" && *length <= REACH).then_some(at - 1)
+        }).last().unwrap_or(point.run);
+        let (mut text, mut places, mut place) = (Vec::new(), Vec::new(), 0);
+        for (index, run) in page.runs.iter().enumerate().skip(first) {
+            if index > first {
+                if index > point.run && (run.separator_before == "\n" || text.len() - place > REACH) { break; }
+                text.extend(run.separator_before.chars());
+                places.resize(text.len(), None);
+            }
+            if index == point.run { place = text.len() + offset; }
+            text.extend(run.text.chars());
+            places.extend((0..text.len() - places.len()).map(|offset| Some(TextPoint { run: index, offset })));
+        }
+        let range = if clicks == 2 { crate::text_words::around(&text, place) } else { 0..text.len() };
+        let mut own = places.get(range)?.iter().flatten();
+        let start = *own.next()?;
+        let end = own.next_back().copied().unwrap_or(start);
+        Some(crate::app::Selection { start, end: TextPoint { offset: end.offset + 1, ..end } })
+    }
+
+    /// Counts the press in its series and describes it.
+    pub(super) fn press_pointer(&mut self, node: Option<usize>, x: i32, y: i32, shift: bool, button: u8) -> Pointer {
+        let input = self.native_input.press_mouse.take().unwrap_or(AnchorMouseInput {
+            shift, screen_x: f64::from(x), screen_y: f64::from(y), ..Default::default()
+        });
+        let count = self.count_press(x, y, button);
         let input = AnchorMouseInput { button, ..self.page_mouse(input, x, y) };
         Pointer { node, mouse: NativeMouseEvent { input, detail: count }, moved: false }
     }

@@ -49,6 +49,32 @@ fn a_click_finds_the_nearest_whole_character() {
 }
 
 #[test]
+fn the_character_under_a_place_is_found() {
+    let font = font();
+    for (text, rtl) in [("bc d", None), ("בגד", None), ("bc בג d", None), ("bc בג d", Some(true)), ("b\u{1f1e9}\u{1f1ea}c", None)] {
+        let line = font.line(text, rtl);
+        let characters: Vec<char> = text.chars().collect();
+        for x in 0..line.width() {
+            let at = (0..line.len()).find(|&at| line.ranges(at..at + 1).any(|(left, width)| (left..left + width).contains(&x))).unwrap();
+            let same = |place| crate::text_graphemes::floor(&characters, place);
+            assert_eq!(same(line.under(x)), same(at), "{text} {rtl:?} {x}");
+        }
+        assert!(line.under(-5) <= line.len() && line.under(line.width() + 5) <= line.len());
+    }
+}
+
+#[test]
+fn arrows_by_word_follow_the_direction_of_the_paragraph() {
+    let mut editor = Editor::default();
+    editor.chars = "one two\nבג דה".chars().collect();
+    for (from, rtl, key, to) in [(0, Some(false), 0x27, 4), (4, Some(false), 0x25, 0), (0, Some(true), 0x25, 4), (0, None, 0x27, 4), (8, None, 0x25, 11), (11, None, 0x27, 8)] {
+        editor.move_to(from, false);
+        assert!(word_key(&mut editor, rtl, key, false, false));
+        assert_eq!(editor.cursor, to, "{from} {rtl:?} {key:#x}");
+    }
+}
+
+#[test]
 fn a_place_leads_back_to_its_character() {
     let font = font();
     for (text, rtl) in [("bc", None), ("בגד", None), ("bc בג d", None), ("bc בג d", Some(true)), ("ב12", None)] {

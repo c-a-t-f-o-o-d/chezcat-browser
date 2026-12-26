@@ -312,6 +312,12 @@ impl App {
                     self.address.move_to(pos, shift);
                     self.drag = Drag::Field;
                 }
+                self.count_press(x, y, 0);
+                if let Some(clicks) = self.choosing(shift) {
+                    let font = self.ui_font_spec(2);
+                    let place = crate::ui_text::under(&self.address, self.address.offset, x - left - 8, font.as_ref());
+                    self.address.choose(place, clicks, false);
+                }
             }
             self.sync_editors();
             return true;
@@ -327,6 +333,11 @@ impl App {
                 let pos = crate::ui_text::hit(&self.find, self.find.offset, x - 80, font.as_ref());
                 self.find.move_to(pos, shift);
                 self.drag = Drag::Field;
+                self.count_press(x, y, 0);
+                if let Some(clicks) = self.choosing(shift) {
+                    let place = crate::ui_text::under(&self.find, self.find.offset, x - 80, font.as_ref());
+                    self.find.choose(place, clicks, false);
+                }
             }
             self.sync_editors();
             return true;

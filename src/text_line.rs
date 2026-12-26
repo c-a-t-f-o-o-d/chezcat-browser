@@ -107,6 +107,19 @@ impl TextLine {
         piece.first + piece.shape.hit(x.saturating_sub(piece.x))
     }
 
+    /// The character that is drawn at a place, or the nearest one.
+    pub(crate) fn under(&self, x: i32) -> usize {
+        let at = self.hit(x);
+        // The nearest edge can be the one behind the character.
+        let mut first = at;
+        while first > 0 {
+            first -= 1;
+            let Some((left, width)) = self.ranges(first..at).max_by_key(|part| part.1).filter(|part| part.1 > 0) else { continue; };
+            return if (left..left.saturating_add(width)).contains(&x) { first } else { at };
+        }
+        at
+    }
+
     /// The places and widths of characters, one for each part of the line.
     pub(crate) fn ranges(&self, range: Range<usize>) -> impl Iterator<Item = (i32, i32)> + '_ {
         self.pieces.iter().filter_map(move |piece| {
@@ -143,6 +156,18 @@ impl TextLine {
         while offset < self.length && caret - self.along(offset) > room { offset += 1; }
         offset
     }
+}
+
+/// Work on a word with the keys that do so together with Ctrl. The arrows
+/// follow the direction of the paragraph.
+pub(crate) fn word_key(editor: &mut Editor, rtl: Option<bool>, key: u32, extend: bool, hidden: bool) -> bool {
+    let from_right = matches!(key, 0x25 | 0x27) && rtl.unwrap_or_else(|| {
+        let cursor = editor.cursor.min(editor.chars.len());
+        let first = editor.chars[..cursor].iter().rposition(|&character| character == '\n').map_or(0, |at| at + 1);
+        let end = editor.chars[cursor..].iter().position(|&character| character == '\n').map_or(editor.chars.len(), |at| cursor + at);
+        bidi::begins_right_to_left(&editor.chars[first..end])
+    });
+    editor.word_key(match key { 0x25 if from_right => 0x27, 0x27 if from_right => 0x25, key => key }, extend, hidden)
 }
 
 /// Move the caret to the next place on the left or right side. In text of both

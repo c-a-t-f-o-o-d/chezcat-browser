@@ -1229,6 +1229,15 @@ impl App {
                 }
                 0x24 => self.inspector.scroll = 0,
                 0x23 => self.inspector.scroll = self.inspector_max_scroll(false),
+                0x08 | 0x2e | 0x25 | 0x27 => match self.inspector.pane {
+                    Pane::Filter => {
+                        self.inspector.filter.word_key(key, shift, false);
+                        self.inspector.scroll = 0;
+                        self.inspector.invalidate();
+                    }
+                    Pane::Command => { self.inspector.command.word_key(key, shift, false); }
+                    _ => {}
+                },
                 _ => {}
             }
             self.inspector_sync_editor();

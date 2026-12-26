@@ -148,6 +148,22 @@ def grapheme_classes(breaks, derived, emoji):
     return runs
 
 
+WORDS = ('Other CR LF Newline Extend ZWJ Format Regional_Indicator Katakana Hebrew_Letter ALetter Single_Quote Double_Quote '
+         'MidNumLet MidLetter MidNum Numeric ExtendNumLet WSegSpace').split()
+
+
+def break_classes(text, names):
+    """Runs of one class of a file of the text segmentation properties."""
+    runs = []
+    for first, last, value in sorted(points(records(text), 1)):
+        value = names.index(value)
+        if runs and runs[-1][1] + 1 == first and runs[-1][2] == value:
+            runs[-1] = (runs[-1][0], last, value)
+        else:
+            runs.append((first, last, value))
+    return runs
+
+
 def points(lines, field):
     """The first and last point of each line, and one of its fields."""
     for fields in lines:
@@ -215,6 +231,8 @@ def generate(source, manifest):
     lines += rows('GRAPHEME_CLASSES', 'What characters are for the rules of grapheme clusters, as the place in ' + ' '.join(GRAPHEMES) + '.', '(u32, u32, u8)',
                   [f'({first:#x}, {last:#x}, {value})' for first, last, value in
                    grapheme_classes(inputs['GraphemeBreakProperty.txt'], inputs['DerivedCoreProperties.txt'], inputs['emoji-data.txt'])])
+    lines += rows('WORD_CLASSES', 'What characters are for the rules of words, as the place in ' + ' '.join(WORDS) + '.', '(u32, u32, u8)',
+                  [f'({first:#x}, {last:#x}, {value})' for first, last, value in break_classes(inputs['WordBreakProperty.txt'], WORDS)])
     return '\n'.join(lines[:-1]) + '\n'
 
 

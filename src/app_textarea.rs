@@ -140,16 +140,28 @@ pub(super) fn sync(rect: &layout::ControlBox, value: &mut Editor) {
     }
 }
 
+fn row_at(rect: &layout::ControlBox, value: &Editor, document_y: i32) -> Range<usize> {
+    let mut rows = lines(rect, value);
+    let row = (value.offset + ((document_y - rect.y - 4).max(0) / line_height(rect)) as usize)
+        .min(rows.len() - 1);
+    rows.swap_remove(row)
+}
+
 pub(super) fn character_at(
     rect: &layout::ControlBox,
     value: &Editor,
     x: i32,
     document_y: i32,
 ) -> usize {
-    let rows = lines(rect, value);
-    let row = (value.offset + ((document_y - rect.y - 4).max(0) / line_height(rect)) as usize)
-        .min(rows.len() - 1);
-    hit(rect, value, &rows[row], x - rect.x - 6)
+    hit(rect, value, &row_at(rect, value, document_y), x - rect.x - 6)
+}
+
+/// The character that is drawn at a place.
+pub(super) fn character_under(rect: &layout::ControlBox, value: &Editor, x: i32, document_y: i32) -> usize {
+    let row = row_at(rect, value, document_y);
+    let x = x - rect.x - 6;
+    let Some(line) = row_line(rect, value, &row) else { return hit(rect, value, &row, x); };
+    row.start + line.under(x - row_left(rect, &line)).min(row.len())
 }
 
 impl App {
