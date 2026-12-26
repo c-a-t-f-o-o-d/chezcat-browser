@@ -288,6 +288,44 @@ impl Mode {
     }
 }
 
+/// A picture at another size. Each new pixel has its share of all pixels that
+/// it covers, or lies between the two nearest ones. Light is mixed, and edges
+/// stay as they are.
+pub(super) fn resized(pixels: &[u32], [width, height]: [usize; 2], [columns, rows]: [usize; 2]) -> Vec<u32> {
+    if width * height == 0 || columns * rows == 0 { return vec![0; columns * rows]; }
+    // For every new place the first old one and the share of each.
+    let shares = |old: usize, new: usize| -> Vec<(usize, Vec<f32>)> {
+        let step = old as f64 / new as f64;
+        let reach = step.max(1.0);
+        (0..new).map(|at| {
+            let middle = (at as f64 + 0.5) * step - 0.5;
+            let (first, last) = ((middle - reach).ceil().max(0.0) as usize, ((middle + reach).floor() as usize).min(old - 1));
+            let share: Vec<f64> = (first..=last).map(|place| (1.0 - (place as f64 - middle).abs() / reach).max(0.0)).collect();
+            let all: f64 = share.iter().sum();
+            (first, share.into_iter().map(|share| (share / all) as f32).collect())
+        }).collect()
+    };
+    let light: Vec<[f64; 4]> = (0..256u32).map(|value| linear(value << 24 | value)).collect();
+    let mut lines = Vec::with_capacity(columns * height);
+    let across = shares(width, columns);
+    for line in pixels.chunks_exact(width) {
+        let line: Vec<[f32; 4]> = line.iter().map(|pixel| {
+            let channel = |shift: u32| light[(pixel >> shift & 255) as usize];
+            weighted([channel(16)[2], channel(8)[2], channel(0)[2], channel(24)[3]]).map(|channel| channel as f32)
+        }).collect();
+        lines.extend(across.iter().map(|(first, share)| mixture(share, line[*first..].iter())));
+    }
+    let pixels = shares(height, rows).iter().flat_map(|(first, share)| {
+        let lines = &lines[first * columns..];
+        (0..columns).map(move |column| mixture(share, lines[column..].iter().step_by(columns)))
+    }).collect();
+    Surface { window: Window([0; 4]), pixels }.encoded()
+}
+
+fn mixture<'a>(shares: &[f32], colors: impl Iterator<Item = &'a [f32; 4]>) -> [f32; 4] {
+    shares.iter().zip(colors).fold([0.0; 4], |all, (share, color)| std::array::from_fn(|at| all[at] + share * color[at]))
+}
+
 /// A picture in linear light, with the alpha in all channels.
 pub(super) struct Surface {
     pub window: Window,

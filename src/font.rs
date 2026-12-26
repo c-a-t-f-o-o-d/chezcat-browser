@@ -32,6 +32,8 @@ mod fitting;
 mod kern;
 #[path = "font_layout.rs"]
 pub(crate) mod layout;
+#[path = "font_pictures.rs"]
+mod pictures;
 #[path = "font_programs.rs"]
 mod programs;
 #[path = "font_raster.rs"]
@@ -44,6 +46,8 @@ pub(crate) mod vertical;
 mod woff2;
 #[cfg(test)]
 pub(crate) use woff2::tests::fixture_woff2;
+#[cfg(test)]
+pub(crate) use pictures::tests::one_picture;
 
 pub(crate) use color::ColorBitmap;
 
@@ -182,6 +186,7 @@ pub struct Font {
     gasp: Option<Table>,
     programs: Option<Arc<fitting::Programs>>,
     colors: Option<Arc<color::Colors>>,
+    pictures: Option<Arc<pictures::Pictures>>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -491,8 +496,11 @@ impl Font {
         if major(hhea)? != 1 || i16_at(hhea, 32)? != 0 {
             return Err("Invalid TrueType hhea table.".into());
         }
+        let pictures = pictures::Pictures::read(source, &tables);
+        // A font can have pictures only.
+        let bare = version != CFF && pictures.is_some() && !tables.contains_key(b"glyf");
         // The short form of this table has the number of glyphs only.
-        if major(maxp)? > 1 || version != CFF && (major(maxp)? != 1 || maxp.len() < 32) {
+        if major(maxp)? > 1 || version != CFF && !bare && (major(maxp)? != 1 || maxp.len() < 32) {
             return Err("Invalid TrueType maxp table.".into());
         }
         bytes(get(b"name")?, 0, 6)?;
@@ -517,6 +525,8 @@ impl Font {
             let (tag, two) = if tables.contains_key(b"CFF2") { (b"CFF2", true) } else { (b"CFF ", false) };
             let face = cff::Face::parse(get(tag)?, two, glyph_count, units)?;
             Outlines::Cff(tables[tag], face)
+        } else if bare {
+            Outlines::TrueType(Table { start: 0, len: 0 }, vec![0; glyph_count + 1])
         } else {
             let loca = get(b"loca")?;
             let long = i16_at(head, 50)?;
@@ -544,7 +554,7 @@ impl Font {
         if ascent <= 0 || descent > 0 {
             return Err("Unsupported TrueType vertical metrics.".into());
         }
-        let programs = if version == CFF { None } else { fitting::Programs::read(source, &tables, maxp)? };
+        let programs = if version == CFF || bare { None } else { fitting::Programs::read(source, &tables, maxp)? };
         Ok(Self {
             bytes: Arc::from(source),
             outlines: Arc::new(outlines),
@@ -563,6 +573,7 @@ impl Font {
             gasp: tables.get(b"gasp").copied(),
             programs: programs.map(Arc::new),
             colors: color::Colors::read(source, &tables).map(Arc::new),
+            pictures: pictures.map(Arc::new),
         })
     }
 
@@ -794,6 +805,12 @@ impl Font {
         if usize::from(glyph) >= self.advances.len() {
             return Err("Glyph index exceeds the font.".into());
         }
+        if let Some(picture) = [false, true].into_iter().find_map(|scaled| self.shaded_picture(glyph, size, scaled)) { return Ok(picture); }
+        self.drawn(glyph, size)
+    }
+
+    /// The outline of a glyph as pixels.
+    fn drawn(&self, glyph: u16, size: f32) -> Result<GlyphBitmap> {
         let advance = self.advance(glyph, size);
         let wish = self.wish(f64::from(size) / self.units * f64::from(self.file_units));
         let (fitted, dropouts) = if wish.grid || !wish.gray { self.fitted(glyph, size, wish) } else { (None, None) };

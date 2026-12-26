@@ -430,13 +430,18 @@ fn find(records: &[u8], count: usize, glyph: u16) -> Option<&[u8; 6]> {
 }
 
 impl Font {
-    pub(crate) fn has_colors(&self) -> bool { self.colors.is_some() }
+    pub(crate) fn has_colors(&self) -> bool { self.colors.is_some() || self.pictures.as_ref().is_some_and(|pictures| pictures.have_colors()) }
 
     /// The picture of a glyph that the font gives colors, next to text of this
-    /// color. Other glyphs have none, and their outline is what counts.
+    /// color. Other glyphs have none, and their shades or outline count. A size
+    /// that the font has comes first, then others, and then layers of color.
     pub(crate) fn color_glyph(&self, glyph: u16, size: f32, text: u32) -> Option<ColorBitmap> {
-        let colors = self.colors.as_ref()?;
         if !size.is_finite() || !(0.25..=512.0).contains(&size) || usize::from(glyph) >= self.advances.len() { return None; }
+        for scaled in [false, true] {
+            if let Some(picture) = self.colored_picture(glyph, size, text, scaled) { return Some(picture); }
+            if self.shaded_picture(glyph, size, scaled).is_some() { return None; }
+        }
+        let colors = self.colors.as_ref()?;
         let mut painter = Painter::new(self, colors, text);
         let scale = f64::from(size) / self.units;
         let matrix = [scale, 0.0, 0.0, -scale, 0.0, 0.0];

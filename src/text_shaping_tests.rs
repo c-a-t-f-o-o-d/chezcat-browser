@@ -809,3 +809,21 @@ fn glyphs_keep_their_own_colors() {
     let [red, blue] = [0xff0000, 0x0000ff].map(|color| paint(false, "i", color));
     assert!(count(&red, 0xff0000) > 100 && count(&red, 0xff0000) == count(&blue, 0x0000ff));
 }
+
+#[test]
+fn pictures_of_a_font_are_drawn_in_text() {
+    let paint = |red: bool, weight: u16, color: u32| {
+        let mut book = Book::empty();
+        let font = crate::font::Font::parse(&fixture_font_with(&[], crate::font::one_picture(red))).unwrap();
+        book.add("Own".into(), 400, false, Arc::new(font)).unwrap();
+        let shape = FontSpec::new(&book, &["Own".into()], weight, false, 16.0).unwrap().shape("A");
+        let mut canvas = canvas();
+        shape.draw(&mut canvas, 0, 0, color);
+        let marked: Vec<u32> = canvas.pixels.iter().copied().filter(|pixel| *pixel != 0xffffff).collect();
+        marked
+    };
+    // Shades have the color of the text, and its bold form is one pixel wider.
+    assert_eq!((paint(false, 400, 0x0000ff), paint(false, 700, 0x0000ff)), (vec![0x0000ff; 4], vec![0x0000ff; 7]));
+    // Colors stay as they are.
+    assert_eq!((paint(true, 400, 0x0000ff), paint(true, 700, 0x0000ff)), (vec![0xff0000; 6], vec![0xff0000; 6]));
+}
