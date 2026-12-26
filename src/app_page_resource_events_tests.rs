@@ -1,6 +1,8 @@
 use super::*;
 use crate::{csp::PolicySet, image::Bitmap, loader::Script, scripting::Page};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 fn resource_document(markup: &str, source: &str) -> (App, PageDocument) {
     let mut app = App::new();
@@ -120,4 +122,157 @@ fn stylesheet_completion_keeps_current_final_base_and_updates_geometry_before_ha
     assert_eq!(css, text);
     assert_eq!(base, final_base);
     assert_eq!(doc.document.title,"width-73","{}", doc.scripting.as_ref().unwrap().report());
+}
+
+/// A local server that keeps every path beginning with `/held` until its release.
+struct Site {
+    address: std::net::SocketAddr,
+    stopped: Arc<AtomicBool>,
+    requests: Arc<Mutex<Vec<String>>>,
+    gate: Arc<(Mutex<bool>, std::sync::Condvar)>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Site {
+    fn new(files: &[(&'static str, &str)]) -> Self {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let files: Arc<HashMap<String, String>> = Arc::new(files.iter().map(|(path, body)| ((*path).to_owned(), (*body).to_owned())).collect());
+        let (stopped, requests, gate) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(Vec::new())), Arc::new((Mutex::new(false), std::sync::Condvar::new())));
+        let (stop, seen, held) = (stopped.clone(), requests.clone(), gate.clone());
+        let worker = std::thread::spawn(move || {
+            let mut children = Vec::new();
+            for stream in listener.incoming() {
+                if stop.load(Ordering::Relaxed) { break; }
+                let Ok(mut stream) = stream else { break };
+                let (seen, held, files) = (seen.clone(), held.clone(), files.clone());
+                children.push(std::thread::spawn(move || {
+                    stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                    let (mut request, mut byte) = (Vec::new(), [0u8; 1]);
+                    while !request.ends_with(b"\r\n\r\n") {
+                        if stream.read_exact(&mut byte).is_err() { return; }
+                        request.push(byte[0]);
+                    }
+                    let path = String::from_utf8_lossy(&request).split_ascii_whitespace().nth(1).unwrap_or("").to_owned();
+                    seen.lock().unwrap().push(path.clone());
+                    if path.starts_with("/held") {
+                        let _ = held.1.wait_timeout_while(held.0.lock().unwrap(), Duration::from_secs(30), |open| !*open).unwrap();
+                    }
+                    let kind = if path.ends_with(".js") { "javascript" } else { "html" };
+                    let (status, body) = files.get(&path).map_or(("404 Not Found", ""), |body| ("200 OK", body));
+                    let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Type: text/{kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                }));
+            }
+            for child in children { child.join().unwrap(); }
+        });
+        Self { address, stopped, requests, gate, worker: Some(worker) }
+    }
+    fn seen(&self, path: &str) -> bool { self.requests.lock().unwrap().iter().any(|request| request == path) }
+    fn release(&self) {
+        *self.gate.0.lock().unwrap() = true;
+        self.gate.1.notify_all();
+    }
+    fn open(&self, app: &mut App, path: &str) {
+        app.resize(640, 480);
+        app.scripts_enabled = true;
+        app.navigate_location(navigation::address(&format!("http://{}{path}", self.address), &Location::home()).unwrap(), true);
+    }
+}
+
+impl Drop for Site {
+    fn drop(&mut self) {
+        self.release();
+        self.stopped.store(true, Ordering::Relaxed);
+        let _ = std::net::TcpStream::connect_timeout(&self.address, Duration::from_secs(1));
+        self.worker.take().unwrap().join().unwrap();
+    }
+}
+
+fn turn(app: &mut App) {
+    app.poll_load();
+    if app.next_page_timer().is_some_and(|due| due <= Instant::now()) { app.poll_page_timer(); }
+    std::thread::sleep(Duration::from_millis(2));
+}
+
+/// The limit only ends a run that hangs.
+#[track_caller]
+fn wait(app: &mut App, what: &str, condition: impl Fn(&App) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(40);
+    while !condition(app) {
+        assert!(Instant::now() < deadline, "{what}: {} {:?}", app.document.title, app.events.iter().rev().take(12).collect::<Vec<_>>());
+        turn(app);
+    }
+}
+
+/// Once with a page that the App owns, and once with a page that a document
+/// thread owns, as in the browser window.
+fn both(run: impl Fn(&mut App)) {
+    run(&mut App::new());
+    let mut session = crate::app::session::Session::adopt(Box::new(App::new()), crate::app::session::Limits::default())
+        .map_err(|(_, error)| error).unwrap();
+    let window = session.window_ids().next().unwrap();
+    let tab = session.active(window).unwrap().unwrap();
+    session.with_tab(tab, |app| run(app)).unwrap();
+}
+
+/// The title says what has run and which paragraphs exist, as often as a timer runs.
+const WAITING: &str = "<!doctype html><title>Waiting</title><script>var log='';\
+    document.addEventListener('DOMContentLoaded',function(){log+=' content'});onload=function(){log+=' load'};\
+    setInterval(function(){var ids='';document.querySelectorAll('p').forEach(function(p){ids+=p.id});document.title=ids+':'+log;},40);</script>\
+    <p id=a>a</p><script>document.write('<script src=/held.js><\\/script><p id=c>c</p>');log+=' writer'</script><p id=d>d</p><script>log+=' next'</script>";
+
+#[test]
+fn a_page_works_while_its_parser_waits_for_a_written_script() {
+    both(|app| {
+        let site = Site::new(&[("/page", WAITING), ("/held.js", "log+=' file';document.write('<p id=b>b</p>')")]);
+        site.open(app, "/page");
+        wait(app, "the page before the script", |app| app.document.title == "a: writer" && site.seen("/held.js"));
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(150) { turn(app); }
+        assert_eq!(app.document.title, "a: writer");
+        site.release();
+        wait(app, "the rest of the page", |app| app.document.title == "abcd: writer file next content load");
+        wait(app, "the end of loading", |app| !app.is_loading());
+    });
+}
+
+#[test]
+fn a_written_script_that_is_missing_does_not_hold_the_page() {
+    both(|app| {
+        let site = Site::new(&[("/page", WAITING)]);
+        site.release();
+        site.open(app, "/page");
+        wait(app, "the page without the script", |app| app.document.title == "acd: writer next content load");
+    });
+}
+
+#[test]
+fn a_page_whose_parser_waits_can_be_left() {
+    both(|app| {
+        let site = Site::new(&[("/page", WAITING), ("/held.js", "log+=' file'"), ("/other", "<!doctype html><title>Other</title>")]);
+        site.open(app, "/page");
+        wait(app, "the page before the script", |app| app.document.title == "a: writer" && site.seen("/held.js"));
+        site.open(app, "/other");
+        wait(app, "the other page", |app| app.document.title == "Other" && !app.is_loading());
+        site.release();
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(150) { turn(app); }
+        assert_eq!(app.document.title, "Other");
+    });
+}
+
+#[test]
+fn stop_ends_the_parser_that_waits() {
+    both(|app| {
+        let site = Site::new(&[("/page", WAITING), ("/held.js", "log+=' file'")]);
+        site.open(app, "/page");
+        wait(app, "the page before the script", |app| app.document.title == "a: writer" && site.seen("/held.js"));
+        app.stop_loading();
+        wait(app, "the end of loading", |app| !app.is_loading());
+        site.release();
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(300) { turn(app); }
+        assert_eq!(app.document.title, "a: writer");
+    });
 }

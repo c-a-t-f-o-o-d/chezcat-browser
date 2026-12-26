@@ -170,6 +170,7 @@ const MAX_NETWORK_TEXT_BYTES: usize = 2 * 1024 * 1024;
 // Decoded backing and optional reuse metadata each have a byte allowance.
 pub(crate) const MAX_DECODED_IMAGE_BYTES: usize = 64 * 1024 * 1024;
 
+#[derive(Clone)]
 pub struct Script {
     pub node: usize,
     pub source: String,
@@ -178,7 +179,7 @@ pub struct Script {
 
 // Script type and error visibility are captured during preparation. DOM
 // mutations cannot turn a module into a global script or change its authority.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct ScriptLabel {
     text: String,
     error_visibility: crate::javascript::ClassicErrorVisibility,

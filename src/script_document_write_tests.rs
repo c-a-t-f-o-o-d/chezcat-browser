@@ -212,3 +212,158 @@ same(failed,'InvalidStateError 11',name)}});same(log.join(),'write,writeln','con
     assert_eq!(page.start(&mut doc, &mut forms, &sources).errors, 0, "{}", page.report());
     assert_eq!(body(&doc), "<p>a</><p>b</>");
 }
+
+/// A document that has started, with the files that its scripts ask for.
+struct Loading { doc: Document, forms: Forms, page: Page, asked: Vec<script_resources::DynamicScript> }
+
+impl Loading {
+    fn start(markup: &str) -> Self {
+        let (mut doc, mut forms, mut page, sources) = load(&format!("<!doctype html><head>{HELP}{markup}"));
+        page.start_before_load(&mut doc, &mut forms, &sources, &crate::csp::PolicySet::default());
+        let mut loading = Self { doc, forms, page, asked: Vec::new() };
+        loading.collect();
+        loading
+    }
+
+    fn collect(&mut self) {
+        let mut batch = self.page.take_dynamic_scripts();
+        while let Some(request) = batch.pop_front() { self.asked.push(request); }
+    }
+
+    /// The addresses that are asked for and not answered.
+    fn files(&self) -> Vec<String> { self.asked.iter().map(|request| request.target.display().rsplit('/').next().unwrap().to_owned()).collect() }
+
+    fn answer(&mut self, file: &str, source: Result<&str, &str>) {
+        let at = self.files().iter().position(|asked| asked == file).unwrap_or_else(|| panic!("{file} is not asked for: {:?}", self.files()));
+        let request = self.asked.remove(at);
+        let result = source.map(|source| Script { node: request.node, source: source.into(), label: file.to_owned().into() }).map_err(str::to_owned);
+        self.page.complete_dynamic_script(&mut self.doc, &mut self.forms, &request, result);
+        self.collect();
+    }
+
+    /// What the scripts have logged, joined.
+    fn log(&mut self) -> String {
+        let probe = Script { node: 0, source: "document.documentElement.setAttribute('data-log', log.join(' '))".into(), label: "probe".to_owned().into() };
+        self.page.run_script(&mut self.doc, &mut self.forms, &probe, Some(0));
+        let root = (0..self.doc.nodes.len()).find(|&node| tag(&self.doc, node) == "html").unwrap();
+        self.doc.attr(root, "data-log").unwrap_or_default().to_owned()
+    }
+}
+
+const EVENTS: &str = "<script>document.addEventListener('readystatechange',function(){log.push(document.readyState)});document.addEventListener('DOMContentLoaded',function(){log.push('content')});onload=function(){log.push('load')}</script>";
+
+#[test]
+fn the_parser_waits_for_a_written_script_from_a_file() {
+    let mut page = Loading::start(&format!("{EVENTS}<body><p id=a>a</p><script>document.write('<script id=x src=x.js onload=\"log.push(\\'x loaded\\')\"><\\/script><i id=i>i</i><script>log.push(\"inner\")<\\/script>');\
+        same(document.getElementById('i'),null,'text after the written script');log.push('outer');</script><p id=b>b</p><script>log.push('next')</script><p id=c>c</p>"));
+    assert_eq!((page.files(), page.log()), (vec!["x.js".to_owned()], "outer".into()));
+    assert_eq!(body(&page.doc), "<p a>a</>");
+    // The resources of the page can arrive in the meantime.
+    page.page.finish_loading(&mut page.doc, &mut page.forms);
+    page.answer("x.js", Ok("log.push('x');same(document.currentScript.id,'x','current');same(document.body.lastChild.id,'x','end of the document');same(document.readyState,'loading','state');\
+        document.write('<u>u</u>');same(document.body.lastChild.localName,'u','written');"));
+    assert_eq!(page.log(), "outer x x loaded inner next interactive content complete load", "{}", page.page.report());
+    assert_eq!(body(&page.doc), "<p a>a</><u>u</><i i>i</><p b>b</><p c>c</>");
+}
+
+#[test]
+fn what_scripts_write_while_the_parser_waits_keeps_its_order() {
+    // The inner script writes behind its own text, the outer one behind all
+    // of its own.
+    let mut page = Loading::start("<body><script>document.write('<script>document.write(\"<script src=x.js><\\\\/script>1\");document.write(\"2\");log.push(\"inner\")<\\/script>3');\
+        document.write('4');document.write('<b>5</b>');log.push('outer');</script>6<script>log.push(document.body.textContent.replace(/[^0-9]/g,'').slice(-6))</script>");
+    assert_eq!((page.log().as_str(), body(&page.doc).as_str()), ("inner outer", ""));
+    page.answer("x.js", Ok("document.write('0');document.write('<script src=y.js><\\/script>');document.write('.')"));
+    assert_eq!(body(&page.doc), "0");
+    page.answer("y.js", Ok("log.push('y')"));
+    assert_eq!(body(&page.doc), "0.1234<b>5</>6", "{}", page.page.report());
+    assert!(page.log().starts_with("inner outer y"), "{}", page.log());
+}
+
+#[test]
+fn a_written_script_that_fails_lets_the_parser_go_on() {
+    let mut page = Loading::start("<body><script>document.write('<script src=x.js onerror=\"log.push(\\'failed\\')\"><\\/script><i>i</i>')</script><b>b</b><script>log.push('next')</script>");
+    page.answer("x.js", Err("not found"));
+    assert_eq!((page.log().as_str(), body(&page.doc).as_str()), ("failed next", "<i>i</><b>b</>"));
+    // A script that throws has loaded.
+    let mut page = Loading::start("<body><script>document.write('<script src=x.js onload=\"log.push(\\'loaded\\')\"><\\/script>')</script><b>b</b>");
+    page.answer("x.js", Ok("throw 1"));
+    assert_eq!((page.log().as_str(), body(&page.doc).as_str()), ("loaded", "<b>b</>"));
+}
+
+#[test]
+fn only_a_script_that_blocks_holds_the_parser() {
+    let mut page = Loading::start(&format!("{EVENTS}<body><script>document.write('<script async src=a.js><\\/script><script defer src=d.js><\\/script><script defer src=e.js><\\/script><i>i</i>');log.push('writer')</script><b>b</b><script>log.push('next')</script>"));
+    assert_eq!((page.files(), page.log()), (vec!["a.js".into(), "d.js".into(), "e.js".into()], "writer next interactive".into()));
+    assert_eq!(body(&page.doc), "<i>i</><b>b</>");
+    page.answer("e.js", Ok("log.push('e')"));
+    page.answer("a.js", Ok("log.push('a')"));
+    assert_eq!(page.log(), "writer next interactive a");
+    page.page.finish_loading(&mut page.doc, &mut page.forms);
+    page.answer("d.js", Ok("log.push('d');document.write('ignored')"));
+    assert_eq!(page.log(), "writer next interactive a d e content complete load", "{}", page.page.report());
+    assert_eq!(body(&page.doc), "<i>i</><b>b</>");
+}
+
+#[test]
+fn the_page_goes_on_with_its_tasks_while_the_parser_waits() {
+    let mut page = Loading::start("<body><script>setTimeout(function(){log.push('timer '+document.readyState);var e=document.createElement('u');document.body.appendChild(e);try{document.write('no')}catch(error){log.push(error.name)}},0);\
+        document.write('<script src=x.js><\\/script>');</script><b>b</b>");
+    let due = page.page.next_timer_deadline().unwrap();
+    std::thread::sleep(due.saturating_duration_since(Instant::now()));
+    page.page.poll_timer(&mut page.doc, &mut page.forms).unwrap();
+    assert_eq!(page.log(), "timer loading NotSupportedError");
+    page.answer("x.js", Ok("log.push('x')"));
+    assert_eq!((page.log().as_str(), body(&page.doc).as_str()), ("timer loading NotSupportedError x", "<u></><b>b</>"));
+}
+
+#[test]
+fn a_stopped_document_does_not_go_on_when_its_script_arrives() {
+    let mut page = Loading::start("<body><script>document.write('<script src=x.js><\\/script>')</script><b>b</b><script>log.push('next')</script>");
+    page.page.clear_host_requests();
+    page.answer("x.js", Ok("log.push('x')"));
+    assert_eq!((page.log().as_str(), body(&page.doc).as_str()), ("", ""));
+}
+
+#[test]
+fn an_interrupted_turn_keeps_the_script_that_arrived() {
+    let mut page = Loading::start("<body><script>document.write('<script src=x.js><\\/script>')</script><b>b</b><script>log.push('next')</script>");
+    let signal = crate::javascript::ExecutionInterrupt::new();
+    signal.cancel();
+    page.page.set_execution_interrupt(signal);
+    page.answer("x.js", Ok("log.push('x')"));
+    assert_eq!(body(&page.doc), "");
+    page.page.set_execution_interrupt(crate::javascript::ExecutionInterrupt::new());
+    assert!(page.page.next_timer_deadline().is_some_and(|due| due <= Instant::now()));
+    page.page.poll_timer(&mut page.doc, &mut page.forms).unwrap();
+    assert_eq!((page.log().as_str(), body(&page.doc).as_str()), ("x next", "<b>b</>"));
+}
+
+#[test]
+fn a_written_script_without_a_turn_does_not_hold_the_load_event() {
+    // The startup allowance ends before the deferred script has its turn.
+    let mut page = Loading::start(&format!("{EVENTS}<body><script>document.write('<script defer src=d.js><\\/script><script src=x.js><\\/script>')</script><b>b</b>"));
+    page.page.finish_loading(&mut page.doc, &mut page.forms);
+    page.page.state.startup.as_mut().unwrap().left = Duration::ZERO;
+    page.answer("x.js", Ok("log.push('x')"));
+    assert_eq!((page.log().as_str(), body(&page.doc).as_str()), ("content", "<b>b</>"));
+    page.answer("d.js", Ok("log.push('d')"));
+    assert_eq!(page.log(), "content complete load", "{}", page.page.report());
+}
+
+#[test]
+fn a_script_that_gets_an_address_after_parsing_does_not_stop_the_page() {
+    let mut page = Loading::start(&format!("{EVENTS}<body><script>document.write('<script id=s><\\/script>');document.getElementById('s').src='s.js';</script><b>b</b><script>log.push('next')</script>"));
+    assert_eq!((page.files(), page.log()), (vec!["s.js".into()], "next interactive content".into()));
+    page.page.finish_loading(&mut page.doc, &mut page.forms);
+    page.answer("s.js", Ok("log.push('s')"));
+    assert_eq!(page.log(), "next interactive content s complete load");
+}
+
+#[test]
+fn written_scripts_with_defer_run_between_those_of_the_source() {
+    let mut page = Loading::start("<body><script defer src=p.js>log.push('p')</script><script>document.write('<script defer src=d.js><\\/script>')</script><script defer src=q.js>log.push('q')</script><script>log.push('inline')</script>");
+    assert_eq!(page.log(), "inline p");
+    page.answer("d.js", Ok("log.push('d')"));
+    assert_eq!(page.log(), "inline p d q", "{}", page.page.report());
+}
