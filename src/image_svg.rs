@@ -50,6 +50,8 @@ pub(crate) use document::content;
 mod pattern;
 #[path="image_svg_marker.rs"]
 mod marker;
+#[path = "image_svg_text_color.rs"]
+mod text_color;
 #[path="image_svg_text.rs"]
 mod text;
 #[path = "image_svg_text_flow.rs"]
@@ -2153,7 +2155,7 @@ impl Renderer<'_> {
                 Ok(bounds(&path))
             }
             "text" => {
-                let mut cells = self.text(index, style, device.multiply(matrix)?)?.cells;
+                let mut cells = self.text(index, style, device.multiply(matrix)?, false)?.cells;
                 for contour in &mut cells {
                     self.work.tick(contour.points.len())?;
                     for point in &mut contour.points {
@@ -2271,8 +2273,12 @@ impl Renderer<'_> {
                 } else { Clip::Empty }
             }
             "text" => {
-                let pieces = self.text(index, &style, matrix)?.pieces;
-                Clip::Union(pieces.iter().map(|(_, path)| Clip::geometry(path, matrix, false, &mut self.work)).collect::<ImageResult<_>>()?)
+                // Pictures of letters have no silhouette. Their outlines do.
+                let pieces = self.text(index, &style, matrix, false)?.pieces;
+                Clip::Union(pieces.iter().filter_map(|(_, piece)| match piece {
+                    text::Piece::Path(path) => Some(Clip::geometry(path, matrix, false, &mut self.work)),
+                    text::Piece::Letters(_) => None,
+                }).collect::<ImageResult<_>>()?)
             }
             // Groups and other content are not allowed here and add nothing.
             _ => Clip::Empty,
@@ -2749,11 +2755,14 @@ impl Renderer<'_> {
             }
             "foreignObject" => self.foreign(index, style, matrix, pixels)?,
             "text" => {
-                let layout = self.text(index, style, matrix)?;
+                let layout = self.text(index, style, matrix, true)?;
                 // Paint servers use the box of the complete text element.
                 if let Some(bounds) = bounds(&layout.cells) {
-                    for (style, path) in &layout.pieces {
-                        self.paint(index, path, style, matrix, bounds, false, pixels)?;
+                    for (style, piece) in &layout.pieces {
+                        match piece {
+                            text::Piece::Path(path) => self.paint(index, path, style, matrix, bounds, false, pixels)?,
+                            text::Piece::Letters(letters) => for letter in letters { self.letter(letter, style, matrix, pixels)?; },
+                        }
                     }
                 }
             }

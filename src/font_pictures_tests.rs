@@ -69,6 +69,14 @@ pub(crate) fn one_picture(red: bool) -> Vec<([u8; 4], Vec<u8>)> {
     if red { vec![(*b"CBLC", places), (*b"CBDT", data)] } else { vec![(*b"EBLC", places), (*b"EBDT", data)] }
 }
 
+/// The same tables in a font that has no outlines at all.
+pub(crate) fn pictures_only(red: bool) -> Vec<u8> {
+    let mut all = tables();
+    for name in [b"glyf", b"loca"] { all.remove(name); }
+    all.extend(one_picture(red));
+    sfnt(all)
+}
+
 fn colored(sizes: &[Size], data: Vec<u8>) -> Font { font_of(&[(b"CBLC", locator(3, sizes)), (b"CBDT", data)]) }
 
 /// Left, top, width and the shades of a glyph.
@@ -377,6 +385,23 @@ fn a_font_can_have_pictures_only() {
     let other = font.glyph_index('V');
     assert!(color(&font, other, 16.0).is_none() && shades(&font, other, 16.0).3.is_empty() && font.bounds(other).is_none());
     assert_eq!(font.advance(other, 16.0), Font::parse(&sfnt(tables())).unwrap().advance(other, 16.0));
+}
+
+#[test]
+fn pictures_have_edges_where_no_outline_is() {
+    let [red, gray] = [true, false].map(|red| Font::parse(&pictures_only(red)).unwrap());
+    let glyph = red.glyph_index('A');
+    // Three by two pixels at size 16, one to the right and three up.
+    for _ in 0..2 { assert_eq!(red.bounds(glyph), Some([1.0 / 16.0, 3.0 / 16.0, 4.0 / 16.0, 5.0 / 16.0])); }
+    assert_eq!((red.bounds(red.glyph_index('V')), red.bounds(999)), (None, None));
+    // Measures of the page count for them too.
+    let half = Arc::new(red.clone()).measured(0.5, [None; 3]);
+    assert_eq!(half.bounds(glyph), Some([1.0 / 32.0, 3.0 / 32.0, 4.0 / 32.0, 5.0 / 32.0]));
+    // Shades take the color of the text. An outline comes before them here.
+    let shown = gray.picture(glyph, 16.0, TEXT).unwrap();
+    assert_eq!((shown.left, shown.top, shown.foreground, shown.pixels), (1, -5, true, [INK, 0, INK, 0, INK, INK].map(|pixel| if pixel == 0 { TEXT } else { pixel }).to_vec()));
+    let both = Font::parse(&crate::font::tests::fixture_font_with(&[], one_picture(false))).unwrap();
+    assert!(both.has_pictures() && !both.has_colors() && both.picture(glyph, 16.0, TEXT).is_none());
 }
 
 #[test]

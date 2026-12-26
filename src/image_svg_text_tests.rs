@@ -18,7 +18,7 @@ pub(crate) fn with_font<T>(more: &[(u32, u32)], run: impl FnOnce() -> T) -> T {
     with_font_file(&crate::font::tests::fixture_font_mapping(more), run)
 }
 
-fn with_font_file<T>(file: &[u8], run: impl FnOnce() -> T) -> T {
+pub(super) fn with_font_file<T>(file: &[u8], run: impl FnOnce() -> T) -> T {
     let font = Arc::new(crate::font::Font::parse(file).unwrap());
     let mut book = crate::fonts::Book::empty();
     book.add("Fixture".into(), 400, false, font.clone()).unwrap();

@@ -602,3 +602,45 @@ fn an_assembly_without_repeated_parts_keeps_the_others() {
     // Without ends that join there is no assembly, but the largest form.
     assert_eq!(shape(&of(parts(49)), 1.4).parts, [(2, 0.0)]);
 }
+
+/// A formula with this font, 100 pixels large.
+fn painted(font: Vec<u8>, content: &str) -> (Picture, Bitmap) {
+    let mut book = Book::empty();
+    book.add("Test".into(), 400, false, Arc::new(Font::parse(&font).unwrap())).unwrap();
+    let doc = crate::html::parse(&format!("<!doctype html><style>math{{font:100px Test;color:blue}}</style><math>{content}</math>"));
+    let styles: Vec<_> = crate::css::compute(&doc, &HashMap::new()).into_iter().map(std::sync::Arc::new).collect();
+    let root = (0..doc.nodes.len()).find(|&node| is_root(&doc, node)).unwrap();
+    let picture = layout(&doc, &styles, &book, 1.0, root, &HashMap::new());
+    let image = picture.paint(&|| true).unwrap();
+    (picture, image)
+}
+
+#[test]
+fn mathml_draws_glyphs_in_their_own_colors() {
+    let color = |image: &Bitmap, x: i32, y: i32| image.pixels[y as usize * image.width + x as usize];
+    // The letter A is a square in the color of the text beside a red one. Each
+    // has a quarter of the font size and stands on the baseline.
+    let font = || crate::font::tests::fixture_font_with(&[], crate::font::one_document());
+    let (picture, image) = painted(font(), "<mtext>AA</mtext>");
+    let line = picture.over[0] + picture.ascent;
+    let row: Vec<u32> = [2, 24, 26, 49, 51, 70, 94].map(|x| color(&image, picture.over[3] + x, line - 5)).to_vec();
+    assert_eq!(row, [0xff0000ff, 0xff0000ff, 0xffff0000, 0xffff0000, 0, 0xff0000ff, 0xffff0000]);
+    assert_eq!([line - 26, line].map(|y| if y < image.height as i32 { color(&image, picture.over[3] + 5, y) } else { 0 }), [0, 0]);
+    // The same picture of the font, larger, stretched and mirrored.
+    let font = Font::parse(&font()).unwrap();
+    let place = |size: [f64; 2]| { let image = colored(&font, 2, size, 0x0000ff).unwrap(); (image.left, image.top, image.width, image.height, image.pixels[0], image.pixels[image.width - 1]) };
+    let (blue, red) = (0xff0000ff, 0xffff0000);
+    assert_eq!(place([100.0; 2]), (0, -25, 50, 25, blue, red));
+    assert_eq!(place([1024.0; 2]), (0, -256, 512, 256, blue, red));
+    assert_eq!([place([100.0, 300.0]), place([200.0, 100.0])], [(0, -75, 50, 75, blue, red), (0, -25, 100, 25, blue, red)]);
+    assert_eq!(place([-100.0, 100.0]), (-50, -25, 50, 25, red, blue));
+    assert!(colored(&font, 3, [100.0; 2], 0).is_none() && colored(&font, 2, [1e9; 2], 0).is_none());
+}
+
+#[test]
+fn mathml_gives_pictures_without_outlines_a_height() {
+    // Three by two pixels at size 16, one to the right and three up.
+    let (picture, image) = painted(crate::font::pictures_only(true), "<mi>A</mi>");
+    assert_eq!((picture.ascent, image.pixels.iter().filter(|pixel| **pixel != 0).count()), (32, 19 * 13));
+    assert!(image.pixels.iter().all(|pixel| [0, 0xffff0000].contains(pixel)));
+}

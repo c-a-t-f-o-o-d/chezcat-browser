@@ -377,7 +377,7 @@ impl Collector<'_, '_> {
 
     /// Text is hit in its character cells, not only on the glyphs.
     fn text(&mut self, index: usize, style: &Style, matrix: Matrix, context: Context) -> ImageResult<()> {
-        let layout = self.renderer.text(index, style, matrix)?;
+        let layout = self.renderer.text(index, style, matrix, false)?;
         let events: Vec<PointerEvents> = layout.spans.iter().map(|(element, _)| {
             // The nearest value of its own, up to the text element.
             let mut at = *element;

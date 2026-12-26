@@ -185,7 +185,7 @@ fn color([r, g, b, alpha]: [f64; 4]) -> u32 {
 }
 
 /// Shrink a picture by averaging the area that each sample covers.
-fn shrink(bitmap: &Bitmap, columns: usize, rows: usize, work: &mut Work<'_>) -> ImageResult<Bitmap> {
+pub(super) fn shrink(bitmap: &Bitmap, columns: usize, rows: usize, work: &mut Work<'_>) -> ImageResult<Bitmap> {
     let spans = |from: usize, to: usize| -> Vec<Vec<(usize, f64)>> {
         let step = from as f64 / to as f64;
         (0..to)

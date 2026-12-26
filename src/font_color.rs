@@ -34,6 +34,14 @@ pub struct ColorBitmap {
     pub foreground: bool,
 }
 
+impl ColorBitmap {
+    /// The same picture with other sides, at the same corner.
+    pub(crate) fn resized(&self, columns: usize, rows: usize) -> Self {
+        let pixels = super::color_paint::resized(&self.pixels, [self.width, self.height], [columns, rows]);
+        Self { left: self.left, top: self.top, width: columns, height: rows, pixels, foreground: self.foreground }
+    }
+}
+
 /// The color tables of a font, as far as their heads are in order.
 #[derive(Debug)]
 pub(super) struct Colors {
@@ -439,8 +447,42 @@ fn find(records: &[u8], count: usize, glyph: u16) -> Option<&[u8; 6]> {
     Some(&records[index])
 }
 
+/// The edges of glyphs by glyph and units.
+pub(super) type Edges = Arc<std::sync::Mutex<HashMap<(u16, u64), Option<[f64; 4]>>>>;
+
 impl Font {
     pub(crate) fn has_colors(&self) -> bool { self.colors.is_some() || self.pictures.as_ref().is_some_and(|pictures| pictures.have_colors()) || self.documents.is_some() }
+
+    /// Whether glyphs can be anything else than outlines.
+    pub(crate) fn has_pictures(&self) -> bool { self.has_colors() || self.pictures.is_some() }
+
+    /// The shades of a glyph in the color of the text.
+    pub(crate) fn shades(&self, glyph: u16, size: f32, text: u32) -> Option<ColorBitmap> {
+        let image = [false, true].into_iter().find_map(|scaled| self.shaded_picture(glyph, size, scaled))?;
+        let pixels = image.coverage.iter().map(|cover| u32::from(*cover) << 24 | text & 0xff_ffff).collect();
+        Some(ColorBitmap { left: image.left, top: image.top, width: image.width, height: image.height, pixels, foreground: true })
+    }
+
+    /// What stands for a glyph in place of its outline.
+    pub(crate) fn picture(&self, glyph: u16, size: f32, text: u32) -> Option<ColorBitmap> {
+        self.color_glyph(glyph, size, text).or_else(|| if self.outline_bounds(glyph).is_none() { self.shades(glyph, size, text) } else { None })
+    }
+
+    /// Left, bottom, right and top edge of a glyph without an outline, for a
+    /// font size of one.
+    pub(super) fn picture_bounds(&self, glyph: u16) -> Option<[f64; 4]> {
+        const SIZE: f32 = 64.0;
+        if !self.has_pictures() { return None; }
+        let key = (glyph, self.units.to_bits());
+        if let Some(edges) = self.edges.lock().ok()?.get(&key) { return *edges; }
+        let image = self.color_glyph(glyph, SIZE, 0).or_else(|| self.shades(glyph, SIZE, 0)).filter(|image| image.width * image.height > 0);
+        let edges = image.map(|image| {
+            let (left, top) = (f64::from(image.left), f64::from(-image.top));
+            [left, top - image.height as f64, left + image.width as f64, top].map(|side| side / f64::from(SIZE))
+        });
+        self.edges.lock().ok()?.insert(key, edges);
+        edges
+    }
 
     /// The picture of a glyph that the font gives colors, next to text of this
     /// color. Other glyphs have none, and their shades or outline count. A size

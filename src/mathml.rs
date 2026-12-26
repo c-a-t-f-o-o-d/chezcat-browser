@@ -15,7 +15,7 @@ mod table;
 mod text;
 
 use crate::css::{Display, Length, Position, Style};
-use crate::font::Font;
+use crate::font::{ColorBitmap, Font};
 use crate::fonts::{Book, Face, Wait};
 use crate::html::{Document, Namespace, NodeKind};
 use crate::image::Bitmap;
@@ -282,6 +282,14 @@ impl Picture {
                 Ink::Glyph { wait: Some(wait), .. } if wait.hides() => {}
                 Ink::Glyph { font, glyph, size, tie, .. } => {
                     let y = y + tie.map_or(0.0, |tie| (y + tie).round() - (y + tie));
+                    if let Some(picture) = colored(font, *glyph, *size, mark.color) {
+                        let (left, top) = (x.round() as i64 + i64::from(picture.left), y.round() as i64 + i64::from(picture.top));
+                        for (index, &pixel) in picture.pixels.iter().enumerate().filter(|(_, pixel)| **pixel >> 24 != 0) {
+                            blend(&mut bitmap, left + (index % picture.width) as i64, top + (index / picture.width) as i64,
+                                pixel, f64::from(pixel >> 24) / 255.0);
+                        }
+                        continue;
+                    }
                     // A damaged or oversized outline leaves out one glyph only.
                     let Ok(image) = font.coverage(*glyph, *size, [x.fract(), y.fract()]) else { continue };
                     let (left, top) = (x.trunc() as i64 + i64::from(image.left), y.trunc() as i64 + i64::from(image.top));
@@ -294,6 +302,29 @@ impl Picture {
         }
         Ok(bitmap)
     }
+}
+
+/// A glyph with colors, or one that is a picture only. Stretched signs take a
+/// scaled picture, and mirrored ones have a negative width.
+fn colored(font: &Font, glyph: u16, [width, height]: [f64; 2], color: u32) -> Option<ColorBitmap> {
+    if !font.has_pictures() { return None; }
+    let size = width.abs().max(height.abs()).clamp(0.25, 512.0);
+    let picture = font.picture(glyph, size as f32, color)?;
+    if width == size && height == size { return Some(picture); }
+    let [across, down] = [width.abs() / size, height.abs() / size];
+    let place = |from: i32, count: usize, scale: f64| {
+        let count = (count as f64 * scale).round().max(f64::from(u8::from(count > 0)));
+        ((f64::from(from) * scale).round() as i32, count as usize)
+    };
+    let ((left, columns), (top, rows)) = (place(picture.left, picture.width, across), place(picture.top, picture.height, down));
+    if columns.checked_mul(rows).is_none_or(|count| count > MAX_PIXELS) { return None; }
+    let mut out = picture.resized(columns, rows);
+    (out.left, out.top) = (left, top);
+    if width < 0.0 {
+        out.left = -(left + columns as i32);
+        out.pixels.chunks_exact_mut(columns.max(1)).for_each(<[u32]>::reverse);
+    }
+    Some(out)
 }
 
 fn blend(bitmap: &mut Bitmap, x: i64, y: i64, color: u32, cover: f64) {
