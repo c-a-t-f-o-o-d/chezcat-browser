@@ -112,6 +112,7 @@ mod url;
 #[cfg(test)]
 mod wire;
 mod x509;
+mod zstandard;
 
 use std::io::Write;
 use std::path::PathBuf;
