@@ -1,6 +1,9 @@
 //! Fresh operating-system entropy. No clock/PID/hash fallback is permitted.
 //! The OS supplies random bytes; our code implements the TLS cryptography.
 
+#[path = "crypto_sha1.rs"]
+pub mod sha1;
+
 #[cfg(target_os = "windows")]
 pub fn fill(bytes: &mut [u8]) -> Result<(), String> {
     use std::ffi::c_void;
