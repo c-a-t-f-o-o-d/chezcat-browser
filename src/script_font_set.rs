@@ -98,6 +98,7 @@ impl Page {
     /// that the page has now, and scripts measure text with it.
     pub(crate) fn update_fonts(&mut self, fonts: &Book) -> Book {
         let mut book = fonts.clone();
+        book.page_fonts.link(&self.state.page_fonts);
         book.adopt(&self.state.page_fonts);
         self.state.page_fonts = book.page_fonts.clone();
         if let Some(geometry) = &mut self.state.geometry { geometry.set_fonts(&book); }
@@ -122,9 +123,6 @@ impl Page {
         match base { Some(base) => self.state.fonts.bases.insert(node, base.clone()), None => self.state.fonts.bases.remove(&node) };
         self.state.fonts.read = None;
     }
-
-    /// Requests for fonts have ended.
-    pub(crate) fn fonts_answered(&mut self) { self.schedule_fonts(); }
 
     /// The document is as the loader read it, which has made the plan of faces.
     pub(super) fn begin_fonts(&mut self, doc: &Document) { self.state.fonts.read = Some(self.state.font_sources(doc)); }

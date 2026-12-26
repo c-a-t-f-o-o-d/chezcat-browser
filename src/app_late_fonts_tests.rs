@@ -569,6 +569,36 @@ fn faces_of_scripts_keep_to_policy_origin_and_media_type() {
     });
 }
 
+/// No font that arrives later brings the news along.
+#[test]
+fn scripts_hear_of_a_font_that_fails_alone() {
+    let source = page("", "").replace("setInterval(show, 10);", "
+        onload = function() { setTimeout(function() {
+            var f = new FontFace('None', 'url(/missing.ttf)'); f.load().catch(function(e) { document.title = e.name + ' ' + f.status; });
+        }, 60); };");
+    both(|app| {
+        let site = Site::new(&[("/page", "", &source)]);
+        site.open(app, "/page");
+        wait(app, "the answer", |app| app.document.title == "NetworkError error");
+        assert_eq!(site.count("/missing.ttf"), 1);
+    });
+}
+
+#[test]
+fn scripts_hear_when_the_window_gives_up_a_font() {
+    let source = page("", "").replace("setInterval(show, 10);", "
+        onload = function() { setTimeout(function() {
+            var f = new FontFace('Late', 'url(/held.ttf)'); f.load().catch(function(e) { document.title = e.name + ' ' + f.status; });
+        }, 60); };");
+    both(|app| {
+        let site = Site::new(&[("/page", "", &source)]);
+        site.open(app, "/page");
+        wait(app, "the request", |_| site.count("/held.ttf") == 1);
+        app.cancel_background_requests();
+        wait(app, "the answer", |app| app.document.title == "NetworkError error");
+    });
+}
+
 #[test]
 fn stop_and_the_next_page_end_the_faces_of_scripts() {
     let source = page("", "").replace("setInterval(show, 10);", "

@@ -76,7 +76,6 @@ impl ResourceCommand {
             Self::Fonts(fonts) => {
                 let Some(page) = page else { return ResourceResult::Retired };
                 page.update_fonts(&fonts);
-                page.fonts_answered();
                 ResourceResult::Fonts
             }
             Self::Image(request, response, mut budget) => {
@@ -216,7 +215,7 @@ impl App {
                 let result = result.map(|()| sizes.remove(&request.node).expect("the picture was measured"));
                 ResourceCommand::Image(request, result, budget)
             }
-            Delivery::Fonts => ResourceCommand::Fonts(self.fonts.clone()),
+            Delivery::Fonts => ResourceCommand::Fonts(self.fonts.apart()),
             Delivery::Initial(mut update) => {
                 pictures.assets = update.images.into_iter().map(|(node, bitmap)|
                     (node, DecodedImage { bitmap, animation: update.animations.remove(&node), notice: None })).collect();

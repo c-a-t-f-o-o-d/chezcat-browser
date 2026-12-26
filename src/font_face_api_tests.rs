@@ -69,7 +69,6 @@ impl Site {
             }
         }
         self.page.update_fonts(&self.book);
-        self.page.fonts_answered();
         self.turn();
     }
 

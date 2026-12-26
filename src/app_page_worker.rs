@@ -683,7 +683,7 @@ impl PageWorkers {
                         }
                     }
                 } else if preflight || skipped_paint || matches!(&completion, Completion::Resource(
-                    ResourceResult::Stylesheet { .. } | ResourceResult::Images { .. }
+                    ResourceResult::Stylesheet { .. } | ResourceResult::Images { .. } | ResourceResult::Fonts
                 )) {
                     // Handlers may schedule or cancel callbacks. A deferred
                     // projection must not lose a timer on the retained page.

@@ -305,8 +305,9 @@ impl Wait {
 }
 
 /// The document's bounded @font-face plan, including unused and failed faces.
-/// No font bytes, source URLs or system font list are exposed to script. All
-/// copies share what happens to the faces.
+/// No font bytes, source URLs or system font list are exposed to script. The
+/// copies of a page share what happens to the faces, and so do those of its
+/// window. What crosses between them is set apart, and linked when it arrives.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct PageFonts(Arc<Plan>);
 
@@ -467,6 +468,39 @@ impl PageFonts {
         let Some(face) = self.0.faces.get(index) else { return };
         face.progress.store(progress as u8, Ordering::Relaxed);
         if let Some(family) = self.family(&face.face.family) { self.0.measure(family); }
+    }
+
+    /// A copy for the other side. It says what has happened until now.
+    pub(crate) fn apart(&self) -> Self {
+        let mut plan = (*self.0).clone();
+        for face in &mut plan.faces {
+            face.progress = Arc::new(AtomicU8::new(face.progress() as u8));
+            face.since = Arc::new((*face.since).clone());
+            face.asked = Arc::new(AtomicBool::new(face.asked.load(Ordering::Relaxed)));
+            face.held = Default::default();
+        }
+        for family in &mut plan.families { family.lowest = Arc::new(AtomicU32::new(family.lowest.load(Ordering::Relaxed))); }
+        plan.unseen = Default::default();
+        Self(Arc::new(plan))
+    }
+
+    /// Tell this side what a copy from the other side knows, and let the copy
+    /// share the faces of this side. A face only goes forward, so an older
+    /// message changes nothing.
+    pub(crate) fn link(&mut self, here: &Self) {
+        let known: HashMap<u64, usize> = here.0.faces.iter().enumerate().map(|(index, face)| (face.id, index)).collect();
+        let foreign = |face: &PageFace| known.get(&face.id).copied().filter(|&index| !Arc::ptr_eq(&face.progress, &here.0.faces[index].progress));
+        if !self.0.faces.iter().any(|face| foreign(face).is_some()) { return; }
+        let plan = Arc::make_mut(&mut self.0);
+        for face in &mut plan.faces {
+            let Some(index) = foreign(face) else { continue };
+            let mine = &here.0.faces[index];
+            if let Some(since) = face.since.get() { mine.since.get_or_init(|| *since); }
+            if face.asked.load(Ordering::Relaxed) { mine.asked.store(true, Ordering::Relaxed); }
+            if mine.open() && face.progress() as u8 > mine.progress() as u8 { here.set(index, face.progress()); }
+            (face.progress, face.since, face.asked, face.held) = (mine.progress.clone(), mine.since.clone(), mine.asked.clone(), mine.held.clone());
+        }
+        for family in &plan.families { plan.measure(family); }
     }
 
     fn replace(&mut self, faces: Vec<PageFace>) { *self = Self(Arc::new(Plan::new(faces, &self.0))); }
@@ -667,6 +701,9 @@ impl Book {
         static SYSTEM: OnceLock<Book> = OnceLock::new();
         SYSTEM.get_or_init(load_system).clone()
     }
+
+    /// A copy for the other side of the page.
+    pub(crate) fn apart(&self) -> Self { Self { page_fonts: self.page_fonts.apart(), ..self.clone() } }
 
     pub fn extend(&mut self, other: &Book) {
         let remaining = 96usize.saturating_sub(self.faces.len());
@@ -980,6 +1017,46 @@ fn load_system() -> Book {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    /// Page and window each keep their own records of the faces.
+    #[test]
+    fn page_fonts_cross_as_facts_and_an_older_message_changes_nothing() {
+        let faces = crate::css::font_faces("@font-face{font-family:A;src:url(/a)}@font-face{font-family:B;src:url(/b)}");
+        let rules = faces.into_iter().map(|face| FaceRule { owner: 1, inline: true, face: Arc::new(face), base: None }).collect();
+        let mut page = Book::empty();
+        page.replan(rules);
+        let window = page.apart();
+        let ids: Vec<u64> = page.page_fonts.states().map(|state| state.id).collect();
+        let progress = |book: &Book| book.page_fonts.states().map(|state| state.progress).collect::<Vec<_>>();
+        let tell = |message: &Book, side: &Book| message.page_fonts.clone().link(&side.page_fonts);
+
+        // Text of the page needs a face, and a script asks for it.
+        let waits = page.want(&["A".into()], &Wanted::new(400, false), "x");
+        page.page_fonts.ask(ids[0]);
+        let wait = &waits[&'x'];
+        assert!(wait.hides());
+        assert_eq!(progress(&page), [Progress::Wanted, Progress::Unused]);
+        assert_eq!(progress(&window), [Progress::Unused, Progress::Unused]);
+        let request = page.apart();
+        tell(&request, &window);
+        assert!(window.page_fonts.asked(ids[0]) && !window.page_fonts.asked(ids[1]));
+        let orders = window.page_fonts.take_wanted();
+        assert_eq!(orders.iter().map(|order| order.id).collect::<Vec<_>>(), [ids[0]]);
+        assert_eq!(Some(orders[0].since), page.page_fonts.0.faces[0].since.get().copied());
+        // The page says it again until it knows more. Nobody asks twice.
+        assert!(page.page_fonts.waiting());
+        tell(&request, &window);
+        assert!(window.page_fonts.take_wanted().is_empty());
+
+        let loading = window.apart();
+        window.page_fonts.failed(ids[0]);
+        assert!(wait.hides(), "nobody has told the page yet");
+        tell(&window.apart(), &page);
+        tell(&loading, &page);
+        assert_eq!(progress(&page), [Progress::Failed, Progress::Unused]);
+        assert!(!wait.hides() && !page.page_fonts.waiting());
+        assert!(page.want(&["A".into()], &Wanted::new(400, false), "x").is_empty());
+    }
+
     #[test]
     fn font_selection_obeys_family_order_weight_and_ranges() {
         let font = Arc::new(Font::parse(&crate::font::tests::fixture_font()).unwrap());
