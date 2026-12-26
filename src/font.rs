@@ -49,6 +49,8 @@ mod woff2;
 #[cfg(test)]
 pub(crate) use woff2::tests::fixture_woff2;
 #[cfg(test)]
+pub(crate) use cff::tests::hinted_fixture;
+#[cfg(test)]
 pub(crate) use pictures::tests::{curved_fixture, one_picture, pictures_only};
 #[cfg(test)]
 pub(crate) use documents::tests::one_document;
@@ -830,7 +832,14 @@ impl Font {
         let ink = if wish.gray { raster::Ink::Gray } else { raster::Ink::Plain(dropouts) };
         // Points that a program has moved out of all bounds are of no use.
         if let Some(bitmap) = fitted.and_then(|outline| raster::draw(outline, [1.0; 2], [0.0; 2], advance, ink).ok()) { return Ok(bitmap); }
-        let outline = self.outline(glyph, &mut Vec::new(), &mut Budget::default())?;
+        let hinted = match &*self.outlines {
+            Outlines::Cff(table, face) if wish.grid => {
+                let regions = self.instance.as_ref().map_or(&[][..], |instance| &instance.regions);
+                face.fitted(self.table(table), glyph, regions, f64::from(size) / self.units).ok()
+            }
+            _ => None,
+        };
+        let outline = match hinted { Some(outline) => outline, None => self.outline(glyph, &mut Vec::new(), &mut Budget::default())? };
         raster::draw(outline, [self.scale(size); 2], [0.0; 2], advance, ink)
     }
 

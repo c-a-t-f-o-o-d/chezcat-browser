@@ -11,7 +11,7 @@ const NAMES: [(&str, u16); 54] = [("hstem", 1), ("vstem", 3), ("vmoveto", 4), ("
     ("random", 0xc17), ("mul", 0xc18), ("sqrt", 0xc1a), ("dup", 0xc1b), ("exch", 0xc1c), ("index", 0xc1d), ("roll", 0xc1e), ("hflex", 0xc22),
     ("flex", 0xc23), ("hflex1", 0xc24), ("flex1", 0xc25), ("unknown", 2), ("reserved", 9), ("unused", 0xc02), ("other", 0xc63)];
 
-fn number(value: i32) -> Vec<u8> {
+pub(super) fn number(value: i32) -> Vec<u8> {
     match value {
         -107..=107 => vec![(value + 139) as u8],
         108..=1131 => vec![((value - 108) / 256 + 247) as u8, ((value - 108) % 256) as u8],
@@ -20,7 +20,7 @@ fn number(value: i32) -> Vec<u8> {
     }
 }
 /// Numbers, names of operators, and mask bytes as `#a0`.
-fn code(text: &str) -> Vec<u8> {
+pub(super) fn code(text: &str) -> Vec<u8> {
     text.split_whitespace().flat_map(|word| {
         if let Some(mask) = word.strip_prefix('#') { return vec![u8::from_str_radix(mask, 16).unwrap()]; }
         if let Ok(value) = word.parse() { return number(value); }
@@ -42,7 +42,7 @@ fn index(objects: &[Vec<u8>], width: usize, two: bool) -> Vec<u8> {
     out
 }
 /// Numbers of five bytes, so that the size does not depend on them.
-fn entry(values: &[usize], operator: u16) -> Vec<u8> {
+pub(super) fn entry(values: &[usize], operator: u16) -> Vec<u8> {
     let mut out = values.iter().flat_map(|value| [&[29][..], &(*value as u32).to_be_bytes()].concat()).collect::<Vec<_>>();
     if operator > 255 { out.push(12); }
     out.push(operator as u8);
@@ -50,24 +50,26 @@ fn entry(values: &[usize], operator: u16) -> Vec<u8> {
 }
 
 #[derive(Clone, Default)]
-struct Source {
-    two: bool,
-    glyphs: Vec<Vec<u8>>,
-    global: Vec<Vec<u8>>,
+pub(super) struct Source {
+    pub(super) two: bool,
+    pub(super) glyphs: Vec<Vec<u8>>,
+    pub(super) global: Vec<Vec<u8>>,
     /// Entries of the dictionary and the subroutines of each part.
-    parts: Vec<(Vec<u8>, Vec<Vec<u8>>)>,
-    select: Option<Vec<u8>>,
-    charset: Option<Vec<u8>>,
-    top: Vec<u8>,
+    pub(super) parts: Vec<(Vec<u8>, Vec<Vec<u8>>)>,
+    pub(super) select: Option<Vec<u8>>,
+    pub(super) charset: Option<Vec<u8>>,
+    pub(super) top: Vec<u8>,
     /// The variation store with its size before it.
-    store: Option<Vec<u8>>,
+    pub(super) store: Option<Vec<u8>>,
+    /// Values for hints, for all parts.
+    pub(super) values: Vec<u8>,
 }
 
 impl Source {
-    fn new(glyphs: &[&str]) -> Self {
+    pub(super) fn new(glyphs: &[&str]) -> Self {
         Self { glyphs: glyphs.iter().map(|text| code(text)).collect(), parts: vec![Default::default()], ..Self::default() }
     }
-    fn two(glyphs: &[&str]) -> Self { Self { two: true, ..Self::new(glyphs) } }
+    pub(super) fn two(glyphs: &[&str]) -> Self { Self { two: true, ..Self::new(glyphs) } }
     fn local(mut self, texts: &[&str]) -> Self {
         self.parts[0].1 = texts.iter().map(|text| code(text)).collect();
         self
@@ -89,7 +91,7 @@ impl Source {
         if self.store.is_some() { out.extend(entry(&[store], VARIATIONS)); }
         out
     }
-    fn build(&self) -> Vec<u8> {
+    pub(super) fn build(&self) -> Vec<u8> {
         let head = |top: Vec<u8>| {
             let mut out = if self.two { [&[2, 0, 5][..], &(top.len() as u16).to_be_bytes(), &top].concat() } else {
                 [&[1, 0, 4, 1][..], &index(&[b"Test".to_vec()], 1, false), &index(&[top], 1, false), &index(&[], 1, false)].concat()
@@ -108,7 +110,8 @@ impl Source {
         let mut private = 0;
         for (entries, local) in &self.parts {
             // The offset of the subroutines counts from the dictionary.
-            let dict = if local.is_empty() { vec![] } else { entry(&[6], SUBROUTINES) };
+            let mut dict = self.values.clone();
+            if !local.is_empty() { dict.extend(entry(&[self.values.len() + 6], SUBROUTINES)); }
             private = dict.len();
             places[4] = out.len();
             parts.push([entries.clone(), entry(&[dict.len(), out.len()], PRIVATE)].concat());
@@ -138,9 +141,9 @@ impl Source {
 fn draw(text: &str) -> Result<Vec<Vec<(f32, f32, bool)>>> { Source::new(&[text]).draw(0) }
 
 /// The tables of the project's test font with other outlines.
-fn font(source: &Source) -> Vec<u8> { font_with(source, Vec::new()) }
+pub(super) fn font(source: &Source) -> Vec<u8> { font_with(source, Vec::new()) }
 
-fn font_with(source: &Source, more: Vec<([u8; 4], Vec<u8>)>) -> Vec<u8> {
+pub(super) fn font_with(source: &Source, more: Vec<([u8; 4], Vec<u8>)>) -> Vec<u8> {
     let mut all = tables();
     all.extend(more);
     all.remove(b"glyf");
@@ -164,6 +167,15 @@ fn letters(two: bool) -> Source {
 
 /// The letters as a font file with either kind of table.
 pub(in crate::font) fn letter_font(two: bool) -> Vec<u8> { font(&letters(two)) }
+/// Letters with stems, a mask, counters and the values for hints.
+pub(crate) fn hinted_fixture() -> Vec<u8> {
+    let bars = "0 0 rmoveto 500 hlineto 80 vlineto -500 hlineto 0 230 rmoveto 500 hlineto 80 vlineto -500 hlineto 0 230 rmoveto 500 hlineto 80 vlineto -500 hlineto";
+    let mut source = letters(false);
+    source.glyphs[2] = code(&format!("0 80 230 80 230 80 hstemhm 0 80 vstemhm cntrmask #e0 hintmask #f0 {bars} endchar"));
+    source.glyphs[3] = code(&format!("0 80 540 -20 hstem {bars} endchar"));
+    source.values = [&[-15, 15, 547, 12, 141, 15].map(number).concat()[..], &[6], &number(82), &[10], &[60, 22].map(number).concat(), &[12, 12]].concat();
+    font(&source)
+}
 pub(in crate::font) fn letter_font_with(two: bool, more: Vec<([u8; 4], Vec<u8>)>) -> Vec<u8> { font_with(&letters(two), more) }
 
 #[test]
@@ -335,7 +347,7 @@ fn cff_subroutines_use_their_bias_and_limits() {
 }
 
 /// The numbers of a font matrix as text in half bytes.
-fn matrix(values: [&str; 6]) -> Vec<u8> {
+pub(super) fn matrix(values: [&str; 6]) -> Vec<u8> {
     let mut out = Vec::new();
     for value in values {
         let mut digits = value.bytes().map(|byte| match byte { b'.' => 10, b'E' => 11, b'e' => 12, b'-' => 14, digit => digit - b'0' }).collect::<Vec<_>>();
@@ -434,7 +446,7 @@ fn cff_damage_ends_with_an_error() {
 
 /// Two regions of the first axis: one up to its highest value, and one with
 /// its peak in the middle.
-fn variation_store() -> Vec<u8> {
+pub(super) fn variation_store() -> Vec<u8> {
     let store = variations::tests::store(&[&[[0.0, 1.0, 1.0]], &[[0.0, 0.5, 1.0]]], &[&[0, 0]]);
     [&(store.len() as u16).to_be_bytes()[..], &store].concat()
 }
