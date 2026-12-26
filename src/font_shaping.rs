@@ -29,6 +29,10 @@ const LEVEL: [&Tag; 12] = [b"calt", b"clig", b"liga", b"rclt", b"cswh", b"kern",
 /// The forms for vertical text. Its orientation chooses one of the first two,
 /// and never the last, which has turned glyphs.
 const TURNED: [&Tag; 3] = [b"vert", b"vrtr", b"vrt2"];
+/// The forms for formulas: smaller letters in scripts, letters without dots
+/// below accents and flat accents. Fonts have them for a script of their own.
+/// https://learn.microsoft.com/en-us/typography/opentype/spec/math#opentype-layout-tags-used-with-the-math-table
+const FORMULA: [&Tag; 3] = [b"ssty", b"dtls", b"flac"];
 /// The glyphs that get the form for their orientation.
 const STANDING: u32 = 1 << 30;
 /// The scripts, languages and settings that a face has rules for at a time.
@@ -85,7 +89,7 @@ impl Word {
 /// The rules for a script and language, if the font has some, and the words in it, apart by
 /// ligatures, direction and the letters that join from outside.
 #[derive(Debug)]
-struct Rules { script: Option<Tag>, language: Option<Tag>, stance: Stance, features: Box<[(Tag, u32)]>, plan: Plan, active: bool, kerning: bool, syllables: Option<Syllables>, myanmar: bool, words: [HashMap<Box<[char]>, Arc<Word>>; 16] }
+struct Rules { script: Option<Tag>, language: Option<Tag>, stance: Stance, features: Box<[(Tag, u32)]>, plan: Plan, stages: usize, active: bool, kerning: bool, syllables: Option<Syllables>, myanmar: bool, words: [HashMap<Box<[char]>, Arc<Word>>; 16] }
 
 /// How a font writes the syllables of an Indic script: by its newer or older
 /// rules, with the first stage after the last order and the known consonants.
@@ -226,17 +230,22 @@ impl Shaper {
             if font.layout().plan(&names, language.as_slice(), &[], &[(*b"vpal", ALWAYS)], font.place()).is_empty() { positions.push((*b"vkrn", ALWAYS)); }
         }
         if stance != Stance::Level { settings.retain(|setting| !TURNED.contains(&&setting.0)); }
+        let mut formula = Vec::new();
         for &(tag, value) in &settings {
+            if FORMULA.contains(&&tag) { formula.extend((value != 0).then_some((tag, CHOSEN))); continue; }
             // Spaced letters lose their ligatures unless the text itself asks
             // for them.
             let bit = if OPTIONAL.contains(&&tag) && !features.iter().any(|own| own.0 == tag) { LIGATURES } else { CHOSEN };
             choose(&mut stages, &mut positions, tag, value, bit);
         }
         if stance != Stance::Level { stages.push(vec![(*if stance == Stance::Upright { b"vert" } else { b"vrtr" }, STANDING)]); }
-        let mut plan = Tables { values: &settings, ..font.layout() }.plan(&names, language.as_slice(), &stages, &positions, font.place());
+        let tables = Tables { values: &settings, ..font.layout() };
+        let mut plan = tables.plan(&names, language.as_slice(), &stages, &positions, font.place());
+        let stages = plan.count();
+        if !formula.is_empty() { plan.follow(tables.plan(&[*b"math"], &[], &[formula], &[], font.place())); }
         plan.widths = if syllables.is_some() { Widths::Kept } else if clusters || myanmar { Widths::Added } else { Widths::Removed };
         if state.rules.len() >= MAX_RULES { *state = State::default(); }
-        state.rules.push(Rules { script, language, stance, features: features.into(), kerning: stance != Stance::Upright && self.kerns(features), active: joining || clusters || myanmar || syllables.is_some() || !plan.is_empty(), plan, syllables, myanmar, words: Default::default() });
+        state.rules.push(Rules { script, language, stance, features: features.into(), kerning: stance != Stance::Upright && self.kerns(features), active: joining || clusters || myanmar || syllables.is_some() || !plan.is_empty(), plan, stages, syllables, myanmar, words: Default::default() });
         state.rules.len() - 1
     }
 
@@ -272,6 +281,18 @@ impl Shaper {
             });
             with != without
         })
+    }
+
+    /// The form of a single glyph that a formula or its page asks for. Without
+    /// a wish, one letter keeps the picture that the font has for it.
+    pub(crate) fn letter(&self, font: &Font, character: char, glyph: u16, features: &[(Tag, u32)]) -> u16 {
+        if glyph == 0 || !font.has_layout() || features.is_empty() && self.features.is_empty() { return glyph; }
+        let Ok(mut state) = self.state.lock() else { return glyph };
+        let at = self.rules(&mut state, font, script(character), Choice { features, ..Choice::default() });
+        let mut run = vec![Slot::default()];
+        (run[0].glyph, run[0].features) = (glyph, CHOSEN);
+        font.layout().substitute(&state.rules[at].plan, &mut run, false, |_, _| {});
+        if let [slot] = &run[..] { slot.glyph } else { glyph }
     }
 
     /// The glyphs of a word that the font has pictures for.
@@ -386,7 +407,7 @@ fn shape(font: &Font, rules: &Rules, script: Option<Tag>, text: &[char], manner:
         if clusters { text_clusters::between(stage, run, &halants); }
         if rules.myanmar { text_myanmar::between(stage, run); }
         if korean { hangul::between(stage, run); }
-        if rules.stance != Stance::Level && stage + 1 == plan.count() { for slot in run.iter_mut() { slot.features |= STANDING; } }
+        if rules.stance != Stance::Level && stage + 1 == rules.stages { for slot in run.iter_mut() { slot.features |= STANDING; } }
         next = stage + 1;
     });
     // The order does not need rules.
