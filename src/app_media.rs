@@ -1,6 +1,7 @@
 //! Standalone local video viewer. These are native viewer controls and lifecycle
 //! diagnostics, not a claim of HTMLMediaElement, WebM, audio or YouTube support.
 use super::{App, Canvas, Focus, View};
+use super::page_presentation::shown_page::ShownContent;
 use crate::image::Bitmap;
 use crate::media::{self, Clock};
 use crate::media_tasks::{Film, Tasks as MediaTasks, Scope as MediaScope, Task as MediaTask};
@@ -1127,8 +1128,8 @@ impl App {
             && self.browser_panel.is_none()
             && !self.downloads_open()
     }
-    fn media_layout(&self) -> Option<&crate::layout::ViewportLayout> {
-        if self.native_page_active() { self.native_page_frame().map(|frame| &*frame.viewport) } else { Some(&self.page) }
+    fn media_layout(&self) -> Option<&dyn ShownContent> {
+        if self.native_page_active() { self.native_page_frame().map(|frame| &frame.shown as &dyn ShownContent) } else { Some(&*self.page) }
     }
     fn media_has_controls(&self, node: usize) -> bool {
         if self.native_page_active() {
@@ -1171,7 +1172,7 @@ impl App {
         if !self.media_visible(){return None;}
         let rect=self.media_control_rect()?;
         if !rect.contains(x,y) || y<self.content_top() || y>=self.content_bottom() || x<0 || x>=self.width {return None;}
-        if self.media.as_ref().is_some_and(|p|p.embedded && self.media_layout().is_none_or(|view| !view.image_topmost_at(p.node,x,y-self.content_top()+self.scroll))){return None;}
+        if self.media.as_ref().is_some_and(|p|p.embedded && self.media_layout().is_none_or(|view| view.element_node_at(x,y-self.content_top()+self.scroll)!=Some(p.node))){return None;}
         if (rect.left+8..rect.left+84).contains(&x) {
             Some(Control::Toggle)
         } else if (rect.left+90..rect.left+160).contains(&x) {

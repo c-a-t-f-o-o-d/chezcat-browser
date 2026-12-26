@@ -108,7 +108,7 @@ impl PageDocument {
         let sent: Vec<_> = request.pictures.iter().map(|(node, _)| (*node, Layer::Image)).collect();
         stage.images.extend(request.pictures.into_iter().map(|(node, bitmap)| (node, Arc::new(bitmap))));
         let motions = &mut self.motion.motions;
-        let visible = visible_pictures(&stage.viewport, window, |key| motions.has(key) || sent.contains(&key));
+        let visible = visible_pictures(&*stage.viewport, window, |key| motions.has(key) || sent.contains(&key));
         let drawn = motions.draw(&visible, &mut Pictures { images: &mut stage.images, backgrounds: &mut stage.backgrounds }, begun);
         moved.failed = drawn.failed;
         moved.times = drawn.times;
@@ -211,7 +211,7 @@ impl App {
                 frame.canvas.pixels[row * width + left..row * width + right].copy_from_slice(line);
             }
         }
-        show(&frame.viewport, &moved.times);
+        show(&frame.shown, &moved.times);
         self.native_page.motion.wait(moved.due);
         self.note_motion_failure(moved.failed);
     }

@@ -1,6 +1,8 @@
 //! Document-owned source/element lifecycle. All callbacks execute on the UI thread.
 use super::*;
+use crate::app::page_presentation::shown_page::PartKind;
 use crate::embedded_video::{Completion, Plan, Snapshot};
+use crate::paint::ClipRect;
 impl App {
     /// Capture this document's ordinary resource authority, independently of
     /// classic-script credential exceptions or mutable UI/worker state.
@@ -165,27 +167,10 @@ impl App {
             if !self.media_has_controls(p.node) {
                 return None;
             }
-            self.media_layout()?.items.iter().find_map(|item| {
-                if let crate::layout::PaintItem::Image {
-                    node,
-                    x,
-                    y,
-                    width,
-                    height,
-                    ..
-                } = item
-                {
-                    (*node == p.node && *width >= 200 && *height >= 44).then(|| {
-                        crate::paint::ClipRect::new(
-                            *x,
-                            y + self.content_top() - self.scroll + height - 44,
-                            *width,
-                            44,
-                        )
-                    })
-                } else {
-                    None
-                }
+            self.media_layout()?.parts().find_map(|part| {
+                let ClipRect { left, top, right, bottom } = part.area;
+                (part.kind == PartKind::Image(p.node) && right - left >= 200 && bottom - top >= 44).then(||
+                    ClipRect::new(left, bottom + self.content_top() - self.scroll - 44, right - left, 44))
             })
         } else {
             (self.content_bottom() - 44 >= self.content_top())

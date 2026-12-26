@@ -15,6 +15,8 @@ type Images = HashMap<usize, Arc<Bitmap>>;
 #[cfg(test)]
 #[path = "app_page_frame_bytes.rs"]
 mod frame_bytes;
+#[path = "shown_page.rs"]
+pub(crate) mod shown_page;
 #[path = "app_page_find.rs"]
 pub(super) mod find;
 
@@ -813,6 +815,10 @@ pub(crate) struct NativePageFrame {
     /// Why the scripts of the page could not start.
     pub(crate) start_failure: Option<String>,
     pub(crate) last_console: Option<String>,
+    /// What is where, for the window.
+    pub(crate) shown: shown_page::ShownPage,
+    /// The layout itself stays with the page. Tests can look into it.
+    #[cfg(test)]
     pub(crate) viewport: Arc<layout::ViewportLayout>,
     pub(crate) canvas: Canvas,
     pub(crate) paint_refused: bool,
@@ -841,7 +847,7 @@ impl App {
         let top = self.content_top().clamp(0, frame.canvas.height as i32);
         let bottom = self.content_bottom().clamp(top, frame.canvas.height as i32);
         let delta = self.scroll.saturating_sub(frame.scroll);
-        let shift = if delta.unsigned_abs() < (bottom - top) as u32 && !frame.viewport.has_fixed_paint() {
+        let shift = if delta.unsigned_abs() < (bottom - top) as u32 && !shown_page::ShownContent::has_fixed_paint(&frame.shown) {
             delta
         } else { 0 };
         Some((top, bottom, shift))
@@ -871,7 +877,7 @@ impl App {
                             self.profile.data().settings.dark_pages && !self.home_search_authorized(), 0xffffff,
                         ));
                     }
-                    paint_scrollbar(&mut canvas, self.width, top, bottom, frame.viewport.height, self.scroll);
+                    paint_scrollbar(&mut canvas, self.width, top, bottom, frame.shown.height, self.scroll);
                 }
                 return DocumentPaint {
                     canvas,
@@ -1271,6 +1277,7 @@ impl ViewportRequest {
             return Err("document paint cancelled".into());
         }
         let viewport = Arc::new(viewport);
+        page.layout = Some(viewport.clone());
         if !self.password_verification {
             page.motion.stage = (!paint.refused && alternate.is_none()).then(|| super::page_motion::Stage {
                 revision: self.revision, raster: raster.clone(), viewport: viewport.clone(), scroll, links,
@@ -1341,7 +1348,9 @@ impl ViewportRequest {
                 .filter(|control| super::native_hover::control_wants_hand(control)).map(|_| rect.node)).collect(),
             visible_password_controls,
             password_fill_target,
-            viewport,
+            shown: viewport.shown(),
+            #[cfg(test)]
+            viewport: viewport.clone(),
             scroll,
             scroll_x,
             dom_generation: scripting.and_then(|realm| realm.dom_commit_generation()),

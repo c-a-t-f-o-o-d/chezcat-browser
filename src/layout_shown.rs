@@ -1,0 +1,108 @@
+//! A layout as the content of a screen, and the copy of it for the window.
+use super::super::*;
+use crate::app::page_presentation::shown_page::{Aims, ControlPlace, Edges, Hit, Inset, Part, PartKind, Region, ShownContent, ShownPage, ShownText, Text};
+
+impl ShownText for TextRun {
+    fn x(&self) -> i32 { self.x }
+    fn y(&self) -> i32 { self.y }
+    fn width(&self) -> i32 { self.width() }
+    fn height(&self) -> i32 { self.height() }
+    fn text(&self) -> &str { &self.text }
+    fn separator(&self) -> &'static str { self.separator_before }
+    fn character_at(&self, x: i32) -> usize { self.character_at(x) }
+    fn part(&self, start: usize, end: usize) -> (i32, i32) { self.part(start, end) }
+}
+
+impl TextRun {
+    fn shown(&self, clip: Option<ClipRect>) -> Text {
+        let edges = self.shaped.as_ref().map_or_else(|| Text::even(self.scale), |shape| {
+            let characters: Vec<char> = self.text.chars().collect();
+            let along: Vec<i32> = (0..=characters.len()).map(|index| shape.along(index)).collect();
+            // The characters of a drawing stand alone. Others can form one
+            // character of the reader together.
+            let starts = (shape.len() != 0).then(|| crate::text_graphemes::starts(&characters).chain([characters.len()]).collect::<Vec<_>>())
+                .filter(|starts| starts.len() != along.len());
+            Edges::Shaped { rtl: shape.width() != 0 && shape.x(0) != 0, along, starts }
+        });
+        Text {
+            x: self.x, y: self.y, width: self.width(), height: self.height(), text: self.text.clone(),
+            separator: self.separator_before, clip, edges,
+        }
+    }
+}
+
+impl ViewportLayout {
+    fn place(&self, control: &ControlBox) -> ControlPlace {
+        let ControlBox { node, x, y, width, height, scale, rtl, .. } = *control;
+        ControlPlace { node, x, y, width, height, scale, rtl, image: control.image.as_ref().map(|image| (image.x, image.y)) }
+    }
+
+    fn aims(&self) -> Aims {
+        Aims {
+            regions: self.hits.iter().map(|hit| Region {
+                node: hit.node, area: ClipRect::new(hit.x, hit.y, hit.width, hit.height),
+                link: hit.link, control: hit.control, drawing: hit.drawing, own: hit.own,
+            }).collect(),
+            links: self.target_nodes.iter().copied().zip(self.targets.iter().cloned()).collect(),
+            drawings: self.drawings.clone(),
+            formulas: self.formulas.iter().map(|(node, formula)| (*node, formula.targets().collect())).collect(),
+            insets: self.foreign.iter().map(|(root, contents)| (*root, contents.iter().map(|content| Inset {
+                node: content.node, aims: content.page.aims(), corner: content.corner, area: content.area, placed: content.placed(),
+            }).collect())).collect(),
+        }
+    }
+
+    /// The copy for the window.
+    pub(crate) fn shown(&self) -> ShownPage {
+        ShownPage {
+            height: self.height, scroll_width: self.viewport_scroll_width, fixed: self.has_fixed_paint(), root: self.root_hit_node,
+            limit: ShownContent::reached_limit(self),
+            texts: self.runs.iter().enumerate().map(|(index, run)| run.shown(self.run_clip(index))).collect(),
+            parts: self.parts().collect(),
+            controls: self.controls.iter().map(|control| self.place(control)).collect(),
+            summaries: self.rendered_summaries.clone(),
+            backgrounds: self.background_sources().map(|(node, image)| (node, image.clone())).collect(),
+            aims: self.aims(),
+        }
+    }
+}
+
+impl ShownContent for ViewportLayout {
+    fn height(&self) -> i32 { self.height }
+    fn scroll_width(&self) -> i32 { self.viewport_scroll_width }
+    fn has_fixed_paint(&self) -> bool { self.has_fixed_paint() }
+    fn root(&self) -> Option<usize> { self.root_hit_node }
+    fn reached_limit(&self) -> Option<LayoutLimit> { self.reached_limit.get().map(|reached| reached.limit) }
+    fn text_count(&self) -> usize { self.runs.len() }
+    fn text(&self, index: usize) -> Option<&dyn ShownText> { self.runs.get(index).map(|run| run as &dyn ShownText) }
+    fn text_clip(&self, index: usize) -> Option<ClipRect> { self.run_clip(index) }
+    fn parts(&self) -> Box<dyn DoubleEndedIterator<Item = Part> + '_> {
+        Box::new(self.items.iter().enumerate().filter_map(|(index, item)| {
+            let (kind, x, y, width, height) = match *item {
+                PaintItem::Text(text) => {
+                    let run = &self.runs[text];
+                    (PartKind::Text(text), run.x, run.y, run.width(), run.height())
+                }
+                PaintItem::Rect { x, y, width, height, .. } | PaintItem::RoundedRect { x, y, width, height, .. } =>
+                    (PartKind::Color(self.paint_is_positioned(index)), x, y, width, height),
+                PaintItem::Background { node, x, y, width, height, .. } => (PartKind::Background(node), x, y, width, height),
+                PaintItem::Image { node, x, y, width, height, .. } => (PartKind::Image(node), x, y, width, height),
+                PaintItem::Control(control) => {
+                    let control = &self.controls[control];
+                    (PartKind::Control(control.node, self.button_icons.get(&control.node).map(|icon| icon.node)),
+                        control.x, control.y, control.width, control.height)
+                }
+                PaintItem::HitBox { .. } => return None,
+            };
+            Some(Part { kind, area: ClipRect::new(x, y, width, height), clip: self.paint_clip(index) })
+        }))
+    }
+    fn control(&self, node: usize) -> Option<ControlPlace> {
+        self.controls.iter().find(|control| control.node == node).map(|control| self.place(control))
+    }
+    fn backgrounds(&self) -> Box<dyn Iterator<Item = (usize, &css::BackgroundImage)> + '_> { self.background_sources() }
+    fn drawing(&self, node: usize) -> Option<&crate::image::Drawing> { self.drawings.get(&node).map(|drawing| &**drawing) }
+    fn hit(&self, x: i32, y: i32) -> Option<Hit<'_>> {
+        self.hit_at(x, y).map(|hit| Hit { node: hit.node, control: hit.region.control, link: hit.link })
+    }
+}

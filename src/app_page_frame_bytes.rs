@@ -1,17 +1,76 @@
-//! The byte form of a finished frame. Its layout crosses by number: the page
-//! has made it, and the window only reads it.
+//! The byte form of a finished frame. The drawings that the pointer can meet
+//! cross by number, and so does the layout that only tests look at.
 use super::*;
 use crate::app::page_worker::PageView;
 use crate::html::Namespace;
-use crate::layout::{BorderRect, FragmentScroll, ViewportLayout};
+use crate::css::BackgroundImage;
+use crate::image::Drawing;
+use crate::layout::{BorderRect, FragmentScroll, LayoutLimit, ViewportLayout};
+use super::shown_page::{Aims, ControlPlace, Edges, Inset, Part, PartKind, Region, ShownPage, Text};
 use crate::wire::{by_number, check, wire, Broken, Input, Pick, Wire};
 
 wire!(struct NativePageFrame {
     alternate_document_scroll, fragment_scroll, find_matches, find_index, media_controls, media_work, inline_images, inline_notice,
     motion_due, background_pending, svg_files, page_fonts, stylesheet_labels, inspection, script_report, document_epoch, revision,
     dom_generation, input_focus, native_focus, input_control, hand_controls, picker, visible_password_controls, password_fill_target,
-    title, ready, script_errors, start_failure, last_console, viewport, canvas, paint_refused, scroll, scroll_x, inspected,
+    title, ready, script_errors, start_failure, last_console, shown, viewport, canvas, paint_refused, scroll, scroll_x, inspected,
 });
+wire!(struct ShownPage { height, scroll_width, fixed, root, limit, texts, parts, controls, summaries, backgrounds, aims });
+wire!(struct Text { x, y, width, height, text, separator, clip, edges });
+wire!(struct Part { kind, area, clip });
+wire!(enum PartKind { Text(index), Color(positioned), Image(node), Background(node), Control(node, icon) });
+wire!(struct ControlPlace { node, x, y, width, height, scale, rtl, image });
+wire!(struct BackgroundImage { url, stylesheet });
+wire!(struct Aims { regions, links, drawings, formulas, insets });
+wire!(struct Region { node, area, link, control, drawing, own });
+
+/// Only places that the text has are read, because they are looked up later.
+impl Wire for Edges {
+    fn write(&self, out: &mut Vec<u8>) {
+        match self {
+            Self::Even(advance) => (true, *advance).write(out),
+            Self::Shaped { along, starts, rtl } => { false.write(out); along.write(out); starts.write(out); rtl.write(out); }
+        }
+    }
+    fn read(input: &mut Input<'_>) -> Result<Self, Broken> {
+        if bool::read(input)? {
+            let advance = i32::read(input)?;
+            return if advance > 0 { Ok(Self::Even(advance)) } else { Err(Broken::Value) };
+        }
+        let (along, starts, rtl) = (Vec::<i32>::read(input)?, Option::<Vec<usize>>::read(input)?, bool::read(input)?);
+        let known = starts.as_ref().is_none_or(|starts| !starts.is_empty() && starts.iter().all(|start| *start < along.len()));
+        if along.is_empty() || !known { return Err(Broken::Value); }
+        Ok(Self::Shaped { along, starts, rtl })
+    }
+    fn any(pick: &mut Pick) -> Self {
+        if pick.variant::<Self>(2) == 0 { return Self::Even(1 + pick.below(60) as i32); }
+        let along: Vec<i32> = (0..1 + pick.below(4)).map(|_| i32::any(pick)).collect();
+        let starts = bool::any(pick).then(|| (0..1 + pick.below(3)).map(|_| pick.below(along.len())).collect());
+        Self::Shaped { along, starts, rtl: bool::any(pick) }
+    }
+}
+
+/// The content of a drawing can have drawings with content.
+impl Wire for Inset {
+    fn write(&self, out: &mut Vec<u8>) {
+        (self.node, self.corner).write(out);
+        self.area.write(out);
+        self.placed.write(out);
+        self.aims.write(out);
+    }
+    fn read(input: &mut Input<'_>) -> Result<Self, Broken> {
+        let (node, corner) = Wire::read(input)?;
+        Ok(Self { node, corner, area: Wire::read(input)?, placed: Wire::read(input)?, aims: input.nested(Aims::read)? })
+    }
+    fn any(pick: &mut Pick) -> Self {
+        let (node, corner) = Wire::any(pick);
+        Self { node, corner, area: Wire::any(pick), placed: Wire::any(pick), aims: pick.nested(Aims::any) }
+    }
+}
+wire!(enum LayoutLimit {
+    Boxes, TextRuns, PaintItems, Height, Depth, PositionedBoxes, FlexItems, FlexWork, FlexRepeat, Controls, TableSize, Measurements, Grid,
+});
+by_number!(Drawing, Drawing::new(Default::default(), crate::image::DrawingView { size: (1, 1), zoom: 1.0, fonts: None }, crate::html::svg_time::Clock::new(std::time::Instant::now()), Default::default()));
 wire!(struct InspectedNode { node, namespace, child_count, border });
 wire!(enum Namespace { None, Html, Svg, UnknownForeign, Other });
 wire!(struct BorderRect { x, y, width, height, fixed });

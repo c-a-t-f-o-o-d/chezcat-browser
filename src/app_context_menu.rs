@@ -48,7 +48,7 @@ impl App {
             let page_y = y - self.content_top() + offset;
             viewport.link_at(x, page_y).is_some() || viewport.control_at(x, page_y).is_some()
                 || frame.and_then(|frame| frame.media_controls)
-                    .is_some_and(|node| viewport.image_topmost_at(node, x, page_y))
+                    .is_some_and(|node| viewport.element_node_at(x, page_y) == Some(node))
         };
         if over_target(scroll) || frame.is_some_and(|frame| frame.scroll != scroll && over_target(frame.scroll))
             || self.media_hit(x, y).is_some() {

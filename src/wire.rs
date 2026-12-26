@@ -136,16 +136,31 @@ pub(crate) struct Input<'a> {
     /// Whether a number in them can take part in a record. Bytes that a test
     /// has changed could name a record of another test.
     owns: bool,
+    /// How many values of a type that can hold itself are around the next one.
+    nested: usize,
 }
 
+/// More levels than the browser makes. Without a limit a few bytes for each
+/// level would fill the stack of the reader.
+const MAX_NESTED: usize = 16;
+
 impl<'a> Input<'a> {
-    pub(crate) fn new(bytes: &'a [u8]) -> Self { Self { rest: bytes, owns: true } }
+    pub(crate) fn new(bytes: &'a [u8]) -> Self { Self { rest: bytes, owns: true, nested: 0 } }
     pub(crate) fn owns(&self) -> bool { self.owns }
 
     pub(crate) fn take(&mut self, count: usize) -> Result<&'a [u8], Broken> {
         let (taken, rest) = self.rest.split_at_checked(count).ok_or(Broken::Short)?;
         self.rest = rest;
         Ok(taken)
+    }
+
+    /// Reads a value that can hold others of its type.
+    pub(crate) fn nested<T>(&mut self, read: impl FnOnce(&mut Self) -> Result<T, Broken>) -> Result<T, Broken> {
+        if self.nested >= MAX_NESTED { return Err(Broken::Value); }
+        self.nested += 1;
+        let value = read(self);
+        self.nested -= 1;
+        value
     }
 
     pub(crate) fn end(self) -> Result<(), Broken> {
@@ -165,6 +180,7 @@ pub(crate) struct Pick {
     state: u64,
     /// Which variants of which type were chosen, of how many.
     seen: std::collections::BTreeMap<&'static str, (usize, std::collections::BTreeSet<usize>)>,
+    nested: usize,
 }
 
 impl Pick {
@@ -174,6 +190,15 @@ impl Pick {
         mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
         mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
         mixed ^ (mixed >> 31)
+    }
+
+    /// A value inside of another one of its type. The second level has none.
+    pub(crate) fn nested<T: Default>(&mut self, any: impl FnOnce(&mut Self) -> T) -> T {
+        if self.nested >= 1 { return T::default(); }
+        self.nested += 1;
+        let value = any(self);
+        self.nested -= 1;
+        value
     }
 
     pub(crate) fn below(&mut self, count: usize) -> usize { (self.number() % count as u64) as usize }
@@ -362,7 +387,7 @@ impl Wire for char {
 }
 
 /// Words that the program itself chooses from. No other word can be read.
-const WORDS: [&str; 6] = ["loop", "poster", "autoplay", "loading", "interactive", "complete"];
+const WORDS: [&str; 9] = ["loop", "poster", "autoplay", "loading", "interactive", "complete", "", " ", "\n"];
 
 impl Wire for &'static str {
     fn write(&self, out: &mut Vec<u8>) { (*self).to_owned().write(out); }
@@ -621,7 +646,7 @@ pub(crate) fn check<T>(value: &T, write: impl Fn(&T, &mut Vec<u8>), read: impl F
     for place in places().collect::<Vec<_>>() {
         for wrong in [0xff, bytes[place] ^ 1, bytes[place].wrapping_add(0x7f)] {
             let kept = std::mem::replace(&mut bytes[place], wrong);
-            let _ = read(&mut Input { rest: &bytes, owns: false });
+            let _ = read(&mut Input { rest: &bytes, owns: false, nested: 0 });
             bytes[place] = kept;
         }
     }

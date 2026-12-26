@@ -348,7 +348,7 @@ impl App {
         let (mut worker, handoff) = pool.reserve_with_pointer_view(*tab, 16, self.wake.clone(), move |doc, signal| {
             if let Some(next) = incoming.take()? { view = Some(next); }
             let frame = view.as_ref().ok_or("Missing initial page viewport.")?.render(doc, signal)?;
-            *shown.lock().map_err(|_| "The displayed page view is unavailable.")? = Some(HitView::of(&frame));
+            *shown.lock().map_err(|_| "The displayed page view is unavailable.")? = Some(HitView::of(&frame, doc.layout.clone()));
             Ok(frame)
         }, move |input, state, generation| {
             if let Some(view) = last.lock().ok().as_deref().and_then(Option::as_ref) {

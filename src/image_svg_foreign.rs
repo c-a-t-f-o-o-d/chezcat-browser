@@ -42,6 +42,10 @@ impl Slot {
 /// The way between the pixels of laid out content and those of a drawing.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Placed { forward: Matrix, inverse: Matrix }
+#[cfg(test)]
+crate::wire::wire!(struct Placed { forward, inverse });
+#[cfg(test)]
+crate::wire::wire!(struct Matrix(parts));
 
 impl Placed {
     fn new(space: Matrix, scale: f64) -> Option<Self> {

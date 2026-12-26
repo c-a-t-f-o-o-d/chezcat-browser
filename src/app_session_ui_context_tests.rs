@@ -37,7 +37,8 @@ fn point(session: &mut Session, tab: TabId, id: &'static str) -> (i32, i32) {
     session.with_tab(tab, |app| {
         let node = app.test_page_read(move |document, _, _|
             (0..document.nodes.len()).find(|&node| document.attr(node, "id") == Some(id)).unwrap());
-        let rect = app.input_viewport().unwrap().border_rects[node].unwrap();
+        let layout = if app.native_page_active() { &*app.native_page_frame().unwrap().viewport } else { &*app.page };
+        let rect = layout.border_rects[node].unwrap();
         (rect.x + rect.width / 2, STRIP_HEIGHT + app.content_top() + rect.y - app.scroll + rect.height / 2)
     }).unwrap()
 }

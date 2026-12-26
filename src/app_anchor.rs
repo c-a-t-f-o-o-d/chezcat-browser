@@ -73,8 +73,8 @@ impl App {
         if self.native_page_active(){
             if button.is_some(){return None;}
             let frame=self.native_input_frame()?;
-            let node=frame.viewport.link_node_at(x,page_y)?;
-            let href=frame.viewport.link_at(x,page_y)?.to_owned();
+            let node=frame.shown.link_node_at(x,page_y)?;
+            let href=frame.shown.link_at(x,page_y)?.to_owned();
             return Some(AnchorHit{worker:Some((self.native_page_key()?,frame.revision,frame.dom_generation)),
                 scope:self.platform_request_scope.clone(),geometry:self.anchor_geometry_scope.clone(),document:self.script_epoch,
                 source:self.location.clone(),base:self.base_location.clone(),node,href,download:None,x,y,width:self.width,height:self.height,
@@ -117,8 +117,8 @@ impl App {
                 && (self.width,self.height,self.scroll,self.zoom.to_bits())==(hit.width,hit.height,hit.scroll,hit.zoom)
                 && self.anchor_surface(hit.x,hit.y) && self.native_input_frame().is_some_and(|f|{
                     let y=hit.y-self.content_top()+self.scroll;
-                    f.revision==revision && f.dom_generation==generation && f.viewport.link_node_at(hit.x,y)==Some(hit.node)
-                        && f.viewport.link_at(hit.x,y)==Some(hit.href.as_str())
+                    f.revision==revision && f.dom_generation==generation && f.shown.link_node_at(hit.x,y)==Some(hit.node)
+                        && f.shown.link_at(hit.x,y)==Some(hit.href.as_str())
                 });
         }
         self.anchor_before(hit,hit.x,hit.y)
