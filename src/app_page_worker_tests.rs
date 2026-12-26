@@ -389,17 +389,21 @@ fn page_worker_routes_a_dynamic_script_to_its_requesting_document() {
     submit(&mut worker, Command::CollectRequests(installed.page_key));
     let Completion::Requests(Some(mut requests), _) = next(&mut worker, &wake).completion else { panic!("Expected a request batch") };
     assert_eq!(requests.scripts.len(), 1);
-    let request = requests.scripts.pop_front().unwrap();
+    let request = requests.scripts.pop().unwrap();
     assert_eq!(request.target.display(), "https://example.test/later.js");
     assert!(request.error.is_none());
     submit(&mut worker, Command::CollectRequests(installed.page_key));
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Requests(Some(batch), _) if batch.scripts.is_empty()));
     let delivery = || Command::DynamicScript {
         page_key: installed.page_key,
-        request: request.clone(),
+        number: request.number,
         result: Ok(Script { node: request.node, label: "Local response".into(), source: "document.title='Executed';".into() }),
-        storage: None,
     };
+    submit(&mut worker, Command::DynamicScript {
+        page_key: installed.page_key, number: request.number + 1, result: Err("no such request".into()),
+    });
+    assert!(matches!(next(&mut worker, &wake).completion, Completion::DynamicScript(Some(Outcome { errors: 0, .. }))),
+        "an unknown number changes nothing");
     submit(&mut worker, delivery());
     assert!(matches!(next(&mut worker, &wake).completion, Completion::DynamicScript(Some(Outcome { errors: 0, .. }))));
     assert_eq!(worker.take_presentation().unwrap().value, "Executed");
@@ -441,11 +445,11 @@ window.addEventListener('load',function(){document.title=trace+' window';});
     next(&mut worker, &wake);
 
     let delivery = |index: usize, source: &str| {
-        let request = requests.scripts[index].clone();
+        let request = &requests.scripts[index];
         Command::DynamicScript {
             page_key: installed.page_key,
             result: Ok(Script { node: request.node, label: "Local ordered response".into(), source: source.into() }),
-            request, storage: None,
+            number: request.number,
         }
     };
     submit(&mut worker, delivery(1, "trace+=' second';"));
@@ -494,11 +498,11 @@ window.addEventListener('load',function(){document.title=trace+' window';});
     submit(&mut worker, Command::FinishLoading(installed.page_key));
     next(&mut worker, &wake);
     let delivery = |index: usize, source: &str| {
-        let request = requests.scripts[index].clone();
+        let request = &requests.scripts[index];
         Command::DynamicScript {
             page_key: installed.page_key,
             result: Ok(Script { node: request.node, label: "Local interrupted response".into(), source: source.into() }),
-            request, storage: None,
+            number: request.number,
         }
     };
     submit(&mut worker, delivery(1, "trace+=' second';"));

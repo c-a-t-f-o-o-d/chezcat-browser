@@ -381,7 +381,7 @@ mod tests {
             let result = Ok(crate::loader::Script {
                 node: request.node, source: "document.title='Classic result';".into(), label: "held.js".into(),
             });
-            assert!(app.queue_native_completion(Command::DynamicScript { page_key, request, result, storage: None }));
+            assert!(app.queue_native_completion(Command::DynamicScript { page_key, number: request.number, result }));
             assert!(app.native_page_completion_pending());
             for ticket in observations { receive(app, ticket); }
 
@@ -949,7 +949,7 @@ mod tests {
             let request = original.scripts[0].clone();
             app.native_page.paused_requests = Some((source, original));
             app.native_page.pending_command = Some(Command::DynamicScript {
-                page_key: source, request: request.clone(), result: Err("held classic response".into()), storage: None,
+                page_key: source, number: request.number, result: Err("held classic response".into()),
             });
 
             // A rejected admission restores this cancelled committed owner. No
@@ -968,12 +968,12 @@ mod tests {
             assert!(!app.finish_native_resume(accepted, true));
             let (owner, rebound) = app.native_page.paused_requests.take().unwrap();
             assert_eq!(owner, accepted.page_key);
-            assert!(std::sync::Arc::ptr_eq(&request, &rebound.scripts[0]));
+            assert_eq!(rebound.scripts.iter().map(|script| script.number).collect::<Vec<_>>(), [request.number]);
             assert_eq!(rebound.history_delta, None);
             assert!(!rebound.more_history);
             assert_eq!(request.target.display(), "https://recovery.example.test/leased.js");
-            assert!(matches!(&app.native_page.pending_command, Some(Command::DynamicScript { page_key, request: held, .. })
-                if *page_key == owner && std::sync::Arc::ptr_eq(held, &request)));
+            assert!(matches!(&app.native_page.pending_command, Some(Command::DynamicScript { page_key, number, .. })
+                if *page_key == owner && *number == request.number));
 
             app.native_page.paused_requests = Some((owner, rebound));
             assert!(app.stop_native_page());
@@ -992,7 +992,7 @@ mod tests {
             }));
             app.dynamic_pending = 1;
             app.native_page.pending_command = Some(Command::DynamicScript {
-                page_key: fresh.page_key, request, result: Err("held classic response".into()), storage: None,
+                page_key: fresh.page_key, number: request.number, result: Err("held classic response".into()),
             });
             assert!(app.native_page.worker.as_ref().unwrap().stop(fresh.page_key));
             app.resume_rejected_navigation();

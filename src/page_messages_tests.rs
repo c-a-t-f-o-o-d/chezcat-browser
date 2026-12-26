@@ -57,7 +57,7 @@ messages!(COMMANDS, command, Command<()>,
     Command::Resource(..) => "Resource" [Shared],
     Command::NetworkResult(..) => "NetworkResult" [Lease Shared],
     Command::FetchBodyReadResult(..) => "FetchBodyReadResult" [],
-    Command::DynamicScript { .. } => "DynamicScript" [Lease Shared],
+    Command::DynamicScript { .. } => "DynamicScript" [],
     Command::Keyboard(..) => "Keyboard" [],
     Command::Inspector(..) => "Inspector" [],
     Command::NativeInput(..) => "NativeInput" [Shared],
@@ -120,8 +120,8 @@ fn messages_that_are_not_plain_data_are_known() {
     }
     // A line goes when its messages become plain. None may be added.
     assert_eq!(blocked(COMMANDS, Context), ["Install", "StartAdmitted", "InstallNavigation"]);
-    assert_eq!(blocked(COMMANDS, Lease), ["NetworkResult", "DynamicScript"]);
-    assert_eq!(blocked(COMMANDS, Shared), ["Media", "Resource", "NetworkResult", "DynamicScript", "NativeInput", "PasswordFill"]);
+    assert_eq!(blocked(COMMANDS, Lease), ["NetworkResult"]);
+    assert_eq!(blocked(COMMANDS, Shared), ["Media", "Resource", "NetworkResult", "NativeInput", "PasswordFill"]);
     assert_eq!(blocked(COMMANDS, Closure), ["ObserveDocument"]);
     assert_eq!(blocked(COMPLETIONS, Lease), ["Requests"]);
     assert_eq!(blocked(COMPLETIONS, Shared), ["Requests", "Resource", "Media"]);

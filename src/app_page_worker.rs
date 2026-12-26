@@ -94,9 +94,9 @@ pub(crate) enum Command<C> {
     FetchBodyReadResult(PageKey, u64),
     DynamicScript {
         page_key: PageKey,
-        request: crate::scripting::DynamicScript,
+        /// The number of the request that this answers.
+        number: u64,
         result: Result<Script, String>,
-        storage: Option<crate::script_storage::Lease>,
     },
     Keyboard(PageKey, KeyboardInput),
     Inspector(PageKey, InspectorCommand),
@@ -1370,9 +1370,9 @@ fn run<C>(
                 page.complete_fetch_body_read(&mut doc.document, &mut doc.forms, generation));
             Ok(Completion::NetworkResult(outcome))
         }
-        Command::DynamicScript { request, result, storage, .. } => {
+        Command::DynamicScript { number, result, .. } => {
             let outcome = doc.scripting.as_mut().map(|page|
-                page.complete_dynamic_script(&mut doc.document, &mut doc.forms, &request, result, storage));
+                page.complete_script_order(&mut doc.document, &mut doc.forms, number, result));
             Ok(Completion::DynamicScript(outcome))
         }
         Command::PasswordFill(source, fill, view) => {

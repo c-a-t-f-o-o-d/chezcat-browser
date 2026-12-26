@@ -9,6 +9,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize,Ordering};
 use crate::script_storage::Lease;
 
+#[path="page_script_orders.rs"]
+mod page_script_orders;
+pub(crate) use page_script_orders::ScriptOrder;
+use page_script_orders::AskedScripts;
+
 pub type DynamicScript=Arc<ScriptRequest>;
 
 pub(crate) struct BrowserRequests {
@@ -21,7 +26,7 @@ pub(crate) struct BrowserRequests {
     pub(crate) navigation: Option<Navigation>,
     pub(crate) history_delta: Option<i32>,
     pub(crate) more_history: bool,
-    pub(crate) scripts: ScriptBatch,
+    pub(crate) scripts: Vec<ScriptOrder>,
     pub(crate) recollect_document_work: bool,
     /// The font faces of the page, if some of them are wanted.
     pub(crate) fonts: Option<crate::fonts::PageFonts>,
@@ -40,6 +45,7 @@ impl std::fmt::Debug for BrowserRequests {
 
 #[derive(Debug)]
 pub struct ScriptRequest {
+    pub(crate) number: u64,
     pub node: usize,
     pub(crate) policy_node: usize,
     pub(crate) insertion: crate::csp::ScriptInsertion,
@@ -85,9 +91,6 @@ impl ScriptBatch {
     }
 }
 impl std::ops::Deref for ScriptBatch {type Target=VecDeque<DynamicScript>;fn deref(&self)->&Self::Target{&self.entries}}
-pub struct ScriptBatchIter {entries:std::collections::vec_deque::IntoIter<DynamicScript>,_storage:Lease}
-impl Iterator for ScriptBatchIter {type Item=DynamicScript;fn next(&mut self)->Option<Self::Item>{self.entries.next()}}
-impl IntoIterator for ScriptBatch {type Item=DynamicScript;type IntoIter=ScriptBatchIter;fn into_iter(self)->Self::IntoIter{ScriptBatchIter{entries:self.entries.into_iter(),_storage:self.storage}}}
 
 pub(super) struct PreparedScriptStart {
     bitmap: Option<Vec<u64>>,
@@ -112,6 +115,9 @@ pub(super) struct DynamicState {
     /// A script changed the base and the window does not know yet.
     pub base_changed: bool,
     pub pending: ScriptBatch,
+    asked: AskedScripts,
+    /// Storage of answers that wait for the scripts before them.
+    answers: Arc<AtomicUsize>,
     ordered: VecDeque<OrderedScript>,
     ordered_storage: Option<Lease>,
     next_order: usize,
@@ -141,9 +147,9 @@ impl Page {
         let recollect_scripts = navigation.is_some() && self.state.dynamic.pending.entries.front()
             .is_some_and(|request| native_owner || request.parser_network.is_some());
         let scripts = if recollect_scripts || history_delta.is_some() {
-            ScriptBatch::empty(self.state.dynamic.pending.used.clone())
+            Vec::new()
         } else {
-            self.take_dynamic_scripts()
+            self.take_script_orders()
         };
         BrowserRequests {
             stylesheets: None, images: None,
@@ -176,7 +182,7 @@ impl Page {
             return requests;
         }
         if requests.history_delta.is_some() {
-            requests.scripts = self.take_dynamic_scripts();
+            requests.scripts = self.take_script_orders();
         }
         requests.stylesheets = Some((self.take_stylesheet_removals(), self.take_dynamic_stylesheets()));
         requests.images = Some(self.take_image_changes());
@@ -258,6 +264,7 @@ impl Page {
 
     pub(super) fn discard_script_load_tasks(&mut self) {
         self.state.dynamic.pending.clear();
+        self.state.dynamic.asked.forget();
         self.state.dynamic.ordered = VecDeque::new();
         self.state.dynamic.ordered_storage = None;
         self.state.dynamic.ordered_retry = None;
@@ -279,7 +286,6 @@ impl Page {
         forms: &mut Forms,
         request: &DynamicScript,
         result: Result<Script, String>,
-        storage: Option<Lease>,
     ) -> Outcome {
         if !self.state.enabled || !doc.scripting_enabled || self.state.retiring {
             return Outcome::default();
@@ -291,6 +297,7 @@ impl Page {
         let Some(first) = ordered.front().and_then(|entry| entry.request.order) else {
             return Outcome::default();
         };
+        let next = order == first;
         let Some(entry) = order.checked_sub(first).and_then(|offset| ordered.get_mut(offset)) else {
             return Outcome::default();
         };
@@ -301,9 +308,12 @@ impl Page {
             Ok(script) => script.payload_bytes(),
             Err(error) => error.capacity(),
         };
-        let detail = storage.or_else(|| Lease::new(
-            self.state.dynamic.pending.used.clone(), bytes, self.state.limits.host.retained_bytes,
-        ).ok());
+        // The next script waits for no other one. Refusing it for the sake of
+        // those behind it would only keep their storage longer.
+        let bytes = if next { 0 } else { bytes };
+        let detail = Lease::new(
+            self.state.dynamic.answers.clone(), bytes, self.state.limits.capacity.script_storage_bytes,
+        ).ok();
         entry.ready = Some(OrderedResult {
             result: detail.as_ref().map(|_| result),
             _storage: detail,
@@ -644,7 +654,7 @@ impl Bridge<'_> {
             }
         };
         let integrity = integrity.filter(|_| error.is_none());
-        let bytes=size_of::<ScriptRequest>()+2*size_of::<usize>()+target.payload_bytes()+origin.payload_bytes()+nonce.as_ref().map_or(0,String::capacity)+error.as_ref().map_or(0,String::capacity)+integrity.map_or(0,str::len);
+        let bytes=size_of::<ScriptRequest>()+2*size_of::<usize>()+AskedScripts::PLACE+target.payload_bytes()+origin.payload_bytes()+nonce.as_ref().map_or(0,String::capacity)+error.as_ref().map_or(0,String::capacity)+integrity.map_or(0,str::len);
         self.state.copies(bytes)?;
         let mut storage=Lease::new(used.clone(),bytes,limit)?;
         let integrity = if let Some(metadata) = integrity {
@@ -676,7 +686,8 @@ impl Bridge<'_> {
         } else {
             limits.capacity.source_bytes
         };
-        let request=Arc::new(ScriptRequest{node,policy_node,insertion,target,origin,nonce,policy:policy.clone(),cors_mode,integrity,fallback_encoding,source_limit,error,order,
+        let number=self.state.dynamic.asked.number();
+        let request=Arc::new(ScriptRequest{number,node,policy_node,insertion,target,origin,nonce,policy:policy.clone(),cors_mode,integrity,fallback_encoding,source_limit,error,order,
             storage_limit:limits.capacity.script_storage_bytes,parser_network,_storage:storage,_policy_storage:policy_storage.clone()});
         self.commit_dynamic_script_start(start);
         if let Some(mut next)=queue{next.append(&mut self.state.dynamic.pending.entries);self.state.dynamic.pending.entries=next;}

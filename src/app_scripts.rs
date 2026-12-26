@@ -3,7 +3,7 @@
 //! scripts; the App returns results to the issuing document.
 
 use super::*;
-use crate::scripting::DynamicScript;
+use crate::scripting::ScriptOrder;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool,AtomicUsize, Ordering};
 use crate::script_storage::Lease;
@@ -12,16 +12,23 @@ use std::time::{Duration, Instant};
 
 struct Job {
     epoch: u64,
-    request: DynamicScript,
+    request: ScriptOrder,
     blocking: Arc<crate::blocking::Policy>,
     network: crate::network_trace::Trace,
     cancel: Arc<AtomicBool>,
     _storage:Option<Lease>,
 }
 
+impl Job {
+    fn payload_bytes(&self) -> usize {
+        self.request.payload_bytes().saturating_add(self.blocking.owned_bytes())
+            .saturating_add(4 * std::mem::size_of::<usize>() + std::mem::size_of::<AtomicBool>())
+    }
+}
+
 struct Completion {
     epoch: u64,
-    request: DynamicScript,
+    number: u64,
     result: Result<loader::Script,ScriptFailure>,
     events: Vec<String>,
     _storage:Option<Lease>,
@@ -158,7 +165,7 @@ impl Worker {
                     let limit = job.request.storage_limit;
                     guard.complete(Completion {
                         epoch: job.epoch,
-                        request: job.request,
+                        number: job.request.number,
                         result: result.map_err(ScriptFailure::Message),
                         events,
                         _storage: None,
@@ -176,7 +183,7 @@ impl Worker {
         if state.stopping{return Err("Dynamic script worker is stopping.".into());}
         let limit=job.request.storage_limit;
         let metadata=state.queue.capacity()*std::mem::size_of::<Job>()+state.completed.capacity()*std::mem::size_of::<Completion>();
-        let payload=job.blocking.owned_bytes().saturating_add(4*std::mem::size_of::<usize>()+std::mem::size_of::<AtomicBool>());
+        let payload=job.payload_bytes();
         job._storage=Some(Lease::new(state.payload_used.clone(),payload,limit.saturating_sub(metadata))?);
         let active = state.active.iter().flatten().filter(|cancel| !cancel.load(Ordering::Relaxed)).count();
         let completions=state.completed.len().checked_add(state.queue.len()).and_then(|count|count.checked_add(active)).and_then(|count|count.checked_add(1)).ok_or("Dynamic script completion size overflow.")?;
@@ -235,16 +242,15 @@ impl Drop for Worker {
 #[cfg(test)]
 mod completion_tests {
     use super::*;
-    fn request()->DynamicScript {
-        Arc::new(crate::scripting::ScriptRequest{node:1,policy_node:1,insertion:crate::csp::ScriptInsertion::Parser,target:Location::home(),origin:Location::home(),nonce:None,
+    fn request()->ScriptOrder {
+        ScriptOrder{number:1,node:1,policy_node:1,insertion:crate::csp::ScriptInsertion::Parser,target:Location::home(),origin:Location::home(),nonce:None,
             policy:Arc::new(crate::csp::PolicySet::default()),cors_mode:crate::http::CorsSettingsMode::NoCors,integrity:None,fallback_encoding:crate::text_codec::Encoding::UTF8,
             source_limit:crate::javascript::limits::BROWSER_CAPACITIES.source_bytes,error:None,
             storage_limit:crate::javascript::limits::BROWSER_CAPACITIES.script_storage_bytes,
-            order:None,parser_network:None,
-            _storage:Lease::default(),_policy_storage:Arc::new(Lease::default())})
+            parser_network:None}
     }
     fn completion(source:&str)->Completion {
-        Completion{epoch:1,request:request(),result:Ok(loader::Script{node:1,source:source.into(),label:"bounded completion".into()}),events:Vec::new(),_storage:None}
+        Completion{epoch:1,number:1,result:Ok(loader::Script{node:1,source:source.into(),label:"bounded completion".into()}),events:Vec::new(),_storage:None}
     }
     #[test]
     fn completed_script_payload_is_bounded_and_stays_charged_across_ui_poll_and_cancel() {
@@ -264,7 +270,7 @@ mod completion_tests {
     fn worker()->Worker {
         Worker{state:Arc::new((Mutex::new(Shared{queue:VecDeque::new(),completed:VecDeque::new(),payload_used:Arc::new(AtomicUsize::new(0)),active:Default::default(),stopping:false,wake:Arc::new(||{})}),Condvar::new()))}
     }
-    fn job(request:DynamicScript,epoch:u64)->Job {
+    fn job(request:ScriptOrder,epoch:u64)->Job {
         Job{epoch,request,blocking:Arc::new(crate::blocking::Policy::default()),network:crate::network_trace::Trace::default(),cancel:Arc::new(AtomicBool::new(false)),_storage:None}
     }
     #[test]
@@ -313,7 +319,6 @@ mod completion_tests {
         policy.add_header(&source);
         let mut request = request();
         {
-            let request = Arc::get_mut(&mut request).unwrap();
             request.target = location.clone();
             request.origin = location;
             request.policy = Arc::new(policy);
@@ -356,7 +361,7 @@ mod completion_tests {
         });
         let mut request = request();
         let location = Location { url: Some(url), path: None, root: None, fragment: None };
-        { let request = Arc::get_mut(&mut request).unwrap(); request.target = location.clone(); request.origin = location; }
+        request.target = location.clone(); request.origin = location;
         let trust = crate::trust::Store::unconfigured();
         let cookies = Arc::new(crate::cookies::Session::default());
         let mut events = Vec::new();
@@ -393,7 +398,7 @@ mod completion_tests {
         });
         let mut request = request();
         let location = Location { url: Some(url), path: None, root: None, fragment: None };
-        { let request = Arc::get_mut(&mut request).unwrap(); request.target = location.clone(); request.origin = location; }
+        request.target = location.clone(); request.origin = location;
         let trust = crate::trust::Store::unconfigured();
         let cookies = Arc::new(crate::cookies::Session::default());
         assert!(fetch(&job(request.clone(), 1), 1024, &trust, cookies.clone(), &mut Vec::new()).is_err());
@@ -418,12 +423,12 @@ mod completion_tests {
         });
         let mut request=request();
         let location=Location{url:Some(url),path:None,root:None,fragment:None};
-        {let request=Arc::get_mut(&mut request).unwrap();request.target=location.clone();request.origin=location.clone();}
+        request.target=location.clone();request.origin=location.clone();
         let trust=crate::trust::Store::unconfigured();
         let cookies=Arc::new(crate::cookies::Session::default());
         const MATCHING: &str = "sha256-uogvv/RFI15ohqKqAI3Kc6QQwAcaTfMTKzJBSdQwNRM=";
         for (limit, integrity) in [(2, "sha256-wrong"), (2, MATCHING), (1, MATCHING), (2, MATCHING)] {
-            Arc::get_mut(&mut request).unwrap().integrity = Some(integrity.to_owned());
+            request.integrity = Some(integrity.to_owned());
             let result=fetch(&job(request.clone(),1),limit,&trust,cookies.clone(),&mut Vec::new());
             assert_eq!(loader::page_decode::tests::seen(),["Script on page-decode"]);
             if integrity == "sha256-wrong" {
@@ -456,8 +461,8 @@ script.integrity = 'sha256-replacement';
         }];
         let outcome = page.start(&mut document, &mut forms, &sources);
         assert_eq!(outcome.errors, 0, "{}", page.report());
-        let mut requests = page.take_dynamic_scripts();
-        let request = requests.pop_front().expect("prepared classic script");
+        let mut requests = page.take_script_orders();
+        let request = requests.pop().expect("prepared classic script");
         assert_eq!(request.integrity.as_deref(), Some("sha256-original"));
         assert_eq!(document.attr(request.node, "integrity"), Some("sha256-replacement"));
         assert!(requests.is_empty());
@@ -468,7 +473,7 @@ script.integrity = 'sha256-replacement';
         let worker=worker();let request=request();let limit=request.storage_limit;
         for epoch in 0..6000{worker.submit(job(request.clone(),epoch)).unwrap();}
         {let mut state=worker.state.0.lock().unwrap();assert_eq!(state.queue.len(),6000);assert!(state.completed.capacity()>=6000);
-            while let Some(job)=state.queue.pop_front(){let source=job.epoch.to_string();state.complete(Completion{epoch:job.epoch,request:job.request,result:Ok(loader::Script{node:1,source,label:String::new().into()}),events:Vec::new(),_storage:None},limit);}
+            while let Some(job)=state.queue.pop_front(){let source=job.epoch.to_string();state.complete(Completion{epoch:job.epoch,number:job.request.number,result:Ok(loader::Script{node:1,source,label:String::new().into()}),events:Vec::new(),_storage:None},limit);}
             assert!(worker_storage(&state)<=limit);}
         for epoch in 0..6000{let completion=worker.poll().unwrap();assert_eq!(completion.epoch,epoch);assert_eq!(completion.result.as_ref().unwrap().source,epoch.to_string());}
         assert_eq!(worker.state.0.lock().unwrap().payload_used.load(Ordering::Acquire),0);
@@ -477,14 +482,20 @@ script.integrity = 'sha256-replacement';
     #[test]
     fn dynamic_script_worker_one_complete_job_and_completion_fit_exactly_and_refusal_keeps_admitted_job() {
         let worker=worker();let mut request=request();let candidate=job(request.clone(),1);
-        let payload=candidate.blocking.owned_bytes()+4*std::mem::size_of::<usize>()+std::mem::size_of::<AtomicBool>();drop(candidate);
+        let payload=candidate.payload_bytes();drop(candidate);
         let exact=payload+std::mem::size_of::<Job>()+std::mem::size_of::<Completion>();
-        Arc::get_mut(&mut request).unwrap().storage_limit=exact-1;
+        request.storage_limit=exact-1;
         assert!(worker.submit(job(request.clone(),1)).is_err());assert_eq!(worker_storage(&worker.state.0.lock().unwrap()),0);
-        Arc::get_mut(&mut request).unwrap().storage_limit=exact;
+        request.storage_limit=exact;
         worker.submit(job(request.clone(),1)).unwrap();
         {let state=worker.state.0.lock().unwrap();assert_eq!(state.queue.len(),1);assert_eq!(state.queue.capacity(),1);assert_eq!(state.completed.capacity(),1);assert_eq!(worker_storage(&state),exact);}
         assert!(worker.submit(job(request.clone(),2)).is_err());assert_eq!(worker.state.0.lock().unwrap().queue.len(),1);
+        worker.cancel();
+        // The text of the request belongs to the window and counts there.
+        request.nonce = Some("n".repeat(64));
+        assert!(worker.submit(job(request.clone(), 3)).is_err());
+        request.storage_limit = exact + 64;
+        worker.submit(job(request, 3)).unwrap();
         worker.cancel();assert_eq!(worker_storage(&worker.state.0.lock().unwrap()),0);
     }
 }
@@ -802,19 +813,20 @@ impl App {
         changed
     }
 
-    pub(super) fn submit_dynamic_script(&mut self, request: crate::scripting::DynamicScript) {
+    pub(super) fn submit_dynamic_script(&mut self, request: ScriptOrder) {
+        let number = request.number;
         if self.dynamic_scripts.is_none() {
             match Worker::new(self.wake.clone(), self.trust.clone(), self.cookies.clone()) {
                 Ok(worker) => self.dynamic_scripts = Some(worker),
                 Err(error) => {
-                    self.finish_dynamic_script(&request, Err(error), None);
+                    self.finish_dynamic_script(number, Err(error));
                     return;
                 }
             }
         }
         let job = Job {
             epoch: self.script_epoch,
-            request: request.clone(),
+            request,
             blocking: Arc::new(crate::blocking::Policy::new(
                 &self.profile.data().settings.blocking,
             )),
@@ -824,7 +836,7 @@ impl App {
         };
         match self.dynamic_scripts.as_ref().unwrap().submit(job) {
             Ok(()) => self.dynamic_pending += 1,
-            Err(error) => self.finish_dynamic_script(&request, Err(error), None),
+            Err(error) => self.finish_dynamic_script(number, Err(error)),
         }
     }
 
@@ -843,24 +855,22 @@ impl App {
         if let Some(page_key) = self.native_page_key() {
             self.events.extend(completion.events);
             return self.queue_native_completion(page_worker::Command::DynamicScript {
-                page_key, request: completion.request, result: completion.result.map_err(ScriptFailure::into_message),
-                storage: completion._storage,
+                page_key, number: completion.number, result: completion.result.map_err(ScriptFailure::into_message),
             });
         }
         self.events.extend(completion.events);
-        self.finish_dynamic_script(&completion.request,completion.result.map_err(ScriptFailure::into_message),completion._storage);
+        self.finish_dynamic_script(completion.number, completion.result.map_err(ScriptFailure::into_message));
         true
     }
 
     fn finish_dynamic_script(
         &mut self,
-        request: &DynamicScript,
+        number: u64,
         result: Result<loader::Script, String>,
-        storage: Option<Lease>,
     ) {
         if let Some(page_key) = self.native_page_key() {
             self.queue_native_completion(page_worker::Command::DynamicScript {
-                page_key, request: request.clone(), result, storage,
+                page_key, number, result,
             });
             return;
         }
@@ -868,7 +878,7 @@ impl App {
             return;
         };
         let outcome =
-            page.complete_dynamic_script(&mut self.document, &mut self.forms, request, result, storage);
+            page.complete_script_order(&mut self.document, &mut self.forms, number, result);
         if outcome.layout_changed {
             self.reflow();
         }
