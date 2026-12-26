@@ -87,6 +87,7 @@ fn read(input: &[u8]) {
         let _ = font.contours(glyph);
         let _ = font.rasterize(glyph, 24.0);
         let _ = font.coverage(glyph, [24.0, 18.0], [0.25, 0.5]);
+        let _ = font.color_glyph(glyph, 24.0, 0);
     }
 }
 

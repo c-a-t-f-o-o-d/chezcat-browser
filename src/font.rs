@@ -2,7 +2,7 @@
 //! no platform text renderer or shaping library runs.
 //! Formats: OpenType `head`, `hhea`, `hmtx`, `maxp`, `loca`, `glyf`, `cmap`,
 //! CFF and CFF2 outlines, `kern`, font collections, and the W3C WOFF 1.0 and
-//! 2.0 containers. `name`, `post` and `OS/2` are required and have a few
+//! 2.0 containers, and color glyphs of `COLR` and `CPAL`. `name`, `post` and `OS/2` are required and have a few
 //! consumers. Other tables are optional and take no part in admission.
 //! Variable fonts have an own `Font` for each instance.
 use std::collections::BTreeMap;
@@ -22,6 +22,10 @@ type Result<T> = std::result::Result<T, String>;
 mod cff;
 #[path = "font_cmap.rs"]
 mod cmap;
+#[path = "font_color.rs"]
+mod color;
+#[path = "font_color_paint.rs"]
+mod color_paint;
 #[path = "font_fitting.rs"]
 mod fitting;
 #[path = "font_kern.rs"]
@@ -40,6 +44,8 @@ pub(crate) mod vertical;
 mod woff2;
 #[cfg(test)]
 pub(crate) use woff2::tests::fixture_woff2;
+
+pub(crate) use color::ColorBitmap;
 
 /// Whether `format()` of a style sheet names a container that can be read.
 pub(crate) fn known_format(name: &str) -> bool {
@@ -175,6 +181,7 @@ pub struct Font {
     extra: [Option<Table>; 10],
     gasp: Option<Table>,
     programs: Option<Arc<fitting::Programs>>,
+    colors: Option<Arc<color::Colors>>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -555,6 +562,7 @@ impl Font {
             extra: [b"MATH", b"OS/2", b"post", b"GDEF", b"GSUB", b"GPOS", b"vhea", b"vmtx", b"VORG", b"VVAR"].map(|tag| tables.get(tag).copied()),
             gasp: tables.get(b"gasp").copied(),
             programs: programs.map(Arc::new),
+            colors: color::Colors::read(source, &tables).map(Arc::new),
         })
     }
 
@@ -1000,7 +1008,7 @@ struct Point {
     y: f32,
     on: bool,
 }
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug)]
 struct Outline {
     points: Vec<Point>,
     ends: Vec<usize>,

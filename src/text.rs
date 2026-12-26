@@ -55,8 +55,9 @@ pub struct FontSpec {
 struct Glyph {
     face: Option<Arc<Face>>,
     id: u16,
-    /// The first character that it stands for, and how many there are.
+    /// The first character that it stands for and that a reader can see.
     character: char,
+    /// The place of its first character, and how many there are.
     first: usize,
     count: usize,
     x: f32,
@@ -606,9 +607,13 @@ impl FontSpec {
                 Some(shaped) => {
                     for placed in &shaped.glyphs {
                         let side = if self.rtl { shaped.width() - placed.x } else { placed.x };
+                        // A sign that nobody sees can stand before the one that
+                        // the picture is for.
+                        let own = &word[run.first + placed.first..][..placed.count];
+                        let character = own.iter().copied().find(|&character| !unseen(character)).unwrap_or(own[0]);
                         shape.glyphs.push(Glyph {
                             count: placed.count, y: placed.y * self.size,
-                            ..self.glyph(&run.face, placed.glyph, word[run.first + placed.first], first + placed.first, x + side * self.size)
+                            ..self.glyph(&run.face, placed.glyph, character, first + placed.first, x + side * self.size)
                         });
                     }
                     let mut before = 0.0;
@@ -926,6 +931,18 @@ impl Shape {
         let origin = x.saturating_add(self.left(glyph));
         let y = y.saturating_sub(glyph.y.round() as i32);
         if let Some(face) = &glyph.face {
+            // Colors have no bold or slanted form that a painter could make.
+            if let Some(picture) = face.color_glyph(glyph.id, self.size, color) {
+                let (left, top) = (origin.saturating_add(picture.left), y.saturating_add(self.ascent).saturating_add(picture.top));
+                let part = |from: i32, low: i32, high: i32, size: usize| low.saturating_sub(from).max(0) as usize..(high.saturating_sub(from).max(0) as usize).min(size);
+                for row in part(top, clip.top, clip.bottom, picture.height) {
+                    for column in part(left, clip.left, clip.right, picture.width) {
+                        let pixel = picture.pixels[row * picture.width + column];
+                        canvas.blend_pixel(left + column as i32, top + row as i32, pixel, (pixel >> 24) as u8);
+                    }
+                }
+                return;
+            }
             if let Ok(bitmap) = face.glyph(glyph.id, self.size) {
                 let top = y.saturating_add(self.ascent).saturating_add(bitmap.top);
                 let first = clip.top.saturating_sub(top).max(0) as usize;

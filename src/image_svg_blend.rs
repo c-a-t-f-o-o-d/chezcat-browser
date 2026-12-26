@@ -1,8 +1,9 @@
-//! Blend modes for static SVG layers and filters in straight alpha.
+//! Blend modes for static SVG layers and filters in straight alpha, and for
+//! color glyphs.
 //! https://www.w3.org/TR/compositing-1/#blending
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum BlendMode {
+pub(crate) enum BlendMode {
     Normal,
     Multiply,
     Screen,
@@ -77,7 +78,7 @@ impl BlendMode {
 
     /// Mix a source color with its backdrop where both are opaque. The alpha
     /// channels take no part.
-    pub(super) fn mix(self, backdrop: [f64; 4], source: [f64; 4]) -> Rgb {
+    pub(crate) fn mix(self, backdrop: [f64; 4], source: [f64; 4]) -> Rgb {
         let ([b0, b1, b2, _], [s0, s1, s2, _]) = (backdrop, source);
         let (below, above) = ([b0, b1, b2], [s0, s1, s2]);
         match self {

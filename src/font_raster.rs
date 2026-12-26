@@ -146,6 +146,15 @@ pub(super) fn draw(mut outline: Outline, scale: [f32; 2], origin: [f32; 2], adva
     })
 }
 
+/// The shades of an outline in a part of the picture. The outline has pixels as
+/// its unit, with y downward.
+pub(super) fn part(outline: &Outline, left: i32, top: i32, width: usize, height: usize) -> Result<Vec<u8>> {
+    let mut edges = lines(outline)?;
+    edges.retain(|edge| edge.y0 != edge.y1);
+    if height * 4 > MAX_SCAN_WORK / edges.len().max(1) { return Err("Glyph raster work exceeds its limit.".into()); }
+    Ok(shades(&edges, left, top, width, height))
+}
+
 /// The contours as closed lines.
 fn lines(outline: &Outline) -> Result<Vec<Edge>> {
     let mut edges = Vec::new();
