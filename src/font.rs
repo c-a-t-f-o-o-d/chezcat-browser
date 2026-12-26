@@ -49,7 +49,7 @@ mod woff2;
 #[cfg(test)]
 pub(crate) use woff2::tests::fixture_woff2;
 #[cfg(test)]
-pub(crate) use pictures::tests::{curved_fixture, one_picture};
+pub(crate) use pictures::tests::{curved_fixture, one_picture, pictures_only};
 #[cfg(test)]
 pub(crate) use documents::tests::one_document;
 
@@ -192,6 +192,8 @@ pub struct Font {
     colors: Option<Arc<color::Colors>>,
     pictures: Option<Arc<pictures::Pictures>>,
     documents: Option<Arc<documents::Documents>>,
+    /// Ink edges of glyphs that are pictures only.
+    edges: color::Edges,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -580,6 +582,7 @@ impl Font {
             colors: color::Colors::read(source, &tables).map(Arc::new),
             pictures: pictures.map(Arc::new),
             documents: documents::Documents::read(source, &tables).map(Arc::new),
+            edges: Default::default(),
         })
     }
 
@@ -716,6 +719,10 @@ impl Font {
 
     /// Left, bottom, right and top ink edges in em units, with y upward.
     pub(crate) fn bounds(&self, glyph: u16) -> Option<[f64; 4]> {
+        self.outline_bounds(glyph).or_else(|| self.picture_bounds(glyph))
+    }
+
+    fn outline_bounds(&self, glyph: u16) -> Option<[f64; 4]> {
         // The file has the edges of default TrueType outlines.
         if self.instance.is_some() || matches!(*self.outlines, Outlines::Cff(..)) {
             let edges = self.outline(glyph, &mut Vec::new(), &mut Budget::default()).ok()?.edges()?;

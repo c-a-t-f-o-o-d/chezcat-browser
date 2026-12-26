@@ -8,9 +8,21 @@ use std::ops::Range;
 
 const MAX_CHARACTERS: usize = 16 * 1024;
 
-/// Painted outlines in order, plus the character cells of the whole element.
+pub(super) enum Piece {
+    Path(Path),
+    Letters(Vec<Letter>),
+}
+
+/// A letter with colors of its own.
+pub(super) struct Letter {
+    pub(super) bitmap: Arc<Bitmap>,
+    /// From its pixels to the space of the text.
+    pub(super) place: Matrix,
+}
+
+/// Painted outlines and pictures in order, plus the character cells of the whole element.
 pub(super) struct Layout {
-    pub(super) pieces: Vec<(Style, Path)>,
+    pub(super) pieces: Vec<(Style, Piece)>,
     pub(super) cells: Path,
     /// The span of each cell, and the element and style of each span.
     pub(super) owners: Vec<usize>,
@@ -94,7 +106,7 @@ pub(super) struct Lists {
     length: Option<(f64, bool)>,
 }
 
-type Outline = Vec<Vec<(f64, f64, bool)>>;
+pub(super) type Outline = Vec<Vec<(f64, f64, bool)>>;
 type Outlines = HashMap<(usize, u16), Arc<Outline>>;
 
 fn fonts(page: Option<&Book>) -> Book {
@@ -129,8 +141,9 @@ fn ascent_descent(face: Option<&Arc<Face>>) -> (f64, f64) {
 }
 
 impl Renderer<'_> {
-    pub(super) fn text(&mut self, index: usize, style: &Style, matrix: Matrix) -> ImageResult<Layout> {
-        match self.layout(index, style, matrix) {
+    /// Pictures of letters only count for painting. All other uses take outlines.
+    pub(super) fn text(&mut self, index: usize, style: &Style, matrix: Matrix, painted: bool) -> ImageResult<Layout> {
+        match self.layout(index, style, matrix, painted) {
             // One label must not hide the drawing around it in a page.
             Err(error) if self.geometry.is_some() && error.ends_with("not implemented.") => {
                 Ok(Layout { pieces: Vec::new(), cells: Vec::new(), owners: Vec::new(), spans: Vec::new() })
@@ -139,11 +152,11 @@ impl Renderer<'_> {
         }
     }
 
-    fn layout(&mut self, index: usize, style: &Style, matrix: Matrix) -> ImageResult<Layout> {
+    fn layout(&mut self, index: usize, style: &Style, matrix: Matrix, painted: bool) -> ImageResult<Layout> {
         // Glyph outlines have their own bounds. They use the shared work
         // allowance but not the author path segment count.
         let segments = self.work.segments;
-        let layout = self.lay_out(index, style, matrix)?.outline(matrix, &mut self.work, segments)?;
+        let layout = self.lay_out(index, style, matrix)?.outline(matrix, painted, &mut self.work, segments)?;
         self.work.segments = segments;
         Ok(layout)
     }
@@ -522,7 +535,7 @@ impl Build {
         [(0., top), (width, top), (width, bottom), (0., bottom)].map(|(x, y)| (character.x + x * cos - y * sin, character.y + x * sin + y * cos))
     }
 
-    fn outline(&mut self, matrix: Matrix, work: &mut Work<'_>, segments: usize) -> ImageResult<Layout> {
+    fn outline(&mut self, matrix: Matrix, painted: bool, work: &mut Work<'_>, segments: usize) -> ImageResult<Layout> {
         let characters = std::mem::take(&mut self.characters);
         let spans = self.spans.iter().map(|span| (span.element, span.style.clone())).collect();
         let mut layout = Layout { pieces: Vec::new(), cells: Vec::new(), owners: Vec::new(), spans };
@@ -541,6 +554,8 @@ impl Build {
             let (style, offset) = (self.spans[span].style.clone(), self.spans[span].offset);
             let size = style.font_size;
             let mut path: Path = Vec::new();
+            let mut letters = Vec::new();
+            let color = style.letter_color().filter(|_| painted);
             let (mut below, mut above) = (Vec::new(), Vec::new());
             for (at, character) in characters.iter().enumerate().take(end).skip(start) {
                 work.tick(16)?;
@@ -592,6 +607,19 @@ impl Build {
                 };
                 for &(glyph, left, up) in glyphs {
                     let outline = self.outline_of(face, glyph);
+                    // A point of the glyph, in font sizes to the right and down.
+                    let spot = |x: f64, y: f64| {
+                        let (x, y) = ((left + x) * size, (y - up) * size);
+                        if character.upright { stand(x, y) } else { place(x * character.stretch, y) }
+                    };
+                    if let Some(color) = color {
+                        let (from, along, down) = (spot(0., 0.), spot(1., 0.), spot(0., 1.));
+                        let to = Matrix([along.0 - from.0, along.1 - from.1, down.0 - from.0, down.1 - from.1, from.0, from.1]);
+                        if let Some(letter) = Letter::of(face, glyph, &outline, color, to, matrix, work)? {
+                            letters.push(letter);
+                            continue;
+                        }
+                    }
                     for shift in [0., size / 32.].into_iter().take(if bold { 2 } else { 1 }) {
                         for contour in outline.iter() {
                             let point = |(x, y, on): (f64, f64, bool)| {
@@ -603,11 +631,10 @@ impl Build {
                     }
                 }
             }
-            for path in [below, path, above] {
-                if !path.is_empty() {
-                    layout.pieces.push((style.clone(), path));
-                }
-            }
+            let mut add = |piece: Piece| layout.pieces.push((style.clone(), piece));
+            for path in [below, path] { if !path.is_empty() { add(Piece::Path(path)); } }
+            if !letters.is_empty() { add(Piece::Letters(letters)); }
+            if !above.is_empty() { add(Piece::Path(above)); }
             start = end;
         }
         Ok(layout)
