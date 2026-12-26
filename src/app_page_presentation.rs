@@ -741,6 +741,32 @@ pub(crate) struct ViewportRequest {
     link_preferences: Option<LinkPreferences>,
 }
 
+#[cfg(test)]
+mod bytes {
+    use super::*;
+    use crate::wire::wire;
+    wire!(struct ViewportRequest {
+        cascade_request, password_location, password_base, password_verification, resolved_scroll, resolved_scroll_x, document_scroll,
+        find, scroll_fragment, fragment, media_node, previous_svg, background_bindings, alternate, environment, script_notice,
+        script_report_requested, inspection, epoch, revision, inspected_node, raster, films, svg_files, styles, style_bases, base,
+        natural_sizes, fonts, zoom, link_preferences,
+    });
+    type Inputs = RasterInputs<'static>;
+    wire!(struct Inputs {
+        width, height, top, bottom, scroll, scroll_x, focus, view, selection, popup, images, backgrounds, dark, retired, film, bar,
+    });
+    wire!(struct LinkPreferences { base, unvisited, visited, visited_urls });
+    wire!(enum AlternatePage { Source(source), Resources { trust, failed, location, origin, events } });
+
+    impl ViewportRequest {
+        pub(in crate::app) fn number(&self) -> u64 { self.revision }
+        pub(in crate::app) fn inputs(&self) -> Arc<RasterInputs<'static>> { self.raster.clone() }
+    }
+    impl RasterInputs<'_> {
+        pub(in crate::app) fn scroll_place(&self) -> (i32, i32) { (self.scroll_x, self.scroll) }
+    }
+}
+
 struct LinkPreferences {
     base: Location,
     unvisited: Option<u32>,

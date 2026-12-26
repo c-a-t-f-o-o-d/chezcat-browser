@@ -66,6 +66,46 @@ impl Resource {
 /// What can be drawn now.
 pub(super) type Available = Arc<HashMap<Wanted, Resource>>;
 
+/// Whether both have the same files, also when one is a copy.
+pub(super) fn same(one: &Available, two: &Available) -> bool {
+    Arc::ptr_eq(one, two) || one.len() == two.len() && one.iter().all(|(wanted, file)| two.get(wanted).is_some_and(|other| match (file, other) {
+        (Resource::Document, Resource::Document) => true,
+        (Resource::File(one), Resource::File(two)) => Arc::ptr_eq(one, two),
+        (Resource::Picture(one), Resource::Picture(two)) => Arc::ptr_eq(one, two),
+        _ => false,
+    }))
+}
+
+/// Files that were read cross by number.
+#[cfg(test)]
+mod bytes {
+    use super::*;
+    use crate::wire::{by_number, wire};
+    const DRAWING: &[u8] = b"<svg xmlns='http://www.w3.org/2000/svg' width='2' height='2'><rect id='a' width='2' height='2'/></svg>";
+    wire!(enum Wanted { Elements { address, sheet }, Picture { address, unmarked } });
+    wire!(enum Resource { Document, File(file), Picture(picture) });
+    by_number!(SvgSprite, SvgSprite::parse(DRAWING, &|| Ok(())).unwrap());
+    by_number!(SvgPicture, SvgPicture::decode(DRAWING, &|| Ok(())).unwrap());
+
+    #[test]
+    fn a_copy_has_the_same_files_until_one_changes() {
+        let sprite = || Resource::File(Arc::new(SvgSprite::parse(DRAWING, &|| Ok(())).unwrap()));
+        let picture = || Resource::Picture(Arc::new(SvgPicture::decode(DRAWING, &|| Ok(())).unwrap()));
+        let name = |address: &str| Wanted::Elements { address: address.into(), sheet: None };
+        let files: Available = Arc::new(HashMap::from([(name("a"), sprite()), (name("b"), picture()), (name("c"), Resource::Document)]));
+        let copy = crate::wire::across(files.clone());
+        assert!(!Arc::ptr_eq(&files, &copy) && same(&files, &copy) && same(&files, &files));
+        let with = |address: &str, file: Resource| { let mut other = (*files).clone(); other.insert(name(address), file); Arc::new(other) };
+        for other in [with("d", sprite()), with("a", sprite()), with("a", picture()), with("b", picture()), with("c", sprite())] {
+            assert!(!same(&files, &other) && !same(&other, &files));
+        }
+        let mut renamed = (*files).clone();
+        renamed.remove(&name("a"));
+        renamed.insert(name("e"), sprite());
+        assert!(!same(&files, &Arc::new(renamed)));
+    }
+}
+
 enum State {
     Loading(usize),
     Ready(Resource),

@@ -143,6 +143,15 @@ pub(super) struct InspectionRequest {
     collapse_all: bool,
 }
 
+#[cfg(test)]
+mod request_bytes {
+    use super::*;
+    use crate::wire::wire;
+    wire!(enum Tab { Elements, Sources, Console, Network });
+    wire!(struct InspectionKey { tab, selected, filter, collapse_revision });
+    wire!(struct InspectionRequest { key, collapsed, collapse_all });
+}
+
 pub(super) struct InspectionFrame {
     key: InspectionKey,
     data: Snapshot,

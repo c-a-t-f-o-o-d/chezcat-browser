@@ -57,7 +57,7 @@ messages!(COMMANDS, command, Command<()>,
     Command::Keyboard(..) => "Keyboard" [],
     Command::Inspector(..) => "Inspector" [],
     Command::NativeInput(..) => "NativeInput" [],
-    Command::PasswordFill(..) => "PasswordFill" [Unwritten],
+    Command::PasswordFill(..) => "PasswordFill" [],
     Command::Resume(_) => "Resume" [],
     Command::ResumeForNavigation(_) => "ResumeForNavigation" [],
     Command::ResumeCommitted(_) => "ResumeCommitted" [],
@@ -98,6 +98,17 @@ messages!(COMPLETIONS, completion, Completion,
     Completion::Retired => "Retired" [],
 );
 
+/// What crosses beside the commands and their results. The compiler does not
+/// know this list, so whoever adds a way between the two sides adds a line.
+/// `PasswordFill` has a whole view in it, so the round trip covers that too.
+const LANES: &[(&str, &[Barrier])] = &[
+    ("requested view", &[]),
+    ("finished frame", &[Unwritten]),
+    ("page load", &[Unwritten]),
+    ("stops", &[Unwritten]),
+    ("transfers", &[Unwritten]),
+];
+
 fn blocked<'a>(list: &[(&'a str, &[Barrier])], barrier: Barrier) -> Vec<&'a str> {
     let mut names: Vec<_> = list.iter().filter(|(_, barriers)| barriers.contains(&barrier)).map(|(name, _)| *name).collect();
     names.sort_unstable();
@@ -119,8 +130,9 @@ fn messages_that_are_not_plain_data_are_known() {
     // A line goes when its messages become plain. None may be added.
     assert_eq!(blocked(COMMANDS, Closure), ["ObserveDocument"]);
     assert!(blocked(COMPLETIONS, Closure).is_empty());
-    assert_eq!(blocked(COMMANDS, Unwritten), ["Install", "InstallNavigation", "PasswordFill", "StartAdmitted"]);
+    assert_eq!(blocked(COMMANDS, Unwritten), ["Install", "InstallNavigation", "StartAdmitted"]);
     assert!(blocked(COMPLETIONS, Unwritten).is_empty());
+    assert_eq!(blocked(LANES, Unwritten), ["finished frame", "page load", "stops", "transfers"]);
 }
 
 /// Every message without a barrier goes to bytes and back, with every variant
