@@ -1,6 +1,8 @@
 use super::*;
 use std::sync::Arc;
 
+#[path = "app_orthography_tests.rs"]
+mod orthography;
 #[path = "app_text_places_tests.rs"]
 mod places;
 

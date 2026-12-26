@@ -3050,8 +3050,10 @@ impl<'a> Engine<'a> {
         (style.font_size * self.zoom / 8.0).round().clamp(1.0, 16.0) as i32
     }
 
+    /// The font of a text that runs from left to right. Parts with another
+    /// direction change it.
     fn font_spec(&self, style: &Style) -> Option<FontSpec> {
-        FontSpec::matching(self.fonts, &style.font_families, style.wanted_font(), style.font_size * self.zoom).map(|font| font.with_math_auto(style.math.auto).with_language(style.language).with_settings(style.font_settings.clone()).with_ligatures(style.letter_spacing == Length::Px(0.0)))
+        FontSpec::matching(self.fonts, &style.font_families, style.wanted_font(), style.font_size * self.zoom).map(|font| font.with_math_auto(style.math.auto).with_language(style.language).with_settings(style.font_settings.clone()).with_ligatures(style.letter_spacing == Length::Px(0.0)).with_right_to_left(false))
     }
 
     fn length(&self, length: Length, reference: i32, style: &Style) -> Option<i32> {

@@ -5,7 +5,7 @@ use crate::fonts::{Book, Face, Slant, Wanted};
 use crate::paint::{Canvas, GLYPH_ADVANCE, GLYPH_HEIGHT};
 use crate::text_breaks::SOFT_HYPHEN;
 use crate::text_canonical;
-use crate::text_joining::places_between;
+use crate::text_joining::{places_between, script_joins};
 use std::sync::Arc;
 
 pub(crate) const MAX_SHAPED_CHARACTERS: usize = 1_000_000;
@@ -38,6 +38,8 @@ pub struct FontSpec {
     ligatures: bool,
     /// Whether all of the text is written from right to left.
     rtl: bool,
+    /// Whether the text has been split by direction.
+    split: bool,
     /// How the letters stand in their line.
     stance: Stance,
     /// The language that chooses among the forms of the font.
@@ -65,6 +67,8 @@ struct Glyph {
     bold: bool,
     /// How far the painter moves each row to the right, for a step up.
     shear: f32,
+    /// The painter mirrors it within its advance.
+    mirrored: bool,
 }
 
 /// A character and its part of the line.
@@ -148,6 +152,7 @@ impl FontSpec {
             math_auto: false,
             ligatures: true,
             rtl: false,
+            split: false,
             stance: Stance::Level,
             language: None,
             settings: None,
@@ -187,7 +192,7 @@ impl FontSpec {
 
     /// Shape text from right to left. The caller has split it by direction.
     pub(crate) fn with_right_to_left(mut self, rtl: bool) -> Self {
-        self.rtl = rtl;
+        (self.rtl, self.split) = (rtl, true);
         self
     }
 
@@ -213,6 +218,13 @@ impl FontSpec {
         let turned = if self.rtl { crate::bidi::mirrored(shown) } else { shown };
         let id = face.font.glyph_index(turned);
         if id == 0 && turned != shown { face.font.glyph_index(shown) } else { id }
+    }
+
+    /// Whether the painter turns the sign of an old script around, because its
+    /// font has no form for this direction.
+    pub(crate) fn mirrors(&self, face: &Face, character: char) -> bool {
+        self.split && self.stance == Stance::Level && crate::bidi::turned(character, self.rtl)
+            && !face.shaper.turns(&face.font, script(character), character, self.rtl, self.choice())
     }
 
     /// Kerning between two glyphs that follow each other in the text.
@@ -282,7 +294,7 @@ impl FontSpec {
             let [has, rules] = self.ascii();
             let bit = 1 << character as u32;
             if has & bit != 0 { return rules & bit != 0; }
-        } else if unseen(character) || !self.rtl && crate::bidi::needed(&[character]) { return false; }
+        } else if unseen(character) || !self.rtl && crate::bidi::needed(&[character]) && !(self.split && !script(character).is_some_and(|script| script_joins(&script))) { return false; }
         let shown = self.shown(character);
         let script = script(shown);
         // Another font can have the rules for a syllable.
@@ -594,7 +606,8 @@ impl FontSpec {
     fn glyph(&self, face: &Option<Arc<Face>>, id: u16, character: char, first: usize, x: f32) -> Glyph {
         let bold = face.as_ref().map_or_else(|| self.wanted.embolden(400), |face| face.embolden(&self.wanted));
         let shear = face.as_ref().map_or_else(|| self.wanted.shear(Slant::UPRIGHT), |face| face.shear(&self.wanted));
-        Glyph { face: face.clone(), id, character, first, count: 1, x, y: 0.0, bold, shear }
+        let mirrored = face.as_ref().is_some_and(|face| self.mirrors(face, character));
+        Glyph { face: face.clone(), id, character, first, count: 1, x, y: 0.0, bold, shear, mirrored }
     }
 
     /// Add a word that the font shapes, and give the place after it.
@@ -789,7 +802,7 @@ impl Shape {
         let mut x = 0.0f32;
         for character in text.chars().take(MAX_SHAPED_CHARACTERS) {
             let advance = if character == SOFT_HYPHEN { 0.0 } else { advance };
-            glyphs.push(Glyph { face: None, id: 0, character, first: units.len(), count: 1, x, y: 0.0, bold, shear: if italic { 0.2 } else { 0.0 } });
+            glyphs.push(Glyph { face: None, id: 0, character, first: units.len(), count: 1, x, y: 0.0, bold, shear: if italic { 0.2 } else { 0.0 }, mirrored: false });
             units.push(Unit { character, x, advance });
             x = (x + advance).min(1_000_000.0);
             positions.push(x.round() as i32);
@@ -821,7 +834,7 @@ impl Shape {
                     let first = slant(bitmap.top);
                     let last = slant(bitmap.top.saturating_add(bitmap.height.saturating_sub(1) as i32));
                     include(ClipRect::new(
-                        origin.saturating_add(bitmap.left).saturating_add(first.min(last)),
+                        origin.saturating_add(self.side(glyph, bitmap.left, bitmap.width)).saturating_add(first.min(last)),
                         self.ascent.saturating_add(bitmap.top).saturating_sub(up),
                         (bitmap.width as i32).saturating_add(first.abs_diff(last) as i32).saturating_add(i32::from(glyph.bold)),
                         bitmap.height as i32,
@@ -927,17 +940,23 @@ impl Shape {
         }
     }
 
+    /// Where the picture of a glyph starts, from the place of the glyph.
+    fn side(&self, glyph: &Glyph, left: i32, width: usize) -> i32 {
+        let Some(face) = glyph.face.as_ref().filter(|_| glyph.mirrored) else { return left };
+        (face.font.advance(glyph.id, self.size).round() as i32).saturating_sub(left).saturating_sub(width as i32)
+    }
+
     fn draw_glyph(&self, canvas: &mut Canvas, glyph: &Glyph, x: i32, y: i32, color: u32, clip: crate::paint::ClipRect) {
         let origin = x.saturating_add(self.left(glyph));
         let y = y.saturating_sub(glyph.y.round() as i32);
         if let Some(face) = &glyph.face {
             // Colors have no bold or slanted form that a painter could make.
             if let Some(picture) = face.color_glyph(glyph.id, self.size, color) {
-                let (left, top) = (origin.saturating_add(picture.left), y.saturating_add(self.ascent).saturating_add(picture.top));
+                let (left, top) = (origin.saturating_add(self.side(glyph, picture.left, picture.width)), y.saturating_add(self.ascent).saturating_add(picture.top));
                 let part = |from: i32, low: i32, high: i32, size: usize| low.saturating_sub(from).max(0) as usize..(high.saturating_sub(from).max(0) as usize).min(size);
                 for row in part(top, clip.top, clip.bottom, picture.height) {
                     for column in part(left, clip.left, clip.right, picture.width) {
-                        let pixel = picture.pixels[row * picture.width + column];
+                        let pixel = picture.pixels[row * picture.width + if glyph.mirrored { picture.width - 1 - column } else { column }];
                         canvas.blend_pixel(left + column as i32, top + row as i32, pixel, (pixel >> 24) as u8);
                     }
                 }
@@ -950,7 +969,7 @@ impl Shape {
                 for row in first..last {
                     let baseline_y = bitmap.top + row as i32;
                     let slant = (-baseline_y as f32 * glyph.shear).round() as i32;
-                    let left = origin.saturating_add(bitmap.left).saturating_add(slant);
+                    let left = origin.saturating_add(self.side(glyph, bitmap.left, bitmap.width)).saturating_add(slant);
                     let first_col = clip
                         .left
                         .saturating_sub(left)
@@ -959,7 +978,7 @@ impl Shape {
                     let last_col =
                         (clip.right.saturating_sub(left).max(0) as usize).min(bitmap.width);
                     for col in first_col..last_col {
-                        let alpha = bitmap.coverage[row * bitmap.width + col];
+                        let alpha = bitmap.coverage[row * bitmap.width + if glyph.mirrored { bitmap.width - 1 - col } else { col }];
                         if alpha == 0 {
                             continue;
                         }

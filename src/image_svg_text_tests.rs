@@ -365,6 +365,29 @@ fn svg_text_anchors_and_places_right_to_left_text() {
 }
 
 #[test]
+fn svg_text_mirrors_the_signs_of_old_scripts() {
+    use crate::font::layout::tests::{lookup, single, table};
+    let slanted = [(0x10300, 6), (0x14400, 6), (0x10a60, 6), (0x102a0, 6)];
+    let draw = |rules: Vec<([u8; 4], Vec<u8>)>, letter: &str, direction: &str| with_font_file(&crate::font::tests::fixture_font_with(&slanted, rules), || {
+        let source = format!("<svg xmlns='http://www.w3.org/2000/svg' width='200' height='120' font-size='100'><text y='100' x='{}' direction='{direction}' unicode-bidi='bidi-override'>{letter}</text></svg>", if direction == "rtl" { 160 } else { 40 });
+        super::decode(source.as_bytes(), &|| Ok(())).unwrap()
+    });
+    // Edges are as smooth on either side, but for the way they are rounded.
+    let mirrors = |one: &Bitmap, other: &Bitmap| one.pixels.chunks(one.width).flat_map(|row| row.iter().rev()).zip(&other.pixels).map(|(one, other)| (one >> 24).abs_diff(other >> 24)).max().unwrap();
+    // The text starts as far from the one side as from the other.
+    for (letter, turns) in [("\u{10300}", true), ("\u{14400}", true), ("\u{10a60}", true), ("\u{102a0}", false)] {
+        let [right, left] = ["ltr", "rtl"].map(|direction| draw(Vec::new(), letter, direction));
+        assert_eq!(mirrors(&right, &right), 255);
+        let most = mirrors(&right, &left);
+        assert!(if turns { most <= 4 } else { most == 255 }, "{letter:?} {most}");
+    }
+    // The form of the font is not mirrored again.
+    let forms = |tag, feature| vec![(*b"GSUB", table(tag, &[(feature, &[0])], vec![lookup(1, 0, vec![single(&[(6, 3)])])]))];
+    let form = draw(forms(b"ital", b"rtlm"), "\u{10300}", "rtl");
+    assert!(is_v(&form, 160. - 68., 100., 100.));
+}
+
+#[test]
 fn svg_text_elements_change_the_order() {
     letters("<text x='50' y='100' unicode-bidi='bidi-override' direction='rtl' text-anchor='end'>VA</text>", &[(110., 100.)]);
     letters("<text x='50' y='100'>\u{5d2}<tspan style='unicode-bidi:bidi-override;direction:ltr'>\u{5d0}\u{5d1}</tspan></text>", &[(50., 100.)]);
