@@ -36,12 +36,32 @@ const LANGUAGES: &[(&str, Tag)] = &[
     ("urd", *b"URD "), ("vi", *b"VIT "), ("vie", *b"VIT "), ("vls", *b"FLE "), ("yi", *b"JII "), ("yid", *b"JII "),
 ];
 
+/// Chinese and Japanese in their own writing systems.
+/// https://www.w3.org/TR/css-text-4/#script-tagging
+pub(crate) fn chinese_or_japanese(language: Tag) -> bool { matches!(&language, b"JAN " | b"ZHS " | b"ZHT " | b"ZHH ") }
+
+fn chinese(parts: &[&str]) -> Tag {
+    let has = |names: &[&str]| parts.iter().any(|part| names.iter().any(|name| part.eq_ignore_ascii_case(name)));
+    if has(&["Hans"]) { *b"ZHS " }
+    else if has(&["HK", "MO"]) { *b"ZHH " }
+    else if has(&["Hant", "TW"]) { *b"ZHT " }
+    else { *b"ZHS " }
+}
+
 /// The language system for a language tag of a page. The first part names the
-/// language; script and region choose no other forms here.
+/// language. Script and region choose other forms only for Chinese.
 pub(crate) fn system(language: &str) -> Option<Tag> {
     let code = language.split('-').next()?;
     if !matches!(code.len(), 2 | 3) { return None; }
     let code = code.to_ascii_lowercase();
+    if matches!(code.as_str(), "ja" | "jpn" | "zh" | "zho" | "chi") {
+        let parts: Vec<&str> = language.split('-').skip(1).collect();
+        // Written in another script, it follows the rules of that one.
+        let script = parts.iter().find(|part| part.len() == 4 && part.bytes().all(|byte| byte.is_ascii_alphabetic()));
+        let own = ["Hani", "Hans", "Hant", "Hanb", "Bopo", "Jpan", "Hrkt", "Hira", "Kana"];
+        if script.is_some_and(|script| !own.iter().any(|name| script.eq_ignore_ascii_case(name))) { return None; }
+        return Some(if code.starts_with('j') { *b"JAN " } else { chinese(&parts) });
+    }
     LANGUAGES.binary_search_by(|(known, _)| (*known).cmp(&code)).ok().map(|at| LANGUAGES[at].1)
 }
 
@@ -62,6 +82,17 @@ mod tests {
             assert_eq!(system(language), Some(*tag), "{language}");
         }
         for language in ["", "-", "x-mr", "m", "marathi", "mr_IN", "zz", "\u{fc}r"] { assert_eq!(system(language), None, "{language}"); }
+    }
+
+    #[test]
+    fn chinese_and_japanese_depend_on_script_and_region() {
+        for (language, name) in [("ja", b"JAN "), ("ja-JP", b"JAN "), ("JA-jpan", b"JAN "), ("zh", b"ZHS "), ("zh-CN", b"ZHS "), ("zh-Hans-HK", b"ZHS "),
+            ("zh-Hant", b"ZHT "), ("zh-tw", b"ZHT "), ("zh-HK", b"ZHH "), ("zh-Hant-MO", b"ZHH ")] {
+            assert_eq!(system(language), Some(*name), "{language}");
+            assert!(chinese_or_japanese(*name));
+        }
+        assert_eq!((system("ja-Latn"), system("zh-Latn-pinyin")), (None, None));
+        assert!(!chinese_or_japanese(system("ko").unwrap()));
     }
 
     #[test]

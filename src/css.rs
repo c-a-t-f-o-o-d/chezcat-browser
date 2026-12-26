@@ -62,6 +62,9 @@ mod word_spacing;
 #[path="css_overflow_wrap.rs"]
 mod overflow_wrap;
 pub use overflow_wrap::OverflowWrap;
+#[path="css_word_break.rs"]
+pub(crate) mod word_break;
+pub use word_break::{LineBreak, WordBreak};
 #[path="css_letter_spacing.rs"]
 mod letter_spacing;
 pub(crate) use text_indent::TextIndent;
@@ -675,6 +678,8 @@ pub struct Style {
     pub line_height_known: bool,
     pub white_space: WhiteSpace,
     pub overflow_wrap: OverflowWrap,
+    pub word_break: WordBreak,
+    pub line_break: LineBreak,
     pub tab_size: TabSize,
     pub tab_size_known: bool,
     pub list_style: ListStyle,
@@ -774,6 +779,8 @@ impl Default for Style {
             line_height_known: true,
             white_space: WhiteSpace::Normal,
             overflow_wrap: OverflowWrap::Normal,
+            word_break: WordBreak::Normal,
+            line_break: LineBreak::Auto,
             tab_size: TabSize::Spaces(8.0),
             tab_size_known: true,
             list_style: ListStyle::Disc,
@@ -852,6 +859,8 @@ impl Style {
             line_height_known: parent.line_height_known,
             white_space: parent.white_space,
             overflow_wrap: parent.overflow_wrap,
+            word_break: parent.word_break,
+            line_break: parent.line_break,
             tab_size: parent.tab_size,
             tab_size_known: parent.tab_size_known,
             list_style: parent.list_style,
@@ -1767,6 +1776,7 @@ fn compute_cascade(
         let mut sheet_line_height = (parent.line_height, parent.line_height_known);
         let mut sheet_text_indent = (style.text_indent, style.text_indent_known);
         let mut sheet_overflow_wrap = style.overflow_wrap;
+        let mut sheet_word_break = (style.word_break, style.line_break);
         let mut sheet_word_spacing = (style.word_spacing, style.word_spacing_known);
         let mut sheet_letter_spacing = (style.letter_spacing, style.letter_spacing_known);
         let mut sheet_z_index=None;
@@ -1934,11 +1944,14 @@ fn compute_cascade(
             let leading_property = declaration.name == "line-height";
             let indent_property = declaration.name == "text-indent";
             let wrapping_property = declaration.name == "overflow-wrap";
+            let breaking_property = word_break::property(&declaration.name);
             let spacing_property = declaration.name == "word-spacing" || declaration.name == "letter-spacing";
-            if font_property || leading_property || indent_property || spacing_property || wrapping_property || text_values::property(&declaration.name) {
+            if font_property || leading_property || indent_property || spacing_property || wrapping_property || breaking_property || text_values::property(&declaration.name) {
                 let mut resolve = |budget: &mut custom_properties::Budget| {
                     if wrapping_property {
                         overflow_wrap::apply(&mut style,&parent,declaration,priority.1,&mut sheet_overflow_wrap,&variables[index],budget,has_element_parent)
+                    } else if breaking_property {
+                        word_break::apply(&mut style,&parent,declaration,priority.1,&mut sheet_word_break,&variables[index],budget,has_element_parent)
                     } else if indent_property {
                         text_indent::apply_known(&mut style,&parent,declaration,priority.1,&mut sheet_text_indent,&variables[index],budget,has_element_parent)
                     } else if declaration.name == "letter-spacing" {
@@ -2265,7 +2278,7 @@ fn compute_cascade(
         presentation.try_reserve_exact(presented.len()).map_err(|_|"Computed presentation snapshot reservation failed.")?;
         let extra=presentation.capacity().checked_sub(presented.len()).and_then(|n|n.checked_mul(std::mem::size_of::<computed_style::ComputedPresentation>())).ok_or("Computed presentation extra backing overflow.")?;
         if extra!=0{if let Some(meter)=meter.as_deref_mut(){meter.copies(extra)?;}}
-        presentation.extend(presented.iter().map(|&index|(index,&computed[index])).map(|(index,style)|computed_style::ComputedPresentation{font_choice:style.font_choice,font_settings:style.font_settings.clone(),italic:style.italic,rtl:style.spacing_rtl,scope:style.direction_scope,align:style.align,align_end:style.align_end,font_weight:style.font_weight,image_rendering:style.image_rendering,text_indent:computed_style::text_indent_value(style,environment),line_height:computed_style::line_height_value(style,font_sizes.get(&index).is_none_or(Option::is_some)),object_fit:style.object_fit,object_position:style.object_position.map(computed_style::object_position_value),display:computed_style::style_display(style),color:style.color,visible:style.visible,skip_contents:style.skip_contents,pointer_events:style.pointer_events,z_index:style.z_index.clone(),order:style.order.clone(),white_space:style.white_space,overflow_wrap:style.overflow_wrap,tab_size:style.tab_size_known.then_some(style.tab_size),word_spacing:computed_style::spacing_value(style.word_spacing,style.word_spacing_known,style,environment),letter_spacing:computed_style::spacing_value(style.letter_spacing,style.letter_spacing_known,style,environment),justify_items:style.justify_items,justify_self:style.justify_self,scroll_margin:style.scroll_margin.map(|value|value.resolve(0.0,style.font_size,style.root_font_size)),scroll_padding:style.scroll_padding.map(|value|scroll_padding::computed(value,style.font_size,style.root_font_size))}));
+        presentation.extend(presented.iter().map(|&index|(index,&computed[index])).map(|(index,style)|computed_style::ComputedPresentation{font_choice:style.font_choice,font_settings:style.font_settings.clone(),italic:style.italic,rtl:style.spacing_rtl,scope:style.direction_scope,align:style.align,align_end:style.align_end,font_weight:style.font_weight,image_rendering:style.image_rendering,text_indent:computed_style::text_indent_value(style,environment),line_height:computed_style::line_height_value(style,font_sizes.get(&index).is_none_or(Option::is_some)),object_fit:style.object_fit,object_position:style.object_position.map(computed_style::object_position_value),display:computed_style::style_display(style),color:style.color,visible:style.visible,skip_contents:style.skip_contents,pointer_events:style.pointer_events,z_index:style.z_index.clone(),order:style.order.clone(),white_space:style.white_space,overflow_wrap:style.overflow_wrap,word_break:style.word_break,line_break:style.line_break,tab_size:style.tab_size_known.then_some(style.tab_size),word_spacing:computed_style::spacing_value(style.word_spacing,style.word_spacing_known,style,environment),letter_spacing:computed_style::spacing_value(style.letter_spacing,style.letter_spacing_known,style,environment),justify_items:style.justify_items,justify_self:style.justify_self,scroll_margin:style.scroll_margin.map(|value|value.resolve(0.0,style.font_size,style.root_font_size)),scroll_padding:style.scroll_padding.map(|value|scroll_padding::computed(value,style.font_size,style.root_font_size))}));
     }
     Ok(CascadeOutput { has_hover:prepared.has_hover,styles: computed, computed_properties: ComputedProperties::new(variables, eligible, complete, overflows, positions, transforms, has_transform_geometry, canvas_foregrounds, opacities, touch_actions, font_sizes, presentation, slots, svg_geometry).with_individual_translates(individual_translates), stylesheet_cache:prepared.cache })
 }
@@ -4061,7 +4074,7 @@ fn inline_declaration_priorities(source: &str, supported: &[&str], query: Option
                 meter.work(work)?;
                 meter.copies(copies)?;
             }
-        } else if custom_properties::inset_property(name) || image_placement::property(name) || alignment || font || text || overflow::property(name) || name == "overflow-wrap" || name == "border" || border_channel(name).is_some() || border_side_components(name).is_some() || radius::property(name) || border_reset.is_some() || matches!(name, "border-spacing" | "caption-side" | "list-style-type") {
+        } else if custom_properties::inset_property(name) || image_placement::property(name) || alignment || font || text || overflow::property(name) || name == "overflow-wrap" || word_break::property(name) || name == "border" || border_channel(name).is_some() || border_side_components(name).is_some() || radius::property(name) || border_reset.is_some() || matches!(name, "border-spacing" | "caption-side" | "list-style-type") {
             if let Some(meter) = meter.as_deref_mut() {
                 meter.source(name.len().saturating_add(decl.value.len()))?;
             }
@@ -4222,8 +4235,6 @@ pub(crate) fn overflow_wrap_keyword(value: &str) -> Option<&'static str> { Overf
 
 pub(crate) fn text_reset_keyword(name: &str) -> Option<&'static str> {
     match name {
-        "word-break" => Some("normal"),
-        "line-break" => Some("auto"),
         "text-transform" | "text-shadow" => Some("none"),
         _ => None,
     }
@@ -4252,6 +4263,7 @@ fn finite_inline_value(name: &str, lower: &str, raw: &str) -> bool {
                 "list-style-type"=>list_style_type_value(lower).is_some(),
                 "text-indent"=>text_indent::parse(lower).is_some(),
                 "overflow-wrap"=>OverflowWrap::parse(lower).is_some(),
+                "word-break"|"line-break"=>word_break::keyword(name,lower).is_some(),
                 "word-spacing"=>word_spacing::parse(lower).is_some(),
                 "letter-spacing"=>letter_spacing::parse(lower).is_some(),
                 "box-sizing"=>matches!(lower,"content-box"|"border-box"),
@@ -4296,7 +4308,7 @@ pub(crate) fn inline_text_declarations(source:&str,supported:&[&str],meter:&mut 
         }
         let value = if decl.name == "overflow-wrap" {
             if let Some(value) = OverflowWrap::parse(easing_trim(&decl.value)) { value.text().to_owned() } else { decl.value }
-        } else { decl.value };
+        } else if let Some(value) = word_break::keyword(&decl.name, &decl.value) { value.to_owned() } else { decl.value };
         result.push((decl.name,value,decl.important));
     }
     Ok(result)
@@ -4433,6 +4445,7 @@ fn parse_declarations_inner(source:&str,maximum:usize,validate_values:bool,
             if !name.is_empty() && name.len() <= 64 && value.len() <= value_limit(&name, value) && (!value.is_empty() || custom)
                 && (!custom || custom_properties::custom_name(&name))
                 && (name != "overflow-wrap" || overflow_wrap::valid(value))
+                && (!word_break::property(&name) || word_break::valid(&name, value))
                 && (name != "position" || position::valid_declaration(value))
                 && (name != "touch-action" || touch_action::specified(value).is_some())
                 && (!(custom || value.to_ascii_lowercase().contains("var(")) || custom_properties::valid_syntax(&value)) {

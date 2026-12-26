@@ -168,6 +168,19 @@ LINES = ('AL BK CR LF NL SP ZW WJ GL CM ZWJ OP CL CP EX SY IS QU QI QF NS CJ B2 
          'AK AP AS VF VI JL JV JT H2 H3 SA SM').split()
 
 
+def wide_affixes(breaks, widths):
+    """Runs of the classes PR and PO with East Asian width A, F or W."""
+    wide = {point for first, last, value in points(records(widths), 1) if value in ('A', 'F', 'W') for point in range(first, last + 1)}
+    runs = []
+    for point in sorted(point for first, last, value in points(records(breaks), 1) if value in ('PR', 'PO')
+                        for point in range(first, last + 1) if point in wide):
+        if runs and runs[-1][1] + 1 == point:
+            runs[-1] = (runs[-1][0], point)
+        else:
+            runs.append((point, point))
+    return runs
+
+
 def line_classes(breaks, widths, emoji, text):
     """Runs of one Line_Break. AI, SG and XX are AL. Opening and closing
     quotation marks are QI and QF, and the marks among SA are SM. 64 is added
@@ -289,6 +302,8 @@ def generate(source, manifest):
                   + '. 64 is added for wide characters, and 128 for reserved pictures.', '(u32, u32, u8)',
                   [f'({first:#x}, {last:#x}, {value})' for first, last, value in
                    line_classes(inputs['LineBreak.txt'], inputs['EastAsianWidth.txt'], inputs['emoji-data.txt'], inputs['UnicodeData.txt'])])
+    lines += rows('WIDE_AFFIXES', 'Signs before and after numbers, of the classes PR and PO, that can be as wide as an ideograph.', '(u32, u32)',
+                  [f'({first:#x}, {last:#x})' for first, last in wide_affixes(inputs['LineBreak.txt'], inputs['EastAsianWidth.txt'])])
     return '\n'.join(lines[:-1]) + '\n'
 
 

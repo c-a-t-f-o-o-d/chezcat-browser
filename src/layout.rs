@@ -2038,7 +2038,7 @@ fn format_from(
     let levels = Levels::new(doc, &styles);
     let mut engine = Engine {
         levels,
-        breaks: line_breaks::LineBreaks::new(doc),
+        breaks: line_breaks::LineBreaks::new(doc, &styles),
         text_breaks: None,
         text_at: 0,
         text_level: None,
@@ -5239,6 +5239,9 @@ mod identifier_wrap_tests;
 #[cfg(test)]
 #[path="layout_line_break_tests.rs"]
 mod line_break_tests;
+#[cfg(test)]
+#[path="layout_word_break_tests.rs"]
+mod word_break_tests;
 
 #[cfg(test)]
 #[path="layout_ascii_word_break_tests.rs"]
