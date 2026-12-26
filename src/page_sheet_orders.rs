@@ -22,10 +22,12 @@ pub(crate) struct SheetOrder {
     pub(crate) error: Option<String>,
     pub(crate) sheet_bytes: usize,
     pub(crate) storage_limit: usize,
+    /// Set for a sheet of the markup. It shares the allowance of the load.
+    pub(crate) parser_network: Option<crate::loader::ParserNetwork>,
 }
 
 #[cfg(test)]
-crate::wire::wire!(struct SheetOrder { number, node, mode, target, origin, nonce, integrity, policy, error, sheet_bytes, storage_limit });
+crate::wire::wire!(struct SheetOrder { number, node, mode, target, origin, nonce, integrity, policy, error, sheet_bytes, storage_limit, parser_network });
 
 impl SheetOrder {
     /// The bytes that this copy owns besides its slot. All sheets of a
@@ -78,6 +80,7 @@ impl Page {
                 error: request.error.clone(),
                 sheet_bytes: request.limits.sheet_bytes,
                 storage_limit: request.storage_limit,
+                parser_network: request.parser_network.clone(),
             };
             sheets.asked.0.insert(order.number, request);
             order

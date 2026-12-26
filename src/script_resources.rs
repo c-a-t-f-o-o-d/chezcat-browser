@@ -565,6 +565,10 @@ impl Bridge<'_> {
             return Ok(None);
         }
         if can_execute_inline && kind == ScriptKind::Classic && self.doc.attr(node, "src").is_none() {
+            if self.state.writing.take_ended(node) && self.state.sheet_holds_scripts(self.doc) {
+                self.keep_written_inline(node);
+                return Ok(None);
+            }
             return Ok(self.prepare_connected_inline_classic(node));
         }
         let ordered = kind == ScriptKind::Classic && self.doc.attr(node, "async").is_none()
@@ -576,6 +580,21 @@ impl Bridge<'_> {
             if self.doc.attr(node, "defer").is_some() { self.state.writing.defer(node); } else { self.state.writing.wait_for(node); }
         }
         Ok(None)
+    }
+
+    /// A written script without an address is ready, but a style sheet before
+    /// it is not. The parser waits at its end tag.
+    fn keep_written_inline(&mut self, node: usize) {
+        match self.prepare_connected_inline_source(node) {
+            Ok((source, _)) => {
+                let script = Script { node, source, label: loader::ScriptLabel::parser_inline(format!("inline node {node}")) };
+                let bytes = script.payload_bytes();
+                let answer = OrderedResult::new(Ok(script), bytes, &self.state.dynamic.answers, &self.state.limits);
+                self.state.writing.answers.insert(node, answer);
+                self.state.writing.wait_with_inline(node);
+            }
+            Err(error) => self.state.error("Written script", &error),
+        }
     }
 
     fn prepare_connected_inline_classic(&mut self, node: usize) -> Option<PreparedInlineClassic> {

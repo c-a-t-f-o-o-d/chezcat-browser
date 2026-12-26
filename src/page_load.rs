@@ -302,14 +302,14 @@ pub(super) fn load(
     load_critical_resources(&mut loaded, &mut stats, cancel, port, options.mode, options.script_capacity, options.stylesheet_limits, options.parser_async_scripts)?;
     check_cancel(cancel)?;
     loaded.events.push(format!(
-        "DISPLAY READY: {} ms after document request; CSS ready; script files, fonts and images can load afterward.",
+        "DISPLAY READY: {} ms after document request; CSS of the head ready; other style sheets, script files, fonts and images can load afterward.",
         started.elapsed().as_millis()
     ));
     let base = loaded.base.clone();
     let origin = loaded.csp.web_origin(&loaded.location);
     let image_policy = loaded.csp.clone();
     let notice = loaded.notice.clone();
-    if let Some(scripts) = loaded.document.parser_async_scripts.as_ref().filter(|scripts| !scripts.entries.is_empty()) {
+    if let Some(scripts) = loaded.document.parser_async_scripts.as_ref().filter(|scripts| !scripts.entries.is_empty() || !scripts.sheets.is_empty()) {
         port.budget(scripts.network.clone(), stats.remaining_bytes());
         stats.shared_budget = true;
     }

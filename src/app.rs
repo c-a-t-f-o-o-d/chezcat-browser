@@ -490,9 +490,9 @@ pub struct App {
     platform_request_scope: std::rc::Rc<()>,
     anchor_geometry_scope: std::rc::Rc<()>,
     pending: Option<Pending>,
-    /// Where the page opens, while its parser has not reached all of it. The
-    /// second value says whether the window has seen it wait.
-    parsed_scroll: Option<(LoadingScroll, bool)>,
+    /// Where the page opens, until its load event or until someone scrolls,
+    /// and the readiness at which the window went there or saw it wait.
+    opening_scroll: Option<(LoadingScroll, Option<&'static str>)>,
     next_request: u64,
     committed_request: Option<u64>,
     observations: observations::Data,
@@ -662,7 +662,7 @@ impl App {
             platform_request_scope: std::rc::Rc::new(()),
             anchor_geometry_scope: std::rc::Rc::new(()),
             pending: None,
-            parsed_scroll: None,
+            opening_scroll: None,
             next_request: 0,
             committed_request: None,
             observations: observations::Data::new(),
@@ -1207,32 +1207,33 @@ impl App {
         let changed = context_changed | self.poll_inline_visibility() | self.poll_native_page() | self.poll_load_once();
         let passwords_changed = self.poll_passwords();
         let scrolled = self.apply_script_scroll();
-        if scrolled { self.parsed_scroll = None; }
-        self.follow_parsed_scroll() || scrolled || changed || passwords_changed
+        if scrolled { self.opening_scroll = None; }
+        self.follow_opening_scroll() || scrolled || changed || passwords_changed
     }
 
-    /// Whether the parser of the document waits for a script. None if the
-    /// window has not heard of the document yet.
-    fn document_parsing(&self) -> Option<bool> {
-        let ready = if self.native_page_active() {
-            self.native_page_ready()?
-        } else {
-            self.scripting.as_ref().and_then(|page| page.presentation_status().0)
-        };
-        Some(ready == Some("loading"))
+    /// The readiness of the document, or None if the window has not heard of
+    /// the document yet. Without scripts there is none.
+    fn document_readiness(&self) -> Option<Option<&'static str>> {
+        if self.native_page_active() { return self.native_page_ready(); }
+        Some(self.scripting.as_ref().and_then(|page| page.presentation_status().0))
     }
 
     /// The parser can reach the place at which the page opens after the load
-    /// has ended. Go there once more when everything is parsed.
-    fn follow_parsed_scroll(&mut self) -> bool {
+    /// has ended, and a late style sheet can move it. Go there once more when
+    /// everything is parsed, and at the load event.
+    fn follow_opening_scroll(&mut self) -> bool {
         let loading = self.pending.as_ref().filter(|pending| pending.committed).and_then(|pending| pending.scroll_target.clone());
-        if self.parsed_scroll.is_none() && loading.is_none() { return false; }
-        let Some(parsing) = self.document_parsing() else { return false };
-        if parsing {
-            self.parsed_scroll = loading.or_else(|| self.parsed_scroll.take().map(|(target, _)| target)).map(|target| (target, true));
+        if self.opening_scroll.is_none() && loading.is_none() { return false; }
+        let Some(ready) = self.document_readiness() else { return false };
+        if ready == Some("loading") {
+            self.opening_scroll = loading.or_else(|| self.opening_scroll.take().map(|(target, _)| target)).map(|target| (target, ready));
             return false;
         }
-        let Some((target, true)) = self.parsed_scroll.take() else { return false };
+        let Some((target, before)) = self.opening_scroll.take() else { return false };
+        if ready == Some("interactive") {
+            self.opening_scroll = Some((target.clone(), ready));
+            if before != Some("loading") { return false; }
+        }
         if self.view != View::Page { return false; }
         self.apply_loading_scroll(Some(target));
         true
@@ -1466,9 +1467,9 @@ impl App {
                     }
                     Ok(end) if pending.committed => {
                         self.events.extend(end.events);
-                        self.parsed_scroll = self.parsed_scroll.take().or_else(|| match self.document_parsing() {
-                            Some(false) => None,
-                            waits => pending.scroll_target.clone().map(|target| (target, waits.is_some())),
+                        self.opening_scroll = self.opening_scroll.take().or_else(|| match self.document_readiness() {
+                            Some(None | Some("complete")) => None,
+                            ready => pending.scroll_target.clone().map(|target| (target, ready.flatten())),
                         });
                         self.set_load_status(&end.notice, end.skipped);
                         self.show_start_failure();
@@ -1533,7 +1534,7 @@ impl App {
 
     fn user_changed_loading_position(&mut self) {
         self.discard_deferred_native_scroll();
-        self.parsed_scroll = None;
+        self.opening_scroll = None;
         if let Some(pending) = &mut self.pending {
             pending.scroll_target = None;
         }
@@ -2207,7 +2208,7 @@ impl App {
         self.scroll_x = 0;
         self.visibility.clear();
         self.committed_request = None;
-        self.parsed_scroll = None;
+        self.opening_scroll = None;
         self.network = loaded.network.clone().unwrap_or_default();
         self.resource_network = self.network.clone();
         self.cookie_same_site = loaded.cookie_same_site;
@@ -3032,9 +3033,9 @@ impl App {
             if let Some(rect) = self.page.controls.iter().find(|r| r.node == node) {
                 let (top, height) = (rect.y, rect.height);
                 if top < self.scroll {
-                    self.set_scroll(top);
+                    self.scroll_for_user(top);
                 } else if top + height > self.scroll + self.viewport_height() {
-                    self.set_scroll(top + height - self.viewport_height());
+                    self.scroll_for_user(top + height - self.viewport_height());
                 }
             }
         }
