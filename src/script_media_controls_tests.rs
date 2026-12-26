@@ -10,8 +10,8 @@ fn fixture()->(Document,Forms,Page,usize) {
     let location=crate::navigation::Location {url:Some(crate::url::parse("https://example.test/media/page").unwrap().0),path:None,root:None,fragment:None};
     page.set_location(&location);page.set_resource_base(&location);
     page.set_embedded_video(Some(crate::embedded_video::Snapshot {
-        tasks:crate::media_tasks::shared(limits.host.media_tasks),node,
-        retired:Arc::new(AtomicBool::new(false)),current_src:"https://example.test/media/Original.ivf".into(),
+        tasks:crate::media_tasks::Tasks::new(limits.host.media_tasks),node,
+        film:crate::media_tasks::Film::new(),current_src:"https://example.test/media/Original.ivf".into(),
         width:64,height:48,duration:Some(Duration::from_secs(3)),position:Duration::from_millis(750),
         observed:Instant::now(),clock:crate::embedded_video::ClockKind::WallTime,
         playing:false,paused:true,load_pending:false,frame_ready:true,error_code:None,
@@ -28,7 +28,7 @@ fn eval(page:&mut Page,doc:&mut Document,forms:&mut Forms,source:&str) {
 #[test]
 fn media_controls_boolean_conversion_static_brands_and_canonical_shadow_bypass() {
     let(mut doc,mut forms,mut page,node)=fixture();
-    let token=page.state.embedded_video.as_ref().unwrap().retired.clone();
+    let token=page.state.embedded_video.as_ref().unwrap().film.clone();
     let next=page.state.media_changes.next;
     eval(&mut page,&mut doc,&mut forms,r#"
 if(typeof getControls!=='function'||typeof setControls!=='function'||getControls.length!==0||setControls.length!==1||!controlDescriptor.enumerable||!controlDescriptor.configurable)throw 'real Boolean descriptor';
@@ -46,8 +46,8 @@ var brands=0;for(var item of [{},document.getElementById('p'),Object.create(HTML
 if(brands!==3||coerced||!video.controls||!video.paused||video.currentTime!==0.75)throw 'brands and existing state';
 video.paused=false;if(!video.paused)throw 'other readonly media state changed';
 "#);
-    assert!(Arc::ptr_eq(&page.state.embedded_video.as_ref().unwrap().retired,&token));
-    assert!(!token.load(Ordering::Relaxed));assert_eq!(page.state.media_changes.next,next);
+    assert!(page.state.embedded_video.as_ref().unwrap().film==token);
+    assert!(!token.retired());assert_eq!(page.state.media_changes.next,next);
     assert_eq!(doc.attr(node,"src"),Some("Original.ivf"));assert!(!page.has_media_selection());assert!(!page.has_media_tasks());
     page.set_embedded_video(None);
     eval(&mut page,&mut doc,&mut forms,"video.controls=false;if(video.controls||getControls.call(video)||!(video instanceof HTMLVideoElement))throw 'reflection survives absent snapshot';setControls.call(video,true);if(!video.controls)throw 'no player required';");
@@ -57,7 +57,7 @@ video.paused=false;if(!video.paused)throw 'other readonly media state changed';
 #[test]
 fn media_controls_attribute_and_attached_attr_routes_share_real_presence_and_namespace() {
     let(mut doc,mut forms,mut page,node)=fixture();
-    let token=page.state.embedded_video.as_ref().unwrap().retired.clone();
+    let token=page.state.embedded_video.as_ref().unwrap().film.clone();
     eval(&mut page,&mut doc,&mut forms,r#"
 video.setAttribute('controls','false');var original=video.getAttributeNode('controls');
 if(!video.controls||original.value!=='false')throw 'Boolean presence keeps raw value';
@@ -84,7 +84,7 @@ video.removeAttributeNS('urn:original-controls','controls');if(metadata.ownerEle
 "#);
     eval(&mut page,&mut doc,&mut forms,"if(video.toggleAttribute('controls')!==true||!video.controls||video.getAttribute('controls')!=='')throw 'toggle presence';if(video.toggleAttribute('controls')!==false||video.controls||video.hasAttribute('controls'))throw 'toggle removal';");
     eval(&mut page,&mut doc,&mut forms,"video.setAttribute('autoplay','');video.setAttribute('width','999');if(!video.hasAttribute('autoplay')||video.getAttribute('width')!=='999'||video.controls)throw 'attributes of a player';video.removeAttribute('autoplay');video.removeAttribute('width');");
-    assert!(Arc::ptr_eq(&page.state.embedded_video.as_ref().unwrap().retired,&token));assert!(!token.load(Ordering::Relaxed));
+    assert!(page.state.embedded_video.as_ref().unwrap().film==token);assert!(!token.retired());
     assert!(!page.has_media_selection());assert!(!page.has_media_tasks());
 }
 
@@ -92,14 +92,14 @@ video.removeAttributeNS('urn:original-controls','controls');if(metadata.ownerEle
 fn media_controls_reflection_leaves_accepted_play_promise_and_source_fifo_intact() {
     let(mut doc,mut forms,mut page,_)=fixture();page.notify_user_activation();
     eval(&mut page,&mut doc,&mut forms,"var order='',accepted=video.play();accepted.then(function(){order+='fulfilled;';},function(){throw 'controls rejected play';});if(!(accepted instanceof Promise)||video.paused||order!=='')throw 'actual pending Play';");
-    let token=page.state.embedded_video.as_ref().unwrap().retired.clone();
-    let shared=page.media_tasks().unwrap();let queued=shared.lock().unwrap().len();
+    let token=page.state.embedded_video.as_ref().unwrap().film.clone();
+    let shared=page.media_tasks().unwrap();let queued=shared.len();
     let pending=page.pending_media_play_count();let next=page.state.media_changes.next;
     assert!(queued>0);
     eval(&mut page,&mut doc,&mut forms,"setControls.call(video,false);video.setAttribute('controls','false');video.getAttributeNode('controls').value='';setControls.call(video,false);if(video.paused||video.seeking||video.currentTime<0.75||order!=='')throw 'controls affected accepted Play';");
-    assert_eq!(shared.lock().unwrap().len(),queued);assert_eq!(page.pending_media_play_count(),pending);
+    assert_eq!(shared.len(),queued);assert_eq!(page.pending_media_play_count(),pending);
     assert_eq!(page.state.media_changes.next,next);assert!(!page.has_media_selection());
-    assert!(Arc::ptr_eq(&page.state.embedded_video.as_ref().unwrap().retired,&token));assert!(!token.load(Ordering::Relaxed));
+    assert!(page.state.embedded_video.as_ref().unwrap().film==token);assert!(!token.retired());
     // This is a queue preservation witness. Physical readiness/Promise dispatch
     // remains the existing controller's responsibility, not this test's claim.
 }
@@ -115,21 +115,21 @@ var read=ChildFunction('v','return v.controls;'),invoke=ChildFunction('f','v','r
 childSet.call(video,false);if(childGet.call(video)||read(video))throw 'same-origin borrowed reflection';
 ChildFunction("HTMLMediaElement=function(){throw 'replaced global';};")();childSet.call(video,true);if(!childGet.call(video))throw 'saved genuine accessors';
 "#);
-    let token=page.state.embedded_video.as_ref().unwrap().retired.clone();let next=page.state.media_changes.next;
+    let token=page.state.embedded_video.as_ref().unwrap().film.clone();let next=page.state.media_changes.next;
     page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://other.test/parent").unwrap().0),path:None,root:None,fragment:None});
     for source in ["read(video);","invoke(setControls,video);","childGet.call(video);","childSet.call(video,false);"] {
         let before=page.state.dom_commits;
         let outcome=page.console_eval(&mut doc,&mut forms,source);assert_eq!(outcome.errors,1,"{source}: {}",page.report());assert!(page.report().contains("same-origin"),"{}",page.report());
         assert_eq!(page.state.dom_commits,before);assert_eq!(doc.attr(node,"controls"),Some(""));
     }
-    assert!(!token.load(Ordering::Relaxed));assert_eq!(page.state.media_changes.next,next);assert!(!page.has_media_selection());assert!(!page.has_media_tasks());
+    assert!(!token.retired());assert_eq!(page.state.media_changes.next,next);assert!(!page.has_media_selection());assert!(!page.has_media_tasks());
 }
 
 #[test]
 fn media_controls_checked_refusal_is_atomic_and_recovers_without_source_changes() {
     let(mut doc,mut forms,mut page,node)=fixture();
     eval(&mut page,&mut doc,&mut forms,"video.controls=false;");
-    let token=page.state.embedded_video.as_ref().unwrap().retired.clone();let retained=page.state.retained;
+    let token=page.state.embedded_video.as_ref().unwrap().film.clone();let retained=page.state.retained;
     let normal_limit=page.state.retained_limit;page.state.retained_limit=retained+7;
     let before=page.state.dom_commits;
     let outcome=page.console_eval(&mut doc,&mut forms,"setControls.call(video,true);");assert_eq!(outcome.errors,1,"{}",page.report());
@@ -141,5 +141,5 @@ fn media_controls_checked_refusal_is_atomic_and_recovers_without_source_changes(
     let outcome=page.console_eval(&mut doc,&mut forms,"setControls.call(video,false);");assert_eq!(outcome.errors,1,"{}",page.report());assert_eq!(doc.attr(node,"controls"),Some(""));assert_eq!(page.state.dom_commits,before);
     page.state.limits.host_work=work;
     eval(&mut page,&mut doc,&mut forms,"video.controls=false;if(video.controls||video.getAttribute('src')!=='Original.ivf'||!video.paused)throw 'work recovery';");
-    assert!(Arc::ptr_eq(&page.state.embedded_video.as_ref().unwrap().retired,&token));assert!(!token.load(Ordering::Relaxed));assert!(!page.has_media_selection());assert!(!page.has_media_tasks());
+    assert!(page.state.embedded_video.as_ref().unwrap().film==token);assert!(!token.retired());assert!(!page.has_media_selection());assert!(!page.has_media_tasks());
 }

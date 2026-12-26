@@ -43,7 +43,7 @@ fn authored_video_controls_reflection_changes_actual_bar_and_releases_only_nativ
     let mut app=open("authored-video-no-controls.html");
     let player=app.media.as_ref().unwrap();let node=player.node;let clip=player.clip.clone();
     let generation=player.generation;let pixels=app.images[&node].clone();
-    let source=app.embedded_video.as_ref().unwrap().retired.clone();
+    let source=app.embedded_video.as_ref().unwrap().film.clone();
     assert!(app.media_control_rect().is_none());assert!(app.input_media_action("Play").is_err());
     eval(&mut app,"var v=document.getElementById('authored-video'),c=Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype,'controls'),coerced=0,arg={toString:function(){coerced++;throw 'Boolean coercion';},valueOf:function(){coerced++;throw 'Boolean coercion';}};v.controls=arg;if(!v.controls||coerced)throw 'actual reflected presence';");
     let bar=app.media_control_rect().unwrap();let(x,y)=(bar.left+12,bar.top+6);
@@ -60,7 +60,7 @@ fn authored_video_controls_reflection_changes_actual_bar_and_releases_only_nativ
     let player=app.media.as_ref().unwrap();assert!(!player.playing());assert!(player.paused);
     assert_eq!(player.clock.position(Instant::now()),Duration::ZERO);assert_eq!(player.generation,generation);
     assert!(Arc::ptr_eq(&player.clip,&clip));assert!(Arc::ptr_eq(&app.images[&node],&pixels));
-    assert!(Arc::ptr_eq(&app.embedded_video.as_ref().unwrap().retired,&source));assert!(!source.load(Ordering::Relaxed));
+    assert!(app.embedded_video.as_ref().unwrap().film==source);assert!(!source.retired());
     assert_eq!(app.document.attr(node,"src"),Some("scene-intra.ivf"));reference(&app,0);
     app.input_media_action("Play").unwrap();assert!(app.media.as_ref().unwrap().playing());
     app.input_media_action("Pause").unwrap();assert!(!app.media.as_ref().unwrap().playing());
@@ -71,12 +71,12 @@ fn authored_video_controls_reflection_changes_actual_bar_and_releases_only_nativ
 fn authored_video_controls_attr_changes_preserve_pending_seek_and_real_selected_pixels() {
     let mut app=open("authored-video.html");app.input_media_action("Play").unwrap();
     let player=app.media.as_ref().unwrap();let clip=player.clip.clone();
-    let generation=player.generation;let source=app.embedded_video.as_ref().unwrap().retired.clone();
+    let generation=player.generation;let source=app.embedded_video.as_ref().unwrap().film.clone();
     let tasks=app.scripting.as_ref().unwrap().media_tasks().unwrap();
     eval(&mut app,"video.currentTime=1.25;if(!video.seeking||video.paused||video.currentTime!==1.25)throw 'real accepted playing seek';");
-    let queued=tasks.lock().unwrap().len();assert!(queued>0);
+    let queued=tasks.len();assert!(queued>0);
     eval(&mut app,"var controlAttr=video.getAttributeNode('controls');video.removeAttributeNode(controlAttr);video.setAttributeNode(controlAttr);controlAttr.value='false';video.removeAttribute('controls');if(video.controls||!video.seeking||video.paused||video.currentTime!==1.25)throw 'controls mutation disturbed pending seek';");
-    assert_eq!(tasks.lock().unwrap().len(),queued);assert_eq!(app.media.as_ref().unwrap().generation,generation);
+    assert_eq!(tasks.len(),queued);assert_eq!(app.media.as_ref().unwrap().generation,generation);
     assert!(app.media_control_rect().is_none());assert!(app.input_media_action("Pause").is_err());
     assert!(!app.media_key(0x20));assert!(!app.scripting.as_ref().unwrap().has_media_selection());
     app.apply_media_pause();
@@ -87,7 +87,7 @@ fn authored_video_controls_attr_changes_preserve_pending_seek_and_real_selected_
     assert_eq!(app.media.as_ref().unwrap().pending,Some(2));settle(&mut app);
     let player=app.media.as_ref().unwrap();assert_eq!(player.displayed,2);assert!(!player.seeking);
     assert!(!player.playing());assert!(player.paused);assert_eq!(player.clock.position(Instant::now()),Duration::from_millis(1250));
-    assert!(Arc::ptr_eq(&player.clip,&clip));assert!(Arc::ptr_eq(&app.embedded_video.as_ref().unwrap().retired,&source));assert!(!source.load(Ordering::Relaxed));reference(&app,2);
+    assert!(Arc::ptr_eq(&player.clip,&clip));assert!(app.embedded_video.as_ref().unwrap().film==source);assert!(!source.retired());reference(&app,2);
     eval(&mut app,"video.setAttribute('controls','false');if(!video.controls||video.currentTime!==1.25||!video.paused)throw 'restored reflected controls';");
     assert!(app.media_control_rect().is_some());app.input_media_action("Play").unwrap();assert!(app.media.as_ref().unwrap().playing());
     app.input_media_action("Pause").unwrap();assert!(!app.media.as_ref().unwrap().playing());

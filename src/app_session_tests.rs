@@ -570,8 +570,8 @@ fn session_core_adopts_live_download_authority_without_cancelling_on_tab_close()
 
 #[test]
 fn session_core_consumed_media_owner_retires_source_tokens_without_notifications(){
-    let mut app=App::new();app.open(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tools/fixtures/authored-video.html"));app.wait_for_load();let snapshot=app.embedded_video_snapshot().unwrap();let retired=snapshot.retired.clone();let tasks=snapshot.tasks.clone();
-    assert!(!retired.load(Ordering::Relaxed));let mut session=adopt(app,Limits::default());let(_,tab)=first(&session);session.close_tab(tab).unwrap();assert!(retired.load(Ordering::Relaxed));assert!(!tasks.lock().unwrap().has_pending());assert_eq!(session.tab_count(),0);
+    let mut app=App::new();app.open(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tools/fixtures/authored-video.html"));app.wait_for_load();let snapshot=app.embedded_video_snapshot().unwrap();let film=snapshot.film.clone();let tasks=snapshot.tasks.clone();
+    assert!(!film.retired());let mut session=adopt(app,Limits::default());let(_,tab)=first(&session);session.close_tab(tab).unwrap();assert!(film.retired());assert!(!tasks.has_pending());assert_eq!(session.tab_count(),0);
 }
 
 #[test]

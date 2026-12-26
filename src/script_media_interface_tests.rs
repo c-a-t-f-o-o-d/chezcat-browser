@@ -12,8 +12,8 @@ fn fixture()->(Document,Forms,Page,usize) {
     let source=crate::navigation::Location {url:Some(crate::url::parse("https://example.test/media/page").unwrap().0),path:None,root:None,fragment:None};
     page.set_location(&source);page.set_resource_base(&source);
     page.set_embedded_video(Some(crate::embedded_video::Snapshot {
-        tasks:crate::media_tasks::shared(limits.host.media_tasks),node,
-        retired:Arc::new(AtomicBool::new(false)),current_src:"https://example.test/media/Selected.ivf".into(),
+        tasks:crate::media_tasks::Tasks::new(limits.host.media_tasks),node,
+        film:crate::media_tasks::Film::new(),current_src:"https://example.test/media/Selected.ivf".into(),
         width:64,height:48,duration:Some(Duration::from_secs(3)),position:Duration::from_millis(750),
         observed:Instant::now(),clock:crate::embedded_video::ClockKind::WallTime,
         playing:false,paused:true,load_pending:false,frame_ready:true,error_code:None,
@@ -58,7 +58,7 @@ fn connected_created_video_with_selected_source_moves() {
         "destination.appendChild(video);if(video.parentNode!==destination||!video.isConnected||video.getAttribute('src')!=='movie.ivf')throw 'loaded video stayed';");
     let after=page.state.embedded_video.as_ref().unwrap();
     assert_eq!((after.node,after.network,after.paused),(before.node,before.network,before.paused));
-    assert!(Arc::ptr_eq(&before.retired,&after.retired)&&!after.retired.load(Ordering::Relaxed)&&!page.has_media_selection());
+    assert!(before.film==after.film&&!after.film.retired()&&!page.has_media_selection());
 }
 
 #[test]
@@ -159,13 +159,13 @@ if(sync||coerced||brands!==3||!video.paused)throw 'real method admission and ign
     page.mark_media_pause_applied();let task=page.take_media_pause_task().unwrap();assert_eq!(task.node,node);
     let outcome=page.dispatch_media_task(&mut doc,&mut forms,node,MediaTask::Pause);assert_eq!(outcome.errors,0,"{}",page.report());
     evaluate(&mut page,&mut doc,&mut forms,"if(order!=='timeupdate;pause;')throw 'real grouped pause dispatch';MP.load.call(video,ignored);if(!video.paused||video.readyState!==0||!isNaN(video.duration)||coerced)throw 'real synchronous load reset';");
-    assert!(request.retired.load(Ordering::Relaxed));assert!(page.take_media_selection().is_some());
+    assert!(request.film.retired());assert!(page.take_media_selection().is_some());
 }
 
 #[test]
 fn media_interface_extracted_src_setter_preserves_raw_attribute_and_stable_selection_fifo() {
     let(mut doc,mut forms,mut page,node)=fixture();
-    let old=page.state.embedded_video.as_ref().unwrap().retired.clone();
+    let old=page.state.embedded_video.as_ref().unwrap().film.clone();
     evaluate(&mut page,&mut doc,&mut forms,r#"
 var setTime=Object.getOwnPropertyDescriptor(MP,'currentTime').set,getTime=Object.getOwnPropertyDescriptor(MP,'currentTime').get,effects=0,number={valueOf:function(){effects++;return 1.25;}},refused=0;
 try{setTime.call({},number);}catch(e){if(e.name==='TypeError')refused++;else throw e;}
@@ -177,8 +177,8 @@ delete video.currentTime;
 if(timeResult!==undefined||effects!==1||video.currentTime!==1.25||!video.seeking)throw 'actual canonical finite-time setter';
 "#);
     let shared=page.media_tasks().unwrap();
-    let control=shared.lock().unwrap().take_control().unwrap();
-    assert_eq!(control.1.node,node);assert!(Arc::ptr_eq(&control.1.retired,&old));
+    let control=shared.take_control().unwrap();
+    assert_eq!(control.1.node,node);assert!(control.1.film==old);
     assert!(matches!(control.2,crate::media_tasks::Control::Seek {seconds} if seconds==1.25));
     // Inspect accepted Page control only, without claiming seek/frame completion.
     evaluate(&mut page,&mut doc,&mut forms,r#"
@@ -191,10 +191,10 @@ if(video.src!=='own-src'||srcReads!==1||srcWrites)throw 'own source accessor rem
 if(srcResult!==undefined||video.src!=='https://example.test/media/Mixed-Replacement.ivf'||attr.value!=='Mixed-Replacement.ivf'||video.getAttributeNode('src')!==attr||!video.paused||video.readyState!==0||video.networkState!==3)throw 'real extracted setter reset';
 queueMicrotask(function(){if(video.networkState!==2||video.currentSrc!=='https://example.test/media/Mixed-Replacement.ivf')throw 'after source selection';order+='after;';});
 "#);
-    assert!(old.load(Ordering::Relaxed));assert_eq!(doc.attr(node,"src"),Some("Mixed-Replacement.ivf"));
+    assert!(old.retired());assert_eq!(doc.attr(node,"src"),Some("Mixed-Replacement.ivf"));
     let selected=page.take_media_selection().unwrap();assert_eq!(selected.raw.as_deref(),Some("Mixed-Replacement.ivf"));
     evaluate(&mut page,&mut doc,&mut forms,"if(order!=='before;after;')throw 'stable setter FIFO';var marker={},before=video.getAttribute('src');try{setSrc.call(video,{toString:function(){throw marker;}});throw 'missing abrupt completion';}catch(e){if(e!==marker)throw e;}if(video.getAttribute('src')!==before)throw 'failed conversion changed source';");
-    assert!(!page.has_media_selection());assert!(!page.state.embedded_video.as_ref().unwrap().retired.load(Ordering::Relaxed));
+    assert!(!page.has_media_selection());assert!(!page.state.embedded_video.as_ref().unwrap().film.retired());
 }
 
 #[test]
@@ -215,13 +215,13 @@ HTMLMediaElement=function(){throw 'replacement Media';};delete window.HTMLVideoE
 if(Object.getPrototypeOf(video)!==VP||video.play!==rootPlay||!(video instanceof V)||V.prototype!==VP||M.prototype!==MP)throw 'global replacement must not replace canonical roots';
 "#);
     evaluate(&mut page,&mut doc,&mut forms,"if(childRejected!==1||unsupportedPlay!==1||converted)throw 'actual child rejections';");
-    let token=page.state.embedded_video.as_ref().unwrap().retired.clone();let next=page.state.media_changes.next;
+    let token=page.state.embedded_video.as_ref().unwrap().film.clone();let next=page.state.media_changes.next;
     let raw=doc.attr(node,"src").unwrap().to_owned();
     page.set_location(&crate::navigation::Location {url:Some(crate::url::parse("https://other.test/parent").unwrap().0),path:None,root:None,fragment:None});
     for source in ["read(video);","invoke(rootLoad,video);","invoke(get,video);","childPlay.call(video,arg);","childPause.call(video,arg);","childGet.call(video);","childSetter.call(video,arg);"] {
         let outcome=page.console_eval(&mut doc,&mut forms,source);assert_eq!(outcome.errors,1,"{source}: {}",page.report());
         assert!(page.report().contains("same-origin"),"{}",page.report());
-        assert!(!token.load(Ordering::Relaxed));assert_eq!(page.state.media_changes.next,next);assert!(!page.has_media_selection());
+        assert!(!token.retired());assert_eq!(page.state.media_changes.next,next);assert!(!page.has_media_selection());
         assert_eq!(doc.attr(node,"src"),Some(raw.as_str()));assert!(!page.has_media_tasks());
         evaluate(&mut page,&mut doc,&mut forms,"if(converted||video.play!==rootPlay||Object.getPrototypeOf(video)!==VP||!video.paused)throw 'foreign failure changed main source or roots';");
     }
@@ -235,7 +235,7 @@ fn media_interface_genuine_unbound_class_never_fabricates_player_or_loses_identi
     for source in ["Object.getOwnPropertyDescriptor(MP,'currentTime').get.call(unbound);","MP.load.call(created);","MP.pause.call(unbound);","MP.pause.call(audio);"] {
         let outcome=page.console_eval(&mut doc,&mut forms,source);assert_eq!(outcome.errors,1,"{source}: {}",page.report());
         assert!(page.report().contains("not implemented")||page.report().contains("unsupported")||page.report().contains("binding"),"{}",page.report());
-        let actual=page.state.embedded_video.as_ref().unwrap();assert_eq!(actual.node,node);assert!(Arc::ptr_eq(&actual.retired,&old.retired));assert!(!actual.retired.load(Ordering::Relaxed));
+        let actual=page.state.embedded_video.as_ref().unwrap();assert_eq!(actual.node,node);assert!(actual.film==old.film);assert!(!actual.film.retired());
         assert!(!page.has_media_selection());assert!(!page.has_media_tasks());
     }
     page.set_embedded_video(None);
@@ -246,7 +246,7 @@ fn media_interface_genuine_unbound_class_never_fabricates_player_or_loses_identi
 fn media_interface_native_getter_work_refusal_leaves_source_and_recovers() {
     let(mut doc,mut forms,mut page,node)=fixture();
     evaluate(&mut page,&mut doc,&mut forms,"var nativeTime=Object.getOwnPropertyDescriptor(MP,'currentTime').get;");
-    let token=page.state.embedded_video.as_ref().unwrap().retired.clone();
+    let token=page.state.embedded_video.as_ref().unwrap().film.clone();
     let next=page.state.media_changes.next;
     let normal=page.state.limits.host_work;
     page.state.limits.host_work=1;
@@ -255,8 +255,8 @@ fn media_interface_native_getter_work_refusal_leaves_source_and_recovers() {
     assert!(page.report().contains("DOM work limit"),"{}",page.report());
     assert_eq!(page.state.media_changes.next,next);
     let snapshot=page.state.embedded_video.as_ref().unwrap();
-    assert_eq!(snapshot.node,node);assert!(Arc::ptr_eq(&snapshot.retired,&token));
-    assert!(!token.load(Ordering::Relaxed));
+    assert_eq!(snapshot.node,node);assert!(snapshot.film==token);
+    assert!(!token.retired());
     assert!(!page.has_media_selection());assert!(!page.has_media_tasks());
     page.state.limits.host_work=normal;
     evaluate(&mut page,&mut doc,&mut forms,"if(nativeTime.call(video)!==0.75||Object.getPrototypeOf(video)!==VP||!video.paused)throw 'native getter recovery';");
@@ -265,7 +265,7 @@ fn media_interface_native_getter_work_refusal_leaves_source_and_recovers() {
 #[test]
 fn video_controlslist_is_inert_content_data_with_native_attribute_identity() {
     let(mut doc,mut forms,mut page,_)=fixture();
-    let source=page.state.embedded_video.as_ref().unwrap().retired.clone();
+    let source=page.state.embedded_video.as_ref().unwrap().film.clone();
     evaluate(&mut page,&mut doc,&mut forms,r#"
 video.setAttribute('controlsList','nodownload nofullscreen');
 var hint=video.getAttributeNode('controlslist');
@@ -280,7 +280,7 @@ var created=document.createElement('video');created.setAttribute('controlslist',
 if(created.getAttribute('controlslist')!=='nodownload')throw 'created video hint';
 var audio=document.getElementById('audio');
 "#);
-    assert!(Arc::ptr_eq(&source,&page.state.embedded_video.as_ref().unwrap().retired));
+    assert!(source==page.state.embedded_video.as_ref().unwrap().film);
     assert!(!page.has_media_selection());
     let stored=page.console_eval(&mut doc,&mut forms,"audio.setAttribute('controlslist','nodownload');");
     assert_eq!(stored.errors,0,"{}",page.report());

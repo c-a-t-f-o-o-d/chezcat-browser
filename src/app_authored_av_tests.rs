@@ -77,9 +77,9 @@ fn authored_local_av_metadata_installs_both_tracks_before_sync_without_opening_a
     let player=app.media.as_ref().unwrap();assert!(player.embedded&&player.sync.is_some());
     assert_eq!((player.clip.width,player.clip.height,player.clip.frame_count()),(64,48,24));
     assert!(!player.clock.playing());assert!(app.audio.is_some()&&app.audio_worker.is_none());
-    let source=app.embedded_video.as_ref().unwrap().retired.clone();
+    let source=app.embedded_video.as_ref().unwrap().film.clone();
     let snapshot=app.embedded_video_snapshot().unwrap();
-    assert!(Arc::ptr_eq(&snapshot.retired,&source));assert_eq!(snapshot.clock,crate::embedded_video::ClockKind::AcknowledgedPcm);
+    assert!(snapshot.film==source);assert_eq!(snapshot.clock,crate::embedded_video::ClockKind::AcknowledgedPcm);
     assert_eq!(app.audio_sync_state().unwrap().position,Duration::ZERO);
     assert_eq!(snapshot.position(),Duration::ZERO);assert!(snapshot.paused&&!snapshot.playing);
     assert_eq!(app.images[&player.node].pixels,player.poster.pixels);
@@ -90,12 +90,12 @@ fn authored_local_av_metadata_installs_both_tracks_before_sync_without_opening_a
     assert!(app.audio_sync_state().unwrap().playing);assert!(!app.media.as_ref().unwrap().clock.playing());
     app.input_media_action("Stop").unwrap();settle(&mut app);
     assert!(app.audio.is_some()&&app.media.as_ref().unwrap().sync.is_some());
-    assert!(!source.load(Ordering::Relaxed));assert_eq!(app.audio_sync_state().unwrap().position,Duration::ZERO);
+    assert!(!source.retired());assert_eq!(app.audio_sync_state().unwrap().position,Duration::ZERO);
     assert!(!app.audio_sync_state().unwrap().playing);
     assert_eq!(app.audio_worker.as_ref().unwrap().ownership().1,0);
     app.input_media_action("Play").unwrap();settle(&mut app);
     assert!(app.audio_sync_state().unwrap().playing&&app.media.as_ref().unwrap().playing());
-    assert!(Arc::ptr_eq(&source,&app.embedded_video.as_ref().unwrap().retired));
+    assert!(source==app.embedded_video.as_ref().unwrap().film);
     assert!(!app.media.as_ref().unwrap().clock.playing(),"Replay started the unused video wall clock");
     app.stop_media();settle(&mut app);
 }
@@ -103,9 +103,9 @@ fn authored_local_av_metadata_installs_both_tracks_before_sync_without_opening_a
 #[test]
 fn authored_av_reload_retires_pcm_and_old_source_before_ivf_replacement_or_failure() {
     let files=Files::new();let mut app=files.open();
-    let old=app.embedded_video.as_ref().unwrap().retired.clone();
+    let old=app.embedded_video.as_ref().unwrap().film.clone();
     eval(&mut app,"var v=document.getElementById('av');v.load();");
-    assert!(old.load(Ordering::Relaxed));assert!(app.audio_sync_state().is_none(),"Retired PCM was still observable before UI selection");
+    assert!(old.retired());assert!(app.audio_sync_state().is_none(),"Retired PCM was still observable before UI selection");
     assert!(app.process_media_selection());assert!(app.audio.is_none()&&app.media.is_none());
     let late=source_completion(&app);
     eval(&mut app,"v.src='scene-inter.ivf';v.load();");app.process_media_selection();
@@ -132,10 +132,10 @@ fn authored_av_source_removal_then_load_and_navigation_clear_both_tracks() {
             // Removing src after selection retains the selected resource,
             // exactly as the existing IVF source contract requires. Explicit
             // load then runs real selection with no source and retires it.
-            let source=app.embedded_video.as_ref().unwrap().retired.clone();
+            let source=app.embedded_video.as_ref().unwrap().film.clone();
             app.flush_embedded_video();assert!(app.audio.is_some()&&app.media.is_some());
-            assert!(!source.load(Ordering::Relaxed));
-            eval(&mut app,"v.load();");assert!(source.load(Ordering::Relaxed));
+            assert!(!source.retired());
+            eval(&mut app,"v.load();");assert!(source.retired());
             app.flush_embedded_video();app.process_media_selection();
         } else {app.open(&files.next);app.wait_for_load();}
         assert!(app.audio.is_none()&&app.media.is_none());

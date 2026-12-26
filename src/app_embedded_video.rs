@@ -28,7 +28,7 @@ impl App {
     pub(in crate::app) fn embedded_video_retired(&self) -> bool {
         self.embedded_video
             .as_ref()
-            .is_some_and(|v| v.retired.load(Ordering::Relaxed))
+            .is_some_and(|v| v.film.retired())
     }
     pub(in crate::app) fn process_media_selection(&mut self) -> bool {
         let Some(selection) = self
@@ -43,7 +43,7 @@ impl App {
         self.apply_media_selection(selection, tasks, element)
     }
     fn process_media_source_bytes(&mut self)->bool {
-        let Some(node)=self.embedded_video.as_ref().filter(|v|v.source.starts_with("blob:")&&!v.retired.load(Ordering::Acquire)).map(|v|v.node) else {return false};
+        let Some(node)=self.embedded_video.as_ref().filter(|v|v.source.starts_with("blob:")&&!v.film.retired()).map(|v|v.node) else {return false};
         let Some(bytes)=self.scripting.as_mut().and_then(|p|p.take_media_source_bytes()) else {return false};
         let film=crate::loader::page_decode::Film {bytes,limits:self.media_limits,audio:None};
         match crate::loader::page_decode::decode(film,&||Ok(())) {
@@ -60,8 +60,8 @@ impl App {
         true
     }
 
-    pub(in crate::app) fn apply_media_selection(&mut self, selection: crate::embedded_video::Selection, realm_tasks: Option<media_tasks::Shared>, element: Result<crate::embedded_video::VideoElement,String>) -> bool {
-        if selection.retired.load(Ordering::Acquire) { return false; }
+    pub(in crate::app) fn apply_media_selection(&mut self, selection: crate::embedded_video::Selection, realm_tasks: Option<MediaTasks>, element: Result<crate::embedded_video::VideoElement,String>) -> bool {
+        if selection.film.retired() { return false; }
         if let Some(worker) = &self.embedded_video_worker {
             worker.cancel();
         }
@@ -77,7 +77,7 @@ impl App {
         let previous = self.embedded_video.take();
         let tasks=previous.as_ref().map(|v|v.tasks.clone())
             .or(realm_tasks)
-            .unwrap_or_else(||media_tasks::shared(crate::javascript::limits::BROWSER.host.media_tasks));
+            .unwrap_or_else(||MediaTasks::new(crate::javascript::limits::BROWSER.host.media_tasks));
         let mut binding = Embedded {
             node: selection.node,
             raw: selection.raw.clone().unwrap_or_default(),
@@ -86,7 +86,7 @@ impl App {
                     .as_ref()
                     .map_or_else(String::new, |v| v.source.clone())
             }),
-            retired: selection.retired.clone(),
+            film: selection.film.clone(),
             plan: None,
             network: 0,
             error: None,
@@ -120,7 +120,7 @@ impl App {
                         Plan::selected_element(
                             element?,
                             &binding.raw,
-                            selection.retired,
+                            selection.film.flag(),
                             &self.location,
                             &self.base_location,
                             &self.document_policy,
@@ -202,8 +202,8 @@ impl App {
     }
     pub(in crate::app) fn embedded_video_loading(&self) -> bool {
         self.embedded_video.as_ref().is_some_and(|v| {
-            (v.plan.is_some() || !v.aborted && v.tasks.lock().map_or(false,|tasks|tasks.has_pending()))
-                && !v.retired.load(Ordering::Relaxed)
+            (v.plan.is_some() || !v.aborted && v.tasks.has_pending())
+                && !v.film.retired()
         })
     }
     /// Internal terminal Box<App> consumption, not Stop/suspend/replay. Retire
@@ -213,10 +213,8 @@ impl App {
             page.retire_media_owner();
         }
         if let Some(binding) = &mut self.embedded_video {
-            binding.retired.store(true, Ordering::Relaxed);
-            if let Ok(mut tasks) = binding.tasks.lock() {
-                tasks.cancel_source(&binding.retired);
-            }
+            binding.film.retire();
+            binding.tasks.cancel_source(&binding.film);
             binding.plan = None;
             binding.script_play_intent = None;
         }
@@ -235,7 +233,7 @@ impl App {
         }
         let mut clear_audio = false;
         if let Some(v) = &mut self.embedded_video {
-            clear_audio = v.retired.load(Ordering::Relaxed);
+            clear_audio = v.film.retired();
             v.script_play_intent=None;
             if v.plan.take().is_some() {
                 clear_audio = true;
@@ -258,7 +256,7 @@ impl App {
         let node = video.node;
         let raw = video.source.clone().unwrap_or_default();
         let mut binding = Embedded {
-            retired: Arc::new(AtomicBool::new(false)),
+            film: Film::new(),
             node,
             raw,
             source: String::new(),
@@ -267,7 +265,7 @@ impl App {
             error: None,
             aborted: false,
             tasks:self.scripting.as_ref().and_then(|page|page.media_tasks())
-                .unwrap_or_else(||media_tasks::shared(crate::javascript::limits::BROWSER.host.media_tasks)),
+                .unwrap_or_else(||MediaTasks::new(crate::javascript::limits::BROWSER.host.media_tasks)),
             last_update: Duration::ZERO,
             script_play_intent:None,
         };
@@ -283,7 +281,7 @@ impl App {
             self.media_limits,
         )
         .and_then(|mut plan| {
-            plan.retired = binding.retired.clone();
+            plan.retired = binding.film.flag();
             let plan = self.attach_embedded_network_context(plan, node)?;
             if self.embedded_video_worker.is_none() {
                 self.embedded_video_worker =
@@ -309,13 +307,13 @@ impl App {
     }
     pub(in crate::app) fn embedded_video_snapshot(&self) -> Option<Snapshot> {
         let v = self.embedded_video.as_ref()?;
-        if v.retired.load(Ordering::Relaxed) {
+        if v.film.retired() {
             return None;
         }
         let now = Instant::now();
         let mut s = Snapshot {
             tasks:v.tasks.clone(),
-            retired: v.retired.clone(),
+            film: v.film.clone(),
             node: v.node,
             current_src: v.source.clone(),
             width: 0,
@@ -380,7 +378,7 @@ impl App {
         let Some(v) = &self.embedded_video else {
             return false;
         };
-        if v.retired.load(Ordering::Relaxed)
+        if v.film.retired()
             || !v.plan.as_ref().is_some_and(|p| {
                 Arc::ptr_eq(p, &completion.plan) && p.node == v.node && p.raw == v.raw
             })
@@ -388,20 +386,21 @@ impl App {
             return false;
         }
         if self.native_page_active() {
-            return self.check_native_media_completion(completion);
+            let film = v.film.clone();
+            return self.check_native_media_completion(film, completion);
         }
         // A script can take the element out of the page while it loads.
         let eligible = self.scripting.as_ref().and_then(|page| page.player_node())
             .or_else(|| crate::embedded_video::authored_node(&self.document)) == Some(v.node);
         let start = if eligible && completion.result.is_ok() {
-            self.scripting.as_mut().and_then(|page|page.take_media_default_start(&v.retired))
+            self.scripting.as_mut().and_then(|page|page.take_media_default_start(&v.film))
         } else { None };
         self.accept_checked_embedded_video(completion, eligible, start)
     }
 
     pub(super) fn accept_checked_embedded_video(&mut self, completion: Completion, eligible: bool, start: Option<f64>) -> bool {
         let Some(v) = &mut self.embedded_video else { return false };
-        if v.retired.load(Ordering::Acquire) || !v.plan.as_ref().is_some_and(|plan| Arc::ptr_eq(plan,&completion.plan)) {
+        if v.film.retired() || !v.plan.as_ref().is_some_and(|plan| Arc::ptr_eq(plan,&completion.plan)) {
             return false;
         }
         v.plan = None;
@@ -415,13 +414,13 @@ impl App {
         v.network = 1;
         match completion.result {
             Ok(asset) => {
-                let source=self.embedded_video.as_ref().unwrap().retired.clone();
+                let source=self.embedded_video.as_ref().unwrap().film.clone();
                 // Metadata processing always clears the signed default. A
                 // positive start enters the same real seek/decode path, and
                 // initial data-ready events wait for its requested bitmap.
                 let crate::embedded_video::Asset { video, audio } = asset;
                 self.install_checked_media(video,node,true,start.is_some());
-                self.install_audio_for_source(audio, Some(source.clone()));
+                self.install_audio_for_source(audio, Some(source.flag()));
                 self.install_media_sync();
                 if let Some(seconds)=start {
                     let duration=self.media.as_ref().unwrap().clip.duration;
@@ -464,7 +463,7 @@ impl App {
         if let Some(worker)=&self.media_worker {worker.cancel();}
         if let Some(worker)=&self.embedded_video_worker {worker.cancel();}
         if let Some(v)=&mut self.embedded_video {
-            if let Ok(mut tasks)=v.tasks.lock() {tasks.cancel_source(&v.retired);}
+            v.tasks.cancel_source(&v.film);
             v.fail_tasks(problem.clone());
         }
         if let Some(player)=self.media.as_mut().filter(|player|player.embedded) {player.fail_task_queue(problem);}
@@ -482,12 +481,9 @@ impl App {
             .or_else(||self.scripting.as_ref().and_then(|page|page.media_tasks())) else {return false;};
         let mut applied=selected;
         loop {
-            let next=tasks.lock().map(|mut queue|queue.take_control())
-                .map_err(|_|"Media task queue is unavailable.".to_owned());
-            let request=match next {Ok(Some(request))=>request,Ok(None)=>break,Err(problem)=>{self.fail_media_queue(problem);break;}};
-            let (_,scope,control)=request;
-            let valid=!scope.retired.load(Ordering::Relaxed) && self.embedded_video.as_ref().is_some_and(|v|
-                v.node==scope.node&&Arc::ptr_eq(&v.retired,&scope.retired)&&Arc::ptr_eq(&v.tasks,&tasks));
+            let Some((_,scope,control))=tasks.take_control() else {break;};
+            let valid=!scope.film.retired() && self.embedded_video.as_ref().is_some_and(|v|
+                v.node==scope.node&&v.film==scope.film&&v.tasks==tasks);
             if !valid {continue;}
             match control {
                 crate::media_tasks::Control::Pause {issued,position}=>{
@@ -537,7 +533,7 @@ impl App {
         if self.embedded_video_retired() {return processed | controls | (self.native_page_active() && self.submit_worker_media());}
         if let Some(problem)=self.embedded_video.as_ref().filter(|v|v.aborted).and_then(|v|v.error.clone()) {
             let stopped=self.media.as_ref().is_none_or(|p|p.suspended&&!p.decoder_enabled);
-            let queue_empty=self.embedded_video.as_ref().is_none_or(|v|v.tasks.lock().map_or(false,|queue|!queue.has_pending()));
+            let queue_empty=self.embedded_video.as_ref().is_none_or(|v|!v.tasks.has_pending());
             if !stopped||!queue_empty {self.fail_media_queue(problem);return true;}
         }
         if let Some(problem)=self.media.as_ref().filter(|player|player.embedded&&!player.decoder_enabled)
@@ -549,7 +545,7 @@ impl App {
         let Some(v)=&mut self.embedded_video else {
             return processed | controls | (self.native_page_active() && self.submit_worker_media());
         };
-        let node=v.node;let resource=v.retired.clone();let tasks=v.tasks.clone();
+        let node=v.node;let resource=v.film.clone();let tasks=v.tasks.clone();
         if let Some(player)=self.media.as_ref().filter(|player|player.embedded&&player.node==node) {
             let position=player.position(Instant::now());
             if position.abs_diff(v.last_update)>=Duration::from_millis(250) {
@@ -572,20 +568,14 @@ impl App {
         } else {None};
         if captured_or_aborted {if let Some(player)=&mut self.media {player.script_play_waiting=false;}}
         if let Some(problem)=fault {self.fail_media_queue(problem);return true;}
-        let budget=match tasks.lock().map(|queue|queue.count_tasks())
-            .map_err(|_|"Media task queue is unavailable.".to_owned()) {
-            Ok(count)=>count,Err(problem)=>{self.fail_media_queue(problem);return true;}
-        };
         let mut changed=processed | controls;
-        for _ in 0..budget {
+        for _ in 0..tasks.count_tasks() {
             if self.script_jobs_paused() {break;}
-            let next=tasks.lock().map(|mut queue|queue.take_task())
-                .map_err(|_|"Media task queue is unavailable.".to_owned());
-            let (_,scope,task)=match next {Ok(Some(task))=>task,Ok(None)=>break,Err(problem)=>{self.fail_media_queue(problem);break;}};
+            let Some((_,scope,task))=tasks.take_task() else {break;};
             // The queue lock is gone before authority checks and JS. Check the
             // source once before a task, never between members of a Pause pair.
-            if scope.retired.load(Ordering::Relaxed) || !self.embedded_video.as_ref().is_some_and(|v|
-                v.node==scope.node&&Arc::ptr_eq(&v.retired,&scope.retired)&&Arc::ptr_eq(&v.tasks,&tasks)) {
+            if scope.film.retired() || !self.embedded_video.as_ref().is_some_and(|v|
+                v.node==scope.node&&v.film==scope.film&&v.tasks==tasks) {
                 continue;
             }
             if let Some(page)=&mut self.scripting {
@@ -594,7 +584,7 @@ impl App {
                 changed=true;
             }
         }
-        if finish&&!resource.load(Ordering::Relaxed) {
+        if finish&&!resource.retired() {
             if let Some(page)=&mut self.scripting {
                 let outcome=page.finish_loading(&mut self.document,&mut self.forms);
                 if outcome.layout_changed {self.reflow();}
@@ -621,9 +611,9 @@ mod tests {
             let asset=crate::matroska::load(include_bytes!("../tools/fixtures/scene-av.mkv").to_vec(),
                 media::Limits::default(),crate::audio::Limits::default(),&||Ok(())).unwrap();
             let node=app.media.as_ref().unwrap().node;
-            let source=app.embedded_video.as_ref().unwrap().retired.clone();
+            let source=app.embedded_video.as_ref().unwrap().film.clone();
             app.install_media(Some(asset.video),Some(node),true);
-            app.install_audio_for_source(Some(asset.audio),Some(source));app.install_media_sync();
+            app.install_audio_for_source(Some(asset.audio),Some(source.flag()));app.install_media_sync();
             app.audio_worker=Some(crate::audio_output::Worker::mock_for_app(app.wake.clone()).unwrap());
             app.flush_embedded_video();activate_media_document(&mut app);
             eval(&mut app,"mediaEvents=[];");app
@@ -735,10 +725,10 @@ mod tests {
 
     #[test]
     fn authored_video_javascript_load_restarts_same_source_and_rejects_old_completion() {
-        let mut app=open("authored-video.html");app.wait_for_load();let node=app.media.as_ref().unwrap().node;let first=app.images[&node].clone();let retired=app.embedded_video.as_ref().unwrap().retired.clone();
+        let mut app=open("authored-video.html");app.wait_for_load();let node=app.media.as_ref().unwrap().node;let first=app.images[&node].clone();let retired=app.embedded_video.as_ref().unwrap().film.clone();
         app.input_media_action("Play").unwrap();run(&mut app,Duration::from_millis(650));
         eval(&mut app,"var reloadAttr=video.getAttributeNode('src'),reloadRaw=reloadAttr.value;mediaEvents=[];if(video.load()!==undefined||video.currentTime!==0||!video.paused||video.readyState!==0||video.seeking||!isNaN(video.duration)||video.getAttributeNode('src')!==reloadAttr||reloadAttr.value!==reloadRaw)throw 'load reset/identity';");
-        assert!(retired.load(Ordering::Relaxed));app.wait_for_load();assert_eq!(app.images[&node].pixels,first.pixels);assert!(!app.media.as_ref().unwrap().playing());assert_eq!(app.media.as_ref().unwrap().position(Instant::now()),Duration::ZERO);
+        assert!(retired.retired());app.wait_for_load();assert_eq!(app.images[&node].pixels,first.pixels);assert!(!app.media.as_ref().unwrap().playing());assert_eq!(app.media.as_ref().unwrap().position(Instant::now()),Duration::ZERO);
         eval(&mut app,"if(mediaEvents.slice(0,4).join(',')!=='abort,emptied,timeupdate,loadstart'||video.readyState!==4||video.duration!==3||video.getAttributeNode('src')!==reloadAttr||reloadAttr.value!==reloadRaw)throw 'real reload events '+mediaEvents.join(',')+' ready='+video.readyState;video.load();");app.process_media_selection();let stale=app.embedded_video.as_ref().unwrap().plan.clone().unwrap();
         eval(&mut app,"video.load();");app.process_media_selection();let asset=media::Clip::load(include_bytes!("../tools/fixtures/scene-intra.ivf").to_vec(),media::Limits::default(),&||Ok(())).unwrap();assert!(!app.accept_embedded_video(Completion {plan:stale,result:Ok(asset.into())}));assert!(app.media.is_none());app.wait_for_load();assert_eq!(app.images[&node].pixels,first.pixels);
     }
@@ -1061,9 +1051,9 @@ mod tests {
     fn source_replacement_stable_fifo_reset_removal_and_same_value_load() {
         let mut app = open("authored-video.html");
         app.wait_for_load();
-        let old = app.embedded_video.as_ref().unwrap().retired.clone();
+        let old = app.embedded_video.as_ref().unwrap().film.clone();
         eval(&mut app,"var oldCurrent=video.currentSrc,selectionOrder='';queueMicrotask(function(){if(video.networkState!==3||video.readyState!==0||video.currentSrc!==oldCurrent||!video.paused||!isNaN(video.duration))throw 'before stable';selectionOrder+='before;';});video.src='scene-replacement.ivf';if(video.readyState!==0||video.currentTime!==0||video.currentSrc!==oldCurrent)throw 'sync reset';Promise.resolve().then(function(){if(video.networkState!==2||video.currentSrc.indexOf('scene-replacement.ivf')<0)throw 'after stable';selectionOrder+='after;';});");
-        assert!(old.load(Ordering::Relaxed));
+        assert!(old.retired());
         assert!(app.embedded_video_retired());
         assert!(app.media_control_rect().is_none());
         // Removal after stable selection retains the selected resource.
@@ -1079,9 +1069,9 @@ mod tests {
         assert!(app.media.is_none());
         eval(&mut app,"if(video.networkState!==0||video.readyState!==0||video.currentSrc.indexOf('scene-replacement.ivf')<0)throw 'removed before stable';video.src='scene-intra.ivf';");
         app.wait_for_load();
-        let token = app.embedded_video.as_ref().unwrap().retired.clone();
+        let token = app.embedded_video.as_ref().unwrap().film.clone();
         eval(&mut app, "video.src=video.getAttribute('src');");
-        assert!(token.load(Ordering::Relaxed));
+        assert!(token.retired());
         app.wait_for_load();
         assert!(app.media.is_some());
     }
@@ -1175,7 +1165,7 @@ mod tests {
         let clip = player.clip.clone();
         let generation = player.generation;
         let pending = player.pending;
-        let source = app.embedded_video.as_ref().unwrap().retired.clone();
+        let source = app.embedded_video.as_ref().unwrap().film.clone();
         eval(&mut app, "video.pause();var pausedIssue=video.currentTime;if(!video.paused||video.currentTime!==pausedIssue)throw 'sync pause';");
         let request = app.scripting.as_ref().unwrap().media_pause().unwrap().clone();
         // A native media timer can be arbitrarily delayed. The issue-time
@@ -1187,7 +1177,7 @@ mod tests {
         assert!(Arc::ptr_eq(&player.clip, &clip));
         assert_eq!(player.generation, generation);
         assert_eq!(player.pending, pending);
-        assert!(Arc::ptr_eq(&app.embedded_video.as_ref().unwrap().retired, &source));
+        assert!(app.embedded_video.as_ref().unwrap().film==source);
         settle(&mut app);
         assert_eq!(app.media.as_ref().unwrap().displayed, 1);
         assert_eq!(app.embedded_video_snapshot().unwrap().position, request.position);
@@ -1247,7 +1237,7 @@ mod tests {
             if target==3000 {assert!(!player.clock.playing());}
             let generation = player.generation;
             let clip = player.clip.clone();
-            let source = app.embedded_video.as_ref().unwrap().retired.clone();
+            let source = app.embedded_video.as_ref().unwrap().film.clone();
             // Hold a genuine original worker result. Decoding may complete at
             // any speed; App has not accepted/published this requested frame.
             let deadline=Instant::now()+Duration::from_secs(5);
@@ -1263,8 +1253,8 @@ mod tests {
             assert_eq!(player.pending,Some(index));
             assert_eq!(player.generation,generation);
             assert!(Arc::ptr_eq(&player.clip,&clip));
-            assert!(Arc::ptr_eq(&app.embedded_video.as_ref().unwrap().retired,&source));
-            assert!(!source.load(Ordering::Relaxed));
+            assert!(app.embedded_video.as_ref().unwrap().film==source);
+            assert!(!source.retired());
             assert!(app.accept_media_frame(completion));
             // The requested bitmap is installed before seeking is cleared and
             // any queued seeked handler can run.
@@ -1431,7 +1421,7 @@ mod tests {
         assert!(player.error.as_ref().is_some_and(|error|error.contains("allowance")));
         assert!(!player.decoder_enabled&&player.paused&&!player.clock.playing());
         assert!(player.pending.is_none()&&!player.seeking);
-        assert!(!app.scripting.as_ref().unwrap().media_tasks().unwrap().lock().unwrap().has_pending());
+        assert!(!app.scripting.as_ref().unwrap().media_tasks().unwrap().has_pending());
         assert!(app.embedded_video.as_ref().unwrap().error.is_some());
         app.scripting.as_mut().unwrap().set_media_task_capacity_for_test(crate::javascript::limits::BROWSER.host.media_tasks);
         eval(&mut app,"video.load();");app.wait_for_load();

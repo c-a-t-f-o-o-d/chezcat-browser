@@ -316,7 +316,7 @@ fn playing(body: &str) -> (Document, Forms, Page, usize) {
     let (mut doc, mut forms, mut page) = page(body);
     let node = crate::embedded_video::authored_node(&doc).unwrap();
     page.set_embedded_video(Some(crate::embedded_video::Snapshot {
-        tasks: crate::media_tasks::shared(16), node, retired: Default::default(), current_src: "a.ivf".into(),
+        tasks: crate::media_tasks::Tasks::new(16), node, film: crate::media_tasks::Film::new(), current_src: "a.ivf".into(),
         width: 64, height: 48, duration: Some(std::time::Duration::from_secs(3)), position: std::time::Duration::from_secs(1), observed: std::time::Instant::now(),
         clock: crate::embedded_video::ClockKind::WallTime, playing: true, paused: false, load_pending: false, frame_ready: true,
         error_code: None, ended: false, seeking: false, ready: 4, network: 1,

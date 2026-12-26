@@ -131,7 +131,7 @@ pub(super) struct RasterInputs<'a> {
     backgrounds: Cow<'a, Images>,
     dark: bool,
     retired: bool,
-    retirement: Option<Arc<std::sync::atomic::AtomicBool>>,
+    film: Option<crate::media_tasks::Film>,
     bar: Option<media_ui::EmbeddedBar>,
 }
 
@@ -152,7 +152,7 @@ impl<'a> RasterInputs<'a> {
             backgrounds: Cow::Borrowed(&app.backgrounds),
             dark: app.profile.data().settings.dark_pages && !app.home_search_authorized(),
             retired: app.embedded_video_retired(),
-            retirement: app.embedded_retirement_signal(),
+            film: app.embedded_film(),
             bar: app.embedded_bar(),
         }
     }
@@ -173,7 +173,7 @@ impl<'a> RasterInputs<'a> {
             backgrounds: Cow::Owned(self.backgrounds.into_owned()),
             dark: self.dark,
             retired: self.retired,
-            retirement: self.retirement,
+            film: self.film,
             bar: self.bar,
         }
     }
@@ -210,7 +210,7 @@ impl<'a> RasterInputs<'a> {
         } else {
             self.focus
         };
-        let retired = self.retired || self.retirement.as_ref().is_some_and(|signal| signal.load(std::sync::atomic::Ordering::Relaxed));
+        let retired = self.retired || self.film.as_ref().is_some_and(crate::media_tasks::Film::retired);
         let painter = DocumentPainter {
             document,
             forms,

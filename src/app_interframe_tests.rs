@@ -101,7 +101,7 @@ mod interframe_app_tests {
             app.wait_for_load();
             assert_inter_frame(&app, 0);
             let clip = app.media.as_ref().unwrap().clip.clone();
-            let retired = app.embedded_video.as_ref().unwrap().retired.clone();
+            let retired = app.embedded_video.as_ref().unwrap().film.clone();
             let poster = app.images[&app.media.as_ref().unwrap().node].clone();
             let late = hold_seventeen(&mut app);
             let generation = late.generation;
@@ -126,13 +126,10 @@ mod interframe_app_tests {
                 // Native Stop retains the source for replay and invalidates
                 // pending frame work through the existing player generation.
                 assert!(
-                    !retired.load(Ordering::Relaxed),
+                    !retired.retired(),
                     "native Stop retired its retained source"
                 );
-                assert!(Arc::ptr_eq(
-                    &app.embedded_video.as_ref().unwrap().retired,
-                    &retired
-                ));
+                assert!(app.embedded_video.as_ref().unwrap().film==retired);
                 assert_ne!(
                     app.media.as_ref().unwrap().generation,
                     generation,
@@ -140,7 +137,7 @@ mod interframe_app_tests {
                 );
             } else if action == "replace" {
                 assert!(
-                    retired.load(Ordering::Relaxed),
+                    retired.retired(),
                     "{action}: source token still active"
                 );
             } else {

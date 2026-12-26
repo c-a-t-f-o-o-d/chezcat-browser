@@ -323,8 +323,8 @@ pub enum ClockKind { WallTime, AcknowledgedPcm }
 
 #[derive(Clone)]
 pub struct Snapshot {
-    pub tasks: crate::media_tasks::Shared,
-    pub retired: Arc<AtomicBool>,
+    pub(crate) tasks: crate::media_tasks::Tasks,
+    pub(crate) film: crate::media_tasks::Film,
     pub node: usize,
     pub current_src: String,
     pub width: u32,
@@ -345,7 +345,7 @@ pub struct Snapshot {
 }
 pub struct Selection {
     pub node: usize,
-    pub retired: Arc<AtomicBool>,
+    pub(crate) film: crate::media_tasks::Film,
     pub raw: Option<String>,
     pub uri: Option<String>,
     pub error: Option<String>,
@@ -379,7 +379,7 @@ mod clock_tests {
     // do not open a device, simulate a hardware clock or enable authored MKV.
     fn snapshot(clock: ClockKind) -> Snapshot {
         Snapshot {
-            tasks: crate::media_tasks::shared(4), retired: Arc::new(AtomicBool::new(false)),
+            tasks: crate::media_tasks::Tasks::new(4), film: crate::media_tasks::Film::new(),
             node: 0, current_src: String::new(), width: 64, height: 48,
             duration: Some(Duration::from_secs(3)), position: Duration::from_millis(200),
             observed: Instant::now(), clock, playing: true, paused: false,

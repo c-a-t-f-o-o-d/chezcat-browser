@@ -10,8 +10,8 @@ fn page() -> (Document, Forms, Page, usize) {
     let base=crate::navigation::explicit(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tools/fixtures/authored-video.html")).unwrap();
     p.set_location(&base);p.set_resource_base(&base);
     p.set_embedded_video(Some(crate::embedded_video::Snapshot {
-        tasks:crate::media_tasks::shared(crate::javascript::limits::BROWSER.host.media_tasks),
-        node,retired:Arc::new(AtomicBool::new(false)),current_src:"previous".into(),
+        tasks:crate::media_tasks::Tasks::new(crate::javascript::limits::BROWSER.host.media_tasks),
+        node,film:crate::media_tasks::Film::new(),current_src:"previous".into(),
         width:64,height:48,duration:Some(Duration::from_secs(3)),
         position:Duration::from_millis(750),observed:Instant::now(),
         clock:crate::embedded_video::ClockKind::WallTime,
@@ -28,13 +28,13 @@ fn eval(p:&mut Page,doc:&mut Document,forms:&mut Forms,source:&str) {
 fn task(p:&mut Page,doc:&mut Document,forms:&mut Forms)->(PauseRequest,Outcome) {
     assert!(p.media_pause().is_some_and(|r|!r.applied));
     p.mark_media_pause_applied();
-    let request=p.take_media_pause_task().unwrap();assert!(!request.retired.load(Ordering::Relaxed));
+    let request=p.take_media_pause_task().unwrap();assert!(!request.film.retired());
     let out=p.dispatch_media_task(doc,forms,request.node,MediaTask::Pause);
     (request,out)
 }
 fn unchanged(p:&Page,old:&crate::embedded_video::Snapshot) {
     let s=p.state.embedded_video.as_ref().unwrap();
-    assert!(Arc::ptr_eq(&s.retired,&old.retired));assert!(!s.retired.load(Ordering::Relaxed));
+    assert!(s.film==old.film);assert!(!s.film.retired());
     assert_eq!((s.position,s.observed,s.playing,s.paused),(old.position,old.observed,old.playing,old.paused));
     assert_eq!((s.duration,s.ready,s.network),(old.duration,old.ready,old.network));
     assert_eq!(s.current_src,old.current_src);
@@ -62,7 +62,7 @@ if(!video.paused||frozen<0.75||frozen>3||video.currentTime!==frozen||video.seeki
 if(method.call(video,ignored)!==undefined||method.apply(video,[ignored])!==undefined||method.bind(video,ignored)()!==undefined)throw 'saved native';
 if(coercions!==0||video.currentTime!==frozen||video.getAttributeNode('src')!==attribute||attribute.value!==raw||video.currentSrc!=='previous'||video.duration!==3||video.readyState!==4||video.networkState!==1)throw 'retention/idempotence';
 "#);
-    let r=p.media_pause().unwrap();assert_eq!(r.node,node);assert!(Arc::ptr_eq(&r.retired,&old.retired));
+    let r=p.media_pause().unwrap();assert_eq!(r.node,node);assert!(r.film==old.film);
     assert_eq!(r.position,old.position_at(r.issued));assert!(!r.applied);
     let s=p.state.embedded_video.as_ref().unwrap();assert!(s.paused&&!s.playing);
     assert_eq!((s.position,s.observed),(r.position,r.issued));
@@ -93,7 +93,7 @@ fn native_media_pause_small_policy_ticket_atomicity_and_recovery() {
 
 #[test]
 fn native_media_pause_empty_invokes_actual_reserved_selection() {
-    let(mut doc,mut forms,mut p,_)=page();let s=p.state.embedded_video.as_mut().unwrap();let old=s.retired.clone();
+    let(mut doc,mut forms,mut p,_)=page();let s=p.state.embedded_video.as_mut().unwrap();let old=s.film.clone();
     s.network=0;s.ready=0;s.width=0;s.height=0;s.duration=None;s.position=Duration::ZERO;s.playing=false;s.paused=true;
     eval(&mut p,&mut doc,&mut forms,r#"
 var attr=video.getAttributeNode('src'),raw=attr.value,order='';
@@ -101,7 +101,7 @@ queueMicrotask(function(){if(video.networkState!==3||!video.paused)throw 'EMPTY 
 if(video.pause()!==undefined||!video.paused||video.currentTime!==0||video.getAttributeNode('src')!==attr||attr.value!==raw)throw 'EMPTY pause';
 queueMicrotask(function(){if(video.networkState!==2||video.currentSrc.indexOf('scene-intra.ivf')<0)throw 'stable selection';order+='after;';});
 "#);
-    assert!(old.load(Ordering::Relaxed));assert!(p.media_pause().is_none());
+    assert!(old.retired());assert!(p.media_pause().is_none());
     let selection=p.take_media_selection().unwrap();assert_eq!(selection.raw.as_deref(),Some("scene-intra.ivf"));
     assert!(selection.uri.as_ref().is_some_and(|uri|uri.contains("scene-intra.ivf")));
     assert!(!selection.abort&&!selection.emptied&&!selection.timeupdate);
@@ -124,9 +124,9 @@ video.addEventListener('pause',function(e){{if(e.target!==video||!e.isTrusted||e
 video.pause();if(order!=='')throw 'synchronous events';
 "#));
         let(request,out)=task(&mut p,&mut doc,&mut forms);assert_eq!(out.errors,0,"{}",p.report());
-        assert!(request.retired.load(Ordering::Relaxed));
+        assert!(request.film.retired());
         let selection=p.take_media_selection().unwrap();assert_eq!(selection.raw.as_deref(),Some("scene-intra.ivf"));
-        assert!(!Arc::ptr_eq(&request.retired,&selection.retired));
+        assert!(request.film!=selection.film);
         let expected=if micro{"time;listener;micro;reset;after;pause;"}else{"time;reset;after;pause;"};
         eval(&mut p,&mut doc,&mut forms,&format!("if(order!=='{expected}')throw 'started order '+order;"));
         assert!(p.media_pause().is_none());
@@ -164,9 +164,9 @@ video.addEventListener('timeupdate',listener);video.addEventListener('pause',pau
 fn native_media_pause_source_retirement_discards_real_unstarted_request() {
     let(mut doc,mut forms,mut p,_)=page();
     eval(&mut p,&mut doc,&mut forms,"var events=0;video.addEventListener('timeupdate',function(){events++;});video.addEventListener('pause',function(){events++;});video.pause();");
-    let old=p.media_pause().unwrap().retired.clone();
+    let old=p.media_pause().unwrap().film.clone();
     eval(&mut p,&mut doc,&mut forms,"video.load();if(video.readyState!==0||!video.paused||video.currentTime!==0)throw 'load reset';");
-    assert!(old.load(Ordering::Relaxed));assert!(p.media_pause().is_none());
+    assert!(old.retired());assert!(p.media_pause().is_none());
     p.mark_media_pause_applied();assert!(p.take_media_pause_task().is_none());
     assert!(p.take_media_selection().is_some());
     eval(&mut p,&mut doc,&mut forms,"if(events!==0)throw 'unstarted pair escaped';");
@@ -218,12 +218,12 @@ fn native_media_current_time_is_official_and_stable_within_job_and_microtasks() 
 #[test]
 fn native_media_time_finite_conversion_projects_a_real_source_bound_seek_control() {
     let(mut doc,mut forms,mut p,node)=page();
-    let source=p.state.embedded_video.as_ref().unwrap().retired.clone();
+    let source=p.state.embedded_video.as_ref().unwrap().film.clone();
     eval(&mut p,&mut doc,&mut forms,"var attr=video.getAttributeNode('src'),raw=attr.value;video.currentTime={valueOf:function(){return 1.25;}};if(video.currentTime!==1.25||!video.seeking||video.paused||video.getAttributeNode('src')!==attr||attr.value!==raw)throw 'seek projection/identity';");
-    let tasks=p.media_tasks().unwrap();let mut tasks=tasks.lock().unwrap();
+    let tasks=p.media_tasks().unwrap();
     assert_eq!(tasks.count_tasks(),0,"seeking/completion tasks are not fabricated at setter issue");
     let(_,scope,control)=tasks.take_control().unwrap();
-    assert_eq!(scope.node,node);assert!(Arc::ptr_eq(&scope.retired,&source));
+    assert_eq!(scope.node,node);assert!(scope.film==source);
     assert!(matches!(control,crate::media_tasks::Control::Seek {seconds} if seconds==1.25));
     assert!(!tasks.has_pending());
 }
@@ -249,9 +249,9 @@ fn native_media_time_default_start_is_signed_and_metadata_resets_both_signs() {
     for seconds in [-2.5,0.0,2.5,f64::MAX] {
         let(mut doc,mut forms,mut p,_)=page();
         let s=p.state.embedded_video.as_mut().unwrap();s.ready=0;s.duration=None;s.position=Duration::ZERO;s.playing=false;s.paused=true;
-        let source=s.retired.clone();
+        let source=s.film.clone();
         eval(&mut p,&mut doc,&mut forms,&format!("video.currentTime={seconds};if(video.currentTime!=={seconds}||video.seeking||!video.paused)throw 'signed default';"));
-        assert!(!p.media_tasks().unwrap().lock().unwrap().has_pending());
+        assert!(!p.media_tasks().unwrap().has_pending());
         let default=p.take_media_default_start(&source);
         assert_eq!(default,if seconds>0.0 {Some(seconds)}else{None});
         assert_eq!(p.state.media_changes.default_start,0.0);
@@ -260,5 +260,5 @@ fn native_media_time_default_start_is_signed_and_metadata_resets_both_signs() {
     eval(&mut p,&mut doc,&mut forms,"video.currentTime={valueOf:function(){video.load();return 1.5;}};if(video.currentTime!==1.5||video.readyState!==0||video.seeking)throw 'conversion source reentry';");
     assert_eq!(p.state.media_changes.default_start,1.5);
     assert!(p.take_media_selection().is_some());
-    assert!(!p.media_tasks().unwrap().lock().unwrap().has_pending());
+    assert!(!p.media_tasks().unwrap().has_pending());
 }

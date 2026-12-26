@@ -1543,16 +1543,24 @@ setTimeout(function(){document.title='timer '+descend(64);},0);
 fn a_withdrawn_leave_check_ends_alone_and_its_page_goes_on() {
     let (_session, tab, _) = session_tabs();
     let (notify, wake) = channel();
+    let location = crate::navigation::address("https://example.test/leave", &crate::navigation::Location::home()).unwrap();
+    let url = location.url.clone().unwrap();
+    let cookies = Arc::new(crate::cookies::Session::default());
+    let page_cookies = cookies.clone();
     let mut worker = PageWorkers::new(1).unwrap().spawn(tab, 4, Arc::new(move || { let _ = notify.send(()); }),
-        |_: (), _, _| Ok(()), |doc, _| Ok(doc.document.title.clone())).unwrap();
+        move |_: (), page, _| {
+            page.set_location(&location);
+            page.set_cookie_session(page_cookies.clone());
+            Ok(())
+        }, |doc, _| Ok(doc.document.title.clone())).unwrap();
     let page = submit(&mut worker, install(1, "Work", Some(
-        "var checks=0;window.onbeforeunload=function(){checks++;document.title='Checks '+checks;while(true){}};"))).page_key;
+        "var checks=0;window.onbeforeunload=function(){checks++;document.title='Checks '+checks;document.cookie='checks='+checks;while(true){}};"))).page_key;
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Installed(Some(Outcome { errors: 0, .. }))));
     deliver_content_ready(&mut worker, &wake, page);
     // While its handler runs.
     let check = submit(&mut worker, Command::BeforeUnload(page));
     let deadline = Instant::now() + WATCHDOG;
-    while worker.stops.running() != check.sequence {
+    while cookies.document(&url) != "checks=1" {
         assert!(Instant::now() < deadline, "The leave check never started");
         thread::sleep(Duration::from_millis(1));
     }

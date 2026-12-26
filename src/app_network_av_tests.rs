@@ -80,11 +80,11 @@ mod network_av_app_tests {
         assert_eq!(app.audio_sync_state().unwrap().position,Duration::from_millis(1250));pixels(&app,10);
         assert!(!app.audio_sync_state().unwrap().playing);assert!(!app.media.as_ref().unwrap().clock.playing());
         assert_eq!(app.audio_worker.as_ref().unwrap().ownership(),(false,0,false));
-        let old=app.embedded_video.as_ref().unwrap().retired.clone();
+        let old=app.embedded_video.as_ref().unwrap().film.clone();
         eval(&mut app,"video.removeAttribute('src');");app.flush_embedded_video();
-        assert!(!old.load(Ordering::Acquire));assert!(app.audio.is_some()&&app.media.is_some(),"Raw src removal must retain the selected resource until load()");
+        assert!(!old.retired());assert!(app.audio.is_some()&&app.media.is_some(),"Raw src removal must retain the selected resource until load()");
         eval(&mut app,"video.load();");app.flush_embedded_video();
-        assert!(old.load(Ordering::Acquire));assert!(app.audio.is_none()&&app.media.is_none());
+        assert!(old.retired());assert!(app.audio.is_none()&&app.media.is_none());
         eval(&mut app,"video.src='/ivf.mkv';video.load();");app.wait_for_load();
         assert!(app.audio.is_none()&&app.media.as_ref().unwrap().sync.is_none());pixels(&app,0);
         assert_eq!(site.count("/ivf.mkv"),1);assert_eq!(app.scripting.as_ref().unwrap().error_count(),0);
