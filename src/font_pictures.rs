@@ -319,7 +319,9 @@ impl Font {
         let pictures = self.pictures.as_ref()?;
         let (tables, em) = (self.pair(pictures.gray.as_ref()?), self.pixels_per_em(size)?);
         let mut walk = Walk::new();
-        let mut find = |wanted: [u8; 2]| strikes(tables[0]).filter(|strike| strike.size == wanted).find_map(|strike| read(tables, &strike, glyph, 0, false, &mut walk));
+        // Black and white next to sizes with shades would look like another font.
+        let smooth = self.wish(em).gray && self.outline_bounds(glyph).is_some();
+        let mut find = |wanted: [u8; 2]| strikes(tables[0]).filter(|strike| strike.size == wanted && !(smooth && strike.depth == 1)).find_map(|strike| read(tables, &strike, glyph, 0, false, &mut walk));
         let (picture, scale) = if scaled {
             self.table(pictures.scales.as_ref()?)[8..].chunks_exact(28).take(u32_at(self.table(pictures.scales.as_ref()?), 4).ok()? as usize).find_map(|record| {
                 let [target, other] = [[record[24], record[25]], [record[26], record[27]]];
@@ -332,7 +334,7 @@ impl Font {
         };
         let picture = picture.scaled(scale, [0.0; 2], false)?;
         let coverage = picture.pixels.iter().map(|pixel| (pixel >> 24) as u8).collect();
-        Some(GlyphBitmap { left: picture.left, top: picture.top, width: picture.width, height: picture.height, coverage, advance: self.advance(glyph, size) })
+        Some(GlyphBitmap { left: picture.left, top: picture.top, width: picture.width, height: picture.height, coverage, advance: self.advance(glyph, size), ink: self.sides(glyph, size).map(|sides| [sides; 2]) })
     }
 
     /// A glyph that the font has as a picture with colors, at exactly this size

@@ -209,6 +209,31 @@ fn pictures_are_made_of_others() {
 }
 
 #[test]
+fn black_and_white_pictures_are_for_text_without_shades() {
+    let make = |depth: u8, rows: Vec<u8>, ranges: Option<&[i32]>| {
+        let (places, data) = glyphs(2, 1, &[(2, [&SMALL[..], &rows].concat()), (5, [&SMALL[..], &rows].concat())]);
+        let mut more = vec![(b"EBLC", locator(2, &[size(16, depth, places)])), (b"EBDT", data)];
+        if let Some(ranges) = ranges { more.push((b"gasp", words(ranges))); }
+        font_of(&more)
+    };
+    let one = || vec![0b1010_0000, 0b0110_0000];
+    let picture = (1, -5, 3, SHAPE.to_vec());
+    let outline = shades(&font_of(&[]), 2, 16.0);
+    assert_ne!(outline, picture);
+    // No shades up to 12 pixels and from 15 to 16, and shades between and after.
+    let mixed: &[i32] = &[0, 4, 12, 1, 14, 3, 16, 1, 0xffff, 3];
+    assert_eq!(shades(&make(1, one(), Some(mixed)), 2, 16.0), picture);
+    for smooth in [None, Some(&[0, 1, 0xffff, 2][..]), Some(&[0, 2, 15, 1, 0xffff, 3])] {
+        let font = make(1, one(), smooth);
+        assert_eq!(shades(&font, 2, 16.0), outline, "{smooth:?}");
+        // A glyph without an outline has nothing else.
+        assert_eq!(shades(&font, 5, 16.0), picture, "{smooth:?}");
+    }
+    // Pictures with shades of their own stay.
+    assert_eq!(shades(&make(8, SHAPE.to_vec(), None), 2, 16.0), picture);
+}
+
+#[test]
 fn colored_pictures_come_before_outlines() {
     let colors = [RED, GREEN, BLUE, 0, 0x80ff0000, RED];
     let packed = png(3, &colors, &[]);

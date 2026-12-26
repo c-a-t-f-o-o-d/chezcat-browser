@@ -85,6 +85,7 @@ pub(super) fn draw(mut outline: Outline, scale: [f32; 2], origin: [f32; 2], adva
         height: 0,
         coverage: Vec::new(),
         advance,
+        ink: None,
     };
     if outline.points.is_empty() {
         return Ok(empty());
@@ -143,6 +144,7 @@ pub(super) fn draw(mut outline: Outline, scale: [f32; 2], origin: [f32; 2], adva
         height,
         coverage,
         advance,
+        ink: None,
     })
 }
 
