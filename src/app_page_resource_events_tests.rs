@@ -644,3 +644,32 @@ fn the_parser_goes_on_when_the_page_cannot_be_left() {
         assert_eq!(app.document.title, "3 leaves held next interactive content complete load | complete");
     }).unwrap();
 }
+
+#[test]
+fn a_slow_style_sheet_does_not_hold_back_the_others() {
+    let page = format!("<!doctype html><title>Waiting</title><body><script>var log='';onload=function(){{log+=' load'}};setInterval(function(){{document.title=getComputedStyle(document.querySelector('p')).color+log}},20)</script>{LISTEN}\
+        <p>a</p><link id=slow rel=stylesheet href=/held.css><link id=quick rel=stylesheet href=/quick.css>");
+    both(|app| {
+        let site = Site::new(&[("/page", &page), ("/held.css", "p{color:rgb(4, 5, 6)!important}"), ("/quick.css", RULE)]);
+        site.open(app, "/page");
+        wait(app, "the second style sheet", |app| app.document.title == "rgb(1, 2, 3) quick-load" && site.seen("/held.css"));
+        site.release();
+        wait(app, "the load event", |app| app.document.title == "rgb(4, 5, 6) quick-load slow-load load");
+    });
+}
+
+#[test]
+fn style_sheets_that_a_script_adds_leave_room_for_one_that_a_script_waits_for() {
+    let add = "<script>for(var i=0;i<6;i++){var sheet=document.createElement('link');sheet.rel='stylesheet';sheet.href='/held'+i+'.css';document.head.appendChild(sheet)}\
+        document.write('<link id=sheet rel=stylesheet href=/quick.css>')</script>";
+    let page = sheet_page(add);
+    both(|app| {
+        let mut files = vec![("/page", page.as_str()), ("/quick.css", RULE), ("/quick.js", "log+=' quick'")];
+        files.extend(["/held0.css", "/held1.css", "/held2.css", "/held3.css", "/held4.css", "/held5.css"].map(|path| (path, "")));
+        let site = Site::new(&files);
+        site.open(app, "/page");
+        wait(app, "the scripts of the page", |app| app.document.title == "acd: first sheet-load quick rgb(1, 2, 3) content" && site.seen("/held0.css"));
+        site.release();
+        wait(app, "the load event", |app| app.document.title.ends_with(" load") && app.document.title.matches("-load").count() == 7);
+    });
+}
