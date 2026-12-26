@@ -53,7 +53,7 @@ pub(crate) struct PageStartup<'a> {
     base_is_document_url: bool,
     document_epoch: u64,
     visible: bool,
-    cookies: Arc<cookies::Session>,
+    cookies: cookies::Door,
     timing: Option<DocumentTiming>,
     media: Option<embedded_video::Snapshot>,
     styles: Cow<'a, HashMap<usize, String>>,
@@ -83,7 +83,7 @@ impl App {
             base_is_document_url: self.base_is_document_url,
             document_epoch: self.script_epoch,
             visible: self.visibility.visible,
-            cookies: self.cookies.clone(),
+            cookies: self.cookies.door(self.location.url.as_ref()),
             timing,
             media: self.embedded_video_snapshot(),
             styles: Cow::Borrowed(&self.styles),
@@ -143,7 +143,7 @@ impl PageStartup<'_> {
         page.set_navigation_timing(self.timing);
         page.set_embedded_video(self.media);
         page.set_location(self.location.as_ref());
-        page.set_cookie_session(self.cookies);
+        page.set_cookies(self.cookies);
         page.set_resource_base(self.base.as_ref());
         page.attach_session_history(history.clone(), self.document_epoch, self.base_is_document_url);
         page.set_stylesheet_sources(document, self.styles.as_ref());
@@ -164,17 +164,19 @@ mod tests {
     fn owned_page_startup_preserves_admitted_location_resources_and_cookie_session_after_capture() {
         fn require_send<T: Send>(value: T) -> T { value }
         let mut app = App::new();
+        app.location = crate::navigation::address("https://example.test/page", &app.location).unwrap();
         app.styles.insert(7, "p { color: green }".into());
         app.images_enabled = false;
         let mut sources = HashMap::new();
         sources.insert(9, "fixture.png".into());
         let captured = require_send(app.page_startup(None, sources, true).into_owned());
         let location = app.location.clone();
-        let cookies = app.cookies.clone();
+        let url = location.url.clone().unwrap();
+        app.cookies.set_document(&url, "kept=1").unwrap();
         app.styles.clear();
         drop(app);
         assert_eq!(captured.location.as_ref(), &location);
-        assert!(Arc::ptr_eq(&captured.cookies, &cookies));
+        assert_eq!(captured.cookies.read(&url), "kept=1");
         assert_eq!(captured.styles.get(&7).map(String::as_str), Some("p { color: green }"));
         assert_eq!(captured.image_sources.get(&9).map(String::as_str), Some("fixture.png"));
         assert!(!captured.images_enabled && !captured.images_pending);

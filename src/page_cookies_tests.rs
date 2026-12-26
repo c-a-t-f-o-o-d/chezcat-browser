@@ -1,0 +1,105 @@
+use crate::cookies::Session;
+use crate::html::Document;
+use crate::forms::Forms;
+use crate::loader::Script;
+use crate::scripting::Page;
+use std::sync::Arc;
+
+fn url(text: &str) -> crate::url::HttpUrl {
+    crate::navigation::address(text, &crate::navigation::Location::home()).unwrap().url.unwrap()
+}
+
+fn page(address: &str, session: &Arc<Session>, source: &str) -> (Document, Forms, Page) {
+    let mut doc = crate::html::parse("<!doctype html><title>Start</title><body>");
+    doc.scripting_enabled = true;
+    let mut forms = Forms::new(&doc);
+    let mut page = Page::new();
+    page.set_location(&crate::navigation::address(address, &crate::navigation::Location::home()).unwrap());
+    page.set_cookie_session(session.clone());
+    let script = Script { node: 0, source: source.into(), label: "page cookies".into() };
+    assert_eq!(page.start(&mut doc, &mut forms, &[script]).errors, 0, "{}", page.report());
+    (doc, forms, page)
+}
+
+/// `Clear-Site-Data` ends the documents that are open. The next one starts
+/// with nothing and works.
+#[test]
+fn a_page_loaded_after_its_site_cleared_its_data_can_use_cookies() {
+    let session = Arc::new(Session::default());
+    let address = "https://example.test/page";
+    let show = "document.cookie = 'seen=' + document.title; document.title = document.cookie;";
+    let (doc, ..) = page(address, &session, show);
+    assert_eq!(doc.title, "seen=Start");
+
+    let (mut old, mut forms, mut open) = page(address, &session, "");
+    session.clear_site_data_cookies(&url(address)).unwrap();
+    session.clear_site_data_contexts(&url(address)).unwrap();
+    open.console_eval(&mut old, &mut forms, "document.cookie = 'late=1'; document.title = 'read:' + document.cookie;");
+    assert_eq!(old.title, "read:", "a document from before cannot bring anything back");
+    assert_eq!(session.document(&url(address)), "");
+
+    let (doc, ..) = page(address, &session, show);
+    assert_eq!(doc.title, "seen=Start");
+    assert_eq!(session.document(&url(address)), "seen=Start");
+}
+
+#[test]
+fn a_door_opens_the_cookies_of_its_own_origin_only() {
+    let session = Arc::new(Session::default());
+    session.set_document(&url("https://other.test/"), "theirs=1").unwrap();
+    session.set_document(&url("https://example.test/"), "ours=1").unwrap();
+    let door = session.door(Some(&url("https://example.test/start")));
+    assert_eq!(door.read(&url("https://example.test/start")), "ours=1");
+    // The path changes with `history.pushState()`.
+    door.write(&url("https://example.test/deep/page"), "deep=1; Path=/deep").unwrap();
+    assert_eq!(door.read(&url("https://example.test/deep/page")), "deep=1; ours=1");
+    assert_eq!(door.read(&url("https://example.test/start")), "ours=1");
+    for other in ["https://other.test/", "http://example.test/", "https://example.test:444/", "https://sub.example.test/"] {
+        assert_eq!(door.read(&url(other)), "", "{other}");
+        assert!(door.write(&url(other), "in=1").is_err(), "{other}");
+    }
+    assert_eq!(session.document(&url("https://other.test/")), "theirs=1");
+
+    let local = session.door(None);
+    assert_eq!(local.read(&url("https://example.test/")), "");
+    assert!(local.write(&url("https://example.test/"), "in=1").is_err());
+}
+
+#[test]
+fn a_door_closes_with_its_page_and_lets_the_session_go() {
+    let session = Arc::new(Session::default());
+    let address = "https://example.test/page";
+    let (.., first) = page(address, &session, "document.cookie = 'first=1';");
+    let (mut doc, mut forms, mut second) = page(address, &session, "document.cookie = 'second=1';");
+    assert_eq!(Arc::strong_count(&session), 3);
+    drop(first);
+    assert_eq!(Arc::strong_count(&session), 2);
+    second.console_eval(&mut doc, &mut forms, "document.title = document.cookie;");
+    assert_eq!(doc.title, "first=1; second=1");
+    drop(second);
+    assert_eq!(Arc::strong_count(&session), 1);
+
+    let door = session.door(Some(&url(address)));
+    let left = Arc::downgrade(&session);
+    drop(session);
+    assert_eq!(door.read(&url(address)), "first=1; second=1");
+    drop(door);
+    assert!(left.upgrade().is_none());
+}
+
+/// Nobody gave this page a session, so that its cookies are its own.
+#[test]
+fn a_page_without_a_window_has_cookies_of_its_own() {
+    let titles = ["one", "two"].map(|name| {
+        let mut doc = crate::html::parse("<!doctype html><title>Start</title><body>");
+        doc.scripting_enabled = true;
+        let mut forms = Forms::new(&doc);
+        let mut page = Page::new();
+        page.set_location(&crate::navigation::address("https://example.test/", &crate::navigation::Location::home()).unwrap());
+        let source = format!("document.cookie = '{name}=1'; document.title = document.cookie;");
+        let script = Script { node: 0, source: source.into(), label: "own cookies".into() };
+        assert_eq!(page.start(&mut doc, &mut forms, &[script]).errors, 0, "{}", page.report());
+        doc.title.clone()
+    });
+    assert_eq!(titles, ["one=1", "two=1"]);
+}
