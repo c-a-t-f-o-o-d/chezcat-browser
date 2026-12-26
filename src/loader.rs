@@ -1088,6 +1088,11 @@ pub fn load_request_with_options(
 }
 
 /// Takes the parts of a load, on the thread that serves the page side.
+/// What the page side of a load gives to its window. A download never comes from there.
+enum Part {
+    Document(Box<Loaded<WaitingDocument>>),
+    Images(ImageUpdate),
+}
 type Deliver<'a> = dyn FnMut(Delivery) -> Result<(), String> + 'a;
 
 fn document_attachment(disposition: Option<&str>, cross_origin_location: bool) -> Result<bool, String> {
@@ -1180,8 +1185,14 @@ fn load_request_prepared(
     };
     received.waited = started.elapsed();
     let page = page_load::PageOptions { complete, ..page_load::PageOptions::new(&options, mode) };
-    page_port::Network::new(&pool, mode, received.location.clone(), progress, cancel)
-        .serve(deliver, |port| page_load::load(received, &page, first_view, port))?
+    let network = page_port::Network::new(&pool, mode, received.location.clone(), progress, cancel);
+    let start = (received, page, first_view.clone());
+    #[cfg(test)]
+    let start = crate::wire::across(start);
+    let end = network.serve(deliver, |port| page_load::load(start.0, &start.1, &start.2, port))?;
+    #[cfg(test)]
+    let end = crate::wire::across(end);
+    end
 }
 
 pub(crate) fn fit_image_budget(asset: &mut image::DecodedImage, used: usize) -> Result<usize, String> {

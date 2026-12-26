@@ -317,7 +317,7 @@ pub(super) fn load(
     let hand_over = |mut loaded: Loaded| {
         check_cancel(cancel)?;
         first_view.prepare(&mut loaded, &stopped)?;
-        port.deliver(Delivery::Document(Box::new(loaded.wait())))
+        port.deliver(Part::Document(Box::new(loaded.wait())))
     };
     let mut waiting = Some(loaded);
     if !options.complete { hand_over(waiting.take().expect("the document of this load"))?; }
@@ -329,14 +329,14 @@ pub(super) fn load(
         &mut stats,
         cancel,
         port,
-        &mut |delivery| match (&mut waiting, delivery) {
-            (Some(loaded), Delivery::Images(update)) => {
+        &mut |update| match &mut waiting {
+            Some(loaded) => {
                 loaded.images.extend(update.images);
                 loaded.animations.extend(update.animations);
                 loaded.events.extend(update.events);
                 Ok(())
             }
-            (_, delivery) => port.deliver(delivery),
+            None => port.deliver(Part::Images(update)),
         },
     )?;
     check_cancel(cancel)?;

@@ -106,7 +106,7 @@ messages!(COMPLETIONS, completion, Completion,
 const LANES: &[(&str, &[Barrier])] = &[
     ("requested view", &[]),
     ("finished frame", &[Unwritten]),
-    ("page load", &[Unwritten]),
+    ("page load", &[]),
     ("stops", &[]),
     ("transfers", &[]),
 ];
@@ -134,7 +134,7 @@ fn messages_that_are_not_plain_data_are_known() {
     assert!(blocked(COMPLETIONS, Closure).is_empty());
     assert!(blocked(COMMANDS, Unwritten).is_empty());
     assert!(blocked(COMPLETIONS, Unwritten).is_empty());
-    assert_eq!(blocked(LANES, Unwritten), ["finished frame", "page load"]);
+    assert_eq!(blocked(LANES, Unwritten), ["finished frame"]);
 }
 
 /// Every message without a barrier goes to bytes and back, with every variant

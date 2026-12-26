@@ -33,6 +33,10 @@ pub struct Clip {
     align: usize,
     limits: Limits,
 }
+#[cfg(test)]
+crate::wire::by_number!(Clip, Clip {
+    data: Vec::new(), samples: 0..0, channels: 1, sample_rate: 8000, bits: 8, frames: 0, duration: Duration::ZERO, align: 1, limits: Limits::default(),
+});
 impl std::fmt::Debug for Clip {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PcmClip")

@@ -42,10 +42,14 @@ impl<T: Numbered> Number<T> {
     /// The other records of this kind wait meanwhile, so the work has to be short.
     pub(crate) fn with<R>(&self, work: impl FnOnce(&mut T) -> R) -> R { work(&mut open::<T>().owned(self.0).1) }
 
-    #[cfg(test)]
     pub(crate) fn number(&self) -> u64 { self.0 }
     #[cfg(test)]
     pub(crate) fn is_open(number: u64) -> bool { open::<T>().open.contains_key(&number) }
+}
+
+/// Work on a record that somebody else owns. None if it has no owner any more.
+pub(crate) fn reach<T: Numbered, R>(number: u64, work: impl FnOnce(&mut T) -> R) -> Option<R> {
+    open::<T>().open.get_mut(&number).map(|(_, record)| work(record))
 }
 
 impl<T: Numbered> Clone for Number<T> {
