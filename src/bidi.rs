@@ -41,15 +41,6 @@ fn within(code: u32, ranges: &[(u32, u32)]) -> bool {
     ranges[..ranges.partition_point(|range| range.0 <= code)].last().is_some_and(|range| code <= range.1)
 }
 
-/// Marks of right-to-left scripts and marks that go with any script.
-const MARKS: &[(u32, u32)] = &[
-    (0x300, 0x36f), (0x483, 0x489), (0x591, 0x5bd), (0x5bf, 0x5bf), (0x5c1, 0x5c2), (0x5c4, 0x5c5), (0x5c7, 0x5c7), (0x610, 0x61a),
-    (0x64b, 0x65f), (0x670, 0x670), (0x6d6, 0x6dc), (0x6df, 0x6e4), (0x6e7, 0x6e8), (0x6ea, 0x6ed), (0x711, 0x711), (0x730, 0x74a),
-    (0x7a6, 0x7b0), (0x7eb, 0x7f3), (0x7fd, 0x7fd), (0x816, 0x819), (0x81b, 0x823), (0x825, 0x827), (0x829, 0x82d), (0x859, 0x85b),
-    (0x897, 0x89f), (0x8ca, 0x8e1), (0x8e3, 0x902), (0x1ab0, 0x1aff), (0x1dc0, 0x1dff), (0x20d0, 0x20f0), (0x302a, 0x302d),
-    (0x3099, 0x309a), (0xfb1e, 0xfb1e), (0xfe00, 0xfe0f), (0xfe20, 0xfe2f), (0x10a01, 0x10a0f), (0x10a38, 0x10a3f), (0x10ae5, 0x10ae6),
-    (0x10d24, 0x10d27), (0x10eab, 0x10eac), (0x10f46, 0x10f50), (0x10f82, 0x10f85), (0x1e8d0, 0x1e8d6), (0x1e944, 0x1e94a), (0xe0100, 0xe01ef),
-];
 /// The classes in the order of the generated table.
 const CLASSES: [Class; 23] = [L, R, AL, EN, AN, ES, ET, CS, NSM, BN, B, S, WS, ON, LRE, RLE, LRO, RLO, PDF, LRI, RLI, FSI, PDI];
 
@@ -60,8 +51,9 @@ fn class(character: char) -> Class {
     BIDI_CLASSES[..before].last().filter(|range| code <= range.1).map_or(L, |range| CLASSES[usize::from(range.2)])
 }
 
-/// Characters that belong to the one before them.
-pub(crate) fn mark(character: char) -> bool { within(character as u32, MARKS) }
+/// Characters that belong to the one before them. Unicode gives this class to
+/// all marks without a width and to those that enclose a letter.
+pub(crate) fn mark(character: char) -> bool { character as u32 >= 0x300 && class(character) == NSM }
 
 /// Characters without a picture or a width of their own.
 pub(crate) fn ignorable(character: char) -> bool {
@@ -72,6 +64,19 @@ pub(crate) fn ignorable(character: char) -> bool {
 /// Whether the characters need this algorithm in a left-to-right line.
 pub(crate) fn needed(text: &[char]) -> bool {
     text.iter().any(|&c| c as u32 >= 0x590 && matches!(class(c), R | AL | AN | RLE | RLO | RLI | LRE | LRO | LRI | FSI))
+}
+
+/// Whether a sign is drawn mirrored in this direction, because its script turns
+/// its signs with the line. These are Old Italic and the Egyptian and Anatolian
+/// hieroglyphs from right to left, and the letters of Old South and North
+/// Arabian and the quotation mark of Lydian from left to right.
+/// https://www.unicode.org/reports/tr9/#HL6
+pub(crate) fn turned(character: char, rtl: bool) -> bool {
+    match character as u32 {
+        0x10300..=0x1032f | 0x13000..=0x1467f => rtl,
+        0x1093f | 0x10a60..=0x10a9f => !rtl,
+        _ => false,
+    }
 }
 
 /// The direction that a letter has on its own: true from right to left.

@@ -4,6 +4,9 @@ use crate::font::layout::tests::{definitions_of, shorter, ligatures, lookup, mar
 use crate::font::layout::Tag;
 use crate::font::tests::fixture_font_with;
 
+#[path = "text_orthography_tests.rs"]
+mod orthography;
+
 const MORE: [(u32, u32); 4] = [(0x66, 6), (0x69, 4), (0x301, 5), (0x416, 2)];
 
 /// The letters f and i are one glyph, o and V stand closer together, and the

@@ -66,6 +66,8 @@ pub(super) struct Character {
     pub(super) down: f64,
     /// In a run from right to left.
     pub(super) right: bool,
+    /// Drawn from right to left, for the direction of an old script.
+    pub(super) mirrored: bool,
     /// Part of the character before it, and never placed on its own.
     pub(super) attached: bool,
     chunk: usize,
@@ -360,7 +362,7 @@ impl Build {
                 .or_else(|| first.cloned());
             let glyph = face.as_ref().map_or(0, |face| face.font.glyph_before(character, rest.clone().next()));
             self.characters.push(Character {
-                span, source: character, face, glyph, shaped: None, word: 0, empty: false, upright: false, right: false, attached: false, chunk: 0, space,
+                span, source: character, face, glyph, shaped: None, word: 0, empty: false, upright: false, right: false, mirrored: false, attached: false, chunk: 0, space,
                 x: 0., y: 0., advance: 0., kern: 0., natural: 0., column: None, down: 0., stretch: 1., rotate: 0., hidden: false, wait: None, absolute: (None, None),
             });
         }
@@ -607,9 +609,12 @@ impl Build {
                 };
                 for &(glyph, left, up) in glyphs {
                     let outline = self.outline_of(face, glyph);
+                    // Signs of old scripts turn around within their width.
+                    let wide = f64::from(face.font.advance(glyph, 1.));
+                    let turned = |x: f64| if character.mirrored { wide - x } else { x };
                     // A point of the glyph, in font sizes to the right and down.
                     let spot = |x: f64, y: f64| {
-                        let (x, y) = ((left + x) * size, (y - up) * size);
+                        let (x, y) = ((left + turned(x)) * size, (y - up) * size);
                         if character.upright { stand(x, y) } else { place(x * character.stretch, y) }
                     };
                     if let Some(color) = color {
@@ -623,7 +628,7 @@ impl Build {
                     for shift in [0., size / 32.].into_iter().take(if bold { 2 } else { 1 }) {
                         for contour in outline.iter() {
                             let point = |(x, y, on): (f64, f64, bool)| {
-                                let (x, y) = ((left + x + y * slant) * size + shift, -(up + y) * size);
+                                let (x, y) = ((left + turned(x) + y * slant) * size + shift, -(up + y) * size);
                                 (if character.upright { stand(x, y) } else { place(x * character.stretch, y) }, on)
                             };
                             glyph_contour(&mut contour.iter().map(|p| point(*p)).collect::<Vec<_>>(), matrix, &mut path, work)?;

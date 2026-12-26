@@ -134,7 +134,12 @@ impl Build {
             }
             let font = fonts.entry((span, right, stance)).or_insert_with(|| self.font(span, right, stance));
             if let Some(font) = font {
-                for run in font.runs(&sources[start..end], joined(places[start..end].iter().copied())) { self.word(run, start, &sources); }
+                for run in font.runs(&sources[start..end], joined(places[start..end].iter().copied())) {
+                    if let Some(face) = &run.face {
+                        for at in start + run.first..start + run.end { self.characters[at].mirrored = font.mirrors(face, sources[at]); }
+                    }
+                    self.word(run, start, &sources);
+                }
             }
             start = end;
         }

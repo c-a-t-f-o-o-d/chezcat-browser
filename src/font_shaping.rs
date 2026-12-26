@@ -35,6 +35,13 @@ const TURNED: [&Tag; 3] = [b"vert", b"vrtr", b"vrt2"];
 const FORMULA: [&Tag; 3] = [b"ssty", b"dtls", b"flac"];
 /// The glyphs that get the form for their orientation.
 const STANDING: u32 = 1 << 30;
+/// Other and mirrored forms for the direction of the line, the two from left to
+/// right first. A character whose partner is shown is mirrored already.
+/// https://learn.microsoft.com/en-us/typography/opentype/spec/ttochap1#left-to-right-and-right-to-left-text
+const SIDES: [(&Tag, u32); 4] = [(b"ltra", TO_RIGHT), (b"ltrm", TO_RIGHT), (b"rtla", TO_LEFT), (b"rtlm", MIRRORED)];
+const TO_RIGHT: u32 = 1 << 29;
+const TO_LEFT: u32 = 1 << 28;
+const MIRRORED: u32 = 1 << 27;
 /// The scripts, languages and settings that a face has rules for at a time.
 const MAX_RULES: usize = 64;
 const MYANMAR: Tag = *b"mymr";
@@ -218,6 +225,10 @@ impl Shaper {
             stages = text_myanmar::stages(ALWAYS, LIGATURES);
             names.truncate(1);
         }
+        if stance == Stance::Level {
+            let first = stages.iter().position(|stage| stage.iter().any(|feature| [b"locl", b"ccmp"].contains(&&feature.0))).unwrap_or(0);
+            stages[first].extend(SIDES.map(|(tag, bit)| (*tag, bit)));
+        }
         let mut positions = every(&[b"kern", b"dist", b"mark", b"mkmk", b"abvm", b"blwm", b"curs"]);
         // The text has the last word, and the rule of the face the one before.
         let mut settings: Vec<_> = self.features.iter().filter(|own| !features.iter().any(|other| other.0 == own.0)).chain(features).copied().collect();
@@ -270,10 +281,20 @@ impl Shaper {
 
     /// Whether the font has a form of its own for an upright character.
     pub(crate) fn stands(&self, font: &Font, script: Option<Tag>, character: char, choice: Choice<'_>) -> bool {
+        self.changes(font, script, character, Choice { stance: Stance::Upright, ..choice }, STANDING)
+    }
+
+    /// Whether the font has a form of its own for a direction.
+    pub(crate) fn turns(&self, font: &Font, script: Option<Tag>, character: char, rtl: bool, choice: Choice<'_>) -> bool {
+        self.changes(font, script, character, choice, if rtl { TO_LEFT | MIRRORED } else { TO_RIGHT })
+    }
+
+    /// Whether the rules with one of these bits change a character.
+    fn changes(&self, font: &Font, script: Option<Tag>, character: char, choice: Choice<'_>, bits: u32) -> bool {
         let glyph = font.glyph_index(character);
         glyph != 0 && font.has_layout() && self.state.lock().is_ok_and(|mut state| {
-            let at = self.rules(&mut state, font, script, Choice { stance: Stance::Upright, ..choice });
-            let [with, without] = [STANDING, 0].map(|bit| {
+            let at = self.rules(&mut state, font, script, choice);
+            let [with, without] = [bits, 0].map(|bit| {
                 let mut run = vec![Slot::default()];
                 (run[0].glyph, run[0].features) = (glyph, ALWAYS | bit);
                 font.layout().substitute(&state.rules[at].plan, &mut run, false, |_, _| {});
@@ -371,6 +392,7 @@ fn shape(font: &Font, rules: &Rules, script: Option<Tag>, text: &[char], manner:
         before = Some(character);
         let has = |character: &char| font.glyph_index(*character) != 0;
         let mut shown = Some(character).filter(|_| rtl).map(crate::bidi::mirrored).filter(has).unwrap_or(character);
+        let side = if rules.stance != Stance::Level { 0 } else if !rtl { TO_RIGHT } else if shown == character { TO_LEFT | MIRRORED } else { TO_LEFT };
         match old.get(cluster) {
             Some(Form::Joined(form)) if has(form) => (shown, common) = (*form, true),
             // Without a picture for lam and alef, each has its own form.
@@ -389,7 +411,7 @@ fn shape(font: &Font, rules: &Rules, script: Option<Tag>, text: &[char], manner:
         let form = places.get(cluster).and_then(|place| FORMS.iter().find(|form| form.1 == *place)).map_or(0, |form| form.2);
         let hidden = if !unseen { Hidden::No } else if character == '\u{200c}' { Hidden::Barrier } else { Hidden::Clear };
         let mut slot = Slot::default();
-        (slot.glyph, slot.cluster, slot.features) = (font.glyph_index(shown), cluster, features | form);
+        (slot.glyph, slot.cluster, slot.features) = (font.glyph_index(shown), cluster, features | form | side);
         (slot.hidden, slot.mark) = (hidden, crate::bidi::mark(character));
         run.push(slot);
     }
