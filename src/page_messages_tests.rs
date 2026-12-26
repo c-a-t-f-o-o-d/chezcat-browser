@@ -7,8 +7,6 @@ use Barrier::*;
 /// Why a message is not plain data.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Barrier {
-    /// A stop signal that both sides hold.
-    Interrupt,
     /// An allowance that returns its bytes when it is dropped.
     Lease,
     /// The startup configuration, which holds the cookie session and caches.
@@ -37,7 +35,7 @@ messages!(COMMANDS, command, Command<()>,
     Command::Timer(_) => "Timer" [],
     Command::Startup(_) => "Startup" [],
     Command::Visibility(..) => "Visibility" [],
-    Command::BeforeUnload(..) => "BeforeUnload" [Interrupt],
+    Command::BeforeUnload(..) => "BeforeUnload" [],
     Command::ValidateBeforeUnloadHistory(..) => "ValidateBeforeUnloadHistory" [],
     Command::Present(_) => "Present" [],
     Command::PaintStopped(_) => "PaintStopped" [],
@@ -46,8 +44,8 @@ messages!(COMMANDS, command, Command<()>,
     Command::ScriptHistory(..) => "ScriptHistory" [],
     Command::TraverseSameDocument(..) => "TraverseSameDocument" [],
     Command::Fragment(..) => "Fragment" [],
-    Command::InitialFragment(..) => "InitialFragment" [Interrupt],
-    Command::FocusFragment(..) => "FocusFragment" [Interrupt],
+    Command::InitialFragment(..) => "InitialFragment" [],
+    Command::FocusFragment(..) => "FocusFragment" [],
     Command::BeginNavigation(..) => "BeginNavigation" [],
     Command::CancelNavigation(_) => "CancelNavigation" [],
     Command::AdmitNavigation { .. } => "AdmitNavigation" [],
@@ -112,7 +110,8 @@ fn blocked<'a>(list: &[(&'a str, &[Barrier])], barrier: Barrier) -> Vec<&'a str>
 fn messages_that_are_not_plain_data_are_known() {
     let (_session, tab, _) = super::tests::session_tabs();
     let page_key = PageKey { tab, document: 1, generation: 1 };
-    assert_eq!(command(&Command::BeforeUnload(page_key, ExecutionInterrupt::new())), ("BeforeUnload", &[Interrupt][..]));
+    assert_eq!(command(&Command::BeforeUnload(page_key)), ("BeforeUnload", &[][..]));
+    assert_eq!(command(&Command::ObserveDocument(page_key, Box::new(|_| {}))), ("ObserveDocument", &[Closure][..]));
     assert_eq!(completion(&Completion::Retired), ("Retired", &[][..]));
     assert_eq!((COMMANDS.len(), COMPLETIONS.len()), (36, 31));
     for list in [COMMANDS, COMPLETIONS] {
@@ -121,13 +120,12 @@ fn messages_that_are_not_plain_data_are_known() {
     }
     // A line goes when its messages become plain. None may be added.
     assert_eq!(blocked(COMMANDS, Context), ["Install", "StartAdmitted", "InstallNavigation"]);
-    assert_eq!(blocked(COMMANDS, Interrupt), ["BeforeUnload", "InitialFragment", "FocusFragment"]);
     assert_eq!(blocked(COMMANDS, Lease), ["NetworkResult", "DynamicScript"]);
     assert_eq!(blocked(COMMANDS, Shared), ["Media", "Resource", "NetworkResult", "DynamicScript", "NativeInput", "PasswordFill"]);
     assert_eq!(blocked(COMMANDS, Closure), ["ObserveDocument"]);
     assert_eq!(blocked(COMPLETIONS, Lease), ["Requests"]);
     assert_eq!(blocked(COMPLETIONS, Shared), ["Requests", "Resource", "Media"]);
-    for barrier in [Context, Interrupt, Closure] {
+    for barrier in [Context, Closure] {
         assert!(blocked(COMPLETIONS, barrier).is_empty(), "{barrier:?}");
     }
 }

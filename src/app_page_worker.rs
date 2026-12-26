@@ -1,5 +1,8 @@
 //! Single-writer page execution. Native messages and completions retain the
 //! originating tab, document, and work generation across asynchronous delivery.
+#[path = "page_stops.rs"]
+mod page_stops;
+use page_stops::{Stop, Stops};
 use super::page_document::PageDocument;
 use super::page_input::{InputResult, InputState, Request as InputRequest};
 use super::page_resource_events::ResourceResult;
@@ -14,6 +17,7 @@ use crate::loader::{Script, Wake};
 use crate::navigation::IndicatedPart;
 use crate::scripting::session_broadcast::{DocumentId as BroadcastDocument, Router as BroadcastRouter};
 use crate::scripting::{KeyboardInput, Outcome, Page};
+use std::cell::Cell;
 use std::io;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
@@ -50,7 +54,7 @@ pub(crate) enum Command<C> {
     Timer(PageKey),
     Startup(PageKey),
     Visibility(PageKey, bool),
-    BeforeUnload(PageKey, ExecutionInterrupt),
+    BeforeUnload(PageKey),
     ValidateBeforeUnloadHistory(PageKey, Traversal),
     Present(PageKey),
     // Explicit visual input on a stopped page. This has its own paint
@@ -62,7 +66,7 @@ pub(crate) enum Command<C> {
     ScriptHistory(PageKey, i32, i32),
     TraverseSameDocument(PageKey, Traversal, i32),
     Fragment(PageKey, TraversalView, crate::navigation::Location, bool, i32),
-    InitialFragment(PageKey, crate::navigation::Location, ExecutionInterrupt),
+    InitialFragment(PageKey, crate::navigation::Location),
     FocusFragment(PageKey, FragmentFocusRequest),
     BeginNavigation(PageKey, u64, Navigation),
     CancelNavigation(PendingNavigation),
@@ -114,7 +118,6 @@ pub(crate) struct FragmentFocusRequest {
     pub(super) focusable: bool,
     pub(super) previous_focus: Option<usize>,
     pub(super) dom_generation: Option<u64>,
-    pub(super) interest: ExecutionInterrupt,
 }
 
 pub(crate) enum InspectorCommand { Evaluate(String), Clear }
@@ -509,12 +512,8 @@ impl PageWorkers {
         let (close, close_requested) = mpsc::sync_channel::<CloseDocument>(1);
         let published = Arc::new(Mutex::new(None));
         let outgoing = published.clone();
-        let executing = Arc::new(AtomicU64::new(0));
-        let interrupted = Arc::new(AtomicU64::new(0));
-        let obsolete_paints = Arc::new(AtomicU64::new(0));
-        let active_turn = executing.clone();
-        let interrupted_turn = interrupted.clone();
-        let skip_paints_through = obsolete_paints.clone();
+        let stops = Arc::new(Stops::default());
+        let page_stops = stops.clone();
         // Page scripts moved off the executable entry thread. Match its already
         // qualified eight-MiB reservation instead of Rust's smaller default.
         // Native measured headroom, work/cancellation guards and the bounded
@@ -529,7 +528,8 @@ impl PageWorkers {
             let mut last_frame: Option<Ticket> = None;
             let mut closing = None;
             let mut pending = None;
-            while let Some(Envelope { ticket, signal, mut command }) = pending.take().or_else(|| incoming.recv().ok()) {
+            let stops = page_stops;
+            while let Some(Envelope { ticket, mut command }) = pending.take().or_else(|| incoming.recv().ok()) {
                 if let Ok(request) = close_requested.try_recv() {
                     closing = Some(request);
                     break;
@@ -539,15 +539,14 @@ impl PageWorkers {
                 let committed_event = matches!(&command,
                     Command::Visibility(..) | Command::Fragment(..) | Command::InitialFragment(..) | Command::FocusFragment(..));
                 if !committed_event {
-                    active_turn.store(ticket.sequence, Ordering::Release);
+                    stops.run(ticket.sequence);
                 }
-                let turn = signal.for_turn(&interrupted_turn, ticket.sequence);
-                let turn = if let Command::BeforeUnload(_, request) = &command {
-                    turn.with_request(request)
-                } else {
-                    turn
-                };
                 let stopped_paint = matches!(command, Command::PaintStopped(_));
+                // The window can withdraw a command by its number.
+                let wanted = stops.command(ticket.sequence);
+                let signal = if stopped_paint { wanted.clone() } else { stops.document(ticket.page_key.generation) };
+                let turn = stops.turn(&signal, ticket.sequence);
+                let turn = if matches!(&command, Command::BeforeUnload(_)) { turn.with_request(&wanted) } else { turn };
                 if let Some(page) = live.as_mut().filter(|(epoch, _)| !stopped_paint && *epoch == ticket.page_key.document)
                     .and_then(|(_, doc)| doc.scripting.as_mut()) {
                     // A committed event still observes generation Stop.
@@ -618,12 +617,12 @@ impl PageWorkers {
                     let execution = if matches!(&command, Command::BeforeUnload(..) | Command::PasswordFill(..) | Command::AdmitNavigation { .. } | Command::InstallNavigation(_)) {
                         &turn
                     } else { &signal };
-                    run(&mut live, &mut admitted, ticket, execution, command, &mut bind, history.as_ref(), &mut input_state)
+                    run(&mut live, &mut admitted, ticket, execution, &wanted, command, &mut bind, history.as_ref(), &mut input_state)
                 } else { Ok(Completion::Retired) };
                 let mut completion = result.unwrap_or_else(Completion::Failed);
                 if committed_event {
                     // Navigation can still preempt this task's frame projection.
-                    active_turn.store(ticket.sequence, Ordering::Release);
+                    stops.run(ticket.sequence);
                     if let Some(page) = live.as_mut().filter(|(epoch, _)| *epoch == ticket.page_key.document)
                         .and_then(|(_, doc)| doc.scripting.as_mut()) {
                         page.set_execution_interrupt(turn.clone());
@@ -635,7 +634,7 @@ impl PageWorkers {
                 // wait behind a busy callback. Retire only explicit repaints,
                 // never a command's input, history, script or resource effect.
                 let skipped_paint = matches!(completion, Completion::Presented { .. })
-                    && ticket.sequence <= skip_paints_through.load(Ordering::Acquire);
+                    && stops.paint_is_obsolete(ticket.sequence);
                 // Keep both trusted commands in order. Text already queued for
                 // this unchanged keydown can publish the next frame itself.
                 let project_with_text = key_for_text.is_some_and(|key| {
@@ -651,7 +650,7 @@ impl PageWorkers {
                     }
                     pending = incoming.try_recv().ok();
                     pending.as_ref().is_some_and(|next| {
-                        !next.signal.is_cancelled() && matches!(&next.command,
+                        !stops.document_stopped(next.ticket.page_key.generation) && matches!(&next.command,
                             Command::NativeInput(page_key, input) if *page_key == ticket.page_key
                                 && input.is_text_for_key(key))
                     })
@@ -712,7 +711,7 @@ impl PageWorkers {
                     }
                 }
                 // Admission reserves space for this exact event before sending a command.
-                active_turn.store(0, Ordering::Release);
+                stops.run(0);
                 let startup_task_pending = !signal.is_cancelled() && live.as_ref()
                     .filter(|(epoch, _)| *epoch == ticket.page_key.document)
                     .and_then(|(_, doc)| doc.scripting.as_ref())
@@ -738,7 +737,7 @@ impl PageWorkers {
         Ok(PageWorker {
             #[cfg(test)]
             recent: [(0, ""); 12],
-            executing, interrupted, obsolete_paints, stopped_paint: None,
+            stops, skipped_paints: Cell::new(0), interrupted: Cell::new(0), stopped_paint: None,
             tab, pool: self.0.clone(), commands, events, close, published, capacity: queue_capacity,
             outstanding: 0, waiting, deferred_resume: None, pending_install: None, prior_document: None, starting_admitted: None, sequence: 0, active: None,
             initial_generation: None,
@@ -748,7 +747,6 @@ impl PageWorkers {
 
 struct Envelope<C> {
     ticket: Ticket,
-    signal: ExecutionInterrupt,
     command: Command<C>,
 }
 
@@ -758,13 +756,20 @@ struct CloseDocument {
     _done: SyncSender<()>,
 }
 
+/// A generation of a document as the window knows it.
+struct Owner { page_key: PageKey, stopped: Cell<bool> }
+
+/// A repaint of a stopped page, which has a stop of its own.
+struct StoppedPaint { ticket: Ticket, stopped: Cell<bool> }
+
 pub(crate) struct PageWorker<C, P> {
     #[cfg(test)]
     recent: [(u64, &'static str); 12],
-    executing: Arc<AtomicU64>,
-    interrupted: Arc<AtomicU64>,
-    obsolete_paints: Arc<AtomicU64>,
-    stopped_paint: Option<(Ticket, ExecutionInterrupt)>,
+    stops: Arc<Stops>,
+    /// The last turn and the last repaint that this window has stopped.
+    interrupted: Cell<u64>,
+    skipped_paints: Cell<u64>,
+    stopped_paint: Option<StoppedPaint>,
     tab: TabId,
     pool: Arc<Pool>,
     commands: SyncSender<Envelope<C>>,
@@ -779,17 +784,17 @@ pub(crate) struct PageWorker<C, P> {
     // credits still belong to cancelled work. Payloads remain in the input FIFO.
     deferred_resume: Option<Envelope<C>>,
     pending_install: Option<Ticket>,
-    prior_document: Option<(PageKey, ExecutionInterrupt)>,
+    prior_document: Option<Owner>,
     starting_admitted: Option<PageKey>,
     sequence: u64,
     initial_generation: Option<u64>,
-    active: Option<(PageKey, ExecutionInterrupt)>,
+    active: Option<Owner>,
 }
 
 impl<C, P> PageWorker<C, P> {
     pub(super) fn retire_on_close(self, document: u64) -> Option<Receiver<()>> {
         let owns_document = self.active_page_key().is_some_and(|page_key| page_key.document == document)
-            || self.prior_document.as_ref().is_some_and(|(page_key, _)| page_key.document == document);
+            || self.prior_document.as_ref().is_some_and(|prior| prior.page_key.document == document);
         if !owns_document {
             return None;
         }
@@ -798,9 +803,7 @@ impl<C, P> PageWorker<C, P> {
         // credits. Consuming this sender prevents further commands and wakes
         // an idle receiver so it can run the terminal job on that document.
         self.close.try_send(CloseDocument { document, _done: done }).ok()?;
-        if let Some((_, signal)) = &self.prior_document {
-            signal.cancel();
-        }
+        if let Some(prior) = &self.prior_document { self.stop_owner(prior); }
         Some(completion)
     }
     pub(super) fn reserve_initial_generation(&mut self) -> Result<(), Refusal> {
@@ -819,21 +822,25 @@ impl<C, P> PageWorker<C, P> {
     #[cfg(test)]
     pub(crate) fn test_busy_state(&self) -> String {
         format!("outstanding={}, seq={}, executing={}, deferred={:?}, install={:?}, starting={:?}, prior={}, recent={:?}",
-            self.outstanding, self.sequence, self.executing.load(Ordering::Acquire),
+            self.outstanding, self.sequence, self.stops.running(),
             self.deferred_resume.as_ref().map(|e| e.ticket.sequence), self.pending_install.map(|t|t.sequence),
             self.starting_admitted.map(|o|o.generation), self.prior_document.is_some(), self.recent)
     }
     /// Interrupt the running callback/layout only. A later turn still owns
     /// the same VM, pending browser operations, timers and session history.
     pub(super) fn interrupt_turn(&self) -> bool {
-        let sequence = self.executing.load(Ordering::Acquire);
-        sequence != 0 && self.interrupted.fetch_max(sequence, Ordering::AcqRel) < sequence
+        let sequence = self.stops.running();
+        if sequence <= self.interrupted.get() { return false; }
+        self.interrupted.set(sequence);
+        self.stops.send(Stop::Turns(sequence));
+        true
     }
     /// Queue order and credits are unchanged. The caller schedules a fresh
     /// presentation if the requested replacement does not commit.
     pub(super) fn interrupt_for_navigation(&self) -> bool {
         let through = self.sequence;
-        let previous = self.obsolete_paints.fetch_max(through, Ordering::AcqRel);
+        let previous = self.skipped_paints.replace(through);
+        self.stops.send(Stop::Paints(through));
         self.interrupt_turn() || (self.busy() && previous < through)
     }
     pub(crate) fn busy(&self) -> bool { self.busy_besides(0) }
@@ -842,16 +849,34 @@ impl<C, P> PageWorker<C, P> {
     pub(super) fn result_waits(&self) -> bool { self.waiting.load(Ordering::Acquire) != 0 }
     pub(super) fn outstanding(&self) -> usize { self.outstanding }
     pub(crate) fn active_page_key(&self) -> Option<PageKey> {
-        self.active.as_ref().map(|(page_key, _)| *page_key)
+        self.active.as_ref().map(|owner| owner.page_key)
     }
 
     pub(crate) fn stop(&self, page_key: PageKey) -> bool {
-        if let Some((_, signal)) = self.active.as_ref().filter(|(current, _)| *current == page_key) {
-            signal.cancel();
-            if let Some((_, paint)) = &self.stopped_paint { paint.cancel(); }
+        if let Some(owner) = self.active.as_ref().filter(|owner| owner.page_key == page_key) {
+            self.stop_owner(owner);
+            self.stop_paint();
             return true;
         }
         false
+    }
+
+    fn stop_owner(&self, owner: &Owner) {
+        if !owner.stopped.replace(true) { self.stops.send(Stop::Document(owner.page_key.generation)); }
+    }
+
+    fn stop_paint(&self) {
+        if let Some(paint) = &self.stopped_paint {
+            if !paint.stopped.replace(true) { self.stops.send(Stop::Command(paint.ticket.sequence)); }
+        }
+    }
+
+    /// Ends one command, before or while it runs. The result still comes.
+    pub(super) fn withdraw(&self, ticket: Ticket) {
+        let known = |owner: &Option<Owner>| owner.as_ref().is_some_and(|owner| owner.page_key == ticket.page_key);
+        if ticket.sequence <= self.sequence && (known(&self.active) || known(&self.prior_document)) {
+            self.stops.send(Stop::Command(ticket.sequence));
+        }
     }
 
     pub(crate) fn try_submit(&mut self, command: Command<C>) -> Result<Ticket, (Refusal, Command<C>)> {
@@ -903,7 +928,7 @@ impl<C, P> PageWorker<C, P> {
             }
             Command::FinishLoading(page_key) | Command::Timer(page_key) | Command::Startup(page_key)
             | Command::Visibility(page_key, _) | Command::CollectRequests(page_key)
-            | Command::Present(page_key) | Command::PaintStopped(page_key) | Command::Animate(page_key, _) | Command::BeforeUnload(page_key, _)
+            | Command::Present(page_key) | Command::PaintStopped(page_key) | Command::Animate(page_key, _) | Command::BeforeUnload(page_key)
             | Command::ValidateBeforeUnloadHistory(page_key, _)
             | Command::NetworkResult(page_key, _) | Command::FetchBodyReadResult(page_key, _)
             | Command::DynamicScript { page_key, .. } | Command::SelectHistory(page_key, _)
@@ -916,31 +941,32 @@ impl<C, P> PageWorker<C, P> {
                 if replacing && self.prior_document.is_some() {
                     return Err((Refusal::Busy, command));
                 }
-                let Some((_, signal)) = self.active.as_ref().filter(|(active, _)| active == page_key) else {
+                let Some(owner) = self.active.as_ref().filter(|owner| owner.page_key == *page_key) else {
                     return Err((Refusal::Stale, command));
                 };
-                if (replacing || stopped_paint) && !signal.is_cancelled() { return Err((Refusal::AlreadyRunning, command)) }
-                if !replacing && !stopped_paint && signal.is_cancelled() { return Err((Refusal::Stopped, command)) }
+                let stopped = owner.stopped.get();
+                if (replacing || stopped_paint) && !stopped { return Err((Refusal::AlreadyRunning, command)) }
+                if !replacing && !stopped_paint && stopped { return Err((Refusal::Stopped, command)) }
                 page_key.document
             }
         };
         // Only a fresh resume of the stopped owner may replace an unsent,
         // subsequently stopped resume. Nothing can overtake a live reservation.
-        if self.deferred_resume.as_ref().is_some_and(|prior| !resume || !prior.signal.is_cancelled()) {
+        if self.deferred_resume.as_ref().is_some_and(|prior| !resume || !self.active.as_ref()
+            .is_some_and(|owner| owner.page_key == prior.ticket.page_key && owner.stopped.get()))
+        {
             return Err((Refusal::Busy, command));
         }
         let defer = self.outstanding == self.capacity || self.deferred_resume.is_some();
         if defer && (!resume || self.pending_install.is_some()) { return Err((Refusal::Busy, command)) }
         let Some(sequence) = self.sequence.checked_add(1) else { return Err((Refusal::Exhausted, command)) };
-        let (page_key, signal) = if replacing {
+        let page_key = if replacing {
             let generation = match self.initial_generation.take().map_or_else(|| self.pool.next_generation(), Ok) {
                 Ok(id) => id, Err(reason) => return Err((reason, command)),
             };
-            (PageKey { tab: self.tab, document, generation }, ExecutionInterrupt::new())
-        } else if stopped_paint {
-            (self.active_page_key().expect("Checked stopped owner"), ExecutionInterrupt::new())
+            PageKey { tab: self.tab, document, generation }
         } else {
-            self.active.as_ref().expect("Checked active page").clone()
+            self.active_page_key().expect("Checked active page")
         };
         let ticket = Ticket { page_key, sequence };
         #[cfg(test)]
@@ -948,27 +974,29 @@ impl<C, P> PageWorker<C, P> {
         if defer {
             #[cfg(test)]
             self.trace_operation(ticket, label);
-            self.deferred_resume = Some(Envelope { ticket, signal: signal.clone(), command });
-            if let Some((_, paint)) = self.stopped_paint.take() { paint.cancel(); }
-            // Resume's source signal was already cancelled and its generation
+            self.deferred_resume = Some(Envelope { ticket, command });
+            self.stop_paint();
+            self.stopped_paint = None;
+            // Resume's source was already stopped and its generation
             // validated. Subsequent fresh input can now use its real successor.
-            self.active = Some((page_key, signal));
+            self.active = Some(Owner { page_key, stopped: Cell::new(false) });
             self.sequence = sequence;
             return Ok(ticket);
         }
-        match self.commands.try_send(Envelope { ticket, signal: signal.clone(), command }) {
+        match self.commands.try_send(Envelope { ticket, command }) {
             Ok(()) => {
                 #[cfg(test)]
                 self.trace_operation(ticket, label);
                 if replacing || stopped_paint {
-                    if let Some((_, paint)) = self.stopped_paint.take() { paint.cancel(); }
+                    self.stop_paint();
+                    self.stopped_paint = None;
                 }
                 if stopped_paint {
-                    self.stopped_paint = Some((ticket, signal.clone()));
+                    self.stopped_paint = Some(StoppedPaint { ticket, stopped: Cell::new(false) });
                 }
                 if replacing {
-                    if let Some(previous) = self.active.replace((page_key, signal)) {
-                        previous.1.cancel();
+                    if let Some(previous) = self.active.replace(Owner { page_key, stopped: Cell::new(false) }) {
+                        self.stop_owner(&previous);
                         if installed { self.prior_document = Some(previous); }
                     }
                 }
@@ -1016,13 +1044,11 @@ impl<C, P> PageWorker<C, P> {
                     return Ok(Some(event));
                 }
             }
-            if let Some((_, signal)) = self.active.as_ref().filter(|(page_key, _)| *page_key == event.ticket.page_key) {
-                if signal.is_cancelled() && !matches!(&event.completion, Completion::NavigationAdmitted(_)) {
+            if let Some(owner) = self.active.as_ref().filter(|owner| owner.page_key == event.ticket.page_key) {
+                if owner.stopped.get() && !matches!(&event.completion, Completion::NavigationAdmitted(_)) {
                     // An explicit redraw has its own cancellation token. Keep
                     // its result (including rendering errors), never its jobs.
-                    if !self.stopped_paint.as_ref().is_some_and(|(ticket, paint)|
-                        *ticket == event.ticket && !paint.is_cancelled())
-                    {
+                    if !self.paints_while_stopped(event.ticket) {
                         event.completion = Completion::Retired;
                         event.presentation_error = None;
                     }
@@ -1035,18 +1061,21 @@ impl<C, P> PageWorker<C, P> {
     }
 
     pub(crate) fn take_presentation(&self) -> Option<Presentation<P>> {
-        let (page_key, signal) = self.active.as_ref()?;
+        let owner = self.active.as_ref()?;
         self.published.try_lock().ok()?.take()
-            .filter(|view| view.ticket.page_key == *page_key && (!signal.is_cancelled()
-                || self.stopped_paint.as_ref().is_some_and(|(ticket, paint)|
-                    *ticket == view.ticket && !paint.is_cancelled())))
+            .filter(|view| view.ticket.page_key == owner.page_key
+                && (!owner.stopped.get() || self.paints_while_stopped(view.ticket)))
+    }
+
+    fn paints_while_stopped(&self, ticket: Ticket) -> bool {
+        self.stopped_paint.as_ref().is_some_and(|paint| paint.ticket == ticket && !paint.stopped.get())
     }
 }
 
 impl<C, P> Drop for PageWorker<C, P> {
     fn drop(&mut self) {
-        if let Some((_, paint)) = &self.stopped_paint { paint.cancel(); }
-        if let Some((_, signal)) = &self.active { signal.cancel() }
+        self.stop_paint();
+        if let Some(owner) = &self.active { self.stop_owner(owner); }
     }
 }
 
@@ -1105,6 +1134,8 @@ fn run<C>(
     admitted: &mut Option<(PageKey, Option<u64>)>,
     ticket: Ticket,
     signal: &ExecutionInterrupt,
+    // Whether the window still wants this one command.
+    wanted: &ExecutionInterrupt,
     command: Command<C>,
     configure: &mut impl FnMut(C, &mut Page, &Document, PageKey) -> Result<(), String>,
     history: Option<&WorkerHistory>,
@@ -1208,13 +1239,13 @@ fn run<C>(
             }
             Ok(Completion::Visibility)
         }
-        Command::BeforeUnload(_, preflight) => {
+        Command::BeforeUnload(_) => {
             if signal.is_cancelled() {
                 return Ok(Completion::Retired);
             }
             let result = doc.scripting.as_mut().map_or(Ok(false), |page|
                 page.dispatch_beforeunload(&mut doc.document, &mut doc.forms));
-            if preflight.is_cancelled() { return Ok(Completion::Retired); }
+            if wanted.is_cancelled() { return Ok(Completion::Retired); }
             // A handler can change same-document history. Supply the exact
             // committed view for revalidation independently of layout.
             let view = history.and_then(|history| history.presentation(page_key));
@@ -1271,7 +1302,7 @@ fn run<C>(
         }
         Command::FocusFragment(_, request) => {
             let history = history.ok_or("This page worker has no session history authority.")?;
-            if signal.is_cancelled() || request.interest.is_cancelled()
+            if signal.is_cancelled() || wanted.is_cancelled()
                 || history.active_entry_revision(page_key, &request.location) != Some(request.entry_revision)
                 || doc.document.fragment_target.get() != Some(request.node)
                 || doc.document.native_focus.get() != request.previous_focus
@@ -1281,8 +1312,8 @@ fn run<C>(
             }
             if !doc.document.connected_fragment_element(request.node, || {
                 check_fragment_interest(signal)?;
-                check_fragment_interest(&request.interest)
-            }).unwrap_or(false) || signal.is_cancelled() || request.interest.is_cancelled() {
+                check_fragment_interest(wanted)
+            }).unwrap_or(false) || signal.is_cancelled() || wanted.is_cancelled() {
                 return Ok(Completion::FocusedFragment(false));
             }
             let previous = doc.document.native_focus.get();
@@ -1297,12 +1328,12 @@ fn run<C>(
             doc.document.fragment_focus_start.set(Some(request.node));
             Ok(Completion::FocusedFragment(true))
         }
-        Command::InitialFragment(_, location, interest) => {
+        Command::InitialFragment(_, location) => {
             // Explicit scrolling can withdraw a queued initial attempt. Once
             // admitted, only document Stop can interrupt the event itself.
             let history = history.ok_or("This page worker has no session history authority.")?;
             let Some(fragment) = location.fragment.as_deref() else { return Ok(Completion::InitialFragment(None)); };
-            if interest.is_cancelled() { return Ok(Completion::InitialFragment(None)); }
+            if wanted.is_cancelled() { return Ok(Completion::InitialFragment(None)); }
             let Some(selection_entry_revision) = history.active_entry_revision(page_key, &location) else {
                 return Ok(Completion::InitialFragment(None));
             };

@@ -572,7 +572,7 @@ window.addEventListener('pageshow',function(event){
     deliver_content_ready(&mut worker, &wake, installed.page_key);
     if phase == "unadmitted" {
         // Stage interruption before the owner admits the terminal event task.
-        worker.interrupted.store(worker.sequence + 1, Ordering::Release);
+        worker.stops.send(Stop::Turns(worker.sequence + 1));
     }
     let finishing = submit(&mut worker, Command::FinishLoading(installed.page_key));
     let deadline = Instant::now() + WATCHDOG;
@@ -823,7 +823,7 @@ fn navigation_interrupt_retires_only_queued_paints_before_preflight() {
     }));
     let second = submit(&mut worker, Command::Present(owner));
     assert!(worker.interrupt_for_navigation());
-    let check = submit(&mut worker, Command::BeforeUnload(owner, ExecutionInterrupt::new()));
+    let check = submit(&mut worker, Command::BeforeUnload(owner));
     release.send(()).unwrap();
     assert_eq!(next(&mut worker, &wake).ticket, active);
     for ticket in [first, key, second, check] {
@@ -1010,7 +1010,7 @@ fn beforeunload_after_stop_delivers_prompt_and_history_without_outgoing_paint() 
     let before = paints.load(Ordering::Relaxed);
     assert!(worker.stop(installed.page_key));
     let resumed = submit(&mut worker, Command::ResumeForNavigation(installed.page_key));
-    let check = submit(&mut worker, Command::BeforeUnload(resumed.page_key, ExecutionInterrupt::new()));
+    let check = submit(&mut worker, Command::BeforeUnload(resumed.page_key));
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Resumed));
     let result = next(&mut worker, &wake);
     assert_eq!(result.ticket, check);
@@ -1150,7 +1150,7 @@ fn initial_fragment_withdrawal_prevents_queued_author_work() {
             source: "document.addEventListener('beforematch',function(){history.scrollRestoration='manual';document.title+=' revealed';});".into() }],
         policy: PolicySet::default(), context: history_event_context(&start, 9) });
     assert!(matches!(worker.try_submit(Command::InitialFragment(
-        installed.page_key, start.clone(), ExecutionInterrupt::new(),
+        installed.page_key, start.clone(),
     )), Err((Refusal::Busy, _))));
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Installed(Some(Outcome { errors: 0, .. }))));
     deliver_content_ready(&mut worker, &wake, installed.page_key);
@@ -1162,9 +1162,8 @@ fn initial_fragment_withdrawal_prevents_queued_author_work() {
         observation_release.recv_timeout(WATCHDOG).unwrap();
     })));
     observing.recv_timeout(WATCHDOG).unwrap();
-    let interest = ExecutionInterrupt::new();
-    let initial = submit(&mut worker, Command::InitialFragment(installed.page_key, start.clone(), interest.clone()));
-    interest.cancel();
+    let initial = submit(&mut worker, Command::InitialFragment(installed.page_key, start.clone()));
+    worker.withdraw(initial);
     release.send(()).unwrap();
     assert_eq!(next(&mut worker, &wake).ticket, observed);
     let skipped = next(&mut worker, &wake);
@@ -1179,11 +1178,11 @@ fn initial_fragment_withdrawal_prevents_queued_author_work() {
         assert!(matches!(next(worker, &wake).completion, Completion::Inspector { evaluated: true, .. }));
     };
     replace(&mut worker, "elsewhere");
-    submit(&mut worker, Command::InitialFragment(installed.page_key, start.clone(), ExecutionInterrupt::new()));
+    submit(&mut worker, Command::InitialFragment(installed.page_key, start.clone()));
     assert!(matches!(next(&mut worker, &wake).completion, Completion::InitialFragment(None)));
     assert_eq!(worker.take_presentation().unwrap().value.page, "ready");
     replace(&mut worker, "target");
-    submit(&mut worker, Command::InitialFragment(installed.page_key, start.clone(), ExecutionInterrupt::new()));
+    submit(&mut worker, Command::InitialFragment(installed.page_key, start.clone()));
     let Completion::InitialFragment(Some(InitialFragmentCommit { target: Ok(IndicatedPart::Element(node)), history, selection_entry_revision: revision })) =
         next(&mut worker, &wake).completion else { panic!("Expected selected fragment") };
     assert_eq!(worker.take_presentation().unwrap().value.page, "ready revealed");
@@ -1197,21 +1196,20 @@ fn initial_fragment_withdrawal_prevents_queued_author_work() {
         observation_release.recv_timeout(WATCHDOG).unwrap();
     })));
     let dom_generation = observing.recv_timeout(WATCHDOG).unwrap();
-    let request = |interest, previous_focus, entry_revision| Command::FocusFragment(installed.page_key, FragmentFocusRequest {
-        location: start.clone(), entry_revision, node, interest, previous_focus, dom_generation, focusable: false,
+    let request = |previous_focus, entry_revision| Command::FocusFragment(installed.page_key, FragmentFocusRequest {
+        location: start.clone(), entry_revision, node, previous_focus, dom_generation, focusable: false,
     });
-    let interest = ExecutionInterrupt::new();
-    let cancelled = submit(&mut worker, request(interest.clone(), None, revision));
-    interest.cancel();
+    let cancelled = submit(&mut worker, request(None, revision));
+    worker.withdraw(cancelled);
     release.send(()).unwrap();
     assert_eq!(next(&mut worker, &wake).ticket, observed);
     let result = next(&mut worker, &wake);
     assert_eq!(result.ticket, cancelled);
     assert!(matches!(result.completion, Completion::FocusedFragment(false)));
 
-    submit(&mut worker, request(ExecutionInterrupt::new(), Some(node), revision));
+    submit(&mut worker, request(Some(node), revision));
     assert!(matches!(next(&mut worker, &wake).completion, Completion::FocusedFragment(false)));
-    submit(&mut worker, request(ExecutionInterrupt::new(), None, revision));
+    submit(&mut worker, request(None, revision));
     assert!(matches!(next(&mut worker, &wake).completion, Completion::FocusedFragment(true)));
     submit(&mut worker, Command::Inspector(installed.page_key, InspectorCommand::Evaluate(
         "history.pushState(1,'','#target');".into(),
@@ -1222,7 +1220,7 @@ fn initial_fragment_withdrawal_prevents_queued_author_work() {
     let mut current = start.clone();
     assert!(history.update_location(&mut current));
     assert_eq!(current, start);
-    submit(&mut worker, request(ExecutionInterrupt::new(), None, revision));
+    submit(&mut worker, request(None, revision));
     assert!(matches!(next(&mut worker, &wake).completion, Completion::FocusedFragment(false)));
 }
 
@@ -1535,4 +1533,50 @@ setTimeout(function(){document.title='timer '+descend(64);},0);
     submit(&mut worker, Command::Timer(installed.page_key));
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
     assert_eq!(worker.take_presentation().unwrap().value, "timer 65");
+}
+
+#[test]
+fn a_withdrawn_leave_check_ends_alone_and_its_page_goes_on() {
+    let (_session, tab, _) = session_tabs();
+    let (notify, wake) = channel();
+    let mut worker = PageWorkers::new(1).unwrap().spawn(tab, 4, Arc::new(move || { let _ = notify.send(()); }),
+        |_: (), _, _| Ok(()), |doc, _| Ok(doc.document.title.clone())).unwrap();
+    let page = submit(&mut worker, install(1, "Work", Some(
+        "var checks=0;window.onbeforeunload=function(){checks++;document.title='Checks '+checks;while(true){}};"))).page_key;
+    assert!(matches!(next(&mut worker, &wake).completion, Completion::Installed(Some(Outcome { errors: 0, .. }))));
+    deliver_content_ready(&mut worker, &wake, page);
+    // While its handler runs.
+    let check = submit(&mut worker, Command::BeforeUnload(page));
+    let deadline = Instant::now() + WATCHDOG;
+    while worker.stops.running() != check.sequence {
+        assert!(Instant::now() < deadline, "The leave check never started");
+        thread::sleep(Duration::from_millis(1));
+    }
+    worker.withdraw(check);
+    let ended = next(&mut worker, &wake);
+    assert_eq!(ended.ticket, check);
+    assert!(matches!(ended.completion, Completion::Retired));
+    // Before its turn, and a stranger with the same number changes nothing.
+    let (entered, observing) = channel();
+    let (release, held) = channel::<()>();
+    submit(&mut worker, Command::ObserveDocument(page, Box::new(move |_| {
+        entered.send(()).unwrap();
+        held.recv_timeout(WATCHDOG).unwrap();
+    })));
+    observing.recv_timeout(WATCHDOG).unwrap();
+    let title = |worker: &mut _| submit(worker, Command::Inspector(page, InspectorCommand::Evaluate("document.title+=' done';".into())));
+    let check = submit(&mut worker, Command::BeforeUnload(page));
+    let after = title(&mut worker);
+    worker.withdraw(Ticket { page_key: PageKey { document: 2, ..page }, ..after });
+    worker.withdraw(check);
+    release.send(()).unwrap();
+    next(&mut worker, &wake);
+    let ended = next(&mut worker, &wake);
+    assert_eq!(ended.ticket, check);
+    assert!(matches!(ended.completion, Completion::Retired));
+    let done = next(&mut worker, &wake);
+    assert_eq!(done.ticket, after);
+    assert!(matches!(done.completion, Completion::Inspector { evaluated: true, .. }));
+    let title = worker.take_presentation().unwrap().value;
+    assert!(title.starts_with("Checks 1") && title.ends_with(" done"), "{title}");
 }
