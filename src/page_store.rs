@@ -64,11 +64,10 @@ impl Drop for WaitingDocument {
     fn drop(&mut self) { drop(self.number.remove()); }
 }
 
-impl Loaded {
-    /// Leaves the document on the page side and gives the rest to the window.
-    pub(crate) fn wait(self) -> Loaded<WaitingDocument> {
+impl<D> Loaded<D> {
+    fn with_document<E>(self, document: impl FnOnce(D) -> E) -> Loaded<E> {
         Loaded {
-            document: WaitingDocument::new(self.document),
+            document: document(self.document),
             assembled_local: self.assembled_local,
             document_timing: self.document_timing,
             document_address_space: self.document_address_space,
@@ -101,6 +100,19 @@ impl Loaded {
             skipped: self.skipped,
             notice: self.notice,
         }
+    }
+}
+
+impl Loaded {
+    /// Leaves the document on the page side and gives the rest to the window.
+    pub(crate) fn wait(self) -> Loaded<WaitingDocument> { self.with_document(WaitingDocument::new) }
+}
+
+impl Loaded<WaitingDocument> {
+    /// The whole load, for a caller that has no window.
+    pub(crate) fn with_tree(self) -> Result<Loaded, String> {
+        let document = self.document.number().take()?;
+        Ok(self.with_document(|_| *document))
     }
 }
 
