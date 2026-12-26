@@ -4,6 +4,7 @@
 
 use crate::url::{self, HttpUrl};
 use std::collections::HashSet;
+#[path = "blocking_filter_list.rs"] pub mod filter_list;
 
 pub const MAX_RULES: usize = 256;
 pub const MAX_RULE_BYTES: usize = 1024;
