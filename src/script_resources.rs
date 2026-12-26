@@ -32,6 +32,12 @@ pub(crate) struct BrowserRequests {
     pub(crate) fonts: Option<crate::fonts::PageFonts>,
 }
 
+#[cfg(test)]
+crate::wire::wire!(struct BrowserRequests {
+    stylesheets, images, native, more_native, fetch_body_read, validation, navigation, history_delta, more_history, scripts,
+    recollect_document_work, fonts,
+});
+
 impl std::fmt::Debug for BrowserRequests {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("BrowserRequests")

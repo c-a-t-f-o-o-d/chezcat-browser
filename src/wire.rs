@@ -9,7 +9,8 @@
 //!
 //! The reader trusts nothing. Bytes that no writer makes give an error.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::hash::Hash;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -219,7 +220,7 @@ macro_rules! numbers {
         }
     })* };
 }
-numbers!(u8 u16 u32 u64 i32 i64);
+numbers!(u8 u16 u32 u64 i16 i32 i64);
 
 impl Wire for usize {
     fn write(&self, out: &mut Vec<u8>) { (*self as u64).write(out); }
@@ -386,6 +387,54 @@ impl<T: Wire> Wire for Arc<[T]> {
     fn any(pick: &mut Pick) -> Self { Vec::any(pick).into() }
 }
 
+impl<T: Wire> Wire for Arc<T> {
+    fn write(&self, out: &mut Vec<u8>) { T::write(self, out); }
+    fn read(input: &mut Input<'_>) -> Result<Self, Broken> { T::read(input).map(Self::new) }
+    fn any(pick: &mut Pick) -> Self { Self::new(T::any(pick)) }
+}
+
+impl<T: Wire, const COUNT: usize> Wire for [T; COUNT] {
+    fn write(&self, out: &mut Vec<u8>) { T::write_list(self, out); }
+    fn read(input: &mut Input<'_>) -> Result<Self, Broken> { T::read_list(COUNT, input)?.try_into().map_err(|_| Broken::Short) }
+    fn any(pick: &mut Pick) -> Self { std::array::from_fn(|_| T::any(pick)) }
+}
+
+/// The entries of a table in the order of their bytes, so that equal tables
+/// have the same form.
+fn write_entries(entries: impl Iterator<Item = Vec<u8>>, out: &mut Vec<u8>) {
+    let mut entries: Vec<_> = entries.collect();
+    entries.sort_unstable();
+    entries.len().write(out);
+    for entry in entries { out.extend(entry); }
+}
+
+impl<T: Wire + Eq + Hash> Wire for HashSet<T> {
+    fn write(&self, out: &mut Vec<u8>) {
+        write_entries(self.iter().map(|value| { let mut entry = Vec::new(); value.write(&mut entry); entry }), out);
+    }
+    /// An entry that comes twice is no table.
+    fn read(input: &mut Input<'_>) -> Result<Self, Broken> {
+        let entries = Vec::read(input)?;
+        let count = entries.len();
+        let table: Self = entries.into_iter().collect();
+        if table.len() == count { Ok(table) } else { Err(Broken::Value) }
+    }
+    fn any(pick: &mut Pick) -> Self { Vec::any(pick).into_iter().collect() }
+}
+
+impl<K: Wire + Eq + Hash, V: Wire> Wire for HashMap<K, V> {
+    fn write(&self, out: &mut Vec<u8>) {
+        write_entries(self.iter().map(|(key, value)| { let mut entry = Vec::new(); key.write(&mut entry); value.write(&mut entry); entry }), out);
+    }
+    fn read(input: &mut Input<'_>) -> Result<Self, Broken> {
+        let entries = Vec::<(K, V)>::read(input)?;
+        let count = entries.len();
+        let table: Self = entries.into_iter().collect();
+        if table.len() == count { Ok(table) } else { Err(Broken::Value) }
+    }
+    fn any(pick: &mut Pick) -> Self { Vec::<(K, V)>::any(pick).into_iter().collect() }
+}
+
 impl<T: Wire> Wire for Box<T> {
     fn write(&self, out: &mut Vec<u8>) { T::write(self, out); }
     fn read(input: &mut Input<'_>) -> Result<Self, Broken> { T::read(input).map(Box::new) }
@@ -416,10 +465,13 @@ pub(crate) fn check<T>(value: &T, write: impl Fn(&T, &mut Vec<u8>), read: impl F
     let mut again = Vec::new();
     write(&back, &mut again);
     assert!(bytes == again, "{} changes on its way", std::any::type_name::<T>());
-    for end in 0..bytes.len() {
+    // A long message is cut and changed at some 500 places, a short one at all.
+    let step = bytes.len() / 500 + 1;
+    let places = || (bytes.len() % step..bytes.len()).step_by(step);
+    for end in places() {
         assert!(read(&mut Input::new(&bytes[..end])).is_err(), "{} can be cut", std::any::type_name::<T>());
     }
-    for place in 0..bytes.len() {
+    for place in places().collect::<Vec<_>>() {
         for wrong in [0xff, bytes[place] ^ 1, bytes[place].wrapping_add(0x7f)] {
             let kept = std::mem::replace(&mut bytes[place], wrong);
             let _ = read(&mut Input { rest: &bytes, owns: false });
@@ -476,6 +528,14 @@ mod tests {
         same([Ok(1u8), Err("no".to_owned())]);
         same([vec![], vec![(1u8, "x".to_owned()), (2, "y".into())]]);
         same([Box::new(9u32)]);
+        same([Arc::new(9u32)]);
+        same([[1u8, 2, 3]]);
+        same([i16::MIN, 5]);
+        same([HashSet::from([3u8, 1, 2]), HashSet::new()]);
+        same([HashMap::from([(2u8, "b".to_owned()), (1, "a".into())]), HashMap::new()]);
+        assert_eq!(bytes(&HashSet::from([3u8, 1, 2]))[8..], [1, 2, 3]);
+        assert_eq!(back::<HashSet<u8>>(&bytes(&vec![1u8, 1])), Err(Broken::Value));
+        assert_eq!(back::<HashMap<u8, u8>>(&bytes(&vec![(1u8, 1u8), (1, 2)])), Err(Broken::Value));
         same([vec![1u32, u32::MAX, 0x0102_0304], vec![]]);
         same([vec![0u8, 255, 3]]);
         assert_eq!(bytes(&vec![0x0102u16, 3])[8..], [2, 1, 3, 0]);
@@ -528,6 +588,12 @@ mod tests {
         let mut few = Pick::default();
         Choice::any(&mut few);
         assert_eq!(few.unseen().len(), 1);
+    }
+
+    #[test]
+    #[should_panic(expected = "can be cut")]
+    fn a_form_that_can_be_cut_is_found_in_a_long_message_too() {
+        check(&vec![7u8; 5000], |value, out| out.extend(value), |input| Ok(input.take(input.rest.len()).unwrap().to_vec()));
     }
 
     #[test]

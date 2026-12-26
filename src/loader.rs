@@ -270,6 +270,8 @@ impl numbered::Numbered for ParserAsyncNetwork {
         static NETWORKS: std::sync::Mutex<numbered::Records<ParserAsyncNetwork>> = std::sync::Mutex::new(numbered::Records::new());
         &NETWORKS
     }
+    #[cfg(test)]
+    fn sample() -> Self { Self { mode: http::FetchMode::Normal, started: Instant::now(), allowance: Arc::default() } }
 }
 
 /// The page passes on the number with each async script of its parser.

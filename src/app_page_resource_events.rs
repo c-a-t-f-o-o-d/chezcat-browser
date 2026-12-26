@@ -39,6 +39,17 @@ pub(crate) enum ResourceResult {
     Retired,
 }
 
+#[cfg(test)]
+mod bytes {
+    use super::*;
+    use crate::wire::wire;
+    wire!(enum ResourceCommand {
+        Stylesheet(number, response, styles), Image(request, response, budget),
+        Initial { pictures, outcomes, budget, dispatch_events }, Fonts(fonts),
+    });
+    wire!(enum ResourceResult { Stylesheet { node, source, removed }, Images { current, events, parser }, Fonts, Retired });
+}
+
 impl std::fmt::Debug for ResourceResult {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self { Self::Stylesheet { .. } => "Stylesheet", Self::Images { .. } => "Images", Self::Fonts => "Fonts", Self::Retired => "Retired" })

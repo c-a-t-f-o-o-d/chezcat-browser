@@ -26,6 +26,12 @@ pub(crate) struct ScriptOrder {
     pub(crate) parser_network: Option<loader::ParserNetwork>,
 }
 
+#[cfg(test)]
+crate::wire::wire!(struct ScriptOrder {
+    number, node, policy_node, insertion, target, origin, nonce, policy, cors_mode, integrity, fallback_encoding,
+    source_limit, storage_limit, error, parser_network,
+});
+
 impl ScriptOrder {
     /// The bytes that this copy owns besides its slot. All scripts of a
     /// document share one policy, which the page counts.

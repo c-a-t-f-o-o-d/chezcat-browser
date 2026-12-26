@@ -83,6 +83,16 @@ pub(crate) struct Measure {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Admitted { Whole, WithoutMotion }
 
+#[cfg(test)]
+mod bytes {
+    use super::*;
+    use crate::wire::wire;
+    wire!(struct Motion { number, frames, film });
+    wire!(struct Measure { still, motion, natural, fault });
+    wire!(enum Admitted { Whole, WithoutMotion });
+    wire!(struct ImageBudget { stills, motions, natural });
+}
+
 impl Admitted {
     pub(super) fn apply(self, asset: &mut crate::image::DecodedImage) {
         if self == Self::WithoutMotion {

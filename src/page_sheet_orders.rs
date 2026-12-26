@@ -24,6 +24,9 @@ pub(crate) struct SheetOrder {
     pub(crate) storage_limit: usize,
 }
 
+#[cfg(test)]
+crate::wire::wire!(struct SheetOrder { number, node, mode, target, origin, nonce, integrity, policy, error, sheet_bytes, storage_limit });
+
 impl SheetOrder {
     /// The bytes that this copy owns besides its slot. All sheets of a
     /// document share one policy, which the page counts.

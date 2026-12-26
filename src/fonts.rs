@@ -39,6 +39,9 @@ pub struct Face {
     instances: Mutex<Vec<(Key, Option<Arc<Face>>)>>,
     /// What the rule of the page says about features and axes.
     settings: FontSettings,
+    /// No other face has this number.
+    #[cfg(test)]
+    number: u64,
 }
 
 /// A place, and the axes that a text sets itself, with the bits of a number.
@@ -53,6 +56,8 @@ impl Face {
         Self {
             font, family, place, aliases: Vec::new(), ranges: Vec::new(), web: false,
             cache: Mutex::new(GlyphCache::default()), shaper: Default::default(), extent, instances: Mutex::new(Vec::new()), settings: FontSettings::default(),
+            #[cfg(test)]
+            number: next_number(),
         }
     }
 
@@ -335,6 +340,8 @@ struct PageFace {
     rule: FaceRule,
     /// The descriptors in use. A script can change those of the rule.
     face: Arc<crate::css::FontFace>,
+    /// The number of the last such change, or 0 for the descriptors of the rule.
+    changed: u64,
     extent: Extent,
     progress: Arc<AtomicU8>,
     /// When text needed it first.
@@ -403,7 +410,7 @@ impl FaceRule {
 impl PageFace {
     fn new(rule: FaceRule, progress: Progress) -> Self {
         Self {
-            id: next_number(), standing: Standing::Sheet, face: rule.face.clone(), extent: rule.face.extent(), rule,
+            id: next_number(), standing: Standing::Sheet, face: rule.face.clone(), changed: 0, extent: rule.face.extent(), rule,
             progress: Arc::new(AtomicU8::new(progress as u8)), since: Default::default(), font: None, first: progress == Progress::Loaded,
             asked: Default::default(), bytes: None, held: Default::default(),
         }
@@ -442,7 +449,11 @@ fn next_number() -> u64 {
 impl Plan {
     fn new(mut faces: Vec<PageFace>, before: &Self) -> Self {
         for face in faces.iter_mut().filter(|face| !face.open()) { face.bytes = None; }
-        let mut plan = Self { version: next_number(), faces, families: Vec::new(), bytes: before.bytes, unseen: Default::default() };
+        Self::of(next_number(), faces, before.bytes)
+    }
+
+    fn of(version: u64, faces: Vec<PageFace>, bytes: usize) -> Self {
+        let mut plan = Self { version, faces, families: Vec::new(), bytes, unseen: Default::default() };
         for (index, face) in plan.faces.iter().enumerate().filter(|(_, face)| face.member()) {
             let name = &face.face.family;
             match plan.families.iter_mut().find(|family| family.name.eq_ignore_ascii_case(name)) {
@@ -516,7 +527,7 @@ impl PageFonts {
             // The next comparison finds the same objects.
             if rules.iter().zip(&before.faces).any(|(rule, face)| !Arc::ptr_eq(&rule.face, &face.rule.face)) {
                 for (rule, face) in rules.into_iter().zip(&mut Arc::make_mut(&mut self.0).faces) {
-                    if Arc::ptr_eq(&face.face, &face.rule.face) { face.face = rule.face.clone(); }
+                    if face.changed == 0 { face.face = rule.face.clone(); }
                     face.rule.face = rule.face;
                 }
             }
@@ -581,7 +592,7 @@ impl PageFonts {
         let Some(index) = self.position(id) else { return };
         let mut faces = self.0.faces.clone();
         let changed = &mut faces[index];
-        (changed.extent, changed.face) = (face.extent(), Arc::new(face));
+        (changed.extent, changed.face, changed.changed) = (face.extent(), Arc::new(face), next_number());
         if let Some(font) = &changed.font { changed.font = Some(Arc::new(Face::of_page(changed.face.family.clone(), changed.extent, changed.face.measures.apply(&font.font), changed.face.ranges.clone(), changed.face.settings.clone()))); }
         self.replace(faces);
     }
@@ -605,9 +616,9 @@ impl PageFonts {
         self.0.faces.iter().map(PageFace::state)
     }
 
-    /// The faces that text can use, with their descriptors.
-    fn members(&self) -> impl Iterator<Item = (u64, *const crate::css::FontFace)> + '_ {
-        self.0.faces.iter().filter(|face| face.member()).map(|face| (face.id, if Arc::ptr_eq(&face.face, &face.rule.face) { std::ptr::null() } else { Arc::as_ptr(&face.face) }))
+    /// The faces that text can use, with the last change of their descriptors.
+    fn members(&self) -> impl Iterator<Item = (u64, u64)> + '_ {
+        self.0.faces.iter().filter(|face| face.member()).map(|face| (face.id, face.changed))
     }
 
     fn position(&self, id: u64) -> Option<usize> { self.0.faces.iter().position(|face| face.id == id) }
@@ -1187,6 +1198,49 @@ pub(crate) mod tests {
 
     fn rule(face: crate::css::FontFace) -> FaceRule { FaceRule { owner: 1, inline: true, face: Arc::new(face), base: None } }
 
+    /// A copy that shares no memory with this one, except for loaded fonts.
+    fn sent<T: crate::wire::Wire>(value: &T) -> T {
+        let mut bytes = Vec::new();
+        value.write(&mut bytes);
+        T::read(&mut crate::wire::Input::new(&bytes)).unwrap()
+    }
+
+    #[test]
+    fn a_font_plan_and_its_changes_survive_as_bytes() {
+        let families = ["F".to_owned()];
+        let mut window = Book::empty();
+        assert!(window.replan(crate::css::font_faces("@font-face{font-family:F;src:url(a)}@font-face{font-family:G;src:url(b)}").into_iter().map(rule).collect()));
+        // The page finds out that its text needs a face, and the window hears of it.
+        let page = sent(&window);
+        assert!(window.same_faces(&page));
+        page.want(&families, &Wanted::new(400, false), "A");
+        assert!(page.page_fonts.waiting() && !window.page_fonts.waiting());
+        sent(&page.page_fonts).link(&window.page_fonts);
+        let orders = window.page_fonts.take_wanted();
+        assert_eq!((orders.len(), &*orders[0].face.family), (1, "F"));
+        let font = Arc::new(Font::parse(&crate::font::tests::fixture_font()).unwrap());
+        window.settle(&orders[0], font).unwrap();
+        // The page gets the loaded font itself, and no face looks changed.
+        let mut page = sent(&window);
+        assert!(window.same_faces(&page) && Arc::ptr_eq(&window.faces[0], &page.faces[0]));
+        assert_eq!(page.page_fonts.states().map(|state| state.progress).collect::<Vec<_>>(), [Progress::Loaded, Progress::Unused]);
+        // Only a new change of the descriptors looks like one.
+        let id = page.page_fonts.states().nth(1).unwrap().id;
+        let same = (*page.page_fonts.states().nth(1).unwrap().face).clone();
+        page.page_fonts.describe(id, same.clone());
+        let plan = sent(&page.page_fonts);
+        assert!(window.adopt(&plan) && !window.adopt(&plan) && !window.adopt(&sent(&plan)));
+        page.page_fonts.describe(id, same);
+        assert!(window.adopt(&sent(&page.page_fonts)));
+        // A rule that is read again does not take the place of such a change.
+        let changed = crate::css::FontFace { family: "H".into(), ..(*page.page_fonts.states().nth(1).unwrap().face).clone() };
+        page.page_fonts.describe(id, changed);
+        let mut page = sent(&page.page_fonts);
+        let rules = || crate::css::font_faces("@font-face{font-family:F;src:url(a)}@font-face{font-family:G;src:url(b)}").into_iter().map(rule).collect();
+        assert!(!page.follow(rules()) && !page.follow(rules()));
+        assert_eq!(page.states().map(|state| state.face.family.clone()).collect::<Vec<_>>(), ["F", "H"]);
+    }
+
     #[test]
     fn faces_that_stay_in_the_page_keep_their_fonts() {
         let font = || Arc::new(Font::parse(&crate::font::tests::fixture_font()).unwrap());
@@ -1344,5 +1398,122 @@ pub(crate) mod tests {
             .get(&(u16::MAX, 1280))
             .unwrap()
             .is_err());
+    }
+}
+
+/// The files of fonts are read on the page side. Here a font that was read
+/// crosses as its number, and only while somebody still has it.
+#[cfg(test)]
+mod bytes {
+    use super::*;
+    use crate::css::{FontFace, FontSource};
+    use crate::wire::{wire, Broken, Input, Pick, Wire};
+    use std::sync::Weak;
+
+    wire!(enum Slants { Italic, Oblique(low, high) });
+    wire!(enum Display { Auto, Block, Swap, Fallback, Optional });
+    wire!(enum Progress { Unused, Wanted, Loading, Loaded, Failed, Late });
+    wire!(enum Standing { Sheet, Added, Loose });
+    wire!(struct Measures { size, lines });
+    wire!(struct FontSettings { features, variations });
+    wire!(struct FaceRule { owner, inline, face, base });
+    wire!(enum FontSource { Local(name), Url { url, format, unsupported_technology } });
+    wire!(struct FontFace { family, weight, heaviest, widths, slants, sources, ranges, display, family_display, measures, settings, error });
+
+    /// A font by its number.
+    struct Known(Arc<Face>);
+
+    static KNOWN: Mutex<std::collections::BTreeMap<u64, Weak<Face>>> = Mutex::new(std::collections::BTreeMap::new());
+
+    impl Wire for Known {
+        fn write(&self, out: &mut Vec<u8>) {
+            let mut known = KNOWN.lock().unwrap();
+            known.retain(|_, face| face.strong_count() > 0);
+            known.insert(self.0.number, Arc::downgrade(&self.0));
+            self.0.number.write(out);
+        }
+        fn read(input: &mut Input<'_>) -> Result<Self, Broken> {
+            let number = u64::read(input)?;
+            KNOWN.lock().unwrap().get(&number).and_then(Weak::upgrade).map(Self).ok_or(Broken::Value)
+        }
+        fn any(pick: &mut Pick) -> Self {
+            static FONT: OnceLock<Arc<Font>> = OnceLock::new();
+            let font = FONT.get_or_init(|| Arc::new(Font::parse(&crate::font::tests::fixture_font()).unwrap())).clone();
+            // The caller has it no longer than this value, so the font stays.
+            static FACES: OnceLock<[Arc<Face>; 2]> = OnceLock::new();
+            let faces = FACES.get_or_init(|| ["A", "B"].map(|name| {
+                Arc::new(Face::of_page(name.into(), Extent::new(400, false), font.clone(), Vec::new(), FontSettings::default()))
+            }));
+            Self(faces[pick.below(2)].clone())
+        }
+    }
+
+    impl Wire for PageFace {
+        fn write(&self, out: &mut Vec<u8>) {
+            let Self { id, standing, rule, face, changed, extent, progress, since, font, first, asked, bytes, held } = self;
+            // The object of a script stays with its page, which links it again.
+            let _ = held;
+            assert!(*extent == face.extent());
+            (*id, *changed, *first).write(out);
+            standing.write(out);
+            rule.write(out);
+            face.write(out);
+            Progress::of(progress).write(out);
+            since.get().copied().write(out);
+            font.clone().map(Known).write(out);
+            asked.load(Ordering::Relaxed).write(out);
+            bytes.write(out);
+        }
+        fn read(input: &mut Input<'_>) -> Result<Self, Broken> {
+            let (id, changed, first) = Wire::read(input)?;
+            let (standing, rule) = (Wire::read(input)?, Wire::read(input)?);
+            let face: Arc<FontFace> = Wire::read(input)?;
+            let extent = face.extent();
+            let progress = Arc::new(AtomicU8::new(Progress::read(input)? as u8));
+            let since = Arc::new(Option::<Instant>::read(input)?.map_or_else(OnceLock::new, OnceLock::from));
+            let font = Option::<Known>::read(input)?.map(|known| known.0);
+            let asked = Arc::new(AtomicBool::new(Wire::read(input)?));
+            Ok(Self { id, standing, rule, face, changed, extent, progress, since, font, first, asked, bytes: Wire::read(input)?, held: Default::default() })
+        }
+        fn any(pick: &mut Pick) -> Self {
+            let mut face = Self { standing: Wire::any(pick), changed: Wire::any(pick), bytes: Wire::any(pick), ..Self::new(Wire::any(pick), Wire::any(pick)) };
+            face.face = Wire::any(pick);
+            face.extent = face.face.extent();
+            face.font = Option::<Known>::any(pick).map(|known| known.0);
+            face
+        }
+    }
+
+    impl Wire for PageFonts {
+        fn write(&self, out: &mut Vec<u8>) {
+            let Plan { version, faces, families, bytes, unseen } = &*self.0;
+            // The families follow from the faces. What a picture has left out
+            // stays with the one who paints it.
+            let _ = (families, unseen);
+            (*version, *bytes).write(out);
+            faces.write(out);
+        }
+        fn read(input: &mut Input<'_>) -> Result<Self, Broken> {
+            let (version, bytes) = Wire::read(input)?;
+            Ok(Self(Arc::new(Plan::of(version, Wire::read(input)?, bytes))))
+        }
+        fn any(pick: &mut Pick) -> Self { Self(Arc::new(Plan::of(Wire::any(pick), Wire::any(pick), Wire::any(pick)))) }
+    }
+
+    impl Wire for Book {
+        fn write(&self, out: &mut Vec<u8>) {
+            let Self { faces, system, page_fonts } = self;
+            faces.iter().cloned().map(Known).collect::<Vec<_>>().write(out);
+            system.write(out);
+            page_fonts.write(out);
+        }
+        fn read(input: &mut Input<'_>) -> Result<Self, Broken> {
+            let faces = Vec::<Known>::read(input)?.into_iter().map(|known| known.0).collect();
+            Ok(Self { faces, system: Wire::read(input)?, page_fonts: Wire::read(input)? })
+        }
+        fn any(pick: &mut Pick) -> Self {
+            let faces = Vec::<Known>::any(pick).into_iter().map(|known| known.0).collect();
+            Self { faces, system: Wire::any(pick), page_fonts: Wire::any(pick) }
+        }
     }
 }

@@ -97,6 +97,14 @@ enum SourceAuthority {
     SecureSource,
 }
 
+#[cfg(test)]
+mod bytes {
+    use super::*;
+    use crate::wire::wire;
+    wire!(struct Spec { policy, source_authority, explicit_url });
+    wire!(enum SourceAuthority { SameOrigin, SecureSource });
+}
+
 impl Spec {
     pub(crate) fn from_request(policy: Policy, mut referrer: String) -> Self {
         if referrer == "about:client" {
