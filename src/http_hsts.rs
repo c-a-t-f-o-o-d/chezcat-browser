@@ -686,53 +686,6 @@ fn remove_owned_sidecar_file(file: &File) -> std::io::Result<()> {
     if done == 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
 }
 
-#[cfg(windows)]
-fn install_owned_stage(temporary: &mut OwnedPath, destination: &Path) -> Result<(), String> {
-    use std::ffi::c_void;
-    use std::os::windows::ffi::OsStrExt;
-    use std::os::windows::io::AsRawHandle;
-
-    #[repr(C)]
-    struct FileRenameInfo {
-        replace_if_exists: u32,
-        root_directory: *mut c_void,
-        file_name_length: u32,
-        file_name: [u16; 1],
-    }
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn SetFileInformationByHandle(
-            file: *mut c_void, class: i32, information: *const c_void, length: u32,
-        ) -> i32;
-    }
-    let file = temporary.file.as_ref().ok_or("The opened transport-security stage is unavailable.")?;
-    let name: Vec<u16> = destination.as_os_str().encode_wide().chain(Some(0)).collect();
-    let name_bytes = (name.len() - 1).checked_mul(std::mem::size_of::<u16>())
-        .ok_or("The transport-security path is too long.")?;
-    let offset = std::mem::offset_of!(FileRenameInfo, file_name);
-    let buffer_bytes = offset.checked_add(name.len() * std::mem::size_of::<u16>())
-        .ok_or("The transport-security path is too long.")?;
-    let name_bytes: u32 = name_bytes.try_into().map_err(|_| "The transport-security path is too long.")?;
-    let buffer_len: u32 = buffer_bytes.try_into().map_err(|_| "The transport-security path is too long.")?;
-    let mut buffer = vec![0u64; buffer_bytes.div_ceil(std::mem::size_of::<u64>())];
-    let info = buffer.as_mut_ptr().cast::<FileRenameInfo>();
-    unsafe {
-        (*info).replace_if_exists = 1;
-        (*info).root_directory = std::ptr::null_mut();
-        (*info).file_name_length = name_bytes;
-        std::ptr::copy_nonoverlapping(name.as_ptr(),
-            std::ptr::addr_of_mut!((*info).file_name).cast::<u16>(), name.len());
-    }
-    // The stage pathname may now name a different file. Move only the opened
-    // browser-owned profile bytes and leave that replacement untouched.
-    if unsafe { SetFileInformationByHandle(file.as_raw_handle(), 3, info.cast(), buffer_len) } == 0 {
-        return Err(format!("Cannot replace the transport-security store: {}", std::io::Error::last_os_error()));
-    }
-    temporary.installed = true;
-    Ok(())
-}
-
-
 struct OwnedPath { path: PathBuf, file: Option<File>, installed: bool }
 impl Drop for OwnedPath {
     fn drop(&mut self) {
@@ -809,12 +762,16 @@ fn commit_store_after_stage(durable: &mut Durable, entries: &BTreeMap<String, En
     // failed cleanup can remove only the stage opened by this writer.
     #[cfg(not(windows))]
     temporary.file.take();
-    if read_snapshot(&durable.path)? != durable.original {
-        return Err("The transport-security store changed during this update.".into());
-    }
+    let unchanged = || if read_snapshot(&durable.path)? != durable.original {
+        Err("The transport-security store changed during this update.".into())
+    } else { Ok(()) };
+    unchanged()?;
     after_stage();
     #[cfg(windows)]
-    install_owned_stage(&mut temporary, &durable.path)?;
+    {
+        crate::profile::file_replacement::replace(temporary.file.as_ref().unwrap(), &durable.path, "the transport-security store", unchanged)?;
+        temporary.installed = true;
+    }
     #[cfg(not(windows))]
     {
         fs::rename(&temporary.path, &durable.path)

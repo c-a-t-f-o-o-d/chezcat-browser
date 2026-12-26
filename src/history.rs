@@ -393,15 +393,22 @@ impl Store {
             // failed cleanup can delete only the opened writer-owned file.
             #[cfg(not(windows))]
             temporary.file.take();
-            check_snapshot(&path, &original)?;
-            #[cfg(windows)]
-            {
-                ensure_history_writer_parent(_lock.file.as_ref().unwrap(), &selected_parent)?;
-                ensure_history_writer_parent(temporary.file.as_ref().unwrap(), &selected_parent)?;
-            }
+            let unchanged = || {
+                check_snapshot(&path, &original)?;
+                #[cfg(windows)]
+                {
+                    ensure_history_writer_parent(_lock.file.as_ref().unwrap(), &selected_parent)?;
+                    ensure_history_writer_parent(temporary.file.as_ref().unwrap(), &selected_parent)?;
+                }
+                Ok(())
+            };
+            unchanged()?;
             after_stage();
             #[cfg(windows)]
-            install_owned_stage(&mut temporary, &path)?;
+            {
+                crate::profile::file_replacement::replace(temporary.file.as_ref().unwrap(), &path, "the history file", unchanged)?;
+                temporary.installed = true;
+            }
             #[cfg(not(windows))]
             {
                 fs::rename(&temporary.path, &path)
@@ -874,53 +881,6 @@ fn remove_owned_sidecar_file(file: &File) -> std::io::Result<()> {
         Ok(())
     }
 }
-
-#[cfg(windows)]
-fn install_owned_stage(temporary: &mut Temporary, destination: &Path) -> Result<(), String> {
-    use std::ffi::c_void;
-    use std::os::windows::ffi::OsStrExt;
-    use std::os::windows::io::AsRawHandle;
-
-    #[repr(C)]
-    struct FileRenameInfo {
-        replace_if_exists: u32,
-        root_directory: *mut c_void,
-        file_name_length: u32,
-        file_name: [u16; 1],
-    }
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn SetFileInformationByHandle(
-            file: *mut c_void, class: i32, information: *const c_void, length: u32,
-        ) -> i32;
-    }
-    let file = temporary.file.as_ref().ok_or("The opened history stage is unavailable.")?;
-    let name: Vec<u16> = destination.as_os_str().encode_wide().chain(Some(0)).collect();
-    let name_bytes = (name.len() - 1).checked_mul(std::mem::size_of::<u16>())
-        .ok_or("The history path is too long.")?;
-    let offset = std::mem::offset_of!(FileRenameInfo, file_name);
-    let buffer_bytes = offset.checked_add(name.len() * std::mem::size_of::<u16>())
-        .ok_or("The history path is too long.")?;
-    let name_bytes: u32 = name_bytes.try_into().map_err(|_| "The history path is too long.")?;
-    let buffer_len: u32 = buffer_bytes.try_into().map_err(|_| "The history path is too long.")?;
-    let mut buffer = vec![0u64; buffer_bytes.div_ceil(std::mem::size_of::<u64>())];
-    let info = buffer.as_mut_ptr().cast::<FileRenameInfo>();
-    unsafe {
-        (*info).replace_if_exists = 1;
-        (*info).root_directory = std::ptr::null_mut();
-        (*info).file_name_length = name_bytes;
-        std::ptr::copy_nonoverlapping(name.as_ptr(),
-            std::ptr::addr_of_mut!((*info).file_name).cast::<u16>(), name.len());
-    }
-    // The stage pathname may now name a different file. Move only the opened
-    // browser-owned profile bytes and leave that replacement untouched.
-    if unsafe { SetFileInformationByHandle(file.as_raw_handle(), 3, info.cast(), buffer_len) } == 0 {
-        return Err(format!("Cannot replace the history file: {}", std::io::Error::last_os_error()));
-    }
-    temporary.installed = true;
-    Ok(())
-}
-
 
 struct WriterLock {
     path: PathBuf,
@@ -1503,6 +1463,66 @@ mod tests {
             fs::read_to_string(profile).unwrap(),
             "Unrelated bookmarks and settings"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_history_save_waits_for_a_program_that_reads_the_file() {
+        use crate::profile::file_replacement::tests::{Reader, MOMENT};
+        let fixture = Fixture::new();
+        let mut store = fixture.open();
+        store.configure(enabled(), 1).unwrap();
+        let reader = Reader::of(&fixture.file(), MOMENT);
+        store.record(2, "Seen", "https://example.com/seen").unwrap().unwrap();
+        assert_eq!(fixture.open().data().entries.len(), 1);
+        reader.end();
+
+        // The name of a removed lock is taken for as long as someone reads it.
+        let lock = sibling(&fixture.file(), ".lock");
+        let mut reader = None;
+        store.transact_inner_after_stage(3, false, false, || {}, || reader = Some(Reader::of(&lock, MOMENT)), |data| {
+            data.policy.retention_days = Some(7);
+            Ok(())
+        }).unwrap();
+        store.record(4, "Next", "https://example.com/next").unwrap().unwrap();
+        reader.unwrap().end();
+        assert_eq!(fixture.open().data().entries.len(), 2);
+        assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_history_file_that_stays_open_is_reported_and_kept() {
+        let fixture = Fixture::new();
+        let mut store = fixture.open();
+        store.configure(enabled(), 1).unwrap();
+        record(&mut store, 2, "page");
+        let (before, data) = (fs::read(fixture.file()).unwrap(), store.data().clone());
+        let reader = File::open(fixture.file()).unwrap();
+        assert!(store.clear(ClearRange::All, 3).unwrap_err().contains("Cannot replace the history file"));
+        assert_eq!((fs::read(fixture.file()).unwrap(), store.data()), (before, &data));
+        assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 1);
+        drop(reader);
+        assert_eq!(store.clear(ClearRange::All, 4).unwrap(), 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_history_that_changes_while_a_save_waits_is_not_overwritten() {
+        let fixture = Fixture::new();
+        let mut store = fixture.open();
+        store.configure(enabled(), 1).unwrap();
+        record(&mut store, 2, "page");
+        // Another program writes into the file and lets go of it afterwards.
+        let mut writer = OpenOptions::new().append(true).open(fixture.file()).unwrap();
+        let mut thread = None;
+        let result = store.transact_inner_after_stage(3, false, false, || {}, || thread = Some(std::thread::spawn(move || {
+            writer.write_all(b"added").unwrap();
+            std::thread::sleep(crate::profile::file_replacement::tests::MOMENT);
+        })), |data| { data.entries.clear(); Ok(()) });
+        assert!(result.unwrap_err().contains("changed outside this browser"));
+        thread.unwrap().join().unwrap();
+        assert!(fs::read(fixture.file()).unwrap().ends_with(b"added"));
     }
 
     #[test]

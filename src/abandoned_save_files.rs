@@ -33,12 +33,12 @@ pub(crate) fn create_lock(
     path: &Path,
     create: impl Fn(&Path) -> io::Result<File>,
 ) -> io::Result<File> {
-    match create(path) {
+    super::file_replacement::create(|| match create(path) {
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists && reclaim_lock(path) => {
             create(path)
         }
         result => result,
-    }
+    })
 }
 
 /// Removes the lock at `path` when no running process holds it. Returns

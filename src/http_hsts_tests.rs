@@ -439,3 +439,21 @@ fn a_transport_security_save_cut_short_by_an_abnormal_exit_is_recovered() {
     assert!(reopened.transport_url(&plain, SystemTime::now(), Instant::now()).unwrap().secure);
     assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 1);
 }
+
+#[cfg(windows)]
+#[test]
+fn a_transport_security_save_waits_for_a_program_that_reads_the_file() {
+    use crate::profile::file_replacement::tests::{Reader, MOMENT};
+    let fixture = Fixture::new();
+    let store = Store::open(fixture.file()).unwrap();
+    let address = |host: &str, scheme: &str| crate::url::parse(&format!("{scheme}://{host}.test/")).unwrap().0;
+    store.observe(&address("first", "https"), &fields("max-age=3600"), SystemTime::now(), Instant::now()).unwrap();
+    let reader = Reader::of(&fixture.file(), MOMENT);
+    store.observe(&address("second", "https"), &fields("max-age=3600"), SystemTime::now(), Instant::now()).unwrap();
+    reader.end();
+    let reopened = Store::open(fixture.file()).unwrap();
+    for host in ["first", "second"] {
+        assert!(reopened.transport_url(&address(host, "http"), SystemTime::now(), Instant::now()).unwrap().secure);
+    }
+    assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 1);
+}
