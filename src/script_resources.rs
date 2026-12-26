@@ -375,6 +375,21 @@ impl Page {
         self.continue_startup(doc, forms)
     }
 
+    /// Ask for a script of the markup that has its turn when the parser
+    /// reaches it.
+    pub(super) fn expect_script(&mut self, doc: &mut Document, forms: &mut Forms, entry: loader::ParserAsyncScript, network: loader::ParserNetwork) {
+        let node = entry.node;
+        let mut bridge = Bridge { doc, forms, state: &mut self.state };
+        let asked = bridge.queue_parser_async_script(entry, network);
+        let started = bridge.dynamic_script_started(node);
+        self.state.writing.expect(node);
+        // Without a request no answer comes, and the parser must not wait.
+        if let Some(error) = asked.err().or_else(|| (!started).then(|| "The script was not asked for.".to_owned())) {
+            let answer = OrderedResult::new(Err(error), 0, &self.state.dynamic.answers, &self.state.limits);
+            self.state.writing.answers.insert(node, answer);
+        }
+    }
+
     /// Refuse a source that the document has no room for.
     pub(super) fn admit_source(&mut self, script: &Script, limited_total: bool) -> bool {
         #[cfg(test)]

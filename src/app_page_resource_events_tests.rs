@@ -159,9 +159,9 @@ impl Site {
                     if path.starts_with("/held") {
                         let _ = held.1.wait_timeout_while(held.0.lock().unwrap(), Duration::from_secs(30), |open| !*open).unwrap();
                     }
-                    let kind = if path.ends_with(".js") { "javascript" } else { "html" };
+                    let kind = if path.ends_with(".js") { "text/javascript" } else if path.ends_with(".ppm") { "image/x-portable-pixmap" } else { "text/html" };
                     let (status, body) = files.get(&path).map_or(("404 Not Found", ""), |body| ("200 OK", body));
-                    let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Type: text/{kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                    let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
                 }));
             }
             for child in children { child.join().unwrap(); }
@@ -169,6 +169,7 @@ impl Site {
         Self { address, stopped, requests, gate, worker: Some(worker) }
     }
     fn seen(&self, path: &str) -> bool { self.requests.lock().unwrap().iter().any(|request| request == path) }
+    fn hold(&self) { *self.gate.0.lock().unwrap() = false; }
     fn release(&self) {
         *self.gate.0.lock().unwrap() = true;
         self.gate.1.notify_all();
@@ -274,5 +275,150 @@ fn stop_ends_the_parser_that_waits() {
         let start = Instant::now();
         while start.elapsed() < Duration::from_millis(300) { turn(app); }
         assert_eq!(app.document.title, "a: writer");
+    });
+}
+
+const PICTURE: &str = "P3\n1 1\n255\n255 0 0\n";
+
+#[test]
+fn a_picture_that_arrives_before_the_parser_reaches_it_still_reports_it() {
+    let watch = "<script>['load','error'].forEach(function(kind){document.addEventListener(kind,function(event){if(event.target.localName==='img')log+=' '+event.target.id},true)});</script><p id=a>a</p>";
+    let waiting = WAITING.replace("<p id=a>a</p>", watch).replace("<p id=d>d</p>", "<p id=d>d</p><img id=later src=/b.ppm><img id=missing src=/missing.ppm>");
+    both(|app| {
+        let site = Site::new(&[("/page", &waiting), ("/held.js", "log+=' file'"), ("/b.ppm", PICTURE)]);
+        site.open(app, "/page");
+        wait(app, "the pictures of the markup", |app| app.document.title == "a: writer" && site.seen("/b.ppm") && site.seen("/missing.ppm"));
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(300) { turn(app); }
+        site.release();
+        wait(app, "the load event", |app| app.document.title.ends_with(" load"));
+        for event in [" later", " missing"] {
+            assert_eq!(app.document.title.matches(event).count(), 1, "{event}: {}", app.document.title);
+        }
+    });
+}
+
+#[test]
+fn a_page_opens_at_a_fragment_that_the_parser_reaches_later() {
+    let tall = WAITING.replace("<p id=d>d</p>", "<div style='height:3000px'></div><p id=d>d</p><div style='height:3000px'></div>");
+    both(|app| {
+        let site = Site::new(&[("/page", &tall), ("/held.js", "log+=' file'")]);
+        site.open(app, "/page#d");
+        wait(app, "the page before the script", |app| app.document.title == "a: writer" && site.seen("/held.js"));
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(200) { turn(app); }
+        assert_eq!(app.scroll, 0);
+        site.release();
+        wait(app, "the load event", |app| app.document.title.ends_with(" load"));
+        wait(app, "the place of the fragment", |app| app.scroll > 2500);
+    });
+}
+
+/// Two scripts of the markup, of which the first is on its way.
+fn markup(first: &str) -> String {
+    WAITING.replace("<script>document.write('<script src=/held.js><\\/script><p id=c>c</p>');log+=' writer'</script>", &format!("<script>log+=' first'</script>{first}<p id=c>c</p><script src=/quick.js></script>"))
+}
+
+#[test]
+fn a_page_is_shown_and_runs_until_a_script_that_has_not_arrived() {
+    let page = markup("<script src=/held.js onload=\"log+=' loaded'\"></script>");
+    both(|app| {
+        let site = Site::new(&[("/page", &page), ("/held.js", "log+=' held';document.write('<p id=b>b</p>')"), ("/quick.js", "log+=' quick'")]);
+        site.open(app, "/page");
+        // The later file does not wait for the slow one.
+        wait(app, "the page before the script", |app| app.document.title == "a: first" && site.seen("/held.js") && site.seen("/quick.js"));
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(200) { turn(app); }
+        assert_eq!(app.document.title, "a: first");
+        site.release();
+        wait(app, "the rest of the page", |app| app.document.title == "abcd: first held loaded quick next content load");
+        wait(app, "the end of loading", |app| !app.is_loading());
+    });
+}
+
+#[test]
+fn a_script_of_the_markup_that_is_missing_reports_an_error_at_its_place() {
+    let page = markup("<script src=/held.js onerror=\"log+=' missing'\"></script>");
+    both(|app| {
+        let site = Site::new(&[("/page", &page), ("/quick.js", "log+=' quick'")]);
+        site.release();
+        site.open(app, "/page");
+        wait(app, "the whole page", |app| app.document.title == "acd: first missing quick next content load");
+    });
+}
+
+#[test]
+fn a_deferred_script_on_its_way_does_not_hold_the_markup() {
+    let page = markup("<script defer src=/held.js></script>");
+    both(|app| {
+        let site = Site::new(&[("/page", &page), ("/held.js", "log+=' held'"), ("/quick.js", "log+=' quick'")]);
+        site.open(app, "/page");
+        wait(app, "the parsed page", |app| app.document.title == "acd: first quick next" && site.seen("/held.js"));
+        site.release();
+        wait(app, "the deferred script", |app| app.document.title == "acd: first quick next held content load");
+    });
+}
+
+#[test]
+fn a_policy_and_an_integrity_value_refuse_a_script_of_the_markup() {
+    let page = markup("<script src=/bad.js integrity='sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=' onerror=\"log+=' integrity'\"></script>")
+        .replace("<script src=/quick.js>", "<meta http-equiv=Content-Security-Policy content=\"script-src 'unsafe-inline'\"><script src=/quick.js onerror=\"log+=' policy'\">");
+    both(|app| {
+        let site = Site::new(&[("/page", &page), ("/bad.js", "log+=' bad'"), ("/quick.js", "log+=' quick'")]);
+        site.open(app, "/page");
+        wait(app, "the whole page", |app| app.document.title == "acd: first integrity policy next content load");
+        assert!(site.seen("/bad.js") && !site.seen("/quick.js"));
+    });
+}
+
+#[test]
+fn a_reloaded_page_returns_to_its_place_when_the_parser_gets_there() {
+    let page = markup("<script src=/held.js></script>").replace("<p id=d>d</p>", "<div style='height:6000px'></div><p id=d>d</p>");
+    both(|app| {
+        let site = Site::new(&[("/page", &page), ("/held.js", "log+=' held'"), ("/quick.js", "log+=' quick'")]);
+        site.release();
+        site.open(app, "/page");
+        wait(app, "the first load", |app| app.document.title.ends_with(" load") && !app.is_loading() && app.max_scroll() > 3000);
+        app.set_scroll(2400);
+        wait(app, "the scrolled page", |app| app.scroll == 2400 && !app.is_loading());
+        site.hold();
+        app.reload();
+        wait(app, "the page before the script", |app| app.document.title == "a: first");
+        assert!(app.max_scroll() < 2400);
+        site.release();
+        wait(app, "the second load", |app| app.document.title.ends_with(" load"));
+        wait(app, "the old place", |app| app.scroll == 2400);
+    });
+}
+
+#[test]
+fn refused_and_arriving_scripts_keep_the_order_of_the_markup() {
+    let page = "<!doctype html><title>Waiting</title><meta http-equiv=Content-Security-Policy content=\"script-src 'nonce-n'\"><script nonce=n>var log='';\
+        document.addEventListener('error',function(event){log+=' !'+event.target.id},true);document.addEventListener('load',function(event){if(event.target.id)log+=' '+event.target.id},true);\
+        onload=function(){log+=' load'};setInterval(function(){document.title=log},40)</script>\
+        <script id=r src=/r.js></script><script id=q nonce=n src=/quick.js></script><script id=s src=/s.js></script><script id=t src=/t.js></script><script id=h nonce=n src=/held.js></script><script nonce=n>log+=' next'</script>";
+    both(|app| {
+        let site = Site::new(&[("/page", page), ("/held.js", "log+=' held'"), ("/quick.js", "log+=' quick'")]);
+        site.open(app, "/page");
+        wait(app, "the scripts before the slow one", |app| app.document.title == "!r quick q !s !t" && site.seen("/held.js"));
+        site.release();
+        wait(app, "all scripts", |app| app.document.title == "!r quick q !s !t held h next load");
+        assert!(!site.seen("/r.js") && !site.seen("/s.js") && !site.seen("/t.js"));
+    });
+}
+
+#[test]
+fn slow_async_scripts_leave_room_for_one_that_the_parser_needs() {
+    let slow: String = (0..5).map(|number| format!("<script async src=/held{number}.js></script>")).collect();
+    let page = WAITING.replace("<p id=a>a</p><script>document.write('<script src=/held.js><\\/script><p id=c>c</p>');log+=' writer'</script>", &format!("{slow}<script src=/quick.js></script>"));
+    assert!(page.contains("/held4.js") && !page.contains("/held.js"));
+    both(|app| {
+        let site = Site::new(&[("/page", &page), ("/quick.js", "log+=' quick'")]);
+        site.open(app, "/page");
+        wait(app, "the parsed page", |app| app.document.title == "d: quick next content");
+        // None of the slow files had to end first.
+        assert!(site.seen("/held0.js") && !site.seen("/held3.js") && !site.seen("/held4.js"));
+        site.release();
+        wait(app, "the load event", |app| app.document.title == "d: quick next content load");
     });
 }

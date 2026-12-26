@@ -150,6 +150,30 @@ impl Page {
         outcome
     }
 
+    /// Report a picture of the markup. If the parser has not reached the
+    /// element yet, the event waits until it has.
+    pub fn finish_initial_image_event(&mut self, doc: &mut Document, forms: &mut Forms, node: usize, success: bool) -> Outcome {
+        if self.state.startup.is_some() && !doc.nodes.connected(node) {
+            self.state.unreached_images.push((node, success));
+            return Outcome::default();
+        }
+        self.finish_image_event(doc, forms, node, success)
+    }
+
+    /// Send the events of pictures that the parser has reached, or of all.
+    pub(super) fn report_reached_images(&mut self, doc: &mut Document, forms: &mut Forms, all: bool) {
+        if self.state.unreached_images.is_empty() { return; }
+        let (reached, later) = std::mem::take(&mut self.state.unreached_images).into_iter()
+            .partition(|&(node, _)| all || doc.nodes.connected(node));
+        self.state.unreached_images = later;
+        let reached: Vec<(usize, bool)> = reached;
+        for (node, success) in reached {
+            if self.state.writing.dropped(node) || !self.initial_image_current(node) { continue; }
+            self.begin_job();
+            self.dispatch(doc, forms, node, if success { "load" } else { "error" }, false);
+        }
+    }
+
     pub fn finish_image_changes(&mut self, doc: &mut Document, forms: &mut Forms) -> Outcome {
         if self.state.dynamic.load_ready { self.finish_loading(doc, forms) }
         else { Outcome::default() }

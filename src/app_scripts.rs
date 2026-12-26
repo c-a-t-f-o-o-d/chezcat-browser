@@ -34,11 +34,15 @@ struct Completion {
     _storage:Option<Lease>,
 }
 
+/// The last place takes only scripts that the parser waits for, so that slow
+/// ones that nothing waits for cannot hold up the page.
+const PLACES: usize = loader::BACKGROUND_FETCH_PARALLELISM + 1;
+
 struct Shared {
     queue: VecDeque<Job>,
     completed: VecDeque<Completion>,
     payload_used:Arc<AtomicUsize>,
-    active: [Option<Arc<AtomicBool>>; loader::BACKGROUND_FETCH_PARALLELISM],
+    active: [Option<Arc<AtomicBool>>; PLACES],
     stopping: bool,
     wake: loader::Wake,
 }
@@ -100,7 +104,7 @@ impl Worker {
             }),
             Condvar::new(),
         ));
-        for slot in 0..loader::BACKGROUND_FETCH_PARALLELISM {
+        for slot in 0..PLACES {
             let shared = state.clone();
             let trust = trust.clone();
             let cookies = cookies.clone();
@@ -129,7 +133,9 @@ impl Worker {
                 let mut guard = shared.0.lock().unwrap();
                 loop {
                     if guard.stopping { return; }
-                    if let Some(next) = guard.queue.front() {
+                    let first = guard.queue.iter().position(|job| job.request.awaited)
+                        .or((slot < loader::BACKGROUND_FETCH_PARALLELISM && !guard.queue.is_empty()).then_some(0));
+                    if let Some((at, next)) = first.and_then(|at| guard.queue.get(at).map(|job| (at, job))) {
                         let storage_limit = next.request.storage_limit;
                         let desired = next.request.source_limit;
                         let available = storage_limit.saturating_sub(worker_storage(&guard));
@@ -146,7 +152,7 @@ impl Worker {
                                 Lease::new(used, limit, storage_limit - metadata)
                                     .expect("Active script source allowance is available under the worker lock")
                             };
-                            let job = guard.queue.pop_front().unwrap();
+                            let job = guard.queue.remove(at).unwrap();
                             guard.active[slot] = Some(job.cancel.clone());
                             break (job, limit, reservation);
                         }
@@ -194,7 +200,8 @@ impl Worker {
         let available=limit.saturating_sub(worker_storage(&state));
         reserve_worker_queue(&mut state.completed,completions,available)?;
         state.queue.push_back(job);
-        self.state.1.notify_one();
+        // Not every place takes every script.
+        self.state.1.notify_all();
         Ok(())
     }
 
@@ -247,7 +254,7 @@ mod completion_tests {
             policy:Arc::new(crate::csp::PolicySet::default()),cors_mode:crate::http::CorsSettingsMode::NoCors,integrity:None,fallback_encoding:crate::text_codec::Encoding::UTF8,
             source_limit:crate::javascript::limits::BROWSER_CAPACITIES.source_bytes,error:None,
             storage_limit:crate::javascript::limits::BROWSER_CAPACITIES.script_storage_bytes,
-            parser_network:None}
+            parser_network:None,awaited:false}
     }
     fn completion(source:&str)->Completion {
         Completion{epoch:1,number:1,result:Ok(loader::Script{node:1,source:source.into(),label:"bounded completion".into()}),events:Vec::new(),_storage:None}
@@ -574,7 +581,10 @@ fn fetch(
             response.status
         ));
     }
-    if !loader::javascript_mime(&loader::media_type(&content_type)) {
+    if job.request.parser_network.is_some() {
+        loader::check_script_type(&response.headers, job.request.cors_mode == crate::http::CorsSettingsMode::NoCors
+            && job.request.policy.uses_credentialless_resources() && fetched.muted_errors)?;
+    } else if !loader::javascript_mime(&loader::media_type(&content_type)) {
         return Err("Dynamic external scripts require a JavaScript Content-Type.".into());
     }
     let check = || {

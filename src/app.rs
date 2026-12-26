@@ -490,6 +490,9 @@ pub struct App {
     platform_request_scope: std::rc::Rc<()>,
     anchor_geometry_scope: std::rc::Rc<()>,
     pending: Option<Pending>,
+    /// Where the page opens, while its parser has not reached all of it. The
+    /// second value says whether the window has seen it wait.
+    parsed_scroll: Option<(LoadingScroll, bool)>,
     next_request: u64,
     committed_request: Option<u64>,
     observations: observations::Data,
@@ -659,6 +662,7 @@ impl App {
             platform_request_scope: std::rc::Rc::new(()),
             anchor_geometry_scope: std::rc::Rc::new(()),
             pending: None,
+            parsed_scroll: None,
             next_request: 0,
             committed_request: None,
             observations: observations::Data::new(),
@@ -1202,7 +1206,36 @@ impl App {
         let context_changed = self.poll_context_clear();
         let changed = context_changed | self.poll_inline_visibility() | self.poll_native_page() | self.poll_load_once();
         let passwords_changed = self.poll_passwords();
-        self.apply_script_scroll() || changed || passwords_changed
+        let scrolled = self.apply_script_scroll();
+        if scrolled { self.parsed_scroll = None; }
+        self.follow_parsed_scroll() || scrolled || changed || passwords_changed
+    }
+
+    /// Whether the parser of the document waits for a script. None if the
+    /// window has not heard of the document yet.
+    fn document_parsing(&self) -> Option<bool> {
+        let ready = if self.native_page_active() {
+            self.native_page_ready()?
+        } else {
+            self.scripting.as_ref().and_then(|page| page.presentation_status().0)
+        };
+        Some(ready == Some("loading"))
+    }
+
+    /// The parser can reach the place at which the page opens after the load
+    /// has ended. Go there once more when everything is parsed.
+    fn follow_parsed_scroll(&mut self) -> bool {
+        let loading = self.pending.as_ref().filter(|pending| pending.committed).and_then(|pending| pending.scroll_target.clone());
+        if self.parsed_scroll.is_none() && loading.is_none() { return false; }
+        let Some(parsing) = self.document_parsing() else { return false };
+        if parsing {
+            self.parsed_scroll = loading.or_else(|| self.parsed_scroll.take().map(|(target, _)| target)).map(|target| (target, true));
+            return false;
+        }
+        let Some((target, true)) = self.parsed_scroll.take() else { return false };
+        if self.view != View::Page { return false; }
+        self.apply_loading_scroll(Some(target));
+        true
     }
     pub(crate) fn context_clear_pending(&self) -> bool {
         self.cookies.context_clear_sequence()
@@ -1408,7 +1441,7 @@ impl App {
                 for (node, success) in update.outcomes {
                     if let Some(page) = &mut self.scripting {
                         if page.initial_image_current(node) {
-                            let outcome = page.finish_image_event(&mut self.document, &mut self.forms, node, success);
+                            let outcome = page.finish_initial_image_event(&mut self.document, &mut self.forms, node, success);
                             if outcome.layout_changed { self.reflow(); }
                             self.resume_background_loading();
                         }
@@ -1433,6 +1466,10 @@ impl App {
                     }
                     Ok(end) if pending.committed => {
                         self.events.extend(end.events);
+                        self.parsed_scroll = self.parsed_scroll.take().or_else(|| match self.document_parsing() {
+                            Some(false) => None,
+                            waits => pending.scroll_target.clone().map(|target| (target, waits.is_some())),
+                        });
                         self.set_load_status(&end.notice, end.skipped);
                         self.show_start_failure();
                         let outcome = if self.native_page_active() { self.finish_native_page(); None }
@@ -1496,6 +1533,7 @@ impl App {
 
     fn user_changed_loading_position(&mut self) {
         self.discard_deferred_native_scroll();
+        self.parsed_scroll = None;
         if let Some(pending) = &mut self.pending {
             pending.scroll_target = None;
         }
@@ -2169,6 +2207,7 @@ impl App {
         self.scroll_x = 0;
         self.visibility.clear();
         self.committed_request = None;
+        self.parsed_scroll = None;
         self.network = loaded.network.clone().unwrap_or_default();
         self.resource_network = self.network.clone();
         self.cookie_same_site = loaded.cookie_same_site;

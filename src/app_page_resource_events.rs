@@ -131,7 +131,7 @@ impl ResourceCommand {
                     for (node, success) in outcomes {
                         if signal.is_cancelled() { return ResourceResult::Retired; }
                         if page.initial_image_current(node) {
-                            page.finish_image_event(&mut doc.document, &mut doc.forms, node, success);
+                            page.finish_initial_image_event(&mut doc.document, &mut doc.forms, node, success);
                         }
                     }
                     current.retain(|(node, _)| page.initial_image_current(*node));

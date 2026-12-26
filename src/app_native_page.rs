@@ -193,6 +193,13 @@ impl App {
             || self.native_navigation_pending() || self.native_page.loader_tail.is_some()
     }
 
+    /// The readiness that the last frame of the current document tells.
+    pub(super) fn native_page_ready(&self) -> Option<Option<&'static str>> {
+        let owner = self.native_page_key()?;
+        let (ticket, frame) = self.native_page.frame.as_ref()?;
+        (ticket.page_key == owner && frame.document_epoch == self.script_epoch).then_some(frame.ready)
+    }
+
     pub(super) fn native_page_navigation_loading(&self) -> bool {
         if self.native_page.stopped || self.native_page.load_cancelled { return false; }
         let Some(owner) = self.native_page_key() else { return false; };

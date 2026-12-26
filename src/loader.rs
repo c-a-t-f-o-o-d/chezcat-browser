@@ -253,10 +253,41 @@ pub(crate) struct ParserAsyncScripts {
     pub(crate) network: ParserNetwork,
 }
 
+/// A script of the markup that the page asks for itself.
 #[derive(Debug)]
 pub(crate) struct ParserAsyncScript {
     pub(crate) node: usize,
     pub(crate) policy_refused: bool,
+    /// Its place in the order of the scripts. An async script has none.
+    pub(crate) turn: Option<ParserTurn>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ParserTurn {
+    /// The number of sources that come before it.
+    pub(crate) before_source: usize,
+    /// The number of failures that come before it.
+    pub(crate) before_failure: usize,
+    pub(crate) meta_referrer_policy: Option<html::MetaReferrerPolicy>,
+}
+
+/// A page can have scripts without a type if the server does not object.
+/// Another type than JavaScript is refused.
+pub(crate) fn check_script_type(headers: &[(String, String)], needs_type: bool) -> Result<(), String> {
+    let kind = http::response_content_type(headers).unwrap_or("");
+    if javascript_mime(&media_type(kind)) { return Ok(()); }
+    let named = |wanted: &'static str| headers.iter().filter(move |(name, _)| name.eq_ignore_ascii_case(wanted));
+    let nosniff = named("x-content-type-options")
+        .flat_map(|(_, value)| http::comma_separated_field_members(value))
+        .next()
+        .is_some_and(|value| value.trim_matches([' ', '\t']).eq_ignore_ascii_case("nosniff"));
+    // Retain the legacy missing-type path only when the server has not opted
+    // into strict MIME checking. Declared wrong or malformed Content-Type
+    // remains refused.
+    if named("content-type").next().is_some() || nosniff || needs_type {
+        return Err(format!("External scripts require a JavaScript Content-Type, received {}.", if kind.is_empty() { "no Content-Type" } else { kind }));
+    }
+    Ok(())
 }
 
 #[derive(Debug)]
