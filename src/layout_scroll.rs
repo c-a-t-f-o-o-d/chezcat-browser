@@ -2,6 +2,9 @@
 //! receiver's overflow is retained; only propagation to ancestors is clipped.
 use super::*;
 
+#[path = "layout_shown.rs"]
+mod shown;
+
 impl Engine<'_> {
     pub(super) fn finish_scroll_heights(&mut self, fixed_boxes: &[bool]) {
         let mut heights: Vec<Option<i32>> = self

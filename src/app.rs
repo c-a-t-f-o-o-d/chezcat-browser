@@ -3,6 +3,7 @@ use crate::forms::{Forms, Kind, SelectRow};
 use crate::html::{self, Document};
 use crate::image::Bitmap;
 use crate::layout::{self, Layout, PaintItem};
+use page_presentation::shown_page::{texts, PartKind, ShownContent};
 #[path = "app_viewport_reflow.rs"]
 mod viewport_reflow;
 use crate::loader::{self, Loaded, WaitingDocument};
@@ -2549,7 +2550,7 @@ impl App {
     pub fn max_scroll(&self) -> i32 {
         if self.native_page_active() {
             return self.native_page_frame().map_or(self.scroll.max(0), |frame|
-                (frame.viewport.height - self.viewport_height()).max(0));
+                (frame.shown.height - self.viewport_height()).max(0));
         }
         (self.page.height - self.viewport_height()).max(0)
     }
@@ -2618,7 +2619,7 @@ impl App {
             return;
         }
         let maximum = self.input_viewport().map_or(0, |viewport|
-            viewport.viewport_scroll_width.saturating_sub(self.width - 12).max(0));
+            viewport.scroll_width().saturating_sub(self.width - 12).max(0));
         let scroll = scroll.clamp(0, maximum);
         let moved = scroll != self.scroll_x;
         if moved {
@@ -3933,11 +3934,11 @@ impl App {
         };
         self.reveal_match();
     }
-    fn input_viewport(&self) -> Option<&layout::ViewportLayout> {
+    fn input_viewport(&self) -> Option<&dyn ShownContent> {
         if self.native_page_active() {
-            self.native_page_frame().map(|frame| &*frame.viewport)
+            self.native_page_frame().map(|frame| &frame.shown as &dyn ShownContent)
         } else {
-            Some(&self.page)
+            Some(&*self.page)
         }
     }
 
@@ -3948,12 +3949,12 @@ impl App {
         let Some(page) = self.input_viewport() else { return String::new(); };
         let mut out = String::new();
         let mut previous: Option<usize> = None;
-        for (i, run) in page.runs.iter().enumerate() {
-            if let Some((a, b)) = selection.slice(i, run.text.chars().count()) {
+        for (i, run) in texts(page) {
+            if let Some((a, b)) = selection.slice(i, run.text().chars().count()) {
                 if previous.is_some() {
-                    out.push_str(run.separator_before);
+                    out.push_str(run.separator());
                 }
-                out.extend(run.text.chars().skip(a).take(b - a));
+                out.extend(run.text().chars().skip(a).take(b - a));
                 previous = Some(i);
             }
         }
@@ -3967,93 +3968,38 @@ impl App {
         // Runs remain in source order for copy/find. Pick overlapping text in
         // paint order, so an overlay cannot select the hidden text below it.
         let mut exact = None;
-        for (item_index, item) in page.items.iter().enumerate().rev() {
-            if page
-                .paint_clip(item_index)
-                .is_some_and(|clip| !clip.contains(x, y))
-            {
-                continue;
-            }
-            let inside = |left: i32, top: i32, width: i32, height: i32| {
-                x >= left
-                    && x < left.saturating_add(width)
-                    && y >= top
-                    && y < top.saturating_add(height)
-            };
-            match *item {
-                PaintItem::Text(index) => {
-                    let run = &page.runs[index];
-                    if inside(run.x, run.y, run.width(), run.height()) {
-                        exact = Some(index);
-                        break;
-                    }
-                }
-                PaintItem::Rect {
-                    x,
-                    y,
-                    width,
-                    height,
-                    ..
-                } | PaintItem::RoundedRect { x, y, width, height, .. } if inside(x, y, width, height) => {
-                    if page.paint_is_positioned(item_index) {
-                        return None;
-                    }
-                    break;
-                }
-                PaintItem::Image {
-                    x,
-                    y,
-                    width,
-                    height,
-                    ..
-                } if inside(x, y, width, height) => return None,
-                PaintItem::Control(index) => {
-                    let control = &page.controls[index];
-                    if inside(control.x, control.y, control.width, control.height) {
-                        return None;
-                    }
-                }
-                _ => {}
+        for part in page.parts().rev() {
+            if !part.area.contains(x, y) || part.clip.is_some_and(|clip| !clip.contains(x, y)) { continue; }
+            match part.kind {
+                PartKind::Text(index) => { exact = Some(index); break; }
+                PartKind::Color(positioned) => if positioned { return None; } else { break; },
+                PartKind::Image(_) | PartKind::Control(..) => return None,
+                PartKind::Background(_) => {}
             }
         }
         let nearest = || {
-            page
-                .runs
-                .iter()
-                .enumerate()
+            texts(page)
                 .filter(|(index, run)| {
-                    page.run_clip(*index).is_none_or(|clip| {
-                        let area =
-                            crate::paint::ClipRect::new(run.x, run.y, run.width(), run.height())
-                                .intersect(clip);
+                    page.text_clip(*index).is_none_or(|clip| {
+                        let area = crate::paint::ClipRect::new(run.x(), run.y(), run.width(), run.height()).intersect(clip);
                         area.left < area.right && area.top < area.bottom
                     })
                 })
                 .min_by_key(|(_, run)| {
-                    let dy = if y < run.y {
-                        run.y - y
-                    } else {
-                        (y - run.y - run.height()).max(0)
-                    };
-                    let dx = if x < run.x {
-                        run.x - x
-                    } else {
-                        (x - run.x - run.width()).max(0)
-                    };
+                    let dy = if y < run.y() { run.y() - y } else { (y - run.y() - run.height()).max(0) };
+                    let dx = if x < run.x() { run.x() - x } else { (x - run.x() - run.width()).max(0) };
                     i64::from(dy) * 1_000_000 + i64::from(dx)
                 })
         };
-        let (i, run) = exact
-            .map(|index| (index, &page.runs[index]))
-            .or_else(nearest)?;
-        let offset = run.character_at(x - run.x);
+        let (i, run) = exact.and_then(|index| Some((index, page.text(index)?))).or_else(nearest)?;
+        let offset = run.character_at(x - run.x());
         Some(TextPoint {
             run: i,
-            offset: offset.min(run.text.chars().count()),
+            offset: offset.min(run.text().chars().count()),
         })
     }
     fn scrollbar(&self) -> (i32, i32, i32) {
-        page_presentation::scrollbar(self.content_top(), self.content_bottom(), self.input_viewport().map_or(self.viewport_height(), |page| page.height), self.scroll)
+        page_presentation::scrollbar(self.content_top(), self.content_bottom(), self.input_viewport().map_or(self.viewport_height(), |page| page.height()), self.scroll)
     }
     fn pointer_down_impl(&mut self, x: i32, y: i32, shift: bool) -> PlatformAction {
         self.invalidate_platform_requests();

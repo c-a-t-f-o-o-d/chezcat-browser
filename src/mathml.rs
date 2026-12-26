@@ -245,6 +245,12 @@ impl Picture {
             .map(|part| part.node)
     }
 
+    /// The boxes of the elements that the pointer can meet, inner ones last:
+    /// left, top, width and height.
+    pub(crate) fn targets(&self) -> impl Iterator<Item = (usize, [f64; 4])> + '_ {
+        self.parts.iter().filter(|part| part.target).map(|part| (part.node, [part.x, part.y, part.width, part.height]))
+    }
+
     /// The painted formula, kept for the next frame. A cancelled attempt is
     /// not kept, and neither is one with text that waits.
     pub(crate) fn pixels(&self, active: &dyn Fn() -> bool) -> Option<Arc<Bitmap>> {

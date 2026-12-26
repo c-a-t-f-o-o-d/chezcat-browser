@@ -4,6 +4,7 @@ use super::page_worker::{Command, PageKey, Refusal, Ticket};
 use super::{App, Drag, Focus, PlatformAction, View};
 use crate::forms::Kind;
 use crate::layout::ControlBox;
+use super::page_presentation::shown_page::{ControlPlace, ShownContent};
 use crate::loader::numbered::{Number, Numbered, Records};
 use crate::scripting::{AnchorMouseInput, KeyboardInput, NativeMouseEvent, Outcome};
 use std::collections::VecDeque;
@@ -111,17 +112,17 @@ pub(super) struct HitView {
     paint_refused: bool,
     scroll: i32,
     scroll_x: i32,
-    viewport: std::sync::Arc<crate::layout::ViewportLayout>,
+    layout: Option<std::sync::Arc<crate::layout::ViewportLayout>>,
 }
 impl HitView {
-    pub(super) fn of(frame: &super::page_presentation::NativePageFrame) -> Self {
+    pub(super) fn of(frame: &super::page_presentation::NativePageFrame, layout: Option<std::sync::Arc<crate::layout::ViewportLayout>>) -> Self {
         Self {
             revision: frame.revision,
             generation: frame.dom_generation,
             paint_refused: frame.paint_refused,
             scroll: frame.scroll,
             scroll_x: frame.scroll_x,
-            viewport: frame.viewport.clone(),
+            layout,
         }
     }
 }
@@ -138,7 +139,7 @@ pub(crate) struct FieldPlace {
 }
 
 impl FieldPlace {
-    fn of(control: &ControlBox) -> Self {
+    fn of(control: &ControlPlace) -> Self {
         Self { node: control.node, x: control.x, y: control.y, width: control.width, height: control.height, scale: control.scale }
     }
 
@@ -200,14 +201,14 @@ impl Request {
         {
             return;
         }
-        let viewport = &frame.viewport;
+        let Some(viewport) = frame.layout.as_deref() else { return; };
         let element = viewport.element_node_at(basis.x, basis.y);
         let found = pointer::target_at(viewport, basis.x, basis.y);
         match &mut self.action {
             PageInput::Press { generation, target, rect, .. } if *target == found && element == basis.element => {
                 if let Some(rect) = rect {
-                    let Some(fresh) = viewport.controls.iter().find(|control| control.node == rect.node) else { return; };
-                    *rect = FieldPlace::of(fresh);
+                    let Some(fresh) = viewport.control(rect.node) else { return; };
+                    *rect = FieldPlace::of(&fresh);
                 }
                 *generation = Some(current);
             }
@@ -543,7 +544,7 @@ impl InputState {
             PageInput::Press { rect: Some(rect), .. } | PageInput::DragField { rect, .. } => rect.node,
             _ => return,
         };
-        self.field = frame.viewport.controls.iter().find(|control| control.node == node).cloned();
+        self.field = frame.layout.as_ref().and_then(|layout| layout.controls.iter().find(|control| control.node == node)).cloned();
     }
 }
 
@@ -1567,13 +1568,13 @@ impl App {
             return false;
         };
         if node != hit.node { return false; }
-        let Some(current_rect) = frame.viewport.controls.iter().find(|rect| rect.node == node && rect.image.is_none()) else {
+        let Some(current_rect) = frame.shown.control(node).filter(|rect| rect.image.is_none()) else {
             return false;
         };
-        let hit_node = frame.viewport.element_node_at(hit.x, page_y);
+        let hit_node = frame.shown.element_node_at(hit.x, page_y);
         match &mut request.action {
             PageInput::Press { rect, y, pointer, .. } => {
-                *rect = Some(FieldPlace::of(current_rect));
+                *rect = Some(FieldPlace::of(&current_rect));
                 *y = page_y;
                 if let Some(pointer) = pointer { pointer.node = hit_node; }
             }
@@ -1680,7 +1681,7 @@ impl App {
         let background = place.and_then(|(x, y)| {
             self.native_input_frame().filter(|frame| !frame.paint_refused).map(|frame| BackgroundHit {
                 revision: frame.revision, scroll: frame.scroll, scroll_x: frame.scroll_x,
-                element: frame.viewport.element_node_at(x, y), x, y,
+                element: frame.shown.element_node_at(x, y), x, y,
             })
         });
         let request = Request { id, action, view, pending_control, background };
@@ -1750,8 +1751,8 @@ impl App {
             self.native_input_frame().or_else(|| self.native_page_frame().filter(|_| code == 0x09)).map(|f| TabOrder {
                 generation: f.dom_generation,
                 order: f.input_focus.clone(),
-                active_summary: f.native_focus.filter(|node| f.viewport.rendered_summaries.contains(node)),
-                line: f.native_focus.and_then(|node| f.viewport.controls.iter().find(|control| control.node == node)).map_or(Some(false), |control| control.rtl),
+                active_summary: f.native_focus.filter(|node| f.shown.summaries.contains(node)),
+                line: f.native_focus.and_then(|node| f.shown.control(node)).map_or(Some(false), |control| control.rtl),
             })
         } else {
             None
@@ -1853,7 +1854,7 @@ impl App {
             return None;
         }
         let page_y = y - self.content_top() + frame.scroll;
-        Some((frame.dom_generation, pointer::target_at(&frame.viewport, x, page_y), page_y))
+        Some((frame.dom_generation, pointer::target_at(&frame.shown, x, page_y), page_y))
     }
 
     fn hold_native_control_press(&mut self, page_key: PageKey, x: i32, y: i32, shift: bool) {
@@ -1864,7 +1865,7 @@ impl App {
         let Some((generation, Target::Control(node), page_y)) = self.input_target_in_frame(frame, x, y) else {
             return;
         };
-        if !frame.viewport.controls.iter().any(|rect| rect.node == node && rect.image.is_none()) {
+        if frame.shown.control(node).is_none_or(|rect| rect.image.is_some()) {
             return;
         }
         let hit = PendingControlHit { revision, generation, node, x, y, viewport: self.pointer_viewport() };
@@ -1909,19 +1910,15 @@ impl App {
             Target::Control(node) | Target::Label { control: node, .. } => self
                 .native_input_frame()
                 .and_then(|frame| {
-                    frame
-                        .viewport
-                        .controls
-                        .iter()
-                        .find(|rect| rect.node == node)
+                    frame.shown.control(node)
                 })
-                .map(FieldPlace::of),
+                .map(|rect| FieldPlace::of(&rect)),
             _ => None,
         };
         let Some(revision) = self.native_input_frame().map(|f| f.revision) else {
             return true;
         };
-        let node = self.native_input_frame().and_then(|frame| frame.viewport.element_node_at(x, page_y));
+        let node = self.native_input_frame().and_then(|frame| frame.shown.element_node_at(x, page_y));
         let press = PageInput::Press {
             generation,
             target,
@@ -1951,7 +1948,7 @@ impl App {
                 }
                 let href = self
                     .native_input_frame()
-                    .and_then(|frame| frame.viewport.link_at(x, page_y))
+                    .and_then(|frame| frame.shown.link_at(x, page_y))
                     .map(str::to_owned);
                 if !shift {
                     if let Some(href) = &href {
@@ -1980,14 +1977,14 @@ impl App {
         let Some(frame) = self.native_input_frame().filter(|f| f.revision == revision) else {
             return true;
         };
-        let Some(rect) = frame.viewport.controls.iter().find(|r| r.node == node) else {
+        let Some(rect) = frame.shown.control(node) else {
             return true;
         };
         let input = PageInput::DragField {
             generation: frame.dom_generation,
             press,
             node,
-            rect: FieldPlace::of(rect),
+            rect: FieldPlace::of(&rect),
             x,
             y: y.saturating_sub(self.content_top())
                 .saturating_add(frame.scroll),
@@ -2006,7 +2003,7 @@ impl App {
         let moved = moved || x.abs_diff(start_x) > 4 || y.abs_diff(start_y) > 4;
         let inside = y >= self.content_top() && y < self.content_bottom();
         let node = self.native_input_frame().filter(|_| inside).and_then(|frame|
-            frame.viewport.element_node_at(x, y - self.content_top() + frame.scroll));
+            frame.shown.element_node_at(x, y - self.content_top() + frame.scroll));
         let pointer = mouse.filter(|input| input.button == button)
             .and_then(|input| self.release_pointer(node, x, y, input, moved));
         self.drag = Drag::None;
@@ -2043,17 +2040,17 @@ impl App {
             };
             let image_point = if let Target::Control(node) = target {
                 self.native_input_frame()
-                    .and_then(|frame| frame.viewport.controls.iter().find(|r| r.node == node))
+                    .and_then(|frame| frame.shown.control(node))
                     .and_then(|r| {
-                        let image = r.image.as_ref()?;
+                        let image = r.image?;
                         crate::paint::ClipRect::new(r.x, r.y, r.width, r.height)
                             .contains(x, page_y)
                             .then(|| {
                                 let zoom = f64::from(self.zoom);
                                 (
-                                    ((f64::from(x) - f64::from(r.x) - f64::from(image.x)) / zoom)
+                                    ((f64::from(x) - f64::from(r.x) - f64::from(image.0)) / zoom)
                                         as i32,
-                                    ((f64::from(page_y) - f64::from(r.y) - f64::from(image.y))
+                                    ((f64::from(page_y) - f64::from(r.y) - f64::from(image.1))
                                         / zoom) as i32,
                                 )
                             })
@@ -2160,7 +2157,7 @@ impl App {
             return;
         };
         let Some((revision, node)) = self.native_input_frame()
-            .map(|frame| (frame.revision, frame.viewport.element_node_at(x, page_y))) else {
+            .map(|frame| (frame.revision, frame.shown.element_node_at(x, page_y))) else {
             return;
         };
         let input = PageInput::Press {
@@ -2213,7 +2210,7 @@ impl App {
         }
         input.client_x = f64::from(x) / f64::from(self.zoom);
         input.client_y = f64::from(y - self.content_top()) / f64::from(self.zoom);
-        let hit = self.native_input_frame().and_then(|frame| frame.viewport.element_node_at(x, page_y));
+        let hit = self.native_input_frame().and_then(|frame| frame.shown.element_node_at(x, page_y));
         let command = PageInput::Anchor {
             generation,
             press,
@@ -3181,7 +3178,7 @@ form.onformdata = function(e) {
         };
         let view = |document: &crate::html::Document| HitView {
             revision: 1, generation: None, paint_refused: false, scroll: 0, scroll_x: 0,
-            viewport: crate::layout::layout(document, 300).into_parts().0.into(),
+            layout: Some(crate::layout::layout(document, 300).into_parts().0.into()),
         };
         let mut state = InputState::default();
         state.look(&request(node), &view(&document));
@@ -3189,7 +3186,8 @@ form.onformdata = function(e) {
         assert_ne!((shown.width, shown.scale), (30, 3));
         let rect = place(node).on(state.field.as_ref()).unwrap();
         assert_eq!((rect.node, rect.x, rect.y, rect.width, rect.height, rect.scale, rect.color), (node, 1, 2, 30, 4, 3, shown.color));
-        assert_eq!(FieldPlace::of(&rect), place(node));
+        let seen = ControlPlace { node, x: rect.x, y: rect.y, width: rect.width, height: rect.height, scale: rect.scale, rtl: rect.rtl, image: None };
+        assert_eq!(FieldPlace::of(&seen), place(node));
         assert!(place(node + 1).on(state.field.as_ref()).is_none());
         // A frame without the field leaves none of an older frame.
         state.look(&request(node), &view(&crate::html::parse("<p>no field")));
@@ -3323,16 +3321,16 @@ form.onformdata = function(e) {
             let frame = app.native_input_frame().unwrap();
             let fresh = frame.dom_generation.unwrap();
             let mut unchanged = request(basis);
-            unchanged.refresh_background_hit(&HitView::of(frame), fresh);
+            unchanged.refresh_background_hit(&HitView::of(frame, Some(frame.viewport.clone())), fresh);
             assert_eq!(generation(&unchanged), Some(fresh));
             let mut superseded = request(BackgroundHit { revision: basis.revision + 1, ..basis });
-            superseded.refresh_background_hit(&HitView::of(frame), fresh);
+            superseded.refresh_background_hit(&HitView::of(frame, Some(frame.viewport.clone())), fresh);
             assert_eq!(generation(&superseded), before);
             let left = ShownView::new();
             left.leave();
             let mut cancelled = request(basis);
             cancelled.view = Some(left);
-            cancelled.refresh_background_hit(&HitView::of(frame), fresh);
+            cancelled.refresh_background_hit(&HitView::of(frame, Some(frame.viewport.clone())), fresh);
             assert_eq!(generation(&cancelled), before);
 
             evaluate(app, "document.getElementById('cover').style.display='block';");
@@ -3340,7 +3338,7 @@ form.onformdata = function(e) {
                 .is_some_and(|(_, target, _)| matches!(target, Target::Control(_))));
             let frame = app.native_input_frame().unwrap();
             let mut covered = request(basis);
-            covered.refresh_background_hit(&HitView::of(frame), frame.dom_generation.unwrap());
+            covered.refresh_background_hit(&HitView::of(frame, Some(frame.viewport.clone())), frame.dom_generation.unwrap());
             assert_eq!(generation(&covered), before);
         }).unwrap();
     }

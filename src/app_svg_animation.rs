@@ -71,9 +71,9 @@ pub(super) struct Drawn {
 }
 
 /// Tell the drawings of a page which frames it shows.
-pub(super) fn show(page: &layout::ViewportLayout, times: &[(usize, f64)]) {
+pub(super) fn show(page: &dyn ShownContent, times: &[(usize, f64)]) {
     for (node, time) in times {
-        if let Some(drawing) = page.drawings.get(node) { drawing.show(*time); }
+        if let Some(drawing) = page.drawing(*node) { drawing.show(*time); }
     }
 }
 
@@ -188,23 +188,21 @@ impl Motions {
 
 /// The wanted pictures that a window shows a part of, and that part in page
 /// coordinates.
-pub(super) fn visible_pictures(page: &layout::ViewportLayout, window: ClipRect, wanted: impl Fn(Key) -> bool) -> HashMap<Key, ClipRect> {
+pub(super) fn visible_pictures(page: &dyn ShownContent, window: ClipRect, wanted: impl Fn(Key) -> bool) -> HashMap<Key, ClipRect> {
     let mut nodes: HashMap<Key, ClipRect> = HashMap::new();
-    for (index, item) in page.items.iter().enumerate() {
-        let (keys, rectangle) = match *item {
-            PaintItem::Image { node, x, y, width, height, .. } => ([Some((node, Layer::Image)), None], ClipRect::new(x, y, width, height)),
-            PaintItem::Background { node, x, y, width, height, .. } => ([Some((node, Layer::Background)), None], ClipRect::new(x, y, width, height)),
-            PaintItem::Control(control) => {
-                let rect = &page.controls[control];
-                let icon = page.button_icons.get(&rect.node).map(|icon| (icon.node, Layer::Image));
-                ([icon.filter(|&icon| wanted(icon)).or(Some((rect.node, Layer::Image))), Some((rect.node, Layer::Background))],
-                    ClipRect::new(rect.x, rect.y, rect.width, rect.height))
+    for part in page.parts() {
+        let keys = match part.kind {
+            PartKind::Image(node) => [Some((node, Layer::Image)), None],
+            PartKind::Background(node) => [Some((node, Layer::Background)), None],
+            PartKind::Control(node, icon) => {
+                let icon = icon.map(|icon| (icon, Layer::Image));
+                [icon.filter(|&icon| wanted(icon)).or(Some((node, Layer::Image))), Some((node, Layer::Background))]
             }
             _ => continue,
         };
         for key in keys.into_iter().flatten().filter(|&key| wanted(key)) {
-            let rectangle = rectangle.intersect(window);
-            let rectangle = page.paint_clip(index).map_or(rectangle, |clip| rectangle.intersect(clip));
+            let rectangle = part.area.intersect(window);
+            let rectangle = part.clip.map_or(rectangle, |clip| rectangle.intersect(clip));
             if rectangle.right > rectangle.left && rectangle.bottom > rectangle.top {
                 nodes.entry(key).and_modify(|old| *old = old.join(rectangle)).or_insert(rectangle);
             }
@@ -254,7 +252,7 @@ impl App {
         if self.svg_motions.is_empty() || self.native_page_active() { return false; }
         let visible = self.visible_pictures(|key| self.svg_motions.has(key));
         let drawn = self.svg_motions.draw(&visible, &mut Pictures { images: &mut self.images, backgrounds: &mut self.backgrounds }, now);
-        show(&self.page, &drawn.times);
+        show(&*self.page, &drawn.times);
         self.note_motion_failure(drawn.failed);
         !drawn.changed.is_empty()
     }

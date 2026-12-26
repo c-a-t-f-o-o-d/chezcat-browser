@@ -34,7 +34,7 @@ fn point(session: &mut Session, tab: TabId, id: &'static str) -> (i32, i32) {
     session.with_tab(tab, |app| {
         app.test_wait_for_native_page();
         let node = app.test_page_read(move |doc, _, _| (0..doc.nodes.len()).find(|&n| doc.attr(n, "id") == Some(id))).unwrap();
-        let rect = app.input_viewport().unwrap().controls.iter().find(|r| r.node == node).unwrap();
+        let rect = app.input_viewport().unwrap().control(node).unwrap();
         (rect.x + rect.width / 2, STRIP_HEIGHT + app.content_top() + rect.y - app.scroll + rect.height / 2)
     }).unwrap()
 }

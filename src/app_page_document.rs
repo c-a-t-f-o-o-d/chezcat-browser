@@ -20,6 +20,8 @@ pub(crate) struct PageDocument {
     /// The font faces of the last frame.
     pub(super) fonts: crate::fonts::PageFonts,
     pub(super) script_report: Option<std::sync::Arc<str>>,
+    /// What the last frame shows.
+    pub(super) layout: Option<std::sync::Arc<crate::layout::ViewportLayout>>,
     /// Why the scripts of this page could not start.
     pub(super) start_failure: Option<String>,
     pub(super) motion: super::page_motion::PageMotion,
@@ -37,7 +39,7 @@ impl PageDocument {
     }
 
     pub(super) fn with_forms(document: Document, forms: Forms) -> Self {
-        Self { document, forms, scripting: None, stylesheet_cache: None, viewport_cascade: None, svg: Default::default(), fonts: Default::default(), script_report: None, start_failure: None, motion: Default::default(), autofocus: false, keyboard_focus: false }
+        Self { document, forms, scripting: None, stylesheet_cache: None, viewport_cascade: None, svg: Default::default(), fonts: Default::default(), script_report: None, layout: None, start_failure: None, motion: Default::default(), autofocus: false, keyboard_focus: false }
     }
 
     /// The runtime for the scripts of this document. Without one the page

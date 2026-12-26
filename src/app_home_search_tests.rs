@@ -96,9 +96,8 @@ fn type_query(app: &mut App, text: &str) {
 }
 fn click(app: &mut App, node: usize) {
     let viewport = app.input_viewport().expect("The current homepage has an input viewport");
-    let control = viewport.controls.iter().find(|c| c.node == node).unwrap_or_else(||
-        panic!("Homepage control {node} is missing; rendered controls: {:?}",
-            viewport.controls.iter().map(|control| control.node).collect::<Vec<_>>()));
+    let control = viewport.control(node).unwrap_or_else(||
+        panic!("Homepage control {node} is missing; rendered parts: {:?}", viewport.parts().map(|part| part.kind).collect::<Vec<_>>()));
     let (x, y) = (control.x + control.width / 2,
         app.content_top() + control.y + control.height / 2 - app.scroll);
     app.pointer_down(x, y, false);

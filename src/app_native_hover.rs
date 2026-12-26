@@ -1,18 +1,18 @@
 //! Native pointer state from the displayed renderer, never synthetic DOM events.
 use super::*;
 impl App {
-    pub(super) fn displayed_pointer_layout(&self, y: i32) -> Option<(&layout::ViewportLayout, i32)> {
+    pub(super) fn displayed_pointer_layout(&self, y: i32) -> Option<(&dyn ShownContent, i32)> {
         if self.native_page_active() {
             // Passive hints follow visible pixels while a newer input revision is pending.
             let frame = self.native_page_frame()?;
             if let Some((top, bottom, shift)) = self.native_scroll_preview(frame) {
                 // The exposed strip has no pixels from the previous viewport.
                 if !(top..bottom).contains(&y.saturating_add(shift)) { return None; }
-                return Some((&frame.viewport, frame.scroll + shift));
+                return Some((&frame.shown, frame.scroll + shift));
             }
-            (!frame.paint_refused).then_some((&frame.viewport, frame.scroll))
+            (!frame.paint_refused).then_some((&frame.shown as &dyn ShownContent, frame.scroll))
         } else {
-            Some((&self.page, self.scroll))
+            Some((&*self.page, self.scroll))
         }
     }
     pub(super) fn content_hover_link(&self, x: i32, y: i32) -> Option<&str> {
@@ -57,14 +57,14 @@ impl App {
         {
             return None;
         }
-        let page = if self.native_page_active() {
-            &*self.native_input_frame()?.viewport
+        let page: &dyn ShownContent = if self.native_page_active() {
+            &self.native_input_frame()?.shown
         } else {
-            &self.page
+            &*self.page
         };
         page
             .element_node_at(x, y - self.content_top() + self.scroll)
-            .or(page.root_hit_node)
+            .or(page.root())
     }
     fn set_native_hover(&mut self, next: Option<usize>) -> bool {
         if self.native_page_active() {

@@ -1,5 +1,6 @@
 //! Mouse events of page content: which element a press and a release meet,
 //! the events they send, and the defaults that a script can stop.
+use super::super::page_presentation::shown_page::texts;
 use super::*;
 use std::time::{Duration, Instant};
 
@@ -183,7 +184,7 @@ pub(super) fn control_click(
     }
 }
 
-pub(super) fn target_at(viewport: &crate::layout::ViewportLayout, x: i32, y: i32) -> Target {
+pub(super) fn target_at(viewport: &dyn ShownContent, x: i32, y: i32) -> Target {
     let node = viewport.element_node_at(x, y);
     if let Some(control) = viewport.control_at(x, y) {
         return match node {
@@ -240,9 +241,9 @@ impl App {
         const REACH: usize = 32_768;
         let point = self.point_at(x, y)?;
         let (page, scroll) = self.displayed_pointer_layout(y)?;
-        let run = page.runs.get(point.run)?;
+        let run = page.text(point.run)?;
         let y = y - self.content_top() + scroll;
-        if y < run.y || y >= run.y.saturating_add(run.height()) { return None; }
+        if y < run.y() || y >= run.y().saturating_add(run.height()) { return None; }
         // The nearest edge can be the one behind the character.
         let mut offset = point.offset;
         for first in (0..point.offset).rev() {
@@ -253,18 +254,18 @@ impl App {
         }
         // The lines of one paragraph, with the spaces that stand between runs.
         let first = (1..=point.run).rev().scan(0, |length, at| {
-            *length += page.runs[at - 1].text.len();
-            (page.runs[at].separator_before != "\n" && *length <= REACH).then_some(at - 1)
+            *length += page.text(at - 1)?.text().len();
+            (page.text(at)?.separator() != "\n" && *length <= REACH).then_some(at - 1)
         }).last().unwrap_or(point.run);
         let (mut text, mut places, mut place) = (Vec::new(), Vec::new(), 0);
-        for (index, run) in page.runs.iter().enumerate().skip(first) {
+        for (index, run) in texts(page).skip(first) {
             if index > first {
-                if index > point.run && (run.separator_before == "\n" || text.len() - place > REACH) { break; }
-                text.extend(run.separator_before.chars());
+                if index > point.run && (run.separator() == "\n" || text.len() - place > REACH) { break; }
+                text.extend(run.separator().chars());
                 places.resize(text.len(), None);
             }
             if index == point.run { place = text.len() + offset; }
-            text.extend(run.text.chars());
+            text.extend(run.text().chars());
             places.extend((0..text.len() - places.len()).map(|offset| Some(TextPoint { run: index, offset })));
         }
         let range = if clicks == 2 { crate::text_words::around(&text, place) } else { 0..text.len() };

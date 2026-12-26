@@ -27,6 +27,10 @@ pub(crate) struct ForeignContent {
     placed: Placed,
 }
 
+impl ForeignContent {
+    pub(super) fn placed(&self) -> Placed { self.placed }
+}
+
 /// The element that a layout starts with instead of the document.
 pub(super) struct Start {
     node: [usize; 1],

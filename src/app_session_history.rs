@@ -504,7 +504,7 @@ impl App {
         let dom_generation = frame.dom_generation;
         let previous_focus = frame.native_focus;
         let focusable = frame.fragment_scroll.as_ref().and_then(|(_, part, _)| match part {
-            Some(IndicatedPart::Element(node)) => Some((*node, frame.viewport.controls.iter().any(|rect| rect.node == *node))),
+            Some(IndicatedPart::Element(node)) => Some((*node, frame.shown.control(*node).is_some())),
             _ => None,
         });
         let targeted = frame.fragment_scroll.as_ref().and_then(|(fragment, part, result)|

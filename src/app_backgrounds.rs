@@ -45,9 +45,9 @@ impl RasterBindings {
     }
 }
 
-fn selected_backgrounds(viewport: &layout::ViewportLayout) -> Result<HashMap<usize, crate::css::BackgroundImage>, ()> {
+fn selected_backgrounds(viewport: &dyn ShownContent) -> Result<HashMap<usize, crate::css::BackgroundImage>, ()> {
     let mut selected = HashMap::new();
-    for (node, image) in viewport.background_sources() {
+    for (node, image) in viewport.backgrounds() {
         selected.try_reserve(1).map_err(|_| ())?;
         selected.insert(node, image.clone());
     }
@@ -89,14 +89,14 @@ impl App {
             return;
         }
         self.request_late_fonts();
-        self.apply_selected_backgrounds(selected_backgrounds(&self.page));
+        self.apply_selected_backgrounds(selected_backgrounds(&*self.page));
     }
 
     /// Called after the shell has accepted this exact ticket and frame revision.
     pub(super) fn accept_native_backgrounds(&mut self, basis: page_worker::Ticket) {
         let Some(frame) = self.native_page_frame() else { return; };
         let pending = frame.background_pending;
-        let selected = (self.view == View::Page).then(|| selected_backgrounds(&frame.viewport));
+        let selected = (self.view == View::Page).then(|| selected_backgrounds(&frame.shown));
         let files = (self.view == View::Page).then(|| frame.svg_files.clone());
         let fonts = frame.page_fonts.clone().filter(|_| self.view == View::Page);
         let inline = (self.view == View::Page).then(|| (frame.inline_images.clone(), frame.inline_notice.clone()));
