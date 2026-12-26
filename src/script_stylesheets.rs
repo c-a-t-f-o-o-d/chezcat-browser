@@ -173,6 +173,20 @@ impl State {
             && (self.startup.is_some() || doc.nodes.connected(*node)))
     }
 
+    pub(super) fn clear_stylesheet_requests(&mut self) {
+        let sheets = &mut self.stylesheets;
+        sheets.pending.clear();
+        sheets.in_flight = 0;
+        for entry in sheets.entries.values_mut() {
+            sheets.asked.stop(&entry.cancel, &self.xhr.transfers);
+            entry.generation = entry.generation.saturating_add(1);
+            entry.asked = false;
+        }
+        sheets.unreached.clear();
+        // No answer is waited for any more.
+        sheets.asked.forget();
+    }
+
     /// A script can have waited for a sheet that is there, gone or changed.
     fn sheet_settled(&mut self) {
         if self.startup.is_some() { self.dynamic.ordered_retry = Some(std::time::Instant::now()); }
@@ -244,19 +258,7 @@ impl Page {
         std::mem::take(&mut self.state.stylesheets.removed)
     }
 
-    pub(super) fn clear_stylesheet_requests(&mut self) {
-        let sheets = &mut self.state.stylesheets;
-        sheets.pending.clear();
-        sheets.in_flight = 0;
-        for entry in sheets.entries.values_mut() {
-            sheets.asked.stop(&entry.cancel, &self.state.xhr.transfers);
-            entry.generation = entry.generation.saturating_add(1);
-            entry.asked = false;
-        }
-        sheets.unreached.clear();
-        // No answer is waited for any more.
-        sheets.asked.forget();
-    }
+    pub(super) fn clear_stylesheet_requests(&mut self) { self.state.clear_stylesheet_requests(); }
 
     /// Ask for a style sheet of the markup, also before the parser gets to it.
     pub(super) fn expect_sheet(&mut self, doc: &mut Document, forms: &mut Forms, node: usize, holds_drawing: bool, network: &crate::loader::ParserNetwork) {

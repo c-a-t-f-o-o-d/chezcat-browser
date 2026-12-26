@@ -1345,6 +1345,18 @@ impl State {
         }
         self.pending.clear();
     }
+
+    /// Cancel the requests on their way without an event. What has arrived
+    /// stays.
+    pub(super) fn stop(&mut self) {
+        for record in &mut self.records {
+            let Some(request) = record.request.take() else { continue };
+            request.abort();
+            (record.sent, record.upload_active) = (false, false);
+            record.generation = record.generation.saturating_add(1);
+        }
+        self.pending.clear();
+    }
 }
 fn response_encoding(runtime: &mut Runtime, record: &Record, response: &core::Reply) -> Result<&'static str, String> {
     let response_mime = mime::parse(crate::http::response_content_type(&response.head.headers).unwrap_or(""))?;

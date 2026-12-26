@@ -1192,6 +1192,8 @@ pub trait Host {
     fn settle_document(&mut self, _observed: bool) -> Vec<NativeChildListChange> { Vec::new() }
     /// The event of a document that a script has closed.
     fn begin_readiness_event(&mut self) -> Result<Option<usize>, String> { Ok(None) }
+    /// The answers that arrive for requests which window.stop() has cancelled.
+    fn take_stopped_downloads(&mut self) -> Vec<NativeFetchDownload> { Vec::new() }
     fn media_source_origin(&self)->Option<String> {None}
     fn begin_dynamic_script_candidates(&mut self) {}
     fn take_dynamic_script_candidates(&mut self) -> DynamicScriptCandidates { DynamicScriptCandidates::default() }
@@ -6469,7 +6471,8 @@ impl Runtime {
     fn settle_document(&mut self, host: &mut dyn Host) -> Result<(), Fault> {
         let records = host.settle_document(self.observes_children());
         if !records.is_empty() { self.queue_parser_changes(records.into_iter(), host).map_err(Fault::new)?; }
-        if let Some(token) = host.begin_readiness_event().map_err(Fault::new)? { self.dispatch_native_event(token, host)?; }
+        for download in host.take_stopped_downloads() { self.discard_live_download(&download); }
+        while let Some(token) = host.begin_readiness_event().map_err(Fault::new)? { self.dispatch_native_event(token, host)?; }
         Ok(())
     }
 
@@ -12786,7 +12789,7 @@ impl Runtime {
         self.finish_host_microtask(host,ticket)?;
         if result.is_ok() { self.run_dynamic_script_candidates(script_candidates, host)?; }
         if result.is_ok() && matches!(method, DOCUMENT_WRITE | DOCUMENT_WRITELN) { self.run_written_markup(host)?; }
-        if result.is_ok() && matches!(method, DOCUMENT_OPEN | DOCUMENT_CLOSE | DOCUMENT_WRITE | DOCUMENT_WRITELN) { self.settle_document(host)?; }
+        if result.is_ok() && matches!(method, DOCUMENT_OPEN | DOCUMENT_CLOSE | DOCUMENT_WRITE | DOCUMENT_WRITELN | "stop") { self.settle_document(host)?; }
         result
     }
 

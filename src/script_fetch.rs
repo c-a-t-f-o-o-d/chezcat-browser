@@ -40,6 +40,16 @@ impl Requests {
         self.storage = None;
     }
 
+    /// Cancel every request. Promises that wait for one stay pending. The
+    /// runtime has to give the downloads up that are returned.
+    pub(super) fn stop(&mut self) -> Vec<NativeFetchDownload> {
+        self.storage = None;
+        std::mem::take(&mut self.pending).into_iter().filter_map(|pending| {
+            pending.request.abort();
+            if let Phase::Delivering(download) = pending.phase { Some(download) } else { None }
+        }).collect()
+    }
+
     fn remove(&mut self, index: usize) -> Pending {
         let pending = self.pending.remove(index);
         if self.pending.is_empty() {

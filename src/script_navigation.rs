@@ -59,6 +59,7 @@ impl Page {
         self.has_media_promise_effects() || self.has_media_tasks() || self.has_media_selection() || self.has_navigation_request()
             || self.next_fetch_body_read().is_some()
             || self.state.history.pending
+            || self.state.stopped
             || !self.state.dynamic.pending.is_empty()
             || !self.state.stylesheets.pending.is_empty()
             || !self.state.stylesheets.removed.is_empty()

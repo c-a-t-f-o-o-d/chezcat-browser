@@ -605,3 +605,70 @@ fn observers_hear_of_everything_that_was_parsed_around_an_interruption() {
     page.page.poll_timer(&mut page.doc, &mut page.forms).unwrap();
     assert_eq!(page.log(), format!("x {}", PARSER_RECORDS * 2), "{}", page.page.report());
 }
+
+#[test]
+fn a_script_that_stops_the_page_ends_the_parser_around_it() {
+    let states = "log.push('before '+document.readyState);window.stop();log.push('after '+document.readyState);document.write('<i>no</i>');same(document.open(),document,'open');document.close();stop()";
+    for markup in [
+        format!("<p>a</p><script>{states}</script><p>b</p><script>log.push('next')</script>"),
+        format!("<p>a</p><script>document.write('<b>b</b><script>'+{}+'<\\/script><i>no</i>');log.push('writer');document.write('<i>no</i>')</script><p>b</p>", serde(states)),
+    ] {
+        let written = markup.contains("writer");
+        let mut page = Loading::start(&format!("{EVENTS}<body>{markup}"));
+        page.tasks();
+        page.page.finish_loading(&mut page.doc, &mut page.forms);
+        assert_eq!(page.log(), format!("before loading interactive complete after complete{}", if written { " writer" } else { "" }), "{}", page.page.report());
+        assert_eq!(body(&page.doc), if written { "<p>a</><b>b</>" } else { "<p>a</>" });
+        assert_eq!(page.page.state.errors, 0, "{}", page.page.report());
+        // The page itself goes on.
+        page.eval("setTimeout(function(){log.push('timer')},0)");
+        page.tasks();
+        assert!(page.log().ends_with(" timer"));
+    }
+}
+
+/// A script source as a string of another script in markup.
+fn serde(source: &str) -> String { format!("\"{}\"", source.replace('/', "\\/")) }
+
+#[test]
+fn a_task_that_stops_the_page_ends_the_parser_that_waits() {
+    let mut page = Loading::start(&format!("{EVENTS}<body><p>a</p><script>document.write('<script src=x.js><\\/script>')</script><p>b</p><script>log.push('next')</script>"));
+    page.eval("stop();log.push('stopped');document.open();document.write('no')");
+    assert_eq!(page.log(), "interactive complete stopped");
+    page.answer("x.js", Ok("log.push('x')"));
+    page.tasks();
+    page.page.finish_loading(&mut page.doc, &mut page.forms);
+    assert_eq!((page.log().as_str(), body(&page.doc).as_str()), ("interactive complete stopped", "<p>a</>"));
+    // The same for a document that a script has opened.
+    let mut page = Loading::start("<body>old");
+    page.tasks();
+    page.eval("document.open();document.write('<p>a</p>');stop();document.write('<p>b</p>');document.close();same(document.readyState,'complete','state')");
+    page.tasks();
+    assert_eq!(body(&page.doc), "<p>a</>");
+}
+
+#[test]
+fn stopping_after_parsing_gives_up_the_files_and_lets_the_load_event_come() {
+    let mut page = Loading::start(&format!("{EVENTS}<body><script>document.write('<script src=x.js defer><\\/script><script src=y.js defer><\\/script><script src=z.js><\\/script>')</script><script>document.addEventListener('readystatechange',function(){{if(document.readyState==='interactive'){{stop();log.push('stopped')}}}})</script><p>a</p>"));
+    page.answer("y.js", Ok("log.push('y')"));
+    page.answer("z.js", Ok(""));
+    page.tasks();
+    page.page.finish_loading(&mut page.doc, &mut page.forms);
+    page.answer("x.js", Ok("log.push('x')"));
+    page.tasks();
+    assert_eq!(page.log(), "interactive stopped y content complete load", "{}", page.page.report());
+    // No parser was aborted, so a script can replace the document.
+    page.eval("stop();document.write('new')");
+    assert!(body(&page.doc).ends_with("new"));
+}
+
+#[test]
+fn stopping_ends_a_navigation_that_has_not_begun_and_is_a_method_of_the_window() {
+    let mut page = Loading::start("<body><script>location.href='https://write.test/next';stop()</script>");
+    page.tasks();
+    assert!(page.page.state.navigation.is_none());
+    page.eval("same(stop.name+stop.length+('stop' in window)+(window.stop===stop),'stop0truetrue','method');same(stop.call(undefined),undefined,'result');\
+        var error='';try{stop.call({})}catch(e){error=e.name}same(error,'TypeError','receiver');stop();location.href='https://write.test/later'");
+    assert!(page.page.state.navigation.is_some());
+    run("<body><script>function stop(){return 'mine'}same(window.stop(),'mine','own')</script>");
+}

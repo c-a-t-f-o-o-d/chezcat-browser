@@ -493,6 +493,9 @@ struct State {
     /// fragment or `history.pushState()`, and the origin stays the same.
     origin: Option<crate::url::Origin>,
     navigation: Option<Navigation>,
+    /// The page called window.stop(), and the window does not know yet.
+    stopped: bool,
+    stopped_downloads: Vec<crate::javascript::NativeFetchDownload>,
     navigation_requests: usize,
     cookies: Option<crate::cookies::Door>,
     dom: DomState,
@@ -653,6 +656,8 @@ impl State {
             location: None,
             origin: None,
             navigation: None,
+            stopped: false,
+            stopped_downloads: Vec::new(),
             navigation_requests: 0,
             cookies: None,
             dom: DomState::default(),
@@ -1375,17 +1380,18 @@ impl Page {
             "matchMedia",
             "scrollTo",
             "scrollBy",
+            "stop",
             "addEventListener",
             "removeEventListener",
             "dispatchEvent",
         ] {
-            if matches!(name, "setTimeout" | "clearTimeout" | "setInterval" | "clearInterval" | "requestAnimationFrame" | "cancelAnimationFrame" | "getComputedStyle" | "matchMedia" | "scrollTo" | "scrollBy") {
+            if matches!(name, "setTimeout" | "clearTimeout" | "setInterval" | "clearInterval" | "requestAnimationFrame" | "cancelAnimationFrame" | "getComputedStyle" | "matchMedia" | "scrollTo" | "scrollBy" | "stop") {
                 runtime
                     .define_global_operation(
                         name,
                         WINDOW,
                         name,
-                        usize::from(!matches!(name, "clearTimeout" | "clearInterval")),
+                        usize::from(!matches!(name, "clearTimeout" | "clearInterval" | "stop")),
                     )?;
             } else {
                 let function = runtime
@@ -2298,7 +2304,7 @@ impl Page {
             };
         }
         self.state.startup.as_ref().is_some_and(|startup| match startup.steps.front() {
-            Some(StartupStep::Arriving { node, .. }) => self.state.writing.answers.contains_key(node) && !self.sheet_holds_scripts(doc),
+            Some(StartupStep::Arriving { node, .. }) => self.state.writing.dropped(*node) || self.state.writing.answers.contains_key(node) && !self.sheet_holds_scripts(doc),
             Some(StartupStep::Source { .. }) => !self.sheet_holds_scripts(doc),
             // An interrupted turn can leave only the end of the startup.
             _ => true,
@@ -2372,6 +2378,7 @@ impl Page {
                     if let Some(step) = known.and_then(|at| startup.steps.remove(at)) { break step; }
                     if !self.state.writing.wrote_script(node) { continue; }
                     self.run_written_script(doc, forms, node);
+                    if self.replaced() { break 'steps; }
                     self.uninterrupted(|page| page.install_added_handlers(doc));
                     self.charge_startup_job(&mut startup.budget, host_copy, host_work);
                     if self.execution_interrupted() { break 'steps; }
@@ -2545,13 +2552,15 @@ impl Page {
         }
     }
 
-    /// Whether a script opened the document again while its last parsing ended.
-    fn replaced(&self) -> bool { self.state.startup.is_some() }
+    /// Whether a script opened the document again while its last parsing
+    /// ended, or stopped the parsing.
+    fn replaced(&self) -> bool { self.state.startup.is_some() || self.state.writing.halted() }
 
-    /// End the turn of a parsing that another one has replaced.
+    /// End the turn of a parsing that another one has replaced, or that a
+    /// script has stopped.
     fn leave_startup(&mut self, startup: &Startup<'_>) -> Outcome {
         // No later task of the loader asks for the events of the new document.
-        if matches!(startup.delivery, StartupDelivery::Immediate) { self.state.dynamic.load_ready = true; }
+        if !self.state.writing.take_halted() && matches!(startup.delivery, StartupDelivery::Immediate) { self.state.dynamic.load_ready = true; }
         Outcome { prevented: false, layout_changed: std::mem::take(&mut self.state.changed), errors: self.state.errors }
     }
 
@@ -5038,6 +5047,7 @@ impl Host for Bridge<'_> {
     fn parse_written_markup(&mut self, observed: bool) -> Option<crate::javascript::WrittenMarkup> { self.parse_written_text(observed) }
     fn settle_document(&mut self, observed: bool) -> Vec<NativeChildListChange> { Bridge::settle_document(self, observed) }
     fn begin_readiness_event(&mut self) -> Result<Option<usize>, String> { Bridge::begin_readiness_event(self) }
+    fn take_stopped_downloads(&mut self) -> Vec<crate::javascript::NativeFetchDownload> { std::mem::take(&mut self.state.stopped_downloads) }
 
     fn finish_inline_classic(&mut self, node: usize, previous: Option<usize>, error: Option<&str>) {
         self.state.current_script = previous;
@@ -8599,6 +8609,11 @@ impl Host for Bridge<'_> {
             Value::Host(handle) if self.frame_context(*handle).is_some()=>Err(("NotSupportedError","Child Window scrolling has no renderer binding.".into())),
             _=>Err(("TypeError","Scroll method requires a Window receiver.".into())),
         });}
+        if object == WINDOW && method == "stop" { return Some(match receiver {
+            Value::Null | Value::Undefined | Value::Host(WINDOW) => Ok(WINDOW),
+            Value::Host(handle) if self.frame_context(*handle).is_some() => Err(("NotSupportedError", "Stopping a child Window is not implemented.".into())),
+            _ => Err(("TypeError", "stop requires a Window receiver.".into())),
+        }); }
         if object != WINDOW || !matches!(method, "requestAnimationFrame" | "cancelAnimationFrame") { return None; }
         Some(match receiver {
             Value::Null | Value::Undefined | Value::Host(WINDOW) => Ok(WINDOW),
@@ -11473,6 +11488,7 @@ impl Host for Bridge<'_> {
                 "clearTimeout" | "clearInterval" => return self.state.clear_timeout(args),
                 "requestAnimationFrame" => return self.state.request_animation_frame(args),
                 "cancelAnimationFrame" => return self.state.cancel_animation_frame(args),
+                "stop" => { self.window_stop(); return Ok(Value::Undefined); }
                 _ => {}
             }
         }
