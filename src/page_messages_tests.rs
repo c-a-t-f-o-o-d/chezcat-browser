@@ -7,7 +7,7 @@ use Barrier::*;
 /// Why a message is not plain data.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Barrier {
-    /// The startup configuration, which holds the cookie session and caches.
+    /// The startup configuration, which holds the record of a film.
     Context,
     /// A counter, flag or record in memory that both sides hold.
     Shared,

@@ -33,6 +33,10 @@ pub struct Session {
     store: Mutex<Store>,
 }
 
+#[path = "page_cookies.rs"]
+mod page_cookies;
+pub(crate) use page_cookies::Door;
+
 #[derive(Default)]
 struct Store {
     cookies: Vec<Cookie>,

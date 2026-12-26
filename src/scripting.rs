@@ -430,8 +430,7 @@ struct State {
     origin: Option<crate::url::Origin>,
     navigation: Option<Navigation>,
     navigation_requests: usize,
-    cookies: std::sync::Arc<crate::cookies::Session>,
-    cookie_context_generation: u64,
+    cookies: Option<crate::cookies::Door>,
     dom: DomState,
     writing: script_document_write::Writing,
     dynamic: DynamicState,
@@ -566,8 +565,7 @@ impl State {
             origin: None,
             navigation: None,
             navigation_requests: 0,
-            cookies: std::sync::Arc::new(crate::cookies::Session::default()),
-            cookie_context_generation: 0,
+            cookies: None,
             dom: DomState::default(),
             writing: script_document_write::Writing::default(),
             dynamic: DynamicState::default(),
@@ -1983,7 +1981,7 @@ impl Page {
         let geometry = self.state.geometry.take();
         let location = self.state.location.take();
         let origin = self.state.origin.take();
-        let cookies = self.state.cookies.clone();
+        let cookies = self.state.cookies.take();
         let resource_base = self.state.dynamic.base.take();
         let stylesheet_bytes = self.state.stylesheets.source_bytes;
         let stylesheet_rules = self.state.stylesheets.source_rules;

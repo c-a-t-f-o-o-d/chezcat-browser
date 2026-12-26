@@ -17,6 +17,11 @@ enum LocationOperation {
     Search,
 }
 
+/// A page that no window gave cookies has a session of its own.
+fn cookies_of<'a>(cookies: &'a mut Option<crate::cookies::Door>, url: &crate::url::HttpUrl) -> &'a crate::cookies::Door {
+    cookies.get_or_insert_with(|| Arc::new(crate::cookies::Session::default()).door(Some(url)))
+}
+
 #[derive(Clone, Debug)]
 pub struct Navigation {
     pub target: Location,
@@ -28,12 +33,14 @@ pub struct Navigation {
 }
 
 impl Page {
+    pub(crate) fn set_cookies(&mut self, cookies: crate::cookies::Door) {
+        self.state.cookies = Some(cookies);
+    }
+
+    #[cfg(test)]
     pub fn set_cookie_session(&mut self, cookies: Arc<crate::cookies::Session>) {
-        self.state.cookie_context_generation = self.state.location.as_ref()
-            .and_then(|location| location.source.url.as_ref())
-            .and_then(|url| cookies.context_generation(url).ok())
-            .unwrap_or(0);
-        self.state.cookies = cookies;
+        let url = self.state.location.as_ref().and_then(|location| location.source.url.as_ref());
+        self.state.cookies = Some(cookies.door(url));
     }
 
     /// Observe a queued author navigation without consuming its authority.
@@ -198,13 +205,9 @@ impl Bridge<'_> {
     }
 
     pub(super) fn document_cookie(&mut self) -> Result<Value, String> {
-        let text = match self
-            .state
-            .location
-            .as_ref()
-            .and_then(|l| l.source.url.as_ref())
-        {
-            Some(url) => self.state.cookies.document_at_context_generation(url, self.state.cookie_context_generation),
+        let state = &mut *self.state;
+        let text = match state.location.as_ref().and_then(|l| l.source.url.as_ref()) {
+            Some(url) => cookies_of(&mut state.cookies, url).read(url),
             None => String::new(),
         };
         self.string(&text)
@@ -212,16 +215,12 @@ impl Bridge<'_> {
 
     pub(super) fn set_document_cookie(&mut self, value: &Value) -> Result<(), String> {
         let text = self.text(value)?;
-        let Some(url) = self
-            .state
-            .location
-            .as_ref()
-            .and_then(|l| l.source.url.as_ref())
-        else {
+        let state = &mut *self.state;
+        let Some(url) = state.location.as_ref().and_then(|l| l.source.url.as_ref()) else {
             // Cookie-averse local/about documents do not acquire network state.
             return Ok(());
         };
-        if let Err(reason) = self.state.cookies.set_document_at_context_generation(url, &text, self.state.cookie_context_generation) {
+        if let Err(reason) = cookies_of(&mut state.cookies, url).write(url, &text) {
             // Like a browser cookie setter, policy-rejected assignments do not
             // throw or expose cookie values through the diagnostic report.
             self.state
