@@ -50,7 +50,8 @@ pub(super) struct LoadStats {
     resource_messages: usize,
     pub(super) omitted_messages: usize,
     pub(super) network_bytes: usize,
-    pub(super) shared_network_remaining: Option<Arc<NetworkAllowance>>,
+    /// Async scripts load at the same time, so the network side counts.
+    pub(super) shared_budget: bool,
     pub(super) attempts: usize,
     pub(super) skipped: usize,
 }
@@ -64,7 +65,7 @@ impl LoadStats {
             resource_messages: 0,
             omitted_messages: 0,
             network_bytes: 0,
-            shared_network_remaining: None,
+            shared_budget: false,
             attempts: 0,
             skipped: 0,
         }
@@ -77,9 +78,6 @@ impl LoadStats {
         Ok(())
     }
     pub(super) fn remaining_bytes(&self) -> usize {
-        if let Some(remaining) = &self.shared_network_remaining {
-            return remaining.state.lock().unwrap().unspent;
-        }
         (256 * 1024 * 1024usize).saturating_sub(self.network_bytes)
     }
     fn record(
@@ -1123,7 +1121,7 @@ pub(super) fn load_images(
                 (embedded.bytes(&|| check_cancel(cancel))?, embedded.label())
             } else if let Some(url) = resolved.as_ref().and_then(|r| r.url.as_ref()) {
                 let origin = origin.ok_or("Local pages do not automatically fetch network resources. Follow a web link explicitly first.")?;
-                let remaining = stats.remaining_bytes();
+                let remaining = if has_prefetched || !stats.shared_budget { stats.remaining_bytes() } else { port.unspent()? };
                 if remaining == 0 && !has_prefetched {
                     return Err("Page resource download budget is full (256 MiB).".to_owned());
                 }
@@ -1138,7 +1136,7 @@ pub(super) fn load_images(
                         .saturating_sub(prefetched.len())
                         .max(1)
                         .min((remaining / (8 * 1024 * 1024)).max(1));
-                    let mut wanted = image_batch(
+                    let wanted = image_batch(
                         plan,
                         index,
                         base,
@@ -1151,23 +1149,14 @@ pub(super) fn load_images(
                         policy,
                     );
                     let per_image = (8 * 1024 * 1024).min(remaining);
-                    let requested = wanted.len() * per_image;
-                    let mut reservation = match &stats.shared_network_remaining {
-                        Some(allowance) => allowance.reserve(requested, stats.started, cancel)?,
-                        None => NetworkReservation { allowance: None, limit: requested, charged: 0 },
-                    };
-                    let admitted = (reservation.limit() / per_image).max(1);
-                    wanted.truncate(admitted);
-                    let per_image = per_image.min(reservation.limit());
-                    stats.attempts = stats.attempts.checked_add(wanted.len() - 1)
-                        .ok_or("Resource attempt counter overflow.")?;
                     let responses = port.images(wanted.clone(), per_image);
+                    stats.attempts = stats.attempts.checked_add(responses.len() - 1)
+                        .ok_or("Resource attempt counter overflow.")?;
                     let mut current = None;
                     for (index, (image, response)) in wanted.into_iter().zip(responses).enumerate()
                     {
                         if let Ok(response) = &response {
                             stats.network_bytes += response.body.len();
-                            reservation.charge(response.body.len());
                         }
                         if index == 0 {
                             current = Some(response);

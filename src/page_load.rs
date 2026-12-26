@@ -115,7 +115,6 @@ fn read(received: &mut ReceivedDocument, options: &PageOptions, cancel: &AtomicB
 pub(super) fn open(
     mut received: ReceivedDocument,
     options: &PageOptions,
-    network: crate::network_trace::Trace,
     cancel: &AtomicBool,
 ) -> Result<Loaded, String> {
     let opened = read(&mut received, options, cancel)?;
@@ -162,7 +161,7 @@ pub(super) fn open(
         media: opened.media,
         media_node,
         audio: opened.audio,
-        network,
+        network: None,
         base: received.location.clone(),
         base_is_document_url: true,
         location: received.location,
@@ -260,13 +259,13 @@ pub(super) fn open(
 pub(super) fn load(
     received: ReceivedDocument,
     options: &PageOptions,
-    network: crate::network_trace::Trace,
-    cancel: &AtomicBool,
+    first_view: &FirstView,
     port: &Port,
-    deliver: &mut Deliver<'_>,
 ) -> Result<LoadEnd, String> {
+    let stopped = port.stopped();
+    let cancel = &*stopped;
     let started = Instant::now().checked_sub(received.waited).unwrap_or_else(Instant::now);
-    let mut loaded = open(received, options, network, cancel)?;
+    let mut loaded = open(received, options, cancel)?;
     port.policies(&loaded.csp);
     let mut stats = LoadStats::new(started);
     let (mut image_plan, responsive_images) = image_plan(
@@ -311,16 +310,17 @@ pub(super) fn load(
     let image_policy = loaded.csp.clone();
     let notice = loaded.notice.clone();
     if let Some(scripts) = loaded.document.parser_async_scripts.as_ref().filter(|scripts| !scripts.entries.is_empty()) {
-        scripts.network.allowance().state.lock().unwrap().unspent = stats.remaining_bytes();
-        stats.shared_network_remaining = Some(scripts.network.allowance());
+        port.budget(scripts.network.clone(), stats.remaining_bytes());
+        stats.shared_budget = true;
     }
     loaded.skipped = stats.skipped;
-    // Whoever gets a part of the load also finds its entries in the network view.
-    let mut deliver = |delivery| { port.settle()?; deliver(delivery) };
-    let mut waiting = Some(Box::new(loaded));
-    if !options.complete {
-        deliver(Delivery::Document(waiting.take().expect("the document of this load")))?;
-    }
+    let hand_over = |mut loaded: Loaded| {
+        check_cancel(cancel)?;
+        first_view.prepare(&mut loaded, &stopped)?;
+        port.deliver(Delivery::Document(Box::new(loaded.wait())))
+    };
+    let mut waiting = Some(loaded);
+    if !options.complete { hand_over(waiting.take().expect("the document of this load"))?; }
     load_images(
         &image_plan,
         &base,
@@ -336,7 +336,7 @@ pub(super) fn load(
                 loaded.events.extend(update.events);
                 Ok(())
             }
-            (_, delivery) => deliver(delivery),
+            (_, delivery) => port.deliver(delivery),
         },
     )?;
     check_cancel(cancel)?;
@@ -356,7 +356,7 @@ pub(super) fn load(
     if let Some(mut loaded) = waiting {
         loaded.events.append(&mut events);
         loaded.skipped = stats.skipped;
-        deliver(Delivery::Document(loaded))?;
+        hand_over(loaded)?;
     }
     Ok(LoadEnd {
         download: false,

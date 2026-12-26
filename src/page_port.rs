@@ -2,6 +2,7 @@
 //! asks for bytes. The network side checks each address and each redirect
 //! itself and answers. Only plain data belongs in these messages.
 use super::*;
+use super::numbered::{Number, Numbered, Records};
 use crate::url::{HttpUrl, Origin};
 use std::sync::mpsc;
 
@@ -40,7 +41,6 @@ pub(super) struct WantedImage {
     pub(super) unmarked: bool,
 }
 
-#[derive(Debug)]
 pub(super) enum Ask {
     /// The content policies of the document. Every later request obeys them.
     Policies(Box<csp::PolicySet>),
@@ -57,8 +57,14 @@ pub(super) enum Ask {
     /// Entries for the network view that have no request.
     Blocked { address: String, kind: ResourceKind, reason: String },
     Reused { address: String, kind: ResourceKind, failed: bool },
-    /// Answered once everything before it is done.
-    Settle,
+    /// The most bytes that this document may still load. Async scripts of its
+    /// parser load at the same time and take from them too.
+    Budget { scripts: ParserNetwork, unspent: usize },
+    /// How much of that is left.
+    Unspent,
+    /// A part of the load for the window. The network view has every entry
+    /// from before it.
+    Deliver(Delivery),
 }
 
 /// The parts of a response that the page side reads.
@@ -111,17 +117,39 @@ pub(super) enum Answer {
     Fetched(Result<Fetched, Refused>),
     Images(Vec<Result<Fetched, String>>),
     File(Result<Vec<u8>, String>),
+    Unspent(usize),
 }
 
-/// The page side's only way to the network and to files.
+/// What the page side of one load looks at to see whether it was stopped.
+pub(super) struct Stop(Arc<AtomicBool>);
+
+impl Numbered for Stop {
+    fn records() -> &'static std::sync::Mutex<Records<Self>> {
+        static STOPS: std::sync::Mutex<Records<Stop>> = std::sync::Mutex::new(Records::new());
+        &STOPS
+    }
+}
+
+/// How often the network side looks for a stop while the page side works.
+const STOP_CHECK: Duration = Duration::from_millis(10);
+
+/// The page side's only way to the network, to files and to the window.
 pub(super) struct Port {
     asks: mpsc::Sender<Ask>,
     answers: mpsc::Receiver<Answer>,
+    stop: Number<Stop>,
 }
 
 const ENDED: &str = "The network side of this page load has ended.";
 
 impl Port {
+    fn new(asks: mpsc::Sender<Ask>, answers: mpsc::Receiver<Answer>) -> Self {
+        Self { asks, answers, stop: Number::keep(Stop(Arc::default())) }
+    }
+
+    /// Set once this load was stopped.
+    pub(super) fn stopped(&self) -> Arc<AtomicBool> { self.stop.with(|stop| stop.0.clone()) }
+
     fn tell(&self, note: Ask) {
         // Without a network side, the next question reports it.
         let _ = self.asks.send(note);
@@ -148,16 +176,21 @@ impl Port {
     pub(super) fn reused(&self, address: &str, kind: ResourceKind, failed: bool) {
         self.tell(Ask::Reused { address: address.into(), kind, failed });
     }
-    pub(super) fn settle(&self) -> Result<(), String> { self.done(Ask::Settle) }
+    pub(super) fn budget(&self, scripts: ParserNetwork, unspent: usize) { self.tell(Ask::Budget { scripts, unspent }); }
+    pub(super) fn unspent(&self) -> Result<usize, String> {
+        match self.ask(Ask::Unspent)? { Answer::Unspent(bytes) => Ok(bytes), _ => Err(ENDED.into()) }
+    }
+    pub(super) fn deliver(&self, part: Delivery) -> Result<(), String> { self.done(Ask::Deliver(part)) }
     pub(super) fn check(&self, url: &HttpUrl) -> Result<(), String> { self.done(Ask::Check(url.clone())) }
     pub(super) fn script(&self, wanted: WantedText) -> Result<Fetched, Refused> { self.fetched(Ask::Script(wanted)) }
     pub(super) fn stylesheet(&self, wanted: WantedText) -> Result<Fetched, Refused> { self.fetched(Ask::Stylesheet(wanted)) }
     pub(super) fn font(&self, url: &HttpUrl, limit: usize) -> Result<Fetched, Refused> { self.fetched(Ask::Font { url: url.clone(), limit }) }
 
+    /// The answers for the first of these pictures, at least for one.
     pub(super) fn images(&self, wanted: Vec<WantedImage>, limit: usize) -> Vec<Result<Fetched, String>> {
         let count = wanted.len();
         match self.ask(Ask::Images { wanted, limit }) {
-            Ok(Answer::Images(images)) if images.len() == count => images,
+            Ok(Answer::Images(images)) if (1..=count).contains(&images.len()) => images,
             other => {
                 let error = other.err().unwrap_or_else(|| ENDED.into());
                 (0..count).map(|_| Err(error.clone())).collect()
@@ -179,6 +212,9 @@ pub(super) struct Network<'a, 'p> {
     policies: Option<Box<csp::PolicySet>>,
     origin: Result<Origin, String>,
     progress: &'a dyn Fn(String),
+    /// Set by whoever stops the load.
+    cancel: &'a AtomicBool,
+    budget: Option<ParserNetwork>,
 }
 
 /// Reports whether each address after the first came from a redirect.
@@ -196,23 +232,31 @@ impl Hops {
 fn web(url: &HttpUrl) -> Location { Location { url: Some(url.clone()), path: None, root: None, fragment: None } }
 
 impl<'a, 'p> Network<'a, 'p> {
-    pub(super) fn new(pool: &'a http::Pool<'p>, mode: http::FetchMode, document: Location, progress: &'a dyn Fn(String)) -> Self {
-        Self { pool, mode, document, policies: None, progress,
+    pub(super) fn new(pool: &'a http::Pool<'p>, mode: http::FetchMode, document: Location, progress: &'a dyn Fn(String), cancel: &'a AtomicBool) -> Self {
+        Self { pool, mode, document, policies: None, progress, cancel, budget: None,
             origin: Err("The page has not given its content policies.".into()) }
     }
 
     /// Run the page side on a thread of its own and answer it until it ends.
-    pub(super) fn serve<T: Send>(mut self, page: impl FnOnce(&Port) -> T + Send) -> Result<T, String> {
+    pub(super) fn serve<T: Send>(mut self, deliver: &mut Deliver<'_>, page: impl FnOnce(&Port) -> T + Send) -> Result<T, String> {
         let (asks, inbox) = mpsc::channel();
         let (outbox, answers) = mpsc::channel();
+        let port = Port::new(asks, answers);
+        let mut stop = Some(port.stop.clone());
         std::thread::scope(|scope| {
             let page = std::thread::Builder::new().name("page-open".into())
-                .spawn_scoped(scope, move || page(&Port { asks, answers }))
+                .spawn_scoped(scope, move || page(&port))
                 .map_err(|error| format!("Cannot start page opening: {error}"))?;
-            for ask in inbox {
-                if let Some(answer) = self.answer(ask) {
-                    let _ = outbox.send(answer);
+            loop {
+                let answer = match inbox.recv_timeout(STOP_CHECK) {
+                    Ok(ask) => self.answer(ask, deliver),
+                    Err(mpsc::RecvTimeoutError::Timeout) => None,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                };
+                if self.cancel.load(Ordering::Relaxed) {
+                    if let Some(stop) = stop.take() { stop.with(|stop| stop.0.store(true, Ordering::Relaxed)); }
                 }
+                if let Some(answer) = answer { let _ = outbox.send(answer); }
             }
             Ok(page.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
         })
@@ -238,13 +282,25 @@ impl<'a, 'p> Network<'a, 'p> {
         self.policies.as_deref().ok_or_else(|| "The page has not given its content policies.".into())
     }
 
-    fn answer(&mut self, ask: Ask) -> Option<Answer> {
+    /// The measurements of the requests stay on this side.
+    fn traced(&self, mut part: Delivery) -> Delivery {
+        if let Delivery::Document(loaded) = &mut part { loaded.network = Some(self.pool.network_trace().clone()); }
+        part
+    }
+
+    fn answer(&mut self, ask: Ask, deliver: &mut Deliver<'_>) -> Option<Answer> {
         Some(match ask {
             Ask::Policies(policies) => { self.take_policies(policies); return None }
             Ask::Progress(message) => { (self.progress)(message); return None }
             Ask::Blocked { address, kind, reason } => { self.pool.network_trace().blocked(&address, kind.name(), &reason); return None }
             Ask::Reused { address, kind, failed } => { self.pool.network_trace().reused(&address, kind.name(), failed); return None }
-            Ask::Settle => Answer::Done(Ok(())),
+            Ask::Budget { scripts, unspent } => {
+                scripts.allowance().state.lock().unwrap().unspent = unspent;
+                self.budget = Some(scripts);
+                return None
+            }
+            Ask::Unspent => Answer::Unspent(self.budget.as_ref().map_or(0, |scripts| scripts.allowance().state.lock().unwrap().unspent)),
+            Ask::Deliver(part) => Answer::Done(deliver(self.traced(part))),
             Ask::Check(url) => Answer::Done(self.pool.check_resource(&url)),
             Ask::Script(wanted) => Answer::Fetched(self.script(&wanted)),
             Ask::Stylesheet(wanted) => Answer::Fetched(self.stylesheet(&wanted)),
@@ -295,6 +351,18 @@ impl<'a, 'p> Network<'a, 'p> {
     }
 
     fn images(&self, wanted: &[WantedImage], limit: usize) -> Vec<Result<Fetched, String>> {
+        let Some(budget) = self.budget.as_ref().filter(|_| !wanted.is_empty()) else { return self.fetch_images(wanted, limit) };
+        let mut reservation = match budget.reserve(wanted.len().saturating_mul(limit), self.cancel) {
+            Ok(reservation) => reservation,
+            Err(error) => return vec![Err(error)],
+        };
+        let admitted = (reservation.limit() / limit.max(1)).clamp(1, wanted.len());
+        let images = self.fetch_images(&wanted[..admitted], limit.min(reservation.limit()));
+        for image in images.iter().flatten() { reservation.charge(image.body.len()); }
+        images
+    }
+
+    fn fetch_images(&self, wanted: &[WantedImage], limit: usize) -> Vec<Result<Fetched, String>> {
         let (origin, rules) = match (self.origin(), self.rules()) {
             (Ok(origin), Ok(rules)) => (origin, rules),
             (Err(error), _) | (_, Err(error)) => return wanted.iter().map(|_| Err(error.clone())).collect(),

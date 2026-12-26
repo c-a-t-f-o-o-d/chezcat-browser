@@ -25,8 +25,41 @@ pub(crate) struct PreparedViewport {
     viewport: layout::ViewportLayout,
 }
 
-impl ViewportRequest {
+/// What the page side makes ready before the window gets the document.
+#[derive(Clone)]
+pub(crate) enum FirstView {
+    Nothing,
+    /// The rules of the style sheets.
+    Styles,
+    /// The whole layout, or the rules if a layout cannot be made early.
+    Layout(ViewportRequest),
+}
+
+impl FirstView {
+    /// The thread of a page lays the page out itself.
+    pub(super) fn of(viewport: Option<&ViewportRequest>) -> Self {
+        match viewport {
+            None => Self::Styles,
+            Some(viewport) if viewport.inline => Self::Layout(viewport.clone()),
+            Some(_) => Self::Nothing,
+        }
+    }
+
     pub(super) fn prepare(&self, loaded: &mut Loaded, cancel: &Arc<AtomicBool>) -> Result<(), String> {
+        match self {
+            Self::Nothing => return Ok(()),
+            Self::Styles => {}
+            Self::Layout(viewport) => viewport.prepare(loaded, cancel)?,
+        }
+        if loaded.initial_viewport.is_none() {
+            loaded.stylesheet_cache = css::PreparedStylesheetCache::for_loaded_document(&loaded.document, &loaded.styles);
+        }
+        Ok(())
+    }
+}
+
+impl ViewportRequest {
+    fn prepare(&self, loaded: &mut Loaded, cancel: &Arc<AtomicBool>) -> Result<(), String> {
         let doc = &loaded.document;
         if loaded.location.url.is_none() || !loaded.scripts.is_empty()
             || !loaded.images.is_empty() || loaded.media.is_some() || loaded.audio.is_some()
