@@ -3880,11 +3880,10 @@ third.src='/ordered-third.js';
             source: "if(document.currentScript!==first)throw 'script identity';events+='source;'".into(),
             label: "retry response".into(),
         }),
-        None,
     );
     assert_eq!(loaded.errors, 0, "{}", page.report());
     let _ = page.complete_dynamic_script(
-        &mut doc, &mut forms, &second, Err("owned fixture refusal".into()), None,
+        &mut doc, &mut forms, &second, Err("owned fixture refusal".into()),
     );
     let observed = page.console_eval(&mut doc, &mut forms, "if(events!=='source;load;error;')throw events;");
     assert_eq!(observed.errors, 0, "{}", page.report());
@@ -4113,7 +4112,6 @@ if(data.text!=='never executed'||data.textContent!=='never executed'||data.first
             source: "if(document.currentScript!==first)throw 'dynamic currentScript';window.loadedValue=17;".into(),
             label: "original local fixture".into(),
         }),
-        None,
     );
     assert_eq!(loaded.errors, 0, "{}", page.report());
     assert_eq!(doc.title, "capture,target");
@@ -4122,7 +4120,6 @@ if(data.text!=='never executed'||data.textContent!=='never executed'||data.first
         &mut forms,
         &second,
         Err("fixture fetch failure".into()),
-        None,
     );
     assert_eq!(failed.errors, 1, "{}", page.report());
     assert_eq!(doc.title, "capture,target + error");

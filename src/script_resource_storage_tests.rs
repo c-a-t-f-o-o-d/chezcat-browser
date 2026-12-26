@@ -202,7 +202,7 @@ fn browser_dynamic_scripts_exceed_former_count_and_lifetime_bytes_with_real_exec
     let queue_bytes=batch.capacity()*size_of::<DynamicScript>();assert!(used.load(Ordering::Acquire)>=queue_bytes);
     assert!(Arc::ptr_eq(&batch[0].policy,&batch[5999].policy));let saved=batch[0].clone();
     for request in batch.iter(){assert!(request.error.is_none());assert_eq!(request.source_limit,page.state.limits.capacity.source_bytes);}
-    while let Some(request)=batch.pop_front(){let result=page.complete_dynamic_script(&mut doc,&mut forms,&request,Ok(Script{node:request.node,source:"hits++;".into(),label:"Original completed script".into()}),None);assert_eq!(result.errors,0,"{}",page.report());}
+    while let Some(request)=batch.pop_front(){let result=page.complete_dynamic_script(&mut doc,&mut forms,&request,Ok(Script{node:request.node,source:"hits++;".into(),label:"Original completed script".into()}));assert_eq!(result.errors,0,"{}",page.report());}
     execute(&mut page,&mut doc,&mut forms,"if(hits!==6000)throw 'real queued execution';");assert_eq!(page.state.dynamic.in_flight,0);
     assert!(used.load(Ordering::Acquire)>queue_bytes);drop(page);assert!(used.load(Ordering::Acquire)>queue_bytes);
     drop(saved);assert_eq!(used.load(Ordering::Acquire),queue_bytes);drop(batch);assert_eq!(used.load(Ordering::Acquire),0);
@@ -260,7 +260,11 @@ location.hash='new';
 
     let mut batch = page.take_worker_browser_requests();
     assert!(!batch.recollect_document_work);
-    assert!(Arc::ptr_eq(&batch.scripts.pop_front().unwrap(), &script));
+    let order = batch.scripts.pop().unwrap();
+    assert!(batch.scripts.is_empty());
+    assert_eq!(order.number, script.number);
+    assert_eq!(order.target.display(), "https://example.test/retained.js");
+    assert_eq!(page.state.dynamic.asked.len(), 1);
     let (_, sheets) = batch.stylesheets.unwrap();
     assert_eq!(sheets.len(), 1);
     assert!(Arc::ptr_eq(&sheets[0], &stylesheet));
@@ -336,28 +340,26 @@ document.head.removeChild(second);
     let script = |request: &DynamicScript, source: &str| Ok(Script {
         node: request.node, source: source.into(), label: "Original ordered fixture".into(),
     });
-    let charged = Arc::new(AtomicUsize::new(0));
-    let storage = Lease::new(charged.clone(), 128, 128).unwrap();
+    let charged = page.state.dynamic.answers.clone();
     let outcome = page.complete_dynamic_script(&mut doc, &mut forms, &requests[1],
-        script(&requests[1], "if(document.currentScript!==second)throw 'prepared identity';trace+=' second';queueMicrotask(function(){trace+=' checkpoint';});"),
-        Some(storage));
+        script(&requests[1], "if(document.currentScript!==second)throw 'prepared identity';trace+=' second';queueMicrotask(function(){trace+=' checkpoint';});"));
     assert_eq!(outcome.errors, 0);
-    assert_eq!(charged.load(Ordering::Acquire), 128);
+    assert!(charged.load(Ordering::Acquire) >= 128);
     assert_eq!(page.state.dynamic.in_flight, 3);
     execute(&mut page, &mut doc, &mut forms, "if(trace!=='')throw trace;");
 
     let outcome = page.complete_dynamic_script(&mut doc, &mut forms, &requests[2],
-        script(&requests[2], "trace+=' third';"), None);
+        script(&requests[2], "trace+=' third';"));
     assert_eq!(outcome.errors, 0, "{}", page.report());
     execute(&mut page, &mut doc, &mut forms, "if(trace!==' third third-load')throw trace;");
 
     let outcome = page.complete_dynamic_script(&mut doc, &mut forms, &requests[0],
-        Err("Original ordered fetch failure".into()), None);
+        Err("Original ordered fetch failure".into()));
     assert_eq!(outcome.errors, 1, "{}", page.report());
     assert_eq!(charged.load(Ordering::Acquire), 0);
     assert_eq!(page.state.dynamic.in_flight, 0);
     page.complete_dynamic_script(&mut doc, &mut forms, &requests[1],
-        script(&requests[1], "trace+=' duplicate';"), None);
+        script(&requests[1], "trace+=' duplicate';"));
     execute(&mut page, &mut doc, &mut forms,
         "if(trace!==' third third-load first-error second checkpoint second-load')throw trace;");
 }
@@ -378,14 +380,13 @@ add('old-first');add('old-second');
 "#);
     let old = page.take_dynamic_scripts();
     assert!(old[0].order.is_some() && old[1].order.is_some());
-    let charged = Arc::new(AtomicUsize::new(0));
-    let storage = Lease::new(charged.clone(), 128, 128).unwrap();
+    let charged = page.state.dynamic.answers.clone();
     let script = |request: &DynamicScript, source: &str| Ok(Script {
         node: request.node, source: source.into(), label: "Original retirement fixture".into(),
     });
     page.complete_dynamic_script(&mut doc, &mut forms, &old[1],
-        script(&old[1], "document.title='stale second';"), Some(storage));
-    assert_eq!(charged.load(Ordering::Acquire), 128);
+        script(&old[1], "document.title='stale second';"));
+    assert!(charged.load(Ordering::Acquire) >= "document.title='stale second';".len());
     page.clear_host_requests();
     assert_eq!(charged.load(Ordering::Acquire), 0);
 
@@ -393,12 +394,12 @@ add('old-first');add('old-second');
     let fresh = page.take_dynamic_scripts();
     assert_eq!(page.state.dynamic.in_flight, 1);
     page.complete_dynamic_script(&mut doc, &mut forms, &old[0],
-        script(&old[0], "document.title='stale first';"), None);
+        script(&old[0], "document.title='stale first';"));
     assert_eq!(page.state.dynamic.in_flight, 1);
     assert_ne!(doc.title, "stale first");
     assert_ne!(doc.title, "stale second");
     let outcome = page.complete_dynamic_script(&mut doc, &mut forms, &fresh[0],
-        script(&fresh[0], "document.title='fresh';"), None);
+        script(&fresh[0], "document.title='fresh';"));
     assert_eq!(outcome.errors, 0, "{}", page.report());
     assert_eq!(page.state.dynamic.in_flight, 0);
     assert_eq!(doc.title, "fresh");
