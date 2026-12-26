@@ -7,6 +7,9 @@ pub mod sha1;
 #[path = "crypto_hmac_sha1.rs"]
 pub mod hmac_sha1;
 
+#[path = "crypto_hmac_sha512.rs"]
+pub mod hmac_sha512;
+
 #[cfg(test)]
 #[path = "crypto_hmac_sha256_vectors.rs"]
 mod hmac_sha256_vectors;
