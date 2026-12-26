@@ -311,8 +311,8 @@ pub(super) fn load(
     let image_policy = loaded.csp.clone();
     let notice = loaded.notice.clone();
     if let Some(scripts) = loaded.document.parser_async_scripts.as_ref().filter(|scripts| !scripts.entries.is_empty()) {
-        scripts.network.allowance.state.lock().unwrap().unspent = stats.remaining_bytes();
-        stats.shared_network_remaining = Some(scripts.network.allowance.clone());
+        scripts.network.allowance().state.lock().unwrap().unspent = stats.remaining_bytes();
+        stats.shared_network_remaining = Some(scripts.network.allowance());
     }
     loaded.skipped = stats.skipped;
     // Whoever gets a part of the load also finds its entries in the network view.

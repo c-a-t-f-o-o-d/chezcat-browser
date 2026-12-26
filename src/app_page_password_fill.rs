@@ -6,12 +6,32 @@ use crate::app::page_worker::{Command, PageKey, Ticket};
 use crate::javascript::ExecutionInterrupt;
 use crate::navigation::Location;
 use crate::password_forms::FillTarget;
-use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::Arc;
+use crate::loader::numbered::{Number, Numbered, Records};
+use std::sync::{Arc, Mutex};
 
-const ARMED: u8 = 0;
-const REVOKED: u8 = 1;
-const COMMITTED: u8 = 2;
+/// What has become of one grant. Only an armed one can change.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::app) enum Grant { Armed, Revoked, Committed }
+
+impl Numbered for Grant {
+    fn records() -> &'static Mutex<Records<Self>> {
+        static GRANTS: Mutex<Records<Grant>> = Mutex::new(Records::new());
+        &GRANTS
+    }
+}
+
+impl Number<Grant> {
+    fn is_armed(&self) -> bool { self.with(|grant| *grant == Grant::Armed) }
+
+    /// Whether the grant was still armed.
+    fn settle(&self, outcome: Grant) -> bool {
+        self.with(|grant| {
+            let armed = *grant == Grant::Armed;
+            if armed { *grant = outcome; }
+            armed
+        })
+    }
+}
 
 pub(super) struct Prepared {
     basis: Ticket,
@@ -25,14 +45,12 @@ pub(super) struct Prepared {
 
 pub(super) struct Pending {
     ticket: Ticket,
-    guard: Arc<AtomicU8>,
+    guard: Number<Grant>,
 }
 
 impl Drop for Pending {
     fn drop(&mut self) {
-        let _ = self
-            .guard
-            .compare_exchange(ARMED, REVOKED, Ordering::AcqRel, Ordering::Acquire);
+        self.guard.settle(Grant::Revoked);
     }
 }
 
@@ -40,7 +58,7 @@ pub(in crate::app) struct AuthorizedFill {
     prepared: Prepared,
     username: String,
     secret: SecretText,
-    guard: Arc<AtomicU8>,
+    guard: Number<Grant>,
 }
 
 impl App {
@@ -101,7 +119,7 @@ impl App {
         let view = self
             .capture_viewport_request(prepared.revision, None)
             .ok_or("The page viewport is unavailable.")?;
-        let guard = Arc::new(AtomicU8::new(ARMED));
+        let guard = Number::keep(Grant::Armed);
         let fill = AuthorizedFill {
             prepared,
             username,
@@ -172,7 +190,7 @@ impl AuthorizedFill {
 
     fn valid(&self, doc: &PageDocument, signal: &ExecutionInterrupt) -> bool {
         !signal.is_cancelled()
-            && self.guard.load(Ordering::Acquire) == ARMED
+            && self.guard.is_armed()
             && doc.scripting.as_ref().is_none_or(|vm| {
                 vm.password_fill_context_matches(
                     &self.prepared.current,
@@ -244,9 +262,7 @@ impl AuthorizedFill {
         if !fits(&doc.forms.controls[&password], self.secret.as_str()) {
             return Err("The password field changed. The password was not filled.".into());
         }
-        self.guard
-            .compare_exchange(ARMED, COMMITTED, Ordering::AcqRel, Ordering::Acquire)
-            .map_err(|_| "The saved password authorization expired.")?;
+        if !self.guard.settle(Grant::Committed) { return Err("The saved password authorization expired.".into()); }
         doc.forms.script_set_value(password, self.secret.as_str())?;
         let previous = doc.document.native_focus.get();
         if let Some(vm) = &mut doc.scripting {

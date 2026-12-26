@@ -63,7 +63,7 @@ pub struct ScriptRequest {
     pub error: Option<String>,
     pub storage_limit:usize,
     pub(crate) order: Option<usize>,
-    pub(crate) parser_network: Option<Arc<loader::ParserAsyncNetwork>>,
+    pub(crate) parser_network: Option<loader::ParserNetwork>,
     pub(crate) _storage:Lease,
     pub(crate) _policy_storage:Arc<Lease>,
 }
@@ -564,11 +564,11 @@ impl Bridge<'_> {
         Ok((source, storage))
     }
 
-    pub(super) fn queue_parser_async_script(&mut self, entry: loader::ParserAsyncScript, network: Arc<loader::ParserAsyncNetwork>) -> Result<(), String> {
+    pub(super) fn queue_parser_async_script(&mut self, entry: loader::ParserAsyncScript, network: loader::ParserNetwork) -> Result<(), String> {
         self.queue_external_script(entry.node, crate::loader::ScriptKind::Classic, false, Some(network), entry.policy_refused)
     }
 
-    fn queue_external_script(&mut self, node: usize, kind: crate::loader::ScriptKind, ordered: bool, parser_network: Option<Arc<loader::ParserAsyncNetwork>>, parser_policy_refused: bool) -> Result<(), String> {
+    fn queue_external_script(&mut self, node: usize, kind: crate::loader::ScriptKind, ordered: bool, parser_network: Option<loader::ParserNetwork>, parser_policy_refused: bool) -> Result<(), String> {
         use crate::loader::ScriptKind;
         // Preparation after parsing sees every installed meta policy, even
         // when the script element originally preceded that policy in markup.

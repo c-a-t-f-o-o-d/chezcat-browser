@@ -1,74 +1,45 @@
 //! Bounded control and event order for the one supported authored media player.
 //! Controls drain independently of decoder completion and queued event delivery.
-//! A page and its window name a film and its queue by number. The records
-//! behind the numbers stay here, and each goes with the last owner of its number.
-use std::collections::{BTreeMap, VecDeque};
-use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex, MutexGuard, PoisonError};
+//! A page and its window name a film and its queue by number.
+use crate::loader::numbered::{Number, Numbered, Records};
+use std::collections::VecDeque;
+use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// Records by number, with the count of their owners. No number is used twice.
-struct Records<T> { last: u64, open: BTreeMap<u64, (usize, T)> }
+/// Whether a source has ended. The threads of the window that load, decode
+/// and play the source hold this flag too.
+pub(crate) struct End(Arc<AtomicBool>);
 
-impl<T> Records<T> {
-    const fn new() -> Self { Self { last: 0, open: BTreeMap::new() } }
-    fn keep(&mut self, record: T) -> u64 {
-        self.last += 1;
-        self.open.insert(self.last, (1, record));
-        self.last
-    }
-    fn get(&mut self, number: u64) -> &mut T { &mut self.owned(number).1 }
-    fn owned(&mut self, number: u64) -> &mut (usize, T) {
-        self.open.get_mut(&number).expect("a record stays while its number has an owner")
-    }
-    /// The record comes back with its last owner, to be dropped without the lock.
-    fn leave(&mut self, number: u64) -> Option<T> {
-        let owners = &mut self.owned(number).0;
-        *owners -= 1;
-        if *owners == 0 { self.open.remove(&number).map(|(_, record)| record) } else { None }
+// A queue names films. So the queues are always locked before the films.
+impl Numbered for Queue {
+    fn records() -> &'static Mutex<Records<Self>> {
+        static QUEUES: Mutex<Records<Queue>> = Mutex::new(Records::new());
+        &QUEUES
     }
 }
 
-// A queue names films. So the queues are always locked before the films.
-static QUEUES: Mutex<Records<Queue>> = Mutex::new(Records::new());
-static FILMS: Mutex<Records<Arc<AtomicBool>>> = Mutex::new(Records::new());
-
-fn open<T>(records: &'static Mutex<Records<T>>) -> MutexGuard<'static, Records<T>> {
-    records.lock().unwrap_or_else(PoisonError::into_inner)
+impl Numbered for End {
+    fn records() -> &'static Mutex<Records<Self>> {
+        static FILMS: Mutex<Records<End>> = Mutex::new(Records::new());
+        &FILMS
+    }
 }
 
 /// The number of one source of a player. The next source has another one.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Film(u64);
+pub(crate) type Film = Number<End>;
 
-impl Film {
-    pub(crate) fn new() -> Self { Self(open(&FILMS).keep(Arc::default())) }
+impl Number<End> {
+    pub(crate) fn new() -> Self { Self::keep(End(Arc::default())) }
     pub(crate) fn retired(&self) -> bool { self.flag().load(Ordering::Acquire) }
     pub(crate) fn retire(&self) { self.flag().store(true, Ordering::Release); }
-    /// For the threads of the window that load, decode and play this source.
-    pub(crate) fn flag(&self) -> Arc<AtomicBool> { open(&FILMS).get(self.0).clone() }
-}
-
-impl Clone for Film {
-    fn clone(&self) -> Self {
-        open(&FILMS).owned(self.0).0 += 1;
-        Self(self.0)
-    }
-}
-
-impl Drop for Film {
-    fn drop(&mut self) {
-        let left = open(&FILMS).leave(self.0);
-        drop(left);
-    }
+    pub(crate) fn flag(&self) -> Arc<AtomicBool> { self.with(|end| end.0.clone()) }
 }
 
 /// The number of a queue.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Tasks(u64);
+pub(crate) type Tasks = Number<Queue>;
 
-impl Tasks {
-    pub(crate) fn new(limit: usize) -> Self { Self(open(&QUEUES).keep(Queue::new(limit))) }
-    fn with<R>(&self, work: impl FnOnce(&mut Queue) -> R) -> R { work(open(&QUEUES).get(self.0)) }
+impl Number<Queue> {
+    pub(crate) fn new(limit: usize) -> Self { Self::keep(Queue::new(limit)) }
     pub(crate) fn enqueue(&self, scope: Scope, control: Option<Control>, task: Option<Task>) -> Result<u64, String> {
         self.with(|queue| queue.enqueue(scope, control, task))
     }
@@ -85,20 +56,6 @@ impl Tasks {
     pub(crate) fn cancel_source(&self, film: &Film) -> usize { self.with(|queue| queue.cancel_source(film)) }
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize { self.with(|queue| queue.len()) }
-}
-
-impl Clone for Tasks {
-    fn clone(&self) -> Self {
-        open(&QUEUES).owned(self.0).0 += 1;
-        Self(self.0)
-    }
-}
-
-impl Drop for Tasks {
-    fn drop(&mut self) {
-        let left = open(&QUEUES).leave(self.0);
-        drop(left);
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -125,7 +82,7 @@ struct Entry {
     control_applied: bool,
     task: Option<Task>,
 }
-struct Queue {
+pub(crate) struct Queue {
     limit: usize,
     next: u64,
     entries: VecDeque<Entry>,
@@ -267,32 +224,30 @@ mod tests {
         assert_eq!(actual.node, expected.node);
         assert!(actual.film==expected.film);
     }
-    fn film_open(number: u64) -> bool { super::open(&FILMS).open.contains_key(&number) }
-    fn queue_open(number: u64) -> bool { super::open(&QUEUES).open.contains_key(&number) }
     #[test]
     fn a_film_ends_for_every_owner_of_its_number_and_leaves_with_the_last() {
-        let film=Film::new();let number=film.0;let window=film.clone();let decoder=film.flag();
+        let film=Film::new();let number=film.number();let window=film.clone();let decoder=film.flag();
         assert!(film==window&&film!=Film::new());
         window.retire();
         assert!(film.retired()&&decoder.load(Ordering::Acquire));
-        drop(film);assert!(film_open(number));
-        drop(window);assert!(!film_open(number));
+        drop(film);assert!(Film::is_open(number));
+        drop(window);assert!(!Film::is_open(number));
         assert!(decoder.load(Ordering::Acquire),"a decoder keeps its own word");
-        assert!(Film::new().0>number,"no number comes back");
+        assert!(Film::new().number()>number,"no number comes back");
     }
     #[test]
     fn a_queue_holds_the_films_it_names_until_its_last_owner_leaves() {
-        let page=Tasks::new(4);let number=page.0;let window=page.clone();
-        let s=scope();let film=s.film.0;
+        let page=Tasks::new(4);let number=page.number();let window=page.clone();
+        let s=scope();let film=s.film.number();
         assert_eq!(window.enqueue(s,Some(pause()),Some(Task::Pause)).unwrap(),1);
-        assert!(film_open(film));
+        assert!(Film::is_open(film));
         assert!(page.take_task().is_none(),"the window has not paused yet");
-        let(_,owner,_)=window.take_control().unwrap();assert_eq!(owner.film.0,film);drop(owner);
+        let(_,owner,_)=window.take_control().unwrap();assert_eq!(owner.film.number(),film);drop(owner);
         assert_eq!(page.take_task().unwrap().2,Task::Pause);
-        assert!(!film_open(film)&&!window.has_pending());
-        let s=scope();let film=s.film.0;page.enqueue(s,None,Some(Task::Single("left"))).unwrap();
-        drop(page);assert!(queue_open(number)&&film_open(film));
-        drop(window);assert!(!queue_open(number)&&!film_open(film));
+        assert!(!Film::is_open(film)&&!window.has_pending());
+        let s=scope();let film=s.film.number();page.enqueue(s,None,Some(Task::Single("left"))).unwrap();
+        drop(page);assert!(Tasks::is_open(number)&&Film::is_open(film));
+        drop(window);assert!(!Tasks::is_open(number)&&!Film::is_open(film));
     }
     #[test]
     fn media_queue_admission_refuses_empty_retired_and_small_limit_without_ids() {

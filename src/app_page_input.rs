@@ -4,6 +4,7 @@ use super::page_worker::{Command, PageKey, Refusal, Ticket};
 use super::{App, Drag, Focus, PlatformAction, View};
 use crate::forms::Kind;
 use crate::layout::ControlBox;
+use crate::loader::numbered::{Number, Numbered, Records};
 use crate::scripting::{AnchorMouseInput, KeyboardInput, NativeMouseEvent, Outcome};
 use std::collections::VecDeque;
 #[path="app_page_clipboard.rs"]
@@ -66,10 +67,28 @@ pub(crate) struct InputId {
     pub(crate) page_key: PageKey,
     pub(crate) sequence: u64,
 }
+/// Whether the window still shows a view. An input names the view it was for.
+pub(crate) struct Shown(bool);
+
+impl Numbered for Shown {
+    fn records() -> &'static std::sync::Mutex<Records<Self>> {
+        static VIEWS: std::sync::Mutex<Records<Shown>> = std::sync::Mutex::new(Records::new());
+        &VIEWS
+    }
+}
+
+pub(crate) type ShownView = Number<Shown>;
+
+impl Number<Shown> {
+    pub(super) fn new() -> Self { Self::keep(Shown(true)) }
+    pub(super) fn is_shown(&self) -> bool { self.with(|view| view.0) }
+    pub(super) fn leave(&self) { self.with(|view| view.0 = false); }
+}
+
 pub(crate) struct Request {
     id: InputId,
     action: PageInput,
-    view: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    view: Option<ShownView>,
     pending_control: Option<PendingControlHit>,
     background: Option<BackgroundHit>,
 }
@@ -132,7 +151,7 @@ struct PendingControlHit {
 impl Request {
     pub(super) fn background_needs_fresh_hit(&self, generation: u64) -> bool {
         self.background.is_some()
-            && self.view.as_ref().is_some_and(|view| view.load(std::sync::atomic::Ordering::Acquire))
+            && self.view.as_ref().is_some_and(ShownView::is_shown)
             && matches!(self.action, PageInput::Press { generation: Some(previous), .. }
             | PageInput::Release { generation: Some(previous), .. }
             | PageInput::Anchor { generation: Some(previous), .. } if previous != generation)
@@ -193,14 +212,14 @@ impl Request {
         matches!(self.action, PageInput::Hover { .. })
     }
 
-    pub(super) fn hover_basis(&self) -> Option<(Option<u64>, &std::sync::Arc<std::sync::atomic::AtomicBool>)> {
+    pub(super) fn hover_basis(&self) -> Option<(Option<u64>, &ShownView)> {
         let PageInput::Hover { generation, .. } = &self.action else { return None };
         Some((*generation, self.view.as_ref()?))
     }
 
     #[cfg(test)]
     pub(super) fn hover_for_test(page_key: PageKey, sequence: u64, node: Option<usize>,
-        view: &std::sync::Arc<std::sync::atomic::AtomicBool>) -> Self {
+        view: &ShownView) -> Self {
         Self {
             id: InputId { page_key, sequence },
             action: PageInput::Hover { generation: None, node },
@@ -794,7 +813,7 @@ impl InputState {
         }
         if request
             .view
-            .is_some_and(|v| !v.load(std::sync::atomic::Ordering::Acquire))
+            .is_some_and(|view| !view.is_shown())
         {
             if let PageInput::Key(_, order, form) = &mut request.action {
                 *order = None;
@@ -1389,7 +1408,7 @@ pub(super) struct Frontend {
     sequence: u64,
     keys_down: std::collections::HashMap<u32, PageKey>,
     pending: VecDeque<Request>,
-    view: Option<(PageKey, u64, std::sync::Arc<std::sync::atomic::AtomicBool>)>,
+    view: Option<(PageKey, u64, ShownView)>,
 }
 
 struct PendingAnchor {
@@ -1418,14 +1437,12 @@ impl App {
     pub(super) fn invalidate_native_input_view(&mut self) {
         self.revoke_native_password_fill();
         self.native_input.hover = None;
-        if let Some((_, _, live)) = self.native_input.view.take() {
-            live.store(false, std::sync::atomic::Ordering::Release);
-        }
+        if let Some((_, _, view)) = self.native_input.view.take() { view.leave(); }
     }
     fn native_input_view(
         &mut self,
         page_key: PageKey,
-    ) -> Option<std::sync::Arc<std::sync::atomic::AtomicBool>> {
+    ) -> Option<ShownView> {
         let revision = self.native_input_frame()?.revision;
         if let Some((owner, view, live)) = &self.native_input.view {
             if *owner == page_key && *view == revision {
@@ -1433,7 +1450,7 @@ impl App {
             }
         }
         self.invalidate_native_input_view();
-        let live = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let live = ShownView::new();
         self.native_input.view = Some((page_key, revision, live.clone()));
         Some(live)
     }
@@ -3075,8 +3092,6 @@ form.onformdata = function(e) {
     #[test]
     fn background_press_uses_only_a_current_unchanged_noninteractive_hit() {
         use super::super::page_worker::InspectorCommand;
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicBool, Ordering};
         use std::time::{Duration, Instant};
 
         let html = "<!doctype html><title>ready</title><input id=field><span id=note></span>\
@@ -3114,7 +3129,7 @@ form.onformdata = function(e) {
             let basis = BackgroundHit { revision: frame.revision, scroll: frame.scroll, scroll_x: frame.scroll_x,
                 element: frame.viewport.element_node_at(x, y), x, y };
             let page_key = app.native_page_key().unwrap();
-            let view = Arc::new(AtomicBool::new(true));
+            let view = ShownView::new();
             let request = |background| Request {
                 id: InputId { page_key, sequence: 1 },
                 action: PageInput::Press { generation: before, target,
@@ -3140,11 +3155,12 @@ form.onformdata = function(e) {
             let mut superseded = request(BackgroundHit { revision: basis.revision + 1, ..basis });
             superseded.refresh_background_hit(&HitView::of(frame), fresh);
             assert_eq!(generation(&superseded), before);
-            view.store(false, Ordering::Release);
+            let left = ShownView::new();
+            left.leave();
             let mut cancelled = request(basis);
+            cancelled.view = Some(left);
             cancelled.refresh_background_hit(&HitView::of(frame), fresh);
             assert_eq!(generation(&cancelled), before);
-            view.store(true, Ordering::Release);
 
             evaluate(app, "document.getElementById('cover').style.display='block';");
             drive(app, &|app| app.displayed_input_target(x, window_y)

@@ -545,7 +545,7 @@ fn fetch(
     let document_limit = crate::javascript::limits::BROWSER_CAPACITIES.source_bytes;
     let mut reservation = job.request.parser_network.as_ref().map(|network| network.reserve(document_limit, &job.cancel)).transpose()?;
     let wire_limit = reservation.as_ref().map_or(document_limit, loader::NetworkReservation::limit);
-    let mode = job.request.parser_network.as_ref().map_or(crate::http::FetchMode::Normal, |network| network.mode);
+    let mode = job.request.parser_network.as_ref().map_or(crate::http::FetchMode::Normal, loader::ParserNetwork::mode);
     let fetched = pool.fetch_classic_script_upgraded(
         url,
         wire_limit,

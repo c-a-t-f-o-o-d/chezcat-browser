@@ -42,7 +42,7 @@ fn refused<P>(worker: &mut PageWorker<(), P>, command: Command<()>) -> Refusal {
 
 #[test]
 fn queued_hover_burst_paints_last_target_without_crossing_keyboard_or_revoked_views() {
-    use std::sync::atomic::AtomicBool;
+    use crate::app::page_input::ShownView;
     let (_session, tab, _) = session_tabs();
     let (notify, wake) = channel();
     let (painted, frames) = channel();
@@ -61,16 +61,16 @@ fn queued_hover_burst_paints_last_target_without_crossing_keyboard_or_revoked_vi
     let barrier = submit(&mut worker, Command::ObserveDocument(page_key, Box::new(move |_| {
         wait.recv_timeout(WATCHDOG).unwrap();
     })));
-    let view = Arc::new(AtomicBool::new(true));
-    let retired = Arc::new(AtomicBool::new(true));
-    let hover = |sequence, node, view: &Arc<AtomicBool>| Command::NativeInput(page_key,
+    let view = ShownView::new();
+    let retired = ShownView::new();
+    let hover = |sequence, node, view: &ShownView| Command::NativeInput(page_key,
         InputRequest::hover_for_test(page_key, sequence, node, view));
     let burst: Vec<_> = (0..12).map(|i| submit(&mut worker,
         hover(i, Some(1 + (i % 2) as usize), &view))).collect();
     let keyboard = submit(&mut worker, Command::Keyboard(page_key, KeyboardInput::default()));
     let leave = submit(&mut worker, hover(12, None, &view));
     let stale = submit(&mut worker, hover(13, Some(1), &retired));
-    retired.store(false, Ordering::Release);
+    retired.leave();
     release.send(()).unwrap();
     assert_eq!(next(&mut worker, &wake).ticket, barrier);
     for ticket in burst {
@@ -746,11 +746,9 @@ fn image_callback_microtasks_publish_timer_before_asset_projection() {
     deliver_content_ready(&mut worker, &wake, first.page_key);
     assert_eq!(worker.take_presentation().unwrap().value, "Original");
 
-    let update = crate::loader::ImageUpdate {
-        images: Default::default(), animations: Default::default(), outcomes: vec![(node, false)],
-        events: Vec::new(), skipped: 0,
+    let command = ResourceCommand::Initial {
+        pictures: Default::default(), outcomes: vec![(node, false)], budget: Default::default(), dispatch_events: true,
     };
-    let command = ResourceCommand::Initial { update, budget: App::new().image_budget_snapshot(), dispatch_events: true };
     let delivery = submit(&mut worker, Command::Resource(first.page_key, Box::new(command)));
     let event = next(&mut worker, &wake);
     assert_eq!(event.ticket, delivery);
