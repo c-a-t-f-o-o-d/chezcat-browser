@@ -73,12 +73,12 @@ fn parser_image_settlement_can_apply_pixels_without_author_callbacks() {
 fn stylesheet_completion_keeps_current_final_base_and_updates_geometry_before_handler() {
     let (app, mut doc) = resource_document("<title>waiting</title><div id='box'>box</div>",
         "var link=document.createElement('link');link.rel='stylesheet';link.href='/initial.css';link.onload=function(){document.title='width-'+document.getElementById('box').clientWidth;};document.head.appendChild(link);");
-    let request = doc.scripting.as_mut().unwrap().take_dynamic_stylesheets().pop_front().unwrap();
+    let request = doc.scripting.as_mut().unwrap().take_sheet_orders().pop_front().unwrap();
     let final_base = navigation::address("https://resources.test/redirected/final.css", &app.location).unwrap();
     let text = "#box { width: 73px }";
     let response = FetchedStylesheet::from_test_response(text.as_bytes(), final_base.clone());
     let ResourceResult::Stylesheet { source: Some((css, base)), .. } =
-        ResourceCommand::Stylesheet(request, Ok(response), HashMap::new()).deliver(&mut doc)
+        ResourceCommand::Stylesheet(request.number, Ok(response), HashMap::new()).deliver(&mut doc)
         else { panic!("sheet was not applied") };
     assert_eq!(css, text);
     assert_eq!(base, final_base);

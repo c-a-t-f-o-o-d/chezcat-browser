@@ -18,7 +18,7 @@ fn app(body: &str) -> App {
 fn value(app: &App) -> &crate::editor::Editor { &app.forms.controls.values().next().unwrap().value }
 fn value_of(app: &App, node: usize) -> &crate::editor::Editor { &app.forms.controls[&node].value }
 
-/// Press as often as told in ten series. A slow machine can end a series, and
+/// Press as often as told in one series. A slow machine can end a series, and
 /// then it starts again.
 fn press(app: &mut App, x: i32, y: i32, clicks: u8) {
     for _ in 0..50 {
@@ -104,7 +104,7 @@ fn a_press_on_something_else_ends_the_series() {
 }
 
 #[test]
-fn small_moves_keep_the_word_and_larger_tens_extend_it() {
+fn small_moves_keep_the_word_and_larger_ones_extend_it() {
     let mut app = app("<input value='ten elk three'>");
     let rect = app.page.controls[0].clone();
     let (x, y) = (rect.x + 6 + 25, rect.y + 10 + app.content_top());

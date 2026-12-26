@@ -23,7 +23,7 @@ pub struct StylesheetRequest {
     pub limits: crate::css::StylesheetLimits,
     pub node: usize,
     pub generation: u64,
-    /// Immutable request mode and source lifetime, shared with the HTTP worker.
+    /// Never changes once the request is made.
     pub(crate) mode: crate::http::StylesheetMode,
     pub cancel: Arc<AtomicBool>,
     pub target: crate::navigation::Location,
@@ -56,6 +56,7 @@ pub(super) struct FragmentLinks(Vec<(SheetEntry, DynamicStylesheet)>);
 #[derive(Default)]
 pub(super) struct StylesheetState {
     pub pending: VecDeque<DynamicStylesheet>,
+    asked: AskedSheets,
     pub removed: HashSet<usize>,
     entries: HashMap<usize, SheetEntry>,
     pending_storage: Arc<AtomicUsize>,
@@ -72,6 +73,10 @@ pub(super) struct StylesheetState {
 
 #[path="script_style_batches.rs"]
 mod batches;
+#[path="page_sheet_orders.rs"]
+mod page_sheet_orders;
+pub(crate) use page_sheet_orders::SheetOrder;
+use page_sheet_orders::AskedSheets;
 
 pub(super) enum InlineSheetPlan {
     Disconnected,
@@ -194,6 +199,7 @@ impl Page {
         }
     }
 
+    #[cfg(test)]
     pub fn take_dynamic_stylesheets(&mut self) -> VecDeque<DynamicStylesheet> {
         std::mem::take(&mut self.state.stylesheets.pending)
     }
@@ -203,12 +209,15 @@ impl Page {
     }
 
     pub(super) fn clear_stylesheet_requests(&mut self) {
-        self.state.stylesheets.pending.clear();
-        self.state.stylesheets.in_flight = 0;
-        for entry in self.state.stylesheets.entries.values_mut() {
-            entry.cancel.store(true, Ordering::Release);
+        let sheets = &mut self.state.stylesheets;
+        sheets.pending.clear();
+        sheets.in_flight = 0;
+        for entry in sheets.entries.values_mut() {
+            sheets.asked.stop(&entry.cancel, &self.state.xhr.transfers);
             entry.generation = entry.generation.saturating_add(1);
         }
+        // No answer is waited for any more.
+        sheets.asked.forget();
     }
 
     /// Generation ownership remains meaningful after an author load callback.
@@ -542,7 +551,7 @@ impl Bridge<'_> {
         let held = sheets.sources.contains_key(&node);
         match sheets.entries.get_mut(&node) {
             Some(entry) if entry.key.is_some() || held => {
-                entry.cancel.store(true, Ordering::Release);
+                sheets.asked.stop(&entry.cancel, &self.state.xhr.transfers);
                 *entry = SheetEntry { key: None, generation: entry.generation.saturating_add(1), cancel: Arc::new(AtomicBool::new(false)) };
             }
             None if held => {}
@@ -571,7 +580,7 @@ impl Bridge<'_> {
         }
         // Retire the exact old source before a worker can follow another hop.
         // Token identity also keeps ownership exact if the counter saturates.
-        entry.cancel.store(true, Ordering::Release);
+        self.state.stylesheets.asked.stop(&entry.cancel, &self.state.xhr.transfers);
         entry.cancel = Arc::new(AtomicBool::new(false));
         entry.generation = entry.generation.saturating_add(1);
         entry.key = key.clone();

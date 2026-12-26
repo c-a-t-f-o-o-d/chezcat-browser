@@ -7,7 +7,7 @@ use super::page_document::PageDocument;
 use super::page_worker::{Command, PageKey, Refusal, Ticket};
 use super::style_jobs::FetchedStylesheet;
 use crate::image::DecodedImage;
-use crate::scripting::{DynamicImage, DynamicStylesheet};
+use crate::scripting::DynamicImage;
 use std::collections::{HashSet, VecDeque};
 
 #[cfg(test)]
@@ -15,7 +15,8 @@ use std::collections::{HashSet, VecDeque};
 mod tests;
 
 pub(crate) enum Delivery {
-    Stylesheet(DynamicStylesheet, Result<FetchedStylesheet, String>),
+    /// The answer to the stylesheet request with this number.
+    Stylesheet(u64, Result<FetchedStylesheet, String>),
     Image(DynamicImage, Result<DecodedImage, String>),
     Initial(loader::ImageUpdate),
     /// Requests for fonts have ended. The fonts are those of the delivery.
@@ -23,14 +24,14 @@ pub(crate) enum Delivery {
 }
 
 pub(crate) enum ResourceCommand {
-    Stylesheet(DynamicStylesheet, Result<FetchedStylesheet, String>, HashMap<usize, String>),
+    Stylesheet(u64, Result<FetchedStylesheet, String>, HashMap<usize, String>),
     Image(DynamicImage, Result<DecodedImage, String>, ImageBudget),
     Initial { update: loader::ImageUpdate, budget: ImageBudget, dispatch_events: bool },
     Fonts(crate::fonts::Book),
 }
 
 pub(crate) enum ResourceResult {
-    Stylesheet { request: DynamicStylesheet, source: Option<(String, Location)>, removed: HashSet<usize> },
+    Stylesheet { node: usize, source: Option<(String, Location)>, removed: HashSet<usize> },
     Images { current: Vec<(usize, Option<DecodedImage>)>, events: Vec<String>, parser: bool },
     Fonts,
     Retired,
@@ -52,8 +53,9 @@ impl ResourceCommand {
         if signal.is_cancelled() { return ResourceResult::Retired; }
         let page = doc.scripting.as_mut();
         match self {
-            Self::Stylesheet(request, response, mut styles) => {
+            Self::Stylesheet(number, response, mut styles) => {
                 let Some(page) = page else { return ResourceResult::Retired };
+                let Some(request) = page.answered_sheet(number) else { return ResourceResult::Retired };
                 // The stylesheet source map is a UI projection. The realm may
                 // already have detached a node since that projection was taken.
                 let mut removed = page.take_stylesheet_removals();
@@ -67,7 +69,7 @@ impl ResourceCommand {
                 removed.extend(after_callback);
                 let source = if accepted { final_base.and_then(|base| styles.remove(&request.node).map(|css| (css, base))) } else { None };
                 page.move_font_base(request.node, source.as_ref().map(|(_, base)| base));
-                ResourceResult::Stylesheet { request, source, removed }
+                ResourceResult::Stylesheet { node: request.node, source, removed }
             }
             Self::Fonts(fonts) => {
                 let Some(page) = page else { return ResourceResult::Retired };
@@ -207,7 +209,7 @@ impl App {
             let Some((page_key, delivery)) = self.native_resources.queued.pop_front() else { return false };
             if self.native_page_key() != Some(page_key) || page_key.document != self.script_epoch { return true; }
             let command = match delivery {
-                Delivery::Stylesheet(request, result) => ResourceCommand::Stylesheet(request, result, self.styles.clone()),
+                Delivery::Stylesheet(number, result) => ResourceCommand::Stylesheet(number, result, self.styles.clone()),
                 Delivery::Image(request, result) => ResourceCommand::Image(request, result, self.image_budget_snapshot()),
                 Delivery::Fonts => ResourceCommand::Fonts(self.fonts.clone()),
                 Delivery::Initial(update) => ResourceCommand::Initial {
@@ -236,11 +238,11 @@ impl App {
         self.native_resources.active = None;
         if self.native_page_key() != Some(ticket.page_key) || self.script_epoch != ticket.page_key.document { return; }
         match result {
-            ResourceResult::Stylesheet { request, source, removed } => {
+            ResourceResult::Stylesheet { node, source, removed } => {
                 for node in removed { self.styles.remove(&node); self.style_bases.remove(&node); }
-                if !request.cancel.load(std::sync::atomic::Ordering::Acquire) {
-                    if let Some((source, base)) = source { self.styles.insert(request.node, source); self.style_bases.insert(request.node, base); }
-                }
+                // The page has applied the sheet. If it took the sheet back
+                // since, a later message says so.
+                if let Some((source, base)) = source { self.styles.insert(node, source); self.style_bases.insert(node, base); }
             }
             ResourceResult::Images { current, events, parser } => {
                 self.events.extend(events);
