@@ -33,6 +33,7 @@ pub struct StylesheetRequest {
     pub policy: Arc<crate::csp::PolicySet>,
     pub error: Option<String>,
     pub storage_limit: usize,
+    pub(crate) parser_network: Option<crate::loader::ParserNetwork>,
     _storage: PendingStorage,
 }
 
@@ -48,6 +49,8 @@ struct SheetKey {
 struct SheetEntry {
     key: Option<SheetKey>,
     generation: u64,
+    /// The current request has no answer yet.
+    asked: bool,
     cancel: Arc<AtomicBool>,
 }
 
@@ -69,6 +72,10 @@ pub(super) struct StylesheetState {
     pub sources_prepared: bool,
     pub source_setup_error: Option<String>,
     pub in_flight: usize,
+    /// Links that the parser made. Scripts after one wait for its sheet.
+    parsed: HashSet<usize>,
+    /// Outcomes of sheets that the parser has not reached yet.
+    unreached: Vec<(usize, &'static str)>,
 }
 
 #[path="script_style_batches.rs"]
@@ -148,6 +155,19 @@ impl State {
         Ok((record, total))
     }
 
+    pub(super) fn sheet_holds_scripts(&self, doc: &Document) -> bool {
+        let sheets = &self.stylesheets;
+        sheets.parsed.iter().any(|node| sheets.entries.get(node).is_some_and(|entry| entry.asked) && doc.nodes.connected(*node))
+    }
+
+    /// A script can have waited for a sheet that is there, gone or changed.
+    fn sheet_settled(&mut self) {
+        if self.startup.is_some() { self.dynamic.ordered_retry = Some(std::time::Instant::now()); }
+    }
+
+    /// The parser made this link.
+    pub(super) fn parsed_link(&mut self, node: usize) { self.stylesheets.parsed.insert(node); }
+
     pub(super) fn reserve_stylesheet_source_slots(&mut self,added:usize)->Result<(),String>{
         let required=self.stylesheets.sources.len().checked_add(added).ok_or("Stylesheet source count overflow.")?;
         if required<=self.stylesheets.sources.capacity(){return Ok(());}
@@ -215,9 +235,47 @@ impl Page {
         for entry in sheets.entries.values_mut() {
             sheets.asked.stop(&entry.cancel, &self.state.xhr.transfers);
             entry.generation = entry.generation.saturating_add(1);
+            entry.asked = false;
         }
+        sheets.unreached.clear();
         // No answer is waited for any more.
         sheets.asked.forget();
+    }
+
+    /// Ask for a style sheet of the markup, also before the parser gets to it.
+    pub(super) fn expect_sheet(&mut self, doc: &mut Document, forms: &mut Forms, node: usize, network: &crate::loader::ParserNetwork) {
+        self.state.stylesheets.parsed.insert(node);
+        let mut bridge = Bridge { doc, forms, state: &mut self.state };
+        match bridge.prepare_links(&[node], Some(network)) {
+            Ok(links) => bridge.commit_fragment_links(links),
+            Err(error) => {
+                bridge.state.log(&format!("Stylesheet node {node} did not load: {error}"));
+                bridge.state.stylesheets.unreached.push((node, "error"));
+            }
+        }
+    }
+
+    /// Whether a style sheet that the parser has reached is on its way.
+    /// https://html.spec.whatwg.org/multipage/semantics.html#has-a-style-sheet-that-is-blocking-scripts
+    pub(super) fn sheet_holds_scripts(&self, doc: &Document) -> bool { self.state.sheet_holds_scripts(doc) }
+
+    /// Whether the event of a sheet comes before the next script.
+    pub(super) fn sheet_event_due(&self, doc: &Document) -> bool {
+        self.state.stylesheets.unreached.iter().any(|&(node, _)| doc.nodes.connected(node))
+    }
+
+    /// Send the events of sheets that the parser has reached, or of all.
+    pub(super) fn report_reached_sheets(&mut self, doc: &mut Document, forms: &mut Forms, all: bool) {
+        if self.state.stylesheets.unreached.is_empty() { return; }
+        let (reached, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.state.stylesheets.unreached).into_iter()
+            .partition(|&(node, _)| all || doc.nodes.connected(node));
+        self.state.stylesheets.unreached = later;
+        if !reached.is_empty() { self.state.sheet_settled(); }
+        for (node, event) in reached {
+            if self.state.writing.dropped(node) { continue; }
+            self.begin_job();
+            self.dispatch(doc, forms, node, event, false);
+        }
     }
 
     /// Generation ownership remains meaningful after an author load callback.
@@ -259,12 +317,17 @@ impl Page {
         self.schedule_fonts();
         let current = self.owns_dynamic_stylesheet(request);
         let mut changed = false;
+        // The rules of a sheet that the parser has not reached apply when it
+        // gets there.
+        let unreached = self.state.startup.is_some() && request.parser_network.is_some() && !doc.nodes.connected(request.node);
         if current {
+            if let Some(entry) = self.state.stylesheets.entries.get_mut(&request.node) { entry.asked = false; }
+            self.state.sheet_settled();
             let result = result.and_then(|source| {
                 // The immutable fetch profile still applies to this complete
                 // source; document retention uses the current connected set.
                 request.limits.accept(&source,crate::css::StylesheetUsage::default())?;
-                crate::css::check_stylesheet_candidate(doc,styles,request.node,&source)?;
+                if !unreached { crate::css::check_stylesheet_candidate(doc,styles,request.node,&source)?; }
                 let (record, total) = self.state.prepare_stylesheet_source(request.node, &source, doc.stylesheet_limits)?;
                 Ok((source,record,total))
             });
@@ -283,15 +346,25 @@ impl Page {
                     changed = true;
                     "load"
                 }
+                // A sheet of the markup that is missing or refused is not a
+                // fault of the scripts of the page.
+                Err(error) if request.parser_network.is_some() => {
+                    self.state.log(&format!("Stylesheet node {} did not load: {error}", request.node));
+                    "error"
+                }
                 Err(error) => {
                     self.state
                         .error(&format!("Dynamic stylesheet node {}", request.node), &error);
                     "error"
                 }
             };
-            let outcome = self.dispatch(doc, forms, request.node, event, false);
-            self.defer_backgrounds_for_layout(outcome.layout_changed);
-            changed |= outcome.layout_changed;
+            if unreached {
+                self.state.stylesheets.unreached.push((request.node, event));
+            } else {
+                let outcome = self.dispatch(doc, forms, request.node, event, false);
+                self.defer_backgrounds_for_layout(outcome.layout_changed);
+                changed |= outcome.layout_changed;
+            }
         }
         if self.state.dynamic.load_ready {
             changed |= self.finish_loading(doc, forms).layout_changed;
@@ -444,7 +517,7 @@ impl Bridge<'_> {
     }
 
     fn prepare_sheet_request(&self, node: usize, key: SheetKey, generation: u64,
-        cancel: Arc<AtomicBool>, policy: Arc<crate::csp::PolicySet>,
+        cancel: Arc<AtomicBool>, policy: Arc<crate::csp::PolicySet>, parser_network: Option<crate::loader::ParserNetwork>,
     ) -> Result<DynamicStylesheet, String> {
         let origin = self
             .state
@@ -504,13 +577,16 @@ impl Bridge<'_> {
             policy,
             error,
             storage_limit,
+            parser_network,
             _storage: storage,
         }))
     }
 
     // Stage only fresh LINK elements. No source, pending generation or
     // cancellation token from an earlier connection may be replaced here.
-    pub(super) fn prepare_fragment_links(&mut self, nodes: &[usize]) -> Result<FragmentLinks, String> {
+    pub(super) fn prepare_fragment_links(&mut self, nodes: &[usize]) -> Result<FragmentLinks, String> { self.prepare_links(nodes, None) }
+
+    fn prepare_links(&mut self, nodes: &[usize], network: Option<&crate::loader::ParserNetwork>) -> Result<FragmentLinks, String> {
         let mut plans = Vec::new();
         if nodes.is_empty() { return Ok(FragmentLinks(plans)); }
         plans.try_reserve_exact(nodes.len()).map_err(|_| "Cannot stage fragment stylesheets.")?;
@@ -529,8 +605,8 @@ impl Bridge<'_> {
             }
             let Some(key) = self.stylesheet_key(node, true)? else { continue; };
             let cancel = Arc::new(AtomicBool::new(false));
-            let request = self.prepare_sheet_request(node, key.clone(), 1, cancel.clone(), policy.clone())?;
-            plans.push((SheetEntry { key: Some(key), generation: 1, cancel }, request));
+            let request = self.prepare_sheet_request(node, key.clone(), 1, cancel.clone(), policy.clone(), network.cloned())?;
+            plans.push((SheetEntry { key: Some(key), generation: 1, asked: true, cancel }, request));
         }
         Ok(FragmentLinks(plans))
     }
@@ -552,7 +628,7 @@ impl Bridge<'_> {
         match sheets.entries.get_mut(&node) {
             Some(entry) if entry.key.is_some() || held => {
                 sheets.asked.stop(&entry.cancel, &self.state.xhr.transfers);
-                *entry = SheetEntry { key: None, generation: entry.generation.saturating_add(1), cancel: Arc::new(AtomicBool::new(false)) };
+                *entry = SheetEntry { key: None, generation: entry.generation.saturating_add(1), asked: false, cancel: Arc::new(AtomicBool::new(false)) };
             }
             None if held => {}
             _ => return,
@@ -563,6 +639,7 @@ impl Bridge<'_> {
         sheets.pending.retain(|request| request.node != node);
         sheets.in_flight = sheets.in_flight.saturating_sub(before - sheets.pending.len());
         if let Some(geometry) = &mut self.state.geometry { geometry.set_stylesheet(node, None); }
+        self.state.sheet_settled();
     }
 
     pub(super) fn queue_dynamic_stylesheet(&mut self, node: usize) -> Result<(), String> {
@@ -584,8 +661,10 @@ impl Bridge<'_> {
         entry.cancel = Arc::new(AtomicBool::new(false));
         entry.generation = entry.generation.saturating_add(1);
         entry.key = key.clone();
+        entry.asked = false;
         let generation = entry.generation;
         let cancel = entry.cancel.clone();
+        self.state.sheet_settled();
         self.state.stylesheets.retire_source(node);
         self.state.stylesheets.removed.insert(node);
         if let Some(geometry) = &mut self.state.geometry {
@@ -607,10 +686,11 @@ impl Bridge<'_> {
         self.state.stylesheets.pending.try_reserve(1)
             .map_err(|_| "Cannot reserve dynamic stylesheet requests.")?;
         let policy = self.stylesheet_policy();
-        let request = self.prepare_sheet_request(node, key, generation, cancel, policy.clone())?;
+        let request = self.prepare_sheet_request(node, key, generation, cancel, policy.clone(), None)?;
         self.state.stylesheets.policy = Some(policy);
         self.state.stylesheets.pending.push_back(request);
         self.state.stylesheets.in_flight = in_flight;
+        if let Some(entry) = self.state.stylesheets.entries.get_mut(&node) { entry.asked = true; }
         Ok(())
     }
 }

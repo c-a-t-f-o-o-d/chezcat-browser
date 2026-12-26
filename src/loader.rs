@@ -250,6 +250,8 @@ const PARSER_SCRIPT_FAILURE_SLOT: usize = std::mem::size_of::<html::ParserScript
 #[derive(Debug)]
 pub(crate) struct ParserAsyncScripts {
     pub(crate) entries: Vec<ParserAsyncScript>,
+    /// The style sheets of the body, which the page asks for itself too.
+    pub(crate) sheets: Vec<usize>,
     pub(crate) network: ParserNetwork,
 }
 
@@ -393,14 +395,27 @@ fn script_storage_after_parser_records(doc: &Document, limit: usize) -> usize {
         .saturating_sub(parser_async_slot_bytes(doc))
 }
 
+fn resources_of_page(doc: &mut Document, mode: http::FetchMode, started: Instant) -> &mut ParserAsyncScripts {
+    doc.parser_async_scripts.get_or_insert_with(|| ParserAsyncScripts {
+        entries: Vec::new(),
+        sheets: Vec::new(),
+        network: ParserNetwork::keep(ParserAsyncNetwork { mode, started, allowance: Arc::new(NetworkAllowance::default()) }),
+    })
+}
+
+/// Leave a style sheet of the markup to the page.
+fn retain_parser_sheet(doc: &mut Document, node: usize, mode: http::FetchMode, started: Instant) -> Result<(), String> {
+    let sheets = &mut resources_of_page(doc, mode, started).sheets;
+    sheets.try_reserve(1).map_err(|_| "Could not reserve the style sheets of the page.")?;
+    sheets.push(node);
+    Ok(())
+}
+
 fn retain_parser_async_script(loaded: &mut Loaded, entry: ParserAsyncScript, script_payload: usize, limit: usize, mode: http::FetchMode, started: Instant) -> Result<(), String> {
     let used = limit - script_storage_after_parser_records(&loaded.document, limit);
     let used = used.saturating_add(script_payload)
         .saturating_add(loaded.scripts.capacity().saturating_mul(std::mem::size_of::<Script>()));
-    let scripts = loaded.document.parser_async_scripts.get_or_insert_with(|| ParserAsyncScripts {
-        entries: Vec::new(),
-        network: ParserNetwork::keep(ParserAsyncNetwork { mode, started, allowance: Arc::new(NetworkAllowance::default()) }),
-    });
+    let scripts = resources_of_page(&mut loaded.document, mode, started);
     if scripts.entries.len() == scripts.entries.capacity() {
         let available = limit.saturating_sub(used);
         let before = scripts.entries.capacity();

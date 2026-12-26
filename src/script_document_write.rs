@@ -112,6 +112,8 @@ pub(super) struct Writing {
     met: Vec<usize>,
     /// The parser waits for this script, which comes from a file.
     waits: Option<usize>,
+    /// That script has no address. It waits for a style sheet and gets no event.
+    inline: Option<usize>,
     /// Every script that it has waited for.
     waited: HashSet<usize>,
     /// Written scripts that run after parsing.
@@ -143,6 +145,13 @@ impl Writing {
         self.waits = Some(node);
         self.waited.insert(node);
     }
+
+    pub(super) fn wait_with_inline(&mut self, node: usize) {
+        self.wait_for(node);
+        self.inline = Some(node);
+    }
+
+    pub(super) fn take_inline(&mut self, node: usize) -> bool { self.inline.take_if(|inline| *inline == node).is_some() }
 
     /// The parser will wait for this script of the source.
     pub(super) fn expect(&mut self, node: usize) { self.waited.insert(node); }
@@ -404,7 +413,7 @@ impl Bridge<'_> {
             let result = match tag(self.doc, node) {
                 "img" => self.prepare_image_connections(&[node], true).map(|plans| self.commit_image_connections(plans)),
                 "style" => self.prepare_style_transfers(&[node], &[], true).map(|sheets| self.commit_inline_sheet_batch(sheets)),
-                "link" => self.queue_dynamic_stylesheet(node),
+                "link" => { self.state.parsed_link(node); self.queue_dynamic_stylesheet(node) }
                 "meta" => { self.connect_written_meta(node); Ok(()) }
                 "base" => {
                     if self.doc.first_base() == Some(node) { self.follow_base(Some(node)); }

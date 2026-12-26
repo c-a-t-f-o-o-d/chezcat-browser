@@ -2351,11 +2351,11 @@ impl App {
             Some(Effect::Address) if self.native_input_focused() => self.focus_address(),
             Some(Effect::Reveal(top, height)) if self.native_input_focused() => {
                 if top < self.scroll {
-                    self.set_scroll(top);
+                    self.scroll_for_user(top);
                 } else if top.saturating_add(height)
                     > self.scroll.saturating_add(self.viewport_height())
                 {
-                    self.set_scroll(
+                    self.scroll_for_user(
                         top.saturating_add(height)
                             .saturating_sub(self.viewport_height()),
                     );

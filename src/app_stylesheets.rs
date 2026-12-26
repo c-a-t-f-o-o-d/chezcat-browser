@@ -262,17 +262,24 @@ fn fetch(
         .with_cookie_session(cookies, Some(origin.clone()))
         .with_network_trace(job.network.clone())
         .with_resource_filter(&filter);
+    let network = job.request.parser_network.as_ref();
+    let mut reservation = network.map(|network| network.reserve(job.request.sheet_bytes, &job.cancel)).transpose()?;
     let fetched = pool.fetch_stylesheet_upgraded(
         url,
-        job.request.sheet_bytes,
+        reservation.as_ref().map_or(job.request.sheet_bytes, loader::NetworkReservation::limit),
         &origin,
-        crate::http::FetchMode::Normal,
+        network.map_or(crate::http::FetchMode::Normal, loader::ParserNetwork::mode),
         job.request.mode,
         &filter,
         job.request.policy.upgrades_insecure_requests(usize::MAX)?,
         job.request.policy.requires_corp_cross_origin_resources(),
         job.request.policy.uses_credentialless_resources(),
-    ).map_err(|failure| failure.message)?;
+    );
+    if let Some(reservation) = &mut reservation {
+        reservation.charge(fetched.as_ref().map_or_else(|failure| failure.received_bytes, |fetched| fetched.received_bytes));
+    }
+    drop(reservation);
+    let fetched = fetched.map_err(|failure| failure.message)?;
     let response = fetched.response;
     let content_type = crate::http::response_content_type(&response.headers).unwrap_or("").to_owned();
     events.extend(response.events);
@@ -282,7 +289,9 @@ fn fetch(
             response.status
         ));
     }
-    if loader::media_type(&content_type) != "text/css" {
+    // The network rules decide when a response needs to name its type.
+    let media_type = loader::media_type(&content_type);
+    if !media_type.is_empty() && media_type != "text/css" {
         return Err("Dynamic external stylesheets require a text/css Content-Type.".into());
     }
     if let Some(metadata) = &job.request.integrity {

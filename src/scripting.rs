@@ -2148,6 +2148,7 @@ impl Page {
         }
         let mut turns = Vec::new();
         if let Some(scripts) = doc.parser_async_scripts.take() {
+            for node in scripts.sheets { self.expect_sheet(doc, forms, node, &scripts.network); }
             for entry in scripts.entries {
                 if let Some(turn) = entry.turn {
                     turns.push((entry.node, turn));
@@ -2250,17 +2251,19 @@ impl Page {
         })
     }
 
-    /// Whether the script that the startup waits for has arrived.
-    fn startup_ready(&self) -> bool {
+    /// Whether the script that the startup waits for has arrived, and the
+    /// style sheets before it.
+    fn startup_ready(&self, doc: &Document) -> bool {
         self.state.startup.as_ref().is_some_and(|startup| match startup.steps.front() {
             Some(StartupStep::Arriving { node, .. }) => self.state.writing.answers.contains_key(node),
-            _ => false,
-        })
+            Some(_) => true,
+            None => false,
+        }) && !self.sheet_holds_scripts(doc)
     }
 
     /// Go on with the scripts of the document if the next one has arrived.
     fn continue_startup(&mut self, doc: &mut Document, forms: &mut Forms) -> Outcome {
-        if self.state.retiring || !self.startup_ready() { return Outcome::default(); }
+        if self.state.retiring || !self.startup_ready(doc) { return Outcome::default(); }
         if self.execution_interrupted() {
             self.state.dynamic.ordered_retry = Some(Instant::now());
             return Outcome::default();
@@ -2323,6 +2326,13 @@ impl Page {
                 let records = self.continue_document(doc, script);
                 if script.is_none() { self.state.writing.rest = None; }
                 if !self.deliver_parser_records(doc, forms, records, &mut startup.budget, &mut host_copy, &mut host_work) { break; }
+            }
+            // A script sees the rules of every style sheet before it, and runs
+            // after their events.
+            if matches!(step, StartupStep::Source { .. } | StartupStep::Arriving { .. }) && (self.sheet_holds_scripts(doc) || self.sheet_event_due(doc)) {
+                self.charge_startup_job(&mut startup.budget, host_copy, host_work);
+                startup.reached = step.parser_node(&startup.sources);
+                return self.wait_for_script(doc, forms, startup, step);
             }
             if let StartupStep::Arriving { node, .. } = step {
                 // The markup before the script is in place while it is on its way.
@@ -2402,7 +2412,7 @@ impl Page {
                         }
                         _ => "error",
                     };
-                    if !self.execution_interrupted() { self.dispatch_parser_event(doc, forms, node, event); }
+                    if !self.state.writing.take_inline(node) && !self.execution_interrupted() { self.dispatch_parser_event(doc, forms, node, event); }
                 }
                 StartupStep::Interactive => {
                     startup.apply_parser_snapshot(doc, startup.final_meta_referrer_policy);
@@ -2452,6 +2462,7 @@ impl Page {
             self.state.ready = "interactive";
         }
         self.report_reached_images(doc, forms, true);
+        self.report_reached_sheets(doc, forms, true);
         match delivery {
             StartupDelivery::NativeWorker => {
                 if !preparation_errors.is_empty() {
@@ -2486,11 +2497,12 @@ impl Page {
         }
     }
 
-    /// End the turn until this script arrives.
+    /// End the turn until this script and the style sheets before it arrive.
     fn wait_for_script(&mut self, doc: &mut Document, forms: &mut Forms, mut startup: Startup<'_>, step: StartupStep) -> Outcome {
         startup.steps.push_front(step);
-        self.report_reached_images(doc, forms, false);
         self.state.startup = Some(Box::new(startup.kept()));
+        self.report_reached_images(doc, forms, false);
+        self.report_reached_sheets(doc, forms, false);
         Outcome { prevented: false, layout_changed: std::mem::take(&mut self.state.changed), errors: self.state.errors }
     }
 
@@ -2816,6 +2828,7 @@ impl Page {
             return Outcome::default();
         }
         self.report_reached_images(doc, forms, true);
+        self.report_reached_sheets(doc, forms, true);
         if self.state.pending_load_event.is_none() {
             if self.state.ready != "interactive" {
                 return Outcome::default();

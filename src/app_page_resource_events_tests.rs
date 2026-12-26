@@ -159,9 +159,11 @@ impl Site {
                     if path.starts_with("/held") {
                         let _ = held.1.wait_timeout_while(held.0.lock().unwrap(), Duration::from_secs(30), |open| !*open).unwrap();
                     }
-                    let kind = if path.ends_with(".js") { "text/javascript" } else if path.ends_with(".ppm") { "image/x-portable-pixmap" } else { "text/html" };
+                    let kind = if path.ends_with(".js") { "text/javascript" } else if path.ends_with(".ppm") { "image/x-portable-pixmap" } else if path.ends_with(".css") { "text/css" } else { "text/html" };
+                    // One kind of file comes without a type.
+                    let kind = if path.ends_with(".bare") { String::new() } else { format!("Content-Type: {kind}\r\n") };
                     let (status, body) = files.get(&path).map_or(("404 Not Found", ""), |body| ("200 OK", body));
-                    let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                    let _ = write!(stream, "HTTP/1.1 {status}\r\n{kind}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
                 }));
             }
             for child in children { child.join().unwrap(); }
@@ -420,5 +422,147 @@ fn slow_async_scripts_leave_room_for_one_that_the_parser_needs() {
         assert!(site.seen("/held0.js") && !site.seen("/held3.js") && !site.seen("/held4.js"));
         site.release();
         wait(app, "the load event", |app| app.document.title == "d: quick next content load");
+    });
+}
+
+/// The scripts after a style sheet say which color its rule gave.
+const COLOR: &str = "log+=' '+getComputedStyle(document.querySelector('p')).color";
+const LISTEN: &str = "<script>['load','error'].forEach(function(kind){document.addEventListener(kind,function(event){if(event.target.localName==='link')log+=' '+event.target.id+'-'+kind},true)})</script>";
+const RULE: &str = "p{color:rgb(1, 2, 3)}";
+
+fn sheet_page(first: &str) -> String {
+    markup(&format!("{LISTEN}{first}")).replace("<script>log+=' next'</script>", &format!("<script>{COLOR}</script>"))
+}
+
+#[test]
+fn a_style_sheet_in_the_body_holds_only_the_scripts_after_it() {
+    let page = sheet_page("<link id=sheet rel=stylesheet href=/held.css>");
+    both(|app| {
+        let site = Site::new(&[("/page", &page), ("/held.css", RULE), ("/quick.js", COLOR)]);
+        site.open(app, "/page");
+        wait(app, "the page before the script", |app| app.document.title == "ac: first" && site.seen("/held.css") && site.seen("/quick.js"));
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(200) { turn(app); }
+        assert_eq!(app.document.title, "ac: first");
+        site.release();
+        wait(app, "the rest of the page", |app| app.document.title == "acd: first sheet-load rgb(1, 2, 3) rgb(1, 2, 3) content load");
+        wait(app, "the end of loading", |app| !app.is_loading());
+        assert!(app.styles.values().any(|css| css == RULE));
+        assert_eq!(site.requests.lock().unwrap().iter().filter(|path| *path == "/held.css").count(), 1);
+    });
+}
+
+#[test]
+fn a_style_sheet_that_no_script_follows_holds_only_the_load_event() {
+    let page = sheet_page("").replace(&format!("<script>{COLOR}</script>"), "<link id=sheet rel=stylesheet href=/held.css>");
+    both(|app| {
+        let site = Site::new(&[("/page", &page), ("/held.css", RULE), ("/quick.js", "log+=' quick'")]);
+        site.open(app, "/page");
+        wait(app, "the parsed page", |app| app.document.title == "acd: first quick content" && site.seen("/held.css"));
+        site.release();
+        wait(app, "the load event", |app| app.document.title == "acd: first quick content sheet-load load");
+    });
+}
+
+#[test]
+fn a_style_sheet_that_is_missing_or_refused_lets_the_scripts_go_on() {
+    let policy = "<meta http-equiv=Content-Security-Policy content=\"style-src 'none'\">";
+    let missing = sheet_page("<link id=sheet rel=stylesheet href=/held.css>");
+    let refused = missing.replace("<title>", &format!("{policy}<title>"));
+    let integrity = missing.replace("rel=stylesheet", "rel=stylesheet integrity=sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=");
+    let color = "rgb(38, 54, 74)";
+    for (page, css, asked) in [(&missing, None, true), (&refused, Some(RULE), false), (&integrity, Some(RULE), true)] {
+        both(|app| {
+            let mut files = vec![("/page", page.as_str()), ("/quick.js", COLOR)];
+            files.extend(css.map(|css| ("/held.css", css)));
+            let site = Site::new(&files);
+            site.open(app, "/page");
+            if asked { wait(app, "the page before the script", |app| app.document.title == "ac: first" && site.seen("/held.css")); }
+            site.release();
+            wait(app, "the rest of the page", |app| app.document.title == format!("acd: first sheet-error {color} {color} content load"));
+            assert_eq!(site.seen("/held.css"), asked);
+        });
+    }
+}
+
+#[test]
+fn scripts_stop_waiting_for_a_style_sheet_that_leaves_or_changes() {
+    for (change, after) in [("sheet.remove()", "acd: first changed quick next content load"), ("sheet.disabled=true", "acd: first changed quick next content load"),
+        ("sheet.href='/other.css'", "acd: first changed sheet-load quick next content load")] {
+        let page = markup(&format!("{LISTEN}<link id=sheet rel=stylesheet href=/held.css><script>1</script>"))
+            .replace("<p id=a>", &format!("<script>setTimeout(function wait(){{var sheet=document.getElementById('sheet');if(!sheet||!document.title.startsWith('a:'))return setTimeout(wait,40);log+=' changed';{change}}},40)</script><p id=a>"));
+        both(|app| {
+            let site = Site::new(&[("/page", &page), ("/held.css", RULE), ("/other.css", RULE), ("/quick.js", "log+=' quick'")]);
+            site.open(app, "/page");
+            wait(app, "the rest of the page", |app| app.document.title == after);
+            site.release();
+        });
+    }
+}
+
+#[test]
+fn a_written_script_waits_for_a_written_style_sheet() {
+    let write = format!("<script>document.write('<link id=sheet rel=stylesheet href=/held.css><script>{}<\\/script><p id=b>b</p>');log+=' writer'</script>", COLOR.replace('\'', "\\'"));
+    let page = sheet_page(&write);
+    both(|app| {
+        let site = Site::new(&[("/page", &page), ("/held.css", RULE), ("/quick.js", "log+=' quick'")]);
+        site.open(app, "/page");
+        wait(app, "the page before the script", |app| app.document.title == "a: first writer" && site.seen("/held.css"));
+        site.release();
+        wait(app, "the rest of the page", |app| app.document.title == "abcd: first writer sheet-load rgb(1, 2, 3) quick rgb(1, 2, 3) content load");
+    });
+}
+
+#[test]
+fn a_style_sheet_that_arrives_before_the_parser_reaches_it_waits_with_its_event() {
+    let page = sheet_page("<script src=/held.js></script><link id=sheet rel=stylesheet href=/early.css><link id=bare rel=stylesheet href=/type.bare>");
+    both(|app| {
+        let site = Site::new(&[("/page", &page), ("/early.css", RULE), ("/type.bare", "#c{color:rgb(4, 5, 6)}"), ("/held.js", COLOR),
+            ("/quick.js", "log+=' '+getComputedStyle(document.getElementById('c')).color")]);
+        site.open(app, "/page");
+        wait(app, "both style sheets", |app| app.document.title == "a: first" && site.seen("/early.css") && site.seen("/type.bare"));
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(200) { turn(app); }
+        assert_eq!(app.document.title, "a: first");
+        site.release();
+        // A sheet has no effect before its element is in the document.
+        wait(app, "the rest of the page", |app| app.document.title.ends_with(" content load"));
+        let log = app.document.title.clone();
+        assert_eq!(log, "acd: first rgb(38, 54, 74) sheet-load bare-load rgb(4, 5, 6) rgb(1, 2, 3) content load");
+    });
+}
+
+#[test]
+fn stop_ends_the_wait_for_a_style_sheet() {
+    let page = sheet_page("<link id=sheet rel=stylesheet href=/held.css>");
+    both(|app| {
+        let site = Site::new(&[("/page", &page), ("/held.css", RULE), ("/quick.js", "log+=' quick'"), ("/next", "<title>Next</title>")]);
+        site.open(app, "/page");
+        wait(app, "the page before the script", |app| app.document.title == "ac: first" && site.seen("/held.css"));
+        app.stop_loading();
+        site.release();
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(200) { turn(app); }
+        assert!(!app.document.title.contains("quick"), "{}", app.document.title);
+        site.open(app, "/next");
+        wait(app, "the next page", |app| app.document.title == "Next" && !app.is_loading());
+    });
+}
+
+#[test]
+fn a_page_keeps_its_place_when_a_style_sheet_moves_the_text() {
+    let page = "<!doctype html><title>Waiting</title><body><link rel=stylesheet href=/held.css><div id=space>space</div><p id=target>target</p><div style='height:3000px'></div>";
+    both(|app| {
+        let site = Site::new(&[("/page", page), ("/held.css", "#space{height:1500px}")]);
+        site.open(app, "/page#target");
+        wait(app, "the page before the sheet", |app| site.seen("/held.css") && app.max_scroll() > 2000);
+        let before = app.scroll;
+        assert!(before < 500, "{before}");
+        site.release();
+        wait(app, "the target", |app| app.scroll > 1500 && app.scroll < 1700);
+        wait(app, "the end of loading", |app| !app.is_loading());
+        app.set_scroll(300);
+        app.reload();
+        wait(app, "the second load", |app| !app.is_loading() && app.scroll == 300);
     });
 }

@@ -174,6 +174,9 @@ pub(super) fn load_critical_resources(
         // The page asks for these itself and waits for each at its place, so
         // it can show the markup before them.
         let handed_over = kind == "SCRIPT" && !module && reference.is_some() && !parser_async && allow_async;
+        // A style sheet in the body does not hold back the picture of the
+        // page, only the scripts after it.
+        let later_sheet = kind == "CSS" && allow_async && loaded.scripting_blocked.is_none() && in_body(&loaded.document, node);
         let label: String = if kind == "SCRIPT" && reference.is_none() {
             format!("inline node {node}")
         } else {
@@ -184,6 +187,7 @@ pub(super) fn load_critical_resources(
         let mut was_reused = false;
         let mut parser_script_failure = None;
         let mut policy_refused = false;
+        let mut sheet_scheduled = false;
         let trace_address = reference
             .and_then(|target| navigation::resolve(target, &loaded.base).ok())
             .and_then(|location| location.url)
@@ -258,6 +262,12 @@ pub(super) fn load_critical_resources(
                 }
                 if integrity.is_some() && loaded.location.url.is_none() {
                     return Err(crate::subresource_integrity::INELIGIBLE.to_owned());
+                }
+                // The page checks the policy too, and its element hears of a
+                // refusal.
+                if later_sheet {
+                    sheet_scheduled = true;
+                    return Ok("scheduled stylesheet".to_owned());
                 }
                 if css_usage.bytes >= stylesheet_limits.document_bytes {
                     return Err("Stylesheet document byte allowance is full.".to_owned());
@@ -521,6 +531,9 @@ pub(super) fn load_critical_resources(
                 Ok(format!("queued {kind} after document parsing: {resolved_name}"))
             }
         })();
+        if sheet_scheduled {
+            if let Err(error) = retain_parser_sheet(&mut loaded.document, node, mode, stats.started) { result = Err(error); }
+        }
         let meta_referrer_policy = referrer_policies.get(node).copied().flatten();
         if let Some(source) = loaded.scripts.get_mut(before_source) {
             source.label.meta_referrer_policy = meta_referrer_policy;
@@ -578,6 +591,10 @@ pub(super) fn load_critical_resources(
     load_fonts(loaded, &style_bases, stats, cancel, port, allow_parser_async)?;
     loaded.style_bases = style_bases;
     Ok(())
+}
+
+fn in_body(doc: &Document, node: usize) -> bool {
+    doc.nodes.ancestors(node).any(|node| doc.nodes[node].namespace == html::Namespace::Html && html::resource_name(&doc.nodes[node]) == "body")
 }
 
 fn parser_referrer_policies(
