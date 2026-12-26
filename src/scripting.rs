@@ -405,6 +405,18 @@ struct StartupBudget {
     host: usize,
 }
 
+impl StartupBudget {
+    fn new(limits: &crate::javascript::limits::Limits) -> Self {
+        Self {
+            deadline: Instant::now() + Duration::from_secs(limits.startup_seconds),
+            steps: limits.startup_steps,
+            copies: limits.startup_copy,
+            regexp: limits.startup_regexp,
+            host: limits.startup_host_work,
+        }
+    }
+}
+
 /// The scripts of a document that still have to run, and what follows them.
 /// It is kept while the parser waits for a script to arrive.
 struct Startup<'a> {
@@ -598,6 +610,24 @@ struct State {
 }
 
 impl State {
+    /// Begin the parsing of a document that a script has opened. It ends when
+    /// a script closes the document, with the events of any other page.
+    fn restart_parsing(&mut self, parser: Box<crate::html::LiveParser>, unparsed: Vec<usize>) {
+        // Opening the document also ends a navigation that has not begun.
+        let aborted = self.navigation.take().is_some() && self.startup.is_some();
+        self.writing.restart(parser, unparsed, aborted);
+        let budget = StartupBudget::new(&self.limits);
+        self.startup = Some(Box::new(Startup {
+            sources: Vec::new().into(), steps: [StartupStep::Interactive].into(), reached: None, interrupted: false,
+            left: budget.deadline.saturating_duration_since(Instant::now()), budget, ordered_parser_steps: true, parser_snapshot: None,
+            final_meta_referrer_policy: None, preparation_errors: Vec::new(), module_results: Default::default(), delivery: StartupDelivery::NativeWorker,
+        }));
+        self.ready = "loading";
+        self.startup_complete = false;
+        self.pending_load_event = None;
+        (self.content_ready_due, self.load_retry, self.parser_preparation_tasks) = (None, None, None);
+    }
+
     fn interrupted(&self) -> bool { self.execution_interrupt.as_ref().is_some_and(|signal| signal.is_cancelled()) }
 
     /// Ends a native operation with a DOMException. Returns its message, which
@@ -2241,14 +2271,7 @@ impl Page {
             self.state.note_autofocus(doc, node);
             if !self.install_content_handlers(doc, policy, node, None) { break; }
         }
-        let limits = self.state.limits;
-        let budget = StartupBudget {
-            deadline: Instant::now() + Duration::from_secs(limits.startup_seconds),
-            steps: limits.startup_steps,
-            copies: limits.startup_copy,
-            regexp: limits.startup_regexp,
-            host: limits.startup_host_work,
-        };
+        let budget = StartupBudget::new(&self.state.limits);
         let inline_errors = if matches!(delivery, StartupDelivery::NativeWorker) {
             Vec::new()
         } else {
@@ -2268,6 +2291,12 @@ impl Page {
     /// Whether the script that the startup waits for has arrived, and the
     /// style sheets before it.
     fn startup_ready(&self, doc: &Document) -> bool {
+        if self.state.startup.is_some() && self.state.writing.opened() {
+            return match self.state.writing.waits() {
+                Some(node) => self.state.writing.answers.contains_key(&node) && !self.sheet_holds_scripts(doc),
+                None => self.state.writing.has_input(),
+            };
+        }
         self.state.startup.as_ref().is_some_and(|startup| match startup.steps.front() {
             Some(StartupStep::Arriving { node, .. }) => self.state.writing.answers.contains_key(node) && !self.sheet_holds_scripts(doc),
             Some(StartupStep::Source { .. }) => !self.sheet_holds_scripts(doc),
@@ -2324,7 +2353,12 @@ impl Page {
                         page.install_added_handlers(doc);
                         part
                     });
-                    if !self.deliver_parser_records(doc, forms, part.records, &mut startup.budget, &mut host_copy, &mut host_work) { break 'steps; }
+                    if !self.deliver_parser_records(doc, forms, part.records, &mut startup.budget, &mut host_copy, &mut host_work) || self.replaced() { break 'steps; }
+                    if part.script.is_none() && self.state.writing.open_ended() {
+                        // The parser waits for more text.
+                        self.charge_startup_job(&mut startup.budget, host_copy, host_work);
+                        return self.pause_startup(doc, forms, startup);
+                    }
                     let parsing = startup.steps.iter().position(|step| matches!(step, StartupStep::Interactive)).unwrap_or(startup.steps.len());
                     let Some(node) = part.script else {
                         // The other scripts are not part of the document.
@@ -2348,7 +2382,7 @@ impl Page {
                 let script = step.parser_node(&startup.sources).filter(|_| self.state.ready == "loading");
                 let records = self.uninterrupted(|page| page.continue_document(doc, script));
                 if script.is_none() { self.state.writing.rest = None; }
-                if !self.deliver_parser_records(doc, forms, records, &mut startup.budget, &mut host_copy, &mut host_work) { break; }
+                if !self.deliver_parser_records(doc, forms, records, &mut startup.budget, &mut host_copy, &mut host_work) || self.replaced() { break; }
             }
             if self.execution_interrupted() {
                 // The parser has passed the start of this script.
@@ -2445,13 +2479,16 @@ impl Page {
                 }
                 StartupStep::Interactive => {
                     startup.apply_parser_snapshot(doc, startup.final_meta_referrer_policy);
-                    self.update_readiness(doc, forms, "interactive");
+                    // A script that closed the document has sent this event.
+                    if self.state.ready == "loading" { self.update_readiness(doc, forms, "interactive"); }
                 }
             }
             self.state.parser_referrer_cursor = None;
+            if self.replaced() { break; }
             self.uninterrupted(|page| page.install_added_handlers(doc));
             self.charge_startup_job(&mut startup.budget, host_copy, host_work);
         }
+        if self.replaced() { return self.leave_startup(&startup); }
         if self.execution_interrupted() { return self.keep_interrupted_startup(doc, startup); }
         self.state.writing.go_on();
         // The markup is complete, so scripts that use up the allowance do not
@@ -2464,23 +2501,26 @@ impl Page {
             return self.keep_interrupted_startup(doc, startup);
         }
         if self.state.ready == "loading" { startup.apply_parser_snapshot(doc, startup.final_meta_referrer_policy); }
-        let Startup { budget, preparation_errors, delivery, .. } = startup;
         if self.state.ready == "loading" {
             // Startup hit its hard budget before the readiness notification.
             self.state.ready = "interactive";
         }
         self.report_reached_images(doc, forms, true);
         self.report_reached_sheets(doc, forms, true);
-        match delivery {
+        if self.replaced() { return self.leave_startup(&startup); }
+        let Startup { ref mut preparation_errors, .. } = startup;
+        let preparation_errors = std::mem::take(preparation_errors);
+        match startup.delivery {
             StartupDelivery::NativeWorker => {
                 if !preparation_errors.is_empty() {
-                    self.state.parser_preparation_tasks = Some(ParserPreparationTasks { errors: preparation_errors.into_iter(), budget });
+                    self.state.parser_preparation_tasks = Some(ParserPreparationTasks { errors: preparation_errors.into_iter(), budget: startup.budget });
                 }
                 self.state.content_ready_due = Some(Instant::now());
             }
             StartupDelivery::AwaitResources | StartupDelivery::Immediate => {
                 self.begin_job();
                 self.dispatch_to(doc, forms, DOCUMENT, "DOMContentLoaded", false, true);
+                if self.replaced() { return self.leave_startup(&startup); }
                 if self.execution_interrupted() {
                     return Outcome::default();
                 }
@@ -2488,7 +2528,7 @@ impl Page {
                 self.state.arm_autofocus();
             }
         }
-        let loaded = match delivery {
+        let loaded = match startup.delivery {
             StartupDelivery::Immediate => self.finish_loading(doc, forms),
             // The resources arrived while the parser waited.
             StartupDelivery::AwaitResources if self.state.dynamic.load_ready => {
@@ -2505,9 +2545,20 @@ impl Page {
         }
     }
 
+    /// Whether a script opened the document again while its last parsing ended.
+    fn replaced(&self) -> bool { self.state.startup.is_some() }
+
+    /// End the turn of a parsing that another one has replaced.
+    fn leave_startup(&mut self, startup: &Startup<'_>) -> Outcome {
+        // No later task of the loader asks for the events of the new document.
+        if matches!(startup.delivery, StartupDelivery::Immediate) { self.state.dynamic.load_ready = true; }
+        Outcome { prevented: false, layout_changed: std::mem::take(&mut self.state.changed), errors: self.state.errors }
+    }
+
     /// Parse what is left without its scripts.
     fn finish_markup(&mut self, doc: &mut Document, forms: &mut Forms) {
         self.begin_job();
+        self.state.writing.close();
         let mut records = Vec::new();
         if self.state.writing.took_over() {
             let observed = self.runtime.observes_children();
@@ -2552,6 +2603,10 @@ impl Page {
     /// End the turn until this script and the style sheets before it arrive.
     fn wait_for_script(&mut self, doc: &mut Document, forms: &mut Forms, mut startup: Startup<'_>, step: StartupStep) -> Outcome {
         startup.steps.push_front(step);
+        self.pause_startup(doc, forms, startup)
+    }
+
+    fn pause_startup(&mut self, doc: &mut Document, forms: &mut Forms, startup: Startup<'_>) -> Outcome {
         self.state.startup = Some(Box::new(startup.kept()));
         self.report_reached_images(doc, forms, false);
         self.report_reached_sheets(doc, forms, false);
@@ -2571,7 +2626,7 @@ impl Page {
     /// Report the outcome of a script. The parser can still be waiting for it.
     fn dispatch_parser_event(&mut self, doc: &mut Document, forms: &mut Forms, script: usize, event: &str) {
         let point = (self.state.ready == "loading").then_some(script);
-        let writing = self.state.writing.enter(point);
+        let writing = self.state.writing.enter(point, false);
         self.dispatch_to(doc, forms, node_handle(script), event, false, false);
         self.state.writing.leave(writing);
     }
@@ -2748,7 +2803,7 @@ impl Page {
         let failure = tasks.errors.next().expect("Queued parser preparation task");
         self.dispatch_to(doc, forms, node_handle(failure.node), "error", false, false);
         self.charge_startup_job(&mut tasks.budget, host_copy, host_work);
-        if tasks.errors.len() != 0 {
+        if tasks.errors.len() != 0 && !self.replaced() {
             self.state.parser_preparation_tasks = Some(tasks);
         }
         true
@@ -2914,6 +2969,9 @@ impl Page {
             self.state.pending_load_event = Some(LoadEvent::WindowLoad);
             self.update_readiness(doc, forms, "complete");
         }
+        // A listener that opens the document again does not hold the other
+        // events of this load.
+        if self.replaced() { self.state.pending_load_event = Some(LoadEvent::WindowLoad); }
         // The live-turn check below admits the next event. Once admitted, its
         // dispatch still polls interruption, including before its first listener.
         // A fresh turn only takes events that have not passed this boundary.
@@ -2922,6 +2980,7 @@ impl Page {
             let (_, load_completed) = self.dispatch_composed_status(
                 doc, forms, WINDOW, "load", false, false, false, None, None, None,
             );
+            if self.replaced() { self.state.pending_load_event = Some(LoadEvent::PageShow); }
             if !load_completed && !self.execution_interrupted() {
                 self.state.pending_load_event = None;
             }
@@ -2931,6 +2990,7 @@ impl Page {
             self.state.page_showing = true;
             self.dispatch_page_transition(doc, forms, "pageshow");
         }
+        if self.replaced() { self.state.pending_load_event = None; }
         if self.state.pending_load_event.is_some() {
             self.state.load_retry = Some(Instant::now());
         } else {
@@ -4375,7 +4435,7 @@ impl Bridge<'_> {
             event,
             "click" | "auxclick" | "input" | "change" | "cancel" | "submit" | "reset" | "formdata" | "invalid" | "keydown" | "keyup" | "focus" | "blur" | "focusin" | "focusout" | "toggle"
         ) || event == "DOMContentLoaded" && matches!(handle, DOCUMENT | WINDOW)
-            || event == "visibilitychange" && handle == DOCUMENT
+            || matches!(event, "visibilitychange" | "readystatechange") && handle == DOCUMENT
             || matches!(event, "load" | "error" | "pageshow" | "pagehide" | "beforeunload" | "unload"
                 | "popstate" | "hashchange" | "unhandledrejection" | "rejectionhandled") && handle == WINDOW
             || matches!(event, "load" | "error") && self.element_result_handler_target(handle);
@@ -4970,13 +5030,18 @@ impl Host for Bridge<'_> {
     }
 
     fn prepare_dynamic_script_candidate(&mut self, node: usize) -> Result<Option<crate::javascript::PreparedInlineClassic>, String> {
-        self.prepare_connected_dynamic_script(node)
+        let script = self.prepare_connected_dynamic_script(node)?;
+        if script.is_some() { self.state.writing.begin_written(node); }
+        Ok(script)
     }
 
     fn parse_written_markup(&mut self, observed: bool) -> Option<crate::javascript::WrittenMarkup> { self.parse_written_text(observed) }
+    fn settle_document(&mut self, observed: bool) -> Vec<NativeChildListChange> { Bridge::settle_document(self, observed) }
+    fn begin_readiness_event(&mut self) -> Result<Option<usize>, String> { Bridge::begin_readiness_event(self) }
 
     fn finish_inline_classic(&mut self, node: usize, previous: Option<usize>, error: Option<&str>) {
         self.state.current_script = previous;
+        self.state.writing.end_written(node);
         if let Some(error) = error {
             self.state.error(&format!("Dynamic inline script node {node}"), error);
         }

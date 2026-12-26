@@ -32,14 +32,11 @@ pub(super) static INTERFACE: Interface<Handles> = Interface {
         Member::operation("writeln", &[TEXT], method(writable, |bridge, _, args| bridge.document_write(args, "\n"))),
         // The overload that opens a window is not described.
         Member::operation("open", &[Signature::new(&[Argument::optional("unused1", Type::Any), Argument::optional("unused2", Type::Any)], Type::Interface("Document"))],
-            method(openable, |_, object, _| Ok(Value::Host(object)))),
-        // Only a parser that a script opened can be closed, and there is none.
-        Member::operation("close", &[Signature::new(&[], Type::Undefined)], method(markup, |_, _, _| Ok(Value::Undefined))),
+            method(openable, |bridge, object, _| bridge.document_open().map(|()| Value::Host(object)))),
+        Member::operation("close", &[Signature::new(&[], Type::Undefined)], method(markup, |bridge, object, _| { bridge.document_close(object); Ok(Value::Undefined) })),
     ],
     live: LiveProperties::NONE,
 };
-
-const REPLACING: &str = "Replacing a parsed document is not implemented.";
 
 fn refused<T>(message: &str) -> Result<T, Refusal> { Err(("NotSupportedError", message.into())) }
 
@@ -49,12 +46,10 @@ fn markup(bridge: &Bridge<'_>, object: u32, _: &[Value]) -> Result<(), Refusal> 
     Ok(())
 }
 
-/// Opening a document does nothing while a script of its parser runs, or
-/// after its parser was aborted.
 fn openable(bridge: &Bridge<'_>, object: u32, args: &[Value]) -> Result<(), Refusal> {
     markup(bridge, object, args)?;
     if args.len() > 2 { return refused("Opening a window through a document is not implemented."); }
-    if object != DOCUMENT || bridge.state.writing.point.is_none() && !bridge.state.writing.aborted { return refused(REPLACING); }
+    if object != DOCUMENT { return refused("Opening a document without a window is not implemented."); }
     Ok(())
 }
 
@@ -63,10 +58,7 @@ fn writable(bridge: &Bridge<'_>, object: u32, args: &[Value]) -> Result<(), Refu
     if object != DOCUMENT { return refused("Writing into a document without a window is not implemented."); }
     let writing = &bridge.state.writing;
     match writing.point {
-        None if writing.aborted => Ok(()),
-        // A script from a file cannot replace the document it belongs to.
-        None if writing.ignored => Ok(()),
-        None => refused(REPLACING),
+        None => Ok(()),
         Some(script) if writing.took_over || writing.rest.is_some() && bridge.doc.nodes.logs_script(script) => Ok(()),
         Some(_) => refused("document.write needs the source of the document, which is not kept here."),
     }
@@ -122,16 +114,26 @@ pub(super) struct Writing {
     deferred: Vec<usize>,
     /// Writing has no effect after the parser was aborted.
     aborted: bool,
+    /// The parser has no source. A script opened the document.
+    opened: bool,
+    /// A script closed the document that it opened. The parser ends with the
+    /// text that it has.
+    closed: bool,
+    /// Observers have not heard yet that the old content is gone.
+    emptied: Vec<NativeChildListChange>,
+    /// The document became interactive, and its event is due.
+    interactive: bool,
     /// Scripts that have arrived and wait for their turn.
     pub(super) answers: HashMap<usize, script_resources::OrderedResult>,
 }
 
 impl Writing {
-    /// Enter a script, or restore the state before it. The parser waits for
-    /// the script at `point`.
-    pub(super) fn enter(&mut self, point: Option<usize>) -> (Option<usize>, bool, usize) {
-        let level = self.texts.len();
-        (std::mem::replace(&mut self.point, point), std::mem::replace(&mut self.ignored, point.is_none()), std::mem::replace(&mut self.level, level))
+    /// Enter a script or an event of it, or restore the state before it. The
+    /// parser waits for the script at `point`. What another one writes comes
+    /// after everything else.
+    pub(super) fn enter(&mut self, point: Option<usize>, ignored: bool) -> (Option<usize>, bool, usize) {
+        let level = if point.is_some() { self.texts.len() } else { 0 };
+        (std::mem::replace(&mut self.point, point), std::mem::replace(&mut self.ignored, ignored), std::mem::replace(&mut self.level, level))
     }
 
     pub(super) fn leave(&mut self, before: (Option<usize>, bool, usize)) { (self.point, self.ignored, self.level) = before; }
@@ -176,8 +178,43 @@ impl Writing {
     /// Forget the rest of the input. Nothing will continue the parser.
     pub(super) fn abandon(&mut self) {
         (self.waits, self.parser, self.rest) = (None, None, None);
+        self.opened = false;
         self.answers.clear();
         self.texts.clear();
+    }
+
+    /// Forget the old parser. Its scripts that have not run never will.
+    pub(super) fn restart(&mut self, parser: Box<LiveParser>, unparsed: Vec<usize>, aborted: bool) {
+        let mut dropped = std::mem::take(&mut self.dropped);
+        dropped.extend(unparsed);
+        dropped.extend(self.waited.drain());
+        dropped.extend(self.deferred.drain(..));
+        *self = Self {
+            parser: Some(parser), dropped, aborted, scripts: std::mem::take(&mut self.scripts), ignored: self.ignored,
+            took_over: true, opened: true, rest: Some(Box::default()), ..Self::default()
+        };
+    }
+
+    /// Observers have to hear that the old content is gone.
+    pub(super) fn emptied_tree(&mut self, change: NativeChildListChange) { self.emptied.push(change); }
+
+    pub(super) fn close(&mut self) { self.closed = true; }
+
+    /// Whether the parser has to wait for a script to write or to close.
+    pub(super) fn open_ended(&self) -> bool { self.opened && !self.closed }
+
+    pub(super) fn opened(&self) -> bool { self.opened }
+
+    /// Whether the parser of an opened document has something to do.
+    pub(super) fn has_input(&self) -> bool { self.closed || !self.texts.is_empty() }
+
+    /// A script in written text begins, and no other script runs around it.
+    pub(super) fn begin_written(&mut self, node: usize) {
+        if self.point.is_none() && self.wrote_script(node) { self.point = Some(node); }
+    }
+
+    pub(super) fn end_written(&mut self, node: usize) {
+        self.point.take_if(|point| *point == node);
     }
 
     fn reached(&mut self, script: Option<usize>) {
@@ -257,9 +294,49 @@ pub(super) fn parser_records(doc: &Document, moves: Vec<crate::html::Moved>) -> 
 }
 
 impl Bridge<'_> {
-    /// The call was checked, so the parser waits unless the text is ignored.
+    /// Replace the document with an empty one that scripts write into. While a
+    /// script of the parser runs this does nothing, nor while the document
+    /// is left or after its parser was aborted.
+    /// https://html.spec.whatwg.org/multipage/dynamic-markup-insertion.html#document-open-steps
+    fn document_open(&mut self) -> Result<(), String> {
+        if self.state.writing.point.is_some() || self.state.writing.aborted || self.leaving() { return Ok(()); }
+        self.replace_document()
+    }
+
+    fn leaving(&self) -> bool { self.state.retiring || self.state.beforeunload_dispatching }
+
+    fn document_close(&mut self, object: u32) {
+        if object != DOCUMENT || !self.state.writing.opened { return; }
+        self.state.writing.closed = true;
+        self.state.dynamic.ordered_retry = Some(Instant::now());
+    }
+
+    /// Tell observers that the old content is gone, and end a closed document
+    /// if nothing holds its parser.
+    pub(super) fn settle_document(&mut self, observed: bool) -> Vec<NativeChildListChange> {
+        let mut records = std::mem::take(&mut self.state.writing.emptied);
+        let writing = &self.state.writing;
+        if writing.opened && writing.closed && writing.point.is_none() && writing.waits.is_none() && writing.texts.is_empty() {
+            records.extend(self.parse_source(observed).records);
+            self.state.ready = "interactive";
+            self.state.writing.interactive = true;
+        }
+        records
+    }
+
+    pub(super) fn begin_readiness_event(&mut self) -> Result<Option<usize>, String> {
+        if !std::mem::take(&mut self.state.writing.interactive) { return Ok(None); }
+        self.begin_trusted_base_event(DOCUMENT, "readystatechange").map(Some)
+    }
+
+    /// The call was checked. A script that the parser does not wait for opens
+    /// the document first, unless it comes from a file.
     fn document_write(&mut self, args: &[Value], end: &str) -> Result<Value, String> {
-        let Some(script) = self.state.writing.point else { return Ok(Value::Undefined) };
+        if self.state.writing.aborted { return Ok(Value::Undefined); }
+        if self.state.writing.point.is_none() && !self.state.writing.opened {
+            if self.state.writing.ignored || self.leaving() { return Ok(Value::Undefined); }
+            self.replace_document()?;
+        }
         let mut text = String::new();
         for value in args {
             let part = self.dom_text(value)?;
@@ -273,7 +350,9 @@ impl Bridge<'_> {
         self.state.work(text.len())?;
         self.state.copies(text.len())?;
         if text.len() > self.state.retained_limit.saturating_sub(self.state.retained) { return Err("Written markup storage allowance exhausted.".into()); }
-        if !self.state.writing.took_over { self.take_over_parser(script)?; }
+        if let Some(script) = self.state.writing.point.filter(|_| !self.state.writing.took_over) { self.take_over_parser(script)?; }
+        // What an interrupted script leaves of the text is parsed later.
+        if self.state.writing.opened { self.state.dynamic.ordered_retry = Some(Instant::now()); }
         let writing = &mut self.state.writing;
         // While the parser waits, text only follows what the same script wrote
         // before.
@@ -317,7 +396,8 @@ impl Bridge<'_> {
         });
         self.state.writing.level = self.state.writing.texts.len();
         self.state.writing.reached(script);
-        let records = self.follow_live_parser(&mut parser, observed);
+        let mut records = std::mem::take(&mut self.state.writing.emptied);
+        records.extend(self.follow_live_parser(&mut parser, observed));
         self.keep_parser(parser, result.map(|_| ()));
         Some(WrittenMarkup { records, script })
     }
@@ -330,6 +410,8 @@ impl Bridge<'_> {
             records.extend(part.records);
             if part.script.is_some() { return WrittenMarkup { records, script: part.script }; }
         }
+        if self.state.writing.open_ended() { return WrittenMarkup { records, script: None }; }
+        self.state.writing.opened = false;
         let Some(mut parser) = self.state.writing.parser.take() else { return WrittenMarkup { records, script: None } };
         let result = parser.advance(self.doc);
         records.extend(self.follow_live_parser(&mut parser, observed));
@@ -405,7 +487,21 @@ impl Bridge<'_> {
         let (open, closed) = std::mem::take(&mut self.state.writing.open).into_iter().partition(|&node| parser.is_open(node));
         self.state.writing.open = open;
         self.connect_written(&closed);
+        self.set_parsed_handlers();
         parser_records(self.doc, moves)
+    }
+
+    /// Give the elements that the parser added their event handlers. The text
+    /// of a handler becomes a function when it is first needed.
+    fn set_parsed_handlers(&mut self) {
+        let Some(added) = self.state.writing.rest.as_mut().map(|rest| std::mem::take(&mut rest.added)) else { return };
+        for (node, only) in added {
+            let connected = self.doc.nodes.connected(node);
+            if only.is_none() && connected && self.doc.active(node) { self.state.note_autofocus(self.doc, node); }
+            if let Err(error) = self.state.work(1) { return self.state.error("inline handler scan", &error); }
+            if connected && !self.doc.active(node) || self.doc.nodes.ancestors(node).skip(1).any(|ancestor| self.doc.inert_children(ancestor)) { continue; }
+            self.copied_handlers([node], only.is_some());
+        }
     }
 
     /// Give finished elements of written text what the loader gives those of

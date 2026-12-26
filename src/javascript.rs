@@ -1027,6 +1027,8 @@ pub(crate) const NODE_TEXT_CONTENT_GET: &str = "\0Node.get.textContent";
 pub(crate) const NODE_TEXT_CONTENT_SET: &str = "\0Node.set.textContent";
 pub(crate) const DOCUMENT_WRITE: &str = "\0Document.write";
 pub(crate) const DOCUMENT_WRITELN: &str = "\0Document.writeln";
+const DOCUMENT_OPEN: &str = "\0Document.open";
+const DOCUMENT_CLOSE: &str = "\0Document.close";
 pub(crate) const DOCUMENT_IMPORT_NODE: &str = "\0Document.importNode";
 pub(crate) const DOCUMENT_ADOPT_NODE:&str="\0Document.adoptNode";
 pub(crate) const DOCUMENT_CREATE_ATTRIBUTE:&str="\0Document.createAttribute";
@@ -1185,6 +1187,11 @@ pub struct WrittenMarkup {
 pub trait Host {
     /// Parse the text that was written last, up to the next script in it.
     fn parse_written_markup(&mut self, _observed: bool) -> Option<WrittenMarkup> { None }
+    /// Finish what opening, writing or closing a document has left to do.
+    /// Returns the changes that observers have to hear of.
+    fn settle_document(&mut self, _observed: bool) -> Vec<NativeChildListChange> { Vec::new() }
+    /// The event of a document that a script has closed.
+    fn begin_readiness_event(&mut self) -> Result<Option<usize>, String> { Ok(None) }
     fn media_source_origin(&self)->Option<String> {None}
     fn begin_dynamic_script_candidates(&mut self) {}
     fn take_dynamic_script_candidates(&mut self) -> DynamicScriptCandidates { DynamicScriptCandidates::default() }
@@ -6456,6 +6463,13 @@ impl Runtime {
             let Some(node) = part.script else { break };
             self.run_dynamic_script_candidates(DynamicScriptCandidates { first: Some(node), ..DynamicScriptCandidates::default() }, host)?;
         }
+        Ok(())
+    }
+
+    fn settle_document(&mut self, host: &mut dyn Host) -> Result<(), Fault> {
+        let records = host.settle_document(self.observes_children());
+        if !records.is_empty() { self.queue_parser_changes(records.into_iter(), host).map_err(Fault::new)?; }
+        if let Some(token) = host.begin_readiness_event().map_err(Fault::new)? { self.dispatch_native_event(token, host)?; }
         Ok(())
     }
 
@@ -12772,6 +12786,7 @@ impl Runtime {
         self.finish_host_microtask(host,ticket)?;
         if result.is_ok() { self.run_dynamic_script_candidates(script_candidates, host)?; }
         if result.is_ok() && matches!(method, DOCUMENT_WRITE | DOCUMENT_WRITELN) { self.run_written_markup(host)?; }
+        if result.is_ok() && matches!(method, DOCUMENT_OPEN | DOCUMENT_CLOSE | DOCUMENT_WRITE | DOCUMENT_WRITELN) { self.settle_document(host)?; }
         result
     }
 

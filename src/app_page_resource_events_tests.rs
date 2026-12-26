@@ -824,3 +824,77 @@ fn a_page_of_the_same_site_stays_visible_until_the_next_one_can_be_drawn() {
         assert!(!shows(app, 0xa92f47));
     }).unwrap();
 }
+
+/// The page that `go` writes in place of the one that is there.
+const REWRITE: &str = "<script>var log='';setInterval(function(){document.title=document.querySelectorAll('div').length+log+'|'+document.readyState},20);function state(){log+=' '+document.readyState}\
+    function go(){document.open();document.onreadystatechange=state;onload=function(){log+=' load'};\
+    document.write('<!doctype html><style>div{width:300px;height:80px;background:#4521cd}</style><link rel=stylesheet href=/quick.css><script src=/quick.js></'+'script><body><div><button style=\"width:200px;height:60px\" onclick=\"log+=\\' clicked\\'\">new</button></div><img src=/dot.ppm onload=\"log+=\\' picture\\'\">');\
+    document.close();log+=' closed'}</script>";
+
+#[test]
+fn a_page_that_scripts_write_after_loading_is_drawn_and_works() {
+    // The last script waits for a file that never comes before the new page.
+    for (start, body, held) in [("addEventListener('load',go)", "", false), ("document.querySelector('button').onclick=function(){setTimeout(go,200)}", "", false), ("document.querySelector('button').onclick=go", "", false), ("setTimeout(go,60)", "<img src=/held-a.ppm><link rel=stylesheet href=/held-a.css><script src=/held.js></script><p>never</p><img src=/held-b.ppm><link rel=stylesheet href=/held-b.css><script async src=/held-b.js></script>", true)] {
+        let page = format!("<!doctype html><title>Old</title>{REWRITE}<body style='background:#a92f47'><button style='width:200px;height:60px'>old</button>{}<script>{start}</script>{body}", "<p>line".repeat(80));
+        both(|app| {
+            let site = Site::new(&[("/page", &page), ("/held.js", "log+=' held'"), ("/held-b.js", "log+=' held'"), ("/held-a.ppm", PICTURE), ("/held-b.ppm", PICTURE), ("/held-a.css", "div{height:0!important}"),
+                ("/held-b.css", "div{height:0!important}"), ("/quick.js", "log+=' file'"), ("/quick.css", "div{color:red}"), ("/dot.ppm", PICTURE)]);
+            site.open(app, "/page");
+            let click = |app: &mut App| {
+                let y = app.content_top() + 30;
+                app.pointer_down(100, y, false);
+                app.pointer_up(100, y);
+            };
+            if start.contains("onclick") {
+                wait(app, "the old page", |app| app.document.title == "0|complete" && shows(app, 0xa92f47) && !app.is_loading());
+                click(app);
+                go_on(app, 60);
+                app.set_scroll(300);
+            }
+            if held {
+                // A script on its way holds the load event, also when it will not run.
+                wait(app, "the new page", |app| app.document.title.contains(" picture") && shows(app, BOX));
+                go_on(app, 80);
+                assert!(app.document.title.ends_with("|interactive"), "{}", app.document.title);
+                site.release();
+            }
+            wait(app, "the new page", |app| app.document.title.contains(" load") && app.document.title.ends_with("|complete") && shows(app, BOX));
+            assert!(!shows(app, 0xa92f47));
+            wait(app, "the end of loading", |app| !app.is_loading());
+            let title = app.document.title.clone();
+            let end = title.trim_start_matches("1 closed").replace(" picture", "");
+            assert_eq!(end, " file interactive complete load|complete", "{start}: {title}");
+            assert_eq!(title.matches(" picture").count(), 1, "{title}");
+            assert_eq!(app.scroll, 0);
+            click(app);
+            wait(app, "the click", |app| app.document.title.contains(" clicked"));
+            assert!(!app.failed, "{}", app.status);
+        });
+    }
+}
+
+#[test]
+fn a_document_that_a_script_has_emptied_stays_usable() {
+    let page = "<!doctype html><title>Old</title><body style='background:#a92f47'><input autofocus><p>old<script>function more(){document.write('<div style=\"width:300px;height:80px;background:#4521cd\">')}\
+        onload=function(){setTimeout(function(){document.open();setTimeout(more,400)},60)}</script>";
+    both(|app| {
+        let site = Site::new(&[("/page", page), ("/other", "<!doctype html><title>Other</title>")]);
+        site.open(app, "/page");
+        wait(app, "the old page", |app| shows(app, 0xa92f47));
+        wait(app, "the empty page", |app| !shows(app, 0xa92f47) && app.document.title.is_empty());
+        // The user goes on with a page that has no element at all.
+        touch(app);
+        app.set_scroll(50);
+        app.resize(500, 400);
+        app.resize(640, 480);
+        go_on(app, 40);
+        assert!(!shows(app, BOX) && !app.failed);
+        wait(app, "the text that comes later", |app| shows(app, BOX));
+        // The document was never closed, and can be left.
+        wait(app, "an idle page", |app| !app.is_loading());
+        site.open(app, "/other");
+        wait(app, "the other page", |app| app.document.title == "Other" && !app.is_loading());
+        app.key(0x25, false, false, true); // Alt+Left
+        wait(app, "the old page again", |app| shows(app, 0xa92f47));
+    });
+}

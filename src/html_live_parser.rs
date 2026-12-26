@@ -101,6 +101,22 @@ impl LiveParser {
         Ok(Self { builder, source, at, held: String::new() })
     }
 
+    /// A parser for a document that a script has opened. It has no source and
+    /// only gets what scripts write.
+    /// https://html.spec.whatwg.org/multipage/dynamic-markup-insertion.html#document-open-steps
+    pub(crate) fn open(nodes: usize) -> Result<Self, String> {
+        let mut builder = Builder::new(Options { context: None, scripting: true, nodes, strict: true, details: true, check: &|| Ok(()) })?;
+        builder.pauses = true;
+        builder.doc.report();
+        Ok(Self { builder, source: "".into(), at: 0, held: String::new() })
+    }
+
+    /// Forget what another parser left in the document.
+    pub(crate) fn take_document(&self, doc: &mut Document) {
+        doc.mode = DocumentMode::NoQuirks;
+        (doc.nodes.log, doc.nodes.cut) = (None, None);
+    }
+
     /// Parse text that a script wrote. At the end tag of a script this stops,
     /// and returns its node and how much of the text is parsed.
     pub(crate) fn write(&mut self, doc: &mut Document, text: &str) -> Result<Option<(usize, usize)>, String> {
