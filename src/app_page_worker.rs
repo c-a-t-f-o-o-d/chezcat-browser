@@ -720,6 +720,8 @@ impl PageWorkers {
                     .filter(|(epoch, _)| *epoch == ticket.page_key.document)
                     .and_then(|(_, doc)| doc.scripting.as_ref())
                     .is_some_and(Page::native_startup_task_pending);
+                #[cfg(test)]
+                let completion = completion.across();
                 sent.fetch_add(1, Ordering::Release);
                 if completed.send(Event { ticket, completion, presentation_error, timer_update, startup_task_pending,
                     #[cfg(test)] sent: std::time::Instant::now() }).is_err() { break }
@@ -976,6 +978,8 @@ impl<C, P> PageWorker<C, P> {
             self.active_page_key().expect("Checked active page")
         };
         let ticket = Ticket { page_key, sequence };
+        #[cfg(test)]
+        let command = command.across();
         #[cfg(test)]
         let label = command.trace_label();
         if defer {
@@ -1429,6 +1433,9 @@ fn run<C>(
 #[path = "app_page_worker_tests.rs"]
 mod tests;
 
+#[cfg(test)]
+#[path = "app_page_worker_bytes.rs"]
+mod bytes;
 #[cfg(test)]
 #[path = "page_messages_tests.rs"]
 mod message_tests;

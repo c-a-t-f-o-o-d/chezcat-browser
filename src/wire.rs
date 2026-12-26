@@ -1,0 +1,481 @@
+//! Messages as bytes. The page side of a tab is meant to run in a process of
+//! its own, where only bytes can cross. Until then only tests use this: they
+//! let the messages cross as bytes, so a value that depends on shared memory
+//! fails there.
+//!
+//! `wire!` names every field and every variant of a type. A field that is
+//! missing in it does not compile. The bytes have no names and no version:
+//! both sides are always the same program.
+//!
+//! The reader trusts nothing. Bytes that no writer makes give an error.
+
+use std::path::PathBuf;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+/// Why bytes are not a message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Broken {
+    /// They end before the message does.
+    Short,
+    /// They go on after the message.
+    Long,
+    /// A number, a letter or a choice has no meaning at its place.
+    Value,
+}
+
+/// A value that can be written to bytes and read back.
+pub(crate) trait Wire: Sized {
+    fn write(&self, out: &mut Vec<u8>);
+    fn read(input: &mut Input<'_>) -> Result<Self, Broken>;
+    /// Any value of the type, for tests of the round trip.
+    fn any(pick: &mut Pick) -> Self;
+
+    /// Many values after each other, without their count. Numbers do it at once.
+    fn write_list(list: &[Self], out: &mut Vec<u8>) { for value in list { value.write(out); } }
+    fn read_list(count: usize, input: &mut Input<'_>) -> Result<Vec<Self>, Broken> {
+        let mut list = Vec::new();
+        for _ in 0..count { list.push(Self::read(input)?); }
+        Ok(list)
+    }
+}
+
+/// Bytes that are not read yet.
+pub(crate) struct Input<'a>(&'a [u8]);
+
+impl<'a> Input<'a> {
+    pub(crate) fn new(bytes: &'a [u8]) -> Self { Self(bytes) }
+
+    pub(crate) fn take(&mut self, count: usize) -> Result<&'a [u8], Broken> {
+        let (taken, rest) = self.0.split_at_checked(count).ok_or(Broken::Short)?;
+        self.0 = rest;
+        Ok(taken)
+    }
+
+    pub(crate) fn end(self) -> Result<(), Broken> {
+        if self.0.is_empty() { Ok(()) } else { Err(Broken::Long) }
+    }
+
+    /// A list takes room only for entries that the rest of the bytes can hold.
+    fn count(&mut self) -> Result<usize, Broken> {
+        let count = usize::read(self)?;
+        if count > self.0.len() { Err(Broken::Short) } else { Ok(count) }
+    }
+}
+
+/// Choices for generated values. The same choices come in every run.
+#[derive(Default)]
+pub(crate) struct Pick {
+    state: u64,
+    /// Which variants of which type were chosen, of how many.
+    seen: std::collections::BTreeMap<&'static str, (usize, std::collections::BTreeSet<usize>)>,
+}
+
+impl Pick {
+    pub(crate) fn number(&mut self) -> u64 {
+        self.state = self.state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut mixed = self.state;
+        mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        mixed ^ (mixed >> 31)
+    }
+
+    pub(crate) fn below(&mut self, count: usize) -> usize { (self.number() % count as u64) as usize }
+
+    pub(crate) fn variant<T>(&mut self, count: usize) -> usize {
+        let any = self.below(count);
+        let seen = &mut self.seen.entry(std::any::type_name::<T>()).or_insert((count, Default::default())).1;
+        // One that is still missing comes first.
+        let chosen = (0..count).find(|variant| !seen.contains(variant)).unwrap_or(any);
+        seen.insert(chosen);
+        chosen
+    }
+
+    /// Types with a variant that was never chosen.
+    pub(crate) fn unseen(&self) -> Vec<&'static str> {
+        self.seen.iter().filter(|(_, (count, seen))| seen.len() < *count).map(|(name, _)| *name).collect()
+    }
+}
+
+/// Writes a type field by field, and an enum with the number of its variant first.
+macro_rules! wire {
+    (struct $type:ident { $($field:ident),* $(,)? }) => { $crate::wire::wire!(@struct $type { $($field),* }); };
+    (struct $type:ident ( $($field:ident),* $(,)? )) => { $crate::wire::wire!(@struct $type ( $($field),* )); };
+    (@struct $type:ident $fields:tt) => {
+        impl $crate::wire::Wire for $type {
+            fn write(&self, out: &mut Vec<u8>) { $crate::wire::wire!(@write self, out, Self $fields); }
+            fn read(input: &mut $crate::wire::Input<'_>) -> Result<Self, $crate::wire::Broken> {
+                Ok($crate::wire::wire!(@make ($crate::wire::Wire::read(input)?), Self $fields))
+            }
+            fn any(pick: &mut $crate::wire::Pick) -> Self {
+                $crate::wire::wire!(@make ($crate::wire::Wire::any(pick)), Self $fields)
+            }
+        }
+    };
+    (@write $value:expr, $out:ident, Self { $($field:ident),* }) => {
+        let Self { $($field),* } = $value;
+        $($crate::wire::Wire::write($field, $out);)*
+    };
+    (@write $value:expr, $out:ident, Self ( $($field:ident),* )) => {
+        let Self($($field),*) = $value;
+        $($crate::wire::Wire::write($field, $out);)*
+    };
+    (@make $source:tt, Self { $($field:ident),* }) => {{ $(let $field = $source;)* Self { $($field),* } }};
+    (@make $source:tt, Self ( $($field:ident),* )) => {{ $(let $field = $source;)* Self($($field),*) }};
+    // All variants of an enum.
+    (enum $type:ident { $($variant:ident $(($($part:ident),*))? $({$($field:ident),*})?),* $(,)? }) => {
+        impl $crate::wire::Wire for $type {
+            fn write(&self, out: &mut Vec<u8>) {
+                let mut tag = 0u8;
+                $($crate::wire::wire!(@arm self, out, tag, Self::$variant $(($($part),*))? $({$($field),*})?);)*
+                unreachable!("every variant is written, {tag} are known");
+            }
+            $crate::wire::wire!(@read $($variant $(($($part),*))? $({$($field),*})?),*);
+        }
+        // A variant that is not named above does not compile.
+        const _: fn(&$type) = |value| match value { $($type::$variant { .. } => {})* };
+    };
+    // The variants of a message that have a byte form so far.
+    (some of $type:ident <$context:ident> { $($variant:ident $(($($part:ident),*))? $({$($field:ident),*})?),* $(,)? }) => {
+        impl<$context> $type<$context> { $crate::wire::wire!(@some $($variant $(($($part),*))? $({$($field),*})?),*); }
+    };
+    (some of $type:ident { $($variant:ident $(($($part:ident),*))? $({$($field:ident),*})?),* $(,)? }) => {
+        impl $type { $crate::wire::wire!(@some $($variant $(($($part),*))? $({$($field),*})?),*); }
+    };
+    (@some $($variant:ident $(($($part:ident),*))? $({$($field:ident),*})?),*) => {
+        /// Whether this variant has a byte form. Only then it writes something.
+        pub(super) fn write_some(&self, out: &mut Vec<u8>) -> bool {
+            let mut tag = 0u8;
+            $($crate::wire::wire!(@arm self, out, tag, true, Self::$variant $(($($part),*))? $({$($field),*})?);)*
+            let _ = tag;
+            false
+        }
+        $crate::wire::wire!(@read_as pub(super), read_some, any_some, $($variant $(($($part),*))? $({$($field),*})?),*);
+    };
+    (@arm $value:ident, $out:ident, $tag:ident, $($end:literal,)? Self::$variant:ident $(($($part:ident),*))? $({$($field:ident),*})?) => {
+        #[allow(irrefutable_let_patterns)]
+        if let Self::$variant $(($($part),*))? $({$($field),*})? = $value {
+            $crate::wire::Wire::write(&$tag, $out);
+            $($($crate::wire::Wire::write($part, $out);)*)?
+            $($($crate::wire::Wire::write($field, $out);)*)?
+            return $($end)?;
+        }
+        $tag += 1;
+    };
+    (@read $($variants:tt)*) => { $crate::wire::wire!(@read_as , read, any, $($variants)*); };
+    (@read_as $visible:vis, $read:ident, $any:ident, $($variant:ident $(($($part:ident),*))? $({$($field:ident),*})?),*) => {
+        #[allow(unused_assignments)]
+        $visible fn $read(input: &mut $crate::wire::Input<'_>) -> Result<Self, $crate::wire::Broken> {
+            let chosen: u8 = $crate::wire::Wire::read(input)?;
+            let mut tag = 0u8;
+            $(if chosen == tag {
+                $($(let $part = $crate::wire::Wire::read(input)?;)*)?
+                $($(let $field = $crate::wire::Wire::read(input)?;)*)?
+                return Ok(Self::$variant $(($($part),*))? $({$($field),*})?);
+            }
+            tag += 1;)*
+            Err($crate::wire::Broken::Value)
+        }
+        #[allow(unused_assignments)]
+        $visible fn $any(pick: &mut $crate::wire::Pick) -> Self {
+            let chosen = pick.variant::<Self>([$(stringify!($variant)),*].len());
+            let mut tag = 0;
+            $(if chosen == tag {
+                $($(let $part = $crate::wire::Wire::any(pick);)*)?
+                $($(let $field = $crate::wire::Wire::any(pick);)*)?
+                return Self::$variant $(($($part),*))? $({$($field),*})?;
+            }
+            tag += 1;)*
+            unreachable!("a variant is chosen below their count")
+        }
+    };
+}
+pub(crate) use wire;
+
+macro_rules! numbers {
+    ($($type:ident)*) => { $(impl Wire for $type {
+        fn write(&self, out: &mut Vec<u8>) { out.extend_from_slice(&self.to_le_bytes()); }
+        fn read(input: &mut Input<'_>) -> Result<Self, Broken> {
+            let bytes = input.take(size_of::<Self>())?;
+            Ok(Self::from_le_bytes(bytes.try_into().map_err(|_| Broken::Short)?))
+        }
+        fn any(pick: &mut Pick) -> Self {
+            // The ends of the range are as likely as the middle.
+            match pick.below(4) { 0 => Self::MIN, 1 => Self::MAX, _ => pick.number() as Self }
+        }
+        fn write_list(list: &[Self], out: &mut Vec<u8>) {
+            out.extend(list.iter().flat_map(|number| number.to_le_bytes()));
+        }
+        fn read_list(count: usize, input: &mut Input<'_>) -> Result<Vec<Self>, Broken> {
+            let bytes = input.take(count.checked_mul(size_of::<Self>()).ok_or(Broken::Short)?)?;
+            Ok(bytes.chunks_exact(size_of::<Self>()).map(|number| Self::from_le_bytes(number.try_into().unwrap())).collect())
+        }
+    })* };
+}
+numbers!(u8 u16 u32 u64 i32 i64);
+
+impl Wire for usize {
+    fn write(&self, out: &mut Vec<u8>) { (*self as u64).write(out); }
+    fn read(input: &mut Input<'_>) -> Result<Self, Broken> { u64::read(input)?.try_into().map_err(|_| Broken::Value) }
+    fn any(pick: &mut Pick) -> Self { u64::any(pick) as usize }
+}
+
+impl Wire for () {
+    fn write(&self, _: &mut Vec<u8>) {}
+    fn read(_: &mut Input<'_>) -> Result<Self, Broken> { Ok(()) }
+    fn any(_: &mut Pick) -> Self {}
+}
+
+impl Wire for bool {
+    fn write(&self, out: &mut Vec<u8>) { u8::from(*self).write(out); }
+    fn read(input: &mut Input<'_>) -> Result<Self, Broken> {
+        match u8::read(input)? { 0 => Ok(false), 1 => Ok(true), _ => Err(Broken::Value) }
+    }
+    fn any(pick: &mut Pick) -> Self { pick.below(2) == 1 }
+}
+
+/// Every bit crosses, so the sign of zero and the kind of a NaN stay.
+impl Wire for f64 {
+    fn write(&self, out: &mut Vec<u8>) { self.to_bits().write(out); }
+    fn read(input: &mut Input<'_>) -> Result<Self, Broken> { u64::read(input).map(Self::from_bits) }
+    fn any(pick: &mut Pick) -> Self {
+        match pick.below(4) { 0 => -0.0, 1 => Self::NAN, 2 => Self::INFINITY, _ => pick.number() as Self }
+    }
+}
+
+impl Wire for String {
+    fn write(&self, out: &mut Vec<u8>) {
+        self.len().write(out);
+        out.extend_from_slice(self.as_bytes());
+    }
+    fn read(input: &mut Input<'_>) -> Result<Self, Broken> {
+        let count = input.count()?;
+        std::str::from_utf8(input.take(count)?).map(str::to_owned).map_err(|_| Broken::Value)
+    }
+    fn any(pick: &mut Pick) -> Self { ["", "a\0b", "äöü €", "𝒳\n\"<"][pick.below(4)].repeat(pick.below(3)) }
+}
+
+/// Names of files keep the units of the system, also those that are no text.
+impl Wire for PathBuf {
+    fn write(&self, out: &mut Vec<u8>) {
+        #[cfg(windows)]
+        std::os::windows::ffi::OsStrExt::encode_wide(self.as_os_str()).collect::<Vec<u16>>().write(out);
+        #[cfg(not(windows))]
+        std::os::unix::ffi::OsStrExt::as_bytes(self.as_os_str()).to_vec().write(out);
+    }
+    fn read(input: &mut Input<'_>) -> Result<Self, Broken> {
+        #[cfg(windows)]
+        return Vec::<u16>::read(input).map(|units| <std::ffi::OsString as std::os::windows::ffi::OsStringExt>::from_wide(&units).into());
+        #[cfg(not(windows))]
+        return Vec::<u8>::read(input).map(|bytes| <std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(bytes).into());
+    }
+    fn any(pick: &mut Pick) -> Self {
+        #[cfg(windows)]
+        if pick.below(4) == 0 { return <std::ffi::OsString as std::os::windows::ffi::OsStringExt>::from_wide(&[0x43, 0x3a, 0x5c, 0xd800]).into(); }
+        String::any(pick).into()
+    }
+}
+
+/// Times count from one moment that both sides know.
+fn epoch() -> Instant {
+    static EPOCH: OnceLock<Instant> = OnceLock::new();
+    *EPOCH.get_or_init(Instant::now)
+}
+
+impl Wire for Duration {
+    fn write(&self, out: &mut Vec<u8>) {
+        self.as_secs().write(out);
+        self.subsec_nanos().write(out);
+    }
+    fn read(input: &mut Input<'_>) -> Result<Self, Broken> {
+        let (seconds, nanos) = (u64::read(input)?, u32::read(input)?);
+        if nanos < 1_000_000_000 { Ok(Self::new(seconds, nanos)) } else { Err(Broken::Value) }
+    }
+    fn any(pick: &mut Pick) -> Self { Self::new(pick.below(1000) as u64, pick.below(1_000_000_000) as u32) }
+}
+
+impl Wire for Instant {
+    fn write(&self, out: &mut Vec<u8>) {
+        let epoch = epoch();
+        (*self >= epoch).write(out);
+        self.checked_duration_since(epoch).unwrap_or_else(|| epoch.duration_since(*self)).write(out);
+    }
+    fn read(input: &mut Input<'_>) -> Result<Self, Broken> {
+        let (after, distance) = (bool::read(input)?, Duration::read(input)?);
+        if after { epoch().checked_add(distance) } else { epoch().checked_sub(distance) }.ok_or(Broken::Value)
+    }
+    fn any(pick: &mut Pick) -> Self {
+        let (after, distance) = (bool::any(pick), Duration::any(pick));
+        if after { epoch() + distance } else { epoch().checked_sub(distance).unwrap_or(epoch()) }
+    }
+}
+
+impl<T: Wire> Wire for Option<T> {
+    fn write(&self, out: &mut Vec<u8>) {
+        self.is_some().write(out);
+        if let Some(value) = self { value.write(out); }
+    }
+    fn read(input: &mut Input<'_>) -> Result<Self, Broken> { if bool::read(input)? { T::read(input).map(Some) } else { Ok(None) } }
+    fn any(pick: &mut Pick) -> Self { (pick.below(3) > 0).then(|| T::any(pick)) }
+}
+
+impl<T: Wire, E: Wire> Wire for Result<T, E> {
+    fn write(&self, out: &mut Vec<u8>) {
+        self.is_ok().write(out);
+        match self { Ok(value) => value.write(out), Err(error) => error.write(out) }
+    }
+    fn read(input: &mut Input<'_>) -> Result<Self, Broken> {
+        Ok(if bool::read(input)? { Ok(T::read(input)?) } else { Err(E::read(input)?) })
+    }
+    fn any(pick: &mut Pick) -> Self { if bool::any(pick) { Ok(T::any(pick)) } else { Err(E::any(pick)) } }
+}
+
+impl<T: Wire> Wire for Vec<T> {
+    fn write(&self, out: &mut Vec<u8>) {
+        self.len().write(out);
+        T::write_list(self, out);
+    }
+    fn read(input: &mut Input<'_>) -> Result<Self, Broken> {
+        let count = input.count()?;
+        T::read_list(count, input)
+    }
+    fn any(pick: &mut Pick) -> Self { (0..pick.below(4)).map(|_| T::any(pick)).collect() }
+}
+
+impl<T: Wire> Wire for Box<T> {
+    fn write(&self, out: &mut Vec<u8>) { T::write(self, out); }
+    fn read(input: &mut Input<'_>) -> Result<Self, Broken> { T::read(input).map(Box::new) }
+    fn any(pick: &mut Pick) -> Self { Box::new(T::any(pick)) }
+}
+
+impl<A: Wire, B: Wire> Wire for (A, B) {
+    fn write(&self, out: &mut Vec<u8>) { self.0.write(out); self.1.write(out); }
+    fn read(input: &mut Input<'_>) -> Result<Self, Broken> { Ok((A::read(input)?, B::read(input)?)) }
+    fn any(pick: &mut Pick) -> Self { (A::any(pick), B::any(pick)) }
+}
+
+/// Checks what every byte form keeps: reading takes exactly what was written
+/// and gives the same bytes again, a shorter message is an error, and changed
+/// bytes are at most an error.
+pub(crate) fn check<T>(value: &T, write: impl Fn(&T, &mut Vec<u8>), read: impl Fn(&mut Input<'_>) -> Result<T, Broken>) {
+    let mut bytes = Vec::new();
+    write(value, &mut bytes);
+    let mut input = Input::new(&bytes);
+    let back = read(&mut input).expect("a written message can be read");
+    input.end().expect("reading takes the whole message");
+    let mut again = Vec::new();
+    write(&back, &mut again);
+    assert!(bytes == again, "{} changes on its way", std::any::type_name::<T>());
+    for end in 0..bytes.len() {
+        assert!(read(&mut Input::new(&bytes[..end])).is_err(), "{} can be cut", std::any::type_name::<T>());
+    }
+    for place in 0..bytes.len() {
+        for wrong in [0xff, bytes[place] ^ 1, bytes[place].wrapping_add(0x7f)] {
+            let kept = std::mem::replace(&mut bytes[place], wrong);
+            let _ = read(&mut Input::new(&bytes));
+            bytes[place] = kept;
+        }
+    }
+}
+
+mod tests {
+    use super::*;
+
+    #[derive(Debug, PartialEq)]
+    struct Named { first: u8, second: String }
+    wire!(struct Named { first, second });
+    #[derive(Debug, PartialEq)]
+    struct Plain(u16, Option<bool>);
+    wire!(struct Plain(number, answer));
+    #[derive(Debug, PartialEq)]
+    enum Choice { Nothing, One(u32), Two(Plain, Vec<Named>), Both { left: i32, right: Result<bool, String> } }
+    wire!(enum Choice { Nothing, One(one), Two(plain, list), Both { left, right } });
+
+    fn bytes<T: Wire>(value: &T) -> Vec<u8> { let mut out = Vec::new(); value.write(&mut out); out }
+    fn back<T: Wire>(bytes: &[u8]) -> Result<T, Broken> {
+        let mut input = Input::new(bytes);
+        let value = T::read(&mut input)?;
+        input.end().map(|()| value)
+    }
+    fn same<T: Wire + PartialEq + std::fmt::Debug>(values: impl IntoIterator<Item = T>) {
+        for value in values { assert_eq!(back::<T>(&bytes(&value)).as_ref(), Ok(&value)); }
+    }
+
+    #[test]
+    fn values_come_back_equal() {
+        same([0u8, 1, 255]);
+        same([0u16, 0x1234, u16::MAX]);
+        same([u32::MAX, 7]);
+        same([u64::MAX, 1 << 40]);
+        same([i32::MIN, -1, i32::MAX]);
+        same([i64::MIN, -1, i64::MAX]);
+        same([0usize, usize::MAX]);
+        same([true, false]);
+        same([()]);
+        same(["".to_owned(), "a\0ä€𝒳".into()]);
+        same([PathBuf::new(), PathBuf::from("C:\\ordner\\ä.html")]);
+        same([Duration::ZERO, Duration::new(5, 999_999_999)]);
+        same([epoch(), epoch() + Duration::new(3, 1), Instant::now()]);
+        same([None, Some(3u8)]);
+        same([Some(None), Some(Some(epoch())), None]);
+        same([Ok(1u8), Err("no".to_owned())]);
+        same([vec![], vec![(1u8, "x".to_owned()), (2, "y".into())]]);
+        same([Box::new(9u32)]);
+        same([vec![1u32, u32::MAX, 0x0102_0304], vec![]]);
+        same([vec![0u8, 255, 3]]);
+        assert_eq!(bytes(&vec![0x0102u16, 3])[8..], [2, 1, 3, 0]);
+        assert_eq!(back::<Vec<u32>>(&[2, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5]), Err(Broken::Short));
+        same([Choice::Nothing, Choice::One(5), Choice::Two(Plain(1, None), vec![Named { first: 1, second: "z".into() }]),
+            Choice::Both { left: -4, right: Err("e".into()) }]);
+        for number in [0.0, -0.0, f64::NAN, f64::MIN_POSITIVE, f64::NEG_INFINITY] {
+            assert_eq!(back::<f64>(&bytes(&number)).unwrap().to_bits(), number.to_bits());
+        }
+        #[cfg(windows)]
+        {
+            let odd: PathBuf = <std::ffi::OsString as std::os::windows::ffi::OsStringExt>::from_wide(&[0xd800, 0x41]).into();
+            assert!(odd.to_str().is_none());
+            same([odd]);
+        }
+    }
+
+    #[test]
+    fn the_form_of_a_message_is_its_fields_in_order() {
+        assert_eq!(bytes(&Named { first: 7, second: "ab".into() }), [7, 2, 0, 0, 0, 0, 0, 0, 0, b'a', b'b']);
+        assert_eq!(bytes(&Choice::One(0x0102_0304)), [1, 4, 3, 2, 1]);
+        assert_eq!(bytes(&Plain(1, Some(true))), [1, 0, 1, 1]);
+    }
+
+    #[test]
+    fn bytes_that_no_writer_makes_are_refused() {
+        assert_eq!(back::<u32>(&[1, 2, 3]), Err(Broken::Short));
+        assert_eq!(back::<u8>(&[1, 2]), Err(Broken::Long));
+        assert_eq!(back::<bool>(&[2]), Err(Broken::Value));
+        assert_eq!(back::<Option<u8>>(&[2, 0]), Err(Broken::Value));
+        assert_eq!(back::<Choice>(&[4]), Err(Broken::Value));
+        assert_eq!(back::<String>(&[1, 0, 0, 0, 0, 0, 0, 0, 0xff]), Err(Broken::Value));
+        // A length that the message cannot have takes no memory.
+        assert_eq!(back::<String>(&bytes(&u64::MAX)), Err(Broken::Short));
+        assert_eq!(back::<Vec<u64>>(&bytes(&(1u64 << 40))), Err(Broken::Short));
+        let nanos = [bytes(&1u64), bytes(&1_000_000_000u32)].concat();
+        assert_eq!(back::<Duration>(&nanos), Err(Broken::Value));
+        let far = [vec![1], bytes(&u64::MAX), bytes(&0u32)].concat();
+        assert_eq!(back::<Instant>(&far), Err(Broken::Value));
+    }
+
+    #[test]
+    fn generated_values_reach_every_variant() {
+        let mut pick = Pick::default();
+        for _ in 0..30 { check(&Choice::any(&mut pick), Wire::write, Wire::read); }
+        assert_eq!(pick.unseen(), [""; 0]);
+        assert_eq!(pick.seen.len(), 1);
+        let mut few = Pick::default();
+        Choice::any(&mut few);
+        assert_eq!(few.unseen().len(), 1);
+    }
+
+    #[test]
+    #[should_panic(expected = "changes on its way")]
+    fn a_form_that_loses_something_is_found() {
+        check(&5u8, |value, out| value.write(out), |input| u8::read(input).map(|value| value / 2));
+    }
+}
