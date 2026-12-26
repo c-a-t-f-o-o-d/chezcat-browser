@@ -1,6 +1,7 @@
 //! Clusters of the scripts that share one general model.
 //! https://learn.microsoft.com/en-us/typography/script-development/use
 use crate::font::layout::{Feature, Hidden, Slot, Tag};
+use crate::text_cluster_data::{CLUSTER_KINDS, CLUSTER_KIND_NAMES, CLUSTER_SIDES, CLUSTER_SIDE_NAMES, INVALID_CLUSTERS};
 use crate::text_unicode_data::{INDIC_KINDS, INDIC_KIND_NAMES, INDIC_SIDES, INDIC_SIDE_NAMES, SPLIT_VOWELS};
 use Class::*;
 
@@ -8,13 +9,14 @@ use Class::*;
 /// `FinalSign` is the order of the signs after the consonants.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Class {
-    Base, Placeholder, Single, Number, Repha, Stacker, Subjoined,
+    Base, Placeholder, Single, Number, Symbol, Repha, Stacker, Subjoined,
     Halant, NumberJoiner, Killer, Selector, ModifierAbove, ModifierBelow,
     MedialFront, MedialAbove, MedialBelow, MedialAfter,
     VowelFront, VowelAbove, VowelBelow, VowelAfter,
     ToneFront, ToneAbove, ToneBelow, ToneAfter,
     FinalAbove, FinalBelow, FinalAfter, FinalSign,
     GraphemeJoiner, Joiner, NonJoiner,
+    Hieroglyph, Mirror, Damage, PartJoiner, Open, Close,
 }
 
 const MAX_CLUSTER: usize = 31;
@@ -23,28 +25,29 @@ const START: u32 = 64;
 /// The first stage of rules after the last change of the order.
 pub(crate) const ORDERED: usize = 5;
 
-/// Whether the scripts have this model. Others of the published list need
-/// more data than Unicode has for them, and keep the general rules.
+/// Whether a script has this model. The list is the published one.
 pub(crate) fn covers(script: Option<Tag>) -> bool {
     script.is_some_and(|script| [
-        b"ahom", b"bali", b"batk", b"bhks", b"brah", b"bugi", b"buhd", b"diak", b"dogr", b"gong", b"gonm", b"gran", b"gukh", b"hano",
-        b"java", b"kali", b"kawi", b"khoj", b"krai", b"kthi", b"lepc", b"mahj", b"maka", b"marc", b"modi", b"mtei", b"mult", b"nand",
-        b"newa", b"phag", b"rjng", b"saur", b"shrd", b"sidd", b"sind", b"sinh", b"soyo", b"sund", b"sylo", b"tagb", b"takr", b"tglg", b"tirh",
+        b"adlm", b"ahom", b"bali", b"batk", b"berf", b"bhks", b"brah", b"bugi", b"buhd", b"cakm", b"cham", b"chrs", b"cpmn", b"diak", b"dogr", b"dupl",
+        b"egyp", b"elym", b"gara", b"gong", b"gonm", b"gran", b"gukh", b"hano", b"hmng", b"hmnp", b"java", b"jurc", b"kali", b"kawi", b"khar", b"khoj",
+        b"kits", b"krai", b"kthi", b"lana", b"lepc", b"limb", b"mahj", b"maka", b"mand", b"mani", b"marc", b"medf", b"modi", b"mong", b"mtei", b"mult",
+        b"nagm", b"nand", b"newa", b"nkoo", b"onao", b"ougr", b"pcun", b"phag", b"phlp", b"plrd", b"rjng", b"rohg", b"saur", b"seal", b"shrd", b"sidd",
+        b"sidt", b"sind", b"sinh", b"sogd", b"sogo", b"soyo", b"sund", b"sunu", b"sylo", b"tagb", b"takr", b"tale", b"tavt", b"tayo", b"tfng", b"tglg",
+        b"tibt", b"tirh", b"tnsa", b"todr", b"tols", b"toto", b"tutg", b"vith", b"wcho", b"yezi", b"zanb",
     ].contains(&&script))
 }
 
 /// The class of a character by its syllabic and positional categories.
 fn letter(character: char) -> Letter {
     let code = character as u32;
-    let kind = crate::text_indic::named(code, INDIC_KINDS, INDIC_KIND_NAMES).unwrap_or("");
+    let named = crate::text_indic::named;
+    let kind = named(code, CLUSTER_KINDS, CLUSTER_KIND_NAMES).or_else(|| named(code, INDIC_KINDS, INDIC_KIND_NAMES)).unwrap_or("");
+    let side = named(code, CLUSTER_SIDES, CLUSTER_SIDE_NAMES).or_else(|| named(code, INDIC_SIDES, INDIC_SIDE_NAMES)).filter(|side| *side != "NA");
     // Only the vowels of scripts in visual order have a side without being marks.
-    let side = crate::text_indic::named(code, INDIC_SIDES, INDIC_SIDE_NAMES).filter(|_| !matches!(code, 0xe00..=0xeff | 0x19b0..=0x19c9 | 0xaa80..=0xaadf));
-    let mark = side.is_some() || crate::bidi::mark(character);
-    // A sign with several sides that Unicode does not split counts for the
-    // first one, but consonants among them follow all others.
+    let mark = side.is_some() && !matches!(code, 0xe00..=0xeff | 0x19b0..=0x19c9 | 0xaa80..=0xaadf) || crate::bidi::mark(character);
+    // A vowel with several sides that Unicode does not split counts for the
+    // first one.
     let sided = |front, above, below, after| match side.unwrap_or("") {
-        "Top_And_Bottom_And_Left" | "Bottom_And_Left" if kind == "Consonant_Medial" => front,
-        "Bottom_And_Right" if kind == "Consonant_Medial" => after,
         "Left" | "Top_And_Left" | "Left_And_Right" | "Top_And_Left_And_Right" | "Bottom_And_Left" | "Top_And_Bottom_And_Left" => front,
         "Bottom" | "Bottom_And_Right" | "Overstruck" => below,
         "Right" => after,
@@ -58,21 +61,30 @@ fn letter(character: char) -> Letter {
         "Consonant_Placeholder" => Placeholder,
         "Brahmi_Joining_Number" => Number,
         "Number_Joiner" => NumberJoiner,
+        "Hieroglyph" => Hieroglyph,
+        "Hieroglyph_Joiner" => PartJoiner,
+        "Hieroglyph_Mirror" => Mirror,
+        "Hieroglyph_Modifier" => Damage,
+        "Hieroglyph_Mark_Begin" | "Hieroglyph_Segment_Begin" => Open,
+        "Hieroglyph_Mark_End" | "Hieroglyph_Segment_End" => Close,
         "Consonant_Preceding_Repha" | "Consonant_Prefixed" => Repha,
         "Consonant_With_Stacker" => Stacker,
         "Consonant_Subjoined" => Subjoined,
         "Virama" | "Invisible_Stacker" => Halant,
         "Reordering_Killer" => Killer,
-        "Nukta" | "Gemination_Mark" | "Consonant_Killer" => sided(ModifierAbove, ModifierAbove, ModifierBelow, ModifierBelow),
+        "Nukta" | "Gemination_Mark" | "Consonant_Killer" | "Symbol_Modifier" => sided(ModifierAbove, ModifierAbove, ModifierBelow, ModifierBelow),
         "Consonant_Medial" => sided(MedialFront, MedialAbove, MedialBelow, MedialAfter),
         "Vowel" | "Vowel_Dependent" | "Pure_Killer" => sided(VowelFront, VowelAbove, VowelBelow, VowelAfter),
         "Bindu" | "Tone_Mark" | "Cantillation_Mark" | "Register_Shifter" | "Visarga" => sided(ToneFront, ToneAbove, ToneBelow, ToneAfter),
         "Consonant_Final" | "Consonant_Succeeding_Repha" => sided(FinalAbove, FinalAbove, FinalBelow, FinalAfter),
-        "Syllable_Modifier" => FinalSign,
+        "Syllable_Modifier" | "Consonant_Final_Modifier" => FinalSign,
+        "Consonant_Dead" | "Modifying_Letter" => Single,
         "Joiner" => Joiner,
         "Non_Joiner" => NonJoiner,
         // Marks that all scripts share have no place in the model.
         _ if mark || crate::text::unseen(character) => GraphemeJoiner,
+        _ if crate::text_joining::is_letter(character) => Base,
+        _ if matches!(code, 0x1b61..=0x1b6a | 0x1b74..=0x1b7c) => Symbol,
         _ => Single,
     };
     Letter { class, mark }
@@ -97,19 +109,40 @@ pub(crate) fn stages(forms: &[Feature], always: u32, ligatures: u32) -> Vec<Vec<
     stages
 }
 
+/// The characters of a text that must not go on with the cluster before them:
+/// a vowel and a sign that look like another vowel together.
+/// https://www.unicode.org/versions/Unicode18.0.0/core-spec/chapter-12/
+pub(crate) fn invalid(text: &[char]) -> Vec<usize> {
+    let mut found = Vec::new();
+    for at in 1..text.len() {
+        let last = text[at] as u32;
+        let from = INVALID_CLUSTERS.partition_point(|own| own.0 < last);
+        let fits = |&&(_, before, first): &&(u32, u32, u32)| before == text[at - 1] as u32
+            && (first == 0 || at > 1 && first == text[at - 2] as u32 && found.last() != Some(&(at - 1)));
+        if INVALID_CLUSTERS[from..].iter().take_while(|own| own.0 == last).any(|own| fits(&own)) { found.push(at); }
+    }
+    found
+}
+
 /// Divide a run into its clusters. Each glyph has its character in `text`, by
 /// the number of its cluster.
 pub(crate) fn arrange(run: &mut Vec<Slot>, text: &[char], glyph: &dyn Fn(char) -> u16) {
     let mut letters = Vec::with_capacity(run.len() + 8);
     for slot in run.drain(..) { push(&mut letters, text[slot.cluster], slot, glyph); }
     let classes: Vec<Letter> = letters.iter().map(|letter| letter.1).collect();
+    let owners: Vec<usize> = letters.iter().map(|letter| letter.0.cluster).collect();
+    let invalid = invalid(text);
+    let cuts: Vec<usize> = (1..owners.len()).filter(|&at| owners[at] != owners[at - 1] && invalid.contains(&owners[at])).collect();
     let mut letters = letters.into_iter().map(|letter| letter.0);
     let (mut start, mut number) = (0, 0);
     while start < classes.len() {
-        let (length, broken) = cluster(&classes[start..]);
+        let end = cuts.iter().copied().find(|&cut| cut > start).unwrap_or(classes.len());
+        let (mut length, broken) = cluster(&classes[start..end]);
+        // The parts of one sign stand on the same circle.
+        while broken && start + length < end && owners[start + length] == owners[start + length - 1] { length += 1; }
         let first = run.len();
         run.extend(letters.by_ref().take(length));
-        let circle = if broken { glyph('\u{25cc}') } else { 0 };
+        let circle = if broken || cuts.contains(&start) { glyph('\u{25cc}') } else { 0 };
         if circle != 0 {
             let mut slot = run[first].clone();
             (slot.glyph, slot.hidden, slot.mark, slot.part.role) = (circle, Hidden::No, false, Role::Other);
@@ -217,6 +250,16 @@ impl Reader<'_> {
 
     fn modifiers(&mut self) { self.all(ModifierAbove); self.all(ModifierBelow); }
 
+    fn hieroglyphs(&mut self) {
+        loop {
+            self.all(Open);
+            if self.take(|class| class == Hieroglyph).is_none() { return; }
+            for part in [Selector, Mirror, Damage] { self.take(|class| class == part); }
+            self.all(Close);
+            if self.take(|class| class == PartJoiner).is_none() { return; }
+        }
+    }
+
     fn standard(&mut self) {
         self.take(|class| class == Selector);
         self.modifiers();
@@ -247,6 +290,8 @@ pub(crate) fn cluster(text: &[Letter]) -> (usize, bool) {
             None => return (read.finish(), first.mark),
         },
         Single => { read.take(|class| class == Selector); }
+        Symbol => { read.take(|class| class == Selector); read.modifiers(); }
+        Hieroglyph | Open => { read.at = 0; read.hieroglyphs(); read.at = read.at.max(1); }
         Number => loop {
             read.take(|class| class == Selector);
             if read.take(|class| class == NumberJoiner).is_none() || read.take(|class| class == Number).is_none() { break; }

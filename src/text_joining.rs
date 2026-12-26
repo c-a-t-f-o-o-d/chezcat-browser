@@ -26,6 +26,9 @@ fn sides(character: char) -> Option<[bool; 2]> {
     }
 }
 
+/// Whether a character is a letter that joins to others.
+pub(crate) fn is_letter(character: char) -> bool { sides(character).is_some_and(|sides| sides != [false; 2]) }
+
 /// The place of every letter in its joined group.
 pub(crate) fn places(text: &[char]) -> Vec<Place> {
     let mut out = vec![Place::None; text.len()];

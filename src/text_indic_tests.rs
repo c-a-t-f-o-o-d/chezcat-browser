@@ -191,3 +191,19 @@ fn only_a_rule_for_two_glyphs_makes_a_form() {
     check(b"deva", true, &longer, &[("क्रि", "क्िर")]);
     check(b"deva", true, &[(b"blwf", "्र", BELOW_RA)], &[("क्रि", "िकr")]);
 }
+
+#[test]
+fn a_vowel_with_a_sign_that_looks_like_another_one_has_a_circle() {
+    check(b"deva", true, &HINDI, &[
+        ("\u{905}\u{93e}", "\u{905}\u{25cc}\u{93e}"), ("\u{906}", "\u{906}"), ("\u{915}\u{93e}", "\u{915}\u{93e}"),
+        ("\u{915}\u{905}\u{93e}\u{902}\u{915}", "\u{915}\u{905}\u{25cc}\u{93e}\u{902}\u{915}"),
+        // The letter I after RA with a halant looks like II.
+        ("\u{930}\u{94d}\u{907}", "\u{930}\u{94d}\u{25cc}\u{907}"), ("\u{930}\u{94d}\u{915}", "\u{915}^"),
+    ]);
+    // Three characters, whose first two are listed too. The sign above has its
+    // place before the one behind.
+    check(b"gujr", true, &[], &[("\u{a85}\u{abe}\u{ac5}", "\u{a85}\u{25cc}\u{ac5}\u{abe}"), ("\u{a85}\u{ac5}", "\u{a85}\u{25cc}\u{ac5}")]);
+    // A font without a circle still has two syllables.
+    let run = slots(b"deva", true, &HINDI, &['\u{25cc}'], "\u{905}\u{93e}");
+    assert_eq!((written(&run).as_str(), run[0].cluster, run[1].cluster), ("\u{905}\u{93e}", 0, 1));
+}

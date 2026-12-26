@@ -88,6 +88,7 @@ mod search;
 mod svg_reference;
 mod text;
 mod text_canonical;
+mod text_cluster_data;
 mod text_clusters;
 mod text_graphemes;
 mod text_indic;
