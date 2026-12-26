@@ -41,6 +41,7 @@ mod forms;
 mod form_multipart_boundary;
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 mod history;
+mod hpack;
 mod session_history;
 mod html;
 mod dom_string;
