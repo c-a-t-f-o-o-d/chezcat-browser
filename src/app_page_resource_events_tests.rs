@@ -1031,3 +1031,29 @@ fn a_handler_submits_the_form_of_its_element_by_name() {
         assert!(site.seen("/next?q=2&s=2"));
     });
 }
+
+#[test]
+fn a_page_that_waits_for_a_script_has_the_form_state_of_its_markup_so_far() {
+    let page = "<!doctype html><title>Waiting</title><form><input type=radio name=r value=1 checked><select><option>one<option>two</select>\
+        <script>function state(){var all=document.querySelectorAll('input'),list=[];for(var i=0;i<all.length;i++)list.push(all[i].checked);return list.join()}\
+        setTimeout(function(){document.title='early '+state()},30)</script><script src=/held.js></script><input type=radio name=r value=2 checked></form><script>document.title+=' late '+state()</script>";
+    both(|app| {
+        let site = Site::new(&[("/page", page), ("/held.js", "document.title+=' held '+state()")]);
+        site.open(app, "/page");
+        wait(app, "the state before the script", |app| app.document.title == "early true");
+        site.release();
+        wait(app, "the state after it", |app| app.document.title == "early true held true late false,true");
+    });
+}
+
+#[test]
+fn every_kind_of_classic_script_sees_the_markup_before_it() {
+    let look = "document.title+=' '+document.querySelectorAll('p').length+(document.getElementById('last')?'+':'-')";
+    let page = format!("<!doctype html><title>Seen</title><p>1<script>{look}</script><p>2<svg><script>{look}</script></svg><p>3<svg><script href=/quick.js></script></svg><p>4<script src=/quick.js></script><p id=last>5<script>{look}</script>");
+    both(|app| {
+        let site = Site::new(&[("/page", &page), ("/quick.js", look)]);
+        site.open(app, "/page");
+        wait(app, "the last script", |app| app.document.title.ends_with('+'));
+        assert_eq!(app.document.title, "Seen 1- 2- 3- 4- 5+");
+    });
+}

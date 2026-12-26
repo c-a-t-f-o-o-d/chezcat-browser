@@ -1817,6 +1817,8 @@ mod hidden_inputs;
 mod attribute_changes;
 #[path = "forms_text_inputs.rs"]
 mod text_inputs;
+#[path = "forms_parsed.rs"]
+mod parsed;
 #[path = "forms_buttons.rs"]
 mod buttons;
 pub(crate) use buttons::{button_caption_node, button_caption_work, projected_button_caption, validate_button_caption, ButtonAttributePlan};

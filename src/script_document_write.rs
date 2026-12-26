@@ -7,7 +7,7 @@
 use super::*;
 use crate::html::{LiveParser, NodeStore, Played};
 use crate::interface_description::{Argument, Exposure, Interface, LiveProperties, Member, Parent, Signature, Type};
-use crate::javascript::WrittenMarkup;
+use crate::javascript::{NativeAttributeChange, NativeParserChange, WrittenMarkup};
 use script_interface_tables::{Act, Behavior, ChildDocuments, Handles, Refusal};
 
 type Method = fn(&mut Bridge<'_>, u32, &[Value]) -> Result<Value, String>;
@@ -76,6 +76,9 @@ pub(super) struct Unparsed {
     /// attribute of this name.
     added: Vec<(usize, Option<String>)>,
     handlers_full: bool,
+    /// Nodes that the parser placed (true) or moved, and Text nodes that it
+    /// extended, since the form controls last followed it.
+    touched: Vec<(bool, usize)>,
 }
 
 #[derive(Default)]
@@ -249,7 +252,7 @@ impl Writing {
 impl State {
     /// Keep ranges, detached nodes and the handler list in step with a change
     /// that the parser made.
-    pub(super) fn follow_parser(&mut self, nodes: &NodeStore, played: Played) -> Option<crate::html::Moved> {
+    pub(super) fn follow_parser(&mut self, nodes: &NodeStore, played: Played) -> Option<Played> {
         let subtree = |root: usize| {
             let mut all = vec![root];
             let mut at = 0;
@@ -260,15 +263,20 @@ impl State {
             Played::Move(moved) => moved,
             Played::New(_) => return None,
             Played::Attribute(node, name) => {
-                if let Some(rest) = &mut self.writing.rest { rest.added.push((node, Some(name))); }
-                return None;
+                if let Some(rest) = &mut self.writing.rest { rest.added.push((node, Some(name.clone()))); }
+                return Some(Played::Attribute(node, name));
+            }
+            Played::Text(node, length) => {
+                if let Some(rest) = &mut self.writing.rest { rest.touched.push((false, node)); }
+                return Some(Played::Text(node, length));
             }
         };
         if let Some(from) = moved.from.filter(|_| !self.ranges.is_empty()) {
             self.ranges_remove(from.parent, from.position, 1, &subtree(moved.node));
         }
-        let Some(to) = moved.to else { return Some(moved) };
+        let Some(to) = moved.to else { return Some(Played::Move(moved)) };
         self.ranges_insert(to.parent, to.position, 1);
+        if let Some(rest) = &mut self.writing.rest { rest.touched.push((moved.from.is_none(), moved.node)); }
         if let Some(rest) = self.writing.rest.as_mut().filter(|_| moved.from.is_none()) {
             if rest.placed.insert(moved.node) { rest.added.push((moved.node, None)); }
         }
@@ -279,7 +287,7 @@ impl State {
                 if detached { self.detached_nodes.insert(node); } else { self.detached_nodes.remove(&node); }
             }
         }
-        Some(moved)
+        Some(Played::Move(moved))
     }
 
     pub(super) fn take_parsed_title(&mut self) -> Option<String> { self.writing.rest.as_mut()?.title.take() }
@@ -291,18 +299,40 @@ impl State {
 }
 
 /// The records that observers get for changes of the parser.
-pub(super) fn parser_records(doc: &Document, moves: Vec<crate::html::Moved>) -> Vec<NativeChildListChange> {
+pub(super) fn parser_records(doc: &Document, changes: Vec<Played>) -> Vec<NativeParserChange> {
     let handle = |node: usize| if node == 0 { DOCUMENT } else { node_handle(node) };
+    // The contents of a template are another tree.
+    let parked = |node: usize| doc.nodes.ancestors(node).skip(1).any(|ancestor| doc.parked_template(ancestor));
     let mut records = Vec::new();
-    for moved in moves {
-        // The contents of a template are another tree.
-        if doc.nodes.ancestors(moved.node).skip(1).any(|ancestor| doc.parked_template(ancestor)) { continue; }
+    let mut new = HashSet::new();
+    for change in changes {
+        let moved = match change {
+            Played::New(_) => continue,
+            Played::Move(moved) => moved,
+            Played::Attribute(node, name) => {
+                records.push(NativeParserChange::Attribute(handle(node), NativeAttributeChange { local_name: name.into(), namespace: None, old_value: None }));
+                continue;
+            }
+            Played::Text(node, length) => {
+                // Nobody has seen a new node with less text.
+                if new.contains(&node) || parked(node) { continue; }
+                let NodeKind::Text(text) = &doc.nodes[node].kind else { continue };
+                let old = match text.raw_units() {
+                    Some(units) => Value::StringUnits(units[..length.min(units.len())].to_vec()),
+                    None => Value::String(text.as_str().get(..length).unwrap_or_default().to_owned()),
+                };
+                records.push(NativeParserChange::Text(handle(node), old));
+                continue;
+            }
+        };
+        if moved.from.is_none() { new.insert(moved.node); }
+        if parked(moved.node) { continue; }
         for (place, added) in [(moved.from, false), (moved.to, true)] {
             let Some(place) = place else { continue };
             let nodes = vec![handle(moved.node)];
             let (added, removed) = if added { (nodes, Vec::new()) } else { (Vec::new(), nodes) };
-            records.push(NativeChildListChange { target: handle(place.parent), added, removed,
-                previous: place.previous.map(handle), next: place.next.map(handle) });
+            records.push(NativeParserChange::Children(NativeChildListChange { target: handle(place.parent), added, removed,
+                previous: place.previous.map(handle), next: place.next.map(handle) }));
         }
     }
     records
@@ -328,8 +358,8 @@ impl Bridge<'_> {
 
     /// Tell observers that the old content is gone, and end a closed document
     /// if nothing holds its parser.
-    pub(super) fn settle_document(&mut self, observed: bool) -> Vec<NativeChildListChange> {
-        let mut records = std::mem::take(&mut self.state.writing.emptied);
+    pub(super) fn settle_document(&mut self, observed: bool) -> Vec<NativeParserChange> {
+        let mut records: Vec<_> = std::mem::take(&mut self.state.writing.emptied).into_iter().map(NativeParserChange::Children).collect();
         let writing = &self.state.writing;
         if writing.opened && writing.closed && writing.point.is_none() && writing.waits.is_none() && writing.texts.is_empty() {
             records.extend(self.parse_source(observed).records);
@@ -439,7 +469,7 @@ impl Bridge<'_> {
         });
         self.state.writing.level = self.state.writing.texts.len();
         self.state.writing.reached(script);
-        let mut records = std::mem::take(&mut self.state.writing.emptied);
+        let mut records: Vec<_> = std::mem::take(&mut self.state.writing.emptied).into_iter().map(NativeParserChange::Children).collect();
         records.extend(self.follow_live_parser(&mut parser, observed));
         self.keep_parser(parser, result.map(|_| ()));
         Some(WrittenMarkup { records, script })
@@ -501,7 +531,7 @@ impl Bridge<'_> {
         }
     }
 
-    fn follow_live_parser(&mut self, parser: &mut LiveParser, observed: bool) -> Vec<NativeChildListChange> {
+    fn follow_live_parser(&mut self, parser: &mut LiveParser, observed: bool) -> Vec<NativeParserChange> {
         let changes = parser.changes();
         if let Err(error) = self.state.ensure_node_sets(self.doc.nodes.len()) {
             self.state.error("document.write", &error);
@@ -530,8 +560,17 @@ impl Bridge<'_> {
         let (open, closed) = std::mem::take(&mut self.state.writing.open).into_iter().partition(|&node| parser.is_open(node));
         self.state.writing.open = open;
         self.connect_written(&closed);
+        self.follow_parsed_controls();
         self.set_parsed_handlers();
         parser_records(self.doc, moves)
+    }
+
+    /// Bring the form controls in step with what the parser placed.
+    pub(super) fn follow_parsed_controls(&mut self) {
+        let Some(touched) = self.state.writing.rest.as_mut().map(|rest| std::mem::take(&mut rest.touched)) else { return };
+        if touched.is_empty() || self.forms.controls.is_empty() { return; }
+        self.forms.follow_parser(self.doc, &touched);
+        if let Err(error) = self.settle_form_owners(touched.iter().map(|&(_, node)| node)) { self.state.error("Parsed form controls", &error); }
     }
 
     /// Give the elements that the parser added their event handlers. The text
@@ -629,3 +668,6 @@ impl Page {
 #[cfg(test)]
 #[path = "script_document_write_tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "script_partial_document_tests.rs"]
+mod partial_document_tests;

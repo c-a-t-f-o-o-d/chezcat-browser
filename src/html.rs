@@ -21,7 +21,7 @@ mod tokenizer;
 mod node_ids;
 #[path = "html_node_store.rs"]
 mod node_store;
-pub(crate) use node_store::{Backing, Charge, Moved, NodeStore};
+pub(crate) use node_store::{Backing, Charge, NodeStore};
 #[path = "html_construction_log.rs"]
 mod construction_log;
 pub(crate) use construction_log::Played;

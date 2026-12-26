@@ -2234,6 +2234,7 @@ impl Page {
         let first = sequence.iter().map_while(|step| step.parser_node(sources)).next();
         if let Some(first) = first.filter(|&node| doc.nodes.logs_script(node)) {
             doc.nodes.rewind_to_script(first);
+            forms.rewind(doc, first);
             self.state.dom_committed();
             self.state.dirty = true;
             self.state.layout_changed();
@@ -2327,7 +2328,7 @@ impl Page {
                         startup.reached = Some(node);
                         break StartupStep::Arriving { node, turn: None };
                     }
-                    let observed = self.runtime.observes_children();
+                    let observed = self.runtime.observes_parser();
                     let part = self.uninterrupted(|page| {
                         let part = Bridge { doc: &mut *doc, forms: &mut *forms, state: &mut page.state }.parse_source(observed);
                         page.install_added_handlers(doc);
@@ -2361,7 +2362,7 @@ impl Page {
                 };
             } else if self.state.writing.rest.is_some() {
                 let script = step.parser_node(&startup.sources).filter(|_| self.state.ready == "loading");
-                let records = self.uninterrupted(|page| page.continue_document(doc, script));
+                let records = self.uninterrupted(|page| page.continue_document(doc, forms, script));
                 if script.is_none() { self.state.writing.rest = None; }
                 if !self.deliver_parser_records(doc, forms, records, &mut startup.budget, &mut host_copy, &mut host_work) || self.replaced() { break; }
             }
@@ -2544,7 +2545,7 @@ impl Page {
         self.state.writing.close();
         let mut records = Vec::new();
         if self.state.writing.took_over() {
-            let observed = self.runtime.observes_children();
+            let observed = self.runtime.observes_parser();
             loop {
                 let part = Bridge { doc, forms, state: &mut self.state }.parse_source(observed);
                 records.extend(part.records);
@@ -2553,7 +2554,7 @@ impl Page {
             }
             self.install_added_handlers(doc);
         } else {
-            records = self.continue_document(doc, None);
+            records = self.continue_document(doc, forms, None);
         }
         self.state.writing.rest = None;
         // The next job calls the observers.
@@ -2616,7 +2617,7 @@ impl Page {
 
     /// Observers get the records in parts, each in a job of its own. False
     /// ends the startup.
-    fn deliver_parser_records(&mut self, doc: &mut Document, forms: &mut Forms, records: Vec<NativeChildListChange>,
+    fn deliver_parser_records(&mut self, doc: &mut Document, forms: &mut Forms, records: Vec<crate::javascript::NativeParserChange>,
         budget: &mut StartupBudget, host_copy: &mut usize, host_work: &mut usize) -> bool {
         let mut records = records.into_iter();
         while records.len() > 0 {
@@ -2649,10 +2650,10 @@ impl Page {
 
     /// Put the parsed nodes up to the end tag of a script in place, or all
     /// that are left. Returns the changes that observers have to hear of.
-    fn continue_document(&mut self, doc: &mut Document, script: Option<usize>) -> Vec<NativeChildListChange> {
+    fn continue_document(&mut self, doc: &mut Document, forms: &mut Forms, script: Option<usize>) -> Vec<crate::javascript::NativeParserChange> {
         let state = &mut self.state;
         let mut moves = Vec::new();
-        let observed = self.runtime.observes_children();
+        let observed = self.runtime.observes_parser();
         let changed = doc.nodes.replay_to_script(script, &mut |nodes, played| {
             let moved = state.follow_parser(nodes, played);
             if observed { moves.extend(moved); }
@@ -2669,6 +2670,7 @@ impl Page {
             _ => state.take_parsed_title().filter(|_| doc.title.is_empty()),
         };
         if let Some(title) = title { doc.title = title; }
+        Bridge { doc: &mut *doc, forms, state: &mut self.state }.follow_parsed_controls();
         self.install_added_handlers(doc);
         script_document_write::parser_records(doc, moves)
     }
@@ -4943,7 +4945,7 @@ impl Host for Bridge<'_> {
     }
 
     fn parse_written_markup(&mut self, observed: bool) -> Option<crate::javascript::WrittenMarkup> { self.parse_written_text(observed) }
-    fn settle_document(&mut self, observed: bool) -> Vec<NativeChildListChange> { Bridge::settle_document(self, observed) }
+    fn settle_document(&mut self, observed: bool) -> Vec<crate::javascript::NativeParserChange> { Bridge::settle_document(self, observed) }
     fn begin_readiness_event(&mut self) -> Result<Option<usize>, String> { Bridge::begin_readiness_event(self) }
     fn take_stopped_downloads(&mut self) -> Vec<crate::javascript::NativeFetchDownload> { std::mem::take(&mut self.state.stopped_downloads) }
 
