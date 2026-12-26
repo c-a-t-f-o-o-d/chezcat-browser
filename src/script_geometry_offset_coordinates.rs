@@ -237,7 +237,7 @@ mod tests {
                 "<div id=before style='position:relative;left:12px'></div>{}<div id=after></div>",
                 // Authored lengths are clamped to 10,000px. Use the same
                 // admitted 1,000px steps as the real layout truncation gate.
-                "<div style='height:1000px'></div>".repeat(1_002)
+                "<div style='height:1000px'></div>".repeat(16_780)
             ),
             "",
             1.0,

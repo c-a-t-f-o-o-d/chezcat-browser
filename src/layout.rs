@@ -15,10 +15,21 @@ use crate::html::{Document, NodeKind};
 use crate::paint::{ClipRect, GLYPH_ADVANCE, GLYPH_HEIGHT};
 use crate::text::{FontSpec, Shape};
 
-const MAX_RUNS: usize = 100_000;
-const MAX_ITEMS: usize = 250_000;
-const MAX_HEIGHT: i32 = 1_000_000;
-const MAX_VISITS: usize = 40_000;
+/// A run is a piece of text in one line. The highest page has room for this
+/// many lines of 16 pixels.
+const MAX_RUNS: usize = MAX_HEIGHT as usize / 16;
+/// A box paints up to seven items: its color, its picture, four borders and
+/// the place that takes the pointer. The eighth is for the text of a node.
+const MAX_ITEMS: usize = 8 * crate::html::MAX_LOADED_DOCUMENT_NODES;
+/// Up to here a number of 32 bits with a fraction still has every whole pixel.
+const MAX_HEIGHT: i32 = 1 << f32::MANTISSA_DIGITS;
+/// The same limit that a pen of `text.rs` has in one piece of text.
+const MAX_TEXT_WIDTH: i32 = 1_000_000;
+/// How often layout comes to one node of a document at most. A box with a place
+/// of its own is found and placed, and a table row is counted beside its cells.
+const VISITS_PER_NODE: usize = 2;
+/// No document that the parser admits can use this up.
+const MAX_VISITS: usize = VISITS_PER_NODE * crate::html::MAX_LOADED_DOCUMENT_NODES;
 const MAX_WIDTH: i32 = 32_768;
 const MAX_DEPTH: usize = 128;
 const MAX_FLEX_ITEMS: usize = 2_048;
@@ -1351,20 +1362,6 @@ struct Atom {
     order: Order,
 }
 
-// Bound trial shaping independently of guarded emission, and observe the same
-// cancellation authority while a long word is being considered for a wrap.
-fn preserved_word_preview(
-    word: &str, font: Option<&FontSpec>, advance: i32, mut pen: crate::text::Pen,
-    mut width: i32, prefix_characters: usize, mut active: impl FnMut() -> bool,
-) -> Option<i32> {
-    let limit = crate::text::MAX_SHAPED_CHARACTERS.saturating_sub(prefix_characters);
-    for (index, character) in word.chars().take(limit).enumerate() {
-        if index % 1_024 == 0 && !active() { return None; }
-        width = font.map_or(width.saturating_add(advance), |font| font.advance_pen_spaced(&mut pen, character, 0));
-    }
-    active().then_some(width)
-}
-
 // Bounded horizontal segments: ASCII AL/NU plus U+0022/U+0027 QU glue.
 // Keep this shared by placement, inline previews and intrinsic summaries.
 // This is not a general Unicode line-break classifier.
@@ -1401,23 +1398,6 @@ fn word_storage_chunks(mut text: &str) -> impl Iterator<Item = &str> {
 
 fn letter_average(before: Option<i32>, after: Option<i32>) -> i32 {
     match (before, after) { (Some(a), Some(b)) => ((f64::from(a) + f64::from(b)) / 2.0).round() as i32, _ => 0 }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn preserved_letter_preview(
-    word: &str, font: Option<&FontSpec>, advance: i32, mut pen: crate::text::Pen,
-    mut width: i32, prefix_characters: usize, mut previous: bool, letter: i32,
-    mut active: impl FnMut() -> bool,
-) -> Option<i32> {
-    let limit = crate::text::MAX_SHAPED_CHARACTERS.saturating_sub(prefix_characters);
-    for (index, character) in word.chars().take(limit).enumerate() {
-        if index % 1_024 == 0 && !active() { return None; }
-        let unit = crate::text::letter_unit(character);
-        width = font.map_or_else(|| width.saturating_add(advance).saturating_add(if previous && unit { letter } else { 0 }).clamp(-MAX_HEIGHT, MAX_HEIGHT),
-            |font| font.advance_pen_letter_spaced(&mut pen, character, 0, letter));
-        previous = unit;
-    }
-    active().then_some(width)
 }
 
 // Preview admitted preserved words with the same UTF8 storage runs, native
@@ -2123,6 +2103,8 @@ fn format_from(
     engine.close_fragments();
     engine.apply_relative();
     engine.place_positioned();
+    #[cfg(test)]
+    limits::VISITED.set([engine.visits, engine.measure_visits]);
     engine.finish_client_boxes();
     engine.write_display_list();
     if let Some(meter) = budget.as_deref_mut() {

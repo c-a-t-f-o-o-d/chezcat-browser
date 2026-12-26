@@ -52,7 +52,8 @@ fn tab_size_plaintext_keeps_leading_trailing_and_line_tabs() {
 }
 #[test]
 fn tab_size_refused_blank_run_does_not_modify_previous_text_atom() {
- let body=format!("z<span>{}</span>", "a\t".repeat(MAX_RUNS/2));let (_,p)=page(&body,"tab-size:19px");assert_eq!(p.runs.len(),MAX_RUNS);
+ let runs=1_000;limits::BUDGET.set(limits::Budget{runs,..limits::BUDGET_OF_A_PAGE});
+ let body=format!("z<span>{}</span>", "a\t".repeat(runs/2));let (_,p)=page(&body,"tab-size:19px");limits::BUDGET.set(limits::BUDGET_OF_A_PAGE);assert_eq!(p.runs.len(),runs);
  let a=p.runs.last().unwrap();assert_eq!(a.text,"a");assert_eq!(a.width(),run(&p,"z").width());
 }
 

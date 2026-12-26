@@ -58,10 +58,10 @@ impl Engine<'_> {
                     self.leveled_width(word, &levels[at..passed.1], style)
                 } else if letter != 0 { self.spaced_shape(word, style, spacing).map_or(0, |shape| shape.width()) } else { font.as_ref().map_or_else(
                     || {
-                        let base = (word.chars().filter(|&c| c != SOFT_HYPHEN).count().min(MAX_HEIGHT as usize) as i32).saturating_mul(advance);
+                        let base = (word.chars().filter(|&c| c != SOFT_HYPHEN).count().min(MAX_TEXT_WIDTH as usize) as i32).saturating_mul(advance);
                         if spacing == 0 { base } else {
-                            let separators = word.chars().take(MAX_HEIGHT as usize).filter(|&c| crate::text::is_word_separator(c)).count() as i32;
-                            base.min(MAX_HEIGHT).saturating_add(separators.saturating_mul(spacing).clamp(-MAX_HEIGHT, MAX_HEIGHT)).clamp(-MAX_HEIGHT, MAX_HEIGHT)
+                            let separators = word.chars().take(MAX_TEXT_WIDTH as usize).filter(|&c| crate::text::is_word_separator(c)).count() as i32;
+                            base.min(MAX_TEXT_WIDTH).saturating_add(separators.saturating_mul(spacing).clamp(-MAX_TEXT_WIDTH, MAX_TEXT_WIDTH)).clamp(-MAX_TEXT_WIDTH, MAX_TEXT_WIDTH)
                         }
                     },
                     |font| font.measure_word_spaced(word, spacing),
@@ -465,7 +465,7 @@ impl Engine<'_> {
     pub(super) fn intrinsic(&mut self, node: usize, depth: usize) -> Intrinsic {
         #[cfg(test)]
         block::stack_tests::note();
-        if depth > MAX_DEPTH || self.measure_visits >= MAX_VISITS {
+        if depth > MAX_DEPTH || self.measure_visits >= limits::budget().visits {
             if depth <= MAX_DEPTH && self.has_box(node) { self.reached(LayoutLimit::Measurements, node); }
             if self.grid_budget.measuring { self.grid_budget.measurement_complete = false; }
             return Intrinsic::default();

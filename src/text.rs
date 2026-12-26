@@ -535,12 +535,6 @@ impl FontSpec {
         pen.x = pen.x.min(1_000_000.0);
     }
 
-    /// Keep spacing separate from the font pen, including its fractional kern.
-    pub(crate) fn advance_pen_spaced(&self, pen: &mut Pen, character: char, spacing: i32) -> i32 {
-        self.feed_spaced(pen, character, spacing, 0);
-        self.pen_width(pen)
-    }
-
     /// Where the pen is after all characters, with the spacing between them.
     pub(crate) fn pen_width(&self, pen: &mut Pen) -> i32 { self.pen_width_joined(pen, false) }
 

@@ -6,7 +6,7 @@ impl Engine<'_> {
     pub(super) fn text_width(&self, text: &str, style: &Style) -> i32 {
         self.font_spec(style).map_or_else(
             || {
-                (text.chars().filter(|&character| character != SOFT_HYPHEN).count().min(MAX_HEIGHT as usize) as i32)
+                (text.chars().filter(|&character| character != SOFT_HYPHEN).count().min(MAX_TEXT_WIDTH as usize) as i32)
                     .saturating_mul(GLYPH_ADVANCE * self.scale(style))
             },
             |font| font.measure(text),
@@ -107,7 +107,7 @@ impl Engine<'_> {
         // Preserve the base metric floor, and never add spacing to a
         // zero-advance separator. Word glyphs and tab stops retain their metrics.
         let extra = if width > 0 { self.length(style.word_spacing, 0, style).unwrap_or(0) } else { 0 };
-        width.max(1).saturating_add(extra).clamp(-MAX_HEIGHT, MAX_HEIGHT)
+        width.max(1).saturating_add(extra).clamp(-MAX_TEXT_WIDTH, MAX_TEXT_WIDTH)
     }
 
     pub(super) fn tab_space_width(&self, node: usize, style: &Style) -> i32 {
@@ -236,7 +236,7 @@ impl Engine<'_> {
         let mut enter = false;
         // Reuse the traversal and shaping ceilings. A refused/cancelled preview
         // never fabricates a completed suffix or changes the normal fallback.
-        for _ in self.visits..MAX_VISITS {
+        for _ in self.visits..limits::budget().visits {
             if self.finished() || depth > MAX_DEPTH { return None; }
             if enter {
                 let next_style = &self.styles[node];

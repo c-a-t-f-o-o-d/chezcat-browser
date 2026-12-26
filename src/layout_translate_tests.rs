@@ -274,13 +274,13 @@ fn layout_translate_budget_only_adds_cost_for_transform_sources_and_active_geome
 #[test]
 fn layout_translate_unboxed_reference_and_capped_translation_flag_visual_fallback_without_cooking_raw_boxes(
 ) {
-    let body = "<table><tbody><tr id=unboxed style='transform:translateY(50%)'><td><div id=row-child style='width:20px;height:10px'></div></td></tr></tbody></table><div id=capped style='height:10000px;padding:10px;transform:translateY(10000%)'><div id=child style='width:20px;height:10px;background:red'></div></div><div id=neighbor style='width:20px;height:10px;background:blue'></div>";
+    let body = "<table><tbody><tr id=unboxed style='transform:translateY(50%)'><td><div id=row-child style='width:20px;height:10px'></div></td></tr></tbody></table><div id=capped style='height:10000px;padding:5000px;transform:translateY(100000%)'><div id=child style='width:20px;height:10px;background:red'></div></div><div id=neighbor style='width:20px;height:10px;background:blue'></div>";
     let doc = document(body, "");
     let page = measure(&doc);
     let baseline_doc = document(
         &body
             .replace("transform:translateY(50%)", "")
-            .replace("transform:translateY(10000%)", ""),
+            .replace("transform:translateY(100000%)", ""),
         "",
     );
     let baseline = measure(&baseline_doc);

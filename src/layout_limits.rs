@@ -29,10 +29,10 @@ impl LayoutLimit {
     /// What the page has too much of, for the page status and reports.
     pub(crate) fn description(self) -> &'static str {
         match self {
-            Self::Boxes => "40,000 boxes",
-            Self::TextRuns => "100,000 pieces of text",
-            Self::PaintItems => "250,000 painted items",
-            Self::Height => "a height of 1,000,000 pixels",
+            Self::Boxes => "524,288 boxes",
+            Self::TextRuns => "1,048,576 pieces of text",
+            Self::PaintItems => "2,097,152 painted items",
+            Self::Height => "a height of 16,777,216 pixels",
             Self::Depth => "128 nested boxes",
             Self::PositionedBoxes => "2,048 positioned boxes",
             Self::FlexItems => "2,048 items in one flex container",
@@ -40,7 +40,7 @@ impl LayoutLimit {
             Self::FlexRepeat => "the work for repeated layout",
             Self::Controls => "the number of form controls",
             Self::TableSize => "the size of one table",
-            Self::Measurements => "40,000 measured boxes",
+            Self::Measurements => "524,288 measured boxes",
             Self::Grid => "the work or size of a grid",
         }
     }
@@ -64,13 +64,13 @@ impl Engine<'_> {
 
     /// The page-wide limit that is used up, if any.
     pub(super) fn exhausted(&self) -> Option<LayoutLimit> {
-        if self.leaves.runs.len() >= MAX_RUNS {
+        if self.leaves.runs.len() >= budget().runs {
             Some(LayoutLimit::TextRuns)
-        } else if self.drawn >= MAX_ITEMS {
+        } else if self.drawn >= budget().items {
             Some(LayoutLimit::PaintItems)
         } else if self.flow.y >= MAX_HEIGHT {
             Some(LayoutLimit::Height)
-        } else if self.visits >= MAX_VISITS {
+        } else if self.visits >= budget().visits {
             Some(LayoutLimit::Boxes)
         } else {
             None
@@ -95,10 +95,31 @@ impl Engine<'_> {
     }
 }
 
+/// What one page can use of the limits that grow with its content.
+#[derive(Clone, Copy)]
+pub(super) struct Budget {
+    /// For placing and once more for measuring.
+    pub visits: usize,
+    pub runs: usize,
+    pub items: usize,
+}
+
+pub(super) const BUDGET_OF_A_PAGE: Budget = Budget { visits: MAX_VISITS, runs: MAX_RUNS, items: MAX_ITEMS };
+
 #[cfg(test)]
 thread_local! {
-    /// No practical page needs this much work, so a test lowers the budget.
+    /// No practical page needs this much work, so a test lowers the budgets.
+    pub(super) static BUDGET: std::cell::Cell<Budget> = const { std::cell::Cell::new(BUDGET_OF_A_PAGE) };
+    /// What the last layout used, for placing and for measuring.
+    pub(super) static VISITED: std::cell::Cell<[usize; 2]> = const { std::cell::Cell::new([0; 2]) };
     pub(super) static FLEX_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(MAX_FLEX_WORK) };
+}
+
+pub(super) fn budget() -> Budget {
+    #[cfg(test)]
+    return BUDGET.get();
+    #[cfg(not(test))]
+    BUDGET_OF_A_PAGE
 }
 
 pub(super) fn flex_work() -> usize {

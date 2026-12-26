@@ -46,7 +46,7 @@ fn separator_spacing_original_native_positions_and_glyph_coverage(){
 #[test]
 fn separator_spacing_original_zero_advance_native_control(){
  for separator in SEPARATORS{let mut fonts=Book::empty();fonts.add("Geometry".into(),400,false,std::sync::Arc::new(separator_font(separator,true))).unwrap();let font=FontSpec::new(&fonts,&["Geometry".into()],400,false,17.0).unwrap();let text=format!("A{separator}VA");let base=font.shape(&text);
-  for extra in [-20,8]{let shape=font.shape(&text).with_word_spacing(extra);assert_eq!(shape.width(),base.width());for i in 0..=4{assert_eq!(shape.x(i),base.x(i));}let mut plain=crate::text::Pen::default();let mut spaced=crate::text::Pen::default();for c in text.chars(){assert_eq!(font.advance_pen_spaced(&mut spaced,c,extra),font.advance_pen(&mut plain,c));}}
+  for extra in [-20,8]{let shape=font.shape(&text).with_word_spacing(extra);assert_eq!(shape.width(),base.width());for i in 0..=4{assert_eq!(shape.x(i),base.x(i));}let mut plain=crate::text::Pen::default();let mut spaced=crate::text::Pen::default();for c in text.chars(){assert_eq!(font.advance_pen_letter_spaced(&mut spaced,c,extra,0),font.advance_pen(&mut plain,c));}}
  }
 }
 #[test]
