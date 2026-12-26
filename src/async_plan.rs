@@ -800,7 +800,7 @@ fn split_statements<'a>(storage:&'a Storage, program: &Program, template: &Templ
                 }
                 child(*body, children_eligible)?;
             }
-            StmtKind::While(_, body) | StmtKind::DoWhile(body, _) => child(*body, false)?,
+            StmtKind::While(_, body) | StmtKind::With(_, body) | StmtKind::DoWhile(body, _) => child(*body, false)?,
             StmtKind::For(initial, _, _, body) => {
                 if let Some(initial) = initial { child(*initial, false)?; }
                 child(*body, children_eligible)?;

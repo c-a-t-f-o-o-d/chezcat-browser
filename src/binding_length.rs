@@ -40,7 +40,7 @@ impl Runtime {
         self.check_native_evaluation_stack()?;
         self.eval_depth += 1;
         let receiver = (|| {
-            match self.lookup(env, name)? {
+            match self.resolve(env, name, host)? {
                 Some(scope) => {
                     // Do not probe host ownership here: read_binding performs
                     // the original host queries exactly once on fallback.
@@ -48,7 +48,7 @@ impl Runtime {
                         && self.browser_global.is_some()
                         && self.global_binding(name);
                     let current = self.environment(scope);
-                    let pending_arguments = name == "arguments" && current.arguments.is_some();
+                    let pending_arguments = current.object || name == "arguments" && current.arguments.is_some();
                     if !global_route && !pending_arguments {
                         if let Some(Value::String(text)) = current.bindings[name].value.as_ref() {
                             return Ok(Receiver::Binding {

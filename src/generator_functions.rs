@@ -692,7 +692,7 @@ impl Runtime {
                 Destination::Initialize { kind, pattern }
             }
         };
-        let function = self.eval(&frame.program, site.callee, frame.environment(), &frame.this, host)?;
+        let function = self.waiting_callee(&frame.program, site.callee, frame.environment(), &frame.this, host)?;
         self.push_transient_value(&function)?;
         let direct_eval = matches!(&frame.program.exprs[site.callee].kind, ExprKind::Name(name) if name == "eval");
         let call = PendingCall { function, direct_eval, destination };

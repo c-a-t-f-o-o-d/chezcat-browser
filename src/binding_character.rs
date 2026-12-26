@@ -56,7 +56,7 @@ impl Runtime {
             // and location rules, without adding native recursive eval frames.
             self.step()?;
             (|| {
-                let resolved = self.lookup(env, name)?;
+                let resolved = self.resolve(env, name, host)?;
                 debug_assert_eq!(resolved, Some(scope));
                 Ok::<_, Fault>(())
             })().map_err(|error| error.at_program(&program, program.exprs[base].at))?;
@@ -71,7 +71,7 @@ impl Runtime {
             let _ = self.resolve_member_call(Value::String(String::new()), key_value, host)?;
             self.step()?;
             let index = (|| {
-                let scope = self.lookup(env, index_name)?.expect("eligible index binding");
+                let scope = self.resolve(env, index_name, host)?.expect("eligible index binding");
                 self.binding_value(scope, index_name)
             })().map_err(|error| error.at_program(&program, program.exprs[argument].at))?;
             self.step()?; // call_value
