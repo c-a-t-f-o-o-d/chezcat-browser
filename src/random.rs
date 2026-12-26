@@ -8,6 +8,10 @@ pub mod sha1;
 #[path = "crypto_sha256_vectors.rs"]
 mod sha256_vectors;
 
+#[cfg(test)]
+#[path = "crypto_sha384_vectors.rs"]
+mod sha384_vectors;
+
 #[cfg(target_os = "windows")]
 pub fn fill(bytes: &mut [u8]) -> Result<(), String> {
     use std::ffi::c_void;
