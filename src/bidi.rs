@@ -92,7 +92,7 @@ pub(crate) fn mirrored(character: char) -> char {
 
 /// The opening bracket of a pair, and whether this is the one that opens.
 /// Both kinds of angle brackets count as the same pair.
-fn bracket(character: char) -> Option<(u32, bool)> {
+pub(crate) fn bracket(character: char) -> Option<(u32, bool)> {
     let same = |code| match code { 0x2329 => 0x3008, 0x232a => 0x3009, other => other };
     let code = same(character as u32);
     let (_, other, opens) = BRACKETS[BRACKETS.binary_search_by_key(&code, |bracket| bracket.0).ok()?];

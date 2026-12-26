@@ -28,6 +28,7 @@ fn cover_ranges(ranges: &[[u16; 3]]) -> Vec<u8> { numbers(&[&[2, ranges.len() as
 fn classes(first: u16, values: &[u16]) -> Vec<u8> { join([vec![N(1), N(first)], list(values)]) }
 fn class_ranges(ranges: &[[u16; 3]]) -> Vec<u8> { cover_ranges(ranges) }
 
+#[derive(Clone)]
 pub(crate) struct Lookup { kind: u16, flags: u16, set: Option<u16>, rules: Vec<Vec<u8>> }
 pub(crate) fn lookup(kind: u16, flags: u16, rules: Vec<Vec<u8>>) -> Lookup { Lookup { kind, flags, set: None, rules } }
 
