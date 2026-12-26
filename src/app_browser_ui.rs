@@ -2344,7 +2344,7 @@ impl App {
                     0x56 => return PlatformAction::Paste,
                     0x24 => editor.move_to(0, shift),
                     0x23 => editor.move_to(editor.chars.len(), shift),
-                    _ => {}
+                    _ => { editor.word_key(key, shift, false); }
                 }
                 self.sync_browser_panel();
             }

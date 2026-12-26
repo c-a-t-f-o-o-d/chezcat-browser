@@ -20,9 +20,9 @@ fn native_password_input_masked_paint_geometry_and_clipboard(){
  for bitmap in [false,true]{
   if bitmap{app.page.controls.iter_mut().find(|r|r.node==field).unwrap().text_font=None;}
   app.forms.script_set_value(field,"AAAA").unwrap();app.focus_control(field);app.sync_editors();let first=app.draw();
-  let r=app.page.controls.iter().find(|r|r.node==field).unwrap();let(x,y)=(r.x+15,app.content_top()+r.y+r.height/2-app.scroll);app.pointer_down(x,y,false);app.pointer_up(x,y);let first_cursor=app.forms.controls[&field].value.cursor;
+  let r=app.page.controls.iter().find(|r|r.node==field).unwrap();let(x,y)=(r.x+15,app.content_top()+r.y+r.height/2-app.scroll);app.end_series();app.pointer_down(x,y,false);app.pointer_up(x,y);let first_cursor=app.forms.controls[&field].value.cursor;
   app.forms.script_set_value(field,"oooo").unwrap();app.sync_editors();let second=app.draw();
-  app.pointer_down(x,y,false);app.pointer_up(x,y);assert_eq!(app.forms.controls[&field].value.cursor,first_cursor,"mask hit geometry");
+  app.end_series();app.pointer_down(x,y,false);app.pointer_up(x,y);assert_eq!(app.forms.controls[&field].value.cursor,first_cursor,"mask hit geometry");
   app.forms.script_set_value(field,"oooo").unwrap();app.sync_editors();app.key(0x23,false,false,false);let same_caret=app.draw();assert!(first.pixels==same_caret.pixels,"masked draw must not depend on plaintext, bitmap={bitmap}");let _=second;app.forms.script_set_value(field,"****").unwrap();app.sync_editors();assert!(first.pixels==app.draw().pixels,"exact mask glyph reference");app.forms.script_set_value(field,"oooo").unwrap();app.sync_editors();
   app.key(0x41,true,false,false);assert!(matches!(app.key(0x43,true,false,false),PlatformAction::None));assert!(matches!(app.key(0x58,true,false,false),PlatformAction::None));app.cut_copied("oooo");assert_eq!(app.forms.controls[&field].value.text(),"oooo");
  }

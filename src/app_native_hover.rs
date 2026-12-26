@@ -102,7 +102,11 @@ impl App {
     pub fn pointer_down(&mut self, x: i32, y: i32, shift: bool) -> PlatformAction {
         self.hover_point = Some((x, y));
         self.refresh_native_hover();
-        self.pointer_down_impl(x, y, shift)
+        let before = self.counted_press();
+        let action = self.pointer_down_impl(x, y, shift);
+        // A press on something else, as a button, ends the series.
+        if self.counted_press() == before { self.end_series(); }
+        action
     }
     pub fn pointer_up(&mut self, x: i32, y: i32) -> PlatformAction {
         self.hover_point = Some((x, y));

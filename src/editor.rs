@@ -1,5 +1,5 @@
 //! Bounded single-line editing for the address and find fields.
-use crate::text_graphemes;
+use crate::{text_graphemes, text_words};
 
 #[derive(Default)]
 pub struct Editor {
@@ -92,6 +92,47 @@ impl Editor {
         };
         self.move_to(n, extend);
     }
+    /// Where the next word begins, or this one or the one before it. Hidden
+    /// text does not tell where its words are.
+    fn word(&self, forward: bool, hidden: bool) -> usize {
+        match (forward, hidden) {
+            (true, false) => text_words::after(&self.chars, self.cursor),
+            (false, false) => text_words::before(&self.chars, self.cursor),
+            (true, true) => self.chars.len(),
+            (false, true) => 0,
+        }
+    }
+    pub fn move_word(&mut self, forward: bool, extend: bool, hidden: bool) {
+        let place = self.word(forward, hidden);
+        self.move_to(place, extend);
+    }
+    pub fn delete_word(&mut self, forward: bool, hidden: bool) {
+        if self.delete_selection() { return; }
+        self.anchor = self.cursor;
+        self.cursor = self.word(forward, hidden);
+        self.delete_selection();
+    }
+    /// The second click of a series chooses the word at a place, and the next
+    /// ones choose its paragraph.
+    pub fn choose(&mut self, place: usize, clicks: u8, hidden: bool) {
+        let range = if hidden { 0..self.chars.len() } else if clicks == 2 { text_words::around(&self.chars, place) } else {
+            let place = place.min(self.chars.len());
+            let start = self.chars[..place].iter().rposition(|&character| character == '\n').map_or(0, |at| at + 1);
+            start..self.chars[place..].iter().position(|&character| character == '\n').map_or(self.chars.len(), |at| place + at)
+        };
+        (self.anchor, self.cursor) = (range.start, range.end);
+    }
+    /// The keys that work on words together with Ctrl.
+    pub fn word_key(&mut self, key: u32, extend: bool, hidden: bool) -> bool {
+        match key {
+            0x08 => self.delete_word(false, hidden),
+            0x2e => self.delete_word(true, hidden),
+            0x25 => self.move_word(false, extend, hidden),
+            0x27 => self.move_word(true, extend, hidden),
+            _ => return false,
+        }
+        true
+    }
     pub fn ensure_visible(&mut self, cells: usize) {
         let cells = cells.max(1);
         // Replacing a selected, scrolled URL can leave the old offset beyond
@@ -141,6 +182,36 @@ mod tests {
         e.set(&parts.concat());
         e.move_to(0, false);
         for count in 1..=parts.len() { e.delete(); assert_eq!(e.text(), parts[count..].concat()); }
+    }
+
+    #[test]
+    fn keys_and_clicks_go_by_words() {
+        let mut e = Editor::default();
+        e.chars = "one two.\nthree".chars().collect();
+        assert!(e.word_key(0x27, false, false) && e.cursor == 4 && e.anchor == 4);
+        assert!(e.word_key(0x27, true, false) && e.selected() == "two");
+        // The first key removes only what is chosen.
+        assert!(e.word_key(0x08, false, false) && e.text() == "one .\nthree");
+        assert!(e.word_key(0x08, false, false) && e.text() == ".\nthree" && e.cursor == 0);
+        assert!(e.word_key(0x08, false, false) && e.text() == ".\nthree");
+        assert!(e.word_key(0x2e, false, false) && e.text() == "\nthree");
+        assert!(!e.word_key(0x24, false, false));
+        e.chars = "one two.\nthree".chars().collect();
+        e.choose(5, 2, false);
+        assert_eq!((e.selected().as_str(), e.cursor), ("two", 7));
+        e.choose(5, 3, false);
+        assert_eq!(e.selected(), "one two.");
+        e.choose(10, 4, false);
+        assert_eq!(e.selected(), "three");
+        // Hidden text is one word.
+        e.choose(5, 2, true);
+        assert_eq!(e.range(), 0..14);
+        e.move_to(5, false);
+        e.move_word(true, false, true);
+        assert_eq!(e.cursor, 14);
+        e.move_to(5, false);
+        e.delete_word(false, true);
+        assert_eq!(e.text(), "wo.\nthree");
     }
 
     #[test]

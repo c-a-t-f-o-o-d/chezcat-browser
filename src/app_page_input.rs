@@ -952,6 +952,14 @@ impl InputState {
                         if matches!(control.kind, Kind::Text | Kind::TextArea) {
                             match key {
                                 0x41 if ctrl => control.value.select_all(),
+                                0x25 | 0x27 if ctrl => {
+                                    let hidden = control.password;
+                                    crate::text_line::word_key(&mut control.value, tab_order.as_ref().map_or(Some(false), |order| order.line), key, shift, hidden);
+                                }
+                                0x08 | 0x2e if ctrl => merge(
+                                    &mut result.outcome,
+                                    edited(doc, node, |c| c.value.delete_word(key == 0x2e, c.password)),
+                                ),
                                 0x25 | 0x27 if !ctrl => crate::text_line::arrow(
                                     &mut control.value, tab_order.as_ref().map_or(Some(false), |order| order.line), key == 0x27, shift),
                                 0x24 if !ctrl && control.kind == Kind::Text => {
@@ -1162,7 +1170,12 @@ impl InputState {
                             }
                             return result;
                         };
-                        if !prevented && matches!(control.kind, Kind::Text | Kind::TextArea) {
+                        let clicks = pointer.map(|pointer| pointer.mouse.detail).filter(|&clicks| clicks > 1 && !shift);
+                        if let Some(clicks) = clicks.filter(|_| !prevented && matches!(control.kind, Kind::Text | Kind::TextArea)) {
+                            let place = super::control_character_under(&rect, control, x, y);
+                            let hidden = control.password;
+                            control.value.choose(place, clicks, hidden);
+                        } else if !prevented && matches!(control.kind, Kind::Text | Kind::TextArea) {
                             let pos = if control.kind == Kind::TextArea {
                                 super::textarea::character_at(&rect, &control.value, x, y)
                             } else {
@@ -1832,6 +1845,9 @@ impl App {
                     };
                     self.selection = Some(super::Selection { start, end: point });
                 }
+                if let Some(chosen) = self.choosing(shift).and_then(|clicks| self.chosen_text(x, y, clicks)) {
+                    self.selection = Some(chosen);
+                }
                 let href = self
                     .native_input_frame()
                     .and_then(|frame| frame.viewport.link_at(x, page_y))
@@ -1857,7 +1873,7 @@ impl App {
         else {
             return false;
         };
-        if self.native_page_key() != Some(press.page_key) {
+        if self.native_page_key() != Some(press.page_key) || self.keeps_choice(x, y) {
             return true;
         }
         let Some(frame) = self.native_input_frame().filter(|f| f.revision == revision) else {
@@ -2835,6 +2851,25 @@ form.onformdata = function(e) {
     }
 
     #[test]
+    fn keys_and_clicks_work_on_words_of_the_focused_field() {
+        for (kind, words) in [("text", true), ("password", false)] {
+            let mut doc = PageDocument::new(crate::html::parse(&format!("<input type={kind} value='one two'>")));
+            let node = *doc.forms.controls.keys().next().unwrap();
+            doc.document.native_focus.set(Some(node));
+            let page_key = owner();
+            let mut state = InputState::default();
+            let mut key = |doc: &mut PageDocument, sequence, code| state.execute(doc, InputId { page_key, sequence },
+                PageInput::Key(KeyboardInput { down: true, ctrl: true, key_code: code, ..Default::default() }, None, None));
+            key(&mut doc, 1, 0x25);
+            assert_eq!(doc.forms.controls[&node].value.cursor, if words { 4 } else { 0 }, "{kind}");
+            key(&mut doc, 2, 0x27);
+            assert_eq!(doc.forms.controls[&node].value.cursor, 7, "{kind}");
+            key(&mut doc, 3, 0x08);
+            assert_eq!(doc.forms.controls[&node].value.text(), if words { "one " } else { "" }, "{kind}");
+        }
+    }
+
+    #[test]
     fn arrow_keys_follow_the_direction_of_the_focused_field() {
         let mut doc = PageDocument::new(crate::html::parse("<input value='\u{5d1}\u{5d2}\u{5d3}'>"));
         let node = *doc.forms.controls.keys().next().unwrap();
@@ -2984,6 +3019,56 @@ form.onformdata = function(e) {
             }
             assert!(app.native_input_pending(),"The fixture must exercise worker backpressure");
             drive(app,&|a|a.native_page_frame().is_some_and(|f|f.title==expected));
+        }).unwrap();
+    }
+
+    #[test]
+    fn a_second_click_chooses_words_of_a_page_with_scripts() {
+        use std::time::{Duration, Instant};
+        let html = "<!doctype html><title>ready</title><p id=text>one two<b>th</b>ree, four</p><p>last</p><input id=field value='red green'>";
+        let mut session = Session::adopt(Box::new(App::new()), Limits::default()).map_err(|(_, error)| error).unwrap();
+        let window = session.window_ids().next().unwrap();
+        session.with_active(window, |app| {
+            app.resize(500, 400);
+            let mut loaded = crate::loader::local_with_scripts(&crate::navigation::Location::home(), true).unwrap();
+            loaded.location = crate::navigation::address("https://example.test/words", &crate::navigation::Location::home()).unwrap();
+            loaded.base = loaded.location.clone();
+            loaded.document = crate::html::parse_loaded_document_with_scripting(html, true, &|| Ok(())).unwrap();
+            loaded.raw = html.into();
+            loaded.initial_viewport = None;
+            loaded.scripts = vec![crate::loader::Script { node: 0, label: "Words".into(), source: "var f=document.getElementById('field');\
+                f.addEventListener('dblclick',function(){document.title=f.selectionStart+'-'+f.selectionEnd;});".into() }];
+            assert!(app.finish_navigation(crate::app::NavigationKind::New, loaded, false));
+            let drive = |app: &mut App, predicate: &dyn Fn(&App) -> bool| {
+                let deadline = Instant::now() + Duration::from_secs(20);
+                while !predicate(app) {
+                    assert!(Instant::now() < deadline, "Waiting for the page: {} {}", app.status, app.title());
+                    if !app.poll_native_page() { std::thread::sleep(Duration::from_millis(1)); }
+                }
+            };
+            drive(app, &|app| app.native_input_frame().is_some_and(|frame| frame.dom_generation.is_some()));
+            // A slow machine can end a series, and then it starts again.
+            let press = |app: &mut App, x: i32, y: i32, clicks: u8| for _ in 0..50 {
+                app.end_series();
+                for _ in 0..clicks {
+                    app.pointer_down(x, y, false);
+                    app.pointer_up(x, y);
+                }
+                if app.choosing(false) == Some(clicks) { return; }
+            };
+            for (text, clicks, chosen) in [("th", 2, "twothree"), ("last", 2, "last"), ("th", 3, "one twothree, four")] {
+                let frame = app.native_input_frame().unwrap();
+                let run = frame.viewport.runs.iter().find(|run| run.text == text).unwrap();
+                let ((left, width), y) = (run.part(0, 1), run.y + run.height() / 2 - frame.scroll);
+                let y = y + app.content_top();
+                press(app, left + width / 2, y, clicks);
+                assert_eq!(app.selected_text(), chosen, "{text}");
+            }
+            let frame = app.native_input_frame().unwrap();
+            let rect = frame.viewport.controls[0].clone();
+            let y = rect.y + rect.height / 2 - frame.scroll + app.content_top();
+            press(app, rect.x + 8, y, 2);
+            drive(app, &|app| app.title().contains("0-3"));
         }).unwrap();
     }
 

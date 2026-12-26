@@ -2914,6 +2914,12 @@ impl App {
     fn focused_password(&self) -> bool {
         matches!(self.focus, Focus::Control(node) if self.forms.controls.get(&node).is_some_and(|control| control.password))
     }
+    fn editor_direction(&self) -> Option<bool> {
+        match self.focus {
+            Focus::Control(node) => self.page.controls.iter().find(|control| control.node == node).map_or(Some(false), |control| control.rtl),
+            _ => Some(false),
+        }
+    }
     fn has_editor(&self) -> bool {
         match self.focus {
             Focus::Address | Focus::Find => true,
@@ -3650,6 +3656,16 @@ impl App {
                         self.editor().move_to(n, shift);
                     }
                 }
+                0x25 | 0x27 if self.has_editor() => {
+                    let (rtl, hidden) = (self.editor_direction(), self.focused_password());
+                    crate::text_line::word_key(self.editor(), rtl, key, shift, hidden);
+                }
+                0x08 | 0x2e if self.has_editor() && self.editor_editable() => {
+                    let (previous, hidden) = (self.current_control_value(), self.focused_password());
+                    self.editor().delete_word(key == 0x2e, hidden);
+                    self.edited_control(previous);
+                    if self.focus == Focus::Find { self.update_find(true); }
+                }
                 _ => {}
             }
             self.sync_editors();
@@ -3743,10 +3759,7 @@ impl App {
                 0x08 if self.editor_editable() => self.editor().backspace(),
                 0x2e if self.editor_editable() => self.editor().delete(),
                 0x25 | 0x27 => {
-                    let rtl = match self.focus {
-                        Focus::Control(node) => self.page.controls.iter().find(|control| control.node == node).map_or(Some(false), |control| control.rtl),
-                        _ => Some(false),
-                    };
+                    let rtl = self.editor_direction();
                     crate::text_line::arrow(self.editor(), rtl, key == 0x27, shift);
                 }
                 0x24 => self.editor().move_to(0, shift),
@@ -4132,6 +4145,8 @@ impl App {
                     let previous=if let Focus::Control(previous)=self.focus {Some(previous)}else{None};
                     self.focus_control_with_scroll(node, false);
                     if matches!(kind, Kind::Text | Kind::TextArea) {
+                        self.count_press(x, y, 0);
+                        let clicks = self.choosing(shift);
                         if let Some(rect) = self.page.controls.iter().find(|c| c.node == node) {
                             let pos = if kind == Kind::TextArea {
                                 textarea::character_at(
@@ -4149,6 +4164,11 @@ impl App {
                                 .unwrap()
                                 .value
                                 .move_to(pos, shift);
+                            if let Some(clicks) = clicks {
+                                let place = control_character_under(rect, &self.forms.controls[&node], x, y - self.content_top() + self.scroll);
+                                let control = self.forms.controls.get_mut(&node).unwrap();
+                                control.value.choose(place, clicks, control.password);
+                            }
                         }
                         self.drag = Drag::Field;
                         self.sync_editors();
@@ -4170,6 +4190,10 @@ impl App {
                 point
             };
             self.selection = Some(Selection { start, end: point });
+        }
+        self.count_press(x, y, 0);
+        if let Some(chosen) = self.choosing(shift).and_then(|clicks| self.chosen_text(x, y, clicks)) {
+            self.selection = Some(chosen);
         }
         let href = self
             .page
@@ -4237,6 +4261,7 @@ impl App {
             return changed;
         }
         if self.native_content_move(x, y) { return true; }
+        let kept = self.keeps_choice(x, y);
         match &mut self.drag {
             Drag::Text {
                 x: start_x,
@@ -4271,6 +4296,7 @@ impl App {
                         / i64::from((track - thumb).max(1))) as i32,
                 );
             }
+            Drag::Field if kept => return changed,
             Drag::Field => {
                 if let Focus::Control(node) = self.focus {
                     if let Some(rect) = self.page.controls.iter().find(|rect| rect.node == node) {
@@ -4681,6 +4707,14 @@ fn control_character_at(rect: &layout::ControlBox, control: &crate::forms::Contr
     } else {
         value.offset + ((x - rect.x - 6).max(0) / (GLYPH_ADVANCE * rect.scale)) as usize
     }
+}
+
+/// The character that is drawn at a place of a field.
+fn control_character_under(rect: &layout::ControlBox, control: &crate::forms::Control, x: i32, document_y: i32) -> usize {
+    if control.kind == Kind::TextArea { return textarea::character_under(rect, &control.value, x, document_y); }
+    let Some(font) = &rect.text_font else { return control_character_at(rect, control, x); };
+    let line = font.line(&control.display_text(), rect.rtl);
+    line.under(x - rect.x - 6 - line.origin((rect.width - 12).max(0), control.value.offset))
 }
 
 fn draw_control_text(
@@ -8774,6 +8808,9 @@ mod textarea_max_length_tests;
 #[path="app_textarea_min_length_tests.rs"]
 mod textarea_min_length_tests;
 
+#[cfg(test)]
+#[path = "app_word_tests.rs"]
+mod word_tests;
 #[cfg(test)]
 #[path = "app_control_direction_tests.rs"]
 mod control_direction_tests;

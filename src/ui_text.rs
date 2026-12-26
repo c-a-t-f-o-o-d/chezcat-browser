@@ -134,6 +134,14 @@ pub(crate) fn ensure_visible(editor: &mut Editor, pixels: i32, font: Option<&Fon
     }
 }
 
+/// The character that is drawn at a place of a field.
+pub(crate) fn under(editor: &Editor, offset: usize, pixels: i32, font: Option<&FontSpec>) -> usize {
+    let Some(font) = font else { return hit(editor, offset, pixels, None); };
+    let offset = offset.min(editor.chars.len());
+    let text: String = editor.chars[offset..].iter().collect();
+    offset.saturating_add(font.line(&text, Some(false)).under(pixels.max(0))).min(editor.chars.len())
+}
+
 pub(crate) fn hit(editor: &Editor, offset: usize, pixels: i32, font: Option<&FontSpec>) -> usize {
     let offset = offset.min(editor.chars.len());
     let index = if let Some(font) = font {

@@ -351,6 +351,7 @@ impl App {
             // A password editor always remains masked. Ctrl+C/X cannot bypass
             // the explicit Copy action's current-user authentication.
             if self.password_secret_focused() && matches!(key, 0x43 | 0x58) { return PlatformAction::None; }
+            let hidden = self.password_secret_focused();
             if let Some(editor) = self.browser_panel.as_mut().and_then(BrowserPanel::editor) {
                 match key {
                     0x41 => editor.select_all(),
@@ -362,7 +363,7 @@ impl App {
                     },
                     0x24 => editor.move_to(0, shift),
                     0x23 => editor.move_to(editor.chars.len(), shift),
-                    _ => {},
+                    _ => { editor.word_key(key, shift, hidden); },
                 }
                 self.sync_browser_panel();
             }
