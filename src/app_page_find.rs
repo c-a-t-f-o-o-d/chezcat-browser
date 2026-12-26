@@ -1,6 +1,7 @@
 //! Search over one completed view's exact text runs. Coordinates refer to that
 //! same run vector, including when the displayed document is Source or Resources.
 use super::*;
+use crate::text_breaks::SOFT_HYPHEN;
 
 pub(in crate::app) fn matches(
     runs: &[layout::TextRun],
@@ -21,7 +22,8 @@ pub(in crate::app) fn matches(
             text.push(' ');
         }
         let start = text.len();
-        text.push_str(&run.text);
+        // Soft hyphens are no part of the words that a page shows.
+        if run.text.contains(SOFT_HYPHEN) { text.extend(run.text.chars().filter(|&character| character != SOFT_HYPHEN)); } else { text.push_str(&run.text); }
         spans.push((start, text.len(), i));
         if text.len() > 2 * 1024 * 1024 {
             break;
@@ -39,8 +41,8 @@ pub(in crate::app) fn matches(
         }
         let (as_, ae, arun) = spans[a];
         let (bs, be, brun) = spans[b];
-        let aoffset = text[as_..start.clamp(as_, ae)].chars().count();
-        let boffset = text[bs..end.clamp(bs, be)].chars().count();
+        let aoffset = offset(&runs[arun].text, text[as_..start.clamp(as_, ae)].chars().count(), true);
+        let boffset = offset(&runs[brun].text, text[bs..end.clamp(bs, be)].chars().count(), false);
         matches.push(Selection {
             start: TextPoint {
                 run: arun,
@@ -53,6 +55,19 @@ pub(in crate::app) fn matches(
         });
     }
     Ok(matches)
+}
+
+/// The place in a text that has this many characters without soft hyphens
+/// before it. Before a match it is behind the soft hyphens there.
+fn offset(text: &str, seen: usize, begins: bool) -> usize {
+    if !text.contains(SOFT_HYPHEN) { return seen; }
+    let mut left = seen;
+    text.chars().position(|character| {
+        let hidden = character == SOFT_HYPHEN;
+        if left == 0 && !(begins && hidden) { return true; }
+        left -= usize::from(!hidden);
+        false
+    }).unwrap_or_else(|| text.chars().count())
 }
 
 pub(super) struct FindRequest {
@@ -118,5 +133,34 @@ impl App {
         self.scroll_x = scroll_x;
         if let Some(document_scroll) = document_scroll { self.page_scroll = document_scroll; }
         self.native_page.find_reveal = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn soft_hyphens_do_not_hide_a_word() {
+        let doc = crate::html::parse("<!doctype html><body style='margin:0;font-size:16px'><div style='width:60px'>a&shy;b in&shy;<b>ter</b>&shy;na</div>");
+        let layout = layout::build_viewport(&doc, 800, 600, 1.0, &std::collections::HashMap::new(), &std::collections::HashMap::new());
+        let found = |needle: &str| matches(&layout.runs, needle, None).unwrap().iter().map(|found| {
+            let part = |run: usize, from: usize, to: usize| layout.runs[run].text.chars().skip(from).take(to - from).collect::<String>();
+            if found.start.run == found.end.run { return part(found.start.run, found.start.offset, found.end.offset); }
+            let mut all = part(found.start.run, found.start.offset, usize::MAX);
+            for run in found.start.run + 1..found.end.run { all += &part(run, 0, usize::MAX); }
+            all + &part(found.end.run, 0, found.end.offset)
+        }).collect::<Vec<_>>();
+        assert_eq!(found("interna"), ["in\u{ad}ter\u{ad}na"]);
+        assert_eq!(found("ab"), ["a\u{ad}b"]);
+        assert_eq!(found("b"), ["b"]);
+        assert_eq!(found("na"), ["na"]);
+        assert_eq!(found("in"), ["in"]);
+        assert!(found("in-").is_empty());
+    }
+
+    #[test]
+    fn places_pass_the_soft_hyphens_before_a_match() {
+        assert_eq!([offset("a\u{ad}b", 1, true), offset("a\u{ad}b", 1, false), offset("a\u{ad}b", 2, false), offset("a\u{ad}", 1, true), offset("ab", 1, true)], [2, 1, 3, 2, 1]);
     }
 }

@@ -1,5 +1,6 @@
 //! Size and place of images, canvases, formulas and form controls.
 use super::*;
+use crate::text_breaks::Break;
 
 impl Engine<'_> {
     /// The room for the text of a button or a list of options.
@@ -69,7 +70,7 @@ impl Engine<'_> {
             && !self.flow.atoms.is_empty()
             && self.flow.x + gap + margin[3] + width + margin[1] > self.flow.right
         {
-            self.finish_line(false, 0);
+            self.end_line_at(Break::Hyphen);
         } else {
             self.flow.x += gap;
         }
@@ -220,7 +221,7 @@ impl Engine<'_> {
             && !self.flow.atoms.is_empty()
             && self.flow.x + gap + margin[3] + width + margin[1] > self.flow.right
         {
-            self.finish_line(false, 0);
+            self.end_line_at(Break::Hyphen);
         } else {
             self.flow.x += gap;
         }
@@ -625,7 +626,7 @@ impl Engine<'_> {
             && !self.flow.atoms.is_empty()
             && self.flow.x + gap + margin[3] + width + horizontal + margin[1] > self.flow.right
         {
-            self.finish_line(false, 0);
+            self.end_line_at(Break::Hyphen);
         } else {
             self.flow.x += gap;
         }

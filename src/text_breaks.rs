@@ -12,7 +12,22 @@ enum Line { AL, BK, CR, LF, NL, SP, ZW, WJ, GL, CM, ZWJ, OP, CL, CP, EX, SY, IS,
 const LINES: [Line; 49] = [AL, BK, CR, LF, NL, SP, ZW, WJ, GL, CM, ZWJ, OP, CL, CP, EX, SY, IS, QU, QI, QF, NS, CJ, B2, BA, HH, HY, BB, HL, IN, NU, PR, PO, ID, EB, EM, CB, RI, AK, AP, AS, VF, VI, JL, JV, JT, H2, H3, SA, SM];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Break { Never, Allowed, Forced }
+pub(crate) enum Break {
+    Never,
+    Allowed,
+    /// Behind a soft hyphen, which shows if the line ends here.
+    /// https://www.w3.org/TR/css-text-4/#hyphens-property
+    Hyphen,
+    Forced,
+}
+
+/// The character that lets a word go on in the next line.
+pub(crate) const SOFT_HYPHEN: char = '\u{ad}';
+
+impl Break {
+    /// Whether a line can end here if it is full.
+    pub(crate) fn soft(self) -> bool { matches!(self, Self::Allowed | Self::Hyphen) }
+}
 
 /// What the page asks for the lines of a text.
 /// https://www.w3.org/TR/css-text-4/#word-break-property
@@ -23,11 +38,19 @@ pub(crate) struct Manner {
     pub(crate) line: LineBreak,
     /// The text is Chinese or Japanese.
     pub(crate) east: bool,
+    /// Words stay whole at soft hyphens.
+    pub(crate) whole: bool,
 }
 
 impl Manner {
     /// Whether lines can also end between the letters of a word.
     pub(crate) fn divides(self) -> bool { self.word == WordBreak::BreakAll || self.line == LineBreak::Anywhere }
+
+    /// Whether soft hyphens divide words. Where letters are divided anyway,
+    /// no hyphen shows.
+    pub(crate) fn hyphenates(self) -> bool {
+        !self.whole && !matches!(self.word, WordBreak::BreakAll | WordBreak::AutoPhrase) && self.line != LineBreak::Anywhere
+    }
 }
 
 /// A character with the marks on it.
@@ -141,6 +164,8 @@ impl Before {
     /// https://www.w3.org/TR/css-text-3/#line-break-property
     fn custom(&self, next: Unit) -> Option<Break> {
         let last = self.last?.character;
+        // Only a soft hyphen inside of a word divides it.
+        if last == SOFT_HYPHEN && self.second.is_none_or(|second| second.hard() || matches!(second.class, SP | ZW)) { return Some(Break::Never); }
         // As in `!important`, `23/Jan/2024` and `a|b`.
         if matches!(last, '!' | '/' | '|') && next.character.is_alphabetic() { return Some(Break::Never); }
         // As in `1234-5678`, but not in `-13`.
@@ -235,6 +260,8 @@ pub(crate) fn breaks(text: &[char], manners: &[(usize, Manner)]) -> Vec<Break> {
     for (at, &character) in text.iter().enumerate() {
         while let Some(change) = changes.next_if(|change| change.0 <= at) { manner = change.1; }
         let mut unit = Unit::of(character);
+        // Without its hyphen it is as if it were not there.
+        if character == SOFT_HYPHEN && !manner.hyphenates() { unit.class = CM; }
         if matches!(unit.class, CM | ZWJ) {
             if let Some((_, last)) = units.last_mut().filter(|(_, last)| !last.hard() && !matches!(last.class, SP | ZW)) {
                 last.joiner = unit.joiner;
@@ -252,6 +279,8 @@ pub(crate) fn breaks(text: &[char], manners: &[(usize, Manner)]) -> Vec<Break> {
         let found = before.rule(unit, &mut units[index + 1..].iter().map(|unit| unit.1));
         let anywhere = before.last.is_some_and(|last| last.manner.line == LineBreak::Anywhere) && !unit.hard();
         let found = if anywhere && found == Break::Never { Break::Allowed } else { found };
+        let hyphen = found == Break::Allowed && before.last.is_some_and(|last| last.character == SOFT_HYPHEN && last.manner.hyphenates());
+        let found = if hyphen { Break::Hyphen } else { found };
         // No line divides a character of the reader.
         if found == Break::Forced || whole[at] { breaks[at] = found; }
         before.pass(unit);
@@ -267,7 +296,7 @@ mod tests {
     fn show(text: &str) -> String {
         let text: Vec<char> = text.chars().collect();
         breaks(&text, &[]).into_iter().zip(text).fold(String::new(), |mut all, (at, character)| {
-            match at { Break::Never => {} Break::Allowed => all.push('|'), Break::Forced => all.push('!') }
+            match at { Break::Never => {} Break::Allowed | Break::Hyphen => all.push('|'), Break::Forced => all.push('!') }
             all.push(character);
             all
         })
@@ -276,7 +305,7 @@ mod tests {
         for &case in cases {
             let text: Vec<char> = case.chars().filter(|c| *c != '|').collect();
             let found = breaks(&text, &[(0, manner)]).into_iter().zip(&text).fold(String::new(), |mut all, (at, &character)| {
-                if at == Break::Allowed { all.push('|'); }
+                if at.soft() { all.push('|'); }
                 all.push(character);
                 all
             });
@@ -329,6 +358,23 @@ mod tests {
         check_as(word(WordBreak::KeepAll), &["日月、|火", "日月 |火水", "한국", "日1a", "カー日", "日々", "日-|月", "ก|ข", "日\u{200b}|月", "日|「月」|火"]);
         check_as(word(WordBreak::Manual), &["กขค", "ก\u{200b}|ข", "日|月"]);
         check_as(word(WordBreak::AutoPhrase), &["日|月", "ab |c"]);
+    }
+
+    #[test]
+    fn soft_hyphens_divide_words() {
+        check(&["in\u{ad}|ter\u{ad}|na", "a\u{ad} |b", "日\u{ad}|月", "a\u{ad}, |b", "a\u{ad}\u{2060}b", "a |\u{ad}b", "\u{ad}b", "a\u{ad}\u{ad}|b", "א\u{ad}|ב", "a\u{ad}"]);
+        let places = |text: &str, manner: Manner| breaks(&text.chars().collect::<Vec<_>>(), &[(0, manner)]);
+        assert_eq!(places("a\u{ad}b c", Manner::default()), [Break::Never, Break::Never, Break::Hyphen, Break::Never, Break::Allowed]);
+        assert_eq!(places("a\u{ad}\nb", Manner::default()), [Break::Never, Break::Never, Break::Never, Break::Forced]);
+        // The other values do without the hyphen, and without its place.
+        for manner in [Manner { whole: true, ..Manner::default() }, Manner { word: WordBreak::AutoPhrase, ..Manner::default() }] {
+            check_as(manner, &["in\u{ad}ter", "well-|known", "日\u{ad}|月", "a |\u{ad}b"]);
+            assert_eq!(places("日\u{ad}月", manner)[2], Break::Allowed);
+        }
+        for manner in [Manner { word: WordBreak::BreakAll, ..Manner::default() }, Manner { line: LineBreak::Anywhere, ..Manner::default() }] {
+            assert_eq!(places("a\u{ad}b", manner)[2], Break::Allowed, "{manner:?}");
+        }
+        assert_eq!(places("a\u{ad}b", Manner { word: WordBreak::BreakWord, ..Manner::default() })[2], Break::Hyphen);
     }
 
     #[test]

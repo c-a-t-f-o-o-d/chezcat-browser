@@ -3,6 +3,7 @@
 use crate::font_shaping::{script, Choice, Manner, Word};
 use crate::fonts::{Book, Face, Slant, Wanted};
 use crate::paint::{Canvas, GLYPH_ADVANCE, GLYPH_HEIGHT};
+use crate::text_breaks::SOFT_HYPHEN;
 use crate::text_canonical;
 use crate::text_joining::places_between;
 use std::sync::Arc;
@@ -15,10 +16,11 @@ pub(crate) fn is_word_separator(character: char) -> bool {
     matches!(character, ' ' | '\u{00a0}' | '\u{1361}' | '\u{10100}' | '\u{10101}' | '\u{1039f}' | '\u{1091f}')
 }
 
-/// Joiners, marks for the direction of text and variation selectors. They
+/// Joiners, soft hyphens, marks for the direction of text and variation
+/// selectors. They
 /// change other characters and have no picture or width of their own.
 pub(crate) fn unseen(character: char) -> bool {
-    character >= '\u{61c}' && crate::bidi::ignorable(character)
+    character == SOFT_HYPHEN || character >= '\u{61c}' && crate::bidi::ignorable(character)
 }
 
 #[derive(Clone, Debug)]
@@ -477,6 +479,8 @@ impl FontSpec {
         }) {
             pen.word_spacing_offset = (pen.word_spacing_offset + spacing as f32).clamp(-1_000_000.0, 1_000_000.0);
         }
+        // Letters on both sides of a soft hyphen are next to each other.
+        if character == SOFT_HYPHEN { return; }
         let unit = letter_unit(character);
         if pen.previous_letter_unit && unit {
             pen.letter_spacing_offset = pen.letter_spacing_offset.saturating_add(letter).clamp(-1_000_000, 1_000_000);
@@ -502,6 +506,12 @@ impl FontSpec {
         for character in text.chars().take(MAX_SHAPED_CHARACTERS) { self.feed(&mut pen, character); }
         self.settle(&mut pen, false);
         pen.x.round() as i32
+    }
+
+    /// The hyphen that shows where a line divides a word. Some fonts have only
+    /// the one of keyboards.
+    pub(crate) fn hyphen(&self) -> Shape {
+        self.shape(if self.primary.supports('\u{2010}') { "\u{2010}" } else { "-" })
     }
 
     pub fn shape(&self, text: &str) -> Shape { self.shape_joined(text, [false; 2]) }
@@ -713,6 +723,21 @@ impl Shape {
         self
     }
 
+    /// Show the soft hyphen that this text ends with. The text stays as it is.
+    pub(crate) fn with_hyphen(mut self, hyphen: impl FnOnce(bool) -> Shape, spacing: i32) -> Self {
+        let Some(last) = self.units.last_mut().filter(|last| last.character == SOFT_HYPHEN && last.advance == 0.0) else { return self };
+        let hyphen = hyphen(self.rtl);
+        let place = last.x + spacing as f32;
+        let width = hyphen.width().saturating_add(spacing);
+        last.advance += width as f32;
+        let first = self.units.len() - 1;
+        self.glyphs.extend(hyphen.glyphs.into_iter().map(|glyph| Glyph { first, count: 1, x: glyph.x + place, ..glyph }));
+        if let Some(end) = self.positions.last_mut() { *end = end.saturating_add(width).clamp(-1_000_000, 1_000_000); }
+        self.non_monotonic = self.positions.windows(2).any(|pair| pair[1] < pair[0]);
+        self.waits.extend(hyphen.waits);
+        self
+    }
+
     pub(crate) fn waiting(mut self, waits: std::collections::HashMap<char, crate::fonts::Wait>) -> Self {
         self.waits = waits;
         self
@@ -722,6 +747,7 @@ impl Shape {
         if spacing == 0 { return self; }
         let mut previous = false;
         self.spread(|unit| {
+            if unit.character == SOFT_HYPHEN { return [0; 2]; }
             let before = std::mem::replace(&mut previous, letter_unit(unit.character));
             [if before && previous { spacing } else { 0 }, 0]
         })
@@ -740,6 +766,7 @@ impl Shape {
         let advance = (GLYPH_ADVANCE * scale) as f32;
         let mut x = 0.0f32;
         for character in text.chars().take(MAX_SHAPED_CHARACTERS) {
+            let advance = if character == SOFT_HYPHEN { 0.0 } else { advance };
             glyphs.push(Glyph { face: None, id: 0, character, first: units.len(), count: 1, x, y: 0.0, bold, shear: if italic { 0.2 } else { 0.0 } });
             units.push(Unit { character, x, advance });
             x = (x + advance).min(1_000_000.0);

@@ -242,6 +242,8 @@ struct IntrinsicInline {
     // Known tab-free first line, independent of tabs on later forced lines.
     first_tab_free: bool,
     ascii_tail: i32,
+    /// The room for a hyphen that shows if a line ends right behind it.
+    hyphen: i32,
 }
 
 #[derive(Clone, Copy)]
@@ -5242,6 +5244,9 @@ mod line_break_tests;
 #[cfg(test)]
 #[path="layout_word_break_tests.rs"]
 mod word_break_tests;
+#[cfg(test)]
+#[path = "layout_hyphen_tests.rs"]
+mod hyphen_tests;
 
 #[cfg(test)]
 #[path="layout_ascii_word_break_tests.rs"]

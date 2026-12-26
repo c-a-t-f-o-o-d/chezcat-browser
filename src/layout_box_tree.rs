@@ -169,6 +169,14 @@ impl BoxTree {
         });
     }
 
+    /// Make room at `from` in a line that is not complete.
+    pub(super) fn shift_places(&mut self, context: Option<usize>, from: i32, width: i32) {
+        for place in self.open_places.iter().filter(|place| place.context == context) {
+            let record = &mut self.boxes[place.id.0].record;
+            if record.x >= from { record.x = record.x.saturating_add(width); }
+        }
+    }
+
     pub(super) fn has_open_places(&self) -> bool { !self.open_places.is_empty() }
 
     pub(super) fn principal(&self, node: usize) -> Option<BoxId> {

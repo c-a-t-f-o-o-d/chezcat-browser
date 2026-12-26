@@ -3,7 +3,7 @@
 //! elements depends on the text on both sides.
 //! https://www.w3.org/TR/css-text-3/#line-breaking
 use super::*;
-use crate::text_breaks::{self, Break, Manner};
+use crate::text_breaks::{self, Break, Manner, SOFT_HYPHEN};
 use std::rc::Rc;
 
 /// What stands between the characters of a block.
@@ -31,8 +31,9 @@ fn plain(character: char) -> bool {
 }
 
 /// What an element asks for the lines of its text.
-fn manner(style: &Style) -> Manner {
-    Manner { word: style.word_break, line: style.line_break, east: style.language.is_some_and(crate::text_language::chinese_or_japanese) }
+pub(super) fn manner(style: &Style) -> Manner {
+    Manner { word: style.word_break, line: style.line_break, east: style.language.is_some_and(crate::text_language::chinese_or_japanese),
+        whole: style.hyphens == css::Hyphens::None }
 }
 
 impl LineBreaks {
@@ -92,10 +93,11 @@ impl Engine<'_> {
         self.text_breaks = self.known_breaks(self.current_node, text);
     }
 
-    /// The places of the characters of a node.
+    /// The places of the characters of a node, and the place behind them.
     pub(super) fn node_breaks(&mut self, node: usize, text: &str) -> Option<Vec<Break>> {
         let known = self.known_breaks(node, text)?;
-        Some(known.lines.breaks[known.start..known.start + text.chars().count()].to_vec())
+        let end = (known.start + text.chars().count() + 1).min(known.lines.breaks.len());
+        Some(known.lines.breaks[known.start..end].to_vec())
     }
 
     fn known_breaks(&mut self, node: usize, text: &str) -> Option<Known> {
@@ -173,14 +175,21 @@ impl Engine<'_> {
 
     /// How much room the text behind a place takes until a line can end. Past
     /// the width of a line the exact number does not matter.
-    fn ahead(&self, lines: &Lines, from: usize) -> i32 {
+    /// `over` passes the place at the start, although a line can end there.
+    fn ahead(&self, lines: &Lines, from: usize, over: bool) -> i32 {
         const MOST: usize = 4_096;
         const PART: usize = 256;
         let pieces = &lines.pieces[lines.pieces.partition_point(|piece| piece.0 < from)..];
         // Mostly a space comes next, and then a line can end.
         if pieces.first().is_none_or(|piece| piece.0 > from + 1) && lines.text.get(from) == Some(&' ') && lines.breaks.get(from + 1) == Some(&Break::Allowed) { return 0; }
+        if !over && lines.breaks.get(from) == Some(&Break::Hyphen) {
+            // The line ends here with a hyphen, or it goes on.
+            return self.hyphen_width(&self.styles[self.current_node]).min(self.ahead(lines, from, true));
+        }
         let available = self.flow.right.saturating_sub(self.flow.left).max(0);
         let mut node = self.current_node;
+        let mut last = node;
+        let hyphen = |at: usize, last: usize| if at > from && lines.breaks.get(at) == Some(&Break::Hyphen) { self.hyphen_width(&self.styles[last]) } else { 0 };
         let (mut width, mut opening, mut space) = (0i32, 0i32, false);
         let mut letter = from.checked_sub(1).and_then(|last| self.letter_edge(Some(lines.text[last]), &self.styles[node]));
         let mut part = String::new();
@@ -201,7 +210,8 @@ impl Engine<'_> {
                     Piece::Text(next) => node = next,
                     Piece::Enter(next) => opening = opening.saturating_add(self.edge_width(next, if self.styles[next].spacing_rtl { 1 } else { 3 })),
                     Piece::Leave(next) => width = width.saturating_add(self.edge_width(next, if self.styles[next].spacing_rtl { 3 } else { 1 })),
-                    Piece::Box => return width,
+                    Piece::Box if over && at == from => return MAX_WIDTH,
+                    Piece::Box => return width.saturating_add(hyphen(at, last)),
                 }
             }
             let Some(&character) = lines.text.get(at) else { break };
@@ -212,12 +222,16 @@ impl Engine<'_> {
                 space = true;
                 continue;
             }
-            if lines.breaks[at] != Break::Never && (wraps(style.white_space) || space) { break; }
+            if lines.breaks[at] != Break::Never && !(over && at == from) && (wraps(style.white_space) || space) {
+                flush(&mut part, node, &mut width, &mut letter);
+                return width.saturating_add(hyphen(at, last));
+            }
             if opening != 0 || space {
                 flush(&mut part, node, &mut width, &mut letter);
                 width = width.saturating_add(std::mem::take(&mut opening)).saturating_add(if std::mem::take(&mut space) { self.collapsed_space_width(style) } else { 0 });
             }
             part.push(character);
+            last = node;
             if part.chars().count() >= PART { flush(&mut part, node, &mut width, &mut letter); }
         }
         flush(&mut part, node, &mut width, &mut letter);
@@ -267,25 +281,38 @@ impl Engine<'_> {
         let every = style.white_space == WhiteSpace::BreakSpaces;
         // A line can end before a character. In `break-spaces` it can also end
         // between two spaces.
-        let ends = |at: usize| breaks[at] == Break::Forced || wraps && (breaks[at] == Break::Allowed || every && at > 0 && characters[at - 1] == ' ');
+        let ends = |at: usize| breaks[at] == Break::Forced || wraps && (breaks[at].soft() || every && at > 0 && characters[at - 1] == ' ');
         let end = |at: usize| (at + 1..count).find(|&at| ends(at)).unwrap_or(count);
         // Spaces hang at the end of a line in `pre-wrap`.
         let solid = |start: usize, end: usize| if every { end - start } else { characters[start..end].iter().rposition(|&character| character != ' ').map_or(0, |last| last + 1) };
         let advance = self.space_width(style);
         let shaped = self.spaced_shape(text, style, self.preserved_word_spacing(text, style));
         let fitting = |start: usize, available: i32| shaped.as_ref().map_or_else(|| (available.max(0) / advance) as usize, |shape| shape.fitting_count(start, available));
-        let ahead = if wraps { self.ahead(lines, from + count) } else { 0 };
-        let fits = |start: usize, end: usize, available: i32| {
-            solid(start, end) <= fitting(start, available.saturating_sub(if end == count && solid(start, end) == end - start { ahead } else { 0 }))
-        };
-        let emergency = style.dividing().enabled(style.white_space);
+        let ahead = if wraps { self.ahead(lines, from + count, false) } else { 0 };
         let boundary = letter_average(space_letter.or_else(|| self.previous_letter_spacing()), self.letter_edge(characters.first().copied(), style));
         let room = self.flow.right.saturating_sub(self.flow.x).saturating_sub(gap).saturating_sub(boundary);
+        // No line divides a text that fits, so no hyphen shows in it.
+        let hyphen = if characters.contains(&SOFT_HYPHEN) && count > fitting(0, room.saturating_sub(ahead)) { self.hyphen_width(style) } else { 0 };
+        let fits = |start: usize, end: usize, available: i32| {
+            let behind = if end == count { if solid(start, end) == end - start { ahead } else { 0 } } else if breaks[end] == Break::Hyphen { hyphen } else { 0 };
+            solid(start, end) <= fitting(start, available.saturating_sub(behind))
+        };
+        // Whether anything fits up to a place. A hyphen can need more room
+        // than the letters behind it.
+        let some_fits = |start: usize, available: i32| {
+            let mut at = end(start);
+            while !fits(start, at, available) {
+                if at == count || breaks[at] != Break::Hyphen || solid(start, at) > fitting(start, available) { return false; }
+                at = end(at);
+            }
+            true
+        };
+        let emergency = style.dividing().enabled(style.white_space);
         let begins = !self.flow.atoms.is_empty() && content;
         if begins && breaks[0] == Break::Forced {
             self.finish_line(true, self.line_height(style));
-        } else if begins && wraps && (breaks[0] == Break::Allowed || every && characters[0] == ' ' && self.flow.preserved_break_after) && !fits(0, end(0), room) {
-            self.finish_line(false, 0);
+        } else if begins && wraps && (breaks[0].soft() || every && characters[0] == ' ' && self.flow.preserved_break_after) && !some_fits(0, room) {
+            self.end_line_at(breaks[0]);
         } else {
             self.flow.x = self.flow.x.saturating_add(gap);
             self.flow.letter_after_space = space_letter;
@@ -302,7 +329,7 @@ impl Engine<'_> {
             if cut.is_none() {
                 let mut at = end(start);
                 while at < last && solid(start, at) <= room {
-                    cut = Some(at);
+                    if breaks[at] != Break::Hyphen || fits(start, at, available) { cut = Some(at); }
                     at = end(at);
                 }
             }
@@ -311,12 +338,15 @@ impl Engine<'_> {
                 None if emergency => {
                     let last = end(start);
                     if room == 0 && !self.flow.atoms.is_empty() && !(start == 0 && self.goes_on(self.previous_content(), characters[0])) {
-                        self.finish_line(false, 0);
+                        self.end_line_at(breaks[start]);
                         continue;
                     }
                     // No line divides a character of the reader.
                     let whole = crate::text_graphemes::floor(characters, (start + room.max(1)).min(count));
-                    if whole > start { whole } else { crate::text_graphemes::after(characters, start) }.min(last)
+                    let whole = if whole > start { whole } else { crate::text_graphemes::after(characters, start) }.min(last);
+                    // A letter more in the next line leaves room for the hyphen.
+                    let fewer = if characters[last - 1] == SOFT_HYPHEN { crate::text_graphemes::floor(characters, last.saturating_sub(2)) } else { start };
+                    if whole == last && fewer > start && !fits(start, last, available) { fewer } else { whole }
                 }
                 None => end(start),
             };
@@ -326,24 +356,24 @@ impl Engine<'_> {
             } else { self.place_text(line, style, link); }
             start = next;
             if start < count {
-                let forced = breaks[start] == Break::Forced;
-                self.finish_line(forced, if forced { self.line_height(style) } else { 0 });
+                if breaks[start] == Break::Forced { self.finish_line(true, self.line_height(style)); } else { self.end_line_at(breaks[start]); }
             }
         }
     }
 
-    /// The widths of the parts of a word that no line divides, and whether a
-    /// line can end before it.
+    /// The widths of the parts of a word that no line divides, with the hyphens
+    /// that show between them.
     pub(super) fn unbroken_widths(&self, word: &str, breaks: &[Break], style: &Style) -> Vec<i32> {
         let mut widths = Vec::new();
         let mut part = String::new();
         let emergency = style.dividing() == css::OverflowWrap::Anywhere && style.dividing().enabled(style.white_space);
         let measure = |part: &str| self.shape_from(part, style, self.preserved_word_spacing(part, style), false, [false; 2])
             .map_or_else(|| self.text_width(part, style), |shape| shape.width());
+        let hyphen = if breaks.contains(&Break::Hyphen) { self.hyphen_width(style) } else { 0 };
         for (character, &at) in word.chars().zip(breaks) {
-            let ends = if emergency { !crate::text_graphemes::goes_on(&part, character) } else { at != Break::Never };
+            let ends = if emergency { at == Break::Hyphen || character != SOFT_HYPHEN && !crate::text_graphemes::goes_on(&part, character) } else { at != Break::Never };
             if !part.is_empty() && ends {
-                widths.push(measure(&part));
+                widths.push(measure(&part).saturating_add(if at == Break::Hyphen { hyphen } else { 0 }));
                 part.clear();
             }
             part.push(character);
