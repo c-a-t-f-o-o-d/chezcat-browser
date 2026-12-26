@@ -45,8 +45,9 @@ impl App {
     fn process_media_source_bytes(&mut self)->bool {
         let Some(node)=self.embedded_video.as_ref().filter(|v|v.source.starts_with("blob:")&&!v.retired.load(Ordering::Acquire)).map(|v|v.node) else {return false};
         let Some(bytes)=self.scripting.as_mut().and_then(|p|p.take_media_source_bytes()) else {return false};
-        match media::Clip::load(bytes,self.media_limits,&||Ok(())) {
-            Ok(asset)=>{
+        let film=crate::loader::page_decode::Film {bytes,limits:self.media_limits,audio:None};
+        match crate::loader::page_decode::decode(film,&||Ok(())) {
+            Ok((asset,_))=>{
                 self.install_media(Some(asset),Some(node),true);
                 if let Some(v)=&mut self.embedded_video {v.network=1;}
                 self.reflow();
@@ -766,7 +767,9 @@ mod tests {
             eval(&mut app,&format!("sb.appendBuffer(new Uint8Array({:?}));",chunk));
         }
         eval(&mut app,"mse.endOfStream();if(mse.readyState!=='ended')throw 'ended';");
+        let _=crate::loader::page_decode::tests::seen();
         assert!(app.process_media_selection());
+        assert_eq!(crate::loader::page_decode::tests::seen(),["Film on page-decode"]);
         let player=app.media.as_ref().expect("decoded IVF player");
         assert_eq!(player.clip.width,64);
         assert_eq!(player.clip.height,48);
