@@ -2548,6 +2548,15 @@ impl ScriptTimeout {
         }
     }
 
+    /// The timeout as a number, to set up the same one with `with_setting`.
+    pub(crate) fn setting(&self) -> u64 {
+        self.millis.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn with_setting(setting: u64) -> Self {
+        Self { started: std::sync::OnceLock::new(), millis: std::sync::atomic::AtomicU64::new(setting) }
+    }
+
     pub(crate) fn start(&self) {
         self.started.get_or_init(Instant::now);
     }

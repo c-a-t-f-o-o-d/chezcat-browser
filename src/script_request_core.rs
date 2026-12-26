@@ -3,9 +3,13 @@
 use crate::{http, script_storage::Lease, url::HttpUrl};
 use crate::http::script_request::ScriptResponseKind;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
+#[path = "page_transfers.rs"]
+mod page_transfers;
+pub(crate) use page_transfers::{TransferNews, TransferOrder, Transfers};
+use page_transfers::{Change, Received, Sent};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Id {
     pub receiver: u32,
@@ -90,6 +94,9 @@ pub(crate) struct Request {
     pub response_limit: usize,
     pub force_preflight: bool,
     pub observe_upload: bool,
+    /// Set on the page once the window has a request of its own.
+    sent: std::sync::OnceLock<Sent>,
+    received: Mutex<Received>,
     _storage: Lease,
 }
 impl Request {
@@ -144,18 +151,7 @@ impl Request {
         let target = policy.upgrade_resource(usize::MAX, &crate::navigation::Location {
             url: Some(target), path: None, root: None, fragment: None,
         })?.url.ok_or("Script request lost HTTP(S) authority.")?;
-        let bytes = std::mem::size_of::<Self>()
-            .checked_add(5 * std::mem::size_of::<usize>())
-            .and_then(|bytes| bytes.checked_add(url_bytes(&target)))
-            .and_then(|bytes| bytes.checked_add(origin.bytes()))
-            .and_then(|bytes| bytes.checked_add(outgoing.payload_bytes()))
-            .and_then(|bytes| {
-                bytes.checked_add(
-                    policy
-                        .owned_bytes()
-                        .saturating_sub(std::mem::size_of::<crate::csp::PolicySet>()),
-                )
-            })
+        let bytes = Self::snapshot_bytes(&target, &origin, &outgoing, &policy)
             .ok_or("Script request snapshot storage overflow.")?;
         let storage = Lease::new(used, bytes, limit)?;
         Ok(Arc::new(Self {
@@ -177,17 +173,30 @@ impl Request {
             response_limit,
             force_preflight: false,
             observe_upload: false,
+            sent: std::sync::OnceLock::new(),
+            received: Mutex::default(),
             _storage: storage,
         }))
     }
+
+    fn snapshot_bytes(
+        target: &HttpUrl, origin: &crate::url::Origin, outgoing: &http::ScriptRequest, policy: &crate::csp::PolicySet,
+    ) -> Option<usize> {
+        std::mem::size_of::<Self>()
+            .checked_add(5 * std::mem::size_of::<usize>())?
+            .checked_add(url_bytes(target))?
+            .checked_add(origin.bytes())?
+            .checked_add(outgoing.payload_bytes())?
+            .checked_add(policy.owned_bytes().saturating_sub(std::mem::size_of::<crate::csp::PolicySet>()))
+    }
+
     pub(crate) fn set_referrer(
         &mut self,
         referrer: Option<(http::script_referrer::Spec, HttpUrl)>,
         limit: usize,
     ) -> Result<(), String> {
-        let bytes = |(spec, document): &(http::script_referrer::Spec, HttpUrl)| spec.owned_bytes() + url_bytes(document);
-        let previous = self.referrer.as_ref().map_or(0, bytes);
-        let next = referrer.as_ref().map_or(0, bytes);
+        let previous = self.referrer.as_ref().map_or(0, referrer_bytes);
+        let next = referrer.as_ref().map_or(0, referrer_bytes);
         self._storage.replace(previous, next, limit)?;
         self.referrer = referrer;
         Ok(())
@@ -195,6 +204,7 @@ impl Request {
 
     pub(crate) fn abort(&self) {
         self.cancel.store(true, Ordering::Release);
+        self.tell(Change::Abort);
     }
 
     pub(crate) fn set_integrity(&mut self, integrity: String, limit: usize) -> Result<(), String> {
@@ -209,6 +219,9 @@ impl Request {
         }
         Ok(())
     }
+}
+fn referrer_bytes((spec, document): &(http::script_referrer::Spec, HttpUrl)) -> usize {
+    spec.owned_bytes() + url_bytes(document)
 }
 fn url_bytes(url: &HttpUrl) -> usize {
     url.host.capacity() + url.path.capacity() + url.query.as_ref().map_or(0, String::capacity)
@@ -284,22 +297,22 @@ impl ResponseHead {
         used: Arc<AtomicUsize>,
         limit: usize,
     ) -> Result<Arc<Self>, Failure> {
+        Self::counted(response.url, response.redirected, kind, response.status, response.status_text, response.headers,
+            used, limit)
+    }
+
+    fn counted(
+        url: HttpUrl, redirected: bool, kind: ScriptResponseKind, status: u16, status_text: String,
+        headers: Vec<(String, String)>, used: Arc<AtomicUsize>, limit: usize,
+    ) -> Result<Arc<Self>, Failure> {
         let bytes = std::mem::size_of::<Self>()
             + 2 * std::mem::size_of::<usize>()
-            + url_bytes(&response.url)
-            + response.status_text.capacity()
-            + response.headers.capacity() * std::mem::size_of::<(String, String)>()
-            + response.headers.iter().map(|(name, value)| name.capacity() + value.capacity()).sum::<usize>();
-        let storage = Lease::new(used, bytes, limit).map_err(|_| Failure::Storage)?;
-        Ok(Arc::new(Self {
-            url: response.url,
-            redirected: response.redirected,
-            kind,
-            status: response.status,
-            status_text: response.status_text,
-            headers: response.headers,
-            _storage: storage,
-        }))
+            + url_bytes(&url)
+            + status_text.capacity()
+            + headers.capacity() * std::mem::size_of::<(String, String)>()
+            + headers.iter().map(|(name, value)| name.capacity() + value.capacity()).sum::<usize>();
+        let _storage = Lease::new(used, bytes, limit).map_err(|_| Failure::Storage)?;
+        Ok(Arc::new(Self { url, redirected, kind, status, status_text, headers, _storage }))
     }
 
     pub(crate) fn header(&self, name: &str) -> Option<&str> {
@@ -315,6 +328,8 @@ pub(crate) struct Reply {
     pub body: Vec<u8>,
     pub encoded_body_bytes: usize,
     pub fragment: Option<String>,
+    /// For the start of a body, what the whole body is going to need.
+    whole: usize,
 }
 
 /// A received prefix or terminal body, retaining its worker allocation
@@ -352,7 +367,6 @@ impl Reply {
         used: Arc<AtomicUsize>,
         limit: usize,
     ) -> Result<(Self, Lease), Failure> {
-        let bytes = Self::terminal_bytes(response.body.capacity(), response.fragment.as_ref())?;
         let body = std::mem::take(&mut response.body);
         let encoded_body_bytes = response.encoded_body_bytes;
         let fragment = response.fragment.take();
@@ -360,6 +374,14 @@ impl Reply {
             Some(head) => head,
             None => ResponseHead::retain(response, kind, used.clone(), limit)?,
         };
+        Self::whole(head, body, encoded_body_bytes, fragment, terminal, used, limit)
+    }
+
+    fn whole(
+        head: Arc<ResponseHead>, body: Vec<u8>, encoded_body_bytes: usize, fragment: Option<String>,
+        terminal: Option<(usize, Lease)>, used: Arc<AtomicUsize>, limit: usize,
+    ) -> Result<(Self, Lease), Failure> {
+        let bytes = Self::terminal_bytes(body.capacity(), fragment.as_ref())?;
         let storage = match terminal {
             Some((reserved, mut storage)) => {
                 storage.replace(reserved, bytes, limit).map_err(|_| Failure::Storage)?;
@@ -367,7 +389,7 @@ impl Reply {
             }
             None => Lease::new(used, bytes, limit).map_err(|_| Failure::Storage)?,
         };
-        Ok((Self { head, body, encoded_body_bytes, fragment }, storage))
+        Ok((Self { head, body, encoded_body_bytes, fragment, whole: 0 }, storage))
     }
 }
 fn publish_headers(
@@ -399,7 +421,7 @@ fn publish_headers(
             epoch,
             request: request.clone(),
             delivery: Delivery::Headers(
-                Reply { head: head.clone(), body: Vec::new(), encoded_body_bytes: 0, fragment: None },
+                Reply { head: head.clone(), body: Vec::new(), encoded_body_bytes: 0, fragment: None, whole: 0 },
                 storage,
             ),
         });
@@ -484,6 +506,7 @@ fn publish_body(
         body,
         encoded_body_bytes: prefix.len(),
         fragment: None,
+        whole: terminal_bytes,
     };
     let wake = {
         let mut state = shared.0.lock().unwrap();

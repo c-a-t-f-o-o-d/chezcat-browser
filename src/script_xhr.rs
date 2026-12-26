@@ -60,6 +60,11 @@ pub(super) struct State {
     pub pending: VecDeque<Arc<core::Request>>,
     pub used: Arc<AtomicUsize>,
     pending_storage: Lease,
+    /// Where the window finds its requests by number.
+    pub transfers: Arc<core::Transfers>,
+    /// The requests that the window has. A record that gave its own up
+    /// takes no more news.
+    asked: std::collections::BTreeMap<u64, std::sync::Weak<core::Request>>,
 }
 impl Default for State {
     fn default() -> Self {
@@ -69,6 +74,8 @@ impl Default for State {
             pending: VecDeque::new(),
             used: used.clone(),
             pending_storage: Lease::empty(used),
+            transfers: Arc::default(),
+            asked: Default::default(),
         }
     }
 }
@@ -650,7 +657,7 @@ impl Bridge<'_> {
                     let record = &mut self.state.xhr.records[id];
                     record.timeout = timeout;
                     if let Some(request) = &record.request {
-                        request.timeout.set(timeout);
+                        request.set_timeout(timeout);
                     }
                 }
                 "withCredentials" => self.state.xhr.records[id].credentials = value.truthy(),
@@ -1373,6 +1380,40 @@ impl Page {
         request.timeout.start();
         Some(request)
     }
+    /// The next request for the window. One that was aborted before stays here.
+    pub(crate) fn take_transfer_order(&mut self) -> Option<core::TransferOrder> {
+        loop {
+            let request = self.take_native_request()?;
+            if request.cancel.load(Ordering::Acquire) { continue; }
+            let xhr = &mut self.state.xhr;
+            let order = request.order(&xhr.transfers, self.state.limits.capacity.script_storage_bytes);
+            xhr.asked.retain(|_, request| request.strong_count() != 0);
+            xhr.asked.insert(order.number, Arc::downgrade(&request));
+            return Some(order);
+        }
+    }
+
+    /// Let the page and its window share the numbers of the page thread.
+    pub(crate) fn connect_transfers(&mut self, transfers: &Arc<core::Transfers>) {
+        self.state.xhr.transfers = transfers.clone();
+    }
+
+    pub(crate) fn transfers(&self) -> Arc<core::Transfers> {
+        self.state.xhr.transfers.clone()
+    }
+
+    pub(crate) fn complete_transfer(
+        &mut self, doc: &mut Document, forms: &mut Forms, news: core::TransferNews,
+    ) -> Outcome {
+        let Some(request) = self.state.xhr.asked.get(&news.number).and_then(std::sync::Weak::upgrade) else {
+            return Outcome::default();
+        };
+        let (used, limit) = self.native_request_storage();
+        let Some(delivery) = request.receive(news.news, &used, limit) else { return Outcome::default() };
+        if matches!(delivery, core::Delivery::Finished(..)) { self.state.xhr.asked.remove(&news.number); }
+        self.complete_native_request(doc, forms, core::Completion { epoch: 0, request, delivery })
+    }
+
     pub(crate) fn native_request_storage(&self) -> (Arc<AtomicUsize>, usize) {
         (
             self.state.xhr.used.clone(),

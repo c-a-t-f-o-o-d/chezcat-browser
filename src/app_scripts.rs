@@ -790,7 +790,7 @@ impl App {
             self.follow_font_plan(Some(&fonts));
             self.request_late_fonts();
         }
-        if let Some((request, storage, limit)) = native { self.submit_page_network_request(request, storage, limit); }
+        if let Some(order) = native { self.submit_page_network_request(order); }
         if let Some((removed, requests)) = stylesheets { self.admit_stylesheet_requests(removed, requests); }
         if let Some((changed, removed, requests)) = images { self.admit_image_requests(changed, removed, requests); }
         if more_native { self.collect_native_page_effects(); }

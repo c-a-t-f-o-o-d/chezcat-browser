@@ -2000,7 +2000,9 @@ impl Page {
         let initial_background_scan = self.state.initial_background_scan.take();
         let session_broadcast = self.take_session_broadcast();
         let interrupt = self.state.execution_interrupt.take();
+        let transfers = self.transfers();
         *self = fresh;
+        self.connect_transfers(&transfers);
         if let Some(route) = session_broadcast {
             self.attach_session_broadcast(route);
         }
