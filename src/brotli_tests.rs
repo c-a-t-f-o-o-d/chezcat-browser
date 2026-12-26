@@ -58,6 +58,21 @@ fn last(size: usize) -> Writer {
 /// and one tree of each kind.
 fn plain(out: &mut Writer) -> &mut Writer { out.put(0, 3).put(0, 6).put(0, 2).put(0, 2) }
 
+/// A last block that starts on a byte after so many bytes of data. It has the
+/// letter "a" and the word "down".
+pub(crate) fn ending(before: usize) -> Vec<u8> {
+    let mut out = Writer::default();
+    out.put(1, 1).put(0, 1).put(0, 2).put(4, 16);
+    // The second word, after all of the data and the letter.
+    let value = before + 1 + 2 - 1 + 4;
+    let width = usize::BITS - 2 - value.leading_zeros();
+    let high = value >> width & 1;
+    let symbol = 16 + 2 * (width as usize - 1) + high;
+    plain(&mut out).simple(&[97], 256).simple(&[128 + 8 + 2], 704).simple(&[symbol], 64);
+    out.put(value & ((1 << width) - 1), width);
+    out.bytes()
+}
+
 fn read(data: &[u8], size: usize) -> Result<Vec<u8>> { decode(data, size, &|| Ok(())) }
 
 #[test]
@@ -219,18 +234,26 @@ fn literal_contexts_have_the_tables_of_the_standard() {
 }
 
 #[test]
-fn distances_before_the_data_name_the_missing_dictionary() {
-    let stream = |command: usize, distance: usize| {
-        let mut out = last(40);
-        plain(&mut out).simple(&[97], 256).simple(&[command], 704).simple(&[distance], 64);
+fn distances_before_the_data_name_words() {
+    let stream = |size: usize, command: usize, distances: &[usize], more: &[(usize, u32)]| {
+        let mut out = last(size);
+        plain(&mut out).simple(&[97], 256).simple(&[command], 704).simple(distances, 64);
+        for &(value, count) in more { out.put(value, count); }
         out.put(0, 32);
         out.bytes()
     };
-    // One literal, then a copy of four or of two from further back.
-    assert_eq!(read(&stream(128 + 8 + 2, 17), 40).unwrap_err(), DICTIONARY);
-    assert!(read(&stream(128 + 8, 17), 40).unwrap_err().contains("distance"));
+    // One literal, then a copy of four from further back.
+    assert_eq!(read(&stream(5, 128 + 8 + 2, &[17], &[]), 5).unwrap(), b"adown");
     // The first command may use the initial last distance, which is 4.
-    assert_eq!(read(&stream(8 + 2, 0), 40).unwrap_err(), DICTIONARY);
+    assert_eq!(read(&stream(5, 8 + 2, &[0], &[]), 5).unwrap(), b"alife");
+    // The distance of a word does not count as the last one. The second copy
+    // has the initial distance.
+    assert_eq!(read(&stream(10, 128 + 8 + 2, &[0, 17], &[(1, 1), (0, 1), (0, 1)]), 10).unwrap(), b"adownaowna");
+    let long = [&[0x0b, 5, 0x80][..], b"hello world", &ending(11)].concat();
+    assert_eq!(read(&long, 16).unwrap(), b"hello worldadown");
+    // No word has two letters, and one must fit into its block.
+    assert!(read(&stream(40, 128 + 8, &[17], &[]), 40).unwrap_err().contains("distance"));
+    assert!(read(&stream(4, 128 + 8 + 2, &[17], &[]), 4).unwrap_err().contains("block"));
 }
 
 #[test]

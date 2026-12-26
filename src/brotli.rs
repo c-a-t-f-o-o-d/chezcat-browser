@@ -1,13 +1,9 @@
 //! Brotli decompression for data that names its decoded size, as in WOFF2.
 //! https://www.rfc-editor.org/rfc/rfc7932
-//!
-//! The static dictionary of the format is not part of this program. A stream
-//! that refers to it ends with an error of its own.
+#[path = "brotli_words.rs"]
+mod words;
 
 type Result<T> = std::result::Result<T, String>;
-
-/// The error of a stream that needs a word of the static dictionary.
-pub(crate) const DICTIONARY: &str = "Compressed data refers to the static Brotli dictionary, which is not included.";
 
 /// Bits are taken from the low end of each byte.
 struct Bits<'a> {
@@ -476,8 +472,12 @@ fn block(bits: &mut Bits<'_>, output: &mut Vec<u8>, length: usize, window: usize
             let offset = ((2 + (high & 1)) << width) - 4;
             ((offset + bits.take(width)?) << postfix) + low + direct + 1
         };
-        if back > window.min(output.len()) {
-            return Err(if (4..=24).contains(&copy) { DICTIONARY } else { "Invalid Brotli distance." }.into());
+        let most = window.min(output.len());
+        if back > most {
+            // Distances that lead out of the data name words. They do not
+            // become the last distance.
+            words::append(copy, back - most - 1, end - output.len(), output)?;
+            continue;
         }
         if copy > end - output.len() { return Err("Brotli copy exceeds its block.".into()); }
         if symbol > 0 { distances.push(back); }
@@ -493,4 +493,4 @@ fn block(bits: &mut Bits<'_>, output: &mut Vec<u8>, length: usize, window: usize
 
 #[cfg(test)]
 #[path = "brotli_tests.rs"]
-mod tests;
+pub(crate) mod tests;
