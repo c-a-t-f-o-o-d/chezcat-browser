@@ -105,7 +105,7 @@ fn a_page_is_opened_and_decoded_off_the_network_thread() {
             Delivery::Document(loaded) => {
                 // The style sheet and the script are here, no picture is.
                 assert_eq!((loaded.styles.len(), loaded.scripts.len(), loaded.images.len()), (1, 1, 0));
-                trace = Some(loaded.network.clone());
+                trace = loaded.network.clone();
                 document = Some(loaded);
             }
             Delivery::Images(update) => pictures += update.images.len(),
@@ -114,8 +114,8 @@ fn a_page_is_opened_and_decoded_off_the_network_thread() {
         assert_eq!((end.unwrap().skipped, pictures), (1, 2));
         assert_eq!(document.unwrap().scripts[0].source, "var a=1;");
         assert!(trace.is_some());
-        // Every part leaves the page side, every request the network side.
-        assert!(delivered.len() >= 2 && delivered.iter().all(|name| name == "page-open"), "{delivered:?}");
+        // The network side publishes every part and makes every request.
+        assert!(delivered.len() >= 2 && delivered.iter().all(|name| name == "network-side"), "{delivered:?}");
         assert!(progress.len() >= 5 && progress.iter().all(|name| name == "network-side"), "{progress:?}");
         assert_eq!(site.seen()[..3], ["/", "/a.css", "/a.js"]);
     }).unwrap();
@@ -128,7 +128,7 @@ fn a_complete_load_delivers_one_document_with_its_pictures() {
     let mut parts = Vec::new();
     let (end, _, delivered) = load(&site.at("/"), true, &AtomicBool::new(false), |delivery| parts.push(delivery));
     let end = end.unwrap();
-    assert_eq!(delivered, ["page-open"]);
+    assert_eq!(delivered, [thread_name()]);
     let Some(Delivery::Document(loaded)) = parts.pop() else { panic!("no document") };
     assert_eq!((loaded.images.len(), loaded.skipped, end.skipped, end.events.len()), (2, 1, 1, 0));
     let at = |text: &str| loaded.events.iter().position(|event| event.starts_with(text)).unwrap_or_else(|| panic!("{text}: {:?}", loaded.events));
@@ -137,11 +137,15 @@ fn a_complete_load_delivers_one_document_with_its_pictures() {
 
 /// Ask the network side of a document directly, as a page side that skips its own checks.
 fn ask<T: Send>(document: Location, policy: Option<&str>, questions: impl FnOnce(&Port) -> T + Send) -> T {
-    let (cancel, trust) = (AtomicBool::new(false), trust::Store::unconfigured());
-    let pool = http::Pool::new(&cancel, &trust);
+    ask_until(document, policy, &AtomicBool::new(false), questions)
+}
+
+fn ask_until<T: Send>(document: Location, policy: Option<&str>, cancel: &AtomicBool, questions: impl FnOnce(&Port) -> T + Send) -> T {
+    let trust = trust::Store::unconfigured();
+    let pool = http::Pool::new(cancel, &trust);
     let mut policies = csp::PolicySet::new(&document);
     policy.into_iter().for_each(|policy| policies.add_header(policy));
-    Network::new(&pool, http::FetchMode::Normal, document, &|_| {}).serve(|port| {
+    Network::new(&pool, http::FetchMode::Normal, document, &|_| {}, cancel).serve(&mut |_| panic!("nothing is delivered"), |port| {
         if policy.is_some() { port.policies(&policies); }
         questions(port)
     }).unwrap()
@@ -236,14 +240,86 @@ fn a_stop_during_a_request_ends_both_sides_without_a_document() {
 }
 
 #[test]
+fn a_stop_reaches_a_page_side_that_only_computes() {
+    let (cancel, started) = (AtomicBool::new(false), AtomicBool::new(false));
+    let web = navigation::address("http://127.0.0.1:1/", &Location::home()).unwrap();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !started.load(Ordering::Relaxed) { std::thread::yield_now(); }
+            cancel.store(true, Ordering::Relaxed);
+        });
+        ask_until(web, None, &cancel, |port| {
+            let stopped = port.stopped();
+            assert!(!stopped.load(Ordering::Relaxed));
+            started.store(true, Ordering::Relaxed);
+            let since = Instant::now();
+            while !stopped.load(Ordering::Relaxed) {
+                assert!(since.elapsed() < Duration::from_secs(20), "the stop did not arrive");
+                std::thread::yield_now();
+            }
+        });
+    });
+}
+
+fn pictures() -> ImageUpdate {
+    ImageUpdate { images: HashMap::new(), animations: HashMap::new(), outcomes: vec![(1, true)], events: Vec::new(), skipped: 0 }
+}
+
+#[test]
+fn a_document_that_the_loader_refuses_ends_the_load_and_is_not_kept() {
+    let site = page_site();
+    let mut number = None;
+    let end = load_request_progressively(&site.at("/"), &http::Request::Get, &AtomicBool::new(false), &|_| {}, &trust::Store::unconfigured(),
+        http::FetchMode::Normal, LoadOptions::default(), crate::network_trace::Trace::default(), Arc::default(), false,
+        &mut |delivery| {
+            let Delivery::Document(loaded) = delivery else { panic!("the load goes on") };
+            assert!(loaded.document.number().is_waiting());
+            number = Some(loaded.document.number());
+            Err("Another page is open.".into())
+        });
+    assert_eq!(end.err().as_deref(), Some("Another page is open."));
+    assert!(!number.unwrap().is_waiting());
+}
+
+#[test]
+fn the_network_side_counts_the_bytes_that_pictures_and_scripts_share() {
+    let site = page_site();
+    let picture = |path: &str| WantedImage { url: site.url(path), node: 1, unmarked: true };
+    let scripts = ParserNetwork::keep(ParserAsyncNetwork {
+        mode: http::FetchMode::Normal, started: Instant::now(), allowance: Arc::new(NetworkAllowance::default()),
+    });
+    let size = PIXEL.len();
+    ask(site.at("/"), Some(""), |port| {
+        port.budget(scripts.clone(), 5 * size);
+        assert_eq!(port.unspent(), Ok(5 * size));
+        // Three pictures of twice their size do not fit at once.
+        let three = vec![picture("/a.ppm"), picture("/b.ppm"), picture("/missing.ppm")];
+        let answers = port.images(three, 2 * size);
+        assert_eq!(answers.iter().map(|answer| answer.as_ref().map(|image| image.body.len())).collect::<Vec<_>>(), [Ok(size), Ok(size)]);
+        assert_eq!(port.unspent(), Ok(3 * size));
+        // An async script takes from the same bytes.
+        let mut script = scripts.reserve(3 * size, &AtomicBool::new(false)).unwrap();
+        script.charge(3 * size);
+        drop(script);
+        assert_eq!(port.unspent(), Ok(0));
+        let before = site.seen().len();
+        let answers = port.images(vec![picture("/a.ppm"), picture("/b.ppm")], size);
+        assert_eq!(answers.len(), 1);
+        assert!(answers[0].as_ref().unwrap_err().contains("download budget is full"), "{:?}", answers[0].as_ref().err());
+        assert_eq!(site.seen().len(), before);
+    });
+}
+
+#[test]
 fn a_page_side_without_a_network_side_fails_every_question() {
     let (asks, inbox) = mpsc::channel();
     let (_, answers) = mpsc::channel();
     drop(inbox);
-    let port = Port { asks, answers };
+    let port = Port::new(asks, answers);
     let url = navigation::address("http://127.0.0.1:1/", &Location::home()).unwrap().url.unwrap();
     port.progress("lost".into());
-    assert_eq!(port.settle().unwrap_err(), ENDED);
+    assert_eq!(port.unspent().unwrap_err(), ENDED);
+    assert_eq!(port.deliver(Delivery::Images(pictures())).unwrap_err(), ENDED);
     assert_eq!(port.check(&url).unwrap_err(), ENDED);
     assert_eq!(port.script(text(url.clone())).unwrap_err().message, ENDED);
     let images = port.images(vec![WantedImage { url, node: 0, unmarked: true }; 2], 10);
@@ -262,7 +338,7 @@ fn entries_of_the_network_view_are_there_when_a_part_arrives() {
     load_request_progressively(&site.at("/"), &http::Request::Get, &AtomicBool::new(false), &|_| {}, &trust::Store::unconfigured(),
         http::FetchMode::Normal, options, crate::network_trace::Trace::default(), Arc::new(crate::cookies::Session::default()), false,
         &mut |delivery| {
-            if let Delivery::Document(loaded) = delivery { rows = Some(loaded.network.snapshot().rows.len()); }
+            if let Delivery::Document(loaded) = delivery { rows = Some(loaded.network.as_ref().unwrap().snapshot().rows.len()); }
             Ok(())
         }).unwrap();
     assert_eq!(rows, Some(9));
@@ -276,7 +352,7 @@ fn the_scan_needs_no_connection_for_an_inert_page() {
     let mut stats = LoadStats::new(Instant::now());
     let (asks, inbox) = mpsc::channel();
     let (_, answers) = mpsc::channel();
-    load_critical_resources(&mut loaded, &mut stats, &cancel, &Port { asks, answers }, http::FetchMode::Normal,
+    load_critical_resources(&mut loaded, &mut stats, &cancel, &Port::new(asks, answers), http::FetchMode::Normal,
         options.script_capacity, options.stylesheet_limits, false).unwrap();
     assert!(!inbox.try_iter().any(|ask| matches!(ask, Ask::Script(_) | Ask::Stylesheet(_) | Ask::Font { .. } | Ask::Images { .. } | Ask::File { .. })));
 }

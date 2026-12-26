@@ -38,7 +38,7 @@ pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
 #[path = "loader_initial_viewport.rs"]
 mod initial_viewport;
-pub(crate) use initial_viewport::{InitialViewport, PreparedViewport, ViewportRequest};
+pub(crate) use initial_viewport::{FirstView, InitialViewport, PreparedViewport, ViewportRequest};
 #[path = "page_decode.rs"]
 pub(crate) mod page_decode;
 #[path = "page_store.rs"]
@@ -311,7 +311,7 @@ impl NetworkAllowance {
             }
             if limit <= balance.unspent - balance.reserved {
                 balance.reserved += limit;
-                return Ok(NetworkReservation { allowance: Some(self.clone()), limit, charged: 0 });
+                return Ok(NetworkReservation { allowance: self.clone(), limit, charged: 0 });
             }
             // The other background worker may still refund its unused bytes.
             // Wake on release and still observe this request's independent stop.
@@ -323,7 +323,7 @@ impl NetworkAllowance {
 /// Reserve before each transfer so the image and async script workers cannot
 /// both spend the same remaining page allowance.
 pub(crate) struct NetworkReservation {
-    allowance: Option<Arc<NetworkAllowance>>,
+    allowance: Arc<NetworkAllowance>,
     limit: usize,
     charged: usize,
 }
@@ -338,12 +338,10 @@ impl NetworkReservation {
 
 impl Drop for NetworkReservation {
     fn drop(&mut self) {
-        if let Some(allowance) = &self.allowance {
-            let mut balance = allowance.state.lock().unwrap();
-            balance.unspent -= self.charged;
-            balance.reserved -= self.limit;
-            allowance.released.notify_all();
-        }
+        let mut balance = self.allowance.state.lock().unwrap();
+        balance.unspent -= self.charged;
+        balance.reserved -= self.limit;
+        self.allowance.released.notify_all();
     }
 }
 
@@ -420,7 +418,8 @@ pub struct Loaded<D = Document> {
     pub media: Option<crate::media::Asset>,
     pub media_node: Option<usize>,
     pub audio: Option<Arc<crate::audio::Clip>>,
-    pub network: crate::network_trace::Trace,
+    /// The loader adds it on its own side.
+    pub network: Option<crate::network_trace::Trace>,
     pub location: Location,
     /// The final document exchange, after any redirects. Assets never inherit it.
     pub request: http::Request,
@@ -479,7 +478,7 @@ pub struct Poll {
 }
 enum Delivery {
     Download(Box<http::Response>),
-    Document(Box<Loaded>),
+    Document(Box<Loaded<WaitingDocument>>),
     Images(ImageUpdate),
 }
 struct Request {
@@ -602,36 +601,19 @@ impl Worker {
                     };
                     wake();
                 };
-                let mut deliver = |mut delivery| {
-                    if let Delivery::Document(loaded) = &mut delivery {
-                        check_cancel(&request.cancel)?;
-                        // Keep parsing outside the mailbox lock so Stop and a
-                        // replacement can retire this request during preparation.
-                        let inline = request.viewport.as_ref().is_none_or(|viewport| viewport.inline);
-                        if let Some(viewport) = request.viewport.as_ref().filter(|_| inline) {
-                            viewport.prepare(loaded, &request.cancel)?;
-                        }
-                        if inline && loaded.initial_viewport.is_none() {
-                            loaded.stylesheet_cache = css::PreparedStylesheetCache::for_loaded_document(
-                                &loaded.document, &loaded.styles,
-                            );
-                        }
-                    }
-                    let (document, delivery) = match delivery {
-                        Delivery::Document(loaded) => (Some((request.id, loaded.wait())), None),
-                        other => (None, Some(other)),
-                    };
+                let first_view = FirstView::of(request.viewport.as_ref());
+                let mut deliver = |delivery| {
                     let wake = {
                         let mut guard = state.0.lock().unwrap();
                         if guard.stopping || request.cancel.load(Ordering::Relaxed) {
                             return Err("Navigation canceled.".to_owned());
                         }
                         match delivery {
-                            None | Some(Delivery::Document(_)) => guard.document = document,
-                            Some(Delivery::Download(response)) => {
+                            Delivery::Document(loaded) => guard.document = Some((request.id, *loaded)),
+                            Delivery::Download(response) => {
                                 guard.download = Some((request.id, *response));
                             }
-                            Some(Delivery::Images(update)) => {
+                            Delivery::Images(update) => {
                                 if let Some((id, queued)) = &mut guard.images {
                                     debug_assert_eq!(*id, request.id);
                                     queued.images.extend(update.images);
@@ -652,14 +634,14 @@ impl Worker {
                 let result = if request.viewport.is_some() && request.location.url.is_none() && !crate::media::is_local_media(&request.location) {
                     // Preserve the direct local loader's trust, cookies, file root,
                     // complete image set and event order. Only its thread changes.
-                    load_request_progressively(&request.location, &request.http_request, &request.cancel,
+                    load_request_prepared(&request.location, &request.http_request, &request.cancel,
                         &progress, &trust::Store::unconfigured(), request.mode, request.options.clone(),
-                        crate::network_trace::Trace::default(), Arc::new(crate::cookies::Session::default()), true,
+                        crate::network_trace::Trace::default(), Arc::new(crate::cookies::Session::default()), true, &first_view,
                         &mut |mut delivery| {
                             if let Delivery::Document(loaded) = &mut delivery { loaded.assembled_local = true; }
                             deliver(delivery)
                         })
-                } else { load_request_progressively(
+                } else { load_request_prepared(
                     &request.location,
                     &request.http_request,
                     &request.cancel,
@@ -670,6 +652,7 @@ impl Worker {
                     request.network.clone(),
                     cookies.clone(),
                     false,
+                    &first_view,
                     &mut deliver,
                 ) };
                 let wake = {
@@ -991,7 +974,7 @@ pub(crate) fn open_local(location: &Location, options: LoadOptions) -> Result<Lo
     load_request_progressively(location, &http::Request::Get, &AtomicBool::new(false), &|_| {},
         &trust::Store::unconfigured(), http::FetchMode::Normal, options, crate::network_trace::Trace::default(),
         Arc::new(crate::cookies::Session::default()), true, &mut |delivery| match delivery {
-            Delivery::Document(loaded) => { opened = Some(loaded.wait()); Ok(()) }
+            Delivery::Document(loaded) => { opened = Some(*loaded); Ok(()) }
             _ => Err("A local page has no attachment.".into()),
         })?;
     opened.ok_or_else(|| "The page load ended without a document.".into())
@@ -1080,7 +1063,7 @@ pub fn load_request_with_options(
     mode: http::FetchMode,
     options: LoadOptions,
 ) -> Result<Loaded, String> {
-    let mut assembled: Option<Loaded> = None;
+    let mut assembled = None;
     load_request_progressively(
         initial,
         request,
@@ -1093,15 +1076,15 @@ pub fn load_request_with_options(
         Arc::new(crate::cookies::Session::default()),
         true,
         &mut |delivery| match delivery {
-            Delivery::Document(loaded) => { assembled = Some(*loaded); Ok(()) }
+            Delivery::Document(loaded) => { assembled = Some(loaded.with_tree()?); Ok(()) }
             _ => Err("This response is an attachment; a browser download handler is required.".into()),
         },
     )?;
     assembled.ok_or_else(|| "The page load ended without a document.".into())
 }
 
-/// Takes the parts of a load. The page side calls it on its own thread.
-type Deliver<'a> = dyn FnMut(Delivery) -> Result<(), String> + Send + 'a;
+/// Takes the parts of a load, on the thread that serves the page side.
+type Deliver<'a> = dyn FnMut(Delivery) -> Result<(), String> + 'a;
 
 fn document_attachment(disposition: Option<&str>, cross_origin_location: bool) -> Result<bool, String> {
     let download = disposition.is_some_and(crate::downloads::is_attachment);
@@ -1123,6 +1106,25 @@ fn load_request_progressively(
     network: crate::network_trace::Trace,
     cookies: Arc<crate::cookies::Session>,
     complete: bool,
+    deliver: &mut Deliver<'_>,
+) -> Result<LoadEnd, String> {
+    load_request_prepared(initial, request, cancel, progress, trust, mode, options, network, cookies, complete,
+        &FirstView::Nothing, deliver)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn load_request_prepared(
+    initial: &Location,
+    request: &http::Request,
+    cancel: &AtomicBool,
+    progress: &dyn Fn(String),
+    trust: &trust::Store,
+    mode: http::FetchMode,
+    options: LoadOptions,
+    network: crate::network_trace::Trace,
+    cookies: Arc<crate::cookies::Session>,
+    complete: bool,
+    first_view: &FirstView,
     deliver: &mut Deliver<'_>,
 ) -> Result<LoadEnd, String> {
     check_cancel(cancel)?;
@@ -1174,8 +1176,8 @@ fn load_request_progressively(
     };
     received.waited = started.elapsed();
     let page = page_load::PageOptions { complete, ..page_load::PageOptions::new(&options, mode) };
-    page_port::Network::new(&pool, mode, received.location.clone(), progress)
-        .serve(|port| page_load::load(received, &page, network, cancel, port, deliver))?
+    page_port::Network::new(&pool, mode, received.location.clone(), progress, cancel)
+        .serve(deliver, |port| page_load::load(received, &page, first_view, port))?
 }
 
 pub(crate) fn fit_image_budget(asset: &mut image::DecodedImage, used: usize) -> Result<usize, String> {
@@ -2624,7 +2626,7 @@ throw new Error('hidden detail');
         let cancel=AtomicBool::new(false);let trust=trust::Store::unconfigured();let pool=http::Pool::new(&cancel,&trust);
         let mut stats=LoadStats::new(Instant::now());let normal_budget=stats.remaining_bytes();stats.network_bytes=normal_budget-120;
         let options=LoadOptions::default();
-        page_port::Network::new(&pool,http::FetchMode::Normal,own.location.clone(),&|_|{}).serve(|port|{
+        page_port::Network::new(&pool,http::FetchMode::Normal,own.location.clone(),&|_|{},&cancel).serve(&mut |_|Ok(()),|port|{
             port.policies(&loaded.csp);
             load_critical_resources(&mut loaded,&mut stats,&cancel,port,http::FetchMode::Normal,options.script_capacity,options.stylesheet_limits,options.parser_async_scripts)
         }).unwrap().unwrap();

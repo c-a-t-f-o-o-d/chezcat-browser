@@ -2167,8 +2167,8 @@ impl App {
         self.scroll_x = 0;
         self.visibility.clear();
         self.committed_request = None;
-        self.network = loaded.network.clone();
-        self.resource_network = loaded.network.clone();
+        self.network = loaded.network.clone().unwrap_or_default();
+        self.resource_network = self.network.clone();
         self.cookie_same_site = loaded.cookie_same_site;
         self.current_request = loaded.request;
         self.resubmission = None;
