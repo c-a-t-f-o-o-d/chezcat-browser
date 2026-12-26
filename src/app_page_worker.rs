@@ -394,7 +394,7 @@ impl PageWorkers {
         })))
     }
 
-    pub(crate) fn spawn<C: Send + 'static, P: Send + 'static>(
+    pub(crate) fn spawn<C: Send + 'static, P: Crosses + Send + 'static>(
         &self,
         tab: TabId,
         queue_capacity: usize,
@@ -416,7 +416,7 @@ impl PageWorkers {
     /// Starts a persistent per-tab history authority on the page thread. A
     /// rejected launch returns the original stack. The GUI never waits for it.
     #[allow(dead_code)] // Direct users can still launch and transfer a ready stack together.
-    pub(crate) fn spawn_with_history<P: Send + 'static>(
+    pub(crate) fn spawn_with_history<P: Crosses + Send + 'static>(
         &self, tab: TabId, queue_capacity: usize, wake: Wake, stack: Stack,
         present: impl FnMut(&mut PageDocument, &ExecutionInterrupt) -> Result<P, String> + Send + 'static,
     ) -> Result<(TabPageWorker<P>, HistoryReturn), (io::Error, Stack)> {
@@ -428,14 +428,14 @@ impl PageWorkers {
             .map_err(|stack| (io::Error::other("Page worker could not receive the tab history."), stack))
     }
 
-    pub(super) fn reserve_with_history<P: Send + 'static>(
+    pub(super) fn reserve_with_history<P: Crosses + Send + 'static>(
         &self, tab: TabId, queue_capacity: usize, wake: Wake,
         present: impl FnMut(&mut PageDocument, &ExecutionInterrupt) -> Result<P, String> + Send + 'static,
     ) -> io::Result<(TabPageWorker<P>, HistoryHandoff)> {
         self.reserve_with_pointer_view(tab, queue_capacity, wake, present, |_, _, _| {})
     }
 
-    pub(super) fn reserve_with_pointer_view<P: Send + 'static>(
+    pub(super) fn reserve_with_pointer_view<P: Crosses + Send + 'static>(
         &self, tab: TabId, queue_capacity: usize, wake: Wake,
         mut present: impl FnMut(&mut PageDocument, &ExecutionInterrupt) -> Result<P, String> + Send + 'static,
         look: impl Fn(&mut super::page_input::Request, &mut InputState, Option<u64>) + Send + 'static,
@@ -496,7 +496,7 @@ impl PageWorkers {
     ) -> io::Result<PageWorker<C, P>>
     where
         C: Send + 'static,
-        P: Send + 'static,
+        P: Crosses + Send + 'static,
         F: FnMut(C, &mut Page, &Document, PageKey) -> Result<(), String> + 'static,
         G: FnMut(&mut PageDocument, &ExecutionInterrupt, PageKey) -> Result<P, String> + 'static,
     {
@@ -580,7 +580,7 @@ impl PageWorkers {
                 // be interrupted or dispatch events without painting.
                 let visual_only = matches!(&command, Command::Present(_) | Command::PaintStopped(_) | Command::Animate(..))
                     || matches!(&command, Command::NativeInput(_, input) if input.is_hover());
-                if !visual_only {
+                if !visual_only && !observation {
                     if let Some((_, doc)) = live.as_mut() { doc.script_report = None; }
                 }
                 // Passive hover only records selector state. Run and acknowledge
@@ -673,6 +673,8 @@ impl PageWorkers {
                             Ok(value) if !turn.is_cancelled() => {
                                 timer_update = Some(doc.scripting.as_ref().and_then(Page::next_timer_deadline));
                                 let view = Presentation { ticket, value };
+                                #[cfg(test)]
+                                let view = view.across();
                                 *outgoing.lock().unwrap() = Some(view);
                                 last_frame = Some(ticket);
                             }
