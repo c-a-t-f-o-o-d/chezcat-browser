@@ -6,6 +6,7 @@ use super::page_presentation::RasterInputs;
 use super::page_worker::{Command, PageKey, Refusal, Ticket};
 use super::svg_animation::{show, visible_pictures, Films, Layer, Motions, Pictures};
 use super::*;
+use crate::drawing_targets::Targets;
 use crate::javascript::ExecutionInterrupt;
 use crate::paint::ClipRect;
 use std::sync::Arc;
@@ -51,13 +52,13 @@ crate::wire::wire!(struct Request { revision, pictures });
 pub(crate) struct Moved {
     revision: u64,
     areas: Vec<(ClipRect, Vec<u32>)>,
-    /// The times of drawings, for the pointer.
-    times: Vec<(usize, f64)>,
+    /// What the pointer can meet in drawings with a new frame.
+    targets: Vec<(usize, Option<Arc<Targets>>)>,
     due: Option<Instant>,
     failed: Option<String>,
 }
 #[cfg(test)]
-crate::wire::wire!(struct Moved { revision, areas, times, due, failed });
+crate::wire::wire!(struct Moved { revision, areas, targets, due, failed });
 
 impl std::fmt::Debug for Moved {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -111,7 +112,8 @@ impl PageDocument {
         let visible = visible_pictures(&*stage.viewport, window, |key| motions.has(key) || sent.contains(&key));
         let drawn = motions.draw(&visible, &mut Pictures { images: &mut stage.images, backgrounds: &mut stage.backgrounds }, begun);
         moved.failed = drawn.failed;
-        moved.times = drawn.times;
+        show(&stage.viewport, &drawn.times);
+        moved.targets = drawn.times.iter().filter_map(|(node, _)| Some((*node, stage.viewport.drawings.get(node)?.targets()))).collect();
         let mut changed = drawn.changed;
         changed.extend(sent);
         for area in areas(changed.iter().filter_map(|key| visible.get(key)).map(|part| raster.on_canvas(*part, stage.scroll))) {
@@ -211,7 +213,12 @@ impl App {
                 frame.canvas.pixels[row * width + left..row * width + right].copy_from_slice(line);
             }
         }
-        show(&frame.shown, &moved.times);
+        for (node, targets) in moved.targets {
+            match targets {
+                Some(targets) => { frame.shown.aims.drawings.insert(node, targets); }
+                None => { frame.shown.aims.drawings.remove(&node); }
+            }
+        }
         self.native_page.motion.wait(moved.due);
         self.note_motion_failure(moved.failed);
     }

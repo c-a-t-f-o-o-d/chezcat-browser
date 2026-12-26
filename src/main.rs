@@ -27,6 +27,7 @@ mod diagnostics;
 mod desktop_startup;
 mod decimal_number;
 mod downloads;
+mod drawing_targets;
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 mod editor;
 mod embedded_video;

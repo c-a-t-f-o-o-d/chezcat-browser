@@ -1,8 +1,10 @@
 //! Pointer targets of a drawing, from the outlines, transforms and clips that
-//! the painter uses. They are collected when a pointer first meets the drawing.
+//! the painter uses. The page collects them for each frame of a drawing that
+//! the window shows.
 //! https://www.w3.org/TR/SVG2/interact.html#PointerEventsProperty
 use super::*;
 use crate::css::PointerEvents;
+use crate::drawing_targets::{Shape, Targets};
 use std::cell::RefCell;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use crate::html::svg_time::Clock;
@@ -10,7 +12,7 @@ use std::time::{Duration, Instant};
 
 /// Edges of all outlines and clips that one drawing keeps for its targets.
 const MAX_EDGES: usize = MAX_SEGMENTS;
-/// Time to collect the targets. The pointer waits for the first answer.
+/// Time to collect the targets. The frame waits for them.
 const PATIENCE: Duration = Duration::from_millis(500);
 /// The same for a moving drawing, whose targets change with its frames.
 const MOVING_PATIENCE: Duration = Duration::from_millis(50);
@@ -84,7 +86,9 @@ pub(crate) struct Drawing {
 struct Aim {
     time: Option<f64>,
     /// None if the drawing exceeds the limits above.
-    targets: Option<Targets>,
+    targets: Option<Arc<Targets>>,
+    /// Shapes that take too long to follow are found where they began.
+    still: bool,
     timeline: RefCell<Option<Timeline>>,
 }
 
@@ -132,58 +136,43 @@ impl Drawing {
     #[cfg(test)]
     pub(crate) fn at(&self, x: i32, y: i32) -> Option<(usize, Option<(usize, &str)>)> { self.hit(x, y, &|_| false) }
 
-    /// The page element that is hit at a pixel of the drawing, and the link
-    /// element around it with its address. `inside` tells whether the content of
-    /// a foreign element is hit there.
-    pub(crate) fn hit(&self, x: i32, y: i32, inside: &dyn Fn(usize) -> bool) -> Option<(usize, Option<(usize, &str)>)> {
+    /// The targets of the frame that the page shows.
+    pub(crate) fn targets(&self) -> Option<Arc<Targets>> {
         let time = *lock(&self.shown);
         let mut aim = lock(&self.aim);
-        if aim.as_ref().is_none_or(|aim| aim.time != time) {
+        if aim.as_ref().is_none_or(|aim| aim.time != time && !aim.still) {
             let timeline = aim.take().map_or_else(|| RefCell::new(None), |aim| aim.timeline);
             let collected = |playhead: Option<animation::Playhead<'_>>, patience: Duration| {
                 let started = Instant::now();
                 let check = || if started.elapsed() > patience { Err("SVG pointer target time limit reached.".into()) } else { Ok(()) };
-                collect(&self.source, &self.view, &self.insets, playhead, &check).ok()
+                collect(&self.source, &self.view, &self.insets, playhead, &check).ok().map(Arc::new)
             };
-            // Shapes that take too long to follow are found where they began.
-            let targets = time.and_then(|time| collected(Some(animation::Playhead { timeline: &timeline, time }), MOVING_PATIENCE))
-                .or_else(|| collected(None, PATIENCE));
-            *aim = Some(Aim { time, targets, timeline });
+            let moving = time.and_then(|time| collected(Some(animation::Playhead { timeline: &timeline, time }), MOVING_PATIENCE));
+            let still = time.is_some() && moving.is_none();
+            *aim = Some(Aim { time, targets: moving.or_else(|| collected(None, PATIENCE)), still, timeline });
         }
-        let targets = aim.as_ref()?.targets.as_ref()?;
-        let element = &self.source.elements[targets.at((f64::from(x) + 0.5, f64::from(y) + 0.5), &|element| inside(self.source.elements[element].node))?];
-        let link = element.link.map(|link| &self.source.links[link]);
-        Some((element.node, link.map(|(node, address)| (*node, address.as_str()))))
+        aim.as_ref()?.targets.clone()
+    }
+
+    /// The page element that is hit at a pixel of the drawing, and the link
+    /// element around it with its address. `inside` tells whether the content of
+    /// a foreign element is hit there.
+    pub(crate) fn hit(&self, x: i32, y: i32, inside: &dyn Fn(usize) -> bool) -> Option<(usize, Option<(usize, &str)>)> {
+        let targets = self.targets()?;
+        let shape = targets.at(x, y, inside)?;
+        let link = shape.link.map(|link| &self.source.links[link]);
+        Some((shape.node, link.map(|(node, address)| (*node, address.as_str()))))
     }
 }
 
-struct Shape {
-    /// The index of its element in the source.
-    element: usize,
-    silhouette: Clip,
-    /// The innermost clip around it.
-    clip: Option<usize>,
-    /// The content of a foreign element, which decides about its own hits.
-    foreign: bool,
-}
-
-/// Shapes in paint order. Each clip names the clip around it.
+/// The targets found so far, with the edges of their outlines.
 #[derive(Default)]
-struct Targets {
-    shapes: Vec<Shape>,
-    clips: Vec<(Clip, Option<usize>)>,
+struct Found {
+    targets: Targets,
     edges: usize,
 }
 
-impl Targets {
-    fn at(&self, point: Point, inside: &dyn Fn(usize) -> bool) -> Option<usize> {
-        self.shapes.iter().rev().find(|shape| {
-            shape.silhouette.contains(point)
-                && std::iter::successors(shape.clip, |&at| self.clips[at].1).all(|at| self.clips[at].0.contains(point))
-                && (!shape.foreign || inside(shape.element))
-        }).map(|shape| shape.element)
-    }
-
+impl Found {
     fn keep(&mut self, silhouette: &Clip) -> ImageResult<()> {
         self.edges += silhouette.edges();
         if self.edges > MAX_EDGES { Err("SVG pointer target limit reached.".into()) } else { Ok(()) }
@@ -191,13 +180,13 @@ impl Targets {
 
     fn clip(&mut self, clip: Clip, around: Option<usize>) -> ImageResult<Option<usize>> {
         self.keep(&clip)?;
-        self.clips.push((clip, around));
-        Ok(Some(self.clips.len() - 1))
+        self.targets.clips.push((clip.area(), around));
+        Ok(Some(self.targets.clips.len() - 1))
     }
 
-    fn shape(&mut self, element: usize, silhouette: Clip, clip: Option<usize>, foreign: bool) -> ImageResult<()> {
+    fn shape(&mut self, element: &DrawnElement, silhouette: Clip, clip: Option<usize>, foreign: bool) -> ImageResult<()> {
         self.keep(&silhouette)?;
-        self.shapes.push(Shape { element, silhouette, clip, foreign });
+        self.targets.shapes.push(Shape { node: element.node, link: element.link, area: silhouette.area(), clip, foreign });
         Ok(())
     }
 }
@@ -214,11 +203,11 @@ fn collect<'a>(source: &'a DrawnSource, view: &'a View, insets: &'a Insets, play
     if elements.last().map_or(0, |last| last + 1) != source.elements.len() {
         return Err("SVG elements do not match the source tree.".into());
     }
-    let mut collector = Collector { renderer: &mut renderer, source, elements, targets: Targets::default() };
+    let mut collector = Collector { renderer: &mut renderer, source, elements, found: Found::default() };
     let first = Context { events: source.elements[0].events, instance: None, clip: None };
     collector.element(0, &Style::default(), matrix, None, first)?;
     check()?;
-    Ok(collector.targets)
+    Ok(Targets { links: source.links.clone(), ..collector.found.targets })
 }
 
 /// What the surroundings of an element decide for it.
@@ -236,7 +225,7 @@ struct Collector<'a, 'b> {
     source: &'a DrawnSource,
     /// The record of each node.
     elements: Vec<usize>,
-    targets: Targets,
+    found: Found,
 }
 
 impl Collector<'_, '_> {
@@ -277,7 +266,7 @@ impl Collector<'_, '_> {
         if style.clip.is_some() {
             let bounds = renderer.object_bounds(index, &style, matrix, size)?;
             if let Some(clip) = renderer.clip_of(index, &style, bounds, matrix, size)? {
-                context.clip = self.targets.clip(clip, context.clip)?;
+                context.clip = self.found.clip(clip, context.clip)?;
             }
         }
         context.events = self.events(index, context.events);
@@ -300,7 +289,7 @@ impl Collector<'_, '_> {
         if silhouette.bounds().is_none_or(|b| b.right <= 0. || b.bottom <= 0. || b.left >= width || b.top >= height) {
             return Ok(());
         }
-        self.targets.shape(context.instance.unwrap_or(self.elements[index]), silhouette, context.clip, false)
+        self.found.shape(&self.source.elements[context.instance.unwrap_or(self.elements[index])], silhouette, context.clip, false)
     }
 
     fn area(&mut self, index: usize, [x, y, w, h]: [f64; 4], matrix: Matrix, context: Context) -> ImageResult<()> {
@@ -322,7 +311,7 @@ impl Collector<'_, '_> {
             };
             let mut context = context;
             if let Some(clip) = inner.clip {
-                context.clip = self.targets.clip(clip, context.clip)?;
+                context.clip = self.found.clip(clip, context.clip)?;
             }
             let outer = std::mem::replace(&mut self.renderer.viewport, inner.size);
             self.children(index, style, inner.matrix, context)?;
@@ -379,7 +368,7 @@ impl Collector<'_, '_> {
                 // The content of a reused element is not in the page tree.
                 let Some((inset, samples)) = self.renderer.inset(index, style, matrix)?.filter(|_| context.instance.is_none()) else { return Ok(()) };
                 let silhouette = Clip::geometry(&foreign::outline(&inset.bitmap), samples, false, &mut self.renderer.work)?;
-                self.targets.shape(self.elements[index], silhouette, context.clip, true)
+                self.found.shape(&self.source.elements[self.elements[index]], silhouette, context.clip, true)
             }
             "text" => self.text(index, style, matrix, context),
             _ => Ok(()),

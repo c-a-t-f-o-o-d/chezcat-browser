@@ -1348,7 +1348,7 @@ impl ViewportRequest {
                 .filter(|control| super::native_hover::control_wants_hand(control)).map(|_| rect.node)).collect(),
             visible_password_controls,
             password_fill_target,
-            shown: viewport.shown(),
+            shown: viewport.shown(window),
             #[cfg(test)]
             viewport: viewport.clone(),
             scroll,

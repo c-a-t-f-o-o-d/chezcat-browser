@@ -1,10 +1,9 @@
-//! The byte form of a finished frame. The drawings that the pointer can meet
-//! cross by number, and so does the layout that only tests look at.
+//! The byte form of a finished frame. Only the layout crosses by number, and
+//! only tests look at it.
 use super::*;
 use crate::app::page_worker::PageView;
 use crate::html::Namespace;
 use crate::css::BackgroundImage;
-use crate::image::Drawing;
 use crate::layout::{BorderRect, FragmentScroll, LayoutLimit, ViewportLayout};
 use super::shown_page::{Aims, ControlPlace, Edges, Inset, Part, PartKind, Region, ShownPage, Text};
 use crate::wire::{by_number, check, wire, Broken, Input, Pick, Wire};
@@ -70,7 +69,6 @@ impl Wire for Inset {
 wire!(enum LayoutLimit {
     Boxes, TextRuns, PaintItems, Height, Depth, PositionedBoxes, FlexItems, FlexWork, FlexRepeat, Controls, TableSize, Measurements, Grid,
 });
-by_number!(Drawing, Drawing::new(Default::default(), crate::image::DrawingView { size: (1, 1), zoom: 1.0, fonts: None }, crate::html::svg_time::Clock::new(std::time::Instant::now()), Default::default()));
 wire!(struct InspectedNode { node, namespace, child_count, border });
 wire!(enum Namespace { None, Html, Svg, UnknownForeign, Other });
 wire!(struct BorderRect { x, y, width, height, fixed });

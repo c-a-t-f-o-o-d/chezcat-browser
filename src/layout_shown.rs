@@ -37,23 +37,28 @@ impl ViewportLayout {
         ControlPlace { node, x, y, width, height, scale, rtl, image: control.image.as_ref().map(|image| (image.x, image.y)) }
     }
 
-    fn aims(&self) -> Aims {
+    /// Without a window every drawing gets its targets.
+    fn aims(&self, window: Option<ClipRect>) -> Aims {
+        let seen: Vec<usize> = self.hits.iter().filter(|hit| hit.drawing.is_some() && window.is_none_or(|window| {
+            let part = ClipRect::new(hit.x, hit.y, hit.width, hit.height).intersect(window);
+            part.right > part.left && part.bottom > part.top
+        })).map(|hit| hit.node).collect();
         Aims {
             regions: self.hits.iter().map(|hit| Region {
                 node: hit.node, area: ClipRect::new(hit.x, hit.y, hit.width, hit.height),
                 link: hit.link, control: hit.control, drawing: hit.drawing, own: hit.own,
             }).collect(),
             links: self.target_nodes.iter().copied().zip(self.targets.iter().cloned()).collect(),
-            drawings: self.drawings.clone(),
+            drawings: seen.iter().filter_map(|node| Some((*node, self.drawings.get(node)?.targets()?))).collect(),
             formulas: self.formulas.iter().map(|(node, formula)| (*node, formula.targets().collect())).collect(),
-            insets: self.foreign.iter().map(|(root, contents)| (*root, contents.iter().map(|content| Inset {
-                node: content.node, aims: content.page.aims(), corner: content.corner, area: content.area, placed: content.placed(),
+            insets: self.foreign.iter().filter(|(root, _)| seen.contains(root)).map(|(root, contents)| (*root, contents.iter().map(|content| Inset {
+                node: content.node, aims: content.page.aims(None), corner: content.corner, area: content.area, placed: content.placed(),
             }).collect())).collect(),
         }
     }
 
-    /// The copy for the window.
-    pub(crate) fn shown(&self) -> ShownPage {
+    /// The copy for the window, which shows an area of the page.
+    pub(crate) fn shown(&self, window: ClipRect) -> ShownPage {
         ShownPage {
             height: self.height, scroll_width: self.viewport_scroll_width, fixed: self.has_fixed_paint(), root: self.root_hit_node,
             limit: ShownContent::reached_limit(self),
@@ -62,7 +67,7 @@ impl ViewportLayout {
             controls: self.controls.iter().map(|control| self.place(control)).collect(),
             summaries: self.rendered_summaries.clone(),
             backgrounds: self.background_sources().map(|(node, image)| (node, image.clone())).collect(),
-            aims: self.aims(),
+            aims: self.aims(Some(window)),
         }
     }
 }
@@ -101,7 +106,6 @@ impl ShownContent for ViewportLayout {
         self.controls.iter().find(|control| control.node == node).map(|control| self.place(control))
     }
     fn backgrounds(&self) -> Box<dyn Iterator<Item = (usize, &css::BackgroundImage)> + '_> { self.background_sources() }
-    fn drawing(&self, node: usize) -> Option<&crate::image::Drawing> { self.drawings.get(&node).map(|drawing| &**drawing) }
     fn hit(&self, x: i32, y: i32) -> Option<Hit<'_>> {
         self.hit_at(x, y).map(|hit| Hit { node: hit.node, control: hit.region.control, link: hit.link })
     }

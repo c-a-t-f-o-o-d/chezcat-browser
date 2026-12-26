@@ -71,9 +71,9 @@ pub(super) struct Drawn {
 }
 
 /// Tell the drawings of a page which frames it shows.
-pub(super) fn show(page: &dyn ShownContent, times: &[(usize, f64)]) {
+pub(super) fn show(page: &layout::ViewportLayout, times: &[(usize, f64)]) {
     for (node, time) in times {
-        if let Some(drawing) = page.drawing(*node) { drawing.show(*time); }
+        if let Some(drawing) = page.drawings.get(node) { drawing.show(*time); }
     }
 }
 
@@ -252,7 +252,7 @@ impl App {
         if self.svg_motions.is_empty() || self.native_page_active() { return false; }
         let visible = self.visible_pictures(|key| self.svg_motions.has(key));
         let drawn = self.svg_motions.draw(&visible, &mut Pictures { images: &mut self.images, backgrounds: &mut self.backgrounds }, now);
-        show(&*self.page, &drawn.times);
+        show(&self.page, &drawn.times);
         self.note_motion_failure(drawn.failed);
         !drawn.changed.is_empty()
     }
