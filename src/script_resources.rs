@@ -162,7 +162,7 @@ impl Page {
             more_history: self.has_history_traversals(),
             scripts,
             recollect_document_work: recollect_scripts,
-            fonts: Some(self.page_fonts()).filter(crate::fonts::PageFonts::waiting),
+            fonts: Some(self.page_fonts()).filter(crate::fonts::PageFonts::waiting).map(|fonts| fonts.apart()),
         }
     }
 

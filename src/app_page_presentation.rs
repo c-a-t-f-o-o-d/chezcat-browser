@@ -974,7 +974,7 @@ impl App {
                 &self.inline_svg_sources,
             ),
             fonts: if self.view == View::Page {
-                self.fonts.clone()
+                self.fonts.apart()
             } else {
                 self.base_fonts.clone()
             },
@@ -1080,7 +1080,11 @@ impl ViewportRequest {
                 realm.set_font_bases(&self.style_bases);
                 realm.update_fonts(&self.fonts)
             }
-            None => self.fonts.clone(),
+            None => {
+                let mut fonts = self.fonts.clone();
+                fonts.page_fonts.link(&page.fonts);
+                fonts
+            }
         };
         let (layout, mut selected_style) = layout::build_worker_viewport_with_style(
             document,
@@ -1197,7 +1201,8 @@ impl ViewportRequest {
                 Some(realm) => { let new = realm.follow_font_rules(rules); fonts.page_fonts = realm.page_fonts(); new }
                 None => fonts.replan(rules),
             };
-            (fonts.page_fonts, new)
+            page.fonts = fonts.page_fonts;
+            (page.fonts.apart(), new)
         });
         let scripting = page.scripting.as_ref();
         let links = self

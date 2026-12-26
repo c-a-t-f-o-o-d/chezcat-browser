@@ -218,7 +218,11 @@ impl App {
 
     /// Take over the faces that the page has now. True if text can use others.
     pub(super) fn follow_font_plan(&mut self, plan: Option<&crate::fonts::PageFonts>) -> bool {
-        let changed = plan.is_none_or(|plan| self.fonts.adopt(plan));
+        let changed = plan.is_none_or(|plan| {
+            let mut plan = plan.clone();
+            plan.link(&self.fonts.page_fonts);
+            self.fonts.adopt(&plan)
+        });
         self.late_fonts.asked.retain(|id, _| self.fonts.page_fonts.has(*id));
         if let Some(page) = self.scripting.as_mut().filter(|_| changed) { page.update_fonts(&self.fonts); }
         changed
@@ -256,7 +260,7 @@ impl App {
 
     /// Scripts can wait for the answer where nothing is painted.
     fn report_font_answers(&mut self) {
-        if let Some(page) = &mut self.scripting { page.fonts_answered(); }
+        if let Some(page) = &mut self.scripting { page.update_fonts(&self.fonts); }
         if self.native_page_active() && self.document.scripting_enabled { self.enqueue_native_resource(super::page_resource_events::Delivery::Fonts); }
     }
 
@@ -281,12 +285,12 @@ impl App {
 
     pub(super) fn cancel_late_fonts(&mut self) {
         self.late_fonts = LateFonts::default();
-        self.fonts.page_fonts.give_up();
-        if let Some(page) = &mut self.scripting { page.fonts_answered(); }
+        if self.fonts.page_fonts.give_up() { self.report_font_answers(); }
+        else if let Some(page) = &mut self.scripting { page.update_fonts(&self.fonts); }
     }
 
     pub(super) fn poll_late_fonts(&mut self) -> bool {
-        let (mut any, mut arrived) = (false, false);
+        let mut any = false;
         while let Some(Completion { order, finished, result, events }) = self.late_fonts.worker.as_ref().and_then(|worker| worker.done.try_recv().ok()) {
             let Some(asked) = self.late_fonts.asked.remove(&order.id) else { continue };
             any = true;
@@ -294,17 +298,14 @@ impl App {
             let in_time = self.fonts.page_fonts.asked(order.id) || order.face.shown().patience().is_none_or(|patience| finished.saturating_duration_since(asked.at) <= patience);
             let result = match result {
                 Ok(_) if !in_time => { self.fonts.page_fonts.late(order.id); Ok("arrived too late for its font-display") }
-                Ok(font) => self.fonts.settle(&order, font).map(|()| { arrived = true; "loaded after the page was shown" }),
+                Ok(font) => self.fonts.settle(&order, font).map(|()| "loaded after the page was shown"),
                 Err(error) => { self.fonts.page_fonts.failed(order.id); Err(error) }
             };
             self.events.push(format!("FONT {}: {}", label(&order), result.map_or_else(|error| error, str::to_owned)));
         }
         if !any { return false; }
         let pending = self.page_images_pending();
-        if let Some(page) = &mut self.scripting {
-            if arrived { page.update_fonts(&self.fonts); }
-            page.set_background_pending(pending);
-        }
+        if let Some(page) = &mut self.scripting { page.set_background_pending(pending); }
         self.report_font_answers();
         if self.native_page_active() {
             self.acknowledge_native_backgrounds();

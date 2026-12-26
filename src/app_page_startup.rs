@@ -129,7 +129,7 @@ impl PageStartup<'_> {
             height: self.height,
             zoom: self.zoom,
             natural_sizes: self.natural_sizes,
-            fonts: Cow::Owned(self.fonts.into_owned()),
+            fonts: Cow::Owned(self.fonts.apart()),
             style_bases: Cow::Owned(self.style_bases.into_owned()),
             geometry_limits: self.geometry_limits,
         }
