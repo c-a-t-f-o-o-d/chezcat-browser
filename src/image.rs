@@ -23,6 +23,7 @@ mod simple;
 #[path = "image_svg.rs"]
 mod svg;
 pub(crate) use svg::BlendMode;
+pub(crate) use svg::{GlyphDocument, GlyphView};
 pub(crate) use svg::ComputedValues as SvgStyle;
 pub(crate) use svg::content as svg_content;
 pub(crate) use svg::PaintValues as SvgPaint;

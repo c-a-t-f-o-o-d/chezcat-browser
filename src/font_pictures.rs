@@ -224,6 +224,18 @@ fn parts(tables: [&[u8]; 2], strike: &Strike, glyph: u16, text: u32, color: bool
     Some(pixels)
 }
 
+/// A PNG without the bytes after its last chunk, which only fill up the data of
+/// a glyph. Other pictures stay as they are.
+fn ended(data: &[u8]) -> &[u8] {
+    let mut at = 8;
+    while let (Ok(length), Some(name)) = (u32_at(data, at), data.get(at + 4..at + 8)) {
+        let Some(end) = (length as usize).checked_add(at + 12).filter(|end| data.starts_with(b"\x89PNG") && *end <= data.len()) else { break };
+        if name == b"IEND" { return &data[..end]; }
+        at = end;
+    }
+    data
+}
+
 /// Whether a PNG has only the chunks that a font may use.
 /// https://learn.microsoft.com/en-us/typography/opentype/spec/cbdt#compressed-color-bitmaps
 fn plain_png(data: &[u8]) -> bool {
@@ -264,7 +276,7 @@ fn own(table: &[u8], strike: usize, glyph: u16, glyphs: usize, walk: &mut Walk) 
         b"tiff" => matches!(picture.get(..4), Some(b"II*\0" | b"MM\0*")),
         _ => false,
     };
-    let image = named.then(|| walk.decode(picture))??;
+    let image = named.then(|| walk.decode(ended(picture)))??;
     let (left, bottom) = (i16_at(data, 0).ok()?, i16_at(data, 2).ok()?);
     let top = i32::from(bottom) + image.height as i32;
     Some(Picture { left: left.into(), top, width: image.width, height: image.height, pixels: image.pixels })

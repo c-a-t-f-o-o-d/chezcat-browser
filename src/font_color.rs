@@ -15,6 +15,10 @@ const MAX_NESTING: usize = 128;
 /// What all paints of one glyph may cost: pixels that they touch, rows that
 /// each point of a shape takes part in, and data that is read.
 const MAX_WORK: usize = 1 << 28;
+/// The part of it for a glyph of any size, and for each pixel of the square of
+/// the font size. The glyphs of a large emoji font need less than half of it.
+const GLYPH_WORK: usize = 1 << 22;
+const PIXEL_WORK: usize = 1 << 11;
 
 /// The picture of a glyph with its own colors.
 #[derive(Debug, Default)]
@@ -42,17 +46,23 @@ impl Colors {
     /// Layers need a palette, so that a font without a usable one has no
     /// color glyphs. Its outlines stay.
     pub fn read(source: &[u8], tables: &BTreeMap<[u8; 4], Table>) -> Option<Self> {
-        let (table, cpal) = (*tables.get(b"COLR")?, *tables.get(b"CPAL")?);
+        let table = *tables.get(b"COLR")?;
         let data = bytes(source, table.start, table.len).ok()?;
         match u16_at(data, 0).ok()? { 0 => bytes(data, 0, 14), 1 => bytes(data, 0, 34), _ => return None }.ok()?;
-        let data = bytes(source, cpal.start, cpal.len).ok()?;
-        let word = |at| u16_at(data, at).ok().map(usize::from);
-        let (count, palettes, records, start, first) = (word(2)?, word(4)?, word(6)?, u32_at(data, 8).ok()? as usize, word(12)?);
-        if count == 0 || palettes == 0 || first + count > records { return None; }
-        let start = start.checked_add(4 * first)?;
-        bytes(data, start, 4 * count).ok()?;
-        Some(Self { table, palette: Table { start: cpal.start + start, len: 4 * count } })
+        Some(Self { table, palette: palette(source, tables)? })
     }
+}
+
+/// The colors of the first palette.
+pub(super) fn palette(source: &[u8], tables: &BTreeMap<[u8; 4], Table>) -> Option<Table> {
+    let cpal = *tables.get(b"CPAL")?;
+    let data = bytes(source, cpal.start, cpal.len).ok()?;
+    let word = |at| u16_at(data, at).ok().map(usize::from);
+    let (count, palettes, records, start, first) = (word(2)?, word(4)?, word(6)?, u32_at(data, 8).ok()? as usize, word(12)?);
+    if count == 0 || palettes == 0 || first + count > records { return None; }
+    let start = start.checked_add(4 * first)?;
+    bytes(data, start, 4 * count).ok()?;
+    Some(Table { start: cpal.start + start, len: 4 * count })
 }
 
 /// The paint graph is too large. Everything else that is wrong in a graph
@@ -430,19 +440,26 @@ fn find(records: &[u8], count: usize, glyph: u16) -> Option<&[u8; 6]> {
 }
 
 impl Font {
-    pub(crate) fn has_colors(&self) -> bool { self.colors.is_some() || self.pictures.as_ref().is_some_and(|pictures| pictures.have_colors()) }
+    pub(crate) fn has_colors(&self) -> bool { self.colors.is_some() || self.pictures.as_ref().is_some_and(|pictures| pictures.have_colors()) || self.documents.is_some() }
 
     /// The picture of a glyph that the font gives colors, next to text of this
     /// color. Other glyphs have none, and their shades or outline count. A size
-    /// that the font has comes first, then others, and then layers of color.
+    /// that the font has comes first, then others, then layers of color, and then
+    /// documents.
     pub(crate) fn color_glyph(&self, glyph: u16, size: f32, text: u32) -> Option<ColorBitmap> {
         if !size.is_finite() || !(0.25..=512.0).contains(&size) || usize::from(glyph) >= self.advances.len() { return None; }
         for scaled in [false, true] {
             if let Some(picture) = self.colored_picture(glyph, size, text, scaled) { return Some(picture); }
             if self.shaded_picture(glyph, size, scaled).is_some() { return None; }
         }
+        self.layered(glyph, size, text).or_else(|| self.described_picture(glyph, size, text))
+    }
+
+    /// A glyph with layers or with a paint graph.
+    fn layered(&self, glyph: u16, size: f32, text: u32) -> Option<ColorBitmap> {
         let colors = self.colors.as_ref()?;
         let mut painter = Painter::new(self, colors, text);
+        painter.work = MAX_WORK.min(GLYPH_WORK + PIXEL_WORK * (size * size) as usize);
         let scale = f64::from(size) / self.units;
         let matrix = [scale, 0.0, 0.0, -scale, 0.0, 0.0];
         // A graph counts before the layers for older readers.

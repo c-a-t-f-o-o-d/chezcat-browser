@@ -223,6 +223,12 @@ fn graphs_have_a_limit() {
     };
     let small = |count| std::thread::Builder::new().stack_size(1 << 20).spawn(move || draw(&chain(count), 5).is_some()).unwrap().join().unwrap();
     assert_eq!([10, 63, 64].map(small), [true, true, false]);
+    // Layers in layers, each one small. A page can have many such glyphs, so
+    // that small ones have less work than large ones.
+    let leaf = shape(2, solid(3, 0.5));
+    let lists: Vec<_> = (0..200).map(|_| layers(200, 200)).chain((0..200).map(|_| leaf.clone())).collect();
+    let font = font_of(graphs(&[(5, layers(200, 0)), (6, layers(200, 200))], &lists, Default::default()), &[]);
+    assert_eq!([5, 6].map(|glyph| font.color_glyph(glyph, 24.0, 0).is_some()), [false, true]);
     // A glyph that would fill more than a picture may have.
     assert!(draw(&graph_of(over(16, &[part(1.9), part(1.9)], over(16, &[part(1.9); 2], over(16, &[part(1.9); 2], over(16, &[part(1.9); 2], shape(2, solid(0, 1.0))))))), 5).is_some());
     let mut paint = shape(2, solid(0, 1.0));

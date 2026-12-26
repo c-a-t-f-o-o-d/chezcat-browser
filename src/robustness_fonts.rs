@@ -6,7 +6,8 @@ use crate::font::Font;
 use std::sync::OnceLock;
 
 /// The project's own test face as a plain file and in its packed container,
-/// and the same face with further characters mapped.
+/// the same face with further characters mapped, and one with weights, a
+/// picture, and contours that begin and end with control points.
 fn seeds() -> &'static [&'static [u8]] {
     static SEEDS: OnceLock<Vec<&'static [u8]>> = OnceLock::new();
     SEEDS.get_or_init(|| {
@@ -16,6 +17,7 @@ fn seeds() -> &'static [&'static [u8]] {
             include_bytes!("../pages/fonts/chezcat-geometry.woff"),
             // The driver keeps its seeds for the whole run.
             Box::leak(mapped.into_boxed_slice()),
+            Box::leak(crate::font::curved_fixture().into_boxed_slice()),
         ]
     })
 }
@@ -38,6 +40,8 @@ static TOKENS: &[&[u8]] = &[
     b"post",
     b"OS/2",
     b"MATH",
+    b"fvar",
+    b"sbix",
     // Table lengths, glyph counts and offsets at their edges.
     b"\x00\x00",
     b"\xff\xff",
@@ -89,6 +93,13 @@ fn read(input: &[u8]) {
         let _ = font.coverage(glyph, [24.0, 18.0], [0.25, 0.5]);
         let _ = font.color_glyph(glyph, 24.0, 0);
     }
+    if font.axis(b"wght").is_none() { return; }
+    let Ok(font) = font.instance(&[(*b"wght", 900.0)]) else { return };
+    for &glyph in &glyphs {
+        let _ = font.bounds(glyph);
+        let _ = font.contours(glyph);
+        let _ = font.rasterize(glyph, 24.0);
+    }
 }
 
 fn target(name: &'static str, parse: fn(&[u8])) -> Target {
@@ -138,7 +149,7 @@ fn read_and_refuse_new_faces(input: &[u8]) {
 
 #[test]
 fn every_font_seed_is_well_formed() {
-    assert_eq!(seed_faces().len(), 3);
+    assert_eq!(seed_faces().len(), 4);
     for seed in seeds() {
         let font = Font::parse(seed).unwrap();
         // The seeds have outlines to change: a glyph of the face draws something.
