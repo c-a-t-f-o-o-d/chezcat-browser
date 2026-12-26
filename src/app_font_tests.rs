@@ -1,6 +1,9 @@
 use super::*;
 use std::sync::Arc;
 
+#[path = "app_text_places_tests.rs"]
+mod places;
+
 fn app(markup: &str) -> App {
     let mut app = App::new();
     app.base_fonts

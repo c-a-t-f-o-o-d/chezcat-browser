@@ -231,7 +231,7 @@ impl ShownText for Text {
     fn character_at(&self, x: i32) -> usize {
         if self.text == "\t" { return usize::from(x.saturating_mul(2) >= self.width); }
         match &self.edges {
-            Edges::Even(advance) => ((x.saturating_add(advance / 2).max(0) / advance) as usize).min(self.text.chars().count()),
+            Edges::Even(advance) => crate::text_graphemes::nearest(&self.text.chars().collect::<Vec<_>>(), *advance, x),
             Edges::Shaped { along, starts, rtl } => {
                 let x = if *rtl { along.last().map_or(0, |end| end.saturating_sub(x)) } else { x };
                 let count = starts.as_ref().map_or(along.len(), Vec::len);

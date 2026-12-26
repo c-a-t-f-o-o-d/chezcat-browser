@@ -102,7 +102,7 @@ fn hit(rect: &layout::ControlBox, value: &Editor, row: &Range<usize>, x: i32) ->
     row.start
         + row_line(rect, &value.chars, row)
             .map_or_else(
-                || (x.max(0) / (GLYPH_ADVANCE * rect.scale).max(1)) as usize,
+                || crate::text_graphemes::nearest(&value.chars[row.clone()], GLYPH_ADVANCE * rect.scale, x),
                 |line| line.hit(x - row_left(rect, &line)),
             )
             .min(last_place(&value.chars, row) - row.start)
@@ -144,7 +144,10 @@ pub(super) fn character_at(
 pub(super) fn character_under(rect: &layout::ControlBox, value: &Editor, x: i32, document_y: i32) -> usize {
     let row = row_at(rect, value, document_y);
     let x = x - rect.x - 6 + value.side;
-    let Some(line) = row_line(rect, &value.chars, &row) else { return hit(rect, value, &row, x); };
+    let Some(line) = row_line(rect, &value.chars, &row) else {
+        let place = (x.max(0) / (GLYPH_ADVANCE * rect.scale).max(1)) as usize;
+        return crate::text_graphemes::floor(&value.chars, row.start + place.min(row.len()));
+    };
     row.start + line.under(x - row_left(rect, &line)).min(row.len())
 }
 

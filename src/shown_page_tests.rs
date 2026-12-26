@@ -5,11 +5,13 @@ use crate::layout::ViewportLayout;
 
 /// Shows a page in a window with the fonts of the system, and passes its
 /// layout and the copy of the window.
-fn with_page(markup: &str, look: impl Fn(&ViewportLayout, &ShownPage)) {
+fn with_page(markup: &str, look: impl Fn(&ViewportLayout, &ShownPage)) { with_fonts(crate::fonts::Book::system(), markup, look); }
+
+fn with_fonts(fonts: crate::fonts::Book, markup: &str, look: impl Fn(&ViewportLayout, &ShownPage)) {
     let mut session = Session::adopt(Box::new(App::new()), Limits::default()).map_err(|(_, error)| error).unwrap();
     let window = session.window_ids().next().unwrap();
     session.with_active(window, |app| {
-        app.base_fonts = crate::fonts::Book::system();
+        app.base_fonts = fonts;
         app.fonts = app.base_fonts.clone();
         app.resize(500, 420);
         app.scripts_enabled = true;
@@ -63,6 +65,18 @@ fn the_window_finds_the_same_texts_and_characters_as_the_layout() {
             Edges::Even(_) => [rtl, joined, behind, tab],
         });
         assert_eq!(kinds, [true; 4], "a kind of text is missing");
+        compare(layout, copy);
+    });
+}
+
+#[test]
+fn the_window_finds_the_same_characters_without_a_font() {
+    with_fonts(crate::fonts::Book::empty(), "<!doctype html><body style='margin:4px;font-size:18px'><p>Aio e\u{301}e\u{301}x \u{1f1e9}\u{1f1ea} \u{5e9}\u{5dc}</p>", |layout, copy| {
+        assert!(!copy.texts.is_empty() && copy.texts.iter().all(|text| matches!(text.edges, Edges::Even(_))));
+        // No place is between a letter and its accent.
+        let text = copy.texts.iter().find(|text| text.text.starts_with('e')).unwrap();
+        let places: std::collections::BTreeSet<usize> = (0..text.width).map(|x| text.character_at(x)).collect();
+        assert_eq!(places.into_iter().collect::<Vec<_>>(), [0, 2, 4, 5]);
         compare(layout, copy);
     });
 }

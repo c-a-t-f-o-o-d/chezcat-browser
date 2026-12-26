@@ -80,6 +80,19 @@ pub(crate) fn starts(text: &[char]) -> impl Iterator<Item = usize> + '_ {
     text.iter().enumerate().filter_map(move |(at, &character)| state.starts(character).then_some(at))
 }
 
+/// The nearest edge of a character of the reader, in text whose code points all
+/// have the same width.
+pub(crate) fn nearest(text: &[char], width: i32, x: i32) -> usize {
+    let edge = |at: usize| i32::try_from(at).unwrap_or(i32::MAX).saturating_mul(width);
+    let ends = starts(text).skip(1).chain([text.len()]);
+    let (mut start, mut found) = (0, 0);
+    for end in ends {
+        if x < edge(start).saturating_add((edge(end) - edge(start)) / 2) { break; }
+        (start, found) = (end, end);
+    }
+    found
+}
+
 /// A place at or before this one where a character of the reader starts
 /// whatever stands further in front, so that long texts are not read again.
 fn certain(text: &[char], place: usize) -> usize {
@@ -136,6 +149,15 @@ mod tests {
         // Many letters behind a place are not read.
         let long = vec!['x'; 32_768];
         assert_eq!((before(&long, 32_768), after(&long, 32_767), certain(&long, 20_000)), (32_767, 32_768, 20_000));
+    }
+
+    #[test]
+    fn a_place_in_even_text_goes_to_the_nearest_edge_of_a_whole_character() {
+        // A letter, one with an accent, and a flag, with 10 pixels for each
+        // code point.
+        let text: Vec<char> = "ae\u{301}\u{1f1e9}\u{1f1ea}".chars().collect();
+        assert_eq!([-9, 0, 4, 5, 19, 20, 39, 40, 50, i32::MAX].map(|x| nearest(&text, 10, x)), [0, 0, 0, 1, 1, 3, 3, 5, 5, 5]);
+        assert_eq!((nearest(&[], 10, 7), nearest(&text, i32::MAX, 9)), (0, 0));
     }
 
     fn split(text: &str) -> Vec<String> {
