@@ -394,7 +394,7 @@ impl PageWorkers {
         mut configure: impl FnMut(C, &mut Page, &Document) -> Result<(), String> + Send + 'static,
         mut present: impl FnMut(&PageDocument, &ExecutionInterrupt) -> Result<P, String> + Send + 'static,
     ) -> io::Result<PageWorker<C, P>> {
-        self.spawn_local(tab, queue_capacity, wake, |_, _| {}, move || Some((
+        self.spawn_local(tab, queue_capacity, wake, |_, _, _| {}, move || Some((
             move |context: C, page: &mut Page, document: &Document, _: PageKey| configure(context, page, document),
             move |doc: &mut PageDocument, signal: &ExecutionInterrupt, _: PageKey| present(doc, signal),
             None,
@@ -424,20 +424,20 @@ impl PageWorkers {
         &self, tab: TabId, queue_capacity: usize, wake: Wake,
         present: impl FnMut(&mut PageDocument, &ExecutionInterrupt) -> Result<P, String> + Send + 'static,
     ) -> io::Result<(TabPageWorker<P>, HistoryHandoff)> {
-        self.reserve_with_pointer_view(tab, queue_capacity, wake, present, |_, _| {})
+        self.reserve_with_pointer_view(tab, queue_capacity, wake, present, |_, _, _| {})
     }
 
     pub(super) fn reserve_with_pointer_view<P: Send + 'static>(
         &self, tab: TabId, queue_capacity: usize, wake: Wake,
         mut present: impl FnMut(&mut PageDocument, &ExecutionInterrupt) -> Result<P, String> + Send + 'static,
-        refresh_hit: impl Fn(&mut super::page_input::Request, u64) + Send + 'static,
+        look: impl Fn(&mut super::page_input::Request, &mut InputState, Option<u64>) + Send + 'static,
     ) -> io::Result<(TabPageWorker<P>, HistoryHandoff)> {
         let (handoff, incoming) = mpsc::sync_channel::<Stack>(1);
         let (release, returned) = mpsc::sync_channel(1);
         let history_wake = wake.clone();
         let broadcast_wake = wake.clone();
         let broadcasts = self.0.broadcasts.clone();
-        let launch = self.spawn_local(tab, queue_capacity, wake, refresh_hit, move || {
+        let launch = self.spawn_local(tab, queue_capacity, wake, look, move || {
             // Only the new worker receives here. The constructor retains the
             // original authority until spawn has succeeded.
             let stack = incoming.recv().ok()?;
@@ -483,7 +483,7 @@ impl PageWorkers {
 
     fn spawn_local<C, P, F, G>(
         &self, tab: TabId, queue_capacity: usize, wake: Wake,
-        refresh_hit: impl Fn(&mut super::page_input::Request, u64) + Send + 'static,
+        look: impl Fn(&mut super::page_input::Request, &mut InputState, Option<u64>) + Send + 'static,
         initialize: impl FnOnce() -> Option<(F, G, Option<WorkerHistory>)> + Send + 'static,
     ) -> io::Result<PageWorker<C, P>>
     where
@@ -607,12 +607,8 @@ impl PageWorkers {
                         .and_then(|(_, doc)| doc.scripting.as_ref())
                         .filter(|page| !page.has_navigation_request())
                         .and_then(Page::dom_commit_generation);
-                    if let Some(generation) = generation.filter(|generation| {
-                        *page_key == ticket.page_key && !turn.is_cancelled() && input.background_needs_fresh_hit(*generation)
-                    }) {
-                        if last_frame.is_some_and(|frame| frame.page_key == ticket.page_key) {
-                            refresh_hit(input, generation);
-                        }
+                    if *page_key == ticket.page_key && !turn.is_cancelled() && last_frame.is_some_and(|frame| frame.page_key == ticket.page_key) {
+                        look(input, &mut input_state, generation);
                     }
                 }
                 let result = if matches!(&command, Command::PasswordFill(_, fill, _) if Some(fill.basis()) != last_frame) {

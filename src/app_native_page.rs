@@ -352,9 +352,10 @@ impl App {
             let frame = view.as_ref().ok_or("Missing initial page viewport.")?.render(doc, signal)?;
             *shown.lock().map_err(|_| "The displayed page view is unavailable.")? = Some(HitView::of(&frame));
             Ok(frame)
-        }, move |input, generation| {
+        }, move |input, state, generation| {
             if let Some(view) = last.lock().ok().as_deref().and_then(Option::as_ref) {
-                input.refresh_background_hit(view, generation);
+                if let Some(generation) = generation { input.refresh_background_hit(view, generation); }
+                state.look(input, view);
             }
         })
             .map_err(|error| error.to_string())?;

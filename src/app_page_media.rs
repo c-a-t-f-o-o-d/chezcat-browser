@@ -26,6 +26,14 @@ pub(crate) struct PageMediaResult {
     fault: Option<String>,
 }
 
+#[cfg(test)]
+mod bytes {
+    use super::*;
+    use crate::wire::wire;
+    wire!(struct PageMediaCommand { decoded, snapshot, ready, native_pause, cancel, notifications });
+    wire!(struct PageMediaResult { decoded, source, selection, tasks, pending_plays, fault });
+}
+
 impl std::fmt::Debug for PageMediaResult {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PageMediaResult")

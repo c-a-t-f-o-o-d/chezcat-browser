@@ -49,14 +49,14 @@ messages!(COMMANDS, command, Command<()>,
     Command::InstallNavigation(_) => "InstallNavigation" [Unwritten],
     Command::CollectRequests(_) => "CollectRequests" [],
     Command::Background(..) => "Background" [],
-    Command::Media(..) => "Media" [Unwritten],
+    Command::Media(..) => "Media" [],
     Command::Resource(..) => "Resource" [Unwritten],
     Command::NetworkResult(..) => "NetworkResult" [],
     Command::FetchBodyReadResult(..) => "FetchBodyReadResult" [],
     Command::DynamicScript { .. } => "DynamicScript" [],
     Command::Keyboard(..) => "Keyboard" [],
     Command::Inspector(..) => "Inspector" [],
-    Command::NativeInput(..) => "NativeInput" [Unwritten],
+    Command::NativeInput(..) => "NativeInput" [],
     Command::PasswordFill(..) => "PasswordFill" [Unwritten],
     Command::Resume(_) => "Resume" [],
     Command::ResumeForNavigation(_) => "ResumeForNavigation" [],
@@ -85,12 +85,12 @@ messages!(COMPLETIONS, completion, Completion,
     Completion::NavigationRejected(_) => "NavigationRejected" [],
     Completion::Requests(..) => "Requests" [Unwritten],
     Completion::Resource(_) => "Resource" [Unwritten],
-    Completion::Media(_) => "Media" [Unwritten],
+    Completion::Media(_) => "Media" [],
     Completion::DynamicScript(_) => "DynamicScript" [],
     Completion::NetworkResult(_) => "NetworkResult" [],
     Completion::Keyboard(_) => "Keyboard" [],
     Completion::Inspector { .. } => "Inspector" [],
-    Completion::NativeInput(_) => "NativeInput" [Unwritten],
+    Completion::NativeInput(_) => "NativeInput" [],
     Completion::PasswordFilled(_) => "PasswordFilled" [],
     Completion::Hover => "Hover" [],
     Completion::Resumed => "Resumed" [],
@@ -119,9 +119,8 @@ fn messages_that_are_not_plain_data_are_known() {
     // A line goes when its messages become plain. None may be added.
     assert_eq!(blocked(COMMANDS, Closure), ["ObserveDocument"]);
     assert!(blocked(COMPLETIONS, Closure).is_empty());
-    assert_eq!(blocked(COMMANDS, Unwritten), ["Install", "InstallNavigation", "Media", "NativeInput", "PasswordFill",
-        "Resource", "StartAdmitted"]);
-    assert_eq!(blocked(COMPLETIONS, Unwritten), ["Media", "NativeInput", "Requests", "Resource"]);
+    assert_eq!(blocked(COMMANDS, Unwritten), ["Install", "InstallNavigation", "PasswordFill", "Resource", "StartAdmitted"]);
+    assert_eq!(blocked(COMPLETIONS, Unwritten), ["Requests", "Resource"]);
 }
 
 /// Every message without a barrier goes to bytes and back, with every variant

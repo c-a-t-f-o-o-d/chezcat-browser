@@ -16,6 +16,8 @@ impl Numbered for Queue {
         static QUEUES: Mutex<Records<Queue>> = Mutex::new(Records::new());
         &QUEUES
     }
+    #[cfg(test)]
+    fn sample() -> Self { Self::new(1) }
 }
 
 impl Numbered for End {
@@ -23,6 +25,8 @@ impl Numbered for End {
         static FILMS: Mutex<Records<End>> = Mutex::new(Records::new());
         &FILMS
     }
+    #[cfg(test)]
+    fn sample() -> Self { Self(Arc::default()) }
 }
 
 /// The number of one source of a player. The next source has another one.

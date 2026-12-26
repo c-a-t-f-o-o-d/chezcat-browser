@@ -354,6 +354,21 @@ pub struct Selection {
     pub timeupdate: bool,
     pub media_source: bool,
 }
+#[cfg(test)]
+mod bytes {
+    use super::*;
+    use crate::http::MediaCredentials;
+    use crate::wire::wire;
+    wire!(struct Snapshot {
+        tasks, film, node, current_src, width, height, duration, position, observed, clock, playing, paused, load_pending, frame_ready,
+        error_code, ended, seeking, ready, network,
+    });
+    wire!(struct Selection { node, film, raw, uri, error, abort, emptied, timeupdate, media_source });
+    wire!(struct VideoElement { node, unsupported, credentials, muted });
+    wire!(enum ClockKind { WallTime, AcknowledgedPcm });
+    wire!(enum MediaCredentials { SameOrigin, Include });
+}
+
 impl Snapshot {
     pub fn position(&self) -> Duration {
         self.position_at(Instant::now())

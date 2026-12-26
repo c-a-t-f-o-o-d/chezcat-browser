@@ -132,6 +132,23 @@ enum HostPort {
     Any,
 }
 
+#[cfg(test)]
+mod bytes {
+    use super::*;
+    use crate::wire::wire;
+    wire!(struct PolicySet { origin, policies, bytes, blocked_from, diagnostics, restrict_cross_origin_resources, require_corp_cross_origin_images });
+    wire!(struct Policy {
+        start, default, scripts, elements, attributes, styles, style_elements, style_attributes, fonts, images, media, connect, base, forms,
+        upgrade_insecure_requests, sandbox, sandbox_allows_forms, sandbox_allows_same_origin, sandbox_allows_downloads,
+    });
+    wire!(enum Source {
+        SelfOrigin, AnyHttp, Scheme(secure), Data, Origin { secure, host, port, path }, BareHost { host, port, path },
+        WildcardHost { secure, host, port, path }, Nonce(value), Hash(kind, value), UnsafeInline, UnsafeEval, UnsafeHashes, StrictDynamic, Deny,
+    });
+    wire!(enum HostPort { Default, Exact(port), Any });
+    wire!(enum Hash { Sha256, Sha384, Sha512 });
+}
+
 fn split_any_port(authority: &str) -> (&str, bool) {
     authority.strip_suffix(":*").map_or((authority, false), |host| (host, true))
 }
