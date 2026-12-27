@@ -1000,7 +1000,9 @@ document.head.appendChild(sheet);
         let mut app = open(&site, "/home");
         wait(&mut app, |app| !app.is_loading());
         let wrong = "sha256-uogvv/RFI15ohqKqAI3Kc6QQwAcaTfMTKzJBSdQwNRM=";
-        for (path, integrity) in [("/large.css", Some(wrong)), ("/sheet.css", None)] {
+        // The first file comes with gzip.
+        for (path, integrity, orders) in [("/large.css", Some(wrong), &["Packed on page-decode", "Sheet on page-decode"][..]),
+            ("/sheet.css", None, &["Sheet on page-decode"])] {
             let page = app.scripting.as_mut().unwrap();
             page.console_eval(&mut app.document, &mut app.forms, &format!("sheet.onload=null;sheet.href='{path}';"));
             let mut request = page.take_sheet_orders().pop_front().unwrap();
@@ -1010,7 +1012,7 @@ document.head.appendChild(sheet);
                 network: app.network.clone(), cancel: Arc::default(), environment: crate::text_codec::Encoding::UTF8 };
             let _ = loader::page_decode::tests::seen();
             let result = fetch(&job, &app.trust, app.cookies.clone(), &mut Vec::new());
-            assert_eq!(loader::page_decode::tests::seen(), ["Sheet on page-decode"]);
+            assert_eq!(loader::page_decode::tests::seen(), orders);
             match integrity {
                 None => assert!(!result.unwrap().bytes.is_empty()),
                 Some(_) => assert!(result.unwrap_err().contains("did not match")),

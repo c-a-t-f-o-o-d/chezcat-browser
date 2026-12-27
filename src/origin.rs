@@ -13,7 +13,7 @@
 use super::HttpUrl;
 use crate::navigation::Location;
 use std::fmt;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{atomic::{AtomicU64, Ordering}, OnceLock};
 
 #[derive(Clone, Debug)]
 pub struct Origin(Kind);
@@ -21,7 +21,8 @@ pub struct Origin(Kind);
 #[derive(Clone, Debug)]
 enum Kind {
     Tuple(Server),
-    Opaque { id: u64, server: Option<Server> },
+    /// The process that made it, and its number there.
+    Opaque { maker: u64, id: u64, server: Option<Server> },
 }
 
 #[derive(Clone, Debug)]
@@ -30,7 +31,7 @@ struct Server { secure: bool, host: String, port: u16 }
 #[cfg(test)]
 crate::wire::wire!(struct Origin(kind));
 #[cfg(test)]
-crate::wire::wire!(enum Kind { Tuple(server), Opaque { id, server } });
+crate::wire::wire!(enum Kind { Tuple(server), Opaque { maker, id, server } });
 #[cfg(test)]
 crate::wire::wire!(struct Server { secure, host, port });
 
@@ -71,6 +72,17 @@ impl fmt::Display for Parts<'_> {
     }
 }
 
+/// A random number of this process. Pages in two processes count their origins
+/// from the same start, and those must not be taken for one another.
+fn maker() -> u64 {
+    static MAKER: OnceLock<u64> = OnceLock::new();
+    *MAKER.get_or_init(|| {
+        let mut bytes = [0; 8];
+        crate::random::fill(&mut bytes).expect("the system gives random bytes");
+        u64::from_le_bytes(bytes)
+    })
+}
+
 impl Origin {
     pub(crate) fn tuple(secure: bool, host: &str, port: u16) -> Self {
         Self(Kind::Tuple(Server { secure, host: host.to_owned(), port }))
@@ -83,7 +95,7 @@ impl Origin {
 
     fn unique(server: Option<Server>) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
-        Self(Kind::Opaque { id: NEXT.fetch_add(1, Ordering::Relaxed), server })
+        Self(Kind::Opaque { maker: maker(), id: NEXT.fetch_add(1, Ordering::Relaxed), server })
     }
 
     /// The origin of a document from `location` in a sandbox that does not
@@ -151,7 +163,7 @@ impl Origin {
 impl PartialEq for Origin {
     fn eq(&self, other: &Self) -> bool {
         match (&self.0, &other.0) {
-            (Kind::Opaque { id: own, .. }, Kind::Opaque { id: other, .. }) => own == other,
+            (Kind::Opaque { maker, id, .. }, Kind::Opaque { maker: other, id: number, .. }) => (maker, id) == (other, number),
             _ => self.parts().zip(other.parts()).is_some_and(|(own, other)| own.same(other)),
         }
     }

@@ -655,7 +655,8 @@ mod tests {
         for (cancel, retired) in [(true, false), (false, true)] {
             assert_eq!(job(cancel, retired).run().err().as_deref(), Some("Video frame decode cancelled."));
         }
-        assert_eq!(crate::loader::page_decode::tests::seen(), ["Frame on page-decode"; 3]);
+        // A frame that nobody wants any more starts nothing.
+        assert_eq!(crate::loader::page_decode::tests::seen(), ["Frame on page-decode"]);
     }
     #[test]
     fn local_video_malformed_headers_counts_payloads_timebases_and_small_profiles_refuse_whole_clip(
