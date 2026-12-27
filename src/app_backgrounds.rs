@@ -216,7 +216,7 @@ impl App {
                 if !self.images_enabled {
                     return Err("Images disabled by user.".into());
                 }
-                Ok(DynamicImage { outside: false,
+                Ok(DynamicImage { outside: false, available: false,
                     marks: crate::http::image_request::ImageMarks::PLAIN,
                     node,
                     generation,

@@ -19,6 +19,8 @@ pub struct DynamicImage {
     pub policy: crate::csp::PolicySet,
     /// The image is not in the document. Its file does not hold up others.
     pub outside: bool,
+    /// The document had the file already, so nothing was requested.
+    pub available: bool,
 }
 
 #[derive(Default)]
@@ -214,6 +216,7 @@ impl Page {
         entry.available = success;
         entry.outside = None;
         entry.current = entry.selected.clone();
+        if request.available { self.state.images.attempts = self.state.images.attempts.saturating_sub(1); }
         self.state.images.decodes.end(request.node, success);
         !entered
     }
@@ -368,7 +371,7 @@ impl Bridge<'_> {
         self.state.copies(source.len().saturating_mul(4).saturating_add(self.state.dynamic.policy.clone_work_bytes()))?;
         let origin = self.state.location.as_ref().map(|location| location.source.clone()).unwrap_or_else(crate::navigation::Location::home);
         let base = self.state.dynamic.base.as_ref().unwrap_or(&origin).clone();
-        Ok(DynamicImage { marks, node, generation, source: source.to_owned(), density, base, origin, policy: self.state.dynamic.policy.clone(), outside: false })
+        Ok(DynamicImage { marks, node, generation, source: source.to_owned(), density, base, origin, policy: self.state.dynamic.policy.clone(), outside: false, available: false })
     }
 
     pub(super) fn prepare_image_change(&mut self, node: usize, source: Option<&str>, density: f64, marks: ImageMarks) -> Result<ImageChange, String> {

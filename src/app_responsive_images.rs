@@ -136,7 +136,7 @@ impl App {
             if state.requests.get(&order.node) == Some(&order.number) || state.ended.get(&order.node).is_some_and(|&ended| ended >= order.number) { continue; }
             state.requests.insert(order.node, order.number);
             changed = true;
-            let request = DynamicImage { outside: false,
+            let request = DynamicImage { outside: false, available: false,
                 marks: order.marks, node: order.node, generation: order.number, source: order.source, density: order.density,
                 base: self.base_location.clone(), origin: self.location.clone(),
                 policy: report.policy.as_ref().unwrap_or(&self.document_policy).clone(),
@@ -144,7 +144,7 @@ impl App {
             let shown = self.images.get(&order.node).filter(|_| order.same_file).map(|bitmap| DecodedImage {
                 bitmap: bitmap.clone(), animation: self.animations.get(&order.node).map(|player| player.animation().clone()), notice: None,
             });
-            if let Some(shown) = shown {
+            if let Some(shown) = shown.or_else(|| self.available_image(image_jobs::Slot::ResponsiveImage, &request)) {
                 self.finish_responsive_image(&request, Ok(shown));
             } else if let Err(error) = self.submit_responsive_image(request.clone()) {
                 self.finish_responsive_image(&request, Err(error));

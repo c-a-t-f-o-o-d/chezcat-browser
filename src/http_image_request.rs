@@ -37,6 +37,16 @@ impl ImageMarks {
     }
 }
 
+/// The name of a file among those that the images of a document have loaded.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct ImageKey { pub address: String, pub cors: CorsSettingsMode }
+
+impl ImageKey {
+    pub(crate) fn new(target: &crate::navigation::Location, marks: ImageMarks) -> Self {
+        Self { address: target.display(), cors: marks.cors }
+    }
+}
+
 /// Why a page may show the file of another origin.
 #[derive(Clone, Copy)]
 pub(super) enum Embedding {

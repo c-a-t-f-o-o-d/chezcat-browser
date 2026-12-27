@@ -29,7 +29,7 @@ fn parser_image_callbacks_retire_superseded_sources_before_window_load() {
         "var first=document.getElementById('first'),second=document.getElementById('second');var calls='';first.onload=function(){calls+='a';second.src='/three';};second.onload=function(){calls+='b';};window.onload=function(){document.title=calls+'-load';};");
     let first = (0..doc.document.nodes.len()).find(|&n| doc.document.attr(n,"id")==Some("first")).unwrap();
     let second = (0..doc.document.nodes.len()).find(|&n| doc.document.attr(n,"id")==Some("second")).unwrap();
-    let update = loader::ImageUpdate { images: HashMap::from([(first, bitmap(4)), (second, bitmap(9))]),
+    let update = loader::ImageUpdate { files: HashMap::new(), images: HashMap::from([(first, bitmap(4)), (second, bitmap(9))]),
         animations: HashMap::new(), outcomes: vec![(first,true), (second,true)], events: Vec::new(), skipped: 0 };
     let mut command = app.resource_command(Delivery::Initial(update)).0;
     let ResourceCommand::Initial { dispatch_events, .. } = &mut command else { unreachable!() };
@@ -61,6 +61,7 @@ fn parser_image_settlement_can_apply_pixels_without_author_callbacks() {
     let node = (0..doc.document.nodes.len())
         .find(|&node| doc.document.attr(node, "id") == Some("photo")).unwrap();
     let update = loader::ImageUpdate {
+        files: HashMap::new(),
         images: HashMap::from([(node, bitmap(4))]), animations: HashMap::new(),
         outcomes: vec![(node, true)], events: Vec::new(), skipped: 0,
     };
@@ -90,6 +91,7 @@ fn a_page_admits_pictures_by_their_sizes_and_keeps_an_animation_static_that_does
     let first = large();
     let frames = [first.clone(), large()].map(|bitmap| crate::image::ImageFrame { bitmap, delay_ms: 100 }).into();
     let update = loader::ImageUpdate {
+        files: HashMap::new(),
         images: HashMap::from([(one, first.clone()), (two, first), (three, bitmap(5))]),
         animations: HashMap::from([(one, Arc::new(crate::image::Animation { frames, plays: None, film: None }))]),
         outcomes: vec![(one, true), (two, true), (three, true)], events: vec!["arrived".into()], skipped: 0,
@@ -177,7 +179,9 @@ impl Site {
                     let kind = if path.ends_with(".bare") { String::new() } else { format!("Content-Type: {kind}\r\n") };
                     // The files of one folder are for every page.
                     let grant = if path.starts_with("/shared/") { "Access-Control-Allow-Origin: *\r\n" } else { "" };
-                    let (status, body) = files.get(&path).map_or(("404 Not Found", ""), |body| ("200 OK", body));
+                    // Some files come as the body of an error.
+                    let found = if path.starts_with("/gone") { "404 Not Found" } else { "200 OK" };
+                    let (status, body) = files.get(&path).map_or(("404 Not Found", ""), |body| (found, body));
                     let _ = write!(stream, "HTTP/1.1 {status}\r\n{kind}{grant}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
                 }));
             }
@@ -1621,7 +1625,9 @@ fn a_page_tells_its_images_the_referrer_that_it_allows() {
         ("an attribute", "<meta name=referrer content=no-referrer><img referrerpolicy=origin src=/a.ppm>", &[("/a.ppm", &[Some("PAGE/")])]),
         ("an image of a script", "<meta name=referrer content=origin><script>new Image().src='/a.ppm';var i=new Image;i.referrerPolicy='no-referrer';i.src='/b.ppm'</script>", &[("/a.ppm", &[Some("PAGE/")]), ("/b.ppm", &[None])]),
         ("written markup", "<meta name=referrer content=origin><div id=d></div><script>document.getElementById('d').innerHTML='<img src=/a.ppm><img referrerpolicy=no-referrer src=/b.ppm>'</script>", &[("/a.ppm", &[Some("PAGE/")]), ("/b.ppm", &[None])]),
-        ("a changed attribute", "<img id=i src=/a.ppm><script>addEventListener('load',function(){document.getElementById('i').referrerPolicy='no-referrer'})</script>", &[("/a.ppm", &[Some(FULL), None])]),
+        ("a changed attribute", "<img id=i src=/a.ppm><script>addEventListener('load',function(){var i=document.getElementById('i');i.referrerPolicy='no-referrer';i.src='/b.ppm'})</script>", &[("/a.ppm", &[Some(FULL)]), ("/b.ppm", &[None])]),
+        // The page has this file already.
+        ("nothing but the attribute", "<script>var i=new Image;i.onload=function(){i.onload=null;i.referrerPolicy='no-referrer';new Image().src='/b.ppm'};i.src='/a.ppm'</script>", &[("/a.ppm", &[Some(FULL)]), ("/b.ppm", &[Some(FULL)])]),
         ("a wider window", "<picture><source media='(min-width: 700px)' srcset=/b.ppm><img referrerpolicy=origin src=/a.ppm></picture>", &[("/a.ppm", &[Some("PAGE/")]), ("/b.ppm", &[Some("PAGE/")])]),
         ("a background", "<div style='width:9px;height:9px;background:url(/a.ppm)'></div>", &[("/a.ppm", &[None])]),
     ] {
@@ -1641,4 +1647,93 @@ fn a_page_tells_its_images_the_referrer_that_it_allows() {
             }
         });
     }
+}
+
+#[test]
+fn an_image_shows_a_file_again_that_its_page_has_loaded() {
+    let (large, small) = (colored(120, 40, "69 33 205"), colored(9, 9, "250 0 0"));
+    const NEXT: &str = "var turns=['/small.ppm','/large.ppm','/small.ppm'];var i=hear(new Image,'i');document.body.append(i);\
+        i.addEventListener('load',function(){if(turns.length)i.src=turns.shift()});i.src='/large.ppm';";
+    for (what, script, expected, blue, red, requests) in [
+        ("back and forth", NEXT, " i:load 120x40 in i:load 9x9 in i:load 120x40 in i:load 9x9 in page", 0, 81, [1, 1]),
+        ("loaded ahead", "var a=hear(new Image,'a');var i=hear(new Image,'i');document.body.append(i);a.addEventListener('load',function(){i.src='/large.ppm'});a.src='/large.ppm';",
+            " a:load 120x40 out i:load 120x40 in page", 4800, 0, [1, 0]),
+        ("many at once", "for(var n=0;n<5;n++){var i=hear(new Image,'n'+n);document.body.append(i);i.src='/large.ppm'}",
+            " n0:load 120x40 in n1:load 120x40 in n2:load 120x40 in n3:load 120x40 in n4:load 120x40 in page", 5 * 4800, 0, [1, 0]),
+        ("another density", "var a=hear(new Image,'a');var i=hear(new Image,'i');document.body.append(i);a.addEventListener('load',function(){i.srcset='/large.ppm 2x'});a.src='/large.ppm';",
+            " a:load 120x40 out i:load 60x20 in page", 1200, 0, [1, 0]),
+        ("another mode", "var a=hear(new Image,'a');var i=hear(new Image,'i');i.crossOrigin='';document.body.append(i);a.addEventListener('load',function(){i.src='/large.ppm'});a.src='/large.ppm';",
+            " a:load 120x40 out i:load 120x40 in page", 4800, 0, [2, 0]),
+        ("a file that failed", "var i=hear(new Image,'i');var again=true;i.addEventListener('error',function(){if(again){again=false;i.src='/none.ppm'}});i.src='/none.ppm';",
+            " i:error 0x0 out i:error 0x0 out page", 0, 0, [0, 0]),
+    ] {
+        let page = heard(script);
+        both(|app| {
+            let site = Site::new(&[("/page", &page), ("/large.ppm", &large), ("/small.ppm", &small)]);
+            site.open(app, "/page");
+            wait(app, what, |app| app.document.title == format!("Seen{expected}"));
+            settled(app);
+            assert_eq!(app.document.title, format!("Seen{expected}"), "{what}");
+            assert_eq!((area(app, 0x4521cd), area(app, 0xfa0000)), (blue, red), "{what}");
+            assert_eq!([count(&site, "/large.ppm"), count(&site, "/small.ppm")], requests, "{what}");
+            if what == "a file that failed" { assert_eq!(count(&site, "/none.ppm"), 2); }
+        });
+    }
+}
+
+#[test]
+fn images_of_scripts_show_the_files_of_the_markup() {
+    let (large, small) = (colored(120, 40, "69 33 205"), colored(9, 9, "250 0 0"));
+    let page = format!("<!doctype html><title>Seen</title><body style='margin:0'><img id=i src=/large.ppm><script>{HEAR}var i=document.getElementById('i');\
+        wide(function(){{var turns=['/large.ppm'];hear(i,'i');i.addEventListener('load',function(){{if(turns.length)i.src=turns.shift()}});i.src='/small.ppm'}})</script>");
+    both(|app| {
+        let site = Site::new(&[("/page", &page), ("/next", "<!doctype html><title>Next</title><script></script><body><img src=/small.ppm>"), ("/large.ppm", &large), ("/small.ppm", &small)]);
+        site.open(app, "/page");
+        wait(app, "the picture of the markup", |app| app.test_page_loaded() && area(app, 0x4521cd) == 4800);
+        settled(app);
+        app.resize(800, 480);
+        wait(app, "both files", |app| app.document.title == "Seen i:load 9x9 in i:load 120x40 in" && area(app, 0x4521cd) == 4800);
+        settled(app);
+        assert_eq!([count(&site, "/large.ppm"), count(&site, "/small.ppm")], [1, 1]);
+        // Another page asks for itself.
+        site.open(app, "/next");
+        wait(app, "the next page", |app| app.test_page_loaded() && area(app, 0xfa0000) == 81);
+        assert_eq!([count(&site, "/large.ppm"), count(&site, "/small.ppm")], [1, 2]);
+    });
+}
+
+#[test]
+fn a_picture_gets_each_file_once_while_the_window_changes_its_size() {
+    let markup = format!("{WIDE}<script>{LOOK}</script>");
+    let (small, large) = (colored(9, 9, "250 0 0"), colored(120, 40, "69 33 205"));
+    both(|app| {
+        let site = Site::new(&[("/page", &markup), ("/small.ppm", &small), ("/large.ppm", &large)]);
+        site.open(app, "/page");
+        wait(app, "the small file", |app| app.test_page_loaded() && area(app, 0xfa0000) == 81);
+        for _ in 0..3 {
+            settled(app);
+            app.resize(800, 480);
+            wait(app, "the large file", |app| area(app, 0x4521cd) == 1200);
+            settled(app);
+            app.resize(640, 480);
+            wait(app, "the small file again", |app| area(app, 0xfa0000) == 81);
+        }
+        assert_eq!([count(&site, "/large.ppm"), count(&site, "/small.ppm")], [1, 1]);
+    });
+}
+
+#[test]
+fn an_image_in_the_body_of_an_error_is_shown() {
+    let (large, small) = (colored(120, 40, "69 33 205"), colored(9, 9, "250 0 0"));
+    let page = format!("<!doctype html><title>Seen</title><body style='margin:0'><script>{HEAR}</script><img id=m src=/gone.ppm><script>hear(document.getElementById('m'),'m');\
+        onload=function(){{var i=new Image;hear(i,'i');document.body.append(i);i.src='/gone-too.ppm';hear(new Image,'n').src='/gone.html'}}</script>\
+        <div style='width:9px;height:9px;background:url(/gone-behind.ppm)'></div>");
+    both(|app| {
+        let site = Site::new(&[("/page", &page), ("/gone.ppm", &large), ("/gone-too.ppm", &small), ("/gone.html", "<p>Gone"), ("/gone-behind.ppm", &colored(9, 9, "1 2 250"))]);
+        site.open(app, "/page");
+        wait(app, "all files", |app| app.document.title == "Seen m:load 120x40 in i:load 9x9 in n:error 0x0 out" && area(app, 0x0102fa) == 81);
+        settled(app);
+        assert_eq!((area(app, 0x4521cd), area(app, 0xfa0000)), (4800, 81));
+        assert!(app.events.iter().any(|event| event.contains("HTTP 404")), "{:?}", app.events);
+    });
 }

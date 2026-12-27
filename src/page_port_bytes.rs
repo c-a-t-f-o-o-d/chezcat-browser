@@ -28,7 +28,7 @@ wire!(struct Loaded<D> {
     document_redirected, base, base_is_document_url, document, raw, styles, style_bases, fonts, images, image_densities, image_sources,
     image_environment, animations, scripts, csp, scripting_blocked, events, skipped, notice,
 } apart { network, stylesheet_cache, initial_viewport });
-wire!(struct ImageUpdate { images, animations, outcomes, events, skipped });
+wire!(struct ImageUpdate { images, files, animations, outcomes, events, skipped });
 wire!(struct LoadEnd { download, events, skipped, notice });
 wire!(enum AddressSpace { Loopback, Local, Public });
 wire!(struct Environment { viewport_width, viewport_height, density });

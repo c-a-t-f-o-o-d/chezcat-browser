@@ -1406,6 +1406,7 @@ impl App {
                 .as_ref()
                 .is_some_and(|pending| pending.id == id && pending.committed)
             {
+                self.keep_available(&update);
                 update.images.retain(|node, _| self.scripting.as_ref().is_none_or(|page| page.initial_image_current(*node)));
                 update.animations.retain(|node, _| update.images.contains_key(node));
                 update.outcomes.retain(|(node, _)| self.scripting.as_ref().is_none_or(|page| page.initial_image_current(*node)));

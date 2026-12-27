@@ -8,12 +8,24 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
+#[path = "app_available_images.rs"]
+mod available;
 #[cfg(test)]
 #[path = "app_image_tests.rs"]
 mod tests;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Slot { Background, ScriptImage, ResponsiveImage, SvgFile, SvgPicture }
+
+impl Job {
+    /// Note that no request was needed, and describe it.
+    fn reused(&self) -> String {
+        if let Some(url) = navigation::resolve(&self.request.source, &self.request.base).ok().and_then(|target| target.url) {
+            self.network.reused(&url.display(), "image", false);
+        }
+        format!("IMAGE node {}: shows a file that this document had already", self.request.node)
+    }
+}
 
 enum Loaded { Image(crate::image::DecodedImage), Svg(svg_sprites::Resource) }
 
@@ -57,6 +69,7 @@ struct Shared {
     wake: loader::Wake,
     /// Files of images outside of the document, the oldest first.
     outside: VecDeque<Outside>,
+    available: available::List,
 }
 
 /// A file that waits for its image to enter the document. It is not a picture
@@ -65,22 +78,20 @@ struct Outside { epoch: u64, node: usize, density: f64, asset: crate::image::Dec
 
 /// Images outside of the document, which a page may ask for and never show,
 /// have a thread of their own, so that pictures do not wait for them.
-pub(super) struct Worker { state: Arc<(Mutex<Shared>, Condvar)>, trust: Arc<crate::trust::Store>, cookies: Arc<crate::cookies::Session>, second: AtomicBool }
+pub(super) struct Worker { state: Arc<(Mutex<Shared>, Condvar)>, trust: Arc<crate::trust::Store>, cookies: Arc<crate::cookies::Session>, started: [AtomicBool; 2] }
 
 fn lane(request: &DynamicImage) -> usize { usize::from(request.outside) }
 
 impl Worker {
     fn new(wake: loader::Wake, trust: Arc<crate::trust::Store>, cookies: Arc<crate::cookies::Session>) -> Result<Self, String> {
-        let state = Arc::new((Mutex::new(Shared { queue: VecDeque::new(), completed: VecDeque::new(), active: [None, None], stopping: false, wake, outside: VecDeque::new() }), Condvar::new()));
-        let worker = Self { state, trust, cookies, second: AtomicBool::new(false) };
-        worker.start(0)?;
-        Ok(worker)
+        let state = Arc::new((Mutex::new(Shared { queue: VecDeque::new(), completed: VecDeque::new(), active: [None, None], stopping: false, wake, outside: VecDeque::new(), available: Default::default() }), Condvar::new()));
+        Ok(Self { state, trust, cookies, started: Default::default() })
     }
 
     fn start(&self, own: usize) -> Result<(), String> {
         let (shared, trust, cookies) = (self.state.clone(), self.trust.clone(), self.cookies.clone());
         std::thread::Builder::new().name("image-loader".into()).spawn(move || loop {
-            let job = {
+            let mut job = {
                 let mut guard = shared.0.lock().unwrap();
                 let job = loop {
                     if guard.stopping { return; }
@@ -91,7 +102,15 @@ impl Worker {
                 job
             };
             let mut events = Vec::new();
-            let mut result = fetch(&job, &trust, cookies.clone(), &mut events);
+            // Another image may have loaded this file since the request.
+            let key = available::key(&job);
+            let ready = key.as_ref().filter(|(_, target)| available::permitted(&job, target))
+                .and_then(|(key, _)| shared.0.lock().unwrap().available.get(job.epoch, key));
+            job.request.available = ready.is_some();
+            let mut result = match ready {
+                Some(asset) => { events.push(job.reused()); Ok(Loaded::Image(asset)) }
+                None => fetch(&job, &trust, cookies.clone(), &mut events),
+            };
             let wake = {
                 let mut guard = shared.0.lock().unwrap();
                 // Files outside of the document wait for their turn here. The
@@ -102,6 +121,7 @@ impl Worker {
                 guard.active[own] = None;
                 if guard.stopping { return; }
                 if !job.cancel.load(Ordering::Relaxed) {
+                    if let (Some((key, _)), Ok(Loaded::Image(asset))) = (key, &result) { guard.available.insert(job.epoch, key, asset); }
                     // Completed assets are separately bounded while the App is
                     // busy. Each individual decode has the decoder's own bound.
                     let used = guard.completed.iter().filter(|completion| lane(&completion.request) == own).filter_map(|completion| completion.result.as_ref().ok()).try_fold(0usize, |used, asset| asset.bytes().and_then(|bytes| used.checked_add(bytes))).unwrap_or(usize::MAX);
@@ -118,11 +138,13 @@ impl Worker {
     }
 
     fn submit(&self, job: Job) -> Result<(), String> {
-        if lane(&job.request) == 1 && !self.second.load(Ordering::Relaxed) {
-            self.start(1)?;
-            self.second.store(true, Ordering::Relaxed);
+        let own = lane(&job.request);
+        if !self.started[own].load(Ordering::Relaxed) {
+            self.start(own)?;
+            self.started[own].store(true, Ordering::Relaxed);
         }
         let mut state = self.state.0.lock().unwrap();
+        state.available.begin(job.epoch);
         if state.stopping || state.queue.len() + state.completed.len() >= crate::scripting::MAX_IMAGE_REQUESTS {
             return Err("Dynamic image worker queue limit reached.".into());
         }
@@ -152,10 +174,27 @@ impl Worker {
 
     /// As if other files had taken the place.
     #[cfg(test)]
-    pub(super) fn drop_kept(&self) { self.state.0.lock().unwrap().outside.clear(); }
+    pub(super) fn drop_kept(&self) {
+        let mut state = self.state.0.lock().unwrap();
+        state.outside.clear();
+        state.available.clear();
+    }
 
     /// The files of a page that is gone go with it.
-    fn release_others(&self, epoch: u64) { self.state.0.lock().unwrap().outside.retain(|kept| kept.epoch == epoch); }
+    fn release_others(&self, epoch: u64) {
+        let mut state = self.state.0.lock().unwrap();
+        state.outside.retain(|kept| kept.epoch == epoch);
+        state.available.begin(epoch);
+    }
+
+    /// The file of a job, if the document has loaded it already.
+    fn available(&self, job: &Job) -> Option<crate::image::DecodedImage> {
+        let (key, target) = available::key(job)?;
+        if !available::permitted(job, &target) { return None; }
+        let asset = self.state.0.lock().unwrap().available.get(job.epoch, &key)?;
+        job.reused();
+        Some(asset)
+    }
 
     fn take_kept(&self, epoch: u64, node: usize) -> Option<Outside> {
         let outside = &mut self.state.0.lock().unwrap().outside;
@@ -253,6 +292,7 @@ fn fetch(job: &Job, trust: &crate::trust::Store, cookies: Arc<crate::cookies::Se
     if !job.enabled { return Err("Images disabled by user.".into()); }
     if job.request.source.trim().is_empty() { return Err("Empty image source.".into()); }
     let file = job.slot == Slot::SvgFile;
+    let mut refused = None;
     let bytes = if crate::image_data::is_data(&job.request.source) {
         if file { return Err("A use element cannot draw a data address.".into()); }
         job.request.policy.allows_embedded_image(usize::MAX)?;
@@ -272,7 +312,9 @@ fn fetch(job: &Job, trust: &crate::trust::Store, cookies: Arc<crate::cookies::Se
             let response = pool.fetch_image(url, 8 * 1024 * 1024, &origin, crate::http::FetchMode::Normal,
                 kind, &job.request.policy, usize::MAX, job.request.marks, job.request.origin.url.as_ref())?;
             events.extend(response.events);
-            if !(200..300).contains(&response.status) { return Err(format!("HTTP {} while fetching a {} image.", response.status, match job.slot { Slot::Background => "background", Slot::SvgFile => "use", _ => "dynamic" })); }
+            // A picture with such a status is shown like any other.
+            refused = (!(200..300).contains(&response.status)).then(|| format!("HTTP {} while fetching a {} image.", response.status, match job.slot { Slot::Background => "background", Slot::SvgFile => "use", _ => "dynamic" }));
+            if let Some(error) = refused.take_if(|_| file) { return Err(error); }
             // Text of another type is not a document whose elements a page may draw.
             if file && !crate::http::response_content_type(&response.headers).is_some_and(svg_type) {
                 return Err("The file of a use element is not served as SVG or XML.".into());
@@ -291,11 +333,11 @@ fn fetch(job: &Job, trust: &crate::trust::Store, cookies: Arc<crate::cookies::Se
         return Ok(Loaded::Svg(svg_sprites::Resource::File(Arc::new(sprite))));
     }
     if job.slot == Slot::SvgPicture {
-        let picture = decode(SvgPicture(&bytes), &check)?;
+        let picture = decode(SvgPicture(&bytes), &check).map_err(|error| refused.take().unwrap_or(error))?;
         events.push(format!("SVG PICTURE {}: {picture:?}", job.request.source.chars().take(160).collect::<String>()));
         return Ok(Loaded::Svg(svg_sprites::Resource::Picture(Arc::new(picture))));
     }
-    let mut asset = decode(Picture(&bytes), &check)?;
+    let mut asset = decode(Picture(&bytes), &check).map_err(|error| refused.take().unwrap_or(error))?;
     loader::fit_image_budget(&mut asset, 0)?;
     let label = match job.slot { Slot::Background => "BACKGROUND", Slot::ScriptImage => "DYNAMIC", _ => "RESPONSIVE" };
     events.push(format!("{label} IMAGE node {}: decoded {} x {} pixels", job.request.node, asset.bitmap.width, asset.bitmap.height));
@@ -313,11 +355,39 @@ impl App {
     }
 
     fn submit_image(&mut self, slot: Slot, request: DynamicImage) -> Result<(), String> {
-        let job = Job { epoch: self.script_epoch, slot, request, blocking: Arc::new(crate::blocking::Policy::new(&self.profile.data().settings.blocking)), network: self.resource_network.clone(), cancel: Arc::new(AtomicBool::new(false)), enabled: self.images_enabled };
+        let job = self.image_job(slot, request);
+        self.image_worker()?.submit(job)
+    }
+
+    fn image_job(&self, slot: Slot, request: DynamicImage) -> Job {
+        Job { epoch: self.script_epoch, slot, request, blocking: Arc::new(crate::blocking::Policy::new(&self.profile.data().settings.blocking)), network: self.resource_network.clone(), cancel: Arc::new(AtomicBool::new(false)), enabled: self.images_enabled }
+    }
+
+    fn image_worker(&mut self) -> Result<&Worker, String> {
         if self.dynamic_images.is_none() {
             self.dynamic_images = Some(Worker::new(self.wake.clone(), self.trust.clone(), self.cookies.clone())?);
         }
-        self.dynamic_images.as_ref().unwrap().submit(job)
+        Ok(self.dynamic_images.as_ref().expect("the worker was made"))
+    }
+
+    /// The file that an image asks for, if the document has loaded it already.
+    pub(super) fn available_image(&self, slot: Slot, request: &DynamicImage) -> Option<crate::image::DecodedImage> {
+        self.dynamic_images.as_ref()?.available(&self.image_job(slot, request.clone()))
+    }
+
+    /// The images of the markup are available to those that scripts change.
+    pub(super) fn keep_available(&mut self, update: &loader::ImageUpdate) {
+        let epoch = self.script_epoch;
+        if update.files.is_empty() { return; }
+        // Without a worker they only load again.
+        let Ok(worker) = self.image_worker() else { return };
+        let available = &mut worker.state.0.lock().unwrap().available;
+        available.begin(epoch);
+        for (node, key) in &update.files {
+            let Some(bitmap) = update.images.get(node) else { continue };
+            let asset = crate::image::DecodedImage { bitmap: bitmap.clone(), animation: update.animations.get(node).cloned(), notice: None };
+            available.insert(epoch, key.clone(), &asset);
+        }
     }
 
     pub(super) fn submit_background_image(&mut self, request: DynamicImage) -> Result<(), String> {
@@ -376,17 +446,13 @@ impl App {
                 self.finish_dynamic_image(&DynamicImage { density: kept.density, ..request }, Ok(kept.asset));
                 continue;
             }
-            if self.dynamic_images.is_none() {
-                match Worker::new(self.wake.clone(), self.trust.clone(), self.cookies.clone()) {
-                    Ok(worker) => self.dynamic_images = Some(worker),
-                    Err(error) => { self.finish_dynamic_image(&request, Err(error)); continue; }
-                }
+            let job = self.image_job(Slot::ScriptImage, request.clone());
+            if let Some(asset) = self.dynamic_images.as_ref().and_then(|worker| worker.available(&job)) {
+                self.finish_dynamic_image(&DynamicImage { available: true, ..request }, Ok(asset));
+                continue;
             }
-            let node = request.node;
-            let generation = request.generation;
-            let job = Job { epoch: self.script_epoch, slot: Slot::ScriptImage, request: request.clone(), blocking: Arc::new(crate::blocking::Policy::new(&self.profile.data().settings.blocking)), network: self.resource_network.clone(), cancel: Arc::new(AtomicBool::new(false)), enabled: self.images_enabled };
-            match self.dynamic_images.as_ref().unwrap().submit(job) {
-                Ok(()) => { self.pending_images.insert(node, generation); }
+            match self.image_worker().and_then(|worker| worker.submit(job)) {
+                Ok(()) => { self.pending_images.insert(request.node, request.generation); }
                 Err(error) => self.finish_dynamic_image(&request, Err(error)),
             }
         }

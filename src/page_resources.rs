@@ -1042,6 +1042,7 @@ pub(super) fn load_images(
     let mut image_bytes = 0usize;
     let mut update = ImageUpdate {
         images: HashMap::new(),
+        files: HashMap::new(),
         animations: HashMap::new(),
         outcomes: Vec::new(),
         events: Vec::new(),
@@ -1068,6 +1069,8 @@ pub(super) fn load_images(
             None => image.target.chars().take(220).collect(),
         };
         let before_skipped = stats.skipped;
+        let mut file = None;
+        let mut refused = None;
         let result = (|| -> Result<String, String> {
             if image.target.trim().is_empty() {
                 return Err("Empty resource reference.".to_owned());
@@ -1087,6 +1090,7 @@ pub(super) fn load_images(
                 } else {
                     policy.allows_image(image.node, &resolved)?;
                 }
+                file = Some(http::image_request::ImageKey::new(&resolved, image.marks));
                 Some(resolved)
             };
             if let Some(url) = resolved.as_ref().and_then(|r| r.url.as_ref()) {
@@ -1188,9 +1192,8 @@ pub(super) fn load_images(
                     current.expect("image batch includes its current URL")?
                 };
                 update.events.extend(response.events);
-                if response.status < 200 || response.status >= 300 {
-                    return Err(format!("HTTP {}", response.status));
-                }
+                // An image with such a status is shown like any other.
+                refused = (!(200..300).contains(&response.status)).then(|| format!("HTTP {}", response.status));
                 (response.body, response.url.display())
             } else {
                 if origin.is_some() {
@@ -1215,7 +1218,7 @@ pub(super) fn load_images(
                 }
                 Ok(())
             };
-            let mut asset = image::decode_asset_checked(&bytes, &check_image)?;
+            let mut asset = image::decode_asset_checked(&bytes, &check_image).map_err(|error| refused.take().unwrap_or(error))?;
             let decoded = fit_image_budget(&mut asset, image_bytes)?;
             image_bytes += decoded;
             let mut message = format!(
@@ -1247,6 +1250,7 @@ pub(super) fn load_images(
                 port.blocked(address, ResourceKind::Image, error);
             }
         }
+        if let Some(file) = file.filter(|_| result.is_ok()) { update.files.insert(image.node, file); }
         update.outcomes.push((image.node, result.is_ok()));
         stats.record("IMAGE", &label, was_reused, result, &mut update.events);
         update.skipped += stats.skipped - before_skipped;
@@ -1295,6 +1299,7 @@ fn publish_images(
             update,
             ImageUpdate {
                 images: HashMap::new(),
+                files: HashMap::new(),
                 animations: HashMap::new(),
                 outcomes: Vec::new(),
                 events: Vec::new(),
