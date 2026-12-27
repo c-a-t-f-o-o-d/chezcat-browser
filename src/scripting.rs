@@ -3857,6 +3857,37 @@ impl Bridge<'_> {
         Ok(Value::String(text.into()))
     }
 
+    /// Whether all text that this method takes is for `css_text`.
+    fn takes_css_text(&self, object: u32, method: &str) -> bool {
+        object == WINDOW && matches!(method, "getComputedStyle" | "matchMedia")
+            || (STYLE_BASE..DATASET_BASE).contains(&object) || self.computed_style_receiver(object)
+            || method == "\0CanvasRenderingContext2D.set.fillStyle"
+            || script_element_selectors::member(script_element_selectors::operation(method).unwrap_or(method))
+                && (object == DOCUMENT || node_index(object).is_some() || self.inert_node_type(object).is_some())
+    }
+    /// Text for the parser of CSS, where a half of a character is the sign for
+    /// an unknown one. https://drafts.csswg.org/cssom/#cssomstring-type
+    fn css_text(&mut self, value: &Value) -> Result<String, String> {
+        let Value::StringUnits(units) = value else { return self.text(value) };
+        self.state.work(units.len().saturating_mul(2))?;
+        let (bytes, _) = DomString::projected_size(units)?;
+        if bytes > self.state.limits.host.string_bytes {
+            return Err(format!("CSS text limit reached ({} KiB).", self.state.limits.host.string_bytes / 1024));
+        }
+        self.state.copies(bytes)?;
+        let mut text = String::new();
+        text.try_reserve_exact(bytes).map_err(|_| "Cannot reserve CSS text.")?;
+        text.extend(char::decode_utf16(units.iter().copied()).map(|item| item.unwrap_or(char::REPLACEMENT_CHARACTER)));
+        Ok(text)
+    }
+    /// The same for an argument that is text already, copied only if it changes.
+    fn css_argument<'v>(&mut self, args: &'v [Value], missing: &str) -> Result<std::borrow::Cow<'v, str>, String> {
+        match args.first() {
+            Some(Value::String(text)) => Ok(text.as_str().into()),
+            Some(value @ Value::StringUnits(_)) => self.css_text(value).map(Into::into),
+            _ => Err(missing.into()),
+        }
+    }
     fn dom_text(&mut self,value:&Value)->Result<DomString,String>{
         if let Value::StringUnits(units)=value {
             let logical=units.len().checked_mul(2).ok_or("DOMString input byte count overflow.")?;
@@ -4531,7 +4562,7 @@ impl Bridge<'_> {
             return Err(format!("Inline style exceeds {} KiB.", self.state.limits.host.string_bytes / 1024).into());
         }
         self.state.copies(style.len())?;
-        let style = &*crate::css::syntax::closed(style);
+        let style = &*crate::css::syntax::given(style);
         if matches!(name, "transform" | "translate") {
             let value = script_transform::specified_property(style, self.state, name)?;
             return self.string(&value);
@@ -6430,6 +6461,7 @@ impl Host for Bridge<'_> {
 
     fn preserves_dom_string_argument(&self,object:u32,method:&str,index:usize)->bool{
         if let Some(described) = script_interface_tables::operation(method) { return described.keeps_units(index); }
+        if self.takes_css_text(object, method) { return true; }
         if script_control_select::range_method(method) && index == 2 {return true;}
         if method==crate::javascript::message_channel_interface::BROADCAST{return index==0;}
         if method == "\0BeforeUnloadEvent.set.returnValue" { return index == 0; }
@@ -6467,6 +6499,7 @@ impl Host for Bridge<'_> {
     }
     fn preserves_dom_string_setter(&self,object:u32,property:&str)->bool{
         if let Some(assigned) = self.described_assignment(object, property) { return assigned.text(); }
+        if (STYLE_BASE..DATASET_BASE).contains(&object) || property == "style" && self.html_element_receiver(object) { return true; }
         if property == "src" && self.iframe_element_receiver(object) { return true; }
         // Preserve DOMString units through conversion; the actual setter keeps
         // context, owner and native lifecycle admission after author code.
@@ -7358,7 +7391,7 @@ impl Host for Bridge<'_> {
             return self.validate_media_query_listener(object, args);
         }
         if method=="matchMedia" {
-            if object==WINDOW && matches!(args.first(), Some(Value::String(_))) {return Ok(());}
+            if object==WINDOW && matches!(args.first(), Some(Value::String(_) | Value::StringUnits(_))) {return Ok(());}
             return Err(("TypeError","matchMedia requires a CSS media query string.".into()));
         }
         if crate::javascript::message_channel_interface::operation(method) {
@@ -7748,13 +7781,12 @@ impl Host for Bridge<'_> {
                 "querySelector" | "querySelectorAll" | "matches" | "closest"
             )
         {
-            let Some(Value::String(source)) = args.first() else {
-                return Err((
-                    "TypeError",
-                    "Selector methods require a selector string.".into(),
-                ));
+            let source = match args.first() {
+                Some(Value::String(source)) => std::borrow::Cow::Borrowed(source.as_str()),
+                Some(Value::StringUnits(units)) => String::from_utf16_lossy(units).into(),
+                _ => return Err(("TypeError", "Selector methods require a selector string.".into())),
             };
-            if !crate::css::valid_query_selector(source) {
+            if !crate::css::valid_query_selector(&source) {
                 let excerpt: String = source.chars().take(160).collect();
                 return Err((
                     "SyntaxError",
@@ -10388,7 +10420,7 @@ impl Host for Bridge<'_> {
         if self.output_value_member(object,property){return self.output_value_set(object,property,&value);}
         if self.aria_reflection_attribute(object,property){return self.aria_reflection_set(object,property,&value);}
         if crate::javascript::html_reflection_interface::property(property).is_some()&&self.html_reflection_receiver(object){return self.html_reflection_set(object,property,&value);}
-        if property=="style"&&self.html_element_receiver(object){let node=self.node(object)?;let source=self.text(&value)?;return self.set_css_text(node,&source);}
+        if property=="style"&&self.html_element_receiver(object){let node=self.node(object)?;let source=self.css_text(&value)?;return self.set_css_text(node,&source);}
         if self.xhr_index(object).is_some(){return self.xhr_set(object,property,value).unwrap();}
         if self.placeholder_member(object,property){return self.placeholder_set(object,&value);}
 
@@ -10503,7 +10535,7 @@ impl Host for Bridge<'_> {
         }
         if object >= STYLE_BASE {
             let node = self.style_node(object)?;
-            let value = self.text(&value)?;
+            let value = self.css_text(&value)?;
             if property=="cssText"{return self.set_css_text(node,&value);}
             return self.set_style(node, &css_name(property)?, &value, "");
         }
@@ -11437,14 +11469,14 @@ impl Host for Bridge<'_> {
             }
         }
         if matches!(method,"querySelector"|"querySelectorAll"|"matches"|"closest")&&self.inert_node_type(object).is_some(){
-            let Some(Value::String(source))=args.first() else{return Err("Inert selector requires a converted selector string.".into());};
-            return self.inert_selector_query(object,method,source);
+            let source=self.css_argument(args,"Inert selector requires a converted selector string.")?;
+            return self.inert_selector_query(object,method,&source);
         }
         if matches!(method, "querySelector" | "querySelectorAll")
             && (object == DOCUMENT || node_index(object).is_some())
             || matches!(method, "matches" | "closest") && node_index(object).is_some()
         {
-            let selector = self.text(
+            let selector = self.css_text(
                 args.first()
                     .ok_or("Selector methods require a selector string.")?,
             )?;
@@ -11501,16 +11533,16 @@ impl Host for Bridge<'_> {
                 return Ok(self.inline_index(node, index)?.unwrap_or_else(|| Value::String(String::new())));
             }
             if method == "getPropertyPriority" && !args.is_empty() {
-                let name = self.text(&args[0])?;
+                let name = self.css_text(&args[0])?;
                 return self.inline_priority(node, &name);
             }
             if method == "setProperty" && args.len() >= 2 {
-                let name = self.text(&args[0])?;
-                let value = if matches!(args[1], Value::Null) {String::new()} else {self.text(&args[1])?};
+                let name = self.css_text(&args[0])?;
+                let value = if matches!(args[1], Value::Null) {String::new()} else {self.css_text(&args[1])?};
                 let priority = args
                     .get(2)
                     .filter(|v| !matches!(v, Value::Null | Value::Undefined))
-                    .map(|v| self.text(v))
+                    .map(|v| self.css_text(v))
                     .transpose()?
                     .unwrap_or_default();
                 let Some(name) = css_declaration_name(&name) else { return Ok(Value::Undefined); };
@@ -11518,7 +11550,7 @@ impl Host for Bridge<'_> {
                 return Ok(Value::Undefined);
             }
             if matches!(method, "getPropertyValue" | "removeProperty") && !args.is_empty() {
-                let Some(name) = css_declaration_name(&self.text(&args[0])?) else { return self.string(""); };
+                let Some(name) = css_declaration_name(&self.css_text(&args[0])?) else { return self.string(""); };
                 let value = self.get_style(node, &name)?;
                 if method == "removeProperty" {
                     self.set_style(node, &name, "", "")?;

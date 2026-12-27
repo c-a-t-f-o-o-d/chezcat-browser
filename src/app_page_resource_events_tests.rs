@@ -2039,3 +2039,17 @@ fn the_images_of_the_markup_come_in_the_order_of_their_priority() {
         }
     });
 }
+
+#[test]
+fn files_of_style_sheets_have_one_kind_of_line_break_and_no_null_characters() {
+    let page = "<!doctype html><title>Wait</title><link rel=stylesheet href=/main.css><style>#p{--c:1\r\n2;--d:3\u{c}4}</style><p id=p>Text</p>\
+        <script>onload=function(){var s=getComputedStyle(document.getElementById('p'));document.title=['--a','--b','--c','--d','--e','--f','--g','color'].map(function(name){return escape(s.getPropertyValue(name))}).join('|')}</script>";
+    let main = "@import\r\n'/other.css';\u{c}#p{--a:1\r\n2\r3\u{c}4\n5\0 6;color:\rrgb(1,2,3);color:\0red}";
+    let other = "#p\r{--b:1\r2\0;--e:'a\0b'}\u{c}#p{--f:'open\r;--g:1}";
+    both(|app| {
+        let site = Site::new(&[("/page", page), ("/main.css", main), ("/other.css", other)]);
+        site.open(app, "/page");
+        wait(app, "the values", |app| app.document.title.contains('|'));
+        assert_eq!(app.document.title, "1%0A2%0A3%0A4%0A5%uFFFD%206|1%0A2%uFFFD|1%0A2|3%0A4|%27a%uFFFDb%27||1|rgb%281%2C%202%2C%203%29");
+    });
+}

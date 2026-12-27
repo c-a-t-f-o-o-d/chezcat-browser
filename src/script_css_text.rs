@@ -59,7 +59,7 @@ impl Bridge<'_> {
         }
         self.state.work(1 + source.len().saturating_mul(16))?;
         self.state.copies(source.len().saturating_mul(64))?;
-        let declarations = self.css_text_declarations(&crate::css::syntax::closed(source))?;
+        let declarations = self.css_text_declarations(&crate::css::syntax::given(source))?;
         let mut winners: Vec<(String, String, bool)> = Vec::new();
         winners
             .try_reserve_exact(declarations.len())
@@ -159,3 +159,7 @@ impl Bridge<'_> {
         self.attribute(node, "style", Some(text))
     }
 }
+
+#[cfg(test)]
+#[path = "script_css_input_tests.rs"]
+mod input_tests;
