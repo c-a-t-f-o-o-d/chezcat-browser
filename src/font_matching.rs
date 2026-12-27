@@ -78,7 +78,7 @@ pub enum Slants { Italic, Oblique(i16, i16) }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Place { pub(crate) weight: u16, pub(crate) width: u16, pub(crate) slant: Slant }
 
-type Rank = (u8, u16);
+pub(super) type Rank = (u8, u16);
 
 impl Extent {
     pub fn new(weight: u16, italic: bool) -> Self {
@@ -160,6 +160,10 @@ pub(crate) struct SystemFamily {
     pub(crate) aliases: &'static [&'static str],
     /// Regular, bold, italic and bold italic files. Some families lack one.
     pub(crate) files: [&'static str; 4],
+}
+
+impl SystemFamily {
+    pub(super) fn named(&self, name: &str) -> bool { std::iter::once(&self.name).chain(self.aliases).any(|own| own.eq_ignore_ascii_case(name)) }
 }
 
 const fn family(name: &'static str, aliases: &'static [&'static str], files: [&'static str; 4]) -> SystemFamily { SystemFamily { name, aliases, files } }

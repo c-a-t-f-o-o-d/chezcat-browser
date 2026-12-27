@@ -1,21 +1,23 @@
 //! The families for Chinese, Japanese and Korean, on a system that has them.
 use super::*;
-use crate::fonts::{Book, Installed};
+use crate::font::{Font, Map};
+use crate::fonts::on_use::{OnUse, Sleeping, FONTS};
+use crate::fonts::{Book, Extent, Installed, Origin, Search};
 use crate::text::FontSpec;
 
-fn installed() -> Installed { Installed::load(&Search::new(false), None) }
+pub(crate) fn installed() -> Installed { Installed::load(&Search::new(false), None) }
 
-/// The fonts that have been read, by family and style.
-fn read(own: &Installed) -> Vec<(usize, usize)> {
-    own.eastern.0.iter().enumerate().flat_map(|(at, fonts)| fonts.iter().enumerate().filter(|font| font.1.face.get().is_some()).map(move |font| (at, font.0))).collect()
+/// The names and weights of the fonts that have been read.
+pub(crate) fn read(own: &Installed) -> Vec<(&'static str, u16)> {
+    own.on_use.0.iter().zip(FONTS).filter(|font| font.0.face.get().is_some()).map(|font| (font.1.family, font.1.style.0)).collect()
 }
 
-fn book() -> (Book, Arc<Installed>) {
+pub(crate) fn book() -> (Book, Arc<Installed>) {
     let own = Arc::new(installed());
     (Book::with(own.clone()), own)
 }
 
-fn wanted(weight: u16, language: Option<&str>) -> Wanted { Wanted { language: language.and_then(crate::text_language::system), ..Wanted::new(weight, false) } }
+pub(crate) fn wanted(weight: u16, language: Option<&str>) -> Wanted { Wanted { language: language.and_then(crate::text_language::system), ..Wanted::new(weight, false) } }
 
 fn family(book: &Book, families: &[&str], wanted: &Wanted, character: char) -> Option<String> {
     let families: Vec<String> = families.iter().map(|name| (*name).to_owned()).collect();
@@ -52,9 +54,9 @@ fn a_font_is_read_once_a_text_uses_it_and_only_that_one() {
     font.shape("\u{1f469}\u{200d}\u{1f467} \u{260e}\u{fe0f} \u{260e}\u{fe0e} 1\u{fe0f}\u{20e3} a\u{301} \u{ad}\u{2060}");
     assert_eq!(read(&own), []);
     family(&book, &["Arial"], &wanted(400, Some("ja")), '\u{65e5}');
-    assert_eq!(read(&own), [(1, 0)]);
+    assert_eq!(read(&own), [("Yu Gothic", 400)]);
     family(&book, &["Arial"], &wanted(700, Some("ko")), '\u{d55c}');
-    assert_eq!(read(&own), [(1, 0), (3, 1)]);
+    assert_eq!(read(&own), [("Yu Gothic", 400), ("Malgun Gothic", 700)]);
 }
 
 #[test]
@@ -67,13 +69,13 @@ fn a_page_can_name_the_families() {
         // `src: local()` of a rule finds the same font.
         assert!(Arc::ptr_eq(&book.local(name, &wanted(400, None)).unwrap(), &face));
     }
-    assert_eq!(read(&own), [(1, 0)]);
+    assert_eq!(read(&own), [("Yu Gothic", 400)]);
     // The name also decides about letters that other fonts have.
     assert_eq!(family(&book, &["Malgun Gothic", "Arial"], &wanted(400, Some("ja")), 'a').unwrap(), "Malgun Gothic");
     assert_eq!(family(&book, &["Arial", "Malgun Gothic"], &wanted(400, Some("ja")), '\u{4e00}').unwrap(), "Malgun Gothic");
-    for (weight, bold) in [(300, false), (500, false), (600, true), (900, true)] {
+    for (weight, own) in [(300, 300), (350, 300), (400, 400), (500, 400), (600, 700), (900, 700)] {
         let face = book.find(&["Malgun Gothic".into()], &wanted(weight, None), None).unwrap();
-        assert_eq!(face.extent, Extent::new(if bold { 700 } else { 400 }, false), "{weight}");
+        assert_eq!(face.extent, Extent::new(own, false), "{weight}");
     }
     // Other families of the same files stay unknown.
     for name in ["Yu Gothic UI", "Microsoft YaHei UI", "Yu Mincho", "MS Gothic", "SimSun"] { assert!(book.local(name, &wanted(400, None)).is_none(), "{name}"); }
@@ -88,20 +90,20 @@ fn a_family_of_the_page_hides_the_one_with_its_name() {
     assert!(face.web && Arc::ptr_eq(&face.font, &arial));
     assert!(read(&own).is_empty());
     assert_eq!(book.find(&["Yu Gothic".into()], &wanted(400, None), Some('\u{3042}')).unwrap().family, "Yu Gothic");
-    assert_eq!(read(&own), [(1, 0)]);
+    assert_eq!(read(&own), [("Yu Gothic", 400)]);
 }
 
 #[test]
 fn the_map_of_a_font_tells_what_the_font_has() {
     for search in [Search::new(false), Search { catalog: None }] {
-        let own = Eastern::find(&search, None);
-        for (at, family) in FAMILIES.iter().enumerate() {
-            let map = search.map(family.name, style(0), family.files[0]).unwrap();
-            let font = search.font(family.name, style(0), family.files[0], None, |bytes, index| Font::parse_installed(bytes, index).ok()).unwrap().1;
+        let own = OnUse::find(&search, None);
+        assert!(own.0.iter().all(|font| font.origin.is_some()));
+        for family in FONTS.iter().filter(|font| font.alone.is_empty() && font.style.0 == 400) {
+            let map = search.map(family.family, family.style, family.file).unwrap();
+            let font = search.font(family.family, family.style, family.file, None, |bytes, index| Font::parse_installed(bytes, index).ok()).unwrap().1;
             for character in ('\0'..='\u{ffff}').step_by(7).chain('\u{20000}'..='\u{2a6df}') {
-                assert_eq!(map.has(character), font.glyph_index(character) != 0, "{} {character:?}", family.name);
+                assert_eq!(map.has(character), font.glyph_index(character) != 0, "{} {character:?}", family.family);
             }
-            assert!(own.0[at].iter().all(|font| font.origin.is_some() && font.face.get().is_none()));
         }
     }
     // Parts that are missing or too large.
@@ -114,14 +116,16 @@ fn the_map_of_a_font_tells_what_the_font_has() {
 #[test]
 fn a_new_generation_keeps_the_fonts_that_were_read() {
     let first = installed();
-    first.eastern.face(1, 0).unwrap();
+    let at = FONTS.iter().position(|font| font.family == "Yu Gothic").unwrap();
+    first.on_use.face(at).unwrap();
     let same = Installed::load(&Search::new(true), Some(&first));
-    assert!(same.same(&first) && Arc::ptr_eq(&same.eastern.face(1, 0).unwrap(), &first.eastern.face(1, 0).unwrap()));
+    assert!(same.same(&first) && Arc::ptr_eq(&same.on_use.face(at).unwrap(), &first.on_use.face(at).unwrap()));
     // A font that was removed or replaced, and one that has come.
     let mut before = installed();
-    before.eastern.0[1][0] = Sleeping { origin: Some(Origin::Named(1, None)), ..first.eastern.0[1][0].clone() };
-    before.eastern.0[2][1] = Sleeping::default();
-    assert!(!before.same(&first) && before.eastern.face(2, 1).is_none());
+    before.on_use.0[at] = first.on_use.0[at].clone();
+    before.on_use.0[at].origin = Some(Origin::Named(1, None));
+    before.on_use.0[at + 1] = Sleeping::default();
+    assert!(!before.same(&first) && before.on_use.face(at + 1).is_none());
     let next = Installed::load(&Search::new(false), Some(&before));
     assert!(next.same(&first) && read(&next).is_empty());
 }
@@ -129,7 +133,7 @@ fn a_new_generation_keeps_the_fonts_that_were_read() {
 #[test]
 fn a_system_without_the_families_shows_what_it_did() {
     let mut own = installed();
-    own.eastern = Eastern::default();
+    own.on_use = OnUse::default();
     let book = Book::with(Arc::new(own));
     assert_eq!(family(&book, &["Yu Gothic", "Arial"], &wanted(400, Some("ja")), '\u{65e5}'), None);
     assert_eq!(family(&book, &["Yu Gothic", "Arial"], &wanted(400, Some("ja")), 'a').unwrap(), "Arial");

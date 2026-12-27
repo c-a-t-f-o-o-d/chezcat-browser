@@ -256,11 +256,6 @@ impl FontSpec {
     /// Whether the text wants other capitals or another place.
     fn formed(&self) -> bool { self.settings.as_ref().is_some_and(|settings| settings.variants().caps != Caps::Usual || settings.variants().shift != Shift::None) }
 
-    /// The font of the page for a character, or for the text as a whole.
-    fn found(&self, families: &[String], character: Option<char>) -> Option<Arc<Face>> {
-        self.book.find(families, &self.wanted, character).map(|face| face.varied(self.settings.as_ref()))
-    }
-
     /// Shape text from right to left. The caller has split it by direction.
     pub(crate) fn with_right_to_left(mut self, rtl: bool) -> Self {
         (self.rtl, self.split) = (rtl, true);
@@ -330,19 +325,13 @@ impl FontSpec {
         if self.primary.supports(character) {
             return Some(self.primary.clone());
         }
-        self.found(&self.families, Some(character))
+        self.book.find(&self.families, &self.wanted, Some(character)).map(|face| face.varied(self.settings.as_ref()))
     }
 
     pub fn metrics(&self) -> (i32, i32) {
-        if let Some(face) = self.found(&self.families, None) {
-            let metrics = face.metrics(self.size);
-            (
-                metrics.ascent.ceil().max(0.0) as i32,
-                metrics.descent.ceil().max(0.0) as i32,
-            )
-        } else {
-            (GLYPH_HEIGHT * self.scale, 2 * self.scale)
-        }
+        // The first font of the list. Looking it up again would be slow.
+        let metrics = self.primary.metrics(self.size);
+        (metrics.ascent.ceil().max(0.0) as i32, metrics.descent.ceil().max(0.0) as i32)
     }
 
     pub fn height(&self) -> i32 {
