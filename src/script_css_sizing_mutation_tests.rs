@@ -12,7 +12,7 @@ fn css_sizing_mutation_original_max_width(){let(mut d,mut f,mut p)=fixture();run
 #[test]
 fn css_sizing_mutation_invalid_matrix_preserves_priorities_indices_and_observers(){let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
 var t=document.getElementById('target'),s=t.style,names=['width','height','min-width','min-height','max-width','max-height'];for(var name of names)s.setProperty(name,'10px','important');var observer=new MutationObserver(function(){});observer.observe(t,{attributes:true});var before=t.getAttribute('style'),length=s.length,first=s[0];
-for(var name of names){for(var value of ['nonsense','-1px','10 px','1px 2px','1/**/0px','calc(','var(--missing']){s.setProperty(name,value,'');s[name]=value;}if(s.getPropertyValue(name)!=='10px'||s.getPropertyPriority(name)!=='important')throw 'invalid sizing mutated';}for(var name of ['max-width','max-height'])s.setProperty(name,'auto','important');
+for(var name of names){for(var value of ['nonsense','-1px','10 px','1px 2px','1/**/0px','calc(','var(--missing;']){s.setProperty(name,value,'');s[name]=value;}if(s.getPropertyValue(name)!=='10px'||s.getPropertyPriority(name)!=='important')throw 'invalid sizing mutated';}for(var name of ['max-width','max-height'])s.setProperty(name,'auto','important');
 if(t.getAttribute('style')!==before||s.length!==length||s[0]!==first||observer.takeRecords().length)throw 'invalid sizing observation';s.setProperty('width','','urgent');if(s.width!==''||observer.takeRecords().length!==1)throw 'exact empty removal';
 "#);}
 #[test]

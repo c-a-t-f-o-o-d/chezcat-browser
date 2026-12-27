@@ -37,8 +37,8 @@ fn inline_whitespace_components_invalid_assignments_preserve_declarations(){
     let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
 var target=document.getElementById('target'),style=target.style;
 style.whiteSpaceCollapse='preserve';style.textWrapMode='nowrap';var before=target.getAttribute('style');
-for(var bad of ['discard','preserve-spaces','normal','preserve nowrap','preserve-breaks wrap','var(--x','preserve x']){style.whiteSpaceCollapse=bad;if(target.getAttribute('style')!==before)throw 'invalid collapse changed source';}
-for(var bad of ['normal','balance','pretty','stable','avoid-short-last-line','wrap nowrap','var(--x']){style.textWrapMode=bad;if(target.getAttribute('style')!==before)throw 'invalid wrap changed source';}
+for(var bad of ['discard','preserve-spaces','normal','preserve nowrap','preserve-breaks wrap','var(--x;','preserve x']){style.whiteSpaceCollapse=bad;if(target.getAttribute('style')!==before)throw 'invalid collapse changed source';}
+for(var bad of ['normal','balance','pretty','stable','avoid-short-last-line','wrap nowrap','var(--x;']){style.textWrapMode=bad;if(target.getAttribute('style')!==before)throw 'invalid wrap changed source';}
 style.setProperty('white-space-collapse','collapse','invalid');style.setProperty('text-wrap-mode','wrap','invalid');if(target.getAttribute('style')!==before)throw 'invalid priority';
 "#);
     for(name,bad)in[("white-space-collapse","preserve\u{a0}"),("text-wrap-mode","\u{a0}wrap")]{

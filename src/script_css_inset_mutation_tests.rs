@@ -12,7 +12,7 @@ fn css_inset_mutation_original_inset(){let(mut d,mut f,mut p)=fixture();run(&mut
 #[test]
 fn css_inset_mutation_invalid_matrix_preserves_priorities_indices_and_observers(){let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
 var t=document.getElementById('target'),s=t.style,names=['top','right','bottom','left','inset'];for(var name of names)s.setProperty(name,'10px','important');var observer=new MutationObserver(function(){});observer.observe(t,{attributes:true});var before=t.getAttribute('style'),length=s.length,first=s[0];
-for(var name of names){for(var value of ['nonsense','10 px','1/**/0px','calc(','var(--missing','1px 2px 3px 4px 5px']){s.setProperty(name,value,'');s[name]=value;}if(s.getPropertyValue(name)!=='10px'||s.getPropertyPriority(name)!=='important')throw 'invalid inset mutated';}for(var name of ['top','right','bottom','left'])s.setProperty(name,'1px 2px','important');
+for(var name of names){for(var value of ['nonsense','10 px','1/**/0px','calc(','var(--missing;','1px 2px 3px 4px 5px']){s.setProperty(name,value,'');s[name]=value;}if(s.getPropertyValue(name)!=='10px'||s.getPropertyPriority(name)!=='important')throw 'invalid inset mutated';}for(var name of ['top','right','bottom','left'])s.setProperty(name,'1px 2px','important');
 if(t.getAttribute('style')!==before||s.length!==length||s[0]!==first||observer.takeRecords().length)throw 'invalid inset observation';s.setProperty('inset','','urgent');if(s.inset!==''||observer.takeRecords().length!==1)throw 'exact empty removal';
 "#);}
 #[test]

@@ -1,6 +1,15 @@
 //! Native whole declaration serialization and atomic attribute replacement.
 use super::*;
 
+/// The name of a custom property as a style sheet writes it, and its value
+/// with the comments in it.
+fn custom(item: &str) -> Option<(String, &str)> {
+    let (key, raw) = script_inline_style::declaration(item)?;
+    if !key.starts_with("--") && !key.contains('\\') { return None; }
+    let name = css_declaration_name(&crate::css::syntax::name(key))?;
+    name.starts_with("--").then(|| (crate::css::syntax::written_name(&name).into_owned(), raw))
+}
+
 /// These shorthands also set properties that the bridge does not list, so a
 /// block keeps each one as a single declaration instead of expanding it.
 fn whole_shorthand(item: &str) -> Option<(&'static str, &str)> {
@@ -20,12 +29,22 @@ impl Bridge<'_> {
         };
         for item in crate::css::declaration_items(source) {
             let begin = crate::css::syntax::offset(source, item);
+            if let Some((name, raw)) = custom(item) {
+                plain(self.state, &source[start..begin], &mut result)?;
+                start = (begin + item.len() + 1).min(source.len());
+                self.state.work(raw.len().saturating_add(name.len()))?;
+                self.state.copies(raw.len().saturating_add(name.len()))?;
+                let (value, important) = crate::css::declaration_priority(raw);
+                result.push((name, value.to_owned(), important));
+                continue;
+            }
             let Some((name, raw)) = whole_shorthand(item) else { continue; };
             plain(self.state, &source[start..begin], &mut result)?;
             start = (begin + item.len() + 1).min(source.len());
             self.state.work(raw.len())?;
             self.state.copies(raw.len())?;
             let clean = crate::css::without_comments(raw);
+            let clean = crate::css::syntax::plain(&clean);
             let (value, important) = crate::css::declaration_priority(&clean);
             let value = value.trim();
             if value.is_empty() || name == "font" && !script_inline_style::font_shorthand_valid(value, self.state)? { continue; }
@@ -40,7 +59,7 @@ impl Bridge<'_> {
         }
         self.state.work(1 + source.len().saturating_mul(16))?;
         self.state.copies(source.len().saturating_mul(64))?;
-        let declarations = self.css_text_declarations(source)?;
+        let declarations = self.css_text_declarations(&crate::css::syntax::closed(source))?;
         let mut winners: Vec<(String, String, bool)> = Vec::new();
         winners
             .try_reserve_exact(declarations.len())

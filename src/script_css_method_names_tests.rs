@@ -1,5 +1,7 @@
 //! Genuine CSS method names and bounded unsupported-name behavior.
 use super::*;
+#[path = "script_css_custom_property_tests.rs"]
+mod custom_properties;
 fn fixture()->(Document,Forms,Page){let mut d=crate::html::parse("<html><head></head><body><div id=target style='color:red;font-size:20px;background-color:blue'></div></body></html>");d.scripting_enabled=true;let mut f=Forms::new(&d);let mut p=Page::with_limits(crate::javascript::limits::BROWSER);p.set_geometry(crate::script_geometry::Geometry::new(640,480,1.0,&HashMap::new(),HashMap::new(),&crate::fonts::Book::empty()));assert_eq!(p.start(&mut d,&mut f,&[]).errors,0);(d,f,p)}
 fn run(d:&mut Document,f:&mut Forms,p:&mut Page,source:&str){assert_eq!(p.console_eval(d,f,source).errors,0,"{source}\n{}",p.report());}
 #[test]

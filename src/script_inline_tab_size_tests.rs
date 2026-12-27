@@ -22,7 +22,7 @@ style.tabSize='-0';if(style.tabSize!=='0')throw 'negative zero';
 fn inline_tab_size_invalid_values_and_css_boundaries_preserve_source(){
     let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
 var target=document.getElementById('target'),style=target.style;style.tabSize='4';var before=target.getAttribute('style');
-for(var bad of ['-1','20%','1 px','normal','calc(2px * 3px)','calc(2px / 0)','calc(1px + 1%)','var(--x','4\u00a0','\u20034']){style.tabSize=bad;if(target.getAttribute('style')!==before)throw 'invalid assignment '+bad;}
+for(var bad of ['-1','20%','1 px','normal','calc(2px * 3px)','calc(2px / 0)','calc(1px + 1%)','var(--x;','4\u00a0','\u20034']){style.tabSize=bad;if(target.getAttribute('style')!==before)throw 'invalid assignment '+bad;}
 style.setProperty('tab-size','5','invalid');if(target.getAttribute('style')!==before)throw 'invalid priority';
 style.tabSize=' \t 2.5 \n';if(style.tabSize!=='2.5')throw 'CSS whitespace control';
 "#);

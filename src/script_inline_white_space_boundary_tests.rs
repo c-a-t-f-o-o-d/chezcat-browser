@@ -11,7 +11,7 @@ fn run(d:&mut Document,f:&mut Forms,p:&mut Page,source:&str){let out=p.console_e
 fn inline_white_space_css_boundaries_invalid_literals_preserve_native_source(){
  let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
 var target=document.getElementById('target'),style=target.style;style.whiteSpace='nowrap';var before=target.getAttribute('style');
-for(var bad of ['pre\u00a0','\u2003pre','preserve\u00a0nowrap','invalid','pre pre','var(--bad']){style.whiteSpace=bad;if(target.getAttribute('style')!==before)throw 'invalid literal '+bad;}
+for(var bad of ['pre\u00a0','\u2003pre','preserve\u00a0nowrap','invalid','pre pre','var(--bad;']){style.whiteSpace=bad;if(target.getAttribute('style')!==before)throw 'invalid literal '+bad;}
 style.setProperty('white-space','pre','invalid');if(target.getAttribute('style')!==before)throw 'invalid priority';
 style.whiteSpace=' \t PrE-WrAp \n';if(style.whiteSpace!=='pre-wrap'||style.getPropertyValue('WHITE-SPACE')!=='pre-wrap'||getComputedStyle(target).whiteSpaceCollapse!=='preserve'||getComputedStyle(target).textWrapMode!=='wrap')throw 'CSS whitespace literal';
 if(style.length!==1||style.item(0)!=='white-space')throw 'native declaration key';

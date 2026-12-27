@@ -105,6 +105,6 @@ style.cssText='BACKGROUND:url(Kept.PPM) no-repeat;font:italic 12px/2 serif;text-
 if(style.cssText!=='background: url(Kept.PPM) no-repeat; font: italic 12px/2 serif; text-decoration: underline; color: red;'||node.getAttribute('style')!==style.cssText)throw 'whole shorthands '+style.cssText;
 style.cssText+='background:none !important;background:red';
 if(style.cssText!=='font: italic 12px/2 serif; text-decoration: underline; color: red; background: none !important;')throw 'last important shorthand '+style.cssText;
-style.cssText='background:red;background-color:blue;background:url(a';if(style.cssText!=='background: red; background-color: blue;')throw 'invalid shorthand '+style.cssText;
+style.cssText='background:red;background-color:blue;background:url(a b)';if(style.cssText!=='background: red; background-color: blue;')throw 'invalid shorthand '+style.cssText;
 "#);
 }

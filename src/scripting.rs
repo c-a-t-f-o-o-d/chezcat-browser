@@ -4533,6 +4533,7 @@ impl Bridge<'_> {
             return Err(format!("Inline style exceeds {} KiB.", self.state.limits.host.string_bytes / 1024).into());
         }
         self.state.copies(style.len())?;
+        let style = &*crate::css::syntax::closed(style);
         if matches!(name, "transform" | "translate") {
             let value = script_transform::specified_property(style, self.state, name)?;
             return self.string(&value);
@@ -4599,6 +4600,16 @@ impl Bridge<'_> {
             self.state.work(components.len().saturating_mul(3))?;
             if crate::css::declaration_priority(components).1 { return Ok(()); }
         }
+        // The end of the text closes what is open in it. Words of other
+        // properties are kept without escapes, as style sheets read them.
+        self.state.work(value.len())?;
+        let custom = name.starts_with("--");
+        let text = crate::css::syntax::prepared(value.into());
+        let whole = crate::css::syntax::closed(if custom { crate::css::syntax::trim(&text) } else { &text });
+        let plain = if custom { (&*whole).into() } else { crate::css::syntax::plain(&whole) };
+        // White space alone is an empty custom property and does not remove it.
+        let value = if custom && plain.is_empty() && !value.is_empty() { " " } else { &*plain };
+        if matches!(plain, std::borrow::Cow::Owned(_)) { self.state.copies(value.len().saturating_mul(3))?; }
         let normalized_order;
         let value = if name == "order" && !value.is_empty() {
             if !priority.is_empty() && !priority.eq_ignore_ascii_case("important") { return Ok(()); }
@@ -4680,6 +4691,9 @@ impl Bridge<'_> {
             return Err(format!("Inline style exceeds {} KiB.", self.state.limits.host.string_bytes / 1024).into());
         }
         self.state.copies(existing.len())?;
+        // The end of the attribute closes what is open in its last value. A
+        // declaration behind it must not become a part of that value.
+        let existing = &*crate::css::syntax::closed(existing);
         if name == "animation-timing-function" && !value.is_empty() {
             if let Some((prior, important)) = script_inline_style::easing_declaration(existing, self.state, script_inline_style::EasingText::Specified)? {
                 if prior == value && important == priority.eq_ignore_ascii_case("important") { return Ok(()); }
@@ -4693,7 +4707,7 @@ impl Bridge<'_> {
         self.state.work(1 + existing.len().saturating_mul(2))?;
         self.state.copies(existing.len().saturating_add(name.len()).saturating_add(value.len()).saturating_add(14))?;
         let limit = self.state.limits.host.string_bytes;
-        let value = if crate::css::whitespace_component_property(name){crate::css::easing_trim(value)}else{value.trim()};
+        let value = if name.starts_with("--") { value } else if crate::css::whitespace_component_property(name){crate::css::easing_trim(value)}else{value.trim()};
         let old_pending = self.doc.pending_scroll_styles.get(&node).map_or(&[][..], |v| v.as_slice());
         if let Some((style, records)) = script_inline_style::replace_pending_scroll(existing, name, value, priority, old_pending, limit, self.state)? {
             let Some(style) = style else { return Ok(()); };
@@ -11745,7 +11759,8 @@ fn prefix(text: &str, maximum: usize) -> &str {
     &text[..end]
 }
 fn css_declaration_name(name: &str) -> Option<String> {
-    if crate::css::computed_custom_property_name(name) { return Some(name.to_owned()); }
+    // A style sheet has no null characters, also not as escapes.
+    if crate::css::custom_property_name(name) { return Some(name.replace('\0', "\u{fffd}")); }
     if name.len() > 64 { return None; }
     let lower = name.to_ascii_lowercase();
     script_inline_style::PROPERTIES.binary_search(&lower.as_str()).ok().map(|_| lower)
@@ -11776,13 +11791,21 @@ fn supported_css_name(name: &str) -> Option<String> {
     script_inline_style::PROPERTIES.binary_search(&css.as_str()).is_ok().then_some(css)
 }
 fn validate_css_value(name: &str, value: &str, string_limit: usize) -> Result<(), String> {
-    if name.starts_with("--") && !crate::css::inline_custom_value(value) {
-        return Err("The custom property exceeds the supported inline value syntax.".into());
+    if name.starts_with("--") {
+        // Any text is a value whose strings, addresses and brackets are whole.
+        return if value.len() <= string_limit && crate::css::inline_custom_value(value) { Ok(()) }
+            else { Err("The text cannot be the value of a custom property.".into()) };
+    }
+    // What a value with a use of a custom property means is only known when it
+    // is used, so every property takes it.
+    // https://www.w3.org/TR/css-variables-1/#using-variables
+    if value.len() <= string_limit && crate::css::syntax::function(value, 0, "var").is_some() {
+        return if crate::css::inline_custom_value(value) { Ok(()) } else { Err("A use of a custom property is not complete.".into()) };
     }
     if name == "background" {
         // Styles read the whole shorthand and ignore one that is not valid,
         // as they do for the same text in markup.
-        if value.len() > string_limit || value.contains('\\')
+        if value.len() > string_limit
             || value.chars().any(|ch| ch.is_control() && !ch.is_ascii_whitespace())
             || !script_inline_style::one_value(value) {
             return Err("Background shorthand is not a single value.".into());
@@ -11791,13 +11814,9 @@ fn validate_css_value(name: &str, value: &str, string_limit: usize) -> Result<()
     }
     if name == "background-image" {
         // Reuse the genuine single-image parser. Shared declaration boundaries
-        // preserve semicolons and bangs inside URL payloads. Escaped mutation
-        // values retain the bridge's explicit finite-subset refusal.
-        if value.len() > string_limit || value.chars().any(|ch| {
-            ch.is_control() && !ch.is_ascii_whitespace()
-                || ch == '\\'
-        }) {
-            return Err("Background image mutation exceeds the string bound or contains unsupported controls/escapes.".into());
+        // preserve semicolons and bangs inside URL payloads.
+        if value.len() > string_limit || value.chars().any(|ch| ch.is_control() && !ch.is_ascii_whitespace()) {
+            return Err("Background image mutation exceeds the string bound or contains unsupported controls.".into());
         }
         let keyword = value.trim();
         if keyword.is_empty() || ["none", "inherit", "initial", "unset"].iter().any(|word| keyword.eq_ignore_ascii_case(word))
@@ -11809,14 +11828,15 @@ fn validate_css_value(name: &str, value: &str, string_limit: usize) -> Result<()
     // The names of fonts and of their settings can be strings. The rest of the
     // value is what the checks are about.
     let outside;
+    let named = matches!(name, "font" | "font-family");
     let checked = if value.len() <= string_limit && value.contains(['\'', '"'])
-        && (matches!(name, "font" | "font-family") || crate::css::font_settings::property(name)) {
+        && (named || crate::css::font_settings::property(name)) {
         outside = without_strings(value).ok_or("A string must end on its line.")?;
         outside.as_str()
     } else { value };
     if value.len() > string_limit
         || value.chars().any(|ch| ch.is_control() && !ch.is_ascii_whitespace())
-        || checked.contains([';', '{', '}', '\\', '@', '!', '\'', '"'])
+        || checked.contains([';', '{', '}', '@', '!', '\'', '"']) || checked.contains('\\') && !named
         || checked.to_ascii_lowercase().contains("url(")
     {
         return Err(

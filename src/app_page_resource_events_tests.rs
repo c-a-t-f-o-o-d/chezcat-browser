@@ -1818,3 +1818,19 @@ fn a_page_without_scripts_asks_for_lazy_images_at_once() {
         wait(app, "far image", |_| site.seen("/far.ppm"));
     });
 }
+
+#[test]
+fn a_script_gives_the_style_sheet_a_picture_in_a_custom_property() {
+    let picture = colored(20, 20, "69 33 205");
+    let page = "<!doctype html><title>Seen</title><style>#a{width:20px;height:20px;background:var(--picture)}</style><body><div id=a></div><div id=b style='width:20px;height:20px'></div>\
+        <script>onkeydown=function(){document.getElementById('a').style.setProperty('--picture','url(\"/one.ppm?a;b\")');\
+        document.getElementById('b').style.cssText+=';--a\\\\ b: url(/two.ppm);background:var(--a\\\\ b)'}</script>";
+    both(|app| {
+        let site = Site::new(&[("/page", page), ("/one.ppm?a;b", &picture), ("/two.ppm", &picture)]);
+        site.open(app, "/page");
+        settled(app);
+        assert_eq!(area(app, 0x4521cd), 0);
+        app.key(0x41, false, false, false);
+        wait(app, "both pictures", |app| area(app, 0x4521cd) == 800);
+    });
+}
