@@ -6,6 +6,14 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 impl App {
+    /// The page and its files are loaded, and nothing that it asked for is on
+    /// its way. Unlike `!is_loading()`, this does not need a moment without
+    /// any work, which a page with a short interval may never have.
+    pub(crate) fn test_page_loaded(&self) -> bool {
+        !self.is_navigation_loading() && !self.page_images_pending() && !self.native_resources_pending()
+            && self.dynamic_pending == 0 && self.pending_stylesheets == 0 && self.pending_images.is_empty() && !self.responsive_images.pending()
+    }
+
     #[track_caller]
     pub(crate) fn test_wait_for_native_page(&mut self) {
         let deadline = Instant::now() + Duration::from_secs(12);

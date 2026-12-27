@@ -203,7 +203,7 @@ fn turn(app: &mut App) {
 fn wait(app: &mut App, what: &str, condition: impl Fn(&App) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(40);
     while !condition(app) {
-        assert!(Instant::now() < deadline, "{what}: {} {:?}", app.document.title, app.events.iter().rev().take(12).collect::<Vec<_>>());
+        assert!(Instant::now() < deadline, "{what}: {} at {}, loading {}, loaded {} {:?}", app.document.title, app.scroll, app.is_loading(), app.test_page_loaded(), app.events.iter().rev().take(12).collect::<Vec<_>>());
         turn(app);
     }
 }
@@ -419,7 +419,8 @@ fn slow_async_scripts_leave_room_for_one_that_the_parser_needs() {
         site.open(app, "/page");
         wait(app, "the parsed page", |app| app.document.title == "d: quick next content");
         // None of the slow files had to end first.
-        assert!(site.seen("/held0.js") && !site.seen("/held3.js") && !site.seen("/held4.js"));
+        wait(app, "a slow file", |_| site.seen("/held0.js"));
+        assert!(!site.seen("/held3.js") && !site.seen("/held4.js"));
         site.release();
         wait(app, "the load event", |app| app.document.title == "d: quick next content load");
     });
@@ -848,6 +849,7 @@ fn a_page_that_scripts_write_after_loading_is_drawn_and_works() {
             if start.contains("onclick") {
                 wait(app, "the old page", |app| app.document.title == "0|complete" && shows(app, 0xa92f47) && !app.is_loading());
                 click(app);
+                wait(app, "the turn of the click", |app| !app.native_input_pending());
                 go_on(app, 60);
                 app.set_scroll(300);
             }
@@ -1055,5 +1057,24 @@ fn every_kind_of_classic_script_sees_the_markup_before_it() {
         site.open(app, "/page");
         wait(app, "the last script", |app| app.document.title.ends_with('+'));
         assert_eq!(app.document.title, "Seen 1- 2- 3- 4- 5+");
+    });
+}
+
+#[test]
+fn a_page_scrolls_for_its_script_while_the_window_asks_for_new_views() {
+    let page = "<!doctype html><title>Waiting</title><body style='margin:0'><p style='height:4000px'>long</p>\
+        <script>onload=function(){document.title='loaded';setTimeout(function(){scrollTo(0,300);document.title='moved'},200)}</script>";
+    both(|app| {
+        let site = Site::new(&[("/page", page)]);
+        site.open(app, "/page");
+        wait(app, "the loaded page", |app| app.document.title == "loaded");
+        let start = Instant::now();
+        // A frame that is drawn when the window asks for another view is left out.
+        while start.elapsed() < Duration::from_millis(400) {
+            turn(app);
+            std::thread::sleep(Duration::from_millis(20));
+            app.request_visual_update();
+        }
+        wait(app, "the place of the script", |app| app.document.title == "moved" && app.scroll == 300);
     });
 }

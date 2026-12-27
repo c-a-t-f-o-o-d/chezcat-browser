@@ -179,7 +179,7 @@ fn text_is_shown_before_a_swap_font_and_changes_when_it_arrives() {
         assert!(app.is_loading());
         let before = painted(app);
         site.release();
-        wait(app, "the font", |app| app.document.title == "[a]true loaded" && !app.is_loading());
+        wait(app, "the font", |app| app.document.title == "[a]true loaded" && app.test_page_loaded());
         poll(app, 40);
         assert_ne!(painted(app), before);
         assert_eq!(site.count("/held.ttf"), 1);
@@ -206,8 +206,7 @@ fn a_font_is_loaded_when_later_text_needs_it() {
         // Only the face with these characters is asked for, and only once.
         assert_eq!((site.count("/open.ttf"), site.count("/held.ttf"), site.count("/held-too.ttf")), (1, 0, 1));
         assert!(!app.late_fonts.pending());
-        // The timer of the page can be at work at any one moment.
-        wait(app, "the end of loading", |app| !app.is_loading());
+        wait(app, "the end of loading", |app| app.test_page_loaded());
     });
 }
 
@@ -221,7 +220,7 @@ fn an_optional_font_that_comes_too_late_changes_nothing() {
         poll(app, 200);
         let before = painted(app);
         site.release();
-        wait(app, "the end of loading", |app| app.document.title.ends_with("loaded") && !app.is_loading());
+        wait(app, "the end of loading", |app| app.document.title.ends_with("loaded") && app.test_page_loaded());
         poll(app, 60);
         assert_eq!(app.document.title, "[] loaded");
         assert!(painted(app) == before);
@@ -243,12 +242,12 @@ fn late_fonts_keep_to_policy_origin_and_media_type() {
     both(|app| {
         let site = Site::new(&[("/page", "", &source), ("/none", "Content-Security-Policy: font-src 'none'\r\n", &source)]);
         site.open(app, "/page");
-        wait(app, "the fonts", |app| app.document.title == "[ef] loaded" && !app.is_loading());
+        wait(app, "the fonts", |app| app.document.title == "[ef] loaded" && app.test_page_loaded());
         // A file that is missing is asked for once.
         assert_eq!((site.count("/missing.ttf"), site.count("/font.svg")), (1, 0));
         let before = site.requests.lock().unwrap().len();
         site.open(app, "/none");
-        wait(app, "the page without fonts", |app| app.location.display().ends_with("/none") && app.document.title.ends_with("loaded") && !app.is_loading());
+        wait(app, "the page without fonts", |app| app.location.display().ends_with("/none") && app.document.title.ends_with("loaded") && app.test_page_loaded());
         poll(app, 40);
         assert_eq!(site.requests.lock().unwrap().len(), before + 1, "{:?}", site.requests.lock().unwrap());
     });
@@ -263,7 +262,7 @@ fn a_font_of_the_page_before_does_not_reach_the_next_one() {
         site.open(app, "/page");
         wait(app, "the first page", |app| app.document.title == "[]" && site.count("/held.ttf") == 1);
         site.open(app, "/next");
-        wait(app, "the next page", |app| app.location.display().ends_with("/next") && app.document.title == "[] loaded" && !app.is_loading());
+        wait(app, "the next page", |app| app.location.display().ends_with("/next") && app.document.title == "[] loaded" && app.test_page_loaded());
         site.release();
         poll(app, 120);
         assert_eq!(app.document.title, "[] loaded");
@@ -325,7 +324,7 @@ fn faces_in_conditions_follow_the_window_after_loading() {
     both(|app| {
         let site = Site::new(&[("/page", "", &source)]);
         site.open(app, "/page");
-        wait(app, "the wide page", |app| app.document.title == "[]0 loaded" && !app.is_loading());
+        wait(app, "the wide page", |app| app.document.title == "[]0 loaded" && app.test_page_loaded());
         assert_eq!(site.count("/open.ttf"), 0);
         for _ in 0..2 {
             app.resize(400, 480);
@@ -461,7 +460,7 @@ fn redirects_of_late_fonts_keep_to_policy_and_request_rules() {
         let opened = |app: &mut App, path: &str, title: &str| {
             site.requests.lock().unwrap().clear();
             site.open(app, path);
-            wait(app, path, |app| app.location.display().ends_with(path) && app.document.title.ends_with("loaded") && !app.late_fonts.pending());
+            wait(app, path, |app| app.location.display().ends_with(path) && app.document.title == title && !app.late_fonts.pending());
             poll(app, 40);
             assert_eq!(app.document.title, title, "{path} {:?}", site.requests.lock().unwrap());
             ["/away.ttf", "/near.ttf", "/open.ttf"].map(|path| site.count(path))
