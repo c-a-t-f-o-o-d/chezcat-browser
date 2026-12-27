@@ -10,8 +10,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 pub(super) enum Stop {
     /// Everything of one generation of a document.
     Document(u64),
-    /// The turns up to this sequence. Later turns go on.
-    Turns(u64),
+    /// The turn that runs when this comes, unless the window sent it after
+    /// this sequence. Later turns go on.
+    Running(u64),
     /// One command that the window no longer wants.
     Command(u64),
     /// Repaints up to this sequence that nobody will see.
@@ -19,7 +20,7 @@ pub(super) enum Stop {
 }
 
 #[cfg(test)]
-crate::wire::wire!(enum Stop { Document(generation), Turns(through), Command(sequence), Paints(through) });
+crate::wire::wire!(enum Stop { Document(generation), Running(through), Command(sequence), Paints(through) });
 
 /// The signals of one page thread.
 #[derive(Default)]
@@ -81,24 +82,50 @@ fn open(signals: &Mutex<Signals>) -> MutexGuard<'_, Signals> {
     signals.lock().unwrap_or_else(|failed| failed.into_inner())
 }
 
-/// For the window.
-impl Stops {
+/// The end of the window, which can only send.
+pub(super) struct StopSender(Arc<Stops>);
+
+impl StopSender {
     pub(super) fn send(&self, stop: Stop) {
         #[cfg(test)]
         let stop = crate::wire::across(stop);
-        match stop {
-            Stop::Document(generation) => open(&self.documents).stop(generation),
-            Stop::Command(sequence) => open(&self.commands).stop(sequence),
-            Stop::Turns(through) => { self.turns.fetch_max(through, Ordering::AcqRel); }
-            Stop::Paints(through) => { self.paints.fetch_max(through, Ordering::AcqRel); }
-        }
+        self.0.arrive(stop);
     }
 
-    pub(super) fn running(&self) -> u64 { self.running.load(Ordering::Acquire) }
+    /// The page side, for tests that look at it or prepare it.
+    #[cfg(test)]
+    pub(super) fn page(&self) -> &Stops { &self.0 }
 }
 
 /// For the page thread.
 impl Stops {
+    pub(super) fn line() -> (StopSender, Arc<Self>) {
+        let page = Arc::new(Self::default());
+        (StopSender(page.clone()), page)
+    }
+
+    fn arrive(&self, stop: Stop) {
+        match stop {
+            Stop::Document(generation) => open(&self.documents).stop(generation),
+            Stop::Command(sequence) => open(&self.commands).stop(sequence),
+            Stop::Running(through) => {
+                let running = self.running.load(Ordering::Acquire);
+                if running <= through { self.stop_turns(running); }
+            }
+            Stop::Paints(through) => { self.paints.fetch_max(through, Ordering::AcqRel); }
+        }
+    }
+
+    /// End the turns up to this sequence.
+    pub(super) fn stop_turns(&self, through: u64) { self.turns.fetch_max(through, Ordering::AcqRel); }
+
+    #[cfg(test)]
+    pub(super) fn running(&self) -> u64 { self.running.load(Ordering::Acquire) }
+
+    /// Whether a turn runs that nothing has stopped.
+    #[cfg(test)]
+    pub(super) fn runs_on(&self) -> bool { self.running() > self.turns.load(Ordering::Acquire) }
+
     pub(super) fn run(&self, sequence: u64) { self.running.store(sequence, Ordering::Release); }
 
     pub(super) fn document(&self, generation: u64) -> ExecutionInterrupt { open(&self.documents).signal(generation) }

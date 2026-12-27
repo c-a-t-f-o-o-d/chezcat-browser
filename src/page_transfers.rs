@@ -96,12 +96,17 @@ mod bytes {
     }
 }
 
-/// The requests that the window has, by number.
+/// The requests that the window has, by number. The page never reads it.
 #[derive(Default)]
 pub(crate) struct Transfers {
-    /// Used by the page only: the last number that it gave.
-    last: AtomicU64,
     known: Mutex<Known>,
+}
+
+/// The end of the page: it gives the numbers, and it can only send changes.
+#[derive(Clone, Default)]
+pub(crate) struct Changes {
+    last: Arc<AtomicU64>,
+    window: Arc<Transfers>,
 }
 
 #[derive(Default)]
@@ -144,15 +149,30 @@ impl Reached {
     }
 }
 
-/// For the page.
-impl Transfers {
+impl Changes {
+    pub(crate) fn to(window: &Arc<Transfers>) -> Self { Self { last: Arc::default(), window: window.clone() } }
+
     pub(crate) fn number(&self) -> u64 {
         self.last.fetch_add(1, Ordering::Relaxed) + 1
     }
 
-    pub(super) fn change(&self, number: u64, change: Change) {
+    pub(super) fn send(&self, number: u64, change: Change) {
         #[cfg(test)]
         let (number, change) = crate::wire::across((number, change));
+        self.window.arrive(number, change);
+    }
+
+    pub(crate) fn stop(&self, number: u64) {
+        self.send(number, Change::Stop);
+    }
+
+    /// The other end, for a window that runs its page itself.
+    pub(crate) fn window(&self) -> Arc<Transfers> { self.window.clone() }
+}
+
+/// For the window.
+impl Transfers {
+    fn arrive(&self, number: u64, change: Change) {
         let mut known = self.known();
         if let Some(reached) = known.sent.get(&number) {
             reached.apply(change);
@@ -161,13 +181,6 @@ impl Transfers {
         }
     }
 
-    pub(crate) fn stop(&self, number: u64) {
-        self.change(number, Change::Stop);
-    }
-}
-
-/// For the window.
-impl Transfers {
     fn known(&self) -> std::sync::MutexGuard<'_, Known> {
         // Every change is complete before its lock ends.
         self.known.lock().unwrap_or_else(|failed| failed.into_inner())
@@ -200,7 +213,7 @@ impl Transfers {
 
 /// The page side of a request that the window has.
 pub(super) struct Sent {
-    transfers: Arc<Transfers>,
+    changes: Changes,
     number: u64,
 }
 
@@ -215,10 +228,10 @@ pub(super) struct Received {
 
 impl Request {
     /// The facts for the window. From here on the page reaches the request of
-    /// the window through `transfers`.
-    pub(crate) fn order(&self, transfers: &Arc<Transfers>, storage_limit: usize) -> TransferOrder {
-        let number = transfers.number();
-        let _ = self.sent.set(Sent { transfers: transfers.clone(), number });
+    /// the window through `changes`.
+    pub(crate) fn order(&self, changes: &Changes, storage_limit: usize) -> TransferOrder {
+        let number = changes.number();
+        let _ = self.sent.set(Sent { changes: changes.clone(), number });
         TransferOrder {
             number,
             target: self.target.clone(),
@@ -243,7 +256,7 @@ impl Request {
 
     pub(super) fn tell(&self, change: Change) {
         if let Some(sent) = self.sent.get() {
-            sent.transfers.change(sent.number, change);
+            sent.changes.send(sent.number, change);
         }
     }
 

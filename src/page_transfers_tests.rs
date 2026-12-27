@@ -32,10 +32,10 @@ fn count(used: &Arc<AtomicUsize>) -> usize { used.load(Ordering::Acquire) }
 #[test]
 fn the_window_makes_its_own_request_from_the_facts_and_counts_it_itself() {
     let (page, window) = (Arc::default(), Arc::default());
-    let transfers = Arc::new(Transfers::default());
+    let changes = Changes::default();
     let first = page_request(&page, 0);
     let held = count(&page);
-    let order = first.order(&transfers, LIMIT);
+    let order = first.order(&changes, LIMIT);
     assert_eq!((order.number, order.storage_limit, count(&page)), (1, LIMIT, held));
     let request = order.request(window, LIMIT).unwrap();
     assert_eq!(request.target.path, "/data");
@@ -47,10 +47,10 @@ fn the_window_makes_its_own_request_from_the_facts_and_counts_it_itself() {
 
     let window: Arc<AtomicUsize> = Arc::default();
     let second = page_request(&page, 0);
-    let small = second.order(&transfers, LIMIT);
+    let small = second.order(&changes, LIMIT);
     assert_eq!(small.number, 2);
     assert!(small.request(window.clone(), 16).is_err(), "the window refuses what it has no room for");
-    let request = second.order(&transfers, LIMIT).request(window.clone(), LIMIT).unwrap();
+    let request = second.order(&changes, LIMIT).request(window.clone(), LIMIT).unwrap();
     assert_eq!(count(&window), count(&page));
     drop(request);
     assert_eq!(count(&window), 0);
@@ -61,46 +61,48 @@ fn the_window_makes_its_own_request_from_the_facts_and_counts_it_itself() {
 #[test]
 fn a_stop_reaches_a_stylesheet_also_when_later_requests_came_first() {
     let used: Arc<AtomicUsize> = Arc::default();
-    let transfers = Arc::new(Transfers::default());
-    let (sheet, other) = (transfers.number(), transfers.number());
+    let changes = Changes::default();
+    let transfers = changes.window();
+    let (sheet, other) = (changes.number(), changes.number());
     let page = page_request(&used, 0);
-    let order = page.order(&transfers, LIMIT);
+    let order = page.order(&changes, LIMIT);
     let number = order.number;
-    let later = transfers.number();
+    let later = changes.number();
     let window = order.request(used.clone(), LIMIT).unwrap();
     transfers.admit(number, &window);
     // Neither stylesheet has come, and the request has.
-    transfers.stop(sheet);
+    changes.stop(sheet);
     let (stopped, going) = (transfers.stop_of(sheet), transfers.stop_of(other));
     let read = |flags: [&Arc<AtomicBool>; 2]| flags.map(|flag| flag.load(Ordering::Acquire));
     assert_eq!(read([&stopped, &going]), [true, false]);
-    transfers.stop(other);
+    changes.stop(other);
     assert_eq!(read([&stopped, &going]), [true, true]);
     assert!(!window.cancel.load(Ordering::Acquire));
 
     // The other way round: a later stylesheet does not hide an abort.
     let next = page_request(&used, 0);
-    let order = next.order(&transfers, LIMIT);
+    let order = next.order(&changes, LIMIT);
     let number = order.number;
-    let last = transfers.stop_of(transfers.number());
+    let last = transfers.stop_of(changes.number());
     next.abort();
     let window = order.request(used, LIMIT).unwrap();
     transfers.admit(number, &window);
     assert!(window.cancel.load(Ordering::Acquire) && !last.load(Ordering::Acquire));
 
     drop((stopped, going));
-    transfers.stop(sheet);
+    changes.stop(sheet);
     assert!(transfers.known().early.is_empty(), "a stop after the end is not kept");
-    transfers.stop(later);
+    changes.stop(later);
     assert!(transfers.known().early.is_empty(), "a number below the newest one of its kind is over");
 }
 
 #[test]
 fn an_abort_reaches_only_the_request_with_its_number() {
     let used: Arc<AtomicUsize> = Arc::default();
-    let transfers = Arc::new(Transfers::default());
+    let changes = Changes::default();
+    let transfers = changes.window();
     let pages = [page_request(&used, 0), page_request(&used, 0), page_request(&used, 0)];
-    let orders = pages.each_ref().map(|page| page.order(&transfers, LIMIT));
+    let orders = pages.each_ref().map(|page| page.order(&changes, LIMIT));
     let numbers = orders.each_ref().map(|order| order.number);
     // The last one is given up before the window has it.
     pages[2].abort();
@@ -115,7 +117,7 @@ fn an_abort_reaches_only_the_request_with_its_number() {
     pages[0].abort();
     assert!(transfers.known().early.is_empty(), "an abort after the end is not kept");
     let next = page_request(&used, 0);
-    let order = next.order(&transfers, LIMIT);
+    let order = next.order(&changes, LIMIT);
     let number = order.number;
     let window = order.request(used.clone(), LIMIT).unwrap();
     transfers.admit(number, &window);
@@ -126,9 +128,10 @@ fn an_abort_reaches_only_the_request_with_its_number() {
 #[test]
 fn a_new_timeout_reaches_a_request_on_its_way_and_a_running_one() {
     let used: Arc<AtomicUsize> = Arc::default();
-    let transfers = Arc::new(Transfers::default());
+    let changes = Changes::default();
+    let transfers = changes.window();
     let admit = |page: &Request, change: Option<u32>| {
-        let order = page.order(&transfers, LIMIT);
+        let order = page.order(&changes, LIMIT);
         let number = order.number;
         if let Some(millis) = change { page.set_timeout(millis); }
         let window = order.request(used.clone(), LIMIT).unwrap();

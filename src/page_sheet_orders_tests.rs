@@ -65,7 +65,7 @@ fn a_sheet_is_asked_for_as_facts_and_stays_charged_until_its_answer() {
 #[test]
 fn a_replaced_sheet_is_stopped_by_number_and_its_answer_is_still_counted() {
     let (mut doc, mut forms, mut page) = page(&format!("{ADD} var link = add('one');"));
-    let transfers = page.transfers();
+    let transfers = page.transfers().window();
     let first = page.take_sheet_orders().pop_front().unwrap();
     let flag = transfers.stop_of(first.number);
     run(&mut doc, &mut forms, &mut page, "link.href = '/two.css';");

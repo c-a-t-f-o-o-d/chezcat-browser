@@ -58,7 +58,7 @@ impl App {
     /// Where the page reaches its requests by number.
     pub(super) fn page_transfers(&self) -> std::sync::Arc<crate::script_request_core::Transfers> {
         self.native_page.transfers()
-            .or_else(|| self.scripting.as_ref().map(crate::scripting::Page::transfers))
+            .or_else(|| self.scripting.as_ref().map(|page| page.transfers().window()))
             .unwrap_or_default()
     }
 

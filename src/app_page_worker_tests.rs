@@ -527,6 +527,38 @@ window.addEventListener('load',function(){document.title=trace+' window';});
     assert_eq!(worker.take_presentation().unwrap().value, "first second window");
 }
 
+/// Each end is one way: what the window holds of a page is a sender, an inbox
+/// or a value of its own.
+#[test]
+fn the_window_holds_nothing_that_its_page_changes() {
+    for (source, name) in [
+        (include_str!("app_page_worker.rs"), "pub(crate) struct PageWorker<C, P> {"),
+        (include_str!("app_page_view_lane.rs"), "pub(super) struct ViewLane {"),
+    ] {
+        let fields = source.split_once(name).unwrap().1.split_once("\n}").unwrap().0;
+        for shared in ["Mutex", "Atomic", "Arc<Stops>", "RwLock"] {
+            assert!(!fields.contains(shared), "{name} holds {shared}");
+        }
+    }
+}
+
+/// A result that waits is found without a counter that the page writes.
+#[test]
+fn the_window_learns_of_a_waiting_result_and_still_takes_it() {
+    let (_session, tab, _) = session_tabs();
+    let pool = PageWorkers::new(1).unwrap();
+    let (notify, wake) = channel();
+    let mut worker = pool.spawn(tab, 3, Arc::new(move || { let _ = notify.send(()); }),
+        |(), _, _| Ok(()), |doc, _| Ok(doc.document.title.clone())).unwrap();
+    assert!(!worker.result_waits());
+    let installed = submit(&mut worker, install(1, "Page", None));
+    wake.recv_timeout(WATCHDOG).unwrap();
+    assert!(worker.result_waits() && worker.result_waits());
+    assert_eq!(worker.outstanding(), 1, "a look takes nothing");
+    assert_eq!(worker.try_event().unwrap().unwrap().ticket, installed);
+    assert!(!worker.result_waits() && !worker.busy());
+}
+
 #[test]
 fn terminal_load_events_continue_after_refusal_without_replaying_started_notifications() {
     for phase in ["unadmitted", "ready", "load"] {
@@ -576,7 +608,7 @@ window.addEventListener('pageshow',function(event){
     deliver_content_ready(&mut worker, &wake, installed.page_key);
     if phase == "unadmitted" {
         // Stage interruption before the owner admits the terminal event task.
-        worker.stops.send(Stop::Turns(worker.sequence + 1));
+        worker.stops.page().stop_turns(worker.sequence + 1);
     }
     let finishing = submit(&mut worker, Command::FinishLoading(installed.page_key));
     let deadline = Instant::now() + WATCHDOG;

@@ -2,8 +2,11 @@
 //! originating tab, document, and work generation across asynchronous delivery.
 #[path = "page_stops.rs"]
 mod page_stops;
-use page_stops::{Stop, Stops};
-use crate::script_request_core::Transfers;
+use page_stops::{Stop, StopSender, Stops};
+#[path = "page_inbox.rs"]
+pub(super) mod page_inbox;
+use page_inbox::{line, Inbox, Message};
+use crate::script_request_core::{Changes, Transfers};
 use super::page_document::PageDocument;
 use super::page_input::{InputResult, InputState, Request as InputRequest};
 use super::page_resource_events::ResourceResult;
@@ -18,9 +21,9 @@ use crate::loader::{Script, Wake};
 use crate::navigation::IndicatedPart;
 use crate::scripting::session_broadcast::{DocumentId as BroadcastDocument, Router as BroadcastRouter};
 use crate::scripting::{KeyboardInput, Outcome, Page};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::io;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
 use std::sync::{Arc, Mutex, TryLockError};
 use std::thread;
@@ -298,6 +301,11 @@ pub(crate) struct Presentation<P> {
     pub(crate) value: P,
 }
 
+impl<P: Crosses> Message for Presentation<P> {
+    #[cfg(test)]
+    fn across(self) -> Self { Presentation::across(self) }
+}
+
 pub(crate) struct PageView<P> {
     pub(crate) page: P,
     /// The base address, and whether it is the address of the page.
@@ -516,15 +524,11 @@ impl PageWorkers {
         let permit = Permit { pool: self.0.clone(), tab, wake: wake.clone() };
         let (commands, incoming) = mpsc::sync_channel::<Envelope<C>>(queue_capacity);
         let (completed, events) = mpsc::sync_channel(queue_capacity);
-        let waiting = Arc::new(AtomicUsize::new(0));
-        let sent = waiting.clone();
         let (close, close_requested) = mpsc::sync_channel::<CloseDocument>(1);
-        let published = Arc::new(Mutex::new(None));
-        let outgoing = published.clone();
-        let stops = Arc::new(Stops::default());
-        let page_stops = stops.clone();
+        let (finished, frames) = line();
+        let (stops, page_stops) = Stops::line();
         let transfers = Arc::new(Transfers::default());
-        let page_transfers = transfers.clone();
+        let page_transfers = Changes::to(&transfers);
         // Page scripts moved off the executable entry thread. Match its already
         // qualified eight-MiB reservation instead of Rust's smaller default.
         // Native measured headroom, work/cancellation guards and the bounded
@@ -672,10 +676,7 @@ impl PageWorkers {
                         match present(doc, &turn, ticket.page_key) {
                             Ok(value) if !turn.is_cancelled() => {
                                 timer_update = Some(doc.scripting.as_ref().and_then(Page::next_timer_deadline));
-                                let view = Presentation { ticket, value };
-                                #[cfg(test)]
-                                let view = view.across();
-                                *outgoing.lock().unwrap() = Some(view);
+                                finished.send(Presentation { ticket, value });
                                 last_frame = Some(ticket);
                             }
                             Err(error) if !turn.is_cancelled() => {
@@ -728,7 +729,6 @@ impl PageWorkers {
                     .is_some_and(Page::native_startup_task_pending);
                 #[cfg(test)]
                 let completion = completion.across();
-                sent.fetch_add(1, Ordering::Release);
                 if completed.send(Event { ticket, completion, presentation_error, timer_update, startup_task_pending,
                     #[cfg(test)] sent: std::time::Instant::now() }).is_err() { break }
                 wake();
@@ -749,9 +749,9 @@ impl PageWorkers {
         Ok(PageWorker {
             #[cfg(test)]
             recent: [(0, ""); 12],
-            stops, transfers, skipped_paints: Cell::new(0), interrupted: Cell::new(0), stopped_paint: None,
-            tab, pool: self.0.clone(), commands, events, close, published, capacity: queue_capacity,
-            outstanding: 0, waiting, deferred_resume: None, pending_install: None, prior_document: None, starting_admitted: None, sequence: 0, active: None,
+            stops, transfers, skipped_paints: Cell::new(0), stopped_paint: None,
+            tab, pool: self.0.clone(), commands, events, next: RefCell::default(), close, frames, capacity: queue_capacity,
+            outstanding: 0, deferred_resume: None, pending_install: None, prior_document: None, starting_admitted: None, sequence: 0, active: None,
             initial_generation: None,
         })
     }
@@ -777,22 +777,21 @@ struct StoppedPaint { ticket: Ticket, stopped: Cell<bool> }
 pub(crate) struct PageWorker<C, P> {
     #[cfg(test)]
     recent: [(u64, &'static str); 12],
-    stops: Arc<Stops>,
+    stops: StopSender,
     transfers: Arc<Transfers>,
-    /// The last turn and the last repaint that this window has stopped.
-    interrupted: Cell<u64>,
+    /// The last repaint that this window has left out.
     skipped_paints: Cell<u64>,
     stopped_paint: Option<StoppedPaint>,
     tab: TabId,
     pool: Arc<Pool>,
     commands: SyncSender<Envelope<C>>,
     events: Receiver<Event>,
+    /// A result that has arrived and that nobody has taken.
+    next: RefCell<Option<Event>>,
     close: SyncSender<CloseDocument>,
-    published: Arc<Mutex<Option<Presentation<P>>>>,
+    frames: Inbox<Presentation<P>>,
     capacity: usize,
     outstanding: usize,
-    /// How many results its window has not taken yet.
-    waiting: Arc<AtomicUsize>,
     // One validated resume may own the next generation while all transport
     // credits still belong to cancelled work. Payloads remain in the input FIFO.
     deferred_resume: Option<Envelope<C>>,
@@ -835,18 +834,20 @@ impl<C, P> PageWorker<C, P> {
     #[cfg(test)]
     pub(crate) fn test_busy_state(&self) -> String {
         format!("outstanding={}, seq={}, executing={}, deferred={:?}, install={:?}, starting={:?}, prior={}, recent={:?}",
-            self.outstanding, self.sequence, self.stops.running(),
+            self.outstanding, self.sequence, self.stops.page().running(),
             self.deferred_resume.as_ref().map(|e| e.ticket.sequence), self.pending_install.map(|t|t.sequence),
             self.starting_admitted.map(|o|o.generation), self.prior_document.is_some(), self.recent)
     }
     /// Interrupt the running callback/layout only. A later turn still owns
     /// the same VM, pending browser operations, timers and session history.
+    fn stop_running_turn(&self) { self.stops.send(Stop::Running(self.sequence)); }
+
+    /// The same, and whether a turn ran that nothing had stopped.
+    #[cfg(test)]
     pub(super) fn interrupt_turn(&self) -> bool {
-        let sequence = self.stops.running();
-        if sequence <= self.interrupted.get() { return false; }
-        self.interrupted.set(sequence);
-        self.stops.send(Stop::Turns(sequence));
-        true
+        let runs = self.stops.page().runs_on();
+        self.stop_running_turn();
+        runs
     }
     /// Queue order and credits are unchanged. The caller schedules a fresh
     /// presentation if the requested replacement does not commit.
@@ -854,12 +855,17 @@ impl<C, P> PageWorker<C, P> {
         let through = self.sequence;
         let previous = self.skipped_paints.replace(through);
         self.stops.send(Stop::Paints(through));
-        self.interrupt_turn() || (self.busy() && previous < through)
+        self.stop_running_turn();
+        self.busy() && previous < through
     }
     pub(crate) fn busy(&self) -> bool { self.busy_besides(0) }
     /// Whether it has more to do than a number of commands that nothing waits for.
     pub(super) fn busy_besides(&self, idle: usize) -> bool { self.outstanding > idle || self.deferred_resume.is_some() }
-    pub(super) fn result_waits(&self) -> bool { self.waiting.load(Ordering::Acquire) != 0 }
+    pub(super) fn result_waits(&self) -> bool {
+        let mut next = self.next.borrow_mut();
+        if next.is_none() { *next = self.events.try_recv().ok(); }
+        next.is_some()
+    }
     pub(super) fn outstanding(&self) -> usize { self.outstanding }
     pub(crate) fn active_page_key(&self) -> Option<PageKey> {
         self.active.as_ref().map(|owner| owner.page_key)
@@ -1040,13 +1046,12 @@ impl<C, P> PageWorker<C, P> {
                     }
                 }
             }
-            let mut event = match self.events.try_recv() {
+            let mut event = match self.next.take().map_or_else(|| self.events.try_recv(), Ok) {
                 Ok(event) => event,
                 Err(TryRecvError::Empty) => return Ok(None),
                 Err(error) => return Err(error),
             };
             self.outstanding -= 1;
-            self.waiting.fetch_sub(1, Ordering::AcqRel);
             #[cfg(test)]
             TEST_WAITS.with_borrow_mut(|waits| if let Some(waits) = waits { waits.push(event.sent.elapsed()) });
             #[cfg(test)]
@@ -1079,7 +1084,7 @@ impl<C, P> PageWorker<C, P> {
 
     pub(crate) fn take_presentation(&self) -> Option<Presentation<P>> {
         let owner = self.active.as_ref()?;
-        self.published.try_lock().ok()?.take()
+        self.frames.take()
             .filter(|view| view.ticket.page_key == owner.page_key
                 && (!owner.stopped.get() || self.paints_while_stopped(view.ticket)))
     }

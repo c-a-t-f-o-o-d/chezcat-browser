@@ -4,7 +4,7 @@
 //! waits for every answer. The window gets the facts that the fetch needs.
 
 use super::*;
-use crate::script_request_core::Transfers;
+use crate::script_request_core::Changes;
 
 /// What the window needs to fetch one stylesheet of a page.
 #[derive(Clone, Debug)]
@@ -48,7 +48,7 @@ pub(in crate::scripting) struct AskedSheets(std::collections::BTreeMap<u64, Dyna
 
 impl AskedSheets {
     /// Stop the request with this flag, also in the window when it is there.
-    pub(super) fn stop(&self, cancel: &Arc<AtomicBool>, transfers: &Transfers) {
+    pub(super) fn stop(&self, cancel: &Arc<AtomicBool>, transfers: &Changes) {
         cancel.store(true, Ordering::Release);
         for (&number, request) in &self.0 {
             if Arc::ptr_eq(&request.cancel, cancel) { transfers.stop(number); }

@@ -772,17 +772,36 @@ mod bytes {
     wire!(struct Inputs {
         width, height, top, bottom, scroll, scroll_x, focus, view, selection, popup, images, backgrounds, drawings, dark, retired, film, bar,
     });
+    wire!(struct Scroll { epoch, revision, seen_frame, place, popup, selection, focus, page_scroll, fragment, find, pictures });
     wire!(struct LinkPreferences { base, unvisited, visited, visited_urls });
     wire!(enum AlternatePage { Source(source), Resources { trust, failed, location, origin, events } });
 
     impl ViewportRequest {
-        pub(in crate::app) fn number(&self) -> u64 { self.revision }
         pub(in crate::app) fn inputs(&self) -> Arc<RasterInputs<'static>> { self.raster.clone() }
     }
     impl RasterInputs<'_> {
         pub(in crate::app) fn scroll_place(&self) -> (i32, i32) { (self.scroll_x, self.scroll) }
     }
 }
+
+/// All that scrolling changes about a view.
+pub(super) struct Scroll {
+    epoch: u64,
+    revision: u64,
+    seen_frame: u64,
+    place: (i32, i32),
+    popup: Option<SelectPopup>,
+    selection: Option<Selection>,
+    focus: Focus,
+    page_scroll: i32,
+    fragment: Option<(String, Option<IndicatedPart>)>,
+    find: find::FindRequest,
+    pictures: Option<super::responsive_images::Environments>,
+}
+
+/// Where and how large a view is. A scroll changes none of it.
+#[derive(PartialEq)]
+pub(super) struct ViewPlace { epoch: u64, view: View, area: [i32; 4], zoom: f32 }
 
 struct LinkPreferences {
     base: Location,
@@ -1048,31 +1067,58 @@ impl App {
     }
 }
 
-impl ViewportRequest {
-    pub(super) fn update_pending_scroll(&mut self, app: &App, revision: u64) -> bool {
-        if self.epoch != app.script_epoch || self.raster.view != app.view
-            || self.raster.width != app.width || self.raster.height != app.height
-            || self.raster.top != app.content_top() || self.raster.bottom != app.content_bottom()
-            || self.zoom != app.zoom || self.password_verification
-            || self.revision.checked_add(1) != Some(revision)
-        {
-            return false;
+impl App {
+    pub(super) fn view_place(&self) -> ViewPlace {
+        ViewPlace {
+            epoch: self.script_epoch, view: self.view, zoom: self.zoom,
+            area: [self.width, self.height, self.content_top(), self.content_bottom()],
         }
-        self.revision = revision;
-        self.seen_frame = app.seen_native_frame();
+    }
+
+    pub(super) fn capture_scroll(&self, revision: u64) -> Scroll {
+        Scroll {
+            epoch: self.script_epoch,
+            revision,
+            seen_frame: self.seen_native_frame(),
+            place: (self.scroll_x, self.scroll),
+            popup: self.select_popup,
+            selection: self.selection,
+            focus: self.focus,
+            page_scroll: self.page_scroll,
+            fragment: self.native_scroll_fragment().map(|(name, part)| (name.to_owned(), part)),
+            find: find::FindRequest::from_app(self),
+            pictures: self.picture_environments(),
+        }
+    }
+}
+
+impl ViewportRequest {
+    pub(super) fn number(&self) -> u64 { self.revision }
+
+    pub(super) fn place(&self) -> ViewPlace {
+        let raster = &self.raster;
+        ViewPlace {
+            epoch: self.epoch, view: raster.view, zoom: self.zoom,
+            area: [raster.width, raster.height, raster.top, raster.bottom],
+        }
+    }
+
+    /// Move this view. A scroll of another document or an older one is late.
+    pub(super) fn scroll(&mut self, scroll: Scroll) {
+        if self.epoch != scroll.epoch || self.revision >= scroll.revision { return; }
+        self.revision = scroll.revision;
+        self.seen_frame = scroll.seen_frame;
         let raster = Arc::make_mut(&mut self.raster);
-        raster.scroll = app.scroll;
-        raster.scroll_x = app.scroll_x;
-        raster.popup = app.select_popup;
-        raster.selection = app.selection;
-        raster.focus = app.focus;
-        self.document_scroll.set(app.page_scroll);
+        (raster.scroll_x, raster.scroll) = scroll.place;
+        raster.popup = scroll.popup;
+        raster.selection = scroll.selection;
+        raster.focus = scroll.focus;
+        self.document_scroll.set(scroll.page_scroll);
         self.resolved_scroll.set(None);
         self.resolved_scroll_x.set(None);
-        self.scroll_fragment = app.native_scroll_fragment().map(|(name, part)| (name.to_owned(), part));
-        self.find = find::FindRequest::from_app(app);
-        self.pictures = app.picture_environments();
-        true
+        self.scroll_fragment = scroll.fragment;
+        self.find = scroll.find;
+        self.pictures = scroll.pictures;
     }
 
     pub(in crate::app) fn verify_password_paint(&mut self, doc: &mut PageDocument,

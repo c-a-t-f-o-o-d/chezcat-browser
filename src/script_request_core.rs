@@ -8,7 +8,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 #[path = "page_transfers.rs"]
 mod page_transfers;
-pub(crate) use page_transfers::{TransferNews, TransferOrder, Transfers};
+pub(crate) use page_transfers::{Changes, TransferNews, TransferOrder, Transfers};
 use page_transfers::{Change, Received, Sent};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Id {
