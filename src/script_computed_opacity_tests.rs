@@ -141,7 +141,7 @@ fn opacity_inline_url_refusals_preserve_existing_style_and_native_neighbor() {
     let before = page.dom_commit_generation();
     for source in [
         "root.style.opacity='url(/unused-opacity)';",
-        "root.style.setProperty('opacity','var(--a, URL(/unused-opacity))');",
+        "root.style.setProperty('opacity','calc(URL(/unused-opacity))');",
     ] {
         run(&mut doc,&mut forms,&mut page,source);
         assert_eq!(page.dom_commit_generation(), before);

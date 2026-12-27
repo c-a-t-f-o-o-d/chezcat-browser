@@ -262,7 +262,10 @@ pub(super) fn method(name: &str) -> Option<&'static str> {
     }
 }
 
+/// Whether a declaration names this property. `expected` has no escapes.
 pub(super) fn same_name(raw: &str, expected: &str) -> bool {
+    let plain;
+    let raw = if raw.contains('\\') { plain = crate::css::syntax::name(raw); plain.as_str() } else { raw };
     if ["overflow-wrap", "word-wrap"].iter().any(|name| expected.eq_ignore_ascii_case(name)) {
         return ["overflow-wrap", "word-wrap"].iter().any(|name| raw.trim_ascii().eq_ignore_ascii_case(name));
     }
@@ -278,22 +281,8 @@ pub(super) fn same_name(raw: &str, expected: &str) -> bool {
     }
 }
 
-fn skip_trivia(mut raw: &str) -> Option<&str> {
-    loop {
-        raw = raw.trim_start_matches([' ', '\t', '\r', '\n', '\u{c}']);
-        let Some(after) = raw.strip_prefix("/*") else {
-            return Some(raw);
-        };
-        raw = after.split_once("*/")?.1;
-    }
-}
-
-pub(super) fn declaration(item: &str) -> Option<(&str, &str)> {
-    let item = skip_trivia(item)?;
-    let end = item.find(|ch: char| ch == ':' || ch == '/' || ch.is_ascii_whitespace())?;
-    let value = skip_trivia(&item[end..])?.strip_prefix(':')?;
-    Some((&item[..end], value))
-}
+/// The name as it is written, and the value.
+pub(super) fn declaration(item: &str) -> Option<(&str, &str)> { crate::css::syntax::declaration_parts(item) }
 
 /// Whether the text can be the value of one declaration: brackets and quotes
 /// are closed, and no semicolon, brace or exclamation mark stands outside them.
@@ -1176,6 +1165,7 @@ pub(super) fn replace(
             let clean=if !name.starts_with("--") && raw.contains("/*"){state.work(raw.len())?;state.copies(raw.len())?;Some(crate::css::without_comments(raw))}else{None};
             let raw=clean.as_deref().unwrap_or(raw);
             let (prior,important)=if crate::css::whitespace_component_property(name)||crate::css::grid_alignment_property(name){crate::css::easing_priority(raw)}else{crate::css::declaration_priority(raw)};
+            let value=if name.starts_with("--"){crate::css::syntax::trim(value)}else{value};
             if prior==value&&important==priority.eq_ignore_ascii_case("important"){return Ok(None);}
         }
     }
@@ -1197,6 +1187,8 @@ pub(super) fn replace(
     let serialized = if value.is_empty() {
         String::new()
     } else {
+        let plain = !name.starts_with("--") || crate::css::computed_custom_property_name(name);
+        let name = if plain { name.into() } else { crate::css::syntax::written_name(name) };
         format!(
             "{name}:{value}{};",
             if priority.is_empty() {
@@ -1694,7 +1686,7 @@ if(added.indexOf('0')!==-1||empty[0]!=='color')throw 'new index must wait for ne
             page.console_eval(
                 &mut doc,
                 &mut forms,
-                "document.getElementById('tile').style.setProperty('--Tone','url(unavailable)');"
+                "document.getElementById('tile').style.setProperty('--Tone','url(una vailable)');"
             )
             .errors,
             0

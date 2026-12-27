@@ -164,12 +164,12 @@ var p=document.getElementById('target');p.style.backgroundImage='url("Kept/Origi
     let commits = page.state.dom_commits;
     // The style object ignores a value that it does not support.
     for source in [
-        r#"p.style.backgroundImage='url("Unclosed.PPM)';"#,
+        r#"p.style.backgroundImage='url(Bro ken.PPM)';"#,
         r#"p.style.backgroundImage='url(First.PPM),url(Second.PPM)';"#,
         r#"p.style.backgroundImage='url(First.PPM);color:blue';"#,
         r#"p.style.backgroundImage='url("")';"#,
         r#"p.style.backgroundImage='linear-gradient(red,blue)';"#,
-        r#"p.style.backgroundImage='url("Escaped\\Name.PPM")';"#,
+        r#"p.style.backgroundImage='url(Escaped\\\nName.PPM)';"#,
     ] {
         evaluate(&mut page, &mut doc, &mut forms, source);
         assert_eq!(doc.attr(node, "style"), Some(before.as_str()), "Partial mutation for {source}");

@@ -43,7 +43,7 @@ fn ignored_style_values_leave_the_attribute_and_its_observers_alone() {
     run(&mut d, &mut f, &mut p, r#"
 var node=document.getElementById('p'),style=node.style,watch=new MutationObserver(function(){});
 style.color='red';style.width='4px';watch.observe(node,{attributes:true});var before=node.getAttribute('style');
-for(var pair of [['width','url(never)'],['width','9px;color:blue'],['color','red !important'],['background','url("open'],['background','red;color:blue'],['background','red !important'],['font','nonsense'],['transform','rotateX(10deg)'],['background-image','linear-gradient(red,blue)']]){
+for(var pair of [['width','url(never)'],['width','9px;color:blue'],['color','red !important'],['background','url(op en)'],['background','red;color:blue'],['background','red !important'],['font','nonsense'],['transform','rotateX(10deg)'],['background-image','linear-gradient(red,blue)']]){
     style.setProperty(pair[0],pair[1]);
     if(node.getAttribute('style')!==before||watch.takeRecords().length)throw 'ignored '+pair;
 }

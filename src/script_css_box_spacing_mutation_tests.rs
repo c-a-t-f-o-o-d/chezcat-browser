@@ -12,7 +12,7 @@ fn css_box_spacing_mutation_original_padding_right(){let(mut d,mut f,mut p)=fixt
 #[test]
 fn css_box_spacing_mutation_invalid_matrix_preserves_priorities_indices_and_observers(){let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
 var t=document.getElementById('target'),s=t.style,names=['margin-top','margin-right','margin-bottom','margin-left','padding-top','padding-right','padding-bottom','padding-left'];for(var name of names)s.setProperty(name,'10px','important');var observer=new MutationObserver(function(){});observer.observe(t,{attributes:true});var before=t.getAttribute('style'),length=s.length,first=s[0];
-for(var name of names){for(var value of ['nonsense','10 px','1px 2px','1/**/0px','calc(','var(--missing']){s.setProperty(name,value,'');s[name]=value;}if(s.getPropertyValue(name)!=='10px'||s.getPropertyPriority(name)!=='important')throw 'invalid spacing mutated';}for(var name of ['padding-top','padding-right','padding-bottom','padding-left']){s.setProperty(name,'-1px','important');s.setProperty(name,'auto','important');}
+for(var name of names){for(var value of ['nonsense','10 px','1px 2px','1/**/0px','calc(','var(--missing;']){s.setProperty(name,value,'');s[name]=value;}if(s.getPropertyValue(name)!=='10px'||s.getPropertyPriority(name)!=='important')throw 'invalid spacing mutated';}for(var name of ['padding-top','padding-right','padding-bottom','padding-left']){s.setProperty(name,'-1px','important');s.setProperty(name,'auto','important');}
 if(t.getAttribute('style')!==before||s.length!==length||s[0]!==first||observer.takeRecords().length)throw 'invalid spacing observation';s.setProperty('margin-left','','urgent');if(s.marginLeft!==''||observer.takeRecords().length!==1)throw 'exact empty removal';
 "#);}
 #[test]
