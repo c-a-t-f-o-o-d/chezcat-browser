@@ -416,13 +416,25 @@ impl NodeStore {
     }
 
     /// Note a changed attribute that takes part in the choice of a file. A new
-    /// `src` is a request of its own.
-    fn picture_attribute(&mut self, element: usize, name: &str) {
+    /// `src` is a request of its own. Two attributes count only when they mean
+    /// something else than with their old value.
+    fn picture_attribute(&mut self, element: usize, name: &str, old: Option<&DomString>) {
         if name == "loading" { self.loading_changed |= self.is_html(element, "img"); return; }
         let Some(pictures) = &mut self.pictures else { return };
         let node = &self.nodes[element];
         let NodeKind::Element { tag, .. } = &node.kind else { return };
         if node.namespace != Namespace::Html { return; }
+        if tag == "img" && matches!(name, "crossorigin" | "referrerpolicy") {
+            let NodeKind::Element { attrs, .. } = &node.kind else { return };
+            let new = attrs.iter().find(|attribute| attribute.name.html_is(name)).map(|attribute| &attribute.value);
+            // Text that is no Unicode is an unknown keyword.
+            let marks = |value: Option<&DomString>| {
+                let value = value.map(|value| value.scalar().unwrap_or("?"));
+                let (cors, policy) = if name == "crossorigin" { (value, None) } else { (None, value) };
+                crate::http::image_request::ImageMarks::new(cors, policy, None)
+            };
+            if marks(old) == marks(new) { return; }
+        }
         match (tag.as_str(), name) {
             ("img", "srcset" | "sizes" | "crossorigin" | "referrerpolicy") => pictures.push(element),
             ("source", "srcset" | "sizes" | "media" | "type") => if let Some(parent) = self.parent(element) { self.picture_child(parent, element); },
@@ -589,7 +601,7 @@ impl NodeStore {
             None => { attributes.push(attribute); None }
         };
         if is_id { self.id_changed(element); }
-        if let Some(name) = picture { self.picture_attribute(element, name); }
+        if let Some(name) = picture { self.picture_attribute(element, name, old.as_ref()); }
         old
     }
 
@@ -602,7 +614,7 @@ impl NodeStore {
     pub(crate) fn take_attribute(&mut self, element: usize, slot: usize) -> Option<Attribute> {
         let attribute = self.attributes(element)?.remove(slot);
         if attribute.name.html_is("id") { self.id_changed(element); }
-        if let Some(name) = PICTURE_ATTRIBUTES.iter().find(|known| attribute.name.html_is(known)) { self.picture_attribute(element, name); }
+        if let Some(name) = PICTURE_ATTRIBUTES.iter().find(|known| attribute.name.html_is(known)) { self.picture_attribute(element, name, Some(&attribute.value)); }
         Some(attribute)
     }
 

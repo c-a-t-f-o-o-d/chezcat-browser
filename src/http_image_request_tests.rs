@@ -219,3 +219,12 @@ fn the_attributes_come_before_the_policy_of_the_page() {
         assert_eq!(ImageMarks::new(attribute, None, None).cors, expected, "{attribute:?}");
     }
 }
+
+#[test]
+fn the_priority_of_a_request_has_two_words_and_everything_else_is_auto() {
+    for (value, expected) in [(None, Priority::Auto), (Some("high"), Priority::High), (Some("HiGh"), Priority::High), (Some("LOW"), Priority::Low),
+        (Some("auto"), Priority::Auto), (Some(""), Priority::Auto), (Some(" high "), Priority::Auto), (Some("fast"), Priority::Auto)] {
+        assert_eq!(Priority::from_attribute(value), expected, "{value:?}");
+    }
+    assert!(Priority::High > Priority::Auto && Priority::Auto > Priority::Low);
+}

@@ -1945,3 +1945,97 @@ fn a_source_that_a_script_changes_counts_for_the_image_after_it() {
         }
     }
 }
+
+#[test]
+fn images_come_in_the_order_of_their_priority() {
+    let page = "<!doctype html><title>Wait</title><body><script>var first=new Image;first.src='/held.ppm';\
+        function add(name,priority,late){var i=new Image;if(!late)i.fetchPriority=priority;i.src='/'+name+'.ppm';if(late)i.setAttribute('fetchpriority',priority);return i}\
+        var n=0;setInterval(function(){if(!n&&innerWidth>700){n=1;var list=[add('auto','auto'),add('low','low'),add('high','high')];setTimeout(function(){\
+            list.push(add('later-low','low'),add('later','unknown'),add('later-high','HIGH',true));list.forEach(function(i){i.onload=function(){if(list.every(function(i){return i.complete}))document.title='All'}})},0)}},20)</script>";
+    let file = colored(1, 1, "1 1 1");
+    both(|app| {
+        let site = Site::new(&[("/page", page), ("/held.ppm", &file), ("/auto.ppm", &file), ("/low.ppm", &file), ("/high.ppm", &file), ("/later-low.ppm", &file), ("/later.ppm", &file), ("/later-high.ppm", &file)]);
+        site.open(app, "/page");
+        wait(app, "the first request", |_| site.seen("/held.ppm"));
+        app.resize(800, 480);
+        for _ in 0..100 { turn(app); }
+        site.release();
+        wait(app, "all files", |app| app.document.title == "All");
+        let requests: Vec<_> = site.requests.lock().unwrap().iter().filter(|path| path.ends_with(".ppm")).cloned().collect();
+        assert_eq!(requests, ["/held.ppm", "/high.ppm", "/later-high.ppm", "/auto.ppm", "/later.ppm", "/low.ppm", "/later-low.ppm"]);
+    });
+}
+
+#[test]
+fn a_wider_window_asks_for_the_files_in_the_order_of_their_priority() {
+    let picture = |name: &str, priority: &str| format!("<picture><source media='(min-width:700px)' srcset=/{name}.ppm><img fetchpriority={priority} src=/small.ppm></picture>");
+    let page = format!("<!doctype html><title>Page</title><body>{}{}{}{}", picture("low", "low"), picture("auto", "auto"), picture("high", "high"), picture("other", "fast"));
+    let file = colored(2, 2, "1 2 3");
+    both(|app| {
+        let site = Site::new(&[("/page", &page), ("/small.ppm", &file), ("/low.ppm", &file), ("/auto.ppm", &file), ("/high.ppm", &file), ("/other.ppm", &file)]);
+        site.open(app, "/page");
+        wait(app, "the page", |app| app.test_page_loaded() && !app.is_loading());
+        settled(app);
+        app.resize(800, 480);
+        wait(app, "all files", |_| site.seen("/low.ppm"));
+        let requests: Vec<_> = site.requests.lock().unwrap().iter().filter(|path| path.ends_with(".ppm") && *path != "/small.ppm").cloned().collect();
+        assert_eq!(requests, ["/high.ppm", "/auto.ppm", "/other.ppm", "/low.ppm"]);
+    });
+}
+
+#[test]
+fn a_shown_image_stays_until_its_new_file_fails() {
+    let page = format!("<!doctype html><title>Seen</title><body style='margin:0'><img id=i src=/small.ppm><script>{LOOK}var i=document.getElementById('i'),n=0;\
+        setInterval(function(){{if(n<1&&innerWidth>700){{n=1;i.src='/held-FILE';document.title='Asked '+look(i)+i.complete}}\
+            if(n==1&&i.complete){{n=2;document.title+=' then '+look(i)}}if(n==2&&innerWidth>800){{n=3;i.src='/large.ppm'}}}},20)</script>");
+    let (small, large) = (colored(9, 9, "250 0 0"), colored(12, 4, "69 33 205"));
+    // One file is missing, and the other one is damaged.
+    for file in ["none.ppm", "bad.ppm"] {
+        let page = page.replace("FILE", file);
+        both(|app| {
+            let site = Site::new(&[("/page", &page), ("/small.ppm", &small), ("/held-bad.ppm", "P3\n9 9\n255\n1 2"), ("/large.ppm", &large)]);
+            site.open(app, "/page");
+            wait(app, "the picture", |app| app.document.title == "Seen i:small.ppm 9x9" && area(app, 0xfa0000) == 81);
+            app.resize(750, 480);
+            wait(app, "the request", |app| app.document.title.starts_with("Asked") && site.requests.lock().unwrap().iter().any(|path| path.starts_with("/held-")));
+            for _ in 0..50 { turn(app); }
+            assert_eq!((app.document.title.as_str(), area(app, 0xfa0000)), ("Asked i:small.ppm 9x9false", 81), "{file}");
+            site.release();
+            wait(app, "the failure", |app| app.document.title.contains("then"));
+            settled(app);
+            assert_eq!((app.document.title.clone(), area(app, 0xfa0000)), (format!("Asked i:small.ppm 9x9false i:error then i:held-{file} 0x0"), 0), "{file}");
+            app.resize(850, 480);
+            wait(app, "the next file", |app| app.document.title.ends_with("i:large.ppm 12x4") && area(app, 0x4521cd) == 48);
+        });
+    }
+}
+
+#[test]
+fn the_images_of_the_markup_come_in_the_order_of_their_priority() {
+    // Three files are requested at the same time. An `input` has no priority.
+    let page = "<!doctype html><title>Page</title><body><img fetchpriority=low src=/low-a.ppm><img fetchpriority=LOW src=/low-b.ppm><img fetchpriority=low src=/low-c.ppm>\
+        <script>var between=1</script><input type=image fetchpriority=high src=/auto-a.ppm><img src=/auto-b.ppm><img fetchpriority=fast src=/auto-c.ppm>\
+        <img fetchpriority=high src=/high-a.ppm><picture><source srcset=/high-b.ppm><img fetchpriority=High src=/none.ppm></picture><img fetchpriority=high src=/high-c.ppm>";
+    let names: Vec<_> = ["/low", "/auto", "/high"].iter().flat_map(|kind| ["a", "b", "c"].map(|name| &*format!("{kind}-{name}.ppm").leak())).collect();
+    let file = colored(4, 4, "250 0 0");
+    both(|app| {
+        for scripts in [true, false] {
+            let mut files = vec![("/page", page)];
+            files.extend(names.iter().map(|&name| (name, file.as_str())));
+            let site = Site::new(&files);
+            app.resize(640, 480);
+            app.scripts_enabled = scripts;
+            app.navigate_location(navigation::address(&format!("http://{}/page", site.address), &Location::home()).unwrap(), true);
+            wait(app, "the images", |app| !app.is_loading() && area(app, 0xfa0000) == 9 * 16);
+            assert_eq!(app.scripts_enabled, scripts);
+            let requests: Vec<_> = site.requests.lock().unwrap().iter().filter(|path| path.ends_with(".ppm")).cloned().collect();
+            let kinds: Vec<_> = requests.chunks(3).map(|some| {
+                let mut some = some.to_vec();
+                some.sort();
+                some
+            }).collect();
+            let expected = ["/high", "/auto", "/low"].map(|kind| ["a", "b", "c"].map(|name| format!("{kind}-{name}.ppm")).to_vec());
+            assert_eq!(kinds, expected, "scripts {scripts}");
+        }
+    });
+}
