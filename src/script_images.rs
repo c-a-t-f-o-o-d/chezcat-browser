@@ -42,11 +42,18 @@ impl ImageEntry {
 
 /// Images whose file is still to be chosen, in the order of their changes.
 #[derive(Default)]
-pub(super) struct Undecided { order: Vec<usize>, waiting: HashSet<usize> }
+pub(super) struct Undecided { order: Vec<usize>, waiting: HashMap<usize, u64>, changes: u64 }
 
 impl Undecided {
-    pub(super) fn contains(&self, node: usize) -> bool { self.waiting.contains(&node) }
-    fn push(&mut self, node: usize) { if self.waiting.insert(node) { self.order.push(node); } }
+    pub(super) fn contains(&self, node: usize) -> bool { self.waiting.contains_key(&node) }
+    fn push(&mut self, node: usize) {
+        self.changes += 1;
+        if self.waiting.insert(node, self.changes).is_none() { self.order.push(node); }
+    }
+    /// How many changes there were.
+    pub(super) fn changes(&self) -> u64 { self.changes }
+    /// Whether an image has changed after so many changes.
+    pub(super) fn changed_since(&self, node: usize, changes: u64) -> bool { self.waiting.get(&node).is_some_and(|&last| last > changes) }
     fn reserve(&mut self, count: usize) -> Result<(), String> {
         self.order.try_reserve(count).and_then(|()| self.waiting.try_reserve(count)).map_err(|_| "Image choice reservation failed.".into())
     }
@@ -55,7 +62,7 @@ impl Undecided {
     /// All that still wait.
     pub(super) fn take(&mut self) -> Vec<usize> {
         let mut order = std::mem::take(&mut self.order);
-        order.retain(|node| self.waiting.remove(node));
+        order.retain(|node| self.waiting.remove(node).is_some());
         order
     }
 }
@@ -71,6 +78,7 @@ pub(super) struct ImagesState {
     attempts: usize,
     /// What a new size of the window has changed.
     pub choices: crate::image_selection::choices::Choices,
+    pub decodes: script_image_decode::Decodes,
 }
 
 pub(super) struct ImageChange { generation: u64, selected: String, request: Option<DynamicImage> }
@@ -86,6 +94,7 @@ impl ImagesState {
         self.undecided = Undecided::default();
         self.changed.clear();
         self.choices.abandon();
+        self.decodes.end_all();
         for entry in self.entries.values_mut() {
             // Stop leaves the displayed resource intact and invalidates any
             // abandoned completion without manufacturing an error/load event.
@@ -155,6 +164,7 @@ impl Page {
         (entry.density, entry.unmarked, entry.outside, entry.entering) = (request.density, request.unmarked, None, false);
         entry.selected.clone_from(&request.source);
         entry.current.clone_from(&request.source);
+        self.state.images.decodes.end(request.node, true);
     }
 
     pub fn set_initial_images(&mut self, sources: HashMap<usize, String>, present: &HashMap<usize, std::sync::Arc<crate::image::Bitmap>>, pending: bool, enabled: bool) {
@@ -181,6 +191,7 @@ impl Page {
             entry.available = success;
             entry.current = entry.selected.clone();
         }
+        self.state.images.decodes.end(node, success);
         true
     }
 
@@ -202,6 +213,7 @@ impl Page {
         entry.available = success;
         entry.outside = None;
         entry.current = entry.selected.clone();
+        self.state.images.decodes.end(request.node, success);
         !entered
     }
 
@@ -341,7 +353,7 @@ impl Bridge<'_> {
     }
 
     pub(super) fn commit_image_connections(&mut self, connections: ImageConnections) {
-        for (node, plan) in connections.plans { self.commit_image_change(node, plan); }
+        for (node, plan) in connections.plans { self.commit_image_choice(node, plan); }
         for node in connections.undecided { self.state.images.undecided.push(node); }
         for (node, request) in connections.entering {
             let entry = self.state.images.entries.get_mut(&node).expect("the image is known");
@@ -373,6 +385,13 @@ impl Bridge<'_> {
     }
 
     pub(super) fn commit_image_change(&mut self, node: usize, change: ImageChange) {
+        self.state.images.decodes.replace(node);
+        self.commit_image_choice(node, change);
+    }
+
+    /// The first choice of an image that enters the document is for calls of
+    /// `decode()` before that too.
+    fn commit_image_choice(&mut self, node: usize, change: ImageChange) {
         self.state.images.choices.forget(node);
         self.state.images.undecided.remove(node);
         let entry = self.state.images.entries.entry(node).or_default();

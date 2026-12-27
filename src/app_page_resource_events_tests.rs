@@ -1471,7 +1471,8 @@ fn an_image_outside_of_the_document_does_not_hold_up_the_pictures_of_the_page() 
         let site = Site::new(&[("/page", &page), ("/held.ppm", PICTURE), ("/large.ppm", &large)]);
         site.open(app, "/page");
         wait(app, "the picture of the page", |app| app.document.title == "Seen b:load 120x40 in" && area(app, 0x4521cd) == 4800);
-        assert!(site.seen("/held.ppm"));
+        // The other request has a thread of its own and can come later.
+        wait(app, "the other request", |_| site.seen("/held.ppm"));
         site.release();
         wait(app, "the other image", |app| app.document.title == "Seen b:load 120x40 in a:load 1x1 out page");
     });
@@ -1531,4 +1532,36 @@ fn an_image_outside_of_the_document_follows_the_window_and_enters_with_its_last_
         assert_eq!((app.document.title.as_str(), area(app, 0xfa0000)), ("Seen i:load 9x9 out page i:load 60x20 out", 0));
         assert_eq!([count(&site, "/small.ppm"), count(&site, "/large.ppm")], [1, 1]);
     });
+}
+
+#[test]
+fn a_page_shows_a_picture_once_it_is_decoded() {
+    const TELL: &str = "function tell(promise,name){return promise.then(function(value){document.title+=' '+name+':'+value},function(error){document.title+=' '+name+':'+error.name})}\
+        function wide(run){var timer=setInterval(function(){if(innerWidth<700)return;clearInterval(timer);run()},20)}";
+    let large = colored(120, 40, "69 33 205");
+    for (what, body, script, held, end, shown) in [
+        ("an image outside of the document", "", "var i=new Image;i.src='/large.ppm';tell(i.decode(),'i').then(function(){document.body.append(i)});", "", " i:undefined", 4800),
+        ("an image of the markup", "<img id=i src=/large.ppm>", "tell(document.getElementById('i').decode(),'i');", "", " i:undefined", 4800),
+        ("a missing file", "", "var i=new Image;i.src='/none.ppm';tell(i.decode(),'i');", "", " i:EncodingError", 0),
+        ("a file that is no picture", "", "var i=new Image;i.src='/page';tell(i.decode(),'i');", "", " i:EncodingError", 0),
+        ("after its event", "", "var i=new Image;i.onload=function(){document.title+=' load';tell(i.decode(),'later')};i.src='/large.ppm';tell(i.decode(),'i');", "", " load i:undefined later:undefined", 0),
+        ("another file on the way", "", "var i=new Image;i.src='/held.ppm';tell(i.decode(),'i');wide(function(){i.src='/large.ppm';tell(i.decode(),'next')});", "/held.ppm", " i:EncodingError next:undefined", 0),
+        ("a page that stops", "", "var i=new Image;i.src='/held.ppm';tell(i.decode(),'i');wide(function(){window.stop()});", "/held.ppm", " i:EncodingError", 0),
+    ] {
+        let page = format!("<!doctype html><title>Seen</title><body style='margin:0'>{body}<script>{TELL}{script}</script>");
+        both(|app| {
+            let site = Site::new(&[("/page", &page), ("/large.ppm", &large), ("/held.ppm", PICTURE)]);
+            site.open(app, "/page");
+            if !held.is_empty() {
+                wait(app, what, |_| site.seen(held));
+                app.resize(800, 480);
+            }
+            wait(app, what, |app| app.document.title.len() >= "Seen".len() + end.len());
+            assert_eq!(app.document.title, format!("Seen{end}"), "{what}");
+            site.release();
+            wait(app, what, |app| area(app, 0x4521cd) == shown);
+            settled(app);
+            assert_eq!((app.document.title.as_str(), area(app, 0x4521cd)), (format!("Seen{end}").as_str(), shown), "{what}");
+        });
+    }
 }

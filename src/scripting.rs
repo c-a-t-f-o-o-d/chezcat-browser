@@ -81,6 +81,8 @@ pub(crate) use script_media::event_name as media_event_name;
 pub use script_images::DynamicImage;
 #[path = "script_responsive_images.rs"]
 mod responsive_images;
+#[path = "script_image_decode.rs"]
+mod script_image_decode;
 pub(crate) use script_images::MAX_IMAGE_REQUESTS;
 use script_images::ImagesState;
 use script_offset_parent::Offset;
@@ -1653,6 +1655,7 @@ impl Page {
             .chain(self.state.details_toggles.deadline())
             .chain(self.state.svg_timelines.deadline())
             .chain(self.state.fonts.deadline())
+            .chain(self.state.images.decodes.deadline())
             .chain(self.state.autofocus_due())
             .chain(self.state.control_selects.deadline())
             .chain(self.runtime.rejection_notification_deadline())
@@ -1743,6 +1746,11 @@ impl Page {
             due <= now && self.next_queued_timer_deadline() == Some(due)
         }) {
             return Some(self.poll_fonts(doc, forms));
+        }
+        if self.state.images.decodes.deadline().is_some_and(|due| {
+            due <= now && self.next_queued_timer_deadline() == Some(due)
+        }) {
+            return Some(self.poll_image_decodes(doc, forms));
         }
         if self.runtime.rejection_notification_deadline().is_some_and(|due| {
             due <= now && self.next_queued_timer_deadline() == Some(due)
@@ -6056,7 +6064,10 @@ impl Host for Bridge<'_> {
     }
 
     fn nullable_scalar_setter(&self,object:u32,property:&str)->bool{property=="hidden"&&self.html_reflection_receiver(object)}
-    fn nullable_string_setter(&self,object:u32,property:&str)->bool{self.aria_reflection_attribute(object,property)}
+    fn nullable_string_setter(&self,object:u32,property:&str)->bool{
+        if let Some(assigned) = self.described_assignment(object, property) { return assigned.nullable(); }
+        self.aria_reflection_attribute(object,property)
+    }
     fn string_setter(&self, object: u32, property: &str) -> bool {
         if let Some(assigned) = self.described_assignment(object, property) { return assigned.text(); }
         if property == "cssText" && self.computed_style_receiver(object) { return true; }
@@ -10140,11 +10151,15 @@ impl Host for Bridge<'_> {
     }
 
     fn promise_returning_operation(&self,object:u32,method:&str)->bool {
-        method=="\0Media.play"&&self.event_target_interface(object)
+        script_interface_tables::operation(method).is_some_and(|described| described.promised().is_some())
+            || method=="\0Media.play"&&self.event_target_interface(object)
             || method=="play"&&self.media_element_receiver(object)
     }
     fn validate_promise_operation(&self,object:u32,method:&str)->Result<(),crate::javascript::NativePromiseFailure> {
         use crate::javascript::NativePromiseFailure as Failure;
+        if let Some(described) = script_interface_tables::operation(method) {
+            return described.check(self, object, &[]).map_err(|(_, message)| Failure::Fatal(message));
+        }
         let method=script_media::interface_operation(method).unwrap_or(method);
         if method=="play"&&self.media_interface_receiver(object)&&!self.media_element_receiver(object) {
             return Err(Failure::Dom("NotSupportedError","This media element has no implemented player binding."));
@@ -10158,11 +10173,13 @@ impl Host for Bridge<'_> {
         Ok(())
     }
     fn call_promise_operation(&mut self,object:u32,method:&str,promise:crate::javascript::NativePromise)->Result<(),crate::javascript::NativePromiseFailure> {
+        if let Some(act) = script_interface_tables::operation(method).and_then(|described| described.promised()) { return act(self, object, promise); }
         let method=script_media::interface_operation(method).unwrap_or(method);
         if method!="play" {return Err(crate::javascript::NativePromiseFailure::Fatal("Unknown media Promise operation.".into()));}
         self.play_media(node_index(object).ok_or_else(||crate::javascript::NativePromiseFailure::Fatal("Invalid media element.".into()))?,promise)
     }
     fn peek_native_promise_effect(&self)->Option<(crate::javascript::NativePromise,Option<(&'static str,&'static str)>)> {
+        if let Some(effect) = self.state.images.decodes.next_effect() { return Some(effect); }
         let effect=self.state.media_play.peek_effect()?;
         let reason=effect.rejection.map(|reason|match reason {
             script_media_play::Rejection::Abort=>("AbortError","The play request was interrupted."),
@@ -10170,7 +10187,9 @@ impl Host for Bridge<'_> {
         });
         Some((effect.token,reason))
     }
-    fn finish_native_promise_effect(&mut self) {self.state.media_play.commit_effect();}
+    fn finish_native_promise_effect(&mut self) {
+        if !self.state.images.decodes.finish_effect() { self.state.media_play.commit_effect(); }
+    }
 
     fn native_operation_caller(&mut self, window: Option<u32>) {
         self.state.navigation_incumbent = window;

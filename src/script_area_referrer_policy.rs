@@ -3,7 +3,7 @@
 use super::*;
 pub(super) const GET:&str="\0HTMLAreaElement.get.referrerPolicy";
 pub(super) const SET:&str="\0HTMLAreaElement.set.referrerPolicy";
-const POLICIES:&[&str]=&["no-referrer","no-referrer-when-downgrade","same-origin","origin","strict-origin","origin-when-cross-origin","strict-origin-when-cross-origin","unsafe-url"];
+pub(super) const POLICIES:&[&str]=&["no-referrer","no-referrer-when-downgrade","same-origin","origin","strict-origin","origin-when-cross-origin","strict-origin-when-cross-origin","unsafe-url"];
 pub(super) fn operation(method:&str)->bool{matches!(method,GET|SET)}
 impl Bridge<'_>{
  pub(super) fn area_referrer_policy_receiver(&self,object:u32)->bool{self.concrete_html_interface(object).or_else(||self.inert_interface(object))==Some("HTMLAreaElement")}
