@@ -30,6 +30,20 @@ pub(crate) struct PageDocument {
     /// Elements with `autofocus` still wait for the first frame. A page with
     /// scripts sees to them itself.
     pub(super) autofocus: bool,
+    /// How many frames were drawn.
+    pub(super) frames: u64,
+    pub(super) unseen_scroll: Option<UnseenScroll>,
+}
+
+/// Where a script has scrolled to, until the window has taken a frame that
+/// shows it. The window leaves out a frame when it wants another view already.
+#[derive(Clone, Copy)]
+pub(super) struct UnseenScroll {
+    /// The first frame with this place.
+    pub(super) frame: u64,
+    /// The place that the window had then, across and down.
+    pub(super) from: (i32, i32),
+    pub(super) to: (i32, i32),
 }
 
 impl PageDocument {
@@ -39,7 +53,7 @@ impl PageDocument {
     }
 
     pub(super) fn with_forms(document: Document, forms: Forms) -> Self {
-        Self { document, forms, scripting: None, stylesheet_cache: None, viewport_cascade: None, svg: Default::default(), fonts: Default::default(), script_report: None, layout: None, start_failure: None, motion: Default::default(), autofocus: false, keyboard_focus: false }
+        Self { document, forms, scripting: None, frames: 0, unseen_scroll: None, stylesheet_cache: None, viewport_cascade: None, svg: Default::default(), fonts: Default::default(), script_report: None, layout: None, start_failure: None, motion: Default::default(), autofocus: false, keyboard_focus: false }
     }
 
     /// The runtime for the scripts of this document. Without one the page

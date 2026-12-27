@@ -733,6 +733,8 @@ pub(crate) struct ViewportRequest {
     inspection: Option<inspector::InspectionRequest>,
     epoch: u64,
     revision: u64,
+    /// The last frame of this document that the window has taken, or 0.
+    seen_frame: u64,
     inspected_node: Option<usize>,
     raster: Arc<RasterInputs<'static>>,
     films: super::svg_animation::Films,
@@ -755,7 +757,7 @@ mod bytes {
     wire!(struct ViewportRequest {
         cascade_request, password_location, password_base, password_verification, stopped, resolved_scroll, resolved_scroll_x, document_scroll,
         find, scroll_fragment, fragment, media_node, previous_svg, background_bindings, alternate, environment, script_notice,
-        script_report_requested, inspection, epoch, revision, inspected_node, raster, films, svg_files, styles, style_bases, base,
+        script_report_requested, inspection, epoch, revision, seen_frame, inspected_node, raster, films, svg_files, styles, style_bases, base,
         natural_sizes, fonts, zoom, link_preferences,
     });
     type Inputs = RasterInputs<'static>;
@@ -782,6 +784,8 @@ struct LinkPreferences {
 }
 
 pub(crate) struct NativePageFrame {
+    /// Counts the frames of this document.
+    pub(super) frame_number: u64,
     pub(super) alternate_document_scroll: Option<i32>,
     pub(super) fragment_scroll: Option<(String, Option<IndicatedPart>, layout::FragmentScroll)>,
     pub(super) find_matches: Vec<Selection>,
@@ -1009,6 +1013,7 @@ impl App {
             inspection: self.inspector.inspection_request(),
             epoch: self.script_epoch,
             revision,
+            seen_frame: self.seen_native_frame(),
             inspected_node,
             raster: Arc::new(RasterInputs::from_app(self).into_owned()),
             films: self.films(),
@@ -1043,6 +1048,7 @@ impl ViewportRequest {
             return false;
         }
         self.revision = revision;
+        self.seen_frame = app.seen_native_frame();
         let raster = Arc::make_mut(&mut self.raster);
         raster.scroll = app.scroll;
         raster.scroll_x = app.scroll_x;
@@ -1233,13 +1239,27 @@ impl ViewportRequest {
             document, forms: &page.forms, scripting: page.scripting.as_ref(), backgrounds: &eligible_backgrounds, fonts: &fonts,
         };
         let inline_images = svg.as_mut().map(|turn| page.svg.finish(turn, &mut viewport, around, interrupt)).unwrap_or_default();
-        let requested = scroll_request.or(self.resolved_scroll.get()).unwrap_or(raster.scroll);
+        page.frames += 1;
+        let frame_number = page.frames;
+        let place = (raster.scroll_x, raster.scroll);
+        let here = alternate.is_none() && !self.password_verification;
+        if here && page.unseen_scroll.is_some_and(|unseen| unseen.frame <= self.seen_frame || unseen.from != place || self.scroll_fragment.is_some()) {
+            // The window knows it, or has gone elsewhere since.
+            page.unseen_scroll = None;
+        }
+        let unseen = page.unseen_scroll.filter(|_| here);
+        let requested = scroll_request.or(self.resolved_scroll.get()).or(unseen.map(|unseen| unseen.to.1)).unwrap_or(raster.scroll);
         let (find_matches, find_index, scroll) = self.find.resolve(&viewport, height, requested, interrupt)?;
         self.resolved_scroll.set(Some(scroll));
         viewport.set_scroll(scroll);
         let scroll_x = if alternate.is_none() {
-            scroll_x_request.or(self.resolved_scroll_x.get()).unwrap_or(raster.scroll_x)
+            scroll_x_request.or(self.resolved_scroll_x.get()).or(unseen.map(|unseen| unseen.to.0)).unwrap_or(raster.scroll_x)
         } else { 0 };
+        let asked = scroll_request.is_some() || scroll_x_request.is_some();
+        if here && (asked || unseen.is_some()) {
+            let frame = unseen.filter(|_| !asked).map_or(frame_number, |unseen| unseen.frame);
+            page.unseen_scroll = Some(super::page_document::UnseenScroll { frame, from: place, to: (scroll_x, scroll) });
+        }
         self.resolved_scroll_x.set(Some(scroll_x));
         viewport.set_root_scroll_x(scroll_x, raster.width - 12);
         if let Some(realm) = page.scripting.as_mut().filter(|_| !held) {
@@ -1346,6 +1366,7 @@ impl ViewportRequest {
                 &self.password_location, &self.password_base).ok().map(std::sync::Arc::new)
         } else { None };
         Ok(NativePageFrame {
+            frame_number,
             alternate_document_scroll: alternate.as_ref().filter(|_| !held).map(|_| self.document_scroll.get()),
             fragment_scroll,
             picker,
@@ -1462,6 +1483,51 @@ mod tests {
         let other = app.capture_viewport_request(4, None).unwrap().render(&mut fresh, &signal).unwrap();
         assert!(!std::sync::Arc::ptr_eq(image, &other.inline_images[id]));
         assert_eq!(first.canvas.pixels, other.canvas.pixels);
+    }
+
+    #[test]
+    fn a_scroll_of_a_script_outlives_frames_that_the_window_leaves_out() {
+        let mut app = App::new();
+        app.resize(450, 340);
+        app.scripts_enabled = true;
+        let signal = ExecutionInterrupt::new();
+        let mut page = PageDocument::new(html::parse("<!doctype html><body style='margin:0'><div style='width:2000px;height:4000px'></div></body>"));
+        page.document.scripting_enabled = true;
+        let mut realm = page.start_scripting().unwrap();
+        realm.set_geometry(crate::script_geometry::Geometry::new(app.width - 12, app.viewport_height(), 1.0, &HashMap::new(), HashMap::new(), &app.fonts));
+        realm.start(&mut page.document, &mut page.forms, &[]);
+        page.scripting = Some(realm);
+        let mut revision = 0;
+        let mut draw = |app: &App, page: &mut PageDocument, seen: u64| {
+            revision += 1;
+            let mut request = app.capture_viewport_request(revision, None).unwrap();
+            assert_eq!(request.seen_frame, 0);
+            request.seen_frame = seen;
+            let frame = request.render(page, &signal).unwrap();
+            ((frame.scroll_x, frame.scroll), frame.frame_number)
+        };
+        let scroll = |page: &mut PageDocument, call: &str| {
+            let PageDocument { document, forms, scripting, .. } = page;
+            let realm = scripting.as_mut().unwrap();
+            assert_eq!(realm.console_eval(document, forms, call).errors, 0, "{}", realm.report());
+        };
+        let (place, first) = draw(&app, &mut page, 0);
+        assert_eq!(place, (0, 0));
+        scroll(&mut page, "scrollTo(70,300)");
+        // The window leaves out the first frame with it, and takes the next.
+        assert_eq!(draw(&app, &mut page, first).0, (70, 300));
+        let (place, seen) = draw(&app, &mut page, first);
+        assert_eq!(place, (70, 300));
+        // From then on its own place counts.
+        assert_eq!(draw(&app, &mut page, seen).0, (0, 0));
+        // The user scrolls while a frame with the place of a script is lost.
+        scroll(&mut page, "scrollTo(0,500)");
+        let (place, _) = draw(&app, &mut page, seen);
+        assert_eq!(place, (0, 500));
+        app.scroll = 40;
+        assert_eq!(draw(&app, &mut page, seen).0, (0, 40));
+        app.scroll = 0;
+        assert_eq!(draw(&app, &mut page, seen).0, (0, 0));
     }
 
     #[test]

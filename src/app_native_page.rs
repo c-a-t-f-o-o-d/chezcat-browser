@@ -519,6 +519,11 @@ impl App {
         }
     }
 
+    /// The number of the last frame that this document has shown, or 0.
+    pub(super) fn seen_native_frame(&self) -> u64 {
+        self.native_page.frame.as_ref().filter(|(ticket, _)| ticket.page_key.document == self.script_epoch).map_or(0, |(_, frame)| frame.frame_number)
+    }
+
     /// The new document has the window now. Its address must not stand over the
     /// picture of another site.
     fn keep_shown_pixels(&mut self) {
