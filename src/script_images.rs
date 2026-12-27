@@ -329,6 +329,9 @@ impl Page {
 
     /// Send the events of pictures that the parser has reached, or of all.
     pub(super) fn report_reached_images(&mut self, doc: &mut Document, forms: &mut Forms, all: bool) {
+        // Images whose picture a script has changed choose first. Their first
+        // file is not reported.
+        if doc.nodes.pictures_changed() { self.choose_parsed_images(doc, forms); }
         if self.state.unreached_images.is_empty() { return; }
         let (reached, later) = std::mem::take(&mut self.state.unreached_images).into_iter()
             .partition(|&(node, _)| all || doc.nodes.connected(node));

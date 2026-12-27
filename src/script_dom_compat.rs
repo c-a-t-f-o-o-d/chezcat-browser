@@ -490,7 +490,7 @@ impl Bridge<'_> {
             }
             "width" | "height" => Value::Number(
                 self.doc
-                    .attr(node, name)
+                    .attr(self.image_dimension_source(node), name)
                     .and_then(|text| text.trim().parse::<u32>().ok())
                     .map(f64::from)
                     .or_else(|| {
@@ -518,6 +518,11 @@ impl Bridge<'_> {
             }
             _ => return Ok(None),
         }))
+    }
+
+    fn image_dimension_source(&self, node: usize) -> usize {
+        let environment = self.state.images.choices.environment().or_else(|| Some(self.state.geometry.as_ref()?.image_environment()));
+        environment.map_or(node, |environment| crate::image_selection::Selector::new(self.doc, environment).dimension_source(node))
     }
 
     fn without_image_source(&self, node: usize) -> bool {

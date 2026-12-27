@@ -17,6 +17,11 @@ impl Page {
         }
         self.follow_image_decodes(doc, decodes);
     }
+
+    /// The same for what the parser has added since the last script.
+    pub(super) fn choose_parsed_images(&mut self, doc: &mut Document, forms: &mut Forms) {
+        self.uninterrupted(|page| { page.begin_job(); page.choose_images(doc, forms); });
+    }
 }
 
 impl Bridge<'_> {

@@ -54,7 +54,12 @@ fn choice(selector: &Selector, node: usize) -> Option<Choice> {
 impl Environment {
     /// The environment of a page with this many pixels at this zoom.
     pub(crate) fn of_window(width: i32, height: i32, zoom: f32) -> Self {
-        Self::new(crate::css::MediaEnvironment::desktop_viewport(width, height, zoom), f64::from((zoom * 1000.0).round().max(1.0) as u32) / 1000.0)
+        Self::of_page(crate::css::MediaEnvironment::desktop_viewport(width, height, zoom), zoom)
+    }
+
+    /// The environment of a page whose style sheets see this window.
+    pub(crate) fn of_page(window: crate::css::MediaEnvironment, zoom: f32) -> Self {
+        Self::new(window, f64::from((zoom * 1000.0).round().max(1.0) as u32) / 1000.0)
     }
 }
 

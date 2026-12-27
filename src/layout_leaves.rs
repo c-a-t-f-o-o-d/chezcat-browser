@@ -89,6 +89,8 @@ pub(super) struct Leaves {
     pub(super) images: Placed<ImageLeaf>,
     pub(super) anchors: Vec<Anchor>,
     links: Vec<(String, usize)>,
+    /// The elements whose attributes give the images in pictures their size.
+    pub(super) dimension_sources: std::cell::RefCell<HashMap<usize, usize>>,
 }
 
 /// How many leaves there are of each kind.
@@ -173,7 +175,7 @@ impl Engine<'_> {
     /// Hand the leaves to the result. The images are returned with their
     /// places, because only the display list holds them.
     pub(super) fn finish_leaves(&mut self) -> (Vec<usize>, Vec<usize>, impl Iterator<Item = (usize, PaintItem)>) {
-        let Leaves { runs, controls, images, anchors, links } = std::mem::take(&mut self.leaves);
+        let Leaves { runs, controls, images, anchors, links, dimension_sources: _ } = std::mem::take(&mut self.leaves);
         self.layout.runs = runs.leaves;
         self.layout.controls = controls.leaves;
         for Anchor { node, id, y } in anchors {

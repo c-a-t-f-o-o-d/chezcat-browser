@@ -2501,10 +2501,8 @@ impl Page {
             // Startup hit its hard budget before the readiness notification.
             self.state.ready = "interactive";
         }
-        if self.state.images.lazy.reaching() {
-            // The images choose also when no script has run.
-            self.uninterrupted(|page| { page.begin_job(); page.choose_images(doc, forms); });
-        }
+        // The images choose also when no script has run.
+        if self.state.images.lazy.reaching() { self.choose_parsed_images(doc, forms); }
         self.report_reached_images(doc, forms, true);
         self.report_reached_sheets(doc, forms, true);
         if self.replaced() { return self.leave_startup(&startup); }

@@ -33,6 +33,11 @@ pub struct NodeStore {
     /// Images whose choice of a file scripts may have changed since this was
     /// read. There is no list while nothing asks for it.
     pub(super) pictures: Option<Vec<usize>>,
+    /// Each `picture` whose sources changed while there was such a list, and
+    /// the images that came into one while there was none. The parser puts them
+    /// there, and the loader has not chosen for the new sources.
+    changed_pictures: std::collections::HashSet<usize>,
+    late_images: Vec<usize>,
     /// Whether the `loading` attribute of an image has changed.
     pub(super) loading_changed: bool,
     #[cfg(test)]
@@ -391,15 +396,22 @@ impl NodeStore {
     /// Note the images that depend on this child of a `picture`: itself, or
     /// all images next to a `source`.
     fn picture_child(&mut self, parent: usize, child: usize) {
-        if self.pictures.is_none() || !self.is_html(parent, "picture") { return; }
+        if self.pictures.is_none() && self.changed_pictures.is_empty() || !self.is_html(parent, "picture") { return; }
         self.picture_member(parent, child);
     }
 
     #[cold]
     fn picture_member(&mut self, parent: usize, child: usize) {
+        if self.pictures.is_none() {
+            if self.is_html(child, "img") && self.changed_pictures.contains(&parent) { self.late_images.push(child); }
+            return;
+        }
         let mut found = Vec::new();
         if self.is_html(child, "img") { found.push(child); }
-        else if self.is_html(child, "source") { found.extend(self.nodes[parent].children.iter().copied().filter(|&child| self.is_html(child, "img"))); }
+        else if self.is_html(child, "source") {
+            self.changed_pictures.insert(parent);
+            found.extend(self.nodes[parent].children.iter().copied().filter(|&child| self.is_html(child, "img")));
+        }
         if let Some(pictures) = &mut self.pictures { pictures.extend(found); }
     }
 
@@ -424,7 +436,10 @@ impl NodeStore {
     }
 
     /// Begin to note such images, or end it. Returns the old list.
-    pub(crate) fn note_pictures(&mut self, list: Option<Vec<usize>>) -> Option<Vec<usize>> { replace(&mut self.pictures, list) }
+    pub(crate) fn note_pictures(&mut self, mut list: Option<Vec<usize>>) -> Option<Vec<usize>> {
+        if let Some(list) = &mut list { list.append(&mut self.late_images); }
+        replace(&mut self.pictures, list)
+    }
 
     pub(crate) fn pictures_changed(&self) -> bool { self.pictures.as_ref().is_some_and(|pictures| !pictures.is_empty()) }
 
