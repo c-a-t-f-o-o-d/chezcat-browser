@@ -159,6 +159,9 @@ fn imports(source: &str) -> Vec<Import> {
     found
 }
 
+/// Whether a sheet names others to import, also when none of them can apply.
+pub(crate) fn any(source: &str) -> bool { source.contains('@') && !imports(&syntax::prepared(source.into())).is_empty() }
+
 /// The address, the layer and the media queries of a rule. An import whose
 /// condition does not hold applies never.
 fn parts(prelude: &str) -> Option<(String, Option<String>, String)> {

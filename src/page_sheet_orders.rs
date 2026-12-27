@@ -25,19 +25,24 @@ pub(crate) struct SheetOrder {
     pub(crate) storage_limit: usize,
     /// Set for a sheet of the markup. It shares the allowance of the load.
     pub(crate) parser_network: Option<crate::loader::ParserNetwork>,
-    /// The parser made the link, so a script can wait for the sheet.
+    /// The parser made the element, so a script can wait for the sheet.
     pub(crate) awaited: bool,
+    /// The text of a style element, for the sheets that it imports. The target
+    /// is its base address.
+    pub(crate) inline: Option<Arc<str>>,
+    /// The encoding of a sheet that names none.
+    pub(crate) environment: crate::text_codec::Encoding,
 }
 
 #[cfg(test)]
-crate::wire::wire!(struct SheetOrder { number, node, policy_node, mode, target, origin, nonce, integrity, policy, error, sheet_bytes, storage_limit, parser_network, awaited });
+crate::wire::wire!(struct SheetOrder { number, node, policy_node, mode, target, origin, nonce, integrity, policy, error, sheet_bytes, storage_limit, parser_network, awaited, inline, environment });
 
 impl SheetOrder {
     /// The bytes that this copy owns besides its slot. All sheets of a
     /// document share one policy, which the page counts.
     pub(crate) fn payload_bytes(&self) -> usize {
         [&self.nonce, &self.integrity, &self.error].into_iter().flatten().map(String::capacity)
-            .fold(self.target.payload_bytes(), usize::saturating_add)
+            .chain(self.inline.as_ref().map(|text| text.len())).fold(self.target.payload_bytes(), usize::saturating_add)
             .saturating_add(self.origin.payload_bytes())
     }
 }
@@ -86,6 +91,8 @@ impl Page {
                 storage_limit: request.storage_limit,
                 parser_network: request.parser_network.clone(),
                 awaited: sheets.parsed.contains(&request.node),
+                inline: request.inline.clone(),
+                environment: request.environment,
             };
             sheets.asked.0.insert(order.number, request);
             order

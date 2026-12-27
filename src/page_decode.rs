@@ -223,6 +223,8 @@ pub(crate) struct Sheet<'a> {
     pub(crate) integrity: Option<Cow<'a, str>>,
     /// Whether the page may compare the bytes with it.
     pub(crate) comparable: bool,
+    /// The text of a style element. It has the encoding of its document.
+    pub(crate) inline: bool,
 }
 
 /// The page side asks for the files that these sheets import, each of at most
@@ -264,7 +266,8 @@ impl Sheet<'_> {
         }
         let mut events = Vec::new();
         // What cannot be read here is reported where it is used.
-        let Ok(main) = self.file.read(self.environment, self.limit, check) else { return Ok(Whole { text: Ok(None), events }) };
+        let Ok(mut main) = self.file.read(self.environment, self.limit, check) else { return Ok(Whole { text: Ok(None), events }) };
+        if self.inline { main.encoding = self.environment; }
         let text = imports::whole(main, self.limit, &mut |wanted, limit| {
             const ENDED: &str = "The network side of this style sheet has ended.";
             let environments: Vec<_> = wanted.iter().map(|sheet| sheet.environment).collect();

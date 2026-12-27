@@ -274,10 +274,9 @@ fn stylesheet_sources_with<'a>(doc:&'a Document,external:&'a HashMap<usize,Strin
             }
         }
         if !media::matches(doc.attr(node,"media").unwrap_or(""),environment) {continue;}
-        let source=if tag=="link" {
-            let source=if let Some((_,source))=replacement.filter(|(owner,_)|*owner==node) {source} else {let Some(source)=external.get(&node) else {continue;};source.as_str()};
-            std::borrow::Cow::Borrowed(source)
-        } else {
+        // A style element has one too, once the sheets that it imports are there.
+        let loaded=replacement.filter(|(owner,_)|*owner==node).map(|(_,source)|source).or_else(||external.get(&node).map(String::as_str));
+        let source=if let Some(source)=loaded {std::borrow::Cow::Borrowed(source)} else if tag=="link" {continue;} else {
             if let Some(meter)=meter.as_deref_mut() {meter.work(entry.children.len().saturating_mul(2))?;}
             let mut length=Some(0usize);
             for &child in &entry.children {if let Some(crate::html::Node{kind:NodeKind::Text(text) | NodeKind::Cdata(text),..})=doc.nodes.get(child) {length=length.and_then(|n|n.checked_add(text.len()));}}
@@ -290,7 +289,7 @@ fn stylesheet_sources_with<'a>(doc:&'a Document,external:&'a HashMap<usize,Strin
         };
         let length=source.len();
         let source=syntax::prepared(source);
-        if let (std::borrow::Cow::Owned(_),"link",Some(meter))=(&source,tag,meter.as_deref_mut()) {meter.copies(length)?;}
+        if let (std::borrow::Cow::Owned(_),true,Some(meter))=(&source,loaded.is_some(),meter.as_deref_mut()) {meter.copies(length)?;}
         sources.push(SheetCandidate::Source(node,source));
     }
     Ok(sources)
@@ -324,6 +323,8 @@ pub(crate) fn document_order(doc:&Document)->Vec<usize> {
     let mut order=Vec::new();let mut seen=vec![false;doc.nodes.len()];let mut stack=if doc.nodes.is_empty(){Vec::new()}else{vec![0]};
     while let Some(node)=stack.pop(){if node>=seen.len()||seen[node]{continue;}seen[node]=true;order.push(node);stack.extend(doc.nodes[node].children.iter().rev().copied().filter(|&child|child!=0));}order
 }
+/// Whether the text of a style element is a style sheet by its type.
+pub(crate) fn is_style_block(doc:&Document,node:usize)->bool {doc.attr(node,"type").is_none_or(|kind|kind.is_empty()||kind.eq_ignore_ascii_case("text/css"))}
 pub(crate) fn inline_stylesheet(doc:&Document,node:usize)->Result<String,String> {
     let mut source=String::new();
     for &child in &doc.nodes[node].children {if let Some(crate::html::Node{kind:NodeKind::Text(text) | NodeKind::Cdata(text),..})=doc.nodes.get(child) {

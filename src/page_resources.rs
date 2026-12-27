@@ -134,10 +134,10 @@ pub(super) fn load_critical_resources(
             continue;
         }
         let tag = html::resource_name(item);
-        if tag=="style" && css::media_query_list_matches(loaded.document.attr(node,"media").unwrap_or(""),loaded.document.media_environment) {
-            match css::inline_stylesheet(&loaded.document,node).and_then(|source|stylesheet_limits.accept(&source,css_usage)) {
-                Ok(next)=>css_usage=next,Err(error)=>loaded.events.push(format!("CSS node {node}: {error}")),
-            }
+        if tag == "style" {
+            let later = allow_parser_async && loaded.location.url.is_some() && loaded.scripting_blocked.is_none();
+            load_style_block(loaded, node, stylesheet_limits, &mut css_usage, later.then_some(mode), stats, cancel, port)?;
+            continue;
         }
         let kind = if tag == "link"
             && loaded.document.attr(node, "rel").is_some_and(|value| {
@@ -618,7 +618,69 @@ pub(super) fn load_critical_resources(
 }
 
 /// The policy that a `meta` element declares.
-/// A sheet that the sheet of a link imports. An import has no element, so
+/// The rules of a style element, and the sheets that it imports. A page that
+/// runs scripts asks for them itself, in the way of its links.
+/// https://html.spec.whatwg.org/multipage/semantics.html#update-a-style-block
+#[allow(clippy::too_many_arguments)]
+fn load_style_block(
+    loaded: &mut Loaded, node: usize, limits: css::StylesheetLimits, usage: &mut css::StylesheetUsage,
+    later: Option<http::FetchMode>, stats: &mut LoadStats, cancel: &AtomicBool, port: &Port,
+) -> Result<(), String> {
+    let source = match css::inline_stylesheet(&loaded.document, node) {
+        Ok(source) => source,
+        Err(error) => { loaded.events.push(format!("CSS node {node}: {error}")); return Ok(()); }
+    };
+    let refused = if css::is_style_block(&loaded.document, node) {
+        loaded.csp.allows_inline_style(node, csp::nonce(&loaded.document, node), &source).err()
+    } else {
+        Some(String::new())
+    };
+    if let Some(reason) = refused {
+        if !reason.is_empty() { loaded.events.push(format!("CSS node {node}: {reason}")); }
+        loaded.document.withheld_inline_styles.insert(node);
+        return Ok(());
+    }
+    let applies = css::media_query_list_matches(loaded.document.attr(node, "media").unwrap_or(""), loaded.document.media_environment);
+    let before = *usage;
+    if applies {
+        match limits.accept(&source, before) {
+            Ok(next) => *usage = next,
+            Err(error) => { loaded.events.push(format!("CSS node {node}: {error}")); return Ok(()); }
+        }
+    }
+    if !css::imports::any(&source) { return Ok(()); }
+    if let Some(mode) = later {
+        if let Err(error) = retain_parser_sheet(&mut loaded.document, node, mode, stats.started) { loaded.events.push(format!("CSS node {node}: {error}")); }
+        return Ok(());
+    }
+    let limit = limits.sheet_bytes.min(limits.document_bytes.saturating_sub(before.bytes));
+    let main = css::imports::Sheet { source, base: loaded.base.clone(), encoding: loaded.document.encoding };
+    let (mut events, mut told) = (Vec::new(), Vec::new());
+    let whole = css::imports::whole(main, limit, &mut |wanted, limit| {
+        let mut sheets = Vec::new();
+        for wanted in wanted {
+            check_cancel(cancel)?;
+            sheets.push(import_stylesheet((&loaded.csp, &loaded.location), node, wanted, limit, stats, &mut events, cancel, port));
+        }
+        Ok(sheets)
+    }, &mut told);
+    loaded.events.extend(events);
+    loaded.events.extend(told);
+    check_cancel(cancel)?;
+    // Without them the element keeps its own rules.
+    let admitted = whole.and_then(|whole| {
+        let whole = whole.unwrap_or_default();
+        let next = if applies { limits.accept(&whole, before)? } else { *usage };
+        Ok((whole, next))
+    });
+    match admitted {
+        Ok((whole, next)) => { *usage = next; loaded.styles.insert(node, whole); }
+        Err(error) => loaded.events.push(format!("CSS node {node}: {error}")),
+    }
+    Ok(())
+}
+
+/// A sheet that the sheet of an element imports. An import has no element, so
 /// neither a nonce nor a hash speaks for it.
 /// https://www.w3.org/TR/css-cascade-5/#fetch-an-import
 #[allow(clippy::too_many_arguments)]

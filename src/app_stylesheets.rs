@@ -13,8 +13,6 @@ struct Job {
     blocking: Arc<crate::blocking::Policy>,
     network: crate::network_trace::Trace,
     cancel: Arc<AtomicBool>,
-    /// The encoding of a sheet that names none.
-    environment: crate::text_codec::Encoding,
 }
 
 impl Job {
@@ -26,7 +24,7 @@ impl Job {
             && one.policy == two.policy && one.policy.same_at(one.policy_node, two.policy_node)
             && (&one.target, &one.origin, one.mode, &one.nonce, &one.integrity, one.sheet_bytes)
                 == (&two.target, &two.origin, two.mode, &two.nonce, &two.integrity, two.sheet_bytes)
-            && self.environment == other.environment
+            && one.environment == two.environment && one.inline == two.inline
     }
 }
 
@@ -282,7 +280,7 @@ impl Drop for Worker {
     }
 }
 
-/// The sheet of a link with the sheets that it imports.
+/// The sheet of an element with the sheets that it imports.
 fn fetch(
     job: &Job,
     trust: &crate::trust::Store,
@@ -293,8 +291,12 @@ fn fetch(
         return Err(error.clone());
     }
     let request = &job.request;
-    let main = Asked { target: &request.target, nonce: request.nonce.as_deref(), mode: request.mode, limit: request.sheet_bytes };
-    let (fetched, comparable) = fetch_file(job, &main, trust, cookies.clone(), events)?;
+    let (fetched, comparable) = if let Some(text) = &request.inline {
+        (FetchedStylesheet { bytes: text.as_bytes().to_vec(), content_type: "text/css;charset=utf-8".into(), base: request.target.clone() }, false)
+    } else {
+        let main = Asked { target: &request.target, nonce: request.nonce.as_deref(), mode: request.mode, limit: request.sheet_bytes };
+        fetch_file(job, &main, trust, cookies.clone(), events)?
+    };
     let mut told = Vec::new();
     // The page side reads the sheets, this thread only fetches.
     let mut load = |Imports { wanted, limit }: &Imports| {
@@ -324,8 +326,8 @@ fn fetch(
     };
     let check = || if job.cancel.load(Ordering::Relaxed) { Err("Stylesheet loading canceled.".into()) } else { Ok(()) };
     let sheet = Sheet {
-        file: std::borrow::Cow::Borrowed(&fetched), environment: job.environment, limit: request.sheet_bytes,
-        integrity: request.integrity.as_deref().map(Into::into), comparable,
+        file: std::borrow::Cow::Borrowed(&fetched), environment: request.environment, limit: request.sheet_bytes,
+        integrity: request.integrity.as_deref().map(Into::into), comparable, inline: request.inline.is_some(),
     };
     let whole = sheet.whole(&mut load, &check)?;
     events.extend(whole.events);
@@ -496,7 +498,6 @@ impl App {
             let job = Job {
                 epoch: self.script_epoch,
                 cancel: transfers.stop_of(number),
-                environment: loader::stylesheet_environment(&self.document, request.node),
                 request,
                 blocking: Arc::new(crate::blocking::Policy::new(
                     &self.profile.data().settings.blocking,
@@ -1009,7 +1010,7 @@ document.head.appendChild(sheet);
             request.integrity = integrity.map(Into::into);
             let job = Job { epoch: app.script_epoch, request,
                 blocking: Arc::new(crate::blocking::Policy::new(&app.profile.data().settings.blocking)),
-                network: app.network.clone(), cancel: Arc::default(), environment: crate::text_codec::Encoding::UTF8 };
+                network: app.network.clone(), cancel: Arc::default() };
             let _ = loader::page_decode::tests::seen();
             let result = fetch(&job, &app.trust, app.cookies.clone(), &mut Vec::new());
             assert_eq!(loader::page_decode::tests::seen(), orders);
@@ -1037,7 +1038,7 @@ document.head.appendChild(sheet);
             request.storage_limit = 16 * 1024;
             worker.submit(Job { epoch: app.script_epoch, request,
                 blocking: Arc::new(crate::blocking::Policy::new(&app.profile.data().settings.blocking)),
-                network: app.network.clone(), cancel: Arc::default(), environment: crate::text_codec::Encoding::UTF8 }).unwrap();
+                network: app.network.clone(), cancel: Arc::default() }).unwrap();
             let deadline = Instant::now() + Duration::from_secs(6);
             let completion = loop {
                 if let Some(completion) = worker.poll() { break completion; }
