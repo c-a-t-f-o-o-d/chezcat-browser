@@ -9,6 +9,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 pub const MAX_FONT_BYTES: usize = 16 * 1024 * 1024;
+/// The files of installed fonts for thousands of letters are larger.
+pub(crate) const MAX_INSTALLED_BYTES: usize = 32 * 1024 * 1024;
 const MAX_POINTS: usize = 65_536;
 const MAX_CONTOURS: usize = 4096;
 const MAX_COMPONENTS: usize = 256;
@@ -57,6 +59,7 @@ pub(crate) use documents::tests::one_document;
 #[cfg(test)]
 pub(crate) use fitting::tests::{fitted_bars, plain_sizes};
 
+pub(crate) use cmap::Map;
 pub(crate) use color::ColorBitmap;
 
 /// Whether `format()` of a style sheet names a container that can be read.
@@ -404,6 +407,13 @@ fn decode_woff(data: &[u8]) -> Result<Vec<u8>> {
     Ok(output)
 }
 
+/// Where a font of a file starts, by its number there.
+fn face_start(source: &[u8], index: usize) -> Result<usize> {
+    if !source.starts_with(b"ttcf") { return if index == 0 { Ok(0) } else { Err(NO_FACE.into()) }; }
+    if index >= u32_at(source, 8)? as usize { return Err(NO_FACE.into()); }
+    Ok(u32_at(source, 12 + 4 * index)? as usize)
+}
+
 impl Font {
     /// The first face with a MATH table, from a single font or a collection.
     pub(crate) fn parse_math(source: &[u8]) -> Result<Self> {
@@ -460,8 +470,13 @@ impl Font {
     pub(crate) fn parse_index(source: &[u8], index: usize) -> Result<Self> {
         if index == 0 { return Self::parse(source); }
         if source.len() > MAX_FONT_BYTES { return Err("Font exceeds the 16 MiB limit.".into()); }
-        if !source.starts_with(b"ttcf") || index >= u32_at(source, 8)? as usize { return Err(NO_FACE.into()); }
-        Self::parse_face(source, u32_at(source, 12 + 4 * index)? as usize)
+        Self::parse_face(source, face_start(source, index)?)
+    }
+
+    /// The same for a large font of the system.
+    pub(crate) fn parse_installed(source: &[u8], index: usize) -> Result<Self> {
+        if source.len() > MAX_INSTALLED_BYTES { return Err("Font exceeds the 32 MiB limit.".into()); }
+        Self::parse_face(source, face_start(source, index)?)
     }
 
     /// Table offsets count from the start of the file, also in a collection.

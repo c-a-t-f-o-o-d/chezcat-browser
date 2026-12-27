@@ -299,6 +299,31 @@ impl Cmap {
     }
 }
 
+/// The character map of a font that has not been read itself.
+#[derive(Debug)]
+pub(crate) struct Map { cmap: Cmap, table: Vec<u8> }
+
+impl Map {
+    /// The map of a font by its number in the file. `part` gives bytes of the
+    /// file by their place and count.
+    pub(crate) fn read(part: &dyn Fn(u64, usize) -> Option<Vec<u8>>, index: usize) -> Option<Self> {
+        const MOST: usize = 4 * 1024 * 1024;
+        let number = |at: u64| part(at, 4).and_then(|word| u32_at(&word, 0).ok());
+        let start = if part(0, 4)? == b"ttcf" {
+            if index >= number(8)? as usize { return None; }
+            number(12 + 4 * index as u64)?.into()
+        } else if index == 0 { 0 } else { return None };
+        let count = u16_at(&part(start, 6)?, 4).ok()?;
+        let tables = part(start + 12, 16 * usize::from(count))?;
+        let own = tables.as_chunks::<16>().0.iter().find(|table| table.starts_with(b"cmap"))?;
+        let (at, len) = (u32_at(own, 8).ok()?, u32_at(own, 12).ok()? as usize);
+        let table = part(at.into(), Some(len).filter(|len| *len <= MOST)?)?;
+        Some(Self { cmap: read(&table, 0).ok()?, table })
+    }
+
+    pub(crate) fn has(&self, character: char) -> bool { self.cmap.glyph(&self.table, character as u32) != 0 }
+}
+
 /// Format 2: one byte, or two where the first byte has a header of its own.
 fn mixed(table: &[u8], code: u32) -> Option<u32> {
     let [0, 0, lead, last] = code.to_be_bytes() else { return None };
