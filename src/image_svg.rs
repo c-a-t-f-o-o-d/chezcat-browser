@@ -2940,6 +2940,8 @@ struct Target<'a> {
     given: &'a [(usize, timing::Given)],
     /// The content of foreign elements.
     insets: Option<&'a Insets>,
+    /// Where to say what the document has of a size.
+    own: Option<&'a std::cell::Cell<OwnSize>>,
     /// A glyph of a font in place of a file.
     glyph: Option<&'a glyph::Glyph>,
 }
@@ -2986,6 +2988,28 @@ enum Prepared<'a> {
     Ready(Box<Renderer<'a>>, Matrix),
 }
 
+/// What a document says about its size.
+#[derive(Clone, Copy, Debug, Default)]
+struct OwnSize { extent: super::natural_size::Extent, view_box: bool }
+
+/// Percentages depend on the place of the document, so they are no size.
+/// https://www.w3.org/TR/SVG2/coords.html#SizingSVGInCSS
+fn own_size(root: &Node, style: &Style) -> ImageResult<OwnSize> {
+    use super::natural_size::Extent;
+    let given = |key| Ok::<_, String>(match (geometry::resolve(style, key, 0.)?, geometry::resolve(style, key, 1000.)?) {
+        (Some(one), Some(other)) => one == other,
+        _ => false,
+    });
+    let shape = parse_view_box(root)?.filter(|[_, _, width, height]| *width > 0. && *height > 0.).map(|[_, _, width, height]| (width / height) as f32);
+    let extent = match (given("width")?, given("height")?, shape) {
+        (true, true, _) => Extent::Whole,
+        (false, false, Some(ratio)) => Extent::Shape(ratio),
+        (_, _, Some(_)) => Extent::Whole,
+        (width, height, None) => Extent::Sides([width, height]),
+    };
+    Ok(OwnSize { extent, view_box: shape.is_some() })
+}
+
 /// The size of a document in CSS pixels. Layout may have decided it.
 fn measured(root: &Node, style: &Style, used: Option<(f64, f64)>) -> ImageResult<(f64, f64)> {
     if let Some(size) = used { return Ok(size); }
@@ -3017,13 +3041,6 @@ fn file_fonts(nodes: &[Node], environment: crate::css::MediaEnvironment, playhea
     let fonts = crate::font_embedded::book(sheets.iter().map(|&index| nodes[index].text.as_str()), work.check)?;
     if let Some(playhead) = playhead { playhead.keep_fonts(sheets, fonts.clone()); }
     Ok(fonts)
-}
-
-/// Whether a file follows the size of its place through a `viewBox`.
-fn has_view_box(data: &[u8], check: &dyn Fn() -> ImageResult<()>) -> ImageResult<bool> {
-    let text = std::str::from_utf8(data).map_err(|_| "SVG images must use UTF-8.")?;
-    let nodes = parse_xml(text, true, &mut work(None, check))?;
-    Ok(parse_view_box(&nodes[0])?.is_some_and(|[_, _, width, height]| width > 0. && height > 0.))
 }
 
 fn work<'a>(parent: Option<&'a std::cell::Cell<usize>>, check: &'a dyn Fn() -> ImageResult<()>) -> Work<'a> {
@@ -3098,6 +3115,7 @@ fn prepare<'a>(
     let context = geometry.as_ref().and_then(|values| values[0]);
     let rules = stylesheet::matched(&nodes, surroundings(root, used, context)?, &mut work)?;
     let root_style = computed(root, &target.initial(fallback), &rules[0], fallback, true, context, None)?;
+    if let Some(own) = target.own { own.set(own_size(root, &root_style)?); }
     let (width, height) = match target.glyph {
         // The square of the font size is the window of a glyph.
         Some(_) => (geometry::resolve(&root_style, "width", fallback.0)?.unwrap_or(fallback.0), geometry::resolve(&root_style, "height", fallback.1)?.unwrap_or(fallback.1)),

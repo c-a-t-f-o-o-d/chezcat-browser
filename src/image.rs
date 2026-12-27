@@ -16,6 +16,8 @@ mod dib;
 mod gif;
 #[path = "image_legacy.rs"]
 mod legacy;
+#[path = "image_natural_size.rs"]
+pub(crate) mod natural_size;
 #[path = "image_png.rs"]
 mod png;
 #[path = "image_simple.rs"]
@@ -114,6 +116,11 @@ pub struct DecodedImage {
 }
 
 impl Animation {
+    /// The entry for a natural size, with what a drawing says about it.
+    pub(crate) fn natural(&self, size: (usize, usize)) -> (usize, usize) {
+        natural_size::entry(size, self.film.as_ref().map_or_else(Default::default, Film::extent))
+    }
+
     /// The frame at a number of milliseconds since the begin, and when the
     /// next one follows. None is the end of the animation.
     pub(crate) fn frame_at(&self, elapsed: u128) -> (usize, Option<u128>) {

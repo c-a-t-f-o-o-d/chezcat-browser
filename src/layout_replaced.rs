@@ -264,11 +264,17 @@ impl Engine<'_> {
         let natural = if let Some(&(width, height)) = self.canvas_sizes.get(&node) {
             (width.bounded_value(32_768.0) as f32, height.bounded_value(32_768.0) as f32)
         } else {
-            let (width, height) = self.image_sizes.get(&node).copied().unwrap_or_default();
+            let (width, height) = self.natural_size(node).unwrap_or_default().0;
             (width.min(32_768) as f32, height.min(32_768) as f32)
         };
         crate::paint::ImagePresentation {
-            fit: style.object_fit,
+            // Without a size of its own a picture is as large as its box
+            // allows, and without a shape it fills it.
+            fit: match self.drawing_size(node) {
+                DrawingSize::Sides(..) if !self.inline_svg(node) => css::ObjectFit::Fill,
+                DrawingSize::Shape(..) if !self.inline_svg(node) && !matches!(style.object_fit, css::ObjectFit::Fill | css::ObjectFit::Cover) => css::ObjectFit::Contain,
+                _ => style.object_fit,
+            },
             rendering: style.image_rendering,
             position: style.object_position.map(|position| {
                 (
@@ -295,7 +301,7 @@ impl Engine<'_> {
             let (margin, padding, border) = (self.edges(style.margin, available, style, true), self.edges(style.padding, available, style, false), self.border(style, available));
             [margin, padding, border].iter().map(|edges| edges[1] + edges[3]).sum::<i32>()
         };
-        let room = if self.inline_svg(node) { available - taken() } else { available };
+        let room = if matches!(self.drawing_size(node), DrawingSize::Shape(..)) { available - taken() } else { available };
         self.image_dimensions_in(node, style, available, room, height_reference)
     }
 
@@ -309,7 +315,7 @@ impl Engine<'_> {
         let natural = match own {
             _ if alone => Some((300.0, 150.0)),
             DrawingSize::Whole(w, h) | DrawingSize::Sides(w, h) => Some((w, h)),
-            _ => self.image_sizes.get(&node).map(|&(w, h)| (w.min(32_768) as f32, h.min(32_768) as f32)),
+            _ => self.natural_size(node).map(|((w, h), _)| (w.min(32_768) as f32, h.min(32_768) as f32)),
         };
         let whole = |size: f32| (size * self.zoom).round() as i32;
         let explicit_width = self.length(style.width, available, style);

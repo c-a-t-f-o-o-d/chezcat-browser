@@ -436,3 +436,27 @@ fn svg_animation_moves_along_the_path_of_a_style_sheet() {
     let film = Film::new("<path id='way' d='M0 0H1' style='d:path(\"M0 0H40\")'/><rect width='10' height='20' fill='red'><animateMotion dur='2s'><mpath href='#way'/></animateMotion></rect>");
     assert_eq!([0., 1.].map(|time| film.red(time)), [Some((0, 10)), Some((20, 10))]);
 }
+
+#[test]
+fn svg_files_say_what_they_have_of_a_size() {
+    use super::super::natural_size::Extent;
+    for (attributes, expected) in [
+        ("width='40' height='30'", Extent::Whole),
+        ("width='40' height='30' viewBox='0 0 9 3'", Extent::Whole),
+        ("width='4em' viewBox='0 0 9 3'", Extent::Whole),
+        ("viewBox='0 0 9 3'", Extent::Shape(3.)),
+        ("viewBox='0 0 10.1 3.2'", Extent::Shape(3.15625)),
+        ("viewBox='0 0 9 3' width='100%' height='100%'", Extent::Shape(3.)),
+        ("viewBox='0 0 9 3' width='auto'", Extent::Shape(3.)),
+        ("", Extent::Sides([false; 2])),
+        ("viewBox='0 0 0 3'", Extent::Sides([false; 2])),
+        ("width='100%' height='4'", Extent::Sides([false, true])),
+        ("style='width:9px'", Extent::Sides([true, false])),
+    ] {
+        for body in ["<rect width='9' height='9'/>", "<rect width='9' height='9'><animate attributeName='x' to='5' dur='9s'/></rect>"] {
+            let source = format!("<svg xmlns='http://www.w3.org/2000/svg' {attributes}>{body}</svg>");
+            let file = super::super::decode_asset_checked(source.as_bytes(), &|| Ok(())).unwrap();
+            assert_eq!(file.animation.unwrap().film.as_ref().unwrap().extent(), expected, "{attributes}");
+        }
+    }
+}

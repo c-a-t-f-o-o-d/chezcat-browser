@@ -288,3 +288,38 @@ fn what_a_drawing_says_about_its_size_decides_about_its_shape() {
         assert_eq!(size(rules, &format!("<div style='width:200px'><svg id=i {attributes}></svg></div>"), Some(natural)), expected, "{attributes} | {rules}");
     }
 }
+
+/// A picture file with a shape of 4 to 3, or with sides that do not depend on
+/// each other, in the place of its natural size.
+fn file(extent: crate::image::natural_size::Extent) -> Option<(usize, usize)> { Some(crate::image::natural_size::entry((80, 60), extent)) }
+
+#[test]
+fn a_file_with_a_shape_and_no_size_fills_its_place() {
+    use crate::image::natural_size::Extent;
+    let shape = file(Extent::Shape(4.0 / 3.0));
+    for (outer, rules, expected) in [
+        ("width:200px", "", (200, 150)),
+        ("width:200px", "img{display:block;margin:0 20px 0 10px;padding:5px;border:5px solid}", (170, 133)),
+        ("width:200px;display:flex", "img{align-self:flex-start}", (200, 150)),
+        ("width:200px;display:flex;flex-direction:column", "", (200, 150)),
+        ("width:200px;display:grid", "", (200, 150)),
+        ("width:200px;position:relative", "img{position:absolute;left:30px;right:50px}", (120, 90)),
+        ("display:inline-block", "", (400, 300)),
+        ("width:200px", "img{width:100px}", (100, 75)),
+        ("width:200px", "img{height:30px}", (40, 30)),
+        ("width:200px", "img{max-width:100px}", (100, 75)),
+        ("width:200px", "img{max-height:60px}", (80, 60)),
+        ("width:200px", "img{width:auto;height:auto;max-width:100%}", (200, 150)),
+    ] {
+        assert_eq!(size(rules, &format!("<div id=o style='{outer}'><img id=i></div>"), shape), expected, "{outer} | {rules}");
+    }
+    for (attributes, expected) in [("width=100", (100, 75)), ("height=30", (40, 30)), ("width=100 height=20", (100, 20)), ("width=50%", (100, 75))] {
+        assert_eq!(size("", &format!("<div style='width:200px'><img id=i {attributes}></div>"), shape), expected, "{attributes}");
+    }
+    let sides = file(Extent::Sides([false; 2]));
+    for (rules, expected) in [("", (80, 60)), ("img{width:100px}", (100, 60)), ("img{height:30px}", (80, 30)), ("img{max-width:40px}", (40, 60))] {
+        assert_eq!(size(rules, "<div style='width:200px'><img id=i></div>", sides), expected, "{rules}");
+    }
+    // A size of its own is not changed by any of this.
+    assert_eq!(size("", "<div style='width:200px'><img id=i></div>", file(Extent::Whole)), (80, 60));
+}

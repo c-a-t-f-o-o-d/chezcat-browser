@@ -234,7 +234,7 @@ impl Geometry {
     pub fn css_scroll_x(&self) -> f64 { f64::from(self.scroll_x)/f64::from(self.zoom) }
 
     pub fn image_dimensions(&self, node: usize) -> Option<(usize, usize)> {
-        self.images.get(&node).copied()
+        self.images.get(&node).map(|&size| crate::image::natural_size::natural(size).0)
     }
 
     pub fn set_image(&mut self, node: usize, dimensions: Option<(usize, usize)>) {
