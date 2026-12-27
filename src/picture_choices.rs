@@ -48,8 +48,7 @@ pub(crate) struct Choices {
 impl Environment {
     /// The environment of a page with this many pixels at this zoom.
     pub(crate) fn of_window(width: i32, height: i32, zoom: f32) -> Self {
-        let css = |pixels: i32| f64::from((pixels.max(1) as f32 / zoom).round().max(1.0) as u32);
-        Self { viewport_width: css(width), viewport_height: css(height), density: f64::from((zoom * 1000.0).round().max(1.0) as u32) / 1000.0 }
+        Self::new(crate::css::MediaEnvironment::desktop_viewport(width, height, zoom), f64::from((zoom * 1000.0).round().max(1.0) as u32) / 1000.0)
     }
 }
 

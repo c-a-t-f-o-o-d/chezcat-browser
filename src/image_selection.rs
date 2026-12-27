@@ -39,6 +39,16 @@ impl Default for Environment {
 }
 
 impl Environment {
+    /// The window of the style sheets, with its density.
+    pub(crate) fn new(window: crate::css::MediaEnvironment, density: f64) -> Self {
+        Self { viewport_width: window.width, viewport_height: window.height, density }
+    }
+
+    /// The same window for conditions, with the mouse of the App.
+    fn media(self) -> crate::css::MediaEnvironment {
+        crate::css::MediaEnvironment { width: self.viewport_width, height: self.viewport_height, hover: crate::css::Hover::Hover }
+    }
+
     fn bounded(self) -> Self {
         let finite = |value: f64, default: f64| {
             if value.is_finite() && value > 0.0 {
@@ -130,10 +140,10 @@ impl<'a> Selector<'a> {
                     }
                 }
                 if let Some(media) = self.document.attr(source, "media") {
-                    match media_matches(media, self.environment) {
-                        Ok(true) => {}
-                        Ok(false) => continue,
-                        Err(()) => {
+                    match self.environment.media().picture_media(media, self.environment.density) {
+                        Some(true) => {}
+                        Some(false) => continue,
+                        None => {
                             note(
                                 &mut result.diagnostics,
                                 "Unsupported or invalid picture media condition skipped.",
@@ -591,23 +601,12 @@ fn source_size(input: &str, env: Environment, notes: &mut Vec<String>) -> f64 {
         if condition.is_empty() {
             return value;
         }
-        // sizes uses a media-condition, not a media type such as screen.
-        let condition_tokens = tokens(condition);
-        if !matches!(
-            condition_tokens.as_ref().ok().and_then(|t| t.first()),
-            Some(Token::Open)
-        ) && !matches!(condition_tokens.as_ref().ok().and_then(|t|t.first()),Some(Token::Word(w)) if w=="not")
-        {
-            note(
-                notes,
-                "Unsupported or invalid sizes media condition skipped.",
-            );
-            continue;
-        }
-        match media_matches(condition, env) {
-            Ok(true) => return value,
-            Ok(false) => {}
-            Err(()) => note(
+        // A condition has no media type, such as screen. A comment stands for
+        // itself again.
+        match env.media().picture_condition(&condition.replace('\x01', "/**/"), env.density) {
+            Some(true) => return value,
+            Some(false) => {}
+            None => note(
                 notes,
                 "Unsupported or invalid sizes media condition skipped.",
             ),
@@ -661,8 +660,6 @@ enum Token {
     Minus,
     Star,
     Slash,
-    Colon,
-    Compare(u8),
 }
 
 fn tokens(input: &str) -> Result<Vec<Token>, ()> {
@@ -717,19 +714,6 @@ fn tokens(input: &str) -> Result<Vec<Token>, ()> {
             b'/' => {
                 at += 1;
                 Token::Slash
-            }
-            b':' => {
-                at += 1;
-                Token::Colon
-            }
-            b'<' | b'>' | b'=' => {
-                let mut operator = b[at];
-                at += 1;
-                if operator != b'=' && b.get(at) == Some(&b'=') {
-                    operator = if operator == b'<' { b'l' } else { b'g' };
-                    at += 1;
-                }
-                Token::Compare(operator)
             }
             b'0'..=b'9' | b'.' | b'+' | b'-'
                 if b[at].is_ascii_digit() || b[at] == b'.' || signed_number =>
@@ -789,15 +773,8 @@ fn tokens(input: &str) -> Result<Vec<Token>, ()> {
                     at += 1;
                 }
                 let word = input[start..at].to_ascii_lowercase();
-                // Function names require immediate '('; media keywords require
-                // separation so that and(...) cannot masquerade as and (...).
-                if (matches!(word.as_str(), "calc" | "min" | "max" | "clamp")
-                    && b.get(at) != Some(&b'('))
-                    || (matches!(
-                        word.as_str(),
-                        "not" | "and" | "or" | "only" | "screen" | "all" | "print"
-                    ) && b.get(at) == Some(&b'('))
-                {
+                // The name of a function stands directly before its '('.
+                if matches!(word.as_str(), "calc" | "min" | "max" | "clamp") && b.get(at) != Some(&b'(') {
                     return Err(());
                 }
                 Token::Word(word)
@@ -958,10 +935,6 @@ fn length(text: &str, env: Environment) -> Option<f64> {
     if values.is_empty() {
         return None;
     }
-    length_tokens(&values, env, true)
-}
-
-fn length_tokens(values: &[Token], env: Environment, nonnegative: bool) -> Option<f64> {
     // Outside a math function a length is one dimension (or bare zero), not
     // an arbitrary expression or parenthesized sum.
     if !matches!(values.first(), Some(Token::Number(..) | Token::Word(_))) {
@@ -969,7 +942,7 @@ fn length_tokens(values: &[Token], env: Environment, nonnegative: bool) -> Optio
     }
     let function = matches!(values.first(), Some(Token::Word(_)));
     let mut parser = Math {
-        tokens: values,
+        tokens: &values,
         at: 0,
         env,
     };
@@ -977,7 +950,7 @@ fn length_tokens(values: &[Token], env: Environment, nonnegative: bool) -> Optio
     if parser.at != values.len() || !value.value.is_finite() || value.value.abs() > 1_000_000.0 {
         return None;
     }
-    if nonnegative && value.value < 0.0 {
+    if value.value < 0.0 {
         if !function {
             return None;
         }
@@ -987,335 +960,6 @@ fn length_tokens(values: &[Token], env: Environment, nonnegative: bool) -> Optio
     }
     // A bare unitless zero is a valid length. calc(0) remains a number.
     (value.length || values == [Token::Number(0.0, String::new())]).then_some(value.value)
-}
-
-fn media_matches(input: &str, env: Environment) -> Result<bool, ()> {
-    if trim(input).is_empty() {
-        return Ok(true);
-    }
-    let tokens = tokens(input)?;
-    if tokens.is_empty() {
-        return Ok(true);
-    }
-    let mut start = 0;
-    let mut depth = 0;
-    let mut matched = false;
-    let mut unsupported = false;
-    for at in 0..=tokens.len() {
-        match tokens.get(at) {
-            Some(Token::Open) => {
-                depth += 1;
-                if depth > MAX_DEPTH {
-                    return Err(());
-                }
-            }
-            Some(Token::Close) => {
-                depth = depth.checked_sub(1).ok_or(())?;
-            }
-            Some(Token::Comma) if depth == 0 => {}
-            None if depth == 0 => {}
-            None => return Err(()),
-            _ => continue,
-        }
-        if at < tokens.len() && tokens[at] != Token::Comma {
-            continue;
-        }
-        match query(&tokens[start..at], env) {
-            Ok(value) => matched |= value,
-            Err(()) => unsupported = true,
-        }
-        start = at + 1;
-    }
-    if matched {
-        Ok(true)
-    } else if unsupported {
-        Err(())
-    } else {
-        Ok(false)
-    }
-}
-
-fn query(tokens: &[Token], env: Environment) -> Result<bool, ()> {
-    if tokens.is_empty() {
-        return Err(());
-    }
-    let mut at = 0;
-    let mut negate = false;
-    let is_word =
-        |at: usize, wanted: &str| matches!(tokens.get(at),Some(Token::Word(w)) if w==wanted);
-    if is_word(at, "not")
-        && matches!(tokens.get(at+1),Some(Token::Word(w)) if !matches!(w.as_str(),"not"|"only"|"and"|"or"))
-    {
-        negate = true;
-        at += 1;
-    }
-    let only = is_word(at, "only");
-    if only {
-        at += 1;
-    }
-    let kind = match tokens.get(at) {
-        Some(Token::Word(word)) if word != "not" => Some(word.as_str()),
-        _ => None,
-    };
-    let mut value = true;
-    if let Some(kind) = kind {
-        value = match kind {
-            "screen" | "all" => true,
-            "print" => false,
-            _ => return Err(()),
-        };
-        at += 1;
-        if at < tokens.len() {
-            if !is_word(at, "and") {
-                return Err(());
-            }
-            at += 1;
-        } else {
-            return Ok(if negate { !value } else { value });
-        }
-    } else if only {
-        return Err(());
-    }
-    let mut condition = Condition { tokens, at, env };
-    value &= condition.expression(0, kind.is_none())?;
-    if condition.at != tokens.len() {
-        return Err(());
-    }
-    Ok(if negate { !value } else { value })
-}
-
-struct Condition<'a> {
-    tokens: &'a [Token],
-    at: usize,
-    env: Environment,
-}
-impl Condition<'_> {
-    fn expression(&mut self, depth: usize, allow_or: bool) -> Result<bool, ()> {
-        if depth > MAX_DEPTH {
-            return Err(());
-        }
-        if matches!(self.tokens.get(self.at),Some(Token::Word(w))if w=="not") {
-            self.at += 1;
-            // A media-not is one complete condition; additional terms require
-            // grouping, e.g. (not (width:1px)) and (height:600px).
-            return Ok(!self.atom(depth + 1)?);
-        }
-        let mut value = self.atom(depth + 1)?;
-        let mut operator = None;
-        loop {
-            let op = match self.tokens.get(self.at) {
-                Some(Token::Word(w)) if w == "and" => true,
-                Some(Token::Word(w)) if w == "or" => false,
-                _ => break,
-            };
-            if !op && !allow_or {
-                return Err(());
-            }
-            if operator.is_some_and(|old| old != op) {
-                return Err(());
-            }
-            operator = Some(op);
-            self.at += 1;
-            let next = self.atom(depth + 1)?;
-            value = if op { value && next } else { value || next };
-        }
-        Ok(value)
-    }
-    fn atom(&mut self, depth: usize) -> Result<bool, ()> {
-        if depth > MAX_DEPTH {
-            return Err(());
-        }
-        if self.tokens.get(self.at) != Some(&Token::Open) {
-            return Err(());
-        }
-        self.at += 1;
-        let start = self.at;
-        let mut level = 1;
-        while level > 0 {
-            match self.tokens.get(self.at) {
-                Some(Token::Open) => level += 1,
-                Some(Token::Close) => level -= 1,
-                None => return Err(()),
-                _ => {}
-            }
-            if level > 0 {
-                self.at += 1;
-            }
-        }
-        let end = self.at;
-        self.at += 1;
-        if matches!(self.tokens.get(start), Some(Token::Open))
-            || matches!(self.tokens.get(start),Some(Token::Word(w)) if w=="not")
-        {
-            let mut inner = Condition {
-                tokens: &self.tokens[start..end],
-                at: 0,
-                env: self.env,
-            };
-            let result = inner.expression(depth + 1, true)?;
-            if inner.at != inner.tokens.len() {
-                return Err(());
-            }
-            Ok(result)
-        } else {
-            feature(&self.tokens[start..end], self.env)
-        }
-    }
-}
-
-fn compare(left: f64, op: u8, right: f64) -> bool {
-    match op {
-        b'<' => left < right,
-        b'>' => left > right,
-        b'l' => left <= right,
-        b'g' => left >= right,
-        b'=' => left == right,
-        _ => false,
-    }
-}
-
-fn feature(tokens: &[Token], env: Environment) -> Result<bool, ()> {
-    let Some(first) = tokens.first() else {
-        return Err(());
-    };
-    if let Token::Word(name) = first {
-        let (name, operator) = if let Some(s) = name.strip_prefix("min-") {
-            (s, b'g')
-        } else if let Some(s) = name.strip_prefix("max-") {
-            (s, b'l')
-        } else {
-            (name.as_str(), b'=')
-        };
-        if tokens.len() == 1 {
-            if operator != b'=' {
-                return Err(());
-            }
-            return match name {
-                "width" => Ok(env.viewport_width > 0.0),
-                "height" => Ok(env.viewport_height > 0.0),
-                "resolution" => Ok(env.density > 0.0),
-                "aspect-ratio" | "orientation" => Ok(true),
-                _ => Err(()),
-            };
-        }
-        if tokens.get(1) == Some(&Token::Colon) {
-            if name == "orientation" && operator == b'=' {
-                return match &tokens[2..] {
-                    [Token::Word(w)] if w == "landscape" => {
-                        Ok(env.viewport_width > env.viewport_height)
-                    }
-                    [Token::Word(w)] if w == "portrait" => {
-                        Ok(env.viewport_width <= env.viewport_height)
-                    }
-                    _ => Err(()),
-                };
-            }
-            return Ok(compare(
-                feature_actual(name, env)?,
-                operator,
-                feature_value(name, &tokens[2..], env)?,
-            ));
-        }
-        if operator != b'=' {
-            return Err(());
-        }
-    }
-    // Range contexts: width >= 500px, 500px < width, and 20em < width <= 70em.
-    let comparisons: Vec<_> = tokens
-        .iter()
-        .enumerate()
-        .filter_map(|(i, t)| {
-            if let Token::Compare(op) = t {
-                Some((i, *op))
-            } else {
-                None
-            }
-        })
-        .collect();
-    if comparisons.is_empty() || comparisons.len() > 2 {
-        return Err(());
-    }
-    let at = match comparisons.as_slice() {
-        [(separator, _)] if *separator == 1 && matches!(tokens.first(), Some(Token::Word(_))) => 0,
-        [(separator, _)] if *separator + 2 == tokens.len() => tokens.len() - 1,
-        [(left, _), (right, _)] if *right == left + 2 => left + 1,
-        _ => return Err(()),
-    };
-    let Token::Word(name) = &tokens[at] else {
-        return Err(());
-    };
-    let actual = feature_actual(name, env)?;
-    match comparisons.as_slice() {
-        [(separator, op)] if at == 0 && *separator == 1 => Ok(compare(
-            actual,
-            *op,
-            feature_value(name, &tokens[2..], env)?,
-        )),
-        [(separator, op)] if at == tokens.len() - 1 && *separator == at - 1 => Ok(compare(
-            feature_value(name, &tokens[..*separator], env)?,
-            *op,
-            actual,
-        )),
-        [(left, lop), (right, rop)] if at == left + 1 && *right == at + 1 => {
-            if !matches!(
-                (*lop, *rop),
-                (b'<' | b'l', b'<' | b'l') | (b'>' | b'g', b'>' | b'g')
-            ) {
-                return Err(());
-            }
-            Ok(
-                compare(feature_value(name, &tokens[..*left], env)?, *lop, actual)
-                    && compare(
-                        actual,
-                        *rop,
-                        feature_value(name, &tokens[right + 1..], env)?,
-                    ),
-            )
-        }
-        _ => Err(()),
-    }
-}
-
-fn feature_actual(name: &str, env: Environment) -> Result<f64, ()> {
-    match name {
-        "width" => Ok(env.viewport_width),
-        "height" => Ok(env.viewport_height),
-        "aspect-ratio" => Ok(env.viewport_width / env.viewport_height),
-        "resolution" => Ok(env.density),
-        _ => Err(()),
-    }
-}
-
-fn feature_value(name: &str, tokens: &[Token], env: Environment) -> Result<f64, ()> {
-    if name == "resolution" {
-        let [Token::Number(value, unit)] = tokens else {
-            return Err(());
-        };
-        if *value <= 0.0 {
-            return Err(());
-        }
-        return match unit.as_str() {
-            "dppx" | "x" => Ok(*value),
-            "dpi" => Ok(*value / 96.0),
-            "dpcm" => Ok(*value * 2.54 / 96.0),
-            _ => Err(()),
-        };
-    }
-    if name == "aspect-ratio" {
-        let ratio = match tokens {
-            [Token::Number(value, unit)] if unit.is_empty() => *value,
-            [Token::Number(a, au), Token::Slash, Token::Number(b, bu)]
-                if au.is_empty() && bu.is_empty() && *b > 0.0 =>
-            {
-                a / b
-            }
-            _ => return Err(()),
-        };
-        return (ratio >= 0.0 && ratio.is_finite())
-            .then_some(ratio)
-            .ok_or(());
-    }
-    length_tokens(tokens, env, false).ok_or(())
 }
 
 #[cfg(test)]
@@ -1496,7 +1140,7 @@ mod tests {
             "print, (min-resolution:2dppx)",
             "((width:800px) and (height:600px))",
         ] {
-            assert_eq!(media_matches(input, env), Ok(true), "{input}");
+            assert_eq!(env.media().picture_media(input, env.density), Some(true), "{input}");
         }
         for input in [
             "print",
@@ -1504,7 +1148,7 @@ mod tests {
             "(orientation:portrait)",
             "not screen and (width:800px)",
         ] {
-            assert_eq!(media_matches(input, env), Ok(false), "{input}");
+            assert_eq!(env.media().picture_media(input, env.density), Some(false), "{input}");
         }
         for input in [
             "not (unsupported:1)",
@@ -1512,7 +1156,7 @@ mod tests {
             "screen or (width:1px)",
             "(width:800px) and (height:600px) or (width:1px)",
         ] {
-            assert!(media_matches(input, env).is_err(), "{input}");
+            assert!(env.media().picture_media(input, env.density).is_none(), "{input}");
         }
     }
 
@@ -1533,5 +1177,34 @@ mod tests {
         assert!(!notes.is_empty());
         assert!(!supported_mime("image/avif"));
         assert!(supported_mime(" IMAGE/WEBP; test=value "));
+    }
+
+    #[test]
+    fn a_source_reads_its_media_like_a_style_sheet() {
+        let chosen = |media: &str| result(&format!("<picture><source media='{media}' srcset=/source><img src=/plain></picture>"), 640.0, 2.0).0 == "/source";
+        for media in [
+            "", " ", "(width: 1px) or (orientation: landscape)", "(future: 1) or (width: 640px)", "not ((width: 1px) or (height: 1px))",
+            "(prefers-color-scheme: light)", "(prefers-reduced-motion: no-preference)", "(hover) and (pointer: fine)", "only screen and (min-width:/**/640px)",
+            "(future: 1), (width >= 640px)", "tv, screen", "(min-width: calc(30em + 10vw))", "(min-resolution: 1.5dppx) and (width)", "(1x < resolution <= 192dpi)", "(resolution)",
+            "(max-resolution: 76dpcm)",
+        ] { assert!(chosen(media), "{media}"); }
+        for media in [
+            "(prefers-color-scheme: dark)", "(prefers-reduced-motion: reduce)", "(hover: none)", "(future: 1)", "not (future: 1)", "(min-width: 641px)", "print",
+            "(width: 640px) and (width: 640px) or (width: 1px)", "screen or (width: 640px)", "(resolution: 1x)", "(min-resolution: 2)", "(min-resolution: 2px)", "(resolution > 2x)",
+        ] { assert!(!chosen(media), "{media}"); }
+    }
+
+    #[test]
+    fn a_size_has_a_condition_without_a_type() {
+        let env = Environment { viewport_width: 640.0, viewport_height: 480.0, density: 2.0 };
+        for (condition, expected) in [
+            ("(width: 1px) or (width: 640px)", true), ("((width: 640px) and (not (height: 1px)))", true), ("not (width: 1px)", true), ("(prefers-color-scheme: light)", true),
+            ("(min-width:/* a, b */640px)", true), ("(resolution: 2x)", true), ("(future: 1) or (width)", true),
+            ("(width: 1px)", false), ("(resolution: 1x)", false), ("screen", false), ("not print", false), ("only screen and (width)", false), ("(future: 1)", false), ("not (future: 1)", false),
+        ] {
+            let mut notes = Vec::new();
+            assert_eq!(source_size(&format!("{condition} 10px, 20px"), env, &mut notes), if expected { 10.0 } else { 20.0 }, "{condition}");
+            assert_eq!(notes.is_empty(), expected || condition.ends_with(": 1px)") || condition.ends_with(": 1x)"), "{condition} {notes:?}");
+        }
     }
 }

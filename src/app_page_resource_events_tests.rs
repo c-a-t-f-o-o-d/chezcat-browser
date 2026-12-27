@@ -1203,11 +1203,13 @@ fn written_pictures_choose_after_an_outer_file_and_in_an_opened_document() {
 fn a_late_file_does_not_replace_the_later_choice() {
     let (late, last) = (colored(4, 1, "4 4 4"), colored(3, 1, "3 3 3"));
     let page = format!("<!doctype html><title>Seen</title><body><picture><source id=s><img id=i></picture><script>{LOOK}var s=document.getElementById('s'),i=document.getElementById('i');\
-        s.srcset='/held.ppm';setTimeout(function(){{s.srcset='/last.ppm'}},50)</script>");
+        s.srcset='/held.ppm';var n=0;setInterval(function(){{if(!n&&innerWidth>700){{n=1;s.srcset='/last.ppm'}}}},20)</script>");
     both(|app| {
         let site = Site::new(&[("/page", &page), ("/held.ppm", &late), ("/last.ppm", &last)]);
         site.open(app, "/page");
-        wait(app, "both requests", |app| site.seen("/held.ppm") && app.document.title.contains("last.ppm"));
+        wait(app, "the held request", |_| site.seen("/held.ppm"));
+        app.resize(800, 480);
+        wait(app, "the later file", |app| app.document.title.contains("last.ppm"));
         site.release();
         wait(app, "the end", |app| !app.is_loading());
         for _ in 0..20 { turn(app); std::thread::sleep(Duration::from_millis(5)); }
@@ -1308,7 +1310,7 @@ fn a_picture_follows_the_window_without_scripts() {
 #[test]
 fn a_change_of_a_script_wins_over_a_file_for_the_window() {
     let page = format!("<!doctype html><title>Seen</title><body style='margin:0'><picture><source id=s media='(min-width:700px)' srcset=/held.ppm><img id=i src=/small.ppm></picture><script>{LOOK}\
-        var n=0;setInterval(function(){{if(!n&&innerWidth>700&&!document.getElementById('i').complete){{n=1;document.getElementById('s').srcset='/large.ppm'}}}},20)</script>");
+        var n=0;setInterval(function(){{if(!n&&innerWidth>850&&!document.getElementById('i').complete){{n=1;document.getElementById('s').srcset='/large.ppm'}}}},20)</script>");
     let (small, held, large) = (colored(9, 9, "250 0 0"), colored(5, 5, "1 2 3"), colored(120, 40, "69 33 205"));
     both(|app| {
         let site = Site::new(&[("/page", &page), ("/small.ppm", &small), ("/held.ppm", &held), ("/large.ppm", &large)]);
@@ -1316,6 +1318,7 @@ fn a_change_of_a_script_wins_over_a_file_for_the_window() {
         wait(app, "the picture", |app| app.document.title == "Seen i:small.ppm 9x9");
         app.resize(800, 480);
         wait(app, "the held request", |_| site.seen("/held.ppm"));
+        app.resize(900, 480);
         wait(app, "the file of the script", |app| app.document.title == "Seen i:small.ppm 9x9 i:large.ppm 120x40");
         site.release();
         for _ in 0..30 { turn(app); std::thread::sleep(Duration::from_millis(3)); }
@@ -1355,5 +1358,31 @@ fn a_window_that_changes_while_the_page_loads_counts_after_the_load() {
         assert!(app.is_loading() && !site.seen("/large.ppm"));
         site.release();
         wait(app, "the large file", |app| area(app, 0x4521cd) == 60 * 20 && app.document.title.ends_with("i:large.ppm 60x20"));
+    });
+}
+
+#[test]
+fn a_picture_and_a_style_sheet_see_the_same_window() {
+    let page = "<!doctype html><style>div{width:50px;height:10px}@media(min-width:640px){div{background:rgb(1, 2, 250)}}</style><div></div><picture><source media='(min-width:640px)' srcset=/large.ppm><img src=/small.ppm></picture>";
+    let (small, large) = (colored(9, 9, "250 0 0"), colored(60, 20, "69 33 205"));
+    both(|app| {
+        let site = Site::new(&[("/page", page), ("/small.ppm", &small), ("/large.ppm", &large)]);
+        site.open(app, "/page");
+        wait(app, "both at 640 pixels", |app| area(app, 0x0102fa) == 500 && area(app, 0x4521cd) == 60 * 20);
+        settled(app);
+        app.resize(639, 480);
+        wait(app, "none at 639 pixels", |app| area(app, 0x0102fa) == 0 && area(app, 0xfa0000) == 81);
+    });
+    // 640 pixels are 581.8 of the page at this zoom, for its first files too.
+    let page = page.replace("640px", "581.5px");
+    both(|app| {
+        let site = Site::new(&[("/page", &page), ("/small.ppm", &small), ("/large.ppm", &large)]);
+        app.set_zoom(1.1);
+        site.open(app, "/page");
+        wait(app, "both at 581.8 pixels", |app| area(app, 0x0102fa) > 500 && area(app, 0x4521cd) > 60 * 20);
+        settled(app);
+        assert!(!site.seen("/small.ppm"));
+        app.resize(639, 480);
+        wait(app, "none at 580.9 pixels", |app| area(app, 0x0102fa) == 0 && area(app, 0xfa0000) > 81);
     });
 }
