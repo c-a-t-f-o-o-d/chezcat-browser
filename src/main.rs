@@ -112,6 +112,7 @@ mod url;
 #[cfg(test)]
 mod wire;
 mod x509;
+mod xpath;
 mod zstandard;
 
 use std::io::Write;
