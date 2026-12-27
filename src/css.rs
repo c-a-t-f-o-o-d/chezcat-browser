@@ -13,6 +13,9 @@ pub(crate) use stylesheet_cache::{sheet_faces, PreparedStylesheetCache, SheetFac
 #[cfg(test)]
 pub(crate) use stylesheet_cache::faces_of;
 
+#[path = "css_syntax.rs"]
+pub(crate) mod syntax;
+pub(crate) use syntax::{declaration_items, without_comments};
 #[path="css_media.rs"]
 mod media;
 #[path="css_selector_comments.rs"]
@@ -275,6 +278,9 @@ fn stylesheet_sources_with<'a>(doc:&'a Document,external:&'a HashMap<usize,Strin
             for &child in &entry.children {if let Some(crate::html::Node{kind:NodeKind::Text(text) | NodeKind::Cdata(text),..})=doc.nodes.get(child) {source.push_str(text);}}
             std::borrow::Cow::Owned(source)
         };
+        let length=source.len();
+        let source=syntax::prepared(source);
+        if let (std::borrow::Cow::Owned(_),"link",Some(meter))=(&source,tag,meter.as_deref_mut()) {meter.copies(length)?;}
         sources.push(SheetCandidate::Source(node,source));
     }
     Ok(sources)
@@ -2455,41 +2461,6 @@ fn user_agent(style: &mut Style, tag: &str, link: bool) {
     }
 }
 
-pub(crate) fn without_comments(source: &str) -> String {
-    let bytes = source.as_bytes();
-    let mut output = Vec::with_capacity(bytes.len());
-    let mut position = 0;
-    let mut quote = 0;
-    while position < bytes.len() {
-        let byte = bytes[position];
-        if quote != 0 {
-            output.push(byte);
-            position += 1;
-            if byte == b'\\' && position < bytes.len() {
-                output.push(bytes[position]);
-                position += 1;
-            } else if byte == quote {
-                quote = 0;
-            }
-        } else if matches!(byte, b'\'' | b'"') {
-            quote = byte;
-            output.push(byte);
-            position += 1;
-        } else if byte == b'/' && bytes.get(position + 1) == Some(&b'*') {
-            position += 2;
-            while position + 1 < bytes.len() && &bytes[position..position + 2] != b"*/" {
-                position += 1;
-            }
-            position = (position + 2).min(bytes.len());
-            output.push(b' ');
-        } else {
-            output.push(byte);
-            position += 1;
-        }
-    }
-    String::from_utf8(output).unwrap_or_default()
-}
-
 #[cfg(test)]
 fn parse_sheet(source:&str,rules:&mut Vec<Rule>) {
     let _=parse_sheet_with_media(source,rules,None,StylesheetLimits::default().rules);
@@ -2623,6 +2594,7 @@ const MAX_FACES: usize = 4096;
 pub(crate) fn font_faces_for(source: &str, limits: StylesheetLimits, environment: Option<MediaEnvironment>) -> Vec<FontFace> {
     let mut faces = Vec::new();
     if limits.accept(source,StylesheetUsage::default()).is_err() {return faces;}
+    let source = &*syntax::prepared(source.into());
     let _ = media::walk(source, limits.rules, environment, |prelude, body, active| {
         if active && is_font_face(prelude) { faces.push(font_face(body)); }
         faces.len() < MAX_FACES
@@ -2739,18 +2711,7 @@ fn font_sources(value: &str) -> Option<Vec<FontSource>> {
             }
             sources.push(FontSource::Local(family.remove(0)));
         } else if name.eq_ignore_ascii_case("url") {
-            let argument = argument.trim();
-            let url = if argument.starts_with(['\'', '"']) {
-                css_string(argument)?
-            } else {
-                if argument
-                    .chars()
-                    .any(|ch| ch.is_ascii_whitespace() || matches!(ch, '\'' | '"' | '(' | ')'))
-                {
-                    return None;
-                }
-                css_unescape(argument)?
-            };
+            let url = css_address(argument)?;
             if url.is_empty() || url.len() > 2048 && !crate::image_data::is_data(&url) {
                 return None;
             }
@@ -2798,17 +2759,7 @@ pub(crate) fn background_image_url(value: &str) -> Option<String> {
     if !name.eq_ignore_ascii_case("url") || !rest.trim().is_empty() {
         return None;
     }
-    let argument = argument.trim();
-    let url = if argument.starts_with(['\'', '"']) {
-        css_string(argument)?
-    } else {
-        if argument.chars().any(|ch| {
-            ch.is_ascii_whitespace() || ch.is_control() || matches!(ch, '\'' | '"' | '(' | ')')
-        }) {
-            return None;
-        }
-        css_unescape(argument)?
-    };
+    let url = css_address(argument)?;
     (!url.is_empty() && url.len() <= 2048 && !url.chars().any(char::is_control))
         .then_some(url)
 }
@@ -2858,52 +2809,8 @@ fn unicode_ranges(value: &str) -> Option<Vec<(u32, u32)>> {
 }
 
 fn css_list(value: &str) -> Option<Vec<&str>> {
-    let mut pieces = Vec::new();
-    let mut start = 0;
-    let mut quote = '\0';
-    let mut escaped = false;
-    let mut depth = 0usize;
-    for (index, ch) in value.char_indices() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        if ch == '\\' {
-            escaped = true;
-            continue;
-        }
-        if quote != '\0' {
-            if ch == quote {
-                quote = '\0';
-            }
-            continue;
-        }
-        match ch {
-            '\'' | '"' => quote = ch,
-            '(' => depth += 1,
-            ')' => {
-                depth = depth.checked_sub(1)?;
-            }
-            ',' if depth == 0 => {
-                let piece = value[start..index].trim();
-                if piece.is_empty() {
-                    return None;
-                }
-                pieces.push(piece);
-                start = index + 1;
-            }
-            _ => {}
-        }
-    }
-    if quote != '\0' || escaped || depth != 0 {
-        return None;
-    }
-    let last = value[start..].trim();
-    if last.is_empty() {
-        return None;
-    }
-    pieces.push(last);
-    Some(pieces)
+    let pieces: Vec<&str> = syntax::split(value, |byte| byte == b',')?.into_iter().map(str::trim).collect();
+    (!pieces.iter().any(|piece| piece.is_empty())).then_some(pieces)
 }
 
 fn css_function(value: &str) -> Option<(&str, &str, &str)> {
@@ -2917,34 +2824,18 @@ fn css_function(value: &str) -> Option<(&str, &str, &str)> {
     {
         return None;
     }
-    let mut quote = '\0';
-    let mut escaped = false;
-    for (index, ch) in value[open + 1..].char_indices() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        if ch == '\\' {
-            escaped = true;
-            continue;
-        }
-        if quote != '\0' {
-            if ch == quote {
-                quote = '\0';
-            }
-            continue;
-        }
-        match ch {
-            '\'' | '"' => quote = ch,
-            '(' => return None,
-            ')' => {
-                let end = open + 1 + index;
-                return Some((name, &value[open + 1..end], &value[end + 1..]));
-            }
-            _ => {}
-        }
-    }
-    None
+    let (end, behind) = syntax::block(value, open);
+    let argument = &value[open + 1..end];
+    let nested = !syntax::address(value, open) && syntax::find(argument, 0, |byte| byte == b'(') != argument.len();
+    (behind > end && !nested).then_some((name, argument, &value[behind..]))
+}
+
+/// The address in the brackets of `url()`.
+fn css_address(argument: &str) -> Option<String> {
+    let argument = syntax::trim(argument);
+    if argument.starts_with(['\'', '"']) { return css_string(argument); }
+    if !syntax::whole(&format!("url({argument})")) { return None; }
+    css_unescape(argument)
 }
 
 pub(crate) fn css_string(value: &str) -> Option<String> {
@@ -4398,63 +4289,7 @@ fn gap_values(value: &str) -> Option<[Length; 2]> {
     let column = match parts.next() { Some(part) => gap_length(part)?, None => row };
     parts.next().is_none().then_some([row, column])
 }
-// Shared raw declaration boundaries for the parser and native style bridge.
-// This preserves quoted/parenthesized URL payloads without allocating a split
-// snapshot or inventing a second interpretation of semicolons.
-pub(crate) struct DeclarationItems<'a> {
-    source: &'a str,
-    chars: std::str::CharIndices<'a>,
-    start: usize,
-    quote: char,
-    depth: usize,
-    escaped: bool,
-    open_comment: bool,
-    finished: bool,
-}
-pub(crate) fn declaration_items(source: &str) -> DeclarationItems<'_> {
-    DeclarationItems { source, chars: source.char_indices(), start: 0, quote: '\0', depth: 0, escaped: false, open_comment: false, finished: false }
-}
-impl DeclarationItems<'_> {
-    pub(crate) fn complete(&self) -> bool { self.finished && self.quote == '\0' && self.depth == 0 && !self.escaped && !self.open_comment }
-}
-impl<'a> Iterator for DeclarationItems<'a> {
-    type Item = &'a str;
-    fn next(&mut self) -> Option<Self::Item> {
-        loop {
-            let (index, character) = match self.chars.next() {
-                Some(next) => next,
-                None if !self.finished => { self.finished = true; (self.source.len(), ';') },
-                None => return None,
-            };
-            if self.escaped { self.escaped = false; continue; }
-            if self.quote != '\0' {
-                if character == '\\' { self.escaped = true; }
-                else if character == self.quote { self.quote = '\0'; }
-                continue;
-            }
-            if matches!(character, '\'' | '"') { self.quote = character; continue; }
-            if character == '/' && self.chars.as_str().starts_with('*') {
-                self.chars.next();
-                self.open_comment = true;
-                while let Some((_, next)) = self.chars.next() {
-                    if next == '*' && self.chars.as_str().starts_with('/') {
-                        self.chars.next(); self.open_comment = false; break;
-                    }
-                }
-                continue;
-            }
-            if matches!(character,'('| '[' | '{') { self.depth += 1; }
-            if matches!(character,')'| ']' | '}') { self.depth = self.depth.saturating_sub(1); }
-            if character != ';' || self.depth != 0 { continue; }
-            let item = &self.source[self.start..index];
-            self.start = (index + 1).min(self.source.len());
-            return Some(item);
-        }
-    }
-}
-pub(crate) fn declaration_priority(value: &str) -> (&str, bool) {
-    easing_priority(value)
-}
+pub(crate) fn declaration_priority(value: &str) -> (&str, bool) { syntax::priority(value) }
 /// A font inside of its rule and a path are as long as the sheet allows.
 fn value_limit(name: &str, value: &str) -> usize {
     let embeds = name == "src" && value.as_bytes().windows(5).any(|part| part.eq_ignore_ascii_case(b"data:"));
@@ -4466,16 +4301,22 @@ fn parse_declarations_bounded(source:&str,maximum:usize)->Vec<Declaration> {
 }
 fn parse_declarations_inner(source:&str,maximum:usize,validate_values:bool,
     mut transform_meter:Option<&mut CssBudget<'_>>)->Result<Vec<Declaration>,String> {
-    let source = without_comments(source);
+    let source = without_comments(&syntax::prepared(std::borrow::Cow::Borrowed(source)));
     let mut declarations = Vec::new();
     for item in declaration_items(&source) {
-        if let Some((name, value)) = item.split_once(':') {
-            let raw_name = if ["justify-items", "justify-self"].iter().any(|property| name.trim().eq_ignore_ascii_case(property)) || name.trim().eq_ignore_ascii_case("animation-timing-function") || (name.trim().eq_ignore_ascii_case("white-space") || name.trim().eq_ignore_ascii_case("white-space-collapse") || name.trim().eq_ignore_ascii_case("text-wrap-mode") || name.trim().eq_ignore_ascii_case("tab-size")) { easing_trim(name) } else { name.trim() };
+        if let Some((name, value)) = syntax::declaration_parts(item) {
+            let raw_name = syntax::plain(name);
             if raw_name.len() > 64 { continue; }
-            let name = if raw_name.starts_with("--") { raw_name.to_owned() } else { raw_name.to_ascii_lowercase() };
+            let custom = raw_name.starts_with("--");
+            let name = if custom { raw_name.into_owned() } else { raw_name.to_ascii_lowercase() };
             let name = match name.as_str() { "word-wrap" => "overflow-wrap".to_owned(), "font-stretch" => "font-width".to_owned(), _ => name };
-            let (value, important) = if matches!(name.as_str(), "animation-timing-function" | "white-space" | "white-space-collapse" | "text-wrap-mode" | "tab-size") || grid_alignment_property(&name) || name.starts_with("--") { easing_priority(value) } else { declaration_priority(value) };
-            let custom = name.starts_with("--");
+            // The end of the text closes what is open in the last value.
+            let last = syntax::offset(&source, item) + item.len() == source.len();
+            let value = if last { syntax::closed(value) } else { value.into() };
+            let value = if custom { value } else { syntax::plain(&value).into_owned().into() };
+            let (value, important) = declaration_priority(&value);
+            // Other white space than that of CSS belongs to no value.
+            if !syntax::whole(value) || !custom && value.trim() != value { continue; }
             if !name.is_empty() && name.len() <= 64 && value.len() <= value_limit(&name, value) && (!value.is_empty() || custom)
                 && (!custom || custom_properties::custom_name(&name))
                 && (name != "overflow-wrap" || overflow_wrap::valid(value))

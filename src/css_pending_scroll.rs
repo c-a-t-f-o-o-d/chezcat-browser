@@ -58,9 +58,8 @@ pub(crate) fn source(raw: &str, records: &[Component], empty: bool, mut charge: 
         result.try_reserve(text.len()).map_err(|_| "Cannot reserve pending scroll parser view.")?;
         result.push_str(text); Ok(())
     };
-    let mut offset = 0;
     for item in super::declaration_items(raw) {
-        offset += item.len(); let separator = offset < raw.len(); if separator { offset += 1; }
+        let separator = raw.as_bytes().get(super::syntax::offset(raw, item) + item.len()) == Some(&b';');
         let record = item.split_once(':').and_then(|(key, value)| records.iter().find(|v| key.trim() == v.name && (empty || super::declaration_priority(value).0.is_empty())));
         if let Some(record) = record {
             append(record.name)?; append(": ")?; if !empty { append(&record.source)?; }

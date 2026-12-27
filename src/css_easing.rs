@@ -9,15 +9,7 @@ pub(crate) fn trim(value: &str) -> &str {
     value.trim_matches([' ', '\t', '\r', '\n', '\u{c}'])
 }
 
-pub(crate) fn priority(value: &str) -> (&str, bool) {
-    let value = trim(value);
-    if let Some(bang) = value.rfind('!') {
-        if trim(&value[bang + 1..]).eq_ignore_ascii_case("important") {
-            return (trim(&value[..bang]), true);
-        }
-    }
-    (value, false)
-}
+pub(crate) use super::syntax::priority;
 
 fn number(value: &str) -> Option<f64> {
     let value = trim(value);

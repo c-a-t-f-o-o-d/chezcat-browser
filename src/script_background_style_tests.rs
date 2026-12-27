@@ -175,9 +175,10 @@ var p=document.getElementById('target');p.style.backgroundImage='url("Kept/Origi
         assert_eq!(doc.attr(node, "style"), Some(before.as_str()), "Partial mutation for {source}");
         assert_eq!(page.state.dom_commits, commits);
     }
-    // Attribute text is kept, and only its valid declarations apply.
+    // Attribute text is kept, and only its valid declarations apply. The end of
+    // the text closes a string and a bracket.
     for (source, kept, image) in [
-        (r#"p.setAttribute('style','background-image:url("Unclosed.PPM)');"#, r#"background-image:url("Unclosed.PPM)"#, None),
+        (r#"p.setAttribute('style','background-image:url("Unclosed.PPM)');"#, r#"background-image:url("Unclosed.PPM)"#, Some("Unclosed.PPM)")),
         (r#"p.setAttribute('style','background-image:url(Valid.PPM);not-supported-property:1');"#,
             "background-image:url(Valid.PPM);not-supported-property:1", Some("Valid.PPM")),
         (r#"p.style.cssText='color:blue;background-image:url(First.PPM),url(Second.PPM)';"#, "color: blue;", None),

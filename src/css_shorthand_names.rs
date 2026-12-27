@@ -46,7 +46,9 @@ fn items(value: &str) -> Option<Vec<&str>> {
     if value.len() > MAX_GROUPED_BOX_BYTES { return None; }
     let mut result = Vec::new();
     let (mut start, mut depth, mut quote) = (None, 0usize, None);
+    let mut address = 0;
     for (index, ch) in value.char_indices() {
+        if index < address { continue; }
         if let Some(delimiter) = quote {
             if ch == delimiter { quote = None; }
             continue;
@@ -59,6 +61,7 @@ fn items(value: &str) -> Option<Vec<&str>> {
         start.get_or_insert(index);
         match ch {
             '\'' | '"' => quote = Some(ch),
+            '(' if syntax::address(value, index) => address = syntax::block(value, index).1,
             '(' => { depth += 1; if depth > 8 { return None; } }
             ')' => depth = depth.checked_sub(1)?,
             '[' | ']' | '{' | '}' | '\\' => return None,

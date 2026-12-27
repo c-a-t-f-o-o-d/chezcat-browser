@@ -251,3 +251,34 @@ fn svg_stylesheet_many_rules_stay_within_the_work_budget() {
     let img = image(&format!("<style>{rules}</style>{shapes}"));
     assert_eq!(pixel(&img, 5, 0), 0xff000000 | 805 * 7);
 }
+
+#[test]
+fn svg_stylesheets_lose_no_more_than_the_part_with_a_mistake() {
+    for (sheet, expected) in [
+        ("rect{fill:blue;mask:url(a'b);fill:red}", RED),
+        ("text{mask:url(a'b)}rect{fill:red}", RED),
+        ("text{mask:url(//x/*.png)}rect{fill:red}", RED),
+        ("text{mask:url(a{b)}rect{fill:red}", RED),
+        ("&lt;!-- rect{fill:red} --&gt;", RED),
+        ("rect{fill:red} } rect{fill:blue}", RED),
+        ("rect{fill:red} a; rect{fill:blue}", RED),
+        ("rect{fill:red} rect{width:[);fill:blue;]}", RED),
+        ("@\\6d edia screen{rect{fill:red}}", RED),
+        ("@import url(a;b); rect{fill:red}", RED),
+        ("@media screen{text{fill:blue} } rect{fill:red}", RED),
+        ("@media screen{a; rect{fill:red}", RED),
+        ("rect{f\\69ll:r\\65 d}", RED),
+        ("rect{fill:red!\\69mportant;fill:blue}", RED),
+        ("rect{fill:red;fill:blue)}", RED),
+        ("rect{fill:red;fill:blue !}", RED),
+        ("rect{fill:red;content:'a\nb';stroke:none", RED),
+        ("rect{fill:rgb(255 0 0", RED),
+        ("rect{fill:red} rect{fill:rgb(0 0 255;}", RED),
+    ] {
+        let img = image(&format!("<style>{sheet}</style><rect width='40' height='20'/>"));
+        assert_eq!(pixel(&img, 20, 10), expected, "{sheet}");
+    }
+    for (style, expected) in [("fill:red;mask:url(a'b);x:y", RED), ("fill:red;fill:blue;}fill:red", BLUE), ("fill:red;x{fill:blue}", RED), ("fill:url(a b);fill:red", RED)] {
+        assert_eq!(pixel(&image(&format!("<rect width='40' height='20' style=\"{style}\"/>")), 20, 10), expected, "{style}");
+    }
+}
