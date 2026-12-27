@@ -30,15 +30,8 @@ impl Job {
     }
 }
 
-#[derive(Clone, Debug)]
-pub(crate) struct FetchedStylesheet {
-    bytes: Vec<u8>,
-    content_type: String,
-    base: Location,
-}
-
-#[cfg(test)]
-crate::wire::wire!(struct FetchedStylesheet { bytes, content_type, base });
+pub(crate) use crate::loader::page_decode::SheetFile as FetchedStylesheet;
+use crate::loader::page_decode::{Imports, Sheet};
 
 #[cfg(test)]
 impl FetchedStylesheet {
@@ -300,17 +293,16 @@ fn fetch(
         return Err(error.clone());
     }
     let request = &job.request;
-    let main = Asked { target: &request.target, nonce: request.nonce.as_deref(), integrity: request.integrity.as_deref(), mode: request.mode, limit: request.sheet_bytes };
-    let fetched = fetch_file(job, &main, trust, cookies.clone(), events)?;
-    // What cannot be read here is reported where it is used.
-    let Ok(sheet) = decoded(job, &fetched, job.environment, request.sheet_bytes) else { return Ok(fetched) };
+    let main = Asked { target: &request.target, nonce: request.nonce.as_deref(), mode: request.mode, limit: request.sheet_bytes };
+    let (fetched, comparable) = fetch_file(job, &main, trust, cookies.clone(), events)?;
     let mut told = Vec::new();
-    let mut load = |wanted: &[crate::css::imports::Wanted], limit: usize| {
+    // The page side reads the sheets, this thread only fetches.
+    let mut load = |Imports { wanted, limit }: &Imports| {
         let mut sheets = Vec::new();
         for some in wanted.chunks(loader::BACKGROUND_FETCH_PARALLELISM) {
             let import = |wanted: &crate::css::imports::Wanted| {
                 let mut events = Vec::new();
-                let sheet = fetch_import(job, wanted, limit, trust, cookies.clone(), &mut events);
+                let sheet = fetch_import(job, wanted, *limit, trust, cookies.clone(), &mut events);
                 (sheet, events)
             };
             let answers: Vec<_> = if let [one] = some { vec![import(one)] } else {
@@ -330,48 +322,46 @@ fn fetch(
         }
         Ok(sheets)
     };
-    let whole = crate::css::imports::whole(sheet, request.sheet_bytes, &mut load, events)?;
+    let check = || if job.cancel.load(Ordering::Relaxed) { Err("Stylesheet loading canceled.".into()) } else { Ok(()) };
+    let sheet = Sheet {
+        file: std::borrow::Cow::Borrowed(&fetched), environment: job.environment, limit: request.sheet_bytes,
+        integrity: request.integrity.as_deref().map(Into::into), comparable,
+    };
+    let whole = sheet.whole(&mut load, &check)?;
+    events.extend(whole.events);
+    let text = whole.text?;
     events.extend(told);
-    Ok(match whole {
+    Ok(match text {
         Some(text) => FetchedStylesheet { bytes: text.into_bytes(), content_type: "text/css;charset=utf-8".into(), base: fetched.base },
         None => fetched,
-    })
-}
-
-fn decoded(job: &Job, file: &FetchedStylesheet, environment: crate::text_codec::Encoding, limit: usize) -> Result<crate::css::imports::Sheet, String> {
-    let check = || if job.cancel.load(Ordering::Relaxed) { Err("Stylesheet loading canceled.".into()) } else { Ok(()) };
-    Ok(crate::css::imports::Sheet {
-        source: loader::decode_stylesheet(&file.bytes, &file.content_type, Some(environment), limit, &check)?,
-        base: file.base.clone(),
-        encoding: crate::text_codec::Encoding::of_stylesheet(&file.bytes, &file.content_type, Some(environment))?,
     })
 }
 
 /// An import has no element, so neither a nonce nor a hash speaks for it.
 /// https://www.w3.org/TR/css-cascade-5/#fetch-an-import
 fn fetch_import(job: &Job, wanted: &crate::css::imports::Wanted, limit: usize, trust: &crate::trust::Store,
-    cookies: Arc<crate::cookies::Session>, events: &mut Vec<String>) -> Result<crate::css::imports::Sheet, String> {
+    cookies: Arc<crate::cookies::Session>, events: &mut Vec<String>) -> Result<FetchedStylesheet, String> {
     let target = job.request.policy.upgrade_resource(job.request.policy_node, &wanted.target)?;
-    let asked = Asked { target: &target, nonce: None, integrity: None, mode: crate::http::CorsSettingsMode::NoCors, limit };
-    decoded(job, &fetch_file(job, &asked, trust, cookies, events)?, wanted.environment, limit)
+    let asked = Asked { target: &target, nonce: None, mode: crate::http::CorsSettingsMode::NoCors, limit };
+    Ok(fetch_file(job, &asked, trust, cookies, events)?.0)
 }
 
 /// One request and what speaks for it.
 struct Asked<'a> {
     target: &'a Location,
     nonce: Option<&'a str>,
-    integrity: Option<&'a str>,
     mode: crate::http::CorsSettingsMode,
     limit: usize,
 }
 
+/// The file, and whether the page may compare its bytes with a hash.
 fn fetch_file(
     job: &Job,
     asked: &Asked<'_>,
     trust: &crate::trust::Store,
     cookies: Arc<crate::cookies::Session>,
     events: &mut Vec<String>,
-) -> Result<FetchedStylesheet, String> {
+) -> Result<(FetchedStylesheet, bool), String> {
     let url = asked.target.url.as_ref()
         .ok_or("Dynamic stylesheet has no HTTP URL.")?;
     let origin = job.request.policy.web_origin(&job.request.origin)
@@ -428,15 +418,6 @@ fn fetch_file(
     if !media_type.is_empty() && media_type != "text/css" {
         return Err("Dynamic external stylesheets require a text/css Content-Type.".into());
     }
-    if let Some(metadata) = asked.integrity {
-        crate::subresource_integrity::verify(metadata, fetched.integrity_eligible, &response.body, &|| {
-            if job.cancel.load(Ordering::Relaxed) {
-                Err("Stylesheet loading canceled.".into())
-            } else {
-                Ok(())
-            }
-        })?;
-    }
     events.push(format!(
         "DYNAMIC STYLESHEET node {}: received {} encoded bytes from {}",
         job.request.node,
@@ -444,9 +425,9 @@ fn fetch_file(
         crate::http::redacted_activity_url(&response.url)
             .unwrap_or_else(|_| "[address omitted]".to_owned())
     ));
-    Ok(FetchedStylesheet { bytes: response.body, content_type, base: Location {
+    Ok((FetchedStylesheet { bytes: response.body, content_type, base: Location {
         url: Some(response.url), path: None, root: None, fragment: None,
-    }})
+    }}, fetched.integrity_eligible))
 }
 
 impl App {
@@ -1011,6 +992,30 @@ document.head.appendChild(sheet);
         assert_eq!(app.pending_stylesheets, 0);
         eval(&mut app, "if(manyLoads!==300)throw 'missing stylesheet completion';");
         assert_eq!(site.requests.lock().unwrap().iter().filter(|path| path.as_str()=="/sheet.css").count(), 301);
+    }
+
+    #[test]
+    fn the_thread_that_fetches_a_sheet_does_not_read_it() {
+        let site = Site::new();
+        let mut app = open(&site, "/home");
+        wait(&mut app, |app| !app.is_loading());
+        let wrong = "sha256-uogvv/RFI15ohqKqAI3Kc6QQwAcaTfMTKzJBSdQwNRM=";
+        for (path, integrity) in [("/large.css", Some(wrong)), ("/sheet.css", None)] {
+            let page = app.scripting.as_mut().unwrap();
+            page.console_eval(&mut app.document, &mut app.forms, &format!("sheet.onload=null;sheet.href='{path}';"));
+            let mut request = page.take_sheet_orders().pop_front().unwrap();
+            request.integrity = integrity.map(Into::into);
+            let job = Job { epoch: app.script_epoch, request,
+                blocking: Arc::new(crate::blocking::Policy::new(&app.profile.data().settings.blocking)),
+                network: app.network.clone(), cancel: Arc::default(), environment: crate::text_codec::Encoding::UTF8 };
+            let _ = loader::page_decode::tests::seen();
+            let result = fetch(&job, &app.trust, app.cookies.clone(), &mut Vec::new());
+            assert_eq!(loader::page_decode::tests::seen(), ["Sheet on page-decode"]);
+            match integrity {
+                None => assert!(!result.unwrap().bytes.is_empty()),
+                Some(_) => assert!(result.unwrap_err().contains("did not match")),
+            }
+        }
     }
 
     #[test]

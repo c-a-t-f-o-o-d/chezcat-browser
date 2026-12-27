@@ -3,6 +3,7 @@
 //! network streaming or HTMLMediaElement capability is advertised.
 //! Header/timebase format reference: WebM project's ivfenc.c. Codec: RFC6386.
 use crate::image::Bitmap;
+use crate::loader::page_decode::{decode, Frame as Shown};
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -371,6 +372,18 @@ struct Job {
     cancel: Arc<AtomicBool>,
     retired:Option<Arc<AtomicBool>>,
 }
+impl Job {
+    /// The page side decodes, the thread of the film only waits.
+    fn run(&self) -> Result<Arc<Bitmap>, String> {
+        decode(Shown { clip: self.clip.clone(), index: self.index }, &|| {
+            if self.cancel.load(Ordering::Relaxed) || self.retired.as_ref().is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+                Err("Video frame decode cancelled.".into())
+            } else {
+                Ok(())
+            }
+        })
+    }
+}
 pub struct Completion {
     pub clip: Arc<Clip>,
     pub generation: u64,
@@ -415,13 +428,7 @@ impl Worker {
                     state.active = Some(job.cancel.clone());
                     job
                 };
-                let result = job.clip.decode(job.index, &|| {
-                    if job.cancel.load(Ordering::Relaxed) || job.retired.as_ref().is_some_and(|flag|flag.load(Ordering::Relaxed)) {
-                        Err("Video frame decode cancelled.".into())
-                    } else {
-                        Ok(())
-                    }
-                });
+                let result = job.run();
                 let wake = {
                     let mut state = background.0.lock().unwrap();
                     state.active = None;
@@ -635,6 +642,20 @@ mod tests {
         assert!(Arc::ptr_eq(&clip, &result.clip));
         assert_eq!((result.generation, result.index), (2, 5));
         assert!(result.result.is_ok());
+    }
+    #[test]
+    fn a_shown_frame_comes_from_the_page_side() {
+        let clip = Arc::new(clip());
+        let _ = crate::loader::page_decode::tests::seen();
+        let job = |cancel, retired| Job {
+            clip: clip.clone(), generation: 1, index: 4,
+            cancel: Arc::new(AtomicBool::new(cancel)), retired: Some(Arc::new(AtomicBool::new(retired))),
+        };
+        assert_eq!(job(false, false).run().unwrap().pixels, clip.decode(4, &|| Ok(())).unwrap().pixels);
+        for (cancel, retired) in [(true, false), (false, true)] {
+            assert_eq!(job(cancel, retired).run().err().as_deref(), Some("Video frame decode cancelled."));
+        }
+        assert_eq!(crate::loader::page_decode::tests::seen(), ["Frame on page-decode"; 3]);
     }
     #[test]
     fn local_video_malformed_headers_counts_payloads_timebases_and_small_profiles_refuse_whole_clip(

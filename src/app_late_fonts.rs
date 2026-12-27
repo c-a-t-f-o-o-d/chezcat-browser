@@ -139,10 +139,10 @@ impl Loader {
 
     /// Parsed on the page side, not by the thread that fetches.
     fn decode(&self, bytes: &[u8], part: Option<&str>) -> Outcome {
-        let font = decode(page_decode::Font { bytes, part }, &|| self.check())?;
+        let font = decode(page_decode::Font { bytes: bytes.into(), part: part.map(Into::into) }, &|| self.check())?;
         self.decoded.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| used.checked_add(font.size()).filter(|used| *used <= crate::fonts::MAX_DECODED_BYTES))
             .map_err(|_| crate::fonts::DECODED_FULL)?;
-        Ok(Arc::new(font))
+        Ok(font)
     }
 
     fn check(&self) -> Result<(), String> {
@@ -179,7 +179,7 @@ impl Loader {
         let limit = TOTAL_BYTES.saturating_sub(self.used.load(Ordering::Relaxed)).min(FONT_BYTES);
         if limit == 0 { return Err("Page font source budget is full (16 MiB).".into()); }
         let bytes = match target {
-            None => decode(page_decode::DataAddress::Font(source), &|| self.check())?,
+            None => decode(page_decode::DataAddress::Font(source.into()), &|| self.check())?,
             Some(target) => match (&target.url, &job.policy.web_origin(&job.origin)) {
                 (Some(url), Some(origin)) => {
                     let filter = |url: &crate::url::HttpUrl| { self.check()?; job.blocking.check(url) };
