@@ -540,6 +540,8 @@ fn the_window_holds_nothing_that_its_page_changes() {
         (include_str!("app_session_history.rs"), "pub(super) struct RemoteHistory {"),
         (include_str!("session_history.rs"), "pub(crate) struct Stack {"),
         (include_str!("app_page_input.rs"), "pub(crate) struct Request {"),
+        (include_str!("app_page_password_fill.rs"), "pub(in crate::app) struct AuthorizedFill {"),
+        (include_str!("app_page_password_fill.rs"), "pub(super) struct Pending {"),
     ] {
         let fields = source.split_once(name).unwrap().1.split_once("\n}").unwrap().0;
         for shared in ["Mutex", "Atomic", "Arc<Stops>", "RwLock", "Arc<()>", "Arc<Pool>", "Number<"] {
@@ -1675,6 +1677,19 @@ fn a_withdrawn_leave_check_ends_alone_and_its_page_goes_on() {
     assert!(matches!(done.completion, Completion::Inspector { evaluated: true, .. }));
     let title = worker.take_presentation().unwrap().value;
     assert!(title.starts_with("Checks 1") && title.ends_with(" done"), "{title}");
+}
+
+#[test]
+fn a_permission_to_fill_ends_with_the_window_that_gave_it() {
+    let (_session, tab, _) = session_tabs();
+    let worker = PageWorkers::new(1).unwrap().spawn(tab, 1, Arc::new(|| {}), |(): (), _, _| Ok(()), |_, _| Ok(())).unwrap();
+    let allowed = |number: FillNumber| worker.stops.page().fill_is_allowed(number.0);
+    let (first, second) = (worker.number_fill().unwrap(), worker.number_fill().unwrap());
+    let (one, two) = (worker.allow_fill(first), worker.allow_fill(second));
+    drop(one);
+    assert!(!allowed(first) && allowed(second));
+    drop(two);
+    assert!(!allowed(second) && allowed(worker.number_fill().unwrap()));
 }
 
 /// The window can hear late that an old view is gone. By then the tab may have

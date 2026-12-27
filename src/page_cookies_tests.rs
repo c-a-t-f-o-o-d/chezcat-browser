@@ -118,3 +118,31 @@ fn a_page_without_a_window_has_cookies_of_its_own() {
     });
     assert_eq!(titles, ["one=1", "two=1"]);
 }
+
+/// The window answers a number and an address. It takes neither on trust.
+#[test]
+fn the_window_answers_only_open_doors_and_their_own_addresses() {
+    let session = Arc::new(Session::default());
+    let address = url("https://example.test/");
+    session.set_document(&address, "ours=1").unwrap();
+    let door = session.door(Some(&address));
+    let number = door.0.number();
+    let read = |door, address: &str| super::answer(super::Question { door, url: url(address), write: None });
+    let write = |door, address: &str| super::answer(super::Question { door, url: url(address), write: Some("in=1".into()) });
+    assert_eq!(read(number, "https://example.test/deep").unwrap(), "ours=1");
+    assert!(read(number, "https://other.test/").is_err() && write(number, "https://other.test/").is_err());
+    assert!(read(u64::MAX, "https://example.test/").is_err());
+    drop(door);
+    assert!(read(number, "https://example.test/").is_err() && write(number, "https://example.test/").is_err());
+    assert_eq!((session.document(&address), session.document(&url("https://other.test/"))), ("ours=1".into(), String::new()));
+}
+
+#[test]
+fn every_question_and_answer_about_cookies_crosses_as_bytes() {
+    use crate::wire::{check, Pick, Wire};
+    let mut pick = Pick::default();
+    for _ in 0..40 {
+        check(&super::Question::any(&mut pick), super::Question::write, super::Question::read);
+        check(&super::Answer::any(&mut pick), super::Answer::write, super::Answer::read);
+    }
+}

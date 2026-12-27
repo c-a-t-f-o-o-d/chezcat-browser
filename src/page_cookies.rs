@@ -1,10 +1,12 @@
 //! The cookies of one document, reached by number. The session with the
 //! cookies of all sites stays with the window. A page holds the number of a
 //! door, which opens for addresses of the document's own origin only.
-//! It closes with the last owner of its number.
+//! It closes with the last owner of its number. The page sends a question
+//! through its door, and a function of the window answers. Scripts wait for
+//! the answer, so it does not go through the thread that draws the window.
 
 use super::Session;
-use crate::loader::numbered::{Number, Numbered, Records};
+use crate::loader::numbered::{reach, Number, Numbered, Records};
 use crate::url::{HttpUrl, Origin};
 use std::sync::{Arc, Mutex};
 
@@ -43,22 +45,51 @@ impl Session {
     }
 }
 
-impl Door {
-    fn behind(&self, url: &HttpUrl) -> Option<Arc<Behind>> {
-        // The cookies are read and written when the records are free again.
-        let behind = self.0.with(|behind| behind.clone());
-        behind.origin.as_ref().is_some_and(|origin| origin.owns(url)).then_some(behind)
+struct Question {
+    door: u64,
+    /// The address that the document has now.
+    url: HttpUrl,
+    /// The text of `document.cookie = text`. Without it this is a reading.
+    write: Option<String>,
+}
+
+/// The cookies of a reading, or nothing after a writing.
+type Answer = Result<String, String>;
+
+#[cfg(test)]
+crate::wire::wire!(struct Question { door, url, write });
+
+/// The window side. It believes no address that a page names.
+fn answer(question: Question) -> Answer {
+    // The cookies are read and written when the records are free again.
+    let behind = reach(question.door, |behind: &mut Arc<Behind>| behind.clone()).ok_or("The document has no cookies any more.")?;
+    let url = &question.url;
+    if !behind.origin.as_ref().is_some_and(|origin| origin.owns(url)) { return Err("The address is not of the document.".into()); }
+    match question.write {
+        None => Ok(behind.session.document_at_context_generation(url, behind.generation)),
+        Some(text) => behind.session.set_document_at_context_generation(url, &text, behind.generation).map(|()| String::new()),
     }
+}
+
+/// The page side.
+fn ask(question: Question) -> Answer {
+    #[cfg(test)]
+    let question = crate::wire::across(question);
+    let answer = answer(question);
+    #[cfg(test)]
+    let answer = crate::wire::across(answer);
+    answer
+}
+
+impl Door {
 
     /// What `document.cookie` gives at this address of the document.
     pub(crate) fn read(&self, url: &HttpUrl) -> String {
-        self.behind(url).map_or_else(String::new, |behind|
-            behind.session.document_at_context_generation(url, behind.generation))
+        ask(Question { door: self.0.number(), url: url.clone(), write: None }).unwrap_or_default()
     }
 
     pub(crate) fn write(&self, url: &HttpUrl, text: &str) -> Result<(), String> {
-        let behind = self.behind(url).ok_or("The address is not of the document.")?;
-        behind.session.set_document_at_context_generation(url, text, behind.generation)
+        ask(Question { door: self.0.number(), url: url.clone(), write: Some(text.into()) }).map(drop)
     }
 }
 
