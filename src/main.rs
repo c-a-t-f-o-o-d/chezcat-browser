@@ -75,6 +75,7 @@ mod paint;
 mod password_forms;
 mod password_security;
 mod password_store;
+mod permissions_policy;
 #[cfg(target_os = "windows")]
 mod platform;
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
