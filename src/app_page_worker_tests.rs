@@ -889,6 +889,50 @@ fn navigation_interrupt_keeps_the_committed_document_and_its_next_timer_after_re
 }
 
 #[test]
+fn microtasks_behind_an_interrupted_one_run_before_the_next_timer() {
+    let (_session, tab, _) = session_tabs();
+    let pool = PageWorkers::new(1).unwrap();
+    let (notify, wake) = channel();
+    let location = crate::navigation::address("https://navigation.example.test/", &crate::navigation::Location::home()).unwrap();
+    let url = location.url.clone().unwrap();
+    let cookies = Arc::new(crate::cookies::Session::default());
+    let page_cookies = cookies.clone();
+    let mut worker = pool.spawn(tab, 3, Arc::new(move || { let _ = notify.send(()); }),
+        move |(), page, _| {
+            page.set_location(&location);
+            page.set_cookie_session(page_cookies.clone());
+            Ok(())
+        }, |doc, _| Ok(doc.document.title.clone())).unwrap();
+    let installed = submit(&mut worker, install(9, "current", Some(
+        "var order=[];setTimeout(function(){
+            Promise.resolve().then(function(){order.push('cut');document.cookie='entered=yes';while(true){}});
+            Promise.resolve().then(function(){order.push('reaction');});
+            queueMicrotask(function(){order.push('microtask');});
+         },0);
+         setTimeout(function(){document.title=order.join(' ');},0);")));
+    assert!(matches!(next(&mut worker, &wake).completion, Completion::Installed(Some(Outcome { errors: 0, .. }))));
+    deliver_content_ready(&mut worker, &wake, installed.page_key);
+    let timer = submit(&mut worker, Command::Timer(installed.page_key));
+    let deadline = Instant::now() + WATCHDOG;
+    while cookies.document(&url) != "entered=yes" {
+        assert!(Instant::now() < deadline, "The first callback never started");
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert!(worker.interrupt_turn());
+    // This fixture has no transferable browser history authority. Its checked
+    // navigation must fail and leave the current document installed.
+    submit(&mut worker, Command::BeginNavigation(installed.page_key, 1, Navigation::New));
+    assert_eq!(next(&mut worker, &wake).ticket, timer);
+    assert!(matches!(next(&mut worker, &wake).completion, Completion::Failed(_)));
+    assert_eq!(worker.active_page_key(), Some(installed.page_key));
+    for _ in 0..2 {
+        submit(&mut worker, Command::Timer(installed.page_key));
+        assert!(matches!(next(&mut worker, &wake).completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
+    }
+    assert_eq!(worker.take_presentation().unwrap().value, "cut reaction microtask");
+}
+
+#[test]
 fn page_worker_visibility_delivery_survives_interrupted_projection_and_refused_navigation() {
     let (_session, tab, _) = session_tabs();
     let pool = PageWorkers::new(1).unwrap();

@@ -53,7 +53,9 @@ fn worker_stop_interrupts_a_running_job_and_a_fresh_generation_recovers() {
         assert!(Instant::now() < deadline, "The fixture must distinguish Stop from the VM deadline");
         assert_eq!(vm.execution_deadline(), deadline);
         assert!(vm.invocation_failed_fatally());
-        assert!(!vm.has_microtasks());
+        // Only the running script ends. What it has queued waits.
+        // https://html.spec.whatwg.org/multipage/webappapis.html#killing-scripts
+        assert!(vm.has_microtasks());
         assert_eq!(vm.eval_depth, 0);
         assert_eq!(vm.call_depth, 0);
 
@@ -64,6 +66,9 @@ fn worker_stop_interrupts_a_running_job_and_a_fresh_generation_recovers() {
         vm.begin_job();
         assert_eq!(vm.execute("progress+','+caught+','+finalized+','+tail+','+queued;", &mut host)
             .unwrap().to_text(), "64,0,0,0,0");
+        vm.microtask_checkpoint(&mut host).unwrap();
+        assert!(!vm.has_microtasks());
+        assert_eq!(vm.execute("queued;", &mut host).unwrap().to_text(), "1");
     });
     running.recv_timeout(Duration::from_secs(5)).expect("The actual loop did not reach its checkpoint");
     first.cancel();

@@ -549,12 +549,10 @@ fn written_scripts_with_defer_run_between_those_of_the_source() {
 }
 
 /// Interrupt the scripts while the answer runs, as a navigation or Stop does.
+/// Interrupt an endless script. All other work of the turn needs fewer checks.
 fn interrupt(page: &mut Loading, file: &str, source: &str) {
-    let signal = crate::javascript::ExecutionInterrupt::new();
-    page.page.set_execution_interrupt(signal.clone());
-    let cancel = std::thread::spawn(move || { std::thread::sleep(Duration::from_millis(30)); signal.cancel(); });
+    page.page.set_execution_interrupt(crate::javascript::ExecutionInterrupt::after_checks(4000));
     page.answer(file, Ok(source));
-    cancel.join().unwrap();
     assert!(page.page.execution_interrupted());
 }
 

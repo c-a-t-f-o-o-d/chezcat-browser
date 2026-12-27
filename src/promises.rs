@@ -11,6 +11,7 @@ use super::{
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Instant;
+use super::check_interrupt;
 #[path = "async_promise_reactions.rs"]
 mod async_reactions;
 use async_reactions::Reaction;
@@ -302,6 +303,8 @@ pub(super) struct Arena {
     saw_outstanding_rejection: bool,
     rejection_notifications_retired: bool,
     cancelled_host_jobs: usize,
+    /// An interruption has left jobs for the next turn.
+    interrupted: Option<Instant>,
     draining: bool,
     allocation_trace: AllocationTrace,
     jobs_started: [usize; 3],
@@ -1208,6 +1211,14 @@ impl Runtime {
     pub(super) fn enqueue_mutation_observers(&mut self) -> Result<(), Fault> {
         self.promise_enqueue(Job::MutationObservers)
     }
+
+    pub(super) fn enqueue_mutation_observers_first(&mut self) -> Result<(), Fault> {
+        self.enqueue_mutation_observers()?;
+        self.promises.jobs.rotate_right(1);
+        Ok(())
+    }
+
+    pub(super) fn has_queued_observer_job(&self) -> bool { self.promises.jobs.iter().any(|(_, job)| matches!(job, Job::MutationObservers)) }
 
     pub(super) fn remove_mutation_observer_reservation(&mut self) -> Result<(), Fault> {
         if !self.promises.jobs.back().is_some_and(|(_, job)| matches!(job, Job::MutationObservers)) {
@@ -2702,6 +2713,7 @@ impl Runtime {
             return Ok(Vec::new());
         }
         self.promises.draining = true;
+        self.promises.interrupted = None;
         self.promises.allocation_trace = AllocationTrace::default();
         let mut diagnostics = Vec::new();
         let result = (|| {
@@ -2716,10 +2728,12 @@ impl Runtime {
                     return Err(Fault::new(format!("Microtask checkpoint limit reached ({} jobs).", self.limits.capacity.promise_jobs)));
                 }
                 // Check work before taking ownership of a host ticket.
+                check_interrupt(self.execution_interrupt.as_ref())?;
                 self.step()?;
                 executed = executed.checked_add(1).ok_or_else(|| Fault::new("Microtask execution counter overflow."))?;
                 let (realm, job) = self.promises.jobs.pop_front().unwrap();
                 let kind = job.allocation_kind();
+                let observers = matches!(job, Job::MutationObservers);
                 let first = self.function_arena.script_created;
                 self.promises.allocation_trace.active = Some((kind, first));
                 self.promises.allocation_trace.started[kind] += 1;
@@ -2734,6 +2748,7 @@ impl Runtime {
                 }
                 if let Err(error) = result {
                     if error.exception.is_none() {
+                        if observers && self.interrupted() { self.requeue_mutation_observers(); }
                         return Err(error);
                     }
                     // A realm-less reaction can throw from its capability. End
@@ -2784,11 +2799,29 @@ impl Runtime {
         self.release_empty_microtask_storage();
     }
 
+    /// End a job that has failed. A navigation that may still fail, or Stop, can
+    /// interrupt a page that goes on: it loses the callback that ran, and the
+    /// next turn runs what is queued behind it.
+    pub fn cancel_microtasks(&mut self) {
+        if !self.interrupted() { return self.discard_microtasks(); }
+        for (_, job) in &mut self.promises.jobs {
+            if let Job::Host(ticket) = job {
+                *job = Job::CancelledHost(*ticket);
+                self.promises.cancelled_host_jobs += 1;
+            }
+        }
+        if self.has_queued_microtasks() { self.promises.interrupted.get_or_insert_with(Instant::now); }
+    }
+
+    /// When an interruption has left microtasks for the next turn.
+    pub(crate) fn interrupted_microtasks(&self) -> Option<Instant> { self.promises.interrupted }
+
     /// Cancel existing queued callbacks and pending observers. Promise states
     /// remain ordinary document-owned values, but removed reactions never resume.
     /// Native tickets and their deque backing remain charged until a host entry
     /// acknowledges cancellation; Page teardown also retires its native owner.
-    pub fn cancel_microtasks(&mut self) {
+    pub(crate) fn discard_microtasks(&mut self) {
+        self.promises.interrupted = None;
         self.promises.first_diagnostic_rejection = None;
         self.clear_pending_rejections();
         self.promises.jobs.retain_mut(|(_, job)| {

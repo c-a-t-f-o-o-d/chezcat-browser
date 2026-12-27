@@ -1661,6 +1661,7 @@ impl Page {
             .chain(self.state.autofocus_due())
             .chain(self.state.control_selects.deadline())
             .chain(self.runtime.rejection_notification_deadline())
+            .chain(self.runtime.interrupted_microtasks())
             .chain(self.interrupted_task_deadline())
             .min()
     }
@@ -1685,6 +1686,7 @@ impl Page {
             return None;
         }
         let now = Instant::now();
+        if let Some(outcome) = self.poll_interrupted_microtasks(doc, forms, now) { return Some(outcome); }
         if self.state.content_ready_due.is_some_and(|due| due <= now) {
             return Some(self.dispatch_next_startup_event(doc, forms));
         }
@@ -1710,6 +1712,7 @@ impl Page {
         if !self.state.enabled || !doc.scripting_enabled || self.state.retiring {
             return None;
         }
+        if let Some(outcome) = self.poll_interrupted_microtasks(doc, forms, now) { return Some(outcome); }
         if self.state.content_ready_due.is_some_and(|due| due <= now) {
             return Some(self.dispatch_next_startup_event(doc, forms));
         }
@@ -1881,7 +1884,7 @@ impl Page {
     }
 
     fn discard_scheduled_callbacks(&mut self) {
-        self.runtime.cancel_microtasks();
+        self.runtime.discard_microtasks();
         self.runtime.clear_rejection_notifications();
         self.cancel_media_selection();
         self.clear_message_tasks();

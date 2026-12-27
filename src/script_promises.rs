@@ -10,7 +10,7 @@ impl Page {
         // A host selection must never outlive its missing stable-state job.
         if self.state.media_changes.pending.is_some() && !self.runtime.has_queued_microtasks(){self.cancel_media_selection();}
         if !self.state.enabled || !doc.scripting_enabled {
-            self.runtime.cancel_microtasks();
+            self.runtime.discard_microtasks();
             self.runtime.clear_rejection_notifications();
             self.cancel_media_selection();
             return false;
@@ -32,6 +32,19 @@ impl Page {
             }
             Err(error) => {self.cancel_media_selection();self.state.error("Microtask checkpoint", &error);false},
         }
+    }
+
+    /// Run what an interruption has left, before other tasks.
+    pub(super) fn poll_interrupted_microtasks(&mut self, doc: &mut Document, forms: &mut Forms, now: Instant) -> Option<Outcome> {
+        self.runtime.interrupted_microtasks().filter(|due| *due <= now && !self.execution_interrupted())?;
+        self.begin_job();
+        let before = self.state.errors;
+        self.microtask_checkpoint(doc, forms);
+        Some(Outcome {
+            layout_changed: std::mem::take(&mut self.state.changed),
+            errors: self.state.errors.saturating_sub(before),
+            ..Outcome::default()
+        })
     }
 
     pub(super) fn poll_rejection_notification(
@@ -101,6 +114,10 @@ impl Page {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "script_interrupted_microtasks_tests.rs"]
+mod interrupted_microtasks_tests;
 
 #[cfg(test)]
 mod tests {
