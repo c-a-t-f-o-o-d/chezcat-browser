@@ -613,7 +613,7 @@ fn font_faces_belong_to_the_sheets_in_use_and_are_read_once() {
     let mut doc = crate::html::parse("<style id=a>p{color:red}@FONT-FACE{font-family:A;src:url(a.ttf)}</style><style id=b>@media (max-width:500px){@font-face{font-family:B;src:url(b.ttf)}}</style><p>text");
     let external = HashMap::new();
     let names = |doc: &Document, cache: Option<&StylesheetCache>| sheet_faces(doc, &external, cache).iter()
-        .map(|(owner, face)| (*owner, face.family.clone())).collect::<Vec<_>>();
+        .map(|(owner, _, face)| (*owner, face.family.clone())).collect::<Vec<_>>();
     let run = |doc: &Document, previous: Option<&StylesheetCache>| compute_with_environment_and_properties_cached(doc, &external, None, doc.media_environment, previous).stylesheet_cache.unwrap();
     let (a, b) = (id(&doc, "a"), id(&doc, "b"));
     doc.media_environment = Some(MediaEnvironment::desktop_viewport(800, 600, 1.0));
@@ -628,4 +628,37 @@ fn font_faces_belong_to_the_sheets_in_use_and_are_read_once() {
     assert_eq!(names(&doc, None), names(&doc, Some(&narrow)));
     attribute(&mut doc, a, "media", "print");
     assert_eq!(names(&doc, Some(&run(&doc, Some(&narrow)))), [(b, "B".to_owned())]);
+}
+
+/// The families of all faces with the places of their layers.
+fn places(sheets: &[&str]) -> Vec<(String, usize)> {
+    let window = Some(MediaEnvironment::desktop_viewport(800, 600, 1.0));
+    faces_of(sheets.iter().copied().enumerate(), StylesheetLimits::default(), window).iter().map(|(_, layer, face)| (face.family.clone(), *layer)).collect()
+}
+
+#[test]
+fn font_faces_know_the_place_of_their_layer() {
+    const OUT: usize = usize::MAX;
+    let face = |name: &str| format!("@font-face{{font-family:{name};src:url(a)}}");
+    let (a, b, c) = (face("A"), face("B"), face("C"));
+    for (sheets, expected) in [
+        (vec![format!("{a}{b}")], vec![("A", OUT), ("B", OUT)]),
+        (vec![format!("{a}@layer x{{{b}}}")], vec![("A", OUT), ("B", 0)]),
+        (vec![format!("@layer x{{{a}}}@layer y{{{b}}}@layer x{{{c}}}")], vec![("A", 0), ("B", 1), ("C", 0)]),
+        (vec![format!("@layer y,x;@layer x{{{a}}}@layer y{{{b}}}")], vec![("A", 1), ("B", 0)]),
+        // The rules of a layer are after those of the layers inside of it.
+        (vec![format!("@layer x{{{a}@layer in{{{b}}}}}@layer x.in{{{c}}}")], vec![("A", 1), ("B", 0), ("C", 0)]),
+        (vec![format!("@layer{{{a}}}@layer{{{b}}}")], vec![("A", 0), ("B", 1)]),
+        // Another sheet names the order, with and without fonts of its own.
+        (vec!["@layer y,x;".into(), format!("@layer x{{{a}}}@layer y{{{b}}}")], vec![("A", 1), ("B", 0)]),
+        (vec![format!("@layer y,x;{c}"), format!("@layer x{{{a}}}@layer y{{{b}}}")], vec![("C", OUT), ("A", 1), ("B", 0)]),
+        (vec![format!("@layer x{{{a}}}"), "@layer y,x;".into(), format!("@layer y{{{b}}}")], vec![("A", 0), ("B", 1)]),
+        // A layer that nothing opens has no place, and unused ones leave no gap.
+        (vec![format!("@media (width:1px){{@layer y{{{c}}}}}@layer x{{{a}}}@layer y{{{b}}}")], vec![("A", 0), ("B", 1)]),
+        (vec![format!("@layer x{{p{{color:red}}}}@layer y{{p{{color:red}}}}@layer z{{{a}}}")], vec![("A", 0)]),
+    ] {
+        let sheets: Vec<&str> = sheets.iter().map(String::as_str).collect();
+        let expected: Vec<(String, usize)> = expected.into_iter().map(|(name, layer)| (name.to_owned(), layer)).collect();
+        assert_eq!(places(&sheets), expected, "{sheets:?}");
+    }
 }

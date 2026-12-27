@@ -39,29 +39,27 @@ fn own_declarations(body: &str) -> String {
     out
 }
 
-/// Add the values that a style sheet gives to its families.
-pub(super) fn read(source: &str, limits: StylesheetLimits, environment: Option<MediaEnvironment>, found: &mut Vec<(String, Display)>) {
-    if !names_rule(source, b"@font-feature-values") || limits.accept(source, StylesheetUsage::default()).is_err() { return; }
-    let _ = media::walk(source, limits.rules, environment, |prelude, body, active| {
-        if !active || !prelude.starts_with('@') { return true; }
-        let prelude = without_comments(prelude);
-        let Some((name, families)) = prelude.split_once(|character: char| character.is_ascii_whitespace() || matches!(character, '"' | '\''))
-            .map(|(name, _)| (name, prelude[name.len()..].trim())) else { return true };
-        if !name.eq_ignore_ascii_case("@font-feature-values") { return true; }
-        let display = parse_declarations(&own_declarations(&without_comments(body))).into_iter()
-            .filter(|declaration| declaration.name == "font-display" && !declaration.important)
-            .filter_map(|declaration| Display::named(declaration.value.trim())).next_back();
-        for (family, display) in font_families(families).into_iter().flatten().zip(std::iter::repeat(display)) {
-            if let Some(display) = display { found.push((family, display)); }
-        }
-        found.len() < MAX_FAMILIES
-    });
+/// The value that a rule gives to a family.
+pub(super) struct FamilyDisplay { family: String, display: Display, pub(super) layer: usize }
+
+/// Add the values that a rule gives to its families.
+pub(super) fn read(prelude: &str, body: &str, layer: usize, found: &mut Vec<FamilyDisplay>) {
+    if !prelude.starts_with('@') || found.len() >= MAX_FAMILIES { return; }
+    let prelude = without_comments(prelude);
+    let Some((name, families)) = prelude.split_once(|character: char| character.is_ascii_whitespace() || matches!(character, '"' | '\''))
+        .map(|(name, _)| (name, prelude[name.len()..].trim())) else { return };
+    if !name.eq_ignore_ascii_case("@font-feature-values") { return; }
+    let Some(display) = parse_declarations(&own_declarations(&without_comments(body))).into_iter()
+        .filter(|declaration| declaration.name == "font-display" && !declaration.important)
+        .filter_map(|declaration| Display::named(declaration.value.trim())).next_back() else { return };
+    found.extend(font_families(families).into_iter().flatten().map(|family| FamilyDisplay { family, display, layer }));
 }
 
-/// Give the faces without a value the last one of their family.
-pub(super) fn apply(faces: &mut [(usize, FontFace)], displays: &[(String, Display)]) {
-    for (_, face) in faces.iter_mut().filter(|(_, face)| face.family_display.is_none()) {
-        face.family_display = displays.iter().rfind(|(family, _)| family.eq_ignore_ascii_case(&face.family)).map(|found| found.1);
+/// Give the faces without a value the one of their family that wins.
+pub(super) fn apply<'f>(faces: impl Iterator<Item = &'f mut FontFace>, displays: &[FamilyDisplay]) {
+    for face in faces.filter(|face| face.family_display.is_none()) {
+        face.family_display = displays.iter().filter(|rule| rule.family.eq_ignore_ascii_case(&face.family))
+            .max_by_key(|rule| rule.layer).map(|rule| rule.display);
     }
 }
 

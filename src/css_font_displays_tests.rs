@@ -2,13 +2,7 @@ use super::*;
 
 /// The value that counts for each face of several style sheets.
 fn shown(sheets: &[&str]) -> Vec<Display> {
-    let (mut faces, mut displays) = (Vec::new(), Vec::new());
-    for (owner, source) in sheets.iter().enumerate() {
-        faces.extend(font_faces(source).into_iter().map(|face| (owner, face)));
-        read(source, StylesheetLimits::default(), None, &mut displays);
-    }
-    apply(&mut faces, &displays);
-    faces.iter().map(|(_, face)| face.shown()).collect()
+    faces_of(sheets.iter().copied().enumerate(), StylesheetLimits::default(), None).iter().map(|(_, _, face)| face.shown()).collect()
 }
 
 const ONE: &str = "@font-face{font-family:One;src:url(a.ttf)}";
@@ -52,8 +46,17 @@ fn the_value_of_a_face_counts_before_that_of_its_family() {
 }
 
 #[test]
+fn the_values_of_a_family_follow_the_order_of_layers() {
+    use Display::*;
+    let rules = "@layer late{@font-feature-values One{font-display:swap}}@layer early{@font-feature-values One{font-display:block}}";
+    assert_eq!(shown(&[ONE, rules]), [Block]);
+    assert_eq!(shown(&[ONE, "@layer early,late;", rules]), [Swap]);
+    assert_eq!(shown(&[ONE, "@font-feature-values One{font-display:optional}", rules]), [Optional]);
+}
+
+#[test]
 fn pages_read_the_value_of_a_family() {
     let doc = crate::html::parse(&format!("<style>{ONE}</style><style>@font-feature-values One{{font-display:optional}}</style><p>A"));
     let faces = sheet_faces(&doc, &HashMap::new(), None);
-    assert_eq!(faces.iter().map(|(_, face)| (face.display, face.shown())).collect::<Vec<_>>(), [(Display::Auto, Display::Optional)]);
+    assert_eq!(faces.iter().map(|(_, _, face)| (face.display, face.shown())).collect::<Vec<_>>(), [(Display::Auto, Display::Optional)]);
 }

@@ -418,6 +418,9 @@ pub(crate) struct FaceRule {
     /// The element of the sheet, and whether the sheet is its text.
     pub(crate) owner: usize,
     pub(crate) inline: bool,
+    /// The place of its cascade layer. Of equal faces the one in the last
+    /// layer wins, and those outside of layers are after all others.
+    pub(crate) layer: usize,
     pub(crate) face: Arc<crate::css::FontFace>,
     /// What the addresses of its sources are relative to.
     pub(crate) base: Option<crate::navigation::Location>,
@@ -426,9 +429,9 @@ pub(crate) struct FaceRule {
 /// The rules that a page has for its fonts. Only sheets from elsewhere have an
 /// address of their own.
 pub(crate) fn rules(faces: &crate::css::SheetFaces, bases: &HashMap<usize, crate::navigation::Location>, page: &crate::navigation::Location) -> Vec<FaceRule> {
-    faces.iter().map(|(owner, face)| {
+    faces.iter().map(|(owner, layer, face)| {
         let base = bases.get(owner);
-        FaceRule { owner: *owner, inline: base.is_none(), face: face.clone(), base: Some(base.unwrap_or(page).clone()) }
+        FaceRule { owner: *owner, inline: base.is_none(), layer: *layer, face: face.clone(), base: Some(base.unwrap_or(page).clone()) }
     }).collect()
 }
 
@@ -499,6 +502,9 @@ impl Plan {
         plan
     }
 
+    /// Of equal faces the one with the highest place wins.
+    fn place(&self, index: usize) -> (usize, usize) { (self.faces[index].rule.layer, index) }
+
     fn measure(&self, family: &Family) {
         let lowest = family.faces.iter().map(|&at| &self.faces[at]).filter(|face| face.open())
             .map(|face| face.face.ranges.iter().map(|range| range.0).min().unwrap_or(0)).min();
@@ -557,7 +563,7 @@ impl PageFonts {
         let rules: Vec<FaceRule> = rules.into_iter().filter(|rule| rule.face.error.is_none()).collect();
         let before = &self.0;
         let sheets = before.faces.iter().take_while(|face| face.standing == Standing::Sheet).count();
-        if rules.len() == sheets && rules.iter().zip(&before.faces).all(|(rule, face)| rule.continues(&face.rule)) {
+        if rules.len() == sheets && rules.iter().zip(&before.faces).all(|(rule, face)| rule.layer == face.rule.layer && rule.continues(&face.rule)) {
             // The next comparison finds the same objects.
             if rules.iter().zip(&before.faces).any(|(rule, face)| !Arc::ptr_eq(&rule.face, &face.rule.face)) {
                 for (rule, face) in rules.into_iter().zip(&mut Arc::make_mut(&mut self.0).faces) {
@@ -570,7 +576,7 @@ impl PageFonts {
         let mut old: Vec<Option<&PageFace>> = before.faces[..sheets].iter().map(Some).collect();
         let mut faces: Vec<PageFace> = rules.into_iter().map(|rule| {
             match old.iter_mut().find(|face| face.is_some_and(|face| rule.continues(&face.rule))).and_then(Option::take) {
-                Some(face) => face.clone(),
+                Some(face) => PageFace { rule: FaceRule { layer: rule.layer, ..face.rule.clone() }, ..face.clone() },
                 None => PageFace::new(rule, Progress::Unused),
             }
         }).collect();
@@ -598,7 +604,7 @@ impl PageFonts {
     pub(crate) fn make(&mut self, face: crate::css::FontFace, base: Option<crate::navigation::Location>, bytes: Option<Vec<u8>>, held: &Arc<()>) -> Result<u64, String> {
         self.room(bytes.as_ref().map_or(0, Vec::len))?;
         let mut faces: Vec<PageFace> = self.needed().cloned().collect();
-        let rule = FaceRule { owner: usize::MAX, inline: true, face: Arc::new(face), base };
+        let rule = FaceRule { owner: usize::MAX, inline: true, layer: usize::MAX, face: Arc::new(face), base };
         let face = PageFace { standing: Standing::Loose, bytes: bytes.map(Arc::new), held: Arc::downgrade(held), ..PageFace::new(rule, Progress::Unused) };
         let id = face.id;
         faces.push(face);
@@ -773,7 +779,7 @@ impl Book {
 
     #[cfg(test)]
     pub(crate) fn record_page_face(&mut self, face: crate::css::FontFace, loaded: bool) {
-        self.plan_face(FaceRule { owner: 0, inline: true, face: Arc::new(face), base: None }, if loaded { Progress::Loaded } else { Progress::Failed });
+        self.plan_face(FaceRule { owner: 0, inline: true, layer: usize::MAX, face: Arc::new(face), base: None }, if loaded { Progress::Loaded } else { Progress::Failed });
     }
 
     /// Add a face to the plan of the page. The font of a loaded one has just
@@ -812,11 +818,13 @@ impl Book {
         !self.same_faces(&before)
     }
 
-    /// The fonts of the page stand in the order of its faces, because later
-    /// faces win over equal ones.
+    /// The fonts of the page stand in the order of its layers and faces,
+    /// because later faces win over equal ones.
     fn gather(&mut self) {
         self.faces.retain(|face| !face.web);
-        self.faces.extend(self.page_fonts.0.faces.iter().filter(|face| face.member()).filter_map(|face| face.font.clone()));
+        let mut faces: Vec<&PageFace> = self.page_fonts.0.faces.iter().filter(|face| face.member() && face.font.is_some()).collect();
+        faces.sort_by_key(|face| face.rule.layer);
+        self.faces.extend(faces.into_iter().filter_map(|face| face.font.clone()));
     }
 
     pub(crate) fn record_source_bytes(&mut self, bytes: usize) { Arc::make_mut(&mut self.page_fonts.0).bytes = bytes; }
@@ -853,11 +861,11 @@ impl Book {
                 };
                 let best = family.faces.iter().map(|&at| (&plan.faces[at], at))
                     .filter(|(face, _)| face.open() && face.covers(character))
-                    .min_by_key(|(face, at)| (face.extent.rank(wanted), std::cmp::Reverse(*at)));
+                    .min_by_key(|(face, at)| (face.extent.rank(wanted), std::cmp::Reverse(plan.place(*at))));
                 let here = family.faces.iter().map(|&at| (&plan.faces[at], at))
                     .filter(|(face, _)| face.font.as_ref().is_some_and(|font| font.supports(character)))
-                    .map(|(face, at)| (face.extent.rank(wanted), std::cmp::Reverse(at))).min();
-                let Some((face, at)) = best.filter(|(face, at)| here.is_none_or(|here| (face.extent.rank(wanted), std::cmp::Reverse(*at)) < here)) else {
+                    .map(|(face, at)| (face.extent.rank(wanted), std::cmp::Reverse(plan.place(at)))).min();
+                let Some((face, at)) = best.filter(|(face, at)| here.is_none_or(|here| (face.extent.rank(wanted), std::cmp::Reverse(plan.place(*at))) < here)) else {
                     if here.is_some() { break; }
                     continue;
                 };
@@ -1294,7 +1302,7 @@ pub(crate) mod tests {
     #[test]
     fn page_fonts_cross_as_facts_and_an_older_message_changes_nothing() {
         let faces = crate::css::font_faces("@font-face{font-family:A;src:url(/a)}@font-face{font-family:B;src:url(/b)}");
-        let rules = faces.into_iter().map(|face| FaceRule { owner: 1, inline: true, face: Arc::new(face), base: None }).collect();
+        let rules = faces.into_iter().map(|face| FaceRule { owner: 1, inline: true, layer: usize::MAX, face: Arc::new(face), base: None }).collect();
         let mut page = Book::empty();
         page.replan(rules);
         let window = page.apart();
@@ -1458,7 +1466,7 @@ pub(crate) mod tests {
         book
     }
 
-    fn rule(face: crate::css::FontFace) -> FaceRule { FaceRule { owner: 1, inline: true, face: Arc::new(face), base: None } }
+    fn rule(face: crate::css::FontFace) -> FaceRule { FaceRule { owner: 1, inline: true, layer: usize::MAX, face: Arc::new(face), base: None } }
 
     /// A copy that shares no memory with this one, except for loaded fonts.
     fn sent<T: crate::wire::Wire>(value: &T) -> T {
@@ -1508,7 +1516,7 @@ pub(crate) mod tests {
         let font = || Arc::new(Font::parse(&crate::font::tests::fixture_font()).unwrap());
         let place = |name: &str| crate::navigation::address(&format!("https://example.test/{name}/"), &crate::navigation::Location::home()).unwrap();
         let rules = |source: &str, owner: usize, base: Option<&str>| crate::css::font_faces(source).into_iter()
-            .map(|face| FaceRule { owner, inline: base.is_none(), face: Arc::new(face), base: Some(place(base.unwrap_or("page"))) }).collect::<Vec<_>>();
+            .map(|face| FaceRule { owner, inline: base.is_none(), layer: usize::MAX, face: Arc::new(face), base: Some(place(base.unwrap_or("page"))) }).collect::<Vec<_>>();
         let (one, two) = ("@font-face{font-family:F;src:url(a)}", "@font-face{font-family:F;src:url(b)}");
         let families = ["F".to_owned()];
         let ask = |book: &Book| { book.want(&families, &Wanted::new(400, false), "A"); book.page_fonts.take_wanted() };
@@ -1601,6 +1609,49 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn of_equal_faces_the_one_in_the_last_layer_wins() {
+        let font = || Arc::new(Font::parse(&crate::font::tests::fixture_font()).unwrap());
+        let page = crate::navigation::Location::home();
+        let rules = |sheet: &str| super::rules(&crate::css::faces_of([(1, sheet)].into_iter(), Default::default(), None), &HashMap::new(), &page);
+        let (a, b) = ("@font-face{font-family:F;src:url(a)}", "@font-face{font-family:F;src:url(b)}");
+        let used = |book: &Book| {
+            book.want(&["F".into()], &Wanted::new(400, false), "A");
+            book.page_fonts.take_wanted()
+        };
+        let name = |order: &Order| match &order.face.sources[0] { crate::css::FontSource::Url { url, .. } => url.clone(), source => panic!("{source:?}") };
+        for (sheet, wins) in [
+            (format!("{a}{b}"), "b"), (format!("{a}@layer x{{{b}}}"), "a"), (format!("@layer y,x;@layer x{{{a}}}@layer y{{{b}}}"), "a"),
+            (format!("@layer x{{{a}}}@layer y{{{b}}}"), "b"),
+        ] {
+            let mut book = Book::empty();
+            assert!(book.replan(rules(&sheet)));
+            let orders = used(&book);
+            assert_eq!(orders.iter().map(name).collect::<Vec<_>>(), [wins], "{sheet}");
+            // The other one does not replace it when it has a font too.
+            let first = font();
+            book.settle(&orders[0], first.clone()).unwrap();
+            for index in 0..2 {
+                let other = Order { id: book.page_fonts.0.faces[index].id, ..orders[0].clone() };
+                if other.id != orders[0].id { book.settle(&other, font()).unwrap(); }
+            }
+            assert!(Arc::ptr_eq(&book.select(&["F".into()], 400, false).unwrap().font, &first), "{sheet}");
+        }
+        // Another order of the layers asks for no font again.
+        let mut book = Book::empty();
+        book.replan(rules(&format!("@layer x{{{a}}}@layer y{{{b}}}")));
+        let orders = used(&book);
+        let second = font();
+        book.settle(&orders[0], second.clone()).unwrap();
+        assert!(book.replan(rules(&format!("@layer y,x;@layer x{{{a}}}@layer y{{{b}}}"))));
+        let orders = used(&book);
+        assert_eq!(orders.iter().map(name).collect::<Vec<_>>(), ["a"]);
+        let first = font();
+        book.settle(&orders[0], first.clone()).unwrap();
+        assert!(used(&book).is_empty() && Arc::ptr_eq(&book.select(&["F".into()], 400, false).unwrap().font, &first));
+        assert!(!book.replan(rules(&format!("@layer y,x,z;@layer x{{{a}}}@layer y{{{b}}}"))));
+    }
+
+    #[test]
     fn a_plan_without_the_newest_face_does_not_take_its_request() {
         let (mut page, held) = (PageFonts::default(), Arc::new(()));
         let window = page.clone();
@@ -1678,7 +1729,7 @@ mod bytes {
     wire!(struct Measures { size, lines });
     // Only the rule for a face goes this way, and it has no variants.
     wire!(struct FontSettings { features, variations } apart { variants });
-    wire!(struct FaceRule { owner, inline, face, base });
+    wire!(struct FaceRule { owner, inline, layer, face, base });
     wire!(enum FontSource { Local(name), Url { url, format, unsupported_technology } });
     wire!(struct FontFace { family, weight, heaviest, widths, slants, sources, ranges, display, family_display, measures, settings, error });
 
