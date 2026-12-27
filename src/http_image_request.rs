@@ -57,9 +57,10 @@ pub(super) enum Embedding {
 }
 
 impl Pool<'_> {
-    /// Fetch the file of an image. Without `crossorigin` a foreign image is
-    /// pinned to its first asset origin across redirects, and neither sends
-    /// nor accepts cookies. With it the CORS checks decide at every address.
+    /// Fetch the file of an image. The policy of the page is asked for every
+    /// address. Without `crossorigin` cookies are for the server of the page
+    /// only, and not after a redirect has left it. With it the CORS checks
+    /// decide at every address.
     /// `document` is the address that a referrer names.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn fetch_image(
@@ -75,15 +76,11 @@ impl Pool<'_> {
         // A document with an opaque origin has no referrer.
         let referrer = Spec::from_secure_document(marks.referrer);
         let referrer = document.filter(|document| origin.owns(document)).map(|document| referrer.hops(document));
-        let (pinned, resource) = if let Some(config) = marks.cors.cors_config(origin) {
-            (None, ResourceFetch::CorsImage(config, referrer))
-        } else if origin.owns(url) {
-            (Some(origin.clone()), ResourceFetch::SameOriginImage(origin, referrer))
-        } else {
-            // A page in a sandbox still shows the pictures of its own server.
-            (Some(url.origin()), ResourceFetch::PublicImage(origin, policy.requires_corp_cross_origin_images(), referrer))
+        let resource = match marks.cors.cors_config(origin) {
+            Some(config) => ResourceFetch::CorsImage(config, referrer),
+            None => ResourceFetch::DisplayImage(origin, policy.requires_corp_cross_origin_images(), referrer),
         };
-        fetch_in_pool_upgraded(self, url, &Request::Get, BodyLimits::uniform(limit), pinned.as_ref(), mode,
+        fetch_in_pool_upgraded(self, url, &Request::Get, BodyLimits::uniform(limit), None, mode,
             true, kind, false, None, Some(&guard), Some(resource), upgrade)
     }
 }

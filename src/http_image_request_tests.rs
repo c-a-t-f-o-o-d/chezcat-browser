@@ -94,8 +94,73 @@ fn an_image_with_crossorigin_of_the_page_itself_needs_no_grant() {
     assert!(ask(&page, &policy, &page.url("/refused"), anonymous).unwrap_err().contains("CORS"));
     assert!(ask(&page, &policy, &page.url("/closed"), anonymous).unwrap_err().contains("Content Security Policy"));
     assert_eq!(closed.finish(), 0);
-    // Without the attribute such a redirect is refused as before.
-    assert!(ask(&page, &policy, &page.url("/away"), marks(None, Policy::NoReferrer)).is_err());
+}
+
+#[test]
+fn an_image_follows_redirects_to_servers_that_its_page_allows() {
+    let (page, first, second) = (Site::new("127.0.0.1"), Site::new("localhost"), Site::new("localhost"));
+    let mut closed = Site::new("localhost");
+    let policy = policies(&page, &[&first, &second]);
+    let open = "Access-Control-Allow-Origin: *\r\nSet-Cookie: foreign=1; Path=/\r\n";
+    page.put("/own", 200, "", PIXEL);
+    page.jump("/within", &page.url("/own"), "Set-Cookie: early=1; Path=/\r\n");
+    page.jump("/away", &first.url("/on"), "Set-Cookie: before=1; Path=/\r\n");
+    first.jump("/on", &second.url("/last"), open);
+    second.put("/last", 200, open, PIXEL);
+    first.jump("/back", &page.url("/after"), open);
+    page.put("/after", 200, "Set-Cookie: after=1; Path=/\r\n", PIXEL);
+    // These end on the way: the page does not allow a server, a server does
+    // not offer its files, and one offers them to its own pages only.
+    first.jump("/closed", &closed.url("/last"), open);
+    first.jump("/private", &second.url("/private"), open);
+    second.put("/private", 200, "", PIXEL);
+    first.jump("/own-pages", &second.url("/own-pages"), open);
+    second.put("/own-pages", 200, "Access-Control-Allow-Origin: *\r\nCross-Origin-Resource-Policy: same-origin\r\n", PIXEL);
+    let (cancel, trust, cookies) = (AtomicBool::new(false), trust::Store::unconfigured(), Arc::new(crate::cookies::Session::default()));
+    cookies.set_http(&page.origin, "kept=1; Path=/; SameSite=Strict").unwrap();
+    cookies.set_http(&first.origin, "theirs=1; Path=/").unwrap();
+    let asked: Vec<_> = std::thread::scope(|scope| {
+        [page.url("/within"), page.url("/away"), first.url("/back"), first.url("/closed"), first.url("/private"), first.url("/own-pages")].map(|url| {
+            let (page, policy, cancel, trust, cookies) = (&page, &policy, &cancel, &trust, cookies.clone());
+            scope.spawn(move || Pool::new(cancel, trust).with_cookie_session(cookies, Some(page.origin.origin()))
+                .fetch_image(&url, 4096, &page.origin.origin(), FetchMode::Normal, "image", policy, 1, marks(None, Policy::NoReferrer), Some(&page.origin)))
+        }).into_iter().map(|asked| asked.join().unwrap().map(|response| (response.body, response.url.port))).collect()
+    });
+    assert_eq!(asked[0], Ok((PIXEL.to_vec(), page.origin.port)));
+    assert_eq!(asked[1], Ok((PIXEL.to_vec(), second.origin.port)));
+    assert_eq!(asked[2], Ok((PIXEL.to_vec(), page.origin.port)));
+    for (result, reason) in asked[3..].iter().zip(["Content Security Policy", "public wildcard response", "Cross-Origin-Resource-Policy same-origin"]) {
+        assert!(result.as_ref().unwrap_err().contains(reason), "{result:?}");
+    }
+    assert_eq!(closed.finish(), 0);
+    // Only the server of the page gets and sets cookies, and not after the
+    // request has been elsewhere.
+    for request in page.take() {
+        let path = request.split(' ').nth(1).unwrap();
+        assert_eq!(field(&request, "Cookie").is_some_and(|cookies| cookies.contains("kept=1")), path != "/after", "{request}");
+    }
+    for request in first.take().iter().chain(&second.take()) { assert_eq!((field(request, "Cookie"), field(request, "Origin")), (None, None), "{request}"); }
+    let stored = cookies.document(&page.origin);
+    assert!(["kept=1", "early=1", "before=1"].iter().all(|cookie| stored.contains(cookie)) && !stored.contains("after"), "{stored}");
+    assert!(!cookies.document(&first.origin).contains("foreign") && !cookies.document(&second.origin).contains("foreign"));
+}
+
+#[test]
+fn a_page_that_requires_grants_asks_for_them_at_every_address_of_an_image() {
+    let (page, assets) = (Site::new("127.0.0.1"), Site::new("localhost"));
+    let mut policy = policies(&page, &[&assets]);
+    policy.add_embedder_header("require-corp");
+    const GRANT: &str = "Cross-Origin-Resource-Policy: cross-origin\r\n";
+    page.put("/own", 200, "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Origin: *\r\n", PIXEL);
+    page.jump("/granted", &assets.url("/granted"), "");
+    page.jump("/refused", &assets.url("/refused"), "");
+    page.jump("/refused-later", &assets.url("/jump"), "");
+    assets.put("/granted", 200, GRANT, PIXEL);
+    assets.put("/refused", 200, "", PIXEL);
+    assets.jump("/jump", &assets.url("/granted"), "");
+    let wanted = ["/own", "/granted", "/refused", "/refused-later"].map(|path| (page.url(path), marks(None, Policy::NoReferrer)));
+    let results = ask_all(&page, &policy, &wanted);
+    assert_eq!(results.iter().map(Result::is_ok).collect::<Vec<_>>(), [true, true, false, false], "{results:?}");
 }
 
 #[test]
