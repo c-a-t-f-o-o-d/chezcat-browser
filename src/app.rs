@@ -7726,6 +7726,10 @@ mod string_last_index_utf16_tests;
 mod hidden_input_tests;
 
 #[cfg(test)]
+#[path = "app_css_supports_tests.rs"]
+mod css_supports_tests;
+
+#[cfg(test)]
 #[path = "app_css_variable_tests.rs"]
 mod css_variable_tests;
 

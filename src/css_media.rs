@@ -38,6 +38,7 @@ impl MediaEnvironment {
     }
 }
 
+use super::supports;
 use super::syntax::{self, space, trim};
 
 fn word(text: &str) -> Option<(&str, &str)> {
@@ -201,6 +202,7 @@ pub(super) fn walk_layered(source: &str, maximum_blocks: usize, environment: Opt
     let mut layer = 0;
     // A sheet repeats a few conditions many times.
     let mut known = std::collections::HashMap::new();
+    let mut supported = std::collections::HashMap::new();
     let mut at = 0usize;
     let mut blocks = 0usize;
     let mut parents = Vec::new();
@@ -236,8 +238,11 @@ pub(super) fn walk_layered(source: &str, maximum_blocks: usize, environment: Opt
         let header = (source.as_bytes()[start] == b'@').then(|| syntax::plain(&super::without_comments(&source[start..open])).into_owned());
         let prelude = header.as_deref().unwrap_or(&source[start..open]);
         let condition = header.as_deref().and_then(is_media);
+        // What stands in brackets keeps its escapes and strings.
+        let feature = header.as_deref().and_then(|_| syntax::name_at(source, start + 1))
+            .filter(|(name, _)| name.eq_ignore_ascii_case("supports")).map(|(_, end)| &source[end..open]);
         let name = header.as_deref().and_then(|p| layer_names(p, false));
-        if condition.is_some() || name.is_some() {
+        if condition.is_some() || feature.is_some() || name.is_some() {
             at = open + 1;
             if !visit(prelude, "", active, layer) { return Ok(blocks); }
             parents.try_reserve(1).map_err(|_| "CSS conditional stack allocation failed.")?;
@@ -251,6 +256,8 @@ pub(super) fn walk_layered(source: &str, maximum_blocks: usize, environment: Opt
                         matched
                     }
                 };
+            } else if let Some(feature) = feature {
+                active = active && *supported.entry(feature).or_insert_with(|| supports::rule(feature));
             } else if let Some(name) = name {
                 charge_layers(name, &mut blocks, maximum_blocks, true)?;
                 if let Some(registry) = layers.as_deref_mut().filter(|_| active) {

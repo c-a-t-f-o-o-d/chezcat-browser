@@ -34,18 +34,7 @@ fn wide(value: &str) -> bool {
     ["inherit", "initial", "unset", "revert", "revert-layer"].iter().any(|word| value.eq_ignore_ascii_case(word))
 }
 
-/// A color, a word, or an element of the page with what to use without it.
-/// Paints of other files are not loaded, so no property takes them.
-/// https://www.w3.org/TR/SVG2/painting.html#SpecifyingPaint
-pub(super) fn paint(value: &str) -> bool {
-    if value.get(..4).is_some_and(|start| start.eq_ignore_ascii_case("url(")) {
-        return script_inline_style::one_value(value) && !value.contains('\\')
-            && crate::svg_reference::leading_url(value).is_some_and(|(id, rest)| !id.is_empty()
-            && (rest.is_empty() || rest.eq_ignore_ascii_case("none") || crate::css::parse_solid_color(rest).is_some()));
-    }
-    ["none", "context-fill", "context-stroke"].iter().any(|word| value.eq_ignore_ascii_case(word))
-        || crate::css::parse_solid_color(value).is_some()
-}
+pub(super) use crate::css::supports::paint;
 
 #[cfg(test)]
 #[path = "script_style_values_tests.rs"]
