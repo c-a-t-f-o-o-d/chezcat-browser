@@ -3019,6 +3019,28 @@ fn file_fonts(nodes: &[Node], environment: crate::css::MediaEnvironment, playhea
     Ok(fonts)
 }
 
+/// Whether a file follows the size of its place through a `viewBox`.
+fn has_view_box(data: &[u8], check: &dyn Fn() -> ImageResult<()>) -> ImageResult<bool> {
+    let text = std::str::from_utf8(data).map_err(|_| "SVG images must use UTF-8.")?;
+    let nodes = parse_xml(text, true, &mut work(None, check))?;
+    Ok(parse_view_box(&nodes[0])?.is_some_and(|[_, _, width, height]| width > 0. && height > 0.))
+}
+
+fn work<'a>(parent: Option<&'a std::cell::Cell<usize>>, check: &'a dyn Fn() -> ImageResult<()>) -> Work<'a> {
+    Work {
+        left: parent.map_or(MAX_WORK, std::cell::Cell::get),
+        since_check: 0,
+        segments: 0,
+        clips: 0,
+        layers: 0,
+        filtered: 0,
+        scissor: Rect::default(),
+        damage: Rect::default(),
+        parent,
+        check,
+    }
+}
+
 fn prepare<'a>(
     data: &[u8],
     target: Target<'a>,
@@ -3031,18 +3053,7 @@ fn prepare<'a>(
     let text = std::str::from_utf8(data).map_err(|_| "SVG images must use UTF-8.")?;
     let zoom = target.zoom.unwrap_or(1.);
     let used = target.used.map(|(width, height)| (width as f64 / zoom, height as f64 / zoom));
-    let mut work = Work {
-        left: target.work.map_or(MAX_WORK, std::cell::Cell::get),
-        since_check: 0,
-        segments: 0,
-        clips: 0,
-        layers: 0,
-        filtered: 0,
-        scissor: Rect::default(),
-        damage: Rect::default(),
-        parent: target.work,
-        check,
-    };
+    let mut work = work(target.work, check);
     check()?;
     let mut nodes = match target.glyph {
         Some(glyph) => { work.tick(glyph.nodes.len())?; glyph.nodes.clone() }

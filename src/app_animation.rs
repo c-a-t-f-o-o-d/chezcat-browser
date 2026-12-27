@@ -104,7 +104,8 @@ impl Measure {
 impl Admitted {
     pub(super) fn apply(self, asset: &mut crate::image::DecodedImage) {
         if self == Self::WithoutMotion {
-            asset.animation = None;
+            let still = asset.animation.take().is_some_and(|animation| animation.film.as_ref().is_some_and(|film| !film.moves()));
+            if still { return; }
             asset.notice = Some("Animation kept static to stay within the document's 64 MiB decoded image budget.".into());
         }
     }
@@ -237,7 +238,8 @@ impl App {
     }
 
     fn visible_animated_nodes(&self) -> Vec<usize> {
-        if self.animations.is_empty() {
+        // Most pages have no picture with another frame.
+        if self.animations.values().all(|player| player.deadline.is_none()) {
             return Vec::new();
         }
         self.visible_pictures(|(node, layer)| layer == Layer::Image && self.animations.contains_key(&node))

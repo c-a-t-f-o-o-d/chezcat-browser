@@ -261,18 +261,19 @@ fn svg_files_keep_their_source_when_they_move() {
     assert_eq!([0., 1., 2., 5.].map(|time| red(&film.frame(time, &timeline, &|| Ok(())).unwrap())), [Some(20), Some(30), Some(40), Some(30)]);
     assert!(film.frame(1., &timeline, &|| Err("Stopped.".into())).is_err());
     // A begin in the future keeps the file as well.
-    assert!(file("<rect width='9' height='9'><set attributeName='x' to='5' begin='9s'/></rect>").animation.is_some());
+    assert!(file("<rect width='9' height='9'><set attributeName='x' to='5' begin='9s'/></rect>").animation.unwrap().film.as_ref().unwrap().moves());
 }
 
 #[test]
 fn svg_files_that_never_change_have_no_animation() {
     // What applies from the begin is part of the only frame.
     let set = file("<rect width='10' height='20' fill='red'><set attributeName='x' to='40'/></rect>");
-    assert!(set.animation.is_none());
+    let moves = |image: &super::super::DecodedImage| image.animation.as_ref().unwrap().film.as_ref().unwrap().moves();
+    assert!(!moves(&set));
     assert_eq!(set.bitmap.pixels[1040], RED);
     for body in ["", "<rect width='9' height='9'/>", "<!-- <animate/> --><rect width='9' height='9'/>", "<settings/><g id='animate'/>",
         "<rect width='9' height='9'><set attributeName='x' to='5' begin='click'/></rect>", "<animate attributeName='x' to='5'/>"] {
-        assert!(file(body).animation.is_none(), "{body}");
+        assert!(!moves(&file(body)), "{body}");
     }
     assert!(super::super::decode_asset_checked(b"<svg xmlns='http://www.w3.org/2000/svg' width='0' height='5'><set/></svg>", &|| Ok(())).is_err());
 }
@@ -341,7 +342,7 @@ fn svg_files_with_moving_pictures_move() {
     let timeline = RefCell::new(None);
     let shown = moving.animation.as_ref().and_then(|animation| animation.film.as_ref()).unwrap().frame(0.1, &timeline, &|| Ok(())).unwrap();
     assert_eq!(shown.pixels[0], LIME);
-    assert!(file(&format!("<image width='20' height='20' href='{}'/>", embedded("<rect width='9' height='9'/>"))).animation.is_none());
+    assert!(file(&format!("<image width='20' height='20' href='{}'/>", embedded("<rect width='9' height='9'/>"))).animation.is_some_and(|animation| !animation.film.as_ref().unwrap().moves()));
     assert!(data_moves(&blinker(None)) && !data_moves(&embedded("<rect/>")) && !data_moves("data:image/jpeg,GIF89a") && !data_moves("data:,"));
 }
 
