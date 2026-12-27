@@ -8,6 +8,12 @@ use std::collections::VecDeque;
 
 #[path = "indexed_db_transactions.rs"]
 mod transactions;
+#[path = "indexed_db_cursor.rs"]
+pub mod cursor;
+use cursor::{Cursor, Movement};
+#[cfg(test)]
+#[path = "indexed_db_cursor_tests.rs"]
+mod cursor_tests;
 
 pub type Id = u64;
 type Scope = BTreeMap<Id, Schema>;
@@ -50,11 +56,13 @@ pub enum Reply {
     Value(Value),
     List(Vec<Item>),
     Count(u64),
+    Cursor(Option<Id>),
 }
 
 #[derive(Debug)]
 pub struct Request {
     pub source: Option<Handle>,
+    pub cursor_source: Option<Id>,
     pub transaction: Option<Id>,
     outcome: Option<Result<Reply>>,
 }
@@ -106,6 +114,7 @@ pub enum Operation {
 }
 
 enum Job {
+    Cursor(Id, Movement),
     Request(Id, Handle, Operation),
     Create(Id, Schema),
     Delete(Id),
@@ -198,6 +207,7 @@ pub struct Engine {
     requests: BTreeMap<Id, Request>,
     events: VecDeque<Event>,
     dispatch: Option<Event>,
+    cursors: BTreeMap<Id, Cursor>,
 }
 
 impl Engine {
@@ -205,7 +215,7 @@ impl Engine {
     /// this instance. Quota is charged independently to each storage key.
     pub fn new(quota: usize, operations: usize) -> Self {
         Self {
-            quota, available: operations, next: 0, databases: BTreeMap::new(),
+            cursors: BTreeMap::new(), quota, available: operations, next: 0, databases: BTreeMap::new(),
             opens: BTreeMap::new(), connections: BTreeMap::new(), transactions: BTreeMap::new(),
             requests: BTreeMap::new(), events: VecDeque::new(), dispatch: None,
         }
@@ -261,7 +271,7 @@ impl Engine {
     {
         work.bytes(sum(db.storage_key.len(), db.name.len())?)?;
         let id = self.reserve(1)?;
-        self.requests.insert(id, Request { source: None, transaction: None, outcome: None });
+        self.requests.insert(id, Request { cursor_source: None, source: None, transaction: None, outcome: None });
         self.opens.insert(id, Open { db, delete, version, notified: 0, blocked: false, upgrading: false });
         Ok(id)
     }

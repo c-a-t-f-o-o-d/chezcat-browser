@@ -90,6 +90,12 @@ impl Value {
         Ok(())
     }
 
+    pub fn compare(&self, other: &Self, work: &mut Work) -> Result<i8> {
+        let left = self.key(work).map_err(data_error)?;
+        let right = other.key(work).map_err(data_error)?;
+        Ok(left.compare(&right))
+    }
+
     pub fn key(&self, work: &mut Work) -> Result<Key> {
         self.key_at(self.root, 0, &mut BTreeSet::new(), work)
     }

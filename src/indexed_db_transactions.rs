@@ -164,10 +164,10 @@ impl Engine {
         self.queue_request(h, operation)
     }
 
-    fn queue_request(&mut self, h: Handle, operation: Operation) -> Result<Id> {
+    pub(super) fn queue_request(&mut self, h: Handle, operation: Operation) -> Result<Id> {
         let id = self.reserve(1)?;
         self.tx_mut(h.tx)?.jobs.push_back(Job::Request(id, h, operation));
-        self.requests.insert(id, Request { source: Some(h), transaction: Some(h.tx), outcome: None });
+        self.requests.insert(id, Request { cursor_source: None, source: Some(h), transaction: Some(h.tx), outcome: None });
         Ok(id)
     }
 
@@ -229,7 +229,7 @@ impl Engine {
             }
         }
         for job in tx.jobs.drain(..) {
-            if let Job::Request(request, ..) = job {
+            if let Job::Request(request, ..) | Job::Cursor(request, _) = job {
                 self.events.push_back(Event::Failure(request, Error::Abort));
             }
         }
@@ -302,16 +302,22 @@ impl Engine {
             return Ok(());
         };
         let image = tx.image.as_mut().ok_or(Error::InvalidState)?;
-        if let Job::Request(request, h, op) = job {
-            let result = image.execute(h, op, work);
-            let fatal = tx.state == State::Committing || matches!(result, Err(Error::Cancelled));
-            let event = self.complete_request(request, result);
-            self.events.push_back(event);
-            if let Event::Failure(_, error) = event {
-                if fatal { self.rollback(id, Some(error))?; }
+        let (request, result) = match job {
+            Job::Request(request, h, op) => (request, image.execute(h, op, work)),
+            Job::Cursor(request, movement) => {
+                let cursor = self.cursors.get_mut(&request).ok_or(Error::InvalidState)?;
+                (request, cursor.iterate(image, movement, work))
             }
-        } else if let Err(e) = image.change(job, work) {
-            self.rollback(id, Some(e))?;
+            change => {
+                if let Err(e) = image.change(change, work) { self.rollback(id, Some(e))?; }
+                return Ok(());
+            }
+        };
+        let fatal = tx.state == State::Committing || matches!(result, Err(Error::Cancelled));
+        let event = self.complete_request(request, result);
+        self.events.push_back(event);
+        if let Event::Failure(_, error) = event {
+            if fatal { self.rollback(id, Some(error))?; }
         }
         Ok(())
     }
@@ -396,7 +402,7 @@ impl Image {
                 Rc::make_mut(data).drop_index(id, work)?;
                 self.schema.get_mut(&store).ok_or(Error::InvalidState)?.indexes.remove(&id);
             }
-            Job::Request(..) => return Err(Error::InvalidState),
+            Job::Request(..) | Job::Cursor(..) => return Err(Error::InvalidState),
         }
         Ok(())
     }

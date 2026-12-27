@@ -81,6 +81,12 @@ pub struct Record {
     pub value: Option<Value>,
 }
 
+impl Record {
+    pub fn key_value(&self, work: &mut Work) -> Result<Value> { self.key.value(work) }
+
+    pub fn primary_value(&self, work: &mut Work) -> Result<Value> { self.primary.value(work) }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Item { Key(Key), Value(Value), Record(Record) }
 
@@ -243,6 +249,24 @@ impl Store {
     pub(super) fn scan(&self, index: Option<u64>, range: &Range, direction: Direction,
         work: &mut Work, mut visit: impl FnMut(&Key, &Key, &mut Work) -> Result<bool>) -> Result<()>
     {
+        self.scan_from(index, range, direction, None, work, &mut visit)
+    }
+
+    pub(super) fn scan_from(&self, index: Option<u64>, range: &Range, direction: Direction,
+        start: Option<(&Key, Option<&Key>, bool)>, work: &mut Work,
+        mut visit: impl FnMut(&Key, &Key, &mut Work) -> Result<bool>) -> Result<()>
+    {
+        use std::ops::Bound::{Excluded, Included, Unbounded};
+        let bounds = |position| {
+            let edge = match position {
+                None => Unbounded,
+                Some((k, true)) => Included(k),
+                Some((k, false)) => Excluded(k),
+            };
+            if direction.reverse() { (Unbounded, edge) } else { (edge, Unbounded) }
+        };
+        // A pair may resume within the group containing its index key.
+        let outer = bounds(start.map(|(k, p, inclusive)| (k, inclusive || p.is_some())));
         let mut accept = |k: &Key, p: &Key| -> Result<bool> {
             work.charge(1)?;
             if !range.includes(k) { return Ok(true); }
@@ -250,10 +274,13 @@ impl Store {
         };
         if let Some(id) = index {
             let tree = self.indexes.get(&id).ok_or(Error::NotFound)?;
-            let mut groups = tree.iter();
+            let mut groups = tree.range::<Key, _>(outer);
             while let Some((key, group)) = if direction.reverse() { groups.next_back() } else { groups.next() } {
                 // Both unique directions select the lowest primary key.
-                let mut values = group.iter();
+                let inner = start.and_then(|(k, p, inclusive)| {
+                    p.filter(|_| k == key).map(|p| (p, inclusive))
+                });
+                let mut values = group.range::<Key, _>(bounds(inner));
                 let descending = direction == Direction::Prev;
                 while let Some(primary) = if descending { values.next_back() } else { values.next() } {
                     if !accept(key, primary)? { return Ok(()); }
@@ -261,8 +288,8 @@ impl Store {
                 }
             }
         } else {
-            let mut keys = self.records.keys();
-            while let Some(key) = if direction.reverse() { keys.next_back() } else { keys.next() } {
+            let mut keys = self.records.range::<Key, _>(outer);
+            while let Some((key, _)) = if direction.reverse() { keys.next_back() } else { keys.next() } {
                 if !accept(key, key)? { break; }
             }
         }
