@@ -130,5 +130,5 @@ fn a_change_of_crossorigin_asks_again() {
     let mut page = opened("<img id=i src=/a>");
     run(&mut page, "document.getElementById('i').crossOrigin='anonymous';");
     let requests = page.2.take_image_changes().2;
-    assert_eq!(requests.iter().map(|request| (request.source.as_str(), request.unmarked)).collect::<Vec<_>>(), [("/a", false)]);
+    assert_eq!(requests.iter().map(|request| (request.source.as_str(), request.marks.cors == crate::http::CorsSettingsMode::NoCors)).collect::<Vec<_>>(), [("/a", false)]);
 }

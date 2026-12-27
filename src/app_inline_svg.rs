@@ -343,7 +343,7 @@ impl Writer<'_> {
         }
         let (file, fragment) = address.split_once('#').unwrap_or((address, ""));
         if matches!(tag, "image" | "feImage") && !address.trim().is_empty() {
-            let wanted = Wanted::Picture { address: address.to_owned(), unmarked: self.doc.attr(node, "crossorigin").is_none() };
+            let wanted = Wanted::Picture { address: address.to_owned(), cors: crate::http::CorsSettingsMode::from_attribute(self.doc.attr(node, "crossorigin")) };
             if let Some(Resource::Picture(picture)) = self.files.available.get(&wanted) {
                 let record = self.geometry.last_mut().ok_or("Inline SVG computed geometry is absent.")?;
                 record.set_picture(picture.clone());

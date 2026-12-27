@@ -596,25 +596,24 @@ pub(super) fn load_critical_resources(
     Ok(())
 }
 
+/// The policy that a `meta` element declares.
+fn declared_referrer_policy(doc: &Document, node: usize) -> Option<http::script_referrer::Policy> {
+    let item = &doc.nodes[node];
+    let meta = item.namespace == html::Namespace::Html && matches!(&item.kind, NodeKind::Element { tag, .. } if tag == "meta");
+    let named = meta && doc.attr(node, "name").is_some_and(|name| name.eq_ignore_ascii_case("referrer"));
+    doc.attr(node, "content").filter(|_| named).and_then(http::script_referrer::Policy::from_meta_content)
+}
+
 fn parser_referrer_policies(
     doc: &Document, order: &[usize], inert: &[bool], cancel: &AtomicBool,
 ) -> Result<Vec<Option<html::MetaReferrerPolicy>>, String> {
-    use http::script_referrer::Policy;
-
     let mut policies = Vec::new();
     for (index, &node) in order.iter().enumerate() {
         if index % 256 == 0 {
             check_cancel(cancel)?;
         }
-        if inert[node] || doc.nodes[node].namespace != html::Namespace::Html
-            || !matches!(&doc.nodes[node].kind, NodeKind::Element { tag, .. } if tag == "meta")
-            || !doc.attr(node, "name").is_some_and(|name| name.eq_ignore_ascii_case("referrer"))
-        {
-            continue;
-        }
-        let Some(policy) = doc.attr(node, "content").and_then(Policy::from_meta_content) else {
-            continue;
-        };
+        if inert[node] { continue; }
+        let Some(policy) = declared_referrer_policy(doc, node) else { continue };
         if policies.is_empty() {
             // The checked parser bounds the arena. Use one fixed-width slot per
             // existing node only when the document has a recognized declaration.
@@ -955,7 +954,7 @@ fn load_fonts(
 /// An image element of the page and the source that its attributes select.
 pub(super) struct ImageReference {
     pub(super) node: usize,
-    unmarked: bool,
+    marks: http::image_request::ImageMarks,
     pub(super) target: String,
     group: usize,
     pub(super) density: f64,
@@ -971,10 +970,13 @@ pub(super) fn image_plan(
     let mut plan = Vec::new();
     let mut responsive = Vec::new();
     let mut group = 0;
+    // Each image has the policy that was declared before it.
+    let mut referrer_policy = doc.response_referrer_policy;
     for (node, item) in doc.nodes.iter().enumerate() {
         if inert[node] {
             continue;
         }
+        referrer_policy = declared_referrer_policy(doc, node).or(referrer_policy);
         let tag = html::html_name(item);
         if tag == "script"
             || tag == "link"
@@ -1011,7 +1013,7 @@ pub(super) fn image_plan(
                 }
                 plan.push(ImageReference {
                     node,
-                    unmarked: doc.attr(node, "crossorigin").is_none(),
+                    marks: http::image_request::ImageMarks::new(doc.attr(node, "crossorigin"), doc.attr(node, "referrerpolicy"), referrer_policy),
                     target: selected.url,
                     group,
                     density: selected.density,
@@ -1081,7 +1083,7 @@ pub(super) fn load_images(
                 let resolved = policy.upgrade_resource(image.node, &navigation::resolve(&image.target, base)?)?;
                 // Check the element before any cache or prefetch hit.
                 if let (Some(origin), Some(url)) = (origin, &resolved.url) {
-                    policy.check_network_image(image.node, origin, url, image.unmarked)?;
+                    policy.check_network_image(image.node, origin, url)?;
                 } else {
                     policy.allows_image(image.node, &resolved)?;
                 }
@@ -1096,7 +1098,7 @@ pub(super) fn load_images(
                     address: ResourceAddress::Data(embedded.key()),
                 })
             } else {
-                resolved.as_ref().and_then(|r| ResourceKey::new("IMAGE", r))
+                resolved.as_ref().and_then(|r| ResourceKey::new(image.marks.cache_kind(), r))
             };
             if let Some(outcome) = key.as_ref().and_then(|key| cache.get(key)).cloned() {
                 was_reused = true;
@@ -1176,7 +1178,7 @@ pub(super) fn load_images(
                         } else {
                             prefetched.insert(
                                 ResourceKey {
-                                    kind: "IMAGE",
+                                    kind: image.marks.cache_kind(),
                                     address: ResourceAddress::Web(image.url),
                                 },
                                 response,
@@ -1328,7 +1330,7 @@ fn image_batch(
     port: &Port,
     policy: &crate::csp::PolicySet,
 ) -> Vec<WantedImage> {
-    let wanted = |url: crate::url::HttpUrl, image: &ImageReference| WantedImage { url, node: image.node, unmarked: image.unmarked };
+    let wanted = |url: crate::url::HttpUrl, image: &ImageReference| WantedImage { url, node: image.node, marks: image.marks };
     let mut batch = vec![wanted(current.clone(), &plan[current_index])];
     if slots < 2 {
         return batch;
@@ -1347,12 +1349,12 @@ fn image_batch(
         let Some(url) = location.url else {
             continue;
         };
-        if policy.check_network_image(image.node, origin, &url, image.unmarked).is_err()
+        if policy.check_network_image(image.node, origin, &url).is_err()
             || batch.iter().any(|other| other.url == url) || port.check(&url).is_err() {
             continue;
         }
         let key = ResourceKey {
-            kind: "IMAGE",
+            kind: image.marks.cache_kind(),
             address: ResourceAddress::Web(url.clone()),
         };
         if cache.contains_key(&key) || pending.contains_key(&key) {

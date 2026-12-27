@@ -456,7 +456,7 @@ fn svg_pictures_follow_the_image_rules_of_the_page() {
         pages
     });
     let requests = || ["/red.ppm", "/open.ppm"].iter().map(|path| site.count(path) + foreign.count(path)).sum::<usize>();
-    for (path, color, sent) in [("/away", WHITE, 0), ("/marked", WHITE, 0), ("/strict", WHITE, 0), ("/other", WHITE, 0), ("/off", WHITE, 0),
+    for (path, color, sent) in [("/away", WHITE, 0), ("/marked", 0xff0000, 1), ("/strict", WHITE, 0), ("/other", WHITE, 0), ("/off", WHITE, 0),
         ("/closed", WHITE, 1), ("/named", 0xff0000, 1), ("/sandbox", 0xff0000, 1)] {
         let before = requests();
         in_window(|app| {

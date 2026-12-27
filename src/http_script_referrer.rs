@@ -3,7 +3,7 @@ use super::{append_request_field, checked_host};
 use crate::url::HttpUrl;
 use std::fmt::Write as _;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Policy {
     NoReferrer,
     NoReferrerWhenDowngrade,
@@ -29,6 +29,11 @@ impl Policy {
 
     pub(crate) fn parse(value: &str) -> Option<Self> {
         Self::KEYWORDS.into_iter().find_map(|(keyword, policy)| (value == keyword).then_some(policy))
+    }
+
+    /// The state of a `referrerpolicy` attribute. An unknown value has none.
+    pub(crate) fn from_attribute(value: &str) -> Option<Self> {
+        Self::KEYWORDS.into_iter().find_map(|(keyword, policy)| value.eq_ignore_ascii_case(keyword).then_some(policy))
     }
 
     pub(crate) fn from_meta_content(value: &str) -> Option<Self> {

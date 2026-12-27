@@ -46,7 +46,7 @@ struct Facts {
 }
 
 /// The attributes of images and sources that take part in the choice of a file.
-const PICTURE_ATTRIBUTES: [&str; 5] = ["srcset", "sizes", "media", "type", "crossorigin"];
+const PICTURE_ATTRIBUTES: [&str; 6] = ["srcset", "sizes", "media", "type", "crossorigin", "referrerpolicy"];
 
 /// The position record of a node without a parent.
 const DETACHED: usize = usize::MAX;
@@ -409,7 +409,7 @@ impl NodeStore {
         let NodeKind::Element { tag, .. } = &node.kind else { return };
         if node.namespace != Namespace::Html { return; }
         match (tag.as_str(), name) {
-            ("img", "srcset" | "sizes" | "crossorigin") => pictures.push(element),
+            ("img", "srcset" | "sizes" | "crossorigin" | "referrerpolicy") => pictures.push(element),
             ("source", "srcset" | "sizes" | "media" | "type") => if let Some(parent) = self.parent(element) { self.picture_child(parent, element); },
             _ => {}
         }

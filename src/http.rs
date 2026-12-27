@@ -53,6 +53,8 @@ pub(crate) use stylesheet::{check_request as check_stylesheet_request, Styleshee
 pub(crate) mod script_request;
 #[path = "http_script_referrer.rs"]
 pub(crate) mod script_referrer;
+#[path = "http_image_request.rs"]
+pub(crate) mod image_request;
 pub(crate) use script_request::{
     OPAQUE_STATUS, ScriptCredentials, ScriptMethod, ScriptOriginHeader, ScriptRedirect,
     ScriptRequest,
@@ -195,8 +197,9 @@ fn append_document_fetch_metadata(
 enum ResourceFetch<'origin, 'state, 'upload> {
     Cors(media_cors::Config<'origin>),
     Font(&'origin Origin),
-    PublicImage(&'origin Origin, bool),
-    SameOriginImage(&'origin Origin),
+    PublicImage(&'origin Origin, bool, Option<script_referrer::Hops<'origin>>),
+    SameOriginImage(&'origin Origin, Option<script_referrer::Hops<'origin>>),
+    CorsImage(media_cors::Config<'origin>, Option<script_referrer::Hops<'origin>>),
     Stylesheet(&'state mut stylesheet::State<'origin>, StylesheetMode),
     Script {
         config: media_cors::Config<'origin>,
@@ -563,7 +566,8 @@ fn fetch_in_pool_upgraded(
         pool.cookie_context,
     );
     let public_image = match &resource {
-        Some(ResourceFetch::PublicImage(origin, require_corp)) => Some((*origin, *require_corp)),
+        Some(ResourceFetch::PublicImage(origin, require_corp, _)) => Some((*origin, image_request::Embedding::Display { require_corp: *require_corp })),
+        Some(ResourceFetch::CorsImage(config, _)) => Some((config.origin, image_request::Embedding::Cors)),
         _ => None,
     };
     let script_no_cors = matches!(&resource, Some(ResourceFetch::Script { no_cors: true, .. }));
@@ -573,9 +577,12 @@ fn fetch_in_pool_upgraded(
     };
     let (mut cors, mut stylesheet, resource_document, mut script_response, script_preflight,
         mut body_sent, redirect, mut referrer, resource_metadata) = match resource {
-        Some(ResourceFetch::PublicImage(origin, _)) | Some(ResourceFetch::SameOriginImage(origin)) =>
-            (None, None, Some(origin), None, None, None, ScriptRedirect::Follow, None,
+        Some(ResourceFetch::PublicImage(origin, _, referrer)) | Some(ResourceFetch::SameOriginImage(origin, referrer)) =>
+            (None, None, Some(origin), None, None, None, ScriptRedirect::Follow, referrer,
                 Some((origin, "image", "no-cors"))),
+        Some(ResourceFetch::CorsImage(config, referrer)) => (
+            Some(media_cors::State::new(config)?), None, Some(config.origin), None, None, None, ScriptRedirect::Follow, referrer,
+                Some((config.origin, "image", "cors"))),
         Some(ResourceFetch::Cors(config)) => (
             Some(media_cors::State::new(config)?), None, Some(config.origin), None, None, None, ScriptRedirect::Follow, None, None,
         ),
@@ -1783,31 +1790,6 @@ impl<'a> Pool<'a> {
         )
     }
 
-    /// Same-origin images keep their existing transport. A foreign
-    /// image is pinned to its first asset origin across redirects. It neither
-    /// sends nor accepts cookies and never sends the document origin.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn fetch_image(
-        &self, url: &HttpUrl, limit: usize, origin: &Origin, mode: FetchMode,
-        kind: &'static str, policy: &crate::csp::PolicySet, node: usize, unmarked: bool,
-    ) -> Result<Response, String> {
-        let seen_first_hop = AtomicBool::new(false);
-        let guard = |target: &HttpUrl| {
-            let redirected = seen_first_hop.swap(true, Ordering::Relaxed);
-            policy.check_network_image_redirected(node, origin, target, unmarked, redirected)
-        };
-        let upgrade = policy.upgrades_insecure_requests(node)?;
-        if origin.owns(url) {
-            return fetch_in_pool_upgraded(self, url, &Request::Get, BodyLimits::uniform(limit),
-                Some(origin), mode, true, kind, false, None, Some(&guard),
-                Some(ResourceFetch::SameOriginImage(origin)), upgrade);
-        }
-        // A page in a sandbox still shows the pictures of its own server.
-        fetch_in_pool_upgraded(self, url, &Request::Get, BodyLimits::uniform(limit), Some(&url.origin()), mode,
-            true, kind, false, None, Some(&guard), Some(ResourceFetch::PublicImage(
-                origin, policy.requires_corp_cross_origin_images())), upgrade)
-    }
-
     /// Stylesheet GET with original include/same-origin credentials and per-hop policy.
     /// The per-element guard and Pool filter run before DNS on every hop.
     #[allow(clippy::too_many_arguments)]
@@ -2105,7 +2087,7 @@ impl<'a> Pool<'a> {
         classic_script: Option<&ClassicScriptFetch<'_>>,
         mut stylesheet: Option<&mut stylesheet::State<'_>>,
         mut on_response: Option<&mut ResponseObserver<'_>>,
-        public_image_origin: Option<(&Origin, bool)>,
+        public_image_origin: Option<(&Origin, image_request::Embedding)>,
         discard_response_body: bool,
         redirect: ScriptRedirect,
         mut body_sent: Option<&mut dyn FnMut()>,
@@ -2178,7 +2160,10 @@ impl<'a> Pool<'a> {
                     document,
                     outgoing.method() == "HEAD" || discard_response_body,
                     on_response.as_deref_mut(),
-                    public_image_origin.map(|(origin, require_corp)| (origin, url, require_corp)),
+                    public_image_origin.and_then(|(origin, embedding)| match embedding {
+                        image_request::Embedding::Display { require_corp } => Some((origin, url, require_corp)),
+                        image_request::Embedding::Cors => None,
+                    }),
                     opaque_mime,
                 )
             })();

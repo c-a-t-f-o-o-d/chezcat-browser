@@ -129,6 +129,7 @@ struct Site {
     address: std::net::SocketAddr,
     stopped: Arc<AtomicBool>,
     requests: Arc<Mutex<Vec<String>>>,
+    heads: Arc<Mutex<Vec<String>>>,
     /// What forms have posted.
     bodies: Arc<Mutex<Vec<String>>>,
     gate: Arc<(Mutex<bool>, std::sync::Condvar)>,
@@ -143,14 +144,15 @@ impl Site {
         let files: Arc<HashMap<String, String>> = Arc::new(files.iter().map(|(path, body)| ((*path).to_owned(), (*body).to_owned())).collect());
         let (stopped, requests, gate) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(Vec::new())), Arc::new((Mutex::new(false), std::sync::Condvar::new())));
         let (stop, seen, held) = (stopped.clone(), requests.clone(), gate.clone());
-        let bodies = Arc::new(Mutex::new(Vec::new()));
+        let (bodies, heads) = (Arc::new(Mutex::new(Vec::new())), Arc::new(Mutex::new(Vec::new())));
+        let headed = heads.clone();
         let posted = bodies.clone();
         let worker = std::thread::spawn(move || {
             let mut children = Vec::new();
             for stream in listener.incoming() {
                 if stop.load(Ordering::Relaxed) { break; }
                 let Ok(mut stream) = stream else { break };
-                let (seen, held, files, posted) = (seen.clone(), held.clone(), files.clone(), posted.clone());
+                let (seen, held, files, posted, headed) = (seen.clone(), held.clone(), files.clone(), posted.clone(), headed.clone());
                 children.push(std::thread::spawn(move || {
                     stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
                     let (mut request, mut byte) = (Vec::new(), [0u8; 1]);
@@ -165,6 +167,7 @@ impl Site {
                         if stream.read_exact(&mut body).is_err() { return; }
                         posted.lock().unwrap().push(String::from_utf8(body).unwrap());
                     }
+                    headed.lock().unwrap().push(head.clone().into_owned());
                     seen.lock().unwrap().push(path.clone());
                     if path.starts_with("/held") {
                         let _ = held.1.wait_timeout_while(held.0.lock().unwrap(), Duration::from_secs(30), |open| !*open).unwrap();
@@ -172,15 +175,22 @@ impl Site {
                     let kind = if path.ends_with(".js") { "text/javascript" } else if path.ends_with(".ppm") { "image/x-portable-pixmap" } else if path.ends_with(".css") { "text/css" } else { "text/html" };
                     // One kind of file comes without a type.
                     let kind = if path.ends_with(".bare") { String::new() } else { format!("Content-Type: {kind}\r\n") };
+                    // The files of one folder are for every page.
+                    let grant = if path.starts_with("/shared/") { "Access-Control-Allow-Origin: *\r\n" } else { "" };
                     let (status, body) = files.get(&path).map_or(("404 Not Found", ""), |body| ("200 OK", body));
-                    let _ = write!(stream, "HTTP/1.1 {status}\r\n{kind}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                    let _ = write!(stream, "HTTP/1.1 {status}\r\n{kind}{grant}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
                 }));
             }
             for child in children { child.join().unwrap(); }
         });
-        Self { address, stopped, requests, bodies, gate, worker: Some(worker) }
+        Self { address, stopped, requests, heads, bodies, gate, worker: Some(worker) }
     }
     fn seen(&self, path: &str) -> bool { self.requests.lock().unwrap().iter().any(|request| request == path) }
+    /// The values of a field in the requests for this file, in their order.
+    fn sent(&self, path: &str, field: &str) -> Vec<Option<String>> {
+        self.heads.lock().unwrap().iter().filter(|head| head.split_ascii_whitespace().nth(1) == Some(path))
+            .map(|head| head.lines().find_map(|line| line.strip_prefix(&format!("{field}: "))).map(str::to_owned)).collect()
+    }
     fn hold(&self) { *self.gate.0.lock().unwrap() = false; }
     fn release(&self) {
         *self.gate.0.lock().unwrap() = true;
@@ -1562,6 +1572,73 @@ fn a_page_shows_a_picture_once_it_is_decoded() {
             wait(app, what, |app| area(app, 0x4521cd) == shown);
             settled(app);
             assert_eq!((app.document.title.as_str(), area(app, 0x4521cd)), (format!("Seen{end}").as_str(), shown), "{what}");
+        });
+    }
+}
+
+#[test]
+fn a_page_shows_images_with_crossorigin_of_another_server() {
+    let large = colored(120, 40, "69 33 205");
+    let assets = Site::new(&[("/shared/large.ppm", &large), ("/large.ppm", &large), ("/shared/small.ppm", PICTURE)]);
+    let other = format!("http://localhost:{}", assets.address.port());
+    for (what, body, area_shown, asked) in [
+        ("an image of the markup", "<img crossorigin src=OTHER/shared/large.ppm>", 4800, &["/shared/large.ppm"][..]),
+        ("without a grant", "<img crossorigin src=OTHER/large.ppm>", 0, &["/large.ppm"][..]),
+        ("with credentials for every page", "<img crossorigin=use-credentials src=OTHER/shared/large.ppm>", 0, &["/shared/large.ppm"][..]),
+        ("with and without", "<img crossorigin src=OTHER/shared/large.ppm><img src=OTHER/shared/large.ppm>", 9600, &["/shared/large.ppm", "/shared/large.ppm"][..]),
+        ("an image of a script", "<script>var i=new Image;i.crossOrigin='anonymous';i.src='OTHER/shared/large.ppm';i.decode().then(function(){document.body.append(i)})</script>", 4800, &["/shared/large.ppm"][..]),
+        ("a wider window", "<picture><source media='(min-width: 700px)' srcset=OTHER/shared/large.ppm><img crossorigin src=OTHER/shared/small.ppm></picture>", 4800, &["/shared/large.ppm", "/shared/small.ppm"][..]),
+    ] {
+        let page = format!("<!doctype html><title>Seen</title><meta http-equiv=Content-Security-Policy content=\"img-src 'self' {other}\"><body style='margin:0'>{}", body.replace("OTHER", &other));
+        both(|app| {
+            assets.requests.lock().unwrap().clear();
+            assets.heads.lock().unwrap().clear();
+            let site = Site::new(&[("/page", &page)]);
+            site.open(app, "/page");
+            if what == "a wider window" {
+                wait(app, what, |app| assets.seen("/shared/small.ppm") && app.test_page_loaded());
+                app.resize(800, 480);
+            }
+            wait(app, what, |app| assets.requests.lock().unwrap().len() >= asked.len() && area(app, 0x4521cd) == area_shown);
+            settled(app);
+            let mut requests = assets.requests.lock().unwrap().clone();
+            requests.sort();
+            assert_eq!((area(app, 0x4521cd), requests), (area_shown, asked.iter().map(|path| (*path).to_owned()).collect()), "{what}");
+            let own = Some(format!("http://{}", site.address));
+            let marked = asked.iter().flat_map(|path| assets.sent(path, "Origin")).filter(|origin| *origin == own).count();
+            // Without the attribute the page is not named.
+            assert_eq!(marked, if what == "with and without" { 2 } else { asked.len() }, "{what}");
+        });
+    }
+}
+
+#[test]
+fn a_page_tells_its_images_the_referrer_that_it_allows() {
+    const FULL: &str = "PAGE/page?x=1";
+    for (what, body, expected) in [
+        ("a page without a policy", "<img src=/a.ppm>", &[("/a.ppm", &[Some(FULL)][..])][..]),
+        ("a policy between two images", "<img src=/a.ppm><meta name=referrer content=no-referrer><img src=/b.ppm>", &[("/a.ppm", &[Some(FULL)]), ("/b.ppm", &[None])]),
+        ("an attribute", "<meta name=referrer content=no-referrer><img referrerpolicy=origin src=/a.ppm>", &[("/a.ppm", &[Some("PAGE/")])]),
+        ("an image of a script", "<meta name=referrer content=origin><script>new Image().src='/a.ppm';var i=new Image;i.referrerPolicy='no-referrer';i.src='/b.ppm'</script>", &[("/a.ppm", &[Some("PAGE/")]), ("/b.ppm", &[None])]),
+        ("written markup", "<meta name=referrer content=origin><div id=d></div><script>document.getElementById('d').innerHTML='<img src=/a.ppm><img referrerpolicy=no-referrer src=/b.ppm>'</script>", &[("/a.ppm", &[Some("PAGE/")]), ("/b.ppm", &[None])]),
+        ("a changed attribute", "<img id=i src=/a.ppm><script>addEventListener('load',function(){document.getElementById('i').referrerPolicy='no-referrer'})</script>", &[("/a.ppm", &[Some(FULL), None])]),
+        ("a wider window", "<picture><source media='(min-width: 700px)' srcset=/b.ppm><img referrerpolicy=origin src=/a.ppm></picture>", &[("/a.ppm", &[Some("PAGE/")]), ("/b.ppm", &[Some("PAGE/")])]),
+        ("a background", "<div style='width:9px;height:9px;background:url(/a.ppm)'></div>", &[("/a.ppm", &[None])]),
+    ] {
+        let page = format!("<!doctype html><title>Seen</title><body>{body}");
+        both(|app| {
+            let site = Site::new(&[("/page?x=1", &page), ("/a.ppm", PICTURE), ("/b.ppm", PICTURE)]);
+            site.open(app, "/page?x=1");
+            if what == "a wider window" {
+                wait(app, what, |app| site.seen("/a.ppm") && app.test_page_loaded());
+                app.resize(800, 480);
+            }
+            wait(app, what, |_| expected.iter().all(|(path, values)| site.sent(path, "Referer").len() >= values.len()));
+            settled(app);
+            for (path, values) in expected {
+                let values: Vec<_> = values.iter().map(|value| value.map(|value| value.replace("PAGE", &format!("http://{}", site.address)))).collect();
+                assert_eq!(site.sent(path, "Referer"), values, "{what} {path}");
+            }
         });
     }
 }

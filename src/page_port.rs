@@ -40,8 +40,7 @@ pub(super) struct WantedText {
 pub(super) struct WantedImage {
     pub(super) url: HttpUrl,
     pub(super) node: usize,
-    /// Whether the element has no `crossorigin` attribute.
-    pub(super) unmarked: bool,
+    pub(super) marks: http::image_request::ImageMarks,
 }
 
 pub(super) enum Ask {
@@ -383,9 +382,9 @@ impl<'a, 'p> Network<'a, 'p> {
             (Ok(origin), Ok(rules)) => (origin, rules),
             (Err(error), _) | (_, Err(error)) => return wanted.iter().map(|_| Err(error.clone())).collect(),
         };
-        let (pool, mode) = (self.pool, self.mode);
+        let (pool, mode, document) = (self.pool, self.mode, self.document.url.as_ref());
         let fetch = |image: &WantedImage| {
-            pool.fetch_image(&image.url, limit, origin, mode, ResourceKind::Image.name(), rules, image.node, image.unmarked)
+            pool.fetch_image(&image.url, limit, origin, mode, ResourceKind::Image.name(), rules, image.node, image.marks, document)
                 .map(Fetched::new)
         };
         if let [image] = wanted { return vec![fetch(image)]; }

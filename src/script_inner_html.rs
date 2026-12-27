@@ -341,7 +341,8 @@ impl Bridge<'_> {
                         undecided.push(base + local - 1);
                     } else {
                         images.push((base + local - 1, staged.attr(local, "src").map(str::to_owned),
-                            staged.attr(local, "crossorigin").is_none()));
+                            crate::http::image_request::ImageMarks::new(staged.attr(local, "crossorigin"),
+                                staged.attr(local, "referrerpolicy"), self.doc.referrer_policy())));
                     }
                 }
             }
@@ -351,8 +352,8 @@ impl Bridge<'_> {
         self.reserve_undecided(undecided.len())?;
         let mut image_plans = Vec::new();
         image_plans.try_reserve(images.len()).map_err(|_| "HTML image-plan reservation failed.")?;
-        for (image, source, unmarked) in images {
-            image_plans.push((image, self.prepare_image_change(image, source.as_deref(), 1.0, unmarked)?));
+        for (image, source, marks) in images {
+            image_plans.push((image, self.prepare_image_change(image, source.as_deref(), 1.0, marks)?));
         }
         self.doc.nonce_unsafe_nodes.try_reserve(staged.nonce_unsafe_nodes.len()).map_err(|_| "HTML nonce metadata reservation failed.")?;
         let mut children = Vec::new();

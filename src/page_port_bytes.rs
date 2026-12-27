@@ -13,7 +13,7 @@ use crate::wire::{across, check, wire, Pick, Wire};
 
 wire!(enum ResourceKind { Script, Stylesheet, Font, Image });
 wire!(struct WantedText { url, node, nonce, cors, limit, direct });
-wire!(struct WantedImage { url, node, unmarked });
+wire!(struct WantedImage { url, node, marks });
 wire!(enum Ask {
     Policies(policies), Check(url), Script(wanted), Stylesheet(wanted), Font { url, limit }, Images { wanted, limit }, File { location, limit },
     Progress(message), Blocked { address, kind, reason }, Reused { address, kind, failed }, Budget { scripts, unspent }, Unspent, Deliver(part),

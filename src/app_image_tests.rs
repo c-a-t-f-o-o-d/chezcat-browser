@@ -987,7 +987,7 @@ fn image_slot_job(app: &App, site: &Site, background: bool, generation: u64, sou
     Job {
         epoch: 19,
         slot: if background { Slot::Background } else { Slot::ScriptImage },
-        request: DynamicImage { outside: false, unmarked: true, node: 7, generation, source: source.into(), density: 1.0, base: origin.clone(),
+        request: DynamicImage { outside: false, marks: crate::http::image_request::ImageMarks::PLAIN, node: 7, generation, source: source.into(), density: 1.0, base: origin.clone(),
             policy: crate::csp::PolicySet::new(&origin), origin },
         blocking: Arc::new(crate::blocking::Policy::new(&app.profile.data().settings.blocking)),
         network: app.network.clone(), cancel: Arc::new(AtomicBool::new(false)), enabled: true,

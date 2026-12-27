@@ -3,8 +3,8 @@ use super::*;
 use std::net::TcpListener;
 use std::thread::{self, JoinHandle};
 
-struct Site {
-    origin: HttpUrl,
+pub(in crate::http) struct Site {
+    pub origin: HttpUrl,
     routes: Arc<Mutex<Vec<(String, Vec<u8>)>>>,
     requests: Arc<Mutex<Vec<String>>>,
     contacts: Arc<AtomicUsize>,
@@ -13,7 +13,7 @@ struct Site {
 }
 
 impl Site {
-    fn new(host: &str) -> Self {
+    pub fn new(host: &str) -> Self {
         // Every socket binds to the supported loopback address. The localhost
         // spelling supplies a separate exact host/site without127.0.0.2.
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -67,18 +67,18 @@ impl Site {
         Self { origin, routes, requests, contacts, stop, worker: Some(worker) }
     }
 
-    fn url(&self, path: &str) -> HttpUrl { self.origin.resolve(path).unwrap().0 }
-    fn put(&self, path: &str, status: u16, headers: &str, body: &[u8]) {
+    pub fn url(&self, path: &str) -> HttpUrl { self.origin.resolve(path).unwrap().0 }
+    pub fn put(&self, path: &str, status: u16, headers: &str, body: &[u8]) {
         let mut wire = format!("HTTP/1.1 {status} Original\r\nContent-Length: {}\r\nConnection: close\r\n{headers}\r\n", body.len()).into_bytes();
         wire.extend_from_slice(body);
         self.wire(path, wire);
     }
     fn wire(&self, path: &str, wire: Vec<u8>) { self.routes.lock().unwrap().push((path.into(), wire)); }
-    fn jump(&self, path: &str, to: &HttpUrl, headers: &str) {
+    pub fn jump(&self, path: &str, to: &HttpUrl, headers: &str) {
         self.put(path, 302, &format!("Location: {}\r\n{headers}", to.display()), b"");
     }
-    fn take(&self) -> Vec<String> { std::mem::take(&mut *self.requests.lock().unwrap()) }
-    fn finish(&mut self) -> usize {
+    pub fn take(&self) -> Vec<String> { std::mem::take(&mut *self.requests.lock().unwrap()) }
+    pub fn finish(&mut self) -> usize {
         self.stop.store(true, Ordering::Release);
         if let Some(worker) = self.worker.take() { worker.join().unwrap(); }
         self.contacts.load(Ordering::Relaxed)
@@ -93,6 +93,10 @@ impl Drop for Site {
             }
         }
     }
+}
+
+fn marks(unmarked: bool) -> image_request::ImageMarks {
+    image_request::ImageMarks::new((!unmarked).then_some(""), None, None)
 }
 
 fn allow(_: &HttpUrl) -> Result<(), String> { Ok(()) }
@@ -148,8 +152,8 @@ fn image_csp_bare_host_checks_redirect_before_contact() {
     let cookies = Arc::new(crate::cookies::Session::default());
     cookies.set_http(&assets.origin, "original=1; Path=/").unwrap();
     let pool = Pool::new(&cancel, &trust).with_cookie_session(cookies.clone(), Some(first.origin.origin()));
-    let fetch = |path: &str, p: &crate::csp::PolicySet, unmarked| pool.fetch_image(
-        &assets.url(path), 4096, &first.origin.origin(), FetchMode::Normal, "image", p, 1, unmarked,
+    let fetch = |path: &str, p: &crate::csp::PolicySet, unmarked: bool| pool.fetch_image(
+        &assets.url(path), 4096, &first.origin.origin(), FetchMode::Normal, "image", p, 1, marks(unmarked), None,
     );
     assert_eq!(fetch("/start", &policy, true).unwrap().body, pixel);
     assert!(cookies.document(&assets.origin).contains("original=1"));
@@ -167,7 +171,11 @@ fn image_csp_bare_host_checks_redirect_before_contact() {
     assert_eq!(requests.len(), 8);
     assert!(requests.iter().all(|request| !request.to_ascii_lowercase().contains("\r\ncookie:")
         && !request.to_ascii_lowercase().contains("\r\norigin:")));
-    assert!(fetch("/marked", &policy, false).is_err());
+    // A marked image asks with its origin, and needs a grant.
+    assert!(fetch("/opaque", &policy, false).unwrap_err().contains("CORS"));
+    let marked = assets.take();
+    assert_eq!(marked.len(), 1);
+    assert!(marked[0].contains(&format!("\r\nOrigin: {}\r\n", first.origin.origin())) && !marked[0].contains("\r\nCookie:"));
     for header in ["", "img-src *", "img-src http:", "img-src 'none'"] {
         let mut denied = crate::csp::PolicySet::new(&location);
         if !header.is_empty() { denied.add_header(header); }
@@ -602,9 +610,9 @@ fn resource_fetch_metadata_image_and_stylesheet_wire() {
     let trust = trust::Store::unconfigured();
     let pool = Pool::new(&cancel, &trust);
     assert_eq!(pool.fetch_image(&owner.url("/own.ppm"), 4096, &owner.origin.origin(),
-        FetchMode::Normal, "image", &policy, 1, true).unwrap().body, pixel);
+        FetchMode::Normal, "image", &policy, 1, marks(true), None).unwrap().body, pixel);
     assert_eq!(pool.fetch_image(&foreign.url("/foreign.ppm"), 4096, &owner.origin.origin(),
-        FetchMode::Normal, "image", &policy, 1, true).unwrap().body, pixel);
+        FetchMode::Normal, "image", &policy, 1, marks(true), None).unwrap().body, pixel);
     assert_eq!(pool.fetch_stylesheet(&foreign.url("/plain.css"), 4096, &owner.origin.origin(),
         FetchMode::Normal, StylesheetMode::NoCors, &allow).unwrap().response.body, CSS);
     assert_eq!(pool.fetch_stylesheet(&foreign.url("/cors.css"), 4096, &owner.origin.origin(),
