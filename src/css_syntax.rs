@@ -305,23 +305,60 @@ pub(crate) fn closed(text: &str) -> Cow<'_, str> {
     Cow::Owned(format!("{text}{sign}{}{}", end.unwrap_or(""), open.missing()))
 }
 
-/// The text with a space for each comment, which keeps the words next to it apart.
+/// The text with a space for each comment, which keeps the words next to it
+/// apart. Around the signs of a calculation there is none, because white space
+/// has a meaning there and a comment has not.
 pub(crate) fn without_comments(text: &str) -> String {
     if !text.contains("/*") { return text.to_owned(); }
+    let bytes = text.as_bytes();
     let (mut out, mut start, mut at) = (String::with_capacity(text.len()), 0, 0);
+    // The last token, the one before a sign, and whether white space was
+    // before the sign and is before this token.
+    let (mut last, mut before) = (Piece::Other, Piece::Other);
+    let (mut spaced, mut blank, mut gap) = (false, true, false);
+    // For each open bracket whether it is one of a calculation.
+    let mut open: Vec<bool> = Vec::new();
+    let sign = |piece: Piece| matches!(piece, Piece::Sign(b'+' | b'-'));
     while at < text.len() {
-        match token(text, at) {
-            Some((Kind::Comment, end)) => {
-                out.push_str(&text[start..at]);
-                out.push(' ');
-                (start, at) = (end, end);
-            }
-            Some((_, end)) => at = end,
-            None => at += 1,
+        if let Some(end) = comment_end(bytes, at) {
+            out.push_str(&text[start..at]);
+            (start, at, gap) = (end, end, true);
+            continue;
         }
+        let (next, end) = piece(text, at);
+        if gap {
+            let math = open.last() == Some(&true);
+            let operand = matches!(before, Piece::Word | Piece::Number | Piece::Percentage | Piece::Dimension | Piece::Sign(b')'));
+            // `1px +` with a number right behind it stays as wrong as it is.
+            let tight = math && (sign(next) && !blank || sign(last) && spaced && operand);
+            // The plus sign of An+B belongs to its n.
+            if !tight && !(last == Piece::Sign(b'+') && next == Piece::Word) { out.push(' '); }
+        }
+        match next {
+            Piece::Call if bytes[end - 1] == b'(' => open.push(super::math::is_function(&text[at..end - 1])),
+            Piece::Sign(b'(') => open.push(open.last() == Some(&true)),
+            Piece::Sign(b')') => { open.pop(); }
+            _ => {}
+        }
+        if sign(next) { spaced = blank; } else if !space(bytes[at]) { before = next; }
+        (last, blank, gap, at) = (next, space(bytes[at]), false, end);
     }
     out.push_str(&text[start..]);
+    if gap { out.push(' '); }
     out
+}
+
+/// The number at the start of a text, and what stands behind it. A number that
+/// is larger than any that styles can hold is the largest one.
+/// https://www.w3.org/TR/css-syntax-3/#consume-number
+pub(crate) fn number(text: &str) -> Option<(f64, &str)> {
+    let end = super::translate::number_end(text)?;
+    let limit = f64::from(f32::MAX);
+    Some((text[..end].parse::<f64>().ok()?.clamp(-limit, limit), &text[end..]))
+}
+/// The text as one number.
+pub(crate) fn whole_number(text: &str) -> Option<f64> {
+    number(text).filter(|(_, rest)| rest.is_empty()).map(|(value, _)| value)
 }
 
 /// The text with words written out that have escapes in them. A word that
@@ -586,6 +623,9 @@ pub(crate) fn rule(text: &str, mut at: usize, nested: bool) -> Option<Rule> {
     Some(Rule::Block(at, open, true))
 }
 
+#[cfg(test)]
+#[path = "css_number_tests.rs"]
+mod number_tests;
 #[cfg(test)]
 #[path = "css_syntax_tests.rs"]
 mod tests;

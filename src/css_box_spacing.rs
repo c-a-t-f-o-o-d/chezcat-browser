@@ -143,7 +143,7 @@ mod tests {
         for value in ["calc(-1 * 0)", "calc(2 * 3)", "calc(2px * 3%)", "calc(2 * 1ch)",
             "calc(2 * auto)", "calc(1rem * 2px * 3)", "calc(1px + 2)", "calc(1px / 0)",
             "calc(calc(1px * 2px) * 2)", "calc(1. * 2px)", "calc(1e * 2px)", "calc(1px * nan)",
-            "calc(1e999 * 0px)", "calc(2 * 3 px)", "calc(2 * 3\u{00a0}px)",
+            "calc(2 * 3 px)", "calc(2 * 3\u{00a0}px)",
             "calc(2 * 3px)more", "calc(2 * 3px", "calc(2 * )", "0 px"] {
             assert_eq!(length(value, true), None, "{value}");
         }

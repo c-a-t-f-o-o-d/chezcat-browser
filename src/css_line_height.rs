@@ -15,9 +15,8 @@ pub(super) fn literal(value: &str, parent: LineHeight) -> Option<LineHeight> {
     if !value.is_ascii() || value.bytes().any(|byte| byte.is_ascii_whitespace()) {
         return None;
     }
-    if let Ok(number) = value.parse::<f32>() {
-        return (number.is_finite() && number >= 0.0)
-            .then_some(LineHeight::Factor(number));
+    if let Some(number) = syntax::whole_number(value) {
+        return (number >= 0.0).then_some(LineHeight::Factor(number as f32));
     }
     if value.ends_with("vw") || value.ends_with("vh") {
         return sizing_math::viewport_literal(value, false).map(LineHeight::Length);

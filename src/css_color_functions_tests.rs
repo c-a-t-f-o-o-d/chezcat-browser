@@ -74,7 +74,7 @@ fn color_functions_refuse_invalid_values() {
         "hsl(1%, 2%, 3%)", "hsl(1 2% 3%", "hwb(1, 2%, 3%)", "lab(1, 2, 3)", "lab(1deg 2 3)", "rgb(1, 2%, 3)", "rgb(1, 2, 3, none)",
         "rgb(1 2 3 / / 1)", "rgb(1 2 3 / 1 2)", "rgb(1, 2, 3 / 1)", "rgb(1,, 2, 3)", "rgb(1, 2, 3,)", "color(1 1 1)",
         "color(unknown 1 1 1)", "color(srgb 1 1)", "color(srgb, 1, 1, 1)", "oklch(nonsense)", "nonsense(1 2 3)",
-        "hsl(1e999 0% 0%)", "rgb((1) 2 3))", "rgb(1 2 3) 4", "rgb (1 2 3)",
+        "rgb((1) 2 3))", "rgb(1 2 3) 4", "rgb (1 2 3)",
         // Calculations with a wrong type.
         "rgb(calc(1deg) 0 0)", "rgb(calc(1px) 0 0)", "hsl(calc(10%) 0% 0%)", "rgb(calc(1 + 2%) 0 0)", "rgb(calc(1), 2%, 3%)", "rgb(0 0 0 / min(2, 80%))",
         "color-mix(red, blue 101%)", "color-mix(red, blue -1%)", "color-mix(in srgb)", "color-mix(in srgb, )", "color-mix()",

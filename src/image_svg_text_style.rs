@@ -232,8 +232,8 @@ fn weight(text: &str, parent: u16) -> Option<u16> {
             _ => 700,
         },
         _ => {
-            let value: f64 = text.parse().ok()?;
-            (text.starts_with(|c: char| c.is_ascii_digit()) && (1. ..=1000.).contains(&value)).then_some(value as u16)?
+            let value = crate::css::syntax::whole_number(text)?;
+            ((1. ..=1000.).contains(&value)).then_some(value as u16)?
         }
     })
 }

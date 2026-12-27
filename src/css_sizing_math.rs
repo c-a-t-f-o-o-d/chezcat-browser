@@ -219,12 +219,8 @@ fn expression(source: &str, page: &dyn Fn(&str) -> Option<(usize, f64)>) -> Opti
                 index += 5;
                 continue;
             }
-            let end = index + translate::number_end(&source[index..])?;
-            let number = source[index..end]
-                .parse::<f64>()
-                .ok()
-                .filter(|v| v.is_finite())?;
-            index = end;
+            let (number, rest) = syntax::number(&source[index..])?;
+            index = source.len() - rest.len();
             let start = index;
             while index < bytes.len()
                 && (bytes[index].is_ascii_alphabetic() || bytes[index] == b'%')
@@ -309,13 +305,7 @@ pub(super) fn viewport_literal(source: &str, negative: bool) -> Option<Length> {
     } else {
         return None;
     };
-    if translate::number_end(number)? != number.len() {
-        return None;
-    }
-    let number = number
-        .parse::<f32>()
-        .ok()
-        .filter(|value| value.is_finite() && (negative || *value >= 0.0))?;
+    let number = syntax::whole_number(number).filter(|value| negative || *value >= 0.0)? as f32;
     let mut c = [0.0; 6];
     c[slot] = number.clamp(-10_000.0, 10_000.0);
     Some(Length::Calc(CalculatedLength {
@@ -393,12 +383,8 @@ pub(super) fn tab_size(source: &str) -> Option<TabSize> {
 
 fn length_value(c: [f64; 6], units: u8, negative: bool) -> Option<Length> {
     let percentage = units & 2 != 0;
-    if !c
-        .iter()
-        .all(|v| v.is_finite() && v.abs() <= f32::MAX as f64)
-    {
-        return None;
-    }
+    if c.iter().any(|v| v.is_nan()) { return None; }
+    let c = c.map(|v| v.clamp(-f64::from(f32::MAX), f64::from(f32::MAX)));
     let nonzero = c.iter().filter(|&&v| v != 0.0).count();
     if nonzero <= 1 {
         let slot = c

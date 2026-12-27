@@ -94,7 +94,7 @@ fn tab_size_number_math_keeps_length_types_and_other_property_grammars() {
 }
 #[test]
 fn tab_size_number_math_invalid_types_and_ranges_preserve_cascade_rules() {
- for source in ["calc(2 / 0)","calc(2 + 3px)","calc(2px * 3px)","calc(1e999)","calc(1e39)","calc(1% - 1%)"] {let(_,c)=styles("tab-size:3",&format!("tab-size:5;tab-size:{source}"));assert_eq!(c.tab_size,TabSize::Spaces(5.0),"{source}");let(_,c)=styles("tab-size:3",&format!("--tab:{source};tab-size:5;tab-size:var(--tab)"));assert_eq!(c.tab_size,TabSize::Spaces(3.0),"variable/{source}");assert!(inline_declaration_names(&format!("tab-size:{source}"),&["tab-size"],None).unwrap().is_empty());}
+ for source in ["calc(2 / 0)","calc(2 + 3px)","calc(2px * 3px)","calc(1% - 1%)"] {let(_,c)=styles("tab-size:3",&format!("tab-size:5;tab-size:{source}"));assert_eq!(c.tab_size,TabSize::Spaces(5.0),"{source}");let(_,c)=styles("tab-size:3",&format!("--tab:{source};tab-size:5;tab-size:var(--tab)"));assert_eq!(c.tab_size,TabSize::Spaces(3.0),"variable/{source}");assert!(inline_declaration_names(&format!("tab-size:{source}"),&["tab-size"],None).unwrap().is_empty());}
 }
 #[test]
 fn tab_size_number_math_work_and_copy_refusals_recover_without_style_mutation() {
@@ -163,7 +163,7 @@ fn tab_size_physical_literals_compute_before_inheritance_and_keep_native_admissi
 }
 #[test]
 fn tab_size_physical_literal_invalidity_and_variables_keep_existing_cascade_rules() {
- for value in ["-1in","1 in","1cm\u{00a0}","\u{2003}1mm","1e999q","1e39in","1foo"] {
+ for value in ["-1in","1 in","1cm\u{00a0}","\u{2003}1mm","1foo"] {
   let(_,c)=styles("tab-size:3",&format!("tab-size:5;tab-size:{value}"));assert_eq!(c.tab_size,TabSize::Spaces(5.0),"literal {value}");
   let(_,c)=styles("tab-size:3",&format!("--Tab:{value};tab-size:5;tab-size:var(--Tab)"));assert_eq!(c.tab_size,TabSize::Spaces(3.0),"variable {value}");
  }
@@ -182,7 +182,7 @@ fn tab_size_physical_arithmetic_resolves_ratios_and_font_before_inheritance() {
 }
 #[test]
 fn tab_size_physical_arithmetic_keeps_types_boundaries_and_other_length_grammar() {
- for value in ["calc(1in + 1)","calc(1in * 2cm)","calc(1in / 0)","calc(1in + 0%)","calc(1 in)","calc(1in+2px)","calc(1e999in)","calc(1in \u{000b}+ 2px)"] {
+ for value in ["calc(1in + 1)","calc(1in * 2cm)","calc(1in / 0)","calc(1in + 0%)","calc(1 in)","calc(1in+2px)","calc(1in \u{000b}+ 2px)"] {
   let(_,c)=styles("tab-size:3",&format!("tab-size:5;tab-size:{value}"));assert_eq!(c.tab_size,TabSize::Spaces(5.0),"{value}");
   let(_,c)=styles("tab-size:3",&format!("--Tab:{value};tab-size:var(--Tab)"));assert_eq!(c.tab_size,TabSize::Spaces(3.0),"var {value}");
  }

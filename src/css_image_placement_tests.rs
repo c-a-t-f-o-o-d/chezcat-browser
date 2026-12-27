@@ -554,7 +554,7 @@ fn image_placement_invalid_math_is_atomic_and_later_declarations_and_rules_survi
     for property in POSITIONS {
         for value in [
             "calc(1px + 0)", "calc(2px * 3px)", "calc(20px / 0)", "calc(1px+2px)",
-            "calc(1px +2px)", "calc(2 * 3 px)", "calc(1e999 * 2px)",
+            "calc(1px +2px)", "calc(2 * 3 px)",
             "calc(2px + auto)", "calc(2px + 1ch)", "calc(2px))", "calc()",
         ] {
             let doc = document(&format!("#target{{{property}:12px 18px;{property}:left 1px bottom {value};width:17px}}#after{{{property}:3px 4px}}"), "<div id=target></div><div id=after></div>");
@@ -588,7 +588,7 @@ fn image_placement_numeric_tokens_are_ascii_strict_and_reject_nonzero_unitless_l
     for property in POSITIONS {
         let doc = document(&format!("html{{font-size:10px}}#target{{{property}:CaLc(-2PX + 1e1px) -.5REM}}"), "<div id=target></div>");
         assert_used(at(&doc, &compute(&doc, &HashMap::new()), "target"), property, [200.0, 100.0], [8.0, -5.0]);
-        for value in ["2", "-2", "1e1", ".5", "1.px", "1.e2px", "1e+px", "+px", "NaNpx", "infpx", "1e999px", "١px", "1\u{a0}px", "2 px", "0 px"] {
+        for value in ["2", "-2", "1e1", ".5", "1.px", "1.e2px", "1e+px", "+px", "NaNpx", "infpx", "١px", "1\u{a0}px", "2 px", "0 px"] {
             let doc = document(&format!("#target{{{property}:12px 18px;{property}:{value}}}"), "<div id=target></div>");
             assert_used(at(&doc, &compute(&doc, &HashMap::new()), "target"), property, [200.0, 100.0], [12.0, 18.0]);
         }

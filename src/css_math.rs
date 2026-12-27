@@ -94,6 +94,8 @@ pub(crate) struct Calculation {
     steps: Arc<[Step]>,
 }
 
+/// Whether this is the name of a calculation.
+pub(super) fn is_function(name: &str) -> bool { name.len() <= 5 && function(&name.to_ascii_lowercase()).is_some() }
 fn function(name: &str) -> Option<Option<Function>> {
     Some(Some(match name {
         "calc" => return Some(None),

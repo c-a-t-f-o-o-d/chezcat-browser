@@ -69,7 +69,7 @@ fn lengths_numbers_and_ratios_compare_in_every_form() {
         ("(640px = width)", true, "(640px = width)"), ("(width<900px)", true, "(width < 900px)"),
         // A window is never narrower than nothing.
         ("(width <= -100px)", false, "(width <= -100px)"), ("(height > -100px)", true, "(height > -100px)"), ("(min-width: -1px)", true, "(min-width: -1px)"), ("(max-width: -1px)", false, "(max-width: -1px)"),
-        ("(width: 0)", false, "(width: 0px)"), ("(min-width: 0)", true, "(min-width: 0px)"),
+        ("(width: 0)", false, "(width: 0px)"), ("(max-width: 1e999px)", true, "(max-width: 340282346638528860000000000000000000000px)"), ("(min-width: 0)", true, "(min-width: 0px)"),
         ("(min-width: 80ex)", true, "(min-width: 80ex)"), ("(min-width: 6in)", true, "(min-width: 6in)"), ("(min-width: 17cm)", false, "(min-width: 17cm)"), ("(max-width: 480pt)", true, "(max-width: 480pt)"),
         ("(min-width: 100vw)", true, "(min-width: 100vw)"), ("(height: 100vmin)", true, "(height: 100vmin)"), ("(min-width: calc(30em + 160px))", true, "(min-width: calc(30em + 160px))"),
         ("(width < calc( 1px * 640 ))", false, "(width < calc( 1px * 640 ))"),
@@ -82,7 +82,7 @@ fn lengths_numbers_and_ratios_compare_in_every_form() {
     }
     for body in ["min-width", "max-color", "min-width > 1px", "width == 1px", "width > = 1px", "width >= 2", "width: 1", "width: 1%", "width: 1px 2px", "width:", ": 1px", "width: a", "width: 640remx", "1px < 2px", "width > height",
         "1px < width > 2px", "1px = width = 2px", "1px < width = 2px", "0 < 1px < width < 2px", "color: 8.0", "color: 1e1", "color: 8px", "color:20example", "aspect-ratio: -4/3", "aspect-ratio: 4/", "aspect-ratio: 4 3",
-        "min-orientation: portrait", "min-grid: 0", "width: calc(1px + 1%)", "width: calc(1)", "width: min(1px, 2px) 1px", "width: 1e999px", "--a: 1", "unknown", "", " ", "'width'", "width!"] {
+        "min-orientation: portrait", "min-grid: 0", "width: calc(1px + 1%)", "width: calc(1)", "width: min(1px, 2px) 1px", "--a: 1", "unknown", "", " ", "'width'", "width!"] {
         let source = format!("not ({body})");
         assert!(!says(&source) && text(&source) == "not all", "{body}");
     }

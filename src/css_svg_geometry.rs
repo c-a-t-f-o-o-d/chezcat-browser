@@ -131,7 +131,7 @@ pub(super) fn font_hint(
         return;
     }
     let text = text.trim();
-    let value = if text.parse::<f64>().is_ok_and(|n| n.is_finite()) {
+    let value = if syntax::whole_number(text).is_some() {
         format!("{text}px")
     } else {
         text.to_owned()

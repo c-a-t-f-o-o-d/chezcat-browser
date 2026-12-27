@@ -373,7 +373,7 @@ fn inset_values_invalid_calculations_preserve_earlier_literal_offsets_and_later_
     for value in [
         "calc(0 + 2px)", "calc(2px * 3px)", "calc(20px / 0)",
         "calc(1px+2px)", "calc(1px +2px)", "calc(2 * 3 px)",
-        "calc(1e999 * 2px)", "calc(2px + auto)", "calc(2px + 1ch)",
+        "calc(2px + auto)", "calc(2px + 1ch)",
         "calc(2px))", "calc()", "calc(2px / )",
     ] {
         let doc = document(
@@ -535,7 +535,7 @@ fn inset_values_ascii_number_tokens_case_and_unit_boundaries_are_consistent() {
     );
     let styles = compute(&doc, &HashMap::new());
     assert_eq!(resolved(at(&doc, &styles, "target"), 200.0), [Some(8.0), Some(-5.0), Some(5.0), Some(-40.0)]);
-    for value in ["1.px", "1.e2px", "1e+px", "+px", "NaNpx", "infpx", "1e999px", "١px", "1\u{a0}px", "2 px", "0 px"] {
+    for value in ["1.px", "1.e2px", "1e+px", "+px", "NaNpx", "infpx", "١px", "1\u{a0}px", "2 px", "0 px"] {
         let doc = document(&format!("#target{{inset:7px;left:{value}}}"), "<div id=target></div>");
         let styles = compute(&doc, &HashMap::new());
         assert_eq!(at(&doc, &styles, "target").inset, pixels([7.0; 4]), "{value}");
@@ -549,12 +549,12 @@ fn physical_css_lengths_grammar_bounds_cascade_and_budget_recovery() {
         assert_eq!(parse_length(value,false,false),Some(Length::Px(12.0)),"{value}");
         assert_names(&format!("inset:{value}"), &["top","right","bottom","left"]);
     }
-    for value in ["1 in","0 Q","1.cm","1.e2mm","1e+in","NaNin","infin","1e999cm","1ex","1dvw","١mm","1\u{a0}Q"] {
+    for value in ["1 in","0 Q","1.cm","1.e2mm","1e+in","NaNin","infin","1ex","1dvw","١mm","1\u{a0}Q"] {
         assert_eq!(parse_length(value,false,true),None,"{value}");
         assert_names(&format!("left:7px;left:{value}"), &["left"]);
         assert_names(&format!("left:{value}"), &[]);
     }
-    for value in ["calc(1in * 2mm)","calc(1in / 0)","calc(1in + 1)","calc(1in+2px)","calc(1 in)","calc(1e999Q)"] {
+    for value in ["calc(1in * 2mm)","calc(1in / 0)","calc(1in + 1)","calc(1in+2px)","calc(1 in)"] {
         assert!(sizing_math::length(value,true).is_none(),"{value}");
         assert_names(&format!("top:{value}"), &[]);
     }

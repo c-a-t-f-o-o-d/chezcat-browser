@@ -87,11 +87,12 @@ fn argument(text: &str, channels: &[&str]) -> Option<Argument> {
         let math = Calculation::parse_with_names(text, Percentages::Separate, &|_| None, channels)?;
         return matches!(math.kind(), MathKind::NUMBER | MathKind::PERCENT | MathKind::ANGLE).then_some(Argument::Math(math));
     }
-    let end = translate::number_end(text)?;
-    let value = text[..end].parse::<f64>().ok().filter(|value| value.is_finite())?;
-    Some(match &text[end..] {
+    let (value, unit) = syntax::number(text)?;
+    Some(match unit {
         "" => Argument::Number(value),
         "%" => Argument::Percent(value),
+        // One that is too large is cut to a whole turn.
+        "deg" | "grad" | "rad" | "turn" if value.abs() == f64::from(f32::MAX) => Argument::Angle(0.),
         "deg" => Argument::Angle(value),
         "grad" => Argument::Angle(value * 0.9),
         "rad" => Argument::Angle(value.to_degrees()),

@@ -307,7 +307,7 @@ fn css_opacity_typed_calculations_preserve_ranges_units_variables_and_noninherit
     // Expressions outside the existing finite typed evaluator retain its explicit
     // capability refusal; do not silently mix numbers/percentages or erase units.
     for text in ["calc(.25 + 25%)","calc(1px - 1px)","calc(0 * 1px)",
-        "calc(.5 / 0)","calc(1e999)","min(.25,.5)","calc(1\u{000b}+ 1)"] {
+        "calc(.5 / 0)","min(.25,.5)","calc(1\u{000b}+ 1)"] {
         let (doc,out)=cascade("",&format!("<div id=target style='opacity:{text}'></div>"));
         assert_eq!(out.computed_properties.read_opacity(node(&doc,"target")),Err(ComputedStyleUnavailable),"{text}");
     }

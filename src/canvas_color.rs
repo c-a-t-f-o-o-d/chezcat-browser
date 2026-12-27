@@ -101,7 +101,6 @@ mod tests {
             "rgba(1,2,3,NaN)",
             "rgb(1. 2 3)",
             "rgb(1.e2 2 3)",
-            "rgb(1e999 2 3)",
             "rgb(1 2 3 / / .5)",
             "rgb(1 2 3 / .5 .6)",
             "rgb(1 2 3))",
@@ -124,6 +123,7 @@ mod tests {
         for (text, argb) in [
             ("rgb(none 0 0)", 0xff00_0000),
             ("rgb(calc(1) 2 3)", 0xff01_0203),
+            ("rgb(1e999 2 3)", 0xffff_0203),
             ("hsl(0 100% 50%)", 0xffff_0000),
             ("color(display-p3 1 0 0)", 0xffff_0000),
             ("CanvasText", 0xff26_364a),

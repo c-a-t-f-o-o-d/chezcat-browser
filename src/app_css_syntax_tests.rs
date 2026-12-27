@@ -76,3 +76,31 @@ fn custom_properties_take_long_and_escaped_values() {
     open_in_both(&page, "widths a40 b40 c40 d40 f40 g40 etrue 100000 40px 40px");
     std::fs::remove_dir_all(&folder).unwrap();
 }
+
+/// The same declaration has the same result in a file, a `style` element, an
+/// attribute, `cssText`, `setProperty()` and the member of the property.
+#[test]
+fn every_entry_reads_a_declaration_alike() {
+    // Behind a width of 40 pixels.
+    const VALUES: &[(&str, u32)] = &[
+        ("16px", 16), ("16PX", 16), ("+16px", 16), ("1.6e1px", 16), ("160E-1px", 16), ("/**/16px/**/", 16), ("calc(8px + 8px)", 16), ("calc(8px /**/+/**/ 8px)", 16), ("calc(/**/8px*/**/2)", 16), ("0", 0), ("-0px", 0),
+        ("9.px", 40), ("9.e0px", 40), ("9", 40), ("-9px", 40), ("9 px", 40), ("9/**/px", 40), ("infpx", 40), ("nanpx", 40), ("+ 9px", 40), ("9px 9px", 40), ("9px)", 40), ("9pxx", 40), ("'9px'", 40), ("calc(4px+4px)", 40), ("calc(4px/**/+/**/4px)", 40),
+        ("calc(4px +/**/4px)", 40), ("calc(4px + 4)", 40), ("calc(9)", 40), ("calc()", 40), ("url(9px)", 40), ("[9px]", 40), ("9px,", 40),
+    ];
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let folder = std::env::temp_dir().join(format!("chezcat-css-entries-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    std::fs::create_dir(&folder).unwrap();
+    let rules = |name: &str| VALUES.iter().enumerate().map(|(index, (value, _))| format!("#{name}{index}{{width:40px;width:{value}}}\n")).collect::<String>();
+    std::fs::write(folder.join("a.css"), rules("a")).unwrap();
+    let boxes: String = VALUES.iter().enumerate().map(|(index, (value, _))| format!("<p id=a{index}><p id=b{index}><p id=c{index} style=\"width:40px;width:{value}\"><p id=d{index}><p id=e{index}><p id=f{index}>")).collect();
+    let values = VALUES.iter().map(|(value, _)| format!("{value:?}")).collect::<Vec<_>>().join(",");
+    let expected = VALUES.iter().map(|(_, width)| width.to_string()).collect::<Vec<_>>().join(",");
+    let page = folder.join("page.html");
+    std::fs::write(&page, format!("<!doctype html><html><head><title>-</title><link rel=stylesheet href=a.css><style>{}</style></head><body>{boxes}<script>
+        var values=[{values}],by=id=>document.getElementById(id),expected=[{expected}],out='widths';
+        values.forEach(function(value,i){{by('d'+i).style.cssText='width:40px;width:'+value;var e=by('e'+i).style;e.width='40px';e.setProperty('width',value);var f=by('f'+i).style;f.width='40px';f.width=value;}});
+        for(var name of 'abcdef')values.forEach(function(value,i){{var width=by(name+i).offsetWidth;if(width!==expected[i])out+=' '+name+' '+value+' '+width;}});
+        document.title=out;</script></body></html>", rules("b"))).unwrap();
+    open_in_both(&page, "widths");
+    std::fs::remove_dir_all(&folder).unwrap();
+}

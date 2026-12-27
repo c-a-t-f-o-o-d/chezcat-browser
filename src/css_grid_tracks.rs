@@ -40,9 +40,8 @@ fn breadth(source: &str, flexible: bool) -> Option<Breadth> {
         "max-content" => Breadth::MaxContent,
         _ if source.ends_with("fr") && flexible => {
             let number = &source[..source.len() - 2];
-            if number.trim() != number || number.is_empty() { return None; }
-            let value = number.parse::<f32>().ok()?;
-            if !value.is_finite() || value < 0.0 { return None; }
+            let value = syntax::whole_number(number)? as f32;
+            if value < 0.0 { return None; }
             Breadth::Flex(value)
         }
         _ => Breadth::Length(sizing_value(source, Length::Auto).filter(|v| *v != Length::Auto)?),
