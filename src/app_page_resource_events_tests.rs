@@ -1386,3 +1386,149 @@ fn a_picture_and_a_style_sheet_see_the_same_window() {
         wait(app, "none at 580.9 pixels", |app| area(app, 0x0102fa) == 0 && area(app, 0xfa0000) > 81);
     });
 }
+
+/// Images that say in the title what they hear, also outside of the document.
+const HEAR: &str = "function hear(i,id){i.id=id;i.onload=i.onerror=function(event){document.title+=' '+id+':'+event.type+' '+i.naturalWidth+'x'+i.naturalHeight+(i.isConnected?' in':' out')};return i}\
+    function wide(run){var timer=setInterval(function(){if(innerWidth<700)return;clearInterval(timer);try{run()}catch(error){document.title+=' '+error}},20)}";
+
+fn heard(script: &str) -> String {
+    format!("<!doctype html><title>Seen</title><body style='margin:0'><script>{HEAR}onload=function(){{document.title+=' page'}};{script}</script>")
+}
+
+fn count(site: &Site, path: &str) -> usize { site.requests.lock().unwrap().iter().filter(|request| *request == path).count() }
+
+#[test]
+fn an_image_outside_of_the_document_loads_and_shows_the_same_file_when_it_enters() {
+    let large = colored(120, 40, "69 33 205");
+    const ENTER: &str = "wide(function(){document.body.append(i);if(!i.complete||i.naturalWidth<60)throw 'not there'})";
+    for (what, script, expected) in [
+        ("the constructor", "var i=hear(new Image,'i');i.src='/large.ppm';", " i:load 120x40 out"),
+        ("an element", "var i=hear(document.createElement('img'),'i');i.setAttribute('srcset','/large.ppm 2x');", " i:load 60x20 out"),
+        ("written markup", "var d=document.createElement('div');d.innerHTML='<img src=/large.ppm>';var i=hear(d.firstChild,'i');", " i:load 120x40 out"),
+        ("a copy", "var t=document.createElement('template');t.innerHTML='<img src=/large.ppm>';var i=hear(document.importNode(t.content,true).firstChild,'i');", " i:load 120x40 out"),
+    ] {
+        let page = heard(&format!("{script}{ENTER}"));
+        both(|app| {
+            let site = Site::new(&[("/page", &page), ("/large.ppm", &large)]);
+            site.open(app, "/page");
+            // The page is loaded when its images are.
+            wait(app, what, |app| app.document.title.ends_with(" page"));
+            settled(app);
+            assert_eq!(app.document.title, format!("Seen{expected} page"), "{what}");
+            assert_eq!((count(&site, "/large.ppm"), area(app, 0x4521cd), app.images.len()), (1, 0, 0), "{what}");
+            let size = if expected.contains("60") { 60 * 20 } else { 120 * 40 };
+            assert_eq!(app.dynamic_images.as_ref().unwrap().kept().len(), 1, "{what}");
+            app.resize(800, 480);
+            wait(app, "its pixels", |app| area(app, 0x4521cd) == size);
+            settled(app);
+            assert_eq!(app.document.title, format!("Seen{expected} page"), "{what}: no second event");
+            assert_eq!(count(&site, "/large.ppm"), 1, "{what}: no second request");
+            assert!(app.dynamic_images.as_ref().unwrap().kept().is_empty(), "{what}");
+        });
+    }
+}
+
+#[test]
+fn a_page_uses_images_outside_of_the_document_as_it_likes() {
+    let (large, small) = (colored(120, 40, "69 33 205"), colored(9, 9, "250 0 0"));
+    for (what, script, expected, blue, red, requests) in [
+        ("shown by its own event", "var i=new Image;hear(i,'i');var say=i.onload;i.onload=function(event){document.body.append(i);say(event)};i.src='/large.ppm';",
+            " i:load 120x40 in page", 4800, 0, [1, 0]),
+        ("in the document before its file", "var i=hear(new Image,'i');i.src='/large.ppm';document.body.append(i);", " i:load 120x40 in page", 4800, 0, [1, 0]),
+        ("only the last of two files", "var i=hear(new Image,'i');i.src='/large.ppm';i.src='/small.ppm';", " i:load 9x9 out page", 0, 0, [0, 1]),
+        ("a missing file", "var i=hear(new Image,'i');i.src='/none.ppm';", " i:error 0x0 out page", 0, 0, [0, 0]),
+        ("a file that is no picture", "var i=hear(new Image,'i');i.src='/page';", " i:error 0x0 out page", 0, 0, [0, 0]),
+        ("one after the other in one image", "var i=new Image;i.onload=function(){document.title+=' '+i.naturalWidth;i.onload=function(){document.title+=' '+i.naturalWidth;document.body.append(i)};i.src='/small.ppm'};i.src='/large.ppm';",
+            " 120 9 page", 0, 81, [1, 1]),
+        ("a new file on the way in", "var i=hear(new Image,'i');i.src='/large.ppm';wide(function(){i.src='/small.ppm';document.body.append(i)});", " i:load 120x40 out page i:load 9x9 in", 0, 81, [1, 1]),
+        ("out again with another file", "document.body.innerHTML='<img id=i src=/large.ppm>';var i=hear(document.getElementById('i'),'i');wide(function(){i.remove();i.src='/small.ppm'});",
+            " i:load 120x40 in page i:load 9x9 out", 0, 0, [1, 1]),
+        ("in and out at once", "var i=hear(new Image,'i');i.src='/large.ppm';wide(function(){document.body.append(i);i.remove();document.title+=' '+i.complete+i.naturalWidth});", " i:load 120x40 out page true120", 0, 0, [1, 0]),
+        ("a template", "var t=document.createElement('template');t.innerHTML='<img src=/large.ppm>';", " page", 0, 0, [0, 0]),
+    ] {
+        let page = heard(script);
+        both(|app| {
+            let site = Site::new(&[("/page", &page), ("/large.ppm", &large), ("/small.ppm", &small)]);
+            site.open(app, "/page");
+            wait(app, what, |app| app.document.title.contains(" page"));
+            settled(app);
+            app.resize(800, 480);
+            settled(app);
+            wait(app, what, |app| app.document.title == format!("Seen{expected}"));
+            settled(app);
+            assert_eq!(app.document.title, format!("Seen{expected}"), "{what}");
+            assert_eq!((area(app, 0x4521cd), area(app, 0xfa0000)), (blue, red), "{what}");
+            assert_eq!([count(&site, "/large.ppm"), count(&site, "/small.ppm")], requests, "{what}");
+        });
+    }
+}
+
+#[test]
+fn an_image_outside_of_the_document_does_not_hold_up_the_pictures_of_the_page() {
+    let page = heard("var a=hear(new Image,'a');a.src='/held.ppm';document.body.append(hear(new Image,'b'));document.getElementById('b').src='/large.ppm';");
+    let large = colored(120, 40, "69 33 205");
+    both(|app| {
+        let site = Site::new(&[("/page", &page), ("/held.ppm", PICTURE), ("/large.ppm", &large)]);
+        site.open(app, "/page");
+        wait(app, "the picture of the page", |app| app.document.title == "Seen b:load 120x40 in" && area(app, 0x4521cd) == 4800);
+        assert!(site.seen("/held.ppm"));
+        site.release();
+        wait(app, "the other image", |app| app.document.title == "Seen b:load 120x40 in a:load 1x1 out page");
+    });
+}
+
+#[test]
+fn an_image_whose_file_had_to_go_asks_again_without_another_event() {
+    let page = heard("var i=hear(new Image,'i');i.src='/large.ppm';wide(function(){document.body.append(i)});");
+    let large = colored(120, 40, "69 33 205");
+    both(|app| {
+        let site = Site::new(&[("/page", &page), ("/large.ppm", &large)]);
+        site.open(app, "/page");
+        wait(app, "its file", |app| app.document.title.ends_with(" page"));
+        settled(app);
+        app.dynamic_images.as_ref().unwrap().drop_kept();
+        app.resize(800, 480);
+        wait(app, "its pixels", |app| area(app, 0x4521cd) == 4800);
+        settled(app);
+        assert_eq!((app.document.title.as_str(), count(&site, "/large.ppm")), ("Seen i:load 120x40 out page", 2));
+    });
+}
+
+#[test]
+fn a_page_takes_the_files_of_its_images_with_it() {
+    let page = heard("var i=hear(new Image,'i');i.src='/large.ppm';");
+    let large = colored(120, 40, "69 33 205");
+    both(|app| {
+        let site = Site::new(&[("/page", &page), ("/next", "<!doctype html><title>Next</title>"), ("/large.ppm", &large)]);
+        site.open(app, "/page");
+        wait(app, "its file", |app| app.document.title.ends_with(" page"));
+        settled(app);
+        assert_eq!(app.dynamic_images.as_ref().unwrap().kept().len(), 1);
+        site.open(app, "/next");
+        wait(app, "the next page", |app| app.document.title == "Next");
+        settled(app);
+        assert!(app.dynamic_images.as_ref().is_none_or(|worker| worker.kept().is_empty()));
+    });
+}
+
+#[test]
+fn an_image_outside_of_the_document_follows_the_window_and_enters_with_its_last_file() {
+    let page = heard("var p=document.createElement('picture');p.innerHTML=\"<source media='(min-width:700px)' srcset='/large.ppm 2x'><img src=/small.ppm>\";var i=hear(p.lastChild,'i');\
+        var timer=setInterval(function(){if(innerWidth<850)return;clearInterval(timer);document.body.append(p)},20);");
+    let (large, small) = (colored(120, 40, "69 33 205"), colored(9, 9, "250 0 0"));
+    both(|app| {
+        let site = Site::new(&[("/page", &page), ("/large.ppm", &large), ("/small.ppm", &small)]);
+        site.open(app, "/page");
+        wait(app, "its first file", |app| app.document.title == "Seen i:load 9x9 out page");
+        settled(app);
+        app.resize(800, 480);
+        wait(app, "the file for a wider window", |app| app.document.title == "Seen i:load 9x9 out page i:load 60x20 out");
+        settled(app);
+        assert_eq!((area(app, 0x4521cd), area(app, 0xfa0000), app.images.len()), (0, 0, 0));
+        app.resize(900, 480);
+        wait(app, "its pixels", |app| area(app, 0x4521cd) == 60 * 20);
+        settled(app);
+        assert_eq!((app.document.title.as_str(), area(app, 0xfa0000)), ("Seen i:load 9x9 out page i:load 60x20 out", 0));
+        assert_eq!([count(&site, "/small.ppm"), count(&site, "/large.ppm")], [1, 1]);
+    });
+}

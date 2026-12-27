@@ -95,6 +95,12 @@ mod bytes {
     wire!(struct ImageBudget { stills, motions, natural });
 }
 
+impl Measure {
+    /// The natural size of a picture that does not go into the document, if it
+    /// can be kept at all.
+    pub(super) fn apart(self) -> Result<Option<(usize, usize)>, String> { self.fault.map_or(Ok(self.natural), Err) }
+}
+
 impl Admitted {
     pub(super) fn apply(self, asset: &mut crate::image::DecodedImage) {
         if self == Self::WithoutMotion {

@@ -2441,7 +2441,7 @@ document.title='blank-frame-ok';
         assert_eq!(page.state.blank_frame_nodes, 4);
         assert_eq!(page.state.blank_frames[0].document.nodes.len(), 4);
         assert!(page.state.dynamic.pending.is_empty());
-        assert_eq!(page.state.declined_images, 0);
+        assert!(!page.state.images.has_changes());
     }
 
     #[test]

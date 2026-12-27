@@ -21,7 +21,7 @@ var owner=document.implementation.createHTMLDocument('owner'),span=owner.createE
  run(&mut d,&mut f,&mut p,r#"
 if(span.parentNode!==owner.body||span.ownerDocument!==owner||title.ownerElement!==span||title.value!=='passive\ud800'||img.getAttribute('src')!=='https://no-inert-raw.test/\ud800')throw 'refusal source prefix';var picture=document.importNode(img,true);if(picture.getAttribute('srcset')!=='held.png 1x\ud800'||picture.isConnected)throw 'a set in a copy';span.removeChild(span.firstChild);span.removeAttribute('title');var result=document.body.appendChild(span);if(result!==span||span.ownerDocument!==document||!span.isConnected||span.getAttribute('data-raw')!=='kept\udfff'||span.getAttribute('aria-unknown')!=='guarded\ud800'||title.ownerElement!==null||title.value!=='passive\ud800')throw 'supported metadata same identity after refusal';
 "#);
- assert!(!p.has_navigation_request());assert!(p.take_dynamic_scripts().is_empty()&&p.take_dynamic_stylesheets().is_empty());let(a,b,c)=p.take_image_changes();assert!(a.is_empty()&&b.is_empty()&&c.is_empty());
+ assert!(!p.has_navigation_request());assert!(p.take_dynamic_scripts().is_empty()&&p.take_dynamic_stylesheets().is_empty());let(a,b,c)=p.take_image_changes();assert!(a.len()==1&&b.is_empty()&&c.len()==1&&c[0].outside&&c[0].source.starts_with("https://no-inert-raw.test/"),"the copy in the page: {c:?}");
 }
 #[test]
 fn inert_attribute_units_no_slot_and_captured_child_callers_preserve_current_access(){

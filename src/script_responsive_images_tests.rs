@@ -36,11 +36,11 @@ fn a_file_is_chosen_once_for_all_changes_of_a_script() {
 }
 
 #[test]
-fn an_image_outside_of_the_document_chooses_when_it_enters() {
+fn an_image_outside_of_the_document_chooses_before_it_enters() {
     let mut page = opened("<div id=box></div>");
-    assert_eq!(asks(&mut page, "var i=new Image,p=document.createElement('picture'),s=document.createElement('source');i.srcset='/a 2x';p.append(s,i);s.srcset='/b 3x';"), []);
-    assert_eq!(asks(&mut page, "document.getElementById('box').append(p);"), [("/b".to_owned(), 3.0, true)]);
-    // Another place for the whole picture changes nothing.
+    assert_eq!(asks(&mut page, "var i=new Image,p=document.createElement('picture'),s=document.createElement('source');i.srcset='/a 2x';p.append(s,i);s.srcset='/b 3x';"), [("/b".to_owned(), 3.0, true)]);
+    // To enter or to change the place with the whole picture changes nothing.
+    assert_eq!(asks(&mut page, "document.getElementById('box').append(p);"), []);
     assert_eq!(asks(&mut page, "document.body.prepend(p);"), []);
     assert_eq!(asks(&mut page, "document.body.prepend(i);"), [("/a".to_owned(), 2.0, true)]);
 }
@@ -65,4 +65,56 @@ fn a_reached_limit_reports_itself_and_leaves_the_shown_file() {
     assert_eq!(outcome.errors, 1);
     assert!(realm.report().contains("Dynamic image attempt limit reached"), "{}", realm.report());
     assert!(realm.take_image_changes().2.is_empty());
+}
+
+/// The files that images outside of the document ask for, and inside of it.
+fn asked(page: &mut (Document, Forms, Page), source: &str) -> (Vec<String>, Vec<String>) {
+    let (doc, forms, realm) = page;
+    let outcome = realm.console_eval(doc, forms, source);
+    assert_eq!(outcome.errors, 0, "{source}: {}", realm.report());
+    let (outside, inside): (Vec<_>, Vec<_>) = realm.take_image_changes().2.into_iter().partition(|request| request.outside);
+    (outside.into_iter().map(|request| request.source).collect(), inside.into_iter().map(|request| request.source).collect())
+}
+
+#[test]
+fn every_image_whose_document_has_a_window_asks_for_its_file() {
+    let mut page = opened("<div id=box></div><img id=i src=/i alt=x>");
+    for (source, outside, inside) in [
+        ("var a=new Image;a.src='/a';a.src='/b';", &["/b"][..], &[][..]),
+        ("document.body.append(a);", &[], &[]),
+        ("var b=document.createElement('img');b.setAttribute('src','/c');document.body.append(b);", &[], &["/c"]),
+        ("var c=document.getElementById('i').cloneNode();", &["/i"], &[]),
+        ("var d=document.createElement('div');d.innerHTML='<p><img src=/d><img alt=none></p><picture><source srcset=/e><img src=/f></picture>';", &["/d", "/e"], &[]),
+        ("d.firstChild.firstChild.removeAttribute('src');", &[], &[]),
+        ("c.src='';", &[""], &[]),
+        // The content of a template, and other documents, have no window.
+        ("var t=document.createElement('template');t.innerHTML='<img src=/never>';", &[], &[]),
+        ("var other=document.implementation.createHTMLDocument('');var f=other.createElement('img');f.src='/never';other.body.append(f);", &[], &[]),
+        ("new DOMParser().parseFromString('<img src=/never>','text/html');", &[], &[]),
+    ] {
+        let (now_outside, now_inside) = asked(&mut page, source);
+        assert_eq!((now_outside.iter().map(String::as_str).collect::<Vec<_>>(), now_inside.iter().map(String::as_str).collect::<Vec<_>>()), (outside.to_vec(), inside.to_vec()), "{source}");
+    }
+}
+
+#[test]
+fn an_image_takes_its_file_into_the_document_without_another_event() {
+    let mut page = opened("<div id=box></div>");
+    let (doc, forms, realm) = &mut page;
+    let run = |doc: &mut Document, forms: &mut Forms, realm: &mut Page, source: &str| assert_eq!(realm.console_eval(doc, forms, source).errors, 0, "{source}: {}", realm.report());
+    run(doc, forms, realm, "var seen='',a=new Image;a.onload=function(){seen+=' load '+a.naturalWidth+'x'+a.width+a.complete};a.onerror=function(){seen+=' error'};a.srcset='/a 2x';");
+    let request = realm.take_image_changes().2.pop_front().unwrap();
+    assert!(request.outside && realm.settle_dynamic_image(&request, true));
+    realm.hold_image_outside(request.node, Some((40, 20)));
+    realm.finish_image_event(doc, forms, request.node, true);
+    run(doc, forms, realm, "if(seen!==' load 40x40true'||!a.currentSrc.endsWith('/a'))throw seen+a.currentSrc;document.body.append(a);if(!a.complete||a.naturalWidth!==40)throw 'still there';");
+    let entering = realm.take_image_changes().2.pop_front().unwrap();
+    assert_eq!((entering.source.ends_with("/a"), entering.density, entering.outside), (true, 2.0, false));
+    assert!(realm.current_image_request(&entering) && !realm.current_image_request(&request));
+    // Scripts have heard of this file.
+    assert!(!realm.settle_dynamic_image(&entering, true) && !realm.holds_image_outside(entering.node));
+    // A change on the way leaves nothing of the earlier file.
+    run(doc, forms, realm, "a.remove();a.src='/b';a.srcset='';");
+    let next = realm.take_image_changes().2.pop_front().unwrap();
+    assert!(next.outside && next.source == "/b" && !realm.current_image_request(&entering));
 }

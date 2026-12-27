@@ -20,7 +20,7 @@ fn run(doc: &mut Document, forms: &mut Forms, page: &mut Page, source: &str) {
     assert_eq!(out.errors, 0, "{source}\n{}", page.report());
 }
 #[test]
-fn image_import_clone_keep_real_owners_and_start_no_detached_requests() {
+fn image_import_clone_keep_real_owners_and_ask_once_for_each_copy() {
     let (mut doc, mut forms, mut page) = fixture();
     run(
         &mut doc,
@@ -31,27 +31,29 @@ var t=document.createElement('template');t.innerHTML='<original-images><img id="
 if(!(first instanceof HTMLImageElement)||!(copy instanceof HTMLImageElement)||!(copy instanceof Image)||copy===first||first.ownerDocument!==document||copy.ownerDocument!==document||first.isConnected||copy.parentNode!==null||copy.getAttribute('src')!=='one.ppm'||copy.getAttribute('on-click')!=='data'||copy.alt!=='real'||copy.width!==20||copy.height!==10||first.naturalWidth!==0||copy.naturalWidth!==0||first.complete||copy.complete||copy.currentSrc!==''||source.ownerDocument===document)throw 'actual detached image copies';
 "##,
     );
-    assert!(page.take_image_changes().2.is_empty());
-    assert!(page.state.images.entries.is_empty());
+    // The images of the template ask for nothing.
+    let (_, _, requests) = page.take_image_changes();
+    assert_eq!(requests.iter().map(|r| (r.source.as_str(), r.outside)).collect::<Vec<_>>(), [("one.ppm", true), ("two.ppm", true), ("one.ppm", true)]);
     run(
         &mut doc,
         &mut forms,
         &mut page,
         "document.getElementById('target').appendChild(fragment);",
     );
-    let (_, _, requests) = page.take_image_changes();
-    assert_eq!(requests.len(), 2);
-    assert!(requests.iter().any(|r| r.source.ends_with("one.ppm")));
-    assert!(requests.iter().any(|r| r.source.ends_with("two.ppm")));
+    // The files are on their way already.
+    assert!(page.take_image_changes().2.is_empty());
     assert!(requests.iter().all(|r| page.current_image_request(r)));
     run(&mut doc,&mut forms,&mut page,"if(!first.isConnected||!second.isConnected||copy.isConnected||first.complete||copy.complete)throw 'real pending requests';");
 }
 #[test]
 fn image_import_native_attempt_refusal_preserves_fragment_and_queues_nothing() {
     let (mut doc, mut forms, mut page) = fixture();
-    run(&mut doc,&mut forms,&mut page,"var t=document.createElement('template');t.innerHTML='<img src=one.ppm><img src=two.ppm>';var fragment=document.importNode(t.content,true),first=fragment.firstChild,second=fragment.lastChild;");
     let attempts = page.state.images.attempts;
     page.state.images.attempts = MAX_IMAGE_REQUESTS;
+    // The copies are made and report that they cannot ask for their files.
+    let out = page.console_eval(&mut doc,&mut forms,"var t=document.createElement('template');t.innerHTML='<img src=one.ppm><img src=two.ppm>';var fragment=document.importNode(t.content,true),first=fragment.firstChild,second=fragment.lastChild;");
+    assert_eq!(out.errors, 1);
+    assert!(page.report().contains("Dynamic image attempt limit reached"), "{}", page.report());
     let out = page.console_eval(
         &mut doc,
         &mut forms,
@@ -78,11 +80,11 @@ fn image_import_guards_refuse_without_partial_nodes() {
  }
     run(&mut doc,&mut forms,&mut page,"t.innerHTML='<img src=one.ppm>';var copy=document.importNode(t.content,true);if(!(copy.firstChild instanceof HTMLImageElement)||copy.firstChild.getAttribute('src')!=='one.ppm')throw 'recovery';");
     run(&mut doc,&mut forms,&mut page,"t.innerHTML='<img src=one.ppm srcset=\"two.ppm 1x\">';copy=document.importNode(t.content,true);if(copy.firstChild.getAttribute('srcset')!=='two.ppm 1x')throw 'a set';");
-    assert!(page.take_image_changes().2.is_empty());
+    assert_eq!(page.take_image_changes().2.iter().map(|r| (r.source.as_str(), r.outside)).collect::<Vec<_>>(), [("one.ppm", true), ("two.ppm", true)]);
 }
 
 #[test]
-fn image_import_picture_requests_its_file_on_connection() {
+fn image_import_picture_requests_its_file_once() {
     let (mut doc, mut forms, mut page) = fixture();
     run(&mut doc, &mut forms, &mut page, r#"
 var host=document.createElement('template');
@@ -90,10 +92,10 @@ host.innerHTML='<picture><img src="fallback.ppm"></picture>';
 var fragment=document.importNode(host.content,true),pic=fragment.firstChild,img=pic.firstChild;
 if(img.isConnected||img.currentSrc!=='')throw 'premature selection';
 "#);
-    assert!(page.take_image_changes().2.is_empty());
+    let requests = page.take_image_changes().2;
     run(&mut doc, &mut forms, &mut page,
         "document.getElementById('target').appendChild(fragment);if(!img.isConnected||img.parentNode!==pic)throw 'lost fallback';");
-    let requests = page.take_image_changes().2;
+    assert!(page.take_image_changes().2.is_empty());
     assert_eq!(requests.len(), 1);
     assert!(requests[0].source.ends_with("fallback.ppm"));
     assert!(page.current_image_request(&requests[0]));
@@ -102,9 +104,9 @@ if(img.isConnected||img.currentSrc!=='')throw 'premature selection';
 host.innerHTML='<picture><source srcset="candidate.ppm"><img src="other.ppm"></picture>';
 var responsive=document.importNode(host.content,true);
 "#);
-    assert!(page.take_image_changes().2.is_empty());
-    run(&mut doc, &mut forms, &mut page, "document.getElementById('target').appendChild(responsive);");
     let requests = page.take_image_changes().2;
+    run(&mut doc, &mut forms, &mut page, "document.getElementById('target').appendChild(responsive);");
+    assert!(page.take_image_changes().2.is_empty());
     assert_eq!(requests.len(), 1);
     assert!(requests[0].source.ends_with("candidate.ppm"));
 }

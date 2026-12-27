@@ -499,6 +499,7 @@ impl Bridge<'_> {
             let (growth,bytes)=self.prepare_main_nodes(count,available)?;(Some(growth),bytes)
         };
         self.doc.nonce_unsafe_nodes.try_reserve(nonce_count).map_err(|_| "DOM clone nonce reservation failed.")?;
+        self.reserve_undecided(staged.iter().filter(|copy| matches!(&copy.node.kind, NodeKind::Element { tag, .. } if tag == "img")).count())?;
         self.state.work(count)?;
         let owned = |copy: &DetachedCopy| copy.node.namespace == crate::html::Namespace::Html && !copy.node.children.is_empty()
             && matches!(&copy.node.kind, NodeKind::Element { tag, .. } if tag == "template");
@@ -520,6 +521,7 @@ impl Bridge<'_> {
             self.doc.nodes.swap_record(node,&mut copy.node);
             self.state.dom.created.insert(node);
             self.state.detached_nodes.insert(node);
+            self.image_made(node);
             if copy.unsafe_nonce { self.doc.nonce_unsafe_nodes.insert(node); }
             if let Some(script) = copy.script {
                 if script.force_async { self.state.dom.force_async.insert(node); }

@@ -210,7 +210,6 @@ impl Arena {
     }
 
     /// Whether a node of the main document now belongs to another one.
-    #[cfg(test)]
     pub(super) fn owns(&self, node: usize) -> bool { self.node(node_handle(node)).is_some() }
 
     fn node(&self, handle: u32) -> Option<&InertNode> {
