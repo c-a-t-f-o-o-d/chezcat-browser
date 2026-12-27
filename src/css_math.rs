@@ -94,6 +94,21 @@ pub(crate) struct Calculation {
     steps: Arc<[Step]>,
 }
 
+/// The type of a calculation, whatever the size of each unit of length is.
+fn type_of(text: &str, percentages: Percentages) -> Option<Kind> {
+    let relative = |unit: &str| matches!(unit, "em" | "rem" | "ex" | "rex" | "ch" | "rch" | "cap" | "rcap" | "ic" | "ric" | "lh" | "rlh"
+        | "cqw" | "cqh" | "cqi" | "cqb" | "cqmin" | "cqmax")
+        || matches!(unit.strip_prefix(['s', 'l', 'd']).unwrap_or(unit), "vw" | "vh" | "vi" | "vb" | "vmin" | "vmax");
+    let length = |unit: &str| (matches!(unit, "px" | "pt" | "pc" | "in" | "cm" | "mm" | "q") || relative(unit)).then_some(1.0);
+    Calculation::parse(text, percentages, &length).map(|found| found.kind())
+}
+
+/// Whether a calculation gives a length or a percentage of one.
+pub(super) fn is_length(text: &str) -> bool { type_of(text, Percentages::Length) == Some(Kind::LENGTH) }
+
+/// Whether a calculation gives this type, where percentages stay alone.
+pub(super) fn is(text: &str, kind: Kind) -> bool { type_of(text, Percentages::Separate) == Some(kind) }
+
 /// Whether this is the name of a calculation.
 pub(super) fn is_function(name: &str) -> bool { name.len() <= 5 && function(&name.to_ascii_lowercase()).is_some() }
 fn function(name: &str) -> Option<Option<Function>> {

@@ -244,3 +244,38 @@ fn a_value_with_a_variable_replaces_the_earlier_one_before_it_is_read() {
     }
     assert_eq!(style("--x:none;background-color:red;background-color:var(--x)"), style("--x:none;background-color:unset"));
 }
+
+/// https://www.w3.org/TR/css-values-4/#calc-type-checking
+#[test]
+fn a_calculation_with_the_wrong_type_makes_the_value_invalid() {
+    for (property, first) in [
+        ("margin", "1px"), ("padding", "1px 2px"), ("inset", "1px"), ("width", "3px"), ("height", "3px"), ("max-width", "3px"), ("min-height", "3px"), ("gap", "1px"),
+        ("border-width", "2px"), ("border-radius", "8px"), ("border-top-left-radius", "8px"), ("border-spacing", "1px"), ("font-size", "12px"), ("letter-spacing", "1px"),
+        ("word-spacing", "1px"), ("text-indent", "1px"), ("flex-basis", "10px"), ("translate", "1px"), ("background", "red"), ("background-position", "left"),
+        ("background-size", "cover"), ("object-position", "left"),
+    ] {
+        for wrong in ["calc(1px + 1s)", "calc(1s)", "calc(1deg)", "calc(1px * 1px)", "calc(2 * 3)", "calc(1px + 1)", "calc(1px / 1px)", "min(1px, 1s)", "max(1, 2)",
+            "clamp(1px, 2, 3px)", "calc(1px + 1zz)", "calc(1px +2px)", "abs(1s)", "hypot(1px, 1)"] {
+            refused(property, first, wrong);
+        }
+    }
+    // In the shorthands every place of a length is checked.
+    for wrong in ["0 calc(1px + 1s) red", "url(a.png) 0 0 / calc(1s) red", "calc(1px + 1) 0 blue"] { refused("background", "green", wrong); }
+    for wrong in ["1px calc(1s)", "1px / calc(1deg)", "calc(1px + 1s) 2px 3px 4px"] { refused("border-radius", "8px", wrong); }
+}
+
+/// Lengths of every kind count in the places where no picture is drawn yet.
+#[test]
+fn a_calculation_that_is_a_length_stays_valid() {
+    for length in ["calc(1px + 2%)", "min(1px, 2vw)", "max(1em, 1rch)", "clamp(none, 1cqw, 2dvmin)", "round(1px, 2q)", "calc(1px * sign(2s))", "calc(env(a) + 1px)", "CALC(1PX + 1EM)"] {
+        for value in [format!("{length} 0 blue"), format!("url(a) 0 {length} / {length}, red")] { assert!(shorthand_names::valid("background", &value), "{value}"); }
+        for value in [format!("1px {length}"), format!("1px / {length} 2px")] { assert!(radius::valid("border-radius", &value), "{value}"); }
+    }
+    for wrong in ["scale(calc(1px))", "scale(calc(2 * 1s))", "rotate(calc(1px))", "rotate(calc(2))", "translateX(calc(1px + 1s))", "translate3d(0, 0, calc(1s))"] {
+        refused("transform", "translate(1px)", wrong);
+    }
+    // Lengths can be parts of an angle and of a number.
+    for right in ["rotate(atan2(1px, 0px))", "rotate(calc(1deg * sign(2em)))", "scale(calc(sign(-1px) * 2))", "scale(max(10%, 20%))", "rotate(calc(env(a) + 1deg))"] {
+        assert_ne!(style(&format!("transform:translate(1px);transform:{right}")), style("transform:translate(1px)"), "{right}");
+    }
+}

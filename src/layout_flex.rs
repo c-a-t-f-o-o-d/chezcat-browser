@@ -551,35 +551,12 @@ impl Engine<'_> {
                     continue;
                 }
             }
-            let mut child_style = if anonymous {
+            let child_style = if anonymous {
                 std::sync::Arc::new(Style::inherited(style))
             } else {
                 self.styles[child].clone()
             };
             let image = self.replaced_image(child);
-            if image {
-                // The existing image renderer honors HTML dimensions as size
-                // hints. They also constrain flex sizing, including stretching.
-                let hint = |name| {
-                    if self.canvas(child) { return None; }
-                    self.image_attribute(child, name)
-                        .and_then(|v| v.trim().parse::<f32>().ok())
-                        .filter(|n| n.is_finite() && *n >= 0.0)
-                        .map(|n| Length::Px(n.min(MAX_WIDTH as f32 / self.zoom)))
-                };
-                if child_style.width == Length::Auto {
-                    if let Some(value) = hint("width") {
-                        std::sync::Arc::make_mut(&mut child_style).width = value;
-                    }
-                }
-                if child_style.height == Length::Auto
-                    || (height.is_none() && child_style.height.has_percentage())
-                {
-                    if let Some(value) = hint("height") {
-                        std::sync::Arc::make_mut(&mut child_style).height = value;
-                    }
-                }
-            }
             let margin = self.edges(child_style.margin, basis.unwrap_or(0), &child_style, true);
             let padding = self.edges(child_style.padding, basis.unwrap_or(0), &child_style, false);
             let border = self.border(&child_style, width);
@@ -595,7 +572,10 @@ impl Engine<'_> {
                     padding[0] + padding[2] + border[0] + border[2],
                 ]
             };
-            let intrinsic = self.intrinsic(child, depth + 1);
+            let mut intrinsic = self.intrinsic(child, depth + 1);
+            // Percentages have a reference here, so a picture is no narrower
+            // than they make it.
+            if image { intrinsic.minimum = intrinsic.preferred; }
             group.items.push(FlexItem {
                 nodes: vec![child],
                 style: child_style,

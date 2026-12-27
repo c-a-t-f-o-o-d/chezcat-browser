@@ -382,66 +382,34 @@ impl Engine<'_> {
     }
 
     #[inline(never)]
-    pub(super) fn replaced_intrinsic(&mut self, node: usize, tag: &str, style: &Style, depth: usize) -> Intrinsic {
-        let width = if self.math(node) { self.formula_width(node, depth) } else if self.canvas(node) {
-            let mut intrinsic_style = style.clone();
-            if intrinsic_style.width.has_percentage() {
-                intrinsic_style.width = Length::Auto;
-            }
-            self.image_dimensions(node, &intrinsic_style, 0, None).0
-        } else if tag != "img" && !self.video(node) && !self.inline_svg(node) {
-            let mut intrinsic_style = style.clone();
-            if intrinsic_style.width.has_percentage() {
-                intrinsic_style.width = Length::Auto;
-            }
-            if intrinsic_style.max_width.is_some_and(Length::has_percentage) {
-                intrinsic_style.max_width = None;
-            }
-            self.image_control_dimensions(node, &intrinsic_style, 0, None).0
-        } else if tag == "img" && self.sized_alone(node) {
-            let given = self.image_attribute(node, "width").and_then(|value| value.trim().parse::<f32>().ok()).filter(|value| value.is_finite() && *value >= 0.0);
-            (given.unwrap_or(300.0) * self.zoom).round() as i32
-        } else if tag == "img" && self.image_sizes.contains_key(&node)
-            && (style.width == Length::Auto || style.width.has_percentage())
-            && !style.height.has_percentage()
-            && self.length(style.height, 0, style).is_some() {
-            // A definite height transfers the decoded image's ratio to
-            // its automatic width before flex or shrink-to-fit sizing.
-            // Percentage widths have no containing block at this stage.
-            let mut intrinsic_style = style.clone();
-            intrinsic_style.width = Length::Auto;
-            if intrinsic_style.max_width.is_some_and(Length::has_percentage) {
-                intrinsic_style.max_width = None;
-            }
-            self.image_dimensions(node, &intrinsic_style, 0, None).0
-        } else {
-            self.image_attribute(node, "width")
-                .and_then(|s| s.parse::<f32>().ok())
-                .filter(|n| n.is_finite() && *n >= 0.0)
-                .map(|n| (n * self.zoom).round() as i32)
-                .or_else(|| {
-                    self.image_sizes
-                        .get(&node)
-                        .map(|(w, _)| (*w as f32 * self.zoom).round() as i32)
-                })
-                .unwrap_or_else(|| {
-                    ((self
-                        .doc
-                        .attr(node, "alt")
-                        .unwrap_or("Image")
-                        .chars()
-                        .count()
-                        .min(40) as i32)
-                        * GLYPH_ADVANCE
-                        * self.scale(style)
-                        + 20)
-                        .clamp(64, 360)
-                })
-        };
-        Intrinsic {
-            preferred: width.clamp(0, MAX_WIDTH),
-            minimum: width.clamp(0, MAX_WIDTH),
+    pub(super) fn replaced_intrinsic(&mut self, node: usize, style: &Style, depth: usize) -> Intrinsic {
+        let within = |width: i32| width.clamp(0, MAX_WIDTH);
+        if self.math(node) {
+            let width = within(self.formula_width(node, depth));
+            return Intrinsic { preferred: width, minimum: width };
         }
+        // A definite height gives the width through the ratio. Percentages have
+        // no containing block at this stage. They count as not given in the
+        // preferred width, and as parts of zero in the smallest one.
+        // https://www.w3.org/TR/css-sizing-3/#cyclic-percentage-contribution
+        let (whole, most) = (style.width.has_percentage(), style.max_width.is_some_and(Length::has_percentage));
+        if !whole && !most {
+            let width = within(self.image_dimensions(node, style, 0, None).0);
+            return Intrinsic { preferred: width, minimum: width };
+        }
+        let mut free = style.clone();
+        if whole { free.width = Length::Auto; }
+        if most { free.max_width = None; }
+        let preferred = within(self.image_dimensions(node, &free, 0, None).0);
+        let mut minimum = within(self.image_dimensions(node, style, 0, None).0);
+        // A smallest height reaches the width through the ratio.
+        if self.length(style.min_height, 0, style).is_some_and(|least| least > 0) {
+            free.width = Length::Auto;
+            free.height = style.min_height;
+            free.max_width = None;
+            minimum = minimum.max(within(self.image_dimensions(node, &free, 0, None).0));
+        }
+        Intrinsic { preferred, minimum: minimum.min(preferred) }
     }
 
     #[inline(never)]
@@ -501,7 +469,7 @@ impl Engine<'_> {
             }
             NodeKind::Element { .. } if style.skip_contents => Intrinsic::default(),
             NodeKind::Element { tag, .. } if tag == "img" || self.video(node) || self.canvas(node) || self.vector(node) || self.loaded_image_control(node) => {
-                self.replaced_intrinsic(node, tag, &style, depth)
+                self.replaced_intrinsic(node, &style, depth)
             }
             NodeKind::Element { .. } => {
                 if let Some(kind) = forms::kind(self.doc, node) {
@@ -599,6 +567,8 @@ impl Engine<'_> {
                         } else if (style.display.flex_container() && style.flex_wrap
                                 || !style.display.flex_container() && child_style.display.block_level())
                             && matches!(self.doc.nodes[child].kind, NodeKind::Element { .. })
+                            // A picture has its own smallest width.
+                            && !self.replaced_image(child)
                             && self.dimension(child_style.width, None, child_style, 0).is_some() {
                             // A normal block's definite width contributes its
                             // constrained outer size even when its contents are

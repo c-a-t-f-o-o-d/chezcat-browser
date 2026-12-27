@@ -36,7 +36,8 @@ fn indefinite_and_intrinsic_percentage_replaced_controls_remain_unresolved() {
     for tag in ["img","input type=image"] {
         for (parent,nested) in [("",""),("height:100px","<div>"),("height:100px","<div style=display:inline-block>")] {
             assert_eq!(size(tag,parent,"height:50%;min-height:60%;max-height:20%","",nested,1.0),(80,40),"{tag}/{parent}/{nested}");
-            assert_eq!(size(tag,parent,"height:50%","height=20",nested,1.0),(40,20),"indefinite HTML hint/{tag}/{nested}");
+            // The percentage has replaced the attribute, and counts as `auto`.
+            assert_eq!(size(tag,parent,"height:50%","height=20",nested,1.0),(80,40),"indefinite HTML hint/{tag}/{nested}");
         }
     }
 }

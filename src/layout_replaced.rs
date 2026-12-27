@@ -33,6 +33,12 @@ impl Engine<'_> {
             self.caption_width(node, kind, style)
                 + if kind == Kind::Select { 36 } else { 20 }
         };
+        // An image button without its file has the shape that its attributes give.
+        let shape = if kind == Kind::Image { self.given_shape(node) } else { None };
+        let reference = self.flow.definite_height;
+        let given_height = self.dimension(style.height, reference, style, vertical);
+        let default_width = shape.zip(given_height)
+            .map_or(default_width, |((w, h), height)| (height as f32 * w / h).round().min(MAX_WIDTH as f32) as i32);
         let mut width = self
             .dimension(style.width, Some(available), style, horizontal)
             .unwrap_or(default_width)
@@ -53,9 +59,9 @@ impl Engine<'_> {
             self.font_spec(style)
                 .map_or((GLYPH_HEIGHT + 6) * scale, |font| font.height() + 10)
         };
-        let reference = self.flow.definite_height;
-        let content_height = self.dimension(style.height, reference, style, vertical)
-            .unwrap_or(default_height);
+        let default_height = shape.filter(|_| style.width != Length::Auto)
+            .map_or(default_height, |(w, h)| ((width - horizontal) as f32 * h / w).round().clamp(0.0, MAX_WIDTH as f32) as i32);
+        let content_height = given_height.unwrap_or(default_height);
         let height = self.constrained(content_height, style.min_height, style.max_height,
             reference, style, vertical).saturating_add(vertical).clamp(0, MAX_WIDTH);
         if width == 0 || height == 0 {
@@ -131,53 +137,6 @@ impl Engine<'_> {
             && !self.finished()).then_some((node, false));
     }
 
-    pub(super) fn image_control_dimensions(&self, node: usize, style: &Style, available: i32, height_reference: Option<i32>) -> (i32, i32) {
-        // The decoded constraint solver converts every bound and definite size
-        // from border-box once; retain the old fallback conversion otherwise.
-        if !style.border_box || self.image_sizes.get(&node).is_some_and(|&(w,h)|w>0 && h>0) {
-            return self.image_dimensions(node, style, available, height_reference);
-        }
-        let padding = self.edges(style.padding, available, style, false);
-        let border = self.border(style, available);
-        let horizontal = padding[1] + padding[3] + border[1] + border[3];
-        let vertical = padding[0] + padding[2] + border[0] + border[2];
-        let pixels = |value: i32| Length::Px(value as f32 / self.zoom);
-        let mut used = style.clone();
-        // HTML image-button dimensions are width/height presentational hints,
-        // so an explicit border-box applies to these hints as well as CSS sizes.
-        let hint = |name| {
-            self.doc
-                .attr(node, name)
-                .and_then(|value| value.trim().parse::<f32>().ok())
-                .filter(|value| value.is_finite() && *value >= 0.0)
-                .map(|value| Length::Px(value.min(MAX_WIDTH as f32 / self.zoom)))
-        };
-        let width = if style.width == Length::Auto {
-            hint("width").unwrap_or(style.width)
-        } else {
-            style.width
-        };
-        let height = if (matches!(style.height,Length::Auto)||style.height.has_percentage()) {
-            hint("height").unwrap_or(style.height)
-        } else {
-            style.height
-        };
-        used.width = self
-            .dimension(width, Some(available), style, horizontal)
-            .map(pixels)
-            .unwrap_or(Length::Auto);
-        used.height = self
-            .dimension(height, None, style, vertical)
-            .map(pixels)
-            .unwrap_or(style.height);
-        used.max_width = style.max_width.and_then(|value| {
-            self.dimension(value, Some(available), style, horizontal)
-                .map(pixels)
-        });
-        used.border_box = false;
-        self.image_dimensions(node, &used, available, None)
-    }
-
     pub(super) fn image_control(&mut self, node: usize, style: &Style) {
         if self.leaves.controls.len() >= forms::limits::limits().controls || self.drawn >= limits::budget().items
         {
@@ -188,7 +147,7 @@ impl Engine<'_> {
         let padding = self.edges(style.padding, available, style, false);
         let border = self.border(style, available);
         let mut margin = self.edges(style.margin, available, style, true);
-        let (content_width, content_height) = self.image_control_dimensions(node, style, available, self.flow.definite_height);
+        let (content_width, content_height) = self.image_dimensions(node, style, available, self.flow.definite_height);
         let width = content_width + padding[1] + padding[3] + border[1] + border[3];
         let height = content_height + padding[0] + padding[2] + border[0] + border[2];
         if (content_width == 0 || content_height == 0)
@@ -320,19 +279,6 @@ impl Engine<'_> {
         }
     }
 
-    /// The `width` or `height` attribute that counts for an image. In a picture
-    /// it can be that of the chosen source.
-    /// https://html.spec.whatwg.org/multipage/rendering.html#dimRendering
-    pub(super) fn image_attribute(&self, node: usize, name: &str) -> Option<&str> {
-        let picture = self.doc.nodes.parent(node).is_some_and(|parent| crate::html::html_name(&self.doc.nodes[parent]) == "picture");
-        if !picture { return self.doc.attr(node, name); }
-        let source = *self.leaves.dimension_sources.borrow_mut().entry(node).or_insert_with(|| {
-            let window = viewport_style_environment(self.doc, self.viewport.width, self.viewport.height, self.zoom);
-            crate::image_selection::Selector::new(self.doc, crate::image_selection::Environment::of_page(window, self.zoom)).dimension_source(node)
-        });
-        self.doc.attr(source, name)
-    }
-
     /// An image with automatic sizes has a size of its own, so that its file
     /// can depend on it. This is what `contain: size` and
     /// `contain-intrinsic-size: 300px 150px` do in the standard.
@@ -343,67 +289,32 @@ impl Engine<'_> {
             && self.doc.attr(node, "sizes").is_some_and(crate::image_selection::sizes_auto)
     }
 
-    pub(super) fn decoded_constrained_image(&self, node: usize) -> bool {
-        self.sized_alone(node) || self.doc.nodes[node].namespace == crate::html::Namespace::Html
-            && (matches!(&self.doc.nodes[node].kind, NodeKind::Element { tag, .. } if tag == "img" || tag == "video")
-                || self.loaded_image_control(node))
-            && self.image_sizes.get(&node).is_some_and(|&(w, h)| w > 0 && h > 0)
-    }
-
     pub(super) fn image_dimensions(&self, node: usize, style: &Style, available: i32, height_reference: Option<i32>) -> (i32, i32) {
         if self.canvas(node) { return self.canvas_dimensions(node, style, available, height_reference); }
         if self.math(node) { let formula = self.formula(node); return (formula.width, formula.height); }
         let alone = self.sized_alone(node);
         let natural = if alone { Some((300, 150)) } else { self.image_sizes.get(&node).copied() };
-        let attribute = |name| {
-            self.image_attribute(node, name)
-                .and_then(|value| value.trim().parse::<f32>().ok())
-                .filter(|value| value.is_finite() && *value >= 0.0)
-                .map(|value| (value * self.zoom).round().clamp(0.0, MAX_WIDTH as f32) as i32)
+        let whole = |size: f32| (size * self.zoom).round() as i32;
+        let explicit_width = self.length(style.width, available, style);
+        // Intrinsic measurement supplies no basis. Actual placement uses only
+        // a specified containing content height, never natural height.
+        let explicit_height = if style.height.has_percentage() {
+            height_reference.and_then(|reference| self.length(style.height, reference, style))
+        } else { self.length(style.height, 0, style) };
+        let shape = if natural.is_none() { self.given_shape(node) } else { None };
+        let (natural_width, natural_height) = match (natural, shape) {
+            (Some((w, h)), _) => (whole(w.min(32_768) as f32), whole(h.min(32_768) as f32)),
+            // Only the shape counts beside a given side.
+            (None, Some((w, h))) if explicit_width.is_some() || explicit_height.is_some() => {
+                let scale = if w.fract() == 0.0 && h.fract() == 0.0 { 1.0 } else { 16_384.0 / w.max(h) };
+                ((w * scale).round() as i32, (h * scale).round() as i32)
+            }
+            (None, shape) if self.video(node) => {
+                let (w, h) = shape.unwrap_or((2.0, 1.0));
+                (whole(300.0), whole(300.0 * h / w))
+            }
+            _ => self.missing_picture(node, style),
         };
-        let explicit_width = self
-            .length(style.width, available, style)
-            .or_else(|| attribute("width"));
-        let explicit_height = (if style.height.has_percentage() {
-            None
-        } else {
-            self.length(style.height, 0, style)
-        })
-        .or_else(|| attribute("height"));
-        let (natural_width, natural_height) = natural
-            .map(|(w, h)| {
-                (
-                    (w.min(32_768) as f32 * self.zoom).round() as i32,
-                    (h.min(32_768) as f32 * self.zoom).round() as i32,
-                )
-            })
-            .unwrap_or_else(|| {
-                if self.video(node){return ((300.0*self.zoom).round() as i32,(150.0*self.zoom).round() as i32);}
-                let alt = self
-                    .doc
-                    .attr(node, "alt")
-                    .unwrap_or("Image")
-                    .chars()
-                    .count()
-                    .min(40) as i32;
-                // A placeholder is a replaced box, not a short inline line.
-                // Preserve its content-font minimum and existing ratio when
-                // authored line-height contributes less than the glyph ink.
-                let font = self.font_spec(style);
-                let font_height = font.as_ref().map_or(
-                    (GLYPH_HEIGHT + 3) * self.scale(style), FontSpec::line_height,
-                );
-                let used_height = self.line_height_with_font(style, font.as_ref());
-                let content_height = if matches!(style.line_height, LineHeight::Normal) {
-                    used_height
-                } else {
-                    used_height.max(font_height)
-                };
-                (
-                    (alt * GLYPH_ADVANCE * self.scale(style) + 20).clamp(64, 360),
-                    content_height + 12,
-                )
-            });
         // A drawing that is the page itself fills the window unless it says how
         // large it is. https://www.w3.org/TR/SVG2/geometry.html#Sizing
         let page = self.parents[node] == Some(0) && self.inline_svg(node);
@@ -418,57 +329,32 @@ impl Engine<'_> {
         });
         let explicit_width = explicit_width.or_else(|| share(style.width, "width", natural_width, available));
         let explicit_height = explicit_height.or_else(|| share(style.height, "height", natural_height, self.viewport.height));
-        // Decoded HTML images, video frames and image buttons share natural
-        // dimensions and used-size constraints. Canvas, SVG and undecoded
-        // placeholder/default dimensions retain their separate paths.
-        if self.decoded_constrained_image(node) {
-            // Intrinsic measurement supplies no basis. Actual placement uses
-            // only a specified containing content height, never natural height.
-            let explicit_height = if style.height.has_percentage() {
-                height_reference.and_then(|reference| self.length(style.height, reference, style))
-                    .or_else(|| attribute("height"))
-            } else {
-                explicit_height
-            };
-            if alone {
-                // The two sides are independent. The usual size is that of the
-                // content, also where a given one is that of the border box.
-                let (padding, border) = (self.edges(style.padding, available, style, false), self.border(style, available));
-                let edges = |a: usize, b: usize| if style.border_box { padding[a] + padding[b] + border[a] + border[b] } else { 0 };
-                return self.decoded_image_dimensions(style, available, explicit_width.or(Some(natural_width + edges(1, 3))),
-                    explicit_height.or(Some(natural_height + edges(0, 2))), (natural_width, natural_height), height_reference);
-            }
-            return self.decoded_image_dimensions(style, available, explicit_width, explicit_height,
-                (natural_width, natural_height), height_reference);
+        // The room for a text says nothing about the width of the picture.
+        let explicit_width = explicit_width.or_else(|| (natural.is_none() && shape.is_none() && explicit_height.is_some()
+            && !self.video(node)).then_some(natural_width));
+        if alone {
+            // The two sides are independent. The usual size is that of the
+            // content, also where a given one is that of the border box.
+            let (padding, border) = (self.edges(style.padding, available, style, false), self.border(style, available));
+            let edges = |a: usize, b: usize| if style.border_box { padding[a] + padding[b] + border[a] + border[b] } else { 0 };
+            return self.decoded_image_dimensions(style, available, explicit_width.or(Some(natural_width + edges(1, 3))),
+                explicit_height.or(Some(natural_height + edges(0, 2))), (natural_width, natural_height), height_reference);
         }
-        let mut width = explicit_width.unwrap_or(natural_width).clamp(0, MAX_WIDTH);
-        let mut height = explicit_height
-            .unwrap_or_else(|| {
-                if explicit_width.is_some() && natural_width > 0 {
-                    (i64::from(natural_height) * i64::from(width) / i64::from(natural_width))
-                        .clamp(0, i64::from(MAX_WIDTH)) as i32
-                } else {
-                    natural_height
-                }
-            })
-            .clamp(0, MAX_WIDTH);
-        if explicit_width.is_none() && explicit_height.is_some() && natural_height > 0 {
-            width = (i64::from(natural_width) * i64::from(height) / i64::from(natural_height))
-                .clamp(0, i64::from(MAX_WIDTH)) as i32;
-        }
-        if let Some(maximum) = style
-            .max_width
-            .and_then(|value| self.length(value, available, style))
-        {
-            if width > maximum.max(0) {
-                if explicit_height.is_none() && width > 0 {
-                    height =
-                        (i64::from(height) * i64::from(maximum.max(0)) / i64::from(width)) as i32;
-                }
-                width = maximum.max(0);
-            }
-        }
-        (width, height)
+        self.decoded_image_dimensions(style, available, explicit_width, explicit_height,
+            (natural_width, natural_height), height_reference)
+    }
+
+    /// The room for the text of a picture that is not there.
+    fn missing_picture(&self, node: usize, style: &Style) -> (i32, i32) {
+        let alt = self.doc.attr(node, "alt").unwrap_or("Image").chars().count().min(40) as i32;
+        // A placeholder is a replaced box, not a short inline line.
+        // Preserve its content-font minimum and existing ratio when
+        // authored line-height contributes less than the glyph ink.
+        let font = self.font_spec(style);
+        let font_height = font.as_ref().map_or((GLYPH_HEIGHT + 3) * self.scale(style), FontSpec::line_height);
+        let used_height = self.line_height_with_font(style, font.as_ref());
+        let content_height = if matches!(style.line_height, LineHeight::Normal) { used_height } else { used_height.max(font_height) };
+        ((alt * GLYPH_ADVANCE * self.scale(style) + 20).clamp(64, 360), content_height + 12)
     }
 
     pub(super) fn decoded_image_dimensions(
