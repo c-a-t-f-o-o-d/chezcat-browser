@@ -680,6 +680,9 @@ pub(crate) fn rule(text: &str, mut at: usize, nested: bool) -> Option<Rule> {
 }
 
 #[cfg(test)]
+#[path = "css_grammar_tests.rs"]
+mod grammar_tests;
+#[cfg(test)]
 #[path = "css_number_tests.rs"]
 mod number_tests;
 #[cfg(test)]

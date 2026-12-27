@@ -62,6 +62,8 @@ mod text_direction;
 pub(crate) use text_direction::{field_direction, DirectionScope};
 #[path="css_shorthand_names.rs"]
 mod shorthand_names;
+#[path = "css_list_style.rs"]
+mod list_style;
 #[path="css_text_indent.rs"]
 mod text_indent;
 #[path="css_word_spacing.rs"]
@@ -2878,26 +2880,37 @@ fn css_unescape(value: &str) -> Option<String> {
     Some(out)
 }
 
+/// The words of a family without quotes, with one space between them. Each is a
+/// name, and none is a word that every property has.
+/// https://www.w3.org/TR/css-fonts-4/#family-name-syntax
+fn unquoted_family(text: &str) -> Option<String> {
+    let mut family = String::new();
+    let mut at = 0;
+    while at < text.len() {
+        let (word, end) = syntax::name_at(text, at)?;
+        if ["inherit", "initial", "unset", "revert", "revert-layer", "default"].iter().any(|wide| word.eq_ignore_ascii_case(wide)) { return None; }
+        if !family.is_empty() { family.push(' '); }
+        family.push_str(&word);
+        let rest = text[end..].trim_ascii_start();
+        at = text.len() - rest.len();
+        // White space stands between two words.
+        if at == end && !rest.is_empty() { return None; }
+    }
+    Some(family)
+}
+
 fn font_families(value: &str) -> Option<Vec<String>> {
     let mut names = Vec::new();
     for family in css_list(value)? {
-        if names.len() == 16 {
+        // Lists have at least 20 items.
+        // https://www.w3.org/TR/css-values-4/#component-multipliers
+        if names.len() == 64 {
             return None;
         }
         let name = if family.starts_with(['\'', '"']) {
             css_string(family)?
         } else {
-            if family
-                .chars()
-                .any(|ch| matches!(ch, '\'' | '"' | '(' | ')' | '/' | ';' | ':' | '{' | '}'))
-            {
-                return None;
-            }
-            let name = css_unescape(family)?;
-            if name.chars().next().is_some_and(|ch| ch.is_ascii_digit()) {
-                return None;
-            }
-            name.split_ascii_whitespace().collect::<Vec<_>>().join(" ")
+            unquoted_family(family)?
         };
         if name.is_empty() || name.len() > 256 {
             return None;
@@ -3047,6 +3060,8 @@ fn font_shorthand_component(value: &str, parent_weight: u16, component: Option<&
             });
             return Some(((token, line, families, weight, slant, width.unwrap_or(1000)), specified));
         }
+        // Style, variant, weight and width stand before the size, each once.
+        if tokens > 4 { return None; }
         match token.as_str() {
             "normal" => {}
             "small-caps" if variant_source == "normal" => variant_source = "small-caps",
@@ -4549,7 +4564,8 @@ fn flex_shorthand(value: &str) -> Option<(f32, f32, Length)> {
                 continue;
             }
         }
-        if basis.is_some() {
+        // The words that every property has stand alone.
+        if basis.is_some() || matches!(part, "inherit" | "initial" | "unset") {
             return None;
         }
         basis = Some(sizing_value(part,Length::Auto)?);
@@ -4774,7 +4790,7 @@ fn apply(style: &mut Style, parent: &Style, declaration: &Declaration, has_eleme
             } else if value == "currentcolor" {
                 style.background = Some(style.color);
                 style.background_current_color = true;
-            } else if matches!(value.as_str(), "none" | "initial" | "unset") {
+            } else if matches!(value.as_str(), "initial" | "unset") {
                 style.background = None;
                 style.background_current_color = false;
             } else if let Some(color) = background_color_value(&value) {
@@ -4867,9 +4883,7 @@ fn apply(style: &mut Style, parent: &Style, declaration: &Declaration, has_eleme
             match value.as_str() {
                 "initial" => style.list_style = ListStyle::Disc,
                 "inherit" | "unset" => style.list_style = parent.list_style,
-                _ => for part in value.split_ascii_whitespace() {
-                    if let Some(value) = list_style_type_value(part) { style.list_style = value; }
-                }
+                _ => if let Some(parsed) = list_style::shorthand(&value) { style.list_style = parsed; },
             }
         }
         "margin" => {

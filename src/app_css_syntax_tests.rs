@@ -105,6 +105,31 @@ fn every_entry_reads_a_declaration_alike() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
+/// A value that is not valid as a whole leaves the one before it, in a linked
+/// file, a style element and an attribute, and also when a script writes them.
+#[test]
+fn a_value_with_a_mistake_leaves_the_earlier_one_on_a_page() {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let folder = std::env::temp_dir().join(format!("chezcat-css-mistakes-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    std::fs::create_dir(&folder).unwrap();
+    // The property to read, or the width of the box, its value, and the declarations.
+    const VALUES: &[(&str, &str, &str)] = &[("font-size", "31px", "font:31px a;font:32px inherit"), ("font-size", "31px", "font:31px a;font:32px b 1"), ("font-size", "32px", "font:31px a;font:32px b c1"),
+        ("font-size", "31px", "font:31px a;font:normal normal normal normal normal 32px b"), ("", "50", "flex:0 0 50px;flex:0 0 inherit"), ("", "50", "flex:0 0 50px;flex:0 0 70px 0"),
+        ("", "70", "flex:0 0 50px;flex:70px 0 0"), ("text-indent", "7px", "text-indent:7px;text-indent:8px 9px"), ("overflow-x", "hidden", "overflow:hidden;overflow:auto auto auto")];
+    let rules = |name: &str| VALUES.iter().enumerate().map(|(index, value)| format!("#{name}{index}{{{}}}\n", value.2)).collect::<String>();
+    std::fs::write(folder.join("a.css"), rules("a")).unwrap();
+    let boxes: String = VALUES.iter().enumerate().map(|(index, value)| format!("<section><p id=a{index}></p><p id=b{index}></p><p id=c{index} style=\"{0}\"></p><p id=d{index}></p><p id=e{index}></p></section>", value.2)).collect();
+    let values = VALUES.iter().map(|value| format!("{:?}", [value.0, value.1, value.2])).collect::<Vec<_>>().join(",");
+    let page = folder.join("page.html");
+    std::fs::write(&page, format!("<!doctype html><html><head><title>-</title><link rel=stylesheet href=a.css><style>section{{display:flex}}{}</style></head><body>{boxes}<script>
+        var values=[{values}],out='widths of values',by=id=>document.getElementById(id),sheet=document.createElement('style');
+        sheet.textContent=values.map((v,i)=>'#e'+i+'{{'+v[2]+'}}').join(' ');document.head.appendChild(sheet);
+        values.forEach((v,i)=>{{by('d'+i).setAttribute('style',v[2]);for(var name of 'abcde'){{var box=by(name+i),is=v[0]?getComputedStyle(box).getPropertyValue(v[0]):''+box.offsetWidth;if(is!==v[1])out+=' '+name+' '+v[2]+' '+is;}}}});
+        document.title=out;</script></body></html>", rules("b"))).unwrap();
+    open_in_both(&page, "widths of values");
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
 /// Class names of style systems with utility classes, in a style sheet and in
 /// the queries of scripts, also for elements that change their class.
 #[test]
