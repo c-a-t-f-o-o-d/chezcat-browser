@@ -1070,7 +1070,10 @@ pub(super) fn image_plan(
                 }
                 plan.push(ImageReference {
                     node,
-                    marks: http::image_request::ImageMarks::new(doc.attr(node, "crossorigin"), doc.attr(node, "referrerpolicy"), referrer_policy),
+                    marks: http::image_request::ImageMarks {
+                        priority: http::image_request::Priority::of(doc, node),
+                        ..http::image_request::ImageMarks::new(doc.attr(node, "crossorigin"), doc.attr(node, "referrerpolicy"), referrer_policy)
+                    },
                     target: selected.url,
                     group,
                     density: selected.density,
@@ -1078,6 +1081,8 @@ pub(super) fn image_plan(
             }
         }
     }
+    // Images of the same priority keep the order of the page.
+    plan.sort_by_key(|image| std::cmp::Reverse(image.marks.priority));
     plan
 }
 

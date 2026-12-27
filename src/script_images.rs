@@ -162,6 +162,15 @@ impl ImagesState {
 
     pub(super) fn ask(&mut self, request: DynamicImage) { self.pending.push_back(request); }
 
+    /// The requests of a script are made after it, with the priority that the
+    /// image has then. A lazy image has made its request when it began to wait.
+    pub(super) fn prioritize(&mut self, doc: &Document) {
+        for request in &mut self.pending {
+            if self.entries.get(&request.node).is_some_and(|entry| entry.lazy) { continue; }
+            request.marks.priority = crate::http::image_request::Priority::of(doc, request.node);
+        }
+    }
+
     pub(super) fn has_changes(&self) -> bool { !self.changed.is_empty() || !self.removed.is_empty() || !self.pending.is_empty() }
 }
 

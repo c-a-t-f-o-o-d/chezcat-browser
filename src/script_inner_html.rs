@@ -341,8 +341,11 @@ impl Bridge<'_> {
                         undecided.push(base + local - 1);
                     } else {
                         images.push((base + local - 1, staged.attr(local, "src").map(str::to_owned),
-                            crate::http::image_request::ImageMarks::new(staged.attr(local, "crossorigin"),
-                                staged.attr(local, "referrerpolicy"), self.doc.referrer_policy())));
+                            crate::http::image_request::ImageMarks {
+                                priority: crate::http::image_request::Priority::of(&staged, local),
+                                ..crate::http::image_request::ImageMarks::new(staged.attr(local, "crossorigin"),
+                                    staged.attr(local, "referrerpolicy"), self.doc.referrer_policy())
+                            }));
                     }
                 }
             }

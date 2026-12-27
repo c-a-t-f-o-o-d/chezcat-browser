@@ -118,3 +118,48 @@ fn an_image_takes_its_file_into_the_document_without_another_event() {
     let next = realm.take_image_changes().2.pop_front().unwrap();
     assert!(next.outside && next.source == "/b" && !realm.current_image_request(&entering));
 }
+
+#[test]
+fn an_attribute_that_means_the_same_asks_for_no_file() {
+    let mut page = opened("<img id=i srcset='/a 1x' crossorigin=nonsense referrerpolicy=no-referrer>");
+    assert_eq!(asks(&mut page, "var i=document.getElementById('i');"), []);
+    let again = |cors: bool| vec![("/a".to_owned(), 1.0, !cors)];
+    for (source, expected) in [
+        ("i.setAttribute('crossorigin','');", vec![]),
+        ("i.crossOrigin='anonymous';i.setAttribute('crossorigin','other');", vec![]),
+        ("i.crossOrigin='use-credentials';", again(true)),
+        ("i.setAttribute('crossorigin','USE-credentials');", vec![]),
+        ("i.removeAttribute('crossorigin');", again(false)),
+        ("i.setAttribute('referrerpolicy','No-Referrer');", vec![]),
+        ("i.referrerPolicy='origin';", again(false)),
+        ("i.referrerPolicy='';", again(false)),
+        ("i.referrerPolicy='nonsense';i.removeAttribute('referrerpolicy');", vec![]),
+        ("i.setAttribute('srcset','/a 1x');", again(false)),
+        ("i.fetchPriority='high';", vec![]),
+    ] {
+        assert_eq!(asks(&mut page, source), expected, "{source}");
+    }
+}
+
+#[test]
+fn a_request_has_the_priority_that_the_image_has_after_the_script() {
+    use crate::http::image_request::Priority;
+    let mut opened = opened("<img id=i src=/i><img id=l loading=lazy src=/l><div id=d></div>");
+    let mut asked = |source: &str| {
+        let (doc, forms, page) = &mut opened;
+        let outcome = page.console_eval(doc, forms, source);
+        assert_eq!(outcome.errors, 0, "{source}\n{}", page.report());
+        page.take_image_changes().2.into_iter().map(|request| (request.source, request.marks.priority)).collect::<Vec<_>>()
+    };
+    let get = "var get=function(id){return document.getElementById(id)};";
+    for (source, name, expected) in [
+        ("get('i').src='/a';get('i').fetchPriority='high';", "/a", Priority::High),
+        ("get('i').fetchPriority='low';get('i').src='/b';", "/b", Priority::Low),
+        ("get('i').src='/c';get('i').removeAttribute('fetchpriority');", "/c", Priority::Auto),
+        ("var n=new Image;n.src='/d';n.setAttribute('fetchpriority','HIGH');", "/d", Priority::High),
+        ("get('d').innerHTML='<img fetchpriority=low src=/e>';", "/e", Priority::Low),
+        ("get('d').innerHTML='<picture><source srcset=/f><img fetchpriority=high src=/g></picture>';", "/f", Priority::High),
+    ] {
+        assert_eq!(asked(&format!("{get}{source}")), [(name.to_owned(), expected)], "{source}");
+    }
+}

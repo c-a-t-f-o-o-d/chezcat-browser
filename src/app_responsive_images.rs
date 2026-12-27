@@ -132,7 +132,8 @@ impl App {
 
     /// The orders of a page are open until it has taken their answers, so a
     /// frame that is left out loses none.
-    pub(super) fn accept_picture_report(&mut self, report: Report) -> bool {
+    pub(super) fn accept_picture_report(&mut self, mut report: Report) -> bool {
+        report.orders.sort_by_key(|order| std::cmp::Reverse(order.marks.priority));
         if report.requests { self.collect_native_page_effects(); }
         match report.environment {
             Some(environment) => self.responsive_images.followed = Some(environment),

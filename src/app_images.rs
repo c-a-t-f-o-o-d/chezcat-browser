@@ -82,6 +82,12 @@ pub(super) struct Worker { state: Arc<(Mutex<Shared>, Condvar)>, trust: Arc<crat
 
 fn lane(request: &DynamicImage) -> usize { usize::from(request.outside) }
 
+/// The next job of a thread: the first of those with the highest priority.
+fn next(queue: &VecDeque<Job>, own: usize) -> Option<usize> {
+    queue.iter().enumerate().filter(|(_, job)| lane(&job.request) == own)
+        .min_by_key(|(_, job)| std::cmp::Reverse(job.request.marks.priority)).map(|(place, _)| place)
+}
+
 impl Worker {
     fn new(wake: loader::Wake, trust: Arc<crate::trust::Store>, cookies: Arc<crate::cookies::Session>) -> Result<Self, String> {
         let state = Arc::new((Mutex::new(Shared { queue: VecDeque::new(), completed: VecDeque::new(), active: [None, None], stopping: false, wake, outside: VecDeque::new(), available: Default::default() }), Condvar::new()));
@@ -95,7 +101,7 @@ impl Worker {
                 let mut guard = shared.0.lock().unwrap();
                 let job = loop {
                     if guard.stopping { return; }
-                    if let Some(next) = guard.queue.iter().position(|job| lane(&job.request) == own) { break guard.queue.remove(next).unwrap(); }
+                    if let Some(next) = next(&guard.queue, own) { break guard.queue.remove(next).unwrap(); }
                     guard = shared.1.wait(guard).unwrap();
                 };
                 guard.active[own] = Some((job.request.node, job.slot, job.cancel.clone()));
@@ -432,8 +438,10 @@ impl App {
 
     pub(super) fn admit_image_requests(
         &mut self, changed: std::collections::HashSet<usize>, removed: std::collections::HashSet<usize>,
-        requests: VecDeque<DynamicImage>,
+        mut requests: VecDeque<DynamicImage>,
     ) -> bool {
+        // The worker begins with the first one that it gets.
+        requests.make_contiguous().sort_by_key(|request| std::cmp::Reverse(request.marks.priority));
         let any = !changed.is_empty();
         for node in changed {
             if let Some(worker) = &self.dynamic_images { worker.cancel_node(node, Slot::ScriptImage); }
