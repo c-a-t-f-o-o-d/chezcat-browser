@@ -575,7 +575,11 @@ impl Engine<'_> {
             let mut intrinsic = self.intrinsic(child, depth + 1);
             // Percentages have a reference here, so a picture is no narrower
             // than they make it.
-            if image { intrinsic.minimum = intrinsic.preferred; }
+            if image && matches!(self.drawing_size(child), super::size_hints::DrawingSize::Shape(..)) && child_style.width == Length::Auto {
+                // It fills the container and can shrink from there.
+                let room = basis.unwrap_or(width).saturating_sub(margin[1] + margin[3]).max(intrinsic.minimum);
+                intrinsic.preferred = intrinsic.preferred.min(room);
+            } else if image { intrinsic.minimum = intrinsic.preferred; }
             group.items.push(FlexItem {
                 nodes: vec![child],
                 style: child_style,

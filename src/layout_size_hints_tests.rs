@@ -200,3 +200,91 @@ fn the_zoom_of_the_page_changes_every_size_alike() {
         }
     }
 }
+
+/// A drawing with a shape of 4 to 3 and no size.
+const SHAPE: &str = "<svg id=i viewBox='0 0 80 60'></svg>";
+
+#[test]
+fn a_drawing_with_a_shape_and_no_size_fills_its_place() {
+    for (outer, rules, expected) in [
+        ("width:200px", "", (200, 150)),
+        ("width:200px", "svg{display:inline}", (200, 150)),
+        ("width:200px", "svg{display:inline-block}", (200, 150)),
+        ("width:200px", "svg{margin:0 20px 0 10px;padding:5px;border:5px solid}", (170, 133)),
+        ("width:200px;display:flex", "svg{align-self:flex-start}", (200, 150)),
+        ("width:200px;display:flex;flex-direction:column", "", (200, 150)),
+        ("width:200px;display:flex;flex-direction:column;align-items:flex-start", "", (200, 150)),
+        ("width:200px;display:grid", "", (200, 150)),
+        ("width:200px;display:grid;grid-template-columns:120px 80px", "", (120, 90)),
+        ("width:200px;position:relative", "svg{position:absolute}", (200, 150)),
+        ("width:200px;position:relative", "svg{position:absolute;left:30px;right:50px}", (120, 90)),
+        // Shrinking places have the width of the window at most.
+        ("display:inline-block", "", (400, 300)),
+        ("position:absolute", "", (400, 300)),
+        // Given sides, also those that depend on the place.
+        ("width:200px", "svg{width:100px}", (100, 75)),
+        ("width:200px", "svg{width:50%}", (100, 75)),
+        ("width:200px", "svg{height:30px}", (40, 30)),
+        ("width:200px;height:100px", "svg{height:60%}", (80, 60)),
+        ("width:200px", "svg{height:60%}", (200, 150)),
+        ("width:200px;display:flex", "svg{height:30px}", (40, 30)),
+        // Bounds keep the shape where they can.
+        ("width:200px", "svg{max-width:100px}", (100, 75)),
+        ("width:200px", "svg{max-height:60px}", (80, 60)),
+        ("width:200px", "svg{min-height:300px}", (400, 300)),
+        ("width:200px", "svg{min-width:240px}", (240, 180)),
+        ("width:200px", "svg{max-width:100px;min-height:150px}", (100, 150)),
+        ("width:200px", "svg{min-width:100px;max-height:30px}", (100, 30)),
+    ] {
+        for file in [Some((80, 60)), None] {
+            assert_eq!(size(rules, &format!("<div id=o style='{outer}'>{SHAPE}</div>"), file), expected, "{outer} | {rules}");
+        }
+    }
+    let table = format!("<table cellspacing=0 cellpadding=0 width=200><tr><td>{SHAPE}</table>");
+    assert_eq!(size("", &table, Some((80, 60))), (200, 150));
+    for zoom in [0.5, 2.0] {
+        assert_eq!(boxes("", &format!("<div style='width:200px'>{SHAPE}</div>"), Some((80, 60)), zoom)[0], ((200.0 * zoom) as i32, (150.0 * zoom) as i32));
+    }
+}
+
+#[test]
+fn a_drawing_without_a_size_leaves_room_for_the_others() {
+    // Its smallest width is nothing, so it shrinks and the text keeps its room.
+    let [drawing, text] = boxes("", &format!("<div style='display:flex;width:200px'>{SHAPE}<p id=o style='margin:0'>abcde</p></div>"), Some((80, 60)), 1.0);
+    assert_eq!((drawing.0 + text.0, text.0), (200, 60));
+    let [drawing, text] = boxes("", &format!("<table cellspacing=0 cellpadding=0 width=200><tr><td>{SHAPE}<td id=o>abcde</table>"), Some((80, 60)), 1.0);
+    assert!(drawing.0 + text.0 == 200 && text.0 >= 60, "{drawing:?} {text:?}");
+    // Bounds are its smallest and preferred width.
+    for (rules, expected) in [("svg{min-width:120px}", 120), ("svg{min-height:60px}", 80), ("svg{max-width:90px}", 90), ("svg{width:70px}", 70), ("svg{height:30px}", 40), ("svg{min-width:40px;min-height:60px}", 80)] {
+        assert_eq!(boxes(rules, &format!("<div id=o style='display:inline-block'>{SHAPE}</div>"), Some((80, 60)), 1.0)[1].0, expected, "{rules}");
+    }
+}
+
+#[test]
+fn what_a_drawing_says_about_its_size_decides_about_its_shape() {
+    for (attributes, rules, expected) in [
+        // The shape of the viewBox, however small its numbers are.
+        ("viewBox='0 0 .5 .25'", "", (200, 100)),
+        ("viewBox='0 0 1 3'", "svg{width:10px}", (10, 30)),
+        ("viewBox='-5 -5 160,40'", "", (200, 50)),
+        ("viewBox='0 0 80 60' width=100%", "", (200, 150)),
+        ("viewBox='0 0 80 60' width=50%", "", (100, 75)),
+        ("viewBox='0 0 80 60' height=100%", "", (200, 150)),
+        ("viewBox='0 0 80 60' width=100% height=100%", "", (200, 150)),
+        // One side of its own gives the other one.
+        ("viewBox='0 0 80 60' height=30", "", (40, 30)),
+        // Without a shape the sides do not depend on each other.
+        ("", "svg{width:100px}", (100, 150)),
+        ("", "svg{height:30px}", (300, 30)),
+        ("", "svg{max-width:100%}", (200, 150)),
+        ("viewBox='0 0 0 5'", "svg{width:100px}", (100, 150)),
+        ("viewBox='wide'", "svg{width:100px}", (100, 150)),
+        ("width=100%", "", (200, 150)),
+        ("width=80", "svg{max-width:40px}", (40, 150)),
+        // Two sides are a shape.
+        ("width=300 height=150", "svg{max-width:100%;height:auto}", (200, 100)),
+    ] {
+        let natural = if attributes.contains("80 60' height=30") { (40, 30) } else if attributes == "width=80" { (80, 150) } else { (300, 150) };
+        assert_eq!(size(rules, &format!("<div style='width:200px'><svg id=i {attributes}></svg></div>"), Some(natural)), expected, "{attributes} | {rules}");
+    }
+}
