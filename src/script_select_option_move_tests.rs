@@ -82,14 +82,15 @@ fn option_move_budget_refusals_do_not_publish_tree_native_state_or_observers() {
 
 #[test]
 fn option_move_at_native_capacity_neither_duplicates_choices_nor_admits_other_permutations() {
-    let markup=format!("<select id=s>{}</select>","<option value=x>X</option><!--anchor-->".repeat(forms::MAX_SELECT_OPTIONS));
+    let _small = crate::forms::limits::small();
+    let markup=format!("<select id=s>{}</select>","<option value=x>X</option><!--anchor-->".repeat(crate::forms::limits::SMALL.list_options));
     let mut d=crate::html::parse(&format!("<!doctype html><body>{markup}</body>"));d.scripting_enabled=true;
     let mut f=Forms::new(&d);let mut p=Page::new();assert_eq!(p.start(&mut d,&mut f,&[]).errors,0);
     let s=id(&d,"s");let child=d.nodes[s].children[0];
     let before:Vec<_>=f.controls[&s].select.as_ref().unwrap().options.iter().map(|o|o.node).collect();
     run(&mut d,&mut f,&mut p,"var s=document.getElementById('s');s.appendChild(s.firstChild);");
     let after:Vec<_>=f.controls[&s].select.as_ref().unwrap().options.iter().map(|o|o.node).collect();
-    assert_eq!(after.len(),forms::MAX_SELECT_OPTIONS);assert_eq!(after.last(),Some(&child));assert_eq!(after[..after.len()-1],before[1..]);
+    assert_eq!(after.len(),crate::forms::limits::SMALL.list_options);assert_eq!(after.last(),Some(&child));assert_eq!(after[..after.len()-1],before[1..]);
 }
 
 fn native_snapshot(forms:&Forms)->String {

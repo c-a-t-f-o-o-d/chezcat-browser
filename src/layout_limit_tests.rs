@@ -133,6 +133,7 @@ fn content_below_the_depth_limit_is_reported() {
 
 #[test]
 fn container_limits_report_only_what_they_leave_out() {
+    let _small = crate::forms::limits::small();
     let repeat = |open: &str, item: &str, count: usize, close: &str| format!("{open}{}\n{close}", item.repeat(count));
     let few = Budget { entries: 20, ..limits::BUDGET_OF_A_PAGE };
     for (open, item, close, reached) in [
@@ -147,8 +148,8 @@ fn container_limits_report_only_what_they_leave_out() {
         assert_eq!(limit_with(few, &repeat(open, item, 20, close)), None, "{open}{item}");
         assert_eq!(limit_with(few, &repeat(open, item, 21, close)), Some(reached), "{open}{item}");
     }
-    assert_eq!(limit(&repeat("<div>", "<input>", forms::MAX_CONTROLS, "</div>")), None);
-    assert_eq!(limit(&repeat("<div>", "<input>", forms::MAX_CONTROLS + 1, "</div>")), Some(LayoutLimit::Controls));
+    assert_eq!(limit(&repeat("<div>", "<input>", crate::forms::limits::SMALL.controls, "</div>")), None);
+    assert_eq!(limit(&repeat("<div>", "<input>", crate::forms::limits::SMALL.controls + 1, "</div>")), Some(LayoutLimit::Controls));
     let measured = repeat("<div style='display:flex'><div>", "<i>a</i>", 201, "</div></div>");
     assert_eq!(limit_with(Budget { visits: 400, ..limits::BUDGET_OF_A_PAGE }, &measured), Some(LayoutLimit::Measurements));
 }

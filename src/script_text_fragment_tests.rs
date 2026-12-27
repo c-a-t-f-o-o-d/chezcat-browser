@@ -113,8 +113,9 @@ fn text_fragment_unsupported_types_contexts_and_associations_refuse_atomically()
 
 #[test]
 fn text_fragment_batch_control_and_value_limits_publish_no_partial_state() {
+    let _small = crate::forms::limits::small();
     for (existing, source) in [
-        ("<input>".repeat(forms::MAX_CONTROLS - 1), "<input><input>".to_owned()),
+        ("<input>".repeat(crate::forms::limits::SMALL.controls - 1), "<input><input>".to_owned()),
         (String::new(), format!("<input value='{}'>", "🦀".repeat(forms::MAX_VALUE_UNITS / 2 + 1))),
         ((0..32).map(|_| format!("<input value='{}'>", "x".repeat(forms::MAX_VALUE_UNITS))).collect::<String>(), "<input value=x>".to_owned()),
     ] {

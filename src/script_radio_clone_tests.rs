@@ -274,6 +274,7 @@ fn radio_clone_later_protected_descendant_rolls_back_native_staging_and_preserve
 
 #[test]
 fn radio_clone_exact_node_native_storage_and_work_boundaries_publish_once_or_restore_all_state() {
+    let _small = crate::forms::limits::small();
     let (mut doc, mut forms, mut page) = staged("", "");
     page.state.rebuild(&doc).unwrap();
     let base = doc.nodes.len();
@@ -326,7 +327,7 @@ fn radio_clone_exact_node_native_storage_and_work_boundaries_publish_once_or_res
     );
     for mode in ["nodes", "controls", "retained", "work", "copies", "exact"] {
         let filler = if mode == "controls" {
-            "<input>".repeat(forms::MAX_CONTROLS - native_count - 1)
+            "<input>".repeat(crate::forms::limits::SMALL.controls - native_count - 1)
         } else {
             String::new()
         };
@@ -339,7 +340,7 @@ fn radio_clone_exact_node_native_storage_and_work_boundaries_publish_once_or_res
         page.state.host_work = spent_work - usize::from(mode == "work");
         page.state.copy_work = spent_copies - usize::from(mode == "copies");
         if mode == "controls" {
-            assert_eq!(forms.controls.len() + 1, forms::MAX_CONTROLS);
+            assert_eq!(forms.controls.len() + 1, crate::forms::limits::SMALL.controls);
             page.state.host_work = usize::MAX;
             page.state.copy_work = usize::MAX;
             page.state.retained_limit = usize::MAX;

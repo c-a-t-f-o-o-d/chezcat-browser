@@ -167,6 +167,7 @@ fn the_default_text_of_an_edited_text_area_changes_behind_its_text_and_cursor() 
 
 #[test]
 fn a_default_text_counts_for_the_limits_behind_an_edited_text() {
+    let _small = crate::forms::limits::small();
     let mut body = String::from("<textarea id=t></textarea>");
     for _ in 0..30 { body.push_str(&format!("<textarea class=o>{}</textarea>", "a".repeat(4096))); }
     body.push_str(&format!("<select><option value='{}'>L</select>", "b".repeat(3900)));
@@ -198,7 +199,8 @@ fn the_page_title_follows_every_change() {
 
 #[test]
 fn a_limit_refuses_the_change_before_anything_happens() {
-    let full = format!("<select id=s>{}</select><textarea id=t>a</textarea>", "<option>x".repeat(forms::MAX_SELECT_OPTIONS));
+    let _small = crate::forms::limits::small();
+    let full = format!("<select id=s>{}</select><textarea id=t>a</textarea>", "<option>x".repeat(crate::forms::limits::SMALL.list_options));
     for (body, source, message) in [
         (full.as_str(), "s.append(document.createElement('option'))", "512 options"),
         (full.as_str(), "s.replaceChild(two(),s.firstChild)", "512 options"),
@@ -224,12 +226,13 @@ fn a_limit_refuses_the_change_before_anything_happens() {
 
 #[test]
 fn only_the_options_count_for_the_limit_of_a_list() {
+    let _small = crate::forms::limits::small();
     for between in ["\n", "<!--anchor-->"] {
-        for count in [forms::MAX_SELECT_OPTIONS - 1, forms::MAX_SELECT_OPTIONS] {
+        for count in [crate::forms::limits::SMALL.list_options - 1, crate::forms::limits::SMALL.list_options] {
             let (mut doc, mut forms, mut page) = page(&format!("<select id=s>\n{}</select>", format!("<option value=x>X</option>{between}").repeat(count)));
             page.state.node_limit = 20_000;
             let last = run(&mut doc, &mut forms, &mut page, "var s=document.getElementById('s'),n=document.createElement('option'),name='';n.value='new';try{s.append(n);}catch(e){name=e.name;}[name,s.options.length,s.lastChild===n].join()").unwrap();
-            assert_eq!(last, if count < forms::MAX_SELECT_OPTIONS { ",512,true".to_owned() } else { "NotSupportedError,512,false".into() });
+            assert_eq!(last, if count < crate::forms::limits::SMALL.list_options { ",512,true".to_owned() } else { "NotSupportedError,512,false".into() });
             assert_eq!(run(&mut doc, &mut forms, &mut page, "s.replaceChild(n,s.options[0]);[s.options[0]===n,s.value,s.options.length<=512].join()").unwrap(), "true,x,true");
             same_as_tree(&doc, &forms, between);
         }

@@ -218,6 +218,8 @@ impl Forms {
         let leaving = &change.nodes[..change.leaving];
         let stays = |node: usize| Some(node) != change.edited && !leaving.contains(&node);
         let holder = if area { Some(parent) } else { around(doc, parent, "option") };
+        let limits = limits();
+        let mut growth = Growth { freed, ..Growth::default() };
         // The value of the selected option is held twice.
         let mut bytes = new.bytes + new.longest;
         if area && new.unpaired { return Err("Native textarea defaults cannot represent unpaired UTF-16 units; no content was changed.".into()); }
@@ -244,19 +246,17 @@ impl Forms {
         }
         if let Some(at) = plan.lists.iter().find(|content| Some(content.node) == list) {
             let count = at.options.len() - at.gone.len() + new.options;
-            if new.options != 0 && count > MAX_SELECT_OPTIONS { return Err("A list is limited to 512 options; no tree was changed.".into()); }
+            if new.options != 0 && count > limits.list_options { return Err(format!("A list is limited to {} options; no tree was changed.", limits.list_options)); }
             let rows = self.controls.get(&at.node).and_then(|control| control.select.as_ref()).map_or(0, |state| state.rows.len());
             let groups = change.nodes.iter().filter(|&&node| html(doc, node, "optgroup") && around(doc, node, "select") == list).count();
-            if new.options + new.groups != 0 && (rows + new.options + new.groups).saturating_sub(at.gone.len() + groups) > MAX_SELECT_ROWS {
-                return Err("A list is limited to 1024 options and groups; no tree was changed.".into());
+            if new.options + new.groups != 0 && (rows + new.options + new.groups).saturating_sub(at.gone.len() + groups) > limits.list_rows {
+                return Err(format!("A list is limited to {} options and groups; no tree was changed.", limits.list_rows));
             }
-            let total: usize = self.controls.values().filter_map(|control| control.select.as_ref()).map(|select| select.options.len()).sum();
-            let gone: usize = plan.lists.iter().map(|list| list.gone.len()).sum();
-            if new.options != 0 && total - gone + new.options > MAX_TOTAL_OPTIONS { return Err("The lists of a page are limited to 4096 options; no tree was changed.".into()); }
+            growth.options = new.options;
+            growth.freed_options = plan.lists.iter().map(|list| list.gone.len()).sum();
         }
-        if bytes != 0 && self.text_payload(None)?.saturating_sub(freed).saturating_add(bytes) > MAX_TOTAL_VALUE_BYTES {
-            return Err("Combined form names, values and defaults exceed 128 KiB; no content was changed.".into());
-        }
+        growth.bytes = bytes;
+        if bytes != 0 || growth.options != 0 { self.admit(growth, "no content was changed")?; }
         Ok(())
     }
 
@@ -352,18 +352,13 @@ impl Forms {
 
     /// Checks the limits for new lists and inputs with this content.
     pub(crate) fn admit_lists(&self, doc: &Document, lists: usize, controls: usize, nodes: &[usize]) -> Result<(), String> {
-        if self.controls.len().saturating_add(controls).saturating_add(lists) > MAX_CONTROLS {
+        if self.controls.len().saturating_add(controls).saturating_add(lists) > limits().controls {
             return Err("Native form control limit reached before a list was created.".into());
         }
         let new = load(doc, nodes.iter().copied())?;
-        let total: usize = self.controls.values().filter_map(|control| control.select.as_ref()).map(|select| select.options.len()).sum();
-        if total + new.options > MAX_TOTAL_OPTIONS { return Err("The lists of a page are limited to 4096 options; no node was created.".into()); }
         let names: usize = nodes.iter().filter(|&&node| html(doc, node, "select") || html(doc, node, "input"))
             .flat_map(|&node| [doc.attr(node, "name"), doc.attr(node, "value")]).map(|text| text.map_or(0, str::len)).sum();
-        if self.text_payload(None)?.saturating_add(new.bytes).saturating_add(names) > MAX_TOTAL_VALUE_BYTES {
-            return Err("Combined form names, values and defaults exceed 128 KiB; no node was created.".into());
-        }
-        Ok(())
+        self.admit(Growth { bytes: new.bytes.saturating_add(names), options: new.options, ..Growth::default() }, "no node was created")
     }
 
     /// Gives a new list or input outside of a page its control.

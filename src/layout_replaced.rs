@@ -12,7 +12,7 @@ impl Engine<'_> {
     }
 
     pub(super) fn control(&mut self, node: usize, style: &Style, kind: Kind) {
-        if self.leaves.controls.len() >= forms::MAX_CONTROLS {
+        if self.leaves.controls.len() >= forms::limits::limits().controls {
             self.reached(LayoutLimit::Controls, self.current_node);
             return;
         }
@@ -179,7 +179,7 @@ impl Engine<'_> {
     }
 
     pub(super) fn image_control(&mut self, node: usize, style: &Style) {
-        if self.leaves.controls.len() >= forms::MAX_CONTROLS || self.drawn >= limits::budget().items
+        if self.leaves.controls.len() >= forms::limits::limits().controls || self.drawn >= limits::budget().items
         {
             self.reached(if self.drawn >= limits::budget().items { LayoutLimit::PaintItems } else { LayoutLimit::Controls }, node);
             return;

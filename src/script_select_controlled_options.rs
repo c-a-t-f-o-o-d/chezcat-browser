@@ -59,7 +59,12 @@ impl Bridge<'_>{
  fn native_option_owner(&self,object:u32)->Option<usize>{
   let node=node_index(object)?;if !self.forms.offered_option(self.doc,node){return None;}forms::option_list(self.doc,node)
  }
- fn option_state_work(&mut self)->Result<(),String>{self.state.work(forms::MAX_SELECT_OPTIONS.saturating_add(dom_tree::MAX_DOM_DEPTH))}
+ // Finding an option reads the list around it.
+ fn option_state_work(&mut self,object:u32)->Result<(),String>{
+  let options=node_index(object).and_then(|node|forms::option_list(self.doc,node)).and_then(|list|self.forms.controls.get(&list))
+   .and_then(|control|control.select.as_ref()).map_or(0,|state|state.options.len());
+  self.state.work(options.saturating_mul(2).saturating_add(dom_tree::MAX_DOM_DEPTH))
+ }
  fn native_option_selected_target(&mut self,object:u32)->Result<(usize,usize),String>{
   self.validate_option_selected(object).map_err(|(_,message)|message)?;let node=self.node(object)?;
   let owner=self.native_option_owner(object).ok_or("Native option selection owner is unavailable.")?;
@@ -68,11 +73,11 @@ impl Bridge<'_>{
   index.map(|index|(owner,index)).ok_or_else(||"Option selectedness requires an option in the supported native single-select model.".into())
  }
  pub(super) fn option_selected_get(&mut self,object:u32)->Result<Value,String>{
-  self.validate_option_selected(object).map_err(|(_,message)|message)?;self.option_state_work()?;
+  self.validate_option_selected(object).map_err(|(_,message)|message)?;self.option_state_work(object)?;
   if self.native_option_owner(object).is_none(){let node=self.node(object)?;return Ok(Value::Bool(self.forms.option_state(self.doc,node).0));}
   let(owner,index)=self.native_option_selected_target(object)?;Ok(Value::Bool(self.forms.controls[&owner].select.as_ref().unwrap().selected==Some(index)))}
  pub(super) fn option_selected_set(&mut self,object:u32,value:&Value)->Result<(),String>{
-  self.validate_option_selected(object).map_err(|(_,message)|message)?;self.option_state_work()?;
+  self.validate_option_selected(object).map_err(|(_,message)|message)?;self.option_state_work(object)?;
   if self.native_option_owner(object).is_none(){let node=self.node(object)?;self.forms.choose_loose_option(node,value.truthy());return Ok(());}
   let(owner,index)=self.native_option_selected_target(object)?;let control=&self.forms.controls[&owner];let state=control.select.as_ref().unwrap();
   let selected=if value.truthy(){Some(index)}else{state.selected.filter(|current|*current!=index).or_else(||state.options.iter().position(|entry|!entry.disabled))};

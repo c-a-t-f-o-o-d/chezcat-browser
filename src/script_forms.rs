@@ -449,6 +449,7 @@ saved.delete('q');
 
     #[test]
     fn form_submission_entry_list_recovers_after_encoded_size_refusal() {
+        let _small = crate::forms::limits::small();
         let (mut doc, mut forms, mut page) = run_fixture(
             "<form name=f method=post action='/send'></form>",
             r#"

@@ -424,7 +424,7 @@ impl Bridge<'_> {
         if name.html_is("type") { return Ok(None); }
         if name.html_is("value") && (self.owned_native_checkbox(node) || self.owned_native_radio(node)) {
             let bytes = value.map_or(2,str::len);
-            self.state.work(self.forms.default_scan_work().saturating_add(bytes).saturating_add(self.forms.controls.len()))?;
+            self.state.work(self.forms.default_scan_work().saturating_add(bytes))?;
             // Raw initial text, the four-byte editor, and the bounded caption
             // are prepared privately before the attribute's own preflight.
             self.state.copies(bytes.checked_mul(6).ok_or("Checkable INPUT value copy accounting overflow.")?)?;
@@ -433,7 +433,9 @@ impl Bridge<'_> {
         if !(self.native_text_input(node) || name.html_is("name") && (self.owned_native_checkbox(node) || self.owned_native_radio(node))) { return Ok(None); }
         let scanned=self.forms.default_scan_work();
         let input=value.map_or(0,str::len);
-        self.state.work(scanned.saturating_add(input).saturating_add(self.forms.controls.len()))?;
+        // A new name of a checked radio button looks at all others.
+        let peers = self.forms.controls.get(&node).filter(|control| control.kind == Kind::Radio && control.checked).map_or(1, |_| self.forms.controls.len());
+        self.state.work(scanned.saturating_add(input).saturating_add(peers))?;
         // One raw default plus at most one four-byte-per-character editor;
         // charge this upper bound before prepare makes the first allocation.
         self.state.copies(input.checked_mul(5).ok_or("Text INPUT default copy accounting overflow.")?)?;

@@ -179,10 +179,8 @@ impl Forms {
         if existing.is_some_and(|control|!matches!(control.kind,Kind::Button|Kind::Submit|Kind::Reset)) {
             return Err("BUTTON native identity does not match its control kind.".into());
         }
-        let mut bytes = self.text_payload(None)?;
-        if let Some(control) = existing { bytes = bytes.checked_sub(text_inputs::control_payload(control)?).ok_or("BUTTON payload accounting underflow.")?; }
-        bytes = bytes.checked_add(name.len()).and_then(|bytes|bytes.checked_add(text.len())).ok_or("BUTTON payload accounting overflow.")?;
-        if bytes > MAX_TOTAL_VALUE_BYTES { return Err("Combined form names, values and defaults exceed 128 KiB; no BUTTON attribute was changed.".into()); }
+        let old = existing.map_or(Ok(0), text_inputs::control_payload)?;
+        self.admit(Growth::replaced(old, name.len() + text.len()), "no BUTTON attribute was changed")?;
         if existing.is_none() { return Ok(None); }
         let update = match key {
             "name" => ButtonUpdate::Name(copied(name)?),
@@ -196,11 +194,11 @@ impl Forms {
     pub(crate) fn add_fragment_buttons(&self,doc:&Document,base:usize,nodes:&[usize],plan:&mut SelectFormPlan)->Result<(),String>{self.add_button_sources(doc,nodes.iter().copied().map(|node|(node,base+node-1)),plan)}
     fn add_button_sources(&self, doc: &Document, nodes: impl ExactSizeIterator<Item=(usize,usize)>, plan: &mut SelectFormPlan) -> Result<(), String> {
         let count=nodes.len();
-        if self.controls.len().saturating_add(plan.additions.len()).saturating_add(count) > MAX_CONTROLS {
+        if self.controls.len().saturating_add(plan.additions.len()).saturating_add(count) > limits().controls {
             return Err("Native form control limit reached before BUTTON insertion.".into());
         }
-        let mut bytes = self.text_payload(None)?;
-        for control in plan.additions.values() { bytes = bytes.checked_add(text_inputs::control_payload(control)?).ok_or("Native form payload overflow.")?; }
+        let mut bytes = text_inputs::planned_payload(plan)?;
+        let limit = limits().text;
         for (node,target) in nodes {
             if self.controls.contains_key(&target) || plan.additions.contains_key(&target) { return Err("BUTTON native identity is already owned.".into()); }
             button_identity(doc,node)?;
@@ -208,7 +206,7 @@ impl Forms {
             let initial = doc.attr(node,"value").unwrap_or("");
             if name.len() > MAX_QUERY || initial.encode_utf16().count() > MAX_VALUE_UNITS { return Err("BUTTON name/value limit reached before insertion.".into()); }
             bytes = bytes.checked_add(name.len()).and_then(|bytes|bytes.checked_add(initial.len())).ok_or("BUTTON payload accounting overflow.")?;
-            if bytes > MAX_TOTAL_VALUE_BYTES { return Err("Combined form names, values and defaults exceed 128 KiB; no BUTTON was admitted.".into()); }
+            if bytes > limit { return Err(format!("Combined form names, values and defaults exceed {} KiB; no BUTTON was admitted.", limit / 1024)); }
             let caption = checked_caption(doc,node)?;
             let value = raw_editor(initial)?;
             let retained = name.len().checked_add(initial.len()).and_then(|bytes|bytes.checked_add(caption.len()))
@@ -222,6 +220,7 @@ impl Forms {
             plan.retained_bytes = plan.retained_bytes.checked_add(retained).ok_or("Native BUTTON retained payload overflow.")?;
             plan.additions.insert(target,control);
         }
+        self.admit(Growth { bytes, ..Growth::default() }, "no BUTTON was admitted")?;
         plan.metadata.try_reserve(count).map_err(|_| "BUTTON owner plan reservation failed.")?;
         Ok(())
     }

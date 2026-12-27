@@ -75,9 +75,10 @@ fn created_checkbox_attribute_routes_require_real_lowercase_null_namespace_type(
 
 #[test]
 fn created_checkbox_admission_charges_native_and_attribute_bytes_together() {
+    let _small = crate::forms::limits::small();
     for mode in ["retained", "copy", "work", "capacity"] {
         // The fixture already has two native controls besides this markup.
-        let others = if mode == "capacity" { "<input>".repeat(forms::MAX_CONTROLS - 2) } else { String::new() };
+        let others = if mode == "capacity" { "<input>".repeat(crate::forms::limits::SMALL.controls - 2) } else { String::new() };
         let (mut doc, mut forms, mut page) = fixture(&others,
             "var input=document.createElement('input');input.id='created';var incoming=document.createAttribute('type');incoming.value='CheckBox';document.getElementById('neighbor').value='neighbor edited';");
         let node = id(&doc,"created");
@@ -93,7 +94,7 @@ fn created_checkbox_admission_charges_native_and_attribute_bytes_together() {
             "retained" => page.state.retained_limit = before.retained + growth - 1,
             "copy" => page.state.copy_work = 0,
             "work" => page.state.host_work = 0,
-            _ => assert_eq!(forms.controls.len(), forms::MAX_CONTROLS),
+            _ => assert_eq!(forms.controls.len(), crate::forms::limits::SMALL.controls),
         }
         let adopt = |doc: &mut Document, forms: &mut Forms, page: &mut Page| {
             Bridge { doc, forms, state:&mut page.state }.set_attribute_node(node_handle(node), &[Value::Host(handle)])

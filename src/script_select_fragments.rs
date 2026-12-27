@@ -80,7 +80,7 @@ impl Bridge<'_> {
         for node in moved {
             let button = self.fresh_button(node);
             if button || self.fresh_text_input(node) || self.detached_file_input(node) {
-                if created_inputs.len().saturating_add(created_buttons.len()) >= forms::MAX_CONTROLS { return Err("Native form control limit reached before created control insertion.".into()); }
+                if created_inputs.len().saturating_add(created_buttons.len()) >= forms::limits::limits().controls { return Err("Native form control limit reached before created control insertion.".into()); }
                 if button { created_buttons.push(node); } else { created_inputs.push(node); }
             }
             if self.forms.controls.contains_key(&node) { affected.push(node); }
@@ -92,7 +92,7 @@ impl Bridge<'_> {
         }
         let extra = fragment.map_or(0, |(doc, _)| doc.nodes.len().saturating_sub(1));
         if fragment.is_some_and(|(_, base)| base != self.doc.nodes.len()) { return Err("Select fragment identity base changed.".into()); }
-        self.state.work(extra.saturating_add(self.forms.controls.len()))?;
+        self.state.work(extra.saturating_add(affected.len()))?;
         if !created_inputs.is_empty() {
             self.state.work(self.forms.default_scan_work())?;
             let mut copy = 0usize;
@@ -148,7 +148,9 @@ impl Bridge<'_> {
             None => store.parent(node),
         };
         let mut selects = Vec::new();
-        selects.try_reserve(self.forms.controls.len().saturating_add(plan.additions.len())).map_err(|_| "Select owner plan reservation failed.")?;
+        let count_of_selects = affected.len().saturating_add(plan.additions.len());
+        selects.try_reserve(count_of_selects).map_err(|_| "Select owner plan reservation failed.")?;
+        plan.metadata.try_reserve(count_of_selects).map_err(|_| "Select owner plan reservation failed.")?;
         selects.extend(affected);
         selects.extend(plan.additions.keys().copied());
         let view = SelectView { document: self.doc, fragment };

@@ -223,8 +223,9 @@ fn checkbox_fragment_later_unsupported_child_context_and_resource_failures_are_a
 
 #[test]
 fn checkbox_fragment_native_count_value_payload_and_retention_limits_publish_no_prefix() {
+    let _small = crate::forms::limits::small();
     for (existing, source) in [
-        ("<input>".repeat(forms::MAX_CONTROLS - 2), "<input type=checkbox><input type=checkbox>".to_owned()),
+        ("<input>".repeat(crate::forms::limits::SMALL.controls - 2), "<input type=checkbox><input type=checkbox>".to_owned()),
         (String::new(), format!("<input type=checkbox><input type=checkbox value='{}'>", "🦀".repeat(forms::MAX_VALUE_UNITS / 2 + 1))),
         ((0..31).map(|_|format!("<input value='{}'>", "x".repeat(forms::MAX_VALUE_UNITS))).collect(), format!("<input type=checkbox value='{}'>", "y".repeat(forms::MAX_VALUE_UNITS))),
         (String::new(), format!("<input type=checkbox><input type=checkbox name='{}'>", "n".repeat(8193))),

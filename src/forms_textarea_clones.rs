@@ -10,11 +10,12 @@ impl Forms {
         retained_limit: usize,
         mut charge: impl FnMut(usize, usize) -> Result<(), String>,
     ) -> Result<SelectFormPlan, String> {
-        if self.controls.len().saturating_add(sources.len()) > MAX_CONTROLS {
+        if self.controls.len().saturating_add(sources.len()) > limits().controls {
             return Err("Native form control limit reached before textarea cloning.".into());
         }
         charge(self.default_scan_work(), 0)?;
-        let mut payload = self.text_payload(None)?;
+        let limit = limits().text;
+        let mut payload = 0usize;
         let mut plan = SelectFormPlan {
             additions: BTreeMap::new(),
             metadata: Vec::new(),
@@ -85,11 +86,8 @@ impl Forms {
                 .checked_add(name.len())
                 .and_then(|bytes| bytes.checked_add(initial_bytes.max(live_bytes)))
                 .ok_or("Textarea clone form payload overflow.")?;
-            if payload > MAX_TOTAL_VALUE_BYTES {
-                return Err(
-                    "Combined form names, values and defaults exceed 128 KiB during cloning."
-                        .into(),
-                );
+            if payload > limit {
+                return Err(format!("Combined form names, values and defaults exceed {} KiB during cloning.", limit / 1024));
             }
             let caption_bytes = caption.chars().take(256).map(char::len_utf8).sum::<usize>();
             let editor_bytes = original
@@ -141,6 +139,7 @@ impl Forms {
             debug_assert_eq!(actual_retained, retained);
             plan.additions.insert(destination, control);
         }
+        self.admit(Growth { bytes: payload, ..Growth::default() }, "nothing was cloned")?;
         Ok(plan)
     }
 
@@ -175,11 +174,7 @@ impl Forms {
         control.value.offset = 0;
         control.value.chars = chars;
         control.dirty_value = true;
-        let payload = plan.additions.values().try_fold(self.text_payload(None)?, |total, control|
-            total.checked_add(text_inputs::control_payload(control)?).ok_or_else(|| String::from("Native form payload overflow.")))?;
-        if payload > MAX_TOTAL_VALUE_BYTES {
-            return Err("Combined form names, values and defaults exceed 128 KiB during import.".into());
-        }
+        self.admit(Growth { bytes: text_inputs::planned_payload(plan)?, ..Growth::default() }, "nothing was imported")?;
         Ok(())
     }
 }

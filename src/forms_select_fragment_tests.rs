@@ -2,6 +2,7 @@
 use super::*;
 #[test]
 fn select_fragment_plan_keeps_existing_editor_and_checks_native_caps_before_commit() {
+    let _small = crate::forms::limits::small();
     let mut doc = crate::html::parse("<body><input id=keep value=original><div id=host></div></body>");
     let mut forms = Forms::new(&doc);
     let keep = *forms.controls.keys().next().unwrap();
@@ -18,7 +19,7 @@ fn select_fragment_plan_keeps_existing_editor_and_checks_native_caps_before_comm
     assert_eq!(forms.controls.len(), 1, "Preparation must not publish controls");
     assert_eq!((forms.controls[&keep].value.cursor, forms.controls[&keep].value.anchor), (2, 5));
     assert_eq!(forms.controls[&keep].value.text(), "owner edited");
-    let oversized = crate::html::parse_fragment(&format!("<select>{}</select>", "<option value=x>X".repeat(MAX_SELECT_OPTIONS + 1)), "div", true).unwrap();
+    let oversized = crate::html::parse_fragment(&format!("<select>{}</select>", "<option value=x>X".repeat(crate::forms::limits::SMALL.list_options + 1)), "div", true).unwrap();
     assert!(forms.prepare_selects(Some((&oversized, doc.nodes.len()))).is_err());
     assert_eq!(forms.controls.len(), 1);
     // A list box comes in with a control that says it is not supported.
@@ -32,14 +33,14 @@ fn select_fragment_plan_keeps_existing_editor_and_checks_native_caps_before_comm
     }
     // Real initial native control capacity, without a fake allocator or
     // weakening the dynamic document node limit.
-    doc = crate::html::parse(&format!("<body>{}</body>", "<input value=x>".repeat(MAX_CONTROLS)));
+    doc = crate::html::parse(&format!("<body>{}</body>", "<input value=x>".repeat(crate::forms::limits::SMALL.controls)));
     let full = Forms::new(&doc);
-    assert_eq!(full.controls.len(), MAX_CONTROLS);
+    assert_eq!(full.controls.len(), crate::forms::limits::SMALL.controls);
     assert!(full.prepare_selects(Some((&fragment, doc.nodes.len()))).is_err());
-    let groups = format!("<select>{}</select>", "<option value=x>X".repeat(MAX_SELECT_OPTIONS));
-    let option_full_doc = crate::html::parse(&format!("<body>{}</body>", groups.repeat(MAX_TOTAL_OPTIONS / MAX_SELECT_OPTIONS)));
+    let groups = format!("<select>{}</select>", "<option value=x>X".repeat(crate::forms::limits::SMALL.list_options));
+    let option_full_doc = crate::html::parse(&format!("<body>{}</body>", groups.repeat(crate::forms::limits::SMALL.options / crate::forms::limits::SMALL.list_options)));
     let option_full = Forms::new(&option_full_doc);
-    assert_eq!(option_full.controls.values().filter_map(|control| control.select.as_ref()).map(|select| select.options.len()).sum::<usize>(), MAX_TOTAL_OPTIONS);
+    assert_eq!(option_full.controls.values().filter_map(|control| control.select.as_ref()).map(|select| select.options.len()).sum::<usize>(), crate::forms::limits::SMALL.options);
     let small = crate::html::parse_fragment("<select><option value=y>Y</select>", "div", true).unwrap();
     assert!(option_full.prepare_selects(Some((&small, option_full_doc.nodes.len()))).is_err());
 }
