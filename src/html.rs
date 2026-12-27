@@ -268,6 +268,11 @@ pub(crate) fn inert_dom_tag(name: &str, scripting: bool) -> bool {
 }
 
 impl Document {
+    /// The referrer policy that the document declares, if it does.
+    pub(crate) fn referrer_policy(&self) -> Option<crate::http::script_referrer::Policy> {
+        self.meta_referrer_policy.map(MetaReferrerPolicy::policy).or(self.response_referrer_policy)
+    }
+
     pub(crate) fn is_template(&self, node: usize) -> bool {
         self.nodes.get(node).is_some_and(|entry| entry.namespace == Namespace::Html
             && matches!(&entry.kind, NodeKind::Element { tag, .. } if tag == "template"))

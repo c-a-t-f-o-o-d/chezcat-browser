@@ -211,4 +211,4 @@ fn copy_url(url: &HttpUrl) -> Result<HttpUrl, String> {
 
 #[cfg(test)]
 #[path = "http_stylesheet_tests.rs"]
-mod tests;
+pub(super) mod tests;

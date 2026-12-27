@@ -35,7 +35,7 @@ fn image_csp_inner_html_retains_marked_mode_before_document_insertion() {
     "#);
     assert_eq!(outcome.errors, 0, "{}", page.report());
     let (_, _, requests) = page.take_image_changes();
-    assert_eq!(requests.iter().map(|r| (r.source.as_str(), r.unmarked)).collect::<Vec<_>>(),
+    assert_eq!(requests.iter().map(|r| (r.source.as_str(), r.marks.cors == crate::http::CorsSettingsMode::NoCors)).collect::<Vec<_>>(),
         [("a.png", true), ("b.png", false), ("c.png", false)]);
 }
 

@@ -2567,15 +2567,16 @@ throw new Error('hidden detail');
     fn image_csp_public_asset_decodes_once_and_rechecks_before_sharing_pixels() {
         let site = Site::new();
         let loaded = site.load("/image-csp-cdn", http::FetchMode::Normal, true);
-        assert_eq!(loaded.images.len(), 2, "{:?}", loaded.events);
+        assert_eq!(loaded.images.len(), 3, "{:?}", loaded.events);
         for id in ["first", "second", "marked", "private"] {
             let node = (0..loaded.document.nodes.len())
                 .find(|node| loaded.document.attr(*node, "id") == Some(id)).unwrap();
-            assert_eq!(loaded.images.contains_key(&node), matches!(id, "first" | "second"), "{id}");
+            assert_eq!(loaded.images.contains_key(&node), matches!(id, "first" | "second" | "marked"), "{id}");
         }
         let requests = site.requests.lock().unwrap();
-        for path in ["/public.ppm", "/post-image.ppm"] {
-            assert_eq!(requests.iter().filter(|line| line.split_whitespace().nth(1) == Some(path)).count(), 1);
+        // The marked image does not share the file that came without CORS.
+        for (path, count) in [("/public.ppm", 2), ("/post-image.ppm", 1)] {
+            assert_eq!(requests.iter().filter(|line| line.split_whitespace().nth(1) == Some(path)).count(), count);
         }
     }
 

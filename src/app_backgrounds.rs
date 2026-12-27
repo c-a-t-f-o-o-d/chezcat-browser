@@ -217,7 +217,7 @@ impl App {
                     return Err("Images disabled by user.".into());
                 }
                 Ok(DynamicImage { outside: false,
-                    unmarked: true,
+                    marks: crate::http::image_request::ImageMarks::PLAIN,
                     node,
                     generation,
                     source: image.url,

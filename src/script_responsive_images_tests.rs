@@ -16,7 +16,7 @@ fn asks(opened: &mut (Document, Forms, Page), source: &str) -> Vec<(String, f64,
     let (doc, forms, page) = opened;
     let outcome = page.console_eval(doc, forms, source);
     assert_eq!(outcome.errors, 0, "{source}\n{}", page.report());
-    page.take_image_changes().2.into_iter().map(|request| (request.source, request.density, request.unmarked)).collect()
+    page.take_image_changes().2.into_iter().map(|request| (request.source, request.density, request.marks.cors == crate::http::CorsSettingsMode::NoCors)).collect()
 }
 
 #[test]

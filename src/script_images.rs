@@ -1,13 +1,14 @@
 //! Document-owned image request identities. Pixels come only from the loader;
 //! the reflected src and the current decoded request are deliberately separate.
 use super::*;
+use crate::http::image_request::ImageMarks;
 use std::collections::VecDeque;
 
 pub(crate) const MAX_IMAGE_REQUESTS: usize = 4096;
 
 #[derive(Clone, Debug)]
 pub struct DynamicImage {
-    pub unmarked: bool,
+    pub marks: ImageMarks,
     pub node: usize,
     pub generation: u64,
     pub source: String,
@@ -25,7 +26,7 @@ pub(super) struct ImageEntry {
     generation: u64,
     selected: String,
     density: f64,
-    unmarked: bool,
+    marks: Option<ImageMarks>,
     pub current: String,
     pub pending: bool,
     pub available: bool,
@@ -161,7 +162,7 @@ impl Page {
         // A request for the earlier choice may still be on its way.
         if entry.pending { entry.generation = entry.generation.saturating_add(1); }
         (entry.pending, entry.available) = (false, true);
-        (entry.density, entry.unmarked, entry.outside, entry.entering) = (request.density, request.unmarked, None, false);
+        (entry.density, entry.marks, entry.outside, entry.entering) = (request.density, Some(request.marks), None, false);
         entry.selected.clone_from(&request.source);
         entry.current.clone_from(&request.source);
         self.state.images.decodes.end(request.node, true);
@@ -289,7 +290,7 @@ impl Bridge<'_> {
             self.state.images.undecided.push(node);
             return Ok(());
         }
-        let change = self.prepare_image_change(node, value.as_deref(), 1.0, self.doc.attr(node, "crossorigin").is_none())?;
+        let change = self.prepare_image_change(node, value.as_deref(), 1.0, ImageMarks::of(self.doc, node))?;
         self.attribute_dom_named(node, crate::html::AttributeName::unqualified("src".into()), value)?;
         self.commit_image_change(node, change);
         Ok(())
@@ -304,10 +305,11 @@ impl Bridge<'_> {
             let entry = &self.state.images.entries[&node];
             // A changed image asks for its next file anyway.
             if entry.size_outside().is_none() || entry.pending || entry.entering || self.state.images.undecided.contains(node) { continue; }
-            let (source, density, unmarked) = (entry.selected.clone(), entry.density, entry.unmarked);
+            let (source, density) = (entry.selected.clone(), entry.density);
+            let marks = entry.marks.unwrap_or_else(|| ImageMarks::of(self.doc, node));
             let generation = entry.generation.checked_add(1).ok_or("Image request generation exhausted.")?;
             entering.try_reserve(1).map_err(|_| "Image connection reservation failed.")?;
-            entering.push((node, self.image_request(node, generation, &source, density, unmarked)?));
+            entering.push((node, self.image_request(node, generation, &source, density, marks)?));
         }
         self.state.images.pending.try_reserve(entering.len()).map_err(|_| "Image request reservation failed.")?;
         let (mut plain, mut undecided) = (Vec::new(), Vec::new());
@@ -323,7 +325,7 @@ impl Bridge<'_> {
         plans.try_reserve(candidates.len()).map_err(|_| "Image connection reservation failed.")?;
         for node in candidates {
             let source = self.doc.attr(node, "src").map(str::to_owned);
-            plans.push((node, self.prepare_image_change(node, source.as_deref(), 1.0, self.doc.attr(node, "crossorigin").is_none())?));
+            plans.push((node, self.prepare_image_change(node, source.as_deref(), 1.0, ImageMarks::of(self.doc, node))?));
         }
         Ok(ImageConnections { plans, undecided, entering })
     }
@@ -362,14 +364,14 @@ impl Bridge<'_> {
         }
     }
 
-    fn image_request(&mut self, node: usize, generation: u64, source: &str, density: f64, unmarked: bool) -> Result<DynamicImage, String> {
+    fn image_request(&mut self, node: usize, generation: u64, source: &str, density: f64, marks: ImageMarks) -> Result<DynamicImage, String> {
         self.state.copies(source.len().saturating_mul(4).saturating_add(self.state.dynamic.policy.clone_work_bytes()))?;
         let origin = self.state.location.as_ref().map(|location| location.source.clone()).unwrap_or_else(crate::navigation::Location::home);
         let base = self.state.dynamic.base.as_ref().unwrap_or(&origin).clone();
-        Ok(DynamicImage { unmarked, node, generation, source: source.to_owned(), density, base, origin, policy: self.state.dynamic.policy.clone(), outside: false })
+        Ok(DynamicImage { marks, node, generation, source: source.to_owned(), density, base, origin, policy: self.state.dynamic.policy.clone(), outside: false })
     }
 
-    pub(super) fn prepare_image_change(&mut self, node: usize, source: Option<&str>, density: f64, unmarked: bool) -> Result<ImageChange, String> {
+    pub(super) fn prepare_image_change(&mut self, node: usize, source: Option<&str>, density: f64, marks: ImageMarks) -> Result<ImageChange, String> {
         self.state.work(self.state.images.pending.len())?;
         let generation = self.state.images.entries.get(&node).map_or(Some(1), |entry| entry.generation.checked_add(1)).ok_or("Image request generation exhausted.")?;
         if source.is_some() && self.state.images.attempts >= MAX_IMAGE_REQUESTS {
@@ -379,7 +381,7 @@ impl Bridge<'_> {
         self.state.images.changed.try_reserve(1).map_err(|_| "Image change reservation failed.")?;
         self.state.images.removed.try_reserve(1).map_err(|_| "Image removal reservation failed.")?;
         self.state.images.pending.try_reserve(1).map_err(|_| "Image request reservation failed.")?;
-        let request = source.map(|source| self.image_request(node, generation, source, density, unmarked)).transpose()?;
+        let request = source.map(|source| self.image_request(node, generation, source, density, marks)).transpose()?;
         let selected = request.as_ref().map(|request| crate::image_selection::choices::address(&request.source, &request.base)).unwrap_or_default();
         Ok(ImageChange { generation, selected, request })
     }
@@ -398,7 +400,7 @@ impl Bridge<'_> {
         entry.generation = change.generation;
         entry.selected = change.selected;
         entry.entering = false;
-        if let Some(request) = &change.request { (entry.density, entry.unmarked) = (request.density, request.unmarked); }
+        if let Some(request) = &change.request { (entry.density, entry.marks) = (request.density, Some(request.marks)); }
         entry.pending = change.request.is_some();
         if !entry.available || change.request.is_none() { entry.current = entry.selected.clone(); }
         if change.request.is_none() {

@@ -170,7 +170,7 @@ fn the_network_side_enforces_the_policies_itself() {
         let url = || site.url("/other");
         let mut errors: Vec<String> = [port.script(text(url())), port.stylesheet(text(url())), port.font(&url(), 1000)]
             .into_iter().map(|answer| answer.unwrap_err().message).collect();
-        let images = port.images((0..3).map(|node| WantedImage { url: url(), node, unmarked: true }).collect(), 1000);
+        let images = port.images((0..3).map(|node| WantedImage { url: url(), node, marks: http::image_request::ImageMarks::PLAIN }).collect(), 1000);
         assert_eq!(images.len(), 3);
         errors.extend(images.into_iter().map(Result::unwrap_err));
         errors
@@ -195,7 +195,7 @@ fn the_network_side_enforces_the_policies_itself() {
         assert!(error.message.contains("Redirected JavaScript modules"), "{}", error.message);
         // Answers keep the order of the request.
         let images = port.images(["/ok/a.ppm", "/other", "/ok/a.ppm"].iter().enumerate()
-            .map(|(node, path)| WantedImage { url: site.url(path), node, unmarked: true }).collect(), 1000);
+            .map(|(node, path)| WantedImage { url: site.url(path), node, marks: http::image_request::ImageMarks::PLAIN }).collect(), 1000);
         assert_eq!(images.iter().map(Result::is_ok).collect::<Vec<_>>(), [true, false, true]);
     });
     assert!(!site.seen().iter().any(|path| path == "/other"));
@@ -284,7 +284,7 @@ fn a_document_that_the_loader_refuses_ends_the_load_and_is_not_kept() {
 #[test]
 fn the_network_side_counts_the_bytes_that_pictures_and_scripts_share() {
     let site = page_site();
-    let picture = |path: &str| WantedImage { url: site.url(path), node: 1, unmarked: true };
+    let picture = |path: &str| WantedImage { url: site.url(path), node: 1, marks: http::image_request::ImageMarks::PLAIN };
     let scripts = ParserNetwork::keep(ParserAsyncNetwork {
         mode: http::FetchMode::Normal, started: Instant::now(), allowance: Arc::new(NetworkAllowance::default()),
     });
@@ -322,7 +322,7 @@ fn a_page_side_without_a_network_side_fails_every_question() {
     assert_eq!(port.deliver(Part::Images(pictures())).unwrap_err(), ENDED);
     assert_eq!(port.check(&url).unwrap_err(), ENDED);
     assert_eq!(port.script(text(url.clone())).unwrap_err().message, ENDED);
-    let images = port.images(vec![WantedImage { url, node: 0, unmarked: true }; 2], 10);
+    let images = port.images(vec![WantedImage { url, node: 0, marks: http::image_request::ImageMarks::PLAIN }; 2], 10);
     assert_eq!(images.into_iter().map(Result::unwrap_err).collect::<Vec<_>>(), [ENDED; 2]);
 }
 

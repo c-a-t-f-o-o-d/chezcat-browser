@@ -137,7 +137,7 @@ impl App {
             state.requests.insert(order.node, order.number);
             changed = true;
             let request = DynamicImage { outside: false,
-                unmarked: order.unmarked, node: order.node, generation: order.number, source: order.source, density: order.density,
+                marks: order.marks, node: order.node, generation: order.number, source: order.source, density: order.density,
                 base: self.base_location.clone(), origin: self.location.clone(),
                 policy: report.policy.as_ref().unwrap_or(&self.document_policy).clone(),
             };

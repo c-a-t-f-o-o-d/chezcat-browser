@@ -20,9 +20,9 @@ pub(super) enum Wanted {
     /// Elements of an SVG file, which must come from the site of the page. The
     /// address is relative to the style sheet that names it, if there is one.
     Elements { address: String, sheet: Option<usize> },
-    /// A picture, which follows the rules of other images. Unmarked ones have
-    /// no `crossorigin` attribute.
-    Picture { address: String, unmarked: bool },
+    /// A picture, which follows the rules of other images. The mode is
+    /// that of its `crossorigin` attribute.
+    Picture { address: String, cors: crate::http::CorsSettingsMode },
 }
 
 impl Wanted {
@@ -40,7 +40,7 @@ impl Wanted {
         let address = file(&navigation::resolve(self.address(), base).ok()?);
         Some(match self {
             Self::Elements { .. } => Self::Elements { address, sheet: None },
-            Self::Picture { unmarked, .. } => Self::Picture { address, unmarked: *unmarked },
+            Self::Picture { cors, .. } => Self::Picture { address, cors: *cors },
         })
     }
 }
@@ -82,7 +82,7 @@ mod bytes {
     use super::*;
     use crate::wire::{by_number, wire};
     const DRAWING: &[u8] = b"<svg xmlns='http://www.w3.org/2000/svg' width='2' height='2'><rect id='a' width='2' height='2'/></svg>";
-    wire!(enum Wanted { Elements { address, sheet }, Picture { address, unmarked } });
+    wire!(enum Wanted { Elements { address, sheet }, Picture { address, cors } });
     wire!(enum Resource { Document, File(file), Picture(picture) });
     by_number!(SvgSprite, SvgSprite::parse(DRAWING, &|| Ok(())).unwrap());
     by_number!(SvgPicture, SvgPicture::decode(DRAWING, &|| Ok(())).unwrap());
@@ -225,7 +225,7 @@ impl App {
         let base = self.svg_resource_base(written);
         let target = policy.upgrade_resource(usize::MAX, &navigation::resolve(written.address(), base)?)?;
         let origin = policy.web_origin(&self.location);
-        let unmarked = match written {
+        let cors = match written {
             Wanted::Elements { .. } => {
                 let origin = origin.as_ref().ok_or("Only pages of a web site load elements of SVG files.")?;
                 if origin.is_opaque() {
@@ -234,19 +234,19 @@ impl App {
                 if !target.url.as_ref().is_some_and(|url| origin.owns(url)) {
                     return Err("A drawing cannot use elements of a file of another site.".into());
                 }
-                false
+                crate::http::CorsSettingsMode::NoCors
             }
-            Wanted::Picture { unmarked, .. } => *unmarked,
+            Wanted::Picture { cors, .. } => *cors,
         };
         match (&origin, &target.url) {
-            (Some(origin), Some(url)) => policy.check_network_image(usize::MAX, origin, url, unmarked)?,
+            (Some(origin), Some(url)) => policy.check_network_image(usize::MAX, origin, url)?,
             (None, None) => policy.allows_image(usize::MAX, &target)?,
             (None, Some(_)) => return Err("Local pages do not automatically fetch network images.".into()),
             (Some(_), None) => return Err("A web document cannot load local files.".into()),
         }
         let number = self.svg_sprites.requests.iter().sum::<usize>() + 1;
         Ok(DynamicImage { outside: false,
-            unmarked,
+            marks: crate::http::image_request::ImageMarks { cors, ..crate::http::image_request::ImageMarks::PLAIN },
             node: number,
             generation: number as u64,
             source: written.address().to_owned(),

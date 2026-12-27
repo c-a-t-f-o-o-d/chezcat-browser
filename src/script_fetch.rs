@@ -115,8 +115,7 @@ impl Bridge<'_> {
         if start.target_scope == network::TargetScope::SameOrigin && !origin.owns(&start.target) {
             return Err(deny("This Fetch path requires a same-origin target."));
         }
-        let document_policy = self.doc.meta_referrer_policy.map(crate::html::MetaReferrerPolicy::policy)
-            .or(self.doc.response_referrer_policy);
+        let document_policy = self.doc.referrer_policy();
         if start.document_policy && start.target_scope != network::TargetScope::Cors
             && !matches!(start.outgoing.method, crate::http::ScriptMethod::Get | crate::http::ScriptMethod::Head)
         {

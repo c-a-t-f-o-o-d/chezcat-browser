@@ -31,7 +31,7 @@ pub(crate) struct Order {
     pub number: u64,
     pub source: String,
     pub density: f64,
-    pub unmarked: bool,
+    pub marks: crate::http::image_request::ImageMarks,
     pub same_file: bool,
 }
 
@@ -106,7 +106,7 @@ impl Choices {
             let (number, chosen) = behind.order.zip(behind.chosen.as_ref())?;
             Some(Order {
                 node, number, source: address(&chosen.source, base), density: chosen.density,
-                unmarked: doc.attr(node, "crossorigin").is_none(), same_file: behind.same_file,
+                marks: crate::http::image_request::ImageMarks::of(doc, node), same_file: behind.same_file,
             })
         }).collect();
         orders.sort_by_key(|order| order.node);
@@ -142,7 +142,7 @@ pub(crate) fn address(source: &str, base: &Location) -> String {
 #[cfg(test)]
 mod bytes {
     use super::*;
-    crate::wire::wire!(struct Order { node, number, source, density, unmarked, same_file });
+    crate::wire::wire!(struct Order { node, number, source, density, marks, same_file });
 }
 
 #[cfg(test)]

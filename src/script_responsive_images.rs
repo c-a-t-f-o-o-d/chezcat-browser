@@ -60,9 +60,9 @@ impl Bridge<'_> {
         }).collect();
         self.reserve_image_changes(choices.len(), choices.iter().filter(|(_, chosen)| chosen.is_some()).count())?;
         for (node, chosen) in choices {
-            let unmarked = self.doc.attr(node, "crossorigin").is_none();
+            let marks = crate::http::image_request::ImageMarks::of(self.doc, node);
             let (source, density) = chosen.map_or((None, 1.0), |(source, density)| (Some(source), density));
-            let change = self.prepare_image_change(node, source.as_deref(), density, unmarked)?;
+            let change = self.prepare_image_change(node, source.as_deref(), density, marks)?;
             self.commit_image_change(node, change);
         }
         Ok(())
