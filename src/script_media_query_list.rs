@@ -17,7 +17,7 @@ impl Bridge<'_> {
     }
 
     pub(super) fn create_media_query(&mut self, args: &[Value]) -> Result<Value, String> {
-        let Some(Value::String(query)) = args.first() else { return Err("matchMedia requires a CSS media query string.".into()); };
+        let query = &*self.css_argument(args, "matchMedia requires a CSS media query string.")?;
         if self.event_target_count_refused(1) {
             return Err("MediaQueryList target allowance exceeded.".into());
         }

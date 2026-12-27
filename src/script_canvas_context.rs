@@ -338,9 +338,7 @@ impl Bridge<'_> {
             return Ok(Value::String(value));
         }
         if operation == Operation::SetFillStyle {
-            let Some(Value::String(value)) = args.first() else {
-                return Err("Canvas fillStyle requires a converted color string.".into());
-            };
+            let value = &*self.css_argument(args, "Canvas fillStyle requires a converted color string.")?;
             self.state.work(value.len())?;
             let color = match crate::canvas_color::parse(value) {
                 Some(crate::canvas_color::ParsedColor::Solid(color)) => color,

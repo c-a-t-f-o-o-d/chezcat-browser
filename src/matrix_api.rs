@@ -458,7 +458,10 @@ impl Runtime {
     /// The matrix of a list of CSS transforms.
     fn matrix_text(&mut self, value: &Value, host: &mut dyn Host) -> Result<Matrix, Fault> {
         let value = self.copy_value(value)?;
-        let text = self.geometry_call(|runtime| runtime.primitive_with_hint(value, true, host))?.script_text()?;
+        let text = match self.geometry_call(|runtime| runtime.primitive_with_hint(value, true, host))? {
+            Value::StringUnits(units) => self.usv_string_units(&units)?,
+            value => value.script_text()?,
+        };
         self.work(text.len())?;
         match transform_list::parse(&text) {
             Some(matrix) => Ok(matrix),

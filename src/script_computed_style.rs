@@ -548,6 +548,7 @@ impl Bridge<'_> {
             if args.get(1).is_some_and(|value| match value {
                 Value::Null | Value::Undefined => false,
                 Value::String(text) => text.starts_with(':'),
+                Value::StringUnits(units) => units.first() == Some(&u16::from(b':')),
                 _ => true,
             }) {
                 return Err((
@@ -602,7 +603,7 @@ impl Bridge<'_> {
 
     pub(super) fn computed_property_priority(&mut self, object: u32, args: &[Value]) -> Result<Value, String> {
         self.computed_declaration_node(object)?;
-        let Some(Value::String(_)) = args.first() else { return Err("getPropertyPriority requires runtime CSSOMString conversion.".into()); };
+        let Some(Value::String(_) | Value::StringUnits(_)) = args.first() else { return Err("getPropertyPriority requires runtime CSSOMString conversion.".into()); };
         // Resolved declarations have no specified important flags.
         self.string("")
     }
@@ -613,9 +614,7 @@ impl Bridge<'_> {
         args: &[Value],
     ) -> Result<Value, String> {
         let node = self.computed_declaration_node(object)?;
-        let Some(Value::String(name)) = args.first() else {
-            return Err("getPropertyValue requires runtime DOMString conversion.".into());
-        };
+        let name = &*self.css_argument(args, "getPropertyValue requires runtime DOMString conversion.")?;
         if name.is_empty() {
             return Ok(Value::String(String::new()));
         }
