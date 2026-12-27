@@ -3,6 +3,10 @@
 use super::*;
 use crate::paint::ClipRect;
 use std::sync::Arc;
+use super::svg_animation::Layer;
+
+#[path = "app_sharp_drawings.rs"]
+pub(super) mod sharp;
 #[cfg(test)]
 static PAINT_OFFSCREEN_BACKGROUNDS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 #[cfg(test)]
@@ -23,6 +27,8 @@ pub(super) struct DocumentPainter<'a> {
     pub(super) page: &'a layout::ViewportLayout,
     pub(super) images: &'a HashMap<usize, Arc<Bitmap>>,
     pub(super) backgrounds: &'a HashMap<usize, Arc<Bitmap>>,
+    /// Draws picture files at the size of their place.
+    pub(super) sharp: Option<&'a sharp::Sharp<'a>>,
     pub(super) width: i32,
     pub(super) height: i32,
     pub(super) top: i32,
@@ -61,6 +67,14 @@ impl DocumentPainter<'_> {
         canvas.set_clip(Some(clip.intersect(frame).intersect(content)));
         canvas.fitted_image(ClipRect::new(x, icon_y, icon.width, icon.height), bitmap, icon.presentation);
         canvas.set_clip(Some(clip));
+    }
+
+    /// A picture for a box, drawn for it if its file is a drawing.
+    fn fitted(&self, node: usize, bitmap: &Arc<Bitmap>, width: i32, height: i32, presentation: &crate::paint::ImagePresentation) -> Arc<Bitmap> {
+        self.sharp.filter(|sharp| sharp.has(node, Layer::Image)).and_then(|sharp| {
+            let size = presentation.size((width, height), (bitmap.width, bitmap.height))?;
+            sharp.picture(node, Layer::Image, bitmap, size)
+        }).unwrap_or_else(|| bitmap.clone())
     }
 
     #[inline]
@@ -210,6 +224,10 @@ impl DocumentPainter<'_> {
                         continue;
                     }
                     if let Some(control) = self.forms.controls.get(&rect.node) {
+                        let picture = self.images.get(&rect.node).map(|bitmap| match &rect.image {
+                            Some(image) => self.fitted(rect.node, bitmap, image.width, image.height, &image.presentation),
+                            None => bitmap.clone(),
+                        });
                         draw_control(
                             &mut canvas,
                             rect,
@@ -217,7 +235,7 @@ impl DocumentPainter<'_> {
                             control,
                             self.document.attr(rect.node, "placeholder").unwrap_or(""),
                             self.focus == Focus::Control(rect.node),
-                            self.images.get(&rect.node).map(|bitmap| bitmap.as_ref()),
+                            picture.as_deref(),
                             self.backgrounds.get(&rect.node).map(|bitmap| bitmap.as_ref()),
                         );
                         if control.caption.is_empty() && !self.page.button_icons.is_empty() {
@@ -257,7 +275,8 @@ impl DocumentPainter<'_> {
                     let visible = visible || PAINT_OFFSCREEN_BACKGROUNDS.load(std::sync::atomic::Ordering::Relaxed);
                     if self.view == View::Page && visible {
                         {
-                            let bitmap = self.backgrounds.get(&node).map(|bitmap| bitmap.as_ref());
+                            let mut presentation = presentation;
+                            let mut bitmap = self.backgrounds.get(&node).cloned();
                             let rect = crate::paint::ClipRect::new(x, y, width, height);
                             let origin = crate::paint::ClipRect::new(rect.left.saturating_add(origin_insets[3]),
                                 rect.top.saturating_add(origin_insets[0]), width.saturating_sub(origin_insets[1]).saturating_sub(origin_insets[3]),
@@ -269,6 +288,16 @@ impl DocumentPainter<'_> {
                                 height.saturating_sub(clip_insets[0]).saturating_sub(clip_insets[2]));
                             let radius = (radius.min(width.min(height).max(0) as f32 * 0.5)
                                 - clip_insets[0].max(0) as f32).max(0.0);
+                            let sharp = self.sharp.filter(|sharp| sharp.has(node, Layer::Background)).zip(bitmap.as_ref()).and_then(|(sharp, bitmap)| {
+                                let area = (i64::from(origin.right) - i64::from(origin.left), i64::from(origin.bottom) - i64::from(origin.top));
+                                let tile = presentation.tile(area, (bitmap.width, bitmap.height)).filter(|_| area.0 > 0 && area.1 > 0)?;
+                                Some((tile, sharp.picture(node, Layer::Background, bitmap, tile)?))
+                            });
+                            if let Some((tile, picture)) = sharp {
+                                presentation = presentation.at(tile);
+                                bitmap = Some(picture);
+                            }
+                            let bitmap = bitmap.as_deref();
                             if let Some(color) = backing_color {
                                 canvas.colored_background_image(painting, origin, bitmap, presentation,
                                     radius, (self.background_color)(color));
@@ -316,7 +345,7 @@ impl DocumentPainter<'_> {
                         if let Some(bitmap) = self.images.get(&node) {
                             canvas.rounded_fitted_image(
                                 crate::paint::ClipRect::new(x, y, width, height),
-                                bitmap,
+                                &self.fitted(node, bitmap, width, height, &presentation),
                                 presentation,
                                 radius,
                             );

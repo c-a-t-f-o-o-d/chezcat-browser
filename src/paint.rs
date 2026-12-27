@@ -795,6 +795,51 @@ pub struct BackgroundPresentation {
     pub rendering: crate::css::ImageRendering,
 }
 
+impl BackgroundPresentation {
+    /// The size of one tile of a picture of these pixels, for the size of the
+    /// positioning area.
+    pub(crate) fn tile(&self, (ow, oh): (i64, i64), bitmap: (usize, usize)) -> Option<(f64, f64)> {
+        let (sw, sh) = (bitmap.0 as f64, bitmap.1 as f64);
+        let (dw, dh) = match self.size {
+            crate::css::BackgroundSize::Auto => (sw * f64::from(self.scale), sh * f64::from(self.scale)),
+            crate::css::BackgroundSize::Contain => {
+                let factor = (ow as f64 / sw).min(oh as f64 / sh);
+                (sw * factor, sh * factor)
+            }
+            crate::css::BackgroundSize::Cover => {
+                let factor = (ow as f64 / sw).max(oh as f64 / sh);
+                (sw * factor, sh * factor)
+            }
+            crate::css::BackgroundSize::Dimensions(dimensions) => {
+                let scale = f64::from(self.scale);
+                let mut resolved = [None; 2];
+                for (axis, reference) in [ow, oh].into_iter().enumerate() {
+                    if !matches!(dimensions[axis], crate::css::Length::Auto) {
+                        // Lengths are already computed by CSS. Percentages use
+                        // the unzoomed positioning area, then zoom exactly once.
+                        let Some(value) = dimensions[axis].resolve((reference as f64 / scale) as f32, 0.0, 0.0) else { return None };
+                        resolved[axis] = Some(f64::from(value) * scale);
+                    }
+                }
+                match resolved {
+                    [Some(width), Some(height)] => (width, height),
+                    [Some(width), None] => (width, width * sh / sw),
+                    [None, Some(height)] => (height * sw / sh, height),
+                    [None, None] => (sw * scale, sh * scale),
+                }
+            }
+        };
+        (dw.is_finite() && dh.is_finite() && dw > 0.0 && dh > 0.0
+            && dw.round() <= f64::from(i32::MAX) && dh.round() <= f64::from(i32::MAX)).then_some((dw, dh))
+    }
+
+    /// The same place for a picture that already has the size of a tile.
+    pub(crate) fn at(self, (width, height): (f64, f64)) -> Self {
+        let size = crate::css::BackgroundSize::Dimensions([width, height].map(|side| crate::css::Length::Px(side as f32 / self.scale)));
+        Self { size, ..self }
+    }
+}
+
 fn background_axis(pixel: i64, start: i64, extent: u64, repeat: bool) -> Option<u64> {
     let offset = pixel.checked_sub(start)?;
     let extent = i64::try_from(extent).ok().filter(|extent| *extent > 0)?;
@@ -868,39 +913,7 @@ impl Canvas {
         let ow = i64::from(origin.right) - i64::from(origin.left);
         let oh = i64::from(origin.bottom) - i64::from(origin.top);
         if ow <= 0 || oh <= 0 { return reject(self); }
-        let (sw, sh) = (bitmap.width as f64, bitmap.height as f64);
-        let (dw, dh) = match presentation.size {
-            crate::css::BackgroundSize::Auto => (sw * f64::from(presentation.scale), sh * f64::from(presentation.scale)),
-            crate::css::BackgroundSize::Contain => {
-                let factor = (ow as f64 / sw).min(oh as f64 / sh);
-                (sw * factor, sh * factor)
-            }
-            crate::css::BackgroundSize::Cover => {
-                let factor = (ow as f64 / sw).max(oh as f64 / sh);
-                (sw * factor, sh * factor)
-            }
-            crate::css::BackgroundSize::Dimensions(dimensions) => {
-                let scale = f64::from(presentation.scale);
-                let mut resolved = [None; 2];
-                for (axis, reference) in [ow, oh].into_iter().enumerate() {
-                    if !matches!(dimensions[axis], crate::css::Length::Auto) {
-                        // Lengths are already computed by CSS. Percentages use
-                        // the unzoomed positioning area, then zoom exactly once.
-                        let Some(value) = dimensions[axis].resolve((reference as f64 / scale) as f32, 0.0, 0.0) else { return reject(self); };
-                        resolved[axis] = Some(f64::from(value) * scale);
-                    }
-                }
-                match resolved {
-                    [Some(width), Some(height)] => (width, height),
-                    [Some(width), None] => (width, width * sh / sw),
-                    [None, Some(height)] => (height * sw / sh, height),
-                    [None, None] => (sw * scale, sh * scale),
-                }
-            }
-        };
-        if !dw.is_finite() || !dh.is_finite() || dw <= 0.0 || dh <= 0.0
-            || dw.round() > f64::from(i32::MAX) || dh.round() > f64::from(i32::MAX)
-        { return reject(self); }
+        let Some((dw, dh)) = presentation.tile((ow, oh), (bitmap.width, bitmap.height)) else { return reject(self) };
         let (width, height) = (dw.round().max(1.0) as u64, dh.round().max(1.0) as u64);
         let x = (f64::from(origin.left) + (ow as f64 - width as f64) * f64::from(presentation.position[0].0)
             + f64::from(presentation.position[0].1)).round();
@@ -1044,6 +1057,43 @@ pub struct ImagePresentation {
     pub natural: (f32, f32),
 }
 
+impl ImagePresentation {
+    /// The size that a picture of these pixels has in a box.
+    pub(crate) fn size(&self, (width, height): (i32, i32), bitmap: (usize, usize)) -> Option<(f64, f64)> {
+        use crate::css::ObjectFit;
+        let (bw, bh) = (width as f64, height as f64);
+        let (sw, sh) = (bitmap.0 as f64, bitmap.1 as f64);
+        let contain = (bw / sw).min(bh / sh);
+        let (dw, dh) = match self.fit {
+            ObjectFit::Contain => (sw * contain, sh * contain),
+            ObjectFit::Cover => {
+                let scale = (bw / sw).max(bh / sh);
+                (sw * scale, sh * scale)
+            }
+            ObjectFit::None => (
+                f64::from(self.natural.0),
+                f64::from(self.natural.1),
+            ),
+            ObjectFit::ScaleDown | ObjectFit::ContainScaleDown | ObjectFit::CoverScaleDown => {
+                let (nw, nh) = (
+                    f64::from(self.natural.0),
+                    f64::from(self.natural.1),
+                );
+                let scale = if self.fit == ObjectFit::CoverScaleDown {
+                    (bw / sw).max(bh / sh)
+                } else { contain };
+                if nw <= sw * scale && nh <= sh * scale {
+                    (nw, nh)
+                } else {
+                    (sw * scale, sh * scale)
+                }
+            }
+            ObjectFit::Fill => (bw, bh),
+        };
+        (dw.is_finite() && dh.is_finite() && dw > 0.0 && dh > 0.0).then_some((dw, dh))
+    }
+}
+
 impl Canvas {
     pub fn fitted_image(
         &mut self,
@@ -1064,39 +1114,8 @@ impl Canvas {
         if width <= 0 || height <= 0 || bitmap.width == 0 || bitmap.height == 0 {
             return;
         }
-        use crate::css::ObjectFit;
         let (bw, bh) = (width as f64, height as f64);
-        let (sw, sh) = (bitmap.width as f64, bitmap.height as f64);
-        let contain = (bw / sw).min(bh / sh);
-        let (dw, dh) = match presentation.fit {
-            ObjectFit::Contain => (sw * contain, sh * contain),
-            ObjectFit::Cover => {
-                let scale = (bw / sw).max(bh / sh);
-                (sw * scale, sh * scale)
-            }
-            ObjectFit::None => (
-                f64::from(presentation.natural.0),
-                f64::from(presentation.natural.1),
-            ),
-            ObjectFit::ScaleDown | ObjectFit::ContainScaleDown | ObjectFit::CoverScaleDown => {
-                let (nw, nh) = (
-                    f64::from(presentation.natural.0),
-                    f64::from(presentation.natural.1),
-                );
-                let scale = if presentation.fit == ObjectFit::CoverScaleDown {
-                    (bw / sw).max(bh / sh)
-                } else { contain };
-                if nw <= sw * scale && nh <= sh * scale {
-                    (nw, nh)
-                } else {
-                    (sw * scale, sh * scale)
-                }
-            }
-            ObjectFit::Fill => (bw, bh),
-        };
-        if !dw.is_finite() || !dh.is_finite() || dw <= 0.0 || dh <= 0.0 {
-            return;
-        }
+        let Some((dw, dh)) = presentation.size((width, height), (bitmap.width, bitmap.height)) else { return };
         let dx = (bw - dw) * f64::from(presentation.position[0].0)
             + f64::from(presentation.position[0].1);
         let dy = (bh - dh) * f64::from(presentation.position[1].0)

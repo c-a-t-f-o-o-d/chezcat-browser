@@ -81,6 +81,7 @@ fn pixels(content: &layout::ForeignContent, around: Surroundings<'_>, images: &I
             page: &content.page,
             images,
             backgrounds: around.backgrounds,
+            sharp: None,
             width: area.right,
             height,
             top: 0,

@@ -1,0 +1,81 @@
+//! Picture files that are drawings. Painting draws them at the size that the
+//! page shows, so that they are sharp. The pictures of the page stay as they
+//! are, and so do the sizes that layout and scripts read.
+use crate::app::svg_animation::{Films, Layer};
+use crate::image::{Bitmap, Film, MAX_ANIMATION_PIXELS, MAX_DIMENSION, MAX_PIXELS};
+use crate::javascript::ExecutionInterrupt;
+use std::cell::Cell;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// A drawing that needs more stays as it is.
+const PATIENCE: Duration = Duration::from_secs(1);
+/// All new drawings of one frame.
+const TURN: Duration = Duration::from_secs(2);
+
+/// The drawings of one frame.
+pub(in crate::app) struct Sharp<'a> {
+    films: &'a Films,
+    zoom: f32,
+    interrupt: Option<&'a ExecutionInterrupt>,
+    /// The time that new drawings have taken.
+    spent: Cell<Duration>,
+    /// The pixels that the frame can still use.
+    left: Cell<usize>,
+}
+
+impl<'a> Sharp<'a> {
+    pub(in crate::app) fn new(films: &'a Films, zoom: f32, interrupt: Option<&'a ExecutionInterrupt>) -> Self {
+        Self { films, zoom, interrupt, spent: Cell::new(Duration::ZERO), left: Cell::new(MAX_ANIMATION_PIXELS) }
+    }
+
+    /// Whether a picture comes from a drawing that can be drawn again.
+    pub(super) fn has(&self, node: usize, layer: Layer) -> bool { self.film(node, layer).is_some() }
+
+    fn film(&self, node: usize, layer: Layer) -> Option<&'a Film> {
+        if self.films.is_empty() { return None; }
+        self.films.get(&(node, layer))?.0.film.as_ref().filter(|film| !film.moves())
+    }
+
+    /// The picture of a node for a place of this size. None leaves the one
+    /// that the page has.
+    pub(super) fn picture(&self, node: usize, layer: Layer, bitmap: &Bitmap, size: (f64, f64)) -> Option<Arc<Bitmap>> {
+        let film = self.film(node, layer)?;
+        let whole = (size.0.round().max(1.0), size.1.round().max(1.0));
+        if !(whole.0 * whole.1).is_finite() || (bitmap.width as f64, bitmap.height as f64) == whole { return None; }
+        // A very large place gets the largest picture that is allowed.
+        let part = (MAX_PIXELS as f64 / (whole.0 * whole.1)).sqrt().min(MAX_DIMENSION as f64 / whole.0.max(whole.1)).min(1.0);
+        let side = |side: f64| if part < 1.0 { (side * part).floor().max(1.0) as usize } else { side as usize };
+        let size = (side(whole.0), side(whole.1));
+        let left = self.left.get().checked_sub(size.0 * size.1)?;
+        let zoom = f64::from(self.zoom) * part;
+        let picture = match film.drawn(size, zoom) {
+            Some(picture) => picture?,
+            None => {
+                if self.spent.get() >= TURN { return None; }
+                let begun = Instant::now();
+                let cancelled = || self.interrupt.is_some_and(ExecutionInterrupt::is_cancelled);
+                let check = || if cancelled() || begun.elapsed() > PATIENCE { Err("SVG drawing time limit reached.".into()) } else { Ok(()) };
+                let picture = film.at_size(size, zoom, &check).ok().map(Arc::new);
+                self.spent.set(self.spent.get() + begun.elapsed());
+                if picture.is_none() && cancelled() { return None; }
+                film.keep(size, zoom, picture.clone());
+                picture?
+            }
+        };
+        self.left.set(left);
+        Some(picture)
+    }
+
+    /// Forget what no longer shows, when the drawings of the page hold more
+    /// than one frame can use.
+    pub(in crate::app) fn finish(self) {
+        let films = || self.films.values().filter_map(|(animation, _)| animation.film.as_ref());
+        let held: usize = films().map(Film::held).sum();
+        for film in films() { film.settle(held > MAX_ANIMATION_PIXELS); }
+    }
+}
+
+#[cfg(test)]
+#[path = "app_sharp_drawings_tests.rs"]
+mod tests;

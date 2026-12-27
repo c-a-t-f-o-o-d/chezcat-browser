@@ -728,19 +728,98 @@ impl Renderer<'_> {
     }
 }
 
-/// The source of an SVG file that moves.
+/// The source of an SVG file, which draws its own frames.
 #[derive(Debug)]
-pub struct Film(Vec<u8>);
+pub struct Film {
+    source: Vec<u8>,
+    /// Whether its elements for animations say how it looks.
+    timed: bool,
+    moves: bool,
+    /// Whether it follows another size. Without a `viewBox` it is stretched.
+    follows: std::sync::OnceLock<bool>,
+    drawn: std::sync::Mutex<Vec<Drawn>>,
+}
+
+/// The file at another size.
+#[derive(Debug)]
+struct Drawn {
+    size: (usize, usize),
+    zoom: f64,
+    /// None if it cannot be drawn.
+    picture: Option<std::sync::Arc<Bitmap>>,
+    /// Whether the last frame showed it.
+    seen: bool,
+}
+
+/// The sizes of one file that are kept while nothing shows them.
+const UNSEEN: usize = 2;
 
 impl Film {
-    pub(crate) fn bytes(&self) -> usize { self.0.len() }
+    fn new(data: &[u8], timed: bool) -> ImageResult<Self> {
+        let mut source = Vec::new();
+        source.try_reserve_exact(data.len()).map_err(|_| "Cannot retain an SVG file.")?;
+        source.extend_from_slice(data);
+        Ok(Self { source, timed, moves: false, follows: Default::default(), drawn: Default::default() })
+    }
+
+    pub(crate) fn bytes(&self) -> usize { self.source.len() }
+
+    /// Whether the file has another frame after its first one.
+    pub(crate) fn moves(&self) -> bool { self.moves }
 
     /// The pixels at a document time in seconds, at the size of the file.
     pub(crate) fn frame(&self, time: f64, timeline: &std::cell::RefCell<Option<Timeline>>, check: &dyn Fn() -> ImageResult<()>) -> ImageResult<Bitmap> {
-        match rasterize(&self.0, Target { playhead: Some(Playhead { timeline, time }), ..Target::default() }, None, check)? {
+        self.paint(Target { playhead: Some(Playhead { timeline, time }), ..Target::default() }, check)
+    }
+
+    fn paint(&self, target: Target<'_>, check: &dyn Fn() -> ImageResult<()>) -> ImageResult<Bitmap> {
+        match rasterize(&self.source, target, None, check)? {
             SvgRaster::Painted(bitmap) => Ok(bitmap),
             SvgRaster::Empty(..) => Err("SVG image dimensions must be positive.".into()),
         }
+    }
+
+    /// The first frame in pixels of the page, with this many for a CSS pixel.
+    /// https://www.w3.org/TR/css-images-3/#sizing
+    pub(crate) fn at_size(&self, size: (usize, usize), zoom: f64, check: &dyn Fn() -> ImageResult<()>) -> ImageResult<Bitmap> {
+        let follows = match self.follows.get() {
+            Some(follows) => *follows,
+            None => { let follows = has_view_box(&self.source, check)?; *self.follows.get_or_init(|| follows) }
+        };
+        let timeline = std::cell::RefCell::new(None);
+        let playhead = self.timed.then_some(Playhead { timeline: &timeline, time: 0. });
+        self.paint(if follows { Target { used: Some(size), zoom: Some(zoom), playhead, ..Target::default() } }
+            else { Target { canvas: Some(size), playhead, ..Target::default() } }, check)
+    }
+
+    fn pictures(&self) -> std::sync::MutexGuard<'_, Vec<Drawn>> { self.drawn.lock().unwrap_or_else(std::sync::PoisonError::into_inner) }
+
+    /// The kept picture of a size, if it was drawn before.
+    pub(crate) fn drawn(&self, size: (usize, usize), zoom: f64) -> Option<Option<std::sync::Arc<Bitmap>>> {
+        let mut pictures = self.pictures();
+        let found = pictures.iter_mut().find(|drawn| drawn.size == size && drawn.zoom == zoom)?;
+        found.seen = true;
+        Some(found.picture.clone())
+    }
+
+    pub(crate) fn keep(&self, size: (usize, usize), zoom: f64, picture: Option<std::sync::Arc<Bitmap>>) {
+        let mut pictures = self.pictures();
+        if pictures.try_reserve(1).is_ok() { pictures.push(Drawn { size, zoom, picture, seen: true }); }
+    }
+
+    /// The pixels of all kept pictures.
+    pub(crate) fn held(&self) -> usize { self.pictures().iter().filter_map(|drawn| Some(drawn.picture.as_ref()?.pixels.len())).sum() }
+
+    /// After a frame, forget what it did not show, except the newest few.
+    pub(crate) fn settle(&self, all: bool) {
+        let mut pictures = self.pictures();
+        let mut extra = pictures.iter().filter(|drawn| !drawn.seen).count().saturating_sub(if all { 0 } else { UNSEEN });
+        pictures.retain(|drawn| {
+            let goes = !drawn.seen && extra > 0;
+            extra -= usize::from(goes);
+            !goes
+        });
+        for drawn in pictures.iter_mut() { drawn.seen = false; }
     }
 }
 
@@ -752,19 +831,17 @@ pub(super) fn moving(data: &[u8]) -> bool {
         || [&b"image"[..], b"feImage"].iter().any(|word| named(word)) && data.windows(5).any(|part| part.eq_ignore_ascii_case(b"data:"))
 }
 
-/// An SVG file as it is at the begin of its document time.
+/// An SVG file as it is at the begin of its document time, and its source.
 pub(in crate::image) fn decode_file(data: &[u8], check: &dyn Fn() -> ImageResult<()>) -> ImageResult<super::super::DecodedImage> {
-    let still = || super::decode(data, check).map(super::super::DecodedImage::still);
-    if !moving(data) { return still(); }
-    let mut source = Vec::new();
-    source.try_reserve_exact(data.len()).map_err(|_| "Cannot retain an animated SVG file.")?;
-    source.extend_from_slice(data);
-    let (film, timeline) = (Film(source), std::cell::RefCell::new(None));
-    let Ok(first) = film.frame(0., &timeline, check) else { return still() };
+    let timeline = std::cell::RefCell::new(None);
+    let mut film = Film::new(data, moving(data))?;
+    let first = film.timed.then(|| film.frame(0., &timeline, check).ok()).flatten();
+    film.timed = first.is_some();
+    let first = match first { Some(first) => first, None => super::decode(data, check)? };
+    film.moves = timeline.borrow().as_ref().is_some_and(|timeline| film.timed && timeline.next().is_some());
     let mut image = super::super::DecodedImage::still(first);
-    if timeline.borrow().as_ref().is_some_and(|timeline| timeline.next().is_some()) {
-        let frame = super::super::ImageFrame { bitmap: image.bitmap.clone(), delay_ms: 0 };
-        image.animation = Some(std::sync::Arc::new(super::super::Animation { frames: vec![frame], plays: None, film: Some(film) }));
-    }
+    let frame = super::super::ImageFrame { bitmap: image.bitmap.clone(), delay_ms: 0 };
+    image.animation = Some(std::sync::Arc::new(super::super::Animation { frames: vec![frame], plays: None, film: Some(film) }));
     Ok(image)
 }
+

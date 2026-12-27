@@ -118,7 +118,9 @@ impl Motions {
         let mut old = std::mem::take(&mut self.nodes);
         let drawings = page.drawings.iter().filter(|(_, drawing)| drawing.moves())
             .map(|(&node, drawing)| ((node, Layer::Image), Reel::Drawing(drawing.clone())));
-        let files = films.iter().map(|(&key, (animation, started))| (key, if animation.film.is_some() {
+        // Painting draws the files that do not move.
+        let moves = |animation: &Animation| animation.film.as_ref().is_none_or(crate::image::Film::moves);
+        let files = films.iter().filter(|(_, (animation, _))| moves(animation)).map(|(&key, (animation, started))| (key, if animation.film.is_some() {
             Reel::File(animation.clone(), *started)
         } else { Reel::Frames(animation::Playback::new(animation.clone(), *started, now)) }));
         for (key, reel) in drawings.chain(files) {
@@ -226,8 +228,8 @@ impl App {
             visible_pictures(page, ClipRect::new(0, self.scroll, self.width, self.viewport_height()), wanted))
     }
 
-    /// The picture files that move, except images with all their frames, which
-    /// the browser plays itself.
+    /// The picture files that are drawings, and backgrounds that move. The
+    /// browser plays images with all their frames itself.
     pub(super) fn films(&self) -> Films {
         let images = self.animations.iter().filter_map(|(&node, player)| player.film().map(|film| ((node, Layer::Image), film)));
         let backgrounds = self.background_animations.iter().filter(|(node, _)| self.backgrounds.contains_key(node))

@@ -134,6 +134,7 @@ pub(super) struct RasterInputs<'a> {
     popup: Option<SelectPopup>,
     images: Cow<'a, Images>,
     backgrounds: Cow<'a, Images>,
+    drawings: super::svg_animation::Films,
     dark: bool,
     retired: bool,
     film: Option<crate::media_tasks::Film>,
@@ -155,6 +156,7 @@ impl<'a> RasterInputs<'a> {
             popup: app.select_popup,
             images: Cow::Borrowed(&app.images),
             backgrounds: Cow::Borrowed(&app.backgrounds),
+            drawings: app.films(),
             dark: app.profile.data().settings.dark_pages && !app.home_search_authorized(),
             retired: app.embedded_video_retired(),
             film: app.embedded_film(),
@@ -176,6 +178,7 @@ impl<'a> RasterInputs<'a> {
             popup: self.popup,
             images: Cow::Owned(self.images.into_owned()),
             backgrounds: Cow::Owned(self.backgrounds.into_owned()),
+            drawings: self.drawings,
             dark: self.dark,
             retired: self.retired,
             film: self.film,
@@ -216,6 +219,7 @@ impl<'a> RasterInputs<'a> {
             self.focus
         };
         let retired = self.retired || self.film.as_ref().is_some_and(crate::media_tasks::Film::retired);
+        let sharp = super::document_paint::sharp::Sharp::new(&self.drawings, page.zoom, interrupt);
         let painter = DocumentPainter {
             document,
             forms,
@@ -223,6 +227,7 @@ impl<'a> RasterInputs<'a> {
             page,
             images,
             backgrounds,
+            sharp: Some(&sharp),
             width: self.width,
             height: self.height,
             top: self.top,
@@ -247,6 +252,7 @@ impl<'a> RasterInputs<'a> {
             },
             interrupt,
         )?;
+        sharp.finish();
         let canvas = &mut paint.canvas;
         if paint.refused {
             canvas.set_clip(Some(ClipRect::new(
@@ -764,7 +770,7 @@ mod bytes {
     });
     type Inputs = RasterInputs<'static>;
     wire!(struct Inputs {
-        width, height, top, bottom, scroll, scroll_x, focus, view, selection, popup, images, backgrounds, dark, retired, film, bar,
+        width, height, top, bottom, scroll, scroll_x, focus, view, selection, popup, images, backgrounds, drawings, dark, retired, film, bar,
     });
     wire!(struct LinkPreferences { base, unvisited, visited, visited_urls });
     wire!(enum AlternatePage { Source(source), Resources { trust, failed, location, origin, events } });

@@ -53,7 +53,7 @@ pub const MAX_INPUT_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_PIXELS: usize = 4 * 1024 * 1024;
 pub const MAX_ANIMATION_PIXELS: usize = 16 * 1024 * 1024;
 pub const MAX_ANIMATION_FRAMES: usize = 256;
-const MAX_DIMENSION: usize = 16_384;
+pub(crate) const MAX_DIMENSION: usize = 16_384;
 
 type ImageResult<T> = Result<T, String>;
 
@@ -99,8 +99,9 @@ pub struct Animation {
     pub frames: Vec<ImageFrame>,
     /// Total plays, not additional repeats. None means indefinite repetition.
     pub plays: Option<u32>,
-    /// An SVG file that draws its frames when they are due. The only frame in
-    /// the list is then its first one.
+    /// An SVG file, which draws its frames when they are due and at the size
+    /// of its place. The only frame in the list is then its first one. A file
+    /// that does not move is here too.
     pub film: Option<Film>,
 }
 
