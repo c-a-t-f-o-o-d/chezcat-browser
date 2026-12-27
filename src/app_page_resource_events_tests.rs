@@ -1764,3 +1764,57 @@ fn a_page_shows_images_that_another_server_takes_over() {
         assert!(other.requests.lock().unwrap().is_empty());
     });
 }
+
+#[test]
+fn lazy_images_arrive_while_the_reader_scrolls_and_do_not_hold_the_load_event() {
+    let (near, far, added) = (colored(30, 30, "69 33 205"), colored(20, 20, "250 0 0"), colored(10, 10, "1 2 250"));
+    let page = format!("<!doctype html><title>Seen</title><body style='margin:0'><script>{HEAR}onload=function(){{document.title+=' window'}}</script>\
+        <img id=n loading=lazy width=30 height=30 src=/held-near.ppm><img id=h loading=lazy style='display:none' src=/hidden.ppm><div style='height:4000px'></div>\
+        <img id=f loading=lazy width=20 height=20 src=/far.ppm><script>['n','h','f'].forEach(function(i){{hear(document.getElementById(i),i)}})</script>");
+    both(|app| {
+        let site = Site::new(&[("/page", &page), ("/held-near.ppm", &near), ("/far.ppm", &far), ("/hidden.ppm", &far), ("/added.ppm", &added)]);
+        site.open(app, "/page");
+        wait(app, "load event", |app| app.document.title.contains(" window") && site.seen("/held-near.ppm"));
+        assert!(!app.document.title.contains("n:"), "{}", app.document.title);
+        site.release();
+        wait(app, "image in the view", |app| app.document.title.contains(" n:load") && shows(app, 0x4521cd));
+        settled(app);
+        assert!(!site.seen("/far.ppm") && !site.seen("/hidden.ppm"), "{:?}", site.requests.lock().unwrap());
+        app.key(0x23, false, true, false);
+        wait(app, "image at the end", |app| app.document.title.contains(" f:load") && area(app, 0xfa0000) == 400);
+        assert!(!site.seen("/hidden.ppm"));
+        assert_eq!(count(&site, "/far.ppm"), 1);
+    });
+}
+
+#[test]
+fn a_lazy_image_of_a_script_chooses_in_the_window_that_reaches_it() {
+    let (large, small) = (colored(40, 40, "69 33 205"), colored(20, 20, "250 0 0"));
+    let page = "<!doctype html><title>Seen</title><body style='margin:0'><div id=space style='height:4000px'></div><script>onload=function(){\
+        var i=new Image;i.id='i';i.loading='lazy';i.sizes='(min-width:700px) 40px, 20px';i.srcset='/small.ppm 20w, /large.ppm 40w';document.body.append(i);document.title='ready'};\
+        onkeydown=function(){document.getElementById('space').style.height='20px'}</script>";
+    both(|app| {
+        let site = Site::new(&[("/page", page), ("/small.ppm", &small), ("/large.ppm", &large)]);
+        site.open(app, "/page");
+        wait(app, "page", |app| app.document.title == "ready");
+        settled(app);
+        app.resize(900, 480);
+        settled(app);
+        assert_eq!(count(&site, "/small.ppm") + count(&site, "/large.ppm"), 0);
+        app.key(0x41, false, false, false);
+        wait(app, "image that came into the view", |app| area(app, 0x4521cd) == 1600);
+        assert_eq!((count(&site, "/small.ppm"), count(&site, "/large.ppm")), (0, 1));
+    });
+}
+
+#[test]
+fn a_page_without_scripts_asks_for_lazy_images_at_once() {
+    let far = colored(20, 20, "250 0 0");
+    both(|app| {
+        let site = Site::new(&[("/page", "<!doctype html><title>Seen</title><div style='height:4000px'></div><img loading=lazy src=/far.ppm>"), ("/far.ppm", &far)]);
+        app.resize(640, 480);
+        app.scripts_enabled = false;
+        app.navigate_location(navigation::address(&format!("http://{}/page", site.address), &Location::home()).unwrap(), true);
+        wait(app, "far image", |_| site.seen("/far.ppm"));
+    });
+}

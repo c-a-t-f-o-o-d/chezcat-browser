@@ -498,6 +498,61 @@ impl Geometry {
         }).collect())
     }
 
+    /// Whether the box of an element touches the view, or comes within so many
+    /// CSS pixels of it. This never lays out: without a measured page nothing
+    /// is near.
+    pub(crate) fn near_view(&self, doc: &Document, node: usize, margin: f64) -> bool {
+        if !self.measured { return false; }
+        if let Some(place) = self.seen_box(node) { return self.is_near(place, margin); }
+        self.nodes.offset_unavailable.get(node).copied().unwrap_or(false) && self.near_unmeasured(doc, node, margin)
+    }
+
+    fn is_near(&self, [x, y, width, height]: [f64; 4], margin: f64) -> bool {
+        let (view_width, view_height) = self.viewport_css_size();
+        x <= view_width + margin && x + width >= -margin && y <= view_height + margin && y + height >= -margin
+    }
+
+    /// The border box as it is seen, in CSS pixels of the window.
+    fn seen_box(&self, node: usize) -> Option<[f64; 4]> {
+        if self.nodes.visual_border_rects.is_empty() {
+            let rect = self.nodes.border_rects.get(node).copied().flatten()?;
+            return Some(self.in_window([rect.x, rect.y, rect.width, rect.height].map(f64::from), rect.fixed));
+        }
+        let rect = self.nodes.visual_border_rects.get(node).copied().flatten()?;
+        Some(self.in_window([rect.x, rect.y, rect.width, rect.height], rect.fixed))
+    }
+
+    /// An image without a size leaves no box. In the flow it is between the
+    /// element before it and the end of the box around it. What cannot be
+    /// placed in this way counts as near.
+    fn near_unmeasured(&self, doc: &Document, node: usize, margin: f64) -> bool {
+        const NEIGHBOURS: usize = 64;
+        let Some(styles) = &self.computed_properties else { return true };
+        let flows = |node: usize| matches!(styles.read_position(node), Ok(None | Some(crate::css::Position::Static | crate::css::Position::Relative)));
+        let mut at = node;
+        loop {
+            let (Some(parent), Some(position)) = (doc.nodes.parent(at), doc.nodes.position(at)) else { return true };
+            if !flows(at) { return true; }
+            let around = self.seen_box(parent);
+            // The items of a grid or a flexible box can be in any order.
+            let lines = styles.read_presentation(parent).ok().flatten()
+                .is_some_and(|style| matches!(style.display, "block" | "inline" | "inline-block" | "list-item" | "flow-root" | "table-cell"));
+            let before = doc.nodes[parent].children[..position].iter().rev().take(NEIGHBOURS).filter(|_| lines)
+                .find_map(|&node| self.seen_box(node).filter(|_| flows(node)));
+            if before.is_none() && lines && position > NEIGHBOURS { return true; }
+            let place = match (before, around) {
+                (None, None) => { at = parent; continue; }
+                (None, Some(around)) => around,
+                (Some([x, y, width, height]), None) => [x, y + height, width, 0.0],
+                (Some([_, y, _, height]), Some([left, top, width, whole])) => {
+                    let (start, end) = (y + height, top + whole);
+                    [left, start.min(end), width, (end - start).abs()]
+                }
+            };
+            return self.is_near(place, margin);
+        }
+    }
+
     pub fn bounding_rect(&mut self, doc: &Document, forms: &Forms, node: usize, host_work: &mut usize, copy_work: &mut usize) -> Result<[f64; 4], String> {
         if doc.drawing_root(node).is_some_and(|root| root != node) {
             return Ok(self.client_rects(doc, forms, node, host_work, copy_work)?.first().copied().unwrap_or_default());
