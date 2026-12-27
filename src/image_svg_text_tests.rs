@@ -699,3 +699,23 @@ fn scripts_measure_upright_and_turned_letters_in_one_line() {
     }
     assert_eq!([12., 48., 52., 80., 88., 120., 130.].map(|y| placed.at(0..3, (200., y))), [Some(0), Some(0), Some(1), Some(1), Some(2), Some(2), None]);
 }
+
+#[test]
+fn svg_text_has_the_variants_of_its_style() {
+    let file = crate::font::tests::fixture_font_with(&[(0x61, 4)], Vec::new());
+    let draw = |attributes: &str, text: &str| {
+        let source = format!("<svg xmlns='http://www.w3.org/2000/svg' width='400' height='200' font-size='100'><text x='10' y='150' {attributes}>{text}</text></svg>");
+        with_font_file(&file, || super::decode(source.as_bytes(), &|| Ok(()))).unwrap().pixels
+    };
+    let two = draw("", "<tspan font-size='70'>A</tspan><tspan font-size='100'>A</tspan>");
+    assert!(two != draw("", "aA"));
+    for attributes in ["font-variant='small-caps'", "font-variant-caps='small-caps'", "style='font-variant:small-caps'"] { assert!(two == draw(attributes, "aA"), "{attributes}"); }
+    assert!(draw("style='font:small-caps 100px sans-serif'", "aA") == draw("style='font:100px sans-serif;font-variant:small-caps'", "aA"));
+    // The other attributes, and a declaration that is not valid.
+    assert!(draw("font-variant='small-caps' style='font-variant:normal'", "aA") == draw("", "aA") && draw("font-variant='small'", "aA") == draw("", "aA"));
+    assert!(draw("font-kerning='none'", "AV") != draw("", "AV"));
+    // The place is rounded in another order.
+    let (raised, placed) = (draw("font-variant-position='super'", "A"), draw("", "<tspan font-size='65' dy='-35'>A</tspan>"));
+    let far = raised.iter().zip(&placed).map(|(a, b)| (a >> 24).abs_diff(b >> 24)).max();
+    assert!(far <= Some(1) && raised != draw("", "A"), "{far:?}");
+}

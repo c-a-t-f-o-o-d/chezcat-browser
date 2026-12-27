@@ -1,25 +1,32 @@
 //! `font-feature-settings` and `font-variation-settings`: what a page asks of
-//! the rules and the axes of a font by their names in the file.
+//! the rules and the axes of a font by their names in the file. The variants
+//! by meaning are kept with them.
 //! https://www.w3.org/TR/2026/WD-css-fonts-4-20261112/#font-rend-props
 use super::*;
 use super::font_choice::{calculated, plain};
+use super::font_variants::{self, Variants};
 use math::Kind;
 use std::sync::Arc;
 
-type Tag = [u8; 4];
+pub(super) type Tag = [u8; 4];
 
 /// Each list is in the order of its tags and has every tag once. Zero turns a
 /// feature off, and higher numbers choose among several glyphs.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct FontSettings {
     pub(crate) features: Vec<(Tag, u32)>,
-    pub(crate) variations: Vec<(Tag, f64)>,
+    pub(crate) variations: Arc<[(Tag, f64)]>,
+    /// Nothing if all variants are the usual ones.
+    pub(crate) variants: Option<Arc<Variants>>,
 }
 
 const FEATURES: &str = "font-feature-settings";
 const VARIATIONS: &str = "font-variation-settings";
 
-pub(crate) fn property(name: &str) -> bool { matches!(name, FEATURES | VARIATIONS) }
+pub(crate) fn property(name: &str) -> bool { descriptor(name) || font_variants::property(name) }
+
+/// Those that the rule for a face can have too.
+pub(super) fn descriptor(name: &str) -> bool { matches!(name, FEATURES | VARIATIONS) }
 
 /// The entries of a value between its commas: a tag and the text after it.
 fn entries(value: &str) -> Option<Vec<(Tag, &str)>> {
@@ -92,7 +99,11 @@ fn variation_text(list: &[(Tag, f64)]) -> String { text(list, |value| format!(" 
 /// A value in the form that scripts read, without the words that all
 /// properties share.
 pub(crate) fn specified(name: &str, value: &str) -> Option<String> {
-    if name == FEATURES { list(value, feature).map(|list| feature_text(&list)) } else { list(value, variation).map(|list| variation_text(&list)) }
+    match name {
+        FEATURES => list(value, feature).map(|list| feature_text(&list)),
+        VARIATIONS => list(value, variation).map(|list| variation_text(&list)),
+        _ => font_variants::specified(name, value),
+    }
 }
 
 pub(super) fn valid(name: &str, value: &str) -> bool { specified(name, value).is_some() }
@@ -104,31 +115,61 @@ impl FontSettings {
         if name == FEATURES {
             let Some(list) = list(value, feature) else { return false };
             self.features = single(list);
+        } else if font_variants::property(name) {
+            let mut variants = self.variants().clone();
+            if !variants.read(name, value) { return false; }
+            self.variants = variants.shared();
         } else {
             let Some(list) = list(value, variation) else { return false };
-            self.variations = single(list);
+            self.variations = single(list).into();
         }
         true
     }
 
     fn take(&mut self, name: &str, from: &Self) {
-        if name == FEATURES { self.features = from.features.clone(); } else { self.variations = from.variations.clone(); }
+        match name {
+            FEATURES => self.features = from.features.clone(),
+            VARIATIONS => self.variations = from.variations.clone(),
+            _ => {
+                let mut variants = self.variants().clone();
+                variants.take(name, from.variants());
+                self.variants = variants.shared();
+            }
+        }
     }
 
     /// The computed value of one of the properties, or of a descriptor.
     pub(crate) fn text(&self, name: &str) -> Option<String> {
-        Some(match name { FEATURES => feature_text(&self.features), VARIATIONS => variation_text(&self.variations), _ => return None })
+        Some(match name { FEATURES => feature_text(&self.features), VARIATIONS => variation_text(&self.variations), name if font_variants::property(name) => self.variants().text(name), _ => return None })
     }
+
+    pub(crate) fn variants(&self) -> &Variants {
+        static USUAL: Variants = Variants::USUAL;
+        self.variants.as_deref().unwrap_or(&USUAL)
+    }
+
+    /// All features for a letter on its own. Those by their name count more.
+    pub(crate) fn all(&self) -> std::borrow::Cow<'_, [(Tag, u32)]> {
+        let variants = &self.variants().features;
+        if variants.is_empty() { return self.features.as_slice().into(); }
+        variants.iter().filter(|own| !self.features.iter().any(|other| other.0 == own.0)).chain(&self.features).copied().collect::<Vec<_>>().into()
+    }
+
+    /// The memory that the lists take.
+    pub(crate) fn bytes(&self) -> usize { 8 * self.features.len() + 16 * self.variations.len() + self.variants.as_ref().map_or(0, |variants| std::mem::size_of_val(&**variants) + variants.bytes()) }
 
     pub(crate) fn shared(self) -> Option<Arc<Self>> { (self != Self::default()).then(|| Arc::new(self)) }
 }
 
-/// One declaration for text settings, which have "normal" as nothing. The
-/// `font` shorthand resets both properties.
+/// One declaration for text settings, which have the usual values as nothing.
+/// The `font` shorthand resets them all, and can ask for small capitals.
 pub(crate) fn apply(own: &mut Option<Arc<FontSettings>>, from: Option<&Option<Arc<FontSettings>>>, name: &str, value: &str) -> bool {
     let whole = name == "font";
     if whole {
-        *own = from.cloned().flatten();
+        *own = match from {
+            Some(from) => from.clone(),
+            None => small_capitals(value).then(|| Arc::new(FontSettings { variants: Variants::small().shared(), ..Default::default() })),
+        };
         return true;
     }
     let mut settings = own.as_deref().cloned().unwrap_or_default();

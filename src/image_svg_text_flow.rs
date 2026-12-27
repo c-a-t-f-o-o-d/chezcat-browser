@@ -100,7 +100,7 @@ impl Build {
     /// The font of the characters of an element, for one of its lines.
     fn font(&self, span: usize, right: bool, stance: Stance) -> Option<FontSpec> {
         let text = &self.spans[span].style.text;
-        Some(FontSpec::matching(&self.book, &text.families, text.wanted.clone(), 1.)?.with_settings(text.settings.clone())
+        Some(FontSpec::matching(&self.book, &text.families, text.wanted.clone(), 1.)?.with_settings(text.settings.clone()).painted_at(self.spans[span].style.font_size)
             .with_ligatures(text.letter == 0.).with_right_to_left(right).with_stance(stance))
     }
 
@@ -167,7 +167,8 @@ impl Build {
             (character.word, character.empty, character.face) = (start + 1, true, None);
         }
         let begin = start + run.first;
-        let whole = f64::from(word.width());
+        let (scale, up) = (f64::from(run.made.scale), f64::from(run.made.up));
+        let whole = f64::from(word.width()) * scale;
         // A mark belongs to its letter: the first and last character of each
         // group, and its first and last glyph.
         let mut groups: Vec<(usize, usize, Range<usize>)> = Vec::new();
@@ -182,14 +183,15 @@ impl Build {
             }
         }
         for (first, last, range) in groups {
-            let edge = |at: Option<usize>| at.and_then(|at| word.edges.get(at)).map_or(0., |edge| f64::from(*edge));
+            let edge = |at: Option<usize>| at.and_then(|at| word.edges.get(at)).map_or(0., |edge| f64::from(*edge) * scale);
             let (from, to) = (edge(first.checked_sub(1)), edge(Some(last)));
             let left = if self.characters[start].right { whole - to } else { from };
             for character in &mut self.characters[begin + first + 1..=begin + last] { character.attached = true; }
             let down = word.glyphs[range.clone()].iter().map(|glyph| f64::from(glyph.down)).sum();
-            let glyphs: Vec<_> = word.glyphs[range].iter().map(|glyph| (glyph.glyph, f64::from(glyph.x) - left, f64::from(glyph.y))).collect();
+            let glyphs: Vec<_> = word.glyphs[range].iter().map(|glyph| (glyph.glyph, f64::from(glyph.x) * scale - left, f64::from(glyph.y) * scale + up)).collect();
             let character = &mut self.characters[begin + first];
             (character.glyph, character.empty, character.face) = (glyphs[0].0, false, run.face.clone());
+            character.scale = scale;
             character.shaped = Some((glyphs, to - from));
             character.down = down;
         }

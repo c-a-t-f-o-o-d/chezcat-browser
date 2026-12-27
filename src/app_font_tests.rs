@@ -166,6 +166,53 @@ fn text_from_right_to_left_is_selected_where_it_is_painted() {
     assert_eq!(marked, (edges[1]..edges[0]).collect::<Vec<_>>());
 }
 
+#[test]
+fn capitals_in_the_picture_keep_the_letters_of_the_page() {
+    // One font with small capitals of its own, and one without.
+    for own in [false, true] {
+        use crate::font::layout::tests::{lookup, single, table};
+        let rules = if own { vec![(*b"GSUB", table(b"latn", &[(b"c2sc", &[0])], vec![lookup(1, 0, vec![single(&[(2, 7)])])]))] } else { Vec::new() };
+        let file = crate::font::tests::fixture_font_with(&[(0x61, 4), (0xdf, 4), (0x53, 2)], rules);
+        let mut app = App::new();
+        app.base_fonts.add("Small".into(), 400, false, Arc::new(crate::font::Font::parse(&file).unwrap())).unwrap();
+        app.fonts = app.base_fonts.clone();
+        app.document = html::parse("<html><body><style>body{margin:10px;font:small-caps 100px Small}p{margin:0}input{font:small-caps 100px Small;width:400px}</style><p>a\u{df}A</p><input value='a\u{df}A'>");
+        app.forms = Forms::new(&app.document);
+        app.reflow();
+        let run = &app.page.runs[0];
+        let (y, edges) = (run.y + app.content_top() + 20, [0, 1, 2, 3].map(|at| run.x + run.character_x(at)));
+        // Capitals are drawn, two of them for one letter.
+        let widths = if own { [0, 70, 210, 278] } else { [0, 48, 143, 211] };
+        assert_eq!(edges.map(|x| x - edges[0]), widths);
+        // Each character is selected as a whole, the one with two capitals too.
+        for (at, expected) in ["a", "\u{df}", "A"].iter().enumerate() {
+            app.end_series();
+            app.pointer_down(edges[at] + 2, y, false);
+            app.pointer_move(edges[at + 1] - 2, y, true);
+            app.pointer_up(edges[at + 1] - 2, y);
+            assert_eq!(app.selected_text(), *expected, "{own}");
+        }
+        app.find.set("\u{df}");
+        app.find_open = true;
+        app.update_find(false);
+        assert_eq!(app.matches.len(), 1, "{own}");
+        app.find_open = false;
+        // An editor removes the letter of the page before its caret.
+        let control = &app.page.controls[0];
+        let node = control.node;
+        let shape = control.text_font.as_ref().unwrap().shape("a\u{df}A");
+        assert_eq!([0, 1, 2, 3].map(|at| shape.x(at)), widths);
+        let (x, y) = (control.x + 6 + shape.x(2), control.y + app.content_top() + control.height / 2);
+        app.end_series();
+        app.pointer_down(x, y, false);
+        app.pointer_up(x, y);
+        let value = &mut app.forms.controls.get_mut(&node).unwrap().value;
+        assert_eq!((value.cursor, value.text()), (2, "a\u{df}A".into()), "{own}");
+        value.backspace();
+        assert_eq!(value.text(), "aA", "{own}");
+    }
+}
+
 /// Characters that no other font has come from the emoji font in every kind of
 /// text of a page.
 #[cfg(windows)]

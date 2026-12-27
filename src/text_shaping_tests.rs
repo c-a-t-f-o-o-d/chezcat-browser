@@ -4,6 +4,8 @@ use crate::font::layout::tests::{definitions_of, shorter, ligatures, lookup, mar
 use crate::font::layout::Tag;
 use crate::font::tests::fixture_font_with;
 
+#[path = "text_variants_tests.rs"]
+mod variants;
 #[path = "text_widths_tests.rs"]
 mod widths;
 #[path = "text_orthography_tests.rs"]
@@ -444,7 +446,7 @@ fn numbers_choose_among_the_forms_of_a_letter() {
     // The last one of equal names counts, and names have a case.
     assert_eq!(["'salt' 2, 'salt' 1", "'salt', 'salt' 0", "'SALT'", "'none'"].map(forms), [vec![6], vec![4], vec![4], vec![4]]);
     let faces = |own: &str| featured("", own).face('o').unwrap();
-    assert!(faces("'none', 'SALT'").font.glyph_index('o') == 4 && faces("'none'").shaper.kerns(&[]));
+    assert!(faces("'none', 'SALT'").font.glyph_index('o') == 4 && faces("'none'").shaper.kerns(Default::default()));
 }
 
 #[test]

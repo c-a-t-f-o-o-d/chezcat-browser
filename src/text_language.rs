@@ -6,14 +6,14 @@ pub(crate) type Tag = [u8; 4];
 /// ISO 639 codes in order, with the language systems of fonts.
 const LANGUAGES: &[(&str, Tag)] = &[
     ("af", *b"AFK "), ("afr", *b"AFK "), ("ar", *b"ARA "), ("ara", *b"ARA "), ("as", *b"ASM "), ("asm", *b"ASM "),
-    ("bal", *b"BLI "), ("ben", *b"BEN "), ("ber", *b"BBR "), ("bft", *b"BLT "), ("bn", *b"BEN "), ("br", *b"BRE "),
+    ("az", *b"AZE "), ("aze", *b"AZE "), ("bal", *b"BLI "), ("ben", *b"BEN "), ("ber", *b"BBR "), ("bft", *b"BLT "), ("bn", *b"BEN "), ("br", *b"BRE "),
     ("bre", *b"BRE "), ("brh", *b"BRH "), ("ca", *b"CAT "), ("cat", *b"CAT "), ("ces", *b"CSY "), ("cop", *b"COP "),
-    ("cs", *b"CSY "), ("cy", *b"WEL "), ("cym", *b"WEL "), ("da", *b"DAN "), ("dan", *b"DAN "), ("de", *b"DEU "),
+    ("crh", *b"CRT "), ("cs", *b"CSY "), ("cy", *b"WEL "), ("cym", *b"WEL "), ("da", *b"DAN "), ("dan", *b"DAN "), ("de", *b"DEU "),
     ("deu", *b"DEU "), ("div", *b"DIV "), ("dsb", *b"LSB "), ("dv", *b"DIV "), ("el", *b"ELL "), ("ell", *b"ELL "),
     ("en", *b"ENG "), ("eng", *b"ENG "), ("eo", *b"NTO "), ("epo", *b"NTO "), ("es", *b"ESP "), ("est", *b"ETI "),
     ("et", *b"ETI "), ("eu", *b"EUQ "), ("eus", *b"EUQ "), ("fa", *b"FAR "), ("fao", *b"FOS "), ("fas", *b"FAR "),
     ("ff", *b"FUL "), ("fi", *b"FIN "), ("fin", *b"FIN "), ("fo", *b"FOS "), ("fr", *b"FRA "), ("fra", *b"FRA "),
-    ("fry", *b"FRI "), ("ful", *b"FUL "), ("fy", *b"FRI "), ("ga", *b"IRI "), ("gle", *b"IRI "), ("gu", *b"GUJ "),
+    ("fry", *b"FRI "), ("ful", *b"FUL "), ("fy", *b"FRI "), ("ga", *b"IRI "), ("gag", *b"GAG "), ("gle", *b"IRI "), ("gu", *b"GUJ "),
     ("guj", *b"GUJ "), ("ha", *b"HAU "), ("hau", *b"HAU "), ("he", *b"IWR "), ("heb", *b"IWR "), ("hi", *b"HIN "),
     ("hin", *b"HIN "), ("hno", *b"HND "), ("hr", *b"HRV "), ("hrv", *b"HRV "), ("hsb", *b"USB "), ("hu", *b"HUN "),
     ("hun", *b"HUN "), ("hy", *b"HYE "), ("hye", *b"HYE "), ("is", *b"ISL "), ("isl", *b"ISL "), ("it", *b"ITA "),

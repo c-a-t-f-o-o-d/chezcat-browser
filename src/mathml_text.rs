@@ -15,7 +15,7 @@ struct Part { range: std::ops::Range<usize>, right: bool, pieces: Vec<(std::ops:
 /// What stands next to each other on the line.
 enum Piece {
     /// A word with the rules of its font, and its characters.
-    Word { face: Arc<Face>, word: Arc<Shaped>, characters: Vec<char> },
+    Word { face: Arc<Face>, word: Arc<Shaped>, made: crate::text::Made, characters: Vec<char> },
     /// A character with one glyph, or without a font.
     Letter { found: Option<(Arc<Face>, u16)>, character: char },
 }
@@ -23,7 +23,7 @@ enum Piece {
 /// What a token asks of its font.
 pub(super) type Settings = Option<Arc<FontSettings>>;
 
-pub(super) fn features(settings: &Settings) -> &[(Tag, u32)] { settings.as_ref().map_or(&[], |settings| &settings.features) }
+pub(super) fn features(settings: &Settings) -> std::borrow::Cow<'_, [(Tag, u32)]> { settings.as_ref().map_or_else(Default::default, |settings| settings.all()) }
 
 /// Invisible operators have neither a glyph nor a width.
 fn invisible(character: char) -> bool { matches!(character as u32, 0x200b..=0x200f | 0x2060..=0x2064 | 0xfe00..=0xfe0f | 0xfeff) }
@@ -63,16 +63,17 @@ impl Formula<'_> {
         let waits = self.fonts.want(&style.font_families, &style.wanted_font(), text);
         let mut frame = Frame::default();
         let mut previous: Option<(Arc<Face>, u16)> = None;
-        for part in self.parts(&characters, count, style, &settings) {
+        for part in self.parts(&characters, count, style, size, &settings) {
             let left = frame.width;
             // The left side of each piece, and where its characters end.
             let mut ends: Vec<(std::ops::Range<usize>, f64, Vec<f64>)> = Vec::with_capacity(part.pieces.len());
             for (range, piece) in part.pieces {
                 let own = match piece {
-                    Piece::Word { face, word, characters } => {
+                    Piece::Word { face, word, made, characters } => {
                         previous = None;
+                        let (line, size) = (f64::from(made.up) * size, f64::from(made.scale) * size);
                         for placed in &word.glyphs {
-                            let (x, y) = (frame.width + f64::from(placed.x) * size, -f64::from(placed.y) * size);
+                            let (x, y) = (frame.width + f64::from(placed.x) * size, -f64::from(placed.y) * size - line);
                             let mut drawn = self.shape(&face, &MathFont::new(&face.font).single(placed.glyph), size, true, color);
                             drawn.hold(characters.get(placed.first).and_then(|character| waits.get(character)));
                             if let Some([above, below]) = drawn.ink { frame.cover([above - y, below + y]); }
@@ -132,7 +133,7 @@ impl Formula<'_> {
     }
 
     /// The text from left to right.
-    fn parts(&self, characters: &[char], count: usize, style: &Style, settings: &Settings) -> Vec<Part> {
+    fn parts(&self, characters: &[char], count: usize, style: &Style, size: f64, settings: &Settings) -> Vec<Part> {
         let levels = if style.spacing_rtl || bidi::needed(characters) { bidi::levels(characters, Some(style.spacing_rtl)) } else { vec![0; characters.len()] };
         let mut parts: Vec<(std::ops::Range<usize>, u8)> = Vec::new();
         for (at, &level) in levels.iter().enumerate() {
@@ -143,8 +144,10 @@ impl Formula<'_> {
         }
         // The rules for one letter are those of the mathematical font.
         let families: Vec<String> = style.font_families.iter().cloned().chain(["math".into()]).collect();
-        let font = (count > 1).then(|| FontSpec::matching(self.fonts, &families, style.wanted_font(), 1.0)).flatten()
-            .map(|font| font.with_language(style.language).with_settings(settings.clone()));
+        let formed = settings.as_ref().is_some_and(|settings| settings.variants().caps != Default::default() || settings.variants().shift != Default::default());
+        let font = (count > 1 || formed).then(|| FontSpec::matching(self.fonts, &families, style.wanted_font(), 1.0)).flatten()
+            .map(|font| font.with_language(style.language).with_settings(settings.clone())
+                .with_synthesis(style.font_choice.small_caps, style.font_choice.position).painted_at(size));
         let mut line = Vec::with_capacity(parts.len());
         for at in bidi::order(&parts.iter().map(|part| part.1).collect::<Vec<_>>()) {
             let (part, level) = parts[at].clone();
@@ -158,7 +161,7 @@ impl Formula<'_> {
                     Some(font) => for run in font.runs(letters, [false; 2]) {
                         let letters = &letters[run.first..run.end];
                         match (run.face, run.word) {
-                            (Some(face), Some(word)) => own.push((start + run.first..start + run.end, Piece::Word { face, word, characters: letters.to_vec() })),
+                            (Some(face), Some(word)) => own.push((start + run.first..start + run.end, Piece::Word { face, word, made: run.made, characters: letters.to_vec() })),
                             _ => self.letters(letters, start + run.first, right, style, settings, &mut own),
                         }
                     },
@@ -178,7 +181,7 @@ impl Formula<'_> {
             let shown = self.turned(character, right, style);
             let found = self.face(style, shown).map(|face| {
                 let glyph = face.font.glyph_before(shown, letters.get(at + 1).copied());
-                let glyph = face.shaper.letter(&face.font, shown, glyph, features(settings));
+                let glyph = face.shaper.letter(&face.font, shown, glyph, &features(settings));
                 (face, glyph)
             });
             line.push((start + at..start + at + 1, Piece::Letter { found, character: shown }));

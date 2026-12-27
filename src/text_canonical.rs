@@ -42,7 +42,7 @@ fn whole(first: char, second: char) -> Option<char> {
 }
 
 /// The place of a mark among others on the same letter. Letters have zero.
-fn class(character: char) -> u8 {
+pub(crate) fn class(character: char) -> u8 {
     let code = character as u32;
     COMBINING_CLASSES[..COMBINING_CLASSES.partition_point(|range| range.0 <= code)].last().filter(|range| code <= range.1).map_or(0, |range| range.2)
 }
@@ -167,6 +167,13 @@ pub(crate) fn first(character: char) -> Option<char> {
     let mut first = parts(character)?.0;
     while let Some((next, _)) = parts(first) { first = next; }
     Some(first)
+}
+
+/// All the characters that a character stands for.
+pub(crate) fn divided(character: char) -> Vec<char> {
+    let mut out = Vec::new();
+    divide(character, 0, &|_| false, &mut out);
+    out.into_iter().map(|part| part.0).collect()
 }
 
 /// Whether a font can draw a text, also with other characters for the same.

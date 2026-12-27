@@ -170,6 +170,8 @@ impl Plan {
         for stage in &mut other.stages { stage.retain(|used| used.bits != u32::MAX); }
         self.stages.append(&mut other.stages);
     }
+    /// Whether a feature that replaces glyphs has something to do.
+    pub(crate) fn replaces(&self) -> bool { self.stages.iter().flatten().any(Use::optional) }
     /// Whether a feature that places glyphs has something to do.
     pub(crate) fn places(&self) -> bool { self.positions.iter().any(Use::optional) }
     /// Whether such a feature can change the place of a glyph.

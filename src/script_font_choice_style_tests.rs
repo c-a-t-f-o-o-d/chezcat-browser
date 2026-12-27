@@ -117,3 +117,28 @@ s.fontFamily='"One; Two!", serif';same(s.fontFamily,'"One; Two!", serif','a fami
 if(!('fontFeatureSettings' in s)||!('font-variation-settings' in c))throw 'names';
 "#);
 }
+
+#[test]
+fn variants_are_read_from_their_parts() {
+    run(r#"
+same([c.fontVariant,c.fontVariantCaps,c.fontKerning].join(),'normal,normal,auto','usual');same(s.fontVariant,'','none is set');
+s.fontVariant='Ruby small-caps';same(s.fontVariant,'small-caps ruby','order of the words');same(c.fontVariant,'small-caps ruby','computed');
+same([s.fontVariantLigatures,s.fontVariantCaps,s.fontVariantAlternates,s.fontVariantNumeric,s.fontVariantEastAsian,s.fontVariantPosition].join(),'normal,small-caps,normal,normal,ruby,normal','parts');
+same(s.cssText,'font-variant: small-caps ruby;','block');same(s.length,6,'longhands');
+s.fontVariantNumeric='ordinal lining-nums';same(s.fontVariant,'small-caps lining-nums ordinal ruby','one part');same(c.fontVariantNumeric,'lining-nums ordinal','one part');same(c.getPropertyValue('font-variant-numeric'),'lining-nums ordinal','by its name');
+s.fontVariantLigatures='none';same(s.fontVariant,'','no value for it');same(c.fontVariant,'','no value for it');
+same(s.removeProperty('font-variant-ligatures'),'none','removed');same(s.fontVariant,'','incomplete');same(s.length,5,'incomplete');
+s.fontVariant='none';same(s.fontVariant,'none','whole');same(c.fontVariantLigatures,'none','whole');same(c.fontVariantCaps,'normal','whole');
+s.fontVariant='small-caps unicase';s.fontVariantCaps='bold';same(s.fontVariant,'none','values that are not valid');
+s.setProperty('font-variant-caps','unicase','important');same(s.fontVariant,'','mixed priorities');same(s.getPropertyPriority('font-variant-caps'),'important','own priority');
+s.fontVariant='inherit';s.setProperty('font-variant','inherit','important');same(s.fontVariantCaps,'inherit','wide');same(s.fontVariant,'inherit','wide');
+s.fontVariant='';same(s.length,0,'removed');
+s.fontVariantAlternates='swash(Flowing)';same(s.fontVariantAlternates,'swash(Flowing)','names have a case');same(c.fontVariantAlternates,'swash(Flowing)','names have a case');
+s.cssText='';s.font='small-caps 20px serif';same([s.fontVariant,s.fontVariantCaps,c.fontVariantCaps].join(),'small-caps,small-caps,small-caps','the font shorthand');
+s.fontVariantCaps='unicase';same([s.fontVariantCaps,c.fontVariantCaps,s.fontSize].join(),'unicase,unicase,20px','after the font shorthand');
+s.font='20px serif';same([s.fontVariantCaps,c.fontVariantCaps].join(),'normal,normal','reset');
+s.cssText='';other.setAttribute('style','color:red;--v:unicase;font-variant:var(--v)');same(s.fontVariant,'var(--v)','variable');same(s.fontVariantCaps,'','variable');same(c.fontVariantCaps,'unicase','variable');
+s.cssText='';s.fontKerning='None';same([s.fontKerning,c.fontKerning].join(),'none,none','kerning');s.fontKerning='sometimes';same(s.fontKerning,'none','kerning');s.fontVariant='normal';same(c.fontKerning,'none','kerning stays');
+if(!('fontVariantEastAsian' in s)||!('font-variant-position' in c)||!('fontKerning' in c))throw 'names';
+"#);
+}

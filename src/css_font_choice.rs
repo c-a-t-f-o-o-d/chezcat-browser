@@ -13,7 +13,6 @@ pub(crate) struct FontChoice {
     pub(crate) angle: Option<i16>,
     pub(crate) synthesis: Synthesis,
     /// Whether small capitals and raised or lowered letters may be made.
-    /// No text needs them yet.
     pub(crate) small_caps: bool,
     pub(crate) position: bool,
 }
