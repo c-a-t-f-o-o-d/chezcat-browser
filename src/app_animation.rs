@@ -160,18 +160,16 @@ impl ImageBudget {
 }
 
 impl App {
-    /// The sizes of what the document has and of new pictures. A picture has
-    /// the density that its element chose, if it comes from the parser.
+    /// The sizes of what the document has and of new pictures, which have the
+    /// density that their elements chose.
     pub(super) fn image_sizes<'a>(
-        &self, new: impl IntoIterator<Item = (usize, &'a crate::image::DecodedImage)>, parser: bool,
+        &self, new: impl IntoIterator<Item = (usize, &'a crate::image::DecodedImage)>, densities: &HashMap<usize, f64>,
     ) -> (ImageBudget, HashMap<usize, Measure>) {
         let mut numbers = Numbering::default();
         let stills = self.images.iter().map(|(&node, bitmap)| ((node, false), bitmap))
             .chain(self.backgrounds.iter().map(|(&node, bitmap)| ((node, true), bitmap)))
             .map(|(place, bitmap)| (place, numbers.part(bitmap))).collect();
         let motions = self.retained_animations().map(|(place, animation)| (place, numbers.motion(animation))).collect();
-        let none = HashMap::new();
-        let densities = if parser { &self.image_densities } else { &none };
         let new = new.into_iter().map(|(node, asset)| (node, Measure {
             still: numbers.part(&asset.bitmap),
             motion: asset.animation.as_ref().map(|animation| numbers.motion(animation)),
@@ -182,8 +180,8 @@ impl App {
         (ImageBudget { stills, motions, natural }, new)
     }
 
-    fn fit_picture(&self, node: usize, background: bool, asset: &mut crate::image::DecodedImage) -> Result<(), String> {
-        let (mut budget, mut new) = self.image_sizes([(node, &*asset)], false);
+    fn fit_picture(&self, node: usize, background: bool, density: f64, asset: &mut crate::image::DecodedImage) -> Result<(), String> {
+        let (mut budget, mut new) = self.image_sizes([(node, &*asset)], &HashMap::from([(node, density)]));
         let measure = new.remove(&node).expect("the picture was measured");
         budget.admit(node, background, measure)?.apply(asset);
         Ok(())
@@ -195,12 +193,17 @@ impl App {
                 .map(|(&node, (animation, _))| ((node, true), animation)))
     }
 
+    /// Fit a picture of the parser, for which the loader has chosen a density.
     pub(super) fn fit_document_image(&self, node: usize, asset: &mut crate::image::DecodedImage) -> Result<(), String> {
-        self.fit_picture(node, false, asset)
+        self.fit_chosen_image(node, self.image_densities.get(&node).copied().unwrap_or(1.0), asset)
+    }
+
+    pub(super) fn fit_chosen_image(&self, node: usize, density: f64, asset: &mut crate::image::DecodedImage) -> Result<(), String> {
+        self.fit_picture(node, false, density, asset)
     }
 
     pub(super) fn fit_document_background(&self, node: usize, asset: &mut crate::image::DecodedImage) -> Result<(), String> {
-        self.fit_picture(node, true, asset)
+        self.fit_picture(node, true, 1.0, asset)
     }
 
     /// A reused resource has one time origin, even if references arrive

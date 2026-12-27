@@ -409,7 +409,7 @@ fn inner_html_rejection_keeps_tree_forms_resources_and_retained_storage() {
     let before = bridge.doc.nodes.len();
     let children = bridge.doc.nodes[root].children.clone();
     // Radio groups still need separate native admission and rollback semantics.
-    for source in ["<input type=radio value=new>","<fieldset><template></template></fieldset>","<link rel=stylesheet href=x>","<iframe></iframe>","<img srcset=x src=y>","<span>prefix</span><table><tbody></tbody></table><template></template>","<img src='/pending.ppm'><table></table><table>content</table><iframe></iframe>","<table></table><link rel=stylesheet href='/late.css'>","<table></table><input type=checkbox><input type=radio>"] {
+    for source in ["<input type=radio value=new>","<fieldset><template></template></fieldset>","<link rel=stylesheet href=x>","<iframe></iframe>","<span>prefix</span><table><tbody></tbody></table><template></template>","<img src='/pending.ppm'><table></table><table>content</table><iframe></iframe>","<table></table><link rel=stylesheet href='/late.css'>","<table></table><input type=checkbox><input type=radio>"] {
         assert!(bridge.set_inner_html(root, source).is_err(), "{source}");
         assert_eq!(bridge.doc.nodes.len(), before, "{source}");
         assert_eq!(bridge.doc.nodes[root].children, children, "{source}");

@@ -402,11 +402,10 @@ fn gallery_empty_sets_allow_fragment_and_template_fallback_only_on_connection() 
     "#);
     wait(&mut app, |app| !app.is_loading());
     eval(&mut app, "if(first.naturalWidth!==80||second.naturalHeight!==64)throw 'fallback';");
-    let result=app.scripting.as_mut().unwrap().console_eval(&mut app.document,&mut app.forms,
-        r#"box.innerHTML='<img srcset="/forbidden.ppm 2x" src="/bad.ppm">';"#);
-    assert_eq!(result.errors, 1);
-    assert!(!site.requested("/forbidden.ppm") && !site.requested("/bad.ppm"));
-    eval(&mut app, "if(first.parentNode!==box||second.parentNode!==box)throw 'partial update';");
+    eval(&mut app, r#"box.innerHTML='<img srcset="/forbidden.ppm 2x, /two.ppm 1x" src="/bad.ppm">';"#);
+    wait(&mut app, |app| !app.is_loading());
+    assert!(site.requested("/two.ppm") && !site.requested("/forbidden.ppm") && !site.requested("/bad.ppm"));
+    eval(&mut app, "if(first.parentNode||second.parentNode||box.firstChild.naturalHeight!==3)throw 'a set with files';");
 }
 
 #[test]
@@ -988,7 +987,7 @@ fn image_slot_job(app: &App, site: &Site, background: bool, generation: u64, sou
     Job {
         epoch: 19,
         slot: if background { Slot::Background } else { Slot::ScriptImage },
-        request: DynamicImage { unmarked: true, node: 7, generation, source: source.into(), base: origin.clone(),
+        request: DynamicImage { unmarked: true, node: 7, generation, source: source.into(), density: 1.0, base: origin.clone(),
             policy: crate::csp::PolicySet::new(&origin), origin },
         blocking: Arc::new(crate::blocking::Policy::new(&app.profile.data().settings.blocking)),
         network: app.network.clone(), cancel: Arc::new(AtomicBool::new(false)), enabled: true,

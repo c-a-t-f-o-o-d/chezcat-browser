@@ -1003,10 +1003,7 @@ document.title='verified-template-import';
     assert_eq!(doc.title, "verified-template-import");
     let count = doc.nodes.len();
     let commits = page.state.dom_commits;
-    for source in [
-        "document.importNode(document.getElementById('protected').content,true);",
-        "document.importNode(document.getElementById('handler').content,true);",
-    ] {
+    for source in ["document.importNode(document.getElementById('handler').content,true);"] {
         let out = page.console_eval(&mut doc, &mut forms, source);
         assert_eq!(out.errors, 1, "{source}: {}", page.report());
         assert_eq!(doc.nodes.len(), count);
@@ -1016,6 +1013,11 @@ document.title='verified-template-import';
     let out = page.console_eval(&mut doc, &mut forms,
         "if (mount.firstChild!==visible||visible.firstChild!==link||input.firstChild!==inner||inner.isConnected) throw 'failed import changed real topology';");
     assert_eq!(out.errors, 0, "{}", page.report());
+    // A copy of an image keeps its set and asks for nothing.
+    let out = page.console_eval(&mut doc, &mut forms,
+        "if(document.importNode(document.getElementById('protected').content,true).lastChild.getAttribute('srcset')!=='forbidden.png 1x')throw 'set';");
+    assert_eq!(out.errors, 0, "{}", page.report());
+    assert!(!page.has_host_tasks());
 }
 
 #[test]

@@ -610,7 +610,7 @@ impl Bridge<'_> {
         };
         let node = self.dom_node(node_handle(node))?;
         if property=="charset" && self.resource_charset_element(node) {return Ok(Some(true));}
-        if matches!(property, "loading" | "decoding" | "fetchPriority")
+        if (matches!(property, "loading" | "decoding" | "fetchPriority") || dom_compat::picture_reflection(tag(self.doc, node), property).is_some())
             && self.html_text_reflection(node, property).is_some() {
             return Ok(Some(true));
         }
@@ -798,7 +798,7 @@ impl Bridge<'_> {
         if property=="src"&&tag(self.doc,node)=="script"&&self.doc.nodes[node].namespace==crate::html::Namespace::Html {return self.image_source(node).map(Some);}
         if property=="href"&&tag(self.doc,node)=="link"&&self.doc.nodes[node].namespace==crate::html::Namespace::Html {return self.reflected_url(node,"href").map(Some);}
         if matches!(property,"dir"|"lang"|"align"|"useMap")
-            || matches!(property, "loading" | "decoding" | "fetchPriority")
+            || (matches!(property, "loading" | "decoding" | "fetchPriority") || dom_compat::picture_reflection(tag(self.doc, node), property).is_some())
                 && self.html_text_reflection(node, property).is_some() {
             return self.html_text_reflection_get(node,property).map(Some);
         }
@@ -1075,9 +1075,6 @@ impl Bridge<'_> {
             }
             if forms::kind(self.doc, node).is_some() && !matches!(name, "select" | "textarea") && !self.hidden_input(node) && !self.owned_fragment_text_input(node) && !self.owned_native_checkbox(node) && !self.owned_native_radio(node) && !self.owned_native_textarea(node) && !self.fresh_text_input(node) && !self.created_file_input(node) && !self.native_button(node) && !self.fresh_button(node)
                 || name == "html"
-                // The image of a picture depends on its sources.
-                || name == "source" && node != root && self.doc.nodes.parent(node).is_some_and(|parent| tag(self.doc, parent) == "picture"
-                    && self.doc.nodes[parent].children.iter().any(|&child| tag(self.doc, child) == "img"))
                 || name == "video" && self.unowned_created_video(node)
                 // Native form ownership is staged by the existing subtree
                 // transaction. Foreign hosts and explicit external form-ID
@@ -1229,7 +1226,7 @@ impl Bridge<'_> {
         self.validate_button_children(parent,&incoming_nodes)?;
         self.validate_resource_children(parent,&incoming_nodes)?;
         self.validate_native_control_resource_batch(&incoming_nodes)?;
-        let outgoing_nodes = self.leaving_child(old)?;
+        let outgoing_nodes = self.leaving_subtree(old)?;
         if !matches!(self.doc.nodes[parent].namespace,crate::html::Namespace::Html|crate::html::Namespace::Svg) && !self.fragment_receiver(node_handle(parent))
             || matches!(tag(self.doc, parent), "link" | "iframe")
             || incoming_nodes.iter().any(|&node|
@@ -1238,9 +1235,6 @@ impl Bridge<'_> {
             return Err("replaceChild in foreign, script, stylesheet or frame contexts is not implemented; no tree was changed.".into());
         }
         self.validate_source_parent(parent, &[child])?;
-        if tag(self.doc, parent) == "picture" && tag(self.doc, child) == "img" {
-            return Err("Dynamic picture image selection is not implemented.".into());
-        }
         let mut parent_depth = 0usize;
         let mut ancestor = Some(parent);
         while let Some(node) = ancestor {
@@ -1500,15 +1494,12 @@ impl Bridge<'_> {
             }
         }
         let (descendants, depth, referrer_policy) = if method == "removeChild" {
-            (self.leaving_child(child)?, 0, None)
+            (self.leaving_subtree(child)?, 0, None)
         } else { self.mutation_subtree_with_styles(child).map_err(|error| format!(
             "{error} Operation={method}; parent={parent}; child={child}; old_parent={old_parent:?}."))? };
         if method!="removeChild"&&descendants.iter().any(|&node|tag(self.doc,node)=="style"){self.validate_style_destination(parent)?;}
         if method != "removeChild" { self.validate_button_children(parent,&descendants)?; self.validate_resource_children(parent,&descendants)?; self.validate_native_control_resource_batch(&descendants)?; }
         if method != "removeChild" { self.validate_source_parent(parent, &[child])?; }
-        if method != "removeChild" && tag(self.doc, parent) == "picture" && tag(self.doc, child) == "img" {
-            return Err("Dynamic picture image selection is not implemented.".into());
-        }
         if method != "removeChild" && parent_depth.saturating_add(depth) > MAX_DOM_DEPTH {
             return Err("DOM tree depth limit reached (128).".into());
         }

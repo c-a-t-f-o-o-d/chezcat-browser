@@ -372,7 +372,7 @@ impl App {
         }
         if self.scripting.as_ref().is_none_or(|page| !page.current_image_request(request)) { return; }
         let result = result.and_then(|mut asset| {
-            self.fit_document_image(request.node, &mut asset)?;
+            self.fit_chosen_image(request.node, request.density, &mut asset)?;
             Ok(asset)
         });
         let success = result.is_ok();
@@ -380,7 +380,7 @@ impl App {
         match result {
             Ok(asset) => {
                 self.images.insert(request.node, asset.bitmap);
-                self.image_densities.insert(request.node, 1.0);
+                self.image_densities.insert(request.node, request.density);
                 if let Some(animation) = asset.animation { self.install_animations(HashMap::from([(request.node, animation)])); }
                 if let Some(notice) = asset.notice { self.events.push(format!("DYNAMIC IMAGE node {}: {notice}", request.node)); }
             }

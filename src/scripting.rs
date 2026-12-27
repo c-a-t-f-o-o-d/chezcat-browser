@@ -79,6 +79,8 @@ pub(crate) use script_stylesheets::SheetOrder;
 use script_stylesheets::StylesheetState;
 pub(crate) use script_media::event_name as media_event_name;
 pub use script_images::DynamicImage;
+#[path = "script_responsive_images.rs"]
+mod responsive_images;
 pub(crate) use script_images::MAX_IMAGE_REQUESTS;
 use script_images::ImagesState;
 use script_offset_parent::Offset;
@@ -2242,6 +2244,8 @@ impl Page {
             if matches!(self.state.title_element(doc), Ok(None)) { rest.title = Some(std::mem::take(&mut doc.title)); }
             self.state.writing.rest = Some(Box::new(rest));
         }
+        // From here on scripts change what the loader has chosen for images.
+        doc.nodes.note_pictures(Some(Vec::new()));
         let mut next = Some(0);
         while let Some(node) = next {
             next = doc.next_active(node);
@@ -2332,6 +2336,7 @@ impl Page {
                     let part = self.uninterrupted(|page| {
                         let part = Bridge { doc: &mut *doc, forms: &mut *forms, state: &mut page.state }.parse_source(observed);
                         page.install_added_handlers(doc);
+                        page.choose_images(doc, forms);
                         part
                     });
                     if !self.deliver_parser_records(doc, forms, part.records, &mut startup.budget, &mut host_copy, &mut host_work) || self.replaced() { break 'steps; }
@@ -2553,6 +2558,7 @@ impl Page {
                 Bridge { doc, forms, state: &mut self.state }.never_start(script);
             }
             self.install_added_handlers(doc);
+            self.choose_images(doc, forms);
         } else {
             records = self.continue_document(doc, forms, None);
         }

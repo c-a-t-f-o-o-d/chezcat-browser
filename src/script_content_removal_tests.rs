@@ -270,10 +270,10 @@ fn a_frame_without_content_leaves_with_the_text_around_it() {
 }
 
 #[test]
-fn a_picture_keeps_the_sources_of_its_image() {
+fn a_source_leaves_the_picture_of_its_image() {
     let (mut doc, mut forms, mut page) = page("<picture><source srcset=data:,><img></picture>");
     let result = text(&mut doc, &mut forms, &mut page, "var picture=document.querySelector('picture'),caught='';try{picture.firstChild.remove();}catch(error){caught=error.name;}caught+picture.childNodes.length");
-    assert_eq!(result, "NotSupportedError2");
+    assert_eq!(result, "1");
 }
 
 #[test]

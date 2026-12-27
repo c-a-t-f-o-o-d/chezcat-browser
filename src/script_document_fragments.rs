@@ -122,9 +122,6 @@ impl Bridge<'_> {
             }
         }
         self.validate_source_parent(parent, &roots)?;
-        if tag(self.doc,parent)=="picture" && roots.iter().any(|&node|tag(self.doc,node)=="img") {
-            return Err("Dynamic picture image selection is not implemented; no tree was changed.".into());
-        }
         let mut ancestor=Some(parent);let mut parent_depth:usize=0;
         while let Some(node)=ancestor {
             self.state.work(1)?;parent_depth+=1;
@@ -137,7 +134,7 @@ impl Bridge<'_> {
         let mut old_roots=Vec::new();old_roots.try_reserve_exact(old_count).map_err(|_|"Cannot reserve replacement roots.")?;
         if all{old_roots.extend(self.doc.nodes[parent].children.iter().copied());}else if let Some(old)=old{old_roots.push(old);}
         let mut outgoing=Vec::new();
-        for &root in &old_roots{let nodes=if all{self.leaving_subtree(root)?}else{self.leaving_child(root)?};outgoing.try_reserve(nodes.len()).map_err(|_|"Cannot reserve replacement subtrees.")?;outgoing.extend(nodes);}
+        for &root in &old_roots{let nodes=self.leaving_subtree(root)?;outgoing.try_reserve(nodes.len()).map_err(|_|"Cannot reserve replacement subtrees.")?;outgoing.extend(nodes);}
         if !all&&outgoing.iter().any(|node|seen.contains(node)) {return Err("Fragment source overlaps the replaced subtree.".into());}
         self.validate_button_children(parent,&incoming)?;
         self.validate_resource_children(parent,&incoming)?;

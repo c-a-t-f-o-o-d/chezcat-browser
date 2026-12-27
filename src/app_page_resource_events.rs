@@ -153,7 +153,7 @@ pub(super) struct Broker {
 
 /// Decoded pictures stay in the window. The page says which of them it takes.
 #[derive(Default)]
-pub(super) struct Pictures { assets: HashMap<usize, DecodedImage>, events: Vec<String> }
+pub(super) struct Pictures { assets: HashMap<usize, DecodedImage>, densities: HashMap<usize, f64>, events: Vec<String> }
 
 impl App {
     pub(super) fn native_resources_pending(&self) -> bool {
@@ -222,7 +222,8 @@ impl App {
             Delivery::Stylesheet(number, result) => ResourceCommand::Stylesheet(number, result, self.styles.clone()),
             Delivery::Image(request, result) => {
                 let result = result.map(|asset| { pictures.assets.insert(request.node, asset); });
-                let (budget, mut sizes) = self.image_sizes(pictures.assets.iter().map(|(&node, asset)| (node, asset)), false);
+                pictures.densities.insert(request.node, request.density);
+                let (budget, mut sizes) = self.image_sizes(pictures.assets.iter().map(|(&node, asset)| (node, asset)), &pictures.densities);
                 let result = result.map(|()| sizes.remove(&request.node).expect("the picture was measured"));
                 ResourceCommand::Image(request, result, budget)
             }
@@ -231,7 +232,7 @@ impl App {
                 pictures.assets = update.images.into_iter().map(|(node, bitmap)|
                     (node, DecodedImage { bitmap, animation: update.animations.remove(&node), notice: None })).collect();
                 pictures.events = update.events;
-                let (budget, sizes) = self.image_sizes(pictures.assets.iter().map(|(&node, asset)| (node, asset)), true);
+                let (budget, sizes) = self.image_sizes(pictures.assets.iter().map(|(&node, asset)| (node, asset)), &self.image_densities);
                 ResourceCommand::Initial {
                     pictures: sizes, outcomes: update.outcomes, budget,
                     dispatch_events: self.scripts_enabled && self.document.scripting_enabled,
@@ -293,7 +294,7 @@ impl App {
                     if let Some(asset) = asset {
                         self.animations.remove(&node);
                         self.images.insert(node, asset.bitmap);
-                        if !parser { self.image_densities.insert(node, 1.0); }
+                        if !parser { self.image_densities.insert(node, pictures.densities.get(&node).copied().unwrap_or(1.0)); }
                         if let Some(animation) = asset.animation { self.install_animations(HashMap::from([(node, animation)])); }
                         if let Some(notice) = asset.notice { self.events.push(format!("IMAGE node {node}: {notice}")); }
                     } else if !parser {

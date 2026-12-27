@@ -388,6 +388,7 @@ impl App {
                 node,
                 generation,
                 source,
+                density: choice.density,
                 base: self.base_location.clone(),
                 origin: self.location.clone(),
                 policy: self.document_policy.clone(),
@@ -428,7 +429,7 @@ impl App {
             return true;
         }
         let result = result.and_then(|mut asset| {
-            self.fit_document_image(request.node, &mut asset)?;
+            self.fit_chosen_image(request.node, pending.density, &mut asset)?;
             Ok(asset)
         });
         let success = result.is_ok();

@@ -219,6 +219,7 @@ impl App {
                     node,
                     generation,
                     source: image.url,
+                    density: 1.0,
                     base,
                     origin: self.location.clone(),
                     policy: self.document_policy.clone(),

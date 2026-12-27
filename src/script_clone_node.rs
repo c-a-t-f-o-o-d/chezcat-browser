@@ -179,9 +179,8 @@ impl Bridge<'_> {
                         if !foreign&&crate::html::resource_name(node)!="style"&&(node.namespace != crate::html::Namespace::Html || !(cloneable_html_element(tag)||picture_source||passive_noscript||matches!(tag.as_str(),"input"|"textarea"|"select"|"option"|"optgroup"|"button"|"img"|"style"|"template"))) {
                             return Err("Import supports ordinary HTML containers and inert data nodes.".into());
                         }
-                        if tag == "img" && (count != 0 || attrs.iter().any(|attr|
-                            attr.name.html_is("srcset") && crate::image_selection::has_srcset_tokens(&attr.value))) {
-                            return Err("Image import requires a plain childless image without srcset selection.".into());
+                        if tag == "img" && count != 0 {
+                            return Err("Image import requires a childless image.".into());
                         }
                         if tag=="style"&&self.template_import_children(handle).unwrap().iter().take(count).any(|&child|!matches!(self.inert_node_type(child),Some(3|4))){return Err("Imported STYLE requires plain direct text children.".into());}
                         metadata = tag.len().saturating_add(href.as_ref().map_or(0, String::len));

@@ -11,6 +11,8 @@ pub struct DynamicImage {
     pub node: usize,
     pub generation: u64,
     pub source: String,
+    /// How many pixels of the file belong to one CSS pixel.
+    pub density: f64,
     pub base: crate::navigation::Location,
     pub origin: crate::navigation::Location,
     pub policy: crate::csp::PolicySet,
@@ -29,6 +31,8 @@ pub(super) struct ImageEntry {
 pub(super) struct ImagesState {
     pub entries: HashMap<usize, ImageEntry>,
     pending: VecDeque<DynamicImage>,
+    /// Images whose file `srcset` or a `picture` will choose.
+    pub undecided: Vec<usize>,
     changed: HashSet<usize>,
     removed: HashSet<usize>,
     attempts: usize,
@@ -36,9 +40,15 @@ pub(super) struct ImagesState {
 
 pub(super) struct ImageChange { generation: u64, selected: String, request: Option<DynamicImage> }
 
+/// What images do that enter the document: these request their file, and for
+/// the others it is still to be chosen.
+#[derive(Default)]
+pub(super) struct ImageConnections { pub plans: Vec<(usize, ImageChange)>, pub undecided: Vec<usize> }
+
 impl ImagesState {
     pub(super) fn clear_requests(&mut self) {
         self.pending.clear();
+        self.undecided.clear();
         self.changed.clear();
         for entry in self.entries.values_mut() {
             // Stop leaves the displayed resource intact and invalidates any
@@ -47,6 +57,11 @@ impl ImagesState {
             entry.generation = entry.generation.saturating_add(1);
         }
     }
+
+    #[cfg(test)]
+    pub(super) fn spend_attempts(&mut self) { self.attempts = MAX_IMAGE_REQUESTS; }
+
+    pub(super) fn has_undecided(&self) -> bool { !self.undecided.is_empty() }
 
     pub(super) fn has_changes(&self) -> bool { !self.changed.is_empty() || !self.removed.is_empty() || !self.pending.is_empty() }
 }
@@ -202,19 +217,6 @@ impl Bridge<'_> {
         Ok(())
     }
 
-    /// Whether `srcset` or a picture chooses the file. An image that a script
-    /// made shows its `src` then. A parsed one keeps the file that was chosen.
-    fn chooses_image(&mut self, node: usize) -> Result<bool, String> {
-        if let Some(parent) = self.doc.nodes.parent(node).filter(|&p| tag(self.doc, p) == "picture") {
-            let picture = &self.doc.nodes[parent];
-            self.state.work(picture.children.len())?;
-            if picture.children.iter().any(|&child| tag(self.doc, child) == "source") { return Ok(true); }
-        }
-        let Some(list) = self.doc.attr(node, "srcset") else { return Ok(false) };
-        self.state.work(list.len())?;
-        Ok(crate::image_selection::has_srcset_tokens(list))
-    }
-
     pub(super) fn image_source_change(&mut self, node: usize, value: Option<DomString>) -> Result<(), String> {
         self.state.rebuild(self.doc)?;
         let eligible = self.doc.nodes.connected(node) || self.state.images.entries.contains_key(&node);
@@ -224,28 +226,41 @@ impl Bridge<'_> {
             return Ok(());
         }
         self.validate_plain_image(node)?;
-        if !self.state.dom.created.contains(&node) && self.chooses_image(node)? {
-            return self.attribute_dom_named(node, crate::html::AttributeName::unqualified("src".into()), value);
+        if self.chooses_image(node)? {
+            self.reserve_undecided(1)?;
+            self.attribute_dom_named(node, crate::html::AttributeName::unqualified("src".into()), value)?;
+            self.state.images.undecided.push(node);
+            return Ok(());
         }
-        let change = self.prepare_image_change(node, value.as_deref(), self.doc.attr(node, "crossorigin").is_none())?;
+        let change = self.prepare_image_change(node, value.as_deref(), 1.0, self.doc.attr(node, "crossorigin").is_none())?;
         self.attribute_dom_named(node, crate::html::AttributeName::unqualified("src".into()), value)?;
         self.commit_image_change(node, change);
         Ok(())
     }
 
-    pub(super) fn prepare_image_connections(&mut self, nodes: &[usize], connected: bool) -> Result<Vec<(usize, ImageChange)>, String> {
-        if !connected { return Ok(Vec::new()); }
+    pub(super) fn prepare_image_connections(&mut self, nodes: &[usize], connected: bool) -> Result<ImageConnections, String> {
+        if !connected { return Ok(ImageConnections::default()); }
         let candidates: Vec<_> = nodes.iter().copied().filter(|node| tag(self.doc, *node) == "img" && !self.state.images.entries.contains_key(node)).collect();
+        let (mut plain, mut undecided) = (Vec::new(), Vec::new());
+        for node in candidates {
+            self.validate_plain_image(node)?;
+            if self.chooses_image(node)? { undecided.push(node); } else { plain.push(node); }
+        }
+        self.reserve_undecided(undecided.len())?;
+        let candidates = plain;
         let attempts = candidates.iter().filter(|&&node| self.doc.attr(node, "src").is_some()).count();
         self.reserve_image_changes(candidates.len(), attempts)?;
         let mut plans = Vec::new();
         plans.try_reserve(candidates.len()).map_err(|_| "Image connection reservation failed.")?;
         for node in candidates {
-            self.validate_plain_image(node)?;
             let source = self.doc.attr(node, "src").map(str::to_owned);
-            plans.push((node, self.prepare_image_change(node, source.as_deref(), self.doc.attr(node, "crossorigin").is_none())?));
+            plans.push((node, self.prepare_image_change(node, source.as_deref(), 1.0, self.doc.attr(node, "crossorigin").is_none())?));
         }
-        Ok(plans)
+        Ok(ImageConnections { plans, undecided })
+    }
+
+    pub(super) fn reserve_undecided(&mut self, count: usize) -> Result<(), String> {
+        self.state.images.undecided.try_reserve(count).map_err(|_| "Image choice reservation failed.".into())
     }
 
     pub(super) fn reserve_image_changes(&mut self, count: usize, attempts: usize) -> Result<(), String> {
@@ -260,11 +275,12 @@ impl Bridge<'_> {
         Ok(())
     }
 
-    pub(super) fn commit_image_connections(&mut self, plans: Vec<(usize, ImageChange)>) {
-        for (node, plan) in plans { self.commit_image_change(node, plan); }
+    pub(super) fn commit_image_connections(&mut self, connections: ImageConnections) {
+        for (node, plan) in connections.plans { self.commit_image_change(node, plan); }
+        self.state.images.undecided.extend(connections.undecided);
     }
 
-    pub(super) fn prepare_image_change(&mut self, node: usize, source: Option<&str>, unmarked: bool) -> Result<ImageChange, String> {
+    pub(super) fn prepare_image_change(&mut self, node: usize, source: Option<&str>, density: f64, unmarked: bool) -> Result<ImageChange, String> {
         self.state.work(self.state.images.pending.len())?;
         let generation = self.state.images.entries.get(&node).map_or(Some(1), |entry| entry.generation.checked_add(1)).ok_or("Image request generation exhausted.")?;
         if source.is_some() && self.state.images.attempts >= MAX_IMAGE_REQUESTS {
@@ -282,11 +298,11 @@ impl Bridge<'_> {
             else if crate::image_data::is_data(source) { source.to_owned() }
             else { crate::navigation::resolve(source, &base).map(|target| target.display()).unwrap_or_else(|_| source.to_owned()) }
         }).unwrap_or_default();
-        let request = source.map(|source| DynamicImage { unmarked, node, generation, source: source.to_owned(), base, origin, policy: self.state.dynamic.policy.clone() });
+        let request = source.map(|source| DynamicImage { unmarked, node, generation, source: source.to_owned(), density, base, origin, policy: self.state.dynamic.policy.clone() });
         Ok(ImageChange { generation, selected, request })
     }
 
-    fn commit_image_change(&mut self, node: usize, change: ImageChange) {
+    pub(super) fn commit_image_change(&mut self, node: usize, change: ImageChange) {
         let entry = self.state.images.entries.entry(node).or_default();
         entry.generation = change.generation;
         entry.selected = change.selected;
@@ -366,13 +382,19 @@ mod tests {
     }
 
     #[test]
-    fn image_picture_and_inert_boundaries_reject_before_effects() {
+    fn image_enters_a_picture_and_inert_boundaries_reject_before_effects() {
         let (mut doc, mut forms, mut page, node) = fixture();
         let picture = (0..doc.nodes.len()).find(|&node| doc.attr(node, "id") == Some("p")).unwrap();
         let mut bridge = Bridge { doc: &mut doc, forms: &mut forms, state: &mut page.state };
-        let old_parent = bridge.doc.nodes.parent(node);
-        assert!(bridge.dom_call(node_handle(picture), "appendChild", &[Value::Host(node_handle(node))]).unwrap_err().contains("picture"));
-        assert_eq!(bridge.doc.nodes.parent(node), old_parent);
+        bridge.dom_call(node_handle(picture), "appendChild", &[Value::Host(node_handle(node))]).unwrap();
+        assert_eq!(bridge.doc.nodes.parent(node), Some(picture));
+        assert_eq!(bridge.doc.nodes.take_changed_pictures(), [node]);
+        // The move asks for the file once. The refusals below add nothing.
+        let images = &mut bridge.state.images;
+        assert_eq!(images.pending.drain(..).map(|request| request.source).collect::<Vec<_>>(), ["/one.ppm"]);
+        images.changed.clear();
+        images.removed.clear();
+        assert!(!images.has_changes());
         bridge.doc.nodes[node].namespace = crate::html::Namespace::UnknownForeign;
         assert!(bridge.image_source_change(node, Some("/forbidden.ppm".into())).is_err());
         bridge.doc.nodes[node].namespace = crate::html::Namespace::Html;

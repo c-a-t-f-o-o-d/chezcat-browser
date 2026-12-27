@@ -4,7 +4,9 @@
 //! Selection uses the captured document viewport; resize refetch is separate.
 
 use crate::html::{Document, NodeKind};
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 const MAX_ATTRIBUTE: usize = 64 * 1024;
 const MAX_CANDIDATES: usize = 128;
@@ -75,45 +77,21 @@ fn note(notes: &mut Vec<String>, text: &str) {
 
 pub struct Selector<'a> {
     document: &'a Document,
-    parents: Vec<Option<usize>>,
-    positions: Vec<usize>,
-    picture_sources: HashMap<usize, Vec<(usize, usize)>>,
+    /// The sources of each `picture` that was asked for, with their positions.
+    picture_sources: RefCell<HashMap<usize, Rc<Vec<(usize, usize)>>>>,
     environment: Environment,
 }
 
 impl<'a> Selector<'a> {
     pub fn new(document: &'a Document, environment: Environment) -> Self {
-        let mut parents = vec![None; document.nodes.len()];
-        let mut positions = vec![0; document.nodes.len()];
-        let mut picture_sources = HashMap::new();
-        for (parent, item) in document.nodes.iter().enumerate() {
-            let picture = matches!(&item.kind, NodeKind::Element{tag,..} if tag=="picture");
-            let mut sources = Vec::new();
-            for (position, &child) in item.children.iter().enumerate() {
-                if let Some(slot) = parents.get_mut(child) {
-                    *slot = Some(parent);
-                    positions[child] = position;
-                    if picture
-                        && sources.len() <= MAX_SOURCES
-                        && document.nodes.get(child).is_some_and(
-                            |n| matches!(&n.kind,NodeKind::Element{tag,..}if tag=="source"),
-                        )
-                    {
-                        sources.push((child, position));
-                    }
-                }
-            }
-            if !sources.is_empty() {
-                picture_sources.insert(parent, sources);
-            }
-        }
-        Self {
-            document,
-            parents,
-            positions,
-            picture_sources,
-            environment: environment.bounded(),
-        }
+        Self { document, picture_sources: RefCell::default(), environment: environment.bounded() }
+    }
+
+    fn sources(&self, picture: usize) -> Rc<Vec<(usize, usize)>> {
+        self.picture_sources.borrow_mut().entry(picture).or_insert_with(|| {
+            let children = self.document.nodes[picture].children.iter().enumerate();
+            Rc::new(children.filter(|&(_, &child)| self.tag(child, "source")).map(|(position, &child)| (child, position)).take(MAX_SOURCES + 1).collect())
+        }).clone()
     }
 
     pub fn select(&self, node: usize) -> Selection {
@@ -122,15 +100,10 @@ impl<'a> Selector<'a> {
             result.image = self.default_source(node);
             return result;
         }
-        if let Some(sources) = self
-            .parents
-            .get(node)
-            .copied()
-            .flatten()
-            .and_then(|p| self.picture_sources.get(&p))
-        {
+        if let Some((picture, place)) = self.picture(node).zip(self.document.nodes.position(node)) {
+            let sources = self.sources(picture);
             for (examined, &(source, position)) in sources.iter().enumerate() {
-                if position >= self.positions[node] {
+                if position >= place {
                     break;
                 }
                 if examined == MAX_SOURCES {
@@ -211,8 +184,11 @@ impl<'a> Selector<'a> {
     pub(crate) fn environment_sensitive(&self, node: usize) -> bool {
         self.tag(node, "img")
             && (self.document.attr(node, "srcset").is_some_and(has_srcset_tokens)
-                || self.parents.get(node).copied().flatten()
-                    .is_some_and(|parent| self.tag(parent, "picture")))
+                || self.picture(node).is_some())
+    }
+
+    fn picture(&self, node: usize) -> Option<usize> {
+        self.document.nodes.parent(node).filter(|&parent| self.tag(parent, "picture"))
     }
 
     fn default_source(&self, node: usize) -> Option<SelectedImage> {
