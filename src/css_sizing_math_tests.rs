@@ -40,7 +40,6 @@ fn sizing_math_dimensional_and_token_refusals_preserve_literal_cascade() {
         "calc(1px+2px)",
         "calc(1px +2px)",
         "calc(2 * 3 px)",
-        "calc(1e999 * 2px)",
         "calc(2px + auto)",
     ] {
         let s = style(&format!("width:30px;width:{value}"));

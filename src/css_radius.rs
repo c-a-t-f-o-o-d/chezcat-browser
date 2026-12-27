@@ -27,7 +27,7 @@ fn corner(name: &str) -> Option<usize> {
 fn length(source: &str) -> Option<Option<Length>> {
     // Reuse the existing complete ASCII CSS number/dimension grammar. Negative
     // literal radii are invalid even when their units exceed this renderer's subset.
-    if translate::number_end(source).and_then(|end| source[..end].parse::<f32>().ok()).is_some_and(|value| value < 0.0) {
+    if syntax::number(source).is_some_and(|(value, _)| value < 0.0) {
         return None;
     }
     match translate::length(source, true) {

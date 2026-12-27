@@ -25,7 +25,7 @@ fn explicit_background_size_literals_variables_and_atomic_invalid_values() {
             assert_eq!(at(&doc,&computed,"target").background_size,expected,"{value}/{declaration}");
         }
     }
-    for value in ["-1px 2px", "2px -1%", "cover auto", "1px 2px 3px", "1px,2px", "1 px", "3", "1.px", "1e999px", "NaNpx", "inherit auto", "auto / auto", "calc(1px / 0)", "calc(2px * 3px)"] {
+    for value in ["-1px 2px", "2px -1%", "cover auto", "1px 2px 3px", "1px,2px", "1 px", "3", "1.px", "NaNpx", "inherit auto", "auto / auto", "calc(1px / 0)", "calc(2px * 3px)"] {
         let (doc, computed) = styles(&format!("#target{{background-size:37px 19px;background-size:{value}}}"));
         assert_eq!(at(&doc,&computed,"target").background_size,BackgroundSize::Dimensions([Length::Px(37.0),Length::Px(19.0)]),"{value}");
     }

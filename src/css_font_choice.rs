@@ -59,8 +59,7 @@ pub(super) fn calculated(value: &str, kind: Kind) -> Option<f64> {
 }
 
 pub(super) fn plain(source: &str) -> Option<(f64, &str)> {
-    let end = translate::number_end(source)?;
-    Some((source[..end].parse::<f64>().ok().filter(|value| value.is_finite())?, &source[end..]))
+    syntax::number(source)
 }
 
 /// A width in tenths of a percent. Wider ones than a font can have are cut.

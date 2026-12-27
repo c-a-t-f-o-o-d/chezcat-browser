@@ -98,11 +98,11 @@ fn tab_size(value: &str) -> Option<TabSize> {
     if value.bytes().any(|byte| byte == 0x0b) { return None; }
     if value.starts_with("calc(") { return sizing_math::tab_size(value); }
     if value.bytes().any(|byte| byte.is_ascii_whitespace()) { return None; }
-    let end = translate::number_end(value)?;
-    let number = value[..end].parse::<f32>().ok()?;
-    if !number.is_finite() || number < 0.0 { return None; }
-    if end == value.len() { return Some(TabSize::Spaces(number)); }
-    let physical = match &value[end..] {
+    let (number, unit) = syntax::number(value)?;
+    let number = number as f32;
+    if number < 0.0 { return None; }
+    if unit.is_empty() { return Some(TabSize::Spaces(number)); }
+    let physical = match unit {
         "in" => Some(96.0), "cm" => Some(96.0 / 2.54),
         "mm" => Some(96.0 / 25.4), "q" => Some(96.0 / 101.6),
         _ => None,

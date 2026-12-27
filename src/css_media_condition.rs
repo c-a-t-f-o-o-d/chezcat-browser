@@ -132,7 +132,8 @@ fn number(source: &str, at: &mut usize) -> f64 {
         let sign = usize::from(matches!(bytes.get(*at + 1), Some(b'+' | b'-')));
         if bytes.get(*at + 1 + sign).is_some_and(u8::is_ascii_digit) { *at += 1 + sign; digits(at); }
     }
-    source[start..*at].parse().unwrap_or(f64::NAN)
+    let limit = f64::from(f32::MAX);
+    source[start..*at].parse().map_or(f64::NAN, |value: f64| value.clamp(-limit, limit))
 }
 
 fn name_byte(byte: u8) -> bool { byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_') || !byte.is_ascii() }

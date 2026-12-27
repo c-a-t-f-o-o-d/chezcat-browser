@@ -2679,8 +2679,8 @@ fn font_weights(value: &str) -> Option<(u16, u16)> {
         "inherit" | "unset" | "initial" | "revert" | "revert-layer" | "bolder" | "lighter" => None,
         "auto" if lower == "auto" => Some(400),
         // Faces are kept with whole weights.
-        _ => font_weight(word, 400).or_else(|| word.parse::<f32>().ok()
-            .filter(|weight| translate::number_end(word) == Some(word.len()) && (1.0..=1000.0).contains(weight)).map(|weight| weight.round() as u16)),
+        _ => font_weight(word, 400).or_else(|| syntax::whole_number(word)
+            .filter(|weight| (1.0..=1000.0).contains(weight)).map(|weight| weight.round() as u16)),
     }).collect::<Option<_>>()?;
     match weights[..] {
         [one] => Some((one, one)),
@@ -4256,9 +4256,8 @@ pub(crate) fn specified_whitespace_component(name: &str, source: &str) -> Option
     if !text_values::valid(name, source) { return None; }
     let value = source.to_ascii_lowercase();
     if name == "tab-size" {
-        if let Some(end) = translate::number_end(&value) {
-            let number = value[..end].parse::<f64>().ok()?;
-            return Some(format!("{}{}", if number == 0.0 { 0.0 } else { number }, &value[end..]));
+        if let Some((number, unit)) = syntax::number(&value) {
+            return Some(format!("{}{unit}", if number == 0.0 { 0.0 } else { number }));
         }
     }
     Some(value)
@@ -4355,29 +4354,9 @@ fn parse_length(value: &str, auto: bool, negative: bool) -> Option<Length> {
     if auto && value == "auto" {
         return Some(Length::Auto);
     }
-    let (number, unit) = if let Some(number) = value.strip_suffix("rem") {
-        (number, "rem")
-    } else if let Some(number) = value.strip_suffix("px") {
-        (number, "px")
-    } else if let Some(number) = value.strip_suffix("em") {
-        (number, "em")
-    } else if let Some(number) = value.strip_suffix("pt") {
-        (number, "pt")
-    } else if let Some(number) = value.strip_suffix("pc") {
-        (number, "pc")
-    } else if let Some(number) = value.strip_suffix('%') {
-        (number, "%")
-    } else {
-        let end = translate::number_end(&value)?;
-        let unit = &value[end..];
-        if sizing_math::physical_factor(unit).is_some() {
-            (&value[..end], unit)
-        } else {
-            (value.as_str(), "")
-        }
-    };
-    let number: f32 = number.trim().parse().ok()?;
-    if !number.is_finite() || (!negative && number < 0.0) || (unit.is_empty() && number != 0.0) {
+    let (number, unit) = syntax::number(&value)?;
+    let number = number as f32;
+    if (!negative && number < 0.0) || (unit.is_empty() && number != 0.0) {
         return None;
     }
     length_with_unit(number, unit)
@@ -4503,11 +4482,7 @@ fn border_length(value: &str) -> Option<Length> {
 }
 
 fn flex_factor(value: &str) -> Option<f32> {
-    value
-        .parse::<f32>()
-        .ok()
-        .filter(|n| n.is_finite() && *n >= 0.0)
-        .map(|n| n.min(10_000.0))
+    syntax::whole_number(value).filter(|n| *n >= 0.0).map(|n| n.min(10_000.0) as f32)
 }
 
 fn flex_direction(value: &str) -> Option<FlexDirection> {

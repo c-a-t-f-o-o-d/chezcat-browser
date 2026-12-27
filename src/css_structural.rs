@@ -268,25 +268,9 @@ pub(super) fn parse(name: &str, source: &str, position: &mut usize, refused: &mu
         if bytes.get(end) != Some(&b')') { return None; }
         *position = end + 1;
         let raw = &source[start..end];
-        let mut first = 0;
-        skip_selector_space(raw.as_bytes(), &mut first);
-        let mut plus_tail = None;
-        if raw.as_bytes().get(first) == Some(&b'+') {
-            let mut after = first + 1;
-            if selector_comments::skip(raw.as_bytes(), &mut after)
-                && matches!(raw.as_bytes().get(after), Some(b'n' | b'N')) {
-                plus_tail = Some(after);
-            }
-        }
-        // An+B permits a '+' delimiter directly before an n identifier token.
-        // Comments can separate those tokens; actual whitespace cannot.
-        let normalized = if let Some(after) = plus_tail {
-            let mut body = String::from("+");
-            body.push_str(&without_comments(&raw[after..]));
-            body
-        } else {
-            without_comments(raw)
-        };
+        // A comment can separate the sign from an n behind it, white space cannot.
+        let normalized = without_comments(raw);
+        let normalized = syntax::plain(&normalized);
         let body = normalized.trim_ascii();
         if body.eq_ignore_ascii_case("odd") {
             (Integer::parse("2", refused)?, Integer::parse("1", refused)?)

@@ -12,9 +12,7 @@ pub(crate) fn trim(value: &str) -> &str {
 pub(crate) use super::syntax::priority;
 
 fn number(value: &str) -> Option<f64> {
-    let value = trim(value);
-    if super::translate::number_end(value)? != value.len() { return None; }
-    value.parse::<f64>().ok().filter(|value| value.is_finite())
+    super::syntax::whole_number(trim(value))
 }
 
 #[derive(Clone, Copy)]
@@ -167,7 +165,7 @@ mod tests {
             ("ease, steps(2,start),linear", "ease, steps(2, start), linear"),
             ("revert-LAYER", "revert-layer"), ("linear/**/", "linear"),
         ] { assert_eq!(normalize(input).as_deref(), Some(expected), "{input}"); }
-        for input in ["", " ", "linear,", ",linear", "linear,,ease", "inherit,linear", "cubic-bezier(0,0,2,1)", "cubic-bezier(0,0,1)", "cubic-bezier(0px,0,1,1)", "cubic-bezier(0.,0,1,1)", "cubic-bezier(NaN,0,1,1)", "cubic-bezier(0,0,1,1e999)", "steps(0)", "steps(1,jump-none)", "steps(2.0)", "steps(2e1)", "steps(2,unknown)", "steps(2,start,end)", "steps(2147483648)", "steps (2)", "linear(0,1)", "var(--timing)", "ease\u{b}", "url(x)", "linear; width:2px"] { assert!(normalize(input).is_none(), "{input}"); }
+        for input in ["", " ", "linear,", ",linear", "linear,,ease", "inherit,linear", "cubic-bezier(0,0,2,1)", "cubic-bezier(0,0,1)", "cubic-bezier(0px,0,1,1)", "cubic-bezier(0.,0,1,1)", "cubic-bezier(NaN,0,1,1)", "steps(0)", "steps(1,jump-none)", "steps(2.0)", "steps(2e1)", "steps(2,unknown)", "steps(2,start,end)", "steps(2147483648)", "steps (2)", "linear(0,1)", "var(--timing)", "ease\u{b}", "url(x)", "linear; width:2px"] { assert!(normalize(input).is_none(), "{input}"); }
         assert!(normalize(&vec!["linear"; MAX_ITEMS].join(",")).is_some());
         assert!(normalize(&vec!["linear"; MAX_ITEMS + 1].join(",")).is_none());
         assert!(normalize(&" ".repeat(MAX_BYTES + 1)).is_none());

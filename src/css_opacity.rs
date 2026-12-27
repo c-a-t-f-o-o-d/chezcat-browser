@@ -33,12 +33,11 @@ fn value(source: &str) -> Option<Value> {
             None => Value::Unsupported,
         });
     }
-    let end = translate::number_end(source)?;
-    let percentage = &source[end..] == "%";
-    if end != source.len() && !percentage {
+    let (mut number, unit) = syntax::number(source)?;
+    let percentage = unit == "%";
+    if !unit.is_empty() && !percentage {
         return None;
     }
-    let mut number = source[..end].parse::<f64>().ok()?;
     if percentage {
         number /= 100.0;
     }

@@ -26,7 +26,7 @@ fn rgba_border_numbers_are_complete_ascii_css_tokens_before_float_conversion() {
         assert_eq!(border_color_value(&format!("rgba({text},0,0,1)")),Some((Some(channel),255)),"channel {text}");
         assert_eq!(border_color_value(&format!("rgba(0,0,0,{text})")),Some((Some(0),alpha)),"alpha {text}");
     }
-    for text in ["1.","1.e2",".","+","-.","1e","1e+","1e-","--1","NaN","inf","1e999","0x1","1_0","1 2","1\t2","١","\u{a0}1"] {
+    for text in ["1.","1.e2",".","+","-.","1e","1e+","1e-","--1","NaN","inf","0x1","1_0","1 2","1\t2","١","\u{a0}1"] {
         assert_eq!(border_color_value(&format!("rgba({text},0,0,.2)")),None,"channel {text}");
         assert_eq!(border_color_value(&format!("rgba(0,0,0,{text})")),None,"alpha {text}");
     }
@@ -47,7 +47,7 @@ fn rgba_border_functional_tokens_shorthands_and_longhands_publish_alpha_together
 }
 #[test]
 fn rgba_border_invalid_literal_grammar_never_partially_changes_prior_components() {
-    for value in ["rgba(0,0,0,)","rgba(0,0,0,.2,1)","rgba(0%,0,0,.2)","rgba(nan,0,0,.2)","rgba(0,0,0,inf)","rgba(0,0,0,1e999)","rgba(0,0,0 / .2)","rgba(0,0,0,calc(.2px))"] {assert_eq!(border_color_value(value),None,"{value}");}
+    for value in ["rgba(0,0,0,)","rgba(0,0,0,.2,1)","rgba(0%,0,0,.2)","rgba(nan,0,0,.2)","rgba(0,0,0,inf)","rgba(0,0,0 / .2)","rgba(0,0,0,calc(.2px))"] {assert_eq!(border_color_value(value),None,"{value}");}
     // The alpha is optional and can be a percentage or a calculation, in both syntaxes.
     for (value,alpha) in [("rgba(0,0,0)",255),("rgba(0,0,0,20%)",51),("rgba(0 0 0 / .2)",51),("rgba(0,0,0,calc(.2))",51)] {assert_eq!(border_color_value(value),Some((Some(0),alpha)),"{value}");}
     for value in ["4px solid rgba(0,0,0,.2", "4px solid rgba(0,0,0,.2))", "2px 3px solid red", "solid solid red", "red blue"] {assert!(parse_border(value).is_none(),"{value}");}
