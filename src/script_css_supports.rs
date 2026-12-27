@@ -120,8 +120,6 @@ impl Bridge<'_> {
             name if name.starts_with("--") => return Ok(crate::css::inline_custom_value(value)),
             // A style keeps these as text, and nothing on the page follows them.
             "vertical-align" | "animation-timing-function" => return Ok(false),
-            // Only a drawing reads these, so a style does not check them.
-            "fill" | "stroke" if !paint(value) => return Ok(false),
             "text-decoration" if !lines(value) => return Ok(false),
             "color" | "background-color" | "background" => {
                 self.state.work(value.len().saturating_mul(16).saturating_add(4096))?;
@@ -151,13 +149,6 @@ impl Bridge<'_> {
             _ => false,
         })
     }
-}
-
-/// Whether a value is a paint of a drawing: a color or a reference in the page.
-fn paint(value: &str) -> bool {
-    let value = syntax::trim(value);
-    ["inherit", "initial", "unset"].iter().any(|word| value.eq_ignore_ascii_case(word))
-        || syntax::function(value, 0, "var").is_some() || crate::css::inline_color_value(value) || crate::svg_reference::effect(value).is_ok()
 }
 
 /// Whether a color or a background replaces an earlier one. The reader of whole

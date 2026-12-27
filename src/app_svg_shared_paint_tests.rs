@@ -125,3 +125,32 @@ var ns='http://www.w3.org/2000/svg',icon=document.createElementNS(ns,'svg'),shap
     app.pointer_up(220, y);
     assert_eq!(app.location.fragment.as_deref(), Some("destination"));
 }
+
+#[test]
+fn a_gradient_that_a_script_sets_as_fill_is_drawn() {
+    struct Fixture(PathBuf);
+    impl Drop for Fixture {
+        fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); }
+    }
+    let file = Fixture(std::env::temp_dir().join(format!("chezcat-svg-script-gradient-{}.html", std::process::id())));
+    std::fs::write(&file.0, r##"<html><head><style>html,body{margin:0;background:#fff}#icon{position:absolute;left:10px;top:10px}</style></head><body>
+<svg id=icon width=40 height=20 viewBox="0 0 40 20"><defs><linearGradient id=paint><stop offset="0" stop-color="#30a050"/><stop offset="1" stop-color="#30a050"/></linearGradient></defs><rect id=shape width=40 height=20 fill="#102030"/></svg></body></html>"##).unwrap();
+    let mut app = App::new();
+    app.resize(480, 300);
+    app.set_javascript_enabled(true);
+    app.open(&file.0);
+    assert!(!app.failed && !app.is_loading(), "{}", app.status);
+    let pixel = |app: &mut App, code: &str| {
+        let out = app.scripting.as_mut().unwrap().console_eval(&mut app.document, &mut app.forms, &format!("var shape=document.getElementById('shape');{code}"));
+        assert_eq!(out.errors, 0, "{}", app.scripting.as_ref().unwrap().report());
+        app.reflow_preserving_drag();
+        let y = (app.content_top() + 20 - app.scroll) as usize;
+        let canvas = app.draw();
+        canvas.pixels[y * canvas.width + 30] & 0xffffff
+    };
+    assert_eq!(pixel(&mut app, ""), 0x102030);
+    assert_eq!(pixel(&mut app, "shape.style.fill='url(#paint)';"), 0x30a050);
+    assert_eq!(pixel(&mut app, "shape.style.fill='red blue';shape.style.fill='url(https://unrequested.invalid/a#paint)';"), 0x30a050, "other values change nothing");
+    assert_eq!(pixel(&mut app, "shape.style.fill='url(#missing) #a04010';"), 0xa04010, "the color stands in");
+    assert_eq!(pixel(&mut app, "shape.style.fill='';"), 0x102030);
+}

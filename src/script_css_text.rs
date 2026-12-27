@@ -65,7 +65,7 @@ impl Bridge<'_> {
             .try_reserve_exact(declarations.len())
             .map_err(|_| "Cannot reserve CSSOM declaration winners.")?;
         for (name, raw, important) in declarations {
-            if validate_css_value(&name, &raw, self.state.limits.host.string_bytes).is_err() { continue; }
+            if validate_css_value(&name, &raw, self.state.limits.host.string_bytes).is_err() || !style_values::takes(&name, &raw, self.state)? { continue; }
             let value = if matches!(name.as_str(), "transform" | "translate") {
                 match if name == "translate" { script_transform::normalize_property(&raw, self.state, &name)? } else { script_transform::normalize(&raw, self.state)? } {
                     Ok(value) => value,
