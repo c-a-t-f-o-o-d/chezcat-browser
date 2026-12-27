@@ -13,7 +13,6 @@ pub(crate) struct PageMediaCommand {
     ready: bool,
     native_pause: bool,
     cancel: bool,
-    notifications: usize,
 }
 
 pub(crate) struct PageMediaResult {
@@ -30,7 +29,7 @@ pub(crate) struct PageMediaResult {
 mod bytes {
     use super::*;
     use crate::wire::wire;
-    wire!(struct PageMediaCommand { decoded, snapshot, ready, native_pause, cancel, notifications });
+    wire!(struct PageMediaCommand { decoded, snapshot, ready, native_pause, cancel });
     wire!(struct PageMediaResult { decoded, source, selection, tasks, pending_plays, fault });
 }
 
@@ -50,21 +49,22 @@ pub(crate) fn run_page_media(doc: &mut PageDocument, command: PageMediaCommand) 
         source: command
             .snapshot
             .as_ref()
-            .map(|snapshot| snapshot.film.clone()),
+            .map(|snapshot| snapshot.film),
         selection: None,
         tasks: None,
         pending_plays: 0,
         fault: None,
     };
     if let Some((film, node, has_metadata)) = command.decoded {
-        let eligible = !film.retired()
+        let eligible = !doc.scripting.as_ref().is_some_and(|page| page.film_ended(film))
             && doc.scripting.as_ref().and_then(|page| page.player_node()).or_else(|| crate::embedded_video::authored_node(&doc.document)) == Some(node);
         let start = if eligible && has_metadata {
-            doc.scripting.as_mut().and_then(|page| page.take_media_default_start(&film))
+            doc.scripting.as_mut().and_then(|page| page.take_media_default_start(film))
         } else { None };
         result.decoded = Some((film, eligible, start));
     }
     let Some(page) = doc.scripting.as_mut() else {
+        if let Some(snapshot) = command.snapshot { crate::media_tasks::PageTasks::discard(snapshot.tasks); }
         return result;
     };
     if command.cancel {
@@ -72,10 +72,9 @@ pub(crate) fn run_page_media(doc: &mut PageDocument, command: PageMediaCommand) 
     }
     if let Some(snapshot) = command
         .snapshot
-        .filter(|s| !s.film.retired())
+        .filter(|s| !page.film_ended(s.film))
     {
-        let scope = snapshot.film.clone();
-        let queue = snapshot.tasks.clone();
+        let film = snapshot.film;
         let node = snapshot.node;
         page.set_embedded_video(Some(snapshot));
         if command.native_pause && page.native_media_pause_enabled() {
@@ -85,22 +84,20 @@ pub(crate) fn run_page_media(doc: &mut PageDocument, command: PageMediaCommand) 
             }
         }
         if let Err(problem) = page.pause_player_outside(&mut doc.document, &mut doc.forms) { result.fault = Some(problem); }
-        for _ in 0..command.notifications {
-            if scope.retired() || result.fault.is_some() {
+        let queue = page.media_tasks();
+        for _ in 0..queue.as_ref().map_or(0, |queue| queue.count_tasks()) {
+            if page.film_ended(film) || result.fault.is_some() {
                 break;
             }
-            let Some((_, source, task)) = queue.take_task() else {
+            let Some((_, source, task)) = queue.as_ref().and_then(|queue| queue.take_task()) else {
                 break;
             };
-            if source.node != node
-                || source.film != scope
-                || source.film.retired()
-            {
+            if source.node != node || source.film != film {
                 continue;
             }
             page.dispatch_media_task(&mut doc.document, &mut doc.forms, node, task);
         }
-        if command.ready && !scope.retired() {
+        if command.ready && !page.film_ended(film) {
             page.finish_loading(&mut doc.document, &mut doc.forms);
         }
     }
@@ -111,7 +108,7 @@ pub(crate) fn run_page_media(doc: &mut PageDocument, command: PageMediaCommand) 
     if let Some(problem) = page.take_media_play_fault() {
         result.fault = Some(problem);
     }
-    result.tasks = page.media_tasks();
+    result.tasks = page.media_line();
     result.selection = page.take_media_selection().map(|selection| {
         let element = VideoElement::capture(&doc.document,selection.node);
         (selection,element)
@@ -180,19 +177,9 @@ impl App {
         self.native_page.media.cancel = true;
     }
 
-    pub(in crate::app) fn submit_worker_media(&mut self) -> bool {
-        if self.script_jobs_paused() {
-            return false;
-        }
-        let Some(page_key) = self.native_page_key() else {
-            return false;
-        };
+    /// Asks for a frame when the player has another picture.
+    fn show_worker_media(&mut self) -> (bool, Option<Snapshot>) {
         self.sync_worker_media_key();
-        if self.native_page.media.inflight.is_some() {
-            return false;
-        }
-        let status = self.native_page_frame();
-        let realm_work = status.is_some_and(|frame| frame.media_work);
         let snapshot = self.embedded_video_snapshot();
         let displayed = snapshot
             .as_ref()
@@ -207,9 +194,27 @@ impl App {
             self.native_page.media.displayed = displayed;
             self.request_native_presentation();
         }
-        let notifications = snapshot
-            .as_ref()
-            .map_or(0, |s| s.tasks.count_tasks());
+        (new_pixels, snapshot)
+    }
+
+    pub(in crate::app) fn submit_worker_media(&mut self) -> bool {
+        if !self.page_runs_scripts() {
+            return self.show_worker_media().0;
+        }
+        if self.script_jobs_paused() {
+            return false;
+        }
+        let Some(page_key) = self.native_page_key() else {
+            return false;
+        };
+        self.sync_worker_media_key();
+        if self.native_page.media.inflight.is_some() {
+            return false;
+        }
+        let status = self.native_page_frame();
+        let realm_work = status.is_some_and(|frame| frame.media_work);
+        let (new_pixels, snapshot) = self.show_worker_media();
+        let notifications = snapshot.is_some() && self.embedded_video.as_ref().is_some_and(|v| v.tasks.count_tasks() > 0 || v.tasks.unread());
         let physical = snapshot.as_ref().is_some_and(|new| {
             self.native_page
                 .media
@@ -218,7 +223,7 @@ impl App {
                 .is_none_or(|old| changed(old, new))
         });
         if !physical
-            && notifications == 0
+            && !notifications
             && !realm_work
             && self.native_page.media.decoded.is_none()
             && !self.native_page.media.want_pause
@@ -232,12 +237,11 @@ impl App {
             .is_some_and(|s| s.plan.is_none() && !s.aborted && !s.film.retired());
         let command = PageMediaCommand {
             decoded: self.native_page.media.decoded.as_ref()
-                .map(|(film, decoded)| (film.clone(), decoded.plan.node, decoded.result.is_ok())),
+                .map(|(film, decoded)| (*film, decoded.plan.node, decoded.result.is_ok())),
             snapshot: snapshot.clone(),
             ready,
             native_pause: self.native_page.media.want_pause,
             cancel: self.native_page.media.cancel,
-            notifications,
         };
         if let Ok(ticket) = self.try_native_page_command(Command::Media(page_key, command)) {
             self.native_page.media.inflight = Some(ticket);
@@ -266,7 +270,7 @@ impl App {
         }
         let same_source = match (&self.embedded_video, &result.source) {
             (Some(binding), Some(source)) => {
-                binding.film == *source && !source.retired()
+                binding.film.film() == *source && !binding.film.retired()
             }
             (None, None) => true,
             _ => false,
@@ -407,8 +411,128 @@ mod tests {
             app.submit_worker_media();
             wait(app, "answer", &|app| app.native_page.media.decoded.is_none() && app.native_page.media.inflight.is_none());
             let video = app.embedded_video.as_ref().unwrap();
-            assert!(video.film != earlier && !video.film.retired() && !video.aborted && video.error.is_none());
+            assert!(video.film.film() != earlier && !video.film.retired() && !video.aborted && video.error.is_none());
             assert!(app.media.as_ref().unwrap().error.is_none());
+        }).unwrap();
+    }
+
+    #[test]
+    fn controls_reach_the_player_while_the_script_that_gave_them_still_runs() {
+        for (source, done) in [
+            ("video.pause();", (|app, _| app.media.as_ref().is_some_and(|player| player.paused && !player.playing())) as fn(&App, &Source) -> bool),
+            ("video.load();", |_, film| film.retired()),
+        ] {
+            let mut session = Session::adopt(Box::new(App::new()), Limits::default()).map_err(|(_, error)| error).unwrap();
+            let window = session.window_ids().next().unwrap();
+            session.with_active(window, |app| {
+                app.scripts_enabled = true;
+                app.resize(640, 800);
+                app.open(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tools/fixtures/authored-video.html"));
+                let deadline = Instant::now() + Duration::from_secs(20);
+                let wait = |app: &mut App, what: &str, ready: &dyn Fn(&App) -> bool| while !ready(app) {
+                    assert!(Instant::now() < deadline, "{source} {what}: {}", app.media_report());
+                    if !(app.poll_load() | app.poll_page_timer()) { std::thread::sleep(Duration::from_millis(1)); }
+                };
+                wait(app, "video", &|app| app.media.is_some() && !app.is_loading());
+                assert!(app.script_media_play_physical(Instant::now(), true));
+                wait(app, "play", &|app| app.native_page.media.inflight.is_none()
+                    && app.native_page.media.observed.as_ref().is_some_and(|seen| seen.playing && !seen.paused));
+                let film = app.embedded_video.as_ref().unwrap().film.clone();
+                let page_key = app.native_page_key().unwrap();
+                let command = format!("{source}document.title='Not yet';while(true){{}}");
+                while app.try_native_page_command(Command::Inspector(page_key, InspectorCommand::Evaluate(command.clone()))).is_err() {
+                    assert!(Instant::now() < deadline, "{source}");
+                    app.poll_load();
+                }
+                wait(app, "control", &|app| done(app, &film));
+                assert!(app.native_page_frame().is_none_or(|frame| frame.title != "Not yet" && frame.script_errors == 0), "the script has ended");
+            }).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_video_loads_and_plays_on_a_page_whose_engine_did_not_start() {
+        let folder = std::env::temp_dir().join(format!("chezcat-video-without-engine-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tools/fixtures");
+        std::fs::copy(fixtures.join("scene-intra.ivf"), folder.join("scene-intra.ivf")).unwrap();
+        std::fs::write(folder.join("page.html"), "<!doctype html><html data-test-start-steps=5><body><video src='scene-intra.ivf' controls width=480 height=360></video><script>document.title='ran'</script>").unwrap();
+        for native in [false, true] {
+            let check = |app: &mut App| {
+                app.scripts_enabled = true;
+                app.resize(640, 800);
+                app.open(&folder.join("page.html"));
+                let deadline = Instant::now() + Duration::from_secs(20);
+                let mut quiet = 0;
+                while quiet < 20 {
+                    assert!(Instant::now() < deadline, "{native}: {}", app.media_report());
+                    app.poll_load();
+                    app.poll_page_timer();
+                    quiet = if app.media.is_some() && !app.is_loading() { quiet + 1 } else { 0 };
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                assert_eq!(app.native_page_active(), native);
+                assert!(app.scripting.is_none() && app.media.as_ref().unwrap().error.is_none());
+                app.input_media_action("Play").unwrap();
+                let shown = |app: &App| {
+                    let player = app.media.as_ref().unwrap();
+                    player.displayed != player.initial && (!native || app.native_page.media.displayed.as_ref()
+                        .is_some_and(|picture| Arc::ptr_eq(&app.images[&player.node], picture)))
+                };
+                while !shown(app) {
+                    assert!(Instant::now() < deadline, "{native} play: {}", app.media_report());
+                    if !(app.poll_load() | app.poll_page_timer()) { std::thread::sleep(Duration::from_millis(1)); }
+                }
+                assert!(app.media.as_ref().unwrap().error.is_none());
+                app.input_media_action("Pause").unwrap();
+                let mut quiet = 0;
+                while quiet < 20 {
+                    assert!(Instant::now() < deadline, "{native} pause: {}", app.media_report());
+                    app.poll_load();
+                    app.poll_page_timer();
+                    quiet = if app.is_loading() || app.media.as_ref().unwrap().playing() { 0 } else { quiet + 1 };
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                // The film ends after three seconds, which is no pause.
+                let player = app.media.as_ref().unwrap();
+                assert!(player.error.is_none() && player.paused && player.position(Instant::now()) < player.clip.duration, "{native}: {}", app.media_report());
+            };
+            if native {
+                let mut session = Session::adopt(Box::new(App::new()), Limits::default()).map_err(|(_, error)| error).unwrap();
+                let window = session.window_ids().next().unwrap();
+                session.with_active(window, check).unwrap();
+            } else { check(&mut App::new()); }
+        }
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_page_without_scripts_loads_shows_and_plays_its_video() {
+        let mut session = Session::adopt(Box::new(App::new()), Limits::default()).map_err(|(_, error)| error).unwrap();
+        let window = session.window_ids().next().unwrap();
+        session.with_active(window, |app| {
+            app.scripts_enabled = false;
+            app.resize(640, 800);
+            app.open(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tools/fixtures/authored-video.html"));
+            let deadline = Instant::now() + Duration::from_secs(20);
+            let wait = |app: &mut App, what: &str, ready: &dyn Fn(&App) -> bool| while !ready(app) {
+                assert!(Instant::now() < deadline, "{what}: {}", app.media_report());
+                if !(app.poll_load() | app.poll_page_timer()) { std::thread::sleep(Duration::from_millis(1)); }
+            };
+            let shown = |app: &App| {
+                let node = app.media.as_ref().unwrap().node;
+                app.native_page_frame().is_some_and(|frame| frame.viewport.items.iter()
+                    .any(|item| matches!(item, crate::layout::PaintItem::Image { node: image, .. } if *image == node)))
+            };
+            wait(app, "video", &|app| app.media.is_some() && shown(app));
+            wait(app, "the end of loading", &|app| !app.is_loading());
+            assert!(app.native_page_active() && app.media_control_rect().is_some());
+            app.input_media_action("Play").unwrap();
+            wait(app, "another picture", &|app| app.media.as_ref().is_some_and(|player| player.displayed != player.initial));
+            let player = app.media.as_ref().unwrap();
+            assert!(player.error.is_none() && Arc::ptr_eq(&app.images[&player.node], app.native_page.media.displayed.as_ref().unwrap()));
+            app.input_media_action("Pause").unwrap();
+            assert!(!app.media.as_ref().unwrap().playing() && !app.embedded_video.as_ref().unwrap().tasks.has_pending());
         }).unwrap();
     }
 

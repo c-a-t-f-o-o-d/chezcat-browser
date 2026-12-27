@@ -79,7 +79,7 @@ fn authored_local_av_metadata_installs_both_tracks_before_sync_without_opening_a
     assert!(!player.clock.playing());assert!(app.audio.is_some()&&app.audio_worker.is_none());
     let source=app.embedded_video.as_ref().unwrap().film.clone();
     let snapshot=app.embedded_video_snapshot().unwrap();
-    assert!(snapshot.film==source);assert_eq!(snapshot.clock,crate::embedded_video::ClockKind::AcknowledgedPcm);
+    assert!(snapshot.film==source.film());assert_eq!(snapshot.clock,crate::embedded_video::ClockKind::AcknowledgedPcm);
     assert_eq!(app.audio_sync_state().unwrap().position,Duration::ZERO);
     assert_eq!(snapshot.position(),Duration::ZERO);assert!(snapshot.paused&&!snapshot.playing);
     assert_eq!(app.images[&player.node].pixels,player.poster.pixels);

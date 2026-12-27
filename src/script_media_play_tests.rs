@@ -58,7 +58,7 @@ fn native_media_play_sampled_clock_load_aborts_before_new_source_ack() {
 var settled='',playing=0;video.addEventListener('playing',function(){playing++;});
 var a=video.play();a.then(function(){throw 'old source fulfilled';},function(e){if(e.name!=='AbortError')throw 'reason';settled='aborted';});video.load();
 "#);
-    assert!(old.film.retired());assert!(p.take_media_selection().is_some());
+    assert!(p.film_ended(old.film));assert!(p.take_media_selection().is_some());
     eval(&mut p,&mut doc,&mut forms,"if(settled!=='aborted'||playing!==0)throw 'load rejection';");
     let mut fresh=p.state.embedded_video.as_ref().unwrap().clone();
     assert!(fresh.film!=old.film);
@@ -113,7 +113,7 @@ fn eval(p:&mut Page,doc:&mut Document,forms:&mut Forms,source:&str) {
     let out=p.console_eval(doc,forms,source);assert_eq!(out.errors,0,"{source}\n{}",p.report());
 }
 fn scope(p:&Page)->Scope {
-    let s=p.state.embedded_video.as_ref().unwrap();Scope {node:s.node,film:s.film.clone()}
+    let s=p.state.embedded_video.as_ref().unwrap();Scope {node:s.node,film:s.film}
 }
 // No Player is driven here. Mark only accepted source-bound queue controls as
 // acknowledged so real Page native tasks may run under their normal boundary.
@@ -121,7 +121,7 @@ fn acknowledge(p:&Page,owner:&Scope)->Vec<Control> {
     let q=p.media_tasks().unwrap();let mut controls=Vec::new();
     while let Some((_,actual,control))=q.take_control() {
         assert_eq!(actual.node,owner.node);assert!(actual.film==owner.film);
-        assert!(!actual.film.retired());controls.push(control);
+        assert!(!p.film_ended(actual.film));controls.push(control);
     }
     controls
 }
@@ -129,7 +129,7 @@ fn dispatch_initial(p:&mut Page,doc:&mut Document,forms:&mut Forms)->Vec<(MediaT
     let shared=p.media_tasks().unwrap();let budget=shared.count_tasks();let mut outcomes=Vec::new();
     for _ in 0..budget {
         let Some((_,owner,task))=shared.take_task() else {break;};
-        assert!(!owner.film.retired());
+        assert!(!p.film_ended(owner.film));
         let current=scope(p);assert_eq!(owner.node,current.node);assert!(owner.film==current.film);
         let out=p.dispatch_media_task(doc,forms,owner.node,task);outcomes.push((task,out));
     }
@@ -239,7 +239,7 @@ video.pause();if(order!==''||!video.paused)throw 'synchronous notifications';
         assert_eq!(dispatch_ok(&mut p,&mut doc,&mut forms),3);
         let expected=if mode==0{"play;waiting;time;pause;abort;"}else{"play;waiting;time;load;pause;abort;"};
         eval(&mut p,&mut doc,&mut forms,&format!("if(order!=='{expected}')throw 'group order '+order;"));
-        if mode!=0 {assert!(owner.film.retired());assert!(p.take_media_selection().is_some());}
+        if mode!=0 {assert!(p.film_ended(owner.film));assert!(p.take_media_selection().is_some());}
         assert_eq!(p.state.media_play.retained_count(),0);assert!(!p.has_media_promise_effects());
     }
 }
@@ -264,7 +264,7 @@ video.load();if(order!==''||video.networkState!==3)throw 'sync load boundary';
 queueMicrotask(function(){if(video.networkState!==2)throw 'stable source';order+='after;';});
 "#);
     eval(&mut p,&mut doc,&mut forms,"if(order!=='before;abort;fulfill;after;'||events!==0)throw 'load outcome FIFO '+order;");
-    assert!(owner.film.retired());assert!(p.take_media_selection().is_some());
+    assert!(p.film_ended(owner.film));assert!(p.take_media_selection().is_some());
     assert!(!p.has_media_tasks()&&!p.has_media_promise_effects());assert_eq!(p.state.media_play.retained_count(),0);
 }
 

@@ -1,7 +1,7 @@
 //! One authored player's genuine pending play Promises and captured task lists.
 //! Runtime alone creates and settles tokens; this registry only preserves order.
 use crate::javascript::NativePromise;
-use crate::media_tasks::{Control, Scope, Task, Tasks};
+use crate::media_tasks::{Control, PageTasks, Scope, Task};
 use std::collections::VecDeque;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,7 +71,6 @@ impl State {
     pub(super) fn push_pending(
         &mut self, scope: Scope, token: NativePromise, limit: usize,
     ) -> Result<(), String> {
-        if scope.film.retired() { return Err("Play source is retired.".into()); }
         if !self.same_source(&scope) { return Err("Pending play Promises belong to another source.".into()); }
         self.reserve_pending(limit)?;
         if self.pending_scope.is_none() { self.pending_scope = Some(scope); }
@@ -106,26 +105,26 @@ impl State {
     /// leaves all tokens pending; None means no task or control was enqueued.
     pub(super) fn capture_pending(
         &mut self, scope: &Scope, kind: BatchKind, control: Option<Control>,
-        tasks: &Tasks, limit: usize,
+        tasks: &PageTasks, limit: usize,
     ) -> Result<Option<u64>, String> {
         self.capture_pending_with_prefix(scope,kind,control,None,tasks,limit)
     }
 
     pub(super) fn capture_pending_with_prefix(
         &mut self,scope:&Scope,kind:BatchKind,control:Option<Control>,prefix:Option<Task>,
-        tasks:&Tasks,limit:usize,
+        tasks:&PageTasks,limit:usize,
     )->Result<Option<u64>,String> {
         if !self.same_source(scope) { return Err("Pending play Promises belong to another source.".into()); }
         if self.pending_for_source(scope) == 0 { return Ok(None); }
-        if scope.film.retired() { return Err("Play source is retired.".into()); }
+        if tasks.ended(scope.film) { return Err("Play source is retired.".into()); }
         if self.batches.len() >= limit { return Err("Play Promise task allowance reached.".into()); }
         let id = self.next.checked_add(1).ok_or("Play Promise task identity exhausted.")?;
         self.batches.try_reserve(1).map_err(|_| "Could not retain the play Promise task.")?;
         tasks.set_limit(limit);
         if let Some(prefix)=prefix {
-            tasks.enqueue_many(scope.clone(),&[(control,Some(prefix)),(None,Some(kind.task(id,None)))])?;
-        } else {tasks.enqueue(scope.clone(), control, Some(kind.task(id, control)))?;}
-        // Only this document takes tasks, so none is taken before its batch is here.
+            tasks.enqueue_many(*scope,&[(control,Some(prefix)),(None,Some(kind.task(id,None)))])?;
+        } else {tasks.enqueue(*scope, control, Some(kind.task(id, control)))?;}
+        // Only this function runs, so no task is taken before its batch is here.
         let tokens = std::mem::take(&mut self.pending);
         let owner = self.pending_scope.take().expect("nonempty pending play list has its source");
         self.batches.push_back(Batch { id, scope: owner, kind, tokens, phase: Phase::Queued });
@@ -133,8 +132,8 @@ impl State {
         Ok(Some(id))
     }
 
+    /// The caller has checked that the film of the scope goes on.
     pub(super) fn start_batch(&mut self, id: u64, scope: &Scope) -> bool {
-        if scope.film.retired() { return false; }
         let Some(batch) = self.batches.iter_mut().find(|batch| batch.id == id) else { return false; };
         if batch.phase != Phase::Queued || batch.scope != *scope { return false; }
         batch.phase = Phase::Started;

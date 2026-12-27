@@ -219,7 +219,7 @@ impl<'a> RasterInputs<'a> {
         } else {
             self.focus
         };
-        let retired = self.retired || self.film.as_ref().is_some_and(crate::media_tasks::Film::retired);
+        let retired = self.retired || self.film.is_some_and(|film| scripting.is_some_and(|page| page.film_ended(film)));
         let sharp = super::document_paint::sharp::Sharp::new(&self.drawings, prints, page.zoom, interrupt);
         let painter = DocumentPainter {
             document,

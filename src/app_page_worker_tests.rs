@@ -542,6 +542,11 @@ fn the_window_holds_nothing_that_its_page_changes() {
         (include_str!("app_page_input.rs"), "pub(crate) struct Request {"),
         (include_str!("app_page_password_fill.rs"), "pub(in crate::app) struct AuthorizedFill {"),
         (include_str!("app_page_password_fill.rs"), "pub(super) struct Pending {"),
+        (include_str!("media_tasks.rs"), "enum Order {"),
+        (include_str!("media_tasks.rs"), "enum Note {"),
+        (include_str!("media_tasks.rs"), "struct Queue {"),
+        (include_str!("app_page_media.rs"), "pub(crate) struct PageMediaCommand {"),
+        (include_str!("app_page_media.rs"), "pub(crate) struct PageMediaResult {"),
     ] {
         let fields = source.split_once(name).unwrap().1.split_once("\n}").unwrap().0;
         for shared in ["Mutex", "Atomic", "Arc<Stops>", "RwLock", "Arc<()>", "Arc<Pool>", "Number<"] {
