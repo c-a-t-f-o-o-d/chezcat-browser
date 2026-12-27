@@ -94,17 +94,30 @@ impl Motion {
                 let clock = drawing.clock();
                 let time = clock.at(now);
                 self.time = Some(time);
-                (clock, drawing.frame(time, &self.timeline, &check)?)
+                (clock, Arc::new(drawing.frame(time, &self.timeline, &check)?))
             }
             Reel::File(animation, started) => {
                 let film = animation.film.as_ref().ok_or("The SVG file has no source.")?;
-                (Clock::new(*started), film.frame(since(*started), &self.timeline, &check)?)
+                let time = since(*started);
+                let picture = Arc::new(film.frame(time, &self.timeline, &check)?);
+                // Painting draws this frame at the size of its place.
+                film.shows(&picture, time);
+                (Clock::new(*started), picture)
             }
         };
         self.due = self.timeline.borrow().as_ref().and_then(SvgTimeline::next)
             .and_then(|next| clock.reaches(next))
             .map(|due| due.max(now + PACE));
-        Ok(self.shown.insert(Arc::new(bitmap)).clone())
+        Ok(self.shown.insert(bitmap).clone())
+    }
+}
+
+impl Motion {
+    /// When the next frame is due. Painting may have had much to do for the
+    /// last one.
+    fn due(&self) -> Option<Instant> {
+        let rest = match &self.reel { Reel::File(animation, _) => animation.film.as_ref().and_then(crate::image::Film::rest), _ => None };
+        self.due.map(|due| rest.map_or(due, |rest| due.max(rest)))
     }
 }
 
@@ -151,7 +164,7 @@ impl Motions {
 
     /// When one of the visible pictures changes.
     pub(super) fn next(&self, visible: &HashMap<Key, ClipRect>) -> Option<Instant> {
-        let due = visible.keys().filter_map(|key| self.nodes.get(key)?.due).min()?;
+        let due = visible.keys().filter_map(|key| self.nodes.get(key)?.due()).min()?;
         Some(self.rest.map_or(due, |rest| due.max(rest)))
     }
 
@@ -160,7 +173,7 @@ impl Motions {
         let mut drawn = Drawn::default();
         if self.rest.is_some_and(|rest| now < rest) { return drawn; }
         let mut due: Vec<(Instant, Key)> = visible.keys()
-            .filter_map(|key| self.nodes.get(key)?.due.filter(|due| *due <= now).map(|due| (due, *key))).collect();
+            .filter_map(|key| self.nodes.get(key)?.due().filter(|due| *due <= now).map(|due| (due, *key))).collect();
         due.sort_unstable();
         let begun = Instant::now();
         for (_, key) in due {

@@ -14,6 +14,9 @@ use std::time::{Duration, Instant};
 const PATIENCE: Duration = Duration::from_secs(1);
 /// All new drawings of one frame.
 const TURN: Duration = Duration::from_secs(2);
+/// The drawings of files that move, in one frame. One that needs more is
+/// enlarged from then on, and goes on moving.
+const MOVING: Duration = Duration::from_millis(250);
 
 /// The drawings of one frame.
 pub(in crate::app) struct Sharp<'a> {
@@ -22,13 +25,15 @@ pub(in crate::app) struct Sharp<'a> {
     interrupt: Option<&'a ExecutionInterrupt>,
     /// The time that new drawings have taken.
     spent: Cell<Duration>,
+    /// The part of it for files that move.
+    moving: Cell<Duration>,
     /// The pixels that the frame can still use.
     left: Cell<usize>,
 }
 
 impl<'a> Sharp<'a> {
     pub(in crate::app) fn new(films: &'a Films, zoom: f32, interrupt: Option<&'a ExecutionInterrupt>) -> Self {
-        Self { films, zoom, interrupt, spent: Cell::new(Duration::ZERO), left: Cell::new(MAX_ANIMATION_PIXELS) }
+        Self { films, zoom, interrupt, spent: Cell::new(Duration::ZERO), moving: Cell::new(Duration::ZERO), left: Cell::new(MAX_ANIMATION_PIXELS) }
     }
 
     /// Whether a picture comes from a drawing that can be drawn again.
@@ -36,7 +41,7 @@ impl<'a> Sharp<'a> {
 
     fn film(&self, node: usize, layer: Layer) -> Option<&'a Film> {
         if self.films.is_empty() { return None; }
-        self.films.get(&(node, layer))?.0.film.as_ref().filter(|film| !film.moves())
+        self.films.get(&(node, layer))?.0.film.as_ref()
     }
 
     /// The size of a background whose file has only a shape, or no size.
@@ -73,17 +78,24 @@ impl<'a> Sharp<'a> {
         let size = (side(whole.0), side(whole.1));
         let left = self.left.get().checked_sub(size.0 * size.1)?;
         let zoom = f64::from(self.zoom) * part;
-        let picture = match film.drawn(size, zoom) {
+        let (moves, time) = (film.moves(), if film.moves() { film.time_of(bitmap) } else { 0.0 });
+        if moves && !film.keeps_up(size.0 * size.1) { return None; }
+        let picture = match film.drawn(size, zoom, time) {
             Some(picture) => picture?,
             None => {
                 if self.spent.get() >= TURN { return None; }
                 let begun = Instant::now();
+                let patience = if moves { MOVING.saturating_sub(self.moving.get()) } else { PATIENCE };
                 let cancelled = || self.interrupt.is_some_and(ExecutionInterrupt::is_cancelled);
-                let check = || if cancelled() || begun.elapsed() > PATIENCE { Err("SVG drawing time limit reached.".into()) } else { Ok(()) };
-                let picture = film.at_size(size, zoom, &check).ok().map(Arc::new);
+                let check = || if cancelled() || begun.elapsed() > patience { Err("SVG drawing time limit reached.".into()) } else { Ok(()) };
+                let picture = film.at_size(size, zoom, time, &check).ok().map(Arc::new);
                 self.spent.set(self.spent.get() + begun.elapsed());
                 if picture.is_none() && cancelled() { return None; }
-                film.keep(size, zoom, picture.clone());
+                if moves {
+                    self.moving.set(self.moving.get() + begun.elapsed());
+                    if picture.is_none() { film.too_large(size.0 * size.1); }
+                }
+                film.keep(size, zoom, time, picture.clone());
                 picture?
             }
         };
@@ -96,7 +108,12 @@ impl<'a> Sharp<'a> {
     pub(in crate::app) fn finish(self) {
         let films = || self.films.values().filter_map(|(animation, _)| animation.film.as_ref());
         let held: usize = films().map(Film::held).sum();
-        for film in films() { film.settle(held > MAX_ANIMATION_PIXELS); }
+        // Wait four times as long as the frame took.
+        let rest = Some(self.moving.get()).filter(|spent| !spent.is_zero()).map(|spent| Instant::now() + spent * 4);
+        for film in films() {
+            film.settle(held > MAX_ANIMATION_PIXELS);
+            if let Some(rest) = rest.filter(|_| film.moves()) { film.rest_until(rest); }
+        }
     }
 }
 

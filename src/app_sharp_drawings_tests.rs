@@ -170,12 +170,91 @@ fn a_stopped_frame_does_not_decide_about_a_drawing() {
     assert!(Sharp::new(&films, 1.0, None).picture(0, Layer::Image, &first, (48.0, 48.0)).is_some());
 }
 
+/// The left half is red, and the right half after a second.
+fn jump() -> String { HALF.replace("/></svg>", "><animate attributeName='x' calcMode='discrete' values='0;12' dur='2s' fill='freeze'/></rect></svg>") }
+
 #[test]
-fn files_that_move_and_other_pictures_have_no_other_size() {
-    let moving = film(&HALF.replace("/></svg>", "><animate attributeName='x' to='9' dur='4s'/></rect></svg>"));
-    assert!(moving.film.as_ref().unwrap().moves());
-    let films = films(&[&moving]);
-    assert!(Sharp::new(&films, 1.0, None).picture(0, Layer::Image, &moving.frames[0].bitmap, (48.0, 48.0)).is_none());
+fn files_that_move_are_drawn_at_the_size_that_the_page_shows() {
+    let page = folder("sharp-moving", "<img class=p src=jump.svg style='top:0;width:200px;height:200px'>
+        <div class=p style='top:200px;width:200px;height:200px;background:url(jump.svg) 0 0/100px'></div>", &[("jump.svg", &jump())]);
+    in_both(&page, |app| {
+        // No frame has other colors, which an enlarged one would have.
+        for expected in [["r100 w200", "r50 w50 r50 w150"], ["w100 r100 w100", "w50 r50 w50 r50 w100"]] {
+            wait(app, |app| {
+                let rows = [row(app, 100), row(app, 300)];
+                // The window has another color before the page shows.
+                assert!(rows.iter().all(|row| row == "?300" || !row.contains('?')), "{rows:?}");
+                rows == expected
+            });
+        }
+    });
+}
+
+#[test]
+fn places_of_a_moving_file_show_their_own_times() {
+    let file = film(&jump());
+    let own = file.film.as_ref().unwrap();
+    assert!(own.moves());
+    let films = films(&[&file, &file]);
+    let first = file.frames[0].bitmap.clone();
+    let frame = |time: f64| {
+        let frame = Arc::new(own.frame(time, &Default::default(), &|| Ok(())).unwrap());
+        own.shows(&frame, time);
+        frame
+    };
+    let left = |picture: &Bitmap| picture.pixels[0] & 0xffffff == 0xff0000 && picture.pixels[0] >> 24 == 255;
+    let (early, late) = (frame(0.5), frame(1.5));
+    let draw = |shown: &Bitmap, size: f64| {
+        let sharp = Sharp::new(&films, 1.0, None);
+        let picture = sharp.picture(0, Layer::Image, shown, (size, size)).unwrap();
+        sharp.finish();
+        picture
+    };
+    assert!(left(&draw(&first, 48.0)) && left(&draw(&early, 48.0)) && !left(&draw(&late, 48.0)));
+    // Each frame is drawn once.
+    assert!(Arc::ptr_eq(&draw(&early, 48.0), &draw(&early, 48.0)) && !Arc::ptr_eq(&draw(&early, 48.0), &draw(&late, 48.0)));
+    // The next frame waits for the page.
+    assert!(own.rest().is_some());
+    // Frames that no place shows any more go with the next one.
+    drop((early, late));
+    let next = frame(1.75);
+    for _ in 0..3 { draw(&next, 48.0); }
+    assert!(own.held() <= 2 * 48 * 48, "{}", own.held());
+    // One that took too long goes on at its own size, and so do larger ones.
+    own.too_large(60 * 60);
+    let sharp = Sharp::new(&films, 1.0, None);
+    assert!(sharp.picture(0, Layer::Image, &next, (60.0, 60.0)).is_none() && sharp.picture(0, Layer::Image, &next, (90.0, 90.0)).is_none());
+    assert!(sharp.picture(0, Layer::Image, &next, (59.0, 59.0)).is_some());
+}
+
+#[test]
+fn a_frame_that_took_long_lets_the_page_work_first() {
+    let page = folder("sharp-rest", "<img class=p src=jump.svg style='top:0;width:200px;height:200px'>", &[("jump.svg", &jump())]);
+    let mut app = App::new();
+    app.resize(640, 600);
+    app.open(&page.0.join("index.html"));
+    wait(&mut app, |app| !app.is_loading() && app.next_svg_frame().is_some());
+    let (film, began) = app.films().into_values().next().unwrap();
+    let rest = Instant::now() + Duration::from_secs(60);
+    film.film.as_ref().unwrap().rest_until(rest);
+    assert_eq!(app.next_svg_frame(), Some(rest));
+    assert!(!app.poll_svg_motions(began + Duration::from_secs(10)));
+    assert!(app.poll_svg_motions(rest));
+}
+
+#[test]
+fn a_moving_file_that_needs_too_long_keeps_its_own_size() {
+    let dots: String = (0..6000).map(|at| format!("<circle cx='{}' cy='{}' r='9' fill='#f00' opacity='.5'/>", at % 24, at / 250)).collect();
+    let slow = film(&jump().replace("</svg>", &format!("{dots}</svg>")));
+    let own = slow.film.as_ref().unwrap();
+    let films = films(&[&slow]);
+    let begun = Instant::now();
+    assert!(Sharp::new(&films, 1.0, None).picture(0, Layer::Image, &slow.frames[0].bitmap, (3000.0, 3000.0)).is_none());
+    assert!(begun.elapsed() < Duration::from_secs(5) && !own.keeps_up(3000 * 3000));
+}
+
+#[test]
+fn other_pictures_have_no_other_size() {
     let empty: Films = HashMap::new();
     assert!(!Sharp::new(&empty, 1.0, None).has(0, Layer::Image));
 }
