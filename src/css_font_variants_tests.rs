@@ -22,7 +22,7 @@ fn the_words_of_each_longhand_have_one_order() {
         (LONGHANDS[1], "none", None), (LONGHANDS[1], "small-caps unicase", None), (LONGHANDS[1], "small-caps small-caps", None), (LONGHANDS[1], "", None), (LONGHANDS[1], "small-caps,", None),
         (LONGHANDS[2], "swash( Flowing )historical-forms/**/stylistic(a-1)", Some("stylistic(a-1) historical-forms swash(Flowing)")),
         (LONGHANDS[2], "character-variant(a,b) styleset(c , \u{e9}) annotation(d) ornaments(e)", Some("styleset(c, \u{e9}) character-variant(a, b) ornaments(e) annotation(d)")),
-        (LONGHANDS[2], "swash(a, b)", None), (LONGHANDS[2], "swash()", None), (LONGHANDS[2], "swash(1)", None), (LONGHANDS[2], "swash(a", None), (LONGHANDS[2], "swash", None), (LONGHANDS[2], "swash (a)", None),
+        (LONGHANDS[2], "swash(a, b)", None), (LONGHANDS[2], "swash()", None), (LONGHANDS[2], "swash(1)", None), (LONGHANDS[2], "swash(a;", None), (LONGHANDS[2], "swash", None), (LONGHANDS[2], "swash (a)", None),
         (LONGHANDS[2], "swash(a b)", None), (LONGHANDS[2], "swash(a) swash(b)", None), (LONGHANDS[2], "historical-forms(a)", None),
         (LONGHANDS[3], "slashed-zero ordinal stacked-fractions tabular-nums oldstyle-nums", Some("oldstyle-nums tabular-nums stacked-fractions ordinal slashed-zero")),
         (LONGHANDS[3], "lining-nums oldstyle-nums", None), (LONGHANDS[3], "proportional-nums tabular-nums", None), (LONGHANDS[3], "diagonal-fractions stacked-fractions", None),

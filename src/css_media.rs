@@ -38,8 +38,8 @@ impl MediaEnvironment {
     }
 }
 
-fn space(byte: u8) -> bool { matches!(byte, b' ' | b'\t' | b'\n' | b'\r' | 0x0c) }
-fn trim(text: &str) -> &str { text.trim_matches(|c: char| c.is_ascii() && space(c as u8)) }
+use super::syntax::{self, space, trim};
+
 fn word(text: &str) -> Option<(&str, &str)> {
     let end = text.bytes().take_while(|byte| byte.is_ascii_alphabetic() || *byte == b'-').count();
     (end != 0).then(|| (&text[..end], &text[end..]))
@@ -196,68 +196,44 @@ pub(super) fn walk_layered(source: &str, maximum_blocks: usize, environment: Opt
     let mut layer = 0;
     // A sheet repeats a few conditions many times.
     let mut known = std::collections::HashMap::new();
-    let text = source;
-    let bytes = text.as_bytes();
     let mut at = 0usize;
     let mut blocks = 0usize;
     let mut parents = Vec::new();
     let mut active = true;
-    while at < bytes.len() {
-        loop {
-            while bytes.get(at).is_some_and(|b| space(*b)) { at += 1; }
-            if !super::selector_comments::skip(bytes, &mut at) { break; }
-        }
-        if at == bytes.len() { break; }
-        if bytes[at] == b'}' {
-            if let Some(parent) = parents.pop() { (active, layer) = parent; }
-            at += 1;
-            continue;
-        }
-        let start = at;
-        let mut quote = 0u8;
-        let mut parentheses = 0usize;
-        let mut brackets = 0usize;
-        while at < bytes.len() {
-            let byte = bytes[at];
-            if quote != 0 {
-                if byte == b'\\' { at = (at + 2).min(bytes.len()); continue; }
-                if byte == quote { quote = 0; }
-            } else if super::selector_comments::skip(bytes, &mut at) { continue; }
-            else if byte == b'\\' { at = (at + 2).min(bytes.len()); continue; }
-            else if matches!(byte, b'\'' | b'"') { quote = byte; }
-            else if byte == b'(' { parentheses = parentheses.checked_add(1).ok_or("CSS media parenthesis overflow.")?; }
-            else if byte == b')' { parentheses = parentheses.saturating_sub(1); }
-            else if byte == b'[' { brackets = brackets.checked_add(1).ok_or("CSS media bracket overflow.")?; }
-            else if byte == b']' { brackets = brackets.saturating_sub(1); }
-            else if parentheses == 0 && brackets == 0 && matches!(byte, b'{' | b';' | b'}') { break; }
-            at += 1;
-        }
-        if bytes.get(at) != Some(&b'{') {
-            // A statement may end at EOF or at the end of its parent block.
-            // Leave the closing brace for the parent stack on the next pass.
-            let semicolon = bytes.get(at) == Some(&b';');
-            if bytes[start] == b'@' && (semicolon || at == bytes.len() || !parents.is_empty()) {
-                let header = super::without_comments(&text[start..at]);
-                if let Some(names) = layer_names(&header, true) {
-                    charge_layers(names, &mut blocks, maximum_blocks, false)?;
-                    if let Some(registry) = layers.as_deref_mut().filter(|_| active) {
-                        for name in names.split(',') {
-                            registry.register(layer, trim(name));
+    while let Some(rule) = syntax::rule(source, at, !parents.is_empty()) {
+        let (start, open, possible) = match rule {
+            syntax::Rule::Close(behind) => {
+                if let Some(parent) = parents.pop() { (active, layer) = parent; }
+                at = behind;
+                continue;
+            }
+            // A statement may end with the text or with the block around it.
+            syntax::Rule::Statement(start, end, behind) => {
+                at = behind;
+                if source.as_bytes()[start] == b'@' {
+                    let header = super::without_comments(&source[start..end]);
+                    if let Some(names) = layer_names(&syntax::plain(&header), true) {
+                        charge_layers(names, &mut blocks, maximum_blocks, false)?;
+                        if let Some(registry) = layers.as_deref_mut().filter(|_| active) {
+                            for name in names.split(',') {
+                                registry.register(layer, trim(name));
+                            }
                         }
                     }
                 }
+                continue;
             }
-            if semicolon { at += 1; }
-            continue;
-        }
-        let prelude = &text[start..at];
-        at += 1;
+            syntax::Rule::Block(start, open, possible) => (start, open, possible),
+        };
         blocks = blocks.checked_add(1).filter(|count| *count <= maximum_blocks)
             .ok_or_else(|| format!("Complete stylesheet refused: document parser block allowance {maximum_blocks} reached."))?;
-        let media_prelude = prelude.starts_with('@').then(|| super::without_comments(prelude));
-        let condition = media_prelude.as_deref().and_then(is_media);
-        let name = media_prelude.as_deref().and_then(|p| layer_names(p, false));
+        // The name of an at-rule may have escapes in it.
+        let header = (source.as_bytes()[start] == b'@').then(|| syntax::plain(&super::without_comments(&source[start..open])).into_owned());
+        let prelude = header.as_deref().unwrap_or(&source[start..open]);
+        let condition = header.as_deref().and_then(is_media);
+        let name = header.as_deref().and_then(|p| layer_names(p, false));
         if condition.is_some() || name.is_some() {
+            at = open + 1;
             if !visit(prelude, "", active, layer) { return Ok(blocks); }
             parents.try_reserve(1).map_err(|_| "CSS conditional stack allocation failed.")?;
             parents.push((active, layer));
@@ -278,24 +254,9 @@ pub(super) fn walk_layered(source: &str, maximum_blocks: usize, environment: Opt
             }
             continue;
         }
-        let body_start = at;
-        let mut depth = 1usize;
-        quote = 0;
-        while at < bytes.len() && depth != 0 {
-            let byte = bytes[at];
-            if quote != 0 {
-                if byte == b'\\' { at = (at + 2).min(bytes.len()); continue; }
-                if byte == quote { quote = 0; }
-            } else if super::selector_comments::skip(bytes, &mut at) { continue; }
-            else if byte == b'\\' { at = (at + 2).min(bytes.len()); continue; }
-            else if matches!(byte, b'\'' | b'"') { quote = byte; }
-            else if byte == b'{' { depth = depth.checked_add(1).ok_or("CSS block nesting overflow.")?; }
-            else if byte == b'}' { depth -= 1; }
-            if depth != 0 { at += 1; }
-        }
-        let body_end = at;
-        at = at.saturating_add(1).min(bytes.len());
-        if !visit(prelude, &text[body_start..body_end], active, layer) { return Ok(blocks); }
+        let (end, behind) = syntax::block(source, open);
+        at = behind;
+        if possible && !visit(prelude, &source[open + 1..end], active, layer) { return Ok(blocks); }
     }
     Ok(blocks)
 }

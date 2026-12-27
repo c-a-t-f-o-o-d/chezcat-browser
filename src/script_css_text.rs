@@ -12,18 +12,17 @@ fn whole_shorthand(item: &str) -> Option<(&'static str, &str)> {
 impl Bridge<'_> {
     fn css_text_declarations(&mut self, source: &str) -> Result<Vec<(String, String, bool)>, String> {
         let mut result = Vec::new();
-        let (mut start, mut offset) = (0, 0);
+        let mut start = 0;
         let plain = |state: &mut State, text: &str, result: &mut Vec<(String, String, bool)>| -> Result<(), String> {
             let mut meter = crate::css::CssBudget::new(&mut state.host_work, &mut state.copy_work);
             result.extend(crate::css::inline_text_declarations(text, script_inline_style::PROPERTIES, &mut meter)?);
             Ok(())
         };
         for item in crate::css::declaration_items(source) {
-            let begin = offset;
-            offset = (offset + item.len() + 1).min(source.len());
+            let begin = crate::css::syntax::offset(source, item);
             let Some((name, raw)) = whole_shorthand(item) else { continue; };
             plain(self.state, &source[start..begin], &mut result)?;
-            start = offset;
+            start = (begin + item.len() + 1).min(source.len());
             self.state.work(raw.len())?;
             self.state.copies(raw.len())?;
             let clean = crate::css::without_comments(raw);

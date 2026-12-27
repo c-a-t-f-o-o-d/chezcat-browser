@@ -25,7 +25,7 @@ fn shorthand_names_list_every_longhand_in_the_order_of_the_grammar() {
         for value in [value, "inherit", "initial", "unset", "revert", "revert-layer", "var(--a)", "var(--a, x)"] {
             assert_eq!(names(&format!("{name}:{value}")), expected, "{name}:{value}");
         }
-        for value in ["", "var(--a", "var(a)", "bad thing", "12px,"] {
+        for value in ["", "var(--a;", "var(a)", "bad thing", "12px,"] {
             assert!(names(&format!("{name}:{value}")).is_empty(), "{name}:{value}");
         }
     }
@@ -53,7 +53,7 @@ fn shorthand_names_accept_backgrounds_that_are_not_painted_here() {
         "hsl(120 50% 50%) fixed", "0 0 / 10px 20px url(a.png)", "right 10px bottom 20% local none", "CanvasText", "calc(1px + 2%) top"] {
         assert_eq!(names(&format!("background:{value}")), BACKGROUND, "{value}");
     }
-    for value in ["red, none", "red blue", "none none", "potato", "potato(1)", "/ cover", "none,,none", "rgb(1 2 3", "10 px 5q"] {
+    for value in ["red, none", "red blue", "none none", "potato", "potato(1)", "/ cover", "none,,none", "rgb(1 2 3;", "10 px 5q"] {
         assert!(names(&format!("background:{value}")).is_empty(), "{value}");
     }
 }

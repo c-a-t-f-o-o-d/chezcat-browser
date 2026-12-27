@@ -95,3 +95,6 @@ document.getElementById('run').onclick=function(e){if(!e.isTrusted)throw 'native
     app.pointer_up(95, y);
     assert_eq!(app.location.fragment.as_deref(), Some("destination"));
 }
+
+#[path = "app_css_syntax_tests.rs"]
+mod syntax_tests;

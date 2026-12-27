@@ -2,6 +2,7 @@
 //! Invalid rules are dropped as https://www.w3.org/TR/css-syntax-3/ defines,
 //! and nothing that a sheet names is fetched.
 use super::*;
+use crate::css::syntax;
 use super::selector::{Key, Place, Selector, Stop};
 
 const MAX_RULES: usize = 4096;
@@ -23,20 +24,22 @@ pub(super) fn declarations(text: &str) -> ImageResult<Vec<SvgDeclaration>> {
     let mut out = Vec::new();
     for declaration in crate::css::declaration_items(&text) {
         // CSS drops an invalid declaration and keeps the others.
-        let Some((key, value)) = declaration.split_once(':') else {
+        let Some((key, value)) = syntax::declaration_parts(declaration) else {
             continue;
         };
         if out.len() >= MAX_DECLARATIONS {
             return Err("SVG style declaration limit reached (256).".into());
         }
-        let key = key.trim();
-        let key = if key.starts_with("--") { key.to_owned() } else { key.to_ascii_lowercase() };
-        let (value, important) = match value.rsplit_once('!') {
-            Some((value, priority)) if priority.trim().eq_ignore_ascii_case("important") => (value, true),
-            Some(_) if !key.starts_with("--") && !value.contains(['"', '\'']) => continue,
-            _ => (value, false),
-        };
-        out.push(SvgDeclaration { key, value: value.trim().into(), important });
+        let key = syntax::plain(key);
+        let custom = key.starts_with("--");
+        let key = if custom { key.into_owned() } else { key.to_ascii_lowercase() };
+        // The end of the text closes what is open in the last value.
+        let last = syntax::offset(&text, declaration) + declaration.len() == text.len();
+        let value = if last { syntax::closed(value) } else { value.into() };
+        let value = if custom { value } else { syntax::plain(&value).into_owned().into() };
+        let (value, important) = crate::css::declaration_priority(&value);
+        if !syntax::whole(value) { continue; }
+        out.push(SvgDeclaration { key, value: value.into(), important });
     }
     Ok(out)
 }
@@ -54,57 +57,32 @@ struct Sheet {
 
 /// The offset of the first wanted character outside strings and brackets.
 pub(super) fn find(text: &str, wanted: &[char]) -> Option<usize> {
-    let (mut depth, mut quote, mut escaped) = (0usize, None, false);
-    for (at, c) in text.char_indices() {
-        if escaped {
-            escaped = false;
-        } else if c == '\\' {
-            escaped = true;
-        } else if quote.is_some() {
-            // An unescaped line break ends a broken string.
-            if quote == Some(c) || c == '\n' {
-                quote = None;
-            }
-        } else if depth == 0 && wanted.contains(&c) {
-            return Some(at);
-        } else {
-            match c {
-                '"' | '\'' => quote = Some(c),
-                '(' | '[' | '{' => depth += 1,
-                ')' | ']' | '}' => depth = depth.saturating_sub(1),
-                _ => {}
-            }
-        }
-    }
-    None
+    let at = syntax::find(text, 0, |byte| wanted.contains(&char::from(byte)));
+    (at != text.len()).then_some(at)
 }
 
 impl Sheet {
     /// Read the rules of one block. `text` has no comments.
-    fn read(&mut self, mut text: &str, environment: crate::css::MediaEnvironment, depth: usize, work: &mut Work<'_>) -> ImageResult<()> {
-        loop {
-            text = text.trim_start();
-            if text.is_empty() {
-                return Ok(());
-            }
-            let at_rule = text.starts_with('@');
-            let Some(open) = find(text, if at_rule { &['{', ';'] } else { &['{'] }) else {
-                // An unfinished rule has no effect.
-                return Ok(());
-            };
-            work.tick(open + 1)?;
-            let prelude = text[..open].trim();
-            if text.as_bytes()[open] == b';' {
+    fn read(&mut self, text: &str, environment: crate::css::MediaEnvironment, depth: usize, work: &mut Work<'_>) -> ImageResult<()> {
+        let mut at = 0;
+        while let Some(rule) = syntax::rule(text, at, depth != 0) {
+            let (start, open) = match rule {
                 // Imports, character sets and namespaces have no block.
-                text = &text[open + 1..];
-                continue;
-            }
-            let rest = &text[open + 1..];
-            // The end of the sheet closes open blocks.
-            let end = find(rest, &['}']).unwrap_or(rest.len());
-            work.tick(end)?;
-            let body = &rest[..end];
-            text = rest.get(end + 1..).unwrap_or("");
+                syntax::Rule::Close(behind) | syntax::Rule::Statement(_, _, behind) => {
+                    work.tick(behind - at + 1)?;
+                    at = behind;
+                    continue;
+                }
+                syntax::Rule::Block(start, open, _) => (start, open),
+            };
+            let (end, behind) = syntax::block(text, open);
+            work.tick(behind - at)?;
+            at = behind;
+            let body = &text[open + 1..end];
+            let prelude = text[start..open].trim();
+            let at_rule = prelude.starts_with('@');
+            let prelude = if at_rule { syntax::plain(prelude) } else { prelude.into() };
+            let prelude = &*prelude;
             if at_rule {
                 let name_end = prelude[1..].find(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).map_or(prelude.len(), |end| end + 1);
                 match prelude[1..name_end].to_ascii_lowercase().as_str() {
@@ -147,6 +125,7 @@ impl Sheet {
                 self.rules.push(Rule { selector, block: block.clone() });
             }
         }
+        Ok(())
     }
 }
 
@@ -164,7 +143,7 @@ pub(super) fn sheets(nodes: &[Node], environment: crate::css::MediaEnvironment) 
 pub(super) fn matched(nodes: &[Node], environment: crate::css::MediaEnvironment, work: &mut Work<'_>) -> ImageResult<Vec<Vec<Block>>> {
     let mut sheet = Sheet::default();
     for index in sheets(nodes, environment) {
-        let text = crate::css::without_comments(&nodes[index].text).replace("<!--", " ").replace("-->", " ");
+        let text = crate::css::without_comments(&syntax::prepared(nodes[index].text.as_str().into()));
         sheet.read(&text, environment, 0, work)?;
     }
     let mut out = vec![Vec::new(); nodes.len()];

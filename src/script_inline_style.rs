@@ -299,11 +299,7 @@ pub(super) fn declaration(item: &str) -> Option<(&str, &str)> {
 /// are closed, and no semicolon, brace or exclamation mark stands outside them.
 /// https://drafts.csswg.org/css-syntax-3/#typedef-declaration-value
 pub(super) fn one_value(value: &str) -> bool {
-    let mut items = crate::css::declaration_items(value);
-    if items.next().is_none_or(|item| item.len() != value.len()) || items.next().is_some() || !items.complete() {
-        return false;
-    }
-    !loose_exclamation(value) && !value.contains(['{', '}'])
+    crate::css::syntax::whole(value) && !value.contains(['{', '}'])
 }
 
 fn loose_exclamation(value: &str) -> bool {
