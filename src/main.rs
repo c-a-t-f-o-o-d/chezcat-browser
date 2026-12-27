@@ -54,6 +54,7 @@ mod http2;
 mod image;
 mod image_data;
 mod image_selection;
+mod indexed_db;
 // Some kinds of member wait for the first interface that has them.
 #[allow(dead_code)]
 mod interface_description;
