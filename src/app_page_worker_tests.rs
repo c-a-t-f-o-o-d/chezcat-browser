@@ -1,5 +1,6 @@
 use super::*;
 use crate::app::{App, session::{Limits, Session}};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::time::Duration;
 
@@ -61,16 +62,15 @@ fn queued_hover_burst_paints_last_target_without_crossing_keyboard_or_revoked_vi
     let barrier = submit(&mut worker, Command::ObserveDocument(page_key, Box::new(move |_| {
         wait.recv_timeout(WATCHDOG).unwrap();
     })));
-    let view = ShownView::new();
-    let retired = ShownView::new();
-    let hover = |sequence, node, view: &ShownView| Command::NativeInput(page_key,
+    let (retired, view) = (worker.show_view().unwrap(), worker.show_view().unwrap());
+    let hover = |sequence, node, view: ShownView| Command::NativeInput(page_key,
         InputRequest::hover_for_test(page_key, sequence, node, view));
     let burst: Vec<_> = (0..12).map(|i| submit(&mut worker,
-        hover(i, Some(1 + (i % 2) as usize), &view))).collect();
+        hover(i, Some(1 + (i % 2) as usize), view))).collect();
     let keyboard = submit(&mut worker, Command::Keyboard(page_key, KeyboardInput::default()));
-    let leave = submit(&mut worker, hover(12, None, &view));
-    let stale = submit(&mut worker, hover(13, Some(1), &retired));
-    retired.leave();
+    let leave = submit(&mut worker, hover(12, None, view));
+    let stale = submit(&mut worker, hover(13, Some(1), retired));
+    worker.leave_view(retired);
     release.send(()).unwrap();
     assert_eq!(next(&mut worker, &wake).ticket, barrier);
     for ticket in burst {
@@ -534,9 +534,15 @@ fn the_window_holds_nothing_that_its_page_changes() {
     for (source, name) in [
         (include_str!("app_page_worker.rs"), "pub(crate) struct PageWorker<C, P> {"),
         (include_str!("app_page_view_lane.rs"), "pub(super) struct ViewLane {"),
+        (include_str!("app_page_worker.rs"), "struct Pool {"),
+        (include_str!("app_page_worker.rs"), "pub(super) struct HistoryHandoff {"),
+        (include_str!("app_page_worker.rs"), "pub(crate) struct HistoryReturn {"),
+        (include_str!("app_session_history.rs"), "pub(super) struct RemoteHistory {"),
+        (include_str!("session_history.rs"), "pub(crate) struct Stack {"),
+        (include_str!("app_page_input.rs"), "pub(crate) struct Request {"),
     ] {
         let fields = source.split_once(name).unwrap().1.split_once("\n}").unwrap().0;
-        for shared in ["Mutex", "Atomic", "Arc<Stops>", "RwLock"] {
+        for shared in ["Mutex", "Atomic", "Arc<Stops>", "RwLock", "Arc<()>", "Arc<Pool>", "Number<"] {
             assert!(!fields.contains(shared), "{name} holds {shared}");
         }
     }
@@ -1027,10 +1033,10 @@ fn page_worker_drop_returns_before_running_startup_retires_its_tab_slot() {
         }, |_, _| Ok(())).unwrap();
     submit(&mut worker, install(1, "First", Some("0;")));
     active.recv_timeout(WATCHDOG).unwrap();
-    let (closed, drop_ack) = channel();
-    let closing = thread::spawn(move || { drop(worker); closed.send(()).unwrap() });
-    drop_ack.recv_timeout(WATCHDOG).expect("The caller joined a running page worker");
-    closing.join().unwrap();
+    // The start waits for the gate until the watchdog ends it.
+    let begun = Instant::now();
+    drop(worker);
+    assert!(begun.elapsed() < WATCHDOG, "The caller joined a running page worker");
     let duplicate = pool.spawn(tab, 1, Arc::new(|| {}), |(): (), _, _| Ok(()), |_, _| Ok(()));
     assert!(matches!(duplicate, Err(e) if e.kind() == io::ErrorKind::WouldBlock));
     release.send(()).unwrap();
@@ -1669,4 +1675,22 @@ fn a_withdrawn_leave_check_ends_alone_and_its_page_goes_on() {
     assert!(matches!(done.completion, Completion::Inspector { evaluated: true, .. }));
     let title = worker.take_presentation().unwrap().value;
     assert!(title.starts_with("Checks 1") && title.ends_with(" done"), "{title}");
+}
+
+/// The window can hear late that an old view is gone. By then the tab may have
+/// another page thread, whose views have to stay.
+#[test]
+fn the_end_of_an_old_view_does_not_reach_the_views_of_the_next_page_thread() {
+    let (_session, tab, other) = session_tabs();
+    let pool = PageWorkers::new(2).unwrap();
+    let start = |tab| pool.spawn(tab, 1, Arc::new(|| {}), |(): (), _, _| Ok(()), |_, _| Ok(())).unwrap();
+    let (old, new) = (start(tab), start(other));
+    let (left, shown) = (old.show_view().unwrap(), new.show_view().unwrap());
+    new.leave_view(left);
+    let mut state = InputState::default();
+    state.leave_views(new.stops.page().views_left());
+    assert!(!state.shows(left) && state.shows(shown));
+    new.leave_view(shown);
+    state.leave_views(new.stops.page().views_left());
+    assert!(!state.shows(shown));
 }

@@ -327,7 +327,8 @@ pub(crate) fn copy_request(request: &Request) -> Result<Request, String> {
 }
 
 pub(crate) struct Stack {
-    identity: std::sync::Arc<()>,
+    /// The last handover to a page thread, or zero. Only the window counts them.
+    handover: u64,
     entries: Vec<Entry>,
     index: usize,
     payload: usize,
@@ -468,7 +469,7 @@ impl Change {
 impl Stack {
     pub(crate) fn new(limit: usize) -> Self {
         Self {
-            identity: std::sync::Arc::new(()),
+            handover: 0,
             entries: Vec::new(),
             index: 0,
             payload: 0,
@@ -480,7 +481,8 @@ impl Stack {
     pub(crate) fn len(&self) -> usize {
         self.entries.len()
     }
-    pub(crate) fn identity(&self) -> std::sync::Arc<()> { self.identity.clone() }
+    pub(crate) fn handover(&self) -> u64 { self.handover }
+    pub(crate) fn hand_over(&mut self, number: u64) { self.handover = number; }
     pub(crate) fn index(&self) -> usize {
         self.index
     }
@@ -766,6 +768,9 @@ impl Stack {
 #[cfg(test)]
 #[path = "session_state_bytes.rs"]
 mod bytes;
+#[cfg(test)]
+#[path = "session_history_bytes.rs"]
+mod history_bytes;
 
 #[cfg(test)]
 mod tests {

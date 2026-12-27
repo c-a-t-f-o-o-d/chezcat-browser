@@ -372,7 +372,7 @@ impl App {
             Ok(frame)
         }, move |input, state, generation| {
             if let Some(view) = last.lock().ok().as_deref().and_then(Option::as_ref) {
-                if let Some(generation) = generation { input.refresh_background_hit(view, generation); }
+                if let Some(generation) = generation { input.refresh_background_hit(view, generation, state); }
                 state.look(input, view);
             }
         })
@@ -498,7 +498,7 @@ impl App {
         }
         let InitialPageWorker { worker, handoff, views } = initial.ok_or("Missing reserved document worker.")?;
         views.ask(view);
-        let history = self.take_history_for_worker(tab)?;
+        let history = self.take_history_for_worker(tab, handoff.number())?;
         let returned = match handoff.transfer(history) {
             Ok(returned) => returned,
             Err(stack) => {
@@ -665,6 +665,14 @@ impl App {
             }
         }
         changed
+    }
+
+    pub(super) fn show_page_view(&self) -> Option<super::page_input::ShownView> {
+        self.native_page.worker.as_ref().and_then(|worker| worker.show_view())
+    }
+
+    pub(super) fn leave_page_view(&self, view: super::page_input::ShownView) {
+        if let Some(worker) = &self.native_page.worker { worker.leave_view(view); }
     }
 
     /// The page has a result that this tab has not taken yet.
