@@ -113,7 +113,7 @@ impl ComputedValues {
     pub(super) fn text_record(&self) -> Option<(usize, usize)> {
         self.text.as_ref().map(|text| {
             let names = text.families.iter().map(|name| name.capacity() + std::mem::size_of::<String>()).sum::<usize>();
-            let settings = text.settings.as_ref().map_or(0, |settings| std::mem::size_of_val(&**settings) + 8 * settings.features.len() + 16 * settings.variations.len());
+            let settings = text.settings.as_ref().map_or(0, |settings| std::mem::size_of_val(&**settings) + settings.bytes());
             (Arc::as_ptr(text) as usize, std::mem::size_of::<TextStyle>() + 2 * std::mem::size_of::<usize>() + names + settings)
         })
     }
@@ -256,7 +256,8 @@ fn shorthand(style: &mut Style, parent: &Style, value: &str) -> ImageResult<bool
                 text.wanted.slant = Slant::Oblique(angle);
                 rest = &rest[end..];
             }
-            "normal" | "small-caps" => {}
+            "normal" => {}
+            "small-caps" if text.settings.is_none() => { crate::css::font_settings::apply(&mut text.settings, None, "font-variant-caps", "small-caps"); }
             word if word.ends_with("ed") && crate::css::font_width(word).is_some() => text.wanted.width = crate::css::font_width(word).unwrap_or(1000),
             word => match weight(word, parent.text.wanted.weight) {
                 Some(value) => text.wanted.weight = value,

@@ -3039,7 +3039,7 @@ impl<'a> Engine<'a> {
     /// The font of a text that runs from left to right. Parts with another
     /// direction change it.
     fn font_spec(&self, style: &Style) -> Option<FontSpec> {
-        FontSpec::matching(self.fonts, &style.font_families, style.wanted_font(), style.font_size * self.zoom).map(|font| font.with_math_auto(style.math.auto).with_language(style.language).with_settings(style.font_settings.clone()).with_ligatures(style.letter_spacing == Length::Px(0.0)).with_right_to_left(false))
+        FontSpec::matching(self.fonts, &style.font_families, style.wanted_font(), style.font_size * self.zoom).map(|font| font.with_math_auto(style.math.auto).with_language(style.language).with_settings(style.font_settings.clone()).with_synthesis(style.font_choice.small_caps, style.font_choice.position).with_ligatures(style.letter_spacing == Length::Px(0.0)).with_right_to_left(false))
     }
 
     fn length(&self, length: Length, reference: i32, style: &Style) -> Option<i32> {
@@ -5266,6 +5266,10 @@ mod latin1_symbol_word_break_tests;
 #[cfg(test)]
 #[path="layout_latin1_ambiguous_word_break_tests.rs"]
 mod latin1_ambiguous_word_break_tests;
+
+#[cfg(test)]
+#[path="layout_font_variant_tests.rs"]
+mod font_variant_tests;
 
 #[cfg(test)]
 #[path="layout_curly_quote_word_break_tests.rs"]

@@ -259,7 +259,6 @@ fn css_font_removal_refuses_unsplittable_shorthands_atomically_and_recovers() {
     let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("target")).unwrap();
     for (raw, expected) in [
         ("font:italic 700 24px/32px serif;font:var(--Font);opacity:0.5", "Individual font removal cannot split a pending-substitution shorthand."),
-        ("font:italic 700 24px/32px serif;font:small-caps 16px serif;opacity:0.5", "Individual font removal cannot discard an unrepresented font variant."),
     ] {
         run(&mut d,&mut f,&mut p,&format!("document.getElementById('target').setAttribute('style','{raw}');var o=new MutationObserver(function(){{}});o.observe(document.getElementById('target'),{{attributes:true}});"));
         p.begin_job();let commits=p.state.dom_commits;
@@ -268,6 +267,8 @@ fn css_font_removal_refuses_unsplittable_shorthands_atomically_and_recovers() {
         assert_eq!(b.doc.attr(n,"style"),Some(raw));assert_eq!(b.state.dom_commits,commits);drop(b);
         run(&mut d,&mut f,&mut p,"if(o.takeRecords().length)throw 'refused split observed';");
     }
+    // Small capitals are a longhand of their own.
+    run(&mut d,&mut f,&mut p,"var t=document.getElementById('target'),s=t.style;t.setAttribute('style','font:small-caps 700 16px serif;opacity:0.5');if(s.removeProperty('font-weight')!=='700'||s.fontWeight!==''||s.fontSize!=='16px'||s.fontVariantCaps!=='small-caps'||s.opacity!=='0.5')throw 'small capitals stay';");
     run(&mut d,&mut f,&mut p,"var t=document.getElementById('target'),s=t.style;t.setAttribute('style','font:700 24px serif');if(s.removeProperty('font-weight')!=='700'||s.fontWeight!==''||s.fontSize!=='24px')throw 'fresh removal recovery';");
 }
 
@@ -358,7 +359,6 @@ fn css_font_replacement_unsplittable_important_reset_is_atomic_and_recovers() {
     let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("target")).unwrap();
     for (raw,expected) in [
         ("font:var(--Font)!important;opacity:0.5","Individual font removal cannot split a pending-substitution shorthand."),
-        ("font:small-caps 16px serif!important;opacity:0.5","Individual font removal cannot discard an unrepresented font variant."),
     ] {
         run(&mut d,&mut f,&mut p,&format!("var t=document.getElementById('target');t.setAttribute('style','{raw}');var o=new MutationObserver(function(){{}});o.observe(t,{{attributes:true}});"));
         p.begin_job();let commits=p.state.dom_commits;
@@ -367,6 +367,7 @@ fn css_font_replacement_unsplittable_important_reset_is_atomic_and_recovers() {
         assert_eq!(b.doc.attr(n,"style"),Some(raw));assert_eq!(b.state.dom_commits,commits);drop(b);
         run(&mut d,&mut f,&mut p,"if(o.takeRecords().length)throw 'refused replacement observed';o.disconnect();");
     }
+    run(&mut d,&mut f,&mut p,"t.setAttribute('style','font:small-caps 16px serif!important;opacity:0.5');t.style.fontWeight='400';if(t.style.fontWeight!=='400'||t.style.fontVariantCaps!=='small-caps'||t.style.getPropertyPriority('font-variant-caps')!=='important'||t.style.getPropertyPriority('font-weight')!=='')throw 'small capitals stay';");
     run(&mut d,&mut f,&mut p,"t.setAttribute('style','font:700 24px serif!important');t.style.fontWeight='400';if(t.style.fontWeight!=='400'||t.style.fontSize!=='24px')throw 'fresh replacement recovery';");
 }
 

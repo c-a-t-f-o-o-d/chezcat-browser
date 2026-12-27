@@ -380,7 +380,7 @@ enum ComputedProperty {
     Text(&'static str),
 }
 /// The names of such properties for scripts and in CSS, and what they mean.
-const TEXT_PROPERTIES: [(&str, &str, &str); 13] = [
+const TEXT_PROPERTIES: [(&str, &str, &str); 21] = [
     ("fontStyle", "font-style", "font-style"),
     ("fontWidth", "font-width", "font-width"),
     ("fontStretch", "font-stretch", "font-width"),
@@ -391,6 +391,14 @@ const TEXT_PROPERTIES: [(&str, &str, &str); 13] = [
     ("fontSynthesisPosition", "font-synthesis-position", "font-synthesis-position"),
     ("fontFeatureSettings", "font-feature-settings", "font-feature-settings"),
     ("fontVariationSettings", "font-variation-settings", "font-variation-settings"),
+    ("fontVariant", "font-variant", "font-variant"),
+    ("fontVariantLigatures", "font-variant-ligatures", "font-variant-ligatures"),
+    ("fontVariantCaps", "font-variant-caps", "font-variant-caps"),
+    ("fontVariantAlternates", "font-variant-alternates", "font-variant-alternates"),
+    ("fontVariantNumeric", "font-variant-numeric", "font-variant-numeric"),
+    ("fontVariantEastAsian", "font-variant-east-asian", "font-variant-east-asian"),
+    ("fontVariantPosition", "font-variant-position", "font-variant-position"),
+    ("fontKerning", "font-kerning", "font-kerning"),
     ("direction", "direction", "direction"),
     ("unicodeBidi", "unicode-bidi", "unicode-bidi"),
     ("textAlign", "text-align", "text-align"),

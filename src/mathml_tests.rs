@@ -644,3 +644,20 @@ fn mathml_gives_pictures_without_outlines_a_height() {
     assert_eq!((picture.ascent, image.pixels.iter().filter(|pixel| **pixel != 0).count()), (32, 19 * 13));
     assert!(image.pixels.iter().all(|pixel| [0, 0xffff0000].contains(pixel)));
 }
+
+#[test]
+fn text_of_formulas_has_the_variants_of_its_style() {
+    let shown = |style: &str, content: &str| {
+        let picture = with_rules("", &format!("<mtext style='{style}'>{content}</mtext>"), &[(0x61, 4)], Vec::new());
+        let mut all: Vec<_> = glyphs(&picture).into_iter().map(|(glyph, x, y, size)| (glyph, (x * 10.0).round() as i32, y.round() as i32, size.round() as i32)).collect();
+        all.sort_by_key(|own| own.1);
+        (all, picture.width)
+    };
+    assert_eq!(shown("", "aA"), (vec![(4, 0, 0, 100), (2, 600, 0, 100)], 128));
+    assert_eq!(shown("font-variant:small-caps", "aA"), (vec![(2, 0, 0, 70), (2, 476, 0, 100)], 116));
+    // One letter alone has them too.
+    assert_eq!(shown("font-variant:small-caps", "a"), (vec![(2, 0, 0, 70)], 48));
+    assert_eq!(shown("font-variant:small-caps;font-synthesis:none", "a"), (vec![(4, 0, 0, 100)], 60));
+    // Raised letters are up from the line.
+    assert_eq!(shown("font-variant-position:super", "aA"), (vec![(4, 0, -35, 65), (2, 390, -35, 65)], 84));
+}

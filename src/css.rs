@@ -41,6 +41,8 @@ mod font_values;
 mod font_choice;
 #[path = "css_font_settings.rs"]
 pub(crate) mod font_settings;
+#[path = "css_font_variants.rs"]
+pub(crate) mod font_variants;
 pub(crate) use font_settings::FontSettings;
 #[path="css_font_displays.rs"]
 mod font_displays;
@@ -1706,7 +1708,7 @@ fn compute_cascade(
         }
         // The width and the settings are also reset by the font shorthand.
         let mut choices = applicable.iter().filter(|(_, declaration)| font_choice::property(&declaration.name) || declaration.name == "font").peekable();
-        if choices.peek().is_some() && (parent.font_choice.width != 1000 || parent.font_settings.is_some() || choices.any(|(_, declaration)| font_choice::property(&declaration.name) || declaration.value.contains(['d', 'D', '(']))) {
+        if choices.peek().is_some() && (parent.font_choice.width != 1000 || parent.font_settings.is_some() || choices.any(|(_, declaration)| font_choice::property(&declaration.name) || declaration.value.contains(['d', 'D', '(']) || small_capitals(&declaration.value))) {
             let mut resolve = |budget: &mut custom_properties::Budget| font_choice::cascade(&mut style, &parent,
                 applicable.iter().map(|(_, declaration)| *declaration), &variables[index], budget);
             if let Some(meter) = meter.as_deref_mut() {
@@ -2659,7 +2661,7 @@ pub(crate) fn font_faces_for(source: &str, limits: StylesheetLimits, environment
                     "ascent-override" | "descent-override" | "line-gap-override" | "size-adjust" => {
                         font_choice::measure(&mut face.measures, &declaration.name, value);
                     }
-                    name if font_settings::property(name) => { face.settings.read(name, value); }
+                    name if font_settings::descriptor(name) => { face.settings.read(name, value); }
                     "src" => match font_sources(value) {
                         Some(sources) => face.sources = sources,
                         None => {
@@ -3067,6 +3069,12 @@ pub(crate) fn font_check_query(value: &str) -> Option<(Vec<String>, u16, bool)> 
     Some((families, weight, slant != crate::fonts::Slant::UPRIGHT))
 }
 
+/// Whether the `font` shorthand asks for small capitals.
+fn small_capitals(value: &str) -> bool {
+    value.as_bytes().windows(10).any(|part| part.eq_ignore_ascii_case(b"small-caps"))
+        && font_shorthand_component(value, 400, Some(font_variants::WHOLE)).is_some_and(|(_, own)| own.as_deref() == Some("small-caps"))
+}
+
 fn font_shorthand(value: &str, parent_weight: u16) -> Option<FontShorthand> {
     font_shorthand_component(value, parent_weight, None).map(|(parsed, _)| parsed)
 }
@@ -3160,7 +3168,7 @@ fn font_shorthand_component(value: &str, parent_weight: u16, component: Option<&
         }
         match token.as_str() {
             "normal" => {}
-            "small-caps" => { variant_source = "small-caps"; }
+            "small-caps" if variant_source == "normal" => variant_source = "small-caps",
             "italic" | "oblique" if !style_seen => {
                 slant = font_slant(&token)?;
                 if token == "oblique" {
@@ -3214,15 +3222,16 @@ pub(crate) const FONT_COMPONENT_NAMES: [&str; 6] = [
 ];
 
 /// Expand only a shorthand whose other components can be retained independently.
-/// Pending substitution and unrepresented variant state must not be discarded.
-pub(crate) fn font_components_for_removal(value: &str, meter: &mut CssBudget<'_>) -> Result<Option<[String; 6]>, String> {
+/// Pending substitution must not be discarded. Small capitals are the last
+/// component, if the shorthand asks for them.
+pub(crate) fn font_components_for_removal(value: &str, meter: &mut CssBudget<'_>) -> Result<Option<Vec<(&'static str, String)>>, String> {
     // One variant check and six component projections use the same parser.
     // Fund all seven source passes and their allocations before parsing.
     meter.source(value.len().saturating_mul(7))?;
     if value.len() > 2048 { return Ok(None); }
     let lower = value.trim().to_ascii_lowercase();
     if matches!(lower.as_str(), "inherit" | "initial" | "unset" | "revert" | "revert-layer") {
-        return Ok(Some(std::array::from_fn(|_| lower.clone())));
+        return Ok(Some(FONT_COMPONENT_NAMES.map(|name| (name, lower.clone())).into()));
     }
     if custom_properties::has_var(value) {
         return if custom_properties::valid_syntax(value) {
@@ -3235,15 +3244,11 @@ pub(crate) fn font_components_for_removal(value: &str, meter: &mut CssBudget<'_>
         meter.copies(copies.saturating_mul(14))?;
     }
     let Some((_, variant)) = font_shorthand_component(value.trim(), 400, Some("font-variant")) else { return Ok(None); };
-    if variant.as_deref() != Some("normal") {
-        return Err("Individual font removal cannot discard an unrepresented font variant.".into());
-    }
     // Source admission covers the bounded parse passes and temporary storage.
     // Each projection uses exactly the already-admitted renderer grammar.
-    Ok(Some(std::array::from_fn(|i| {
-        font_shorthand_component(value.trim(), 400, Some(FONT_COMPONENT_NAMES[i]))
-            .expect("same admitted font source").1.expect("requested font component")
-    })))
+    Ok(Some(FONT_COMPONENT_NAMES.into_iter().map(|name| {
+        (name, font_shorthand_component(value.trim(), 400, Some(name)).expect("same admitted font source").1.expect("requested font component"))
+    }).chain(variant.filter(|variant| variant != "normal").map(|variant| ("font-variant-caps", variant))).collect()))
 }
 
 fn parse_selector_list(source: &str, pseudo_targets: bool) -> Option<Vec<Selector>> {
@@ -4007,6 +4012,7 @@ fn priority_components(name: &str) -> Option<&'static [&'static str]> {
         "overflow" => &["overflow-x", "overflow-y"],
         "place-items" => &["align-items", "justify-items"],
         "font-synthesis" => &font_choice::SYNTHESIS_NAMES,
+        font_variants::WHOLE => &font_variants::LONGHANDS,
         "place-self" => &["align-self", "justify-self"],
         "place-content" => &["align-content", "justify-content"],
         _ => return None,
@@ -4190,6 +4196,10 @@ fn inline_declaration_priorities(source: &str, supported: &[&str], query: Option
             "font-synthesis" => {
                 if !variable && !wide && !font_choice::valid(name, &value) { continue; }
                 &font_choice::SYNTHESIS_NAMES
+            }
+            font_variants::WHOLE => {
+                if !variable && !wide && !font_choice::valid(name, &value) { continue; }
+                &font_variants::LONGHANDS
             }
             "background" | "font" | "text-decoration" => {
                 if !shorthand_names::valid(name, &decl.value) { continue; }

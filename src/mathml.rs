@@ -905,7 +905,7 @@ impl<'a> Formula<'a> {
                 return Some(frame);
             }
         }
-        let glyph = own.shaper.letter(&own.font, character, own.font.glyph_index(character), text::features(&settings));
+        let glyph = own.shaper.letter(&own.font, character, own.font.glyph_index(character), &text::features(&settings));
         let shape = MathFont::new(&own.font).single(glyph);
         let mut frame = self.shape(&own, &shape, size, vertical, color);
         frame.hold(waits.get(&character));

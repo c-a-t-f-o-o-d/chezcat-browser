@@ -15,6 +15,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 mod hangul;
 #[path = "text_spacing.rs"]
 pub(crate) mod spacing;
+#[path = "text_capitals.rs"]
+pub(crate) mod capitals;
+use capitals::{Caps, Means, Tongue};
 
 const ALWAYS: u32 = 1;
 pub(crate) const LIGATURES: u32 = 2;
@@ -52,6 +55,11 @@ const WIDTHS: Widening = Widening { kerning: b"kern", proportional: b"palt", com
 const HEIGHTS: Widening = Widening { kerning: b"vkrn", proportional: b"vpal", companion: b"vapk", contextual: b"vchw", half: b"vhal", fixed: &[b"vchw", b"vhal"], free: &[b"vpal", b"valt"] };
 /// Glyphs that are kerned unless the page says otherwise.
 const KERNED: u32 = 1 << 26;
+/// Capitals that become small ones, letters that do, and the glyphs of raised
+/// or lowered text.
+const LOWERED: u32 = 1 << 24;
+const SMALL: u32 = 1 << 23;
+const SHIFTED: u32 = 1 << 22;
 /// Signs without a script between Chinese, Japanese or Korean letters.
 const SIGNS: Tag = *b"sign";
 /// The scripts whose letters are all equally wide.
@@ -92,6 +100,11 @@ pub(crate) struct Word {
 impl Word {
     pub(crate) fn width(&self) -> f32 { self.edges.last().copied().unwrap_or(0.0) }
 
+    /// This word for another text, as `placed` says.
+    pub(crate) fn of(&self, places: &[usize], count: usize) -> Self {
+        Self { glyphs: self.glyphs.clone(), edges: self.edges.clone(), free: self.free.clone() }.placed(places, count)
+    }
+
     /// The same word for a text of `count` other characters. Each letter stands
     /// for those from its place up to the next one.
     fn placed(mut self, places: &[usize], count: usize) -> Self {
@@ -110,7 +123,7 @@ impl Word {
 /// The rules for a script and language, if the font has some, and the words in it, apart by
 /// ligatures, direction and the letters that join from outside.
 #[derive(Debug)]
-struct Rules { widths: Fitted, script: Option<Tag>, language: Option<Tag>, stance: Stance, features: Box<[(Tag, u32)]>, plan: Plan, stages: usize, active: bool, kerning: bool, syllables: Option<Syllables>, myanmar: bool, words: [HashMap<Box<[char]>, Arc<Word>>; 16] }
+struct Rules { widths: Fitted, script: Option<Tag>, language: Option<Tag>, stance: Stance, features: Box<[(Tag, u32)]>, variants: Box<[(Tag, u32)]>, caps: Caps, tongue: Tongue, shift: Shift, plan: Plan, stages: usize, active: bool, kerning: bool, syllables: Option<Syllables>, myanmar: bool, words: [HashMap<Box<[char]>, Arc<Word>>; 16] }
 
 /// What the rules do with letters and signs that are equally wide.
 #[derive(Debug, Default)]
@@ -156,16 +169,47 @@ pub(crate) enum Stance {
     Sideways,
 }
 
-/// What a text asks of the rules of its font besides the script.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct Choice<'a> { pub(crate) language: Option<Tag>, pub(crate) features: &'a [(Tag, u32)], pub(crate) stance: Stance }
+/// Letters above or below their usual place, by glyphs of the font.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Shift { #[default] None, Sub, Super }
 
-/// How a word is written.
+impl Shift {
+    fn feature(self) -> Option<&'static Tag> { match self { Self::None => None, Self::Sub => Some(b"subs"), Self::Super => Some(b"sups") } }
+}
+
+/// What a text asks of the rules of its font besides the script. The variants
+/// come before the features by name, which have the last word.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Choice<'a> {
+    pub(crate) language: Option<Tag>,
+    pub(crate) features: &'a [(Tag, u32)],
+    pub(crate) variants: &'a [(Tag, u32)],
+    pub(crate) stance: Stance,
+    pub(crate) caps: Caps,
+    pub(crate) tongue: Tongue,
+    pub(crate) shift: Shift,
+}
+
+impl<'a> Choice<'a> {
+    /// What the properties for features say. The other parts are the usual ones.
+    pub(crate) fn of(settings: Option<&'a crate::css::FontSettings>) -> Self {
+        settings.map_or(Self::default(), |settings| Self { features: &settings.features, variants: &settings.variants().features, ..Self::default() })
+    }
+
+    /// Whether the page turns a feature off by its name.
+    fn off(&self, tag: &Tag) -> bool { self.features.iter().any(|own| own.0 == *tag && own.1 == 0) }
+}
+
+/// How a word is written. A whole word has its glyphs here also in a font
+/// without rules.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Manner<'a> { pub(crate) ligatures: bool, pub(crate) rtl: bool, pub(crate) joined: [bool; 2], pub(crate) choice: Choice<'a> }
+pub(crate) struct Manner<'a> { pub(crate) whole: bool, pub(crate) ligatures: bool, pub(crate) rtl: bool, pub(crate) joined: [bool; 2], pub(crate) choice: Choice<'a> }
 
 #[derive(Debug, Default)]
-struct State { rules: Vec<Rules>, count: usize }
+struct State { rules: Vec<Rules>, count: usize, offers: Vec<(Offer, bool)> }
+
+/// A feature for a script and a language.
+type Offer = (Option<Tag>, Option<Tag>, Tag);
 
 /// The rules and the words of one face.
 #[derive(Debug, Default)]
@@ -202,18 +246,57 @@ impl Shaper {
     /// have the same rules for all languages of a script.
     fn known<'a>(&self, font: &Font, choice: Choice<'a>) -> Choice<'a> {
         let language = choice.language.filter(|language| self.languages.get_or_init(|| font.layout().languages()).contains(language));
-        Choice { language, ..choice }
+        let tongue = if choice.caps == Caps::Usual { Tongue::Usual } else { choice.tongue };
+        Choice { language, tongue, ..choice }
     }
 
     /// Whether letters of the face are kerned.
-    pub(crate) fn kerns(&self, features: &[(Tag, u32)]) -> bool {
-        features.iter().rfind(|feature| feature.0 == *b"kern").or_else(|| self.features.iter().rfind(|feature| feature.0 == *b"kern")).is_none_or(|feature| feature.1 != 0)
+    pub(crate) fn kerns(&self, choice: Choice<'_>) -> bool {
+        [choice.features, choice.variants, &self.features].iter().find_map(|list| list.iter().rfind(|feature| feature.0 == *b"kern")).is_none_or(|feature| feature.1 != 0)
+    }
+
+    /// Whether the font has rules for a feature.
+    fn offers(&self, font: &Font, script: Option<Tag>, language: Option<Tag>, tag: &Tag) -> bool {
+        if !font.has_layout() { return false; }
+        let language = self.known(font, Choice { language, ..Choice::default() }).language;
+        let Ok(mut state) = self.state.lock() else { return false };
+        let key = (script, language, *tag);
+        if let Some(known) = state.offers.iter().find(|own| own.0 == key) { return known.1; }
+        let offered = font.layout().plan(&tags(script), language.as_slice(), &[vec![(*tag, ALWAYS)]], &[], font.place()).replaces();
+        if state.offers.len() >= MAX_RULES { state.offers.clear(); }
+        state.offers.push((key, offered));
+        offered
+    }
+
+    /// How the font writes capitals for a script. This does not depend on the
+    /// characters of the text.
+    /// https://www.w3.org/TR/2026/WD-css-fonts-4-20261112/#font-variant-caps-prop
+    pub(crate) fn capitals(&self, font: &Font, script: Option<Tag>, language: Option<Tag>, caps: Caps) -> Means {
+        let has = |tags: [&Tag; 2]| tags.iter().any(|tag| self.offers(font, script, language, tag));
+        let small = has([b"smcp", b"c2sc"]);
+        match caps {
+            Caps::Petite | Caps::AllPetite if has([b"pcap", b"c2pc"]) => Means::Own(caps),
+            Caps::Small | Caps::Petite => if small { Means::Own(Caps::Small) } else { Means::Made { small: true, large: false } },
+            Caps::AllSmall | Caps::AllPetite => if small { Means::Own(Caps::AllSmall) } else { Means::Made { small: true, large: true } },
+            Caps::Unicase if !has([b"unic"; 2]) => if small { Means::Own(Caps::Lowered) } else { Means::Made { small: false, large: true } },
+            _ => Means::Own(caps),
+        }
+    }
+
+    /// Whether the font has raised or lowered glyphs for all of a text, or the
+    /// page does not want those that it has.
+    pub(crate) fn shifts(&self, font: &Font, script: Option<Tag>, text: &[char], choice: Choice<'_>) -> bool {
+        let Some(tag) = choice.shift.feature() else { return true };
+        self.offers(font, script, choice.language, tag) && (choice.off(tag) || text.iter().all(|&character| {
+            crate::text::unseen(character) || crate::bidi::mark(character) || self.changes(font, script, character, choice, SHIFTED)
+        }))
     }
 
     /// The place of the rules for a script in the list.
     fn rules(&self, state: &mut State, font: &Font, script: Option<Tag>, choice: Choice<'_>) -> usize {
-        let Choice { language, features, stance } = self.known(font, choice);
-        if let Some(at) = state.rules.iter().position(|rules| rules.script == script && rules.language == language && rules.stance == stance && *rules.features == *features) { return at; }
+        let choice = self.known(font, choice);
+        let Choice { language, features, variants, stance, caps, tongue, shift } = choice;
+        if let Some(at) = state.rules.iter().position(|rules| rules.script == script && rules.language == language && rules.stance == stance && *rules.features == *features && *rules.variants == *variants && (rules.caps, rules.tongue, rules.shift) == (caps, tongue, shift)) { return at; }
         let every = |tags: &[&Tag]| tags.iter().map(|tag| (**tag, ALWAYS)).collect::<Vec<_>>();
         let late = [(*b"liga", LIGATURES), (*b"clig", LIGATURES)];
         let joining = script.is_some_and(|script| script_joins(&script));
@@ -258,8 +341,12 @@ impl Shaper {
         let upright = stance == Stance::Upright;
         let (own, others) = if upright { (&HEIGHTS, &WIDTHS) } else { (&WIDTHS, &HEIGHTS) };
         let mut positions = every(&[own.kerning, b"dist", b"mark", b"mkmk", b"abvm", b"blwm", b"curs"]);
-        // The text has the last word, and the rule of the face the one before.
-        let mut settings: Vec<_> = self.features.iter().filter(|own| !features.iter().any(|other| other.0 == own.0)).chain(features).copied().collect();
+        // The text has the last word, and the rule of the face the first one.
+        let mut settings: Vec<(Tag, u32)> = Vec::with_capacity(features.len());
+        for list in [&self.features, variants, features] {
+            settings.retain(|own| !list.iter().any(|other| other.0 == own.0));
+            settings.extend(list);
+        }
         settings.retain(|setting| ![others.kerning, others.proportional, others.companion, others.contextual, others.half].contains(&&setting.0));
         if upright {
             // The general model has its required ligatures side by side only:
@@ -278,6 +365,19 @@ impl Shaper {
             let bit = if OPTIONAL.contains(&&tag) && !features.iter().any(|own| own.0 == tag) { LIGATURES } else { CHOSEN };
             choose(&mut stages, &mut positions, tag, value, bit);
         }
+        // What the page asks for by name applies to all glyphs.
+        let formed = |tag: &Tag, bit: u32| if settings.iter().any(|own| own.0 == *tag && own.1 != 0) { (*tag, bit | CHOSEN) } else { (*tag, bit) };
+        let by_caps: &[(&Tag, u32)] = match caps {
+            Caps::Usual => &[],
+            Caps::Small | Caps::AllSmall | Caps::Lowered => &[(b"c2sc", LOWERED), (b"smcp", SMALL)],
+            Caps::Petite | Caps::AllPetite => &[(b"c2pc", LOWERED), (b"pcap", SMALL)],
+            Caps::Unicase => &[(b"unic", SMALL)],
+            Caps::Titling => &[(b"titl", SMALL)],
+        };
+        for (tag, bit) in by_caps.iter().copied().chain(shift.feature().map(|tag| (tag, SHIFTED))).filter(|own| !choice.off(own.0)) {
+            for stage in &mut stages { stage.retain(|own| own.0 != *tag); }
+            if let Some(last) = stages.last_mut() { last.push(formed(tag, bit)); }
+        }
         if stance != Stance::Level { stages.push(vec![(*if stance == Stance::Upright { b"vert" } else { b"vrtr" }, STANDING)]); }
         let tables = Tables { values: &settings, ..font.layout() };
         let mut plan = tables.plan(&names, language.as_slice(), &stages, &positions, font.place());
@@ -285,7 +385,7 @@ impl Shaper {
         if !formula.is_empty() { plan.follow(tables.plan(&[*b"math"], &[], &[formula], &[], font.place())); }
         plan.widths = if syllables.is_some() { Widths::Kept } else if clusters || myanmar { Widths::Added } else { Widths::Removed };
         if state.rules.len() >= MAX_RULES { *state = State::default(); }
-        state.rules.push(Rules { script, language, stance, features: features.into(), kerning: !upright && !widths.unkerned && self.kerns(features), active: widths.even.is_some() || joining || clusters || myanmar || syllables.is_some() || !plan.is_empty(), plan, stages, syllables, myanmar, widths, words: Default::default() });
+        state.rules.push(Rules { script, language, stance, features: features.into(), variants: variants.into(), caps, tongue, shift, kerning: !upright && !widths.unkerned && self.kerns(choice), active: widths.even.is_some() || joining || clusters || myanmar || syllables.is_some() || !plan.is_empty(), plan, stages, syllables, myanmar, widths, words: Default::default() });
         state.rules.len() - 1
     }
 
@@ -389,20 +489,32 @@ impl Shaper {
         let mut letters = None;
         let toned = script == Some(hangul::SCRIPT) && hangul::toned(text);
         let ringed = text.iter().skip(1).any(|&character| rings(character));
-        let possible = Self::possible(font, script) || toned || ringed;
+        let possible = Self::possible(font, script) || toned || ringed || manner.whole;
         if !possible { letters = Some(fitted()?); }
         let kind = [manner.ligatures, manner.rtl, manner.joined[0], manner.joined[1]].iter().rev().fold(0, |kind, &part| 2 * kind + usize::from(part));
         let mut state = self.state.lock().ok()?;
         let at = self.rules(&mut state, font, script, manner.choice);
         let own = &state.rules[at];
         if let Some(word) = own.words[kind].get(text) { return Some(word.clone()); }
-        if possible { letters = fitted(); }
+        let small = own.caps != Caps::Usual;
+        if possible && !small { letters = fitted(); }
         let word = Arc::new(match letters {
+            _ if small => {
+                let (characters, mut places, mut bits) = lowered(font, own, text, manner.choice);
+                match text_canonical::fitted(&characters, &has) {
+                    Some(fitted) => {
+                        let (characters, at): (Vec<char>, Vec<usize>) = fitted.into_iter().unzip();
+                        (places, bits) = at.into_iter().map(|at| (places[at], bits[at])).unzip();
+                        shape(font, own, script, &characters, manner, &bits)
+                    }
+                    None => shape(font, own, script, &characters, manner, &bits),
+                }.placed(&places, text.len())
+            }
             Some(letters) => {
                 let (characters, places): (Vec<char>, Vec<usize>) = letters.into_iter().unzip();
-                shape(font, own, script, &characters, manner).placed(&places, text.len())
+                shape(font, own, script, &characters, manner, &[]).placed(&places, text.len())
             }
-            None if own.active || toned || ringed => shape(font, own, script, text, manner),
+            None if own.active || toned || ringed || manner.whole => shape(font, own, script, text, manner, &[]),
             None => return None,
         });
         if text.len() > MAX_REMEMBERED { return Some(word); }
@@ -433,9 +545,64 @@ fn choose(stages: &mut [Vec<Feature>], positions: &mut Vec<Feature>, tag: Tag, v
     if value == 0 { positions.retain(|feature| feature.0 != tag); } else if !known(positions) { positions.push((tag, CHOSEN)); }
 }
 
-fn shape(font: &Font, rules: &Rules, script: Option<Tag>, text: &[char], manner: Manner<'_>) -> Word {
+/// Whether the rules with one of these bits change a character of the font.
+fn covers(font: &Font, plan: &Plan, character: char, bits: u32) -> bool {
+    let glyph = font.glyph_index(character);
+    let [with, without] = [bits, 0].map(|bit| {
+        let mut run = vec![Slot::default()];
+        (run[0].glyph, run[0].features) = (glyph, ALWAYS | bit);
+        font.layout().substitute(plan, &mut run, false, |_, _| {});
+        run.iter().map(|slot| slot.glyph).collect::<Vec<_>>()
+    });
+    glyph != 0 && with != without
+}
+
+/// The letters that the font draws for small capitals, with their places in the
+/// text and the bits of their features. A small letter becomes the small form
+/// of its capital, which knows the language. Without that form the font
+/// replaces the small letter itself.
+/// https://learn.microsoft.com/en-us/typography/opentype/spec/features_pt#smcp
+fn lowered(font: &Font, rules: &Rules, text: &[char], choice: Choice<'_>) -> (Vec<char>, Vec<usize>, Vec<u32>) {
+    let mut out: Vec<(char, (usize, u32))> = Vec::with_capacity(text.len());
+    let all = matches!(rules.caps, Caps::AllSmall | Caps::AllPetite | Caps::Lowered);
+    let tags: [&Tag; 2] = match rules.caps {
+        Caps::Small | Caps::AllSmall | Caps::Lowered => [b"c2sc", b"smcp"],
+        Caps::Petite | Caps::AllPetite => [b"c2pc", b"pcap"],
+        // These forms are for all letters alike.
+        _ => {
+            let bits = vec![SMALL; text.len()];
+            return (text.to_vec(), (0..text.len()).collect(), bits);
+        }
+    };
+    let whole = capitals::upper(text, rules.tongue);
+    let becomes = |mut letters: &mut dyn Iterator<Item = char>| (&mut letters).all(|letter| !capitals::capital(letter) || covers(font, &rules.plan, letter, LOWERED));
+    let mut at = 0;
+    while at < text.len() {
+        let mut end = at + 1;
+        while end < text.len() && (crate::text::unseen(text[end]) || crate::bidi::mark(text[end])) { end += 1; }
+        let own = &whole[whole.partition_point(|own| own.1 < at)..whole.partition_point(|own| own.1 < end)];
+        let changed = !own.iter().map(|own| own.0).eq(text[at..end].iter().copied());
+        let source = |bits: u32| text[at..end].iter().zip(at..end).map(move |(&letter, at)| (letter, (at, bits)));
+        if capitals::capital(text[at]) {
+            let lower = capitals::small(text[at]).filter(|&lower| !choice.off(tags[1]) && covers(font, &rules.plan, lower, SMALL));
+            if !all { out.extend(source(SMALL)); }
+            else if becomes(&mut std::iter::once(text[at])) { out.extend(source(LOWERED)); }
+            else if let Some(lower) = lower { out.extend(std::iter::once((lower, (at, SMALL))).chain(source(SMALL).skip(1))); }
+            else { out.extend(source(0)); }
+        } else if rules.caps == Caps::Lowered { out.extend(source(0)); }
+        else if changed && !choice.off(tags[1]) && own.iter().any(|own| capitals::capital(own.0)) && becomes(&mut own.iter().map(|own| own.0)) {
+            out.extend(own.iter().map(|&(letter, at)| (letter, (at, LOWERED))));
+        } else { out.extend(source(if all { SMALL | LOWERED } else { SMALL })); }
+        at = end;
+    }
+    let (letters, rest): (Vec<char>, Vec<(usize, u32)>) = out.into_iter().unzip();
+    let (places, bits) = rest.into_iter().unzip();
+    (letters, places, bits)
+}
+
+fn shape(font: &Font, rules: &Rules, script: Option<Tag>, text: &[char], manner: Manner<'_>, bits: &[u32]) -> Word {
     let (plan, syllables) = (&rules.plan, rules.syllables.as_ref());
-    let features = if manner.ligatures { ALWAYS | LIGATURES | CHOSEN } else { ALWAYS | CHOSEN };
+    let features = if manner.ligatures { ALWAYS | LIGATURES | CHOSEN | SHIFTED } else { ALWAYS | CHOSEN | SHIFTED };
     let rtl = manner.rtl;
     let joining = script.filter(script_joins);
     // Letters below each other do not join.
@@ -475,7 +642,7 @@ fn shape(font: &Font, rules: &Rules, script: Option<Tag>, text: &[char], manner:
         let form = places.get(cluster).and_then(|place| FORMS.iter().find(|form| form.1 == *place)).map_or(0, |form| form.2);
         let hidden = if !unseen { Hidden::No } else if character == '\u{200c}' { Hidden::Barrier } else { Hidden::Clear };
         let mut slot = Slot::default();
-        (slot.glyph, slot.cluster, slot.features) = (font.glyph_index(shown), cluster, features | form | side);
+        (slot.glyph, slot.cluster, slot.features) = (font.glyph_index(shown), cluster, features | form | side | bits.get(cluster).copied().unwrap_or(0));
         (slot.hidden, slot.mark) = (hidden, crate::bidi::mark(character));
         run.push(slot);
     }

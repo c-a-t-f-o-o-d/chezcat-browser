@@ -110,7 +110,7 @@ impl Face {
     /// does not have do nothing.
     /// https://www.w3.org/TR/2026/WD-css-fonts-4-20261112/#font-variation-settings-def
     pub(crate) fn varied(self: &Arc<Self>, settings: Option<&Arc<FontSettings>>) -> Arc<Self> {
-        let axes: Vec<_> = settings.iter().flat_map(|settings| &settings.variations).filter_map(|(tag, value)| {
+        let axes: Vec<_> = settings.iter().flat_map(|settings| settings.variations.iter()).filter_map(|(tag, value)| {
             let [low, _, high] = self.font.axis(tag)?;
             Some((*tag, value.clamp(low, high).to_bits()))
         }).collect();
@@ -1508,7 +1508,8 @@ mod bytes {
     wire!(enum Progress { Unused, Wanted, Loading, Loaded, Failed, Late });
     wire!(enum Standing { Sheet, Added, Loose });
     wire!(struct Measures { size, lines });
-    wire!(struct FontSettings { features, variations });
+    // Only the rule for a face goes this way, and it has no variants.
+    wire!(struct FontSettings { features, variations } apart { variants });
     wire!(struct FaceRule { owner, inline, face, base });
     wire!(enum FontSource { Local(name), Url { url, format, unsupported_technology } });
     wire!(struct FontFace { family, weight, heaviest, widths, slants, sources, ranges, display, family_display, measures, settings, error });

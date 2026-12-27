@@ -62,6 +62,7 @@ pub(super) const PROPERTIES: &[&str] = &[
     "font",
     "font-family",
     "font-feature-settings",
+    "font-kerning",
     "font-size",
     "font-stretch",
     "font-style",
@@ -70,6 +71,13 @@ pub(super) const PROPERTIES: &[&str] = &[
     "font-synthesis-small-caps",
     "font-synthesis-style",
     "font-synthesis-weight",
+    "font-variant",
+    "font-variant-alternates",
+    "font-variant-caps",
+    "font-variant-east-asian",
+    "font-variant-ligatures",
+    "font-variant-numeric",
+    "font-variant-position",
     "font-variation-settings",
     "font-weight",
     "font-width",
@@ -643,7 +651,7 @@ fn remove_font_component(existing: &str, name: &str, limit: usize, state: &mut S
                 let (value, important) = crate::css::declaration_priority(raw);
                 let mut meter = crate::css::CssBudget::new(&mut state.host_work, &mut state.copy_work);
                 if let Some(values) = crate::css::font_components_for_removal(value, &mut meter)? {
-                    for (component, value) in crate::css::FONT_COMPONENT_NAMES.iter().zip(&values) {
+                    for (component, value) in &values {
                         if *component == name { continue; }
                         append(component, state)?;
                         append(":", state)?;
@@ -1090,7 +1098,7 @@ pub(super) fn replace(
     let name = if name == "font-stretch" { "font-width" } else { name };
     // Values of these names are words and numbers.
     let lower;
-    let value = if (font_synthesis::property(name) || matches!(name, "font-width" | "direction" | "unicode-bidi")) && !value.to_ascii_lowercase().contains("var(") {
+    let value = if (font_synthesis::property(name) && !crate::css::font_variants::grouped(name) || matches!(name, "font-width" | "direction" | "unicode-bidi")) && !value.to_ascii_lowercase().contains("var(") {
         state.copies(value.len())?;
         lower = value.trim().to_ascii_lowercase();
         lower.as_str()

@@ -37,7 +37,9 @@ impl Pinned {
     /// Add an important declaration.
     pub(super) fn add(&mut self, key: &str, value: &str) {
         let parts: &[&str] = match key {
-            "font" => &["font", "font-size", "font-family", "font-weight", "font-style", "font-width", "font-stretch", "font-feature-settings", "font-variation-settings"],
+            "font" => &["font", "font-size", "font-family", "font-weight", "font-style", "font-width", "font-stretch", "font-feature-settings", "font-variation-settings",
+                "font-variant", "font-variant-ligatures", "font-variant-caps", "font-variant-alternates", "font-variant-numeric", "font-variant-east-asian", "font-variant-position", "font-kerning"],
+            "font-variant" => &["font-variant", "font-variant-ligatures", "font-variant-caps", "font-variant-alternates", "font-variant-numeric", "font-variant-east-asian", "font-variant-position"],
             // Two names of one property.
             "font-width" | "font-stretch" => &["font-width", "font-stretch"],
             "font-synthesis" => &["font-synthesis", "font-synthesis-weight", "font-synthesis-style"],
