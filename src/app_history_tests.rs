@@ -23,6 +23,14 @@ impl Fixture {
     fn history(&self) -> PathBuf {
         self.0.join("history.txt")
     }
+    /// The lock of another window. The name of a lock that was just removed
+    /// stays taken while another program has it open, which a save waits for.
+    fn busy(&self) -> PathBuf {
+        let path = self.0.join("history.txt.lock");
+        let mut file = crate::profile::abandoned_save_files::create_lock(&path, |path| std::fs::File::create_new(path)).unwrap();
+        std::io::Write::write_all(&mut file, b"busy").unwrap();
+        path
+    }
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
@@ -196,7 +204,7 @@ fn shutdown_write_failure_is_reported_and_a_retry_can_clear_history() {
     let mut app = App::new();
     app.attach_browsing_history(store);
     let before = std::fs::read(fixture.history()).unwrap();
-    let lock = fixture.file("history.txt.lock", "busy");
+    let lock = fixture.busy();
     assert!(app.finish_browsing_session().is_err());
     assert!(!app.history_closed);
     assert!(app.browsing_history_error.is_some());
