@@ -55,6 +55,7 @@ impl State {
     }
 
     pub(super) fn loaded(&self) -> Environment { self.loaded }
+    pub(super) fn followed(&self) -> Option<Environment> { self.followed }
 
     pub(super) fn pending(&self) -> bool { !self.requests.is_empty() || !self.loads.is_empty() }
 }
@@ -80,6 +81,14 @@ pub(super) fn follow(doc: &Document, page: Option<&mut crate::scripting::Page>, 
     let orders = page.picture_orders(doc);
     let policy = (!orders.is_empty()).then(|| page.image_policy().clone());
     Report { environment, orders, policy, requests: false }
+}
+
+/// Images follow their places and widths in a page that has been laid out.
+pub(super) fn reach(doc: &Document, page: &mut crate::scripting::Page, report: &mut Report) {
+    report.requests = page.reach_lazy_images(doc);
+    if !page.take_wider_images() { return; }
+    report.orders = page.picture_orders(doc);
+    report.policy = Some(page.image_policy().clone());
 }
 
 impl App {

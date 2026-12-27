@@ -87,6 +87,7 @@ pub(super) struct ImagesState {
     pub choices: crate::image_selection::choices::Choices,
     pub decodes: script_image_decode::Decodes,
     pub lazy: super::script_lazy_images::Lazy,
+    pub auto: super::script_lazy_images::auto_sizes::Images,
 }
 
 pub(super) struct ImageChange { generation: u64, selected: String, request: Option<DynamicImage> }

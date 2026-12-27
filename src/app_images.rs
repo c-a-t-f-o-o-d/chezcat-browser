@@ -416,9 +416,13 @@ impl App {
     pub(super) fn process_image_requests(&mut self) -> bool {
         if self.script_jobs_paused() { return false; }
         let Some(page) = &mut self.scripting else { return false; };
-        page.reach_lazy_images(&self.document);
+        let mut report = responsive_images::Report { environment: self.responsive_images.followed(), ..Default::default() };
+        responsive_images::reach(&self.document, page, &mut report);
+        // The requests are taken here.
+        report.requests = false;
         let (changed, removed, requests) = page.take_image_changes();
-        let any = self.admit_image_requests(changed, removed, requests);
+        let mut any = self.admit_image_requests(changed, removed, requests);
+        if !report.orders.is_empty() { any |= self.accept_picture_report(report); }
         if let Some(page) = &mut self.scripting {
             let outcome = page.finish_image_changes(&mut self.document, &mut self.forms);
             if outcome.layout_changed { self.reflow(); }

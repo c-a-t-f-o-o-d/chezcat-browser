@@ -6,6 +6,9 @@ use super::*;
 use crate::image_selection::{choices, Selector};
 use std::collections::BTreeSet;
 
+#[path = "script_auto_sizes.rs"]
+pub(super) mod auto_sizes;
+
 /// How far from the view an image asks for its file, in CSS pixels. The
 /// distance is the same on every device, so it tells a server nothing.
 const MARGIN: f64 = 1250.0;
@@ -82,6 +85,7 @@ impl Page {
     /// Ask for the images that have come near the view. True if requests of
     /// images wait for the window.
     pub(crate) fn reach_lazy_images(&mut self, doc: &Document) -> bool {
+        self.follow_auto_sizes(doc);
         let images = &self.state.images;
         if let Some(geometry) = self.state.geometry.as_ref().filter(|_| !images.lazy.waiting.is_empty()) {
             let near: Vec<_> = images.lazy.waiting.iter().copied().filter(|&node| {
@@ -91,10 +95,10 @@ impl Page {
             let crowded = near.len() > room;
             if !near.is_empty() {
                 let environment = images.choices.environment().unwrap_or_else(|| geometry.image_environment());
-                let selector = Selector::new(doc, environment);
-                for node in near.into_iter().take(room) {
-                    // The window may have changed since the image has chosen.
-                    let chosen = selector.environment_sensitive(node).then(|| selector.select(node).image).flatten();
+                let selector = Selector::new(doc, environment).with_widths(&images.choices.widths);
+                // The window may have changed since the images have chosen.
+                let near: Vec<_> = near.into_iter().take(room).map(|node| (node, selector.environment_sensitive(node).then(|| selector.select(node).image).flatten())).collect();
+                for (node, chosen) in near {
                     if let Some(chosen) = chosen { self.choose_waiting_image(node, &chosen.url, chosen.density); }
                     self.request_lazy_image(doc, node);
                 }
