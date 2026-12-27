@@ -25,6 +25,9 @@ pub(crate) enum Kind {
     F64,
 }
 
+#[cfg(test)]
+crate::wire::wire!(enum Kind { I8, U8, U8Clamped, I16, U16, I32, U32, F16, F32, F64 });
+
 const KINDS: [Kind; 10] = [
     Kind::I8,
     Kind::U8,
@@ -53,7 +56,7 @@ impl Kind {
             Self::F64 => "Float64Array",
         }
     }
-    fn size(self) -> usize {
+    pub(crate) fn size(self) -> usize {
         match self {
             Self::I8 | Self::U8 | Self::U8Clamped => 1,
             Self::I16 | Self::U16 | Self::F16 => 2,

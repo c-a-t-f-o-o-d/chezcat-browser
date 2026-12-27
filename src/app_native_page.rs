@@ -232,7 +232,7 @@ impl App {
         let known_deadline = self.native_page.next_timer
             .filter(|(scheduled, _)| *scheduled == owner).map(|(_, deadline)| deadline);
         let broadcast_deadline = self.native_page.owner.as_ref()
-            .and_then(|(_, pool)| pool.broadcast_deadline(owner));
+            .and_then(|(_, pool)| pool.broadcast_waits(owner.tab));
         let deadline = known_deadline.into_iter().chain(broadcast_deadline).min()?;
         // Hashchange shares the author timer queue. A fragment command may
         // already have queued it before App receives the history commitment.
@@ -262,7 +262,9 @@ impl App {
         } else {
             Command::Timer(page_key)
         };
+        let looks = matches!(command, Command::Timer(_));
         let Ok(ticket) = self.try_native_page_command(command) else { return false };
+        if let (true, Some((tab, pool))) = (looks, &self.native_page.owner) { pool.page_looks(*tab); }
         self.native_page.timer = Some(ticket);
         self.native_page.next_timer = None;
         true

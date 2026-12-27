@@ -37,6 +37,9 @@ pub(crate) struct Matrix {
     mutable: bool,
 }
 
+#[cfg(test)]
+crate::wire::wire!(struct Matrix { elements, flat, mutable });
+
 const IDENTITY: [f64; 16] = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.];
 /// The places of a, b, c, d, e and f.
 const FLAT: [usize; 6] = [0, 1, 4, 5, 12, 13];

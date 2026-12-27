@@ -1,7 +1,7 @@
 //! Window, MessagePort and BroadcastChannel tasks in the document event loop.
 //! https://html.spec.whatwg.org/multipage/web-messaging.html#channel-messaging
 use super::*;
-use super::session_broadcast::{DocumentRoute, Payload};
+use super::session_broadcast::DocumentRoute;
 use crate::javascript::MessageSnapshot;
 use crate::javascript::message_channel_interface::*;
 use crate::url::Origin;
@@ -231,29 +231,31 @@ impl Page {
         self.begin_job();
         let before = self.state.errors;
         let mut bridge = Bridge { doc, forms, state: &mut self.state };
-        let target = delivery.channel;
+        let target = State::broadcast_handle(delivery.channel as usize);
         let channels = &bridge.state.message_channels;
-        let owner = channels.broadcast_index(target)
-            .and_then(|index| {
-                let channel = &channels.broadcasts[index];
-                (!channel.closed).then_some(channel.owner)
-            })
+        let owner = channels.broadcasts.get(delivery.channel as usize)
+            .and_then(|channel| (!channel.closed).then_some(channel.owner))
             .filter(|&owner| bridge.window_message_endpoint(owner).is_some_and(|(_, current)| *current == delivery.origin));
         if let Some(owner) = owner {
-            let data = match delivery.payload.as_ref() {
-                Payload::Primitive(value) => crate::javascript::QueuedMessageData::Primitive(value),
-                Payload::Graph(graph) => crate::javascript::QueuedMessageData::Graph(graph),
+            let value = match delivery.content.as_ref() {
+                crate::session_history::Data::Graph(_) => Ok(Value::Undefined),
+                content => content.value(),
+            };
+            let data = match (delivery.content.as_ref(), &value) {
+                (crate::session_history::Data::Graph(graph), _) => Ok(crate::javascript::QueuedMessageData::Graph(graph)),
+                (_, Ok(value)) => Ok(crate::javascript::QueuedMessageData::Primitive(value)),
+                (_, Err(error)) => Err(error.clone()),
             };
             let origin = delivery.origin.to_string();
             let begin = |bridge: &mut Bridge<'_>, event, value: &Value, ports| {
                 bridge.begin_message_delivery(target, owner, event, value,
                     Some((&origin, None)), ports)
             };
-            let result = if owner == WINDOW {
+            let result = data.and_then(|data| if owner == WINDOW {
                 self.runtime.invoke_queued_message_with_ports(data, &[], &mut bridge, &mut false, begin)
             } else {
                 self.runtime.invoke_child_window_message(owner, data, &[], &mut bridge, &mut false, begin)
-            };
+            });
             if let Err(error) = result {
                 self.state.error("BroadcastChannel message", &error);
             }
@@ -284,8 +286,13 @@ impl Page {
         if self.state.message_channels.session_retirement_due.is_some_and(|due| due <= now) {
             let channels = &mut self.state.message_channels;
             channels.session_retirement_due = None;
+            let bridge = Bridge { doc, forms, state: &mut self.state };
+            let channels = &bridge.state.message_channels;
             if let Some(route) = &channels.session {
-                route.retire_disconnected();
+                // The channels of a removed frame hear and say nothing more.
+                for (index, channel) in channels.broadcasts.iter().enumerate() {
+                    if !bridge.message_owner_active(channel.owner) { route.close(index as u32); }
+                }
             }
             return Some(Outcome::default());
         }
@@ -485,7 +492,7 @@ impl Bridge<'_> {
                 if !self.state.message_channels.broadcasts[index].closed {
                     self.state.message_channels.broadcasts[index].closed = true;
                     if let Some(route) = &self.state.message_channels.session {
-                        route.close(object);
+                        route.close(index as u32);
                     }
                     self.retire_blank_window_message_tasks();
                 }
@@ -550,11 +557,6 @@ impl Bridge<'_> {
         }
         let name = self.dom_text(name)?;
         let session_admitted = self.state.message_channels.session.is_some() && self.window_message_endpoint(owner).is_some();
-        // A supported initial blank child inherits the origin of its creator
-        // and the top-level document's session partition.
-        let connection = if session_admitted && owner != WINDOW {
-            Some(self.child_broadcast_connection(owner)?)
-        } else { None };
         let available = self.state.retained_limit.saturating_sub(self.state.retained)
             .checked_sub(name.capacity()).ok_or("BroadcastChannel name exceeds retained allowance.")?;
         let records = &self.state.message_channels.broadcasts;
@@ -565,8 +567,11 @@ impl Bridge<'_> {
         let handle = State::broadcast_handle(self.state.message_channels.broadcasts.len());
         if session_admitted {
             let (_, origin) = self.window_message_endpoint(owner).expect("admitted broadcast owner");
+            let origin = origin.clone();
             if let Some(route) = &self.state.message_channels.session {
-                route.register(handle, &name, origin, connection)?;
+                let signal = self.state.execution_interrupt.clone();
+                let index = self.state.message_channels.broadcasts.len() as u32;
+                route.register(index, &name, &origin, &mut self.state.host_work, &|| signal.as_ref().is_some_and(|signal| signal.is_cancelled()))?;
             }
         }
         if let Some(mut broadcasts) = replacement {
@@ -618,7 +623,9 @@ impl Bridge<'_> {
                 self.enqueue_message(MessageTarget::Broadcast(destination), snapshot, Some(origin), &mut Vec::new())?;
             }
             if let Some(route) = &self.state.message_channels.session {
-                route.post(handle, &data, &mut self.state.host_work)?;
+                let signal = self.state.execution_interrupt.clone();
+                let cancelled = || signal.as_ref().is_some_and(|signal| signal.is_cancelled());
+                route.post(source as u32, &data, &mut self.state.host_work, &cancelled)?;
             }
             Ok(())
         })();
@@ -890,6 +897,7 @@ impl Bridge<'_> {
 
     pub(super) fn schedule_disconnected_session_broadcasts(&mut self) {
         let channels = &mut self.state.message_channels;
+        if channels.session.is_none() || channels.broadcasts.is_empty() { return; }
         channels.session_retirement_due.get_or_insert_with(Instant::now);
     }
 

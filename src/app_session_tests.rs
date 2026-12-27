@@ -280,6 +280,22 @@ fn session_broadcast_runs_in_background_tabs_without_crossing_origin_or_session(
 }
 
 #[test]
+fn session_broadcast_keeps_every_kind_of_value() {
+    let site = Site::new("broadcast");
+    let mut session = adopt(App::new(), Limits::default());
+    let (window, sender) = first(&session);
+    let receiver = session.new_tab(window).unwrap();
+    let title = |session: &Session, tab| session.observe_tab(tab, |app| app.document.title.clone()).unwrap();
+    session.with_tab(receiver, |app| app.open_address(&site.url("/values-receive"))).unwrap();
+    until(&mut session, |session| title(session, receiver) == "listen");
+    session.with_tab(sender, |app| app.open_address(&site.url("/values-send"))).unwrap();
+    until(&mut session, |session| !matches!(title(session, receiver).as_str(), "listen")
+        || session.observe_tab(sender, |app| app.activity_report().contains("rror:")).unwrap());
+    assert_eq!(title(&session, receiver), "all right", "{}\n{}",
+        session.observe_tab(sender, App::activity_report).unwrap(), session.observe_tab(receiver, App::activity_report).unwrap());
+}
+
+#[test]
 fn session_broadcast_never_joins_two_local_pages() {
     let temp = Temp::new();
     let path = temp.0.join("local.html");
@@ -430,7 +446,7 @@ impl Site {
                         </script>"#
                     };
                     ("text/html",content.as_bytes().to_vec())
-                }else if matches!(path.as_str(), "/receive" | "/send" | "/quiet") && kind=="broadcast" {
+                }else if matches!(path.as_str(), "/receive" | "/send" | "/quiet" | "/values-receive" | "/values-send") && kind=="broadcast" {
                     let content = match path.as_str() {
                         "/send" => r#"<!doctype html><title>sending</title><body><script>
                           let send = new BroadcastChannel('domain\ud800');
@@ -439,6 +455,50 @@ impl Site {
                           graph.first = 'mutated';
                           send.postMessage('two');
                           document.title = 'sent';
+                        </script>"#,
+                        "/values-send" => r#"<!doctype html><title>sending</title><body><script>
+                          let send = new BroadcastChannel('values');
+                          let bytes = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]);
+                          let error = new RangeError('too far'), point = new DOMPoint(1, 2, 3, 4);
+                          let shared = {name: 'shared'};
+                          for (let value of [undefined, null, true, -0, 12345678901234567890n, 'a\ud800', '\u{1F600}'])
+                            send.postMessage(value);
+                          send.postMessage({
+                            date: new Date(86400000), map: new Map([[shared, 1], ['self', shared]]), set: new Set([shared, NaN]),
+                            pattern: /a+(?<rest>b)\/\n/giu, bytes, part: new Int16Array(bytes.buffer, 2, 2),
+                            view: new DataView(bytes.buffer, 1, 3), error, list: [1, , 3], boxed: [Object(false), Object(7), Object('x'), Object(5n)],
+                            point, matrix: new DOMMatrix([1, 2, 3, 4, 5, 6]), quad: new DOMQuad(point, point, point, point),
+                            file: new File(['abc'], 'a.txt', {type: 'text/plain', lastModified: 5}),
+                            fault: new DOMException('no', 'AbortError'),
+                          });
+                          document.title = 'sent';
+                        </script>"#,
+                        "/values-receive" => r#"<!doctype html><title>opening receiver</title><body><script>
+                          let live = new BroadcastChannel('values'), simple = [], wrong = [];
+                          let check = (name, right) => { if (!right) wrong.push(name); };
+                          live.onmessage = e => {
+                            let data = e.data;
+                            if (data === null || typeof data !== 'object') { simple.push(data); return; }
+                            check('simple', simple.length === 7 && simple[0] === undefined && simple[1] === null && simple[2] === true
+                              && Object.is(simple[3], -0) && simple[4] === 12345678901234567890n
+                              && simple[5].charCodeAt(1) === 0xd800 && simple[6] === '\u{1F600}');
+                            check('date', data.date.getTime() === 86400000);
+                            let keys = Array.from(data.map.keys());
+                            check('map', keys[0].name === 'shared' && data.map.get('self') === keys[0] && data.set.has(keys[0]) && data.set.has(NaN));
+                            let match = data.pattern.exec('AAB/\n');
+                            check('pattern', data.pattern.flags === 'giu' && data.pattern.source === 'a+(?<rest>b)\\/\\n' && match.groups.rest === 'B');
+                            check('bytes', data.bytes.join() === '1,2,3,4,5,6,7,8' && data.part.join() === '1027,1541'
+                              && data.part.buffer === data.bytes.buffer && data.view.byteLength === 3 && data.view.getUint8(0) === 2);
+                            check('error', data.error instanceof RangeError && data.error.message === 'too far');
+                            check('list', data.list.length === 3 && !(1 in data.list));
+                            check('boxed', data.boxed[0].valueOf() === false && data.boxed[1].valueOf() === 7
+                              && data.boxed[2].valueOf() === 'x' && data.boxed[3].valueOf() === 5n);
+                            check('point', data.point.w === 4 && data.matrix.e === 5 && data.quad.p3.y === 2);
+                            check('file', data.file.name === 'a.txt' && data.file.size === 3 && data.file.type === 'text/plain' && data.file.lastModified === 5);
+                            check('fault', data.fault.name === 'AbortError' && data.fault.message === 'no');
+                            document.title = wrong.length ? 'wrong ' + wrong.join() : 'all right';
+                          };
+                          document.title = 'listen';
                         </script>"#,
                         "/receive" => r#"<!doctype html><title>opening receiver</title><body><script>
                           let live = new BroadcastChannel('domain\ud800');

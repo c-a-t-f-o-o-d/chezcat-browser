@@ -764,6 +764,10 @@ impl Stack {
 }
 
 #[cfg(test)]
+#[path = "session_state_bytes.rs"]
+mod bytes;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     fn entry(index: usize) -> Entry {
