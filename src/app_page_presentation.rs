@@ -207,6 +207,7 @@ impl<'a> RasterInputs<'a> {
         matches: &[Selection],
         match_index: usize,
         focus_ring: Option<usize>,
+        prints: &super::document_paint::sharp::Prints,
         interrupt: Option<&ExecutionInterrupt>,
         area: Option<ClipRect>,
     ) -> Option<DocumentPaint> {
@@ -219,7 +220,7 @@ impl<'a> RasterInputs<'a> {
             self.focus
         };
         let retired = self.retired || self.film.as_ref().is_some_and(crate::media_tasks::Film::retired);
-        let sharp = super::document_paint::sharp::Sharp::new(&self.drawings, page.zoom, interrupt);
+        let sharp = super::document_paint::sharp::Sharp::new(&self.drawings, prints, page.zoom, interrupt);
         let painter = DocumentPainter {
             document,
             forms,
@@ -980,6 +981,7 @@ impl App {
                 &self.matches,
                 self.match_index,
                 None,
+                &self.svg_motions.prints,
                 None,
                 None,
             )
@@ -1375,6 +1377,7 @@ impl ViewportRequest {
                 &find_matches,
                 find_index,
                 focus_ring,
+                &page.motion.motions.prints,
                 Some(interrupt),
                 None,
             )
@@ -1668,7 +1671,7 @@ mod tests {
             let raster = RasterInputs::from_app(&app);
             let paint = |area| {
                 let paint = raster.paint(&app.document, &app.forms, None, &app.page, app.scroll, &app.link_paint,
-                    &app.images, &app.backgrounds, &app.matches, app.match_index, None, None, area).unwrap();
+                    &app.images, &app.backgrounds, &app.matches, app.match_index, None, &app.svg_motions.prints, None, area).unwrap();
                 assert!(!paint.refused);
                 paint.canvas
             };

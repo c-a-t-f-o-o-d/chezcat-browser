@@ -728,7 +728,8 @@ impl Renderer<'_> {
     }
 }
 
-/// The source of an SVG file, which draws its own frames.
+/// The source of an SVG file, which draws its own frames. Nothing changes it
+/// after it was read: who paints a file keeps what it has drawn.
 #[derive(Debug)]
 pub struct Film {
     source: Vec<u8>,
@@ -736,43 +737,14 @@ pub struct Film {
     timed: bool,
     moves: bool,
     own: OwnSize,
-    drawn: std::sync::Mutex<Vec<Drawn>>,
-    course: std::sync::Mutex<Course>,
 }
-
-/// How a file moves on a page.
-#[derive(Debug, Default)]
-struct Course {
-    /// The frames that places show, and their times. A file can be in several
-    /// places, which began at different times.
-    frames: Vec<(std::sync::Weak<Bitmap>, f64)>,
-    /// The pixels of a frame that took too long. Larger ones are not tried.
-    too_large: Option<usize>,
-    /// Frames leave most of the time to the rest of the page.
-    rest: Option<std::time::Instant>,
-}
-
-/// The file at another size.
-#[derive(Debug)]
-struct Drawn {
-    size: (usize, usize),
-    zoom: f64,
-    time: f64,
-    /// None if it cannot be drawn.
-    picture: Option<std::sync::Arc<Bitmap>>,
-    /// Whether the last frame showed it.
-    seen: bool,
-}
-
-/// The sizes of one file that are kept while nothing shows them.
-const UNSEEN: usize = 2;
 
 impl Film {
     fn new(data: &[u8], timed: bool) -> ImageResult<Self> {
         let mut source = Vec::new();
         source.try_reserve_exact(data.len()).map_err(|_| "Cannot retain an SVG file.")?;
         source.extend_from_slice(data);
-        Ok(Self { source, timed, moves: false, own: OwnSize::default(), drawn: Default::default(), course: Default::default() })
+        Ok(Self { source, timed, moves: false, own: OwnSize::default() })
     }
 
     pub(crate) fn bytes(&self) -> usize { self.source.len() }
@@ -804,69 +776,6 @@ impl Film {
         let playhead = self.timed.then_some(Playhead { timeline: &timeline, time });
         self.paint(if follows { Target { used: Some(size), zoom: Some(zoom), playhead, ..Target::default() } }
             else { Target { canvas: Some(size), playhead, ..Target::default() } }, check)
-    }
-
-    fn course(&self) -> std::sync::MutexGuard<'_, Course> { self.course.lock().unwrap_or_else(std::sync::PoisonError::into_inner) }
-
-    /// A place shows this picture as the frame of a time.
-    pub(crate) fn shows(&self, picture: &std::sync::Arc<Bitmap>, time: f64) {
-        let frames = &mut self.course().frames;
-        frames.retain(|(picture, _)| picture.strong_count() > 0);
-        if frames.try_reserve(1).is_ok() { frames.push((std::sync::Arc::downgrade(picture), time)); }
-    }
-
-    /// The time of a picture that a place shows. The first frame has none.
-    pub(crate) fn time_of(&self, picture: &Bitmap) -> f64 {
-        // A place in the list keeps its address from being used again.
-        self.course().frames.iter().find(|(frame, _)| std::ptr::eq(frame.as_ptr(), picture)).map_or(0., |&(_, time)| time)
-    }
-
-    /// Whether frames of so many pixels are drawn in time.
-    pub(crate) fn keeps_up(&self, pixels: usize) -> bool { self.course().too_large.is_none_or(|large| pixels < large) }
-
-    pub(crate) fn too_large(&self, pixels: usize) {
-        let large = &mut self.course().too_large;
-        *large = Some(large.map_or(pixels, |large| large.min(pixels)));
-    }
-
-    /// The next frame waits until then.
-    pub(crate) fn rest(&self) -> Option<std::time::Instant> { self.course().rest }
-
-    pub(crate) fn rest_until(&self, rest: std::time::Instant) { self.course().rest = Some(rest); }
-
-    fn pictures(&self) -> std::sync::MutexGuard<'_, Vec<Drawn>> { self.drawn.lock().unwrap_or_else(std::sync::PoisonError::into_inner) }
-
-    /// The kept picture of a size, if it was drawn before.
-    pub(crate) fn drawn(&self, size: (usize, usize), zoom: f64, time: f64) -> Option<Option<std::sync::Arc<Bitmap>>> {
-        let mut pictures = self.pictures();
-        let found = pictures.iter_mut().find(|drawn| drawn.size == size && drawn.zoom == zoom && drawn.time == time)?;
-        found.seen = true;
-        Some(found.picture.clone())
-    }
-
-    /// Keep a picture. Later frames that no place shows any more go.
-    pub(crate) fn keep(&self, size: (usize, usize), zoom: f64, time: f64, picture: Option<std::sync::Arc<Bitmap>>) {
-        let mut pictures = self.pictures();
-        if self.moves {
-            let course = self.course();
-            pictures.retain(|drawn| drawn.time == 0. || course.frames.iter().any(|(frame, time)| *time == drawn.time && frame.strong_count() > 0));
-        }
-        if pictures.try_reserve(1).is_ok() { pictures.push(Drawn { size, zoom, time, picture, seen: true }); }
-    }
-
-    /// The pixels of all kept pictures.
-    pub(crate) fn held(&self) -> usize { self.pictures().iter().filter_map(|drawn| Some(drawn.picture.as_ref()?.pixels.len())).sum() }
-
-    /// After a frame, forget what it did not show, except the newest few.
-    pub(crate) fn settle(&self, all: bool) {
-        let mut pictures = self.pictures();
-        let mut extra = pictures.iter().filter(|drawn| !drawn.seen).count().saturating_sub(if all { 0 } else { UNSEEN });
-        pictures.retain(|drawn| {
-            let goes = !drawn.seen && extra > 0;
-            extra -= usize::from(goes);
-            !goes
-        });
-        for drawn in pictures.iter_mut() { drawn.seen = false; }
     }
 }
 

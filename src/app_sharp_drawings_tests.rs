@@ -111,36 +111,35 @@ fn films(files: &[&Arc<crate::image::Animation>]) -> Films {
 
 #[test]
 fn drawings_are_kept_and_forgotten_with_the_frames_that_show_them() {
-    let file = film(HALF);
-    let own = file.film.as_ref().unwrap();
+    let (file, prints) = (film(HALF), Prints::default());
     let films = films(&[&file, &file]);
     let first = file.frames[0].bitmap.clone();
     let frame = |sizes: &[f64]| {
-        let sharp = Sharp::new(&films, 1.0, None);
+        let sharp = Sharp::new(&films, &prints, 1.0, None);
         let pictures: Vec<_> = sizes.iter().map(|&size| sharp.picture(0, Layer::Image, &first, (size, size)).unwrap()).collect();
         sharp.finish();
         pictures
     };
     let pictures = frame(&[48.0, 96.0]);
-    assert_eq!((pictures[0].width, pictures[1].height, own.held()), (48, 96, 48 * 48 + 96 * 96));
+    assert_eq!((pictures[0].width, pictures[1].height, prints.held()), (48, 96, 48 * 48 + 96 * 96));
     // The same place takes the same picture, also for another element.
     assert!(Arc::ptr_eq(&frame(&[48.0])[0], &pictures[0]));
-    assert!(Arc::ptr_eq(&Sharp::new(&films, 1.0, None).picture(1, Layer::Image, &first, (48.2, 47.9)).unwrap(), &pictures[0]));
+    assert!(Arc::ptr_eq(&Sharp::new(&films, &prints, 1.0, None).picture(1, Layer::Image, &first, (48.2, 47.9)).unwrap(), &pictures[0]));
     // A size that grows leaves only the newest few behind.
     for size in 50..80 { frame(&[f64::from(size)]); }
-    assert!(own.held() <= 3 * 80 * 80, "{}", own.held());
+    assert!(prints.held() <= 3 * 80 * 80, "{}", prints.held());
     // The size of the file needs no other picture, and other nodes have none.
-    let sharp = Sharp::new(&films, 1.0, None);
+    let sharp = Sharp::new(&films, &prints, 1.0, None);
     assert!(sharp.picture(0, Layer::Image, &first, (24.0, 24.0)).is_none());
     assert!(sharp.picture(0, Layer::Background, &first, (48.0, 48.0)).is_none() && !sharp.has(2, Layer::Image));
 }
 
 #[test]
 fn large_places_and_many_drawings_stay_within_limits() {
-    let file = film(HALF);
+    let (file, prints) = (film(HALF), Prints::default());
     let first = file.frames[0].bitmap.clone();
     let films = films(&[&file]);
-    let sharp = Sharp::new(&films, 1.0, None);
+    let sharp = Sharp::new(&films, &prints, 1.0, None);
     // The largest picture with the shape of the place.
     let large = sharp.picture(0, Layer::Image, &first, (8192.0, 4096.0)).unwrap();
     assert!(large.width * large.height <= MAX_PIXELS && large.width * large.height > MAX_PIXELS / 100 * 99);
@@ -152,22 +151,22 @@ fn large_places_and_many_drawings_stay_within_limits() {
     let shown = (0..8).filter(|at| sharp.picture(0, Layer::Image, &first, (2000.0, 2000.0 - f64::from(*at))).is_some()).count();
     assert!((2..4).contains(&shown), "{shown}");
     sharp.finish();
-    let next = Sharp::new(&films, 1.0, None);
+    let next = Sharp::new(&films, &prints, 1.0, None);
     assert!(next.picture(0, Layer::Image, &first, (30.0, 30.0)).is_some());
     next.finish();
     // What no longer shows goes, except the newest two.
-    assert!(file.film.as_ref().unwrap().held() <= 2 * MAX_PIXELS + 900, "{}", file.film.as_ref().unwrap().held());
+    assert!(prints.held() <= 2 * MAX_PIXELS + 900, "{}", prints.held());
 }
 
 #[test]
 fn a_stopped_frame_does_not_decide_about_a_drawing() {
-    let file = film(HALF);
+    let (file, prints) = (film(HALF), Prints::default());
     let first = file.frames[0].bitmap.clone();
     let films = films(&[&file]);
     let stop = ExecutionInterrupt::new();
     stop.cancel();
-    assert!(Sharp::new(&films, 1.0, Some(&stop)).picture(0, Layer::Image, &first, (48.0, 48.0)).is_none());
-    assert!(Sharp::new(&films, 1.0, None).picture(0, Layer::Image, &first, (48.0, 48.0)).is_some());
+    assert!(Sharp::new(&films, &prints, 1.0, Some(&stop)).picture(0, Layer::Image, &first, (48.0, 48.0)).is_none());
+    assert!(Sharp::new(&films, &prints, 1.0, None).picture(0, Layer::Image, &first, (48.0, 48.0)).is_some());
 }
 
 /// The left half is red, and the right half after a second.
@@ -192,20 +191,20 @@ fn files_that_move_are_drawn_at_the_size_that_the_page_shows() {
 
 #[test]
 fn places_of_a_moving_file_show_their_own_times() {
-    let file = film(&jump());
+    let (file, prints) = (film(&jump()), Prints::default());
     let own = file.film.as_ref().unwrap();
     assert!(own.moves());
     let films = films(&[&file, &file]);
     let first = file.frames[0].bitmap.clone();
     let frame = |time: f64| {
         let frame = Arc::new(own.frame(time, &Default::default(), &|| Ok(())).unwrap());
-        own.shows(&frame, time);
+        prints.shows(&file, &frame, time);
         frame
     };
     let left = |picture: &Bitmap| picture.pixels[0] & 0xffffff == 0xff0000 && picture.pixels[0] >> 24 == 255;
     let (early, late) = (frame(0.5), frame(1.5));
     let draw = |shown: &Bitmap, size: f64| {
-        let sharp = Sharp::new(&films, 1.0, None);
+        let sharp = Sharp::new(&films, &prints, 1.0, None);
         let picture = sharp.picture(0, Layer::Image, shown, (size, size)).unwrap();
         sharp.finish();
         picture
@@ -214,15 +213,15 @@ fn places_of_a_moving_file_show_their_own_times() {
     // Each frame is drawn once.
     assert!(Arc::ptr_eq(&draw(&early, 48.0), &draw(&early, 48.0)) && !Arc::ptr_eq(&draw(&early, 48.0), &draw(&late, 48.0)));
     // The next frame waits for the page.
-    assert!(own.rest().is_some());
+    assert!(prints.rest(&file).is_some());
     // Frames that no place shows any more go with the next one.
     drop((early, late));
     let next = frame(1.75);
     for _ in 0..3 { draw(&next, 48.0); }
-    assert!(own.held() <= 2 * 48 * 48, "{}", own.held());
+    assert!(prints.held() <= 2 * 48 * 48, "{}", prints.held());
     // One that took too long goes on at its own size, and so do larger ones.
-    own.too_large(60 * 60);
-    let sharp = Sharp::new(&films, 1.0, None);
+    prints.too_large(&file, 60 * 60);
+    let sharp = Sharp::new(&films, &prints, 1.0, None);
     assert!(sharp.picture(0, Layer::Image, &next, (60.0, 60.0)).is_none() && sharp.picture(0, Layer::Image, &next, (90.0, 90.0)).is_none());
     assert!(sharp.picture(0, Layer::Image, &next, (59.0, 59.0)).is_some());
 }
@@ -236,7 +235,7 @@ fn a_frame_that_took_long_lets_the_page_work_first() {
     wait(&mut app, |app| !app.is_loading() && app.next_svg_frame().is_some());
     let (film, began) = app.films().into_values().next().unwrap();
     let rest = Instant::now() + Duration::from_secs(60);
-    film.film.as_ref().unwrap().rest_until(rest);
+    app.svg_motions.prints.rest_until(&film, rest);
     assert_eq!(app.next_svg_frame(), Some(rest));
     assert!(!app.poll_svg_motions(began + Duration::from_secs(10)));
     assert!(app.poll_svg_motions(rest));
@@ -246,17 +245,17 @@ fn a_frame_that_took_long_lets_the_page_work_first() {
 fn a_moving_file_that_needs_too_long_keeps_its_own_size() {
     let dots: String = (0..6000).map(|at| format!("<circle cx='{}' cy='{}' r='9' fill='#f00' opacity='.5'/>", at % 24, at / 250)).collect();
     let slow = film(&jump().replace("</svg>", &format!("{dots}</svg>")));
-    let own = slow.film.as_ref().unwrap();
+    let prints = Prints::default();
     let films = films(&[&slow]);
     let begun = Instant::now();
-    assert!(Sharp::new(&films, 1.0, None).picture(0, Layer::Image, &slow.frames[0].bitmap, (3000.0, 3000.0)).is_none());
-    assert!(begun.elapsed() < Duration::from_secs(5) && !own.keeps_up(3000 * 3000));
+    assert!(Sharp::new(&films, &prints, 1.0, None).picture(0, Layer::Image, &slow.frames[0].bitmap, (3000.0, 3000.0)).is_none());
+    assert!(begun.elapsed() < Duration::from_secs(5) && !prints.keeps_up(&slow, 3000 * 3000));
 }
 
 #[test]
 fn other_pictures_have_no_other_size() {
     let empty: Films = HashMap::new();
-    assert!(!Sharp::new(&empty, 1.0, None).has(0, Layer::Image));
+    assert!(!Sharp::new(&empty, &Prints::default(), 1.0, None).has(0, Layer::Image));
 }
 
 #[test]
@@ -289,4 +288,42 @@ fn files_without_a_size_fill_their_places() {
         for (y, runs) in expected { assert_eq!(row(app, y), runs, "row {y}"); }
         assert_eq!(app.document.title, "size 24x24 100x100");
     });
+}
+
+#[test]
+fn pages_with_the_same_file_do_not_change_each_other() {
+    let file = film(&jump());
+    let (films, first) = (films(&[&file]), file.frames[0].bitmap.clone());
+    let (one, other) = (Prints::default(), Prints::default());
+    let draw = |prints: &Prints| {
+        let sharp = Sharp::new(&films, prints, 1.0, None);
+        let picture = sharp.picture(0, Layer::Image, &first, (48.0, 48.0));
+        sharp.finish();
+        picture
+    };
+    let drawn = draw(&one).unwrap();
+    assert!(Arc::ptr_eq(&draw(&one).unwrap(), &drawn) && other.held() == 0 && other.rest(&file).is_none());
+    // A frame that took too long in one page, and one that shows a later time.
+    one.too_large(&file, 40 * 40);
+    let late = Arc::new(file.film.as_ref().unwrap().frame(1.5, &Default::default(), &|| Ok(())).unwrap());
+    one.shows(&file, &late, 1.5);
+    assert_eq!((one.time_of(&file, &late), other.time_of(&file, &late)), (1.5, 0.0));
+    assert!(draw(&one).is_none() && !Arc::ptr_eq(&draw(&other).unwrap(), &drawn));
+    // What was drawn goes with the file, or with the page.
+    let kept = Arc::downgrade(&drawn);
+    drop((films, file, drawn));
+    assert!(kept.strong_count() == 1);
+    one.sweep();
+    assert!(kept.strong_count() == 0 && one.0.borrow().is_empty());
+}
+
+/// Nothing in the file can change behind a shared reference.
+#[test]
+fn a_file_that_was_read_never_changes() {
+    fn fixed<T: std::panic::RefUnwindSafe + Sync>() {}
+    fixed::<Film>();
+    let source = include_str!("image_svg_animation.rs");
+    let film = &source[source.find("pub struct Film {").unwrap()..];
+    let film = &film[..film.find("\n}").unwrap()];
+    assert!(["Mutex", "RwLock", "Atomic", "Once", "Cell"].iter().all(|lock| !film.contains(lock)), "{film}");
 }
