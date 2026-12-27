@@ -60,6 +60,8 @@ pub struct FormTarget {
     password_max_length: usize,
 }
 
+pub(crate) const NO_EXACT_VALUE: &str = "This form cannot accept a saved value exactly; nothing was filled.";
+
 /// The password is necessarily empty; no secret snapshot is needed for filling.
 /// Caller must also bind this target to its document/navigation generation.
 pub struct FillTarget {
@@ -170,13 +172,18 @@ fn secure_origin(location: &Location) -> Result<String, String> {
     crate::password_store::canonical_origin(&location.display())
 }
 
-/// The origin that saved passwords belong to. A page whose sandbox took its
-/// origin has none, whatever its address says.
-fn page_origin(doc: &Document, current: &Location) -> Result<String, String> {
-    if doc.style_policy.document_origin(current)?.is_opaque() {
+/// The origin whose saved passwords a page with this address and policy may
+/// have. A page whose sandbox took its origin has none, whatever its address
+/// says. The window asks with its own address and policy.
+pub(crate) fn saved_origin(policy: &crate::csp::PolicySet, current: &Location) -> Result<String, String> {
+    if policy.document_origin(current)?.is_opaque() {
         return Err("The sandbox of this page keeps saved passwords away from it.".into());
     }
     secure_origin(current)
+}
+
+fn page_origin(doc: &Document, current: &Location) -> Result<String, String> {
+    saved_origin(&doc.style_policy, current)
 }
 
 fn effective_action(
@@ -404,7 +411,27 @@ pub(crate) fn displayed_fill_target(
     Ok(FillTarget { form, username_before })
 }
 
+/// Whether a field with this limit takes a saved value without changing it.
+pub(crate) fn fits(max_length: usize, value: &str) -> bool {
+    let length = value.encode_utf16().count();
+    length <= max_length
+        && length <= crate::forms::MAX_VALUE_UNITS
+        && !value.chars().any(|ch| matches!(ch, '\r' | '\n' | '\0'))
+}
+
 impl FillTarget {
+    /// What the page needs of a record: the user name only when there is a
+    /// field for it that does not have it yet. The password is not sent to a
+    /// form that cannot take it.
+    pub(crate) fn username_to_write(&self, username: &str, password: &str) -> Result<Option<String>, String> {
+        let username = Some(username).filter(|name| self.form.username_node.is_some() && self.username_before != *name);
+        if !fits(self.form.password_max_length, password)
+            || username.is_some_and(|name| !self.form.username_max_length.is_some_and(|limit| fits(limit, name))) {
+            return Err(NO_EXACT_VALUE.into());
+        }
+        Ok(username.map(str::to_owned))
+    }
+
     pub(crate) fn matches_record(&self, origin: &str, username: &str) -> Result<(),String> {
         if crate::password_store::canonical_origin(origin)? != self.form.origin {
             return Err("This saved password belongs to a different origin.".into());

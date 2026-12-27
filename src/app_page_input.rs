@@ -522,6 +522,15 @@ pub(crate) struct InputResult {
     pub(crate) effect: Option<Effect>,
 }
 
+#[cfg(test)]
+impl InputResult {
+    /// What a page says of a form that the user sent.
+    pub(super) fn sent(current: crate::navigation::Location, submission: crate::forms::Submission,
+        candidate: Option<crate::password_forms::Candidate>) -> Self {
+        Self { effect: Some(Effect::Submit(AcceptedForm { current, submission, candidate })), ..Self::default() }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct InputState {
     clipboard: Option<clipboard::Editor>,
@@ -2338,6 +2347,7 @@ impl App {
                     self.error(error);
                     return;
                 }
+                let candidate = self.password_offer_of_page(form.candidate);
                 self.apply_validation_report(None);
                 self.drag = Drag::None;
                 self.start_native_form_request(
@@ -2345,7 +2355,7 @@ impl App {
                     form.submission.request,
                     self.document_policy.clone(),
                 );
-                self.queue_password_offer(form.candidate);
+                self.queue_password_offer(candidate);
             }
             Some(Effect::KeepSelection) => self.keep_selection(result.id),
             Some(Effect::Address) if self.native_input_focused() => self.focus_address(),
