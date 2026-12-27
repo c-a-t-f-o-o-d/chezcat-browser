@@ -10,6 +10,7 @@ impl Page {
     /// Choose the files of images whose source set may have changed.
     pub(super) fn choose_images(&mut self, doc: &mut Document, forms: &mut Forms) {
         let decodes = self.begin_image_decodes(doc);
+        self.follow_lazy_images(doc);
         if doc.nodes.pictures_changed() || self.state.images.has_undecided() {
             let chosen = (Bridge { doc: &mut *doc, forms, state: &mut self.state }).choose_images();
             if let Err(error) = chosen { self.state.error("Responsive picture", &error); }
@@ -58,7 +59,7 @@ impl Bridge<'_> {
             // An image without a file that never had one has nothing to change.
             chosen.is_some() || self.doc.nodes.connected(*node) || self.state.images.entries.contains_key(node)
         }).collect();
-        self.reserve_image_changes(choices.len(), choices.iter().filter(|(_, chosen)| chosen.is_some()).count())?;
+        self.reserve_image_changes(choices.len(), choices.iter().filter(|(node, chosen)| chosen.is_some() && !self.state.images.lazy.holds(self.doc, *node)).count())?;
         for (node, chosen) in choices {
             let marks = crate::http::image_request::ImageMarks::of(self.doc, node);
             let (source, density) = chosen.map_or((None, 1.0), |(source, density)| (Some(source), density));

@@ -3059,8 +3059,7 @@ throw new Error('hidden detail');
             .map(|request| request.split_whitespace().nth(1).unwrap().to_owned())
             .collect();
         assert_eq!(paths, ["/post-image.ppm"]);
-        let (plan, responsive) = image_plan(&loaded.document, true, Default::default(), &mut Vec::new());
-        assert!(plan.is_empty() && responsive.is_empty());
+        assert!(image_plan(&loaded.document, true, true, Default::default(), &mut Vec::new()).is_empty());
         let folder = Folder::new();
         let path = folder.file("pixel.ppm", "P3\n2 1\n255\n255 0 0 0 255 0\n");
         let local = local(&navigation::explicit(&path).unwrap()).unwrap();

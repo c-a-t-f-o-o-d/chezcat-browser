@@ -416,6 +416,7 @@ impl App {
     pub(super) fn process_image_requests(&mut self) -> bool {
         if self.script_jobs_paused() { return false; }
         let Some(page) = &mut self.scripting else { return false; };
+        page.reach_lazy_images(&self.document);
         let (changed, removed, requests) = page.take_image_changes();
         let any = self.admit_image_requests(changed, removed, requests);
         if let Some(page) = &mut self.scripting {

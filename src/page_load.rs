@@ -263,9 +263,12 @@ pub(super) fn load(
     let mut loaded = open(received, options, cancel)?;
     port.policies(&loaded.csp);
     let mut stats = LoadStats::new(started);
-    let (mut image_plan, _) = image_plan(
+    // Lazy images are for the page, which knows where they are.
+    let lazy = crate::scripting::script_lazy_images::may_wait(loaded.scripting_blocked.is_none(), options.images, &loaded.csp);
+    let mut image_plan = image_plan(
         &loaded.document,
         loaded.scripting_blocked.is_none(),
+        lazy,
         options.image_environment,
         &mut loaded.events,
     );

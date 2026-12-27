@@ -962,13 +962,13 @@ pub(super) struct ImageReference {
 pub(super) fn image_plan(
     doc: &Document,
     scripting: bool,
+    lazy: bool,
     environment: crate::image_selection::Environment,
     events: &mut Vec<String>,
-) -> (Vec<ImageReference>, Vec<usize>) {
+) -> Vec<ImageReference> {
     let inert = inert_nodes(doc, scripting);
     let selector = crate::image_selection::Selector::new(doc, environment);
     let mut plan = Vec::new();
-    let mut responsive = Vec::new();
     let mut group = 0;
     // Each image has the policy that was declared before it.
     let mut referrer_policy = doc.response_referrer_policy;
@@ -994,15 +994,7 @@ pub(super) fn image_plan(
                     .attr(node, "type")
                     .is_some_and(|kind| kind.eq_ignore_ascii_case("image"))
         {
-            if selector.environment_sensitive(node) {
-                if responsive.len() < crate::scripting::MAX_IMAGE_REQUESTS {
-                    responsive.push(node);
-                } else if responsive.len() == crate::scripting::MAX_IMAGE_REQUESTS {
-                    events.push("Responsive image tracking limit reached; further references retain their initial selection.".into());
-                    // One diagnostic, without retaining an unbounded node list.
-                    responsive.push(usize::MAX);
-                }
-            }
+            if lazy && crate::scripting::script_lazy_images::is_lazy(doc, node) { continue; }
             let selection = selector.select(node);
             for diagnostic in selection.diagnostics {
                 events.push(format!("IMAGE node {node}: {diagnostic}"));
@@ -1021,8 +1013,7 @@ pub(super) fn image_plan(
             }
         }
     }
-    responsive.retain(|&node| node != usize::MAX);
-    (plan, responsive)
+    plan
 }
 
 #[allow(clippy::too_many_arguments)]

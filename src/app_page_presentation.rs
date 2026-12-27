@@ -1086,7 +1086,7 @@ impl ViewportRequest {
         let raster = &self.raster;
         let height = (raster.bottom - raster.top).max(1);
         page.document.media_environment = Some(self.environment);
-        let picture_report = super::responsive_images::follow(&page.document, page.scripting.as_mut(), &mut page.pictures, &self.base, self.pictures);
+        let mut picture_report = super::responsive_images::follow(&page.document, page.scripting.as_mut(), &mut page.pictures, &self.base, self.pictures);
         let script_report = self.script_notice.as_deref().map(Arc::<str>::from).or_else(|| {
             if !self.script_report_requested && !self.password_verification { return None; }
             if let Some(reason) = &page.start_failure { return Some(Arc::from(reason.as_str())); }
@@ -1273,6 +1273,7 @@ impl ViewportRequest {
         if let Some(realm) = page.scripting.as_mut().filter(|_| !held) {
             realm.set_geometry_scroll(if alternate.is_none() { scroll } else { self.document_scroll.get() });
             if alternate.is_none() { realm.set_geometry_scroll_x(scroll_x); }
+            if here && !self.stopped { picture_report.requests = realm.reach_lazy_images(document); }
         }
         let window = raster.window(scroll);
         let mut pictures = svg.as_mut().map_or_else(|| raster.images.as_ref().clone(), |turn| std::mem::take(&mut turn.images));

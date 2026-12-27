@@ -37,10 +37,14 @@ pub(super) struct ImageEntry {
     outside: Option<(usize, usize)>,
     /// Such an image is in the document now and gets its file from there.
     entering: bool,
+    /// The image was lazy when it chose this file. The load event of the
+    /// document does not wait for it.
+    lazy: bool,
 }
 
 impl ImageEntry {
     pub(super) fn size_outside(&self) -> Option<(usize, usize)> { self.outside.filter(|_| self.available) }
+    pub(super) fn delays_load(&self) -> bool { self.pending && !self.lazy }
 }
 
 /// Images whose file is still to be chosen, in the order of their changes.
@@ -49,7 +53,7 @@ pub(super) struct Undecided { order: Vec<usize>, waiting: HashMap<usize, u64>, c
 
 impl Undecided {
     pub(super) fn contains(&self, node: usize) -> bool { self.waiting.contains_key(&node) }
-    fn push(&mut self, node: usize) {
+    pub(super) fn push(&mut self, node: usize) {
         self.changes += 1;
         if self.waiting.insert(node, self.changes).is_none() { self.order.push(node); }
     }
@@ -57,7 +61,7 @@ impl Undecided {
     pub(super) fn changes(&self) -> u64 { self.changes }
     /// Whether an image has changed after so many changes.
     pub(super) fn changed_since(&self, node: usize, changes: u64) -> bool { self.waiting.get(&node).is_some_and(|&last| last > changes) }
-    fn reserve(&mut self, count: usize) -> Result<(), String> {
+    pub(super) fn reserve(&mut self, count: usize) -> Result<(), String> {
         self.order.try_reserve(count).and_then(|()| self.waiting.try_reserve(count)).map_err(|_| "Image choice reservation failed.".into())
     }
     /// The file is chosen already.
@@ -82,6 +86,7 @@ pub(super) struct ImagesState {
     /// What a new size of the window has changed.
     pub choices: crate::image_selection::choices::Choices,
     pub decodes: script_image_decode::Decodes,
+    pub lazy: super::script_lazy_images::Lazy,
 }
 
 pub(super) struct ImageChange { generation: u64, selected: String, request: Option<DynamicImage> }
@@ -98,7 +103,9 @@ impl ImagesState {
         self.changed.clear();
         self.choices.abandon();
         self.decodes.end_all();
-        for entry in self.entries.values_mut() {
+        for (&node, entry) in &mut self.entries {
+            // An image that has asked for nothing goes on waiting.
+            if self.lazy.waits(node) { continue; }
             // Stop leaves the displayed resource intact and invalidates any
             // abandoned completion without manufacturing an error/load event.
             entry.pending = false;
@@ -112,7 +119,68 @@ impl ImagesState {
 
     pub(super) fn has_undecided(&self) -> bool { !self.undecided.waiting.is_empty() }
 
+    /// How many lazy images have asked for a file that is not here.
+    pub(super) fn lazy_requests(&self) -> usize {
+        self.entries.iter().filter(|(&node, entry)| entry.pending && entry.lazy && !self.lazy.waits(node)).count()
+    }
+
+    pub(super) fn has_requests(&self) -> bool { !self.pending.is_empty() }
+
+    /// Images that became lazy in the script that chose their file wait too.
+    pub(super) fn hold_lazy_requests(&mut self, doc: &Document) {
+        let Self { pending, entries, lazy, attempts, .. } = self;
+        pending.retain(|request| {
+            let Some(entry) = entries.get_mut(&request.node).filter(|entry| entry.pending && !entry.lazy) else { return true };
+            if !lazy.holds(doc, request.node) || !has_address(request) { return true; }
+            entry.lazy = true;
+            *attempts = attempts.saturating_sub(1);
+            lazy.wait(request.node);
+            false
+        });
+    }
+
+    /// A waiting image has another choice in the window as it is now.
+    pub(super) fn choose_waiting(&mut self, node: usize, address: String, density: f64) {
+        let Some(entry) = self.entries.get_mut(&node) else { return };
+        entry.density = density;
+        entry.selected = address;
+        if !entry.available { entry.current.clone_from(&entry.selected); }
+    }
+
+    /// A waiting image is about to ask for its file.
+    pub(super) fn count_lazy_request(&mut self, node: usize, counted: bool) -> Result<(), String> {
+        if !counted { return Ok(()); }
+        if self.attempts >= MAX_IMAGE_REQUESTS {
+            if let Some(entry) = self.entries.get_mut(&node) { entry.pending = false; }
+            self.decodes.end(node, false);
+            return Err(format!("Dynamic image attempt limit reached ({MAX_IMAGE_REQUESTS} per document)."));
+        }
+        self.attempts += 1;
+        Ok(())
+    }
+
+    pub(super) fn ask(&mut self, request: DynamicImage) { self.pending.push_back(request); }
+
     pub(super) fn has_changes(&self) -> bool { !self.changed.is_empty() || !self.removed.is_empty() || !self.pending.is_empty() }
+}
+
+/// Without an address the image fails at once, also when it is lazy.
+fn has_address(request: &DynamicImage) -> bool {
+    crate::image_data::is_data(&request.source) || !request.source.trim().is_empty() && crate::navigation::resolve(&request.source, &request.base).is_ok()
+}
+
+impl State {
+    fn new_image_request(&self, node: usize, generation: u64, source: &str, density: f64, marks: ImageMarks) -> DynamicImage {
+        let origin = self.location.as_ref().map(|location| location.source.clone()).unwrap_or_else(crate::navigation::Location::home);
+        let base = self.dynamic.base.as_ref().unwrap_or(&origin).clone();
+        DynamicImage { marks, node, generation, source: source.to_owned(), density, base, origin, policy: self.dynamic.policy.clone(), outside: false, available: false }
+    }
+
+    /// The request of an image that has waited for its place in the view.
+    pub(super) fn waiting_image_request(&self, node: usize) -> Option<DynamicImage> {
+        let entry = self.images.entries.get(&node).filter(|entry| entry.pending)?;
+        Some(self.new_image_request(node, entry.generation, &entry.selected, entry.density, entry.marks?))
+    }
 }
 
 /// Whether an image chooses its file. All do whose document has a window, also
@@ -137,9 +205,10 @@ impl Page {
 
     /// Choose the files of pictures again, if this environment is new.
     pub(crate) fn follow_environment(&mut self, doc: &Document, environment: crate::image_selection::Environment) {
-        let ImagesState { entries, choices, .. } = &mut self.state.images;
-        let (entries, inert) = (&*entries, &self.state.inert_documents);
-        let followed = choices.follow(doc, environment, |node| (doc.nodes.connected(node) || entries.contains_key(&node)) && takes_part(doc, inert, node),
+        let ImagesState { entries, choices, lazy, .. } = &mut self.state.images;
+        let (entries, lazy, inert) = (&*entries, &*lazy, &self.state.inert_documents);
+        // A waiting image chooses when it comes near the view.
+        let followed = choices.follow(doc, environment, |node| (doc.nodes.connected(node) || entries.contains_key(&node)) && takes_part(doc, inert, node) && !lazy.waits(node),
             |node| entries.get(&node).is_none_or(|entry| entry.available && !entry.pending));
         if let Err(error) = followed { self.state.error("Responsive picture", &error); }
     }
@@ -171,6 +240,7 @@ impl Page {
     }
 
     pub fn set_initial_images(&mut self, sources: HashMap<usize, String>, present: &HashMap<usize, std::sync::Arc<crate::image::Bitmap>>, pending: bool, enabled: bool) {
+        self.state.images.lazy.refused = !enabled;
         for (node, source) in sources {
             let available = present.contains_key(&node);
             self.state.images.entries.insert(node, ImageEntry {
@@ -218,6 +288,8 @@ impl Page {
         entry.current = entry.selected.clone();
         if request.available { self.state.images.attempts = self.state.images.attempts.saturating_sub(1); }
         self.state.images.decodes.end(request.node, success);
+        // The next picture of the page has room for another lazy image.
+        self.state.changed |= self.state.images.lazy.is_crowded();
         !entered
     }
 
@@ -322,7 +394,7 @@ impl Bridge<'_> {
         }
         self.reserve_undecided(undecided.len())?;
         let candidates = plain;
-        let attempts = candidates.iter().filter(|&&node| self.doc.attr(node, "src").is_some()).count();
+        let attempts = candidates.iter().filter(|&&node| self.doc.attr(node, "src").is_some() && !self.state.images.lazy.holds(self.doc, node)).count();
         self.reserve_image_changes(candidates.len(), attempts)?;
         let mut plans = Vec::new();
         plans.try_reserve(candidates.len()).map_err(|_| "Image connection reservation failed.")?;
@@ -346,8 +418,11 @@ impl Bridge<'_> {
     }
 
     pub(super) fn reserve_image_changes(&mut self, count: usize, attempts: usize) -> Result<(), String> {
-        // Each committed candidate also scans the candidates queued before it.
-        let batch_work = count.checked_mul(count.saturating_sub(1)).ok_or("Image connection work overflow.")? / 2;
+        // Each committed candidate also scans the requests queued before it.
+        // Candidates without one, such as lazy images, do not join the queue.
+        let queued = attempts.checked_mul(attempts.saturating_sub(1)).ok_or("Image connection work overflow.")? / 2;
+        let others = count.saturating_sub(attempts).checked_mul(attempts).ok_or("Image connection work overflow.")?;
+        let batch_work = queued.checked_add(others).ok_or("Image connection work overflow.")?;
         self.state.work(batch_work)?;
         if self.state.images.attempts.saturating_add(attempts) > MAX_IMAGE_REQUESTS { return Err("Dynamic image attempt limit reached.".into()); }
         self.state.images.entries.try_reserve(count).map_err(|_| "Image entry reservation failed.")?;
@@ -369,15 +444,13 @@ impl Bridge<'_> {
 
     fn image_request(&mut self, node: usize, generation: u64, source: &str, density: f64, marks: ImageMarks) -> Result<DynamicImage, String> {
         self.state.copies(source.len().saturating_mul(4).saturating_add(self.state.dynamic.policy.clone_work_bytes()))?;
-        let origin = self.state.location.as_ref().map(|location| location.source.clone()).unwrap_or_else(crate::navigation::Location::home);
-        let base = self.state.dynamic.base.as_ref().unwrap_or(&origin).clone();
-        Ok(DynamicImage { marks, node, generation, source: source.to_owned(), density, base, origin, policy: self.state.dynamic.policy.clone(), outside: false, available: false })
+        Ok(self.state.new_image_request(node, generation, source, density, marks))
     }
 
     pub(super) fn prepare_image_change(&mut self, node: usize, source: Option<&str>, density: f64, marks: ImageMarks) -> Result<ImageChange, String> {
         self.state.work(self.state.images.pending.len())?;
         let generation = self.state.images.entries.get(&node).map_or(Some(1), |entry| entry.generation.checked_add(1)).ok_or("Image request generation exhausted.")?;
-        if source.is_some() && self.state.images.attempts >= MAX_IMAGE_REQUESTS {
+        if source.is_some() && self.state.images.attempts >= MAX_IMAGE_REQUESTS && !self.state.images.lazy.holds(self.doc, node) {
             return Err(format!("Dynamic image attempt limit reached ({MAX_IMAGE_REQUESTS} per document)."));
         }
         self.state.images.entries.try_reserve(1).map_err(|_| "Image entry reservation failed.")?;
@@ -399,10 +472,12 @@ impl Bridge<'_> {
     fn commit_image_choice(&mut self, node: usize, change: ImageChange) {
         self.state.images.choices.forget(node);
         self.state.images.undecided.remove(node);
+        self.state.images.lazy.leave(node);
+        let lazy = change.request.as_ref().is_some_and(|request| self.state.images.lazy.holds(self.doc, node) && has_address(request));
         let entry = self.state.images.entries.entry(node).or_default();
         entry.generation = change.generation;
         entry.selected = change.selected;
-        entry.entering = false;
+        (entry.entering, entry.lazy) = (false, lazy);
         if let Some(request) = &change.request { (entry.density, entry.marks) = (request.density, Some(request.marks)); }
         entry.pending = change.request.is_some();
         if !entry.available || change.request.is_none() { entry.current = entry.selected.clone(); }
@@ -414,6 +489,12 @@ impl Bridge<'_> {
         }
         self.state.images.changed.insert(node);
         self.state.images.pending.retain(|request| request.node != node);
+        if lazy {
+            // The next picture of the page tells how far away the image is.
+            self.state.images.lazy.wait(node);
+            self.state.changed = true;
+            return;
+        }
         if let Some(mut request) = change.request {
             request.outside = !self.doc.nodes.connected(node);
             self.state.images.attempts += 1;

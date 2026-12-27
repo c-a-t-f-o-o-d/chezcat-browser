@@ -81,6 +81,8 @@ pub(crate) use script_media::event_name as media_event_name;
 pub use script_images::DynamicImage;
 #[path = "script_responsive_images.rs"]
 mod responsive_images;
+#[path = "script_lazy_images.rs"]
+pub(crate) mod script_lazy_images;
 #[path = "script_image_decode.rs"]
 mod script_image_decode;
 pub(crate) use script_images::MAX_IMAGE_REQUESTS;
@@ -2127,6 +2129,7 @@ impl Page {
         self.state.history = history;
         if doc.style_policy != *policy { doc.style_policy = policy.clone(); }
         self.state.dynamic.policy = policy.clone();
+        self.begin_lazy_images(doc);
         self.state.dynamic.script_count = sources.len();
         self.state.dynamic.source_bytes = sources.iter().map(|script| script.source.len()).sum();
         self.begin_job();
@@ -2497,6 +2500,10 @@ impl Page {
         if self.state.ready == "loading" {
             // Startup hit its hard budget before the readiness notification.
             self.state.ready = "interactive";
+        }
+        if self.state.images.lazy.reaching() {
+            // The images choose also when no script has run.
+            self.uninterrupted(|page| { page.begin_job(); page.choose_images(doc, forms); });
         }
         self.report_reached_images(doc, forms, true);
         self.report_reached_sheets(doc, forms, true);
@@ -2878,7 +2885,7 @@ impl Page {
             self.state.dynamic.load_ready = true;
             if self.state.background_pending || self.state.dynamic.in_flight != 0 || self.state.stylesheets.in_flight != 0
                 || self.state.embedded_video.as_ref().is_some_and(|video| video.load_pending)
-                || self.state.images.entries.values().any(|entry| entry.pending)
+                || self.state.images.entries.values().any(|entry| entry.delays_load())
             {
                 return Outcome::default();
             }

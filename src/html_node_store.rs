@@ -33,6 +33,8 @@ pub struct NodeStore {
     /// Images whose choice of a file scripts may have changed since this was
     /// read. There is no list while nothing asks for it.
     pub(super) pictures: Option<Vec<usize>>,
+    /// Whether the `loading` attribute of an image has changed.
+    pub(super) loading_changed: bool,
     #[cfg(test)]
     written: tests::Written,
 }
@@ -46,7 +48,7 @@ struct Facts {
 }
 
 /// The attributes of images and sources that take part in the choice of a file.
-const PICTURE_ATTRIBUTES: [&str; 6] = ["srcset", "sizes", "media", "type", "crossorigin", "referrerpolicy"];
+const PICTURE_ATTRIBUTES: [&str; 7] = ["srcset", "sizes", "media", "type", "crossorigin", "referrerpolicy", "loading"];
 
 /// The position record of a node without a parent.
 const DETACHED: usize = usize::MAX;
@@ -404,6 +406,7 @@ impl NodeStore {
     /// Note a changed attribute that takes part in the choice of a file. A new
     /// `src` is a request of its own.
     fn picture_attribute(&mut self, element: usize, name: &str) {
+        if name == "loading" { self.loading_changed |= self.is_html(element, "img"); return; }
         let Some(pictures) = &mut self.pictures else { return };
         let node = &self.nodes[element];
         let NodeKind::Element { tag, .. } = &node.kind else { return };
@@ -433,6 +436,9 @@ impl NodeStore {
     pub(crate) fn picture_changed_since(&self, node: usize, changes: usize) -> bool {
         self.pictures.as_ref().and_then(|pictures| pictures.get(changes..)).is_some_and(|later| later.contains(&node))
     }
+
+    /// Whether a script has changed how an image loads since the last call.
+    pub(crate) fn take_loading_changed(&mut self) -> bool { take(&mut self.loading_changed) }
 
     pub(crate) fn take_changed_pictures(&mut self) -> Vec<usize> { self.pictures.as_mut().map(take).unwrap_or_default() }
 
