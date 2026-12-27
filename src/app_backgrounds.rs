@@ -216,7 +216,7 @@ impl App {
                 if !self.images_enabled {
                     return Err("Images disabled by user.".into());
                 }
-                Ok(DynamicImage {
+                Ok(DynamicImage { outside: false,
                     unmarked: true,
                     node,
                     generation,

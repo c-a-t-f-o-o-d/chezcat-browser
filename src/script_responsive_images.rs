@@ -31,10 +31,10 @@ impl Bridge<'_> {
 
     fn choose_images(&mut self) -> Result<(), String> {
         let mut nodes = self.doc.nodes.take_changed_pictures();
-        nodes.append(&mut self.state.images.undecided);
+        nodes.append(&mut self.state.images.undecided.take());
         let mut seen = HashSet::new();
         seen.try_reserve(nodes.len()).map_err(|_| "Cannot reserve changed pictures.")?;
-        nodes.retain(|&node| seen.insert(node) && script_images::takes_part(self.doc, &self.state.images.entries, node));
+        nodes.retain(|&node| seen.insert(node) && script_images::takes_part(self.doc, &self.state.inert_documents, node));
         if nodes.is_empty() { return Ok(()); }
         // All pictures choose in the same environment, and follow it together.
         let environment = self.state.images.choices.environment()
@@ -52,6 +52,9 @@ impl Bridge<'_> {
             // Without a usable candidate the image fails, and says so.
             let empty = || (responsive || self.doc.attr(node, "src").is_some()).then(|| (String::new(), 1.0));
             (node, chosen.or_else(empty))
+        }).filter(|(node, chosen): &(usize, Option<_>)| {
+            // An image without a file that never had one has nothing to change.
+            chosen.is_some() || self.doc.nodes.connected(*node) || self.state.images.entries.contains_key(node)
         }).collect();
         self.reserve_image_changes(choices.len(), choices.iter().filter(|(_, chosen)| chosen.is_some()).count())?;
         for (node, chosen) in choices {

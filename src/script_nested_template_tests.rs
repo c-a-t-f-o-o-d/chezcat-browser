@@ -120,7 +120,7 @@ fn nested_template_retained_refusal_preserves_existing_indexes_and_recovers() {
 }
 
 #[test]
-fn nested_template_picture_preserves_inert_source_and_fallback_without_fetching() {
+fn nested_template_picture_preserves_inert_source_and_fallback_and_only_its_copy_asks() {
     let (mut doc, mut forms, mut page) = fixture();
     run(&mut doc, &mut forms, &mut page, r#"
 var host=document.createElement('template');
@@ -134,8 +134,8 @@ if(copy===pic||copy.ownerDocument!==document||copy.isConnected||
    copy.firstChild.getAttribute('srcset')!=='/large.png 2x'||
    copy.lastChild.getAttribute('src')!=='/small.png')throw 'picture copy';
 "#);
-    assert!(!page.has_host_tasks());
-    assert!(page.take_image_changes().2.is_empty());
+    let requests = page.take_image_changes().2;
+    assert_eq!(requests.iter().map(|request| (request.source.as_str(), request.density, request.outside)).collect::<Vec<_>>(), [("/large.png", 2.0, true)]);
     let result = page.console_eval(&mut doc, &mut forms, "document.importNode(src,true);");
     assert_eq!(result.errors, 1);
     assert!(page.take_image_changes().2.is_empty());

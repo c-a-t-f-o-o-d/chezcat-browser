@@ -480,7 +480,8 @@ impl Bridge<'_> {
             .geometry
             .as_ref()
             .and_then(|geometry| geometry.image_dimensions(node))
-            .filter(|_| self.state.images.entries.get(&node).is_none_or(|entry| entry.available));
+            .filter(|_| self.state.images.entries.get(&node).is_none_or(|entry| entry.available))
+            .or_else(|| self.state.images.entries.get(&node)?.size_outside());
         Ok(Some(match name {
             "src" => return self.image_source(node).map(Some),
             "alt" => {
@@ -501,8 +502,8 @@ impl Bridge<'_> {
             "naturalHeight" => Value::Number(dimensions.map_or(0, |size| size.1) as f64),
             "complete" => Value::Bool(
                 self.state.images.entries.get(&node).map_or_else(
-                    || dimensions.is_some() || self.without_image_source(node),
-                    |entry| !entry.pending && !self.state.images.choices.waits(node) && !self.state.images.undecided.contains(&node) && !self.doc.nodes.picture_changed(node) || self.without_image_source(node)),
+                    || dimensions.is_some() || !self.state.images.undecided.contains(node) && self.without_image_source(node),
+                    |entry| !entry.pending && !self.state.images.choices.waits(node) && !self.state.images.undecided.contains(node) && !self.doc.nodes.picture_changed(node) || self.without_image_source(node)),
             ),
             "currentSrc" => {
                 if let Some(entry) = self.state.images.entries.get(&node) {

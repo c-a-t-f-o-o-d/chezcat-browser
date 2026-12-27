@@ -987,7 +987,7 @@ fn image_slot_job(app: &App, site: &Site, background: bool, generation: u64, sou
     Job {
         epoch: 19,
         slot: if background { Slot::Background } else { Slot::ScriptImage },
-        request: DynamicImage { unmarked: true, node: 7, generation, source: source.into(), density: 1.0, base: origin.clone(),
+        request: DynamicImage { outside: false, unmarked: true, node: 7, generation, source: source.into(), density: 1.0, base: origin.clone(),
             policy: crate::csp::PolicySet::new(&origin), origin },
         blocking: Arc::new(crate::blocking::Policy::new(&app.profile.data().settings.blocking)),
         network: app.network.clone(), cancel: Arc::new(AtomicBool::new(false)), enabled: true,
@@ -4546,4 +4546,37 @@ document.getElementById('activate').onclick=function(e){{if(!e.isTrusted||e.curr
     let actual=id(&app,"actual");let expected=app.document.attr(id(&app,"reference"),"data-fit-reference").unwrap();let method=app.document.attr(actual,"data-fit-method").unwrap();let member=app.document.attr(actual,"data-fit-member").unwrap();let priority=app.document.attr(actual,"data-fit-priority").unwrap();let getter_mutations=app.document.attr(actual,"data-fit-getter-mutations").unwrap();let reset_mutations=app.document.attr(actual,"data-fit-reset-mutations").unwrap();
     println!("inline scroll spacing side witness: case={case} copied_method={method:?} copied_member={member:?} priority={priority:?} expected={expected:?} getter_mutations={getter_mutations} reset_mutations={reset_mutations}");
     assert_eq!((differences,method,member,priority,geometry_equal,getter_mutations,navigation_scroll,reset_mutations),(0,expected,expected,expected_priority.as_str(),true,"0",expected_scroll,if copied{"2"}else{"0"}),"physical scroll-spacing side consumer must match literal pixels, geometry, values, priorities, atomic reset notifications, zero getter mutation and native navigation offset");
+}
+
+#[test]
+fn files_outside_of_the_document_have_an_allowance_of_their_own() {
+    let app = App::new();
+    let worker = Worker::new(app.wake.clone(), app.trust.clone(), app.cookies.clone()).unwrap();
+    // Sixteen mebibytes each, of which four fit.
+    let picture = || crate::image::DecodedImage::still(Bitmap { width: 2048, height: 2048, pixels: vec![0xff123456; 2048 * 2048] });
+    for node in 1..=4 { worker.keep(1, node, 1.0, picture()); }
+    assert_eq!(worker.kept(), [1, 2, 3, 4]);
+    worker.keep(1, 5, 1.0, picture());
+    assert_eq!(worker.kept(), [2, 3, 4, 5]);
+    // A new file of the same image takes the place of the old one.
+    worker.keep(1, 3, 2.0, picture());
+    assert_eq!(worker.kept(), [2, 4, 5, 3]);
+    assert_eq!(worker.take_kept(1, 3).map(|kept| kept.density), Some(2.0));
+    assert!(worker.take_kept(1, 3).is_none() && worker.take_kept(2, 4).is_none());
+    worker.release_others(2);
+    assert!(worker.kept().is_empty());
+}
+
+#[test]
+fn an_image_outside_of_the_document_loads_beside_a_document_full_of_pictures() {
+    let site = Site::new();
+    let mut app = open(&site, "/fresh");
+    wait(&mut app, |app| !app.is_loading());
+    for node in 100_001..=100_004 {
+        app.images.insert(node, Arc::new(Bitmap { width: 2048, height: 2048, pixels: vec![0xff123456; 2048 * 2048] }));
+    }
+    eval(&mut app, "var img=new Image(),seen='';img.onload=img.onerror=function(event){seen+=event.type+img.naturalWidth};img.src='/two.ppm';");
+    wait(&mut app, |app| !app.is_loading());
+    eval(&mut app, "if(!/^load[1-9]/.test(seen)||!img.complete)throw Error(seen);");
+    assert_eq!(app.images.len(), 4);
 }

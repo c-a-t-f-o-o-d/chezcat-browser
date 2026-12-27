@@ -38,6 +38,9 @@ pub(crate) enum ResourceResult {
     Stylesheet { node: usize, source: Option<(String, Location)>, removed: HashSet<usize> },
     /// How the pictures of these nodes enter the document, if they do.
     Images { current: Vec<(usize, Option<Admitted>)>, events: Vec<String>, parser: bool },
+    /// The picture of an image outside of the document. The window keeps it in
+    /// case that the image enters.
+    Outside(usize),
     Fonts,
     Retired,
 }
@@ -50,12 +53,12 @@ mod bytes {
         Stylesheet(number, response, styles), Image(request, response, budget), Picture(request, response, budget),
         Initial { pictures, outcomes, budget, dispatch_events }, Fonts(fonts),
     });
-    wire!(enum ResourceResult { Stylesheet { node, source, removed }, Images { current, events, parser }, Fonts, Retired });
+    wire!(enum ResourceResult { Stylesheet { node, source, removed }, Images { current, events, parser }, Outside(node), Fonts, Retired });
 }
 
 impl std::fmt::Debug for ResourceResult {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self { Self::Stylesheet { .. } => "Stylesheet", Self::Images { .. } => "Images", Self::Fonts => "Fonts", Self::Retired => "Retired" })
+        f.write_str(match self { Self::Stylesheet { .. } => "Stylesheet", Self::Images { .. } => "Images", Self::Outside(_) => "Outside", Self::Fonts => "Fonts", Self::Retired => "Retired" })
     }
 }
 
@@ -67,7 +70,7 @@ impl ResourceCommand {
 
     pub(super) fn deliver_checked(self, doc: &mut PageDocument, signal: &crate::javascript::ExecutionInterrupt) -> ResourceResult {
         if signal.is_cancelled() { return ResourceResult::Retired; }
-        let page = doc.scripting.as_mut();
+        let mut page = doc.scripting.as_mut();
         match self {
             Self::Stylesheet(number, response, mut styles) => {
                 let Some(page) = page else { return ResourceResult::Retired };
@@ -95,14 +98,27 @@ impl ResourceCommand {
             Self::Image(request, response, mut budget) => {
                 let Some(page) = page else { return ResourceResult::Retired };
                 if !page.current_image_request(&request) { return ResourceResult::Retired; }
+                if !doc.document.nodes.connected(request.node) {
+                    let size = response.and_then(Measure::apart);
+                    let announced = page.settle_dynamic_image(&request, size.is_ok());
+                    let events = size.as_ref().err().map(|error| format!("DYNAMIC IMAGE node {}: {error}", request.node)).into_iter().collect();
+                    page.hold_image_outside(request.node, size.as_ref().ok().map(|size| size.unwrap_or_default()));
+                    if announced { page.finish_image_event(&mut doc.document, &mut doc.forms, request.node, size.is_ok()); }
+                    return if page.holds_image_outside(request.node) { ResourceResult::Outside(request.node) }
+                        else {
+                            let current = if page.matches_image_generation(request.node, request.generation) { vec![(request.node, None)] } else { Vec::new() };
+                            ResourceResult::Images { current, events, parser: false }
+                        };
+                }
                 let mut events = Vec::new();
                 let asset = match response.and_then(|measure| budget.admit(request.node, false, measure)) {
                     Ok(admitted) => Some(admitted),
                     Err(error) => { events.push(format!("DYNAMIC IMAGE node {}: {error}", request.node)); budget.remove(request.node); None }
                 };
                 page.set_native_image_dimensions(request.node, budget.natural_size(request.node));
-                page.settle_dynamic_image(&request, asset.is_some());
-                page.finish_image_event(&mut doc.document, &mut doc.forms, request.node, asset.is_some());
+                if page.settle_dynamic_image(&request, asset.is_some()) {
+                    page.finish_image_event(&mut doc.document, &mut doc.forms, request.node, asset.is_some());
+                }
                 let current = if page.matches_image_generation(request.node, request.generation) { vec![(request.node, asset)] } else { Vec::new() };
                 ResourceResult::Images { current, events, parser: false }
             }
@@ -110,6 +126,19 @@ impl ResourceCommand {
                 let (node, number) = (request.node, request.generation);
                 let awaited = match &page { Some(page) => page.awaits_picture(node, number), None => doc.pictures.awaits(node, number) };
                 if !awaited { return ResourceResult::Retired; }
+                if let Some(page) = page.as_mut().filter(|_| !doc.document.nodes.connected(node)) {
+                    let size = response.and_then(Measure::apart);
+                    page.settle_picture(&request, size.is_ok());
+                    let size = match size {
+                        Ok(size) => size,
+                        // The image keeps its file.
+                        Err(error) => return ResourceResult::Images { current: Vec::new(), events: vec![format!("RESPONSIVE IMAGE node {node}: {error}")], parser: false },
+                    };
+                    page.hold_image_outside(node, Some(size.unwrap_or_default()));
+                    page.finish_image_event(&mut doc.document, &mut doc.forms, node, true);
+                    return if page.holds_image_outside(node) { ResourceResult::Outside(node) }
+                        else { ResourceResult::Images { current: Vec::new(), events: Vec::new(), parser: false } };
+                }
                 let admitted = response.and_then(|measure| budget.admit(node, false, measure));
                 let success = admitted.is_ok();
                 match page {
@@ -334,6 +363,12 @@ impl App {
                         self.animations.remove(&node);
                         self.image_densities.remove(&node);
                     }
+                }
+            }
+            ResourceResult::Outside(node) => {
+                self.events.append(&mut pictures.events);
+                if let Some(asset) = pictures.assets.remove(&node) {
+                    self.keep_image_outside(node, pictures.densities.get(&node).copied().unwrap_or(1.0), asset);
                 }
             }
             // The arrival has asked for a new picture already.

@@ -51,36 +51,60 @@ struct Completion {
 struct Shared {
     queue: VecDeque<Job>,
     completed: VecDeque<Completion>,
-    active: Option<(usize, Slot, Arc<AtomicBool>)>,
+    /// What each thread works on.
+    active: [Option<(usize, Slot, Arc<AtomicBool>)>; 2],
     stopping: bool,
     wake: loader::Wake,
+    /// Files of images outside of the document, the oldest first.
+    outside: VecDeque<Outside>,
 }
 
-pub(super) struct Worker { state: Arc<(Mutex<Shared>, Condvar)> }
+/// A file that waits for its image to enter the document. It is not a picture
+/// of the page and takes nothing from what these may have.
+struct Outside { epoch: u64, node: usize, density: f64, asset: crate::image::DecodedImage, bytes: usize }
+
+/// Images outside of the document, which a page may ask for and never show,
+/// have a thread of their own, so that pictures do not wait for them.
+pub(super) struct Worker { state: Arc<(Mutex<Shared>, Condvar)>, trust: Arc<crate::trust::Store>, cookies: Arc<crate::cookies::Session>, second: AtomicBool }
+
+fn lane(request: &DynamicImage) -> usize { usize::from(request.outside) }
 
 impl Worker {
     fn new(wake: loader::Wake, trust: Arc<crate::trust::Store>, cookies: Arc<crate::cookies::Session>) -> Result<Self, String> {
-        let state = Arc::new((Mutex::new(Shared { queue: VecDeque::new(), completed: VecDeque::new(), active: None, stopping: false, wake }), Condvar::new()));
-        let shared = state.clone();
+        let state = Arc::new((Mutex::new(Shared { queue: VecDeque::new(), completed: VecDeque::new(), active: [None, None], stopping: false, wake, outside: VecDeque::new() }), Condvar::new()));
+        let worker = Self { state, trust, cookies, second: AtomicBool::new(false) };
+        worker.start(0)?;
+        Ok(worker)
+    }
+
+    fn start(&self, own: usize) -> Result<(), String> {
+        let (shared, trust, cookies) = (self.state.clone(), self.trust.clone(), self.cookies.clone());
         std::thread::Builder::new().name("image-loader".into()).spawn(move || loop {
             let job = {
                 let mut guard = shared.0.lock().unwrap();
-                while guard.queue.is_empty() && !guard.stopping { guard = shared.1.wait(guard).unwrap(); }
-                if guard.stopping { return; }
-                let job = guard.queue.pop_front().unwrap();
-                guard.active = Some((job.request.node, job.slot, job.cancel.clone()));
+                let job = loop {
+                    if guard.stopping { return; }
+                    if let Some(next) = guard.queue.iter().position(|job| lane(&job.request) == own) { break guard.queue.remove(next).unwrap(); }
+                    guard = shared.1.wait(guard).unwrap();
+                };
+                guard.active[own] = Some((job.request.node, job.slot, job.cancel.clone()));
                 job
             };
             let mut events = Vec::new();
             let mut result = fetch(&job, &trust, cookies.clone(), &mut events);
             let wake = {
                 let mut guard = shared.0.lock().unwrap();
-                guard.active = None;
+                // Files outside of the document wait for their turn here. The
+                // others report that there are too many at once.
+                while own == 1 && !guard.stopping && !job.cancel.load(Ordering::Relaxed) && !fits(&guard.completed, own, &result) {
+                    guard = shared.1.wait(guard).unwrap();
+                }
+                guard.active[own] = None;
                 if guard.stopping { return; }
                 if !job.cancel.load(Ordering::Relaxed) {
                     // Completed assets are separately bounded while the App is
                     // busy. Each individual decode has the decoder's own bound.
-                    let used = guard.completed.iter().filter_map(|completion| completion.result.as_ref().ok()).try_fold(0usize, |used, asset| asset.bytes().and_then(|bytes| used.checked_add(bytes))).unwrap_or(usize::MAX);
+                    let used = guard.completed.iter().filter(|completion| lane(&completion.request) == own).filter_map(|completion| completion.result.as_ref().ok()).try_fold(0usize, |used, asset| asset.bytes().and_then(|bytes| used.checked_add(bytes))).unwrap_or(usize::MAX);
                     result = result.and_then(|mut asset| {
                         if let Loaded::Image(asset) = &mut asset { loader::fit_image_budget(asset, used)?; }
                         Ok(asset)
@@ -90,11 +114,14 @@ impl Worker {
                 guard.wake.clone()
             };
             wake();
-        }).map_err(|error| format!("Cannot start image loader: {error}"))?;
-        Ok(Self { state })
+        }).map(drop).map_err(|error| format!("Cannot start image loader: {error}"))
     }
 
     fn submit(&self, job: Job) -> Result<(), String> {
+        if lane(&job.request) == 1 && !self.second.load(Ordering::Relaxed) {
+            self.start(1)?;
+            self.second.store(true, Ordering::Relaxed);
+        }
         let mut state = self.state.0.lock().unwrap();
         if state.stopping || state.queue.len() + state.completed.len() >= crate::scripting::MAX_IMAGE_REQUESTS {
             return Err("Dynamic image worker queue limit reached.".into());
@@ -105,8 +132,35 @@ impl Worker {
         state.completed.try_reserve(completions).map_err(|_| "Cannot reserve image completions.")?;
         state.queue.try_reserve(1).map_err(|_| "Cannot reserve image worker queue.")?;
         state.queue.push_back(job);
-        self.state.1.notify_one();
+        self.state.1.notify_all();
         Ok(())
+    }
+
+    /// Keep the file of an image outside of the document. The oldest go if
+    /// all together are more than the pictures of a document may be.
+    fn keep(&self, epoch: u64, node: usize, density: f64, asset: crate::image::DecodedImage) {
+        let Ok(bytes) = asset.retained_bytes() else { return };
+        let outside = &mut self.state.0.lock().unwrap().outside;
+        outside.retain(|kept| kept.epoch == epoch && kept.node != node);
+        outside.push_back(Outside { epoch, node, density, asset, bytes });
+        while outside.iter().map(|kept| kept.bytes).sum::<usize>() > loader::MAX_DECODED_IMAGE_BYTES { outside.pop_front(); }
+    }
+
+    /// The images whose files are kept, the oldest first.
+    #[cfg(test)]
+    pub(super) fn kept(&self) -> Vec<usize> { self.state.0.lock().unwrap().outside.iter().map(|kept| kept.node).collect() }
+
+    /// As if other files had taken the place.
+    #[cfg(test)]
+    pub(super) fn drop_kept(&self) { self.state.0.lock().unwrap().outside.clear(); }
+
+    /// The files of a page that is gone go with it.
+    fn release_others(&self, epoch: u64) { self.state.0.lock().unwrap().outside.retain(|kept| kept.epoch == epoch); }
+
+    fn take_kept(&self, epoch: u64, node: usize) -> Option<Outside> {
+        let outside = &mut self.state.0.lock().unwrap().outside;
+        let place = outside.iter().position(|kept| kept.epoch == epoch && kept.node == node)?;
+        outside.remove(place)
     }
 
     pub(super) fn set_wake(&self, wake: loader::Wake) { self.state.0.lock().unwrap().wake = wake; }
@@ -125,14 +179,16 @@ impl Worker {
             (result, more.then(|| state.wake.clone()))
         };
         if let Some(wake) = wake { wake(); }
+        if result.is_some() { self.state.1.notify_all(); }
         result
     }
 
     pub(super) fn cancel_node(&self, node: usize, slot: Slot) {
         let mut state = self.state.0.lock().unwrap();
-        if let Some((active, active_slot, cancel)) = &state.active { if *active == node && *active_slot == slot { cancel.store(true, Ordering::Relaxed); } }
+        for (active, active_slot, cancel) in state.active.iter().flatten() { if *active == node && *active_slot == slot { cancel.store(true, Ordering::Relaxed); } }
         state.queue.retain(|job| job.request.node != node || job.slot != slot);
         state.completed.retain(|completion| completion.request.node != node || completion.slot != slot);
+        self.state.1.notify_all();
     }
 
     pub(super) fn has_completed_script_image(&self) -> bool {
@@ -141,7 +197,7 @@ impl Worker {
 
     fn cancel_environment_images(&self) {
         let mut state = self.state.0.lock().unwrap();
-        if let Some((_, slot, cancel)) = &state.active {
+        for (_, slot, cancel) in state.active.iter().flatten() {
             if *slot != Slot::ScriptImage { cancel.store(true, Ordering::Relaxed); }
         }
         state.queue.retain(|job| job.slot == Slot::ScriptImage);
@@ -150,9 +206,10 @@ impl Worker {
 
     pub(super) fn cancel(&self) {
         let mut state = self.state.0.lock().unwrap();
-        if let Some((_, _, cancel)) = &state.active { cancel.store(true, Ordering::Relaxed); }
+        for (_, _, cancel) in state.active.iter().flatten() { cancel.store(true, Ordering::Relaxed); }
         state.queue.clear();
         state.completed.clear();
+        self.state.1.notify_all();
     }
 }
 
@@ -168,8 +225,21 @@ impl Drop for Worker {
     fn drop(&mut self) {
         self.cancel();
         self.state.0.lock().unwrap().stopping = true;
-        self.state.1.notify_one();
+        self.state.1.notify_all();
     }
+}
+
+/// The size of a picture in CSS pixels.
+pub(super) fn size_at(asset: &crate::image::DecodedImage, density: f64) -> (usize, usize) {
+    natural_image_sizes(&HashMap::from([(0, asset.bitmap.clone())]), &HashMap::from([(0, density)])).remove(&0).unwrap_or_default()
+}
+
+/// Whether a file has room beside those that the App has not taken yet.
+fn fits(completed: &VecDeque<Completion>, own: usize, result: &Result<Loaded, String>) -> bool {
+    let Some(bytes) = result.as_ref().ok().and_then(Loaded::bytes) else { return true };
+    let used: usize = completed.iter().filter(|completion| lane(&completion.request) == own)
+        .filter_map(|completion| completion.result.as_ref().ok()?.bytes()).sum();
+    used == 0 || used.saturating_add(bytes) <= loader::MAX_DECODED_IMAGE_BYTES
 }
 
 fn fetch(job: &Job, trust: &crate::trust::Store, cookies: Arc<crate::cookies::Session>, events: &mut Vec<String>) -> Result<Loaded, String> {
@@ -294,11 +364,18 @@ impl App {
             if let Some(worker) = &self.dynamic_images { worker.cancel_node(node, Slot::ScriptImage); }
             self.cancel_responsive_node(node);
             self.pending_images.remove(&node);
+            if let Some(worker) = &self.dynamic_images { worker.take_kept(self.script_epoch, node); }
         }
         let restyle = !removed.is_empty();
         for node in removed { self.images.remove(&node); self.animations.remove(&node); self.image_densities.remove(&node); }
         if restyle { self.update_script_geometry(); self.reflow(); }
         for request in requests {
+            // The file of an image that has entered the document may be here.
+            let kept = self.dynamic_images.as_ref().filter(|_| !request.outside).and_then(|worker| worker.take_kept(self.script_epoch, request.node));
+            if let Some(kept) = kept {
+                self.finish_dynamic_image(&DynamicImage { density: kept.density, ..request }, Ok(kept.asset));
+                continue;
+            }
             if self.dynamic_images.is_none() {
                 match Worker::new(self.wake.clone(), self.trust.clone(), self.cookies.clone()) {
                     Ok(worker) => self.dynamic_images = Some(worker),
@@ -324,6 +401,7 @@ impl App {
 
     pub(super) fn poll_dynamic_images(&mut self) -> bool {
         if self.native_resources_pending() { return false; }
+        if let Some(worker) = &self.dynamic_images { worker.release_others(self.script_epoch); }
         let backgrounds_only = self.script_jobs_paused() || self.native_page_stopped();
         let Some(completion) = self.dynamic_images.as_ref().and_then(|worker| worker.poll(backgrounds_only)) else { return false; };
         if completion.epoch != self.script_epoch { return false; }
@@ -369,6 +447,7 @@ impl App {
             return;
         }
         if self.scripting.as_ref().is_none_or(|page| !page.current_image_request(request)) { return; }
+        if !self.document.nodes.connected(request.node) { return self.finish_image_outside(request, result); }
         let result = result.and_then(|mut asset| {
             self.fit_chosen_image(request.node, request.density, &mut asset)?;
             Ok(asset)
@@ -391,14 +470,53 @@ impl App {
         self.update_script_geometry();
         self.reflow();
         let page = self.scripting.as_mut().unwrap();
-        page.settle_dynamic_image(request, success);
-        let outcome = page.finish_image_event(&mut self.document, &mut self.forms, request.node, success);
-        if outcome.layout_changed { self.reflow(); }
+        if page.settle_dynamic_image(request, success) {
+            let outcome = page.finish_image_event(&mut self.document, &mut self.forms, request.node, success);
+            if outcome.layout_changed { self.reflow(); }
+        }
         // Finish this owned resource task before consuming its queued navigation.
         self.resume_background_loading();
         self.validate_control_focus();
         self.sync_editors();
         self.show_script_errors();
         if self.view == View::Resources { self.refresh_resource_view(); }
+    }
+
+    /// Scripts hear of a file whose image is not in the document. Nothing is
+    /// drawn, and the file waits for the image to enter.
+    fn finish_image_outside(&mut self, request: &DynamicImage, result: Result<crate::image::DecodedImage, String>) {
+        let node = request.node;
+        let size = result.as_ref().ok().map(|asset| size_at(asset, request.density));
+        let page = self.scripting.as_mut().expect("the page has asked for the file");
+        let announced = page.settle_dynamic_image(request, size.is_some());
+        page.hold_image_outside(node, size);
+        let outcome = if announced { page.finish_image_event(&mut self.document, &mut self.forms, node, size.is_some()) } else { Default::default() };
+        let held = page.holds_image_outside(node);
+        match result {
+            Ok(asset) if held => self.keep_image_outside(node, request.density, asset),
+            Ok(_) => {}
+            Err(error) => {
+                self.forget_picture(node);
+                self.events.push(format!("DYNAMIC IMAGE node {node}: {error}"));
+            }
+        }
+        if outcome.layout_changed { self.reflow(); }
+        self.resume_background_loading();
+        self.validate_control_focus();
+        self.sync_editors();
+        self.show_script_errors();
+        if self.view == View::Resources { self.refresh_resource_view(); }
+    }
+
+    /// The node may have shown an earlier file while it was in the document.
+    fn forget_picture(&mut self, node: usize) {
+        self.images.remove(&node);
+        self.animations.remove(&node);
+        self.image_densities.remove(&node);
+    }
+
+    pub(super) fn keep_image_outside(&mut self, node: usize, density: f64, asset: crate::image::DecodedImage) {
+        self.forget_picture(node);
+        if let Some(worker) = &self.dynamic_images { worker.keep(self.script_epoch, node, density, asset); }
     }
 }

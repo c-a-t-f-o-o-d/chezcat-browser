@@ -55,7 +55,7 @@ wire!(enum ScriptRedirect { Follow, Error, Manual });
 wire!(enum FetchMode { Normal, NoStore, FullReload });
 wire!(enum CorsSettingsMode { NoCors, Anonymous, UseCredentials });
 wire!(enum ScriptInsertion { Parser, Created });
-wire!(struct DynamicImage { unmarked, node, generation, source, density, base, origin, policy });
+wire!(struct DynamicImage { unmarked, node, generation, source, density, base, origin, policy, outside });
 wire!(struct PageNavigation { target, request, form_policy, replace, reload, fragment_navigation });
 // Pictures are decoded on the page side, and nobody changes them later.
 by_number!(Bitmap { width, height, pixels }, Bitmap { width: 1, height: 1, pixels: vec![0xff00_0000] });

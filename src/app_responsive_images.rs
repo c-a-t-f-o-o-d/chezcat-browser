@@ -136,7 +136,7 @@ impl App {
             if state.requests.get(&order.node) == Some(&order.number) || state.ended.get(&order.node).is_some_and(|&ended| ended >= order.number) { continue; }
             state.requests.insert(order.node, order.number);
             changed = true;
-            let request = DynamicImage {
+            let request = DynamicImage { outside: false,
                 unmarked: order.unmarked, node: order.node, generation: order.number, source: order.source, density: order.density,
                 base: self.base_location.clone(), origin: self.location.clone(),
                 policy: report.policy.as_ref().unwrap_or(&self.document_policy).clone(),
@@ -166,6 +166,19 @@ impl App {
             None => self.responsive_images.choices.awaits(request.node, request.generation),
         };
         if !awaited { return true; }
+        if self.scripting.is_some() && !self.document.nodes.connected(request.node) {
+            let page = self.scripting.as_mut().unwrap();
+            page.settle_picture(request, result.is_ok());
+            match result {
+                Ok(asset) => {
+                    page.hold_image_outside(request.node, Some(image_jobs::size_at(&asset, request.density)));
+                    self.keep_image_outside(request.node, request.density, asset);
+                    self.responsive_images.loads.push_back((request.node, request.generation));
+                }
+                Err(error) => self.events.push(format!("RESPONSIVE IMAGE node {}: {error}", request.node)),
+            }
+            return true;
+        }
         let result = result.and_then(|mut asset| {
             self.fit_chosen_image(request.node, request.density, &mut asset)?;
             Ok(asset)

@@ -23,7 +23,8 @@ fn run(doc: &mut Document, forms: &mut Forms, page: &mut Page, source: &str) {
     assert!(!page.has_navigation_request());
     assert!(page.take_dynamic_scripts().is_empty());
     assert!(page.take_dynamic_stylesheets().is_empty());
-    assert!(page.take_image_changes().2.is_empty());
+    // An image outside of the document asks for its file, and no other does.
+    assert!(page.take_image_changes().2.iter().all(|request| request.outside && request.source == "/outside.png"));
 }
 fn controls(forms: &Forms) -> Vec<(usize, Kind, String, String, String, Option<usize>, bool, (usize,usize,usize), bool)> {
     forms.controls.iter().map(|(&node,c)| (node,c.kind,c.name.clone(),c.value.text(),c.caption.clone(),c.owner,c.disabled,
@@ -206,7 +207,7 @@ fn created_button_context_and_native_interior_refusals_preserve_both_models() {
     assert_eq!(forms.controls[&node].caption,"replacement");
     run(&mut doc,&mut forms,&mut page,"var explicit=document.createElement('button');explicit.id='explicit';explicit.name='pending';explicit.type='button';explicit.appendChild(document.createTextNode('Pending'));");
     run(&mut doc,&mut forms,&mut page,"explicit.setAttribute('form','f');if(explicit.form!==null)throw 'not in the page';document.getElementById('host').appendChild(explicit);if(explicit.form!==document.getElementById('f'))throw 'the named form';explicit.remove();");
-    run(&mut doc,&mut forms,&mut page,"var resource=document.createElement('button');resource.id='resource';var image=document.createElement('img');image.id='resource-image';image.src='/unrequested.png';");
+    run(&mut doc,&mut forms,&mut page,"var resource=document.createElement('button');resource.id='resource';var image=document.createElement('img');image.id='resource-image';image.src='/outside.png';");
     let resource=id(&doc,"resource");let image=id(&doc,"resource-image");
     // Internal caption topology tests admission's independent resource guard.
     doc.nodes[resource].children.push(image);
@@ -393,7 +394,7 @@ if(outer.replaceChild(replacement,old)!==old||old.parentNode!==null||old.isConne
 var label=document.createTextNode('Search');
 if(button.replaceChild(label,outer)!==outer||outer.parentNode!==null||!label.isConnected||
    button.textContent!=='Search'||replacement.isConnected)throw 'direct caption replacement';
-var resource=document.createElement('img');resource.src='/unrequested.png';
+var resource=document.createElement('img');resource.src='/outside.png';
 var input=document.createElement('input');
 var move=document.createElement('span');move.textContent='Moved';
 var donor=document.createDocumentFragment();donor.appendChild(move);

@@ -1013,11 +1013,13 @@ document.title='verified-template-import';
     let out = page.console_eval(&mut doc, &mut forms,
         "if (mount.firstChild!==visible||visible.firstChild!==link||input.firstChild!==inner||inner.isConnected) throw 'failed import changed real topology';");
     assert_eq!(out.errors, 0, "{}", page.report());
-    // A copy of an image keeps its set and asks for nothing.
+    // A copy of an image keeps its set and asks for its file. The image in the
+    // template asks for nothing.
+    assert!(!page.has_host_tasks());
     let out = page.console_eval(&mut doc, &mut forms,
         "if(document.importNode(document.getElementById('protected').content,true).lastChild.getAttribute('srcset')!=='forbidden.png 1x')throw 'set';");
     assert_eq!(out.errors, 0, "{}", page.report());
-    assert!(!page.has_host_tasks());
+    assert_eq!(page.take_image_changes().2.iter().map(|request| (request.source.as_str(), request.outside)).collect::<Vec<_>>(), [("forbidden.png", true)]);
 }
 
 #[test]
@@ -2406,7 +2408,7 @@ document.title='set-namespace-policy-ok';
     assert_eq!(doc.title, "set-namespace-policy-ok");
     assert!(page.take_dynamic_scripts().is_empty());
     assert!(page.take_dynamic_stylesheets().is_empty());
-    assert_eq!(page.state.declined_images, 0);
+    assert!(page.take_image_changes().2.is_empty());
     let p = (0..doc.nodes.len()).find(|&n| doc.attr(n, "id") == Some("p")).unwrap();
     assert_eq!(doc.attr(p, "style"), None);
     let control = (0..doc.nodes.len()).find(|&n| doc.attr(n, "id") == Some("control")).unwrap();
@@ -3277,8 +3279,8 @@ document.title='navigator passed';
 }
 
 #[test]
-fn image_constructor_creates_detached_nodes_without_claiming_a_load() {
-    let (doc, _, page, outcome) = page(
+fn image_constructor_creates_detached_nodes_that_ask_for_their_last_source() {
+    let (doc, _, mut page, outcome) = page(
         "<p>images</p>",
         &[r#"
 var image=new Image(13,17),other=document.createElement('img'),loaded=false;
@@ -3298,14 +3300,13 @@ document.title='image passed';
     assert_eq!(outcome.errors, 0, "{}", page.report());
     assert_eq!(doc.title, "image passed");
     assert_eq!(page.state.detached_images.len(), 2);
-    assert_eq!(page.state.declined_images, 2);
-    assert!(page
-        .report()
-        .contains("no request or load event was fabricated"));
+    let requests = page.take_image_changes().2;
+    assert_eq!(requests.iter().map(|request| (request.source.as_str(), request.outside)).collect::<Vec<_>>(), [("next.png", true)]);
+    assert!(page.current_image_request(&requests[0]));
 }
 
 #[test]
-fn google_adapted_image_and_beacon_snippets_finish_and_decline_network() {
+fn google_adapted_image_and_beacon_snippets_finish_and_only_images_ask_the_network() {
     let (mut doc, mut forms, mut page, outcome) = page(
         "<div id=css></div>",
         &[r#"
@@ -3325,7 +3326,7 @@ setTimeout(function(){document.getElementById(cssId).setAttribute('style','');if
     assert_eq!(page.state.errors, 0, "{}", page.report());
     assert_eq!(doc.title, "beacon passed");
     assert_eq!(page.state.declined_beacons, 2);
-    assert_eq!(page.state.declined_images, 1);
+    assert_eq!(page.take_image_changes().2.iter().map(|request| (request.source.as_str(), request.outside)).collect::<Vec<_>>(), [("/gen_204?image=1", true)]);
     assert_eq!(page.state.timer_callbacks, 1);
 }
 

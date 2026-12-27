@@ -16,15 +16,48 @@ pub struct DynamicImage {
     pub base: crate::navigation::Location,
     pub origin: crate::navigation::Location,
     pub policy: crate::csp::PolicySet,
+    /// The image is not in the document. Its file does not hold up others.
+    pub outside: bool,
 }
 
 #[derive(Default)]
 pub(super) struct ImageEntry {
     generation: u64,
     selected: String,
+    density: f64,
+    unmarked: bool,
     pub current: String,
     pub pending: bool,
     pub available: bool,
+    /// The natural size of a file that came while the image was outside of the
+    /// document. The window keeps it apart from the pictures of the page.
+    outside: Option<(usize, usize)>,
+    /// Such an image is in the document now and gets its file from there.
+    entering: bool,
+}
+
+impl ImageEntry {
+    pub(super) fn size_outside(&self) -> Option<(usize, usize)> { self.outside.filter(|_| self.available) }
+}
+
+/// Images whose file is still to be chosen, in the order of their changes.
+#[derive(Default)]
+pub(super) struct Undecided { order: Vec<usize>, waiting: HashSet<usize> }
+
+impl Undecided {
+    pub(super) fn contains(&self, node: usize) -> bool { self.waiting.contains(&node) }
+    fn push(&mut self, node: usize) { if self.waiting.insert(node) { self.order.push(node); } }
+    fn reserve(&mut self, count: usize) -> Result<(), String> {
+        self.order.try_reserve(count).and_then(|()| self.waiting.try_reserve(count)).map_err(|_| "Image choice reservation failed.".into())
+    }
+    /// The file is chosen already.
+    fn remove(&mut self, node: usize) { self.waiting.remove(&node); }
+    /// All that still wait.
+    pub(super) fn take(&mut self) -> Vec<usize> {
+        let mut order = std::mem::take(&mut self.order);
+        order.retain(|node| self.waiting.remove(node));
+        order
+    }
 }
 
 #[derive(Default)]
@@ -32,7 +65,7 @@ pub(super) struct ImagesState {
     pub entries: HashMap<usize, ImageEntry>,
     pending: VecDeque<DynamicImage>,
     /// Images whose file `srcset` or a `picture` will choose.
-    pub undecided: Vec<usize>,
+    pub undecided: Undecided,
     changed: HashSet<usize>,
     removed: HashSet<usize>,
     attempts: usize,
@@ -45,18 +78,19 @@ pub(super) struct ImageChange { generation: u64, selected: String, request: Opti
 /// What images do that enter the document: these request their file, and for
 /// the others it is still to be chosen.
 #[derive(Default)]
-pub(super) struct ImageConnections { pub plans: Vec<(usize, ImageChange)>, pub undecided: Vec<usize> }
+pub(super) struct ImageConnections { pub plans: Vec<(usize, ImageChange)>, pub undecided: Vec<usize>, pub entering: Vec<(usize, DynamicImage)> }
 
 impl ImagesState {
     pub(super) fn clear_requests(&mut self) {
         self.pending.clear();
-        self.undecided.clear();
+        self.undecided = Undecided::default();
         self.changed.clear();
         self.choices.abandon();
         for entry in self.entries.values_mut() {
             // Stop leaves the displayed resource intact and invalidates any
             // abandoned completion without manufacturing an error/load event.
             entry.pending = false;
+            entry.entering = false;
             entry.generation = entry.generation.saturating_add(1);
         }
     }
@@ -64,17 +98,19 @@ impl ImagesState {
     #[cfg(test)]
     pub(super) fn spend_attempts(&mut self) { self.attempts = MAX_IMAGE_REQUESTS; }
 
-    pub(super) fn has_undecided(&self) -> bool { !self.undecided.is_empty() }
+    pub(super) fn has_undecided(&self) -> bool { !self.undecided.waiting.is_empty() }
 
     pub(super) fn has_changes(&self) -> bool { !self.changed.is_empty() || !self.removed.is_empty() || !self.pending.is_empty() }
 }
 
-/// Whether an image chooses its file. One outside of the document does once it
-/// was in there.
-pub(super) fn takes_part(doc: &Document, entries: &HashMap<usize, ImageEntry>, node: usize) -> bool {
+/// Whether an image chooses its file. All do whose document has a window, also
+/// outside of its tree. The content of a template has another document.
+pub(super) fn takes_part(doc: &Document, inert: &script_inert_documents::Arena, node: usize) -> bool {
     let Some(item) = doc.nodes.get(node) else { return false };
     item.namespace == crate::html::Namespace::Html && tag(doc, node) == "img"
-        && if doc.nodes.connected(node) { doc.active(node) } else { entries.contains_key(&node) }
+        && if doc.nodes.connected(node) { doc.active(node) } else {
+            !inert.owns(node) && !doc.nodes.ancestors(node).any(|ancestor| ancestor != node && doc.inert_children(ancestor))
+        }
 }
 
 impl Page {
@@ -90,8 +126,8 @@ impl Page {
     /// Choose the files of pictures again, if this environment is new.
     pub(crate) fn follow_environment(&mut self, doc: &Document, environment: crate::image_selection::Environment) {
         let ImagesState { entries, choices, .. } = &mut self.state.images;
-        let entries = &*entries;
-        let followed = choices.follow(doc, environment, |node| takes_part(doc, entries, node),
+        let (entries, inert) = (&*entries, &self.state.inert_documents);
+        let followed = choices.follow(doc, environment, |node| (doc.nodes.connected(node) || entries.contains_key(&node)) && takes_part(doc, inert, node),
             |node| entries.get(&node).is_none_or(|entry| entry.available && !entry.pending));
         if let Err(error) = followed { self.state.error("Responsive picture", &error); }
     }
@@ -116,6 +152,7 @@ impl Page {
         // A request for the earlier choice may still be on its way.
         if entry.pending { entry.generation = entry.generation.saturating_add(1); }
         (entry.pending, entry.available) = (false, true);
+        (entry.density, entry.unmarked, entry.outside, entry.entering) = (request.density, request.unmarked, None, false);
         entry.selected.clone_from(&request.source);
         entry.current.clone_from(&request.source);
     }
@@ -152,16 +189,31 @@ impl Page {
     }
 
     pub fn current_image_request(&self, request: &DynamicImage) -> bool {
-        self.state.images.entries.get(&request.node).is_some_and(|entry| entry.pending && entry.generation == request.generation)
+        self.state.images.entries.get(&request.node).is_some_and(|entry| (entry.pending || entry.entering) && entry.generation == request.generation)
     }
 
+    /// Returns whether scripts hear of it. They have done so already for an
+    /// image that enters the document with its file.
     pub fn settle_dynamic_image(&mut self, request: &DynamicImage, success: bool) -> bool {
         if !self.current_image_request(request) { return false; }
         let entry = self.state.images.entries.get_mut(&request.node).unwrap();
+        let entered = std::mem::take(&mut entry.entering);
         entry.pending = false;
         entry.available = success;
+        entry.outside = None;
         entry.current = entry.selected.clone();
-        true
+        !entered
+    }
+
+    /// The file of this image does not go into the document, where the image
+    /// is not. Scripts see its natural size.
+    pub(crate) fn hold_image_outside(&mut self, node: usize, size: Option<(usize, usize)>) {
+        if let Some(entry) = self.state.images.entries.get_mut(&node) { entry.outside = size; }
+        self.set_native_image_dimensions(node, None);
+    }
+
+    pub(crate) fn holds_image_outside(&self, node: usize) -> bool {
+        self.state.images.entries.get(&node).is_some_and(|entry| entry.outside.is_some())
     }
 
     pub fn finish_image_event(&mut self, doc: &mut Document, forms: &mut Forms, node: usize, success: bool) -> Outcome {
@@ -218,15 +270,8 @@ impl Bridge<'_> {
     }
 
     pub(super) fn image_source_change(&mut self, node: usize, value: Option<DomString>) -> Result<(), String> {
-        self.state.rebuild(self.doc)?;
-        let eligible = self.doc.nodes.connected(node) || self.state.images.entries.contains_key(&node);
-        if !eligible {
-            self.attribute_dom_named(node, crate::html::AttributeName::unqualified("src".into()), value)?;
-            self.state.declined_images = self.state.declined_images.saturating_add(1);
-            return Ok(());
-        }
         self.validate_plain_image(node)?;
-        if self.chooses_image(node)? {
+        if !self.doc.nodes.connected(node) || self.chooses_image(node)? {
             self.reserve_undecided(1)?;
             self.attribute_dom_named(node, crate::html::AttributeName::unqualified("src".into()), value)?;
             self.state.images.undecided.push(node);
@@ -240,7 +285,19 @@ impl Bridge<'_> {
 
     pub(super) fn prepare_image_connections(&mut self, nodes: &[usize], connected: bool) -> Result<ImageConnections, String> {
         if !connected { return Ok(ImageConnections::default()); }
-        let candidates: Vec<_> = nodes.iter().copied().filter(|node| tag(self.doc, *node) == "img" && !self.state.images.entries.contains_key(node)).collect();
+        let (known, candidates): (Vec<_>, Vec<_>) = nodes.iter().copied().filter(|node| tag(self.doc, *node) == "img")
+            .partition(|node| self.state.images.entries.contains_key(node));
+        let mut entering = Vec::new();
+        for node in known {
+            let entry = &self.state.images.entries[&node];
+            // A changed image asks for its next file anyway.
+            if entry.size_outside().is_none() || entry.pending || entry.entering || self.state.images.undecided.contains(node) { continue; }
+            let (source, density, unmarked) = (entry.selected.clone(), entry.density, entry.unmarked);
+            let generation = entry.generation.checked_add(1).ok_or("Image request generation exhausted.")?;
+            entering.try_reserve(1).map_err(|_| "Image connection reservation failed.")?;
+            entering.push((node, self.image_request(node, generation, &source, density, unmarked)?));
+        }
+        self.state.images.pending.try_reserve(entering.len()).map_err(|_| "Image request reservation failed.")?;
         let (mut plain, mut undecided) = (Vec::new(), Vec::new());
         for node in candidates {
             self.validate_plain_image(node)?;
@@ -256,11 +313,19 @@ impl Bridge<'_> {
             let source = self.doc.attr(node, "src").map(str::to_owned);
             plans.push((node, self.prepare_image_change(node, source.as_deref(), 1.0, self.doc.attr(node, "crossorigin").is_none())?));
         }
-        Ok(ImageConnections { plans, undecided })
+        Ok(ImageConnections { plans, undecided, entering })
     }
 
     pub(super) fn reserve_undecided(&mut self, count: usize) -> Result<(), String> {
-        self.state.images.undecided.try_reserve(count).map_err(|_| "Image choice reservation failed.".into())
+        self.state.images.undecided.reserve(count)
+    }
+
+    /// Choose the file of an image that a copy or written markup has made. The
+    /// caller has reserved its place.
+    pub(super) fn image_made(&mut self, node: usize) {
+        if tag(self.doc, node) == "img" && (self.doc.attr(node, "src").is_some() || self.doc.attr(node, "srcset").is_some()) {
+            self.state.images.undecided.push(node);
+        }
     }
 
     pub(super) fn reserve_image_changes(&mut self, count: usize, attempts: usize) -> Result<(), String> {
@@ -277,7 +342,19 @@ impl Bridge<'_> {
 
     pub(super) fn commit_image_connections(&mut self, connections: ImageConnections) {
         for (node, plan) in connections.plans { self.commit_image_change(node, plan); }
-        self.state.images.undecided.extend(connections.undecided);
+        for node in connections.undecided { self.state.images.undecided.push(node); }
+        for (node, request) in connections.entering {
+            let entry = self.state.images.entries.get_mut(&node).expect("the image is known");
+            (entry.entering, entry.generation) = (true, request.generation);
+            self.state.images.pending.push_back(request);
+        }
+    }
+
+    fn image_request(&mut self, node: usize, generation: u64, source: &str, density: f64, unmarked: bool) -> Result<DynamicImage, String> {
+        self.state.copies(source.len().saturating_mul(4).saturating_add(self.state.dynamic.policy.clone_work_bytes()))?;
+        let origin = self.state.location.as_ref().map(|location| location.source.clone()).unwrap_or_else(crate::navigation::Location::home);
+        let base = self.state.dynamic.base.as_ref().unwrap_or(&origin).clone();
+        Ok(DynamicImage { unmarked, node, generation, source: source.to_owned(), density, base, origin, policy: self.state.dynamic.policy.clone(), outside: false })
     }
 
     pub(super) fn prepare_image_change(&mut self, node: usize, source: Option<&str>, density: f64, unmarked: bool) -> Result<ImageChange, String> {
@@ -286,33 +363,35 @@ impl Bridge<'_> {
         if source.is_some() && self.state.images.attempts >= MAX_IMAGE_REQUESTS {
             return Err(format!("Dynamic image attempt limit reached ({MAX_IMAGE_REQUESTS} per document)."));
         }
-        self.state.copies(source.map_or(0, str::len).saturating_mul(4).saturating_add(self.state.dynamic.policy.clone_work_bytes()))?;
         self.state.images.entries.try_reserve(1).map_err(|_| "Image entry reservation failed.")?;
         self.state.images.changed.try_reserve(1).map_err(|_| "Image change reservation failed.")?;
         self.state.images.removed.try_reserve(1).map_err(|_| "Image removal reservation failed.")?;
         self.state.images.pending.try_reserve(1).map_err(|_| "Image request reservation failed.")?;
-        let origin = self.state.location.as_ref().map(|location| location.source.clone()).unwrap_or_else(crate::navigation::Location::home);
-        let base = self.state.dynamic.base.as_ref().unwrap_or(&origin).clone();
-        let selected = source.map(|source| crate::image_selection::choices::address(source, &base)).unwrap_or_default();
-        let request = source.map(|source| DynamicImage { unmarked, node, generation, source: source.to_owned(), density, base, origin, policy: self.state.dynamic.policy.clone() });
+        let request = source.map(|source| self.image_request(node, generation, source, density, unmarked)).transpose()?;
+        let selected = request.as_ref().map(|request| crate::image_selection::choices::address(&request.source, &request.base)).unwrap_or_default();
         Ok(ImageChange { generation, selected, request })
     }
 
     pub(super) fn commit_image_change(&mut self, node: usize, change: ImageChange) {
         self.state.images.choices.forget(node);
+        self.state.images.undecided.remove(node);
         let entry = self.state.images.entries.entry(node).or_default();
         entry.generation = change.generation;
         entry.selected = change.selected;
+        entry.entering = false;
+        if let Some(request) = &change.request { (entry.density, entry.unmarked) = (request.density, request.unmarked); }
         entry.pending = change.request.is_some();
         if !entry.available || change.request.is_none() { entry.current = entry.selected.clone(); }
         if change.request.is_none() {
             entry.available = false;
+            entry.outside = None;
             self.state.images.removed.insert(node);
             if let Some(geometry) = &mut self.state.geometry { geometry.set_image(node, None); }
         }
         self.state.images.changed.insert(node);
         self.state.images.pending.retain(|request| request.node != node);
-        if let Some(request) = change.request {
+        if let Some(mut request) = change.request {
+            request.outside = !self.doc.nodes.connected(node);
             self.state.images.attempts += 1;
             self.state.images.pending.push_back(request);
         }

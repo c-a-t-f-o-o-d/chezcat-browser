@@ -333,11 +333,13 @@ impl Bridge<'_> {
                 if let Some(style) = staged.attr(local, "style") { validate_style(style, self.state.limits.host.string_bytes)?; }
                 if name == "script" { scripts.push(base + local - 1); }
                 if name == "img" {
-                    if connected && (staged.attr(local, "srcset").is_some_and(crate::image_selection::has_srcset_tokens)
+                    if !connected {
+                        if staged.attr(local, "src").is_some() || staged.attr(local, "srcset").is_some() { undecided.push(base + local - 1); }
+                    } else if staged.attr(local, "srcset").is_some_and(crate::image_selection::has_srcset_tokens)
                         || staged.nodes.parent(local).is_some_and(|parent| matches!(&staged.nodes[parent].kind, NodeKind::Element { tag, .. } if tag == "picture")
-                            || parent == 0 && tag(self.doc, node) == "picture")) {
+                            || parent == 0 && tag(self.doc, node) == "picture") {
                         undecided.push(base + local - 1);
-                    } else if connected {
+                    } else {
                         images.push((base + local - 1, staged.attr(local, "src").map(str::to_owned),
                             staged.attr(local, "crossorigin").is_none()));
                     }
@@ -397,7 +399,7 @@ impl Bridge<'_> {
         self.commit_followers(followers, &old);
         // The policy and the limits apply to each new sheet.
         self.commit_style_updates(styles);
-        self.commit_image_connections(script_images::ImageConnections { plans: image_plans, undecided });
+        self.commit_image_connections(script_images::ImageConnections { plans: image_plans, undecided, entering: Vec::new() });
         self.state.dom_committed();
         self.state.dirty = true;
         if connected { self.state.layout_changed(); }
