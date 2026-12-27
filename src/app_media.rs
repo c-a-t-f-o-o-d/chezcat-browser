@@ -4,7 +4,7 @@ use super::{App, Canvas, Focus, View};
 use super::page_presentation::shown_page::ShownContent;
 use crate::image::Bitmap;
 use crate::media::{self, Clock};
-use crate::media_tasks::{Film, Tasks as MediaTasks, Scope as MediaScope, Task as MediaTask};
+use crate::media_tasks::{Film, Scope as MediaScope, Source, Tasks as MediaTasks, WindowTasks};
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool,Ordering};
@@ -16,9 +16,9 @@ mod page_owner;
 pub(crate) use page_owner::{PageMediaCommand, PageMediaResult, NativeMedia, run_page_media};
 
 pub(super) struct Embedded {
-    film:Film,
+    film:Source,
     node:usize,raw:String,source:String,plan:Option<Arc<crate::embedded_video::Plan>>,network:u8,
-    error:Option<String>,aborted:bool,tasks:MediaTasks,last_update:Duration,
+    error:Option<String>,aborted:bool,tasks:WindowTasks,last_update:Duration,
     script_play_intent:Option<Instant>,
 }
 
@@ -97,7 +97,7 @@ impl EmbeddedBar {
 pub(super) struct Player {
     embedded:bool,
     controls_focused:bool,
-    task_binding:Option<(MediaTasks,MediaScope)>,
+    task_binding:Option<(WindowTasks,MediaScope)>,
     dom_playback_started:bool,
     paused:bool,
     // Authored seek readiness freezes the physical position while retaining
@@ -469,7 +469,7 @@ mod tests {
     include!("app_interframe_av_tests.rs");
 }
 impl Embedded {
-    fn task_scope(&self) -> MediaScope { MediaScope {node:self.node,film:self.film.clone()} }
+    fn task_scope(&self) -> MediaScope { MediaScope {node:self.node,film:self.film.film()} }
     fn fail_tasks(&mut self, problem:String) {
         // App captures owned Promise outcomes before erasing this source FIFO.
         self.plan=None;self.network=3;self.aborted=true;self.script_play_intent=None;self.error=Some(problem);
@@ -477,7 +477,7 @@ impl Embedded {
     fn enqueue_events(&mut self, events:impl IntoIterator<Item=&'static str>) -> bool {
         let scope=self.task_scope();
         let result=events.into_iter().try_for_each(|event|
-            self.tasks.enqueue(scope.clone(),None,Some(MediaTask::Single(event))).map(|_|()));
+            self.tasks.enqueue(scope,event));
         if let Err(problem)=result {self.fail_tasks(problem);false}else{true}
     }
 }
@@ -522,7 +522,7 @@ impl Player {
     fn queue_dom_event(&mut self,event:&'static str){
         let Some((tasks,scope))=&self.task_binding else {return;};
         // Commit at the actual native event time. No separate Player event lane.
-        let result=tasks.enqueue(scope.clone(),None,Some(MediaTask::Single(event)));
+        let result=tasks.enqueue(*scope,event);
         if let Err(problem)=result {self.fail_task_queue(problem);}
     }
     fn publish_initial_data(&mut self) {
@@ -1014,7 +1014,9 @@ impl App {
     // Both clock kinds use Page's original source-bound Pause task/Promise
     // capture. true means this native action was handled, including a refusal.
     fn capture_authored_native_pause(&mut self)->bool {
-        if self.native_page_active() && self.media.as_ref().is_some_and(|p| p.embedded) && self.scripts_enabled {
+        if self.native_page_active() && self.media.as_ref().is_some_and(|p| p.embedded) && self.page_runs_scripts() {
+            // Without an engine nobody there would answer.
+            if self.native_page_frame().is_some_and(|frame| frame.start_failure.is_some()) { return false; }
             self.request_worker_media_pause();
             return true;
         }
@@ -1146,7 +1148,7 @@ impl App {
         })
     }
     pub(super) fn embedded_film(&self) -> Option<Film> {
-        self.embedded_video.as_ref().map(|binding| binding.film.clone())
+        self.embedded_video.as_ref().map(|binding| binding.film.film())
     }
     fn media_control_state(&self) -> Option<ControlState> {
         if self.synchronized_media() {

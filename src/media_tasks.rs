@@ -1,68 +1,44 @@
 //! Bounded control and event order for the one supported authored media player.
-//! Controls drain independently of decoder completion and queued event delivery.
-//! A page and its window name a film and its queue by number.
+//! The page alone keeps the queue. A line with an inbox for each side carries
+//! pause, play and seek to the window at once, and the events of the window
+//! and the controls that it has applied to the page. The page empties its
+//! inbox before it looks at the queue, so an event of the window comes before
+//! everything that the page does later.
 use crate::loader::numbered::{Number, Numbered, Records};
+use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex};
+use std::rc::Rc;
+use std::sync::{atomic::{AtomicBool, AtomicU64, Ordering}, Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// Whether a source has ended. The threads of the window that load, decode
-/// and play the source hold this flag too.
-pub(crate) struct End(Arc<AtomicBool>);
+/// The number of one source of a player. The next source has a higher one, so
+/// each side keeps the last film that has ended, and the older ones ended too.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Film(u64);
 
-// A queue names films. So the queues are always locked before the films.
-impl Numbered for Queue {
-    fn records() -> &'static Mutex<Records<Self>> {
-        static QUEUES: Mutex<Records<Queue>> = Mutex::new(Records::new());
-        &QUEUES
+impl Film {
+    pub(crate) fn new() -> Self {
+        static LAST: AtomicU64 = AtomicU64::new(0);
+        Self(LAST.fetch_add(1, Ordering::Relaxed) + 1)
     }
-    #[cfg(test)]
-    fn sample() -> Self { Self::new(1) }
 }
 
-impl Numbered for End {
-    fn records() -> &'static Mutex<Records<Self>> {
-        static FILMS: Mutex<Records<End>> = Mutex::new(Records::new());
-        &FILMS
-    }
-    #[cfg(test)]
-    fn sample() -> Self { Self(Arc::default()) }
+/// A film as the window has it. The threads of the window that load, decode
+/// and play it hold the flag too.
+#[derive(Clone, Debug)]
+pub(crate) struct Source { film: Film, ended: Arc<AtomicBool> }
+
+impl Source {
+    pub(crate) fn film(&self) -> Film { self.film }
+    pub(crate) fn retired(&self) -> bool { self.ended.load(Ordering::Acquire) }
+    pub(crate) fn flag(&self) -> Arc<AtomicBool> { self.ended.clone() }
 }
 
-/// The number of one source of a player. The next source has another one.
-pub(crate) type Film = Number<End>;
-
-impl Number<End> {
-    pub(crate) fn new() -> Self { Self::keep(End(Arc::default())) }
-    pub(crate) fn retired(&self) -> bool { self.flag().load(Ordering::Acquire) }
-    pub(crate) fn retire(&self) { self.flag().store(true, Ordering::Release); }
-    pub(crate) fn flag(&self) -> Arc<AtomicBool> { self.with(|end| end.0.clone()) }
+impl PartialEq for Source {
+    fn eq(&self, other: &Self) -> bool { self.film == other.film }
 }
 
-/// The number of a queue.
-pub(crate) type Tasks = Number<Queue>;
-
-impl Number<Queue> {
-    pub(crate) fn new(limit: usize) -> Self { Self::keep(Queue::new(limit)) }
-    pub(crate) fn enqueue(&self, scope: Scope, control: Option<Control>, task: Option<Task>) -> Result<u64, String> {
-        self.with(|queue| queue.enqueue(scope, control, task))
-    }
-    pub(crate) fn enqueue_many(&self, scope: Scope, entries: &[(Option<Control>, Option<Task>)]) -> Result<(), String> {
-        self.with(|queue| queue.enqueue_many(scope, entries))
-    }
-    pub(crate) fn reserve_entries(&self, count: usize) -> Result<(), String> { self.with(|queue| queue.reserve_entries(count)) }
-    pub(crate) fn take_control(&self) -> Option<(u64, Scope, Control)> { self.with(Queue::take_control) }
-    pub(crate) fn take_task(&self) -> Option<(u64, Scope, Task)> { self.with(Queue::take_task) }
-    pub(crate) fn peek_pause(&self) -> Option<(u64, Scope, Instant, Duration, bool)> { self.with(|queue| queue.peek_pause()) }
-    pub(crate) fn has_pending(&self) -> bool { self.with(|queue| queue.has_pending()) }
-    pub(crate) fn count_tasks(&self) -> usize { self.with(|queue| queue.count_tasks()) }
-    pub(crate) fn set_limit(&self, limit: usize) { self.with(|queue| queue.set_limit(limit)); }
-    pub(crate) fn cancel_source(&self, film: &Film) -> usize { self.with(|queue| queue.cancel_source(film)) }
-    #[cfg(test)]
-    pub(crate) fn len(&self) -> usize { self.with(|queue| queue.len()) }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Scope {
     pub node: usize,
     pub film: Film,
@@ -79,36 +55,339 @@ pub(crate) enum Task {
     Playing(u64), ResolvePlay(u64), PauseReject(u64), RejectPlay(u64),
 }
 
+/// What the page tells the window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Order {
+    /// The window has to do this and to say so with its number.
+    Control(u64, Scope, Control),
+    /// The controls of this film that still wait are void.
+    Cancel(Film),
+    End(Film),
+    /// The state of the queue after the page has read this many notes.
+    Holds(Holds),
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Holds { read: u64, entries: usize, tasks: usize, limit: usize }
+
+/// What the window tells the page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Note {
+    Event(Scope, &'static str),
+    /// The window has done the control with this number.
+    Applied(Film, u64),
+    /// The player has failed. Nothing of this film is left to tell.
+    Cancel(Film),
+    End(Film),
+}
+
+#[cfg(test)]
+mod bytes {
+    use super::*;
+    use crate::wire::wire;
+    wire!(struct Film(number));
+    wire!(struct Scope { node, film });
+    wire!(enum Control { Pause { issued, position }, Seek { seconds }, Play { issued, notify_queued } });
+    wire!(struct Holds { read, entries, tasks, limit });
+    wire!(enum Order { Control(id, scope, control), Cancel(film), End(film), Holds(state) });
+    wire!(enum Note { Event(scope, name), Applied(film, id), Cancel(film), End(film) });
+}
+
+/// The two ends of a line. The page writes only what a message to the window
+/// brings, and the window only what a message to the page brings.
+pub(crate) struct Ends {
+    window: WindowEnd,
+    page: PageEnd,
+}
+
+#[derive(Default)]
+struct PageEnd {
+    notes: VecDeque<Note>,
+    /// How many of them the page has read.
+    read: u64,
+}
+
+#[derive(Default)]
+struct WindowEnd {
+    controls: VecDeque<(u64, Scope, Control)>,
+    /// The last film that has ended.
+    ended: Option<Film>,
+    films: Vec<Source>,
+    holds: Holds,
+    /// How many notes were sent, and which of the unread ones are events.
+    sent: u64,
+    events: VecDeque<u64>,
+    /// The note that emptied the queue. An older state does not count.
+    cancelled: u64,
+}
+
+impl WindowEnd {
+    fn arrive(&mut self, order: Order) {
+        match order {
+            Order::Control(id, scope, control) => self.controls.push_back((id, scope, control)),
+            Order::Cancel(film) => self.controls.retain(|(_, scope, _)| scope.film != film),
+            Order::End(film) => self.end(film),
+            Order::Holds(holds) => {
+                while self.events.front().is_some_and(|event| *event <= holds.read) { self.events.pop_front(); }
+                self.holds = holds;
+            }
+        }
+    }
+
+    fn end(&mut self, film: Film) {
+        self.ended = self.ended.max(Some(film));
+        self.controls.retain(|(_, scope, _)| scope.film > film);
+        self.films.retain(|source| {
+            let ends = source.film <= film;
+            if ends { source.ended.store(true, Ordering::Release); }
+            !ends
+        });
+    }
+
+    fn ended(&self, film: Film) -> bool { self.ended >= Some(film) }
+    fn entries(&self) -> usize { self.events.len() + if self.holds.read < self.cancelled { 0 } else { self.holds.entries } }
+    fn tasks(&self) -> usize { self.events.len() + if self.holds.read < self.cancelled { 0 } else { self.holds.tasks } }
+}
+
+impl Ends {
+    fn new(limit: usize) -> Self {
+        Self { window: WindowEnd { holds: Holds { limit, ..Holds::default() }, ..WindowEnd::default() }, page: PageEnd::default() }
+    }
+
+    fn order(&mut self, order: Order) {
+        #[cfg(test)]
+        let order = crate::wire::across(order);
+        self.window.arrive(order);
+    }
+
+    fn note(&mut self, note: Note) {
+        #[cfg(test)]
+        let note = crate::wire::across(note);
+        self.window.sent += 1;
+        self.page.notes.push_back(note);
+    }
+}
+
+impl Numbered for Ends {
+    fn records() -> &'static Mutex<Records<Self>> {
+        static LINES: Mutex<Records<Ends>> = Mutex::new(Records::new());
+        &LINES
+    }
+    #[cfg(test)]
+    fn sample() -> Self { Self::new(1) }
+}
+
+/// The number of a line, by which the other side finds its end.
+pub(crate) type Tasks = Number<Ends>;
+
+impl Number<Ends> {
+    pub(crate) fn new(limit: usize) -> Self { Self::keep(Ends::new(limit)) }
+}
+
+/// The end of the window.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct WindowTasks(Tasks, Page);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Page { Listens, HasNoScripts }
+
+impl WindowTasks {
+    pub(crate) fn of(line: Tasks) -> Self { Self(line, Page::Listens) }
+    /// For a page without scripts. Nobody would ever take its events.
+    pub(crate) fn without_page() -> Self { Self(Tasks::new(0), Page::HasNoScripts) }
+    pub(crate) fn line(&self) -> &Tasks { &self.0 }
+
+    /// The record that the window keeps of a film.
+    pub(crate) fn source(&self, film: Film) -> Source {
+        self.0.with(|ends| {
+            let window = &mut ends.window;
+            if let Some(source) = window.films.iter().find(|source| source.film == film) { return source.clone(); }
+            let source = Source { film, ended: Arc::new(AtomicBool::new(window.ended(film))) };
+            if !source.retired() { window.films.push(source.clone()); }
+            source
+        })
+    }
+
+    pub(crate) fn enqueue(&self, scope: Scope, event: &'static str) -> Result<(), String> {
+        self.0.with(|ends| {
+            let window = &mut ends.window;
+            if window.ended(scope.film) { return Err("Media source is retired.".into()); }
+            if self.1 == Page::HasNoScripts { return Ok(()); }
+            if window.entries() >= window.holds.limit { return Err("Media task allowance reached.".into()); }
+            window.events.push_back(window.sent + 1);
+            ends.note(Note::Event(scope, event));
+            Ok(())
+        })
+    }
+
+    /// The next control to do now. The page hears that it is done.
+    pub(crate) fn take_control(&self) -> Option<(u64, Scope, Control)> {
+        self.0.with(|ends| {
+            let (id, scope, control) = ends.window.controls.pop_front()?;
+            ends.note(Note::Applied(scope.film, id));
+            Some((id, scope, control))
+        })
+    }
+
+    pub(crate) fn has_pending(&self) -> bool { self.0.with(|ends| ends.window.entries() > 0) }
+    pub(crate) fn count_tasks(&self) -> usize { self.0.with(|ends| ends.window.tasks()) }
+    /// Whether the page has not read everything.
+    pub(crate) fn unread(&self) -> bool { self.0.with(|ends| ends.window.holds.read < ends.window.sent) }
+
+    /// The player of this film has failed.
+    pub(crate) fn cancel_source(&self, film: Film) {
+        self.0.with(|ends| {
+            ends.note(Note::Cancel(film));
+            let window = &mut ends.window;
+            window.controls.retain(|(_, scope, _)| scope.film != film);
+            window.events.clear();
+            window.cancelled = window.sent;
+        });
+    }
+
+    pub(crate) fn retire(&self, film: Film) {
+        self.0.with(|ends| {
+            ends.window.end(film);
+            ends.note(Note::End(film));
+        });
+    }
+}
+
 struct Entry {
     id: u64,
     scope: Scope,
+    #[cfg(test)]
     control: Option<Control>,
     control_applied: bool,
     task: Option<Task>,
 }
-pub(crate) struct Queue {
+struct Queue {
+    line: Tasks,
     limit: usize,
     next: u64,
     entries: VecDeque<Entry>,
-    control_cursor: usize,
+    /// How many of the entries have a task.
+    tasks: usize,
+    ended: Option<Film>,
+    /// What the window has heard last.
+    told: Option<Holds>,
 }
-impl Queue {
-    pub(crate) fn new(limit: usize) -> Self {
-        Self { limit, next: 0, entries: VecDeque::new(), control_cursor: 0 }
+
+/// The queue, which only the thread of the page has.
+#[derive(Clone)]
+pub(crate) struct PageTasks(Rc<RefCell<Queue>>);
+
+impl PageTasks {
+    /// The page takes its end of a line. What has ended on an older line of
+    /// the document stays so.
+    pub(crate) fn open(line: Tasks, limit: usize, older: Option<&Self>) -> Self {
+        let ended = older.and_then(|older| older.0.borrow().ended);
+        Self(Rc::new(RefCell::new(Queue { line, limit, next: 0, entries: VecDeque::new(), tasks: 0, ended, told: None })))
     }
-    pub(crate) fn enqueue(&mut self, scope: Scope, control: Option<Control>, task: Option<Task>) -> Result<u64, String> {
-        if control.is_none() && task.is_none() { return Err("Media entry requires a control or event task.".into()); }
-        if scope.film.retired() { return Err("Media source is retired.".into()); }
+
+    /// For a page whose engine did not start: nobody else reads the inbox.
+    pub(crate) fn discard(line: Tasks) {
+        let tasks = Self::open(line, crate::javascript::limits::BROWSER.host.media_tasks, None);
+        while tasks.take_task().is_some() {}
+    }
+
+    /// Every use reads the inbox first and tells the window what is left.
+    fn work<T>(&self, work: impl FnOnce(&mut Queue) -> T) -> T {
+        let mut queue = self.0.borrow_mut();
+        queue.hear();
+        let result = work(&mut queue);
+        queue.tell();
+        result
+    }
+
+    pub(crate) fn is_of(&self, line: &Tasks) -> bool { self.0.borrow().line == *line }
+    pub(crate) fn enqueue(&self, scope: Scope, control: Option<Control>, task: Option<Task>) -> Result<u64, String> {
+        self.work(|queue| queue.enqueue(scope, control, task))
+    }
+    pub(crate) fn enqueue_many(&self, scope: Scope, entries: &[(Option<Control>, Option<Task>)]) -> Result<(), String> {
+        self.work(|queue| queue.enqueue_many(scope, entries))
+    }
+    pub(crate) fn reserve_entries(&self, count: usize) -> Result<(), String> { self.work(|queue| queue.reserve_entries(count)) }
+    pub(crate) fn take_task(&self) -> Option<(u64, Scope, Task)> { self.work(Queue::take_task) }
+    #[cfg(test)]
+    pub(crate) fn peek_pause(&self) -> Option<(u64, Scope, Instant, Duration, bool)> { self.work(|queue| queue.peek_pause()) }
+    pub(crate) fn has_pending(&self) -> bool { self.work(|queue| !queue.entries.is_empty()) }
+    // Upper bound captured before dispatch: includes stale/unapplied task slots.
+    // A callback's later appended tasks cannot expand the caller's initial batch.
+    pub(crate) fn count_tasks(&self) -> usize { self.work(|queue| queue.tasks) }
+    pub(crate) fn set_limit(&self, limit: usize) { self.work(|queue| queue.limit = limit); }
+    pub(crate) fn cancel_source(&self, film: Film) -> usize {
+        self.work(|queue| {
+            queue.line.with(|ends| ends.order(Order::Cancel(film)));
+            queue.cancel_source(film)
+        })
+    }
+    pub(crate) fn ended(&self, film: Film) -> bool { self.work(|queue| queue.ended >= Some(film)) }
+    pub(crate) fn retire(&self, film: Film) {
+        self.work(|queue| {
+            queue.ended = queue.ended.max(Some(film));
+            queue.line.with(|ends| ends.order(Order::End(film)));
+        });
+    }
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize { self.work(|queue| queue.entries.len()) }
+    /// What the window would do.
+    #[cfg(test)]
+    pub(crate) fn take_control(&self) -> Option<(u64, Scope, Control)> { WindowTasks::of(self.0.borrow().line.clone()).take_control() }
+}
+
+impl Queue {
+    fn hear(&mut self) {
+        let notes = self.line.with(|ends| {
+            ends.page.read += ends.page.notes.len() as u64;
+            std::mem::take(&mut ends.page.notes)
+        });
+        for note in notes {
+            match note {
+                Note::Event(scope, name) => {
+                    // The window has checked the limit with what it knew.
+                    if self.ended < Some(scope.film) { let _ = self.push(scope, None, Some(Task::Single(name))); }
+                }
+                Note::Applied(film, id) => {
+                    let found = self.entries.binary_search_by_key(&id, |entry| entry.id).ok();
+                    if let Some(entry) = found.map(|index| &mut self.entries[index]).filter(|entry| entry.scope.film == film) { entry.control_applied = true; }
+                }
+                Note::Cancel(film) => { self.cancel_source(film); }
+                Note::End(film) => self.ended = self.ended.max(Some(film)),
+            }
+        }
         self.prune_empty_front();
-        if self.entries.len() >= self.limit { return Err("Media task allowance reached.".into()); }
+    }
+
+    fn tell(&mut self) {
+        self.prune_empty_front();
+        // Without another number the queue takes nothing more.
+        let entries = if self.next == u64::MAX { self.entries.len().max(self.limit) } else { self.entries.len() };
+        let (tasks, limit, told) = (self.tasks, self.limit, self.told);
+        self.told = self.line.with(|ends| {
+            let holds = Holds { read: ends.page.read, entries, tasks, limit };
+            if told != Some(holds) { ends.order(Order::Holds(holds)); }
+            Some(holds)
+        });
+    }
+
+    fn push(&mut self, scope: Scope, control: Option<Control>, task: Option<Task>) -> Result<u64, String> {
         let id = self.next.checked_add(1).ok_or("Media control identity exhausted.")?;
         self.entries.try_reserve(1).map_err(|_| "Could not retain the media control/event entry.")?;
-        self.entries.push_back(Entry { id, scope, control, control_applied: control.is_none(), task });
+        self.entries.push_back(Entry { id, scope, #[cfg(test)] control, control_applied: control.is_none(), task });
+        self.tasks += usize::from(task.is_some());
         self.next = id;
+        if let Some(control) = control { self.line.with(|ends| ends.order(Order::Control(id, scope, control))); }
         Ok(id)
     }
-    pub(crate) fn reserve_entries(&mut self,count:usize)->Result<(),String> {
-        self.prune_empty_front();
+
+    fn enqueue(&mut self, scope: Scope, control: Option<Control>, task: Option<Task>) -> Result<u64, String> {
+        if control.is_none() && task.is_none() { return Err("Media entry requires a control or event task.".into()); }
+        if self.ended >= Some(scope.film) { return Err("Media source is retired.".into()); }
+        if self.entries.len() >= self.limit { return Err("Media task allowance reached.".into()); }
+        self.push(scope, control, task)
+    }
+
+    fn reserve_entries(&mut self,count:usize)->Result<(),String> {
         let total=self.entries.len().checked_add(count).ok_or("Media queue count exhausted.")?;
         if total>self.limit {return Err("Media task allowance reached.".into());}
         self.next.checked_add(u64::try_from(count).map_err(|_|"Media queue count is not representable.")?)
@@ -118,249 +397,54 @@ impl Queue {
 
     /// Reserve a fixed operation's separate tasks together before its visible
     /// state changes. Their positions still represent actual enqueue order.
-    pub(crate) fn enqueue_many(&mut self,scope:Scope,entries:&[(Option<Control>,Option<Task>)])->Result<(),String> {
+    fn enqueue_many(&mut self,scope:Scope,entries:&[(Option<Control>,Option<Task>)])->Result<(),String> {
         if entries.is_empty() || entries.iter().any(|(control,task)|control.is_none()&&task.is_none()) {
             return Err("Media batch requires nonempty controls or event tasks.".into());
         }
-        if scope.film.retired() {return Err("Media source is retired.".into());}
-        self.prune_empty_front();
-        let total=self.entries.len().checked_add(entries.len()).ok_or("Media queue count exhausted.")?;
-        if total>self.limit {return Err("Media task allowance reached.".into());}
-        let count=u64::try_from(entries.len()).map_err(|_|"Media queue count is not representable.")?;
-        let next=self.next.checked_add(count).ok_or("Media control identity exhausted.")?;
-        self.entries.try_reserve(entries.len()).map_err(|_|"Could not retain the media operation tasks.")?;
-        for &(control,task) in entries {
-            // The whole sequence was checked before any publication.
-            self.next=self.next.checked_add(1).expect("admitted media identity range");
-            self.entries.push_back(Entry {id:self.next,scope:scope.clone(),control,
-                control_applied:control.is_none(),task});
-        }
-        debug_assert_eq!(self.next,next);
+        if self.ended >= Some(scope.film) {return Err("Media source is retired.".into());}
+        self.reserve_entries(entries.len())?;
+        // The whole sequence was checked before any publication.
+        for &(control,task) in entries {self.push(scope,control,task)?;}
         Ok(())
     }
 
-    // Each queued entry is visited at most once by the physical-control cursor.
-    // Applied taskless entries behind a live task remain charged until that task
-    // leaves the front; no repeated middle removal can turn seeks quadratic.
-    pub(crate) fn take_control(&mut self) -> Option<(u64, Scope, Control)> {
-        self.prune_empty_front();
-        while self.control_cursor < self.entries.len() {
-            let index = self.control_cursor;
-            self.control_cursor += 1;
-            let entry = &mut self.entries[index];
-            let result = if entry.scope.film.retired() {
-                entry.control_applied = true;
-                entry.task = None;
-                None
-            } else if !entry.control_applied {
-                entry.control_applied = true;
-                entry.control.map(|control| (entry.id, entry.scope.clone(), control))
-            } else { None };
-            self.prune_empty_front();
-            if result.is_some() { return result; }
-        }
-        self.prune_empty_front();
-        None
-    }
-    pub(crate) fn take_task(&mut self) -> Option<(u64, Scope, Task)> {
-        self.prune_empty_front();
-        let front = self.entries.front()?;
-        if !front.control_applied { return None; }
+    fn take_task(&mut self) -> Option<(u64, Scope, Task)> {
+        // Applied entries without a task leave at the front only, so that no
+        // repeated removal from the middle can turn seeks quadratic.
+        if !self.entries.front()?.control_applied { return None; }
         let entry = self.pop_front()?;
         let task = entry.task.expect("front pruning retains only a live event task or unapplied control");
-        self.prune_empty_front();
         Some((entry.id, entry.scope, task))
     }
-    pub(crate) fn peek_pause(&self) -> Option<(u64, Scope, Instant, Duration, bool)> {
+    #[cfg(test)]
+    fn peek_pause(&self) -> Option<(u64, Scope, Instant, Duration, bool)> {
         self.entries.iter().find_map(|entry| {
-            if entry.scope.film.retired() { return None; }
+            if self.ended >= Some(entry.scope.film) { return None; }
             match entry.control {
-                Some(Control::Pause { issued, position }) => Some((entry.id, entry.scope.clone(), issued, position, entry.control_applied)),
+                Some(Control::Pause { issued, position }) => Some((entry.id, entry.scope, issued, position, entry.control_applied)),
                 _ => None,
             }
         })
     }
-    pub(crate) fn has_pending(&self) -> bool { !self.entries.is_empty() }
-    pub(crate) fn len(&self) -> usize { self.entries.len() }
-    // Upper bound captured before dispatch: includes stale/unapplied task slots.
-    // A callback's later appended tasks cannot expand the caller's initial batch.
-    pub(crate) fn count_tasks(&self) -> usize { self.entries.iter().filter(|entry| entry.task.is_some()).count() }
-    pub(crate) fn set_limit(&mut self, limit: usize) { self.limit = limit; }
-    pub(crate) fn cancel(&mut self) {
-        self.entries.clear();
-        self.control_cursor = 0;
-    }
-    pub(crate) fn cancel_source(&mut self, film: &Film) -> usize {
-        let old_cursor = self.control_cursor;
-        let mut index = 0;
-        let mut before_cursor = 0;
+    fn cancel_source(&mut self, film: Film) -> usize {
         let before = self.entries.len();
-        self.entries.retain(|entry| {
-            let keep = entry.scope.film != *film;
-            if !keep && index < old_cursor { before_cursor += 1; }
-            index += 1;
-            keep
-        });
-        self.control_cursor = old_cursor.saturating_sub(before_cursor);
-        let removed = before - self.entries.len();
-        self.prune_empty_front();
-        removed
+        self.entries.retain(|entry| entry.scope.film != film);
+        self.tasks = self.entries.iter().filter(|entry| entry.task.is_some()).count();
+        before - self.entries.len()
     }
     fn pop_front(&mut self) -> Option<Entry> {
         let entry = self.entries.pop_front()?;
-        self.control_cursor = self.control_cursor.saturating_sub(1);
+        self.tasks -= usize::from(entry.task.is_some());
         Some(entry)
     }
     fn prune_empty_front(&mut self) {
         while self.entries.front().is_some_and(|entry|
-            entry.scope.film.retired() || entry.control_applied && entry.task.is_none()) {
+            self.ended >= Some(entry.scope.film) || entry.control_applied && entry.task.is_none()) {
             self.pop_front();
         }
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    fn scope() -> Scope { Scope { node: 7, film:crate::media_tasks::Film::new() } }
-    fn pause() -> Control { Control::Pause { issued: Instant::now(), position: Duration::from_millis(750) } }
-    fn assert_source(actual: &Scope, expected: &Scope) {
-        assert_eq!(actual.node, expected.node);
-        assert!(actual.film==expected.film);
-    }
-    #[test]
-    fn a_film_ends_for_every_owner_of_its_number_and_leaves_with_the_last() {
-        let film=Film::new();let number=film.number();let window=film.clone();let decoder=film.flag();
-        assert!(film==window&&film!=Film::new());
-        window.retire();
-        assert!(film.retired()&&decoder.load(Ordering::Acquire));
-        drop(film);assert!(Film::is_open(number));
-        drop(window);assert!(!Film::is_open(number));
-        assert!(decoder.load(Ordering::Acquire),"a decoder keeps its own word");
-        assert!(Film::new().number()>number,"no number comes back");
-    }
-    #[test]
-    fn a_queue_holds_the_films_it_names_until_its_last_owner_leaves() {
-        let page=Tasks::new(4);let number=page.number();let window=page.clone();
-        let s=scope();let film=s.film.number();
-        assert_eq!(window.enqueue(s,Some(pause()),Some(Task::Pause)).unwrap(),1);
-        assert!(Film::is_open(film));
-        assert!(page.take_task().is_none(),"the window has not paused yet");
-        let(_,owner,_)=window.take_control().unwrap();assert_eq!(owner.film.number(),film);drop(owner);
-        assert_eq!(page.take_task().unwrap().2,Task::Pause);
-        assert!(!Film::is_open(film)&&!window.has_pending());
-        let s=scope();let film=s.film.number();page.enqueue(s,None,Some(Task::Single("left"))).unwrap();
-        drop(page);assert!(Tasks::is_open(number)&&Film::is_open(film));
-        drop(window);assert!(!Tasks::is_open(number)&&!Film::is_open(film));
-    }
-    #[test]
-    fn media_queue_admission_refuses_empty_retired_and_small_limit_without_ids() {
-        let s=scope();let mut q=Queue::new(0);
-        assert!(q.enqueue(s.clone(),None,None).is_err());assert_eq!(q.next,0);
-        s.film.retire();
-        assert!(q.enqueue(s.clone(),Some(pause()),Some(Task::Pause)).is_err());assert_eq!(q.next,0);
-        let s=scope();
-        assert!(q.enqueue(s.clone(),Some(pause()),Some(Task::Pause)).is_err());assert_eq!(q.next,0);
-        q.set_limit(2);let id=q.enqueue(s.clone(),Some(pause()),Some(Task::Pause)).unwrap();assert_eq!(id,1);
-        assert_eq!(q.enqueue(s.clone(),None,Some(Task::Single("later"))).unwrap(),2);
-        assert!(q.enqueue(s.clone(),None,Some(Task::Single("refused"))).is_err());assert_eq!(q.next,2);assert_eq!(q.len(),2);
-        assert!(q.take_task().is_none(),"front control must be physically applied first");
-        assert_eq!(q.count_tasks(),2);
-        let(id,owner,_)=q.take_control().unwrap();assert_eq!(id,1);assert_source(&owner,&s);
-        assert_eq!(q.take_task().unwrap().2,Task::Pause);assert_eq!(q.take_task().unwrap().2,Task::Single("later"));
-        assert_eq!(q.enqueue(s,None,Some(Task::Single("recovered"))).unwrap(),3);
-    }
-    #[test]
-    fn media_queue_identity_exhaustion_and_cancel_never_rewind() {
-        let s=scope();let mut q=Queue::new(4);q.next=u64::MAX-1;
-        assert_eq!(q.enqueue(s.clone(),None,Some(Task::Single("last"))).unwrap(),u64::MAX);
-        q.cancel();assert!(!q.has_pending());assert_eq!(q.control_cursor,0);
-        assert!(q.enqueue(s.clone(),Some(pause()),Some(Task::Pause)).is_err());assert_eq!(q.next,u64::MAX);
-        let mut fresh=Queue::new(1);assert_eq!(fresh.enqueue(s,None,Some(Task::Single("fresh document"))).unwrap(),1);
-    }
-    #[test]
-    fn media_queue_controls_cross_retained_tasks_and_taskless_fronts_are_pruned() {
-        let s=scope();let mut q=Queue::new(8);
-        let older=q.enqueue(s.clone(),None,Some(Task::Single("older"))).unwrap();
-        let seek=q.enqueue(s.clone(),Some(Control::Seek{seconds:2.2}),None).unwrap();
-        let paused=q.enqueue(s.clone(),Some(pause()),Some(Task::Pause)).unwrap();
-        let later=q.enqueue(s.clone(),Some(Control::Seek{seconds:1.0}),None).unwrap();
-        let tail=q.enqueue(s.clone(),None,Some(Task::Single("tail"))).unwrap();
-        let(_,_,issued,position,applied)=q.peek_pause().unwrap();assert!(!applied);
-        assert_eq!(q.take_control().unwrap().0,seek);
-        assert_eq!(q.take_control().unwrap().0,paused);
-        assert_eq!(q.take_control().unwrap().0,later);assert!(q.take_control().is_none());
-        assert_eq!(q.peek_pause().map(|v|(v.0,v.2,v.3,v.4)),Some((paused,issued,position,true)));
-        assert_eq!(q.control_cursor,5);assert_eq!(q.len(),5);assert_eq!(q.count_tasks(),3);
-        assert_eq!(q.take_task().unwrap().0,older);assert_eq!(q.len(),3);assert_eq!(q.control_cursor,3);
-        assert_eq!(q.take_task().unwrap().0,paused);assert_eq!(q.len(),1);assert_eq!(q.control_cursor,1);
-        assert_eq!(q.take_task().unwrap().0,tail);assert!(!q.has_pending());assert_eq!(q.control_cursor,0);
-        q.enqueue(s,Some(Control::Seek{seconds:0.25}),None).unwrap();
-        assert_eq!(q.count_tasks(),0);assert!(q.take_control().is_some());assert!(!q.has_pending());
-    }
-    #[test]
-    fn media_queue_retired_source_is_invisible_and_never_applied_or_delivered() {
-        let old=scope();let new=scope();let mut q=Queue::new(4);
-        q.enqueue(old.clone(),Some(pause()),Some(Task::Pause)).unwrap();
-        let id=q.enqueue(new.clone(),Some(Control::Seek{seconds:1.0}),Some(Task::Single("new source"))).unwrap();
-        old.film.retire();assert!(q.peek_pause().is_none());assert_eq!(q.count_tasks(),2);
-        let(actual,owner,control)=q.take_control().unwrap();assert_eq!(actual,id);assert_source(&owner,&new);
-        assert_eq!(control,Control::Seek{seconds:1.0});assert!(q.take_control().is_none());
-        let(actual,owner,event)=q.take_task().unwrap();assert_eq!(actual,id);assert_source(&owner,&new);
-        assert_eq!(event,Task::Single("new source"));assert!(!q.has_pending());
-    }
-    #[test]
-    fn media_queue_source_cancel_keeps_other_arc_and_adjusts_cursor_exactly() {
-        let a=scope();let b=scope();let mut q=Queue::new(8);
-        q.enqueue(a.clone(),None,Some(Task::Single("removed"))).unwrap();
-        q.enqueue(b.clone(),Some(Control::Seek{seconds:1.0}),None).unwrap();
-        q.enqueue(a.clone(),Some(pause()),Some(Task::Pause)).unwrap();
-        let survivor=q.enqueue(b.clone(),None,Some(Task::Single("survivor"))).unwrap();
-        assert!(matches!(q.take_control().unwrap().2,Control::Seek{..}));assert_eq!(q.control_cursor,2);
-        assert_eq!(q.cancel_source(&a.film),2);assert_eq!(q.len(),1);assert_eq!(q.control_cursor,0);
-        assert!(q.take_control().is_none());assert_eq!(q.take_task().unwrap().0,survivor);
-        assert!(!b.film.retired());
-        assert_eq!(q.enqueue(b,None,Some(Task::Single("new"))).unwrap(),survivor+1);
-    }
-    #[test]
-    fn media_queue_late_seek_completion_appends_after_pause_and_initial_batch() {
-        let s=scope();let mut q=Queue::new(5);
-        let seek=q.enqueue(s.clone(),Some(Control::Seek{seconds:2.2}),None).unwrap();
-        let paused=q.enqueue(s.clone(),Some(pause()),Some(Task::Pause)).unwrap();
-        assert_eq!(q.count_tasks(),1,"seek completion is not reserved before decoding");
-        assert_eq!(q.take_control().unwrap().0,seek);assert_eq!(q.take_control().unwrap().0,paused);
-        let initial=q.count_tasks();assert_eq!(initial,1);
-        let seeked=q.enqueue(s.clone(),None,Some(Task::Single("seeked"))).unwrap();
-        let delivered=(0..initial).filter_map(|_|q.take_task()).map(|row|row.0).collect::<Vec<_>>();
-        assert_eq!(delivered,vec![paused]);assert_eq!(q.count_tasks(),1);
-        assert_eq!(q.take_task().unwrap().0,seeked);assert!(!q.has_pending());
-    }
-    #[test]
-    fn media_queue_limit_changes_only_future_admission_and_growth_is_on_demand() {
-        let s=scope();let mut q=Queue::new(65536);assert_eq!(q.entries.capacity(),0);
-        for _ in 0..300{q.enqueue(s.clone(),None,Some(Task::Single("event"))).unwrap();}
-        assert_eq!(q.len(),300);assert!(q.entries.capacity()<65536);
-        q.set_limit(0);assert!(q.enqueue(s.clone(),None,Some(Task::Pause)).is_err());assert_eq!(q.len(),300);
-        for _ in 0..300{assert!(q.take_task().is_some());}assert!(!q.has_pending());
-        q.set_limit(1);assert!(q.enqueue(s,None,Some(Task::Pause)).is_ok());
-    }
-    #[test]
-    fn media_queue_many_interleaved_controls_use_one_cursor_pass_and_front_pruning() {
-        const PAIRS:usize=4096;
-        let s=scope();let mut q=Queue::new(PAIRS*2+1);
-        q.enqueue(s.clone(),None,Some(Task::Single("front"))).unwrap();
-        for index in 0..PAIRS {
-            q.enqueue(s.clone(),Some(Control::Seek{seconds:index as f64}),None).unwrap();
-            q.enqueue(s.clone(),Some(Control::Pause{issued:Instant::now(),position:Duration::from_millis(index as u64)}),Some(Task::Pause)).unwrap();
-        }
-        assert_eq!(q.count_tasks(),PAIRS+1);
-        for index in 0..PAIRS {
-            let seek=q.take_control().unwrap();assert_eq!(seek.0,(index*2+2) as u64);assert_eq!(seek.2,Control::Seek{seconds:index as f64});
-            let paused=q.take_control().unwrap();assert_eq!(paused.0,(index*2+3) as u64);assert!(matches!(paused.2,Control::Pause{..}));
-        }
-        assert_eq!(q.control_cursor,q.len());assert!(q.take_control().is_none());assert_eq!(q.control_cursor,PAIRS*2+1);
-        assert_eq!(q.take_task().unwrap().2,Task::Single("front"));
-        for index in 0..PAIRS {assert_eq!(q.take_task().unwrap().0,(index*2+3) as u64);}
-        assert_eq!(q.len(),0);assert_eq!(q.control_cursor,0);assert!(!q.has_pending());
-    }
-}
+#[path = "media_tasks_tests.rs"]
+mod tests;

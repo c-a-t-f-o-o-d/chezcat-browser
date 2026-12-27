@@ -389,9 +389,12 @@ impl Wire for char {
 }
 
 /// Words that the program itself chooses from. No other word can be read.
-const WORDS: [&str; 16] = [
+const WORDS: [&str; 33] = [
     "loop", "poster", "autoplay", "loading", "interactive", "complete", "", " ", "\n",
     "Error", "EvalError", "RangeError", "ReferenceError", "SyntaxError", "TypeError", "URIError",
+    // The events of a player.
+    "loadstart", "abort", "error", "loadedmetadata", "durationchange", "loadeddata", "canplay", "canplaythrough", "play", "playing",
+    "waiting", "pause", "seeking", "seeked", "timeupdate", "ended", "emptied",
 ];
 
 impl Wire for &'static str {

@@ -516,6 +516,8 @@ struct State {
     navigation_timing:Option<crate::network_trace::DocumentTiming>,
     marks: Vec<script_performance::Mark>,
     embedded_video:Option<crate::embedded_video::Snapshot>,
+    /// The tasks of the player, for as long as the document is there.
+    player_tasks:Option<crate::media_tasks::PageTasks>,
     media_changes:script_media::Changes,
     media_play:script_media_play::State,
     media_play_notify:bool,
@@ -676,6 +678,7 @@ impl State {
             navigation_timing:None,
             marks: Vec::new(),
             embedded_video:None,
+            player_tasks:None,
             media_changes:script_media::Changes::default(),
             media_play:script_media_play::State::default(),
             media_play_notify:false,
@@ -2088,6 +2091,7 @@ impl Page {
         let navigation_timing=self.state.navigation_timing;
         let document_visible = self.state.document_visible;
         let embedded_video=self.state.embedded_video.take();
+        let player_tasks=self.state.player_tasks.take();
         let initial_background_scan = self.state.initial_background_scan.take();
         let session_broadcast = self.take_session_broadcast();
         let interrupt = self.state.execution_interrupt.take();
@@ -2103,6 +2107,7 @@ impl Page {
             self.set_execution_interrupt(interrupt);
         }
         self.set_navigation_timing(navigation_timing);
+        self.state.player_tasks=player_tasks;
         self.set_embedded_video(embedded_video);
         self.state.geometry = geometry;
         self.state.page_fonts = page_fonts;

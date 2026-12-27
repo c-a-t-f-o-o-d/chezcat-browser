@@ -1,6 +1,7 @@
 //! Measured state, real reload control and native events for the bound video.
 use super::*;
 pub(crate) use crate::media_tasks::Task as MediaTask;
+use crate::media_tasks::{Film, PageTasks};
 
 pub(super) fn interface_operation(method:&str)->Option<&'static str> {
     match method {"\0Media.load"=>Some("load"),"\0Media.pause"=>Some("pause"),"\0Media.play"=>Some("play"),"\0Media.canPlayType"=>Some("canPlayType"),_=>None}
@@ -17,6 +18,7 @@ pub(super) fn interface_member(property:&str)->bool {
         |"NETWORK_EMPTY"|"NETWORK_IDLE"|"NETWORK_LOADING"|"NETWORK_NO_SOURCE"|"HAVE_NOTHING"
         |"HAVE_METADATA"|"HAVE_CURRENT_DATA"|"HAVE_FUTURE_DATA"|"HAVE_ENOUGH_DATA")
 }
+#[cfg(test)]
 #[derive(Clone)]
 pub(crate) struct PauseRequest {
     pub node: usize,
@@ -136,14 +138,14 @@ mod tests {
     fn native_media_load_preserves_raw_attr_and_uses_real_fifo_selection() {
         let(mut doc,mut forms,mut p,node)=page(crate::javascript::limits::BROWSER);
         let s=p.state.embedded_video.as_mut().unwrap();s.position=Duration::from_secs(1);s.playing=true;
-        let film=s.film.clone();let commits=p.state.dom_commits;
+        let film=s.film;let commits=p.state.dom_commits;
         let out=p.console_eval(&mut doc,&mut forms,r#"
 var attr=video.getAttributeNode('src'),raw=attr.value,loadMethod=video.load,order='';
 if(typeof loadMethod!=='function'||loadMethod!==video.load||loadMethod.length!==0||!('load' in video))throw 'method identity';
 queueMicrotask(function(){if(video.networkState!==3||video.currentSrc!=='previous'||video.readyState!==0)throw 'before selection';order+='before;';});
 if(video.load({toString:function(){throw 'ignored';}})!==undefined||video.getAttributeNode('src')!==attr||attr.value!==raw||!video.paused||video.currentTime!==0||!isNaN(video.duration)||video.readyState!==0||video.seeking||video.ended)throw 'synchronous reset';
 queueMicrotask(function(){if(video.networkState!==2||video.currentSrc.indexOf('scene-intra.ivf')<0||video.getAttributeNode('src')!==attr)throw 'after selection';order+='after;';});
-"#);assert_eq!(out.errors,0,"{}",p.report());assert!(film.retired());assert_eq!(doc.attr(node,"src"),Some("scene-intra.ivf"));assert_eq!(p.state.dom_commits,commits);
+"#);assert_eq!(out.errors,0,"{}",p.report());assert!(p.film_ended(film));assert_eq!(doc.attr(node,"src"),Some("scene-intra.ivf"));assert_eq!(p.state.dom_commits,commits);
         let selection=p.take_media_selection().unwrap();assert!(selection.abort&&selection.emptied&&selection.timeupdate);assert_eq!(selection.raw.as_deref(),Some("scene-intra.ivf"));
         let out=p.console_eval(&mut doc,&mut forms,"if(order!=='before;after;')throw 'FIFO';var wrong=0;try{loadMethod.call({});}catch(e){if(e instanceof TypeError)wrong++;}try{new loadMethod();}catch(e){if(e instanceof TypeError)wrong++;}if(wrong!==2)throw 'brand/new';video.load();video.load();");assert_eq!(out.errors,0,"{}",p.report());assert!(p.take_media_selection().is_some());assert_eq!(p.state.dom_commits,commits);
     }
@@ -159,11 +161,11 @@ queueMicrotask(function(){if(video.networkState!==2||video.currentSrc.indexOf('s
             if overflow {
                 p.state.media_changes.next = u64::MAX;
             }
-            let token = p.state.embedded_video.as_ref().unwrap().film.clone();
+            let token = p.state.embedded_video.as_ref().unwrap().film;
             let out = p.console_eval(&mut doc, &mut forms, operation);
             assert_eq!(out.errors, 1, "{}", p.report());
             assert_eq!(doc.attr(node, "src"), Some("scene-intra.ivf"));
-            assert!(!token.retired());
+            assert!(!p.film_ended(token));
             assert!(!p.has_media_selection());
             assert!(!p.runtime.has_microtasks());
             assert!(p.state.media_changes.prepared.is_none());
@@ -201,15 +203,15 @@ queueMicrotask(function(){if(video.networkState!==2||video.currentSrc.indexOf('s
         bridge.commit_media_source_change(node).unwrap();
         let second=bridge.prepare_media_microtask(node_handle(node),"src",&[Value::String("second.ivf".into())],true).unwrap().unwrap();
         bridge.commit_media_source_change(node).unwrap();
-        let current=bridge.state.embedded_video.as_ref().unwrap().film.clone();
+        let current=bridge.state.embedded_video.as_ref().unwrap().film;
         bridge.cancel_media_microtask(first);
         assert_eq!(bridge.state.media_changes.pending.as_ref().unwrap().ticket,second);
-        assert!(!current.retired());
+        assert!(!bridge.state.film_ended(current));
         bridge.cancel_media_microtask(second);
         bridge.cancel_media_microtask(second);
         assert!(bridge.state.media_changes.pending.is_none());
         assert!(bridge.state.media_changes.prepared.is_none());
-        assert!(current.retired());
+        assert!(bridge.state.film_ended(current));
         assert_eq!(bridge.state.embedded_video.as_ref().unwrap().network,1);
     }
 
@@ -254,8 +256,8 @@ impl Page {
 
     /// Metadata processing resets the default even when it is negative. Only a
     /// positive default initiates actual seeking on the matching accepted source.
-    pub(crate) fn take_media_default_start(&mut self, film: &crate::media_tasks::Film) -> Option<f64> {
-        if !self.state.embedded_video.as_ref().is_some_and(|snapshot|snapshot.film==*film) {
+    pub(crate) fn take_media_default_start(&mut self, film: Film) -> Option<f64> {
+        if !self.state.embedded_video.as_ref().is_some_and(|snapshot|snapshot.film==film) {
             return None;
         }
         let value=std::mem::replace(&mut self.state.media_changes.default_start,0.0);
@@ -268,14 +270,22 @@ impl Page {
         if let Some(tasks)=self.media_tasks() {tasks.set_limit(limit);}
     }
 
-    pub(crate) fn media_tasks(&self) -> Option<crate::media_tasks::Tasks> {
+    pub(crate) fn media_tasks(&self) -> Option<PageTasks> {
+        self.state.embedded_video.as_ref().and(self.state.player_tasks.clone())
+    }
+    /// The line of the player, by which the window finds its end.
+    pub(crate) fn media_line(&self) -> Option<crate::media_tasks::Tasks> {
         self.state.embedded_video.as_ref().map(|snapshot|snapshot.tasks.clone())
     }
+    /// Whether this document has ended the film. The window can still name it
+    /// for a while.
+    pub(crate) fn film_ended(&self, film: Film) -> bool { self.state.film_ended(film) }
     /// The element of the player, also while it is outside of the document.
     pub(crate) fn player_node(&self) -> Option<usize> { self.state.embedded_video.as_ref().map(|video| video.node) }
     pub(crate) fn has_media_tasks(&self) -> bool {
         self.media_tasks().is_some_and(|tasks|tasks.has_pending())
     }
+    #[cfg(test)]
     pub(crate) fn media_pause(&self) -> Option<PauseRequest> {
         let tasks=self.media_tasks()?;
         let (_,scope,issued,position,applied)=tasks.peek_pause()?;
@@ -296,16 +306,16 @@ impl Page {
     }
     pub(crate) fn cancel_media_pause(&mut self) {
         if let Some(snapshot)=self.state.embedded_video.as_ref() {
-            let scope=crate::media_tasks::Scope {node:snapshot.node,film:snapshot.film.clone()};
+            let scope=crate::media_tasks::Scope {node:snapshot.node,film:snapshot.film};
             self.state.media_play.reset_source(&scope);
-            snapshot.tasks.cancel_source(&snapshot.film);
+            if let Some(tasks)=&self.state.player_tasks {tasks.cancel_source(scope.film);}
         }
     }
     /// The window can start the player before it hears that the element left.
     pub(crate) fn pause_player_outside(&mut self, doc: &mut Document, forms: &mut Forms) -> Result<(), String> {
         let Some(video) = self.state.embedded_video.as_ref() else { return Ok(()) };
         if video.paused || self.state.media_changes.plays_outside || !self.state.enabled || doc.nodes.connected(video.node)
-            || video.film.retired() { return Ok(()); }
+            || self.state.film_ended(video.film) { return Ok(()); }
         let node = video.node;
         self.begin_job();
         Bridge { doc, forms, state: &mut self.state }.pause_media(node).map(|_| ())
@@ -329,13 +339,14 @@ impl Page {
         let old_paused=self.state.embedded_video.as_ref().is_none_or(|old|old.paused);
         if let Some(old)=self.state.embedded_video.as_ref().filter(|old|snapshot.as_ref()
             .is_none_or(|new|new.node!=old.node||old.film!=new.film)) {
-            self.state.media_play.reset_source(&crate::media_tasks::Scope {node:old.node,film:old.film.clone()});
+            self.state.media_play.reset_source(&crate::media_tasks::Scope {node:old.node,film:old.film});
             self.state.media_play_notify=false;
         }
+        if let Some(snapshot)=&snapshot {self.state.open_player_tasks(&snapshot.tasks);}
         self.state.embedded_video=snapshot;
-        let Some(snapshot)=self.state.embedded_video.as_ref() else {return;};
-        let scope=crate::media_tasks::Scope {node:snapshot.node,film:snapshot.film.clone()};
-        if scope.film.retired()||self.state.media_play.pending_for_source(&scope)==0 {return;}
+        let (Some(snapshot),Some(tasks))=(self.state.embedded_video.as_ref(),self.state.player_tasks.as_ref()) else {return;};
+        let scope=crate::media_tasks::Scope {node:snapshot.node,film:snapshot.film};
+        if tasks.ended(scope.film)||self.state.media_play.pending_for_source(&scope)==0 {return;}
         use script_media_play::{BatchKind,Rejection};
         let candidate=if snapshot.error_code==Some(4) {
             Some((BatchKind::Reject(Rejection::NotSupported),None))
@@ -350,7 +361,7 @@ impl Page {
             Some((if self.state.media_play_notify {BatchKind::Playing}else{BatchKind::Resolve},None))
         } else {None};
         if let Some((kind,control))=candidate {
-            let result=self.state.media_play.capture_pending(&scope,kind,control,&snapshot.tasks,self.state.limits.host.media_tasks);
+            let result=self.state.media_play.capture_pending(&scope,kind,control,tasks,self.state.limits.host.media_tasks);
             match result {
                 Ok(_)=>self.state.media_play_notify=false,
                 Err(error)=>{
@@ -407,9 +418,7 @@ impl Page {
     /// Unlike native Stop, a decoded source is retired even without a selection.
     pub(crate) fn retire_media_owner(&mut self) {
         self.cancel_media_pause();
-        if let Some(snapshot) = &self.state.embedded_video {
-            snapshot.film.retire();
-        }
+        self.state.end_film();
         self.cancel_media_selection();
         self.state.media_play_notify = false;
     }
@@ -417,10 +426,10 @@ impl Page {
     pub fn cancel_media_selection(&mut self) {
         if self.has_media_selection() {
             if let Some(s) = &mut self.state.embedded_video {
-                self.state.media_play.reset_source(&crate::media_tasks::Scope {node:s.node,film:s.film.clone()});
-                s.film.retire();
+                self.state.media_play.reset_source(&crate::media_tasks::Scope {node:s.node,film:s.film});
                 s.network = 1;
             }
+            self.state.end_film();
         }
         self.state.media_changes.pending = None;
         self.state.media_changes.ready = None;
@@ -440,8 +449,8 @@ impl Page {
                 && matches!(&node.kind,NodeKind::Element {tag,..} if tag=="video")) {
             return Outcome::default();
         }
-        let scope=crate::media_tasks::Scope {node,film:self.state.embedded_video.as_ref().unwrap().film.clone()};
-        if batch.is_some_and(|id|!self.state.media_play.start_batch(id,&scope)) {return Outcome::default();}
+        let scope=crate::media_tasks::Scope {node,film:self.state.embedded_video.as_ref().unwrap().film};
+        if batch.is_some_and(|id|self.state.film_ended(scope.film)||!self.state.media_play.start_batch(id,&scope)) {return Outcome::default();}
         self.begin_job();
         let before=self.state.errors;
         if let Some(event)=event {self.dispatch_to(doc,forms,node_handle(node),event,false,false);}
@@ -456,6 +465,19 @@ impl Page {
         Outcome {prevented:false,layout_changed:std::mem::take(&mut self.state.changed),errors:self.state.errors.saturating_sub(before)}
     }
 
+}
+impl State {
+    fn film_ended(&self, film: Film) -> bool { self.player_tasks.as_ref().is_some_and(|tasks| tasks.ended(film)) }
+
+    /// The current film of the player ends here and in the window.
+    fn end_film(&self) {
+        if let (Some(video), Some(tasks)) = (&self.embedded_video, &self.player_tasks) { tasks.retire(video.film); }
+    }
+
+    fn open_player_tasks(&mut self, line: &crate::media_tasks::Tasks) {
+        if self.player_tasks.as_ref().is_some_and(|tasks| tasks.is_of(line)) { return; }
+        self.player_tasks = Some(PageTasks::open(line.clone(), self.limits.host.media_tasks, self.player_tasks.as_ref()));
+    }
 }
 impl Bridge<'_> {
     pub(super) fn prepares_media_selection(
@@ -534,7 +556,7 @@ impl Bridge<'_> {
         }
         self.state.work(self.state.media_play.retained_count().saturating_mul(2).saturating_add(1))?;
         if let Some(snapshot)=self.state.embedded_video.as_ref() {
-            self.state.media_play.prepare_source_reset(&crate::media_tasks::Scope {node:snapshot.node,film:snapshot.film.clone()})?;
+            self.state.media_play.prepare_source_reset(&crate::media_tasks::Scope {node:snapshot.node,film:snapshot.film})?;
         }
         let ticket = self
             .state
@@ -572,12 +594,14 @@ impl Bridge<'_> {
     }
     /// A video created by this document becomes its first media owner when it
     /// enters the tree, so that the same script can use its media interface.
-    pub(super) fn created_player(&self, nodes: &[usize]) -> Option<crate::embedded_video::Snapshot> {
+    pub(super) fn created_player(&mut self, nodes: &[usize]) -> Option<crate::embedded_video::Snapshot> {
         if self.state.embedded_video.is_some() { return None; }
         let node = nodes.iter().copied().find(|&node| tag(self.doc, node) == "video" && self.state.dom.created.contains(&node))?;
         if crate::embedded_video::authored_node(self.doc).is_some() { return None; }
+        let tasks = crate::media_tasks::Tasks::new(self.state.limits.host.media_tasks);
+        self.state.open_player_tasks(&tasks);
         Some(crate::embedded_video::Snapshot {
-            tasks: crate::media_tasks::Tasks::new(self.state.limits.host.media_tasks),
+            tasks,
             film:crate::media_tasks::Film::new(),
             node, current_src: String::new(), width: 0, height: 0, duration: None,
             position: Duration::ZERO, observed: Instant::now(),
@@ -605,7 +629,7 @@ impl Bridge<'_> {
         if self.doc.nodes.connected(node) { return Ok(()); }
         self.state.media_changes.plays_outside = false;
         let video = self.state.embedded_video.as_ref().unwrap();
-        if video.paused || video.film.retired() { return Ok(()); }
+        if video.paused || self.state.film_ended(video.film) { return Ok(()); }
         self.pause_media(node).map(|_| ())
     }
     pub(super) fn cancel_media_microtask(&mut self, ticket: u64) {
@@ -616,10 +640,10 @@ impl Bridge<'_> {
         }
         if self.state.media_changes.pending.as_ref().is_some_and(|p| p.ticket == ticket) {
             if let Some(snapshot) = &mut self.state.embedded_video {
-                self.state.media_play.reset_source(&crate::media_tasks::Scope {node:snapshot.node,film:snapshot.film.clone()});
-                snapshot.film.retire();
+                self.state.media_play.reset_source(&crate::media_tasks::Scope {node:snapshot.node,film:snapshot.film});
                 snapshot.network = 1;
             }
+            self.state.end_film();
             self.state.media_changes.pending = None;
             self.state.media_changes.ready = None;
         }
@@ -646,10 +670,12 @@ impl Bridge<'_> {
             emptied: snapshot.network != 0,
             timeupdate: snapshot.position() != Duration::ZERO,
         };
-        self.state.media_play.reset_source(&crate::media_tasks::Scope {node,film:snapshot.film.clone()});
+        self.state.media_play.reset_source(&crate::media_tasks::Scope {node,film:snapshot.film});
         self.state.media_play_notify=false;
-        snapshot.tasks.cancel_source(&snapshot.film);
-        snapshot.film.retire();
+        if let Some(tasks)=&self.state.player_tasks {
+            tasks.cancel_source(snapshot.film);
+            tasks.retire(snapshot.film);
+        }
         snapshot.film = prepared.film;
         snapshot.width = 0;
         snapshot.height = 0;
@@ -686,11 +712,11 @@ impl Bridge<'_> {
         let Some(snapshot) = self.state.embedded_video.as_ref() else {
             return Ok(());
         };
-        if snapshot.film.retired() {
+        if self.state.film_ended(snapshot.film) {
             return Ok(());
         }
         let node = snapshot.node;
-        let film = snapshot.film.clone();
+        let film = snapshot.film;
         let raw = self.doc.attr(node, "src");
         let mut error = dom_compat::url_copy_cost(raw.unwrap_or(""), self.state.dynamic.base.as_ref())
             .and_then(|cost| self.state.copies(cost))
@@ -762,7 +788,7 @@ impl Bridge<'_> {
         if !seconds.is_finite() {return Err("Media time must be finite.".into());}
         let snapshot=self.state.embedded_video.as_ref().filter(|snapshot|snapshot.node==node)
             .ok_or("Media binding is unavailable.")?;
-        if snapshot.film.retired() {return Err("Media source is retired.".into());}
+        if self.state.film_ended(snapshot.film) {return Err("Media source is retired.".into());}
         if snapshot.ready==0 {
             // No Duration conversion or decoder request at HAVE_NOTHING.
             self.state.media_changes.default_start=seconds;
@@ -772,9 +798,9 @@ impl Bridge<'_> {
         let target=Duration::try_from_secs_f64(seconds.clamp(0.0,duration.as_secs_f64()))
             .map_err(|_|"Media time cannot be represented safely.")?;
         let ticket=self.state.media_changes.next.checked_add(1).ok_or("Media control identity exhausted.")?;
-        let tasks=&snapshot.tasks;
+        let tasks=self.state.player_tasks.as_ref().ok_or("Media binding is unavailable.")?;
         tasks.set_limit(self.state.limits.host.media_tasks);
-        tasks.enqueue(crate::media_tasks::Scope {node,film:snapshot.film.clone()},
+        tasks.enqueue(crate::media_tasks::Scope {node,film:snapshot.film},
             Some(crate::media_tasks::Control::Seek {seconds}),None)?;
         self.state.media_changes.next=ticket;
         self.state.media_changes.default_start=0.0;
@@ -794,7 +820,7 @@ impl Bridge<'_> {
         let snapshot=self.state.embedded_video.as_ref().filter(|snapshot|snapshot.node==node)
             .ok_or_else(||Failure::Fatal("Media binding is unavailable.".into()))?;
         {
-            let queue=&snapshot.tasks;
+            let queue=self.state.player_tasks.as_ref().ok_or_else(||Failure::Fatal("Media binding is unavailable.".into()))?;
             queue.set_limit(limit);
             let at_end=snapshot.ended||snapshot.duration.is_some_and(|duration|snapshot.position_at(Instant::now())>=duration);
             let data_ready=snapshot.ready>=3&&snapshot.frame_ready&&!snapshot.seeking&&!at_end&&snapshot.error_code.is_none();
@@ -805,8 +831,8 @@ impl Bridge<'_> {
         }
         if snapshot.network==0 {self.commit_media_source_change(node).map_err(Failure::Fatal)?;}
         let snapshot=self.state.embedded_video.as_ref().unwrap();
-        let scope=crate::media_tasks::Scope {node,film:snapshot.film.clone()};
-        let tasks=snapshot.tasks.clone();
+        let scope=crate::media_tasks::Scope {node,film:snapshot.film};
+        let tasks=self.state.player_tasks.clone().ok_or_else(||Failure::Fatal("Media binding is unavailable.".into()))?;
         let was_paused=snapshot.paused;
         let issued=Instant::now();
         // The measured position can reach the end before the next timer tick
@@ -818,18 +844,19 @@ impl Bridge<'_> {
         // readyState/frame availability or manufacturing a playing sample.
         let ready=data_ready&&(snapshot.clock==crate::embedded_video::ClockKind::WallTime||snapshot.playing);
         let actual_playing=snapshot.playing;
-        self.state.media_play.push_pending(scope.clone(),promise,limit).map_err(Failure::Fatal)?;
+        if tasks.ended(scope.film) {return Err(Failure::Fatal("Play source is retired.".into()));}
+        self.state.media_play.push_pending(scope,promise,limit).map_err(Failure::Fatal)?;
         let result=if was_paused&&ready {
             self.state.media_play.capture_pending_with_prefix(&scope,BatchKind::Playing,
                 Some(crate::media_tasks::Control::Play {issued,notify_queued:true}),Some(MediaTask::Single("play")),&tasks,limit).map(|_|())
         } else if was_paused {
             let play=(Some(crate::media_tasks::Control::Play {issued,notify_queued:false}),Some(MediaTask::Single("play")));
-            if data_ready {tasks.enqueue_many(scope.clone(),&[play])}
-            else {tasks.enqueue_many(scope.clone(),&[play,(None,Some(MediaTask::Single("waiting")))])}
+            if data_ready {tasks.enqueue_many(scope,&[play])}
+            else {tasks.enqueue_many(scope,&[play,(None,Some(MediaTask::Single("waiting")))])}
         } else if ended {
             // Already-unpaused playback needs the rewind control, but no
             // second play event. Readiness owns the eventual playing batch.
-            tasks.enqueue_many(scope.clone(),&[
+            tasks.enqueue_many(scope,&[
                 (Some(crate::media_tasks::Control::Play {issued,notify_queued:false}),None),
                 (None,Some(MediaTask::Single("waiting"))),
             ])
@@ -861,12 +888,12 @@ impl Bridge<'_> {
             return Err("Media task allowance reached.".into());
         }
         let ticket=self.state.media_changes.next.checked_add(1).ok_or("Media control identity exhausted.")?;
-        if snapshot.film.retired() {return Err("Media source is retired.".into());}
+        if self.state.film_ended(snapshot.film) {return Err("Media source is retired.".into());}
         let issued=Instant::now();
         let position=snapshot.position_at(issued);
-        snapshot.tasks.set_limit(self.state.limits.host.media_tasks);
-        let scope=crate::media_tasks::Scope {node,film:snapshot.film.clone()};
-        let shared=snapshot.tasks.clone();
+        let scope=crate::media_tasks::Scope {node,film:snapshot.film};
+        let shared=self.state.player_tasks.clone().ok_or("Media binding is unavailable.")?;
+        shared.set_limit(self.state.limits.host.media_tasks);
         let control=crate::media_tasks::Control::Pause {issued,position};
         let captured=self.state.media_play.capture_pending(&scope,
             script_media_play::BatchKind::Reject(script_media_play::Rejection::Abort),Some(control),&shared,self.state.limits.host.media_tasks)?;

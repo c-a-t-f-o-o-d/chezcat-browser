@@ -3,6 +3,9 @@ use super::*;
 use crate::app::page_presentation::shown_page::PartKind;
 use crate::embedded_video::{Completion, Plan, Snapshot};
 use crate::paint::ClipRect;
+fn new_media_tasks() -> WindowTasks {
+    WindowTasks::of(MediaTasks::new(crate::javascript::limits::BROWSER.host.media_tasks))
+}
 impl App {
     /// Capture this document's ordinary resource authority, independently of
     /// classic-script credential exceptions or mutable UI/worker state.
@@ -27,6 +30,7 @@ impl App {
             network: self.resource_network.clone(),
         })
     }
+    pub(super) fn page_runs_scripts(&self) -> bool { self.scripts_enabled && self.document.scripting_enabled }
     pub(in crate::app) fn embedded_video_retired(&self) -> bool {
         self.embedded_video
             .as_ref()
@@ -40,7 +44,7 @@ impl App {
         else {
             return self.process_media_source_bytes();
         };
-        let tasks = self.scripting.as_ref().and_then(|page|page.media_tasks());
+        let tasks = self.scripting.as_ref().and_then(|page|page.media_line());
         let element=crate::embedded_video::VideoElement::capture(&self.document, selection.node);
         self.apply_media_selection(selection, tasks, element)
     }
@@ -63,7 +67,11 @@ impl App {
     }
 
     pub(in crate::app) fn apply_media_selection(&mut self, selection: crate::embedded_video::Selection, realm_tasks: Option<MediaTasks>, element: Result<crate::embedded_video::VideoElement,String>) -> bool {
-        if selection.film.retired() { return false; }
+        let tasks=self.embedded_video.as_ref().map(|v|v.tasks.clone())
+            .or_else(||realm_tasks.map(WindowTasks::of))
+            .unwrap_or_else(new_media_tasks);
+        let film=tasks.source(selection.film);
+        if film.retired() { return false; }
         if let Some(worker) = &self.embedded_video_worker {
             worker.cancel();
         }
@@ -77,9 +85,6 @@ impl App {
         // or control can arrive, including replacement with video-only IVF.
         self.install_audio(None);
         let previous = self.embedded_video.take();
-        let tasks=previous.as_ref().map(|v|v.tasks.clone())
-            .or(realm_tasks)
-            .unwrap_or_else(||MediaTasks::new(crate::javascript::limits::BROWSER.host.media_tasks));
         let mut binding = Embedded {
             node: selection.node,
             raw: selection.raw.clone().unwrap_or_default(),
@@ -88,7 +93,7 @@ impl App {
                     .as_ref()
                     .map_or_else(String::new, |v| v.source.clone())
             }),
-            film: selection.film.clone(),
+            film,
             plan: None,
             network: 0,
             error: None,
@@ -122,7 +127,7 @@ impl App {
                         Plan::selected_element(
                             element?,
                             &binding.raw,
-                            selection.film.flag(),
+                            binding.film.flag(),
                             &self.location,
                             &self.base_location,
                             &self.document_policy,
@@ -187,7 +192,7 @@ impl App {
     }
     pub(in crate::app) fn embedded_video_loading(&self) -> bool {
         self.embedded_video.as_ref().is_some_and(|v| {
-            (v.plan.is_some() || !v.aborted && v.tasks.has_pending())
+            (v.plan.is_some() || !v.aborted && self.page_runs_scripts() && v.tasks.has_pending())
                 && !v.film.retired()
         })
     }
@@ -198,8 +203,8 @@ impl App {
             page.retire_media_owner();
         }
         if let Some(binding) = &mut self.embedded_video {
-            binding.film.retire();
-            binding.tasks.cancel_source(&binding.film);
+            binding.tasks.cancel_source(binding.film.film());
+            binding.tasks.retire(binding.film.film());
             binding.plan = None;
             binding.script_play_intent = None;
         }
@@ -240,8 +245,10 @@ impl App {
         };
         let node = video.node;
         let raw = video.source.clone().unwrap_or_default();
+        let tasks=if !self.page_runs_scripts() {WindowTasks::without_page()}
+            else {self.scripting.as_ref().and_then(|page|page.media_line()).map_or_else(new_media_tasks,WindowTasks::of)};
         let mut binding = Embedded {
-            film: Film::new(),
+            film: tasks.source(Film::new()),
             node,
             raw,
             source: String::new(),
@@ -249,8 +256,7 @@ impl App {
             plan: None,
             error: None,
             aborted: false,
-            tasks:self.scripting.as_ref().and_then(|page|page.media_tasks())
-                .unwrap_or_else(||MediaTasks::new(crate::javascript::limits::BROWSER.host.media_tasks)),
+            tasks,
             last_update: Duration::ZERO,
             script_play_intent:None,
         };
@@ -297,8 +303,8 @@ impl App {
         }
         let now = Instant::now();
         let mut s = Snapshot {
-            tasks:v.tasks.clone(),
-            film: v.film.clone(),
+            tasks:v.tasks.line().clone(),
+            film: v.film.film(),
             node: v.node,
             current_src: v.source.clone(),
             width: 0,
@@ -370,15 +376,19 @@ impl App {
         {
             return false;
         }
+        if self.native_page_active() && !self.page_runs_scripts() {
+            // Nothing can have taken the element out of the page.
+            return self.accept_checked_embedded_video(completion, true, None);
+        }
         if self.native_page_active() {
-            let film = v.film.clone();
+            let film = v.film.film();
             return self.check_native_media_completion(film, completion);
         }
         // A script can take the element out of the page while it loads.
         let eligible = self.scripting.as_ref().and_then(|page| page.player_node())
             .or_else(|| crate::embedded_video::authored_node(&self.document)) == Some(v.node);
         let start = if eligible && completion.result.is_ok() {
-            self.scripting.as_mut().and_then(|page|page.take_media_default_start(&v.film))
+            self.scripting.as_mut().and_then(|page|page.take_media_default_start(v.film.film()))
         } else { None };
         self.accept_checked_embedded_video(completion, eligible, start)
     }
@@ -448,7 +458,7 @@ impl App {
         if let Some(worker)=&self.media_worker {worker.cancel();}
         if let Some(worker)=&self.embedded_video_worker {worker.cancel();}
         if let Some(v)=&mut self.embedded_video {
-            v.tasks.cancel_source(&v.film);
+            v.tasks.cancel_source(v.film.film());
             v.fail_tasks(problem.clone());
         }
         if let Some(player)=self.media.as_mut().filter(|player|player.embedded) {player.fail_task_queue(problem);}
@@ -463,12 +473,12 @@ impl App {
         let selected=if self.embedded_video_retired() {self.process_media_selection()}else{false};
         if self.embedded_video_retired() {return selected;}
         let Some(tasks)=self.embedded_video.as_ref().map(|v|v.tasks.clone())
-            .or_else(||self.scripting.as_ref().and_then(|page|page.media_tasks())) else {return false;};
+            .or_else(||self.scripting.as_ref().and_then(|page|page.media_line()).map(WindowTasks::of)) else {return false;};
         let mut applied=selected;
         loop {
             let Some((_,scope,control))=tasks.take_control() else {break;};
-            let valid=!scope.film.retired() && self.embedded_video.as_ref().is_some_and(|v|
-                v.node==scope.node&&v.film==scope.film&&v.tasks==tasks);
+            let valid=self.embedded_video.as_ref().is_some_and(|v|
+                v.node==scope.node&&v.film.film()==scope.film&&!v.film.retired()&&v.tasks==tasks);
             if !valid {continue;}
             match control {
                 crate::media_tasks::Control::Pause {issued,position}=>{
@@ -530,7 +540,7 @@ impl App {
         let Some(v)=&mut self.embedded_video else {
             return processed | controls | (self.native_page_active() && self.submit_worker_media());
         };
-        let node=v.node;let resource=v.film.clone();let tasks=v.tasks.clone();
+        let node=v.node;let resource=v.film.clone();
         if let Some(player)=self.media.as_ref().filter(|player|player.embedded&&player.node==node) {
             let position=player.position(Instant::now());
             if position.abs_diff(v.last_update)>=Duration::from_millis(250) {
@@ -554,13 +564,17 @@ impl App {
         if captured_or_aborted {if let Some(player)=&mut self.media {player.script_play_waiting=false;}}
         if let Some(problem)=fault {self.fail_media_queue(problem);return true;}
         let mut changed=processed | controls;
-        for _ in 0..tasks.count_tasks() {
+        if self.scripting.is_none() {
+            if let Some(v)=self.embedded_video.as_ref().filter(|v|v.tasks.unread()) {crate::media_tasks::PageTasks::discard(v.tasks.line().clone());}
+        }
+        let tasks=self.scripting.as_ref().and_then(|page|page.media_tasks());
+        for _ in 0..tasks.as_ref().map_or(0,|tasks|tasks.count_tasks()) {
             if self.script_jobs_paused() {break;}
-            let Some((_,scope,task))=tasks.take_task() else {break;};
-            // The queue lock is gone before authority checks and JS. Check the
-            // source once before a task, never between members of a Pause pair.
-            if scope.film.retired() || !self.embedded_video.as_ref().is_some_and(|v|
-                v.node==scope.node&&v.film==scope.film&&v.tasks==tasks) {
+            let Some((_,scope,task))=tasks.as_ref().and_then(|tasks|tasks.take_task()) else {break;};
+            // Check the source once before a task, never between members of a
+            // Pause pair.
+            if !self.embedded_video.as_ref().is_some_and(|v|
+                v.node==scope.node&&v.film.film()==scope.film&&!v.film.retired()) {
                 continue;
             }
             if let Some(page)=&mut self.scripting {
