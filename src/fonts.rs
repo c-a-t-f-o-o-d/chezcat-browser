@@ -16,7 +16,16 @@ mod catalog;
 pub(crate) use matching::{Extent, Slant, SlantSynthesis, Slants, Synthesis, Wanted, USUAL_ANGLE};
 use matching::Place;
 
-const MAX_WEB_FACES: usize = 24;
+/// So many faces of a page can have a font at the same time.
+const MAX_WEB_FACES: usize = 1024;
+/// What the fonts of a page can take when they are unpacked, all together.
+pub(crate) const MAX_DECODED_BYTES: usize = 384 * 1024 * 1024;
+pub(crate) const DECODED_FULL: &str = "The unpacked fonts of the page exceed 384 MiB.";
+/// What all faces together keep of their pictures, and what each one can keep
+/// in any case.
+const MAX_POOL_BYTES: usize = 96 * 1024 * 1024;
+const OWN_CACHE_BYTES: usize = 64 * 1024;
+static POOL: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 const MAX_CACHE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_CACHE_GLYPHS: usize = 1024;
 
@@ -29,14 +38,25 @@ struct GlyphCache {
     bytes: usize,
 }
 
+impl Drop for GlyphCache {
+    fn drop(&mut self) { self.clear(); }
+}
+
 impl GlyphCache {
-    fn make_room(&mut self, bytes: usize) {
-        if self.images.len() + self.colors.len() >= MAX_CACHE_GLYPHS || self.bytes.saturating_add(bytes) > MAX_CACHE_BYTES {
-            self.images.clear();
-            self.colors.clear();
-            self.bytes = 0;
-        }
+    /// Whether a picture can be kept. The older ones give their room to it.
+    fn make_room(&mut self, bytes: usize) -> bool {
+        let full = |cache: &Self| cache.bytes.saturating_add(bytes) > OWN_CACHE_BYTES && POOL.load(Ordering::Relaxed).saturating_add(bytes) > MAX_POOL_BYTES;
+        if self.images.len() + self.colors.len() >= MAX_CACHE_GLYPHS || self.bytes.saturating_add(bytes) > MAX_CACHE_BYTES || full(self) { self.clear(); }
+        if full(self) { return false; }
+        POOL.fetch_add(bytes, Ordering::Relaxed);
         self.bytes += bytes;
+        true
+    }
+
+    fn clear(&mut self) {
+        self.images.clear();
+        self.colors.clear();
+        POOL.fetch_sub(std::mem::take(&mut self.bytes), Ordering::Relaxed);
     }
 }
 
@@ -91,7 +111,7 @@ impl Face {
         // The usual place is the one that is most likely to be needed.
         let place = extent.nearest(&Wanted::new(400, false));
         let mut face = Self::new(instance(&font, place, &settings.variations).unwrap_or(font), family, extent, place).set(settings);
-        (face.ranges, face.web) = (ranges, true);
+        (face.ranges, face.web) = (merged(&ranges), true);
         face
     }
 
@@ -143,9 +163,7 @@ impl Face {
     }
 
     pub fn supports(&self, character: char) -> bool {
-        let code = character as u32;
-        (self.ranges.is_empty() || self.ranges.iter().any(|&(a, b)| (a..=b).contains(&code)))
-            && self.font.glyph_index(character) != 0
+        (self.ranges.is_empty() || within(&self.ranges, character)) && self.font.glyph_index(character) != 0
     }
 
     /// Typographic height and depth of a font with mathematical data. Such
@@ -198,8 +216,7 @@ impl Face {
             if let Some(previous) = cache.images.get(&key) {
                 return previous.clone();
             }
-            cache.make_room(bytes);
-            cache.images.insert(key, image.clone());
+            if cache.make_room(bytes) { cache.images.insert(key, image.clone()); }
         }
         image
     }
@@ -214,8 +231,7 @@ impl Face {
         let image = self.font.color_glyph(glyph, f32::from(key) / 64.0, text).map(Arc::new);
         let bytes = image.as_ref().map_or(0, |image| 4 * image.pixels.len());
         if let Some(mut cache) = self.cache.lock().ok().filter(|_| bytes <= MAX_CACHE_BYTES) {
-            cache.make_room(bytes);
-            cache.colors.insert((glyph, key, image.as_ref().filter(|image| image.foreground).map(|_| text)), image.clone());
+            if cache.make_room(bytes) { cache.colors.insert((glyph, key, image.as_ref().filter(|image| image.foreground).map(|_| text)), image.clone()); }
         }
         image
     }
@@ -364,7 +380,56 @@ struct Plan {
 
 /// The faces with one name, and the lowest character of those without an answer.
 #[derive(Clone, Debug)]
-struct Family { name: String, faces: Vec<usize>, lowest: Arc<AtomicU32> }
+struct Family { name: String, faces: Vec<usize>, reach: Arc<OnceLock<Reach>>, lowest: Arc<AtomicU32> }
+
+/// Which faces of a family can have a character, so that a text need not look
+/// at each of a thousand. A range is in the few blocks of its own size.
+#[derive(Debug, Default)]
+struct Reach { everywhere: Vec<usize>, blocks: HashMap<(u8, u32), Vec<usize>>, sizes: Vec<u8> }
+
+impl Reach {
+    fn new<'r>(faces: impl Iterator<Item = (usize, &'r [(u32, u32)])>) -> Self {
+        let mut reach = Self::default();
+        for (index, ranges) in faces {
+            if ranges.is_empty() { reach.everywhere.push(index); }
+            for &(start, end) in ranges {
+                let size = (0..=16).step_by(4).find(|size| (end - start) >> size < 4).unwrap_or(16);
+                if !reach.sizes.contains(&size) { reach.sizes.push(size); }
+                for block in start >> size..=end >> size {
+                    let faces = reach.blocks.entry((size, block)).or_default();
+                    if faces.last() != Some(&index) { faces.push(index); }
+                }
+            }
+        }
+        reach
+    }
+
+    /// The faces can have other characters of the block instead.
+    fn near(&self, character: char) -> impl Iterator<Item = usize> + Clone + '_ {
+        self.everywhere.iter().chain(self.sizes.iter().filter_map(move |&size| self.blocks.get(&(size, character as u32 >> size))).flatten()).copied()
+    }
+}
+
+/// Ranges of characters in order, without those that touch. Other numbers than
+/// those of characters can come from another process.
+fn merged(ranges: &[(u32, u32)]) -> Vec<(u32, u32)> {
+    let mut sorted: Vec<(u32, u32)> = ranges.iter().filter(|range| range.0 <= range.1).map(|range| (range.0.min(0x11_0000), range.1.min(0x11_0000))).collect();
+    sorted.sort_unstable();
+    let mut out: Vec<(u32, u32)> = Vec::with_capacity(sorted.len());
+    for (start, end) in sorted {
+        match out.last_mut() {
+            Some(last) if start <= last.1.saturating_add(1) => last.1 = last.1.max(end),
+            _ => out.push((start, end)),
+        }
+    }
+    out
+}
+
+/// Whether one of these ranges, which are in order, has the character.
+fn within(ranges: &[(u32, u32)], character: char) -> bool {
+    let code = character as u32;
+    ranges.get(ranges.partition_point(|range| range.1 < code)).is_some_and(|range| range.0 <= code)
+}
 
 #[derive(Clone, Debug)]
 struct PageFace {
@@ -377,6 +442,8 @@ struct PageFace {
     /// The number of the last such change, or 0 for the descriptors of the rule.
     changed: u64,
     extent: Extent,
+    /// The characters of `unicode-range` in order.
+    ranges: Arc<Vec<(u32, u32)>>,
     progress: Arc<AtomicU8>,
     /// When text needed it first.
     since: Arc<OnceLock<Instant>>,
@@ -391,6 +458,9 @@ struct PageFace {
     /// Whether a script still has the object of this face.
     held: std::sync::Weak<()>,
 }
+
+/// A face that comes into the plan with others.
+pub(crate) struct Planned(PageFace);
 
 /// Where a face comes from, and whether text can use it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -447,7 +517,7 @@ impl FaceRule {
 impl PageFace {
     fn new(rule: FaceRule, progress: Progress) -> Self {
         Self {
-            id: next_number(), standing: Standing::Sheet, face: rule.face.clone(), changed: 0, extent: rule.face.extent(), rule,
+            id: next_number(), standing: Standing::Sheet, face: rule.face.clone(), changed: 0, extent: rule.face.extent(), ranges: Arc::new(merged(&rule.face.ranges)), rule,
             progress: Arc::new(AtomicU8::new(progress as u8)), since: Default::default(), font: None, first: progress == Progress::Loaded,
             asked: Default::default(), bytes: None, held: Default::default(),
         }
@@ -466,7 +536,7 @@ impl PageFace {
     /// Whether its font can still come.
     fn open(&self) -> bool { matches!(self.progress(), Progress::Unused | Progress::Wanted | Progress::Loading) }
     fn covers(&self, character: char) -> bool {
-        self.face.ranges.is_empty() || self.face.ranges.iter().any(|&(a, b)| (a..=b).contains(&(character as u32)))
+        self.ranges.is_empty() || within(&self.ranges, character)
     }
 }
 
@@ -495,7 +565,7 @@ impl Plan {
             let name = &face.face.family;
             match plan.families.iter_mut().find(|family| family.name.eq_ignore_ascii_case(name)) {
                 Some(family) => family.faces.push(index),
-                None => plan.families.push(Family { name: name.clone(), faces: vec![index], lowest: Arc::new(AtomicU32::new(u32::MAX)) }),
+                None => plan.families.push(Family { name: name.clone(), faces: vec![index], reach: Default::default(), lowest: Arc::new(AtomicU32::new(u32::MAX)) }),
             }
         }
         for family in &plan.families { plan.measure(family); }
@@ -505,9 +575,15 @@ impl Plan {
     /// Of equal faces the one with the highest place wins.
     fn place(&self, index: usize) -> (usize, usize) { (self.faces[index].rule.layer, index) }
 
+    /// The faces of a family that can have a character. Most plans that come
+    /// from another process are never asked.
+    fn near<'p>(&'p self, family: &'p Family, character: char) -> impl Iterator<Item = usize> + Clone + 'p {
+        family.reach.get_or_init(|| Reach::new(family.faces.iter().map(|&at| (at, self.faces[at].ranges.as_slice())))).near(character)
+    }
+
     fn measure(&self, family: &Family) {
         let lowest = family.faces.iter().map(|&at| &self.faces[at]).filter(|face| face.open())
-            .map(|face| face.face.ranges.iter().map(|range| range.0).min().unwrap_or(0)).min();
+            .map(|face| face.ranges.first().map_or(0, |range| range.0)).min();
         family.lowest.store(lowest.unwrap_or(u32::MAX), Ordering::Relaxed);
     }
 }
@@ -632,7 +708,7 @@ impl PageFonts {
         let Some(index) = self.position(id) else { return };
         let mut faces = self.0.faces.clone();
         let changed = &mut faces[index];
-        (changed.extent, changed.face, changed.changed) = (face.extent(), Arc::new(face), next_number());
+        (changed.extent, changed.ranges, changed.face, changed.changed) = (face.extent(), Arc::new(merged(&face.ranges)), Arc::new(face), next_number());
         if let Some(font) = &changed.font { changed.font = Some(Arc::new(Face::of_page(changed.face.family.clone(), changed.extent, changed.face.measures.apply(&font.font), changed.face.ranges.clone(), changed.face.settings.clone()))); }
         self.replace(faces);
     }
@@ -784,12 +860,23 @@ impl Book {
 
     /// Add a face to the plan of the page. The font of a loaded one has just
     /// been added to this book.
+    #[cfg(test)]
     pub(crate) fn plan_face(&mut self, rule: FaceRule, progress: Progress) {
-        if rule.face.error.is_some() { return; }
+        let face = self.planned(rule, progress);
+        self.plan_faces(face);
+    }
+
+    /// A face for the plan. It takes the font that came last to this book.
+    pub(crate) fn planned(&self, rule: FaceRule, progress: Progress) -> Option<Planned> {
+        if rule.face.error.is_some() { return None; }
         let mut face = PageFace::new(rule, progress);
         if progress == Progress::Loaded { face.font = self.faces.last().filter(|last| last.web && last.family == face.face.family).cloned(); }
+        Some(Planned(face))
+    }
+
+    pub(crate) fn plan_faces(&mut self, more: impl IntoIterator<Item = Planned>) {
         let mut faces = self.page_fonts.0.faces.clone();
-        faces.push(face);
+        faces.extend(more.into_iter().map(|face| face.0));
         self.page_fonts = PageFonts(Arc::new(Plan::new(faces, &self.page_fonts.0)));
     }
 
@@ -859,10 +946,11 @@ impl Book {
                     if self.faces.iter().any(|face| face.named(name) && face.supports(character)) { break; }
                     continue;
                 };
-                let best = family.faces.iter().map(|&at| (&plan.faces[at], at))
+                let near = plan.near(family, character);
+                let best = near.clone().map(|at| (&plan.faces[at], at))
                     .filter(|(face, _)| face.open() && face.covers(character))
                     .min_by_key(|(face, at)| (face.extent.rank(wanted), std::cmp::Reverse(plan.place(*at))));
-                let here = family.faces.iter().map(|&at| (&plan.faces[at], at))
+                let here = near.map(|at| (&plan.faces[at], at))
                     .filter(|(face, _)| face.font.as_ref().is_some_and(|font| font.supports(character)))
                     .map(|(face, at)| (face.extent.rank(wanted), std::cmp::Reverse(plan.place(at)))).min();
                 let Some((face, at)) = best.filter(|(face, at)| here.is_none_or(|here| (face.extent.rank(wanted), std::cmp::Reverse(plan.place(*at))) < here)) else {
@@ -934,12 +1022,24 @@ impl Book {
         Ok(())
     }
 
+    /// What the fonts of the page take, with this one. Faces can share a font.
+    fn unpacked(&self, other: Option<&Arc<Font>>) -> usize {
+        let loose = self.page_fonts.0.faces.iter().filter(|face| !face.member()).filter_map(|face| face.font.as_ref());
+        let fonts = self.faces.iter().filter(|face| face.web).chain(loose).map(|face| &face.font).chain(other);
+        let mut seen = std::collections::HashSet::new();
+        fonts.filter(|font| seen.insert(font.file())).map(|font| font.size()).sum()
+    }
+
+    /// The same for all that are here now.
+    pub(crate) fn unpacked_bytes(&self) -> usize { self.unpacked(None) }
+
     fn page_face(&self, family: String, extent: Extent, font: Arc<Font>, ranges: Vec<(u32, u32)>, settings: FontSettings) -> Result<Arc<Face>, String> {
         // Faces that only a script knows keep their fonts too.
         let loose = self.page_fonts.0.faces.iter().filter(|face| !face.member() && face.font.is_some()).count();
         if self.faces.iter().filter(|face| face.web).count() + loose >= MAX_WEB_FACES {
-            return Err("Page font-face limit reached (24).".into());
+            return Err(format!("The page has fonts for {MAX_WEB_FACES} faces."));
         }
+        if self.unpacked(Some(&font)) > MAX_DECODED_BYTES { return Err(DECODED_FULL.into()); }
         if family.is_empty()
             || family.len() > 256
             || !extent.valid()
@@ -1033,9 +1133,18 @@ impl Book {
         local_only: bool,
     ) -> Option<Arc<Face>> {
         // A family of the page hides the installed one with its name, also when
-        // none of its fonts could be loaded.
-        let has_web = !local_only && (self.faces.iter().any(|face| face.web && face.named(family))
-            || self.page_fonts.family(family).is_some());
+        // none of its fonts could be loaded. The plan knows which of its faces
+        // can have a character.
+        if let Some(planned) = self.page_fonts.family(family).filter(|_| !local_only) {
+            let plan = &self.page_fonts.0;
+            let best = |faces: &mut dyn Iterator<Item = usize>| faces.filter_map(|at| plan.faces[at].font.as_ref().map(|font| (font, at)))
+                .filter(|(font, _)| character.is_none_or(|character| font.supports(character)))
+                .min_by_key(|(font, at)| (font.extent.rank(wanted), std::cmp::Reverse(plan.place(*at)))).map(|(font, _)| font.placed(wanted));
+            let best = match character { Some(character) => best(&mut plan.near(planned, character)), None => best(&mut planned.faces.iter().copied()) };
+            if best.is_some() { return best; }
+        }
+        // This book can have a font of the page that is not in the plan yet.
+        let has_web = !local_only && (self.page_fonts.family(family).is_some() || self.faces.iter().any(|face| face.web && face.named(family)));
         self.faces
             .iter()
             .enumerate()
@@ -1714,6 +1823,10 @@ pub(crate) mod tests {
     }
 }
 
+#[cfg(test)]
+#[path = "font_many_faces_tests.rs"]
+mod many_faces_tests;
+
 /// The files of fonts are read on the page side. Here a font that was read
 /// crosses as its number, and only while somebody still has it.
 #[cfg(test)]
@@ -1741,10 +1854,10 @@ mod bytes {
 
     impl Wire for PageFace {
         fn write(&self, out: &mut Vec<u8>) {
-            let Self { id, standing, rule, face, changed, extent, progress, since, font, first, asked, bytes, held } = self;
+            let Self { id, standing, rule, face, changed, extent, ranges, progress, since, font, first, asked, bytes, held } = self;
             // The object of a script stays with its page, which links it again.
             let _ = held;
-            assert!(*extent == face.extent());
+            assert!(*extent == face.extent() && **ranges == merged(&face.ranges));
             (*id, *changed, *first).write(out);
             standing.write(out);
             rule.write(out);
@@ -1759,17 +1872,17 @@ mod bytes {
             let (id, changed, first) = Wire::read(input)?;
             let (standing, rule) = (Wire::read(input)?, Wire::read(input)?);
             let face: Arc<FontFace> = Wire::read(input)?;
-            let extent = face.extent();
+            let (extent, ranges) = (face.extent(), Arc::new(merged(&face.ranges)));
             let progress = Arc::new(AtomicU8::new(Progress::read(input)? as u8));
             let since = Arc::new(Option::<Instant>::read(input)?.map_or_else(OnceLock::new, OnceLock::from));
             let font = Wire::read(input)?;
             let asked = Arc::new(AtomicBool::new(Wire::read(input)?));
-            Ok(Self { id, standing, rule, face, changed, extent, progress, since, font, first, asked, bytes: Wire::read(input)?, held: Default::default() })
+            Ok(Self { id, standing, rule, face, changed, extent, ranges, progress, since, font, first, asked, bytes: Wire::read(input)?, held: Default::default() })
         }
         fn any(pick: &mut Pick) -> Self {
             let mut face = Self { standing: Wire::any(pick), changed: Wire::any(pick), bytes: Wire::any(pick), ..Self::new(Wire::any(pick), Wire::any(pick)) };
             face.face = Wire::any(pick);
-            face.extent = face.face.extent();
+            (face.extent, face.ranges) = (face.face.extent(), Arc::new(merged(&face.face.ranges)));
             face.font = Wire::any(pick);
             face
         }

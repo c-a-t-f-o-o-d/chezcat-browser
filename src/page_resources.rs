@@ -690,7 +690,7 @@ type FontCache = HashMap<(ResourceKey, Option<String>), Result<Arc<font::Font>, 
 
 /// The font in a `data:` address, and whether an earlier face had the same.
 /// Nothing is requested, so that only the policy and the budget apply.
-fn embedded_font(address: &str, loaded: &Loaded, cache: &mut FontCache, used: &mut usize, cancel: &AtomicBool) -> Result<(Arc<font::Font>, bool), String> {
+fn embedded_font(address: &str, loaded: &Loaded, cache: &mut FontCache, used: &mut usize, decoded: &mut usize, cancel: &AtomicBool) -> Result<(Arc<font::Font>, bool), String> {
     let part = font::fragment(address)?;
     loaded.csp.allows_embedded_font(usize::MAX)?;
     let data = crate::image_data::open(address)?;
@@ -699,10 +699,17 @@ fn embedded_font(address: &str, loaded: &Loaded, cache: &mut FontCache, used: &m
     let bytes = data.bytes(&|| check_cancel(cancel))?;
     *used = used.checked_add(bytes.len()).filter(|total| *total <= 16 * 1024 * 1024)
         .ok_or("Page font source budget is full (16 MiB).")?;
-    let font = font::Font::parse_named(&bytes, part.as_deref()).map(Arc::new);
+    let font = parse_font(&bytes, part.as_deref(), decoded);
     check_cancel(cancel)?;
     cache.insert(key, font.clone());
     font.map(|font| (font, false))
+}
+
+/// The fonts of a page have one limit for what they take when they are unpacked.
+fn parse_font(bytes: &[u8], part: Option<&str>, decoded: &mut usize) -> Result<Arc<font::Font>, String> {
+    let font = font::Font::parse_named(bytes, part)?;
+    *decoded = decoded.checked_add(font.size()).filter(|total| *total <= fonts::MAX_DECODED_BYTES).ok_or(fonts::DECODED_FULL)?;
+    Ok(Arc::new(font))
 }
 
 /// Whether the first source of a face that can be used is on the network.
@@ -734,7 +741,8 @@ fn load_fonts(
     let mut cache = FontCache::new();
     // Further faces can name other fonts of the same file.
     let mut collections = HashMap::<ResourceKey, Vec<u8>>::new();
-    let mut font_bytes = 0usize;
+    let (mut font_bytes, mut decoded) = (0usize, 0usize);
+    let mut faces = Vec::with_capacity(plan.len());
     let (mut unused, mut later) = (0usize, 0usize);
     for rule in plan {
         let (face, base) = (rule.face.clone(), rule.base.clone().unwrap_or_else(|| loaded.base.clone()));
@@ -743,20 +751,17 @@ fn load_fonts(
         if !face.family.is_empty()
             && (characters.is_none()
                 || !face.ranges.is_empty()
-                    && !characters.unwrap().iter().any(|code| {
-                        face.ranges
-                            .iter()
-                            .any(|&(start, end)| (start..=end).contains(code))
-                    }))
+                    && !characters.is_some_and(|used| face.ranges.iter()
+                        .any(|&(start, end)| start <= end && used.range(start..=end).next().is_some())))
         {
-            loaded.fonts.plan_face(rule, fonts::Progress::Unused);
+            faces.extend(loaded.fonts.planned(rule, fonts::Progress::Unused));
             unused += 1;
             continue;
         }
         // A window that takes over the page shows it at once, and the text waits
         // for its fonts by itself. The layout finds out which ones it needs.
         if (window || !face.shown().waits()) && loaded.location.url.is_some() && remote(&face) {
-            loaded.fonts.plan_face(rule, fonts::Progress::Unused);
+            faces.extend(loaded.fonts.planned(rule, fonts::Progress::Unused));
             later += 1;
             continue;
         }
@@ -770,9 +775,6 @@ fn load_fonts(
         let result = (|| -> Result<String, String> {
             if let Some(error) = &face.error {
                 return Err(error.clone());
-            }
-            if loaded.fonts.len() >= 24 {
-                return Err("Page font-face limit reached (24).".into());
             }
             let mut failures = Vec::new();
             for source in &face.sources {
@@ -805,7 +807,7 @@ fn load_fonts(
                             }
                         }
                         if crate::image_data::is_data(url) {
-                            match embedded_font(url, loaded, &mut cache, &mut font_bytes, cancel) {
+                            match embedded_font(url, loaded, &mut cache, &mut font_bytes, &mut decoded, cancel) {
                                 Ok((font, repeated)) => {
                                     reused = repeated;
                                     stats.reused += usize::from(repeated);
@@ -839,7 +841,7 @@ fn load_fonts(
                             let mut stored = cache.get(&(key.clone(), part.clone())).cloned();
                             if stored.is_none() {
                                 if let Some(bytes) = collections.get(&key) {
-                                    let font = font::Font::parse_named(bytes, part.as_deref()).map(Arc::new);
+                                    let font = parse_font(bytes, part.as_deref(), &mut decoded);
                                     cache.insert((key.clone(), part.clone()), font.clone());
                                     stored = Some(font);
                                 }
@@ -894,7 +896,7 @@ fn load_fonts(
                                 };
                                 font_bytes += bytes.len();
                                 check_cancel(cancel)?;
-                                let parsed = font::Font::parse_named(&bytes, part.as_deref()).map(Arc::new);
+                                let parsed = parse_font(&bytes, part.as_deref(), &mut decoded);
                                 if font::is_collection(&bytes) { collections.insert(key.clone(), bytes); }
                                 check_cancel(cancel)?;
                                 parsed
@@ -935,9 +937,10 @@ fn load_fonts(
                 failures.join("; ")
             })
         })();
-        loaded.fonts.plan_face(rule, if result.is_ok() { fonts::Progress::Loaded } else { fonts::Progress::Failed });
+        faces.extend(loaded.fonts.planned(rule, if result.is_ok() { fonts::Progress::Loaded } else { fonts::Progress::Failed }));
         stats.record("FONT", &label, reused, result, &mut loaded.events);
     }
+    loaded.fonts.plan_faces(faces);
     if unused > 0 {
         loaded.events.push(format!("FONTS: {unused} face(s) not requested: family or Unicode range is unused by initial visible text."));
     }
