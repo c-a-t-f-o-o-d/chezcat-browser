@@ -34,7 +34,7 @@ mod bytes {
     wire!(struct DocumentStart { number, scripting, environment, home });
     wire!(struct Startup {
         location, base, base_is_document_url, document_epoch, visible, cookies, timing, media, styles, image_sources, present_images,
-        images_pending, native_background_scan, images_enabled, width, height, zoom, natural_sizes, fonts, style_bases, geometry_limits,
+        images_pending, native_background_scan, images_enabled, width, height, zoom, natural_sizes, fonts, style_bases, geometry_limits, image_environment,
     });
 }
 
@@ -81,6 +81,8 @@ pub(crate) struct PageStartup<'a> {
     fonts: Cow<'a, Book>,
     style_bases: Cow<'a, HashMap<usize, Location>>,
     geometry_limits: Limits,
+    /// The environment in which the loader has chosen the pictures.
+    image_environment: crate::image_selection::Environment,
 }
 
 impl App {
@@ -111,6 +113,7 @@ impl App {
             fonts: Cow::Borrowed(&self.fonts),
             style_bases: Cow::Borrowed(&self.style_bases),
             geometry_limits: self.geometry_limits,
+            image_environment: self.responsive_images.loaded(),
         }
     }
 }
@@ -144,6 +147,7 @@ impl PageStartup<'_> {
             fonts: Cow::Owned(self.fonts.apart()),
             style_bases: Cow::Owned(self.style_bases.into_owned()),
             geometry_limits: self.geometry_limits,
+            image_environment: self.image_environment,
         }
     }
 
@@ -161,6 +165,7 @@ impl PageStartup<'_> {
         page.set_stylesheet_sources(document, self.styles.as_ref());
         page.set_page_fonts(self.fonts.page_fonts.clone());
         page.set_font_bases(self.style_bases.as_ref());
+        page.begin_pictures(self.image_environment);
         page.set_initial_images(self.image_sources, self.present_images.as_ref(), self.images_pending, self.images_enabled);
         let geometry = Geometry::new(self.width, self.height, self.zoom, self.styles.as_ref(),
             self.natural_sizes, self.fonts.as_ref()).with_limits(self.geometry_limits);

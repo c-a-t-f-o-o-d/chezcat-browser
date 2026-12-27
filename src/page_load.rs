@@ -178,7 +178,6 @@ pub(super) fn open(
         images: HashMap::new(),
         image_densities: HashMap::new(),
         image_sources: HashMap::new(),
-        responsive_images: Vec::new(),
         image_environment: options.image_environment,
         animations: HashMap::new(),
         scripts: Vec::new(),
@@ -268,13 +267,12 @@ pub(super) fn load(
     let mut loaded = open(received, options, cancel)?;
     port.policies(&loaded.csp);
     let mut stats = LoadStats::new(started);
-    let (mut image_plan, responsive_images) = image_plan(
+    let (mut image_plan, _) = image_plan(
         &loaded.document,
         loaded.scripting_blocked.is_none(),
         options.image_environment,
         &mut loaded.events,
     );
-    loaded.responsive_images = responsive_images;
     loaded.image_densities = image_plan
         .iter()
         .map(|image| (image.node, image.density))

@@ -18,6 +18,8 @@ pub(crate) enum Delivery {
     /// The answer to the stylesheet request with this number.
     Stylesheet(u64, Result<FetchedStylesheet, String>),
     Image(DynamicImage, Result<DecodedImage, String>),
+    /// The answer to an order of a picture that follows the window.
+    Picture(DynamicImage, Result<DecodedImage, String>),
     Initial(loader::ImageUpdate),
     /// Requests for fonts have ended. The fonts are those of the delivery.
     Fonts,
@@ -26,6 +28,7 @@ pub(crate) enum Delivery {
 pub(crate) enum ResourceCommand {
     Stylesheet(u64, Result<FetchedStylesheet, String>, HashMap<usize, String>),
     Image(DynamicImage, Result<Measure, String>, ImageBudget),
+    Picture(DynamicImage, Result<Measure, String>, ImageBudget),
     /// The pictures of the parser by node, and in source order whether each has loaded.
     Initial { pictures: HashMap<usize, Measure>, outcomes: Vec<(usize, bool)>, budget: ImageBudget, dispatch_events: bool },
     Fonts(crate::fonts::Book),
@@ -44,7 +47,7 @@ mod bytes {
     use super::*;
     use crate::wire::wire;
     wire!(enum ResourceCommand {
-        Stylesheet(number, response, styles), Image(request, response, budget),
+        Stylesheet(number, response, styles), Image(request, response, budget), Picture(request, response, budget),
         Initial { pictures, outcomes, budget, dispatch_events }, Fonts(fonts),
     });
     wire!(enum ResourceResult { Stylesheet { node, source, removed }, Images { current, events, parser }, Fonts, Retired });
@@ -102,6 +105,30 @@ impl ResourceCommand {
                 page.finish_image_event(&mut doc.document, &mut doc.forms, request.node, asset.is_some());
                 let current = if page.matches_image_generation(request.node, request.generation) { vec![(request.node, asset)] } else { Vec::new() };
                 ResourceResult::Images { current, events, parser: false }
+            }
+            Self::Picture(request, response, mut budget) => {
+                let (node, number) = (request.node, request.generation);
+                let awaited = match &page { Some(page) => page.awaits_picture(node, number), None => doc.pictures.awaits(node, number) };
+                if !awaited { return ResourceResult::Retired; }
+                let admitted = response.and_then(|measure| budget.admit(node, false, measure));
+                let success = admitted.is_ok();
+                match page {
+                    Some(page) => {
+                        page.settle_picture(&request, success);
+                        if success {
+                            page.set_native_image_dimensions(node, budget.natural_size(node));
+                            page.finish_image_event(&mut doc.document, &mut doc.forms, node, true);
+                            // The listener may have asked for another file.
+                            if !page.shows_picture(node, number) { return ResourceResult::Images { current: Vec::new(), events: Vec::new(), parser: false }; }
+                        }
+                    }
+                    None => { doc.pictures.settle(node, number, success); }
+                }
+                match admitted {
+                    Ok(asset) => ResourceResult::Images { current: vec![(node, Some(asset))], events: Vec::new(), parser: false },
+                    // The picture keeps its file.
+                    Err(error) => ResourceResult::Images { current: Vec::new(), events: vec![format!("RESPONSIVE IMAGE node {node}: {error}")], parser: false },
+                }
             }
             Self::Initial { mut pictures, outcomes: arrived, mut budget, dispatch_events } => {
                 let mut current = Vec::new();
@@ -220,12 +247,17 @@ impl App {
         let mut pictures = Pictures::default();
         let command = match delivery {
             Delivery::Stylesheet(number, result) => ResourceCommand::Stylesheet(number, result, self.styles.clone()),
-            Delivery::Image(request, result) => {
+            Delivery::Image(..) | Delivery::Picture(..) => {
+                let (request, result, make): (_, _, fn(_, _, _) -> _) = match delivery {
+                    Delivery::Picture(request, result) => (request, result, ResourceCommand::Picture),
+                    Delivery::Image(request, result) => (request, result, ResourceCommand::Image),
+                    _ => unreachable!(),
+                };
                 let result = result.map(|asset| { pictures.assets.insert(request.node, asset); });
                 pictures.densities.insert(request.node, request.density);
                 let (budget, mut sizes) = self.image_sizes(pictures.assets.iter().map(|(&node, asset)| (node, asset)), &pictures.densities);
                 let result = result.map(|()| sizes.remove(&request.node).expect("the picture was measured"));
-                ResourceCommand::Image(request, result, budget)
+                make(request, result, budget)
             }
             Delivery::Fonts => ResourceCommand::Fonts(self.fonts.apart()),
             Delivery::Initial(mut update) => {

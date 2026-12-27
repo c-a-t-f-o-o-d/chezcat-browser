@@ -293,7 +293,6 @@ impl App {
         for node in changed {
             if let Some(worker) = &self.dynamic_images { worker.cancel_node(node, Slot::ScriptImage); }
             self.cancel_responsive_node(node);
-            self.invalidate_responsive_source(node);
             self.pending_images.remove(&node);
         }
         let restyle = !removed.is_empty();
@@ -344,7 +343,6 @@ impl App {
             return true;
         }
         if completion.slot == Slot::ResponsiveImage {
-            if !self.responsive_image_current(&completion.request) { return false; }
             self.events.extend(completion.events);
             return self.finish_responsive_image(&completion.request, result);
         }

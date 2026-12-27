@@ -87,7 +87,6 @@ impl<D> Loaded<D> {
             images: self.images,
             image_densities: self.image_densities,
             image_sources: self.image_sources,
-            responsive_images: self.responsive_images,
             image_environment: self.image_environment,
             animations: self.animations,
             scripts: self.scripts,

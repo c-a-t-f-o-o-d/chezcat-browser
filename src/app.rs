@@ -2274,12 +2274,7 @@ impl App {
         self.fonts.extend(&loaded.fonts);
         self.images = loaded.images;
         self.image_densities = loaded.image_densities;
-        self.responsive_images = responsive_images::State::new(
-            loaded.responsive_images,
-            loaded.image_environment,
-            &loaded.image_sources,
-            &self.image_densities,
-        );
+        self.responsive_images = responsive_images::State::new(loaded.image_environment);
         self.animations.clear();
         self.install_animations(loaded.animations);
         self.events = loaded.events;
