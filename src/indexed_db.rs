@@ -69,3 +69,9 @@ pub mod store;
 #[cfg(test)]
 #[path = "indexed_db_store_tests.rs"]
 mod store_tests;
+
+#[path = "indexed_db_engine.rs"]
+pub mod engine;
+#[cfg(test)]
+#[path = "indexed_db_engine_tests.rs"]
+mod engine_tests;
