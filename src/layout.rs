@@ -81,6 +81,8 @@ mod bidi_order;
 use bidi_order::{Levels, Order, Places};
 #[path = "layout_replaced.rs"]
 mod replaced;
+#[path = "layout_size_hints.rs"]
+mod size_hints;
 #[path = "layout_intrinsic.rs"]
 mod intrinsic;
 #[path = "layout_fragments.rs"]
@@ -2015,6 +2017,8 @@ fn format_from(
     let corner = start.map_or((0, 0), foreign::Start::corner);
     // Recursive walks retain small shared handles rather than copying an entire
     // Style into every native stack frame. Used-style overrides remain distinct.
+    let dimension_sources = size_hints::apply(doc, &mut styles, &parents, || crate::image_selection::Environment::of_page(
+        viewport_style_environment(doc, width, height, zoom), zoom));
     let item_order = item_order::ItemOrder::prepare(doc, &styles, &parents, start, budget.as_deref_mut())?;
     // math-auto changes a text of one letter only.
     for (node, style) in styles.iter_mut().enumerate().filter(|(_, style)| style.math.auto) {
@@ -2062,7 +2066,7 @@ fn format_from(
         formula_starts,
         measure_visits: 0,
         boxes: BoxTree::new(doc.nodes.len()),
-        leaves: Leaves::default(),
+        leaves: Leaves::new(dimension_sources),
         geometry: NodeGeometry::unmeasured(doc.nodes.len()),
         // The canvas background is there before layout starts.
         drawn: usize::from(root_background.is_some()),
@@ -2459,52 +2463,18 @@ impl<'a> Engine<'a> {
                     &original,
                 )
             });
-            let decoded_image = self.decoded_constrained_image(node);
-            let hint = |name| {
-                if image && !self.canvas(node) {
-                    self.doc
-                        .attr(node, name)
-                        .and_then(|value| value.trim().parse::<f32>().ok())
-                        .filter(|value| value.is_finite() && *value >= 0.0)
-                        .map(|value| {
-                            let value =
-                                (value * self.zoom).round().clamp(0.0, MAX_WIDTH as f32) as i32;
-                            if (control || decoded_image) && original.border_box {
-                                (value - edges[usize::from(name == "height")]).max(0)
-                            } else {
-                                value
-                            }
-                        })
-                } else {
-                    None
-                }
-            };
             // Positioning has resolved the containing padding-box height,
             // including an auto-height ancestor or the fixed viewport.
             // Constrain a definite axis before deriving the automatic other
             // axis, and resolve paired automatic constraints before fixing either.
-            let replaced_size = (image && (self.canvas(node) || decoded_image))
+            let replaced_size = (image && !self.math(node))
                 .then(|| self.image_dimensions(node, &original, cb.width, Some(cb.height)));
-            let mut specified_width = self
+            let specified_width = self
                 .dimension(original.width, Some(cb.width), &original, edges[0])
-                .or_else(|| hint("width"))
                 .or_else(|| replaced_size.map(|size| size.0));
             let specified_height = self
                 .dimension(original.height, Some(cb.height), &original, edges[1])
-                .or_else(|| hint("height"))
                 .or_else(|| replaced_size.map(|size| size.1));
-            if image && specified_width.is_none() {
-                if let (Some(height), Some(&(width, natural_height))) =
-                    (specified_height, self.image_sizes.get(&node))
-                {
-                    if natural_height > 0 {
-                        specified_width = Some(
-                            (i64::from(height) * width as i64 / natural_height as i64)
-                                .clamp(0, i64::from(MAX_WIDTH)) as i32,
-                        );
-                    }
-                }
-            }
             let available = (cb.width
                 - inset[1].unwrap_or(0)
                 - inset[3].unwrap_or(0)

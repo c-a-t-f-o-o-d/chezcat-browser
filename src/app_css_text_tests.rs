@@ -98,3 +98,6 @@ document.getElementById('run').onclick=function(e){if(!e.isTrusted)throw 'native
 
 #[path = "app_css_syntax_tests.rs"]
 mod syntax_tests;
+
+#[path = "app_css_size_hints_tests.rs"]
+mod size_hints_tests;

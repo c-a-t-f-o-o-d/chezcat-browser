@@ -100,7 +100,7 @@ fn background(source: &str) -> bool {
 /// https://www.w3.org/TR/css-backgrounds-3/#background
 fn background_layer(layer: &[&str], last: bool) -> Option<()> {
     let measure = |item: &str| item != "auto" && box_spacing::length(item, true).is_some()
-        || function(item).is_some_and(|name| matches!(name, "calc" | "min" | "max" | "clamp" | "env"));
+        || function(item).is_some_and(|name| name == "env" || math::is_function(name) && (item.contains("env(") || math::is_length(item)));
     // Lengths of every kind have the same places.
     let form = |items: &[&str]| items.iter().map(|item| if measure(item) { "1px" } else { *item }).collect::<Vec<_>>().join(" ");
     let run = |at: usize, most: usize, fits: &dyn Fn(&str) -> bool| layer[at..].iter().take(most).take_while(|item| fits(item)).count();

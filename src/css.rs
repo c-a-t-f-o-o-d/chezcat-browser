@@ -726,6 +726,9 @@ pub struct Style {
     /// The current paint consumer admits equal circular absolute values only.
     pub border_radius: [Option<Length>; 4],
     pub width: Length,
+    /// Whether a style sheet gives `width` and `height`, `auto` included.
+    /// Otherwise the attributes of a picture count.
+    pub(crate) sized: [bool; 2],
     pub max_width: Option<Length>,
     pub height: Length,
     pub min_width: Length,
@@ -829,6 +832,7 @@ impl Default for Style {
             min_width: Length::Auto,
             min_height: Length::Auto,
             max_height: None,
+            sized: [false; 2],
             border_box: false,
             flex_direction: FlexDirection::Row,
             flex_wrap: false,
@@ -1579,7 +1583,12 @@ fn compute_cascade(
         }
         if matches!(tag.as_str(), "table" | "td" | "th") {
             if let Some(width) = doc.attr(index, "width").and_then(html_dimension) {
-                style.width = width;
+                // Zero counts as no width here.
+                match width {
+                    Length::Px(size) if size > 0.0 => style.width = Length::Px(size.min(10_000.0)),
+                    Length::Percent(size) if size > 0.0 => style.width = width,
+                    _ => {}
+                }
             }
         }
         // https://html.spec.whatwg.org/multipage/rendering.html#the-textarea-element-2
@@ -4320,18 +4329,37 @@ fn length_with_unit(number: f32, unit: &str) -> Option<Length> {
     })
 }
 
+/// The rules for parsing non-negative integers. What stands behind the digits
+/// does not count.
+/// https://html.spec.whatwg.org/multipage/common-microsyntaxes.html#rules-for-parsing-non-negative-integers
 fn html_pixels(value: &str) -> Option<f32> {
-    let value = value.trim().parse::<f32>().ok()?;
-    (value.is_finite() && value >= 0.0).then_some(value.min(10_000.0))
+    let value = html_space(value);
+    let digits = value.strip_prefix('+').unwrap_or(value);
+    let end = digits.bytes().take_while(u8::is_ascii_digit).count();
+    let value = digits[..end].parse::<f32>().ok()?;
+    Some(value.min(10_000.0))
 }
 
-fn html_dimension(value: &str) -> Option<Length> {
-    let value = value.trim();
-    if let Some(percent) = value.strip_suffix('%') {
-        Some(Length::Percent(html_pixels(percent)?))
-    } else {
-        Some(Length::Px(html_pixels(value)?))
-    }
+fn html_space(value: &str) -> &str { value.trim_start_matches([' ', '\t', '\n', '\r', '\u{c}']) }
+
+/// The rules for parsing dimension values.
+/// https://html.spec.whatwg.org/multipage/common-microsyntaxes.html#rules-for-parsing-dimension-values
+pub(crate) fn html_dimension(value: &str) -> Option<Length> {
+    let value = html_space(value);
+    let digits = |text: &str| text.bytes().take_while(u8::is_ascii_digit).count();
+    let mut end = digits(value);
+    if end == 0 { return None; }
+    if value[end..].starts_with('.') { end += 1 + digits(&value[end + 1..]); }
+    let number = value[..end].parse::<f32>().ok().filter(|number| number.is_finite())?;
+    Some(if value[end..].starts_with('%') { Length::Percent(number.min(10_000.0)) } else { Length::Px(number) })
+}
+
+/// The `width` or `height` attribute of a drawing, a length of CSS or a number.
+/// https://www.w3.org/TR/SVG2/geometry.html#Sizing
+pub(crate) fn drawing_size(value: &str) -> Option<Length> {
+    let value = value.trim_ascii();
+    if let Some(number) = syntax::whole_number(value) { return (number >= 0.0).then_some(Length::Px(number as f32)); }
+    sizing_value(value, Length::Auto).filter(|size| *size != Length::Auto)
 }
 
 fn four<T: Copy>(values: &[T]) -> Option<[T; 4]> {
@@ -4898,8 +4926,8 @@ fn apply(style: &mut Style, parent: &Style, declaration: &Declaration, has_eleme
                 style.padding = values;
             }
         }
-        "width" => {if let Some(value)=sizing_value(&value,parent.width){style.width=value;}}
-        "height" => {if let Some(value)=sizing_value(&value,parent.height){style.height=value;}}
+        "width" => {if let Some(value)=sizing_value(&value,parent.width){(style.width,style.sized[0])=(value,true);}}
+        "height" => {if let Some(value)=sizing_value(&value,parent.height){(style.height,style.sized[1])=(value,true);}}
         "min-width" => {if let Some(value)=sizing_value(&value,parent.min_width){style.min_width=value;}}
         "min-height" => {if let Some(value)=sizing_value(&value,parent.min_height){style.min_height=value;}}
         "max-width" => {if let Some(value)=max_sizing_value(&value){style.max_width=value;}}

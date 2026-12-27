@@ -90,7 +90,12 @@ pub(super) struct Leaves {
     pub(super) anchors: Vec<Anchor>,
     links: Vec<(String, usize)>,
     /// The elements whose attributes give the images in pictures their size.
-    pub(super) dimension_sources: std::cell::RefCell<HashMap<usize, usize>>,
+    pub(super) dimension_sources: HashMap<usize, usize>,
+}
+
+impl Leaves {
+    /// No leaves yet, for images with these sources of their sizes.
+    pub(super) fn new(dimension_sources: HashMap<usize, usize>) -> Self { Self { dimension_sources, ..Self::default() } }
 }
 
 /// How many leaves there are of each kind.

@@ -592,13 +592,16 @@ fn css_translate_calculated_units_types_bounds_and_computed_inheritance() {
         ("translate(calc(100% - 100% + 1em))", "translate(calc(0% + 1em))"),
     ] { assert_eq!(normalize_transform(source), Ok(expected.to_owned()), "{source}"); }
     for source in [
-        "translate(calc(1px + 2))", "translate(calc(2px * 3px))",
-        "translate(calc(2px / 0))", "translate(calc(1px+2px))",
+        "translate(calc(2px / 0))",
         "translate(calc(10001px))", "translate(calc(1e999px))",
         "translate(calc(1vmin + 2px))", "translate(min(1px,2px))",
         "translate3d(1px,2px,calc(0px))",
-        "translate(calc(1px\u{000b}+\u{000b}2px))",
     ] { assert_eq!(normalize_transform(source), Err(TransformSyntax::Unsupported), "{source}"); }
+    // These are no calculations of a length.
+    for source in [
+        "translate(calc(1px + 2))", "translate(calc(2px * 3px))", "translate(calc(1px+2px))",
+        "translate(calc(1px\u{000b}+\u{000b}2px))",
+    ] { assert_eq!(normalize_transform(source), Err(TransformSyntax::Invalid), "{source}"); }
     let (doc,out)=cascade(
         "#parent{font-size:20px;translate:calc(5% + 2em) calc(10px - 20px)}#child{font-size:10px;translate:inherit}",
         "<div id=parent><div id=child></div></div><div id=variable style='--move:calc(1px + 2px);transform:translate(var(--move))'></div>");
