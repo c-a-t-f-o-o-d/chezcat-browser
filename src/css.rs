@@ -2612,8 +2612,9 @@ pub fn font_faces(source: &str) -> Vec<FontFace> {
 }
 pub fn font_faces_with_limits(source:&str,limits:StylesheetLimits)->Vec<FontFace> { font_faces_for(source, limits, None) }
 
-/// Later faces of a sheet are not used.
-const MAX_SHEET_FACES: usize = 64;
+/// Later faces of a page are not used. Services give one weight of a font for
+/// ideographs as a hundred files and more, each with its own face.
+const MAX_FACES: usize = 4096;
 
 /// The faces outside of conditions and inside of the ones that hold.
 pub(crate) fn font_faces_for(source: &str, limits: StylesheetLimits, environment: Option<MediaEnvironment>) -> Vec<FontFace> {
@@ -2621,7 +2622,7 @@ pub(crate) fn font_faces_for(source: &str, limits: StylesheetLimits, environment
     if limits.accept(source,StylesheetUsage::default()).is_err() {return faces;}
     let _ = media::walk(source, limits.rules, environment, |prelude, body, active| {
         if active && is_font_face(prelude) { faces.push(font_face(body)); }
-        faces.len() < MAX_SHEET_FACES
+        faces.len() < MAX_FACES
     });
     faces
 }

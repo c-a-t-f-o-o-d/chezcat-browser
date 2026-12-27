@@ -52,7 +52,7 @@ impl Site {
                     if path.starts_with("/held") {
                         let _ = held.1.wait_timeout_while(held.0.lock().unwrap(), Duration::from_secs(30), |open| !*open).unwrap();
                     }
-                    let (head, body) = files.get(path.as_str()).cloned().unwrap_or_else(|| ("404 Not Found\r\nContent-Type: font/ttf\r\n".into(), fixture_font()));
+                    let (head, body) = files.get(path.split('?').next().unwrap()).cloned().unwrap_or_else(|| ("404 Not Found\r\nContent-Type: font/ttf\r\n".into(), fixture_font()));
                     let _ = write!(stream, "HTTP/1.1 {head}Content-Length: {}\r\nConnection: close\r\n\r\n", body.len()).and_then(|()| stream.write_all(&body));
                 }));
             }
@@ -84,7 +84,7 @@ fn the_thread_that_fetches_a_font_does_not_parse_it() {
             base: origin.clone(), origin: origin.clone(), policy: Arc::new(crate::csp::PolicySet::new(&origin)),
             blocking: Arc::new(crate::blocking::Policy::default()), network: crate::network_trace::Trace::default(),
         };
-        let worker = Worker::new(app.wake.clone(), app.trust.clone(), app.cookies.clone(), 0);
+        let worker = Worker::new(app.wake.clone(), app.trust.clone(), app.cookies.clone(), 0, 0);
         let result = worker.loader.load(&job, &mut Vec::new());
         (result.is_ok(), crate::loader::page_decode::tests::seen())
     };
@@ -448,6 +448,26 @@ fn several_fonts_are_on_their_way_at_the_same_time() {
         wait(app, "all fonts", |app| app.document.title == "[abcd] loaded");
         // Two faces with one file ask for it once.
         assert_eq!(site.count("/held.ttf"), 1);
+    });
+}
+
+#[test]
+fn a_page_gets_its_fonts_from_a_hundred_files() {
+    // One family has a file for each letter, and others have a file of their own.
+    let part = |name: &str, at: usize| format!("@font-face{{font-family:Parts;src:url(/font.ttf?{name}{at});unicode-range:U+{:X}}}", 0x4e00 + at);
+    let faces: String = (0..100).map(|at| part("none", at)).chain((0..60).map(|at| format!("@font-face{{font-family:F{at};src:url(/font.ttf?own{at})}}")))
+        .chain(["@font-face{font-family:Parts;src:url(/font.ttf?a);unicode-range:U+41}@font-face{font-family:Parts;src:url(/font.ttf?v);unicode-range:U+56}".to_owned()]).collect();
+    let body: String = (0..60).map(|at| late(&format!("f{at}-"), &format!("F{at}"))).chain([late("parts", "Parts")]).collect();
+    // The letters of two files have no kerning, so that their text is wider.
+    let found: String = (0..60).map(|at| format!("f{at}-")).collect();
+    let source = page(&faces, &body);
+    both(|app| {
+        let site = Site::new(&[("/page", "", &source)]);
+        site.open(app, "/page");
+        wait(app, "all fonts", |app| app.document.title == format!("[{found}] loaded"));
+        assert_eq!(app.events.iter().filter(|event| *event == "FONT Parts 400: loaded after the page was shown").count(), 2);
+        assert!((0..60).all(|at| site.count(&format!("/font.ttf?own{at}")) == 1) && site.count("/font.ttf?a") == 1 && site.count("/font.ttf?v") == 1);
+        assert!((0..100).all(|at| site.count(&format!("/font.ttf?none{at}")) == 0));
     });
 }
 

@@ -425,6 +425,11 @@ impl Font {
         Err("Font collection has no MATH table.".into())
     }
 
+    /// What the unpacked file takes, and where it is. Copies of a font with
+    /// other measures or axes share it.
+    pub(crate) fn size(&self) -> usize { self.bytes.len() }
+    pub(crate) fn file(&self) -> usize { self.bytes.as_ptr() as usize }
+
     pub fn parse(source: &[u8]) -> Result<Self> {
         Self::parse_named(source, None)
     }

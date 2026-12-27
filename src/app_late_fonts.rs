@@ -66,10 +66,10 @@ impl LateFonts {
 }
 
 impl Worker {
-    fn new(wake: loader::Wake, trust: Arc<crate::trust::Store>, cookies: Arc<crate::cookies::Session>, used: usize) -> Self {
+    fn new(wake: loader::Wake, trust: Arc<crate::trust::Store>, cookies: Arc<crate::cookies::Session>, used: usize, decoded: usize) -> Self {
         let (jobs, queue) = mpsc::channel::<Job>();
         let (finished, done) = mpsc::channel();
-        let loader = Loader { cancel: AtomicBool::new(false), trust, cookies, known: Mutex::default(), used: AtomicUsize::new(used) };
+        let loader = Loader { cancel: AtomicBool::new(false), trust, cookies, known: Mutex::default(), used: AtomicUsize::new(used), decoded: AtomicUsize::new(decoded) };
         Self { jobs, queue: Arc::new(Mutex::new(queue)), finished, done, loader: Arc::new(loader), threads: 0, wake: Arc::new(Mutex::new(wake)) }
     }
 
@@ -107,6 +107,8 @@ struct Loader {
     /// again.
     known: Mutex<HashMap<(String, Option<String>), Arc<OnceLock<Outcome>>>>,
     used: AtomicUsize,
+    /// What the fonts take that are unpacked.
+    decoded: AtomicUsize,
 }
 
 impl Loader {
@@ -137,7 +139,10 @@ impl Loader {
 
     /// Parsed on the page side, not by the thread that fetches.
     fn decode(&self, bytes: &[u8], part: Option<&str>) -> Outcome {
-        decode(page_decode::Font { bytes, part }, &|| self.check()).map(Arc::new)
+        let font = decode(page_decode::Font { bytes, part }, &|| self.check())?;
+        self.decoded.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| used.checked_add(font.size()).filter(|used| *used <= crate::fonts::MAX_DECODED_BYTES))
+            .map_err(|_| crate::fonts::DECODED_FULL)?;
+        Ok(Arc::new(font))
     }
 
     fn check(&self) -> Result<(), String> {
@@ -245,7 +250,7 @@ impl App {
             };
             let busy = self.late_fonts.asked.len();
             let worker = self.late_fonts.worker.get_or_insert_with(|| {
-                Worker::new(self.wake.clone(), self.trust.clone(), self.cookies.clone(), self.fonts.page_fonts.source_bytes())
+                Worker::new(self.wake.clone(), self.trust.clone(), self.cookies.clone(), self.fonts.page_fonts.source_bytes(), self.fonts.unpacked_bytes())
             });
             match worker.submit(job, busy) {
                 Ok(()) => { self.late_fonts.asked.insert(id, Asked { at: Instant::now(), reveal: (!block.is_zero()).then(|| since + block) }); }

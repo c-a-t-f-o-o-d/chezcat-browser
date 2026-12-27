@@ -29,9 +29,6 @@ pub(crate) struct PreparedStylesheetCache {
 /// the place of its cascade layer. Those outside of layers have the last place.
 pub(crate) type SheetFaces = std::sync::Arc<Vec<(usize, usize, std::sync::Arc<FontFace>)>>;
 
-/// Later faces of a page are not used.
-const MAX_FACES: usize = 128;
-
 /// Rules for fonts follow the order of cascade layers like all others.
 /// https://www.w3.org/TR/css-cascade-5/#layer-ordering
 pub(crate) fn faces_of<'a>(
@@ -48,10 +45,9 @@ pub(crate) fn faces_of<'a>(
                 if !every_layer { continue; }
             }
             if limits.accept(source, StylesheetUsage::default()).is_err() { continue; }
-            let room = MAX_FACES.min(faces.len() + MAX_SHEET_FACES);
             let _ = media::walk_layered(source, limits.rules, environment, Some(&mut layers), |prelude, body, active, layer| {
                 if active && is_font_face(prelude) {
-                    if faces.len() < room { faces.push((owner, layer, font_face(body))); }
+                    if faces.len() < MAX_FACES { faces.push((owner, layer, font_face(body))); }
                 } else if active {
                     font_displays::read(prelude, body, layer, &mut displays);
                 }
