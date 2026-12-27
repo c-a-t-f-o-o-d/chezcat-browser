@@ -1803,6 +1803,10 @@ unsafe extern "system" fn procedure(
             InvalidateRect(hwnd, null(), 0);
             DefWindowProcW(hwnd, message, wparam, lparam)
         }
+        0x001d => {
+            crate::fonts::follow_changes();
+            return 0;
+        }
         0x0008 | 0x001f => {
             let _ = edit(|b| b.ui.pointer_cancel(&mut b.session, window));
             let _ = edit(|b| b.session.with_active(window, |app| app.hide_passwords()));

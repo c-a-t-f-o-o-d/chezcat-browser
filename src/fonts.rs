@@ -10,6 +10,9 @@ use std::time::Instant;
 
 #[path = "font_matching.rs"]
 mod matching;
+#[cfg(windows)]
+#[path = "font_catalog.rs"]
+mod catalog;
 pub(crate) use matching::{Extent, Slant, SlantSynthesis, Slants, Synthesis, Wanted, USUAL_ANGLE};
 use matching::Place;
 
@@ -268,9 +271,9 @@ mod measures_tests;
 #[derive(Clone, Debug, Default)]
 pub struct Book {
     faces: Vec<Arc<Face>>,
-    /// Whether this book may use the named system mathematical font, and the
-    /// emoji font for characters that no other one has.
-    system: bool,
+    /// The installed fonts that this book can use, with the mathematical font
+    /// and the emoji font for characters that no other one has.
+    system: Option<Arc<Installed>>,
     pub(crate) page_fonts: PageFonts,
 }
 
@@ -740,7 +743,21 @@ impl Book {
 
     /// Parse the small named set once per process; never enumerate it into JS.
     pub fn system() -> Self {
-        system().clone()
+        let system = system();
+        Self { faces: system.faces.iter().map(|face| face.1.1.clone()).collect(), system: Some(system), page_fonts: PageFonts::default() }
+    }
+
+    /// The installed fonts as another generation of them.
+    #[cfg(test)]
+    pub(crate) fn earlier_system() -> Self {
+        let own = Arc::new(Installed::load(&Search::new(false), None));
+        Self { faces: own.faces.iter().map(|face| face.1.1.clone()).collect(), system: Some(own), page_fonts: PageFonts::default() }
+    }
+
+    /// Take the newest installed fonts, if this book has nothing else.
+    pub(crate) fn follow_system(&mut self) {
+        let Some(own) = &self.system else { return };
+        if self.page_fonts.0.faces.is_empty() && !Arc::ptr_eq(own, &system()) && self.faces.len() == own.faces.len() && self.faces.iter().zip(&own.faces).all(|(face, own)| Arc::ptr_eq(face, &own.1.1)) { *self = Self::system(); }
     }
 
     /// A copy for the other side of the page.
@@ -750,7 +767,7 @@ impl Book {
         let remaining = 96usize.saturating_sub(self.faces.len());
         self.faces
             .extend(other.faces.iter().take(remaining).cloned());
-        self.system |= other.system;
+        if self.system.is_none() { self.system = other.system.clone(); }
         self.page_fonts = other.page_fonts.clone();
     }
 
@@ -969,7 +986,7 @@ impl Book {
     /// font with the name of its family is no such font.
     fn installed(&self, wanted: &Wanted, characters: &[char], fit: &dyn Fn(&Face) -> bool) -> Option<Arc<Face>> {
         // Most characters that come here are in none of them.
-        let known = self.system && characters.iter().any(|&character| is_installed(character));
+        let known = self.system.as_ref().is_some_and(|system| characters.iter().any(|&character| system.has(character)));
         matching::SYSTEM.iter().filter(|_| known)
             .find_map(|family| characters.iter().find_map(|&character| self.best(family.name, wanted, Some(character), true)).filter(|face| fit(face)))
     }
@@ -979,8 +996,8 @@ impl Book {
     /// The last choice for a character, after all fonts of the page and the
     /// installed families. No name leads to this font.
     fn last(&self, character: char) -> Option<Arc<Face>> {
-        if !self.system || character.is_ascii() { return None; }
-        emoji().filter(|face| face.supports(character))
+        if character.is_ascii() { return None; }
+        self.system.as_ref()?.emoji().filter(|face| face.supports(character))
     }
 
     fn first_of<'n>(&self, families: impl Iterator<Item = &'n str>, wanted: &Wanted, character: Option<char>) -> Option<Arc<Face>> {
@@ -998,11 +1015,7 @@ impl Book {
     }
 
     /// The system font with mathematical layout data, read on first use.
-    pub(crate) fn math(&self) -> Option<Arc<Face>> {
-        static MATH: OnceLock<Option<Arc<Face>>> = OnceLock::new();
-        if !self.system { return None; }
-        MATH.get_or_init(load_math).clone()
-    }
+    pub(crate) fn math(&self) -> Option<Arc<Face>> { self.system.as_ref()?.math() }
 
     fn best(
         &self,
@@ -1044,80 +1057,235 @@ pub(crate) fn check_response(status: u16, headers: &[(String, String)]) -> Resul
     Err(format!("Font source has unsupported media type {mime}."))
 }
 
-fn load_math() -> Option<Arc<Face>> {
-    #[cfg(windows)]
-    let (path, family) = (system_fonts().join("cambria.ttc"), "Cambria Math");
-    #[cfg(not(windows))]
-    let (path, family) = (PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuMathTeXGyre.ttf"), "DejaVu Math TeX Gyre");
-    let bytes = crate::navigation::read_limited(&path, 16 * 1024 * 1024).ok()?;
-    let font = Font::parse_math(&bytes).ok()?;
-    let extent = Extent::new(400, false);
-    let mut face = Face::new(Arc::new(font), family.into(), extent, extent.nearest(&Wanted::new(400, false)));
-    face.aliases.push("math".into());
-    Some(Arc::new(face))
-}
-
-/// The emoji font of Windows. It is read when a text first has a character that
-/// no other font has.
+/// The usual place of a file in the register, also for a system without a
+/// catalog.
+#[cfg(windows)]
+fn system_fonts() -> Option<PathBuf> { catalog::folder().map(|folder| std::os::windows::ffi::OsStringExt::from_wide(&folder)).map(|folder: std::ffi::OsString| folder.into()) }
 #[cfg(not(windows))]
-fn emoji() -> Option<Arc<Face>> { None }
+fn system_fonts() -> Option<PathBuf> { Some("/usr/share/fonts/truetype/dejavu".into()) }
 
-#[cfg(windows)]
-fn emoji() -> Option<Arc<Face>> {
-    static EMOJI: OnceLock<Option<Arc<Face>>> = OnceLock::new();
-    EMOJI.get_or_init(|| {
-        let bytes = crate::navigation::read_limited(&system_fonts().join("seguiemj.ttf"), 16 * 1024 * 1024).ok()?;
-        let extent = Extent::new(400, false);
-        Some(Arc::new(Face::new(Arc::new(Font::parse(&bytes).ok()?), "Segoe UI Emoji".into(), extent, extent.nearest(&Wanted::new(400, false)))))
-    }).clone()
-}
-
-#[cfg(windows)]
-fn system_fonts() -> PathBuf { std::env::var_os("WINDIR").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from).join("Fonts") }
-
-fn system() -> &'static Book {
-    static SYSTEM: OnceLock<Book> = OnceLock::new();
-    SYSTEM.get_or_init(load_system)
-}
-
-/// Whether one of the installed families has a character. They stay the same,
-/// so each block of 256 characters asks them once.
-fn is_installed(character: char) -> bool {
-    static BLOCKS: [OnceLock<[u64; 4]>; 0x1100] = [const { OnceLock::new() }; 0x1100];
-    let code = character as u32;
-    let block = BLOCKS[code as usize >> 8].get_or_init(|| {
-        let mut known = [0; 4];
-        for low in 0..256 {
-            let own = char::from_u32(code & !255 | low);
-            if own.is_some_and(|own| system().faces.iter().any(|face| face.supports(own))) { known[low as usize >> 6] |= 1 << (low & 63); }
-        }
-        known
-    });
-    block[code as usize >> 6 & 3] >> (code & 63) & 1 != 0
-}
-
-fn load_system() -> Book {
-    let mut book = Book::empty();
-    book.system = true;
+/// What tells an installed font from another one in its place.
+#[derive(Clone, Debug, PartialEq)]
+enum Origin {
     #[cfg(windows)]
-    let directory = system_fonts();
-    // Named, conventional data locations for headless QA. No directory scan.
-    #[cfg(not(windows))]
-    let directory = PathBuf::from("/usr/share/fonts/truetype/dejavu");
-    for family in matching::SYSTEM {
-        for (index, file) in family.files.iter().enumerate().filter(|(_, file)| !file.is_empty()) {
+    Listed(catalog::Key),
+    Named(u64, Option<std::time::SystemTime>),
+}
+
+/// The most threads that read the installed fonts.
+const READERS: usize = 4;
+
+/// Where the installed fonts of the register are found: in the catalog of the
+/// system, and by the names of their files where it has none.
+struct Search {
+    #[cfg(windows)]
+    catalog: Option<catalog::Catalog>,
+}
+
+impl Search {
+    /// `fresh` looks for fonts that came or went.
+    fn new(fresh: bool) -> Self {
+        #[cfg(not(windows))]
+        let _ = fresh;
+        Self { #[cfg(windows)] catalog: catalog::Catalog::open(fresh) }
+    }
+
+    /// What makes the same search in another thread, without a new look at the
+    /// fonts. Each thread has its own objects of the catalog.
+    fn copies(&self) -> impl Fn() -> Self + Copy + Send {
+        #[cfg(windows)]
+        let listed = self.catalog.is_some();
+        move || Self { #[cfg(windows)] catalog: if listed { catalog::Catalog::open(false) } else { None } }
+    }
+
+    /// A font by its family, weight and slant, or by its file. `read` gets the
+    /// bytes and the place in them. A font that has the same origin as `known`
+    /// is not read again.
+    fn font<T: Clone>(&self, family: &str, style: (u16, bool), file: &str, known: Option<&(Origin, T)>, read: impl Fn(&[u8], usize) -> Option<T>) -> Option<(Origin, T)> {
+        // A font that is there but cannot be read now, such as one that is
+        // being replaced, leaves the known one.
+        let mut kept = None;
+        #[cfg(windows)]
+        if let Some(listed) = self.catalog.as_ref().and_then(|catalog| catalog.find(family, style.0, style.1)) {
+            let origin = Origin::Listed(listed.key.clone());
+            if let Some(known) = known.filter(|known| known.0 == origin) { return Some(known.clone()); }
+            if let Some(font) = listed.read().and_then(|bytes| read(&bytes, listed.index())) { return Some((origin, font)); }
+            kept = known.cloned();
+        }
+        #[cfg(not(windows))]
+        let _ = (family, style);
+        let Some(path) = system_fonts().map(|folder| folder.join(file)) else { return kept };
+        let Ok(about) = std::fs::metadata(&path) else { return kept };
+        let origin = Origin::Named(about.len(), about.modified().ok());
+        if let Some(known) = known.filter(|known| known.0 == origin) { return Some(known.clone()); }
+        let font = crate::navigation::read_limited(&path, crate::font::MAX_FONT_BYTES).ok().and_then(|bytes| read(&bytes, 0));
+        font.map(|font| (origin, font)).or_else(|| known.cloned())
+    }
+}
+
+/// A font that is read when a text first needs it.
+#[derive(Clone, Debug, Default)]
+struct Late { origin: Option<Origin>, face: OnceLock<Option<Arc<Face>>> }
+
+/// The installed fonts that text can use, as they were at one time. Pages keep
+/// theirs when a newer generation replaces it.
+#[derive(Debug)]
+pub(crate) struct Installed {
+    /// By the family in the register and its regular, bold, italic or bold
+    /// italic font.
+    faces: Vec<((usize, usize), (Origin, Arc<Face>))>,
+    math: Late,
+    emoji: Late,
+    /// The characters that the families have, by blocks of 256.
+    blocks: Vec<OnceLock<[u64; 4]>>,
+}
+
+#[cfg(windows)]
+const MATH: (&str, &str) = ("Cambria Math", "cambria.ttc");
+#[cfg(not(windows))]
+const MATH: (&str, &str) = ("DejaVu Math TeX Gyre", "DejaVuMathTeXGyre.ttf");
+#[cfg(windows)]
+const EMOJI: (&str, &str) = ("Segoe UI Emoji", "seguiemj.ttf");
+
+impl Installed {
+    fn none() -> Self { Self { faces: Vec::new(), math: Late::default(), emoji: Late::default(), blocks: (0..0x1100).map(|_| OnceLock::new()).collect() } }
+
+    fn load(search: &Search, before: Option<&Self>) -> Self {
+        let places: Vec<(usize, usize)> = matching::SYSTEM.iter().enumerate()
+            .flat_map(|(family, own)| (0..own.files.len()).filter(|&style| !own.files[style].is_empty()).map(move |style| (family, style))).collect();
+        let face = |search: &Search, place: (usize, usize)| {
+            let ((family, style), own) = (place, &matching::SYSTEM[place.0]);
+            let (weight, italic) = (if style % 2 == 1 { 700 } else { 400 }, style >= 2);
+            let known = before.and_then(|before| before.faces.iter().find(|face| face.0 == (family, style))).map(|face| &face.1);
+            search.font(own.name, (weight, italic), own.files[style], known, |bytes, index| {
+                let extent = Extent::new(weight, italic);
+                let mut face = Face::new(Arc::new(Font::parse_index(bytes, index).ok()?), own.name.into(), extent, extent.nearest(&Wanted::new(weight, italic)));
+                face.aliases = own.aliases.iter().map(|alias| (*alias).to_owned()).collect();
+                Some(Arc::new(face))
+            })
+        };
+        // The fonts do not depend on each other, and reading them is most of
+        // the time that the browser takes to start.
+        let (next, found) = (std::sync::atomic::AtomicUsize::new(0), Mutex::new(Vec::new()));
+        let work = &|search: &Search| while let Some(&place) = places.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
             // A file that is missing or damaged leaves the other ones in use.
-            let Ok(bytes) = crate::navigation::read_limited(&directory.join(file), 16 * 1024 * 1024) else { continue };
-            let Ok(font) = Font::parse(&bytes) else { continue };
-            let (weight, italic) = (if index % 2 == 1 { 700 } else { 400 }, index >= 2);
-            let extent = Extent::new(weight, italic);
-            let mut face = Face::new(Arc::new(font), family.name.into(), extent, extent.nearest(&Wanted::new(weight, italic)));
-            face.aliases = family.aliases.iter().map(|alias| (*alias).to_owned()).collect();
-            book.faces.push(Arc::new(face));
+            if let Some(face) = face(search, place) { found.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((place, face)); }
+        };
+        let helpers = std::thread::available_parallelism().map_or(1, |count| count.get()).min(READERS) - 1;
+        let copy = search.copies();
+        std::thread::scope(|scope| {
+            for _ in 0..helpers {
+                // Without a further thread this one does all of the work.
+                let _ = std::thread::Builder::new().name("fonts".into()).spawn_scoped(scope, move || work(&copy()));
+            }
+            work(search);
+        });
+        let mut faces = found.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
+        faces.sort_unstable_by_key(|face| face.0);
+        let late = |(family, file): (&str, &str), known: Option<&Late>| {
+            let known = known.and_then(|known| known.origin.clone().map(|origin| (origin, known.clone())));
+            search.font(family, (400, false), file, known.as_ref(), |_, _| Some(Late::default()))
+                .map(|(origin, late)| Late { origin: Some(origin), ..late }).unwrap_or_default()
+        };
+        Self {
+            faces,
+            math: late(MATH, before.map(|before| &before.math)),
+            #[cfg(windows)]
+            emoji: late(EMOJI, before.map(|before| &before.emoji)),
+            #[cfg(not(windows))]
+            emoji: Late::default(),
+            ..Self::none()
         }
     }
-    book
+
+    /// Whether both have the same fonts.
+    fn same(&self, other: &Self) -> bool {
+        self.faces.iter().map(|face| (face.0, &face.1.0)).eq(other.faces.iter().map(|face| (face.0, &face.1.0)))
+            && (&self.math.origin, &self.emoji.origin) == (&other.math.origin, &other.emoji.origin)
+    }
+
+    /// Whether one of the families has a character. Each block of 256
+    /// characters asks them once.
+    fn has(&self, character: char) -> bool {
+        let code = character as u32;
+        let block = self.blocks[code as usize >> 8].get_or_init(|| {
+            let mut known = [0; 4];
+            for low in 0..256 {
+                let own = char::from_u32(code & !255 | low);
+                if own.is_some_and(|own| self.faces.iter().any(|(_, face)| face.1.supports(own))) { known[low as usize >> 6] |= 1 << (low & 63); }
+            }
+            known
+        });
+        block[code as usize >> 6 & 3] >> (code & 63) & 1 != 0
+    }
+
+    fn late(late: &Late, (family, file): (&str, &str), read: impl Fn(&[u8], usize) -> Option<Font>) -> Option<Arc<Face>> {
+        late.face.get_or_init(|| {
+            late.origin.as_ref()?;
+            let font = Search::new(false).font(family, (400, false), file, None, |bytes, index| read(bytes, index).map(Arc::new))?.1;
+            let extent = Extent::new(400, false);
+            Some(Arc::new(Face::new(font, family.into(), extent, extent.nearest(&Wanted::new(400, false)))))
+        }).clone()
+    }
+
+    /// The font with mathematical layout data.
+    fn math(&self) -> Option<Arc<Face>> { Self::late(&self.math, MATH, |bytes, index| {
+        if index == 0 { Font::parse_math(bytes) } else { Font::parse_index(bytes, index) }.ok().filter(|font| font.math_data().is_some())
+    }) }
+
+    /// The emoji font of Windows.
+    #[cfg(windows)]
+    fn emoji(&self) -> Option<Arc<Face>> { Self::late(&self.emoji, EMOJI, |bytes, index| Font::parse_index(bytes, index).ok()) }
+    #[cfg(not(windows))]
+    fn emoji(&self) -> Option<Arc<Face>> { None }
 }
+
+type Generation = Mutex<Option<Arc<Installed>>>;
+static SYSTEM: Generation = Mutex::new(None);
+
+/// The newest generation of the installed fonts.
+fn system() -> Arc<Installed> { newest(&SYSTEM) }
+
+fn newest(generation: &Generation) -> Arc<Installed> {
+    let mut newest = generation.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    newest.get_or_insert_with(|| Arc::new(Installed::load(&Search::new(false), None))).clone()
+}
+
+/// Look at the installed fonts again. A changed set replaces the present one
+/// as a whole once all of it is read, and shares the fonts that stayed.
+fn renew(generation: &Generation, search: &Search) -> bool {
+    let before = newest(generation);
+    let next = Installed::load(search, Some(&before));
+    if next.same(&before) { return false; }
+    *generation.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::new(next));
+    true
+}
+
+/// The system has told that its fonts changed. It can say so many times in a
+/// row, and once per window.
+#[cfg(windows)]
+pub(crate) fn follow_changes() {
+    #[derive(PartialEq)]
+    enum Work { None, Looking, Again }
+    static WORK: Mutex<Work> = Mutex::new(Work::None);
+    let work = || WORK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    {
+        let mut work = work();
+        if *work != Work::None { *work = Work::Again; return; }
+        *work = Work::Looking;
+    }
+    let look = move || loop {
+        renew(&SYSTEM, &Search::new(true));
+        let mut work = work();
+        *work = if *work == Work::Again { Work::Looking } else { Work::None };
+        if *work == Work::None { return; }
+    };
+    if std::thread::Builder::new().name("installed-fonts".into()).spawn(look).is_err() { *work() = Work::None; }
+}
+
+#[cfg(all(test, windows))]
+#[path = "fonts_installed_tests.rs"]
+mod installed_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -1516,6 +1684,9 @@ mod bytes {
 
     crate::wire::by_number!(Face, Face::of_page("A".into(), Extent::new(400, false),
         Arc::new(Font::parse(&crate::font::tests::fixture_font()).unwrap()), Vec::new(), FontSettings::default()));
+
+    // The installed fonts belong to the browser. Only their number crosses.
+    crate::wire::by_number!(Installed, Installed::none());
 
     impl Wire for PageFace {
         fn write(&self, out: &mut Vec<u8>) {

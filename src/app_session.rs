@@ -205,7 +205,7 @@ impl Session {
         app.downloads=downloads;app.owned_downloads=None;
         app.browsing_history=history;app.history_commands=commands;app.owned_history=None;app.history_closed=false;
         app.cookies=self.cookies.clone();app.trust=self.trust.clone();
-        app.base_fonts=self.base_fonts.clone();app.fonts=self.base_fonts.clone();app.home_location=self.home.clone();
+        app.base_fonts=self.base_fonts.clone();app.base_fonts.follow_system();app.fonts=app.base_fonts.clone();app.home_location=self.home.clone();
         app.set_load_wake(self.mailbox.wake(Event::Tab(window,tab)));
         app.enable_worker_reflow();
         app.attach_native_page_owner(tab,self.page_workers.clone());

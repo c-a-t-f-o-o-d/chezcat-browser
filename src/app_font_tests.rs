@@ -234,6 +234,37 @@ fn pages_and_controls_show_emoji() {
     }
 }
 
+/// The browser started before a font was installed. The page that is open keeps
+/// what it has, and the next one has the new set.
+#[cfg(windows)]
+#[test]
+fn the_next_page_has_the_fonts_that_are_installed_then() {
+    use crate::fonts::Book;
+    let folder = std::env::temp_dir().join(format!("chezcat-next-fonts-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let pages = ["one.html", "two.html"].map(|name| folder.join(name));
+    for page in &pages { std::fs::write(page, "<!DOCTYPE html><style>p{font:20px Georgia}</style><p>Text of the page</p>").unwrap(); }
+    let mut app = App::new();
+    app.base_fonts = Book::earlier_system();
+    let earlier = app.base_fonts.clone();
+    app.fonts = earlier.clone();
+    let font = |app: &App| app.page.runs[0].width();
+    app.document = html::parse("<!DOCTYPE html><html><body><p style='font:20px Georgia'>Text of the page</p></body></html>");
+    app.forms = Forms::new(&app.document);
+    app.reflow();
+    let width = font(&app);
+    assert!(app.fonts.same_faces(&earlier) && !app.fonts.same_faces(&Book::system()));
+    for page in &pages {
+        app.open(page);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(12);
+        while app.is_loading() && std::time::Instant::now() < until { app.poll_load(); std::thread::sleep(std::time::Duration::from_millis(1)); }
+        assert_eq!(app.location.path.as_deref(), Some(page.as_path()));
+        assert!(app.base_fonts.same_faces(&Book::system()) && app.fonts.same_faces(&Book::system()));
+        assert_eq!(font(&app), width);
+    }
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
 /// A page names a text font and then one with colors. Both have the sign.
 #[cfg(windows)]
 #[test]
