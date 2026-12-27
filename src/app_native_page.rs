@@ -671,6 +671,14 @@ impl App {
         self.native_page.worker.as_ref().and_then(|worker| worker.show_view())
     }
 
+    pub(super) fn number_page_fill(&self) -> Option<super::page_worker::FillNumber> {
+        self.native_page.worker.as_ref().and_then(|worker| worker.number_fill())
+    }
+
+    pub(super) fn allow_page_fill(&self, number: super::page_worker::FillNumber) -> Option<super::page_worker::FillPermission> {
+        self.native_page.worker.as_ref().map(|worker| worker.allow_fill(number))
+    }
+
     pub(super) fn leave_page_view(&self, view: super::page_input::ShownView) {
         if let Some(worker) = &self.native_page.worker { worker.leave_view(view); }
     }

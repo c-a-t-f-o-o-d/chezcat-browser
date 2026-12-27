@@ -366,6 +366,12 @@ fn worker_page_saved_fill_revoked_after_submission_keeps_both_fields_empty() {
     worker_saved_fill_cases(&["revoked after submission"]);
 }
 
+/// The user can still withdraw the password while a handler of the page runs.
+#[test]
+fn worker_page_saved_fill_revoked_during_the_username_handler_keeps_the_password() {
+    worker_saved_fill_cases(&["revoked while the page runs"]);
+}
+
 fn worker_saved_fill_cases(scenarios: &[&str]) {
     use crate::app::session::{Limits, Session};
     let fixture = Fixture::new();
@@ -373,6 +379,8 @@ fn worker_saved_fill_cases(scenarios: &[&str]) {
         let conceal_after_username = scenario == "hidden";
         let script = if conceal_after_username {
             "<script>document.getElementById('u').oninput=function(){document.getElementById('p').style.display='none';};</script>"
+        } else if scenario == "revoked while the page runs" {
+            "<script>document.getElementById('u').oninput=function(){document.cookie='reached=1';var end=Date.now()+8000;while(document.cookie.indexOf('go=1')<0&&Date.now()<end){}document.title=document.cookie;};</script>"
         } else {
             "<script>var order='';document.getElementById('u').oninput=function(){order+='uI';};document.getElementById('u').onchange=function(){order+='uC';};document.getElementById('p').oninput=function(){order+='pI';};document.getElementById('p').onchange=function(){document.title=order+'pC';};</script>"
         };
@@ -440,6 +448,24 @@ fn worker_saved_fill_cases(scenarios: &[&str]) {
                 return;
             }
             assert!(matches!(approve(app, request), Some(PlatformAction::None)));
+            if scenario == "revoked while the page runs" {
+                let site = app.location.url.clone().unwrap();
+                let deadline = Instant::now() + Duration::from_secs(12);
+                while app.cookies.document(&site) != "reached=1" {
+                    assert!(Instant::now() < deadline, "The handler never ran");
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                app.open_address("http://[");
+                assert!(app.passwords().unwrap().active_fill.is_none());
+                app.cookies.set_document(&site, "go=1").unwrap();
+                app.test_wait_for_native_page();
+                assert!(app.test_page_read(|doc, forms, _| {
+                    let at = |id| (0..doc.nodes.len()).find(|&n| doc.attr(n, "id") == Some(id)).unwrap();
+                    forms.controls[&at("u")].value.chars.iter().copied().eq(USER.chars())
+                        && forms.controls[&at("p")].value.chars.is_empty() && doc.title == "reached=1; go=1"
+                }));
+                return;
+            }
             app.test_wait_for_native_page();
             let result = app.test_page_read(|d, f, _| {
                 let at = |id| (0..d.nodes.len()).find(|&n| d.attr(n,"id")==Some(id)).unwrap();

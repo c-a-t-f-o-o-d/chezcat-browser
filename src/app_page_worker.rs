@@ -367,6 +367,7 @@ struct Pool {
     generation: Cell<u64>,
     handover: Cell<u64>,
     view: Cell<u64>,
+    fill: Cell<u64>,
 }
 
 /// A page thread, until its end of this line is gone.
@@ -423,7 +424,7 @@ impl PageWorkers {
         running.try_reserve_exact(max_live_workers).map_err(io::Error::other)?;
         let pool = Pool {
             limit: max_live_workers, running: RefCell::new(running),
-            generation: Cell::new(0), handover: Cell::new(0), view: Cell::new(0),
+            generation: Cell::new(0), handover: Cell::new(0), view: Cell::new(0), fill: Cell::new(0),
         };
         Ok(Self { pool: Rc::new(pool), broadcasts: Rc::default() })
     }
@@ -652,7 +653,7 @@ impl PageWorkers {
                     } else { &signal };
                     // The window can have left more views since then.
                     input_state.leave_views(stops.views_left());
-                    run(&mut live, &mut admitted, ticket, execution, &wanted, command, &mut bind, history.as_ref(), &mut input_state)
+                    run(&mut live, &mut admitted, ticket, execution, &wanted, command, &mut bind, history.as_ref(), &mut input_state, &stops)
                 } else { Ok(Completion::Retired) };
                 let mut completion = result.unwrap_or_else(Completion::Failed);
                 if committed_event {
@@ -797,6 +798,19 @@ struct Owner { page_key: PageKey, stopped: Cell<bool> }
 /// A repaint of a stopped page, which has a stop of its own.
 struct StoppedPaint { ticket: Ticket, stopped: Cell<bool> }
 
+/// Names one permission to fill in a password.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FillNumber(u64);
+#[cfg(test)]
+crate::wire::wire!(struct FillNumber(number));
+
+/// The permission as the window has it. The page can use it while this lives.
+pub(crate) struct FillPermission { stops: StopSender, number: FillNumber }
+
+impl Drop for FillPermission {
+    fn drop(&mut self) { self.stops.send(Stop::Fills(self.number.0)); }
+}
+
 pub(crate) struct PageWorker<C, P> {
     #[cfg(test)]
     recent: [(u64, &'static str); 12],
@@ -913,6 +927,13 @@ impl<C, P> PageWorker<C, P> {
 
     /// The window has left this view and all before it.
     pub(super) fn leave_view(&self, view: ShownView) { self.stops.send(Stop::Views(view.0)); }
+
+    pub(crate) fn number_fill(&self) -> Option<FillNumber> { count(&self.pool.fill).map(FillNumber) }
+
+    /// Has to be kept while the user still wants this password to be filled in.
+    pub(crate) fn allow_fill(&self, number: FillNumber) -> FillPermission {
+        FillPermission { stops: self.stops.clone(), number }
+    }
 
     fn stop_paint(&self) {
         if let Some(paint) = &self.stopped_paint {
@@ -1192,6 +1213,7 @@ fn run<C>(
     configure: &mut impl FnMut(C, &mut Page, &Document, PageKey) -> Result<(), String>,
     history: Option<&WorkerHistory>,
     input_state: &mut InputState,
+    stops: &Stops,
 ) -> Result<Completion, String> {
     let page_key = ticket.page_key;
     let (command, retag, history_committed) = match command {
@@ -1430,7 +1452,7 @@ fn run<C>(
         Command::PasswordFill(source, fill, view) => {
             let committed = history.and_then(|owner| owner.presentation(source));
             let result = if committed.is_some_and(|p| p.address == fill.current().display()) {
-                fill.apply(page_key,doc,view,signal)
+                fill.apply(page_key, doc, view, signal, &|number| stops.fill_is_allowed(number.0))
             } else {
                 Err("The sign-in page has changed.".into())
             };

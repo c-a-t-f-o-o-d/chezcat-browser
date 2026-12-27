@@ -2,38 +2,14 @@
 use super::{App, SecretText};
 use crate::app::page_document::PageDocument;
 use crate::app::page_presentation::ViewportRequest;
-use crate::app::page_worker::{Command, PageKey, Ticket};
+use crate::app::page_worker::{Command, FillNumber, FillPermission, PageKey, Ticket};
 use crate::javascript::ExecutionInterrupt;
 use crate::navigation::Location;
 use crate::password_forms::{fits, FillTarget, NO_EXACT_VALUE};
-use crate::loader::numbered::{Number, Numbered, Records};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-/// What has become of one grant. Only an armed one can change.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(in crate::app) enum Grant { Armed, Revoked, Committed }
-
-impl Numbered for Grant {
-    fn records() -> &'static Mutex<Records<Self>> {
-        static GRANTS: Mutex<Records<Grant>> = Mutex::new(Records::new());
-        &GRANTS
-    }
-    #[cfg(test)]
-    fn sample() -> Self { Self::Armed }
-}
-
-impl Number<Grant> {
-    fn is_armed(&self) -> bool { self.with(|grant| *grant == Grant::Armed) }
-
-    /// Whether the grant was still armed.
-    fn settle(&self, outcome: Grant) -> bool {
-        self.with(|grant| {
-            let armed = *grant == Grant::Armed;
-            if armed { *grant = outcome; }
-            armed
-        })
-    }
-}
+/// Whether the user still allows the fill with this number.
+type Allowed<'a> = &'a dyn Fn(FillNumber) -> bool;
 
 /// What the user has chosen, until the prompt is answered. It stays with the
 /// window.
@@ -52,15 +28,11 @@ struct ShownForm {
     target: Arc<FillTarget>,
 }
 
+/// A fill that the page has not reported yet. Dropping it withdraws the
+/// permission, which the page may have used by then.
 pub(super) struct Pending {
     ticket: Ticket,
-    guard: Number<Grant>,
-}
-
-impl Drop for Pending {
-    fn drop(&mut self) {
-        self.guard.settle(Grant::Revoked);
-    }
+    _permission: FillPermission,
 }
 
 /// The one password that the user has allowed crosses once, for one field.
@@ -69,14 +41,14 @@ pub(in crate::app) struct AuthorizedFill {
     form: ShownForm,
     username: Option<String>,
     secret: SecretText,
-    guard: Number<Grant>,
+    number: FillNumber,
 }
 
 #[cfg(test)]
 mod bytes {
     use super::*;
     use crate::wire::wire;
-    wire!(struct AuthorizedFill { form, username, secret, guard });
+    wire!(struct AuthorizedFill { form, username, secret, number });
     wire!(struct ShownForm { basis, revision, scroll, current, base, target });
 }
 
@@ -148,7 +120,8 @@ impl App {
         let secret = site.password(id)?;
         let username = form.target.username_to_write(&row.username, secret)?;
         let secret = SecretText::new(secret.to_owned());
-        Ok(AuthorizedFill { form, username, secret, guard: Number::keep(Grant::Armed) })
+        let number = self.number_page_fill().ok_or("The sign-in page is no longer available.")?;
+        Ok(AuthorizedFill { form, username, secret, number })
     }
 
     pub(super) fn submit_saved_native_password(&mut self, id: u64) -> Result<(), String> {
@@ -156,14 +129,14 @@ impl App {
         let view = self
             .capture_viewport_request(fill.form.revision, None)
             .ok_or("The page viewport is unavailable.")?;
-        let guard = fill.guard.clone();
+        let permission = self.allow_page_fill(fill.number).ok_or("The sign-in page is no longer available.")?;
         let command = Command::PasswordFill(fill.basis().page_key, Box::new(fill), Box::new(view));
         let ticket = self
             .try_native_page_command(command)
             .map_err(|_| "The document is busy. Choose the saved password again.")?;
         self.passwords_mut()
             .expect("captured password panel")
-            .active_fill = Some(Pending { ticket, guard });
+            .active_fill = Some(Pending { ticket, _permission: permission });
         Ok(())
     }
 
@@ -212,9 +185,9 @@ impl AuthorizedFill {
         &self.form.current
     }
 
-    fn valid(&self, doc: &PageDocument, signal: &ExecutionInterrupt) -> bool {
+    fn valid(&self, doc: &PageDocument, signal: &ExecutionInterrupt, allowed: Allowed<'_>) -> bool {
         !signal.is_cancelled()
-            && self.guard.is_armed()
+            && allowed(self.number)
             && doc.scripting.as_ref().is_none_or(|vm| {
                 vm.password_fill_context_matches(
                     &self.form.current,
@@ -230,12 +203,13 @@ impl AuthorizedFill {
         view: &mut ViewportRequest,
         signal: &ExecutionInterrupt,
         username: Option<&str>,
+        allowed: Allowed<'_>,
     ) -> Result<(), String> {
-        if !self.valid(doc, signal) {
+        if !self.valid(doc, signal, allowed) {
             return Err("The saved password authorization is no longer current.".into());
         }
         let painted = view.verify_password_paint(doc, signal)?;
-        if !self.valid(doc, signal)
+        if !self.valid(doc, signal, allowed)
             || painted.paint_refused
             || painted.scroll != self.form.scroll
             || painted.revision != self.form.revision
@@ -259,11 +233,12 @@ impl AuthorizedFill {
         doc: &mut PageDocument,
         mut view: Box<ViewportRequest>,
         signal: &ExecutionInterrupt,
+        allowed: Allowed<'_>,
     ) -> Result<(), String> {
         if page_key != self.form.basis.page_key {
             return Err("The password belongs to another document.".into());
         }
-        self.verify(doc, &mut view, signal, None)?;
+        self.verify(doc, &mut view, signal, None, allowed)?;
         let target = &self.form.target;
         let password = target.form.password_node;
         // Without a value the field already has the name of the record.
@@ -273,14 +248,15 @@ impl AuthorizedFill {
                 .ok_or(NO_EXACT_VALUE)?;
             doc.forms.script_set_value(node, value)?;
             event(doc, node, "input");
-            self.verify(doc, &mut view, signal, username)?;
+            self.verify(doc, &mut view, signal, username, allowed)?;
             event(doc, node, "change");
         }
-        self.verify(doc, &mut view, signal, username)?;
+        self.verify(doc, &mut view, signal, username, allowed)?;
         if !fits(doc.forms.controls[&password].max_length, self.secret.as_str()) {
             return Err("The password field changed. The password was not filled.".into());
         }
-        if !self.guard.settle(Grant::Committed) { return Err("The saved password authorization expired.".into()); }
+        // From here on the fill runs to its end.
+        if !allowed(self.number) { return Err("The saved password authorization expired.".into()); }
         doc.forms.script_set_value(password, self.secret.as_str())?;
         let previous = doc.document.native_focus.get();
         if let Some(vm) = &mut doc.scripting {

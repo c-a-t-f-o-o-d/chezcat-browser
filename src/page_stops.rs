@@ -20,10 +20,12 @@ pub(super) enum Stop {
     /// Views up to this number, which the window shows no more. Inputs that
     /// were for one of them have lost their target.
     Views(u64),
+    /// Permissions up to this number to fill in a password.
+    Fills(u64),
 }
 
 #[cfg(test)]
-crate::wire::wire!(enum Stop { Document(generation), Running(through), Command(sequence), Paints(through), Views(through) });
+crate::wire::wire!(enum Stop { Document(generation), Running(through), Command(sequence), Paints(through), Views(through), Fills(through) });
 
 /// The signals of one page thread.
 #[derive(Default)]
@@ -33,6 +35,7 @@ pub(super) struct Stops {
     turns: Arc<AtomicU64>,
     paints: AtomicU64,
     views: AtomicU64,
+    fills: AtomicU64,
     documents: Mutex<Signals>,
     commands: Mutex<Signals>,
 }
@@ -87,6 +90,7 @@ fn open(signals: &Mutex<Signals>) -> MutexGuard<'_, Signals> {
 }
 
 /// The end of the window, which can only send.
+#[derive(Clone)]
 pub(super) struct StopSender(Arc<Stops>);
 
 impl StopSender {
@@ -118,6 +122,7 @@ impl Stops {
             }
             Stop::Paints(through) => { self.paints.fetch_max(through, Ordering::AcqRel); }
             Stop::Views(through) => { self.views.fetch_max(through, Ordering::AcqRel); }
+            Stop::Fills(through) => { self.fills.fetch_max(through, Ordering::AcqRel); }
         }
     }
 
@@ -145,6 +150,8 @@ impl Stops {
     }
 
     pub(super) fn views_left(&self) -> u64 { self.views.load(Ordering::Acquire) }
+
+    pub(super) fn fill_is_allowed(&self, number: u64) -> bool { number > self.fills.load(Ordering::Acquire) }
 
     pub(super) fn paint_is_obsolete(&self, sequence: u64) -> bool { sequence <= self.paints.load(Ordering::Acquire) }
 }

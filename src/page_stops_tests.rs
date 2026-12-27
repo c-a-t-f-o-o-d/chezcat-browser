@@ -64,6 +64,17 @@ fn a_stop_of_turns_leaves_later_turns_and_the_document() {
 }
 
 #[test]
+fn a_withdrawn_fill_stays_withdrawn_and_a_later_one_is_allowed() {
+    let (window, stops) = Stops::line();
+    assert!(stops.fill_is_allowed(1) && stops.fill_is_allowed(2));
+    window.send(Stop::Fills(1));
+    assert!(!stops.fill_is_allowed(1) && stops.fill_is_allowed(2));
+    window.send(Stop::Fills(2));
+    window.send(Stop::Fills(1));
+    assert!(!stops.fill_is_allowed(2) && stops.views_left() == 0);
+}
+
+#[test]
 fn a_view_that_the_window_has_left_never_comes_back() {
     let (window, stops) = Stops::line();
     assert_eq!(stops.views_left(), 0);
