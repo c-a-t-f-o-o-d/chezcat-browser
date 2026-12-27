@@ -93,6 +93,7 @@ mod text_canonical;
 mod text_cluster_data;
 mod text_clusters;
 mod text_graphemes;
+mod text_letter_spacing;
 mod text_indic;
 mod text_joining;
 mod text_language;

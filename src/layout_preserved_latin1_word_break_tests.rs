@@ -113,9 +113,9 @@ fn preserved_latin1_guard_real_ascii_space_opportunities_adjacent_to_glue(){
 #[test]
 fn preserved_latin1_guard_preview_character_allowance_and_cancellation(){
  let text="\u{e9}".repeat(crate::text::MAX_SHAPED_CHARACTERS+1);
- let width=preserved_spacing_preview(&text,None,12,crate::text::Pen::default(),0,0,false,0,0,||true);
+ let width=preserved_spacing_preview(&text,None,12,crate::text::Pen::default(),0,0,0,0,||true);
  assert_eq!(width,Some(12*crate::text::MAX_SHAPED_CHARACTERS as i32),"existing preview character allowance");
  let mut calls=0;
- let cancelled=preserved_spacing_preview(&text,None,12,crate::text::Pen::default(),0,0,false,5,4,||{calls+=1;calls<2});
+ let cancelled=preserved_spacing_preview(&text,None,12,crate::text::Pen::default(),0,0,5,4,||{calls+=1;calls<2});
  assert_eq!(cancelled,None);assert_eq!(calls,2,"interrupt at next1024-character checkpoint");
 }

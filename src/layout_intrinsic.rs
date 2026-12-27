@@ -31,7 +31,7 @@ impl Engine<'_> {
         let font = self.font_spec(style);
         let (mut preferred, mut minimum) = (0i32, 0i32);
         let emergency = style.dividing() == css::OverflowWrap::Anywhere && style.dividing().enabled(style.white_space);
-        let mut inline = IntrinsicInline { leading_space_width: space, trailing_space_width: space, leading_space_letter: Some(letter), trailing_space_letter: Some(letter), ascii_word: !emergency && !text.is_empty() && text.chars().all(collapsed_word_character), ..IntrinsicInline::default() };
+        let mut inline = IntrinsicInline { leading_space_width: space, trailing_space_width: space, leading_space_letter: Some(Edge::space(letter)), trailing_space_letter: Some(Edge::space(letter)), ascii_word: !emergency && !text.is_empty() && text.chars().all(collapsed_word_character), ..IntrinsicInline::default() };
         let mut first_line = true;
         // How many bytes and characters the words so far take.
         let mut passed = (0, 0);
@@ -66,14 +66,14 @@ impl Engine<'_> {
                     },
                     |font| font.measure_word_spaced(word, spacing),
                 ) };
-                let first = self.letter_edge(word.chars().next(), style);
-                let last = self.letter_edge(word.chars().next_back(), style);
+                let first = self.first_edge(word, style);
+                let last = self.last_edge(word.chars(), style);
                 if first_line && !seen_word { inline.first_letter = first; }
                 let units = word.chars().all(collapsed_word_character);
                 if let Some(breaks) = breaks.map(|breaks| &breaks[at..passed.1]) {
                     if seen_word { line_width = line_width.saturating_add(space)
-                        .saturating_add(letter_average(line_last, Some(letter)))
-                        .saturating_add(letter_average(Some(letter), first)); }
+                        .saturating_add(Edge::between(line_last, Some(Edge::space(letter))))
+                        .saturating_add(Edge::between(Some(Edge::space(letter)), first)); }
                     line_width = line_width.saturating_add(width);
                     line_last = last;
                     let undivided = !emergency && !breaks[1..].iter().any(|&at| at != Break::Never);
@@ -96,8 +96,8 @@ impl Engine<'_> {
                 }
                 inline.ascii_tail = if ascii_word { width.min(MAX_WIDTH) } else { 0 };
                 if seen_word { line_width = line_width.saturating_add(space)
-                    .saturating_add(letter_average(line_last, Some(letter)))
-                    .saturating_add(letter_average(Some(letter), first)); }
+                    .saturating_add(Edge::between(line_last, Some(Edge::space(letter))))
+                    .saturating_add(Edge::between(Some(Edge::space(letter)), first)); }
                 line_width = line_width.saturating_add(width);
                 line_last = last;
                 minimum = minimum.max(if emergency && units { self.ascii_unit_minimum(word, style) } else { width });
@@ -148,7 +148,8 @@ impl Engine<'_> {
         let advance = self.space_width(style);
         let spacing = self.preserved_word_spacing(text, style);
         let letter = self.letter_spacing(style);
-        let mut previous_letter = false;
+        let mut letters = crate::text::Pen::default();
+        // Whether the part that no line can divide has a letter so far.
         let mut minimum_letter = false;
         let font = self.font_spec(style);
         let levels = self.known_levels(node);
@@ -192,9 +193,7 @@ impl Engine<'_> {
         let hyphen = if breaks.as_ref().is_some_and(|breaks| breaks.contains(&Break::Hyphen)) { self.hyphen_width(style) } else { 0 };
         for (i, character) in text.chars().enumerate() {
             let hidden = character == SOFT_HYPHEN;
-            let unit = crate::text::letter_unit(character);
-            let letter_pair = if previous_letter && unit { letter } else { 0 };
-            if !hidden { previous_letter = unit; }
+            let letter_pair = letters.room(character, letter);
             let advance = if hidden { 0 } else { advance };
             if character == '\t' { tabs = (tabs + 1).min(2); }
             // A line can end before this character, as after a space.
@@ -282,7 +281,7 @@ impl Engine<'_> {
                     // minimum-content fragment. Tab stops start anew
                     // when that fragment moves to its own line.
                     // Emergency units may also break before the retained gap.
-                    let gap = if character == '\t' { tab.map_or_else(|| self.tab_advance(if emergency { 0 } else { word }, style, tab_space), |tab| tab.advance(if emergency { 0 } else { word })) } else { advance.saturating_add(if character == ' ' { spacing } else { 0 }).saturating_add(if !emergency && minimum_letter && unit { letter } else { 0 }) };
+                    let gap = if character == '\t' { tab.map_or_else(|| self.tab_advance(if emergency { 0 } else { word }, style, tab_space), |tab| tab.advance(if emergency { 0 } else { word })) } else { advance.saturating_add(if character == ' ' { spacing } else { 0 }).saturating_add(if !emergency && minimum_letter { letter_pair } else { 0 }) };
                     longest = longest.max(if emergency { word.max(gap) } else { word.saturating_add(gap) });
                 } else {
                     longest = longest.max(word);
@@ -308,9 +307,9 @@ impl Engine<'_> {
                     longest = longest.max(word);
                     let mut buffer = [0; 4];
                     word = font.as_ref().map_or_else(|| advance.saturating_add(if crate::text::is_word_separator(character) { spacing } else { 0 }), |font| font.measure_word_spaced(character.encode_utf8(&mut buffer), spacing));
-                } else { word = word.saturating_add(if bounded_wrap { metric_width.unwrap_or(width) } else { width }).saturating_add(if minimum_letter && unit { letter } else { 0 }); }
+                } else { word = word.saturating_add(if bounded_wrap { metric_width.unwrap_or(width) } else { width }).saturating_add(if minimum_letter { letter_pair } else { 0 }); }
                 let fragment_width = placed_width.saturating_sub(if minimum_letter { 0 } else { letter_pair });
-                if !hidden { minimum_letter = unit; }
+                if !hidden { minimum_letter = true; }
                 if pre_wrap_ascii || break_spaces_ascii {
                     ascii_fragment &= breaks.is_some() || collapsed_word_character(character);
                     ascii_fragment_width = ascii_fragment_width.saturating_add(fragment_width);
@@ -355,8 +354,8 @@ impl Engine<'_> {
             trailing_space: false,
             leading_space_width: 0,
             trailing_space_width: 0,
-            first_letter: self.letter_edge(text.chars().next(), style),
-            last_letter: self.letter_edge(text.chars().next_back(), style),
+            first_letter: self.first_edge(text, style),
+            last_letter: self.last_edge(text.chars(), style),
             leading_space_letter: None,
             trailing_space_letter: None,
             first_content: if first_line.is_some() { first_line_content } else { line_content },
@@ -716,7 +715,7 @@ impl Engine<'_> {
                                 let empty = !fragment.first_content && !fragment.last_content
                                     && !fragment.breaks && !fragment.leading_space
                                     && !fragment.trailing_space && outer == 0;
-                                let letter_boundary = if pending_space || fragment.leading_space { 0 } else { letter_average(last_letter, fragment.first_letter) };
+                                let letter_boundary = if pending_space || fragment.leading_space { 0 } else { Edge::between(last_letter, fragment.first_letter) };
                                 if !empty {
                                     if !started && fragment.first_content { first_letter = fragment.first_letter; }
                                     let head = if fragment.leading_space { 0 } else { fragment.ascii_head };
@@ -753,7 +752,7 @@ impl Engine<'_> {
                                     let base = if pending_space { pending_space_width }
                                         else if fragment.leading_space { fragment.leading_space_width } else { 0 };
                                     base.saturating_add(if pending_space || fragment.leading_space {
-                                        letter_average(last_letter, space).saturating_add(letter_average(space, fragment.first_letter))
+                                        Edge::between(last_letter, space).saturating_add(Edge::between(space, fragment.first_letter))
                                     } else { letter_boundary })
                                 } else { 0 };
                                 // Once the first stop aligns, subsequent stops with

@@ -8,6 +8,7 @@ use crate::paint::{Canvas, GLYPH_ADVANCE, GLYPH_HEIGHT};
 use crate::text_breaks::SOFT_HYPHEN;
 use crate::text_canonical;
 use crate::text_joining::{places_between, script_joins};
+use crate::text_letter_spacing::Letters;
 use std::sync::Arc;
 
 #[path = "text_places.rs"]
@@ -135,12 +136,18 @@ pub struct Pen {
     word_joined: bool,
     word_spacing_offset: f32,
     letter_spacing_offset: i32,
-    previous_letter_unit: bool,
+    /// Only of a text with space between its letters.
+    letters: Letters,
 }
 
 impl Pen {
     /// A pen for a part of a text, and whether a letter before it joins to it.
     pub(crate) fn after(joined: bool) -> Self { Self { joined, ..Self::default() } }
+
+    /// The space of `letter-spacing` before the next character of the text.
+    pub(crate) fn room(&mut self, character: char, letter: i32) -> i32 {
+        if letter != 0 && self.letters.room(character) { letter } else { 0 }
+    }
 }
 
 /// Characters of one face and script. The word has the glyphs of a font with
@@ -663,13 +670,7 @@ impl FontSpec {
         }) {
             pen.word_spacing_offset = (pen.word_spacing_offset + spacing as f32).clamp(-1_000_000.0, 1_000_000.0);
         }
-        // Letters on both sides of a soft hyphen are next to each other.
-        if character == SOFT_HYPHEN { return; }
-        let unit = letter_unit(character);
-        if pen.previous_letter_unit && unit {
-            pen.letter_spacing_offset = pen.letter_spacing_offset.saturating_add(letter).clamp(-1_000_000, 1_000_000);
-        }
-        pen.previous_letter_unit = unit;
+        pen.letter_spacing_offset = pen.letter_spacing_offset.saturating_add(pen.room(character, letter)).clamp(-1_000_000, 1_000_000);
     }
 
     /// Add spacing between admitted horizontal units, keeping font kerning separate.
@@ -884,15 +885,6 @@ fn same(first: &Option<Arc<Face>>, second: &Option<Arc<Face>>) -> bool {
     match (first, second) { (Some(first), Some(second)) => Arc::ptr_eq(first, second), (first, second) => first.is_none() && second.is_none() }
 }
 
-// Existing printable ASCII and Latin-1 glyphs (except soft hyphen), and four curly
-// quotation glyphs below are independent horizontal typographic units.
-// Do not infer grapheme or cursive boundaries from arbitrary Unicode scalars.
-pub(crate) fn letter_unit(character: char) -> bool {
-    character.is_ascii_graphic() || character == ' '
-        || matches!(character, '\u{a0}'..='\u{ac}' | '\u{ae}'..='\u{ff}'
-            | '\u{2018}' | '\u{2019}' | '\u{201c}' | '\u{201d}')
-}
-
 impl Shape {
     #[cfg(test)]
     pub(crate) fn glyph_ids(&self) -> impl Iterator<Item = u16> + '_ { self.glyphs.iter().map(|glyph| glyph.id) }
@@ -939,13 +931,20 @@ impl Shape {
         self
     }
 
+    /// Put space between the characters of a reader. A picture of several
+    /// characters stays whole.
     pub(crate) fn with_letter_spacing(self, spacing: i32) -> Self {
         if spacing == 0 { return self; }
-        let mut previous = false;
+        let mut whole = vec![false; self.units.len()];
+        for glyph in self.glyphs.iter().filter(|glyph| glyph.count > 1) {
+            let end = (glyph.first + glyph.count).min(whole.len());
+            whole[(glyph.first + 1).min(end)..end].fill(true);
+        }
+        let mut whole = whole.into_iter();
+        let mut letters = Letters::default();
         self.spread(|unit| {
-            if unit.character == SOFT_HYPHEN { return [0; 2]; }
-            let before = std::mem::replace(&mut previous, letter_unit(unit.character));
-            [if before && previous { spacing } else { 0 }, 0]
+            let inside = whole.next() == Some(true);
+            [if letters.room(unit.character) && !inside { spacing } else { 0 }, 0]
         })
     }
 
