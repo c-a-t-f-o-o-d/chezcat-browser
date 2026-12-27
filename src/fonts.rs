@@ -15,8 +15,10 @@ mod matching;
 mod catalog;
 #[path = "fonts_eastern.rs"]
 mod eastern;
+#[path = "fonts_on_use.rs"]
+mod on_use;
 pub(crate) use matching::{Extent, Slant, SlantSynthesis, Slants, Synthesis, Wanted, USUAL_ANGLE};
-use matching::Place;
+use matching::{Place, Rank};
 
 /// So many faces of a page can have a font at the same time.
 const MAX_WEB_FACES: usize = 1024;
@@ -947,7 +949,7 @@ impl Book {
             if before.replace(character) == Some(character) || waits.contains_key(&character) { continue; }
             for name in families {
                 let Some(family) = self.page_fonts.family(name) else {
-                    if self.faces.iter().any(|face| face.named(name) && face.supports(character)) || self.system.as_ref().is_some_and(|system| system.eastern.draws(name, character)) { break; }
+                    if self.faces.iter().any(|face| face.named(name) && face.supports(character)) || self.system.as_ref().is_some_and(|system| system.on_use.draws(name, character)) { break; }
                     continue;
                 };
                 let near = plan.near(family, character);
@@ -1110,7 +1112,7 @@ impl Book {
         let system = self.system.as_ref()?;
         characters.iter().filter(|&&character| !character.is_ascii() && !crate::text_graphemes::picture(character) && !system.has(character))
             .filter(|&&character| eastern::belongs(character, wanted) || self.last(character).is_none())
-            .find_map(|&character| system.eastern.other(wanted, character, fit))
+            .find_map(|&character| eastern::other(&system.on_use, wanted, character, fit))
     }
 
     fn other(&self, wanted: &Wanted, character: char) -> Option<Arc<Face>> { self.installed(wanted, &[character], &|_| true) }
@@ -1159,6 +1161,10 @@ impl Book {
         }
         // This book can have a font of the page that is not in the plan yet.
         let has_web = !local_only && (self.page_fonts.family(family).is_some() || self.faces.iter().any(|face| face.web && face.named(family)));
+        // Most letters of Chinese, Japanese and Korean text are in none of the
+        // small families, in no weight.
+        if !has_web && character.zip(self.system.as_ref()).is_some_and(|(character, system)| !system.has(character))
+            && matching::SYSTEM.iter().any(|own| own.named(family)) { return None; }
         let found = self.faces
             .iter()
             .enumerate()
@@ -1171,9 +1177,12 @@ impl Book {
             .min_by_key(|(index, face)| {
                 (face.extent.rank(wanted), std::cmp::Reverse(*index))
             })
-            .map(|(_, face)| face.placed(wanted));
-        if has_web { return found; }
-        found.or_else(|| self.system.as_ref()?.eastern.named(family, wanted, character))
+            .map(|(_, face)| face);
+        // The other fonts of an installed family.
+        let rank = found.map(|face| face.extent.rank(wanted));
+        let other = || self.system.as_ref()?.on_use.best(family, wanted, character, rank);
+        let exact = [Rank::default(); 3];
+        if has_web || rank == Some(exact) { None } else { other() }.or_else(|| found.map(|face| face.placed(wanted)))
     }
 }
 
@@ -1298,7 +1307,7 @@ pub(crate) struct Installed {
     faces: Vec<((usize, usize), (Origin, Arc<Face>))>,
     math: Late,
     emoji: Late,
-    eastern: eastern::Eastern,
+    on_use: on_use::OnUse,
     /// The characters that the families have, by blocks of 256.
     blocks: Vec<OnceLock<[u64; 4]>>,
 }
@@ -1311,7 +1320,7 @@ const MATH: (&str, &str) = ("DejaVu Math TeX Gyre", "DejaVuMathTeXGyre.ttf");
 const EMOJI: (&str, &str) = ("Segoe UI Emoji", "seguiemj.ttf");
 
 impl Installed {
-    fn none() -> Self { Self { faces: Vec::new(), math: Late::default(), emoji: Late::default(), eastern: Default::default(), blocks: (0..0x1100).map(|_| OnceLock::new()).collect() } }
+    fn none() -> Self { Self { faces: Vec::new(), math: Late::default(), emoji: Late::default(), on_use: Default::default(), blocks: (0..0x1100).map(|_| OnceLock::new()).collect() } }
 
     fn load(search: &Search, before: Option<&Self>) -> Self {
         let places: Vec<(usize, usize)> = matching::SYSTEM.iter().enumerate()
@@ -1356,7 +1365,7 @@ impl Installed {
             emoji: late(EMOJI, before.map(|before| &before.emoji)),
             #[cfg(not(windows))]
             emoji: Late::default(),
-            eastern: eastern::Eastern::find(search, before.map(|before| &before.eastern)),
+            on_use: on_use::OnUse::find(search, before.map(|before| &before.on_use)),
             ..Self::none()
         }
     }
@@ -1364,7 +1373,7 @@ impl Installed {
     /// Whether both have the same fonts.
     fn same(&self, other: &Self) -> bool {
         self.faces.iter().map(|face| (face.0, &face.1.0)).eq(other.faces.iter().map(|face| (face.0, &face.1.0)))
-            && (&self.math.origin, &self.emoji.origin) == (&other.math.origin, &other.emoji.origin) && self.eastern.same(&other.eastern)
+            && (&self.math.origin, &self.emoji.origin) == (&other.math.origin, &other.emoji.origin) && self.on_use.same(&other.on_use)
     }
 
     /// Whether one of the families has a character. Each block of 256
