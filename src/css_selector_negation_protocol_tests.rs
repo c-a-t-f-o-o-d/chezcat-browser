@@ -7,7 +7,7 @@ fn selector_negation_strict_lists_depth_and_atomic_unsupported_members() {
     for selector in [":not(.missing,:hover)",":not(:not(.missing,:hover))","input:not(:checked)","button:not(.x,#absent)","button:not(div > .x,span + button)","button:not(:not(.selected))",":not(*)",":not([data-key='x,y)'])",":NoT(.selected)",":not(:is(.x))"] {
         assert!(valid_query_selector(selector),"{selector}");
     }
-    for selector in [":not",":not()",":not( )",":not(,a)",":not(a,)",":not(a,,b)",":not(>a)",":not(a >)",":not(::before)",":not(a::after)",":not(.missing,:active)",":not(:not(.missing,:active))",":not(.x))",":not(.x",":disabled()",":disabled(yes)"] {
+    for selector in [":not",":not()",":not( )",":not(,a)",":not(a,)",":not(a,,b)",":not(>a)",":not(a >)",":not(::before)",":not(a::after)",":not(.missing,:active)",":not(:not(.missing,:active))",":not(.x))",":disabled()",":disabled(yes)"] {
         assert!(!valid_query_selector(selector),"{selector}");
         let list=format!(".safe,{selector}");
         let mut rules=Vec::new();parse_sheet(&format!("{list}{{color:red}}"),&mut rules);
@@ -16,6 +16,9 @@ fn selector_negation_strict_lists_depth_and_atomic_unsupported_members() {
         assert!(query_all(&doc,&list,&[id(&doc,"target")],None,&mut budget).is_err(),"{selector}");
         assert_eq!(budget,100_000,"invalid query published or charged a partial match: {selector}");
     }
+    // The end of a query closes the function. In a style sheet it holds the block.
+    assert!(valid_query_selector(":not(.x"));
+    let mut rules=Vec::new();parse_sheet(".safe,:not(.x{color:red}",&mut rules);assert!(rules.is_empty());
     let nested=|depth:usize|format!("{}*{}",":not(".repeat(depth),")".repeat(depth));
     assert!(valid_query_selector(&nested(MAX_SELECTOR_NESTING)));
     assert!(!valid_query_selector(&nested(MAX_SELECTOR_NESTING+1)));

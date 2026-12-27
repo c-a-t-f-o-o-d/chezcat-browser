@@ -1,6 +1,7 @@
 //! Selectors for style sheets inside SVG images. Names are case-sensitive.
 //! https://www.w3.org/TR/selectors-4/
 use super::*;
+use crate::css::syntax::{name_at, name_character, string_at};
 
 const MAX_NESTING: usize = 8;
 
@@ -91,10 +92,6 @@ struct Reader<'a> {
     at: usize,
 }
 
-fn name_character(c: char) -> bool {
-    c.is_ascii_alphanumeric() || matches!(c, '-' | '_') || !c.is_ascii()
-}
-
 impl Reader<'_> {
     fn peek(&self) -> Option<char> {
         self.text[self.at..].chars().next()
@@ -118,51 +115,16 @@ impl Reader<'_> {
         }
         self.at != start
     }
-    fn escape(&mut self) -> Parsed<char> {
-        let start = self.at;
-        while self.at - start < 6 && self.peek().is_some_and(|c| c.is_ascii_hexdigit()) {
-            self.at += 1;
-        }
-        if self.at == start {
-            return self.next().filter(|c| *c != '\n').ok_or(Stop::Invalid);
-        }
-        let value = u32::from_str_radix(&self.text[start..self.at], 16).map_err(|_| Stop::Invalid)?;
-        if self.peek().is_some_and(|c| c.is_ascii_whitespace()) {
-            self.at += 1;
-        }
-        Ok(char::from_u32(value).filter(|c| *c != '\0').unwrap_or('\u{fffd}'))
-    }
     fn ident(&mut self) -> Parsed<String> {
-        let rest = &self.text[self.at..];
-        let body = rest.strip_prefix('-').unwrap_or(rest);
-        if !body.starts_with(|c: char| c == '\\' || name_character(c) && !c.is_ascii_digit()) {
-            return Err(Stop::Invalid);
-        }
-        let mut out = String::new();
-        while let Some(c) = self.peek() {
-            if c == '\\' {
-                self.at += 1;
-                out.push(self.escape()?);
-            } else if name_character(c) {
-                self.at += c.len_utf8();
-                out.push(c);
-            } else {
-                break;
-            }
-        }
-        Ok(out)
+        let (name, end) = name_at(self.text, self.at).ok_or(Stop::Invalid)?;
+        self.at = end;
+        Ok(name.into_owned())
     }
-    fn string(&mut self, quote: char) -> Parsed<String> {
-        let mut out = String::new();
-        loop {
-            match self.next().ok_or(Stop::Invalid)? {
-                c if c == quote => return Ok(out),
-                '\n' => return Err(Stop::Invalid),
-                '\\' if self.eat('\n') => {}
-                '\\' => out.push(self.escape()?),
-                c => out.push(c),
-            }
-        }
+    /// The rest of a string whose first quote was read.
+    fn string(&mut self) -> Parsed<String> {
+        let (text, end) = string_at(self.text, self.at - 1).ok_or(Stop::Invalid)?;
+        self.at = end;
+        Ok(text.into_owned())
     }
     /// The text of a functional argument whose opening parenthesis was read.
     fn argument(&mut self) -> Parsed<String> {
@@ -173,8 +135,8 @@ impl Reader<'_> {
                 '\\' => {
                     self.next();
                 }
-                quote @ ('"' | '\'') => {
-                    self.string(quote)?;
+                '"' | '\'' => {
+                    self.string()?;
                 }
                 '(' => depth += 1,
                 ')' if depth == 0 => return Ok(self.text[start..self.at - 1].to_owned()),
@@ -202,9 +164,9 @@ impl Reader<'_> {
         };
         self.spaces();
         let value = match self.peek() {
-            Some(quote @ ('"' | '\'')) => {
+            Some('"' | '\'') => {
                 self.at += 1;
-                self.string(quote)?
+                self.string()?
             }
             _ => self.ident()?,
         };

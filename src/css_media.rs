@@ -160,9 +160,7 @@ fn layer_names(prelude: &str, statement: bool) -> Option<&str> {
         return None;
     }
     for part in names.split(',').flat_map(|name| trim(name).split('.')) {
-        let first = part.strip_prefix('-').unwrap_or(part).as_bytes().first()?;
-        if !(first.is_ascii_alphabetic() || matches!(*first, b'_' | b'-') || !first.is_ascii())
-            || !part.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_') || !b.is_ascii())
+        if part.contains('\\') || syntax::name_at(part, 0)?.1 != part.len()
             || ["initial", "inherit", "unset", "revert", "revert-layer", "default"]
                 .iter().any(|word| part.eq_ignore_ascii_case(word))
         {

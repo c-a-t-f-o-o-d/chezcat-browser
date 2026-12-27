@@ -102,7 +102,9 @@ style.setProperty('white-space-collapse',collapse,'important');style.setProperty
 if(style.getPropertyValue('white-space-collapse')!==collapse||style.getPropertyValue('text-wrap-mode')!==wrap||saved.whiteSpaceCollapse!=='preserve'||saved.textWrapMode!=='nowrap')throw 'method variable token loss/default';
 }
 var before=target.getAttribute('style');
-for(var prefix of ['\u00a0','\u2003']){style.whiteSpaceCollapse=prefix+'var(--Tone)';style.textWrapMode=prefix+'var(--Wrap)';if(target.getAttribute('style')!==before)throw 'different function assignment must be rejected';}
+for(var prefix of ['\u00e9','\u4e2d']){style.whiteSpaceCollapse=prefix+'var(--Tone)';style.textWrapMode=prefix+'var(--Wrap)';if(target.getAttribute('style')!==before)throw 'different function assignment must be rejected';}
+// These are no characters of a name, so the function behind them is var().
+for(var prefix of ['\u00a0','\u2003']){style.whiteSpaceCollapse=prefix+'var(--Tone)';style.textWrapMode=prefix+'var(--Wrap)';if(style.whiteSpaceCollapse!==prefix+'var(--Tone)'||style.textWrapMode!==prefix+'var(--Wrap)'||saved.whiteSpaceCollapse!=='preserve'||saved.textWrapMode!=='nowrap')throw 'variable behind a sign';}
 style.whiteSpaceCollapse='var(--Tone)';style.textWrapMode='var(--Wrap)';
 if(saved.whiteSpaceCollapse!=='preserve-breaks'||saved.textWrapMode!=='wrap')throw 'uncontaminated variable control';
 "#);

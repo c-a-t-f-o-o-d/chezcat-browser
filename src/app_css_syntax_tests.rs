@@ -104,3 +104,30 @@ fn every_entry_reads_a_declaration_alike() {
     open_in_both(&page, "widths");
     std::fs::remove_dir_all(&folder).unwrap();
 }
+
+/// Class names of style systems with utility classes, in a style sheet and in
+/// the queries of scripts, also for elements that change their class.
+#[test]
+fn class_names_with_signs_have_their_rules() {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let folder = std::env::temp_dir().join(format!("chezcat-css-names-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    std::fs::create_dir(&folder).unwrap();
+    const RULES: &[(&str, &str)] = &[(r".md\:w-9", "md:w-9"), (r".w-1\/2", "w-1/2"), (r".p-0\.5", "p-0.5"), (r".w-\[16px\]", "w-[16px]"), (r".\32 xl", "2xl"), (r".\!m-0", "!m-0"), (r".a\,b", "a,b"), (r".\@lg", "@lg"), (r".\e9 t", "\u{e9}t")];
+    let sheet: String = RULES.iter().enumerate().map(|(index, (selector, _))| format!("{selector}{{width:{}px}}\n", index + 21)).collect();
+    std::fs::write(folder.join("a.css"), format!("@media (min-width:1px){{{sheet}}}")).unwrap();
+    let boxes: String = RULES.iter().map(|(_, class)| format!("<p class=\"x {class}\">")).collect();
+    let selectors = RULES.iter().map(|(selector, _)| format!("{selector:?}")).collect::<Vec<_>>().join(",");
+    let page = folder.join("page.html");
+    std::fs::write(&page, format!("<!doctype html><html><head><meta charset=utf-8><title>-</title><link rel=stylesheet href=a.css></head><body>{boxes}<p id=last><script>
+        var out='widths of names',all=document.querySelectorAll('.x'),last=document.getElementById('last');
+        [{selectors}].forEach(function(selector,i){{
+            var box=all[i];
+            if(box.offsetWidth!==i+21)out+=' width '+selector+' '+box.offsetWidth;
+            if(document.querySelector(selector)!==box||!box.matches(selector)||box.closest(selector)!==box||document.querySelectorAll(selector).length!==1)out+=' query '+selector;
+            last.className=box.className;if(last.offsetWidth!==i+21)out+=' change '+selector;last.className='';
+        }});
+        for(var bad of ['.1a','.a\u{d7}b','#1','.a:b/2'])try{{document.querySelector(bad);out+=' no error '+bad;}}catch(e){{if(e.name!=='SyntaxError')out+=' '+e.name;}}
+        document.title=out;</script></body></html>")).unwrap();
+    open_in_both(&page, "widths of names");
+    std::fs::remove_dir_all(&folder).unwrap();
+}

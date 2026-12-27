@@ -254,3 +254,59 @@ fn priorities_are_words_of_their_own() {
         assert_eq!(priority(value), expected, "{value}");
     }
 }
+
+#[test]
+fn names_have_the_characters_of_the_standard() {
+    // The first and the last character of each range.
+    let ranges = [('-', '-'), ('0', '9'), ('A', 'Z'), ('_', '_'), ('a', 'z'), ('\u{b7}', '\u{b7}'), ('\u{c0}', '\u{d6}'), ('\u{d8}', '\u{f6}'), ('\u{f8}', '\u{37d}'), ('\u{37f}', '\u{1fff}'), ('\u{200c}', '\u{200d}'),
+        ('\u{203f}', '\u{2040}'), ('\u{2070}', '\u{218f}'), ('\u{2c00}', '\u{2fef}'), ('\u{3001}', '\u{d7ff}'), ('\u{f900}', '\u{fdcf}'), ('\u{fdf0}', '\u{fffd}'), ('\u{10000}', '\u{10ffff}')];
+    for code in (0..=0x10ffff).filter_map(char::from_u32) {
+        let expected = ranges.iter().any(|&(first, last)| (first..=last).contains(&code));
+        if name_character(code) != expected { panic!("U+{:04X}", u32::from(code)); }
+    }
+    for (first, last) in ranges {
+        for character in [first, last] {
+            let text = format!("a{character}b\u{a0}c");
+            assert_eq!(name_at(&text, 0), Some((text[..text.len() - 3].into(), text.len() - 3)), "{text:?}");
+            let start = format!("{character}b)");
+            assert_eq!(name_at(&start, 0).is_some(), !character.is_ascii_digit(), "{start:?}");
+        }
+    }
+}
+
+#[test]
+fn a_name_begins_as_the_standard_says() {
+    for (text, name, end) in [
+        ("a", "a", 1), ("_a:", "_a", 2), ("-a", "-a", 2), ("--", "--", 2), ("--1", "--1", 3), ("-_", "-_", 2), ("\\31 a", "1a", 5), ("-\\31", "-1", 4), ("\\-", "-", 2), ("a\\", "a\u{fffd}", 2), ("\\", "\u{fffd}", 1),
+        ("a\\\nb", "a", 1), ("\\41 \\42  c", "AB", 8), ("\\0000411", "A1", 8), ("\\000000", "\u{fffd}", 7), ("\\dfff-", "\u{fffd}-", 6), ("\\10ffff", "\u{10ffff}", 7), ("\\110000", "\u{fffd}", 7), ("\\41\r\nb", "Ab", 6), ("\\g", "g", 2), ("\u{e9}\u{d7}", "\u{e9}", 2),
+    ] {
+        assert_eq!(name_at(text, 0), Some((name.into(), end)), "{text:?}");
+    }
+    for text in ["", "1a", "-", "-1", " a", ".a", "\\\n", "\\\r\na", "-\\\n", "\u{d7}", "\u{a0}a", "\"a\"", "+a"] { assert_eq!(name_at(text, 0), None, "{text:?}"); }
+    // Numbers of colors need no name, those of elements do.
+    assert_eq!([piece("#1a", 0), piece("#a", 0), piece("#", 0), piece("# a", 0)], [(Piece::Hash, 3), (Piece::Hash, 2), (Piece::Sign(b'#'), 1), (Piece::Sign(b'#'), 1)]);
+    assert_eq!([piece("@a", 0), piece("@-a", 0), piece("@1", 0), piece("@", 0), piece("@\\61", 0)], [(Piece::At, 2), (Piece::At, 3), (Piece::Sign(b'@'), 1), (Piece::Sign(b'@'), 1), (Piece::At, 4)]);
+    assert_eq!([piece("-->", 0), piece("--a", 0), piece("<!--", 0), piece("<!-", 0)], [(Piece::Arrow, 3), (Piece::Word, 3), (Piece::Sign(b'<'), 1), (Piece::Sign(b'<'), 1)]);
+}
+
+#[test]
+fn strings_leave_out_the_line_breaks_that_have_a_backslash() {
+    for (text, content, end) in [
+        ("'a'b", "a", 3), ("''", "", 2), ("\"a'b\"", "a'b", 5), ("'a\\'b'", "a'b", 6), ("'a\\\nb'", "ab", 6), ("'a\\\r\nb'", "ab", 7), ("'a\\\u{c}b'", "ab", 6), ("'\\61 b'", "ab", 7), ("'\\\\'", "\\", 4), ("'\\0'", "\u{fffd}", 4), ("'/*a*/'", "/*a*/", 7),
+    ] {
+        assert_eq!(string_at(text, 0), Some((content.into(), end)), "{text:?}");
+    }
+    for text in ["'", "'a", "'a\n'", "'a\\'", "'a\\\\\\'", "'a\"", "'a\r'"] { assert_eq!(string_at(text, 0), None, "{text:?}"); }
+    // The end of the text closes a string, a line break breaks it.
+    assert_eq!([string_end(b"'a", 0), string_end(b"'a\nb'", 0), string_end(b"'a\\", 0).clone()], [(Kind::Whole, 2), (Kind::Broken, 2), (Kind::Whole, 3)]);
+}
+
+#[test]
+fn addresses_without_quotes_have_no_space_quotes_or_controls() {
+    for text in ["(a)", "( a )", "(\ta\n)", "()", "( )", "(a\\ b)", "(a\\)b)", "(a\\'b)", "(a;b{c}d!,)", "(\u{e9}\u{a0})", "(a", "(a "] { assert_eq!(address_end(text, 0), (Kind::Whole, text.trim_end_matches(')').len(), text.len()), "{text:?}"); }
+    for (text, end) in [("(a b)c)", 5), ("(a'b)c)", 5), ("(a\"b)c)", 5), ("(a(b)c)", 5), ("(a\\\nb)c)", 6), ("(a\u{1}b)", 5), ("(a\u{8}b)", 5), ("(a\u{b}b)", 5), ("(a\u{e}b)", 5), ("(a\u{7f}b)", 5), ("(a b\\)c)", 8), ("(a b(c)", 7)] {
+        assert_eq!(address_end(text, 0), (Kind::Broken, end - 1, end), "{text:?}");
+    }
+    // One with quotes is a function around a string.
+    assert_eq!([address("url('a')", 3), address("url( \"a\")", 3), address("url(a)", 3), address("URL( a)", 3), address("xurl(a)", 4), address("\u{d7}url(a)", 5), address("\u{e9}url(a)", 5)], [false, false, true, true, false, true, false]);
+}

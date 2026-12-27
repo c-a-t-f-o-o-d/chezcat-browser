@@ -2,7 +2,7 @@
 use super::*;
 #[test]
 fn selector_ident_start_non_ascii_supported_positions_keep_exact_spelling(){
-    for name in ["猫","😺","É","é","\u{80}","\u{301}","�","-猫","--ready"] {
+    for name in ["猫","😺","É","é","\u{301}","�","-猫","--ready"] {
         for selector in [name.to_owned(),format!(".{name}"),format!("#{name}"),format!("[{name}]"),format!("[data-x={name}]")] {
             assert!(parse_selector(&selector).is_some(),"{selector:?}");
         }
@@ -23,7 +23,8 @@ fn selector_ident_start_native_dom_exact_case_normalization_and_cached_cascade()
 }
 #[test]
 fn selector_ident_start_invalid_prefixes_escapes_and_whole_lists_remain_refused(){
-    for selector in [".1猫","#1猫","-1猫",".-","[1猫]","[x=1猫]",".猫\\31",".\\732b",".猫, .1bad",".猫 >",".猫:unknown"] {assert!(parse_selector_list(selector,false).is_none(),"{selector}");}
+    for selector in [".1猫","#1猫","-1猫",".-","[1猫]","[x=1猫]",".\u{80}","\u{80}","[\u{80}]",".猫, .1bad",".猫 >",".猫:unknown"] {assert!(parse_selector_list(selector,false).is_none(),"{selector}");}
+    assert_eq!(parse_selector(".猫\\31").unwrap().parts[0].classes,["猫1"]);assert_eq!(parse_selector(".\\732b").unwrap().parts[0].classes,["猫"]);
     assert!(parse_selector(".-猫").is_some());assert!(parse_selector(".--猫").is_some());
 }
 #[test]

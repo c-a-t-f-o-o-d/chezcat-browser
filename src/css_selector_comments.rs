@@ -47,6 +47,14 @@ pub(super) fn within_limit(source: &str, maximum: usize, trim_outer: bool) -> bo
         }
         let byte = bytes[position];
         position += 1;
+        // An escape is no quote, white space or start of a comment.
+        if quote == 0 && byte == b'\\' && position < bytes.len() {
+            position += 1;
+            length += pending_space + 2;
+            pending_space = 0;
+            if length > maximum { return false; }
+            continue;
+        }
         if trim_outer && quote == 0 && byte.is_ascii_whitespace() {
             if length != 0 { pending_space += 1; }
         } else {

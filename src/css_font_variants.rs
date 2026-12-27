@@ -99,7 +99,7 @@ fn belongs(word: u8, name: &str) -> bool {
 
 /// A name of the author, which can have any letters.
 fn name(text: &str) -> bool {
-    text.len() <= 256 && starts_selector_ident(text.as_bytes(), 0) && text.bytes().all(ident)
+    text.len() <= 256 && !text.contains('\\') && syntax::name_at(text, 0).is_some_and(|(_, end)| end == text.len())
 }
 
 /// The words of a value, each once. The usual value has none.

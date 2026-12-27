@@ -1049,7 +1049,7 @@ pub fn query_scoped_with_topology(
     *budget-=syntax_work;
     if storage>*copy_budget{*copy_budget=0;return Err("DOM selector syntax copy allowance exhausted.".into());}
     *copy_budget-=storage;
-    let selectors=parse_selector_list(source,false).ok_or("Invalid selector or selector syntax outside the supported subset.")?;
+    let selectors=parse_selector_list(&syntax::given(source),false).ok_or("Invalid selector or selector syntax outside the supported subset.")?;
     // Detached leaves and parked inert slots can extend the document arena
     // without participating in the checked connected topology. Per-node
     // lookups treat their missing parent/sibling metadata as absent ancestry.
@@ -1074,7 +1074,7 @@ pub fn query_scoped_with_topology(
 }
 
 pub fn valid_query_selector(source: &str) -> bool {
-    source.len() <= MAX_SELECTOR_BYTES * 16 && parse_selector_list(source, false).is_some()
+    source.len() <= MAX_SELECTOR_BYTES * 16 && parse_selector_list(&syntax::given(source), false).is_some()
 }
 
 #[cfg(test)]
@@ -1092,7 +1092,7 @@ fn query_matches(
     if source.len() > MAX_SELECTOR_BYTES * 16 {
         return Err("Selector query exceeds 8 KiB.".into());
     }
-    let selectors = parse_selector_list(source, false)
+    let selectors = parse_selector_list(&syntax::given(source), false)
         .ok_or("Invalid selector or selector syntax outside the supported subset.")?;
     let cost = doc.nodes.len().saturating_mul(3);
     if cost > *budget {
@@ -2835,27 +2835,8 @@ fn css_address(argument: &str) -> Option<String> {
 }
 
 pub(crate) fn css_string(value: &str) -> Option<String> {
-    let quote = value.chars().next()?;
-    if !matches!(quote, '\'' | '"') || value.len() < 2 || !value.ends_with(quote) {
-        return None;
-    }
-    let body = &value[1..value.len() - 1];
-    let mut escaped = false;
-    for ch in body.chars() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        if ch == '\\' {
-            escaped = true;
-        } else if ch == quote || matches!(ch, '\n' | '\r' | '\u{c}') {
-            return None;
-        }
-    }
-    if escaped {
-        return None;
-    }
-    css_unescape(body)
+    if !value.starts_with(['\'', '"']) { return None; }
+    syntax::string_at(value, 0).filter(|(_, end)| *end == value.len()).map(|(text, _)| text.into_owned())
 }
 
 fn css_unescape(value: &str) -> Option<String> {
@@ -3163,7 +3144,8 @@ fn parse_selector(source: &str) -> Option<Selector> {
 
 fn parse_selector_at_depth(source: &str, depth: usize, state: &mut selector_groups::ParseState) -> Option<Selector> {
     if !state.admit(depth <= MAX_SELECTOR_NESTING) { return None; }
-    let source = source.trim_matches(|character: char| character.is_ascii_whitespace());
+    // White space at the end can belong to an escape.
+    let source = source.trim_ascii_start();
     if source.is_empty() { return None; }
     if !state.admit(selector_comments::within_limit(source, MAX_SELECTOR_BYTES, true)) { return None; }
     let bytes = source.as_bytes();
@@ -3198,12 +3180,9 @@ fn parse_selector_at_depth(source: &str, depth: usize, state: &mut selector_grou
         if bytes[position] == b'*' {
             part.universal=true;
             position += 1;
-        } else if starts_selector_ident(bytes, position) {
-            let start = position;
-            while bytes.get(position).is_some_and(|b| ident(*b)) {
-                position += 1;
-            }
-            part.tag = Some(source[start..position].to_owned());
+        } else if let Some((name, end)) = syntax::name_at(source, position) {
+            position = end;
+            part.tag = Some(name.into_owned());
             specificity.2 += 1;
         }
         loop {
@@ -3213,21 +3192,14 @@ fn parse_selector_at_depth(source: &str, depth: usize, state: &mut selector_grou
                     let id = bytes[position] == b'#';
                     position += 1;
                     if !id { selector_comments::skip(bytes, &mut position); }
-                    if !starts_selector_ident(bytes, position) {
-                        return None;
-                    }
-                    let start = position;
-                    while bytes.get(position).is_some_and(|b| ident(*b)) {
-                        position += 1;
-                    }
-                    if start == position {
-                        return None;
-                    }
+                    // A hash without the form of a name selects nothing.
+                    let (name, end) = syntax::name_at(source, position)?;
+                    position = end;
                     if id {
-                        part.ids.push(source[start..position].to_owned());
+                        part.ids.push(name.into_owned());
                         specificity.0 += 1;
                     } else {
-                        part.classes.push(source[start..position].to_owned());
+                        part.classes.push(name.into_owned());
                         specificity.1 += 1;
                     }
                 }
@@ -3243,10 +3215,10 @@ fn parse_selector_at_depth(source: &str, depth: usize, state: &mut selector_grou
                         if state.in_has { return None; }
                         position+=1;
                         selector_comments::skip(bytes, &mut position);
-                        let start=position;
-                        while bytes.get(position).is_some_and(|b|ident(*b)) {position+=1;}
-                        target=if source[start..position].eq_ignore_ascii_case("before") {SelectorTarget::Before}
-                            else if source[start..position].eq_ignore_ascii_case("after") {SelectorTarget::After}
+                        let (name,end)=syntax::name_at(source,position)?;
+                        position=end;
+                        target=if name.eq_ignore_ascii_case("before") {SelectorTarget::Before}
+                            else if name.eq_ignore_ascii_case("after") {SelectorTarget::After}
                             else {return None;};
                         // This finite slice admits only a terminal pseudo-element.
                         // It never repairs a malformed suffix or later combinator.
@@ -3255,11 +3227,9 @@ fn parse_selector_at_depth(source: &str, depth: usize, state: &mut selector_grou
                         specificity.2+=1;
                         break;
                     }
-                    let start = position;
-                    while bytes.get(position).is_some_and(|b| ident(*b)) {
-                        position += 1;
-                    }
-                    let name=&source[start..position];
+                    let (name,end)=syntax::name_at(source,position)?;
+                    position=end;
+                    let name=name.as_ref();
                     if name.eq_ignore_ascii_case("before") || name.eq_ignore_ascii_case("after") {
                         // CSS 2 legacy spelling is still used by major sites.
                         // Like ::before/::after, it is terminal and never a DOM target.
@@ -3358,16 +3328,10 @@ fn parse_attribute(source: &str, position: &mut usize, state: &mut selector_grou
     let bytes = source.as_bytes();
     *position += 1; // '['
     skip_selector_space(bytes, position);
-    let start = *position;
-    if !starts_selector_ident(bytes, *position) {
-        return None;
-    }
-    while bytes.get(*position).is_some_and(|b| ident(*b)) {
-        *position += 1;
-    }
-    let authored = &source[start..*position];
+    let (authored, end) = syntax::name_at(source, *position)?;
+    *position = end;
     let name = authored.to_ascii_lowercase();
-    let cased = (name != authored).then(|| authored.to_owned());
+    let cased = (name != authored).then(|| authored.into_owned());
     let mut ascii_insensitive = html_attribute_insensitive(&name);
     skip_selector_space(bytes, position);
     if bytes.get(*position) == Some(&b']') {
@@ -3400,44 +3364,19 @@ fn parse_attribute(source: &str, position: &mut usize, state: &mut selector_grou
     }
     *position += 1;
     skip_selector_space(bytes, position);
-    let value = if let Some(&quote @ (b'\'' | b'"')) = bytes.get(*position) {
-        *position += 1;
-        let start = *position;
-        while bytes.get(*position).is_some_and(|byte| *byte != quote) {
-            let byte = bytes[*position];
-            if byte == b'\\' || byte < b' ' && byte != b'\t' {
-                return None;
-            }
-            *position += 1;
-        }
-        if bytes.get(*position) != Some(&quote) {
-            return None;
-        }
-        let value = source[start..*position].to_owned();
-        *position += 1;
-        value
+    let (value, end) = if matches!(bytes.get(*position), Some(b'\'' | b'"')) {
+        syntax::string_at(source, *position)?
     } else {
-        let start = *position;
-        if !starts_selector_ident(bytes, *position) {
-            return None;
-        }
-        while bytes.get(*position).is_some_and(|b| ident(*b)) {
-            *position += 1;
-        }
-        source[start..*position].to_owned()
+        syntax::name_at(source, *position)?
     };
+    let value = value.into_owned();
+    *position = end;
     skip_selector_space(bytes, position);
-    if let Some(byte) = bytes.get(*position) {
-        match byte.to_ascii_lowercase() {
-            b'i' => ascii_insensitive = true,
-            b's' => ascii_insensitive = false,
-            b']' => {}
-            _ => return None,
-        }
-        if *byte != b']' {
-            *position += 1;
-            skip_selector_space(bytes, position);
-        }
+    if let Some((flag, end)) = syntax::name_at(source, *position) {
+        ascii_insensitive = flag.eq_ignore_ascii_case("i");
+        if !ascii_insensitive && !flag.eq_ignore_ascii_case("s") { return None; }
+        *position = end;
+        skip_selector_space(bytes, position);
     }
     if bytes.get(*position) != Some(&b']') {
         return None;
@@ -3466,16 +3405,6 @@ fn skip_selector_space(bytes: &[u8], position: &mut usize) -> bool {
             whitespace = true;
         }
         if !selector_comments::skip(bytes, position) { return whitespace; }
-    }
-}
-
-fn starts_selector_ident(bytes: &[u8], position: usize) -> bool {
-    match bytes.get(position) {
-        Some(b'-') => bytes
-            .get(position + 1)
-            .is_some_and(|byte| ident_start(*byte)),
-        Some(byte) => ident_start(*byte),
-        None => false,
     }
 }
 
@@ -3531,13 +3460,6 @@ fn html_attribute_insensitive(name: &str) -> bool {
             | "valuetype"
             | "vlink"
     )
-}
-
-fn ident_start(byte: u8) -> bool {
-    byte.is_ascii_alphabetic() || byte>=0x80 || matches!(byte, b'_' | b'-')
-}
-fn ident(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte>=0x80 || matches!(byte, b'_' | b'-')
 }
 
 #[path="css_relational.rs"]
@@ -6123,7 +6045,6 @@ mod tests {
             "[type=checkbox q]",
             "[type=checkbox i s]",
             "[type i]",
-            "[type='check\\box']",
             "[type='check\nbox']",
             "[type='checkbox'",
             "[type[checked]]",
@@ -6140,13 +6061,18 @@ mod tests {
                 "unsupported selector became a rule: {selector}"
             );
         }
-        // Non-ASCII code points are identifier starts, not CSS whitespace.
-        // Acceptance must retain the whole type name rather than broaden to input.
-        let selector = parse_selector("\u{2003}input").unwrap();
+        // An em space is no white space of CSS and no character of a name, so
+        // this must not become a selector for input. An escape makes it a name.
+        assert!(parse_selector("\u{2003}input").is_none());
+        let selector = parse_selector("\\2003 input").unwrap();
         assert_eq!(selector.parts[0].tag.as_deref(),Some("\u{2003}input"));
         let doc = crate::html::parse("<!doctype html><input>");
         let order:Vec<_>=(0..doc.nodes.len()).collect();let mut work=100_000;
-        assert!(query_first(&doc,"\u{2003}input",&order,None,&mut work).unwrap().is_none());
+        assert!(query_first(&doc,"\\2003 input",&order,None,&mut work).unwrap().is_none());
+        // The escape is U+000B here, and not the letter b.
+        let doc = crate::html::parse("<!doctype html><input type=checkbox>");
+        let order:Vec<_>=(0..doc.nodes.len()).collect();
+        assert!(query_first(&doc,"[type='check\\box']",&order,None,&mut work).unwrap().is_none());
         assert!(parse_selector(&["div"; 12].join(" ~ ")).is_some());
         assert!(parse_selector(&["div"; 13].join(" ~ ")).is_none());
         assert!(
@@ -6373,6 +6299,9 @@ mod svg_paint_tests;
 #[path="css_class_exact_tests.rs"]
 mod class_exact_tests;
 
+#[cfg(test)]
+#[path="css_selector_name_tests.rs"]
+mod selector_name_tests;
 #[cfg(test)]
 #[path="css_selector_ident_start_tests.rs"]
 mod selector_ident_start_tests;
