@@ -280,7 +280,8 @@ input.name=boundaryName;input.defaultValue=boundaryValue;
 
 #[test]
 fn created_text_input_control_and_retained_default_payload_limits_are_atomic() {
-    for existing in ["<input type=hidden>".repeat(forms::MAX_CONTROLS), (0..32).map(|_| format!("<input value='{}'>", "x".repeat(forms::MAX_VALUE_UNITS))).collect::<String>()] {
+    let _small = crate::forms::limits::small();
+    for existing in ["<input type=hidden>".repeat(crate::forms::limits::SMALL.controls), (0..32).map(|_| format!("<input value='{}'>", "x".repeat(forms::MAX_VALUE_UNITS))).collect::<String>()] {
         let mut doc = crate::html::parse(&format!("<html><body><form id=f><div id=host></div>{existing}</form></body></html>"));
         doc.scripting_enabled = true;
         let mut forms = Forms::new(&doc);
@@ -303,7 +304,7 @@ fn created_text_input_control_and_retained_default_payload_limits_are_atomic() {
         assert!(doc.nodes[host].children.is_empty());
         assert_eq!(controls(&forms), before);
         assert_eq!(page.state.retained, retained);
-        if forms.controls.len() == forms::MAX_CONTROLS {
+        if forms.controls.len() == crate::forms::limits::SMALL.controls {
             let result = page.console_eval(&mut doc, &mut forms, "document.getElementById('host').appendChild(fresh);");
             assert_eq!(result.errors, 1, "{}", page.report());
             assert!(doc.nodes[host].children.is_empty());

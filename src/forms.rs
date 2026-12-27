@@ -8,14 +8,14 @@ use crate::editor::Editor;
 use crate::html::{Document, NodeKind};
 use crate::navigation::{self, Location};
 
-pub const MAX_CONTROLS: usize = 512;
 pub const MAX_VALUE_UNITS: usize = 4096;
-const MAX_TOTAL_VALUE_BYTES: usize = 128 * 1024;
 const MAX_QUERY: usize = 8192;
-pub const MAX_SELECT_OPTIONS: usize = 512;
-const MAX_TOTAL_OPTIONS: usize = 4096;
-const MAX_SELECT_ROWS: usize = 1024;
+/// The parts of the content of one option or button.
 const MAX_SELECT_WALK: usize = 8192;
+
+#[path = "forms_limits.rs"]
+pub(crate) mod limits;
+use limits::{limits, Growth};
 
 #[derive(Debug)]
 pub struct Submission {
@@ -240,7 +240,7 @@ fn option_text(doc: &Document, node: usize) -> (String, bool) {
             NodeKind::Text(value) | NodeKind::Cdata(value) => {
                 for ch in value.chars() {
                     bytes += ch.len_utf8();
-                    if bytes > MAX_TOTAL_VALUE_BYTES {
+                    if bytes > limits().text {
                         return (text, true);
                     }
                     if matches!(ch, ' ' | '\t' | '\n' | '\r' | '\u{c}') {
@@ -287,21 +287,22 @@ fn select_state(doc: &Document, node: usize) -> (SelectState, bool, usize) {
         .collect();
     let (mut walked, mut bytes) = (0, 0);
     let mut limited = false;
+    let limits = limits();
     while let Some((child, group)) = stack.pop() {
         walked += 1;
-        if walked > MAX_SELECT_WALK || state.rows.len() >= MAX_SELECT_ROWS && matches!(tag(doc, child), "option" | "optgroup") {
+        if walked > limits.list_nodes || state.rows.len() >= limits.list_rows && matches!(tag(doc, child), "option" | "optgroup") {
             limited = true;
             break;
         }
         match tag(doc, child) {
             "option" => {
-                if state.options.len() == MAX_SELECT_OPTIONS {
+                if state.options.len() == limits.list_options {
                     limited = true;
                     break;
                 }
                 let (value, label, entry_limited) = option_entry(doc, child);
                 bytes += value.len() + label.len();
-                limited |= entry_limited || bytes > MAX_TOTAL_VALUE_BYTES;
+                limited |= entry_limited || bytes > limits.text;
                 if limited {
                     break;
                 }
@@ -326,7 +327,7 @@ fn select_state(doc: &Document, node: usize) -> (SelectState, bool, usize) {
             "optgroup" if group.is_none() => {
                 let label = group_label(doc, child);
                 bytes += label.len();
-                if bytes > MAX_TOTAL_VALUE_BYTES {
+                if bytes > limits.text {
                     limited = true;
                     break;
                 }
@@ -653,43 +654,24 @@ pub struct Forms {
     /// The options that no list offers and whose selectedness and dirtiness
     /// do not follow from their attributes.
     loose_options: BTreeMap<usize, (bool, bool)>,
+    room: limits::Room,
 }
 
 impl Forms {
-    /// Upper bound for the native payload scan before preparing an attribute
-    /// plan. Include item counts even when all names/values/labels are empty.
-    pub(crate) fn default_scan_work(&self) -> usize {
-        self.controls.values().fold(self.controls.len().saturating_add(1), |work, control| {
-            let mut work = work.saturating_add(control.name.len()).saturating_add(control.initial.len())
-                .saturating_add(control.value.chars.len().saturating_mul(std::mem::size_of::<char>()));
-            if let Some(select) = &control.select {
-                work = work.saturating_add(select.options.len()).saturating_add(select.rows.len());
-                for option in &select.options {
-                    work = work.saturating_add(option.value.len()).saturating_add(option.label.len());
-                }
-                for row in &select.rows {
-                    if let SelectRow::Group { label, .. } = row { work = work.saturating_add(label.len()); }
-                }
-            }
-            work
-        })
-    }
-
     pub(crate) fn check_option_value_payload(&self, select: usize, option: usize, new: usize) -> Result<(), String> {
         let control = &self.controls[&select]; let state = control.select.as_ref().unwrap();
-        let mut bytes = self.text_payload(None)?.checked_sub(state.options[option].value.len()).and_then(|n| n.checked_add(new)).ok_or("Native OPTION value payload overflow.")?;
+        let mut growth = Growth::replaced(state.options[option].value.len(), new);
         if state.selected == Some(option) {
+            // The value of the list is another copy of it.
             let old = control.value.chars.iter().map(|ch| ch.len_utf8()).sum::<usize>();
-            bytes = bytes.checked_sub(control.initial.len().max(old)).and_then(|n| n.checked_add(control.initial.len().max(new))).ok_or("Native selected OPTION payload overflow.")?;
+            growth.freed += control.initial.len().max(old);
+            growth.bytes += control.initial.len().max(new);
         }
-        if bytes > MAX_TOTAL_VALUE_BYTES { return Err("Combined form names, values and defaults exceed 128 KiB; no OPTION content or value was changed.".into()); }
-        Ok(())
+        self.admit(growth, "no OPTION content or value was changed")
     }
 
     pub(crate) fn check_select_label_payload(&self,old:usize,new:usize)->Result<(),String>{
-        let bytes=self.text_payload(None)?.checked_sub(old).and_then(|bytes|bytes.checked_add(new)).ok_or("Native SELECT label payload overflow.")?;
-        if bytes>MAX_TOTAL_VALUE_BYTES{return Err("Combined form names, values and defaults exceed 128 KiB; no SELECT label was changed.".into());}
-        Ok(())
+        self.admit(Growth::replaced(old,new),"no SELECT label was changed")
     }
 
     pub(crate) fn text_default_value(&self, node: usize) -> Result<&str, String> {
@@ -702,9 +684,6 @@ impl Forms {
     /// pristine live value uses the existing single-line CR/LF sanitization.
     /// Dirty editors, including caret/selection/offset, are not reconstructed.
     pub(crate) fn prepare_text_default(&self, node: usize, value: Option<&str>) -> Result<TextDefaultPlan, String> {
-        if self.limited || self.controls.len() > MAX_CONTROLS {
-            return Err("Native form limits already exceeded; text default was not changed.".into());
-        }
         let control = self.controls.get(&node).filter(|control| control.kind == Kind::Text)
             .ok_or("Default value update requires a native text INPUT.")?;
         let text = value.unwrap_or("");
@@ -713,35 +692,10 @@ impl Forms {
         }
         let proposed = control.text_state.editor(text)?;
         let sanitized_bytes = proposed.chars.iter().map(|ch| ch.len_utf8()).sum::<usize>();
-        let mut total = 0usize;
-        for (&other, item) in &self.controls {
-            if item.name.len() > MAX_QUERY {
-                return Err("A form control name exceeds 8192 bytes; text default was not changed.".into());
-            }
-            let live = if other == node && !control.dirty_value { sanitized_bytes }
-                else { item.value.chars.iter().map(|ch| ch.len_utf8()).sum() };
-            let default = if other == node { text.len() } else { item.initial.len() };
-            // Bound either the edited value or its retained Reset default. Do
-            // not count identical initial/live text twice or discard defaults.
-            total = total.checked_add(item.name.len())
-                .and_then(|total| total.checked_add(live.max(default)))
-                .ok_or("Text default form payload overflow.")?;
-            if let Some(select) = &item.select {
-                for option in &select.options {
-                    total = total.checked_add(option.value.len())
-                        .and_then(|total| total.checked_add(option.label.len()))
-                        .ok_or("Text default option payload overflow.")?;
-                }
-                for row in &select.rows {
-                    if let SelectRow::Group { label, .. } = row {
-                        total = total.checked_add(label.len()).ok_or("Text default group payload overflow.")?;
-                    }
-                }
-            }
-            if total > MAX_TOTAL_VALUE_BYTES {
-                return Err("Combined form names, values and defaults exceed 128 KiB; no default was changed.".into());
-            }
-        }
+        // Bound either the edited value or its retained Reset default. Do
+        // not count identical initial/live text twice or discard defaults.
+        let live = if control.dirty_value { control.value.chars.iter().map(|ch| ch.len_utf8()).sum() } else { sanitized_bytes };
+        self.admit(Growth::replaced(text_inputs::control_payload(control)?, control.name.len() + live.max(text.len())), "no default was changed")?;
         let mut initial = String::new();
         initial.try_reserve(text.len()).map_err(|_| "Text default reservation failed.")?;
         initial.push_str(text);
@@ -764,6 +718,7 @@ impl Forms {
             limited: false,
             explicit: false,
             loose_options: BTreeMap::new(),
+            room: Default::default(),
         };
         let mut parents = vec![None; doc.nodes.len()];
         for (index, node) in doc.nodes.iter().enumerate() {
@@ -786,6 +741,7 @@ impl Forms {
                 }
             }
         }
+        let limits = limits();
         let mut totals = (0usize, 0usize);
         for node in 0..doc.nodes.len() {
             let Some(kind) = kind(doc, node) else {
@@ -794,7 +750,7 @@ impl Forms {
             if inactive[node] {
                 continue;
             }
-            if result.controls.len() == MAX_CONTROLS {
+            if result.controls.len() == limits.controls {
                 result.limited = true;
                 break;
             }
@@ -824,7 +780,7 @@ impl Forms {
             let inactive = doc.nodes.ancestors(node).any(|at| matches!(tag(doc, at), "head" | "script" | "style" | "template" | "iframe" | "object" | "datalist")
                 || doc.scripting_enabled && tag(doc, at) == "noscript");
             if inactive { continue; }
-            if self.controls.len() == MAX_CONTROLS { self.limited = true; break; }
+            if self.controls.len() == limits().controls { self.limited = true; break; }
             let owner = match doc.attr(node, "form") {
                 Some(id) => form(id).filter(|&id| tag(doc, id) == "form"),
                 None => doc.nodes.ancestors(node).skip(1).find(|&at| tag(doc, at) == "form"),
@@ -836,6 +792,7 @@ impl Forms {
     /// `totals` has the bytes of all values and the number of all options.
     fn add_control(&mut self, doc: &Document, node: usize, kind: Kind, owner: Option<usize>, parents: &[Option<usize>], (total, option_total): &mut (usize, usize)) {
         let result = self;
+        let limits = limits();
         result.explicit |= doc.attr(node, "form").is_some();
         let disabled = disabled(doc, node, parents);
         let initial = if kind == Kind::TextArea {
@@ -860,7 +817,7 @@ impl Forms {
             .saturating_add(name.len());
         if initial.encode_utf16().count() > MAX_VALUE_UNITS
             || name.len() > MAX_QUERY
-            || *total > MAX_TOTAL_VALUE_BYTES
+            || *total > limits.text
         {
             result.limited = true;
         }
@@ -892,7 +849,7 @@ impl Forms {
             let (state, limited, bytes) = select_state(doc, node);
             *total = total.saturating_add(bytes);
             *option_total = option_total.saturating_add(state.options.len());
-            if limited || *total > MAX_TOTAL_VALUE_BYTES || *option_total > MAX_TOTAL_OPTIONS {
+            if limited || *total > limits.text || *option_total > limits.options {
                 result.limited = true;
                 None
             } else {
@@ -1053,18 +1010,8 @@ impl Forms {
             control.set_selection(selected);
             return Ok(());
         }
-        let total = self.controls.iter().fold(text.len(), |total, (&id, c)| {
-            total
-                .saturating_add(c.name.len())
-                .saturating_add(if id == node {
-                    0
-                } else {
-                    c.value.chars.iter().map(|ch| ch.len_utf8()).sum()
-                })
-        });
-        if total > MAX_TOTAL_VALUE_BYTES {
-            return Err("Combined form names and values exceed 128 KiB.".into());
-        }
+        let old = self.controls[&node].value.chars.iter().map(|ch| ch.len_utf8()).sum();
+        self.admit(Growth::replaced(old, text.len()), "no value was changed")?;
         let control = self.controls.get_mut(&node).unwrap();
         let same_text = matches!(kind, Kind::Text | Kind::TextArea)
             && control.value.chars.iter().copied().eq(text.chars());
@@ -1615,7 +1562,7 @@ impl SubmissionTarget {
     pub(crate) fn encoded_limit(&self) -> usize {
         match self.format {
             SubmissionFormat::Get => MAX_QUERY,
-            _ => crate::http::MAX_FORM_BYTES,
+            _ => limits().body,
         }
     }
 
@@ -2008,6 +1955,7 @@ mod tests {
 
     #[test]
     fn text_input_default_refusals_preserve_state_and_existing_payload_bounds() {
+        let _small = crate::forms::limits::small();
         let empty_select = Forms::new(&html::parse("<select></select>"));
         let one_empty_option = Forms::new(&html::parse("<select><option></option></select>"));
         assert!(one_empty_option.default_scan_work() > empty_select.default_scan_work(),
@@ -2037,6 +1985,7 @@ mod tests {
 
     #[test]
     fn checkable_value_replacement_at_payload_cap_shrinks_and_refuses_growth_atomically() {
+        let _small = crate::forms::limits::small();
         let source = format!(
             "<form id=f>{}<input id=c type=checkbox checked value='{}'><input id=neighbor value=n></form>",
             (0..31).map(|_| format!("<input value='{}'>", "x".repeat(MAX_VALUE_UNITS))).collect::<String>(),
@@ -2047,7 +1996,7 @@ mod tests {
         let node = node_id(&doc, "c");
         let neighbor = node_id(&doc, "neighbor");
         assert!(!forms.limited);
-        assert_eq!(forms.text_payload(None).unwrap(), MAX_TOTAL_VALUE_BYTES);
+        assert_eq!(forms.payload(), crate::forms::limits::SMALL.text);
         forms.script_set_checked(node, false).unwrap();
         forms.script_set_value(neighbor, "n").unwrap();
         forms.controls.get_mut(&neighbor).unwrap().value.cursor = 0;
@@ -2066,7 +2015,7 @@ mod tests {
             assert_eq!((forms.controls[&node].owner, forms.controls[&node].group_root), identity);
             assert!(!forms.controls[&node].checked && forms.controls[&node].initially_checked);
             assert!(forms.controls[&node].dirty_checked && !forms.controls[&node].dirty_value);
-            assert_eq!(forms.text_payload(None).unwrap(), MAX_TOTAL_VALUE_BYTES);
+            assert_eq!(forms.payload(), crate::forms::limits::SMALL.text);
         }
         let plan = forms.prepare_checkable_value(node, Some("s")).unwrap();
         assert_eq!(forms.controls[&node].initial, initial, "Preparation is private");
@@ -2074,7 +2023,7 @@ mod tests {
         assert_eq!(forms.controls[&node].initial, "s");
         assert_eq!(forms.controls[&node].value.text(), "s");
         assert_eq!(forms.controls[&node].caption, "");
-        assert_eq!(forms.text_payload(None).unwrap(), MAX_TOTAL_VALUE_BYTES - (MAX_VALUE_UNITS - 2));
+        assert_eq!(forms.payload(), crate::forms::limits::SMALL.text - (MAX_VALUE_UNITS - 2));
         assert!(!forms.controls[&node].checked && forms.controls[&node].initially_checked);
         assert!(forms.controls[&node].dirty_checked && !forms.controls[&node].dirty_value);
         assert_eq!((forms.controls[&node].owner, forms.controls[&node].group_root), identity);
@@ -2252,13 +2201,14 @@ mod tests {
 
     #[test]
     fn select_limits_and_unsupported_listboxes_never_submit_partial_choices() {
+        let _small = crate::forms::limits::small();
         let current = location("http://example.test/");
         for source in [
             "<select name=s multiple><option>A</select>".to_owned(),
             "<select name=s size=2><option>A</select>".to_owned(),
             format!(
                 "<select name=s>{}</select>",
-                "<option value=x>X".repeat(MAX_SELECT_OPTIONS + 1)
+                "<option value=x>X".repeat(crate::forms::limits::SMALL.list_options + 1)
             ),
             format!(
                 "<select name=s><option value='{}'>Long</select>",
@@ -2266,7 +2216,7 @@ mod tests {
             ),
             format!(
                 "<select name=s>{}</select>",
-                "<optgroup label=G></optgroup>".repeat(MAX_SELECT_ROWS + 1)
+                "<optgroup label=G></optgroup>".repeat(crate::forms::limits::SMALL.list_rows + 1)
             ),
             (0..9)
                 .map(|_| {
@@ -2285,11 +2235,11 @@ mod tests {
             assert!(forms.controls.values().all(|control| control
                 .select
                 .as_ref()
-                .is_none_or(|state| state.options.len() <= MAX_SELECT_OPTIONS)));
+                .is_none_or(|state| state.options.len() <= crate::forms::limits::SMALL.list_options)));
         }
         let doc = html::parse(&format!(
             "<form id=f><select name=s>{}</select></form>",
-            "<option value=x>X".repeat(MAX_SELECT_OPTIONS)
+            "<option value=x>X".repeat(crate::forms::limits::SMALL.list_options)
         ));
         assert!(Forms::new(&doc)
             .submit(&doc, node_id(&doc, "f"), None, &current, &current)
@@ -2483,6 +2433,7 @@ mod tests {
 
     #[test]
     fn image_coordinate_entries_keep_signed_integer_and_request_size_bounds() {
+        let _small = crate::forms::limits::small();
         let current = location("https://example.test/form");
         let doc = html::parse("<form><input id=picture type=image name=point></form>");
         let mut forms = Forms::new(&doc);
@@ -2594,6 +2545,7 @@ mod tests {
     }
     #[test]
     fn bounds_reject_incomplete_values_and_oversized_requests() {
+        let _small = crate::forms::limits::small();
         let current = location("http://example.test/");
         for source in [
             format!(
@@ -2602,13 +2554,13 @@ mod tests {
                 "x".repeat(4090)
             ),
             format!("<form><input name=q value='{}'></form>", "🦀".repeat(2049)),
-            format!("<form>{}</form>", "<input name=q>".repeat(MAX_CONTROLS + 1)),
+            format!("<form>{}</form>", "<input name=q>".repeat(crate::forms::limits::SMALL.controls + 1)),
         ] {
             let doc = html::parse(&source);
             let forms = Forms::new(&doc);
             let owner = forms.controls.values().next().unwrap().owner.unwrap();
             assert!(forms.submit(&doc, owner, None, &current, &current).is_err());
-            assert!(forms.controls.len() <= MAX_CONTROLS);
+            assert!(forms.controls.len() <= crate::forms::limits::SMALL.controls);
             assert!(forms
                 .controls
                 .values()
@@ -2881,6 +2833,7 @@ mod tests {
 
     #[test]
     fn post_body_has_a_separate_bound_from_get_urls() {
+        let _small = crate::forms::limits::small();
         let current = location("https://example.test/form");
         for (value, count, succeeds) in [("x", 3, true), ("%", 11, false)] {
             let fields = (0..count)
@@ -2903,7 +2856,7 @@ mod tests {
                 ..
             }) = sent
             {
-                assert!(body.len() > 8192 && body.len() <= crate::http::MAX_FORM_BYTES);
+                assert!(body.len() > 8192 && body.len() <= limits::SMALL.body);
             }
         }
     }
@@ -2934,8 +2887,7 @@ impl OptionDefaultPlan{
 impl Forms{
  pub(crate) fn check_select_selection_payload(&self,select:usize,selected:Option<usize>)->Result<(),String>{
   let control=&self.controls[&select];let state=control.select.as_ref().unwrap();let old=control.value.chars.iter().map(|ch|ch.len_utf8()).sum::<usize>();let new=selected.map_or(0,|index|state.options[index].value.len());
-  let bytes=self.text_payload(None)?.checked_sub(control.initial.len().max(old)).and_then(|n|n.checked_add(control.initial.len().max(new))).ok_or("Native OPTION selection payload overflow.")?;
-  if bytes>MAX_TOTAL_VALUE_BYTES{return Err("Combined form names, values and defaults exceed 128 KiB; no OPTION selection was changed.".into());}Ok(())
+  self.admit(Growth::replaced(control.initial.len().max(old),control.initial.len().max(new)),"no OPTION selection was changed")
  }
 }
 
@@ -2949,10 +2901,7 @@ impl Forms{
  pub(crate) fn check_control_name_payload(&self,node:usize,name:&str)->Result<(),String>{
   let control=self.controls.get(&node).ok_or("Native form control name control is unavailable.")?;
   if name.len()>MAX_QUERY{return Err("A native form control name is limited to 8192 bytes; no name was changed.".into());}
-  // A SELECT retains option and group payloads as well as its live/default value.
-  // Preserve the shared complete payload and replace only the submission name.
-  let bytes=self.text_payload(None)?.checked_sub(control.name.len()).and_then(|n|n.checked_add(name.len())).ok_or("Native form control name payload overflow.")?;
-  if bytes>MAX_TOTAL_VALUE_BYTES{return Err("Combined form names, values and defaults exceed 128 KiB; no form control name was changed.".into());}Ok(())
+  self.admit(Growth::replaced(control.name.len(),name.len()),"no form control name was changed")
  }
 }
 

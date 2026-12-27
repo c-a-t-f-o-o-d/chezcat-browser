@@ -147,26 +147,18 @@ pub(super) fn control_payload(control: &Control) -> Result<usize, String> {
     Ok(bytes)
 }
 
+/// The texts of all controls that a plan adds.
+pub(super) fn planned_payload(plan: &SelectFormPlan) -> Result<usize, String> {
+    plan.additions.values().try_fold(0usize, |bytes, control| bytes.checked_add(control_payload(control)?).ok_or_else(|| "Native form payload overflow.".into()))
+}
+
 impl Forms {
-    // Prepared mutations supply both default and live byte lengths. Replacing
-    // an old default must not leave its larger length in the aggregate bound.
-    pub(super) fn text_payload(&self, changed: Option<(usize, &str, usize, usize)>) -> Result<usize, String> {
-        if self.limited || self.controls.len() > MAX_CONTROLS {
-            return Err("Native form limits already exceeded; no text INPUT was changed.".into());
-        }
-        let mut bytes = 0usize;
-        for (&node, control) in &self.controls {
-            let payload = if let Some((_, name, initial, live)) = changed.filter(|(changed, _, _, _)| *changed == node) {
-                if name.len() > MAX_QUERY { return Err("A text INPUT name is limited to 8192 bytes.".into()); }
-                name.len().checked_add(initial.max(live)).ok_or("Text INPUT payload overflow.")?
-            } else {
-                if control.name.len() > MAX_QUERY { return Err("A form control name exceeds 8192 bytes.".into()); }
-                control_payload(control)?
-            };
-            bytes = bytes.checked_add(payload).ok_or("Native form payload overflow.")?;
-            if bytes > MAX_TOTAL_VALUE_BYTES { return Err("Combined form names, values and defaults exceed 128 KiB.".into()); }
-        }
-        Ok(bytes)
+    /// A control keeps its options, if any, and gets this name, default and
+    /// live value. Only the longer one of the two values counts.
+    fn admit_input(&self, control: &Control, name: &str, initial: usize, live: usize) -> Result<(), String> {
+        if name.len() > MAX_QUERY { return Err("A text INPUT name is limited to 8192 bytes.".into()); }
+        let old = control.value.chars.iter().map(|ch| ch.len_utf8()).sum::<usize>();
+        self.admit(Growth::replaced(control.name.len() + control.initial.len().max(old), name.len() + initial.max(live)), "no text INPUT was changed")
     }
 
     pub(crate) fn prepare_input_name(&self, node: usize, name: Option<&str>) -> Result<InputPlan, String> {
@@ -174,7 +166,7 @@ impl Forms {
             .ok_or("Name update requires a native text or checkable INPUT.")?;
         let name = name.unwrap_or("");
         let live = control.value.chars.iter().map(|ch| ch.len_utf8()).sum();
-        self.text_payload(Some((node, name, control.initial.len(), live)))?;
+        self.admit_input(control, name, control.initial.len(), live)?;
         if control.kind == Kind::Radio {
             let mut uncheck = Vec::new();
             if control.checked && !name.is_empty() && control.name != name {
@@ -193,7 +185,7 @@ impl Forms {
             .ok_or("Value update requires a native text INPUT.")?;
         let (units, bytes) = control.text_state.sanitized_lengths(text);
         if units > MAX_VALUE_UNITS { return Err("A form value is limited to 4096 UTF-16 units.".into()); }
-        self.text_payload(Some((node, &control.name, control.initial.len(), bytes)))?;
+        self.admit_input(control, &control.name, control.initial.len(), bytes)?;
         let same = control.text_state.sanitized_equals(text, &control.value.chars);
         Ok(InputPlan::Live { node, value: if same { None } else { Some(control.text_state.editor(text)?) } })
     }
@@ -247,7 +239,7 @@ impl Forms {
         if text.encode_utf16().count() > MAX_VALUE_UNITS { return Err("Text transition default exceeds the native INPUT value allowance.".into()); }
         let (units, bytes) = state.sanitized_lengths(text);
         if units > MAX_VALUE_UNITS { return Err("Text transition value exceeds the native INPUT value allowance.".into()); }
-        self.text_payload(Some((node,&c.name,text.len(),bytes)))?;
+        self.admit_input(c, &c.name, text.len(), bytes)?;
         let initial = copy_text(text)?;
         let mut value = state.editor(text)?;
         if state == TextInputState::Plain { value.cursor = 0; value.anchor = 0; }
@@ -260,7 +252,7 @@ impl Forms {
         // Hidden uses the content default, not the absent default/on value.
         let text = attribute.unwrap_or("");
         if text.encode_utf16().count() > MAX_VALUE_UNITS { return Err("Hidden transition value exceeds the native INPUT allowance.".into()); }
-        self.text_payload(Some((node,&control.name,text.len(),text.len())))?;
+        self.admit_input(control, &control.name, text.len(), text.len())?;
         let initial = copy_text(text)?;
         let mut value = Editor::default();
         value.chars.try_reserve(text.chars().count()).map_err(|_| "Hidden transition editor reservation failed.")?;
@@ -281,7 +273,7 @@ impl Forms {
         if text.encode_utf16().count() > MAX_VALUE_UNITS {
             return Err("A checkable INPUT value is limited to 4096 UTF-16 units.".into());
         }
-        self.text_payload(Some((node, &control.name, text.len(), text.len())))?;
+        self.admit_input(control, &control.name, text.len(), text.len())?;
         let mut initial = copy_text(text)?;
         let mut value = Editor::default();
         value.chars.try_reserve(text.chars().count()).map_err(|_| "Checkable INPUT editor reservation failed.")?;
@@ -309,28 +301,25 @@ impl Forms {
 
     pub(crate) fn prepare_created_input(&self, doc: &Document, node: usize,
         kind: Kind, name: &str, initial: &str, live: Option<&str>) -> Result<InputPlan, String> {
-        if self.controls.contains_key(&node) || self.controls.len() >= MAX_CONTROLS {
+        if self.controls.contains_key(&node) || self.controls.len() >= limits().controls {
             return Err("Native form control limit reached or INPUT identity already admitted.".into());
         }
-        let bytes = self.text_payload(None)?;
         let (control, retained_bytes) = match kind {
             Kind::Checkbox | Kind::Radio if live.is_none() => select_fragments::fragment_editor_control(doc, node, kind, name, initial)?,
             Kind::Text => text_control(doc, node, name, initial, live)?,
             _ => return Err("Unsupported created INPUT admission.".into()),
         };
-        if bytes.checked_add(control_payload(&control)?).is_none_or(|bytes| bytes > MAX_TOTAL_VALUE_BYTES) {
-            return Err("Combined form names, values and defaults exceed 128 KiB.".into());
-        }
+        self.admit(Growth { bytes: control_payload(&control)?, ..Growth::default() }, "no INPUT was admitted")?;
         let mut controls = BTreeMap::new(); controls.insert(node, control);
         Ok(InputPlan::Admit { controls, retained_bytes })
     }
 
     pub(crate) fn add_created_inputs(&self, doc: &Document, nodes: &[usize], plan: &mut SelectFormPlan) -> Result<(), String> {
-        if self.controls.len().saturating_add(plan.additions.len()).saturating_add(nodes.len()) > MAX_CONTROLS {
+        if self.controls.len().saturating_add(plan.additions.len()).saturating_add(nodes.len()) > limits().controls {
             return Err("Native form control limit reached before created INPUT insertion.".into());
         }
-        let mut bytes = self.text_payload(None)?;
-        for control in plan.additions.values() { bytes = bytes.checked_add(control_payload(control)?).ok_or("Native form payload overflow.")?; }
+        let mut bytes = planned_payload(plan)?;
+        let limit = limits().text;
         for &node in nodes {
             if self.controls.contains_key(&node) || plan.additions.contains_key(&node) { return Err("Created INPUT native identity is already owned.".into()); }
             let name = doc.attr(node, "name").unwrap_or("");
@@ -350,10 +339,11 @@ impl Forms {
             control.value.cursor = 0;
             control.value.anchor = 0;
             bytes = bytes.checked_add(control_payload(&control)?).ok_or("Native form payload overflow.")?;
-            if bytes > MAX_TOTAL_VALUE_BYTES { return Err("Combined form names, values and defaults exceed 128 KiB.".into()); }
+            if bytes > limit { return Err(format!("Combined form names, values and defaults exceed {} KiB.", limit / 1024)); }
             plan.retained_bytes = plan.retained_bytes.checked_add(retained).ok_or("Text INPUT retained payload overflow.")?;
             plan.additions.insert(node, control);
         }
+        self.admit(Growth { bytes, ..Growth::default() }, "no INPUT was admitted")?;
         plan.metadata.try_reserve(nodes.len()).map_err(|_| "Text INPUT owner plan reservation failed.")?;
         Ok(())
     }

@@ -39,12 +39,14 @@ impl Bridge<'_>{
         if self.state.form_reset_pending.is_some(){return Err("A native reset replacement is already pending.".into());}
         self.state.rebuild(self.doc)?;
         let owner=self.node(object)?;
-        let count=self.forms.controls.len();
-        let work=count.checked_mul(count).and_then(|n|n.checked_add(self.doc.nodes.len()))
-            .and_then(|n|n.checked_add(self.forms.default_scan_work())).ok_or("Form reset work overflow.")?;
+        let scan=self.forms.whole_scan_work();
+        self.state.work(scan)?;self.forms.count_texts()?;
+        // Each list checks the value that it gets back.
+        let lists=self.forms.controls.values().filter(|control|control.select.is_some()).count();
+        let work=lists.checked_mul(self.forms.default_scan_work()).and_then(|n|n.checked_add(scan)).and_then(|n|n.checked_add(self.doc.nodes.len())).ok_or("Form reset work overflow.")?;
         self.state.work(work)?;script_text_content::deadline(self.state)?;
         let available=self.state.retained_limit.saturating_sub(self.state.retained);
-        let copies=self.forms.default_scan_work().checked_mul(4).ok_or("Form reset copy overflow.")?;
+        let copies=scan.checked_mul(4).ok_or("Form reset copy overflow.")?;
         self.state.copies(copies)?;
         let plan=forms::ResetPlan::prepare(self.forms,self.doc,owner,available)?;
         let storage=plan.storage_bytes()?;

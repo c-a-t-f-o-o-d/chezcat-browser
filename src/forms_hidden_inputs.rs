@@ -19,7 +19,7 @@ impl Forms {
         if existing.is_some_and(|control| control.kind != Kind::Hidden) {
             return Err("Changing an existing native input type is not implemented; no input was changed.".into());
         }
-        if existing.is_none() && self.controls.len() >= MAX_CONTROLS {
+        if existing.is_none() && self.controls.len() >= limits().controls {
             return Err("Native form control limit reached before hidden input admission.".into());
         }
         let name = if attribute == "name" { value.unwrap_or("") } else { doc.attr(node,"name").unwrap_or("") };
@@ -27,17 +27,8 @@ impl Forms {
         if name.len() > MAX_QUERY || text.encode_utf16().count() > MAX_VALUE_UNITS {
             return Err("Hidden input name/value limit reached; no input was changed.".into());
         }
-        let mut total = name.len().checked_add(text.len()).ok_or("Hidden input payload overflow.")?;
-        for (&other, control) in &self.controls {
-            if other == node { continue; }
-            let options = control.select.as_ref().map_or(0, |select|
-                select.options.iter().map(|option| option.value.len() + option.label.len()).sum::<usize>()
-                + select.rows.iter().map(|row| match row { SelectRow::Group { label, .. } => label.len(), _ => 0 }).sum::<usize>());
-            total = total.checked_add(control.name.len())
-                .and_then(|total| total.checked_add(control.value.chars.iter().map(|ch| ch.len_utf8()).sum::<usize>()))
-                .and_then(|total| total.checked_add(options)).ok_or("Hidden input payload overflow.")?;
-        }
-        if total > MAX_TOTAL_VALUE_BYTES { return Err("Combined form names and values exceed 128 KiB; no input was changed.".into()); }
+        let old = existing.map_or(Ok(0), text_inputs::control_payload)?;
+        self.admit(Growth::replaced(old, name.len() + text.len()), "no input was changed")?;
         let mut editor = Editor::default();
         set_form_value(&mut editor, text, Kind::Hidden);
         let copy_bytes = name.len().checked_add(text.len()).and_then(|bytes|

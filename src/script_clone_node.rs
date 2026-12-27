@@ -347,7 +347,7 @@ impl Bridge<'_> {
                     return Err("Cloning this element or its native state is not implemented.".into());
                 }
                 if textarea || text_input || radio || checkbox {
-                    if self.forms.controls.len().saturating_add(textareas.len()).saturating_add(checkables.len()) >= forms::MAX_CONTROLS {
+                    if self.forms.controls.len().saturating_add(textareas.len()).saturating_add(checkables.len()) >= forms::limits::limits().controls {
                         return Err("Native form control limit reached before native control cloning.".into());
                     }
                     let controls=if textarea || text_input {&mut textareas} else {&mut checkables};

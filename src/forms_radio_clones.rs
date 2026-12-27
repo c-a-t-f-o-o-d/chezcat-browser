@@ -18,12 +18,13 @@ impl Forms {
                 .len()
                 .saturating_add(plan.additions.len())
                 .saturating_add(sources.len())
-                > MAX_CONTROLS
+                > limits().controls
         {
             return Err("Native form control limit or clone root identity is invalid.".into());
         }
         charge(self.default_scan_work(), 0)?;
-        let mut payload = self.text_payload(None)?;
+        let limit = limits().text;
+        let mut payload = 0usize;
         for control in plan.additions.values() {
             charge(control.value.chars.len().saturating_add(1), 0)?;
             payload = payload
@@ -93,11 +94,8 @@ impl Forms {
                 .checked_add(name.len())
                 .and_then(|bytes| bytes.checked_add(initial.len().max(live_bytes)))
                 .ok_or("Radio clone form payload overflow.")?;
-            if payload > MAX_TOTAL_VALUE_BYTES {
-                return Err(
-                    "Combined form names, values and defaults exceed 128 KiB during cloning."
-                        .into(),
-                );
+            if payload > limit {
+                return Err(format!("Combined form names, values and defaults exceed {} KiB during cloning.", limit / 1024));
             }
             let retained = name
                 .len()
@@ -146,6 +144,7 @@ impl Forms {
             plan.additions.insert(destination, control);
             plan.retained_bytes = total;
         }
+        self.admit(Growth { bytes: payload, ..Growth::default() }, "nothing was cloned")?;
         Ok(())
     }
 }

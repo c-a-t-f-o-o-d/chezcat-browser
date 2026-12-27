@@ -50,6 +50,7 @@ fn optgroup_label_updates_actual_select_rows_without_changing_options(){let(mut 
 
 #[test]
 fn optgroup_label_native_display_bound_replacement_storage_and_payload_refusal(){
+    let _small = crate::forms::limits::small();
  let(mut d,mut f,mut p)=fixture();let select=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("select")).unwrap();
  run(&mut d,&mut f,&mut p,"var x=document.getElementById('optgroup'),longA='',longB='';for(var i=0;i<300;i++){longA+='a';longB+='b';}x.label=longA;");
  let retained=p.state.retained;

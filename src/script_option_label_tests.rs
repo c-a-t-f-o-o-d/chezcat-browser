@@ -69,6 +69,7 @@ fn option_label_updates_native_display_and_caption_without_changing_option_state
 }
 #[test]
 fn option_label_native_display_bound_stable_storage_and_payload_refusal(){
+    let _small = crate::forms::limits::small();
  let(mut d,mut f,mut p)=fixture();let select=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("select")).unwrap();run(&mut d,&mut f,&mut p,"var x=document.getElementById('option'),longA='',longB='';for(var i=0;i<300;i++){longA+='a';longB+='b';}x.label=longA;");let retained=p.state.retained;
  for _ in 0..4{p.begin_job();run(&mut d,&mut f,&mut p,"x.label=longB;if(x.label.length!==300)throw 'exact full option label';");assert_eq!(p.state.retained,retained);let c=&f.controls[&select];assert_eq!(c.select.as_ref().unwrap().options[0].label,"b".repeat(256));assert_eq!(c.caption,"b".repeat(256));}
  let old=std::mem::replace(&mut f.controls.get_mut(&select).unwrap().select.as_mut().unwrap().options[1].label,"z".repeat(128*1024));let tree=format!("{:?}",d.nodes);let native=format!("{:?}",f.controls[&select].select);let caption=f.controls[&select].caption.clone();let before=(p.state.retained,p.state.dom_commits);p.begin_job();let error=p.runtime.execute("x.label='refused';",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();assert!(error.contains("128 KiB"),"{error}");assert_eq!(format!("{:?}",d.nodes),tree);assert_eq!(format!("{:?}",f.controls[&select].select),native);assert_eq!(f.controls[&select].caption,caption);assert_eq!((p.state.retained,p.state.dom_commits),before);

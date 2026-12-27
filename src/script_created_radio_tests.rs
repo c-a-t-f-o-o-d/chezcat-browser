@@ -209,8 +209,9 @@ fn created_radio_active_type_refusals_preserve_control_group_and_attr_handles() 
 
 #[test]
 fn created_radio_attribute_admission_preflights_control_capacity_and_attribute_storage() {
+    let _small = crate::forms::limits::small();
     for mode in ["retained", "copy", "work", "capacity"] {
-        let extra = if mode == "capacity" { "<input>".repeat(forms::MAX_CONTROLS - 6) } else { String::new() };
+        let extra = if mode == "capacity" { "<input>".repeat(crate::forms::limits::SMALL.controls - 6) } else { String::new() };
         let (mut doc, mut forms, mut page) = fixture(&extra);
         eval(&mut doc, &mut forms, &mut page, r#"
             var fresh=document.createElement('input');fresh.id='limited';
@@ -226,7 +227,7 @@ fn created_radio_attribute_admission_preflights_control_capacity_and_attribute_s
             "retained" => page.state.retained_limit = before.retained,
             "copy" => page.state.copy_work = 0,
             "work" => page.state.host_work = 0,
-            _ => assert_eq!(forms.controls.len(), forms::MAX_CONTROLS),
+            _ => assert_eq!(forms.controls.len(), crate::forms::limits::SMALL.controls),
         }
         let adopt = |doc: &mut Document, forms: &mut Forms, page: &mut Page| {
             Bridge { doc, forms, state: &mut page.state }

@@ -124,16 +124,17 @@ fn hidden_input_namespace_spelling_preserves_default_text_admission() {
 
 #[test]
 fn hidden_input_control_limit_refuses_attribute_admission_without_partial_native_state() {
+    let _small = crate::forms::limits::small();
     let mut markup=String::from("<html><body><div id=host></div>");
-    markup.push_str(&"<input type=hidden name=x>".repeat(forms::MAX_CONTROLS));markup.push_str("</body></html>");
+    markup.push_str(&"<input type=hidden name=x>".repeat(crate::forms::limits::SMALL.controls));markup.push_str("</body></html>");
     let mut doc=crate::html::parse(&markup);doc.scripting_enabled=true;
-    let mut forms=Forms::new(&doc);assert_eq!(forms.controls.len(),forms::MAX_CONTROLS);
+    let mut forms=Forms::new(&doc);assert_eq!(forms.controls.len(),crate::forms::limits::SMALL.controls);
     let mut page=Page::for_test();
     let outcome=page.start(&mut doc,&mut forms,&[Script{node:0,source:"var input=document.createElement('input');input.id='new';input.setAttribute('type','hidden');".into(),label:"original hidden control limit".into()}]);
     assert_ne!(outcome.errors,0,"The native control limit must be enforced before type publication");
     assert!(page.report().contains("Native form control limit reached"),"{}",page.report());
     let input=id(&doc,"new");assert_eq!(doc.attr(input,"type"),None);
-    assert!(!forms.controls.contains_key(&input));assert_eq!(forms.controls.len(),forms::MAX_CONTROLS);
+    assert!(!forms.controls.contains_key(&input));assert_eq!(forms.controls.len(),crate::forms::limits::SMALL.controls);
 }
 
 #[test]

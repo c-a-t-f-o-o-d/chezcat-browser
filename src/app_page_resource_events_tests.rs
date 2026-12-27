@@ -129,6 +129,8 @@ struct Site {
     address: std::net::SocketAddr,
     stopped: Arc<AtomicBool>,
     requests: Arc<Mutex<Vec<String>>>,
+    /// What forms have posted.
+    bodies: Arc<Mutex<Vec<String>>>,
     gate: Arc<(Mutex<bool>, std::sync::Condvar)>,
     worker: Option<std::thread::JoinHandle<()>>,
 }
@@ -141,12 +143,14 @@ impl Site {
         let files: Arc<HashMap<String, String>> = Arc::new(files.iter().map(|(path, body)| ((*path).to_owned(), (*body).to_owned())).collect());
         let (stopped, requests, gate) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(Vec::new())), Arc::new((Mutex::new(false), std::sync::Condvar::new())));
         let (stop, seen, held) = (stopped.clone(), requests.clone(), gate.clone());
+        let bodies = Arc::new(Mutex::new(Vec::new()));
+        let posted = bodies.clone();
         let worker = std::thread::spawn(move || {
             let mut children = Vec::new();
             for stream in listener.incoming() {
                 if stop.load(Ordering::Relaxed) { break; }
                 let Ok(mut stream) = stream else { break };
-                let (seen, held, files) = (seen.clone(), held.clone(), files.clone());
+                let (seen, held, files, posted) = (seen.clone(), held.clone(), files.clone(), posted.clone());
                 children.push(std::thread::spawn(move || {
                     stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
                     let (mut request, mut byte) = (Vec::new(), [0u8; 1]);
@@ -154,7 +158,13 @@ impl Site {
                         if stream.read_exact(&mut byte).is_err() { return; }
                         request.push(byte[0]);
                     }
-                    let path = String::from_utf8_lossy(&request).split_ascii_whitespace().nth(1).unwrap_or("").to_owned();
+                    let head = String::from_utf8_lossy(&request);
+                    let path = head.split_ascii_whitespace().nth(1).unwrap_or("").to_owned();
+                    if let Some(length) = head.lines().find_map(|line| line.strip_prefix("Content-Length: ")) {
+                        let mut body = vec![0; length.trim().parse().unwrap()];
+                        if stream.read_exact(&mut body).is_err() { return; }
+                        posted.lock().unwrap().push(String::from_utf8(body).unwrap());
+                    }
                     seen.lock().unwrap().push(path.clone());
                     if path.starts_with("/held") {
                         let _ = held.1.wait_timeout_while(held.0.lock().unwrap(), Duration::from_secs(30), |open| !*open).unwrap();
@@ -168,7 +178,7 @@ impl Site {
             }
             for child in children { child.join().unwrap(); }
         });
-        Self { address, stopped, requests, gate, worker: Some(worker) }
+        Self { address, stopped, requests, bodies, gate, worker: Some(worker) }
     }
     fn seen(&self, path: &str) -> bool { self.requests.lock().unwrap().iter().any(|request| request == path) }
     fn hold(&self) { *self.gate.0.lock().unwrap() = false; }
@@ -1076,5 +1086,23 @@ fn a_page_scrolls_for_its_script_while_the_window_asks_for_new_views() {
             app.request_visual_update();
         }
         wait(app, "the place of the script", |app| app.document.title == "moved" && app.scroll == 300);
+    });
+}
+
+#[test]
+fn a_page_with_many_fields_and_buttons_shows_all_and_sends_its_form() {
+    let page = format!("<!doctype html><title>Form</title><form method=post action=/next>{}{}<button name=last value=yes style='position:fixed;left:0;top:0;width:200px;height:60px'>Send</button></form>",
+        "<input name=a value=1>".repeat(400), "<button name=b>Other</button>".repeat(399));
+    both(|app| {
+        let site = Site::new(&[("/page", &page), ("/next", "<!doctype html><title>Next</title>")]);
+        site.open(app, "/page");
+        wait(app, "the page", |app| app.document.title == "Form" && app.test_page_loaded());
+        assert_eq!(app.page_limit_notice(), None);
+        let y = app.content_top() + 30;
+        app.pointer_down(100, y, false);
+        app.pointer_up(100, y);
+        wait(app, "the answer to the form", |app| app.document.title == "Next");
+        let bodies = site.bodies.lock().unwrap();
+        assert_eq!(*bodies, ["a=1&".repeat(400) + "last=yes"]);
     });
 }

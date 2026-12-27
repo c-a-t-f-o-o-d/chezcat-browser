@@ -140,10 +140,10 @@ impl Forms {
     /// even before its first tree edge. The DOM owner publishes this staged
     /// record together with the new node after all resource checks succeed.
     pub(crate) fn prepare_created_textarea(&self, node: usize) -> Result<SelectFormPlan, String> {
-        if self.limited || self.controls.len() >= MAX_CONTROLS || self.controls.contains_key(&node) {
+        if self.limited || self.controls.len() >= limits().controls || self.controls.contains_key(&node) {
             return Err("Native form control limit or identity conflict before TEXTAREA creation.".into());
         }
-        self.text_payload(None)?;
+        self.admit(Growth::default(), "no TEXTAREA was created")?;
         let control = Control {
             owner: None, group_root: node, kind: Kind::TextArea, value: Editor::default(),
             password: false, text_state: TextInputState::Plain, dirty_value: false,
@@ -165,13 +165,9 @@ impl Forms {
     pub(crate) fn prepare_selects(&self, fragment: Option<(&Document, usize)>) -> Result<SelectFormPlan, String> {
         if self.limited { return Err("Native form limits already exceeded; no select was admitted.".into()); }
         let mut plan = SelectFormPlan { additions: BTreeMap::new(), metadata: Vec::new(), radio_checked: Vec::new(), retained_bytes: 0 };
-        let mut options: usize = self.controls.values().filter_map(|control| control.select.as_ref()).map(|select| select.options.len()).sum();
-        let mut bytes: usize = self.controls.values().map(|control| control.name.len()
-            + control.initial.len().max(control.value.chars.iter().map(|ch| ch.len_utf8()).sum::<usize>())
-            + select_bytes(control)).sum();
-        if bytes > MAX_TOTAL_VALUE_BYTES || options > MAX_TOTAL_OPTIONS {
-            return Err("Existing native form payload exceeds its limits; no fragment control was admitted.".into());
-        }
+        let limits = limits();
+        // What the fragment adds.
+        let (mut bytes, mut options) = (0usize, 0usize);
         if let Some((doc, base)) = fragment {
             if base == 0 || base.checked_add(doc.nodes.len().saturating_sub(1)).is_none() { return Err("Select native identity range overflow.".into()); }
             let mut buttons=Vec::new();
@@ -186,7 +182,7 @@ impl Forms {
                     if !supported {
                         return Err("Fragment requires an ordinary HTML textarea or text/checkbox INPUT.".into());
                     }
-                    if self.controls.len().saturating_add(plan.additions.len()) >= MAX_CONTROLS {
+                    if self.controls.len().saturating_add(plan.additions.len()) >= limits.controls {
                         return Err("Native form control limit reached before fragment editor admission.".into());
                     }
                     let normalized;
@@ -199,7 +195,7 @@ impl Forms {
                     let name = doc.attr(local, "name").unwrap_or("");
                     bytes = bytes.checked_add(initial.len()).and_then(|bytes| bytes.checked_add(name.len()))
                         .ok_or("Fragment editor payload accounting overflow.")?;
-                    if bytes > MAX_TOTAL_VALUE_BYTES {
+                    if bytes > limits.text {
                         return Err("Fragment editor name or form payload limit reached; no control was admitted.".into());
                     }
                     let (control, extra) = if checkbox || textarea {
@@ -211,14 +207,14 @@ impl Forms {
                     continue;
                 }
                 if name != "select" { continue; }
-                if self.controls.len().saturating_add(plan.additions.len()) >= MAX_CONTROLS {
+                if self.controls.len().saturating_add(plan.additions.len()) >= limits.controls {
                     return Err("Native form control limit reached before select admission.".into());
                 }
                 if kind(doc, local) != Some(Kind::Select) {
                     // A list box has no choices here, like one of a parsed page.
                     let name = doc.attr(local, "name").unwrap_or("");
                     bytes = bytes.checked_add(name.len()).ok_or("Select payload accounting overflow.")?;
-                    if name.len() > MAX_QUERY || bytes > MAX_TOTAL_VALUE_BYTES { return Err("Dynamic select value, option or form payload limit reached.".into()); }
+                    if name.len() > MAX_QUERY || bytes > limits.text { return Err("Dynamic select value, option or form payload limit reached.".into()); }
                     let (control, extra) = fragment_editor_control(doc, local, Kind::Unsupported, name, "")?;
                     plan.retained_bytes = plan.retained_bytes.checked_add(extra).ok_or("Select retained payload overflow.")?;
                     plan.additions.insert(base + local - 1, control);
@@ -228,7 +224,7 @@ impl Forms {
                 let name = doc.attr(local, "name").unwrap_or("");
                 options = options.checked_add(selected.options.len()).ok_or("Select option count overflow.")?;
                 bytes = bytes.checked_add(payload).and_then(|bytes| bytes.checked_add(name.len())).ok_or("Select payload accounting overflow.")?;
-                if limited || options > MAX_TOTAL_OPTIONS || name.len() > MAX_QUERY || bytes > MAX_TOTAL_VALUE_BYTES {
+                if limited || options > limits.options || name.len() > MAX_QUERY || bytes > limits.text {
                     return Err("Dynamic select value, option or form payload limit reached.".into());
                 }
                 for option in &mut selected.options {
@@ -240,9 +236,10 @@ impl Forms {
                 plan.retained_bytes = plan.retained_bytes.checked_add(retained).ok_or("Select retained payload overflow.")?;
                 plan.additions.insert(base + local - 1, control);
             }
+            self.admit(Growth { bytes, options, ..Growth::default() }, "no fragment control was admitted")?;
             if !buttons.is_empty(){self.add_fragment_buttons(doc,base,&buttons,&mut plan)?;}
         }
-        plan.metadata.try_reserve(self.controls.len().saturating_add(plan.additions.len())).map_err(|_| "Select metadata reservation failed.")?;
+        plan.metadata.try_reserve(plan.additions.len()).map_err(|_| "Select metadata reservation failed.")?;
         Ok(plan)
     }
 
@@ -290,13 +287,14 @@ mod created_textarea_native_limits_tests {
     use super::*;
     #[test]
     fn created_textarea_native_capacity_identity_and_payload_refuse_without_commit() {
+        let _small = crate::forms::limits::small();
         let mut forms=Forms::new(&crate::html::parse("<textarea>seed</textarea><input value=neighbor>"));let node=usize::MAX;
         forms.limited=true;assert!(forms.prepare_created_textarea(node).is_err());forms.limited=false;
         let plan=forms.prepare_created_textarea(node).unwrap();plan.commit(&mut forms);
         let count=forms.controls.len();assert!(forms.prepare_created_textarea(node).is_err());assert_eq!(forms.controls.len(),count);
         let existing=*forms.controls.keys().next().unwrap();forms.controls.get_mut(&existing).unwrap().name="x".repeat(MAX_QUERY+1);
         assert!(forms.prepare_created_textarea(node-1).is_err());forms.controls.get_mut(&existing).unwrap().name=String::new();
-        for n in count..MAX_CONTROLS {forms.prepare_created_textarea(node-1-n).unwrap().commit(&mut forms);}
-        assert_eq!(forms.controls.len(),MAX_CONTROLS);assert!(forms.prepare_created_textarea(usize::MAX/2).is_err());
+        for n in count..crate::forms::limits::SMALL.controls {forms.prepare_created_textarea(node-1-n).unwrap().commit(&mut forms);}
+        assert_eq!(forms.controls.len(),crate::forms::limits::SMALL.controls);assert!(forms.prepare_created_textarea(usize::MAX/2).is_err());
     }
 }

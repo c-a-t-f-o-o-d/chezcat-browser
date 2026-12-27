@@ -252,7 +252,8 @@ document.getElementById('host').appendChild(button);
 
 #[test]
 fn created_button_control_and_reset_payload_limits_refuse_without_partial_admission() {
-    for existing in ["<input type=hidden>".repeat(forms::MAX_CONTROLS),(0..32).map(|_|format!("<input value='{}'>","x".repeat(forms::MAX_VALUE_UNITS))).collect::<String>()] {
+    let _small = crate::forms::limits::small();
+    for existing in ["<input type=hidden>".repeat(crate::forms::limits::SMALL.controls),(0..32).map(|_|format!("<input value='{}'>","x".repeat(forms::MAX_VALUE_UNITS))).collect::<String>()] {
         let mut doc=crate::html::parse(&format!("<html><body><form id=f><div id=host></div>{existing}</form></body></html>"));doc.scripting_enabled=true;
         let mut forms=Forms::new(&doc);let text:Vec<_>=forms.controls.iter().filter(|(_,c)|c.kind==Kind::Text).map(|(&n,_)|n).collect();
         for node in text {forms.script_set_value(node,"").unwrap();}

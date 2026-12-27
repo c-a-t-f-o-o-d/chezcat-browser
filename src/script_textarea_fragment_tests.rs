@@ -405,9 +405,10 @@ fn textarea_fragment_native_interiors_associations_and_contexts_remain_guarded()
 
 #[test]
 fn textarea_fragment_control_value_and_publication_quotas_commit_no_prefix() {
+    let _small = crate::forms::limits::small();
     for (existing, source) in [
         (
-            "<input>".repeat(forms::MAX_CONTROLS - 3),
+            "<input>".repeat(crate::forms::limits::SMALL.controls - 3),
             "<textarea>first fits</textarea><textarea>second exceeds count</textarea>".to_owned(),
         ),
         (

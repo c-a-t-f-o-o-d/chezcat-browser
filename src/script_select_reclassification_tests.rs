@@ -49,7 +49,8 @@ fn reclassification_follows_the_tree_and_not_an_older_list(){
 }
 #[test]
 fn reclassification_at_native_capacity_moves_without_duplicate_or_option_growth(){
- let markup=format!("<select id=s><optgroup id=g label=Full>{}</optgroup><optgroup id=h label=Empty disabled></optgroup></select>","<option value=x>X</option><!--anchor-->".repeat(forms::MAX_SELECT_OPTIONS));let(mut d,mut f,mut p)=fixture(&markup);let s=id(&d,"s");let g=id(&d,"g");let h=id(&d,"h");let child=d.nodes[g].children[0];run(&mut d,&mut f,&mut p,"var g=document.getElementById('g');document.getElementById('h').appendChild(g.firstChild);");let state=f.controls[&s].select.as_ref().unwrap();assert_eq!(state.options.len(),forms::MAX_SELECT_OPTIONS);let last=state.options.last().unwrap();assert_eq!((last.node,last.group,last.disabled),(child,Some(h),true));assert_eq!(state.options.iter().filter(|o|o.node==child).count(),1);
+    let _small = crate::forms::limits::small();
+ let markup=format!("<select id=s><optgroup id=g label=Full>{}</optgroup><optgroup id=h label=Empty disabled></optgroup></select>","<option value=x>X</option><!--anchor-->".repeat(crate::forms::limits::SMALL.list_options));let(mut d,mut f,mut p)=fixture(&markup);let s=id(&d,"s");let g=id(&d,"g");let h=id(&d,"h");let child=d.nodes[g].children[0];run(&mut d,&mut f,&mut p,"var g=document.getElementById('g');document.getElementById('h').appendChild(g.firstChild);");let state=f.controls[&s].select.as_ref().unwrap();assert_eq!(state.options.len(),crate::forms::limits::SMALL.list_options);let last=state.options.last().unwrap();assert_eq!((last.node,last.group,last.disabled),(child,Some(h),true));assert_eq!(state.options.iter().filter(|o|o.node==child).count(),1);
 }
 
 
@@ -104,7 +105,8 @@ fn allocation_takes_an_option_from_a_list_box_and_one_with_a_comment(){
 
 #[test]
 fn allocation_destination_capacity_uses_final_option_count_without_duplication(){
- for count in [forms::MAX_SELECT_OPTIONS-1,forms::MAX_SELECT_OPTIONS]{let markup=format!("<select id=s><option id=a value=a selected>Alpha</option></select><select id=t>{}</select>","<option value=x>X</option>".repeat(count));let(mut d,mut f,mut p)=fixture(&markup);let s=id(&d,"s");let t=id(&d,"t");let a=id(&d,"a");let native=snapshot(&f);let tree=format!("{:?}",d.nodes);p.begin_job();let moved=p.runtime.execute("document.getElementById('t').appendChild(document.getElementById('a'));",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state});if count==forms::MAX_SELECT_OPTIONS{assert!(moved.is_err());assert_eq!(snapshot(&f),native);assert_eq!(format!("{:?}",d.nodes),tree);}else{moved.unwrap();assert!(f.controls[&s].select.as_ref().unwrap().options.is_empty());let state=f.controls[&t].select.as_ref().unwrap();assert_eq!(state.options.len(),forms::MAX_SELECT_OPTIONS);assert_eq!(state.options.last().unwrap().node,a);assert_eq!(f.controls[&t].value.text(),"a");}}
+    let _small = crate::forms::limits::small();
+ for count in [crate::forms::limits::SMALL.list_options-1,crate::forms::limits::SMALL.list_options]{let markup=format!("<select id=s><option id=a value=a selected>Alpha</option></select><select id=t>{}</select>","<option value=x>X</option>".repeat(count));let(mut d,mut f,mut p)=fixture(&markup);let s=id(&d,"s");let t=id(&d,"t");let a=id(&d,"a");let native=snapshot(&f);let tree=format!("{:?}",d.nodes);p.begin_job();let moved=p.runtime.execute("document.getElementById('t').appendChild(document.getElementById('a'));",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state});if count==crate::forms::limits::SMALL.list_options{assert!(moved.is_err());assert_eq!(snapshot(&f),native);assert_eq!(format!("{:?}",d.nodes),tree);}else{moved.unwrap();assert!(f.controls[&s].select.as_ref().unwrap().options.is_empty());let state=f.controls[&t].select.as_ref().unwrap();assert_eq!(state.options.len(),crate::forms::limits::SMALL.list_options);assert_eq!(state.options.last().unwrap().node,a);assert_eq!(f.controls[&t].value.text(),"a");}}
 }
 
 #[test]

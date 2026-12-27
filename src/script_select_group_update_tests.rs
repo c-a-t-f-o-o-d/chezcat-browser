@@ -63,8 +63,9 @@ fn group_update_follows_the_tree_and_not_an_older_list(){
 
 #[test]
 fn group_update_capacity_move_and_projection_shape_do_not_duplicate_native_choices(){
- let markup=format!("<select id=s><optgroup id=g label=Full>{}</optgroup></select>","<option value=x>X</option><!--anchor-->".repeat(forms::MAX_SELECT_OPTIONS));
+    let _small = crate::forms::limits::small();
+ let markup=format!("<select id=s><optgroup id=g label=Full>{}</optgroup></select>","<option value=x>X</option><!--anchor-->".repeat(crate::forms::limits::SMALL.list_options));
  let(mut d,mut f,mut p)=fixture(&markup);let s=id(&d,"s");let g=id(&d,"g");let child=d.nodes[g].children[0];
- run(&mut d,&mut f,&mut p,"var g=document.getElementById('g');g.appendChild(g.firstChild);");let state=f.controls[&s].select.as_ref().unwrap();assert_eq!(state.options.len(),forms::MAX_SELECT_OPTIONS);assert_eq!(state.options.last().unwrap().node,child);assert_eq!(state.options.iter().filter(|o|o.node==child).count(),1);
+ run(&mut d,&mut f,&mut p,"var g=document.getElementById('g');g.appendChild(g.firstChild);");let state=f.controls[&s].select.as_ref().unwrap();assert_eq!(state.options.len(),crate::forms::limits::SMALL.list_options);assert_eq!(state.options.last().unwrap().node,child);assert_eq!(state.options.iter().filter(|o|o.node==child).count(),1);
  run(&mut d,&mut f,&mut p,"var g=document.getElementById('g'),c=document.createElement('option');c.textContent='extra';");let tree=format!("{:?}",d.nodes);let native=snapshot(&f);p.begin_job();assert!(p.runtime.execute("g.appendChild(c);",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err());assert_eq!(format!("{:?}",d.nodes),tree);assert_eq!(snapshot(&f),native);
 }

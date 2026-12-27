@@ -3,7 +3,6 @@
 //! https://www.rfc-editor.org/rfc/rfc7578#section-4
 use super::{visit_crlf_normalized, Document, FormEntryValue, Forms};
 use crate::form_multipart_boundary::{escaped_parameter_byte, MultipartBoundary, FIELD_HEADER};
-use crate::http::MAX_FORM_BYTES;
 
 const REQUEST_LIMIT: &str = "Encoded multipart form values exceed this browser's request limit.";
 
@@ -15,7 +14,7 @@ struct Output {
 impl Output {
     fn append(&mut self, bytes: &[u8]) -> Result<(), String> {
         self.length = self.length.checked_add(bytes.len())
-            .filter(|&length| length <= MAX_FORM_BYTES)
+            .filter(|&length| length <= super::limits().body)
             .ok_or(REQUEST_LIMIT)?;
         if let Some(body) = &mut self.body {
             if self.length > body.capacity() {
@@ -137,6 +136,7 @@ mod tests {
 
     #[test]
     fn native_multipart_refuses_framing_overflow_and_host_files_before_entropy() {
+        let _small = crate::forms::limits::small();
         let full = "x".repeat(super::super::MAX_VALUE_UNITS);
         let last = "x".repeat(4000);
         let html = format!(

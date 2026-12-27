@@ -68,14 +68,17 @@ impl ResetPlan {
             let mut roots=Vec::new();let root_bytes=reserve(&mut roots,updates.len(),remaining)?;remaining-=root_bytes;
             for u in &updates{
                 let c=&forms.controls[&u.node];
-                if c.kind==Kind::Radio&&u.checked&&!roots.contains(&c.group_root){roots.push(c.group_root);}
+                if c.kind==Kind::Radio&&u.checked{roots.push(c.group_root);}
             }
+            roots.sort_unstable();roots.dedup();
             let mut seen=Vec::new();let used=reserve(&mut seen,doc.nodes.len(),remaining)?;remaining-=used;seen.resize(doc.nodes.len(),false);
             let mut stack=Vec::new();reserve(&mut stack,doc.nodes.len(),remaining)?;
             if roots.len()>doc.nodes.len(){return Err("Invalid form reset roots.".into());}
             stack.extend(roots.iter().rev().copied());
-            // Each default-checked radio encountered in actual tree order
-            // replaces the prior winner in its current root/name/owner group.
+            // Of the default-checked radios of a group, the last one in actual
+            // tree order wins.
+            let mut chosen:Vec<(usize,&str,usize,usize)>=Vec::new();
+            reserve(&mut chosen,updates.iter().filter(|u|u.checked).count(),remaining)?;
             while let Some(node)=stack.pop(){
                 if node>=doc.nodes.len()||seen[node]{return Err("Invalid form reset topology.".into());}seen[node]=true;
                 if stack.len().checked_add(doc.nodes[node].children.len()).is_none_or(|n|n>doc.nodes.len()){
@@ -83,7 +86,15 @@ impl ResetPlan {
                 }
                 stack.extend(doc.nodes[node].children.iter().rev().copied());
                 if forms.controls.get(&node).is_some_and(|c|c.owner==Some(owner)&&c.kind==Kind::Radio&&c.initially_checked){
-                    for u in &mut updates{if forms.same_radio_group(u.node,node){u.checked=u.node==node;}}
+                    let c=&forms.controls[&node];
+                    if !c.name.is_empty(){chosen.push((c.group_root,&c.name,chosen.len(),node));}
+                }
+            }
+            chosen.sort_unstable();
+            for pair in chosen.windows(2){
+                if (pair[0].0,pair[0].1)==(pair[1].0,pair[1].1){
+                    let at=updates.binary_search_by_key(&pair[0].3,|u|u.node).expect("control of this form");
+                    updates[at].checked=false;
                 }
             }
         }

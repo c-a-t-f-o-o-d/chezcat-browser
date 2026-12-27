@@ -347,9 +347,10 @@ fn textarea_clone_later_unsupported_child_rolls_back_plain_and_native_staging() 
 
 #[test]
 fn textarea_clone_control_node_retained_and_work_limits_publish_no_partial_native_copy() {
+    let _small = crate::forms::limits::small();
     for mode in ["controls", "nodes", "retained", "work", "copy"] {
         let filler = if mode == "controls" {
-            "<input>".repeat(forms::MAX_CONTROLS - 3)
+            "<input>".repeat(crate::forms::limits::SMALL.controls - 3)
         } else {
             String::new()
         };
@@ -378,7 +379,7 @@ fn textarea_clone_control_node_retained_and_work_limits_publish_no_partial_nativ
         page.state.rebuild(&doc).unwrap();
         let before = snapshot(&doc, &forms, &page);
         match mode {
-            "controls" => assert_eq!(forms.controls.len(), forms::MAX_CONTROLS),
+            "controls" => assert_eq!(forms.controls.len(), crate::forms::limits::SMALL.controls),
             // Seven copied nodes are required; the last textarea's text node
             // exceeds this allowance after earlier descendants were staged.
             "nodes" => page.state.node_limit = doc.nodes.len() + 6,

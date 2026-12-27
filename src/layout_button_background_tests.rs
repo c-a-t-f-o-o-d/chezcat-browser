@@ -110,8 +110,9 @@ fn moved_transformed_and_fixed_buttons_keep_a_single_source_owner() {
 
 #[test]
 fn source_selection_obeys_the_existing_native_control_count_limit() {
-    let markup=(0..forms::MAX_CONTROLS+8).map(|i|format!("<button id=b{i}>X</button>")).collect::<String>();
+    let _small = crate::forms::limits::small();
+    let markup=(0..crate::forms::limits::SMALL.controls+8).map(|i|format!("<button id=b{i}>X</button>")).collect::<String>();
     let doc=document(&markup,"button{background-image:url(Bounded.ppm)}");let page=page(&doc,None);
-    assert_eq!(page.controls.len(),forms::MAX_CONTROLS);assert_eq!(sources(&page).len(),forms::MAX_CONTROLS);
-    assert!(!sources(&page).contains_key(&node(&doc,&format!("b{}",forms::MAX_CONTROLS))));
+    assert_eq!(page.controls.len(),crate::forms::limits::SMALL.controls);assert_eq!(sources(&page).len(),crate::forms::limits::SMALL.controls);
+    assert!(!sources(&page).contains_key(&node(&doc,&format!("b{}",crate::forms::limits::SMALL.controls))));
 }

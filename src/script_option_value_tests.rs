@@ -82,6 +82,7 @@ fn option_value_unselected_updates_preserve_current_editor_caption_selection_and
 }
 #[test]
 fn option_value_native_unit_limit_stable_storage_and_combined_selected_payload_refusal(){
+    let _small = crate::forms::limits::small();
  let(mut d,mut f,mut p)=fixture();let select=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("select")).unwrap();run(&mut d,&mut f,&mut p,"var x=document.getElementById('option'),edge='',over='';for(var n=0;n<4096;n++)edge+='a';over=edge+'b';x.value=edge;");let retained=p.state.retained;for _ in 0..3{p.begin_job();run(&mut d,&mut f,&mut p,"x.value=edge;");assert_eq!(p.state.retained,retained);assert_eq!(f.controls[&select].value.chars.len(),4096);}
  let tree=format!("{:?}",d.nodes);let native=format!("{:?}",f.controls[&select].select);let editor=f.controls[&select].value.text();p.begin_job();let error=p.runtime.execute("x.value=over;",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();assert!(error.contains("4096"),"{error}");assert_eq!(format!("{:?}",d.nodes),tree);assert_eq!(format!("{:?}",f.controls[&select].select),native);assert_eq!(f.controls[&select].value.text(),editor);
  p.begin_job();run(&mut d,&mut f,&mut p,"x.value='one';");

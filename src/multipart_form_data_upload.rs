@@ -57,7 +57,7 @@ impl Destination {
         match self {
             Self::BodyInit => runtime.fetch_body_room(body_storage(bytes)?),
             Self::Navigation => {
-                if bytes > crate::http::MAX_FORM_BYTES {
+                if bytes > crate::forms::limits::limits().body {
                     return Err(Fault::new("Encoded multipart form values exceed this browser's request limit."));
                 }
                 runtime.form_data_room(bytes)?;
@@ -313,6 +313,7 @@ mod tests {
 
     #[test]
     fn multipart_navigation_refuses_wire_overhead_before_entropy_and_preserves_bodyinit() {
+        let _small = crate::forms::limits::small();
         let mut runtime = Runtime::for_test();
         // Install the fixture through native entry admission so script string
         // construction cannot hit its own limit before the wire check.
@@ -322,7 +323,7 @@ mod tests {
             id,
             false,
             "q".into(),
-            super::super::EntryInput::Text("x".repeat(crate::http::MAX_FORM_BYTES)),
+            super::super::EntryInput::Text("x".repeat(crate::forms::limits::limits().body)),
             &mut host,
         ).unwrap();
         // This focused test makes two serializer passes over a large text entry.
@@ -335,7 +336,7 @@ mod tests {
         runtime.begin_job();
         let (bytes, media) = runtime.snapshot_multipart_form_data(id, &mut host).unwrap();
         assert_eq!(host.calls, 1);
-        assert!(bytes.len() > crate::http::MAX_FORM_BYTES);
+        assert!(bytes.len() > crate::forms::limits::limits().body);
         assert!(media.starts_with(MEDIA_PREFIX));
         assert_eq!((runtime.objects.len(), runtime.properties, runtime.value_bytes), before);
     }

@@ -308,13 +308,13 @@ fn script_request_real_post_non_success_body_headers_and_large_payload_keep_form
         &site.url("/post"),
         &Request::FormPost {
             encoding: crate::http::FormPostEncoding::UrlEncoded,
-            body: body.into_bytes(),
+            body: vec![b'x'; crate::http::MAX_FORM_BYTES + 1],
             origin: Some(site.origin.clone())
         },
         FetchMode::Normal
     )
     .unwrap_err()
-    .contains("128 KiB"));
+    .contains("64 MiB"));
 }
 #[test]
 fn script_request_real_cors_filters_headers_and_obeys_credential_modes() {

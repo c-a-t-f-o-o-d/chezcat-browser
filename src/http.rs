@@ -261,7 +261,9 @@ impl BodyLimits {
     }
 }
 
-pub const MAX_FORM_BYTES: usize = 128 * 1024;
+/// The body that a form can send. Its text alone can have as many bytes.
+pub const MAX_FORM_BYTES: usize = 64 * 1024 * 1024;
+const FORM_TOO_LARGE: &str = "HTTP form request body exceeds 64 MiB.";
 pub const USER_AGENT: &str = concat!("ChezCat/", env!("CARGO_PKG_VERSION"));
 const MAX_HEADER_BYTES: usize = 32 * 1024;
 const MAX_LINE_BYTES: usize = 8 * 1024;
@@ -537,7 +539,7 @@ fn fetch_in_pool_upgraded(
     limits.validate()?;
     let body_limit=if matches!(initial,Request::Script {..}) {MAX_BODY_BYTES}else{MAX_FORM_BYTES};
     if initial.body().len() > body_limit {
-        return Err(if matches!(initial,Request::Script {..}) {"Script request body exceeds the HTTP body policy."}else{"HTTP form request body exceeds 128 KiB."}.into());
+        return Err(if matches!(initial,Request::Script {..}) {"Script request body exceeds the HTTP body policy."}else{FORM_TOO_LARGE}.into());
     }
     let overall_deadline = pool.new_overall_deadline()?;
     let mut current = match &pool.hsts {
@@ -1296,7 +1298,7 @@ fn request(url: &HttpUrl, outgoing: &Request, mode: FetchMode) -> Result<String,
         Request::Script {request,..}=>request.wire_headers()?,
         Request::FormPost { body, origin, encoding } => {
             if body.len() > MAX_FORM_BYTES {
-                return Err("HTTP form request body exceeds 128 KiB.".into());
+                return Err(FORM_TOO_LARGE.into());
             }
             let origin = match origin {
                 Some(origin) => format!(
@@ -4912,7 +4914,7 @@ mod tests {
         };
         assert!(request(&url, &full, FetchMode::Normal)
             .unwrap()
-            .contains("Content-Length: 131072\r\n"));
+            .contains("Content-Length: 67108864\r\n"));
         let too_large = Request::FormPost {
             encoding: crate::http::FormPostEncoding::UrlEncoded,
             body: vec![b'x'; MAX_FORM_BYTES + 1],
@@ -4920,7 +4922,7 @@ mod tests {
         };
         assert!(request(&url, &too_large, FetchMode::Normal)
             .unwrap_err()
-            .contains("128 KiB"));
+            .contains("64 MiB"));
         assert!(fetch_request(
             &url,
             &too_large,
@@ -4931,7 +4933,7 @@ mod tests {
             FetchMode::Normal
         )
         .unwrap_err()
-        .contains("128 KiB"));
+        .contains("64 MiB"));
         let insecure = crate::url::parse("http://destination.test/submit")
             .unwrap()
             .0;
