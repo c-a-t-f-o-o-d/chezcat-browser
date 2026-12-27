@@ -1,6 +1,7 @@
 //! Which decoder ran, on which thread, and that no other caller has one.
 use super::*;
 use std::cell::RefCell;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 thread_local! { static SEEN: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) }; }
 
@@ -9,6 +10,42 @@ pub(super) fn note<O>(decoder: &std::thread::Thread) {
     assert_ne!(decoder.id(), std::thread::current().id());
     let kind = std::any::type_name::<O>().split('<').next().unwrap().rsplit("::").next().unwrap();
     SEEN.with(|seen| seen.borrow_mut().push(format!("{kind} on {}", decoder.name().unwrap_or("?"))));
+}
+
+/// Keeps the page side of one order at one of its looks for a stop, until the
+/// stop is there.
+#[derive(Clone, Default)]
+pub(super) struct Hold { at: Option<usize>, looks: Arc<AtomicUsize>, holds: Arc<AtomicBool> }
+
+thread_local! { static HOLD: RefCell<Hold> = RefCell::default(); }
+
+/// What was asked for the next order of this thread.
+pub(super) fn hold() -> Hold { HOLD.with(|hold| std::mem::take(&mut *hold.borrow_mut())) }
+
+impl Hold {
+    /// For the next order of this thread.
+    fn next_at(at: usize) -> Self {
+        let hold = Self { at: Some(at), ..Self::default() };
+        HOLD.with(|next| next.replace(hold.clone()));
+        hold
+    }
+
+    pub(super) fn look(&self, halt: &OnceLock<String>) {
+        if Some(self.looks.fetch_add(1, Ordering::Relaxed)) != self.at { return; }
+        self.holds.store(true, Ordering::Release);
+        let start = std::time::Instant::now();
+        while halt.get().is_none() {
+            assert!(start.elapsed() < Duration::from_secs(20), "no stop came");
+            std::thread::yield_now();
+        }
+    }
+
+    /// A stop of the side that waits, as soon as the page side is held.
+    fn stop(&self) -> Result<(), String> {
+        if self.holds.load(Ordering::Acquire) { Err("stopped".into()) } else { Ok(()) }
+    }
+
+    fn looks(&self) -> usize { self.looks.load(Ordering::Relaxed) }
 }
 
 /// The orders of this thread since the last call.
@@ -64,15 +101,104 @@ fn a_stop_ends_a_frame_and_samples_while_they_are_decoded() {
     let go = || Ok(());
     let film = Film { bytes: SCENE.to_vec(), limits: media::Limits::default(), audio: None };
     let clip = decode(film, &go).unwrap().0.clip;
-    // The first question comes before any work, the last one inside of the codec.
-    for after in [0, 1, 3] {
-        let asked = std::sync::atomic::AtomicUsize::new(0);
-        let stop = || if asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= after { Err("stopped".to_owned()) } else { Ok(()) };
-        let error = decode(Frame { clip: clip.clone(), index: 1 }, &stop).err().unwrap();
-        assert_eq!(error, if after < 3 { "stopped" } else { "Video frame 1: stopped" });
-        asked.store(0, std::sync::atomic::Ordering::Relaxed);
-        assert_eq!(decode(Sound { clip: sound(), from: 0, count: 4096 }, &stop).err().as_deref(), Some("stopped"));
+    // The page side looks first before any work, and the last time inside of the codec.
+    for at in [0, 1, 3] {
+        let hold = Hold::next_at(at);
+        let error = decode(Frame { clip: clip.clone(), index: 1 }, &|| hold.stop()).err().unwrap();
+        assert_eq!(error, if at < 3 { "stopped" } else { "Video frame 1: stopped" });
+        assert_eq!(hold.looks(), at + 1, "the work goes on after the stop");
     }
+    let hold = Hold::next_at(0);
+    assert_eq!(decode(Sound { clip: sound(), from: 0, count: 4096 }, &|| hold.stop()).err().as_deref(), Some("stopped"));
+}
+
+#[test]
+fn only_the_side_that_waits_calls_its_own_check() {
+    let own = std::thread::current().id();
+    let calls = AtomicUsize::new(0);
+    let check = || {
+        assert_eq!(std::thread::current().id(), own);
+        calls.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    };
+    let film = decode(Film { bytes: SCENE.to_vec(), limits: media::Limits::default(), audio: None }, &check).unwrap().0;
+    decode(Frame { clip: film.clip, index: 1 }, &check).unwrap();
+    decode(DataAddress::Picture(PICTURE.into()), &check).unwrap();
+    let main = css("@import 'one.css';", "main.css");
+    sheet(&main, 1000).whole(&mut |_| Ok(vec![Ok(css("a{left:0}", "one.css"))]), &check).unwrap();
+    assert!(calls.load(Ordering::Relaxed) >= 5);
+}
+
+#[test]
+fn a_sheet_that_waits_for_its_imports_can_be_stopped() {
+    // Its first look comes before it reads the file, the later ones after the answer.
+    let main = css("@import 'one.css';a{left:0}", "main.css");
+    let whole = |fetch: &mut dyn FnMut(&Imports) -> Files, check: Check<'_>| sheet(&main, 1000).whole(fetch, check);
+    let mut answer = |_: &Imports| -> Files { Ok(vec![Ok(css("b{left:1px}", "one.css"))]) };
+    let count = Hold::next_at(usize::MAX);
+    assert_eq!(whole(&mut answer, &|| Ok(())).unwrap().text, Ok(Some("b{left:1px}a{left:0}".into())));
+    let last = count.looks() - 1;
+    assert!(last > 0);
+    let hold = Hold::next_at(last);
+    let stopped = whole(&mut answer, &|| hold.stop());
+    assert_eq!(hold.looks(), last + 1);
+    // The imported sheet is the one that was read, so the reason is noted there.
+    let stopped = stopped.unwrap();
+    assert!(stopped.events.iter().any(|event| event.contains("stopped")), "{:?} {:?}", stopped.text, stopped.events);
+}
+
+#[test]
+fn the_codings_of_a_body_are_taken_off_on_the_page_side() {
+    use ContentCoding::{Deflate, Gzip, Identity};
+    let go = || Ok(());
+    let text = b"hello";
+    let deflate = b"\x78\x9c\xcbH\xcd\xc9\xc9\x07\x00\x06\x2c\x02\x15";
+    // A block without compression, as RFC 1951 has it, in the frame of RFC 1950.
+    let stored = |data: &[u8]| {
+        let (mut a, mut b) = (1u32, 0u32);
+        for byte in data { a = (a + u32::from(*byte)) % 65521; b = (b + a) % 65521; }
+        let size = u16::try_from(data.len()).unwrap();
+        [&[0x78, 0x01, 1][..], &size.to_le_bytes(), &(!size).to_le_bytes(), data, &(b << 16 | a).to_be_bytes()].concat()
+    };
+    let _ = seen();
+    let open = |body: &[u8], codings: &[ContentCoding], decoded, packed| decode(Packed { body: body.to_vec(), codings: codings.to_vec(), decoded, packed }, &go);
+    assert_eq!(open(deflate, &[Deflate], 5, 0).unwrap(), text);
+    let twice = stored(deflate);
+    assert_eq!(open(&twice, &[Identity, Deflate, Identity, Deflate], 5, deflate.len()).unwrap(), text);
+    // The text and what is packed once have limits of their own.
+    let fault = |body: &[u8], codings: &[ContentCoding], decoded, packed| open(body, codings, decoded, packed).unwrap_err();
+    assert!(fault(&twice, &[Deflate, Deflate], 4, 100).starts_with("HTTP deflate content decoding failed: "));
+    assert!(fault(&twice, &[Deflate, Deflate], 100, deflate.len() - 1).starts_with("HTTP deflate content decoding failed: "));
+    assert!(fault(b"hello", &[Gzip], 100, 100).starts_with("HTTP gzip content decoding failed: "));
+    assert_eq!(seen(), ["Packed on page-decode"; 5]);
+    // The page side looks once itself, and then the decoder does.
+    for (at, message) in [(0, "stopped"), (1, "HTTP deflate content decoding failed: stopped")] {
+        let hold = Hold::next_at(at);
+        let packed = Packed { body: deflate.to_vec(), codings: vec![Deflate], decoded: 5, packed: 5 };
+        assert_eq!(decode(packed, &|| hold.stop()).unwrap_err(), message);
+        assert_eq!(hold.looks(), at + 1);
+    }
+}
+
+#[test]
+fn an_order_that_nobody_wants_does_not_start() {
+    let _ = seen();
+    assert_eq!(decode(DataAddress::Picture(PICTURE.into()), &|| Err("too late".into())), Err("too late".into()));
+    assert!(seen().is_empty());
+}
+
+#[test]
+fn a_stop_names_one_order_and_comes_as_bytes() {
+    crate::wire::check(&Stop { order: 7, reason: "stopped".into() }, crate::wire::Wire::write, crate::wire::Wire::read);
+    let orders = [Number::keep(Halt::default()), Number::keep(Halt::default())];
+    let reason = |order: &Number<Halt>| order.with(|halt| halt.0.get().cloned());
+    for text in ["first", "second"] { Stop { order: orders[0].number(), reason: text.into() }.send(); }
+    assert_eq!((reason(&orders[0]).as_deref(), reason(&orders[1])), (Some("first"), None));
+    // One that has ended is not there any more.
+    let ended = orders[0].number();
+    drop(orders);
+    Stop { order: ended, reason: "late".into() }.send();
+    assert!(!Number::<Halt>::is_open(ended));
 }
 
 fn css(text: &str, name: &str) -> SheetFile {
@@ -147,6 +273,7 @@ fn every_order_and_its_result_survive_as_bytes() {
         assert!(round < 1_000, "never chosen: {:?}", pick.unseen());
         both::<DataAddress<'static>>(&mut pick);
         both::<Picture<'static>>(&mut pick);
+        both::<Packed>(&mut pick);
         both::<SvgFile<'static>>(&mut pick);
         both::<SvgPicture<'static>>(&mut pick);
         both::<Font<'static>>(&mut pick);
@@ -186,6 +313,8 @@ mod bytes {
     use crate::wire::{by_number, wire};
     wire!(enum DataAddress<'_> { Picture(address), Font(address) });
     wire!(struct Picture<'_>(bytes));
+    wire!(struct Stop { order, reason });
+    wire!(struct Packed { body, codings, decoded, packed });
     wire!(struct SvgFile<'_>(bytes));
     wire!(struct SvgPicture<'_>(bytes));
     wire!(struct Font<'_> { bytes, part });
@@ -203,7 +332,8 @@ mod bytes {
 }
 
 /// The files that fetch for a page, without their tests.
-const FETCHERS: [(&str, &str); 8] = [
+const FETCHERS: [(&str, &str); 9] = [
+    ("http.rs", include_str!("http.rs")),
     ("app_images.rs", include_str!("app_images.rs")), ("app_scripts.rs", include_str!("app_scripts.rs")),
     ("app_late_fonts.rs", include_str!("app_late_fonts.rs")), ("app_embedded_video.rs", include_str!("app_embedded_video.rs")),
     ("embedded_video.rs", include_str!("embedded_video.rs")), ("network_media.rs", include_str!("network_media.rs")),
@@ -245,7 +375,7 @@ fn a_file_that_plays_calls_no_decoder() {
 fn a_file_that_fetches_calls_no_decoder() {
     let decoders = ["decode_asset", "SvgSprite::parse", "SvgPicture::decode", "Font::parse", "decode_script", "integrity::verify",
         "Clip::load", "matroska::load", "image_data::prepare", "image_data::open", "image::decode", "text_codec::decode",
-        "decode_stylesheet", "imports::whole"];
+        "decode_stylesheet", "imports::whole", "compression::"];
     for (name, source) in FETCHERS {
         let shipped = shipped(source);
         // The page uses its sheets with this one.

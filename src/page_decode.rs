@@ -1,11 +1,44 @@
 //! Decoding on the page side for what a page asks for after it opened. The
 //! thread with the connection hands over bytes and limits and waits. It runs
 //! no decoder itself.
-use crate::{app::page_worker::Crosses, audio, css::imports, font, image, media, navigation::Location, text_codec::Encoding};
-use std::{borrow::Cow, sync::{mpsc, Arc}};
+use crate::{app::page_worker::Crosses, audio, compression, css::imports, font, http::ContentCoding, image, media, navigation::Location, text_codec::Encoding};
+use super::numbered::{self, Number, Numbered, Records};
+use std::{borrow::Cow, sync::{mpsc, Arc, Mutex, OnceLock}, time::Duration};
 
-/// Reports a stop or the end of the time for a request.
-pub(crate) type Check<'a> = &'a (dyn Fn() -> Result<(), String> + Sync);
+/// Reports a stop or the end of the time for a request. The side that waits
+/// has one, and the page side has another one for each order.
+pub(crate) type Check<'a> = &'a dyn Fn() -> Result<(), String>;
+
+/// What the page side of one order looks at: the reason to stop, once there is
+/// one.
+#[derive(Default)]
+struct Halt(Arc<OnceLock<String>>);
+
+impl Numbered for Halt {
+    fn records() -> &'static Mutex<Records<Self>> {
+        static ORDERS: Mutex<Records<Halt>> = Mutex::new(Records::new());
+        &ORDERS
+    }
+    #[cfg(test)]
+    fn sample() -> Self { Self::default() }
+}
+
+/// Ends the order with this number. It does not wait behind anything else that
+/// crosses, and an order that has ended already does not mind.
+struct Stop { order: u64, reason: String }
+
+impl Stop {
+    fn send(self) {
+        #[cfg(test)]
+        let Self { order, reason } = crate::wire::across(self);
+        #[cfg(not(test))]
+        let Self { order, reason } = self;
+        numbered::reach::<Halt, _>(order, |halt| { let _ = halt.0.set(reason); });
+    }
+}
+
+/// How often the side that waits looks for a stop.
+const STOP_CHECK: Duration = Duration::from_millis(10);
 
 /// One order for the page side. Test builds let it and its result cross as
 /// bytes, so both hold plain data only.
@@ -18,22 +51,77 @@ pub(crate) trait Order: Crosses + Send {
 pub(crate) fn decode<O: Order>(order: O, check: Check<'_>) -> Result<O::Result, String> {
     #[cfg(test)]
     let order = crate::wire::across(order);
-    let result = on_page_side::<O, _>(move || order.run(check), || {});
+    let result = on_page_side::<O, _, ()>(move |_, check| order.run(check), |()| {}, check);
     #[cfg(test)]
     let result = crate::wire::across(result);
     result
 }
 
-/// Runs the work for `O` on the page side, and `meanwhile` here.
-fn on_page_side<O, T: Send>(work: impl FnOnce() -> Result<T, String> + Send, meanwhile: impl FnOnce()) -> Result<T, String> {
+/// Runs the work for `O` on the page side. This thread answers its questions
+/// meanwhile, and looks whether the work is still wanted.
+fn on_page_side<O, T: Send, Q: Send>(
+    work: impl FnOnce(mpsc::Sender<Q>, Check<'_>) -> Result<T, String> + Send, mut answer: impl FnMut(Q), check: Check<'_>,
+) -> Result<T, String> {
+    // Nothing starts for a page that is stopped already.
+    check()?;
+    let order = Number::keep(Halt::default());
+    let halt = order.with(|halt| halt.0.clone());
+    let (asks, inbox) = mpsc::channel();
+    #[cfg(test)]
+    let hold = tests::hold();
     std::thread::scope(|scope| {
-        let decoder = std::thread::Builder::new().name("page-decode".into()).spawn_scoped(scope, work)
-            .map_err(|error| format!("Cannot start the decoder of the page: {error}"))?;
+        let decoder = std::thread::Builder::new().name("page-decode".into()).spawn_scoped(scope, move || work(asks, &|| {
+            #[cfg(test)]
+            hold.look(&halt);
+            halt.get().map_or(Ok(()), |reason| Err(reason.clone()))
+        })).map_err(|error| format!("Cannot start the decoder of the page: {error}"))?;
         #[cfg(test)]
         tests::note::<O>(decoder.thread());
-        meanwhile();
+        let mut stopped = false;
+        loop {
+            match inbox.recv_timeout(STOP_CHECK) {
+                Ok(question) => answer(question),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                // The work is done.
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+            if stopped { continue; }
+            if let Err(reason) = check() {
+                Stop { order: order.number(), reason }.send();
+                stopped = true;
+            }
+        }
         decoder.join().unwrap_or_else(|_| Err("The decoder of the page has failed.".into()))
     })
+}
+
+/// The body of an HTTP response with its content codings.
+pub(crate) struct Packed {
+    pub(crate) body: Vec<u8>,
+    /// In the order in which the server applied them.
+    pub(crate) codings: Vec<ContentCoding>,
+    /// The largest size of the body without any coding.
+    pub(crate) decoded: usize,
+    /// The same for what is still packed.
+    pub(crate) packed: usize,
+}
+
+impl Order for Packed {
+    type Result = Vec<u8>;
+    fn run(self, check: Check<'_>) -> Result<Vec<u8>, String> {
+        let last = self.codings.iter().position(|coding| *coding != ContentCoding::Identity);
+        let mut body = self.body;
+        for (index, coding) in self.codings.iter().enumerate().rev() {
+            check()?;
+            let limit = if Some(index) == last { self.decoded } else { self.packed };
+            body = match coding {
+                ContentCoding::Gzip => compression::gzip(&body, limit, &check),
+                ContentCoding::Deflate => compression::zlib(&body, limit, &check),
+                ContentCoding::Identity => Ok(body),
+            }.map_err(|error| format!("HTTP {} content decoding failed: {error}", coding.name()))?;
+        }
+        Ok(body)
+    }
 }
 
 /// The bytes of a `data:` address.
@@ -155,16 +243,16 @@ impl Sheet<'_> {
         let sheet = crate::wire::across(self);
         #[cfg(not(test))]
         let sheet = self;
-        let (asks, inbox) = mpsc::channel();
         let (outbox, answers) = mpsc::channel();
-        let whole = on_page_side::<Self, _>(move || sheet.read(&asks, &answers, check), || for question in inbox {
+        let whole = on_page_side::<Self, _, _>(move |asks, check| sheet.read(&asks, &answers, check), |question| {
             #[cfg(test)]
             let question = crate::wire::across(question);
             let files = fetch(&question);
             #[cfg(test)]
             let files = crate::wire::across(files);
-            if outbox.send(files).is_err() { break; }
-        });
+            // The page side can have ended meanwhile.
+            let _ = outbox.send(files);
+        }, check);
         #[cfg(test)]
         let whole = crate::wire::across(whole);
         whole

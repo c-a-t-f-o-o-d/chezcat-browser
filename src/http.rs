@@ -14,7 +14,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::url::{HttpUrl, Origin};
-use crate::{compression, network_trace, random, tls, trust};
+use crate::{network_trace, random, tls, trust};
+use crate::loader::page_decode::{decode, Packed};
 use network_trace::PhaseKind;
 
 #[cfg(test)]
@@ -3086,8 +3087,7 @@ fn read_response_observed<'a, R: Read>(
                 } else {
                     limits
                 };
-                // Decoders run in reverse header order. Without an effective
-                // coding the framed body itself must fit the decoded allowance.
+                // Without an effective coding the framed body itself must fit the decoded allowance.
                 let final_decoder = codings.iter().position(|coding| *coding != ContentCoding::Identity);
                 let body_limit = if final_decoder.is_none() {
                     response_limits.wire.min(response_limits.decoded)
@@ -3124,22 +3124,9 @@ fn read_response_observed<'a, R: Read>(
                 if let Some(trace) = trace.filter(|_| !codings.is_empty()) {
                     trace.phase(PhaseKind::Decode);
                 }
-                for (index, coding) in codings.iter().enumerate().rev() {
-                    check(cancel, deadline)?;
-                    let allowed = || check(cancel, deadline);
-                    let output_limit = if Some(index) == final_decoder {
-                        response_limits.decoded
-                    } else {
-                        response_limits.wire
-                    };
-                    body = match coding {
-                        ContentCoding::Gzip => compression::gzip(&body, output_limit, &allowed),
-                        ContentCoding::Deflate => compression::zlib(&body, output_limit, &allowed),
-                        ContentCoding::Identity => Ok(body),
-                    }
-                    .map_err(|error| {
-                        format!("HTTP {} content decoding failed: {error}", coding.name())
-                    })?;
+                if final_decoder.is_some() {
+                    let packed = Packed { body, codings: codings.clone(), decoded: response_limits.decoded, packed: response_limits.wire };
+                    body = decode(packed, &|| check(cancel, deadline))?;
                 }
             } else if !redirect_body_skipped {
                 if let Some(observe) = on_response.as_deref_mut() {
@@ -3409,14 +3396,17 @@ fn framing(status: u16, version_10: bool, headers: &[(String, String)], head_res
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ContentCoding {
+pub(crate) enum ContentCoding {
     Identity,
     Gzip,
     Deflate,
 }
 
+#[cfg(test)]
+crate::wire::wire!(enum ContentCoding { Identity, Gzip, Deflate });
+
 impl ContentCoding {
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Identity => "identity",
             Self::Gzip => "gzip",

@@ -42,6 +42,35 @@ fn opaque_origins_have_one_text_and_equal_only_themselves() {
     }
 }
 
+/// Runs in a second process of this program for the test below.
+#[test]
+fn second_process_makes_an_origin() {
+    if std::env::var_os("CHEZCAT_TEST_OTHER_PAGE").is_none() { return; }
+    let mut bytes = Vec::new();
+    crate::wire::Wire::write(&Origin::opaque(), &mut bytes);
+    println!("origin:{bytes:?};");
+}
+
+#[test]
+fn pages_of_two_processes_never_have_the_same_opaque_origin() {
+    let made = || {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["url::origin::tests::second_process_makes_an_origin", "--exact", "--no-capture", "--test-threads=1"])
+            .env("CHEZCAT_TEST_OTHER_PAGE", "1").output().unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        let list = text.split_once("origin:[").and_then(|(_, rest)| rest.split_once("];")).expect(&text).0;
+        let bytes: Vec<u8> = list.split(", ").map(|byte| byte.parse().unwrap()).collect();
+        <Origin as crate::wire::Wire>::read(&mut crate::wire::Input::new(&bytes)).unwrap()
+    };
+    let (one, two) = (made(), made());
+    // Both are the first of their process.
+    let number = |origin: &Origin| match origin.0 { Kind::Opaque { id, .. } => id, Kind::Tuple(_) => panic!("{origin} is not opaque") };
+    assert_eq!((number(&one), number(&two)), (1, 1));
+    assert_ne!(one, two);
+    let own = Origin(Kind::Opaque { maker: maker(), id: 1, server: None });
+    assert!(own != one && own != two && one == one.clone());
+}
+
 #[test]
 fn a_sandbox_leaves_the_limits_of_a_server_and_none_of_its_rights() {
     let secure = at("https://example.test/one");
