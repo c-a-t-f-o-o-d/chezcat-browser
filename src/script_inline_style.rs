@@ -356,6 +356,7 @@ fn raw_winner_with_priority<'a>(style: &'a str, name: &str, state: &mut State) -
         if finite_value_property(name) && !finite_value_valid(name, specified, state)? {
             continue;
         }
+        if !style_values::takes(name, specified, state)? { continue; }
         if matches!(name, "color" | "background-color")
             && !crate::css::inline_color_value(specified)
         {
@@ -1234,6 +1235,7 @@ pub(super) fn normalize_whitespace(name: &str, source: &str, state: &mut State) 
     let (work, copies) = crate::css::whitespace_component_source_cost(name, source);
     state.work(work)?;
     state.copies(copies)?;
+    if let Some(word) = ["revert", "revert-layer"].iter().find(|word| crate::css::easing_trim(source).eq_ignore_ascii_case(word)) { return Ok(Some((*word).into())); }
     Ok(crate::css::specified_whitespace_component(name, source))
 }
 
@@ -1307,6 +1309,10 @@ impl Bridge<'_> {
         }
         self.state.work(1 + raw.len().saturating_mul(4))?;
         self.state.copies(raw.len().saturating_mul(4))?;
+        if style_values::LOOSE.contains(&name.as_str()) {
+            let important = raw_winner_with_priority(raw, &name, self.state)?.is_some_and(|(_, _, priority)| priority);
+            return self.string(if important { "important" } else { "" });
+        }
         let mut meter = crate::css::CssBudget::new(&mut self.state.host_work, &mut self.state.copy_work);
         let important = crate::css::inline_declaration_priority(raw, PROPERTIES, &name, Some(&mut meter))?;
         self.string(if important { "important" } else { "" })
@@ -1329,7 +1335,11 @@ impl Bridge<'_> {
         self.state.copies(raw.len().saturating_mul(4))?;
         let mut meter =
             crate::css::CssBudget::new(&mut self.state.host_work, &mut self.state.copy_work);
-        crate::css::inline_declaration_names(raw, PROPERTIES, Some(&mut meter))
+        let mut names = crate::css::inline_declaration_names(raw, PROPERTIES, Some(&mut meter))?;
+        for name in style_values::LOOSE {
+            if names.iter().any(|known| known == name) && raw_winner(raw, name, self.state)?.is_none() { names.retain(|known| known != name); }
+        }
+        Ok(names)
     }
 
     pub(super) fn inline_index(

@@ -4629,6 +4629,7 @@ impl Bridge<'_> {
             && !script_inline_style::finite_value_valid(name, value, self.state)? {
             return Ok(());
         }
+        if !value.is_empty() && !style_values::takes(name, value, self.state)? { return Ok(()); }
 
         if matches!(name, "color" | "background-color") && !value.is_empty() && !crate::css::inline_color_value(value) {
             return Ok(());
@@ -11768,7 +11769,8 @@ fn metered_opacity<'a>(value: &'a str, state: &mut State) -> Result<Option<crate
     let (work, copies) = crate::css::transform_source_cost(value.len());
     state.work(work)?;
     state.copies(copies)?;
-    Ok(crate::css::specified_opacity(value))
+    // A calculation that gives no number or percentage is no value.
+    Ok(crate::css::specified_opacity(value).filter(|value| !matches!(value, crate::css::SpecifiedOpacity::Unsupported)))
 }
 fn css_name(name: &str) -> Result<String, String> {
     if name.len() > 64 {
@@ -11811,6 +11813,8 @@ fn validate_css_value(name: &str, value: &str, string_limit: usize) -> Result<()
         }
         return Ok(());
     }
+    // The check of a paint knows the addresses that it can have.
+    if matches!(name, "fill" | "stroke") && value.len() <= string_limit && style_values::paint(value.trim()) { return Ok(()); }
     if name == "background-image" {
         // Reuse the genuine single-image parser. Shared declaration boundaries
         // preserve semicolons and bangs inside URL payloads.
@@ -11818,7 +11822,7 @@ fn validate_css_value(name: &str, value: &str, string_limit: usize) -> Result<()
             return Err("Background image mutation exceeds the string bound or contains unsupported controls.".into());
         }
         let keyword = value.trim();
-        if keyword.is_empty() || ["none", "inherit", "initial", "unset"].iter().any(|word| keyword.eq_ignore_ascii_case(word))
+        if keyword.is_empty() || ["none", "inherit", "initial", "unset", "revert", "revert-layer"].iter().any(|word| keyword.eq_ignore_ascii_case(word))
             || crate::css::background_image_url(value).is_some() {
             return Ok(());
         }

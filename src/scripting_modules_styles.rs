@@ -37,6 +37,8 @@ mod computed_presentation_tests;
 mod css_text_tests;
 #[path="script_css_supports.rs"]
 mod css_supports;
+#[path="script_style_values.rs"]
+mod style_values;
 #[path="script_css_text.rs"]
 mod css_text;
 #[cfg(test)]
