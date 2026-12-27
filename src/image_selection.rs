@@ -1,12 +1,16 @@
 //! Original, bounded HTML responsive-image selection. This module performs no
 //! I/O. The loader fetches only the selected URL and applies its normal policy.
 //! References: WHATWG HTML 4.8.4.3.7–12, CSS Values 4 and Media Queries 4.
-//! Selection uses the captured document viewport; resize refetch is separate.
+//! Selection uses the captured document viewport. What a new size of the window
+//! changes is in `choices`.
 
 use crate::html::{Document, NodeKind};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+
+#[path = "picture_choices.rs"]
+pub(crate) mod choices;
 
 const MAX_ATTRIBUTE: usize = 64 * 1024;
 const MAX_CANDIDATES: usize = 128;
@@ -16,7 +20,7 @@ const MAX_TOKENS: usize = 256;
 const MAX_DEPTH: usize = 16;
 const MAX_DIAGNOSTICS: usize = 8;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Environment {
     pub viewport_width: f64,
     pub viewport_height: f64,

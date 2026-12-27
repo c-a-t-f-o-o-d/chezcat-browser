@@ -502,7 +502,7 @@ impl Bridge<'_> {
             "complete" => Value::Bool(
                 self.state.images.entries.get(&node).map_or_else(
                     || dimensions.is_some() || self.without_image_source(node),
-                    |entry| !entry.pending && !self.state.images.undecided.contains(&node) && !self.doc.nodes.picture_changed(node) || self.without_image_source(node)),
+                    |entry| !entry.pending && !self.state.images.choices.waits(node) && !self.state.images.undecided.contains(&node) && !self.doc.nodes.picture_changed(node) || self.without_image_source(node)),
             ),
             "currentSrc" => {
                 if let Some(entry) = self.state.images.entries.get(&node) {

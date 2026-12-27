@@ -15,6 +15,8 @@ pub(super) struct Playback {
 }
 
 impl Playback {
+    pub(super) fn animation(&self) -> &Arc<Animation> { &self.animation }
+
     pub(super) fn new(animation: Arc<Animation>, started: Instant, now: Instant) -> Self {
         let mut player = Self { animation, started, frame: 0, deadline: None };
         player.advance(now);

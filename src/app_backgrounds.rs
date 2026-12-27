@@ -95,6 +95,7 @@ impl App {
     /// Called after the shell has accepted this exact ticket and frame revision.
     pub(super) fn accept_native_backgrounds(&mut self, basis: page_worker::Ticket) {
         let Some(frame) = self.native_page_frame() else { return; };
+        let pictures = frame.pictures.clone();
         let pending = frame.background_pending;
         let selected = (self.view == View::Page).then(|| selected_backgrounds(&frame.shown));
         let files = (self.view == View::Page).then(|| frame.svg_files.clone());
@@ -121,6 +122,7 @@ impl App {
         if self.view == View::Page { self.request_late_fonts(); }
         if let Some(selected) = selected { self.apply_selected_backgrounds(selected); }
         let changed = files.is_some_and(|files| self.sync_svg_resources(files));
+        self.accept_picture_report(pictures);
         self.acknowledge_native_backgrounds();
         if changed { self.request_native_presentation(); }
     }

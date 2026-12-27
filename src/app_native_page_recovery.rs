@@ -708,7 +708,6 @@ mod tests {
         loaded.raw = html.into();
         loaded.scripts.clear();
         loaded.image_sources.clear();
-        loaded.responsive_images.clear();
         loaded.images.clear();
         loaded.initial_viewport = None;
         let location = crate::navigation::address("https://recovery.example.test/posted", &Location::home()).unwrap();

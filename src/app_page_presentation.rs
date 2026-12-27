@@ -748,6 +748,8 @@ pub(crate) struct ViewportRequest {
     fonts: crate::fonts::Book,
     zoom: f32,
     link_preferences: Option<LinkPreferences>,
+    /// The window that the pictures are to follow.
+    pictures: Option<super::responsive_images::Environments>,
 }
 
 #[cfg(test)]
@@ -758,7 +760,7 @@ mod bytes {
         cascade_request, password_location, password_base, password_verification, stopped, resolved_scroll, resolved_scroll_x, document_scroll,
         find, scroll_fragment, fragment, media_node, previous_svg, background_bindings, alternate, environment, script_notice,
         script_report_requested, inspection, epoch, revision, seen_frame, inspected_node, raster, films, svg_files, styles, style_bases, base,
-        natural_sizes, fonts, zoom, link_preferences,
+        natural_sizes, fonts, zoom, link_preferences, pictures,
     });
     type Inputs = RasterInputs<'static>;
     wire!(struct Inputs {
@@ -799,6 +801,7 @@ pub(crate) struct NativePageFrame {
     pub(super) background_pending: Option<bool>,
     /// The files that drawings of the page name, as written in it.
     pub(super) svg_files: Vec<super::svg_sprites::Wanted>,
+    pub(super) pictures: super::responsive_images::Report,
     /// The font faces that the page has now, unless another view is shown, and
     /// whether the layout did not know all of them.
     pub(super) page_fonts: Option<(crate::fonts::PageFonts, bool)>,
@@ -1033,6 +1036,7 @@ impl App {
             },
             zoom: self.zoom,
             link_preferences,
+            pictures: self.picture_environments(),
         })
     }
 }
@@ -1060,6 +1064,7 @@ impl ViewportRequest {
         self.resolved_scroll_x.set(None);
         self.scroll_fragment = app.native_scroll_fragment().map(|(name, part)| (name.to_owned(), part));
         self.find = find::FindRequest::from_app(app);
+        self.pictures = app.picture_environments();
         true
     }
 
@@ -1081,6 +1086,7 @@ impl ViewportRequest {
         let raster = &self.raster;
         let height = (raster.bottom - raster.top).max(1);
         page.document.media_environment = Some(self.environment);
+        let picture_report = super::responsive_images::follow(&page.document, page.scripting.as_mut(), &mut page.pictures, &self.base, self.pictures);
         let script_report = self.script_notice.as_deref().map(Arc::<str>::from).or_else(|| {
             if !self.script_report_requested && !self.password_verification { return None; }
             if let Some(reason) = &page.start_failure { return Some(Arc::from(reason.as_str())); }
@@ -1378,6 +1384,7 @@ impl ViewportRequest {
             inline_notice: motion_failure.or(svg.map(|turn| turn.notice)).unwrap_or_default(),
             motion_due,
             svg_files,
+            pictures: picture_report,
             page_fonts,
             background_pending: scripting.map(crate::scripting::Page::background_pending),
             stylesheet_labels: self.styles.keys().filter_map(|&node| page.document.attr(node, "href")

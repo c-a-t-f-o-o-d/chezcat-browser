@@ -495,7 +495,6 @@ pub struct Loaded<D = Document> {
     pub images: HashMap<usize, Arc<Bitmap>>,
     pub image_densities: HashMap<usize, f64>,
     pub image_sources: HashMap<usize, String>,
-    pub responsive_images: Vec<usize>,
     pub image_environment: crate::image_selection::Environment,
     pub animations: HashMap<usize, Arc<Animation>>,
     pub scripts: Vec<Script>,

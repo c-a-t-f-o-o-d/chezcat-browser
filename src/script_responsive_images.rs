@@ -4,7 +4,7 @@
 //! and after each step of a parser that goes on without a script.
 //! https://html.spec.whatwg.org/multipage/images.html#update-the-image-data
 use super::*;
-use crate::image_selection::{has_srcset_tokens, Environment, Selector};
+use crate::image_selection::{has_srcset_tokens, Selector};
 
 impl Page {
     /// Choose the files of images whose source set may have changed.
@@ -34,9 +34,11 @@ impl Bridge<'_> {
         nodes.append(&mut self.state.images.undecided);
         let mut seen = HashSet::new();
         seen.try_reserve(nodes.len()).map_err(|_| "Cannot reserve changed pictures.")?;
-        nodes.retain(|&node| seen.insert(node) && self.follows_changes(node));
+        nodes.retain(|&node| seen.insert(node) && script_images::takes_part(self.doc, &self.state.images.entries, node));
         if nodes.is_empty() { return Ok(()); }
-        let environment = self.state.geometry.as_ref().map_or_else(Environment::default, |geometry| geometry.image_environment());
+        // All pictures choose in the same environment, and follow it together.
+        let environment = self.state.images.choices.environment()
+            .or_else(|| self.state.geometry.as_ref().map(|geometry| geometry.image_environment())).unwrap_or_default();
         let mut choices = Vec::new();
         choices.try_reserve(nodes.len()).map_err(|_| "Cannot reserve chosen pictures.")?;
         for &node in &nodes {
@@ -59,13 +61,6 @@ impl Bridge<'_> {
             self.commit_image_change(node, change);
         }
         Ok(())
-    }
-
-    /// An image outside of the document gets its file when it enters it.
-    fn follows_changes(&self, node: usize) -> bool {
-        let Some(item) = self.doc.nodes.get(node) else { return false };
-        item.namespace == crate::html::Namespace::Html && tag(self.doc, node) == "img"
-            && if self.doc.nodes.connected(node) { self.doc.active(node) } else { self.state.images.entries.contains_key(&node) }
     }
 
     /// The attributes that a choice reads, each several times.

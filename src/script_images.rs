@@ -36,6 +36,8 @@ pub(super) struct ImagesState {
     changed: HashSet<usize>,
     removed: HashSet<usize>,
     attempts: usize,
+    /// What a new size of the window has changed.
+    pub choices: crate::image_selection::choices::Choices,
 }
 
 pub(super) struct ImageChange { generation: u64, selected: String, request: Option<DynamicImage> }
@@ -50,6 +52,7 @@ impl ImagesState {
         self.pending.clear();
         self.undecided.clear();
         self.changed.clear();
+        self.choices.abandon();
         for entry in self.entries.values_mut() {
             // Stop leaves the displayed resource intact and invalidates any
             // abandoned completion without manufacturing an error/load event.
@@ -66,6 +69,14 @@ impl ImagesState {
     pub(super) fn has_changes(&self) -> bool { !self.changed.is_empty() || !self.removed.is_empty() || !self.pending.is_empty() }
 }
 
+/// Whether an image chooses its file. One outside of the document does once it
+/// was in there.
+pub(super) fn takes_part(doc: &Document, entries: &HashMap<usize, ImageEntry>, node: usize) -> bool {
+    let Some(item) = doc.nodes.get(node) else { return false };
+    item.namespace == crate::html::Namespace::Html && tag(doc, node) == "img"
+        && if doc.nodes.connected(node) { doc.active(node) } else { entries.contains_key(&node) }
+}
+
 impl Page {
     pub(crate) fn matches_image_generation(&self, node: usize, generation: u64) -> bool {
         self.state.images.entries.get(&node).is_some_and(|entry| entry.generation == generation)
@@ -73,51 +84,40 @@ impl Page {
     pub(crate) fn set_native_image_dimensions(&mut self, node: usize, size: Option<(usize, usize)>) {
         if let Some(geometry) = &mut self.state.geometry { geometry.set_image(node, size); }
     }
-    pub(crate) fn begin_environment_images(&mut self, doc: &Document) -> Result<(), String> {
-        self.begin_job();
-        self.state.rebuild(doc)
+    /// The environment in which the loader has chosen the pictures.
+    pub(crate) fn begin_pictures(&mut self, environment: crate::image_selection::Environment) { self.state.images.choices.begin(environment); }
+
+    /// Choose the files of pictures again, if this environment is new.
+    pub(crate) fn follow_environment(&mut self, doc: &Document, environment: crate::image_selection::Environment) {
+        let ImagesState { entries, choices, .. } = &mut self.state.images;
+        let entries = &*entries;
+        let followed = choices.follow(doc, environment, |node| takes_part(doc, entries, node),
+            |node| entries.get(&node).is_none_or(|entry| entry.available && !entry.pending));
+        if let Err(error) = followed { self.state.error("Responsive picture", &error); }
     }
 
-    pub(crate) fn prepare_environment_image(&mut self, doc: &Document, node: usize, source: &str, network_attempt: bool) -> Result<Option<u64>, String> {
-        if !doc.active(node) { return Ok(None); }
-        if network_attempt && self.state.images.attempts >= MAX_IMAGE_REQUESTS { return Err("Dynamic image attempt limit reached.".into()); }
-        let generation = self.state.images.entries.get(&node).map_or(Some(1), |entry| entry.generation.checked_add(1))
-            .ok_or("Image request generation exhausted.")?;
-        self.state.copies(source.len())?;
-        self.state.images.entries.try_reserve(1).map_err(|_| "Image entry reservation failed.")?;
-        let entry = self.state.images.entries.entry(node).or_default();
-        entry.generation = generation;
-        entry.selected = source.to_owned();
-        entry.pending = true;
-        if network_attempt { self.state.images.attempts += 1; }
-        Ok(Some(generation))
+    /// The files that pictures wait for after a change of the environment.
+    pub(crate) fn picture_orders(&self, doc: &Document) -> Vec<crate::image_selection::choices::Order> {
+        let home = crate::navigation::Location::home();
+        let base = self.state.dynamic.base.as_ref().or(self.state.location.as_ref().map(|location| &location.source)).unwrap_or(&home);
+        self.state.images.choices.orders(doc, base)
     }
 
-    pub(crate) fn environment_image_current(&self, doc: &Document, node: usize, generation: u64) -> bool {
-        self.state.images.entries.get(&node).is_some_and(|entry| entry.pending && entry.generation == generation)
-            && self.environment_image_node_active(doc, node)
-    }
+    pub(crate) fn image_policy(&self) -> &crate::csp::PolicySet { &self.state.dynamic.policy }
 
-    pub(crate) fn environment_image_node_active(&self, doc: &Document, node: usize) -> bool {
-        doc.active(node)
-    }
+    pub(crate) fn awaits_picture(&self, node: usize, number: u64) -> bool { self.state.images.choices.awaits(node, number) }
 
-    pub(crate) fn environment_image_loaded(&self, doc: &Document, node: usize, generation: u64) -> bool {
-        self.state.images.entries.get(&node).is_some_and(|entry| !entry.pending && entry.generation == generation)
-            && self.environment_image_node_active(doc, node)
-    }
+    pub(crate) fn shows_picture(&self, node: usize, number: u64) -> bool { self.state.images.choices.shows(node, number) }
 
-    pub(crate) fn cancel_environment_image(&mut self, node: usize, generation: u64) {
-        if let Some(entry) = self.state.images.entries.get_mut(&node).filter(|entry| entry.generation == generation) {
-            entry.pending = false;
-        }
-    }
-
-    pub(crate) fn settle_environment_image(&mut self, node: usize, generation: u64, success: bool) {
-        if let Some(entry) = self.state.images.entries.get_mut(&node).filter(|entry| entry.generation == generation) {
-            entry.pending = false;
-            if success { entry.available = true; entry.current = entry.selected.clone(); }
-        }
+    /// The file of an order is here. A failed one changes nothing for scripts.
+    pub(crate) fn settle_picture(&mut self, request: &DynamicImage, success: bool) {
+        if !self.state.images.choices.settle(request.node, request.generation, success) || !success { return; }
+        let entry = self.state.images.entries.entry(request.node).or_default();
+        // A request for the earlier choice may still be on its way.
+        if entry.pending { entry.generation = entry.generation.saturating_add(1); }
+        (entry.pending, entry.available) = (false, true);
+        entry.selected.clone_from(&request.source);
+        entry.current.clone_from(&request.source);
     }
 
     pub fn set_initial_images(&mut self, sources: HashMap<usize, String>, present: &HashMap<usize, std::sync::Arc<crate::image::Bitmap>>, pending: bool, enabled: bool) {
@@ -293,16 +293,13 @@ impl Bridge<'_> {
         self.state.images.pending.try_reserve(1).map_err(|_| "Image request reservation failed.")?;
         let origin = self.state.location.as_ref().map(|location| location.source.clone()).unwrap_or_else(crate::navigation::Location::home);
         let base = self.state.dynamic.base.as_ref().unwrap_or(&origin).clone();
-        let selected = source.map(|source| {
-            if source.trim().is_empty() { String::new() }
-            else if crate::image_data::is_data(source) { source.to_owned() }
-            else { crate::navigation::resolve(source, &base).map(|target| target.display()).unwrap_or_else(|_| source.to_owned()) }
-        }).unwrap_or_default();
+        let selected = source.map(|source| crate::image_selection::choices::address(source, &base)).unwrap_or_default();
         let request = source.map(|source| DynamicImage { unmarked, node, generation, source: source.to_owned(), density, base, origin, policy: self.state.dynamic.policy.clone() });
         Ok(ImageChange { generation, selected, request })
     }
 
     pub(super) fn commit_image_change(&mut self, node: usize, change: ImageChange) {
+        self.state.images.choices.forget(node);
         let entry = self.state.images.entries.entry(node).or_default();
         entry.generation = change.generation;
         entry.selected = change.selected;

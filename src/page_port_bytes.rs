@@ -26,7 +26,7 @@ wire!(enum Answer { Done(result), Fetched(result), Images(images), File(result),
 wire!(struct Loaded<D> {
     assembled_local, document_timing, document_address_space, media, media_node, audio, location, request, cookie_same_site,
     document_redirected, base, base_is_document_url, document, raw, styles, style_bases, fonts, images, image_densities, image_sources,
-    responsive_images, image_environment, animations, scripts, csp, scripting_blocked, events, skipped, notice,
+    image_environment, animations, scripts, csp, scripting_blocked, events, skipped, notice,
 } apart { network, stylesheet_cache, initial_viewport });
 wire!(struct ImageUpdate { images, animations, outcomes, events, skipped });
 wire!(struct LoadEnd { download, events, skipped, notice });
