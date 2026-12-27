@@ -3,11 +3,6 @@
 //! https://www.w3.org/TR/CSS22/tables.html#anonymous-boxes
 use super::*;
 
-pub(super) const MAX_TABLE_VISITS: usize = 8_192;
-const MAX_TABLE_ROWS: usize = 2_048;
-const MAX_TABLE_CELLS: usize = 2_048;
-const MAX_TABLE_COLUMNS: usize = 128;
-
 struct Frame {
     parent: usize,
     next: usize,
@@ -15,7 +10,7 @@ struct Frame {
 }
 
 fn flush(rows: &mut Vec<TableRow>, frame: &mut Frame) {
-    if !frame.cells.is_empty() && rows.len() < MAX_TABLE_ROWS {
+    if !frame.cells.is_empty() && rows.len() < limits::budget().entries {
         rows.push(TableRow {
             node: None,
             parent: frame.parent,
@@ -46,7 +41,6 @@ impl Engine<'_> {
         // repaired row group could disable fallback and discard text elsewhere.
         // Frames retain only the current path, not every unvisited sibling.
         let mut pending = vec![(root, 0usize)];
-        let mut visits = 0;
         while let Some((parent, next)) = pending.last_mut() {
             let Some(&node) = self.layout_children(*parent).get(*next) else {
                 pending.pop();
@@ -54,10 +48,6 @@ impl Engine<'_> {
             };
             *next += 1;
             let row_parent = *parent;
-            if visits == MAX_TABLE_VISITS {
-                return false;
-            }
-            visits += 1;
             if self.table_ignores_child(node) {
                 continue;
             }
@@ -83,12 +73,9 @@ impl Engine<'_> {
         let anonymous = self.table_supports_anonymous_rows(root);
         let mut pending = vec![Frame { parent: root, next: 0, cells: Vec::new() }];
         let mut rows = Vec::new();
-        let (mut visits, mut cells) = (0usize, 0usize);
-        while !pending.is_empty()
-            && visits < MAX_TABLE_VISITS
-            && rows.len() < MAX_TABLE_ROWS
-            && cells < MAX_TABLE_CELLS
-        {
+        let entries = limits::budget().entries;
+        let mut cells = 0usize;
+        while !pending.is_empty() && rows.len() < entries && cells < entries {
             let index = pending.len() - 1;
             let parent = pending[index].parent;
             let Some(&node) = self.layout_children(parent).get(pending[index].next) else {
@@ -97,21 +84,19 @@ impl Engine<'_> {
                 continue;
             };
             pending[index].next += 1;
-            visits += 1;
             if self.table_ignores_child(node) {
                 continue;
             }
             match self.styles[node].display {
                 Display::TableRow => {
                     flush(&mut rows, &mut pending[index]);
-                    if rows.len() == MAX_TABLE_ROWS {
+                    if rows.len() >= entries {
                         self.reached(LayoutLimit::TableSize, node);
                         break;
                     }
-                    let admitted = MAX_TABLE_COLUMNS.min(MAX_TABLE_CELLS - cells);
                     let mut all = self.layout_children(node).iter().copied()
                         .filter(|&cell| self.styles[cell].display == Display::TableCell);
-                    let row: Vec<_> = all.by_ref().take(admitted).collect();
+                    let row: Vec<_> = all.by_ref().take(entries - cells).collect();
                     if let Some(left_out) = all.next() { self.reached(LayoutLimit::TableSize, left_out); }
                     cells += row.len();
                     rows.push(TableRow { node: Some(node), parent, cells: row });
@@ -127,12 +112,8 @@ impl Engine<'_> {
                     flush(&mut rows, &mut pending[index]);
                 }
                 Display::TableCell if anonymous => {
-                    if pending[index].cells.len() < MAX_TABLE_COLUMNS {
-                        pending[index].cells.push(node);
-                        cells += 1;
-                    } else {
-                        self.reached(LayoutLimit::TableSize, node);
-                    }
+                    pending[index].cells.push(node);
+                    cells += 1;
                 }
                 _ => {}
             }
@@ -145,7 +126,7 @@ impl Engine<'_> {
                 break;
             }
         }
-        // An admitted prefix may end at the cell/visit limit, with its final
+        // An admitted prefix may end at the limit of cells, with its final
         // anonymous row still pending. Ancestors were flushed before descent.
         if let Some(frame) = pending.last_mut() {
             flush(&mut rows, frame);
@@ -158,7 +139,7 @@ impl Engine<'_> {
         // Select roles from groups, including empty ones, rather than from
         // collected rows: an empty first group still consumes its role.
         let (mut header, mut footer) = (None, None);
-        for &node in self.layout_children(root).iter().take(MAX_TABLE_VISITS) {
+        for &node in self.layout_children(root) {
             if self.table_ignores_child(node)
                 || self.styles[node].display != Display::TableRowGroup
             {

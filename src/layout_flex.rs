@@ -524,7 +524,7 @@ impl Engine<'_> {
         };
         for &child in self.layout_children(node) {
             if self.doc.nodes[child].kind.is_nonrendered_node() { continue; }
-            if group.items.len() == MAX_FLEX_ITEMS {
+            if group.items.len() >= limits::budget().entries {
                 if !self.has_box(child) { continue; }
                 self.reached(LayoutLimit::FlexItems, child);
                 break;
@@ -634,11 +634,12 @@ impl Engine<'_> {
             group.lines = Self::flex_lines(&group.items, style.flex_wrap.then_some(width), column_gap, true);
             for line in &group.lines {
                 self.flex_sizes(&mut group.items[line.clone()], width, column_gap, true);
-                let (mut exact, mut assigned) = (0.0, 0i32);
+                // The items of one line can be wider than an i32 together.
+                let (mut exact, mut assigned) = (0.0, 0i64);
                 for item in &mut group.items[line.clone()] {
                     exact += item.main;
-                    item.width = (exact.round() as i32 - assigned).clamp(0, MAX_WIDTH);
-                    assigned += item.width;
+                    item.width = (exact.round() as i64 - assigned).clamp(0, i64::from(MAX_WIDTH)) as i32;
+                    assigned += i64::from(item.width);
                 }
             }
         } else {
@@ -848,11 +849,11 @@ impl Engine<'_> {
                 if let Some(height) = height {
                     self.flex_sizes(items, height, row_gap, false);
                 }
-                let (mut exact, mut assigned) = (0.0, 0i32);
+                let (mut exact, mut assigned) = (0.0, 0i64);
                 for item in items {
                     exact += item.main;
-                    let content = (exact.round() as i32 - assigned).clamp(0, MAX_HEIGHT);
-                    assigned += content;
+                    let content = (exact.round() as i64 - assigned).clamp(0, i64::from(MAX_HEIGHT)) as i32;
+                    assigned += i64::from(content);
                     self.resize_flex_item(item, content + item.edges[1], depth);
                 }
             }

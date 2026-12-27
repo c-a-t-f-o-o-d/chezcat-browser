@@ -34,8 +34,8 @@ impl LayoutLimit {
             Self::PaintItems => "2,097,152 painted items",
             Self::Height => "a height of 16,777,216 pixels",
             Self::Depth => "128 nested boxes",
-            Self::PositionedBoxes => "2,048 positioned boxes",
-            Self::FlexItems => "2,048 items in one flex container",
+            Self::PositionedBoxes => "262,144 positioned boxes",
+            Self::FlexItems => "262,144 items in one flex container",
             Self::FlexWork => "the work for flexible sizes",
             Self::FlexRepeat => "the work for repeated layout",
             Self::Controls => "the number of form controls",
@@ -102,9 +102,11 @@ pub(super) struct Budget {
     pub visits: usize,
     pub runs: usize,
     pub items: usize,
+    /// In one table, flexible box or grid, and the positioned boxes of the page.
+    pub entries: usize,
 }
 
-pub(super) const BUDGET_OF_A_PAGE: Budget = Budget { visits: MAX_VISITS, runs: MAX_RUNS, items: MAX_ITEMS };
+pub(super) const BUDGET_OF_A_PAGE: Budget = Budget { visits: MAX_VISITS, runs: MAX_RUNS, items: MAX_ITEMS, entries: MAX_ENTRIES };
 
 #[cfg(test)]
 thread_local! {

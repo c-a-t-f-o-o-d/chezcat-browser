@@ -134,21 +134,85 @@ fn content_below_the_depth_limit_is_reported() {
 #[test]
 fn container_limits_report_only_what_they_leave_out() {
     let repeat = |open: &str, item: &str, count: usize, close: &str| format!("{open}{}\n{close}", item.repeat(count));
-    let absolute = "<i style='position:absolute'>a</i>";
-    assert_eq!(limit(&repeat("<div>", absolute, MAX_POSITIONED, "</div>")), None);
-    assert_eq!(limit(&repeat("<div>", absolute, MAX_POSITIONED + 1, "</div>")), Some(LayoutLimit::PositionedBoxes));
-    let flex = "<div style='display:flex;flex-direction:column'>";
-    assert_eq!(limit(&repeat(flex, "<i>a</i>", MAX_FLEX_ITEMS, "</div>")), None);
-    assert_eq!(limit(&repeat(flex, "<i>a</i>", MAX_FLEX_ITEMS + 1, "</div>")), Some(LayoutLimit::FlexItems));
-    assert_eq!(limit(&repeat("<div style='display:grid'>", "<i>a</i>", MAX_FLEX_ITEMS + 1, "</div>")), Some(LayoutLimit::Grid));
-    assert_eq!(limit(&repeat("<table>", "<tr><td>a", 2_048, "</table>")), None);
-    assert_eq!(limit(&repeat("<table>", "<tr><td>a", 2_049, "</table>")), Some(LayoutLimit::TableSize));
-    assert_eq!(limit(&repeat("<table><tr>", "<td>a", 128, "</table>")), None);
-    assert_eq!(limit(&repeat("<table><tr>", "<td>a", 129, "</table>")), Some(LayoutLimit::TableSize));
+    let few = Budget { entries: 20, ..limits::BUDGET_OF_A_PAGE };
+    for (open, item, close, reached) in [
+        ("<div>", "<i style='position:absolute'>a</i>", "</div>", LayoutLimit::PositionedBoxes),
+        ("<div style='display:flex;flex-direction:column'>", "<i>a</i>", "</div>", LayoutLimit::FlexItems),
+        ("<div style='display:grid'>", "<i>a</i>", "</div>", LayoutLimit::Grid),
+        ("<table>", "<tr><td>a", "</table>", LayoutLimit::TableSize),
+        ("<table>", "<tr>", "</table>", LayoutLimit::TableSize),
+        ("<table><tr>", "<td>a", "</table>", LayoutLimit::TableSize),
+        ("<div style='display:table'>", "<i style='display:table-cell'>a</i>", "</div>", LayoutLimit::TableSize),
+    ] {
+        assert_eq!(limit_with(few, &repeat(open, item, 20, close)), None, "{open}{item}");
+        assert_eq!(limit_with(few, &repeat(open, item, 21, close)), Some(reached), "{open}{item}");
+    }
     assert_eq!(limit(&repeat("<div>", "<input>", forms::MAX_CONTROLS, "</div>")), None);
     assert_eq!(limit(&repeat("<div>", "<input>", forms::MAX_CONTROLS + 1, "</div>")), Some(LayoutLimit::Controls));
     let measured = repeat("<div style='display:flex'><div>", "<i>a</i>", 201, "</div></div>");
     assert_eq!(limit_with(Budget { visits: 400, ..limits::BUDGET_OF_A_PAGE }, &measured), Some(LayoutLimit::Measurements));
+}
+
+#[test]
+fn containers_beyond_the_former_limits_show_their_last_entry() {
+    // Lines are 20 pixels high, and a text starts one pixel below its line.
+    let y = |body: String| {
+        let (_, layout) = page(&format!("<style>table{{border-spacing:0}}td{{padding:0}}</style>{body}"));
+        assert_eq!(layout.reached_limit.get(), None);
+        layout.runs.iter().find(|run| run.text == "last").unwrap().y - 1
+    };
+    let rows = "<tr><td>a<td>b<td>c<td>d<td>e".repeat(5_000);
+    assert_eq!(y(format!("<table>{rows}<tr><td>last</table>")), 100_000);
+    assert_eq!(y(format!("<table><tr>{}<td>last<tr><td>b</table>", "<td>a".repeat(3_000))), 0);
+    let group = "<div style='display:table-row-group'><b style='display:table-cell'>a</b></div>".repeat(5_000);
+    assert_eq!(y(format!("<div style='display:table;border-spacing:0'>{group}<b style='display:table-cell'>last</b></div>")), 100_000);
+    let items = "<p style='margin:0'>a</p>".repeat(5_000);
+    assert_eq!(y(format!("<div style='display:flex;flex-direction:column'>{items}<p style='margin:0'>last</p></div>")), 100_000);
+    assert_eq!(y(format!("<div style='display:grid;grid-template-columns:1fr 1fr'>{items}<p style='margin:0'>last</p></div>")), 50_000);
+    let placed = "<b style='position:absolute'>a</b>".repeat(5_000);
+    assert_eq!(y(format!("{placed}<b style='position:absolute;top:70px'>last</b>")), 70);
+}
+
+#[test]
+fn a_container_with_all_nodes_of_a_page_is_whole() {
+    for (open, item, nodes) in [("<table>", "<tr><td>a", 3), ("<div style='display:flex;flex-direction:column'>", "<p>a</p>", 2), ("<div>", "<b style='position:absolute'>a</b>", 2)] {
+        let count = (crate::html::MAX_LOADED_DOCUMENT_NODES - 40) / nodes;
+        let (_, layout) = page(&format!("<style>p{{margin:0}}</style>{open}{}", item.repeat(count)));
+        assert_eq!(layout.reached_limit.get(), None, "{open}{item}");
+        assert_eq!(layout.runs.len(), count, "{open}{item}");
+    }
+}
+
+#[test]
+fn a_whole_page_of_wrapped_columns_is_laid_out_again() {
+    // The columns settle their widths after a first pass over all items.
+    let (_, layout) = page(&format!("<div style='display:flex;flex-flow:column wrap;height:400px'>{}</div>", "<p>a</p><p>aaaa <b>b</b></p>".repeat(20_000)));
+    assert_eq!(layout.reached_limit.get(), None);
+}
+
+#[test]
+fn sums_over_a_container_stay_in_range() {
+    // 70,000 entries of 32,768 pixels are wider than an i32 together.
+    for (open, item) in [("<div style='display:flex'>", "<p style='flex:none;width:32768px'></p>"), ("<div style='display:flex;gap:32768px'>", "<p></p>"),
+        ("<div style='display:flex;flex-direction:column'>", "<p style='flex:none;height:32768px'></p>"),
+        ("<div style='display:grid;gap:32768px'>", "<p></p>"),
+        ("<table><tr>", "<td style='min-width:32768px;width:32768px'>"), ("<table style='border-spacing:32768px'><tr>", "<td>")] {
+        // The box around it takes its width from the sums as well.
+        let (_, layout) = page(&format!("<div style='position:absolute'>{open}{}", item.repeat(70_000)));
+        assert!(layout.height <= MAX_HEIGHT, "{open}{item}");
+    }
+}
+
+#[test]
+fn a_positioned_text_is_measured_as_a_block_of_its_own() {
+    // Lines can end between these characters, also before the box is placed.
+    let text = "\u{65e5}\u{672c}\u{8a9e}\u{306e}\u{6587}";
+    let width = |tag: &str| {
+        let (doc, layout) = page(&format!("a<div style='position:relative;width:10px'><{tag} id=t style='position:absolute'>{text}</{tag}><{tag} style='position:absolute'>{text}</{tag}></div>"));
+        let node = (0..doc.nodes.len()).find(|&node| doc.attr(node, "id") == Some("t")).unwrap();
+        layout.client_boxes[node].unwrap().width
+    };
+    assert_eq!(width("i"), width("div"));
 }
 
 #[test]
@@ -159,8 +223,8 @@ fn cancellation_is_not_a_limit_and_descriptions_name_the_values() {
     let styles = |_: usize| None;
     assert!(build_worker_viewport(&doc, 400, 300, 1.0, &HashMap::new(), &HashMap::new(), &styles, &Book::empty(), &interrupt).is_err());
     for (limit, value) in [(LayoutLimit::Boxes, MAX_VISITS), (LayoutLimit::TextRuns, MAX_RUNS), (LayoutLimit::PaintItems, MAX_ITEMS),
-        (LayoutLimit::Height, MAX_HEIGHT as usize), (LayoutLimit::Depth, MAX_DEPTH), (LayoutLimit::PositionedBoxes, MAX_POSITIONED),
-        (LayoutLimit::FlexItems, MAX_FLEX_ITEMS), (LayoutLimit::Measurements, MAX_VISITS)] {
+        (LayoutLimit::Height, MAX_HEIGHT as usize), (LayoutLimit::Depth, MAX_DEPTH), (LayoutLimit::PositionedBoxes, MAX_ENTRIES),
+        (LayoutLimit::FlexItems, MAX_ENTRIES), (LayoutLimit::Measurements, MAX_VISITS)] {
         let digits: String = limit.description().chars().filter(char::is_ascii_digit).collect();
         assert_eq!(digits, value.to_string(), "{limit:?}");
     }
@@ -169,7 +233,7 @@ fn cancellation_is_not_a_limit_and_descriptions_name_the_values() {
 #[test]
 fn flex_work_limits_are_reported_only_when_the_work_was_needed() {
     // Attribute text counts as work to read an item again.
-    let long = "a".repeat(MAX_FLEX_RELAYOUT * RELAYOUT_BYTES_PER_UNIT);
+    let long = "a".repeat(2 * MAX_FLEX_RELAYOUT * RELAYOUT_BYTES_PER_UNIT);
     let columns = |width: &str, data: &str| format!("<div style='display:flex;flex-flow:column wrap;width:300px;height:100px'>\
         <p style='height:60px;{width}'>one</p><p title='{data}' style='height:60px;{width}'>two</p></div>");
     assert_eq!(limit(&columns("", "short")), None);

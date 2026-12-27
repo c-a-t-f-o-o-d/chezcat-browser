@@ -34,7 +34,9 @@ fn visible_ordinary_box_beside_direct_cells_is_not_discarded() {
 #[test]
 fn direct_cell_collection_uses_the_existing_per_row_column_limit() {
     let cells = (0..160).map(|i|format!("<div class=cell><img id=i{i} alt=''></div>")).collect::<String>();
+    limits::BUDGET.set(limits::Budget { entries: 128, ..limits::BUDGET_OF_A_PAGE });
     let (doc, page) = render(&format!("<div class=sheet>{cells}</div>"));
+    limits::BUDGET.set(limits::BUDGET_OF_A_PAGE);
     assert_eq!(page.items.iter().filter(|item|matches!(item,PaintItem::Image{..})).count(),128);
     let last = (0..doc.nodes.len()).find(|&n|doc.attr(n,"id")==Some("i127")).unwrap();
     let omitted = (0..doc.nodes.len()).find(|&n|doc.attr(n,"id")==Some("i128")).unwrap();
