@@ -1,6 +1,6 @@
 //! Native session adapter for the one live document owned by a tab worker.
 //! The Windows message thread only admits commands and consumes completed work.
-use super::page_presentation::{NativePageFrame, ViewportRequest};
+use super::page_presentation::NativePageFrame;
 use super::page_input::HitView;
 use super::page_startup::{DocumentStart, PageStartup};
 use super::page_worker::{Command, Completion, HistoryReturn, PageKey, PageWorkers, Refusal, ScriptHistoryResult, TabPageWorker, Ticket};
@@ -61,6 +61,8 @@ pub(super) struct NativePage {
     // Coalesce viewport changes while a paint is queued or executing.
     // Input, history and lifecycle commands retain their own tickets.
     paint_in_flight: Option<Ticket>,
+    /// The view was scrolled while that paint could already have taken it.
+    scrolled: bool,
     stopped: bool,
     // Input can resume this worker without resuming an abandoned document load.
     load_cancelled: bool,
@@ -293,6 +295,7 @@ impl App {
         self.native_page.requests = false;
         self.native_page.present = false;
         self.native_page.paint_in_flight = None;
+        self.native_page.scrolled = false;
         if !matches!(&self.native_page.pending_command, Some(Command::StartAdmitted { .. })) {
             self.native_page.pending_command = None;
         }
@@ -303,16 +306,15 @@ impl App {
         // A burst of wheel events can otherwise duplicate every stylesheet,
         // image binding and inspection input before the owner reads any of it.
         let Some(revision) = self.native_page.revision.checked_add(1) else { return };
-        let updated = self.native_page.views.as_ref()
-            .and_then(|views| views.change(|view| view.update_pending_scroll(self, revision)))
-            .unwrap_or(false);
-        if updated {
+        if self.native_page.views.as_ref().is_some_and(|views| views.scroll(self, revision)) {
             self.invalidate_native_input_view();
             self.native_page.revision = revision;
-            // A previously queued paint will take this updated request. Keep
-            // an outstanding follow-up if the earlier request was consumed.
+            // A queued paint takes the scrolled view. One that runs already
+            // needs a follow-up, which its end finds out.
             if self.native_page.paint_in_flight.is_none_or(|t| Some(t.page_key) != self.native_page_key()) {
                 self.native_page.present = true;
+            } else {
+                self.native_page.scrolled = true;
             }
         } else {
             self.request_visual_update();
@@ -329,7 +331,8 @@ impl App {
         if !self.native_page_active() { return false }
         let Some(revision) = self.native_page.revision.checked_add(1) else { return false };
         let Some(request) = self.capture_viewport_request(revision, None) else { return false };
-        if !self.native_page.views.as_ref().is_some_and(|views| views.ask(request).is_ok()) { return false; }
+        let Some(views) = &self.native_page.views else { return false };
+        views.ask(request);
         self.invalidate_native_input_view();
         self.native_page.revision = revision;
         self.native_page.present = true;
@@ -352,13 +355,16 @@ impl App {
             return Err("The displayed document does not own the current session entry.".into());
         }
         drop(state);
-        let views = ViewLane::default();
-        let incoming = views.clone();
+        let (views, incoming) = ViewLane::new();
+        #[cfg(test)]
+        let pause = views.pause.clone();
         let mut view = None;
         let shown = Arc::new(Mutex::new(None::<HitView>));
         let last = shown.clone();
         let (mut worker, handoff) = pool.reserve_with_pointer_view(*tab, 16, self.wake.clone(), move |doc, signal| {
-            if let Some(next) = incoming.take()? { view = Some(next); }
+            if let Some(ask) = incoming.take() { ask.apply(&mut view); }
+            #[cfg(test)]
+            pause.pass();
             let frame = view.as_ref().ok_or("Missing initial page viewport.")?.render(doc, signal)?;
             *shown.lock().map_err(|_| "The displayed page view is unavailable.")? = Some(HitView::of(&frame, doc.layout.clone()));
             Ok(frame)
@@ -471,11 +477,12 @@ impl App {
         let view = self.capture_viewport_request(revision, None).ok_or("Missing initial page viewport.")?;
         if let Some(page_key) = self.native_page_key() {
             if page_key.document != self.script_epoch { return Err("The admitted document has changed.".into()); }
-            self.native_page.views.as_ref().ok_or("Missing page viewport mailbox.")?.ask(view)?;
+            self.native_page.views.as_ref().ok_or("Missing page viewport line.")?.ask(view);
             self.keep_shown_pixels();
             // StartAdmitted presents the incoming document itself.
             self.native_page.present = false;
             self.native_page.paint_in_flight = None;
+            self.native_page.scrolled = false;
             self.native_page.load_cancelled = self.native_page.stopped;
             self.native_page.revision = revision;
             self.native_page.next_timer = None;
@@ -488,7 +495,7 @@ impl App {
             return Err("The admitted document could not start on its page worker.".into());
         }
         let InitialPageWorker { worker, handoff, views } = initial.ok_or("Missing reserved document worker.")?;
-        views.ask(view)?;
+        views.ask(view);
         let history = self.take_history_for_worker(tab)?;
         let returned = match handoff.transfer(history) {
             Ok(returned) => returned,
@@ -639,6 +646,7 @@ impl App {
                 if !view.value.page.held { self.native_page.kept = None; }
                 self.native_page.shown_origin = self.location.url.as_ref().map(|url| url.origin());
                 self.native_page.frame = Some((view.ticket, view.value.page));
+                if let Some(views) = &self.native_page.views { views.arrived(); }
                 if !continued { self.show_start_failure(); }
                 self.adopt_native_find();
                 let moved = self.accept_native_frame_scroll();
@@ -706,6 +714,12 @@ impl App {
                 changed = true;
                 if self.native_page.paint_in_flight == Some(event.ticket) {
                     self.native_page.paint_in_flight = None;
+                    if std::mem::take(&mut self.native_page.scrolled) {
+                        // Its frame may have arrived just before this event.
+                        self.poll_native_presentation();
+                        let revision = self.native_page.revision;
+                        self.native_page.present |= self.native_page.frame.as_ref().is_none_or(|(_, frame)| frame.revision != revision);
+                    }
                 }
                 self.retire_native_motion(event.ticket);
                 let collected = self.native_page.collection == Some(event.ticket);

@@ -60,8 +60,8 @@ pub(super) struct State {
     pub pending: VecDeque<Arc<core::Request>>,
     pub used: Arc<AtomicUsize>,
     pending_storage: Lease,
-    /// Where the window finds its requests by number.
-    pub transfers: Arc<core::Transfers>,
+    /// How the page changes requests that the window has.
+    pub transfers: core::Changes,
     /// The requests that the window has. A record that gave its own up
     /// takes no more news.
     asked: std::collections::BTreeMap<u64, std::sync::Weak<core::Request>>,
@@ -74,7 +74,7 @@ impl Default for State {
             pending: VecDeque::new(),
             used: used.clone(),
             pending_storage: Lease::empty(used),
-            transfers: Arc::default(),
+            transfers: Default::default(),
             asked: Default::default(),
         }
     }
@@ -1405,12 +1405,12 @@ impl Page {
         }
     }
 
-    /// Let the page and its window share the numbers of the page thread.
-    pub(crate) fn connect_transfers(&mut self, transfers: &Arc<core::Transfers>) {
+    /// All documents of a page thread give their numbers in one row.
+    pub(crate) fn connect_transfers(&mut self, transfers: &core::Changes) {
         self.state.xhr.transfers = transfers.clone();
     }
 
-    pub(crate) fn transfers(&self) -> Arc<core::Transfers> {
+    pub(crate) fn transfers(&self) -> core::Changes {
         self.state.xhr.transfers.clone()
     }
 

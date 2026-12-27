@@ -501,6 +501,41 @@ mod tests {
         }).unwrap();
     }
 
+    /// The wheel turns after the page thread has taken the view that it draws.
+    #[test]
+    fn a_scroll_reaches_a_page_that_is_drawing_already() {
+        let mut session = Session::adopt(Box::new(App::new()), Limits::default())
+            .map_err(|(_, error)| error).unwrap();
+        let window = session.window_ids().next().unwrap();
+        session.with_active(window, |app| {
+            app.resize(620, 540);
+            let mut page = loaded("scroll");
+            page.raw = "<!doctype html><style>html,body{margin:0}#gap{height:200px}#band{height:48px;background:#45ac32}#tail{height:2400px}</style><body><div id=gap></div><div id=band></div><div id=tail></div>".into();
+            page.document = crate::html::parse_loaded_document_with_scripting(&page.raw, true, &|| Ok(())).unwrap();
+            assert!(app.finish_navigation(NavigationKind::New, page, false));
+            app.test_wait_for_native_page();
+            let (drawing, go_on) = app.native_page.views.as_ref().unwrap().pause.next();
+            assert!(app.request_visual_update());
+            app.poll_native_page();
+            let first = app.native_page.paint_in_flight.unwrap();
+            drawing.recv_timeout(Duration::from_secs(10)).unwrap();
+            for _ in 0..5 {
+                app.scroll_by(20);
+                app.poll_native_page();
+            }
+            assert_eq!((app.scroll, app.native_page.paint_in_flight, app.native_page.present), (100, Some(first), false));
+            assert_eq!(app.native_page_frame().unwrap().scroll, 0);
+            go_on.send(()).unwrap();
+            app.test_wait_for_native_page();
+            let frame = app.native_input_frame().unwrap();
+            assert_eq!((frame.scroll, frame.revision), (100, app.native_page.revision));
+            assert!(app.native_page.paint_in_flight.is_none() && !app.native_page.scrolled);
+            let paint = app.raster_current_document();
+            let row = |y: i32| paint.canvas.pixels[(app.content_top() + y) as usize * paint.canvas.width + 180] & 0xffffff;
+            assert_eq!([row(99), row(100), row(147), row(148)].map(|color| color == 0x45ac32), [false, true, true, false]);
+        }).unwrap();
+    }
+
     #[test]
     fn native_stopped_scroll_and_view_source_do_not_resume_script_or_network() {
         let mut session = Session::adopt(Box::new(App::new()), Limits::default())

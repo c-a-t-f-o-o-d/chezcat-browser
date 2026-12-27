@@ -1,0 +1,54 @@
+//! A line in one direction between a page and its window. One side can only
+//! send, and the other side can only take. A new message meets one that still
+//! waits in the inbox of the receiver, so the sender never sees it again and
+//! nobody waits for a slow receiver.
+use std::sync::{Arc, Mutex, MutexGuard};
+
+pub(crate) trait Message: Sized {
+    /// This message comes while an older one waits: what waits from now on,
+    /// and what nobody will read.
+    fn meet(self, waiting: Self) -> (Self, Option<Self>) { (self, Some(waiting)) }
+
+    /// What the other side gets of it.
+    #[cfg(test)]
+    fn across(self) -> Self;
+}
+
+type Slot<T> = Arc<Mutex<Option<T>>>;
+
+fn open<T>(slot: &Slot<T>) -> MutexGuard<'_, Option<T>> {
+    // Every change is complete before its lock ends.
+    slot.lock().unwrap_or_else(|failed| failed.into_inner())
+}
+
+pub(crate) struct Sender<T>(Slot<T>);
+pub(crate) struct Inbox<T>(Slot<T>);
+
+pub(crate) fn line<T: Message>() -> (Sender<T>, Inbox<T>) {
+    let slot = Slot::default();
+    (Sender(slot.clone()), Inbox(slot))
+}
+
+impl<T: Message> Sender<T> {
+    pub(crate) fn send(&self, message: T) {
+        #[cfg(test)]
+        let message = message.across();
+        let mut slot = open(&self.0);
+        let (message, old) = match slot.take() {
+            Some(waiting) => message.meet(waiting),
+            None => (message, None),
+        };
+        *slot = Some(message);
+        drop(slot);
+        // Nobody waits while the old message goes.
+        drop(old);
+    }
+}
+
+impl<T> Inbox<T> {
+    pub(crate) fn take(&self) -> Option<T> { open(&self.0).take() }
+}
+
+#[cfg(test)]
+#[path = "page_inbox_tests.rs"]
+mod tests;
