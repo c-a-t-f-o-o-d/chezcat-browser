@@ -2824,9 +2824,15 @@ impl Renderer<'_> {
 /// Invalid numbers and negative dimensions invalidate the attribute. Zero disables rendering
 /// but supplies neither intrinsic dimensions nor an aspect ratio.
 fn parse_view_box(node: &Node) -> ImageResult<Option<[f64; 4]>> {
-    let Some(value) = node.attr("viewBox") else {
-        return Ok(None);
-    };
+    node.attr("viewBox").map_or(Ok(None), view_box)
+}
+
+/// The shape that a `viewBox` attribute gives to its drawing.
+pub(crate) fn view_box_shape(value: &str) -> Option<(f64, f64)> {
+    view_box(value).ok().flatten().map(|[_, _, width, height]| (width, height)).filter(|&(width, height)| width > 0. && height > 0.)
+}
+
+fn view_box(value: &str) -> ImageResult<Option<[f64; 4]>> {
     let Some(values) = numbers(value)?.and_then(|values| <[f64; 4]>::try_from(values).ok()) else {
         return Ok(None);
     };

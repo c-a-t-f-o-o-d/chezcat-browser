@@ -60,6 +60,19 @@ pub(super) fn apply(
     sources
 }
 
+/// The size of its own that a picture has.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum DrawingSize {
+    /// No drawing in a page. Its file decides.
+    Other,
+    /// Two sides, and so a shape.
+    Whole(f32, f32),
+    /// Only a shape.
+    Shape(f32, f32),
+    /// Sides that do not depend on each other.
+    Sides(f32, f32),
+}
+
 impl Engine<'_> {
     /// The shape that the attributes give to a picture without a size of its
     /// own yet, so that the page does not move when the file arrives.
@@ -72,6 +85,28 @@ impl Engine<'_> {
             _ => None,
         };
         side("width").zip(side("height"))
+    }
+
+    /// What a drawing in the page says about its own size. Its attributes can
+    /// be newer than its picture.
+    /// https://www.w3.org/TR/SVG2/coords.html#SizingSVGInCSS
+    pub(super) fn drawing_size(&self, node: usize) -> DrawingSize {
+        // A drawing that is the page itself fills the window.
+        if !self.inline_svg(node) || self.parents[node] == Some(0) { return DrawingSize::Other; }
+        let style = &self.styles[node];
+        let side = |name| hint(self.doc, node, name, true).filter(|size| !size.has_percentage())
+            .and_then(|size| size.resolve(0.0, style.font_size, style.root_font_size)).filter(|size| size.is_finite() && *size >= 0.0);
+        let shape = self.doc.svg_attr(node, "viewBox").and_then(crate::image::view_box_shape);
+        let shape = shape.map(|(w, h)| ((w / w.max(h)) as f32 * MAX_WIDTH as f32, (h / w.max(h)) as f32 * MAX_WIDTH as f32));
+        match (side("width"), side("height"), shape) {
+            (Some(w), Some(h), _) => DrawingSize::Whole(w, h),
+            // A side that counts gives the other one. A side that a style
+            // sheet replaces is still the usual size.
+            (Some(width), None, Some((w, h))) if style.sized[0] => DrawingSize::Whole(width, width * h / w),
+            (None, Some(height), Some((w, h))) if style.sized[1] => DrawingSize::Whole(height * w / h, height),
+            (_, _, Some((w, h))) => DrawingSize::Shape(w, h),
+            (width, height, None) => DrawingSize::Sides(width.unwrap_or(300.0), height.unwrap_or(150.0)),
+        }
     }
 }
 

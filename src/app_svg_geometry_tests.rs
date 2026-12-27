@@ -31,7 +31,8 @@ var ns='http://www.w3.org/2000/svg',icon=document.createElementNS(ns,'svg'),rect
     let go = id(&app, "go");
     assert_eq!(app.page.border_rects[icon].unwrap().width, 80);
     // A rendered viewport must never become the next intrinsic layout size.
-    app.resize(360,260);assert_eq!(app.page.border_rects[icon].unwrap().width,40);assert_eq!(app.page.border_rects[icon].unwrap().height,20);
+    // Without a size of its own the drawing fills the window behind its left side.
+    app.resize(360,260);assert_eq!(app.page.border_rects[icon].unwrap().width,338);assert_eq!(app.page.border_rects[icon].unwrap().height,169);
     app.resize(480,260);assert_eq!(app.page.border_rects[icon].unwrap().width,80);
 
     let canvas = app.draw();

@@ -2468,7 +2468,10 @@ impl<'a> Engine<'a> {
             // Constrain a definite axis before deriving the automatic other
             // axis, and resolve paired automatic constraints before fixing either.
             let replaced_size = (image && !self.math(node))
-                .then(|| self.image_dimensions(node, &original, cb.width, Some(cb.height)));
+                .then(|| {
+                    let taken = inset[1].unwrap_or(0) + inset[3].unwrap_or(0) + margin[1] + margin[3] + edges[0];
+                    self.image_dimensions_in(node, &original, cb.width, cb.width.saturating_sub(taken), Some(cb.height))
+                });
             let specified_width = self
                 .dimension(original.width, Some(cb.width), &original, edges[0])
                 .or_else(|| replaced_size.map(|size| size.0));

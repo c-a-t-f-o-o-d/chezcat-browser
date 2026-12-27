@@ -80,7 +80,10 @@ impl Engine<'_> {
                 if !self.image_sizes.get(&node).is_some_and(|&(w, h)| w > 0 && h > 0) {
                     break;
                 }
-                let (w, h) = self.image_dimensions(node, style, width, Some(height));
+                // The button does not grow with its icon, so an icon without a
+                // size has that of its viewBox here.
+                let own = self.image_sizes.get(&node).map_or(0, |size| (size.0.min(32_768) as f32 * self.zoom).round() as i32);
+                let (w, h) = self.image_dimensions_in(node, style, width, own, Some(height));
                 let h = if style.height.has_percentage() {
                     self.dimension(style.height, Some(height), style, 0).unwrap_or(h).min(MAX_WIDTH)
                 } else {

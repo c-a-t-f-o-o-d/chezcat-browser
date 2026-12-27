@@ -1,6 +1,7 @@
 //! The narrowest and the preferred width of content.
 use super::bidi_order::{joined, joins, Level};
 use super::*;
+use super::size_hints::DrawingSize;
 use crate::text_breaks::{self, Break, SEPARATORS, SOFT_HYPHEN};
 use crate::text_joining::Place;
 
@@ -393,6 +394,19 @@ impl Engine<'_> {
         // preferred width, and as parts of zero in the smallest one.
         // https://www.w3.org/TR/css-sizing-3/#cyclic-percentage-contribution
         let (whole, most) = (style.width.has_percentage(), style.max_width.is_some_and(Length::has_percentage));
+        if matches!(self.drawing_size(node), DrawingSize::Shape(..)) && (whole || style.width == Length::Auto) {
+            // A drawing with a shape and no size fills any place. Without one
+            // it has its smallest sizes, or else the width of the window.
+            let mut free = style.clone();
+            free.width = Length::Auto;
+            if most { free.max_width = None; }
+            let least = |size: Length| self.length(size, 0, style).is_some_and(|least| least > 0);
+            let room = if least(style.min_width) || least(style.min_height) { 0 } else { self.viewport.width };
+            let preferred = within(self.image_dimensions_in(node, &free, 0, room, None).0);
+            let minimum = if self.length(style.height, 0, style).is_some() && !style.height.has_percentage() && !whole { preferred }
+                else { within(self.image_dimensions_in(node, style, 0, 0, None).0) };
+            return Intrinsic { preferred, minimum: minimum.min(preferred) };
+        }
         if !whole && !most {
             let width = within(self.image_dimensions(node, style, 0, None).0);
             return Intrinsic { preferred: width, minimum: width };

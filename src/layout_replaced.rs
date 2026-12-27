@@ -1,5 +1,6 @@
 //! Size and place of images, canvases, formulas and form controls.
 use super::*;
+use super::size_hints::DrawingSize;
 use crate::text_breaks::Break;
 
 impl Engine<'_> {
@@ -290,10 +291,26 @@ impl Engine<'_> {
     }
 
     pub(super) fn image_dimensions(&self, node: usize, style: &Style, available: i32, height_reference: Option<i32>) -> (i32, i32) {
+        let taken = || {
+            let (margin, padding, border) = (self.edges(style.margin, available, style, true), self.edges(style.padding, available, style, false), self.border(style, available));
+            [margin, padding, border].iter().map(|edges| edges[1] + edges[3]).sum::<i32>()
+        };
+        let room = if self.inline_svg(node) { available - taken() } else { available };
+        self.image_dimensions_in(node, style, available, room, height_reference)
+    }
+
+    /// As above, where a picture with a shape and no size fills this room.
+    /// https://www.w3.org/TR/css-sizing-3/#intrinsic-sizes
+    pub(super) fn image_dimensions_in(&self, node: usize, style: &Style, available: i32, room: i32, height_reference: Option<i32>) -> (i32, i32) {
         if self.canvas(node) { return self.canvas_dimensions(node, style, available, height_reference); }
         if self.math(node) { let formula = self.formula(node); return (formula.width, formula.height); }
         let alone = self.sized_alone(node);
-        let natural = if alone { Some((300, 150)) } else { self.image_sizes.get(&node).copied() };
+        let own = self.drawing_size(node);
+        let natural = match own {
+            _ if alone => Some((300.0, 150.0)),
+            DrawingSize::Whole(w, h) | DrawingSize::Sides(w, h) => Some((w, h)),
+            _ => self.image_sizes.get(&node).map(|&(w, h)| (w.min(32_768) as f32, h.min(32_768) as f32)),
+        };
         let whole = |size: f32| (size * self.zoom).round() as i32;
         let explicit_width = self.length(style.width, available, style);
         // Intrinsic measurement supplies no basis. Actual placement uses only
@@ -301,15 +318,28 @@ impl Engine<'_> {
         let explicit_height = if style.height.has_percentage() {
             height_reference.and_then(|reference| self.length(style.height, reference, style))
         } else { self.length(style.height, 0, style) };
-        let shape = if natural.is_none() { self.given_shape(node) } else { None };
+        let shape = match own {
+            DrawingSize::Shape(w, h) => Some((w, h)),
+            _ if natural.is_none() => self.given_shape(node),
+            _ => None,
+        };
+        if let (DrawingSize::Shape(w, h), None, None) = (own, explicit_width, explicit_height) {
+            let [low, high] = self.image_bounds(style, available, height_reference);
+            let side = |size: f32| size.round().clamp(0.0, MAX_WIDTH as f32) as i32;
+            let width = room.clamp(low[0], high[0]);
+            let height = side(width as f32 * h / w);
+            return if height > high[1] { (side(high[1] as f32 * w / h).clamp(low[0], high[0]), high[1]) }
+                else if height < low[1] { (side(low[1] as f32 * w / h).clamp(low[0], high[0]), low[1]) }
+                else { (width, height) };
+        }
         let (natural_width, natural_height) = match (natural, shape) {
-            (Some((w, h)), _) => (whole(w.min(32_768) as f32), whole(h.min(32_768) as f32)),
+            (Some((w, h)), None) => (whole(w.min(32_768.0)), whole(h.min(32_768.0))),
             // Only the shape counts beside a given side.
-            (None, Some((w, h))) if explicit_width.is_some() || explicit_height.is_some() => {
+            (_, Some((w, h))) if explicit_width.is_some() || explicit_height.is_some() => {
                 let scale = if w.fract() == 0.0 && h.fract() == 0.0 { 1.0 } else { 16_384.0 / w.max(h) };
                 ((w * scale).round() as i32, (h * scale).round() as i32)
             }
-            (None, shape) if self.video(node) => {
+            (_, shape) if self.video(node) => {
                 let (w, h) = shape.unwrap_or((2.0, 1.0));
                 (whole(300.0), whole(300.0 * h / w))
             }
@@ -332,7 +362,7 @@ impl Engine<'_> {
         // The room for a text says nothing about the width of the picture.
         let explicit_width = explicit_width.or_else(|| (natural.is_none() && shape.is_none() && explicit_height.is_some()
             && !self.video(node)).then_some(natural_width));
-        if alone {
+        if alone || matches!(own, DrawingSize::Sides(..)) {
             // The two sides are independent. The usual size is that of the
             // content, also where a given one is that of the border box.
             let (padding, border) = (self.edges(style.padding, available, style, false), self.border(style, available));
@@ -357,6 +387,18 @@ impl Engine<'_> {
         ((alt * GLYPH_ADVANCE * self.scale(style) + 20).clamp(64, 360), content_height + 12)
     }
 
+    /// The smallest and the largest width and height of the content.
+    fn image_bounds(&self, style: &Style, available: i32, height_reference: Option<i32>) -> [[i32; 2]; 2] {
+        let (padding, border) = (self.edges(style.padding, available, style, false), self.border(style, available));
+        let edges = [padding[1] + padding[3] + border[1] + border[3], padding[0] + padding[2] + border[0] + border[2]];
+        let references = [Some(available), height_reference];
+        let bound = |value: Length, axis: usize| self.dimension(value, references[axis], style, edges[axis]);
+        let low = [style.min_width, style.min_height];
+        let high = [style.max_width, style.max_height];
+        let low = [0, 1].map(|axis| bound(low[axis], axis).unwrap_or(0).clamp(0, MAX_WIDTH));
+        [low, [0, 1].map(|axis| high[axis].and_then(|value| bound(value, axis)).unwrap_or(MAX_WIDTH).clamp(low[axis], MAX_WIDTH))]
+    }
+
     pub(super) fn decoded_image_dimensions(
         &self, style: &Style, available: i32, width: Option<i32>, height: Option<i32>,
         natural: (i32, i32), height_reference: Option<i32>,
@@ -368,14 +410,7 @@ impl Engine<'_> {
         let definite = |value: Option<i32>, axis: usize| value.map(|value|
             (value - if style.border_box { edges[axis] } else { 0 }).clamp(0, MAX_WIDTH));
         let (width, height) = (definite(width, 0), definite(height, 1));
-        let bound = |value, reference, edge| self.dimension(value, reference, style, edge)
-            .unwrap_or(0).clamp(0, MAX_WIDTH);
-        let low = [bound(style.min_width, Some(available), edges[0]),
-            bound(style.min_height, height_reference, edges[1])];
-        let high = [style.max_width.and_then(|value| self.dimension(value, Some(available), style, edges[0]))
-                .unwrap_or(MAX_WIDTH).clamp(low[0], MAX_WIDTH),
-            style.max_height.and_then(|value| self.dimension(value, height_reference, style, edges[1]))
-                .unwrap_or(MAX_WIDTH).clamp(low[1], MAX_WIDTH)];
+        let [low, high] = self.image_bounds(style, available, height_reference);
         let (nw, nh) = natural;
         let proportional = |value: i32, numerator: i32, denominator: i32| {
             (i64::from(value) * i64::from(numerator) / i64::from(denominator.max(1)))
