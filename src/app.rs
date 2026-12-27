@@ -1062,6 +1062,8 @@ impl App {
 
     fn start_checked_request(&mut self, navigation: NavigationRequest) {
         let NavigationRequest { location, kind, mode, mut request, form_policy, link_origin, link_policy, native_form_origin, local } = navigation;
+        // A new page has the fonts that are installed now.
+        self.base_fonts.follow_system();
         if local {
             if !matches!(kind, NavigationKind::Reload { .. }) {
                 self.cancel_pending();

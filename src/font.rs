@@ -451,6 +451,14 @@ impl Font {
         Self::parse_face(source, 0)
     }
 
+    /// A font of a file by its number there.
+    pub(crate) fn parse_index(source: &[u8], index: usize) -> Result<Self> {
+        if index == 0 { return Self::parse(source); }
+        if source.len() > MAX_FONT_BYTES { return Err("Font exceeds the 16 MiB limit.".into()); }
+        if !source.starts_with(b"ttcf") || index >= u32_at(source, 8)? as usize { return Err(NO_FACE.into()); }
+        Self::parse_face(source, u32_at(source, 12 + 4 * index)? as usize)
+    }
+
     /// Table offsets count from the start of the file, also in a collection.
     fn parse_face(source: &[u8], directory: usize) -> Result<Self> {
         let version = u32_at(source, directory)?;

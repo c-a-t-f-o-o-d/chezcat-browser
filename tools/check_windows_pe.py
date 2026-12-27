@@ -20,6 +20,7 @@ import tomllib
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 # The original system imports, WinMM PCM output, and native password security:
 # CredUI prompting, Windows account verification and current-user DPAPI key wrapping.
+# DirectWrite only lists the installed fonts and gives the bytes of their files.
 # A build may omit an unused DLL; it may not add another
 # dependency silently. --baseline-exe additionally requires the same import set.
 SYSTEM_DLLS = {
@@ -28,6 +29,7 @@ SYSTEM_DLLS = {
     "ntdll.dll", "ole32.dll", "shell32.dll", "user32.dll", "ws2_32.dll",
     "winmm.dll",
     "advapi32.dll", "credui.dll", "crypt32.dll",
+    "dwrite.dll",
 }
 
 
@@ -356,7 +358,7 @@ def main():
                    "cargo": str(PROJECT_ROOT / "Cargo.toml"),
                    "icon": str(PROJECT_ROOT / "assets/chezcat.ico")},
         "allowlisted_system_dlls": sorted(SYSTEM_DLLS),
-        "import_allowlist_basis": "Original Windows system imports, WinMM PCM output, and native password prompting/account verification/current-user DPAPI key wrapping.",
+        "import_allowlist_basis": "Original Windows system imports, WinMM PCM output, and native password prompting/account verification/current-user DPAPI key wrapping, and the read-only DirectWrite catalog of installed fonts.",
         "baseline_comparison_requested": baseline is not None,
         "runtime_executed_on_windows": False,
         "scope": "Static PE headers, imports, VERSIONINFO and all icon/group resource bytes; executable not run.",
