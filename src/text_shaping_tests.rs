@@ -54,6 +54,19 @@ fn a_ligature_has_a_place_for_each_of_its_characters() {
     // Tracked text keeps its letters apart.
     let apart = font.clone().with_ligatures(false).shape("ofio").with_letter_spacing(10);
     assert_eq!((glyphs(&apart).iter().map(|glyph| glyph.0).collect::<Vec<_>>(), places(&apart)), (vec![4, 6, 4, 4], vec![0, 70, 140, 210, 270]));
+    // A glyph that the font makes in any case stays whole.
+    let whole = font.shape("ofio").with_letter_spacing(10);
+    assert_eq!((glyphs(&whole), places(&whole)), (vec![(4, 0, 0), (7, 70, 0), (4, 150, 0)], vec![0, 70, 105, 150, 210]));
+    // The pen that looks for the end of a line measures the same.
+    let font = &font.clone().with_ligatures(false);
+    for text in ["oA\u{301}Vo\u{301} fi", "A\u{200b}\u{301}V", "\u{416}o\u{ad}V", "\u{301}oo"] {
+        let (mut pen, mut read) = (Pen::default(), String::new());
+        for character in text.chars() {
+            read.push(character);
+            assert_eq!(font.advance_pen_letter_spaced(&mut pen, character, 0, 10), font.shape(&read).with_letter_spacing(10).width(), "{read:?}");
+        }
+    }
+    let font = ruled();
     // Characters without a picture can join the letters or keep them apart.
     assert_eq!(glyphs(&font.shape("f\u{200d}i")), [(7, 0, 0)]);
     assert_eq!(glyphs(&font.shape("f\u{200c}i")), [(6, 0, 0), (4, 60, 0)]);

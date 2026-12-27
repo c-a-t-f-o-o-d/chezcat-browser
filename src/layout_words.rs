@@ -21,22 +21,34 @@ impl Engine<'_> {
         if style.letter_spacing == Length::Px(0.0) { 0 } else { self.length(style.letter_spacing, 0, style).unwrap_or(0) }
     }
 
-    pub(super) fn letter_edge(&self, character: Option<char>, style: &Style) -> Option<i32> {
-        character.filter(|&c| crate::text::letter_unit(c)).map(|_| self.letter_spacing(style))
+    /// What a text asks for before it.
+    pub(super) fn first_edge(&self, text: &str, style: &Style) -> Option<Edge> {
+        crate::text_letter_spacing::first(text.chars()).map(|side| Edge { side, room: self.letter_spacing(style) })
     }
 
-    pub(super) fn previous_letter_spacing(&self) -> Option<i32> {
+    /// What a text asks for after it.
+    pub(super) fn last_edge(&self, text: impl DoubleEndedIterator<Item = char>, style: &Style) -> Option<Edge> {
+        crate::text_letter_spacing::last(text).map(|side| Edge { side, room: self.letter_spacing(style) })
+    }
+
+    pub(super) fn previous_edge(&self) -> Option<Edge> {
         let mut previous = self.flow.atoms.last().copied()?;
         if matches!(self.atoms[previous].kind, AtomKind::Text(run) if self.leaves.runs[run].text.is_empty()) {
             previous = self.flow.empty_inline_predecessor?;
         }
         let AtomKind::Text(run) = self.atoms[previous].kind else { return None; };
-        let run = &self.leaves.runs[run];
-        self.letter_edge(run.text.chars().next_back(), &self.styles[run.node])
+        let mut run = &self.leaves.runs[run];
+        if run.text.chars().all(crate::text::unseen) {
+            // Text that nobody sees does not stand between two letters.
+            let before = self.flow.atoms.iter().rev().skip_while(|&&atom| atom != previous).skip(1).take(16);
+            run = before.map_while(|&atom| match self.atoms[atom].kind { AtomKind::Text(run) => Some(&self.leaves.runs[run]), _ => None })
+                .find(|run| !run.text.chars().all(crate::text::unseen))?;
+        }
+        self.last_edge(run.text.chars(), &self.styles[run.node])
     }
 
     pub(super) fn letter_boundary(&self, text: &str, style: &Style) -> i32 {
-        letter_average(self.flow.letter_after_space.or_else(|| self.previous_letter_spacing()), self.letter_edge(text.chars().next(), style))
+        Edge::between(self.flow.letter_after_space.or_else(|| self.previous_edge()), self.first_edge(text, style))
     }
 
     pub(super) fn spaced_shape(&self, text: &str, style: &Style, word: i32) -> Option<Shape> {
@@ -188,21 +200,21 @@ impl Engine<'_> {
     }
 
     pub(super) fn preview_ascii_fragment(&self, text: &str, style: &Style, width: &mut i32,
-        previous_letter: &mut Option<i32>, remaining: &mut usize) -> Option<()> {
+        previous_letter: &mut Option<Edge>, remaining: &mut usize) -> Option<()> {
         if text.len() > *remaining { return None; }
         *remaining -= text.len();
         // Match actual storage runs, including native pen restarts and the
         // letter boundary between runs. No combined string or DOM text copy.
         for chunk in word_storage_chunks(text) {
             if self.finished() { return None; }
-            let letter = self.letter_edge(chunk.chars().next(), style);
+            let letter = self.first_edge(chunk, style);
             let spacing = self.preserved_word_spacing(chunk, style);
             let shaped = self.spaced_shape(chunk, style, spacing);
             let advance = shaped.as_ref().map_or_else(
                 || (chunk.chars().count() as i32).saturating_mul(self.space_width(style)), Shape::width);
-            *width = width.saturating_add(letter_average(*previous_letter, letter))
+            *width = width.saturating_add(Edge::between(*previous_letter, letter))
                 .saturating_add(advance);
-            *previous_letter = self.letter_edge(chunk.chars().next_back(), style);
+            *previous_letter = self.last_edge(chunk.chars(), style);
         }
         Some(())
     }
@@ -222,7 +234,7 @@ impl Engine<'_> {
 
     // Continue from the actual current-fragment pen width. Preserved text may
     // include spaces/tabs before that fragment; never reshape or copy them.
-    pub(super) fn fragmented_ascii_word_suffix_width(&self, mut width: i32, mut letter: Option<i32>,
+    pub(super) fn fragmented_ascii_word_suffix_width(&self, mut width: i32, mut letter: Option<Edge>,
         mut remaining: usize) -> Option<i32> {
         if self.next_siblings.is_empty() { return None; }
         let mut node = self.current_node;

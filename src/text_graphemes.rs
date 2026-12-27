@@ -34,6 +34,9 @@ fn class(character: char) -> Class {
 /// Whether a character is Extended_Pictographic.
 pub(crate) fn picture(character: char) -> bool { class(character) == Picture }
 
+/// Whether a character goes on with every letter before it.
+pub(crate) fn goes_with(character: char) -> bool { matches!(class(character), Extend | ExtendAlone | Linker | Joiner | Spacing) }
+
 /// Finds the boundaries of a text from its start.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Boundaries {

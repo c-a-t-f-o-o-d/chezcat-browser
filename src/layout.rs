@@ -14,6 +14,7 @@ use crate::forms::{self, Kind};
 use crate::html::{Document, NodeKind};
 use crate::paint::{ClipRect, GLYPH_ADVANCE, GLYPH_HEIGHT};
 use crate::text::{FontSpec, Shape};
+use crate::text_letter_spacing::Edge;
 
 /// A run is a piece of text in one line. The highest page has room for this
 /// many lines of 16 pixels.
@@ -240,10 +241,10 @@ struct IntrinsicInline {
     trailing_space: bool,
     leading_space_width: i32,
     trailing_space_width: i32,
-    first_letter: Option<i32>,
-    last_letter: Option<i32>,
-    leading_space_letter: Option<i32>,
-    trailing_space_letter: Option<i32>,
+    first_letter: Option<Edge>,
+    last_letter: Option<Edge>,
+    leading_space_letter: Option<Edge>,
+    trailing_space_letter: Option<Edge>,
     first_content: bool,
     last_content: bool,
     middle: i32,
@@ -1400,16 +1401,12 @@ fn word_storage_chunks(mut text: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-fn letter_average(before: Option<i32>, after: Option<i32>) -> i32 {
-    match (before, after) { (Some(a), Some(b)) => ((f64::from(a) + f64::from(b)) / 2.0).round() as i32, _ => 0 }
-}
-
 // Preview admitted preserved words with the same UTF8 storage runs, native
 // pen restarts and retained separator metrics as guarded placement.
 #[allow(clippy::too_many_arguments)]
 fn preserved_spacing_preview(
     word: &str, font: Option<&FontSpec>, advance: i32, mut pen: crate::text::Pen,
-    mut width: i32, prefix_bytes: usize, mut previous: bool, spacing: i32, letter: i32,
+    mut width: i32, prefix_bytes: usize, spacing: i32, letter: i32,
     mut active: impl FnMut() -> bool,
 ) -> Option<i32> {
     let limit = crate::text::MAX_SHAPED_CHARACTERS.saturating_sub(prefix_bytes);
@@ -1417,24 +1414,21 @@ fn preserved_spacing_preview(
     let mut completed = 0i32;
     for (index, character) in word.chars().take(limit).enumerate() {
         if index % 1_024 == 0 && !active() { return None; }
-        let unit = crate::text::letter_unit(character);
         if bytes + character.len_utf8() > 4_096 {
             if let Some(font) = font { width = font.pen_width(&mut pen); }
             completed = completed.saturating_add(width)
-                .saturating_add(if previous && unit { letter } else { 0 });
+                .saturating_add(pen.room(character, letter));
             width = 0;
             pen = crate::text::Pen::default();
             bytes = 0;
-            previous = false;
         }
         match font {
             None => width = width.saturating_add(advance)
                 .saturating_add(if crate::text::is_word_separator(character) { spacing } else { 0 })
-                .saturating_add(if previous && unit { letter } else { 0 }),
+                .saturating_add(pen.room(character, letter)),
             Some(font) => font.feed_spaced(&mut pen, character, spacing, letter),
         }
         bytes += character.len_utf8();
-        previous = unit;
     }
     if let Some(font) = font.filter(|_| bytes != prefix_bytes || completed != 0) { width = font.pen_width(&mut pen); }
     active().then_some(completed.saturating_add(width))
@@ -1475,7 +1469,7 @@ struct Flow {
     lead: [i32; 2],
     ahead: i32,
     glued: bool,
-    letter_after_space: Option<i32>,
+    letter_after_space: Option<Edge>,
     // Meaningful predecessor of trailing empty-inline geometry markers.
     empty_inline_predecessor: Option<usize>,
     preserved_break_after: bool,

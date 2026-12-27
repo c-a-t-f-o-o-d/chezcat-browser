@@ -96,6 +96,15 @@ pub(crate) fn sign(character: char) -> bool { character as u32 >= 0x900 && lette
 /// Whether a letter after this character is in the same cluster.
 pub(crate) fn links(character: char) -> bool { character as u32 >= 0x900 && matches!(letter(character).class, Halant | Repha | Stacker | NumberJoiner) }
 
+/// Whether this character is only there to write the next one below or beside
+/// the one before it. Other signs of this kind stay visible without a common
+/// picture. In Kannada every consonant can stand below another.
+pub(crate) fn stacks(character: char) -> bool {
+    let code = character as u32;
+    code >= 0x900 && (code == 0xccd || crate::text_indic::named(code, INDIC_KINDS, INDIC_KIND_NAMES) == Some("Invisible_Stacker")
+        || matches!(letter(character).class, Repha | Stacker | NumberJoiner | PartJoiner))
+}
+
 /// The features in their stages. `forms` are those of joining letters, and
 /// `always` and `ligatures` the bits of the glyphs that take part.
 pub(crate) fn stages(forms: &[Feature], always: u32, ligatures: u32) -> Vec<Vec<Feature>> {

@@ -547,6 +547,10 @@ fn svg_text_joins_letters_over_its_elements() {
         assert!(is_v(&ruled(&format!("<text x='50' y='100'>{body}</text>")), 110., 100., 100.), "{body}");
     }
     assert!(!is_v(&ruled("<text x='50' y='100'>\u{62f}\u{628}</text>"), 50., 100., 100.));
+    // Spacing divides no word, also where two of its letters do not join.
+    for word in ["\u{628}\u{62f}", "\u{62f}\u{628}", "\u{62f}<tspan>\u{628}</tspan>\u{62f}"] {
+        assert!(ruled(&format!("<text x='50' y='100' letter-spacing='10'>{word}</text>")).pixels == ruled(&format!("<text x='50' y='100'>{word}</text>")).pixels, "{word}");
+    }
     // A position of its own does not change the form either.
     assert!(is_v(&ruled("<text x='118 300' y='100' direction='rtl'>\u{628}\u{62f}</text>"), 50., 100., 100.));
 }

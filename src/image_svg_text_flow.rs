@@ -7,6 +7,7 @@ use crate::font::vertical::{self, orientation};
 use crate::font_shaping::Stance;
 use crate::text::{FontSpec, Run};
 use crate::text_graphemes;
+use crate::text_letter_spacing::Side;
 use crate::text_joining::{joined, places};
 use std::collections::HashMap;
 use std::ops::Range;
@@ -60,7 +61,8 @@ impl Build {
         for character in self.characters.iter_mut().filter(|character| character.upright && !character.empty) {
             character.column = character.face.as_ref().and_then(|face| face.font.vertical(character.glyph));
         }
-        for at in 0..self.characters.len() { self.characters[at].advance = self.advance(at); }
+        let rooms = self.rooms();
+        for (at, room) in rooms.into_iter().enumerate() { self.characters[at].advance = self.advance(at, room); }
     }
 
     /// Choose which characters stand upright in vertical text. Those of a
@@ -229,13 +231,33 @@ impl Build {
         glyph.is_some()
     }
 
-    fn advance(&self, at: usize) -> f64 {
+    /// The characters with a place for `letter-spacing` on their right side.
+    /// No gap divides the letters of a word in a script that joins them.
+    fn rooms(&self) -> Vec<bool> {
+        let mut rooms = vec![true; self.characters.len()];
+        if self.spans.iter().all(|span| span.style.text.letter == 0.) { return rooms; }
+        let mut before: Option<(usize, Option<Side>)> = None;
+        for &at in &self.visual {
+            let character = &self.characters[at];
+            if character.attached || crate::text::unseen(character.source) { continue; }
+            let side = Side::of(character.source);
+            if let Some((left, Some(last))) = before { rooms[left] = side.is_none_or(|side| last.apart(side)); }
+            before = Some((at, side));
+        }
+        for at in 1..rooms.len() {
+            if self.characters[at].attached { rooms[at] = rooms[at - 1]; }
+        }
+        rooms
+    }
+
+    fn advance(&self, at: usize, room: bool) -> f64 {
         let character = &self.characters[at];
         let style = &self.spans[character.span].style;
         if character.empty { return 0.; }
         // Spacing follows the last mark of a letter.
         let last = character.shaped.is_some() || self.characters.get(at + 1).is_none_or(|next| !next.attached || next.right);
-        let mut advance = if last && !(character.attached && character.right) { style.text.letter } else { 0. };
+        let spaced = room && last && !(character.attached && character.right);
+        let mut advance = if spaced { style.text.letter } else { 0. };
         if character.attached && character.right { return advance; }
         if matches!(character.source, ' ' | '\u{a0}') { advance += style.text.word; }
         // Without vertical metrics, an upright letter takes the font size.

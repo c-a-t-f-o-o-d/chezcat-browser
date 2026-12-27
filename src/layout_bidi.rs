@@ -238,9 +238,12 @@ impl<'a> Engine<'a> {
 
     /// The width of a word whose parts are placed one by one.
     pub(super) fn leveled_width(&self, word: &str, levels: &[Level], style: &Style) -> i32 {
+        let mut before = None;
         level_parts(word, levels).iter().fold(0i32, |width, (part, level, places)| {
             let spacing = self.preserved_word_spacing(part, style);
-            width.saturating_add(self.shape_from(part, style, spacing, level[0] % 2 == 1, joined(places.iter())).map_or_else(|| self.text_width(part, style), |shape| shape.width()))
+            let room = Edge::between(before, self.first_edge(part, style));
+            before = self.last_edge(part.chars(), style);
+            width.saturating_add(room).saturating_add(self.shape_from(part, style, spacing, level[0] % 2 == 1, joined(places.iter())).map_or_else(|| self.text_width(part, style), |shape| shape.width()))
         })
     }
 

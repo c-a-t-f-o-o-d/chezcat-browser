@@ -41,8 +41,8 @@ fn letter_spacing_original_signed_character_overlap(){
 #[test]
 fn letter_spacing_original_default_and_complex_pair_controls(){
  for value in ["normal","0px"]{for mode in ["normal","pre","pre-wrap","break-spaces"]{let(d,p)=page(&format!("<div id=host style='white-space:{mode};letter-spacing:{value}'>AVA</div>"),"",1.0);let v=points(&d,&p,"host");assert_eq!(v[1].1,92);assert_eq!(v[2].1,104);}}
- // No general grapheme, bidi or cursive shaping acceptance is inferred.
- for text in ["العربية","A\u{301}B","A\u{200b}B","é漢字"]{let(d,p)=page(&format!("<div id=host style='white-space:pre;letter-spacing:8px'>{text}</div>"),"",1.0);let v=points(&d,&p,"host");for(i,(_,x,_))in v.iter().enumerate(){assert_eq!(*x,80+12*i as i32);}}
+ // Letters that join and marks stay together, and hidden characters change nothing.
+ for(text,rooms)in[("العربية",[0;7].as_slice()),("A\u{301}B",&[0,0,1]),("A\u{200b}B",&[0,0,1]),("é漢字",&[0,1,2])]{let(d,p)=page(&format!("<div id=host style='white-space:pre;letter-spacing:8px'>{text}</div>"),"",1.0);let v=points(&d,&p,"host");for(i,(_,x,_))in v.iter().enumerate(){assert_eq!(*x,80+12*i as i32+8*rooms[i],"{text}/{i}");}}
 }
 
 // Horizontal text boundary, intrinsic and guarded preview regression checks.

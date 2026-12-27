@@ -189,16 +189,16 @@ impl Engine<'_> {
         let mut last = node;
         let hyphen = |at: usize, last: usize| if at > from && lines.breaks.get(at) == Some(&Break::Hyphen) { self.hyphen_width(&self.styles[last]) } else { 0 };
         let (mut width, mut opening, mut space) = (0i32, 0i32, false);
-        let mut letter = from.checked_sub(1).and_then(|last| self.letter_edge(Some(lines.text[last]), &self.styles[node]));
+        let mut letter = from.checked_sub(1).and_then(|last| self.last_edge(lines.text[..=last].iter().copied(), &self.styles[node]));
         let mut part = String::new();
         let mut pieces = pieces.iter().peekable();
-        let flush = |part: &mut String, node: usize, width: &mut i32, letter: &mut Option<i32>| {
+        let flush = |part: &mut String, node: usize, width: &mut i32, letter: &mut Option<Edge>| {
             if part.is_empty() { return; }
             let style = &self.styles[node];
             let spacing = self.preserved_word_spacing(part, style);
             let own = self.shape_from(part, style, spacing, false, [false; 2]).map_or_else(|| self.text_width(part, style), |shape| shape.width());
-            *width = width.saturating_add(letter_average(*letter, self.letter_edge(part.chars().next(), style))).saturating_add(own);
-            *letter = self.letter_edge(part.chars().next_back(), style);
+            *width = width.saturating_add(Edge::between(*letter, self.first_edge(part, style))).saturating_add(own);
+            *letter = self.last_edge(part.chars(), style);
             part.clear();
         };
         for at in from..=lines.text.len().min(from + MOST) {
@@ -246,9 +246,9 @@ impl Engine<'_> {
         let previous = self.previous_content();
         let content = previous.is_some() || self.flow.space_pending || self.flow.preserved_break_after;
         self.flow.preserved_break_after = false;
-        let space_letter = (self.flow.space_pending && !self.flow.atoms.is_empty()).then_some(self.flow.pending_space_letter);
+        let space_letter = (self.flow.space_pending && !self.flow.atoms.is_empty()).then_some(Edge::space(self.flow.pending_space_letter));
         let gap = if space_letter.is_some() {
-            self.flow.pending_space_width.saturating_add(letter_average(self.previous_letter_spacing(), space_letter))
+            self.flow.pending_space_width.saturating_add(Edge::between(self.previous_edge(), space_letter))
         } else { 0 };
         self.flow.space_pending = false;
         self.place_broken(word, &characters, &known.lines, from, style, link, (gap, space_letter), content);
@@ -273,7 +273,7 @@ impl Engine<'_> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn place_broken(&mut self, text: &str, characters: &[char], lines: &Lines, from: usize, style: &Style, link: Option<usize>, (gap, space_letter): (i32, Option<i32>), content: bool) {
+    fn place_broken(&mut self, text: &str, characters: &[char], lines: &Lines, from: usize, style: &Style, link: Option<usize>, (gap, space_letter): (i32, Option<Edge>), content: bool) {
         let count = characters.len();
         if count == 0 || self.finished() { return; }
         let breaks = &lines.breaks[from..from + count];
@@ -289,7 +289,7 @@ impl Engine<'_> {
         let shaped = self.spaced_shape(text, style, self.preserved_word_spacing(text, style));
         let fitting = |start: usize, available: i32| shaped.as_ref().map_or_else(|| (available.max(0) / advance) as usize, |shape| shape.fitting_count(start, available));
         let ahead = if wraps { self.ahead(lines, from + count, false) } else { 0 };
-        let boundary = letter_average(space_letter.or_else(|| self.previous_letter_spacing()), self.letter_edge(characters.first().copied(), style));
+        let boundary = Edge::between(space_letter.or_else(|| self.previous_edge()), self.first_edge(text, style));
         let room = self.flow.right.saturating_sub(self.flow.x).saturating_sub(gap).saturating_sub(boundary);
         // No line divides a text that fits, so no hyphen shows in it.
         let hyphen = if characters.contains(&SOFT_HYPHEN) && count > fitting(0, room.saturating_sub(ahead)) { self.hyphen_width(style) } else { 0 };

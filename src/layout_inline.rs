@@ -368,14 +368,12 @@ impl Engine<'_> {
                 pen = crate::text::Pen::default();
                 width = 0;
             }
-            let pair = chunk.chars().next_back().is_some_and(crate::text::letter_unit)
-                && crate::text::letter_unit(character);
             let unit = advance.saturating_add(if advance > 0 && crate::text::is_word_separator(character) { spacing } else { 0 });
             let mut trial = pen.clone();
-            let mut next = font.as_ref().map_or_else(
-                || width.saturating_add(unit).saturating_add(if pair { letter } else { 0 }),
-                |font| font.advance_pen_letter_spaced(&mut trial, character, spacing, letter),
-            );
+            let mut next = match &font {
+                None => width.saturating_add(unit).saturating_add(trial.room(character, letter)),
+                Some(font) => font.advance_pen_letter_spaced(&mut trial, character, spacing, letter),
+            };
             let mut encoded = [0; 4];
             let first = character.encode_utf8(&mut encoded);
             let edge = self.letter_boundary(if chunk.is_empty() { first } else { &chunk }, style);
@@ -386,8 +384,10 @@ impl Engine<'_> {
                 self.finish_line(false, 0);
                 if self.finished() { break; }
                 trial = crate::text::Pen::default();
-                next = font.as_ref().map_or(unit,
-                    |font| font.advance_pen_letter_spaced(&mut trial, character, spacing, letter));
+                next = match &font {
+                    None => unit.saturating_add(trial.room(character, letter)),
+                    Some(font) => font.advance_pen_letter_spaced(&mut trial, character, spacing, letter),
+                };
             }
             chunk.push(character);
             pen = trial;
@@ -422,11 +422,11 @@ impl Engine<'_> {
         let spacing = self.preserved_word_spacing(word, style);
         let shaped = self.spaced_shape(word, style, spacing);
         let characters: Vec<char> = word.chars().collect();
-        let space_letter = (self.flow.space_pending && !self.flow.atoms.is_empty()).then_some(self.flow.pending_space_letter);
+        let space_letter = (self.flow.space_pending && !self.flow.atoms.is_empty()).then_some(Edge::space(self.flow.pending_space_letter));
         let gap = if space_letter.is_some() {
-            self.flow.pending_space_width.saturating_add(letter_average(self.previous_letter_spacing(), space_letter))
+            self.flow.pending_space_width.saturating_add(Edge::between(self.previous_edge(), space_letter))
         } else { 0 };
-        let boundary = letter_average(space_letter.or_else(|| self.previous_letter_spacing()), self.letter_edge(word.chars().next(), style));
+        let boundary = Edge::between(space_letter.or_else(|| self.previous_edge()), self.first_edge(word, style));
         let word_width = shaped.as_ref().map_or_else(
             || (characters.len().min(MAX_TEXT_WIDTH as usize) as i32).saturating_mul(advance),
             Shape::width,
@@ -513,9 +513,9 @@ impl Engine<'_> {
             // A collapsed space before preserved content still owns its advance.
             // A leading forced break trims it; empty text above consumes nothing.
             if !self.flow.atoms.is_empty() && !text.starts_with(['\r', '\n']) {
-                let space = Some(self.flow.pending_space_letter);
+                let space = Some(Edge::space(self.flow.pending_space_letter));
                 self.flow.x = self.flow.x.saturating_add(self.flow.pending_space_width)
-                    .saturating_add(letter_average(self.previous_letter_spacing(), space)).clamp(-MAX_HEIGHT, MAX_HEIGHT);
+                    .saturating_add(Edge::between(self.previous_edge(), space)).clamp(-MAX_HEIGHT, MAX_HEIGHT);
                 self.flow.letter_after_space = space;
             }
             self.flow.space_pending = false;
@@ -575,9 +575,8 @@ impl Engine<'_> {
                     flush(engine, chunk, pen, width);
                     if engine.finished() { break; }
                 }
-                let pair = chunk.chars().next_back().is_some_and(crate::text::letter_unit) && crate::text::letter_unit(character);
                 match &font {
-                    None => *width = width.saturating_add(advance).saturating_add(if crate::text::is_word_separator(character) { spacing } else { 0 }).saturating_add(if pair { letter } else { 0 }),
+                    None => *width = width.saturating_add(advance).saturating_add(if crate::text::is_word_separator(character) { spacing } else { 0 }).saturating_add(pen.room(character, letter)),
                     Some(font) => font.feed_spaced(pen, character, spacing, letter),
                 }
                 chunk.push(character);
@@ -610,7 +609,10 @@ impl Engine<'_> {
                 }
                 b' ' => {
                     let mut trial = pen.clone();
-                    let next = font.as_ref().map_or(width.saturating_add(advance).saturating_add(spacing).saturating_add(if chunk.chars().next_back().is_some_and(crate::text::letter_unit) { letter } else { 0 }), |font| font.advance_pen_letter_spaced(&mut trial, ' ', spacing, letter));
+                    let next = match &font {
+                        None => width.saturating_add(advance).saturating_add(spacing).saturating_add(trial.room(' ', letter)),
+                        Some(font) => font.advance_pen_letter_spaced(&mut trial, ' ', spacing, letter),
+                    };
                     let edge = self.letter_boundary(if chunk.is_empty() { " " } else { &chunk }, style);
                     if style.white_space == WhiteSpace::BreakSpaces && (boundary || style.dividing().enabled(style.white_space))
                         && (!self.flow.atoms.is_empty() || !chunk.is_empty())
@@ -629,14 +631,13 @@ impl Engine<'_> {
                     if boundary && (!self.flow.atoms.is_empty() || !chunk.is_empty()) {
                         let preview = preserved_spacing_preview(word, font.as_ref(), advance,
                             pen.clone(), width, chunk.len(),
-                            chunk.chars().next_back().is_some_and(crate::text::letter_unit),
                             spacing, letter, || !self.finished());
                         let Some(mut next) = preview else { break; };
                         if bytes == tail.len() && word.chars().all(collapsed_word_character) {
                             if let Some(remaining) = crate::text::MAX_SHAPED_CHARACTERS
                                 .checked_sub(chunk.len().saturating_add(word.len())) {
                                 next = self.fragmented_ascii_word_suffix_width(next,
-                                    self.letter_edge(word.chars().next_back(), style), remaining).unwrap_or(next);
+                                    self.last_edge(word.chars(), style), remaining).unwrap_or(next);
                             }
                         }
                         let edge = self.letter_boundary(if chunk.is_empty() { word } else { &chunk }, style);
@@ -740,14 +741,17 @@ impl Engine<'_> {
                 chunk_width = 0;
                 pen = crate::text::Pen::default();
             }
-            let pair = chunk.chars().next_back().is_some_and(crate::text::letter_unit) && crate::text::letter_unit(character);
             if chunk.is_empty() { pen = begin(at); }
-            let mut next_width = font.as_ref().map_or(chunk_width.saturating_add(advance).saturating_add(if crate::text::is_word_separator(character) { spacing } else { 0 }).saturating_add(if pair { letter } else { 0 }), |font| {
-                font.feed_spaced(&mut pen, character, spacing, letter);
-                // Only text that can wrap here has to know its width.
-                if wrap { font.pen_width_joined(&mut pen, goes_on) } else { 0 }
-            });
-            let edge = if chunk.is_empty() { letter_average(self.flow.letter_after_space.or_else(|| self.previous_letter_spacing()), self.letter_edge(Some(character), style)) } else { self.letter_boundary(&chunk, style) };
+            let blank = |pen: &mut crate::text::Pen, character| advance.saturating_add(if crate::text::is_word_separator(character) { spacing } else { 0 }).saturating_add(pen.room(character, letter));
+            let mut next_width = match &font {
+                None => chunk_width.saturating_add(blank(&mut pen, character)),
+                Some(font) => {
+                    font.feed_spaced(&mut pen, character, spacing, letter);
+                    // Only text that can wrap here has to know its width.
+                    if wrap { font.pen_width_joined(&mut pen, goes_on) } else { 0 }
+                }
+            };
+            let edge = if chunk.is_empty() { self.letter_boundary(character.encode_utf8(&mut [0; 4]), style) } else { self.letter_boundary(&chunk, style) };
             if let Some((first, cut)) = open.filter(|open| wrap && (open.1 > 0 || !self.flow.atoms.is_empty())
                 && self.flow.x.saturating_add(edge).saturating_add(next_width) > self.flow.right) {
                 // The line ends before a whole character of the reader.
@@ -755,11 +759,14 @@ impl Engine<'_> {
                 flush(self, &mut chunk);
                 chunk = rest;
                 pen = begin(first);
-                let blank = |character| advance.saturating_add(if crate::text::is_word_separator(character) { spacing } else { 0 });
-                next_width = font.as_ref().map_or_else(|| chunk.chars().chain([character]).map(blank).fold(0, i32::saturating_add), |font| {
-                    for character in chunk.chars().chain([character]) { font.feed_spaced(&mut pen, character, spacing, letter); }
-                    font.pen_width_joined(&mut pen, goes_on)
-                });
+                let rest = chunk.chars().chain([character]);
+                next_width = match &font {
+                    None => rest.fold(0, |width, character| width.saturating_add(blank(&mut pen, character))),
+                    Some(font) => {
+                        for character in rest { font.feed_spaced(&mut pen, character, spacing, letter); }
+                        font.pen_width_joined(&mut pen, goes_on)
+                    }
+                };
                 open = Some((first, 0));
                 self.finish_line(false, 0);
             }
