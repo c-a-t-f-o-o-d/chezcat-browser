@@ -69,7 +69,7 @@ fn width_comes_before_slant_and_slant_before_weight() {
 #[test]
 fn a_face_with_ranges_gives_its_nearest_place() {
     let face = extent((750, 1000), Slants::Oblique(-50, 100), (300, 700));
-    let wanted = Wanted { weight: 900, width: 500, slant: Slant::Oblique(200), synthesis: Synthesis::default() };
+    let wanted = Wanted { weight: 900, width: 500, slant: Slant::Oblique(200), ..Wanted::new(900, false) };
     assert_eq!(face.nearest(&wanted), Place { weight: 700, width: 750, slant: Slant::Oblique(100) });
     let slant = |slants, slant| Extent { slants, ..face }.nearest(&Wanted { slant, ..wanted }).slant;
     assert_eq!(slant(Slants::Oblique(0, 200), Slant::Italic), Slant::Oblique(110));

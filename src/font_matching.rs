@@ -23,6 +23,9 @@ pub struct Wanted {
     pub width: u16,
     pub slant: Slant,
     pub synthesis: Synthesis,
+    /// The language of the text. It chooses among the installed fonts for
+    /// characters that no font of the text has.
+    pub language: Option<crate::text_language::Tag>,
 }
 
 /// Whether a missing bold or slanted face may be made from another one.
@@ -38,7 +41,7 @@ impl Default for Synthesis {
 
 impl Wanted {
     pub fn new(weight: u16, italic: bool) -> Self {
-        Self { weight, width: 1000, slant: Slant::of(italic), synthesis: Synthesis::default() }
+        Self { weight, width: 1000, slant: Slant::of(italic), synthesis: Synthesis::default(), language: None }
     }
 
     /// The slant that the painter gives an upright face, as the change of x for

@@ -173,9 +173,22 @@ fn files_are_read_in_parts_that_are_given_back() {
         });
     }
     // The size is known before the first part.
-    for size in [0, 16 * PART as u64 + 1, u64::MAX] {
+    for size in [0, 32 * PART as u64 + 1, u64::MAX] {
         with(Facts { size, ..Facts::default() }, (400, false), |listed, world| assert!(listed.unwrap().read().is_none() && world.parts.borrow().is_empty(), "{size}"));
     }
+}
+
+#[test]
+fn a_part_of_a_file_is_read_alone_and_given_back() {
+    let facts = |fails| Facts { size: 10, data: (0..10).collect(), fails, ..Facts::default() };
+    with(facts(None), (400, false), |listed, world| {
+        let listed = listed.unwrap();
+        assert_eq!([(0, 4), (7, 3)].map(|(at, size)| listed.part(at, size)), [Some(vec![0, 1, 2, 3]), Some(vec![7, 8, 9])]);
+        // Nothing is asked for outside of the file.
+        assert_eq!([(0, 0), (7, 4), (10, 1), (u64::MAX, 1)].map(|(at, size)| listed.part(at, size)), [const { None }; 4]);
+        assert_eq!((world.parts.borrow().as_slice(), world.held.get()), (&[(0, 4), (7, 3)][..], 0));
+    });
+    for status in [true, false] { with(facts(Some((0, status))), (400, false), |listed, _| assert_eq!(listed.unwrap().part(0, 4), None)); }
 }
 
 #[test]

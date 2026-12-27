@@ -219,10 +219,16 @@ impl Listed {
     /// Which font of its file it is.
     pub(super) fn index(&self) -> usize { self.key.index as usize }
 
+    /// Some bytes of the file.
+    pub(super) fn part(&self, at: u64, size: usize) -> Option<Vec<u8>> {
+        if size == 0 || at.checked_add(size as u64)? > self.key.size { return None; }
+        unsafe { Fragment::new(&self.stream, at, size as u64) }.map(|part| part.bytes().to_vec())
+    }
+
     /// The whole file, as long as it has the size that it had in the catalog.
     pub(super) fn read(&self) -> Option<Vec<u8>> {
         const PART: u64 = 1024 * 1024;
-        if self.key.size == 0 || self.key.size > crate::font::MAX_FONT_BYTES as u64 { return None; }
+        if self.key.size == 0 || self.key.size > crate::font::MAX_INSTALLED_BYTES as u64 { return None; }
         let mut bytes = Vec::new();
         bytes.try_reserve_exact(self.key.size as usize).ok()?;
         while (bytes.len() as u64) < self.key.size {

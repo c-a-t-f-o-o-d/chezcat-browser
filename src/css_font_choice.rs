@@ -28,7 +28,7 @@ impl Style {
             Some(angle) => Slant::Oblique(angle),
             None => Slant::Italic,
         };
-        Wanted { weight: self.font_weight, width: self.font_choice.width, slant, synthesis: self.font_choice.synthesis }
+        Wanted { weight: self.font_weight, width: self.font_choice.width, slant, synthesis: self.font_choice.synthesis, language: self.language }
     }
 
     pub(super) fn set_slant(&mut self, slant: Slant) {
