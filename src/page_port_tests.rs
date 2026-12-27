@@ -262,7 +262,7 @@ fn a_stop_reaches_a_page_side_that_only_computes() {
 }
 
 fn pictures() -> ImageUpdate {
-    ImageUpdate { images: HashMap::new(), animations: HashMap::new(), outcomes: vec![(1, true)], events: Vec::new(), skipped: 0 }
+    ImageUpdate { images: HashMap::new(), files: HashMap::new(), animations: HashMap::new(), outcomes: vec![(1, true)], events: Vec::new(), skipped: 0 }
 }
 
 #[test]

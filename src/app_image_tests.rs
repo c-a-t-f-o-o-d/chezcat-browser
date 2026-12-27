@@ -987,7 +987,7 @@ fn image_slot_job(app: &App, site: &Site, background: bool, generation: u64, sou
     Job {
         epoch: 19,
         slot: if background { Slot::Background } else { Slot::ScriptImage },
-        request: DynamicImage { outside: false, marks: crate::http::image_request::ImageMarks::PLAIN, node: 7, generation, source: source.into(), density: 1.0, base: origin.clone(),
+        request: DynamicImage { outside: false, available: false, marks: crate::http::image_request::ImageMarks::PLAIN, node: 7, generation, source: source.into(), density: 1.0, base: origin.clone(),
             policy: crate::csp::PolicySet::new(&origin), origin },
         blocking: Arc::new(crate::blocking::Policy::new(&app.profile.data().settings.blocking)),
         network: app.network.clone(), cancel: Arc::new(AtomicBool::new(false)), enabled: true,
@@ -1016,13 +1016,14 @@ fn the_thread_that_fetches_a_picture_does_not_decode_it() {
         assert!(matches!(result.unwrap(), Loaded::Svg(_)));
         assert_eq!(ran, [seen]);
     }
-    // A damaged picture is refused, and a refused answer never gets there.
+    // A damaged picture is refused. The body of an error can be a picture, and
+    // if it is none, the error is reported.
     let (result, seen) = load(Slot::ScriptImage, "/bad.ppm");
     assert!(result.is_err());
     assert_eq!(seen, ["Picture on page-decode"]);
     let (result, seen) = load(Slot::ScriptImage, "/missing.ppm");
     assert!(result.err().unwrap().contains("HTTP 404"));
-    assert!(seen.is_empty());
+    assert_eq!(seen, ["Picture on page-decode"]);
 }
 
 fn image_slot_wait(condition: impl Fn() -> bool) {

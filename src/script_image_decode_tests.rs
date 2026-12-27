@@ -132,3 +132,16 @@ fn a_change_of_crossorigin_asks_again() {
     let requests = page.2.take_image_changes().2;
     assert_eq!(requests.iter().map(|request| (request.source.as_str(), request.marks.cors == crate::http::CorsSettingsMode::NoCors)).collect::<Vec<_>>(), [("/a", false)]);
 }
+
+#[test]
+fn a_file_that_the_page_has_already_takes_nothing_from_its_requests() {
+    let mut page = opened("");
+    run(&mut page, "var i=new Image;i.src='/a';");
+    page.2.state.images.spend_attempts();
+    for reused in [true, false] {
+        for mut request in page.2.take_image_changes().2 { request.available = reused; assert!(page.2.settle_dynamic_image(&request, true)); }
+        let (doc, forms, realm) = &mut page;
+        let refused = realm.console_eval(doc, forms, "i.src='/b'").errors;
+        assert_eq!(refused, usize::from(!reused), "{}", realm.report());
+    }
+}

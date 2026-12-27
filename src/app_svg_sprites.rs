@@ -245,7 +245,7 @@ impl App {
             (Some(_), None) => return Err("A web document cannot load local files.".into()),
         }
         let number = self.svg_sprites.requests.iter().sum::<usize>() + 1;
-        Ok(DynamicImage { outside: false,
+        Ok(DynamicImage { outside: false, available: false,
             marks: crate::http::image_request::ImageMarks { cors, ..crate::http::image_request::ImageMarks::PLAIN },
             node: number,
             generation: number as u64,

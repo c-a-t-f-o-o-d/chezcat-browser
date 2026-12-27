@@ -508,6 +508,8 @@ pub struct Completion {
 }
 pub struct ImageUpdate {
     pub images: HashMap<usize, Arc<Bitmap>>,
+    /// Which files these images show, unless an address contains its data.
+    pub files: HashMap<usize, crate::http::image_request::ImageKey>,
     pub animations: HashMap<usize, Arc<Animation>>,
     pub outcomes: Vec<(usize, bool)>,
     pub events: Vec<String>,
@@ -939,7 +941,7 @@ mod completed_document_handoff_tests {
             local_network_owner: None,
             download: None, request: None, active: None, standby_started: false, document: None,
             images: Some((7, ImageUpdate {
-                images: HashMap::new(), animations: HashMap::new(),
+                images: HashMap::new(), files: HashMap::new(), animations: HashMap::new(),
                 outcomes: vec![(3, true)], events: vec!["image before load".into()], skipped: 1,
             })),
             completed: Some(Completion { id: 7, result: Ok(LoadEnd {

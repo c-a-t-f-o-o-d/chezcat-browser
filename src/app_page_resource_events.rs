@@ -268,6 +268,7 @@ impl App {
             self.error("Could not reserve the document resource delivery.".into());
             return;
         }
+        if let Delivery::Initial(update) = &delivery { self.keep_available(update); }
         self.native_resources.queued.push_back((page_key, delivery));
         (self.wake)();
     }

@@ -1339,7 +1339,7 @@ fn rejected_reload_drains_admitted_resource_and_collect_then_restores_only_unsen
     use crate::app::page_resource_events::Delivery;
     fn delivery(label: &str) -> Delivery {
         Delivery::Initial(crate::loader::ImageUpdate {
-            images: Default::default(), animations: Default::default(),
+            images: Default::default(), files: Default::default(), animations: Default::default(),
             outcomes: Vec::new(), events: vec![label.to_owned()], skipped: 0,
         })
     }

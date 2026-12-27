@@ -1190,9 +1190,8 @@ fn display_image_response(
         return Ok(unique_header(headers, "location")?.is_some());
     }
     let Some(value) = unique_header(headers, "content-type")? else { return Ok(false) };
-    if !(200..300).contains(&status) || comma_separated_field_members(value).nth(1).is_some() {
-        return Ok(false);
-    }
+    // An error with a picture as its body is shown like any other picture.
+    if comma_separated_field_members(value).nth(1).is_some() { return Ok(false); }
     let mime = value.split(';').next().unwrap_or("").trim_matches([' ', '\t']);
     Ok(["image/jpeg", "image/png", "image/apng", "image/gif", "image/webp",
         "image/bmp", "image/tiff", "image/x-icon", "image/vnd.microsoft.icon"]
@@ -3025,7 +3024,7 @@ fn read_response_observed<'a, R: Read>(
                         return Err("Cross-origin image requires a public wildcard response.".into());
                     }
                     if !display_image_response(status, &headers)? {
-                        return Err("Public HTTPS image needs a successful raster image response.".into());
+                        return Err("Public HTTPS image needs a raster image response.".into());
                     }
                 }
             }
@@ -3688,7 +3687,9 @@ mod tests {
         for mime in ["image/jpeg", "Image/PNG; name=\"one,two\"", "image/webp", "image/gif"] {
             let header = format!("Content-Type: {mime}\r\n");
             assert_eq!(read(200, &header, false).unwrap().body, b"abc");
-            assert!(read(403, &header, false).is_err());
+            // The body of an error can be a picture, under the same policy.
+            assert_eq!(read(403, &header, false).unwrap().body, b"abc");
+            assert!(read(403, &header, true).unwrap_err().text.contains("require-corp"));
             assert!(read(200, &header, true).unwrap_err().text.contains("require-corp"));
         }
         for fields in ["", "Content-Type: text/html\r\n", "Content-Type: image/svg+xml\r\n",
@@ -3697,7 +3698,7 @@ mod tests {
                        "Content-Type: image/png\r\nCross-Origin-Resource-Policy: same-origin\r\n",
                        "Content-Type: image/png\r\nCross-Origin-Resource-Policy: same-site\r\n",
                        "Content-Type: image/png\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Origin: *\r\n"] {
-            assert!(read(200, fields, false).is_err(), "{fields:?}");
+            for status in [200, 403] { assert!(read(status, fields, false).is_err(), "{status} {fields:?}"); }
         }
         let granted = "Content-Type: image/jpeg\r\nCross-Origin-Resource-Policy: cross-origin\r\n";
         assert_eq!(read(200, granted, true).unwrap().body, b"abc");

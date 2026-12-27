@@ -606,7 +606,7 @@ mod tests {
                 let source = app.native_page_key().unwrap();
                 for label in [first, second] {
                     app.enqueue_native_resource(Delivery::Initial(crate::loader::ImageUpdate {
-                        images: Default::default(), animations: Default::default(),
+                        images: Default::default(), files: Default::default(), animations: Default::default(),
                         outcomes: Vec::new(), events: vec![label.to_owned()], skipped: 0,
                     }));
                 }
@@ -648,7 +648,7 @@ mod tests {
                 assert_eq!(deliveries(app), [first, second]);
 
                 app.enqueue_native_resource(Delivery::Initial(crate::loader::ImageUpdate {
-                    images: Default::default(), animations: Default::default(),
+                    images: Default::default(), files: Default::default(), animations: Default::default(),
                     outcomes: Vec::new(), events: vec![first.to_owned()], skipped: 0,
                 }));
                 app.stop_loading();
@@ -682,7 +682,7 @@ mod tests {
             app.enqueue_native_resource(Delivery::Image(request, Err("fixture image refusal".into())));
             let label = "initial parser image update after disabling JavaScript";
             app.enqueue_native_resource(Delivery::Initial(crate::loader::ImageUpdate {
-                images: Default::default(), animations: Default::default(),
+                images: Default::default(), files: Default::default(), animations: Default::default(),
                 outcomes: Vec::new(), events: vec![label.to_owned()], skipped: 0,
             }));
 
@@ -1057,7 +1057,7 @@ mod tests {
             // Isolate failed recovery from toolbar Stop, which already cancels
             // classics. A retired acknowledgement must also clear queued deliveries.
             app.enqueue_native_resource(crate::app::page_resource_events::Delivery::Initial(crate::loader::ImageUpdate {
-                images: Default::default(), animations: Default::default(),
+                images: Default::default(), files: Default::default(), animations: Default::default(),
                 outcomes: Vec::new(), events: Vec::new(), skipped: 0,
             }));
             app.dynamic_pending = 1;
