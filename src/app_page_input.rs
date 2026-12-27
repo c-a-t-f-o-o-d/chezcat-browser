@@ -5,7 +5,6 @@ use super::{App, Drag, Focus, PlatformAction, View};
 use crate::forms::Kind;
 use crate::layout::ControlBox;
 use super::page_presentation::shown_page::{ControlPlace, ShownContent};
-use crate::loader::numbered::{Number, Numbered, Records};
 use crate::scripting::{AnchorMouseInput, KeyboardInput, NativeMouseEvent, Outcome};
 use std::collections::VecDeque;
 #[path="app_page_clipboard.rs"]
@@ -76,25 +75,10 @@ pub(crate) struct InputId {
     pub(crate) page_key: PageKey,
     pub(crate) sequence: u64,
 }
-/// Whether the window still shows a view. An input names the view it was for.
-pub(crate) struct Shown(bool);
-
-impl Numbered for Shown {
-    fn records() -> &'static std::sync::Mutex<Records<Self>> {
-        static VIEWS: std::sync::Mutex<Records<Shown>> = std::sync::Mutex::new(Records::new());
-        &VIEWS
-    }
-    #[cfg(test)]
-    fn sample() -> Self { Self(true) }
-}
-
-pub(crate) type ShownView = Number<Shown>;
-
-impl Number<Shown> {
-    pub(super) fn new() -> Self { Self::keep(Shown(true)) }
-    pub(super) fn is_shown(&self) -> bool { self.with(|view| view.0) }
-    pub(super) fn leave(&self) { self.with(|view| view.0 = false); }
-}
+/// The number of a view that the window has shown. An input names the view it
+/// was for. The page learns which views the window has left.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ShownView(pub(super) u64);
 
 pub(crate) struct Request {
     id: InputId,
@@ -183,21 +167,21 @@ struct PendingControlHit {
 }
 
 impl Request {
-    pub(super) fn background_needs_fresh_hit(&self, generation: u64) -> bool {
+    pub(super) fn background_needs_fresh_hit(&self, generation: u64, state: &InputState) -> bool {
         self.background.is_some()
-            && self.view.as_ref().is_some_and(ShownView::is_shown)
+            && self.view.is_some_and(|view| state.shows(view))
             && matches!(self.action, PageInput::Press { generation: Some(previous), .. }
             | PageInput::Release { generation: Some(previous), .. }
             | PageInput::Anchor { generation: Some(previous), .. } if previous != generation)
     }
 
     pub(super) fn refresh_background_hit(
-        &mut self, frame: &HitView, current: u64,
+        &mut self, frame: &HitView, current: u64, state: &InputState,
     ) {
         let Some(basis) = self.background else { return; };
         if frame.generation != Some(current) || frame.revision != basis.revision || frame.paint_refused
             || frame.scroll != basis.scroll || frame.scroll_x != basis.scroll_x
-            || !self.background_needs_fresh_hit(current)
+            || !self.background_needs_fresh_hit(current, state)
         {
             return;
         }
@@ -246,18 +230,18 @@ impl Request {
         matches!(self.action, PageInput::Hover { .. })
     }
 
-    pub(super) fn hover_basis(&self) -> Option<(Option<u64>, &ShownView)> {
+    pub(super) fn hover_basis(&self) -> Option<(Option<u64>, ShownView)> {
         let PageInput::Hover { generation, .. } = &self.action else { return None };
-        Some((*generation, self.view.as_ref()?))
+        Some((*generation, self.view?))
     }
 
     #[cfg(test)]
     pub(super) fn hover_for_test(page_key: PageKey, sequence: u64, node: Option<usize>,
-        view: &ShownView) -> Self {
+        view: ShownView) -> Self {
         Self {
             id: InputId { page_key, sequence },
             action: PageInput::Hover { generation: None, node },
-            view: Some(view.clone()),
+            view: Some(view),
             pending_control: None,
             background: None,
         }
@@ -544,9 +528,16 @@ pub(crate) struct InputState {
     text: VecDeque<(InputId, VecDeque<char>, bool)>,
     /// The control that the last press or drag names, from the last frame.
     field: Option<ControlBox>,
+    /// The last view that the window has left.
+    left: u64,
 }
 
 impl InputState {
+    pub(super) fn leave_views(&mut self, through: u64) { self.left = self.left.max(through); }
+
+    /// Whether the window still shows a view.
+    pub(super) fn shows(&self, view: ShownView) -> bool { view.0 > self.left }
+
     /// Find what a press or a drag needs from the last frame of this page.
     pub(super) fn look(&mut self, input: &Request, frame: &HitView) {
         let node = match &input.action {
@@ -563,6 +554,7 @@ mod bytes {
     use crate::forms::Submission;
     use crate::wire::wire;
     wire!(struct InputId { page_key, sequence });
+    wire!(struct ShownView(number));
     wire!(struct Request { id, action, view, pending_control, background });
     wire!(struct BackgroundHit { revision, scroll, scroll_x, element, x, y });
     wire!(struct PointerViewport { width, height, top, bottom, scroll, scroll_x, zoom });
@@ -903,7 +895,7 @@ impl InputState {
         }
         if request
             .view
-            .is_some_and(|view| !view.is_shown())
+            .is_some_and(|view| !self.shows(view))
         {
             if let PageInput::Key(_, order, form) = &mut request.action {
                 *order = None;
@@ -1532,7 +1524,7 @@ impl App {
     pub(super) fn invalidate_native_input_view(&mut self) {
         self.revoke_native_password_fill();
         self.native_input.hover = None;
-        if let Some((_, _, view)) = self.native_input.view.take() { view.leave(); }
+        if let Some((_, _, view)) = self.native_input.view.take() { self.leave_page_view(view); }
     }
     fn native_input_view(
         &mut self,
@@ -1541,12 +1533,12 @@ impl App {
         let revision = self.native_input_frame()?.revision;
         if let Some((owner, view, live)) = &self.native_input.view {
             if *owner == page_key && *view == revision {
-                return Some(live.clone());
+                return Some(*live);
             }
         }
         self.invalidate_native_input_view();
-        let live = ShownView::new();
-        self.native_input.view = Some((page_key, revision, live.clone()));
+        let live = self.show_page_view()?;
+        self.native_input.view = Some((page_key, revision, live));
         Some(live)
     }
     pub(super) fn native_input_pending(&self) -> bool {
@@ -3310,12 +3302,14 @@ form.onformdata = function(e) {
             let basis = BackgroundHit { revision: frame.revision, scroll: frame.scroll, scroll_x: frame.scroll_x,
                 element: frame.viewport.element_node_at(x, y), x, y };
             let page_key = app.native_page_key().unwrap();
-            let view = ShownView::new();
+            let (left, view) = (ShownView(1), ShownView(2));
+            let mut state = InputState::default();
+            state.leave_views(1);
             let request = |background| Request {
                 id: InputId { page_key, sequence: 1 },
                 action: PageInput::Press { generation: before, target,
                     rect: None, x, y, shift: false, button: 0, pointer: None },
-                view: Some(view.clone()), pending_control: None, background: Some(background),
+                view: Some(view), pending_control: None, background: Some(background),
             };
             let generation = |request: &Request| match request.action {
                 PageInput::Press { generation, .. } => generation,
@@ -3331,16 +3325,14 @@ form.onformdata = function(e) {
             let frame = app.native_input_frame().unwrap();
             let fresh = frame.dom_generation.unwrap();
             let mut unchanged = request(basis);
-            unchanged.refresh_background_hit(&HitView::of(frame, Some(frame.viewport.clone())), fresh);
+            unchanged.refresh_background_hit(&HitView::of(frame, Some(frame.viewport.clone())), fresh, &state);
             assert_eq!(generation(&unchanged), Some(fresh));
             let mut superseded = request(BackgroundHit { revision: basis.revision + 1, ..basis });
-            superseded.refresh_background_hit(&HitView::of(frame, Some(frame.viewport.clone())), fresh);
+            superseded.refresh_background_hit(&HitView::of(frame, Some(frame.viewport.clone())), fresh, &state);
             assert_eq!(generation(&superseded), before);
-            let left = ShownView::new();
-            left.leave();
             let mut cancelled = request(basis);
             cancelled.view = Some(left);
-            cancelled.refresh_background_hit(&HitView::of(frame, Some(frame.viewport.clone())), fresh);
+            cancelled.refresh_background_hit(&HitView::of(frame, Some(frame.viewport.clone())), fresh, &state);
             assert_eq!(generation(&cancelled), before);
 
             evaluate(app, "document.getElementById('cover').style.display='block';");
@@ -3348,7 +3340,7 @@ form.onformdata = function(e) {
                 .is_some_and(|(_, target, _)| matches!(target, Target::Control(_))));
             let frame = app.native_input_frame().unwrap();
             let mut covered = request(basis);
-            covered.refresh_background_hit(&HitView::of(frame, Some(frame.viewport.clone())), frame.dom_generation.unwrap());
+            covered.refresh_background_hit(&HitView::of(frame, Some(frame.viewport.clone())), frame.dom_generation.unwrap(), &state);
             assert_eq!(generation(&covered), before);
         }).unwrap();
     }

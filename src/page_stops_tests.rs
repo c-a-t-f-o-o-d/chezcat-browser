@@ -62,3 +62,13 @@ fn a_stop_of_turns_leaves_later_turns_and_the_document() {
     window.send(Stop::Document(1));
     assert!(second.is_cancelled());
 }
+
+#[test]
+fn a_view_that_the_window_has_left_never_comes_back() {
+    let (window, stops) = Stops::line();
+    assert_eq!(stops.views_left(), 0);
+    window.send(Stop::Views(5));
+    window.send(Stop::Views(3));
+    assert_eq!(stops.views_left(), 5);
+    assert!(!stops.paint_is_obsolete(1), "a view is no repaint");
+}

@@ -4,7 +4,6 @@ use super::page_worker::{Command, FragmentFocusRequest, HistoryCommit, HistoryRe
 use super::page_worker_history::Navigation;
 use super::session::TabId;
 use crate::session_history::{HistoryPresentation, Shared, Stack, Traversal, TraversalTarget, TraversalView};
-use std::sync::Arc;
 
 pub(super) enum HistorySlot {
     Local(Shared),
@@ -13,7 +12,7 @@ pub(super) enum HistorySlot {
 
 pub(super) struct RemoteHistory {
     tab: TabId,
-    identity: Arc<()>,
+    handover: u64,
     page_key: Option<PageKey>,
     controls: TraversalView,
     action: Option<HistoryAction>,
@@ -72,27 +71,30 @@ impl App {
         }
     }
 
-    pub(crate) fn take_history_for_worker(&mut self, tab: TabId) -> Result<Stack, String> {
+    /// The stack goes to a page thread under the number of this handover.
+    pub(crate) fn take_history_for_worker(&mut self, tab: TabId, handover: u64) -> Result<Stack, String> {
         let history = self.history.local().ok_or("Session history already belongs to a page worker.")?;
         let state = history.borrow();
         let current = state.current().filter(|entry| entry.document == self.script_epoch)
             .ok_or("The installed document does not own the current session entry.")?;
         let controls = state.traversal_view(current.document, None, None);
-        let remote = RemoteHistory { tab, identity: state.identity(), page_key: None, controls, action: None,
+        let remote = RemoteHistory { tab, handover, page_key: None, controls, action: None,
             selection: None, destination: None, scroll_when_laid_out: None, initial_fragment: None, fragment_focus: None };
         drop(state);
         let HistorySlot::Local(local) = std::mem::replace(&mut self.history, HistorySlot::Worker(remote)) else {
             unreachable!("local history was checked");
         };
-        local.try_into_stack().map_err(|owned| {
+        let mut stack = local.try_into_stack().map_err(|owned| {
             self.history = HistorySlot::Local(owned);
             String::from("An installed realm still owns session history.")
-        })
+        })?;
+        stack.hand_over(handover);
+        Ok(stack)
     }
 
     pub(crate) fn restore_worker_history(&mut self, tab: TabId, stack: Stack) -> Result<(), Stack> {
         if !matches!(&self.history, HistorySlot::Worker(remote)
-            if remote.tab == tab && Arc::ptr_eq(&remote.identity, &stack.identity())) {
+            if remote.tab == tab && remote.handover == stack.handover()) {
             return Err(stack);
         }
         self.history_index = stack.index();
@@ -101,7 +103,7 @@ impl App {
     }
 
     pub(crate) fn poll_history_return(&mut self, tab: TabId, returned: &HistoryReturn) -> Result<bool, String> {
-        if !matches!(&self.history, HistorySlot::Worker(remote) if remote.tab == tab && returned.owns(tab, &remote.identity)) {
+        if !matches!(&self.history, HistorySlot::Worker(remote) if remote.tab == tab && returned.owns(tab, remote.handover)) {
             return Err("The history return belongs to another tab.".into());
         }
         let Some(stack) = returned.try_take().map_err(|_| "The worker closed without returning its history.")? else {
@@ -663,6 +665,7 @@ impl App {
 #[cfg(test)]
 mod native_history_tests {
     use super::*;
+    use std::sync::Arc;
     use crate::app::session::{Limits, Session};
     use crate::http::Request;
     use crate::session_history::{Data, Entry, BYTE_ALLOWANCE};
@@ -702,10 +705,10 @@ mod native_history_tests {
         app.location = current.clone();
         app.script_epoch = 3;
         let alias = app.history.local().unwrap().clone();
-        assert!(app.take_history_for_worker(tab).is_err());
+        assert!(app.take_history_for_worker(tab, 6).is_err());
         assert!(app.history.local().is_some());
         drop(alias);
-        let stack = app.take_history_for_worker(tab).unwrap();
+        let stack = app.take_history_for_worker(tab, 7).unwrap();
         let controls = stack.presentation(3).unwrap().controls;
         let back = controls.select(-1).unwrap();
         let target = || stack.traversal_target(back, controls).unwrap().unwrap();
@@ -721,7 +724,11 @@ mod native_history_tests {
         app.confirm_resubmission(token, false);
         assert!(app.pending.is_none());
         assert!(app.restore_worker_history(tab, Stack::new(BYTE_ALLOWANCE)).is_err());
-        let stack = app.restore_worker_history(other, stack).unwrap_err();
+        let mut stack = app.restore_worker_history(other, stack).unwrap_err();
+        // The same tab can have handed over a history before this one.
+        stack.hand_over(6);
+        let mut stack = app.restore_worker_history(tab, stack).unwrap_err();
+        stack.hand_over(7);
         assert!(app.restore_worker_history(tab, stack).is_ok());
         let restored = app.history.local().unwrap().borrow();
         assert_eq!((restored.len(), restored.index()), (2, 1));

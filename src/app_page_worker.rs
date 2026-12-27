@@ -8,7 +8,7 @@ pub(super) mod page_inbox;
 use page_inbox::{line, Inbox, Message};
 use crate::script_request_core::{Changes, Transfers};
 use super::page_document::PageDocument;
-use super::page_input::{InputResult, InputState, Request as InputRequest};
+use super::page_input::{InputResult, InputState, Request as InputRequest, ShownView};
 use super::page_resource_events::ResourceResult;
 use super::page_startup::{DocumentStart, PageStartup};
 use super::page_worker_history::{Navigation, PendingNavigation, WorkerHistory};
@@ -24,9 +24,8 @@ use crate::scripting::{KeyboardInput, Outcome, Page};
 use std::cell::{Cell, RefCell};
 use std::io;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
-use std::sync::{Arc, Mutex, TryLockError};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError, TrySendError};
+use std::sync::Arc;
 use std::thread;
 use std::time::Instant;
 
@@ -318,15 +317,21 @@ pub(crate) type TabPageWorker<P> = PageWorker<PageStartup<'static>, PageView<P>>
 
 pub(super) struct HistoryHandoff {
     tab: TabId,
+    number: u64,
     sender: SyncSender<Stack>,
     returned: Receiver<Stack>,
 }
 
 impl HistoryHandoff {
+    /// The stack that comes back has to have this number.
+    pub(super) fn number(&self) -> u64 { self.number }
+
     pub(super) fn transfer(self, stack: Stack) -> Result<HistoryReturn, Stack> {
-        let identity = stack.identity();
+        let handover = stack.handover();
+        #[cfg(test)]
+        let stack = crate::wire::across(stack);
         match self.sender.try_send(stack) {
-            Ok(()) => Ok(HistoryReturn { tab: self.tab, identity, returned: self.returned }),
+            Ok(()) => Ok(HistoryReturn { tab: self.tab, handover, returned: self.returned }),
             Err(TrySendError::Disconnected(stack) | TrySendError::Full(stack)) => Err(stack),
         }
     }
@@ -337,13 +342,13 @@ impl HistoryHandoff {
 #[must_use]
 pub(crate) struct HistoryReturn {
     tab: TabId,
-    identity: Arc<()>,
+    handover: u64,
     returned: Receiver<Stack>,
 }
 
 impl HistoryReturn {
-    pub(super) fn owns(&self, tab: TabId, identity: &Arc<()>) -> bool {
-        self.tab == tab && Arc::ptr_eq(&self.identity, identity)
+    pub(super) fn owns(&self, tab: TabId, handover: u64) -> bool {
+        self.tab == tab && self.handover == handover
     }
     pub(crate) fn try_take(&self) -> Result<Option<Stack>, TryRecvError> {
         match self.returned.try_recv() {
@@ -354,39 +359,55 @@ impl HistoryReturn {
     }
 }
 
+/// What the window counts for the page threads of all its tabs. No page
+/// thread reaches it.
 struct Pool {
     limit: usize,
-    running: Mutex<Vec<TabId>>,
-    generation: AtomicU64,
+    running: RefCell<Vec<Running>>,
+    generation: Cell<u64>,
+    handover: Cell<u64>,
+    view: Cell<u64>,
+}
+
+/// A page thread, until its end of this line is gone.
+struct Running { tab: TabId, alive: Receiver<()> }
+
+fn count(number: &Cell<u64>) -> Option<u64> {
+    let next = number.get().checked_add(1)?;
+    number.set(next);
+    Some(next)
 }
 
 impl Pool {
-    fn next_generation(&self) -> Result<u64, Refusal> {
-        self.generation.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
-            .map(|previous| previous + 1).map_err(|_| Refusal::Exhausted)
+    fn next_generation(&self) -> Result<u64, Refusal> { count(&self.generation).ok_or(Refusal::Exhausted) }
+
+    /// A place for the page thread of a tab, which has it until it ends.
+    fn admit(&self, tab: TabId, wake: Wake) -> io::Result<Permit> {
+        let mut running = self.running.borrow_mut();
+        running.retain(|page| page.alive.try_recv() != Err(TryRecvError::Disconnected));
+        if running.len() >= self.limit || running.iter().any(|page| page.tab == tab) {
+            return Err(io::Error::new(io::ErrorKind::WouldBlock, "The page worker slot is occupied."));
+        }
+        let (line, alive) = mpsc::channel();
+        running.push(Running { tab, alive });
+        Ok(Permit { line: Some(line), wake })
     }
 }
 
 #[derive(Clone)]
 pub(crate) struct PageWorkers {
-    pool: Arc<Pool>,
+    pool: Rc<Pool>,
     /// The channels of all pages. No page thread reaches this list.
     broadcasts: Rc<RefCell<Registry>>,
 }
 
-struct Permit {
-    pool: Arc<Pool>,
-    tab: TabId,
-    wake: Wake,
-}
+/// The end of the page thread. Nothing is ever sent.
+struct Permit { line: Option<Sender<()>>, wake: Wake }
 
 impl Drop for Permit {
     fn drop(&mut self) {
-        if let Ok(mut running) = self.pool.running.lock() {
-            if let Some(index) = running.iter().position(|tab| *tab == self.tab) {
-                running.swap_remove(index);
-            }
-        }
+        // The place is free before the window hears of it.
+        self.line = None;
         (self.wake)();
     }
 }
@@ -400,8 +421,11 @@ impl PageWorkers {
         }
         let mut running = Vec::new();
         running.try_reserve_exact(max_live_workers).map_err(io::Error::other)?;
-        let pool = Pool { limit: max_live_workers, running: Mutex::new(running), generation: AtomicU64::new(0) };
-        Ok(Self { pool: Arc::new(pool), broadcasts: Rc::default() })
+        let pool = Pool {
+            limit: max_live_workers, running: RefCell::new(running),
+            generation: Cell::new(0), handover: Cell::new(0), view: Cell::new(0),
+        };
+        Ok(Self { pool: Rc::new(pool), broadcasts: Rc::default() })
     }
 
     pub(crate) fn spawn<C: Send + 'static, P: Crosses + Send + 'static>(
@@ -453,6 +477,7 @@ impl PageWorkers {
         mut present: impl FnMut(&mut PageDocument, &ExecutionInterrupt) -> Result<P, String> + Send + 'static,
         look: impl Fn(&mut super::page_input::Request, &mut InputState, Option<u64>) + Send + 'static,
     ) -> io::Result<(TabPageWorker<P>, HistoryHandoff)> {
+        let number = count(&self.pool.handover).ok_or_else(|| io::Error::other("The numbers of history handovers are used up."))?;
         let (handoff, incoming) = mpsc::sync_channel::<Stack>(1);
         let (release, returned) = mpsc::sync_channel(1);
         let history_wake = wake.clone();
@@ -462,6 +487,8 @@ impl PageWorkers {
             // original authority until spawn has succeeded.
             let stack = incoming.recv().ok()?;
             let shared = Shared::from_stack_with_return(stack, move |stack| {
+                #[cfg(test)]
+                let stack = crate::wire::across(stack);
                 // Exactly one last-owner callback and one reserved return slot.
                 let _ = release.try_send(stack);
                 history_wake();
@@ -497,7 +524,7 @@ impl PageWorkers {
                 Some(traversal_history),
             ))
         });
-        Ok((launch?, HistoryHandoff { tab, sender: handoff, returned }))
+        Ok((launch?, HistoryHandoff { tab, number, sender: handoff, returned }))
     }
 
     fn spawn_local<C, P, F, G>(
@@ -514,17 +541,7 @@ impl PageWorkers {
         if queue_capacity == 0 {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "The page command capacity is zero."));
         }
-        {
-            let mut running = self.pool.running.try_lock().map_err(|error| match error {
-                TryLockError::WouldBlock => io::Error::new(io::ErrorKind::WouldBlock, "Page workers are retiring."),
-                TryLockError::Poisoned(_) => io::Error::other("Page worker registry is unavailable."),
-            })?;
-            if running.len() >= self.pool.limit || running.contains(&tab) {
-                return Err(io::Error::new(io::ErrorKind::WouldBlock, "The page worker slot is occupied."));
-            }
-            running.push(tab);
-        }
-        let permit = Permit { pool: self.pool.clone(), tab, wake: wake.clone() };
+        let permit = self.pool.admit(tab, wake.clone())?;
         let (commands, incoming) = mpsc::sync_channel::<Envelope<C>>(queue_capacity);
         let (completed, events) = mpsc::sync_channel(queue_capacity);
         let (close, close_requested) = mpsc::sync_channel::<CloseDocument>(1);
@@ -594,9 +611,10 @@ impl PageWorkers {
                 // every input, but paint only the last adjacent target on the
                 // same displayed view. Never look past a click, script or other
                 // command, and never wait for another move before painting.
+                input_state.leave_views(stops.views_left());
                 let obsolete_hover = if let Command::NativeInput(_, input) = &command {
                     input.hover_basis().is_some_and(|(generation, view)| {
-                        if !view.is_shown() { return true; }
+                        if !input_state.shows(view) { return true; }
                         pending = incoming.try_recv().ok();
                         pending.as_ref().is_some_and(|next| match &next.command {
                             Command::NativeInput(page_key, input) if *page_key == ticket.page_key =>
@@ -632,6 +650,8 @@ impl PageWorkers {
                     let execution = if matches!(&command, Command::BeforeUnload(..) | Command::PasswordFill(..) | Command::AdmitNavigation { .. } | Command::InstallNavigation(_)) {
                         &turn
                     } else { &signal };
+                    // The window can have left more views since then.
+                    input_state.leave_views(stops.views_left());
                     run(&mut live, &mut admitted, ticket, execution, &wanted, command, &mut bind, history.as_ref(), &mut input_state)
                 } else { Ok(Completion::Retired) };
                 let mut completion = result.unwrap_or_else(Completion::Failed);
@@ -786,7 +806,7 @@ pub(crate) struct PageWorker<C, P> {
     skipped_paints: Cell<u64>,
     stopped_paint: Option<StoppedPaint>,
     tab: TabId,
-    pool: Arc<Pool>,
+    pool: Rc<Pool>,
     commands: SyncSender<Envelope<C>>,
     events: Receiver<Event>,
     /// A result that has arrived and that nobody has taken.
@@ -886,6 +906,13 @@ impl<C, P> PageWorker<C, P> {
     fn stop_owner(&self, owner: &Owner) {
         if !owner.stopped.replace(true) { self.stops.send(Stop::Document(owner.page_key.generation)); }
     }
+
+    /// The number of the view that the window shows from now on. No other page
+    /// thread gets it, so a late end of an old view reaches no newer one.
+    pub(super) fn show_view(&self) -> Option<ShownView> { count(&self.pool.view).map(ShownView) }
+
+    /// The window has left this view and all before it.
+    pub(super) fn leave_view(&self, view: ShownView) { self.stops.send(Stop::Views(view.0)); }
 
     fn stop_paint(&self) {
         if let Some(paint) = &self.stopped_paint {

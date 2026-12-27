@@ -41,6 +41,8 @@ pub(crate) trait Wire: Sized {
     fn read_list(count: usize, input: &mut Input<'_>) -> Result<Vec<Self>, Broken> {
         let mut list = Vec::new();
         for _ in 0..count { list.push(Self::read(input)?); }
+        // Some limits count the room that a list has.
+        list.shrink_to_fit();
         Ok(list)
     }
 

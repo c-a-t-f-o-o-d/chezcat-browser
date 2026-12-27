@@ -17,10 +17,13 @@ pub(super) enum Stop {
     Command(u64),
     /// Repaints up to this sequence that nobody will see.
     Paints(u64),
+    /// Views up to this number, which the window shows no more. Inputs that
+    /// were for one of them have lost their target.
+    Views(u64),
 }
 
 #[cfg(test)]
-crate::wire::wire!(enum Stop { Document(generation), Running(through), Command(sequence), Paints(through) });
+crate::wire::wire!(enum Stop { Document(generation), Running(through), Command(sequence), Paints(through), Views(through) });
 
 /// The signals of one page thread.
 #[derive(Default)]
@@ -29,6 +32,7 @@ pub(super) struct Stops {
     running: AtomicU64,
     turns: Arc<AtomicU64>,
     paints: AtomicU64,
+    views: AtomicU64,
     documents: Mutex<Signals>,
     commands: Mutex<Signals>,
 }
@@ -113,6 +117,7 @@ impl Stops {
                 if running <= through { self.stop_turns(running); }
             }
             Stop::Paints(through) => { self.paints.fetch_max(through, Ordering::AcqRel); }
+            Stop::Views(through) => { self.views.fetch_max(through, Ordering::AcqRel); }
         }
     }
 
@@ -138,6 +143,8 @@ impl Stops {
     pub(super) fn turn(&self, signal: &ExecutionInterrupt, sequence: u64) -> ExecutionInterrupt {
         signal.for_turn(&self.turns, sequence)
     }
+
+    pub(super) fn views_left(&self) -> u64 { self.views.load(Ordering::Acquire) }
 
     pub(super) fn paint_is_obsolete(&self, sequence: u64) -> bool { sequence <= self.paints.load(Ordering::Acquire) }
 }
