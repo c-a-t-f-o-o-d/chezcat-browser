@@ -128,3 +128,30 @@ var frame=document.createElement('iframe');frame.hidden=true;document.body.appen
 is(typeof other,'object','there');is(other===CSS,false,'its own');is(other.escape('1'),'\\31 ','escape');is(other.supports('color','red'),true,'supports');is(other.supports('float: left'),false,'false');
 "#);
 }
+
+#[test]
+fn style_sheets_go_by_the_same_answers() {
+    let values = ["red", "1px", "2", "none", "auto", "50%", "flex", "center", "hidden", "bold", "solid", "1px solid red", "underline", "normal", "nonsense", "1px 2px", "inherit", "var(--a)", "translate(1px)", "rotate(1deg)", "url(a.png)", "0.5", "both", "row", "1fr 2fr", "rgb(1 2 3 / .5)"];
+    let mut supported = 0;
+    for name in script_inline_style::PROPERTIES {
+        for value in values {
+            let (mut doc, mut forms, mut page) = STARTED.with(|kept| kept.borrow_mut().take()).unwrap_or_else(|| page("<body><p>"));
+            let outcome = page.console_eval(&mut doc, &mut forms, &format!("document.title=CSS.supports('({name}:{value})')"));
+            assert_eq!(outcome.errors, 0, "{}", page.report());
+            let answer = doc.title == "true";
+            supported += usize::from(answer);
+            assert_eq!(crate::css::supports::rule(&format!("({name}:{value})")), answer, "{name}: {value}");
+            STARTED.with(|kept| *kept.borrow_mut() = Some((doc, forms, page)));
+        }
+    }
+    assert!((600..2500).contains(&supported), "{supported}");
+}
+thread_local! { static STARTED: std::cell::RefCell<Option<(Document, Forms, Page)>> = const { std::cell::RefCell::new(None) }; }
+
+#[test]
+fn elements_that_turn_or_grow_are_not_supported() {
+    run("<body><p>", r#"
+all(false,[['transform','rotate(1deg)'],['transform','scaleX(2)'],['transform','scale(1)'],['transform','matrix(1,0,0,1,0,0) rotate(1deg)']]);
+all(true,[['transform','translate(1px, 2%)'],['transform','translateX(1px)'],['transform','none'],['translate','1px 2px']]);
+"#);
+}

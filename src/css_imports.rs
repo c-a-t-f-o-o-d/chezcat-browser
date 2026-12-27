@@ -159,8 +159,8 @@ fn imports(source: &str) -> Vec<Import> {
     found
 }
 
-/// The address, the layer and the media queries of a rule. A condition that
-/// this browser cannot answer makes the import apply never.
+/// The address, the layer and the media queries of a rule. An import whose
+/// condition does not hold applies never.
 fn parts(prelude: &str) -> Option<(String, Option<String>, String)> {
     // The end of the sheet closes a string and an address.
     let prelude = without_comments(&syntax::closed(prelude));
@@ -191,9 +191,14 @@ fn parts(prelude: &str) -> Option<(String, Option<String>, String)> {
             rest = syntax::trim(&rest[end..]);
         }
     }
-    let supports = syntax::name_at(rest, 0).is_some_and(|(name, end)| name.eq_ignore_ascii_case("supports") && rest.as_bytes().get(end) == Some(&b'('));
+    let mut holds = true;
+    if let Some((_, open)) = syntax::name_at(rest, 0).filter(|(name, open)| name.eq_ignore_ascii_case("supports") && rest.as_bytes().get(*open) == Some(&b'(')) {
+        let (close, behind) = syntax::block(rest, open);
+        holds = super::supports::either(&rest[open + 1..close]);
+        rest = syntax::trim(&rest[behind..]);
+    }
     // A loose bracket would end the block that the queries get.
-    Some((address, layer, if supports || !syntax::whole(rest) { "not all".into() } else { rest.to_owned() }))
+    Some((address, layer, if !holds || !syntax::whole(rest) { "not all".into() } else { rest.to_owned() }))
 }
 
 /// What a sheet with everything in it may still grow.
