@@ -42,7 +42,7 @@ pub(super) fn valid(name: &str, source: &str) -> bool {
 
 /// Split at white space, and at `/` and `,`, which are items of their own.
 /// Text in brackets or quotes stays whole.
-fn items(value: &str) -> Option<Vec<&str>> {
+pub(super) fn items(value: &str) -> Option<Vec<&str>> {
     if value.len() > value_limit("background", value) { return None; }
     let mut result = Vec::new();
     let (mut start, mut depth, mut quote) = (None, 0usize, None);
@@ -74,7 +74,7 @@ fn items(value: &str) -> Option<Vec<&str>> {
 }
 
 /// The name of a whole function such as `rgb(1 2 3)`.
-fn function(item: &str) -> Option<&str> {
+pub(super) fn function(item: &str) -> Option<&str> {
     item.strip_suffix(')')?.split_once('(').map(|(name, _)| name)
 }
 
@@ -90,22 +90,55 @@ fn background(source: &str) -> bool {
     let mut layers = items.split(|item| *item == ",").peekable();
     while let Some(layer) = layers.next() {
         let last = layers.peek().is_none();
-        if layer.is_empty() || layer.first() == Some(&"/") || layer.last() == Some(&"/") { return false; }
-        let (mut colors, mut images) = (0, 0);
-        for item in layer {
-            if color(item) { colors += 1; continue; }
-            let image = *item == "none" || function(item).is_some_and(|name| name.ends_with("-gradient")
-                || matches!(name, "url" | "src" | "image" | "image-set" | "-webkit-image-set" | "cross-fade" | "element"));
-            if image { images += 1; continue; }
-            let word = matches!(*item, "/" | "left" | "center" | "right" | "top" | "bottom" | "auto" | "cover" | "contain"
-                | "repeat" | "repeat-x" | "repeat-y" | "no-repeat" | "space" | "round" | "scroll" | "fixed" | "local"
-                | "border-box" | "padding-box" | "content-box" | "text");
-            if !word && box_spacing::length(item, true).is_none()
-                && !function(item).is_some_and(|name| matches!(name, "calc" | "min" | "max" | "clamp" | "env")) { return false; }
-        }
-        if images > 1 || colors > usize::from(last) { return false; }
+        if background_layer(layer, last).is_none() { return false; }
     }
     true
+}
+
+/// Each part of a layer stands once, in any order. The words of a part stand
+/// together, and a size only behind a position.
+/// https://www.w3.org/TR/css-backgrounds-3/#background
+fn background_layer(layer: &[&str], last: bool) -> Option<()> {
+    let measure = |item: &str| item != "auto" && box_spacing::length(item, true).is_some()
+        || function(item).is_some_and(|name| matches!(name, "calc" | "min" | "max" | "clamp" | "env"));
+    // Lengths of every kind have the same places.
+    let form = |items: &[&str]| items.iter().map(|item| if measure(item) { "1px" } else { *item }).collect::<Vec<_>>().join(" ");
+    let run = |at: usize, most: usize, fits: &dyn Fn(&str) -> bool| layer[at..].iter().take(most).take_while(|item| fits(item)).count();
+    let (mut paint, mut image, mut repeat, mut attachment, mut position, mut boxes) = (false, false, false, false, false, 0);
+    let mut at = 0;
+    while let Some(&item) = layer.get(at) {
+        at += 1;
+        let seen = if color(item) {
+            if !last { return None; }
+            &mut paint
+        } else if item == "none" || function(item).is_some_and(|name| name.ends_with("-gradient")
+            || matches!(name, "url" | "src" | "image" | "image-set" | "-webkit-image-set" | "cross-fade" | "element")) {
+            &mut image
+        } else if matches!(item, "scroll" | "fixed" | "local") {
+            &mut attachment
+        } else if matches!(item, "border-box" | "padding-box" | "content-box" | "text") {
+            boxes += 1;
+            if boxes > 2 { return None; }
+            continue;
+        } else if matches!(item, "repeat-x" | "repeat-y") {
+            &mut repeat
+        } else if matches!(item, "repeat" | "no-repeat" | "space" | "round") {
+            at += run(at, 1, &|item| matches!(item, "repeat" | "no-repeat" | "space" | "round"));
+            &mut repeat
+        } else {
+            let start = at - 1;
+            at = start + run(start, 5, &|item| matches!(item, "left" | "center" | "right" | "top" | "bottom") || measure(item));
+            image_placement::position(&form(&layer[start..at]), true)?;
+            if layer.get(at) == Some(&"/") {
+                let start = at + 1;
+                at = start + run(start, 3, &|item| matches!(item, "auto" | "cover" | "contain") || measure(item));
+                image_placement::size(&form(&layer[start..at]))?;
+            }
+            &mut position
+        };
+        if std::mem::replace(seen, true) { return None; }
+    }
+    (at > 0).then_some(())
 }
 
 /// Whether a valid `text-decoration` or `text-decoration-line` in lower case

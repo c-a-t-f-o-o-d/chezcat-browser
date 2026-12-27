@@ -148,7 +148,7 @@ fn literal(name: &str, value: &str) -> Option<Typed> {
         // Without an underline of its own the parent's value counts.
         "text-decoration" | "text-decoration-line" => shorthand_names::line(name, value).filter(|underline| *underline).map(Typed::Underline),
         "list-style-type" => list_style_type_value(value).map(Typed::ListStyle),
-        "list-style" => value.split_ascii_whitespace().filter_map(list_style_type_value).last().map(Typed::ListStyle),
+        "list-style" => list_style::shorthand(value).map(Typed::ListStyle),
         "caption-side" => match value { "top" => Some(Typed::CaptionBottom(false)), "bottom" => Some(Typed::CaptionBottom(true)), _ => None },
         _ => None,
     }
@@ -180,7 +180,7 @@ pub(super) fn prepare(declaration: &Declaration) -> Typed {
     match (name, value.as_str()) {
         ("color", "inherit" | "unset" | "currentcolor") => return Typed::ParentColor,
         ("color", "initial") => return Typed::Color(Style::default().color),
-        ("background-color", "none" | "initial" | "unset") => return Typed::BackgroundColor(None),
+        ("background-color", "initial" | "unset") => return Typed::BackgroundColor(None),
         ("background-image", "none" | "initial" | "unset") => return Typed::BackgroundImage(None),
         (_, "inherit" | "initial" | "unset" | "revert" | "revert-layer") => return Typed::Text,
         _ => {}
