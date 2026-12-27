@@ -156,6 +156,9 @@ fn svg_stylesheet_media_uses_the_image_viewport() {
     let relative = super::decode(b"<svg width='1em' viewBox='0 0 2 1'><style>@media (width: 16px) and (height: 8px){rect{fill:red}}</style><rect width='2' height='1'/></svg>", &|| Ok(())).unwrap();
     assert_eq!((relative.width, relative.height, relative.pixels[0]), (16, 8, RED));
     let sheet = |attrs: &str| pixel(&image(&format!("<style {attrs}>rect{{fill:red}}</style><rect width='10' height='10' fill='blue'/>")), 5, 5);
+    for (media, color) in [("(min-width: 40px)", RED), ("screen and (max-width: 39px)", BLUE), ("(min-width: 41px), (orientation: landscape)", RED), ("not (hover)", RED)] {
+        assert_eq!(sheet(&format!("media='{media}'")), color, "{media}");
+    }
     assert_eq!([sheet(""), sheet("type='text/css' media='screen'"), sheet("type=''"), sheet("media='print'"), sheet("type='text/x-less'")], [RED, RED, RED, BLUE, BLUE]);
 }
 

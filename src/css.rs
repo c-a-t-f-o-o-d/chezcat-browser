@@ -18,14 +18,14 @@ mod selector_comments;
 #[path="css_selector_groups.rs"]
 mod selector_groups;
 pub use media::{Hover, MediaEnvironment};
-pub(crate) use media::stylesheet_media;
+pub(crate) use media::media_can_match;
 
 pub(crate) fn serialize_media_query_list(source: &str) -> String {
     media::serialize_list(source)
 }
 
 pub(crate) fn media_query_list_matches(query: &str, environment: Option<MediaEnvironment>) -> bool {
-    query.is_empty() || media::matches(query, environment)
+    media::matches(query, environment)
 }
 #[path="css_sizing_math.rs"]
 mod sizing_math;
@@ -233,7 +233,7 @@ enum SheetCandidate<'a> {
 
 // One source/scope traversal for admission, fresh parsing and cache validation.
 // Keep errors in document order, including refused inline source allocation.
-fn stylesheet_sources_with<'a>(doc:&'a Document,external:&'a HashMap<usize,String>,replacement:Option<(usize,&'a str)>,mut meter:Option<&mut CssBudget<'_>>) -> Result<Vec<SheetCandidate<'a>>,String> {
+fn stylesheet_sources_with<'a>(doc:&'a Document,external:&'a HashMap<usize,String>,replacement:Option<(usize,&'a str)>,environment:Option<MediaEnvironment>,mut meter:Option<&mut CssBudget<'_>>) -> Result<Vec<SheetCandidate<'a>>,String> {
     if let Some(meter)=meter.as_deref_mut() {
         meter.copies(doc.nodes.len().saturating_mul(std::mem::size_of::<bool>()+2*std::mem::size_of::<usize>()+2*std::mem::size_of::<SheetCandidate<'_>>()))?;
     }
@@ -258,7 +258,7 @@ fn stylesheet_sources_with<'a>(doc:&'a Document,external:&'a HashMap<usize,Strin
                 }
             }
         }
-        if !media_supported(doc.attr(node,"media").unwrap_or("")) {continue;}
+        if !media::matches(doc.attr(node,"media").unwrap_or(""),environment) {continue;}
         let source=if tag=="link" {
             let source=if let Some((_,source))=replacement.filter(|(owner,_)|*owner==node) {source} else {let Some(source)=external.get(&node) else {continue;};source.as_str()};
             std::borrow::Cow::Borrowed(source)
@@ -292,7 +292,7 @@ fn admit_stylesheets<'a>(doc:&Document,sources:Vec<SheetCandidate<'a>>,deadline:
     Ok((accepted,errors,usage))
 }
 fn accepted_stylesheets_with<'a>(doc:&'a Document,external:&'a HashMap<usize,String>,replacement:Option<(usize,&'a str)>) -> (Vec<(usize,std::borrow::Cow<'a,str>)>,Vec<String>,StylesheetUsage) {
-    let sources = stylesheet_sources_with(doc,external,replacement,None).expect("unbudgeted stylesheet source collection");
+    let sources = stylesheet_sources_with(doc,external,replacement,doc.media_environment,None).expect("unbudgeted stylesheet source collection");
     admit_stylesheets(doc,sources,None).expect("unbudgeted stylesheet admission")
 }
 pub(crate) fn accepted_stylesheets<'a>(doc:&'a Document,external:&'a HashMap<usize,String>)->(Vec<(usize,std::borrow::Cow<'a,str>)>,Vec<String>,StylesheetUsage) {accepted_stylesheets_with(doc,external,None)}
@@ -316,7 +316,6 @@ pub(crate) fn inline_stylesheet(doc:&Document,node:usize)->Result<String,String>
 }
 pub fn stylesheet_usage(doc:&Document,external:&HashMap<usize,String>)->StylesheetUsage {accepted_stylesheets(doc,external).2}
 pub fn stylesheet_diagnostics(doc:&Document,external:&HashMap<usize,String>)->Vec<String> {accepted_stylesheets(doc,external).1}
-pub(crate) fn media_supported(value:&str)->bool {stylesheet_media(value) == Some(true)}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Length {
