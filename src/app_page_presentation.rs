@@ -1273,7 +1273,7 @@ impl ViewportRequest {
         if let Some(realm) = page.scripting.as_mut().filter(|_| !held) {
             realm.set_geometry_scroll(if alternate.is_none() { scroll } else { self.document_scroll.get() });
             if alternate.is_none() { realm.set_geometry_scroll_x(scroll_x); }
-            if here && !self.stopped { picture_report.requests = realm.reach_lazy_images(document); }
+            if here && !self.stopped { super::responsive_images::reach(document, realm, &mut picture_report); }
         }
         let window = raster.window(scroll);
         let mut pictures = svg.as_mut().map_or_else(|| raster.images.as_ref().clone(), |turn| std::mem::take(&mut turn.images));

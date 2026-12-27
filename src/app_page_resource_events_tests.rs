@@ -1834,3 +1834,25 @@ fn a_script_gives_the_style_sheet_a_picture_in_a_custom_property() {
         wait(app, "both pictures", |app| area(app, 0x4521cd) == 800);
     });
 }
+
+#[test]
+fn an_image_with_automatic_sizes_asks_for_the_file_of_its_width() {
+    let (large, small) = (colored(40, 40, "69 33 205"), colored(20, 20, "250 0 0"));
+    let page = "<!doctype html><title></title><body style='margin:0'><script>addEventListener('load',function(event){if(event.target.id)document.title+=event.target.currentSrc.slice(-9)},true);\
+        onkeydown=function(event){document.getElementById('i').style.width=event.key==='A'||event.key==='a'?'40px':'10px'}</script>\
+        <img id=i loading=lazy sizes=auto style='width:20px;height:40px' srcset='/small.ppm 20w, /large.ppm 40w'>";
+    both(|app| {
+        let site = Site::new(&[("/page", page), ("/small.ppm", &small), ("/large.ppm", &large)]);
+        site.open(app, "/page");
+        wait(app, "small file", |app| area(app, 0xfa0000) == 800 && app.document.title == "small.ppm");
+        settled(app);
+        assert_eq!((count(&site, "/small.ppm"), count(&site, "/large.ppm")), (1, 0));
+        app.key(0x41, false, false, false);
+        wait(app, "large file", |app| area(app, 0x4521cd) == 1600 && app.document.title == "small.ppmlarge.ppm");
+        app.key(0x42, false, false, false);
+        wait(app, "narrow image", |app| area(app, 0x4521cd) == 400);
+        settled(app);
+        assert_eq!((count(&site, "/small.ppm"), count(&site, "/large.ppm")), (1, 1));
+        assert_eq!(app.document.title, "small.ppmlarge.ppm");
+    });
+}

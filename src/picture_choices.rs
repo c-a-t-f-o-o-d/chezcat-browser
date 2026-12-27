@@ -43,6 +43,12 @@ pub(crate) struct Choices {
     /// The orders that pictures have taken, until something changes them.
     taken: HashMap<usize, u64>,
     number: u64,
+    /// The widths on the page of images with automatic sizes.
+    pub(crate) widths: HashMap<usize, f64>,
+}
+
+fn choice(selector: &Selector, node: usize) -> Option<Choice> {
+    selector.select(node).image.map(|image| Choice { source: image.url, density: image.density })
 }
 
 impl Environment {
@@ -67,24 +73,49 @@ impl Choices {
             Some(old) if old != environment => old,
             _ => return Ok(()),
         };
-        let (before, after) = (Selector::new(doc, old), Selector::new(doc, environment));
-        let choice = |selector: &Selector, node| selector.select(node).image.map(|image| Choice { source: image.url, density: image.density });
-        let mut refused = false;
+        let widths = std::mem::take(&mut self.widths);
+        let (before, after) = (Selector::new(doc, old).with_widths(&widths), Selector::new(doc, environment).with_widths(&widths));
+        let mut result = Ok(());
         for node in 0..doc.nodes.len() {
             if !after.environment_sensitive(node) || !follows(node) { continue; }
             let chosen = choice(&after, node);
-            let previous = match self.behind.get(&node) { Some(behind) => behind.chosen.clone(), None => choice(&before, node) };
+            let previous = self.behind.get(&node).map_or_else(|| choice(&before, node), |behind| behind.chosen.clone());
             if previous == chosen { continue; }
-            let shown = self.behind.remove(&node).map_or(previous, |behind| behind.shown);
-            self.taken.remove(&node);
-            if shown == chosen { continue; }
-            self.behind.try_reserve(1).map_err(|_| "Cannot reserve the choice of a picture.")?;
-            let order = chosen.is_some() && self.number < MAX_ORDERS as u64;
-            refused |= chosen.is_some() && !order;
-            if order { self.number += 1; }
-            let same_file = shows(node) && shown.as_ref().zip(chosen.as_ref()).is_some_and(|(shown, chosen)| shown.source == chosen.source);
-            self.behind.insert(node, Behind { shown, chosen, order: order.then_some(self.number), same_file });
+            if let Err(error) = self.replace(node, previous, chosen, shows(node)) { result = Err(error); }
         }
+        self.widths = widths;
+        result
+    }
+
+    /// An image with automatic sizes has become wider on the page. Whether it
+    /// asks for another file. A narrower image keeps its file.
+    pub(crate) fn widen(&mut self, doc: &Document, node: usize, width: f64, shows: bool) -> Result<bool, String> {
+        let Some(environment) = self.environment else { return Ok(false) };
+        let old = self.widths.get(&node).copied();
+        if old.is_some_and(|old| old >= width) { return Ok(false); }
+        self.widths.try_reserve(1).map_err(|_| "Cannot reserve the width of an image.")?;
+        let previous = match self.behind.get(&node) {
+            Some(behind) => behind.chosen.clone(),
+            None => choice(&Selector::new(doc, environment).with_widths(&self.widths), node),
+        };
+        self.widths.insert(node, width);
+        let chosen = choice(&Selector::new(doc, environment).with_widths(&self.widths), node);
+        if previous.as_ref().map(|choice| &choice.source) == chosen.as_ref().map(|choice| &choice.source) { return Ok(false); }
+        self.replace(node, previous, chosen, shows)?;
+        Ok(true)
+    }
+
+    /// The choice of this picture has changed.
+    fn replace(&mut self, node: usize, previous: Option<Choice>, chosen: Option<Choice>, shows: bool) -> Result<(), String> {
+        let shown = self.behind.remove(&node).map_or(previous, |behind| behind.shown);
+        self.taken.remove(&node);
+        if shown == chosen { return Ok(()); }
+        self.behind.try_reserve(1).map_err(|_| "Cannot reserve the choice of a picture.")?;
+        let order = chosen.is_some() && self.number < MAX_ORDERS as u64;
+        let refused = chosen.is_some() && !order;
+        if order { self.number += 1; }
+        let same_file = shows && shown.as_ref().zip(chosen.as_ref()).is_some_and(|(shown, chosen)| shown.source == chosen.source);
+        self.behind.insert(node, Behind { shown, chosen, order: order.then_some(self.number), same_file });
         if refused { return Err(format!("Pictures keep their files: a page may ask for {MAX_ORDERS} files after changes of the window.")); }
         Ok(())
     }
