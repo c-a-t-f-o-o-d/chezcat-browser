@@ -355,6 +355,8 @@ impl Session {
     pub fn poll(&mut self,budget:usize)->Result<Poll,String>{
         self.running()?;if budget==0{return Err("Browser poll budget must be positive.".into());}
         self.poll_closed_pages();
+        // Pages that get a message are due in this look or the next one.
+        self.page_workers.pass_broadcasts();
         let (events,overflow)=self.mailbox.drain()?;if overflow{self.sweep=self.tabs.len();}
         let mut report=Poll::default();let mut pending=Vec::new();pending.try_reserve_exact(events.len()).map_err(|_|"Cannot retain routed browser wakes.")?;
         for event in events {match event {
@@ -379,13 +381,13 @@ impl Session {
         // Timers in an owner not visited this turn must get another bounded
         // scheduling turn even when its old network wake was coalesced/dropped.
         let now=Instant::now();for tab in &self.tabs{if !served.contains(&tab.id)&&tab.app.next_page_timer().is_some_and(|due|due<=now){self.mailbox.send(Event::Tab(tab.window,tab.id));}}
-        report.more=self.sweep!=0||self.mailbox.pending();Ok(report)
+        report.more=self.sweep!=0||self.mailbox.pending()||self.page_workers.broadcasts_left();Ok(report)
     }
     pub fn next_deadline(&self)->Option<Instant>{
         if self.phase!=Phase::Running{return None;}
         let page=self.tabs.iter().flat_map(|tab|[tab.app.next_page_timer(),tab.app.next_history_maintenance(),tab.app.password_deadline()]).flatten().min();
         // A worker wake may have been consumed while the document was paused.
-        let pending=self.mailbox.pending()||self.sweep!=0
+        let pending=self.mailbox.pending()||self.sweep!=0||self.page_workers.broadcasts_left()
             || self.tabs.iter().any(|tab| tab.app.context_clear_pending())
             || self.tabs.iter().any(|tab| tab.app.native_script_result_ready()
                 || tab.app.native_stylesheet_result_ready() || tab.app.native_image_result_ready()

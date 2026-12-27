@@ -51,6 +51,11 @@ pub(crate) struct Data {
     file: Option<Box<FileMetadata>>,
 }
 
+#[cfg(test)]
+crate::wire::wire!(struct Data { bytes, media_type, file });
+#[cfg(test)]
+crate::wire::wire!(struct FileMetadata { name, last_modified });
+
 impl std::fmt::Debug for Data {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.debug_struct("BlobData").field("length", &self.bytes.len()).finish_non_exhaustive()

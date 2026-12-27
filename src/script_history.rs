@@ -29,7 +29,7 @@ impl HistoryEvents {
 }
 
 impl HistoryData {
-    fn value(&self) -> Result<Value, String> {
+    pub(super) fn value(&self) -> Result<Value, String> {
         Ok(match self {
             Self::Null => Value::Null,
             Self::Undefined => Value::Undefined,

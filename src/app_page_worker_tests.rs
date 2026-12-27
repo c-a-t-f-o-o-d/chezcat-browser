@@ -540,6 +540,10 @@ fn the_window_holds_nothing_that_its_page_changes() {
             assert!(!fields.contains(shared), "{name} holds {shared}");
         }
     }
+    // The pages of all tabs only send to the list of their channels.
+    for shared in ["Mutex", "Atomic", "RwLock"] {
+        assert!(!include_str!("script_session_broadcast.rs").contains(shared), "the channels of the tabs are behind {shared}");
+    }
 }
 
 /// A result that waits is found without a counter that the page writes.

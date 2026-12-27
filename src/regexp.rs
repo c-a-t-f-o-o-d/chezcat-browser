@@ -1149,6 +1149,28 @@ pub struct Regex {
     pub retained_bytes: usize,
 }
 
+/// The pattern and its flags cross. The reader compiles it again, so no bytes
+/// can make a program that the compiler would not make.
+#[cfg(test)]
+impl crate::wire::Wire for Regex {
+    fn write(&self, out: &mut Vec<u8>) {
+        self.source_units.clone().unwrap_or_else(|| self.source.encode_utf16().collect()).write(out);
+        let flags = self.flags;
+        [(flags.has_indices, 'd'), (flags.global, 'g'), (flags.insensitive, 'i'), (flags.multiline, 'm'), (flags.dot_all, 's'),
+            (flags.unicode && !flags.unicode_sets, 'u'), (flags.unicode_sets, 'v'), (flags.sticky, 'y')]
+            .into_iter().filter(|(set, _)| *set).map(|(_, letter)| letter).collect::<String>().write(out);
+    }
+    fn read(input: &mut crate::wire::Input<'_>) -> Result<Self, crate::wire::Broken> {
+        let (pattern, flags) = (Vec::<u16>::read(input)?, String::read(input)?);
+        Self::compile_units(&pattern, &flags, &mut usize::MAX.clone()).map_err(|_| crate::wire::Broken::Value)
+    }
+    fn any(pick: &mut crate::wire::Pick) -> Self {
+        let (pattern, flags): (&[u16], _) =
+            [(&[][..], "dgimsy"), (&[0x61, 0x2b], "u"), (&[0x2f, 0x0a], "v"), (&[0xd800], "")][pick.below(4)];
+        Self::compile_units(pattern, flags, &mut usize::MAX.clone()).ok().unwrap()
+    }
+}
+
 #[derive(Clone)]
 struct State {
     pc: usize,

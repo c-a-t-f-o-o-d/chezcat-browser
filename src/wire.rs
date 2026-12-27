@@ -387,7 +387,10 @@ impl Wire for char {
 }
 
 /// Words that the program itself chooses from. No other word can be read.
-const WORDS: [&str; 9] = ["loop", "poster", "autoplay", "loading", "interactive", "complete", "", " ", "\n"];
+const WORDS: [&str; 16] = [
+    "loop", "poster", "autoplay", "loading", "interactive", "complete", "", " ", "\n",
+    "Error", "EvalError", "RangeError", "ReferenceError", "SyntaxError", "TypeError", "URIError",
+];
 
 impl Wire for &'static str {
     fn write(&self, out: &mut Vec<u8>) { (*self).to_owned().write(out); }

@@ -445,21 +445,17 @@ impl Bridge<'_> {
 
     pub(super) fn commit_blank_frames(&mut self, descendants: &[usize], frames: Vec<BlankFrame>) {
         let mut disconnected = false;
-        let mut broadcast_disconnected = false;
         for frame in &mut self.state.blank_frames {
             if frame.connected && descendants.contains(&frame.owner) {
                 frame.connected = false;
                 disconnected = true;
                 if let Some(connection) = frame.broadcast_connected.take() {
                     connection.store(false, std::sync::atomic::Ordering::Release);
-                    broadcast_disconnected = true;
                 }
             }
         }
         if disconnected {
             self.retire_blank_window_message_tasks();
-        }
-        if broadcast_disconnected {
             self.schedule_disconnected_session_broadcasts();
         }
         let pending_load = frames.iter().find(|frame| frame.observable_load).map(|frame| frame.owner);

@@ -19,10 +19,11 @@ use crate::html::Document;
 use crate::javascript::ExecutionInterrupt;
 use crate::loader::{Script, Wake};
 use crate::navigation::IndicatedPart;
-use crate::scripting::session_broadcast::{DocumentId as BroadcastDocument, Router as BroadcastRouter};
+use crate::scripting::session_broadcast::{PageMail, Registry};
 use crate::scripting::{KeyboardInput, Outcome, Page};
 use std::cell::{Cell, RefCell};
 use std::io;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
 use std::sync::{Arc, Mutex, TryLockError};
@@ -357,7 +358,6 @@ struct Pool {
     limit: usize,
     running: Mutex<Vec<TabId>>,
     generation: AtomicU64,
-    broadcasts: BroadcastRouter,
 }
 
 impl Pool {
@@ -368,7 +368,11 @@ impl Pool {
 }
 
 #[derive(Clone)]
-pub(crate) struct PageWorkers(Arc<Pool>);
+pub(crate) struct PageWorkers {
+    pool: Arc<Pool>,
+    /// The channels of all pages. No page thread reaches this list.
+    broadcasts: Rc<RefCell<Registry>>,
+}
 
 struct Permit {
     pool: Arc<Pool>,
@@ -396,10 +400,8 @@ impl PageWorkers {
         }
         let mut running = Vec::new();
         running.try_reserve_exact(max_live_workers).map_err(io::Error::other)?;
-        Ok(Self(Arc::new(Pool {
-            limit: max_live_workers, running: Mutex::new(running), generation: AtomicU64::new(0),
-            broadcasts: BroadcastRouter::default(),
-        })))
+        let pool = Pool { limit: max_live_workers, running: Mutex::new(running), generation: AtomicU64::new(0) };
+        Ok(Self { pool: Arc::new(pool), broadcasts: Rc::default() })
     }
 
     pub(crate) fn spawn<C: Send + 'static, P: Crosses + Send + 'static>(
@@ -417,9 +419,12 @@ impl PageWorkers {
         )))
     }
 
-    pub(super) fn broadcast_deadline(&self, page_key: PageKey) -> Option<Instant> {
-        self.0.broadcasts.native_deadline(BroadcastDocument { tab: page_key.tab, epoch: page_key.document })
-    }
+    /// Hands on what pages have sent to the channels of other tabs.
+    pub(super) fn pass_broadcasts(&self) { self.broadcasts.borrow_mut().pass_on(); }
+    pub(super) fn broadcasts_left(&self) -> bool { self.broadcasts.borrow().has_more() }
+    /// Since when the page has a message that no turn of it has looked for.
+    pub(super) fn broadcast_waits(&self, tab: TabId) -> Option<Instant> { self.broadcasts.borrow().waits(tab) }
+    pub(super) fn page_looks(&self, tab: TabId) { self.broadcasts.borrow_mut().looks(tab); }
 
     /// Starts a persistent per-tab history authority on the page thread. A
     /// rejected launch returns the original stack. The GUI never waits for it.
@@ -451,8 +456,7 @@ impl PageWorkers {
         let (handoff, incoming) = mpsc::sync_channel::<Stack>(1);
         let (release, returned) = mpsc::sync_channel(1);
         let history_wake = wake.clone();
-        let broadcast_wake = wake.clone();
-        let broadcasts = self.0.broadcasts.clone();
+        let mail = self.broadcasts.borrow_mut().connect(tab, wake.clone());
         let launch = self.spawn_local(tab, queue_capacity, wake, look, move || {
             // Only the new worker receives here. The constructor retains the
             // original authority until spawn has succeeded.
@@ -463,6 +467,7 @@ impl PageWorkers {
                 history_wake();
             });
             let page_history = shared.clone();
+            let mail = PageMail::new(mail);
             let history = WorkerHistory::new(shared);
             let traversal_history = history.clone();
             Some((
@@ -474,9 +479,7 @@ impl PageWorkers {
                         return Err("Page history has no committed entry for this document.".into());
                     }
                     context.bind(page, doc, &page_history);
-                    page.attach_session_broadcast(broadcasts.document(
-                        BroadcastDocument { tab: page_key.tab, epoch: page_key.document }, broadcast_wake.clone(),
-                    ));
+                    page.attach_session_broadcast(mail.document());
                     Ok(())
                 },
                 move |doc: &mut PageDocument, signal: &ExecutionInterrupt, page_key: PageKey| {
@@ -512,16 +515,16 @@ impl PageWorkers {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "The page command capacity is zero."));
         }
         {
-            let mut running = self.0.running.try_lock().map_err(|error| match error {
+            let mut running = self.pool.running.try_lock().map_err(|error| match error {
                 TryLockError::WouldBlock => io::Error::new(io::ErrorKind::WouldBlock, "Page workers are retiring."),
                 TryLockError::Poisoned(_) => io::Error::other("Page worker registry is unavailable."),
             })?;
-            if running.len() >= self.0.limit || running.contains(&tab) {
+            if running.len() >= self.pool.limit || running.contains(&tab) {
                 return Err(io::Error::new(io::ErrorKind::WouldBlock, "The page worker slot is occupied."));
             }
             running.push(tab);
         }
-        let permit = Permit { pool: self.0.clone(), tab, wake: wake.clone() };
+        let permit = Permit { pool: self.pool.clone(), tab, wake: wake.clone() };
         let (commands, incoming) = mpsc::sync_channel::<Envelope<C>>(queue_capacity);
         let (completed, events) = mpsc::sync_channel(queue_capacity);
         let (close, close_requested) = mpsc::sync_channel::<CloseDocument>(1);
@@ -750,7 +753,7 @@ impl PageWorkers {
             #[cfg(test)]
             recent: [(0, ""); 12],
             stops, transfers, skipped_paints: Cell::new(0), stopped_paint: None,
-            tab, pool: self.0.clone(), commands, events, next: RefCell::default(), close, frames, capacity: queue_capacity,
+            tab, pool: self.pool.clone(), commands, events, next: RefCell::default(), close, frames, capacity: queue_capacity,
             outstanding: 0, deferred_resume: None, pending_install: None, prior_document: None, starting_admitted: None, sequence: 0, active: None,
             initial_generation: None,
         })
