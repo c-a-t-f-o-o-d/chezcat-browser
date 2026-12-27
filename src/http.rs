@@ -197,8 +197,8 @@ fn append_document_fetch_metadata(
 enum ResourceFetch<'origin, 'state, 'upload> {
     Cors(media_cors::Config<'origin>),
     Font(&'origin Origin),
-    PublicImage(&'origin Origin, bool, Option<script_referrer::Hops<'origin>>),
-    SameOriginImage(&'origin Origin, Option<script_referrer::Hops<'origin>>),
+    /// Without CORS. The flag says that the page requires an embedder grant.
+    DisplayImage(&'origin Origin, bool, Option<script_referrer::Hops<'origin>>),
     CorsImage(media_cors::Config<'origin>, Option<script_referrer::Hops<'origin>>),
     Stylesheet(&'state mut stylesheet::State<'origin>, StylesheetMode),
     Script {
@@ -566,7 +566,7 @@ fn fetch_in_pool_upgraded(
         pool.cookie_context,
     );
     let public_image = match &resource {
-        Some(ResourceFetch::PublicImage(origin, require_corp, _)) => Some((*origin, image_request::Embedding::Display { require_corp: *require_corp })),
+        Some(ResourceFetch::DisplayImage(origin, require_corp, _)) => Some((*origin, image_request::Embedding::Display { require_corp: *require_corp })),
         Some(ResourceFetch::CorsImage(config, _)) => Some((config.origin, image_request::Embedding::Cors)),
         _ => None,
     };
@@ -577,7 +577,7 @@ fn fetch_in_pool_upgraded(
     };
     let (mut cors, mut stylesheet, resource_document, mut script_response, script_preflight,
         mut body_sent, redirect, mut referrer, resource_metadata) = match resource {
-        Some(ResourceFetch::PublicImage(origin, _, referrer)) | Some(ResourceFetch::SameOriginImage(origin, referrer)) =>
+        Some(ResourceFetch::DisplayImage(origin, _, referrer)) =>
             (None, None, Some(origin), None, None, None, ScriptRedirect::Follow, referrer,
                 Some((origin, "image", "no-cors"))),
         Some(ResourceFetch::CorsImage(config, referrer)) => (
@@ -603,9 +603,12 @@ fn fetch_in_pool_upgraded(
         ),
         None => (None, None, same_origin.or(classic_origin), None, None, None, ScriptRedirect::Follow, None, None),
     };
-    // Once a classic-script redirect leaves its document origin, credentials
-    // remain omitted for the rest of the chain, even when it returns.
-    let mut resource_credentials = public_image.is_none();
+    let display_origin = public_image.and_then(|(origin, embedding)|
+        matches!(embedding, image_request::Embedding::Display { .. }).then_some(origin));
+    // Once a redirect of a classic script or an image leaves its document
+    // origin, credentials remain omitted for the rest of the chain, even when
+    // it returns.
+    let mut resource_credentials = true;
     let script_origin = if document {
         pool.document_origin.as_ref()
     } else {
@@ -631,7 +634,7 @@ fn fetch_in_pool_upgraded(
                 pool.network.blocked(&current.display(), kind, error);
                 return Err(error.into());
             }
-            if same_origin.is_some() || classic_origin.is_some() || script_origin.is_some() || cors.is_some() || stylesheet.is_some() {
+            if same_origin.is_some() || classic_origin.is_some() || script_origin.is_some() || cors.is_some() || stylesheet.is_some() || display_origin.is_some() {
                 // Check every automatic destination before DNS, connecting
                 // or sending bytes, including a permitted URL's redirect.
                 // User-initiated document navigation remains unrestricted.
@@ -653,6 +656,7 @@ fn fetch_in_pool_upgraded(
                     pool.network.blocked(&current.display(), kind, error);
                 })?;
             }
+            if let Some(origin) = display_origin { resource_credentials &= origin.owns(&current); }
             if let Some(stylesheet) = stylesheet.as_deref_mut() {
                 if let Err(error) = stylesheet.prepare(&current) {
                     pool.network.blocked(&current.display(), kind, &error);
@@ -742,7 +746,7 @@ fn fetch_in_pool_upgraded(
                 // Resource requests have their own already-checked document
                 // origin. A top-level reload override must not affect them.
                 resource_credentials
-                    && same_origin.or(classic_origin).is_some_and(|origin| origin.same_site(&current))
+                    && same_origin.or(classic_origin).or(display_origin).is_some_and(|origin| origin.same_site(&current))
             };
             let resource_credentials_allowed = cors.as_ref().map_or_else(
                 || stylesheet.as_deref().map_or(resource_credentials, stylesheet::State::credentials_allowed),
@@ -779,7 +783,7 @@ fn fetch_in_pool_upgraded(
                 .map_or(limits, |stylesheet| limits.capped(stylesheet.remaining_bytes()));
             let can_store_cookies = resource_credentials_allowed
                 && (document || stylesheet.is_some() || cors.is_some()
-                    || same_origin.or(classic_origin).is_some_and(|origin| origin.owns(&current)));
+                    || same_origin.or(classic_origin).or(display_origin).is_some_and(|origin| origin.owns(&current)));
             let cookie_store = pool.cookies.as_deref().filter(|_| can_store_cookies);
             let mut cookie_counts = None;
             let observe_script_response = script_response.is_some();
@@ -1179,23 +1183,26 @@ fn check_embedder_corp(
 }
 
 /// A public HTTPS image can be embedded without making its bytes available
-/// to scripts. Admit one raster media type before consuming a response body.
-/// The native decoder still has to validate the image data.
+/// to scripts. Files that say they are something else are refused before their
+/// body is read. For the others the native decoder looks at the content.
 fn display_image_response(
     status: u16,
     headers: &[(String, String)],
 ) -> Result<bool, String> {
     if is_redirect(status) {
-        // The caller skips this body and pins the next request to the asset origin.
+        // The caller skips this body and checks the next address.
         return Ok(unique_header(headers, "location")?.is_some());
     }
-    let Some(value) = unique_header(headers, "content-type")? else { return Ok(false) };
+    let Some(value) = unique_header(headers, "content-type")? else { return Ok(true) };
     // An error with a picture as its body is shown like any other picture.
     if comma_separated_field_members(value).nth(1).is_some() { return Ok(false); }
     let mime = value.split(';').next().unwrap_or("").trim_matches([' ', '\t']);
-    Ok(["image/jpeg", "image/png", "image/apng", "image/gif", "image/webp",
-        "image/bmp", "image/tiff", "image/x-icon", "image/vnd.microsoft.icon"]
-        .iter().any(|kind| mime.eq_ignore_ascii_case(kind)))
+    if mime.get(..6).is_some_and(|kind| kind.eq_ignore_ascii_case("image/")) || mime.is_empty() { return Ok(true); }
+    // Servers that do not know a file call it bytes, and older ones text.
+    if ["application/octet-stream", "binary/octet-stream"].iter().any(|kind| mime.eq_ignore_ascii_case(kind)) { return Ok(true); }
+    let nosniff = headers.iter().filter(|(name, _)| name.eq_ignore_ascii_case("x-content-type-options"))
+        .flat_map(|(_, value)| value.split(',')).next().is_some_and(|value| value.trim_matches([' ', '\t']).eq_ignore_ascii_case("nosniff"));
+    Ok(mime.eq_ignore_ascii_case("text/plain") && !nosniff)
 }
 
 pub(crate) fn redacted_activity_url(url: &HttpUrl) -> Result<String, String> {
@@ -3007,7 +3014,7 @@ fn read_response_observed<'a, R: Read>(
             // Refuse opaque image headers before reading/decompressing a
             // body or following a redirect. No ineligible body enters the
             // decoder or consumes the document's decoded-image allowance.
-            if let Some((origin, target, require_corp)) = public_image {
+            if let Some((origin, target, require_corp)) = public_image.filter(|(origin, target, _)| !origin.owns(target)) {
                 check_resource_corp(origin, target, &headers)?;
                 let corp_grant = require_corp
                     .then(|| check_embedder_corp(origin, target, &headers));
@@ -3024,7 +3031,7 @@ fn read_response_observed<'a, R: Read>(
                         return Err("Cross-origin image requires a public wildcard response.".into());
                     }
                     if !display_image_response(status, &headers)? {
-                        return Err("Public HTTPS image needs a raster image response.".into());
+                        return Err("Public HTTPS image needs an image response.".into());
                     }
                 }
             }
@@ -3692,7 +3699,16 @@ mod tests {
             assert!(read(403, &header, true).unwrap_err().text.contains("require-corp"));
             assert!(read(200, &header, true).unwrap_err().text.contains("require-corp"));
         }
-        for fields in ["", "Content-Type: text/html\r\n", "Content-Type: image/svg+xml\r\n",
+        for fields in ["", "Content-Type:\r\n", "Content-Type: image/svg+xml\r\n", "Content-Type: image/jpg\r\n",
+                       "Content-Type: image/x-icon\r\nX-Content-Type-Options: nosniff\r\n",
+                       "Content-Type: application/octet-stream\r\n", "Content-Type: Binary/Octet-Stream\r\n",
+                       "Content-Type: text/plain; charset=utf-8\r\n"] {
+            assert_eq!(read(200, fields, false).unwrap().body, b"abc", "{fields:?}");
+            assert!(read(200, fields, true).unwrap_err().text.contains("require-corp"), "{fields:?}");
+        }
+        for fields in ["Content-Type: text/html\r\n", "Content-Type: application/json\r\n", "Content-Type: text/xml\r\n",
+                       "Content-Type: text/css\r\n", "Content-Type: video/mp4\r\n", "Content-Type: imag\r\n",
+                       "Content-Type: text/plain\r\nX-Content-Type-Options: nosniff\r\n",
                        "Content-Type: image/jpeg, text/html\r\n",
                        "Content-Type: image/jpeg\r\nContent-Type: image/png\r\n",
                        "Content-Type: image/png\r\nCross-Origin-Resource-Policy: same-origin\r\n",

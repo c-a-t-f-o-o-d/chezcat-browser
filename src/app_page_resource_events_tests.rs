@@ -182,6 +182,8 @@ impl Site {
                     // Some files come as the body of an error.
                     let found = if path.starts_with("/gone") { "404 Not Found" } else { "200 OK" };
                     let (status, body) = files.get(&path).map_or(("404 Not Found", ""), |body| (found, body));
+                    // The body of these is where the file is.
+                    let (status, grant, body) = if path.starts_with("/to/") { ("302 Found", format!("Location: {body}\r\n"), "") } else { (status, grant.to_owned(), body) };
                     let _ = write!(stream, "HTTP/1.1 {status}\r\n{kind}{grant}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
                 }));
             }
@@ -1731,9 +1733,34 @@ fn an_image_in_the_body_of_an_error_is_shown() {
     both(|app| {
         let site = Site::new(&[("/page", &page), ("/gone.ppm", &large), ("/gone-too.ppm", &small), ("/gone.html", "<p>Gone"), ("/gone-behind.ppm", &colored(9, 9, "1 2 250"))]);
         site.open(app, "/page");
-        wait(app, "all files", |app| app.document.title == "Seen m:load 120x40 in i:load 9x9 in n:error 0x0 out" && area(app, 0x0102fa) == 81);
+        // The image outside of the document has a thread of its own.
+        wait(app, "all files", |app| [" m:load", " i:load", " n:error"].iter().all(|event| app.document.title.contains(event)) && area(app, 0x0102fa) == 81);
         settled(app);
+        let title = app.document.title.replace(" n:error 0x0 out", "");
+        assert_eq!((title.as_str(), app.document.title.len() - title.len()), ("Seen m:load 120x40 in i:load 9x9 in", 16));
         assert_eq!((area(app, 0x4521cd), area(app, 0xfa0000)), (4800, 81));
         assert!(app.events.iter().any(|event| event.contains("HTTP 404")), "{:?}", app.events);
+    });
+}
+
+#[test]
+fn a_page_shows_images_that_another_server_takes_over() {
+    let (large, small, last) = (colored(120, 40, "69 33 205"), colored(9, 9, "250 0 0"), colored(9, 9, "1 2 250"));
+    both(|app| {
+        let assets = Site::new(&[("/shared/large.ppm", &large), ("/shared/small.ppm", &small), ("/shared/last.ppm", &last)]);
+        let other = Site::new(&[]);
+        let away = |path: &str| format!("http://localhost:{}{path}", assets.address.port());
+        // The page names its servers, because they are not public ones.
+        let page = format!("<!doctype html><title>Seen</title><meta http-equiv=content-security-policy content=\"default-src 'self' 'unsafe-inline'; img-src 'self' localhost:{}\">\
+            <body style='margin:0'><script>{HEAR}</script><img id=m src=/to/large><script>hear(document.getElementById('m'),'m');\
+            onload=function(){{var i=new Image;hear(i,'i');document.body.append(i);i.src='/to/small';hear(new Image,'n').src='/to/closed'}}</script>\
+            <div style='width:9px;height:9px;background:url(/to/last)'></div>", assets.address.port());
+        let site = Site::new(&[("/page", &page), ("/to/large", &away("/shared/large.ppm")), ("/to/small", &away("/shared/small.ppm")), ("/to/last", &away("/shared/last.ppm")),
+            ("/to/closed", &format!("http://localhost:{}/shared/large.ppm", other.address.port()))]);
+        site.open(app, "/page");
+        wait(app, "all files", |app| [" m:load", " i:load", " n:error"].iter().all(|event| app.document.title.contains(event)) && area(app, 0x0102fa) == 81);
+        settled(app);
+        assert_eq!((area(app, 0x4521cd), area(app, 0xfa0000)), (4800, 81));
+        assert!(other.requests.lock().unwrap().is_empty());
     });
 }

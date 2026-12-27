@@ -165,10 +165,17 @@ fn image_csp_bare_host_checks_redirect_before_contact() {
     let denied = fetch("/redirect", &policy, true).unwrap_err();
     assert!(denied.contains("Content Security Policy"), "{denied}");
     let mut two = crate::csp::PolicySet::new(&location);
-    two.add_header(&format!("img-src localhost:{} localhost:{}", assets.origin.port, other.origin.port));
-    assert!(fetch("/redirect", &two, true).unwrap_err().contains("Cross-origin resource"));
+    // Another server can take over if the page allows it and the server does.
+    let next = Site::new("localhost");
+    two.add_header(&format!("img-src localhost:{} localhost:{}", assets.origin.port, next.origin.port));
+    assets.jump("/next", &next.url("/pixel.ppm"), public);
+    assets.jump("/next-private", &next.url("/private.ppm"), public);
+    next.put("/pixel.ppm", 200, public, pixel);
+    next.put("/private.ppm", 200, "", pixel);
+    assert_eq!(fetch("/next", &two, true).unwrap().body, pixel);
+    assert!(fetch("/next-private", &two, true).unwrap_err().contains("public wildcard response"));
     let requests = assets.take();
-    assert_eq!(requests.len(), 8);
+    assert_eq!(requests.len(), 9);
     assert!(requests.iter().all(|request| !request.to_ascii_lowercase().contains("\r\ncookie:")
         && !request.to_ascii_lowercase().contains("\r\norigin:")));
     // A marked image asks with its origin, and needs a grant.
