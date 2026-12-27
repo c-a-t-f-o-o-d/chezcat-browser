@@ -30,6 +30,9 @@ pub struct NodeStore {
     pub(super) log: Option<Box<super::construction_log::ConstructionLog>>,
     /// The script that the end of the source cut off.
     pub(super) cut: Option<usize>,
+    /// Images whose choice of a file scripts may have changed since this was
+    /// read. There is no list while nothing asks for it.
+    pub(super) pictures: Option<Vec<usize>>,
     #[cfg(test)]
     written: tests::Written,
 }
@@ -41,6 +44,9 @@ struct Facts {
     positions: Vec<usize>,
     ids: Ids,
 }
+
+/// The attributes of images and sources that take part in the choice of a file.
+const PICTURE_ATTRIBUTES: [&str; 5] = ["srcset", "sizes", "media", "type", "crossorigin"];
 
 /// The position record of a node without a parent.
 const DETACHED: usize = usize::MAX;
@@ -380,6 +386,49 @@ impl NodeStore {
         self.id_changed(node);
     }
 
+    /// Note the images that depend on this child of a `picture`: itself, or
+    /// all images next to a `source`.
+    fn picture_child(&mut self, parent: usize, child: usize) {
+        if self.pictures.is_none() || !self.is_html(parent, "picture") { return; }
+        self.picture_member(parent, child);
+    }
+
+    #[cold]
+    fn picture_member(&mut self, parent: usize, child: usize) {
+        let mut found = Vec::new();
+        if self.is_html(child, "img") { found.push(child); }
+        else if self.is_html(child, "source") { found.extend(self.nodes[parent].children.iter().copied().filter(|&child| self.is_html(child, "img"))); }
+        if let Some(pictures) = &mut self.pictures { pictures.extend(found); }
+    }
+
+    /// Note a changed attribute that takes part in the choice of a file. A new
+    /// `src` is a request of its own.
+    fn picture_attribute(&mut self, element: usize, name: &str) {
+        let Some(pictures) = &mut self.pictures else { return };
+        let node = &self.nodes[element];
+        let NodeKind::Element { tag, .. } = &node.kind else { return };
+        if node.namespace != Namespace::Html { return; }
+        match (tag.as_str(), name) {
+            ("img", "srcset" | "sizes" | "crossorigin") => pictures.push(element),
+            ("source", "srcset" | "sizes" | "media" | "type") => if let Some(parent) = self.parent(element) { self.picture_child(parent, element); },
+            _ => {}
+        }
+    }
+
+    fn is_html(&self, node: usize, name: &str) -> bool {
+        let node = &self.nodes[node];
+        node.namespace == Namespace::Html && matches!(&node.kind, NodeKind::Element { tag, .. } if tag == name)
+    }
+
+    /// Begin to note such images, or end it. Returns the old list.
+    pub(crate) fn note_pictures(&mut self, list: Option<Vec<usize>>) -> Option<Vec<usize>> { replace(&mut self.pictures, list) }
+
+    pub(crate) fn pictures_changed(&self) -> bool { self.pictures.as_ref().is_some_and(|pictures| !pictures.is_empty()) }
+
+    pub(crate) fn picture_changed(&self, node: usize) -> bool { self.pictures.as_ref().is_some_and(|pictures| pictures.contains(&node)) }
+
+    pub(crate) fn take_changed_pictures(&mut self) -> Vec<usize> { self.pictures.as_mut().map(take).unwrap_or_default() }
+
     /// Put a node in front of a child of `parent`, or after its last child.
     /// The node leaves its old place, and does not contain the new parent.
     #[inline]
@@ -391,6 +440,7 @@ impl NodeStore {
             let to = Place { parent, position: children.len(), previous: children.last().copied(), next: None };
             children.push(node);
             self.facts.set(node, parent, to.position);
+            self.picture_child(parent, node);
             return Moved { node, from: None, to: Some(to) };
         }
         // In front of itself means where it is.
@@ -401,6 +451,7 @@ impl NodeStore {
         self.facts.set(node, parent, at);
         let children = &mut self.nodes[parent].children;
         if at == children.len() { children.push(node); } else { children.insert(at, node); self.renumber(parent, at + 1); }
+        self.picture_child(parent, node);
         Moved { node, from, to: Some(to) }
     }
 
@@ -417,6 +468,7 @@ impl NodeStore {
         self.nodes[parent].children.remove(at);
         self.facts.clear(node);
         self.renumber(parent, at);
+        self.picture_child(parent, node);
         Moved { node, from: Some(from), to: None }
     }
 
@@ -429,12 +481,18 @@ impl NodeStore {
         for &child in &children { self.take_out(child); }
         for (position, &child) in children.iter().enumerate() { self.facts.set(child, parent, position); }
         self.nodes[parent].children = children;
+        if self.pictures.is_some() && self.is_html(parent, "picture") {
+            for child in old.iter().copied().chain(self.nodes[parent].children.clone()) { self.picture_member(parent, child); }
+        }
         old
     }
 
     /// Take all children out. The list keeps its storage.
     pub(crate) fn clear_children(&mut self, parent: usize) {
         self.update();
+        if self.pictures.is_some() && self.is_html(parent, "picture") {
+            for child in self.nodes[parent].children.clone() { self.picture_member(parent, child); }
+        }
         for child in self.nodes[parent].children.drain(..) { self.facts.clear(child); }
     }
 
@@ -447,6 +505,7 @@ impl NodeStore {
         self.nodes[parent].children.splice(at..at, nodes.iter().copied());
         for &node in nodes { self.facts.parents[node] = Some(parent); }
         self.renumber(parent, at);
+        for &node in nodes { self.picture_child(parent, node); }
     }
 
     /// Drop the last nodes, to which no other node refers.
@@ -494,12 +553,15 @@ impl NodeStore {
     /// return the old value. Without a slot the attribute is added.
     pub(crate) fn set_attribute(&mut self, element: usize, slot: Option<usize>, attribute: Attribute) -> Option<DomString> {
         let attributes = self.attributes(element)?;
-        let is_id = slot.map_or(&attribute, |slot| &attributes[slot]).name.html_is("id");
+        let name = &slot.map_or(&attribute, |slot| &attributes[slot]).name;
+        let is_id = name.html_is("id");
+        let picture = PICTURE_ATTRIBUTES.iter().find(|known| name.html_is(known)).copied();
         let old = match slot {
             Some(slot) => Some(replace(&mut attributes[slot].value, attribute.value)),
             None => { attributes.push(attribute); None }
         };
         if is_id { self.id_changed(element); }
+        if let Some(name) = picture { self.picture_attribute(element, name); }
         old
     }
 
@@ -512,6 +574,7 @@ impl NodeStore {
     pub(crate) fn take_attribute(&mut self, element: usize, slot: usize) -> Option<Attribute> {
         let attribute = self.attributes(element)?.remove(slot);
         if attribute.name.html_is("id") { self.id_changed(element); }
+        if let Some(name) = PICTURE_ATTRIBUTES.iter().find(|known| attribute.name.html_is(known)) { self.picture_attribute(element, name); }
         Some(attribute)
     }
 

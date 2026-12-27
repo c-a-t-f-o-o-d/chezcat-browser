@@ -290,6 +290,7 @@ impl Bridge<'_> {
         let mut bytes = 0usize;
         let mut scripts = Vec::new();
         let mut images = Vec::new();
+        let mut undecided = Vec::new();
         let mut styles = Vec::new();
         let mut depth = vec![0usize; staged.nodes.len()];
         let mut parent_depth = 0usize;
@@ -314,7 +315,7 @@ impl Bridge<'_> {
                 if item.namespace != crate::html::Namespace::Html && !foreign && !style
                     || forms::kind(&staged, local).is_some() && name != "select" && name != "button" && !forms::fragment_text_input(&staged, local) && !forms::fragment_checkbox_input(&staged, local) && forms::textarea_content(&staged, local).is_none()
                     || name == "link" && !script_stylesheets::bare_fragment_link(&staged, local)
-                    || matches!(name.as_str(), "base" | "meta" | "template" | "iframe" | "source" | "audio" | "video") {
+                    || matches!(name.as_str(), "base" | "meta" | "template" | "iframe" | "audio" | "video") {
                     return Err("HTML fragment replacement of native controls/forms or unsupported resources is not implemented.".into());
                 }
                 if style {
@@ -332,10 +333,11 @@ impl Bridge<'_> {
                 if let Some(style) = staged.attr(local, "style") { validate_style(style, self.state.limits.host.string_bytes)?; }
                 if name == "script" { scripts.push(base + local - 1); }
                 if name == "img" {
-                    if staged.attr(local, "srcset").is_some_and(crate::image_selection::has_srcset_tokens) {
-                        return Err("Dynamic responsive image selection is not implemented.".into());
-                    }
-                    if connected {
+                    if connected && (staged.attr(local, "srcset").is_some_and(crate::image_selection::has_srcset_tokens)
+                        || staged.nodes.parent(local).is_some_and(|parent| matches!(&staged.nodes[parent].kind, NodeKind::Element { tag, .. } if tag == "picture")
+                            || parent == 0 && tag(self.doc, node) == "picture")) {
+                        undecided.push(base + local - 1);
+                    } else if connected {
                         images.push((base + local - 1, staged.attr(local, "src").map(str::to_owned),
                             staged.attr(local, "crossorigin").is_none()));
                     }
@@ -344,10 +346,11 @@ impl Bridge<'_> {
         }
         self.state.copies(bytes)?;
         self.reserve_image_changes(images.len(), images.iter().filter(|(_, source, _)| source.is_some()).count())?;
+        self.reserve_undecided(undecided.len())?;
         let mut image_plans = Vec::new();
         image_plans.try_reserve(images.len()).map_err(|_| "HTML image-plan reservation failed.")?;
         for (image, source, unmarked) in images {
-            image_plans.push((image, self.prepare_image_change(image, source.as_deref(), unmarked)?));
+            image_plans.push((image, self.prepare_image_change(image, source.as_deref(), 1.0, unmarked)?));
         }
         self.doc.nonce_unsafe_nodes.try_reserve(staged.nonce_unsafe_nodes.len()).map_err(|_| "HTML nonce metadata reservation failed.")?;
         let mut children = Vec::new();
@@ -394,7 +397,7 @@ impl Bridge<'_> {
         self.commit_followers(followers, &old);
         // The policy and the limits apply to each new sheet.
         self.commit_style_updates(styles);
-        self.commit_image_connections(image_plans);
+        self.commit_image_connections(script_images::ImageConnections { plans: image_plans, undecided });
         self.state.dom_committed();
         self.state.dirty = true;
         if connected { self.state.layout_changed(); }

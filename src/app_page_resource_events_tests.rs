@@ -1106,3 +1106,111 @@ fn a_page_with_many_fields_and_buttons_shows_all_and_sends_its_form() {
         assert_eq!(*bodies, ["a=1&".repeat(400) + "last=yes"]);
     });
 }
+
+/// A picture of this width and height, all of one color.
+fn colored(width: usize, height: usize, color: &str) -> String {
+    format!("P3\n{width} {height}\n255\n{}", format!("{color}\n").repeat(width * height))
+}
+
+const LOOK: &str = "function look(i){return i.id+':'+i.currentSrc.split('/').pop()+' '+i.naturalWidth+'x'+i.naturalHeight}\
+    function say(event){document.title+=' '+(event.type=='load'?look(event.target):event.target.id+':'+event.type)}\
+    document.addEventListener('load',function(event){if(event.target.nodeName=='IMG')say(event)},true);document.addEventListener('error',function(event){if(event.target.nodeName=='IMG')say(event)},true);";
+
+#[test]
+fn pictures_of_scripts_and_written_markup_show_the_file_that_they_choose() {
+    // The window is 640 pixels wide and shows one pixel for each CSS pixel.
+    let set = "<source media='(max-width:500px)' srcset=/small.ppm><source type=image/unknown srcset=/small.ppm><source type=image/x-portable-pixmap srcset='/small.ppm 9x, /large.ppm 2x'>";
+    let cases = [
+        ("an attribute", "var i=new Image;i.id='i';i.setAttribute('srcset','/large.ppm 2x');document.body.appendChild(i)".to_owned(), "i:large.ppm 60x20"),
+        ("a property and widths", "var i=document.createElement('img');i.id='i';document.body.appendChild(i);i.src='/small.ppm';i.sizes='60px';i.srcset='/small.ppm 30w, /large.ppm 120w'".to_owned(), "i:large.ppm 60x20"),
+        ("markup of a script", format!("document.body.innerHTML=\"<picture>{set}<img id=i src=/small.ppm></picture>\""), "i:large.ppm 60x20"),
+        ("a picture of elements", "var p=document.createElement('picture'),s=document.createElement('source'),i=document.createElement('img');i.id='i';s.srcset='/large.ppm 2x';s.media='(min-width:500px)';i.src='/small.ppm';p.append(s,i);document.body.append(p)".to_owned(), "i:large.ppm 60x20"),
+        ("a copy", format!("var t=document.createElement('template');t.innerHTML=\"<picture>{set}<img id=i src=/small.ppm></picture>\";document.body.append(document.importNode(t.content,true))"), "i:large.ppm 60x20"),
+        ("written markup", format!("document.write(\"<picture>{set}<img id=i src=/small.ppm></picture>\")"), "i:large.ppm 60x20"),
+        ("a written set", "document.write('<img id=i srcset=\"/large.ppm 2x\">')".to_owned(), "i:large.ppm 60x20"),
+        ("no file that fits", "document.body.innerHTML='<picture><source srcset=/large.ppm media=print><img id=i></picture>'".to_owned(), "i:error"),
+        ("a file that is missing", "document.body.innerHTML='<img id=i srcset=\"/none.ppm 1x\" src=/small.ppm>'".to_owned(), "i:error"),
+    ];
+    let (small, large) = (colored(3, 1, "250 0 0"), colored(120, 40, "69 33 205"));
+    for (what, script, expected) in cases {
+        let page = format!("<!doctype html><title>Seen</title><body style='margin:0'><script>{LOOK}{script}</script>");
+        both(|app| {
+            let site = Site::new(&[("/page", &page), ("/small.ppm", &small), ("/large.ppm", &large)]);
+            site.open(app, "/page");
+            wait(app, what, |app| app.document.title != "Seen" && app.test_page_loaded());
+            assert_eq!(app.document.title, format!("Seen {expected}"), "{what}");
+            assert!(!site.seen("/small.ppm"), "{what}");
+            if expected.contains("large") {
+                wait(app, "its pixels", |app| shows(app, 0x4521cd));
+                let drawn = app.raster_current_document().canvas.pixels.iter().filter(|&&pixel| pixel == 0x4521cd).count();
+                assert_eq!(drawn, 60 * 20, "{what}");
+            }
+        });
+    }
+}
+
+#[test]
+fn a_changed_picture_chooses_again_and_keeps_only_the_last_choice() {
+    let files = [("/one.ppm", colored(1, 1, "1 1 1")), ("/two.ppm", colored(2, 1, "2 2 2")), ("/three.ppm", colored(3, 1, "3 3 3")), ("/four.ppm", colored(4, 1, "4 4 4"))];
+    let start = "<picture id=p><source id=s srcset=/two.ppm><img id=i src=/one.ppm></picture><p id=q></p>";
+    for (what, script, expected) in [
+        ("the set of the source", "s.srcset='/three.ppm'", "i:three.ppm 3x1"),
+        ("its media", "s.media='print'", "i:one.ppm 1x1"),
+        ("its type", "s.type='image/unknown'", "i:one.ppm 1x1"),
+        ("its removal", "s.remove()", "i:one.ppm 1x1"),
+        ("a source in front", "var n=document.createElement('source');n.srcset='/three.ppm';p.insertBefore(n,s)", "i:three.ppm 3x1"),
+        ("a source behind the image", "var n=document.createElement('source');n.srcset='/three.ppm';p.append(n)", "i:two.ppm 2x1"),
+        ("the image outside", "q.append(i)", "i:one.ppm 1x1"),
+        ("the image replaced", "var n=new Image;n.id='n';n.src='/four.ppm';p.replaceChild(n,i)", "n:two.ppm 2x1"),
+        ("all content", "p.innerHTML='<source srcset=/four.ppm><img id=n src=/one.ppm>'", "n:four.ppm 4x1"),
+        ("many changes", "s.srcset='/one.ppm';s.srcset='/four.ppm';i.srcset='/one.ppm';s.srcset='/three.ppm'", "i:three.ppm 3x1"),
+        ("a new src that no one sees", "i.src='/four.ppm'", "i:two.ppm 2x1"),
+        ("the set taken away", "s.remove();i.srcset='/three.ppm 1x';i.removeAttribute('srcset')", "i:one.ppm 1x1"),
+        ("before a microtask", "s.srcset='/three.ppm';var seen=i.currentSrc.split('/').pop()+i.complete;Promise.resolve().then(function(){document.title+=' '+seen+' '+i.complete})", "two.ppmfalse false i:three.ppm 3x1"),
+    ] {
+        let page = format!("<!doctype html><title>Wait</title>{start}<script>{LOOK}var p=document.getElementById('p'),q=document.getElementById('q'),s=document.getElementById('s'),i=document.getElementById('i');\
+            onload=function(){{setTimeout(function(){{document.title='Go';try{{{script}}}catch(error){{document.title+=' '+error}}}},0)}}</script>");
+        both(|app| {
+            let site = Site::new(&[("/page", &page), (files[0].0, &files[0].1), (files[1].0, &files[1].1), (files[2].0, &files[2].1), (files[3].0, &files[3].1)]);
+            site.open(app, "/page");
+            wait(app, what, |app| app.document.title.starts_with("Go ") && app.document.title.ends_with("x1") && !app.is_loading());
+            assert_eq!(app.document.title, format!("Go {expected}"), "{what}");
+        });
+    }
+}
+
+#[test]
+fn written_pictures_choose_after_an_outer_file_and_in_an_opened_document() {
+    let picture = "<picture><source srcset=/two.ppm><img id=i src=/one.ppm></picture>";
+    let (one, two) = (colored(1, 1, "1 1 1"), colored(2, 1, "2 2 2"));
+    for (what, script) in [
+        ("after an outer script", format!("document.write(\"<script src=/outer.js><\\/script>{picture}\")")),
+        ("an opened document", format!("onload=function(){{setTimeout(function(){{document.open();document.write(\"<title>Seen</title><script>{LOOK}<\\/script>{picture}\");document.close()}},0)}}")),
+        ("a change in an opened document", format!("onload=function(){{setTimeout(function(){{document.open();document.write(\"<title>Seen</title><script>{LOOK}<\\/script><img id=i>\");document.close();document.getElementById('i').srcset='/two.ppm'}},0)}}")),
+    ] {
+        let page = format!("<!doctype html><title>Seen</title><script>{LOOK}</script><script>{script}</script>");
+        both(|app| {
+            let site = Site::new(&[("/page", &page), ("/outer.js", "var outer=1;"), ("/one.ppm", &one), ("/two.ppm", &two)]);
+            site.open(app, "/page");
+            wait(app, what, |app| app.document.title.contains("i:") && !app.is_loading());
+            assert_eq!(app.document.title, "Seen i:two.ppm 2x1", "{what}");
+            assert!(!site.seen("/one.ppm"), "{what}");
+        });
+    }
+}
+
+#[test]
+fn a_late_file_does_not_replace_the_later_choice() {
+    let (late, last) = (colored(4, 1, "4 4 4"), colored(3, 1, "3 3 3"));
+    let page = format!("<!doctype html><title>Seen</title><body><picture><source id=s><img id=i></picture><script>{LOOK}var s=document.getElementById('s'),i=document.getElementById('i');\
+        s.srcset='/held.ppm';setTimeout(function(){{s.srcset='/last.ppm'}},50)</script>");
+    both(|app| {
+        let site = Site::new(&[("/page", &page), ("/held.ppm", &late), ("/last.ppm", &last)]);
+        site.open(app, "/page");
+        wait(app, "both requests", |app| site.seen("/held.ppm") && app.document.title.contains("last.ppm"));
+        site.release();
+        wait(app, "the end", |app| !app.is_loading());
+        for _ in 0..20 { turn(app); std::thread::sleep(Duration::from_millis(5)); }
+        assert_eq!(app.document.title, "Seen i:last.ppm 3x1");
+    });
+}

@@ -111,6 +111,17 @@ pub(super) fn url_copy_cost(
         .and_then(|n| n.checked_add(1024))
         .ok_or_else(|| "URL copy accounting overflow.".into())
 }
+/// The properties of images and sources that show an attribute as it is.
+pub(super) fn picture_reflection(tag: &str, property: &str) -> Option<&'static str> {
+    Some(match (tag, property) {
+        ("img" | "source", "srcset") => "srcset",
+        ("img" | "source", "sizes") => "sizes",
+        ("source", "media") => "media",
+        ("source", "type") => "type",
+        _ => return None,
+    })
+}
+
 impl Bridge<'_> {
     /// Genuine HTML string reflections, not a general expando/native alias.
     pub(super) fn html_text_reflection(&self,node:usize,name:&str)->Option<&'static str> {
@@ -121,6 +132,7 @@ impl Bridge<'_> {
             "loading" if tag(self.doc, node) == "img" => Some("loading"),
             "decoding" if tag(self.doc, node) == "img" => Some("decoding"),
             "fetchPriority" if tag(self.doc, node) == "img" => Some("fetchpriority"),
+            _ if picture_reflection(tag(self.doc, node), name).is_some() => picture_reflection(tag(self.doc, node), name),
             "useMap" if matches!(tag(self.doc,node),"img"|"input"|"object")=>Some("usemap"),
             "align" if matches!(tag(self.doc,node),"div"|"p"|"h1"|"h2"|"h3"|"h4"|"h5"|"h6"|"hr"|"img"|"input"|"iframe"|"object"|"embed"|"table"|"caption"|"thead"|"tbody"|"tfoot"|"tr"|"td"|"th"|"col"|"colgroup")=>Some("align"),
             _=>None,
@@ -489,8 +501,8 @@ impl Bridge<'_> {
             "naturalHeight" => Value::Number(dimensions.map_or(0, |size| size.1) as f64),
             "complete" => Value::Bool(
                 self.state.images.entries.get(&node).map_or_else(
-                    || dimensions.is_some() || self.doc.attr(node, "src").is_none_or(str::is_empty),
-                    |entry| !entry.pending || self.doc.attr(node, "src").is_none_or(str::is_empty)),
+                    || dimensions.is_some() || self.without_image_source(node),
+                    |entry| !entry.pending && !self.state.images.undecided.contains(&node) && !self.doc.nodes.picture_changed(node) || self.without_image_source(node)),
             ),
             "currentSrc" => {
                 if let Some(entry) = self.state.images.entries.get(&node) {
@@ -505,6 +517,10 @@ impl Bridge<'_> {
             }
             _ => return Ok(None),
         }))
+    }
+
+    fn without_image_source(&self, node: usize) -> bool {
+        self.doc.attr(node, "src").is_none_or(str::is_empty) && self.doc.attr(node, "srcset").is_none_or(str::is_empty)
     }
 
     pub(super) fn image_set(

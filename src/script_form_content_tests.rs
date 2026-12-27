@@ -281,9 +281,9 @@ fn created_elements_come_in_leave_and_come_back() {
     for name in ["object", "embed", "fieldset", "legend", "option", "optgroup", "source", "select", "title", "datalist", "base", "param", "track", "output", "meter", "progress", "map", "area", "col", "label", "form"] {
         assert_eq!(text("", &format!("var d=document,e=d.createElement('{name}'),f=d.createDocumentFragment(),watch=new MutationObserver(function(){{}});e.id='made';watch.observe(d.body,{{childList:true}});d.body.append(e);if(d.getElementById('made')!==e||!e.isConnected)throw 'in';e.remove();if(e.isConnected||d.getElementById('made'))throw 'out';f.append(e);d.body.prepend(f);if(d.body.firstChild!==e)throw 'back';var c=e.cloneNode(true);c.id='copy';e.replaceWith(c);if(d.getElementById('copy')!==c||e.parentNode||watch.takeRecords().length!==4)throw 'copy';'done'")), "done", "{name}");
     }
-    // A source does not join a picture that has its image.
+    // A source joins a picture, also when it has its image.
     for host in ["<picture id=h><img></picture>"] {
-        assert_eq!(text(host, "var h=document.getElementById('h'),before=h.childNodes.length,name='';try{h.append(document.createElement('source'));}catch(e){name=e.name;}name+(h.childNodes.length-before)"), "NotSupportedError0", "{host}");
+        assert_eq!(text(host, "var h=document.getElementById('h'),before=h.childNodes.length,name='';try{h.append(document.createElement('source'));}catch(e){name=e.name;}name+(h.childNodes.length-before)"), "1", "{host}");
     }
 }
 

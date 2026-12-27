@@ -40,13 +40,7 @@ impl Bridge<'_> {
     /// sources, so a new source has to come before those start.
     pub(super) fn validate_source_parent(&mut self, parent: usize, roots: &[usize]) -> Result<(), String> {
         if !roots.iter().any(|&node| tag(self.doc, node) == "source") { return Ok(()); }
-        self.state.work(self.doc.nodes[parent].children.len())?;
-        let used = match tag(self.doc, parent) {
-            "picture" => self.doc.nodes[parent].children.iter().chain(roots).any(|&child| tag(self.doc, child) == "img"),
-            "video" | "audio" => true,
-            _ => false,
-        };
-        if used { return Err(self.state.exception("NotSupportedError", "Adding a \"source\" element to a picture with an image or to a player is not implemented; no tree was changed.".into())); }
+        if matches!(tag(self.doc, parent), "video" | "audio") { return Err(self.state.exception("NotSupportedError", "Adding a \"source\" element to a player is not implemented; no tree was changed.".into())); }
         Ok(())
     }
 }

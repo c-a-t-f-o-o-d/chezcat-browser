@@ -65,7 +65,7 @@ fn image_import_native_attempt_refusal_preserves_fragment_and_queues_nothing() {
     assert_eq!(page.take_image_changes().2.len(), 2);
 }
 #[test]
-fn image_import_responsive_and_handler_guards_refuse_without_partial_nodes() {
+fn image_import_guards_refuse_without_partial_nodes() {
     let (mut doc, mut forms, mut page) = fixture();
     run(
         &mut doc,
@@ -73,14 +73,16 @@ fn image_import_responsive_and_handler_guards_refuse_without_partial_nodes() {
         &mut page,
         "var t=document.createElement('template');",
     );
-    for markup in ["<original-images><img src=one.ppm><img src=two.ppm srcset='two.ppm 1x'></original-images>","<original-images><img src=one.ppm><iframe></iframe></original-images>"]{
+    for markup in ["<original-images><img src=one.ppm><iframe></iframe></original-images>"]{
   run(&mut doc,&mut forms,&mut page,&format!("t.innerHTML={markup:?};"));page.state.rebuild(&doc).unwrap();let count=doc.nodes.len();let retained=page.state.retained;let out=page.console_eval(&mut doc,&mut forms,"document.importNode(t.content,true);");assert_eq!(out.errors,1);assert_eq!(doc.nodes.len(),count);assert_eq!(page.state.retained,retained);assert!(page.take_image_changes().2.is_empty());
  }
     run(&mut doc,&mut forms,&mut page,"t.innerHTML='<img src=one.ppm>';var copy=document.importNode(t.content,true);if(!(copy.firstChild instanceof HTMLImageElement)||copy.firstChild.getAttribute('src')!=='one.ppm')throw 'recovery';");
+    run(&mut doc,&mut forms,&mut page,"t.innerHTML='<img src=one.ppm srcset=\"two.ppm 1x\">';copy=document.importNode(t.content,true);if(copy.firstChild.getAttribute('srcset')!=='two.ppm 1x')throw 'a set';");
+    assert!(page.take_image_changes().2.is_empty());
 }
 
 #[test]
-fn image_import_picture_queues_only_plain_fallback_on_connection() {
+fn image_import_picture_requests_its_file_on_connection() {
     let (mut doc, mut forms, mut page) = fixture();
     run(&mut doc, &mut forms, &mut page, r#"
 var host=document.createElement('template');
@@ -100,10 +102,9 @@ if(img.isConnected||img.currentSrc!=='')throw 'premature selection';
 host.innerHTML='<picture><source srcset="candidate.ppm"><img src="other.ppm"></picture>';
 var responsive=document.importNode(host.content,true);
 "#);
-    let rejected = page.console_eval(&mut doc, &mut forms,
-        "document.getElementById('target').appendChild(responsive);");
-    assert_eq!(rejected.errors, 1);
     assert!(page.take_image_changes().2.is_empty());
-    run(&mut doc, &mut forms, &mut page,
-        "if(!responsive.firstChild||responsive.firstChild.isConnected||pic.parentNode!==document.getElementById('target'))throw 'partial publication';");
+    run(&mut doc, &mut forms, &mut page, "document.getElementById('target').appendChild(responsive);");
+    let requests = page.take_image_changes().2;
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].source.ends_with("candidate.ppm"));
 }

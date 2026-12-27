@@ -250,6 +250,7 @@ impl App {
             node: number,
             generation: number as u64,
             source: written.address().to_owned(),
+            density: 1.0,
             base: base.clone(),
             origin: self.location.clone(),
             policy: policy.clone(),

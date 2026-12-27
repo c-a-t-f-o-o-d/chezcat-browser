@@ -145,9 +145,12 @@ impl LiveParser {
             Some(at) => at.checked_signed_diff(held.len()),
             None => None,
         };
+        // Finished elements ask for their files themselves.
+        let pictures = doc.nodes.note_pictures(None);
         self.builder.doc.exchange(doc);
         let consumed = self.builder.run(input, at.is_some());
         self.builder.doc.exchange(doc);
+        doc.nodes.note_pictures(pictures);
         let consumed = consumed?;
         let Some(node) = self.builder.paused.take() else {
             self.held.push_str(&input[consumed..]);

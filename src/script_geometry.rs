@@ -91,6 +91,13 @@ impl Geometry {
         (css(self.width), css(self.height))
     }
 
+    /// What the choice between the files of an image depends on.
+    pub(crate) fn image_environment(&self) -> crate::image_selection::Environment {
+        let (viewport_width, viewport_height) = self.viewport_css_size();
+        let density = f64::from((self.zoom * 1000.0).round().max(1.0) as u32) / 1000.0;
+        crate::image_selection::Environment { viewport_width, viewport_height, density }
+    }
+
     pub(super) fn stylesheet_sources(&self) -> &HashMap<usize, String> { &self.styles }
 
     /// A number that changes with the sheets from elsewhere.

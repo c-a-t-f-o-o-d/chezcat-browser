@@ -15,6 +15,7 @@ impl Page {
             self.cancel_media_selection();
             return false;
         }
+        self.choose_images(doc, forms);
         match self.runtime.microtask_checkpoint(&mut Bridge {
             doc,
             forms,
@@ -24,6 +25,7 @@ impl Page {
                 for diagnostic in diagnostics {
                     self.state.error("Microtask", &diagnostic);
                 }
+                self.choose_images(doc, forms);
                 self.schedule_time_events(doc, forms);
                 self.schedule_fonts();
                 true

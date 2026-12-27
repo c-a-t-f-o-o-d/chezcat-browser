@@ -43,20 +43,6 @@ impl Bridge<'_> {
         Ok(nodes)
     }
 
-    /// The nodes that leave when one child is taken out of its parent. The
-    /// pictures that stay behind would have to choose their image again.
-    pub(super) fn leaving_child(&mut self, child: usize) -> Result<Vec<usize>, String> {
-        if tag(self.doc, child) == "source" {
-            if let Some(parent) = self.doc.nodes.parent(child).filter(|&parent| tag(self.doc, parent) == "picture") {
-                self.state.work(self.doc.nodes[parent].children.len())?;
-                if self.doc.nodes[parent].children.iter().any(|&other| tag(self.doc, other) == "img") {
-                    return Err(self.state.exception("NotSupportedError", "Removing a \"source\" element from a picture that keeps its image is not implemented; no tree was changed.".into()));
-                }
-            }
-        }
-        self.leaving_subtree(child)
-    }
-
     /// Runs before a change of the tree or of a text. This is the last step for
     /// the elements that follow their content that can fail.
     pub(super) fn prepare_followers(&mut self, change: &forms::ContentChange) -> Result<Followers, String> {

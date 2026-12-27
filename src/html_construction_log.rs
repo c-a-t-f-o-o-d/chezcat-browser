@@ -144,6 +144,8 @@ impl NodeStore {
     /// means that the document changed.
     pub(crate) fn replay_to_script(&mut self, script: Option<usize>, played: &mut dyn FnMut(&Self, Played)) -> bool {
         let Some(mut log) = self.log.take() else { return false };
+        // The loader has chosen the files of the markup.
+        let pictures = self.note_pictures(None);
         let end = match script {
             Some(script) => log.scripts.get(&script).map_or(log.changes.len(), |at| at + 1),
             None => log.changes.len(),
@@ -196,6 +198,7 @@ impl NodeStore {
         }
         // The log is of no use once everything is in place for good.
         if script.is_some() { self.log = Some(log); }
+        self.note_pictures(pictures);
         changed
     }
 
