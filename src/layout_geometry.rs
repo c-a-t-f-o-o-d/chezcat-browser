@@ -59,6 +59,11 @@ pub struct NodeGeometry {
     pub scroll_widths: Vec<Option<i32>>,
     pub viewport_scroll_height: i32,
     pub viewport_scroll_width: i32,
+    /// The page starts at its right side and goes on to the left.
+    pub(crate) viewport_from_right: bool,
+    /// For each node whether its scrolling area starts at the right side and at
+    /// the bottom. It is empty if none does.
+    pub(crate) scroll_from_end: Vec<[bool; 2]>,
     pub viewport_scroll_unavailable: bool,
     pub(crate) incomplete_grid_nodes: Vec<bool>,
     pub border_rects: Vec<Option<BorderRect>>,
@@ -86,6 +91,28 @@ impl NodeGeometry {
             offset_parents: vec![OffsetParent::Unavailable; nodes],
             ..Self::default()
         }
+    }
+
+    /// The least and the greatest scroll offset of a box. An offset is 0 at the
+    /// start of the area, and negative to the left of it or above it.
+    /// https://drafts.csswg.org/cssom-view/#dom-element-scroll
+    pub(crate) fn scroll_range(&self, node: usize, horizontal: bool) -> Option<(i32, i32)> {
+        let client = self.client_boxes.get(node).copied().flatten()?;
+        let (extents, size) = if horizontal { (&self.scroll_widths, client.width) } else { (&self.scroll_heights, client.height) };
+        let hidden = extents.get(node).copied().flatten()?.saturating_sub(size).max(0);
+        let from_end = self.scroll_from_end.get(node).copied().unwrap_or_default()[usize::from(!horizontal)];
+        Some(if from_end { (-hidden, 0) } else { (0, hidden) })
+    }
+
+    /// The same for the page, sideways, in a window of this width.
+    pub(crate) fn viewport_scroll_range(&self, width: i32) -> (i32, i32) {
+        Self::sideways_range(self.viewport_scroll_width, width, self.viewport_from_right)
+    }
+
+    /// The range of a page of a width in a window of another one.
+    pub(crate) fn sideways_range(page: i32, window: i32, from_right: bool) -> (i32, i32) {
+        let hidden = page.saturating_sub(window).max(0);
+        if from_right { (-hidden, 0) } else { (0, hidden) }
     }
 
     /// Move what is seen of the nodes that `moves` selects. Fixed boxes stay.

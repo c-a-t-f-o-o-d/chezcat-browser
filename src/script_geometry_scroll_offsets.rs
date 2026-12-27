@@ -1,9 +1,10 @@
 //! Bounded CSSOM scroll offsets from the actual viewport scrolling state.
 //!
-//! The viewport retains measured forward horizontal and downward vertical offsets.
+//! An offset is 0 where the content of the page or of a box starts, and
+//! negative to the left of it or above it: in text from right to left and in
+//! reversed flex containers.
 //! Ordinary non-scrollable CSS axes and genuine no-box elements stay at zero.
-//! Measured forward-origin nested scroll containers retain offsets on both axes.
-//! Native control internals and unmeasured origins remain unavailable. In
+//! Native control internals and unmeasured areas remain unavailable. In
 //! particular, an extent equal to the client size is not a completeness proof.
 //! https://drafts.csswg.org/cssom-view/#dom-element-scrolltop
 use super::*;
@@ -57,7 +58,7 @@ impl Geometry {
                     }
                     if let Some(value) = request {
                         let pixels = (value * f64::from(self.zoom)).round()
-                            .clamp(0.0, f64::from(self.viewport_max_scroll_x)) as i32;
+                            .clamp(f64::from(self.viewport_scroll_range_x.0), f64::from(self.viewport_scroll_range_x.1)) as i32;
                         if self.smooth_root_active {
                             self.smooth_root_target.get_or_insert((self.scroll_x, self.scroll)).0 = pixels;
                             return Ok(self.css_scroll_x());
@@ -122,19 +123,16 @@ impl Geometry {
         ) {
             return Ok(0.0);
         }
-        let Some(client) = client else {
+        if client.is_none() {
             return Err("Scroll offsets require unmeasured layout fragments.".into());
-        };
-        let extent = (if axis == Axis::X { &self.nodes.scroll_widths } else { &self.nodes.scroll_heights })
-            .get(node).copied().flatten()
-            .ok_or("Nested scroll range requires measured forward-origin geometry.")?;
-        let client_size = if axis == Axis::X { client.width } else { client.height };
-        let maximum = extent.saturating_sub(client_size).max(0);
+        }
+        let (least, most) = self.nodes.scroll_range(node, axis == Axis::X)
+            .ok_or("Nested scroll range requires a measured scrolling area.")?;
         let offsets = if axis == Axis::X { &self.nested_scrolls_x } else { &self.nested_scrolls };
         let previous = offsets.get(&node).copied().unwrap_or(0);
         let next = request.map_or(previous, |value| {
             (value * f64::from(self.zoom)).round()
-                .clamp(0.0, f64::from(maximum)) as i32
+                .clamp(f64::from(least), f64::from(most)) as i32
         });
         if next != previous {
             let mut budget = crate::css::CssBudget::new(host_work, copy_work);
@@ -219,7 +217,7 @@ impl Geometry {
     }
 
     /// Align a measured element through its nested scroll containers, then
-    /// the root. Horizontal nested movement uses the measured forward range.
+    /// the root.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn scroll_into_view(
         &mut self,
@@ -276,6 +274,14 @@ impl Geometry {
                     }
                 }
             }
+        };
+        // Where the scrolling box is written from right to left, the start of
+        // the element meets the right side of the box.
+        // https://drafts.csswg.org/cssom-view/#element-scrolling-members
+        let sideways = |rtl: bool| match inline {
+            ScrollIntoViewBlock::Start if rtl => ScrollIntoViewBlock::End,
+            ScrollIntoViewBlock::End if rtl => ScrollIntoViewBlock::Start,
+            other => other,
         };
         let padding = |sides: [Option<(f32, f32)>; 4], width: f64, height: f64| -> Result<[f64; 4], String> {
             let mut resolved = [0.0; 4];
@@ -338,12 +344,12 @@ impl Geometry {
                         let right = left + f64::from(client.width) / zoom;
                         let viewport_width = f64::from(client.width) / zoom;
                         let viewport_height = f64::from(client.height) / zoom;
-                        let panel_padding = self.computed_properties.as_ref()
+                        let panel = self.computed_properties.as_ref()
                             .ok_or("Nested scrollIntoView requires current computed style.")?
                             .read_presentation(parent)
                             .map_err(|_| "Nested scrollIntoView requires complete scroll padding.".to_owned())?
-                            .ok_or("Nested scrollIntoView requires eligible scroll padding.")?
-                            .scroll_padding;
+                            .ok_or("Nested scrollIntoView requires eligible scroll padding.")?;
+                        let (panel_padding, inline) = (panel.scroll_padding, sideways(panel.rtl));
                         let [pad_top, pad_right, pad_bottom, pad_left] =
                             padding(panel_padding, viewport_width, viewport_height)?;
                         if (move_x && pad_left + pad_right >= viewport_width)
@@ -395,7 +401,7 @@ impl Geometry {
         if self.nodes.viewport_scroll_unavailable {
             return Err("Horizontal viewport scroll range is not measured.".into());
         }
-        let target_x = self.css_scroll_x() + alignment(inline, x - left_margin - pad_left,
+        let target_x = self.css_scroll_x() + alignment(sideways(self.nodes.viewport_from_right), x - left_margin - pad_left,
             width + left_margin + right_margin, viewport_width - pad_left - pad_right);
         self.scroll_offset(doc, forms, root, true, Axis::X, Some(target_x), host_work, copy_work)?;
         let target = self.css_scroll_y() + alignment(block, y - top_margin - pad_top, height + top_margin + bottom_margin, viewport_height - pad_top - pad_bottom);
@@ -586,23 +592,30 @@ mod tests {
         assert_eq!(access(&mut geometry, &doc, &forms, "hidden", Axis::Y, Some(3.0)).unwrap(), 3.0);
         assert_eq!(access(&mut geometry, &doc, &forms, "hidden", Axis::Y, None).unwrap(), 3.0);
         assert_eq!(access(&mut geometry, &doc, &forms, "fit", Axis::Y, Some(3.0)).unwrap(), 0.0);
-        for id in ["reverse", "input", "textarea", "button"] {
+        // The last row of a reversed column is at its start.
+        for (asked, got) in [(None, 0.0), (Some(3.0), 0.0), (Some(-3.0), -3.0), (Some(-90.0), -60.0), (Some(0.0), 0.0)] {
+            assert_eq!(access(&mut geometry, &doc, &forms, "reverse", Axis::Y, asked).unwrap(), got);
+        }
+        for id in ["input", "textarea", "button"] {
             assert!(access(&mut geometry, &doc, &forms, id, Axis::Y, None).is_err(), "{id} Y");
             assert!(access(&mut geometry, &doc, &forms, id, Axis::Y, Some(3.0)).is_err(), "{id} Y write");
         }
-        assert_eq!(geometry.take_nested_scroll_requests(), vec![(node(&doc, "hidden"), 3)]);
+        let reverse = node(&doc, "reverse");
+        assert_eq!(geometry.take_nested_scroll_requests(), vec![(node(&doc, "hidden"), 3), (reverse, -3), (reverse, -60), (reverse, 0)]);
         assert_eq!(geometry.take_nested_scroll_x_requests(), vec![(node(&doc, "hidden"), 3)]);
         assert_eq!((geometry.scroll, geometry.pending_scroll), (0, None));
     }
 
 
     #[test]
-    fn nested_horizontal_reverse_origin_remains_unavailable() {
+    fn a_reversed_row_scrolls_to_the_left() {
         let (doc, forms, mut geometry) = fixture(
             "<div id=reverse style='display:flex;flex-direction:row-reverse;overflow:auto;width:40px;height:20px'><div style='width:200px;height:20px;flex:none'></div></div>", 1.0);
-        assert!(access(&mut geometry, &doc, &forms, "reverse", Axis::X, None).is_err());
-        assert!(access(&mut geometry, &doc, &forms, "reverse", Axis::X, Some(10.0)).is_err());
+        assert_eq!(access(&mut geometry, &doc, &forms, "reverse", Axis::X, None).unwrap(), 0.0);
+        assert_eq!(access(&mut geometry, &doc, &forms, "reverse", Axis::X, Some(10.0)).unwrap(), 0.0);
         assert!(geometry.nested_scrolls_x().is_empty());
+        assert_eq!(access(&mut geometry, &doc, &forms, "reverse", Axis::X, Some(-10.0)).unwrap(), -10.0);
+        assert_eq!(access(&mut geometry, &doc, &forms, "reverse", Axis::X, Some(-900.0)).unwrap(), -160.0);
     }
 
     #[test]
@@ -703,7 +716,7 @@ mod tests {
     }
 
     #[test]
-    fn scroll_into_view_rejects_unmeasured_reverse_horizontal_origin() {
+    fn scroll_into_view_moves_a_reversed_row() {
         let (doc, forms, mut geometry) = fixture(
             "<div id=panel style='display:flex;flex-direction:row-reverse;overflow:auto;width:40px;height:20px'><div id=target style='width:200px;height:20px;flex:none'></div></div>",
             1.0,
@@ -714,9 +727,16 @@ mod tests {
         for (parent, item) in doc.nodes.iter().enumerate() {
             for &child in &item.children { parents[child] = Some(parent); }
         }
-        assert!(geometry.scroll_into_view(&doc, &forms, target, root, &parents,
-            ScrollIntoViewBlock::Nearest, ScrollIntoViewBlock::Nearest, true, &mut 64_000_000, &mut 64_000_000).is_err());
-        assert!(geometry.nested_scrolls_x().is_empty());
+        let mut place = |inline| {
+            geometry.scroll_into_view(&doc, &forms, target, root, &parents,
+                ScrollIntoViewBlock::Nearest, inline, true, &mut 64_000_000, &mut 64_000_000).unwrap();
+            geometry.nested_scrolls_x().get(&node(&doc, "panel")).copied().unwrap_or(0)
+        };
+        // A wide element that covers the box is in view. The text goes from
+        // left to right, so its start is at the left.
+        assert_eq!(place(ScrollIntoViewBlock::Nearest), 0);
+        assert_eq!(place(ScrollIntoViewBlock::Start), -160);
+        assert_eq!(place(ScrollIntoViewBlock::End), 0);
     }
 
     #[test]

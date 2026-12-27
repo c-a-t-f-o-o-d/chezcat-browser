@@ -402,6 +402,7 @@ impl Engine<'_> {
             && parent.justify_items == Justify::Normal
             && !auto_left
             && !auto_right
+            && !parent.spacing_rtl
         {
             return true;
         }
@@ -450,7 +451,7 @@ impl Engine<'_> {
             }
             0
         } else {
-            align.offset(spare)
+            align.offset(spare, parent.spacing_rtl, style.spacing_rtl)
         };
         let desired = left
             .saturating_add(margin[3])
@@ -500,8 +501,9 @@ impl Engine<'_> {
                 self.walk(child, link, depth + 1); continue;
             }
             if group.rows.len() >= limits::budget().entries { group.complete = false; break; }
-            let column = &columns[entry.columns.start];
-            let last = &columns[entry.columns.end - 1];
+            // From right to left the first column is the rightmost one.
+            let (column, last) = (&columns[entry.columns.start], &columns[entry.columns.end - 1]);
+            let (column, last) = if style.spacing_rtl { (last, column) } else { (column, last) };
             let row = entry.row;
             if row == group.row_heights.len() {
                 if row > 0 {
@@ -555,7 +557,7 @@ impl Engine<'_> {
             if entry.element && !self.grid_item_inline_position(child, style, item_left, width, span) { group.complete = false; }
             else if !entry.element && item_width != width {
                 let spare = width.saturating_sub(item_width);
-                let dx = style.justify_items.offset(spare);
+                let dx = style.justify_items.offset(spare, style.spacing_rtl, style.spacing_rtl);
                 if dx != 0 {
                     if self.grid_work(Self::grid_span_work(span)) { self.move_span(span, dx, 0); }
                     else { group.complete = false; }
@@ -623,7 +625,7 @@ impl Engine<'_> {
             } else {
                 f64::from(free)
             };
-            Self::pack(style.align_content, alignment_free, group.row_heights.len(), false, false)
+            Self::pack(style.align_content, alignment_free, group.row_heights.len(), false, None)
         };
         let mut offset = start;
         let count = group.row_heights.len() as i64;

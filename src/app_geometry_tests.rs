@@ -79,7 +79,7 @@ document.documentElement.style.display='block';if(box.scrollHeight!==350||docume
 </script></body></html>"#);
     assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",report(&app));assert_eq!(app.document.title,"measured-scroll-ok");
     let app=fixture.open("<html><body style='margin:17px;border:3px solid black;padding:5px;height:40px'><div style='height:20px'></div><script>if(document.body.scrollHeight!==50)throw 'body own margins and borders';</script></body></html>");assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",report(&app));
-    let app=fixture.open("<html><body><div id=reverse style='display:flex;flex-direction:column-reverse;height:40px'><div style='height:100px;flex:none'></div></div><script>document.getElementById('reverse').scrollHeight;document.title='unmeasured value';</script></body></html>");assert_eq!(app.scripting.as_ref().unwrap().error_count(),1,"{}",report(&app));assert!(report(&app).contains("unsupported scrolling-area origin"));assert_ne!(app.document.title,"unmeasured value");
+    let app=fixture.open("<html><body><div id=reverse style='display:flex;flex-direction:column-reverse;height:40px'><div style='height:100px;flex:none'></div></div><script>document.title='reverse '+document.getElementById('reverse').scrollHeight;</script></body></html>");assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",report(&app));assert_eq!(app.document.title,"reverse 100");
     for (root,body) in [("height:40px;overflow:hidden","margin:0;height:40px"),("","margin:0;height:40px;overflow:hidden")] {
         let app=fixture.open(&format!("<html style='{root}'><body style='{body}'><div style='height:300px'></div><script>if(document.body.scrollHeight!==300)throw 'actual body area';document.documentElement.scrollHeight;document.title='unmeasured viewport';</script></body></html>"));assert_eq!(app.scripting.as_ref().unwrap().error_count(),1,"{}",report(&app));assert!(report(&app).contains("unsupported viewport overflow propagation"));assert_ne!(app.document.title,"unmeasured viewport");
     }
@@ -494,10 +494,9 @@ document.title='hidden-width-widget-ready';
 </script></body></html>"#);
     assert_eq!(app.scripting.as_ref().unwrap().error_count(), 0, "{}", report(&app));
     assert_eq!(app.document.title, "hidden-width-widget-ready");
-    let guarded = fixture.open("<!doctype html><html><body><div id=reverse style='display:flex;flex-direction:row-reverse;width:40px;overflow:auto'><div style='width:100px;flex:none'></div></div><script>document.getElementById('reverse').scrollWidth;document.title='unmeasured';</script></body></html>");
-    assert_eq!(guarded.scripting.as_ref().unwrap().error_count(), 1, "{}", report(&guarded));
-    assert!(report(&guarded).contains("unsupported scrolling-area origin geometry"));
-    assert_ne!(guarded.document.title, "unmeasured");
+    let guarded = fixture.open("<!doctype html><html><body><div id=reverse style='display:flex;flex-direction:row-reverse;width:40px;overflow:auto'><div style='width:100px;flex:none'></div></div><script>document.title='reverse '+document.getElementById('reverse').scrollWidth;</script></body></html>");
+    assert_eq!(guarded.scripting.as_ref().unwrap().error_count(), 0, "{}", report(&guarded));
+    assert_eq!(guarded.document.title, "reverse 100");
 }
 
 #[test]

@@ -16,7 +16,8 @@ impl ViewportLayout {
             None => String::new(),
         };
         let fixed = |flags: &[bool], index: usize| if flags.get(index) == Some(&true) { " fixed" } else { "" };
-        line(format_args!("height {} scroll {}x{}", self.height, self.viewport_scroll_width, self.viewport_scroll_height));
+        line(format_args!("height {} scroll {}x{}{}", self.height, self.viewport_scroll_width, self.viewport_scroll_height,
+            if self.viewport_from_right { " from the right" } else { "" }));
         for (index, item) in self.items.iter().enumerate() {
             let body = match item {
                 PaintItem::Rect { node, x, y, width, height, color, alpha } =>

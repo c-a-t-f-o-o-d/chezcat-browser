@@ -1,22 +1,54 @@
-//! Physical scrolling areas, measured before paint clipping. The
+//! Scrolling areas, measured from their start and before paint clipping. The
 //! receiver's overflow is retained; only propagation to ancestors is clipped.
 use super::*;
 
 #[path = "layout_shown.rs"]
 mod shown;
 
+/// Whether the page is written from right to left. The `body` element decides
+/// for the whole window if there is one.
+/// https://www.w3.org/TR/css-writing-modes-4/#principal-flow
+pub(super) fn page_is_rtl(doc: &Document, styles: &[std::sync::Arc<Style>]) -> bool {
+    let child = |parent: usize, name: Option<&str>| doc.nodes.get(parent)?.children.iter().copied().find(|&node| {
+        doc.nodes[node].namespace == crate::html::Namespace::Html && styles[node].display != Display::None
+            && matches!(&doc.nodes[node].kind, NodeKind::Element { tag, .. } if name.is_none_or(|name| tag == name))
+    });
+    child(0, None).is_some_and(|root| styles[child(root, Some("body")).unwrap_or(root)].spacing_rtl)
+}
+
+/// Whether the scrolling area of a box starts at its right side, and at its
+/// bottom. A flex container starts where its items do.
+/// https://www.w3.org/TR/css-overflow-3/#scroll-origin-position
+fn starts(style: &Style) -> [bool; 2] {
+    let rtl = style.spacing_rtl;
+    if !style.display.flex_container() { return [rtl, false]; }
+    let across = style.flex_wrap && style.flex_wrap_reverse;
+    match style.flex_direction {
+        FlexDirection::Row => [rtl, across],
+        FlexDirection::RowReverse => [!rtl, across],
+        FlexDirection::Column => [rtl != across, false],
+        FlexDirection::ColumnReverse => [rtl != across, true],
+    }
+}
+
+/// The size of the scrolling areas while they are measured, each from its start.
+struct Areas {
+    heights: Vec<Option<i32>>,
+    widths: Vec<Option<i32>>,
+    page: (i32, i32),
+}
+
 impl Engine<'_> {
     pub(super) fn finish_scroll_heights(&mut self, fixed_boxes: &[bool]) {
-        let mut heights: Vec<Option<i32>> = self
-            .geometry
-            .client_boxes
-            .iter()
-            .map(|b| b.map(|b| b.height))
-            .collect();
-        let mut widths: Vec<Option<i32>> = self.geometry.client_boxes.iter()
-            .map(|b| b.map(|b| b.width)).collect();
-        let mut viewport = 0;
-        let mut viewport_width = 0;
+        let clients = &self.geometry.client_boxes;
+        let mut areas = Areas {
+            heights: clients.iter().map(|client| client.map(|client| client.height)).collect(),
+            widths: clients.iter().map(|client| client.map(|client| client.width)).collect(),
+            page: (0, 0),
+        };
+        let from_end: Vec<[bool; 2]> = self.styles.iter().map(|style| starts(style)).collect();
+        self.geometry.scroll_from_end = if from_end.iter().any(|&starts| starts != [false; 2]) { from_end } else { Vec::new() };
+        self.geometry.viewport_from_right = self.viewport.rtl;
         for (node, b) in self.boxes.by_node() {
             let origin_y = b.y.saturating_add(b.border[0]);
             let flow = match &b.formatting {
@@ -38,16 +70,23 @@ impl Engine<'_> {
                 Some(FormattingContext::Grid(group)) => group.track_end,
                 Some(FormattingContext::Table(_)) | None => b.natural_height,
             };
+            // Lines and items that begin at the bottom go over the top.
+            let above = match &b.formatting {
+                Some(FormattingContext::Flex(group)) if self.scroll_starts(node)[1] => group.items.iter()
+                    .map(|item| item.y.saturating_sub(item.margin[0].max(0))).min().unwrap_or(0).min(0),
+                _ => 0,
+            };
             let natural = b
                 .height
                 .max(flow)
                 .saturating_add(b.padding[0])
-                .saturating_add(b.padding[2]);
+                .saturating_add(b.padding[2])
+                .saturating_sub(above);
             // Normal-flow end padding belongs to this box, unlike overflow
             // propagated from a constrained descendant or positioned child.
             let area = ClipRect::new(
                 b.x.saturating_add(b.border[3]),
-                origin_y,
+                origin_y.saturating_add(above),
                 b.width
                     .saturating_add(b.padding[1])
                     .saturating_add(b.padding[3]),
@@ -58,10 +97,7 @@ impl Engine<'_> {
                 area,
                 true,
                 fixed_boxes.get(node).copied().unwrap_or(false),
-                &mut heights,
-                &mut widths,
-                &mut viewport,
-                &mut viewport_width,
+                &mut areas,
             );
         }
         for (node, rect) in self.geometry.border_rects.iter().enumerate() {
@@ -79,7 +115,7 @@ impl Engine<'_> {
                     .saturating_add(margin[0].max(0))
                     .saturating_add(margin[2].max(0)),
             );
-            self.scroll_contribution(node, area, false, rect.fixed, &mut heights, &mut widths, &mut viewport, &mut viewport_width);
+            self.scroll_contribution(node, area, false, rect.fixed, &mut areas);
         }
         for (index, atom) in self.atoms.iter().enumerate() {
             if let AtomKind::Text(run) = atom.kind {
@@ -89,32 +125,14 @@ impl Engine<'_> {
                         ClipRect::new(atom.x, atom.y, atom.width, atom.height),
                         false,
                         self.layout.fixed_hits.get(index).copied().unwrap_or(false),
-                        &mut heights,
-                        &mut widths,
-                        &mut viewport,
-                        &mut viewport_width,
+                        &mut areas,
                     );
                 }
             }
         }
-        self.geometry.scroll_heights = heights;
-        self.geometry.scroll_widths = widths;
-        for (node, style) in self.styles.iter().enumerate() {
-            if style.display.flex_container()
-                && style.flex_direction == FlexDirection::ColumnReverse
-                && self.geometry.client_boxes[node].is_some()
-            {
-                self.geometry.scroll_heights[node] = None;
-            }
-            if style.display.flex_container()
-                && style.flex_direction == FlexDirection::RowReverse
-                && self.geometry.client_boxes[node].is_some()
-            {
-                self.geometry.scroll_widths[node] = None;
-            }
-        }
-        self.geometry.viewport_scroll_height = viewport;
-        self.geometry.viewport_scroll_width = viewport_width;
+        self.geometry.scroll_heights = areas.heights;
+        self.geometry.scroll_widths = areas.widths;
+        (self.geometry.viewport_scroll_width, self.geometry.viewport_scroll_height) = areas.page;
         // Viewport overflow propagation is a distinct renderer operation.
         // Decline that root measurement rather than aliasing a clipped extent.
         if let Some(root) = self.doc.nodes.first().and_then(|n| {
@@ -140,16 +158,26 @@ impl Engine<'_> {
         }
     }
 
+    fn scroll_starts(&self, node: usize) -> [bool; 2] {
+        self.geometry.scroll_from_end.get(node).copied().unwrap_or_default()
+    }
+
+    /// Give the page an area of its content. What lies wholly beyond the start
+    /// of the page cannot be reached and does not count.
+    fn page_contribution(&self, area: ClipRect, fixed: bool, page: &mut (i32, i32)) {
+        let width = if self.viewport.rtl { self.viewport.width.saturating_sub(area.left) } else { area.right };
+        if !fixed && width >= 0 && area.bottom >= 0 {
+            *page = (page.0.max(width), page.1.max(area.bottom));
+        }
+    }
+
     fn scroll_contribution(
         &self,
         node: usize,
         mut area: ClipRect,
         own: bool,
         fixed: bool,
-        heights: &mut [Option<i32>],
-        widths: &mut [Option<i32>],
-        viewport: &mut i32,
-        viewport_width: &mut i32,
+        areas: &mut Areas,
     ) {
         let mut current = if own {
             Some(node)
@@ -158,24 +186,23 @@ impl Engine<'_> {
         };
         for _ in 0..MAX_DEPTH {
             let Some(parent) = current else {
-                if !fixed && area.right >= 0 && area.bottom >= 0 {
-                    *viewport = (*viewport).max(area.bottom);
-                    *viewport_width = (*viewport_width).max(area.right);
-                }
+                self.page_contribution(area, fixed, &mut areas.page);
                 return;
             };
             if let Some(rect) = self.geometry.border_rects[parent] {
                 if let Some(client) = self.geometry.client_boxes[parent] {
                     let left = rect.x.saturating_add(client.left);
                     let top = rect.y.saturating_add(client.top);
-                    // Content entirely in an unreachable negative region must
-                    // not create a positive scroll extent on the other axis.
-                    if area.right >= left && area.bottom >= top {
-                        if let Some(height) = &mut heights[parent] {
-                            *height = (*height).max(area.bottom.saturating_sub(top));
-                        }
-                        if let Some(width) = &mut widths[parent] {
-                            *width = (*width).max(area.right.saturating_sub(left));
+                    let [from_right, from_bottom] = self.scroll_starts(parent);
+                    let width = if from_right { left.saturating_add(client.width).saturating_sub(area.left) }
+                        else { area.right.saturating_sub(left) };
+                    let height = if from_bottom { top.saturating_add(client.height).saturating_sub(area.top) }
+                        else { area.bottom.saturating_sub(top) };
+                    // Content entirely in an unreachable region before the
+                    // start must not create an extent on the other axis.
+                    if width >= 0 && height >= 0 {
+                        for (size, area) in [(height, &mut areas.heights), (width, &mut areas.widths)] {
+                            if let Some(known) = &mut area[parent] { *known = (*known).max(size); }
                         }
                     }
                     let padding = ClipRect::new(left, top, client.width, client.height);
@@ -189,12 +216,13 @@ impl Engine<'_> {
             }
             current = self.clip_parent(parent);
         }
-        if current.is_none() && !fixed && area.right >= 0 && area.bottom >= 0 {
-            *viewport = (*viewport).max(area.bottom);
-            *viewport_width = (*viewport_width).max(area.right);
-        }
+        if current.is_none() { self.page_contribution(area, fixed, &mut areas.page); }
     }
 }
+
+#[cfg(test)]
+#[path = "layout_scroll_start_tests.rs"]
+mod start_tests;
 
 #[cfg(test)]
 mod tests {
@@ -339,10 +367,11 @@ mod tests {
         );
     }
     #[test]
-    fn scroll_height_reverse_origin_is_explicitly_unavailable() {
+    fn scroll_height_of_a_reversed_column_goes_up() {
         let (doc,page)=measure("<div id=p style='display:flex;flex-direction:column-reverse;height:40px'><div style='height:100px;flex:none'></div><div style='height:100px;flex:none'></div></div>");
         let node = node(&doc, "p");
         assert!(page.client_boxes[node].is_some());
-        assert!(page.scroll_heights[node].is_none());
+        assert_eq!(page.scroll_heights[node], Some(200));
+        assert_eq!(page.scroll_range(node, false), Some((-160, 0)));
     }
 }

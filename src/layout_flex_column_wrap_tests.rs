@@ -1131,9 +1131,11 @@ fn distributed_overflow_is_clipped_and_hit_tested_from_the_start_edge() {
             assert_eq!(["a", "b", "c"].map(|id| p.rect(id).0), xs, "{flow} {value}");
             assert_eq!([2, 58].map(|x| p.layout.link_at(x, 5)), hits, "{flow} {value}");
             assert_eq!([-2, 62].map(|x| p.layout.link_at(x, 5)), [None, None], "{flow} {value}");
-            // Overflow past the end edge scrolls; past the start edge it cannot.
-            let width = if flow.ends_with("reverse") { 60 } else { 80 };
-            assert_eq!(p.layout.scroll_widths[p.node("box")], Some(width), "{flow} {value}");
+            // Overflow past the end edge scrolls, which is the left one of
+            // reversed lines; past the start edge it cannot.
+            let range = if flow.ends_with("reverse") { (-20, 0) } else { (0, 20) };
+            assert_eq!(p.layout.scroll_widths[p.node("box")], Some(80), "{flow} {value}");
+            assert_eq!(p.layout.scroll_range(p.node("box"), true), Some(range), "{flow} {value}");
         }
     }
 }

@@ -116,7 +116,11 @@ impl Engine<'_> {
             // here because block sizing adds them once to its content width.
             .max(caption_minimum.saturating_sub(horizontal).max(0))
             .min(MAX_WIDTH);
-        let spare = (available - width - horizontal - margin[1] - margin[3]).max(0);
+        let free = available - width - horizontal - margin[1] - margin[3];
+        let spare = free.max(0);
+        // In a container from right to left the left margin takes up the rest.
+        // https://www.w3.org/TR/CSS22/visudet.html#blockwidth
+        let mut aside = if self.flow.rtl { free.min(0) } else { 0 };
         match (
             style.margin[3] == Length::Auto,
             style.margin[1] == Length::Auto,
@@ -133,12 +137,13 @@ impl Engine<'_> {
                 match style.legacy_align {
                     Some(Align::Center) => margin[3] += spare / 2,
                     Some(Align::Right) => margin[3] += spare,
+                    None if self.flow.rtl => aside = free,
                     _ => {}
                 }
             }
             _ => {}
         }
-        let x = (self.flow.left + margin[3]).clamp(-MAX_HEIGHT, MAX_HEIGHT);
+        let x = (self.flow.left + margin[3]).saturating_add(aside).clamp(-MAX_HEIGHT, MAX_HEIGHT);
         let y = self
             .flow
             .y

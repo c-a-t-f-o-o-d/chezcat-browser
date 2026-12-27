@@ -66,7 +66,8 @@ pub struct Geometry {
     scroll: i32,
     scroll_x: i32,
     viewport_max_scroll: i32,
-    viewport_max_scroll_x: i32,
+    /// The least and the greatest offset of the page sideways.
+    viewport_scroll_range_x: (i32, i32),
     pending_scroll: Option<i32>,
     pending_scroll_x: Option<i32>,
     pending_instant_root_scroll: bool,
@@ -142,7 +143,7 @@ impl Geometry {
             scroll: 0,
             scroll_x: 0,
             viewport_max_scroll: 0,
-            viewport_max_scroll_x: 0,
+            viewport_scroll_range_x: (0, 0),
             pending_scroll: None,
             pending_scroll_x: None,
             pending_instant_root_scroll: false,
@@ -170,7 +171,7 @@ impl Geometry {
     pub fn with_limits(mut self,limits:Limits)->Self{self.limits=limits;self.remaining=limits.layouts_per_job;self}
 
     pub fn set_scroll(&mut self, scroll: i32) { self.scroll = scroll.max(0); }
-    pub fn set_scroll_x(&mut self, scroll: i32) { self.scroll_x = scroll.max(0); }
+    pub fn set_scroll_x(&mut self, scroll: i32) { self.scroll_x = scroll; }
 
     pub(crate) fn take_scroll_request(&mut self) -> Option<i32> { self.pending_scroll.take() }
     pub(crate) fn take_scroll_x_request(&mut self) -> Option<i32> { self.pending_scroll_x.take() }
@@ -219,9 +220,10 @@ impl Geometry {
     }
 
     fn update_scroll_range_x(&mut self) {
-        self.viewport_max_scroll_x = self.nodes.viewport_scroll_width.saturating_sub(self.width).max(0);
-        if self.scroll_x > self.viewport_max_scroll_x {
-            self.scroll_x = self.viewport_max_scroll_x;
+        let (least, most) = self.nodes.viewport_scroll_range(self.width);
+        self.viewport_scroll_range_x = (least, most);
+        if self.scroll_x < least || self.scroll_x > most {
+            self.scroll_x = self.scroll_x.clamp(least, most);
             self.pending_scroll_x = Some(self.scroll_x);
         }
     }
