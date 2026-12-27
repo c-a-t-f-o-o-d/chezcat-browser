@@ -248,6 +248,12 @@ impl App {
         crate::password_forms::capture(&self.document, &self.forms, &self.password_visible_nodes(),
             &self.location, &self.base_location, owner, submitter, submission, true)
     }
+    /// What a page says that the user typed. The page cannot offer it for
+    /// another site than the one that the window shows.
+    pub(in crate::app) fn password_offer_of_page(&self, candidate: Option<crate::password_forms::Candidate>) -> Option<crate::password_forms::Candidate> {
+        let shown = crate::password_forms::saved_origin(&self.document_policy, &self.location).ok()?;
+        candidate.filter(|candidate| candidate.origin == shown)
+    }
     pub(in crate::app) fn queue_password_offer(&mut self, candidate: Option<crate::password_forms::Candidate>) {
         if let Some(check) = &mut self.beforeunload {
             check.password_candidate = candidate;
@@ -589,14 +595,10 @@ impl App {
         if entry.origin != target.form.origin { return Err("The saved password belongs to a different site.".into()); }
         let username = entry.username.clone();
         let secret = SecretText::new(store.password(id)?.to_owned());
-        let fits = |control: &crate::forms::Control, value: &str| {
-            let length = value.encode_utf16().count();
-            length <= control.max_length && length <= crate::forms::MAX_VALUE_UNITS
-                && !value.chars().any(|ch| matches!(ch, '\r' | '\n' | '\0'))
-        };
-        if !fits(&self.forms.controls[&target.form.password_node], secret.as_str())
-            || target.form.username_node.is_some_and(|node| !fits(&self.forms.controls[&node], &username)) {
-            return Err("This form cannot accept a saved value exactly; nothing was filled.".into());
+        use crate::password_forms::{fits, NO_EXACT_VALUE};
+        if !fits(self.forms.controls[&target.form.password_node].max_length, secret.as_str())
+            || target.form.username_node.is_some_and(|node| !fits(self.forms.controls[&node].max_length, &username)) {
+            return Err(NO_EXACT_VALUE.into());
         }
         let epoch = self.script_epoch; let request = self.next_request;
         if let Some(node) = target.form.username_node {
@@ -618,7 +620,7 @@ impl App {
         }
         target.validate(&self.document, &self.forms, &self.password_visible_nodes(), &self.location, &self.base_location, Some(&username))?;
         // Recheck the field after username handlers; never silently truncate.
-        if !fits(&self.forms.controls[&target.form.password_node], secret.as_str()) {
+        if !fits(self.forms.controls[&target.form.password_node].max_length, secret.as_str()) {
             return Err("The password field changed. The password was not filled.".into());
         }
         self.forms.script_set_value(target.form.password_node, secret.as_str())?;

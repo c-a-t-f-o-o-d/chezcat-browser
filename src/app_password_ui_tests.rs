@@ -830,3 +830,173 @@ fn password_delete_cancellation_stale_panel_and_other_record_do_not_remove() {
     assert!(app.password_store.as_ref().unwrap().record(first).is_some());
     assert!(app.password_store.as_ref().unwrap().record(second).is_none());
 }
+
+const NOTES: &str = "https://notes.example.test";
+
+/// A page on a thread of its own at the address of `SITE`, with the panel open.
+fn on_worker_page(markup: &str, check: impl FnOnce(&mut App)) {
+    use crate::app::session::{Limits, Session};
+    let fixture = Fixture::new();
+    let path = fixture.file("sign-in.html", markup);
+    let mut loaded = crate::loader::local_with_scripts(&crate::navigation::explicit(&path).unwrap(), true).unwrap();
+    loaded.location = crate::navigation::address(&format!("{SITE}/start"), &Location::home()).unwrap();
+    loaded.base = loaded.location.clone();
+    let mut session = Session::adopt(Box::new(App::new()), Limits::default()).map_err(|(_, e)| e).unwrap();
+    let window = session.window_ids().next().unwrap();
+    session.with_active(window, |app| {
+        app.resize(1100, 760);
+        app.set_javascript_enabled(true);
+        app.password_store = Some(crate::password_store::Store::memory());
+        assert!(app.finish_navigation(NavigationKind::New, loaded, false));
+        app.test_wait_for_native_page();
+        app.show_passwords();
+        app.test_wait_for_native_page();
+        assert!(app.native_page_frame().is_some_and(|frame| frame.password_fill_target.is_some()));
+        check(app);
+    }).unwrap();
+}
+
+/// Everything that crosses for one record, as bytes.
+fn authorized(app: &mut App, id: u64) -> Result<Vec<u8>, String> {
+    let entry = app.password_store.as_ref().unwrap().record(id).unwrap();
+    let (site, username) = (entry.origin.clone(), entry.username.clone());
+    let prepared = app.prepare_native_password(&site, &username)?;
+    app.passwords_mut().unwrap().native_target = Some(prepared);
+    let fill = app.authorize_password_fill(id)?;
+    let mut bytes = Vec::new();
+    crate::wire::Wire::write(&fill, &mut bytes);
+    Ok(bytes)
+}
+
+fn times(bytes: &[u8], text: &str) -> usize {
+    bytes.windows(text.len()).filter(|part| *part == text.as_bytes()).count()
+}
+
+#[test]
+fn a_fill_carries_one_password_and_no_other_record() {
+    on_worker_page(LOGIN, |app| {
+        let id = add_record(app, SITE, USER, SECRET);
+        add_record(app, SITE, "carol@example.test", "Second-secret-of-the-site");
+        add_record(app, NOTES, "bob@example.test", "Another-fixture-secret");
+        let bytes = authorized(app, id).unwrap();
+        assert_eq!((times(&bytes, SECRET), times(&bytes, USER)), (1, 1));
+        for other in ["carol@", "Second-secret", "bob@", "Another-fixture", "notes.example"] {
+            assert_eq!(times(&bytes, other), 0, "{other} crosses");
+        }
+        // The page draws below the panel, but it does not hear what is in it.
+        app.select_password(id);
+        app.passwords_mut().unwrap().revealed = Some((id, Instant::now() + REVEAL_TIME));
+        assert_eq!(app.password_revealed_text(), Some(SECRET));
+        let mut view = Vec::new();
+        crate::wire::Wire::write(&app.capture_viewport_request(1, None).unwrap(), &mut view);
+        for own in [SECRET, USER, "Second-secret", "notes.example"] { assert_eq!(times(&view, own), 0, "{own} crosses with a view"); }
+    });
+}
+
+#[test]
+fn a_user_name_crosses_only_when_its_field_needs_it() {
+    let filled = LOGIN.replace("<input id=u ", &format!("<input id=u value='{USER}' "));
+    assert_ne!(filled, LOGIN);
+    on_worker_page(&filled, |app| {
+        let id = add_record(app, SITE, USER, SECRET);
+        let frame = app.native_page_frame().unwrap().password_fill_target.clone().unwrap();
+        assert_eq!(frame.username_before, USER);
+        assert_eq!(frame.username_to_write(USER, SECRET), Ok(None));
+        assert_eq!(frame.username_to_write("another", SECRET), Ok(Some("another".into())));
+        // The page has the name already: it is in the form that it described.
+        assert_eq!(times(&authorized(app, id).unwrap(), USER), 1);
+        // The page still fills the password beside the name.
+        app.passwords_mut().unwrap().native_target = Some(app.prepare_native_password(SITE, USER).unwrap());
+        app.submit_saved_native_password(id).unwrap();
+        app.test_wait_for_native_page();
+        assert!(app.test_page_read(|doc, forms, _| {
+            let text = |name| forms.controls[&(0..doc.nodes.len()).find(|&n| doc.attr(n, "id") == Some(name)).unwrap()].value.text();
+            text("u") == USER && text("p") == SECRET
+        }));
+    });
+}
+
+#[test]
+fn a_password_that_the_form_cannot_take_stays_in_the_window() {
+    on_worker_page(LOGIN, |app| {
+        let id = add_record(app, SITE, USER, "two\nlines");
+        assert_eq!(authorized(app, id), Err(crate::password_forms::NO_EXACT_VALUE.into()));
+        let frame = app.native_page_frame().unwrap().password_fill_target.clone().unwrap();
+        for secret in ["a\rb", "a\0b"] { assert!(frame.username_to_write(USER, secret).is_err()); }
+        assert!(frame.username_to_write("two\nlines", SECRET).is_err());
+    });
+    on_worker_page(&LOGIN.replace("<input id=p ", "<input id=p maxlength=4 "), |app| {
+        let long = add_record(app, SITE, USER, "12345");
+        assert_eq!(authorized(app, long), Err(crate::password_forms::NO_EXACT_VALUE.into()));
+        let short = add_record(app, SITE, "carol@example.test", "1234");
+        assert_eq!(times(&authorized(app, short).unwrap(), "1234"), 1);
+    });
+}
+
+#[test]
+fn the_window_decides_which_site_may_have_a_password() {
+    on_worker_page(LOGIN, |app| {
+        let id = add_record(app, SITE, USER, SECRET);
+        let other = add_record(app, NOTES, "bob@example.test", "Another-fixture-secret");
+        assert!(authorized(app, id).is_ok());
+        assert!(authorized(app, other).unwrap_err().contains("different origin"));
+        // The page still says that its form belongs to the first site.
+        let (location, base) = (app.location.clone(), app.base_location.clone());
+        app.location = crate::navigation::address(&format!("{NOTES}/start"), &Location::home()).unwrap();
+        app.base_location = app.location.clone();
+        for id in [id, other] { assert!(authorized(app, id).unwrap_err().contains("different origin")); }
+        (app.location, app.base_location) = (location, base);
+        assert!(authorized(app, id).is_ok());
+        // The window knows of a sandbox that the page does not tell.
+        app.document_policy.add_header("sandbox allow-forms allow-scripts");
+        assert!(authorized(app, id).unwrap_err().contains("sandbox"));
+    });
+}
+
+#[test]
+fn a_page_offers_a_password_only_for_the_site_that_is_shown() {
+    let fixture = Fixture::new();
+    let mut source = fixture.page(LOGIN);
+    for (id, text) in [("u", USER), ("p", SECRET)] {
+        let node = node(&source, id);
+        source.forms.script_set_value(node, text).unwrap();
+    }
+    for (site, sandboxed, taken) in [(SITE, false, true), (NOTES, false, false), (SITE, true, false)] {
+        on_worker_page(LOGIN, |app| {
+            // Nothing listens there, and nothing waits for an answer.
+            let target = crate::navigation::address("https://127.0.0.1:1/login", &Location::home()).unwrap();
+            let mut submission = source.forms.submit_request(&source.document, node(&source, "f"), None,
+                &source.location, &source.base_location).unwrap();
+            submission.location = target;
+            let mut offered = candidate(&source);
+            offered.origin = site.into();
+            if sandboxed { app.document_policy.add_header("sandbox allow-forms allow-scripts"); }
+            let ticket = crate::app::page_worker::Ticket { page_key: app.native_page_key().unwrap(), sequence: 1 };
+            let result = crate::app::page_input::InputResult::sent(app.location.clone(), submission, Some(offered));
+            app.apply_native_input_result(ticket, result);
+            let queued = app.password_offer.is_some()
+                || app.beforeunload.as_ref().is_some_and(|check| check.password_candidate.is_some());
+            assert!(app.pending.is_some() || app.beforeunload.is_some(), "the form itself is sent");
+            assert_eq!(queued, taken, "{site} {sandboxed}");
+            app.stop_loading();
+        });
+    }
+}
+
+/// The vault has one owner, the window. A file that names it is on this list.
+#[test]
+fn only_files_of_the_window_name_the_vault() {
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_str().unwrap().to_owned();
+        if !name.ends_with(".rs") || name.ends_with("_tests.rs") || name.starts_with("password_store") { continue; }
+        let source = std::fs::read_to_string(&path).unwrap();
+        if ["password_store::Store", "password_store::Entry", ".password_store", "password_store:"].iter().any(|word| {
+            source.match_indices(word).any(|(at, _)| !source[at + word.len()..].starts_with(':'))
+        }) { files.push(name); }
+    }
+    files.sort();
+    assert_eq!(files, ["app.rs", "app_browser_ui.rs", "app_page_password_fill.rs", "app_password_paint.rs", "app_password_ui.rs"]);
+}

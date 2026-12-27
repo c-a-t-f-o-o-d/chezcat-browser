@@ -5,7 +5,7 @@ use crate::app::page_presentation::ViewportRequest;
 use crate::app::page_worker::{Command, PageKey, Ticket};
 use crate::javascript::ExecutionInterrupt;
 use crate::navigation::Location;
-use crate::password_forms::FillTarget;
+use crate::password_forms::{fits, FillTarget, NO_EXACT_VALUE};
 use crate::loader::numbered::{Number, Numbered, Records};
 use std::sync::{Arc, Mutex};
 
@@ -35,14 +35,21 @@ impl Number<Grant> {
     }
 }
 
+/// What the user has chosen, until the prompt is answered. It stays with the
+/// window.
 pub(super) struct Prepared {
+    form: ShownForm,
+    saved_username: String,
+}
+
+/// The form of the frame that the user saw.
+struct ShownForm {
     basis: Ticket,
     revision: u64,
     scroll: i32,
     current: Location,
     base: Location,
     target: Arc<FillTarget>,
-    saved_username: String,
 }
 
 pub(super) struct Pending {
@@ -56,23 +63,33 @@ impl Drop for Pending {
     }
 }
 
+/// The one password that the user has allowed crosses once, for one field.
+/// Nothing else of the vault crosses but a user name that its field needs.
 pub(in crate::app) struct AuthorizedFill {
-    prepared: Prepared,
-    username: String,
+    form: ShownForm,
+    username: Option<String>,
     secret: SecretText,
     guard: Number<Grant>,
 }
 
-/// The one password that the user has allowed crosses once, for this form.
 #[cfg(test)]
 mod bytes {
     use super::*;
     use crate::wire::wire;
-    wire!(struct AuthorizedFill { prepared, username, secret, guard });
-    wire!(struct Prepared { basis, revision, scroll, current, base, target, saved_username });
+    wire!(struct AuthorizedFill { form, username, secret, guard });
+    wire!(struct ShownForm { basis, revision, scroll, current, base, target });
 }
 
 impl App {
+    /// The page says which form it shows, and the window decides whether the
+    /// site of a record is the one that it shows.
+    fn password_form_matches(&self, target: &FillTarget, site: &str, username: &str) -> Result<(), String> {
+        if crate::password_forms::saved_origin(&self.document_policy, &self.location)? != target.form.origin {
+            return Err("This saved password belongs to a different origin.".into());
+        }
+        target.matches_record(site, username)
+    }
+
     pub(super) fn prepare_native_password(
         &self,
         site: &str,
@@ -85,31 +102,34 @@ impl App {
             .password_fill_target
             .clone()
             .ok_or("Choose a page with one unambiguous visible sign-in form.")?;
-        target.matches_record(site, username)?;
+        self.password_form_matches(&target, site, username)?;
         Ok(Prepared {
-            basis,
-            revision: frame.revision,
-            scroll: frame.scroll,
-            current: self.location.clone(),
-            base: self.base_location.clone(),
-            target,
+            form: ShownForm {
+                basis,
+                revision: frame.revision,
+                scroll: frame.scroll,
+                current: self.location.clone(),
+                base: self.base_location.clone(),
+                target,
+            },
             saved_username: username.to_owned(),
         })
     }
 
-    pub(super) fn submit_saved_native_password(&mut self, id: u64) -> Result<(), String> {
-        let prepared = self
+    /// What crosses to the page after the prompt of Windows.
+    pub(super) fn authorize_password_fill(&mut self, id: u64) -> Result<AuthorizedFill, String> {
+        let Prepared { form, saved_username } = self
             .passwords_mut()
             .and_then(|p| p.native_target.take())
             .ok_or("Choose the saved password again.")?;
         let (basis, frame) = self
             .password_input_frame()
             .ok_or("Wait for the sign-in page to finish updating.")?;
-        if basis != prepared.basis
-            || frame.revision != prepared.revision
-            || frame.scroll != prepared.scroll
-            || prepared.current != self.location
-            || prepared.base != self.base_location
+        if basis != form.basis
+            || frame.revision != form.revision
+            || frame.scroll != form.scroll
+            || form.current != self.location
+            || form.base != self.base_location
         {
             return Err("The sign-in page changed. Choose the saved password again.".into());
         }
@@ -121,23 +141,23 @@ impl App {
         let row = site
             .record(id)
             .ok_or("The saved password no longer exists.")?;
-        if row.username != prepared.saved_username {
+        if row.username != saved_username {
             return Err("The selected saved password changed.".into());
         }
-        prepared.target.matches_record(&row.origin, &row.username)?;
-        let username = row.username.clone();
-        let secret = SecretText::new(site.password(id)?.to_owned());
+        self.password_form_matches(&form.target, &row.origin, &row.username)?;
+        let secret = site.password(id)?;
+        let username = form.target.username_to_write(&row.username, secret)?;
+        let secret = SecretText::new(secret.to_owned());
+        Ok(AuthorizedFill { form, username, secret, guard: Number::keep(Grant::Armed) })
+    }
+
+    pub(super) fn submit_saved_native_password(&mut self, id: u64) -> Result<(), String> {
+        let fill = self.authorize_password_fill(id)?;
         let view = self
-            .capture_viewport_request(prepared.revision, None)
+            .capture_viewport_request(fill.form.revision, None)
             .ok_or("The page viewport is unavailable.")?;
-        let guard = Number::keep(Grant::Armed);
-        let fill = AuthorizedFill {
-            prepared,
-            username,
-            secret,
-            guard: guard.clone(),
-        };
-        let command = Command::PasswordFill(basis.page_key, Box::new(fill), Box::new(view));
+        let guard = fill.guard.clone();
+        let command = Command::PasswordFill(fill.basis().page_key, Box::new(fill), Box::new(view));
         let ticket = self
             .try_native_page_command(command)
             .map_err(|_| "The document is busy. Choose the saved password again.")?;
@@ -176,13 +196,6 @@ impl App {
     }
 }
 
-fn fits(control: &crate::forms::Control, value: &str) -> bool {
-    let length = value.encode_utf16().count();
-    length <= control.max_length
-        && length <= crate::forms::MAX_VALUE_UNITS
-        && !value.chars().any(|ch| matches!(ch, '\r' | '\n' | '\0'))
-}
-
 fn event(doc: &mut PageDocument, node: usize, name: &str) {
     if let Some(vm) = &mut doc.scripting {
         vm.begin_job();
@@ -193,10 +206,10 @@ fn event(doc: &mut PageDocument, node: usize, name: &str) {
 
 impl AuthorizedFill {
     pub(in crate::app) fn basis(&self) -> Ticket {
-        self.prepared.basis
+        self.form.basis
     }
     pub(in crate::app) fn current(&self) -> &Location {
-        &self.prepared.current
+        &self.form.current
     }
 
     fn valid(&self, doc: &PageDocument, signal: &ExecutionInterrupt) -> bool {
@@ -204,9 +217,9 @@ impl AuthorizedFill {
             && self.guard.is_armed()
             && doc.scripting.as_ref().is_none_or(|vm| {
                 vm.password_fill_context_matches(
-                    &self.prepared.current,
-                    &self.prepared.base,
-                    self.prepared.scroll,
+                    &self.form.current,
+                    &self.form.base,
+                    self.form.scroll,
                 )
             })
     }
@@ -224,18 +237,18 @@ impl AuthorizedFill {
         let painted = view.verify_password_paint(doc, signal)?;
         if !self.valid(doc, signal)
             || painted.paint_refused
-            || painted.scroll != self.prepared.scroll
-            || painted.revision != self.prepared.revision
-            || painted.document_epoch != self.prepared.basis.page_key.document
+            || painted.scroll != self.form.scroll
+            || painted.revision != self.form.revision
+            || painted.document_epoch != self.form.basis.page_key.document
         {
             return Err("The form moved or changed. Choose the saved password again.".into());
         }
-        self.prepared.target.validate(
+        self.form.target.validate(
             &doc.document,
             &doc.forms,
             &painted.visible_password_controls,
-            &self.prepared.current,
-            &self.prepared.base,
+            &self.form.current,
+            &self.form.base,
             username,
         )
     }
@@ -247,30 +260,24 @@ impl AuthorizedFill {
         mut view: Box<ViewportRequest>,
         signal: &ExecutionInterrupt,
     ) -> Result<(), String> {
-        if page_key != self.prepared.basis.page_key {
+        if page_key != self.form.basis.page_key {
             return Err("The password belongs to another document.".into());
         }
         self.verify(doc, &mut view, signal, None)?;
-        let target = &self.prepared.target;
-        let username = target.form.username_node;
+        let target = &self.form.target;
         let password = target.form.password_node;
-        if !fits(&doc.forms.controls[&password], self.secret.as_str())
-            || username.is_some_and(|n| !fits(&doc.forms.controls[&n], &self.username))
-        {
-            return Err(
-                "This form cannot accept a saved value exactly; nothing was filled.".into(),
-            );
+        // Without a value the field already has the name of the record.
+        let username = self.username.as_deref();
+        if let Some(value) = username {
+            let node = target.form.username_node.filter(|node| fits(doc.forms.controls[node].max_length, value))
+                .ok_or(NO_EXACT_VALUE)?;
+            doc.forms.script_set_value(node, value)?;
+            event(doc, node, "input");
+            self.verify(doc, &mut view, signal, username)?;
+            event(doc, node, "change");
         }
-        if let Some(node) = username {
-            if target.username_before != self.username {
-                doc.forms.script_set_value(node, &self.username)?;
-                event(doc, node, "input");
-                self.verify(doc, &mut view, signal, Some(&self.username))?;
-                event(doc, node, "change");
-            }
-        }
-        self.verify(doc, &mut view, signal, Some(&self.username))?;
-        if !fits(&doc.forms.controls[&password], self.secret.as_str()) {
+        self.verify(doc, &mut view, signal, username)?;
+        if !fits(doc.forms.controls[&password].max_length, self.secret.as_str()) {
             return Err("The password field changed. The password was not filled.".into());
         }
         if !self.guard.settle(Grant::Committed) { return Err("The saved password authorization expired.".into()); }
