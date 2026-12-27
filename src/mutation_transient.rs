@@ -360,6 +360,7 @@ mod tests {
         runtime.mutations.observers.insert(
             0,
             Observer {
+                created: 1,
                 callback: Value::Undefined,
                 targets: vec![1],
                 pending: Vec::new(),

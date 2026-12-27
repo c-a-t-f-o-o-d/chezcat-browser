@@ -47,9 +47,13 @@ pub(super) struct Arena {
     transients: Vec<Transient>,
     pending_records: usize,
     queued: bool,
+    created: u64,
 }
 
 struct Observer {
+    /// Observers are called in the order of their creation. An object can take
+    /// the place of an older one, so its number does not tell.
+    created: u64,
     callback: Value,
     targets: Vec<u32>,
     pending: Vec<Record>,
@@ -208,8 +212,9 @@ impl Runtime {
         }
         let id = self.new_object(None)?;
         self.objects[id].prototype = prototype;
+        self.mutations.created += 1;
         self.mutations.observers.insert(id, Observer {
-            callback: callback.clone(), targets: Vec::new(), pending: Vec::new(), scheduled: false,
+            created: self.mutations.created, callback: callback.clone(), targets: Vec::new(), pending: Vec::new(), scheduled: false,
         });
         Ok(Value::Object(id))
     }
@@ -256,7 +261,7 @@ impl Runtime {
                 self.take_mutation_queue(id);
                 Ok(Value::Undefined)
             }
-            Op::TakeRecords => self.build_mutation_records(id),
+            Op::TakeRecords => self.build_mutation_records(id).map(|(records, _)| records),
             _ => unreachable!(),
         }
     }
@@ -755,13 +760,16 @@ impl Runtime {
         }
     }
 
-    fn build_mutation_records(&mut self, observer: usize) -> Result<Value, Fault> {
+    /// The list of an observer, and the objects of its records.
+    fn build_mutation_records(&mut self, observer: usize) -> Result<(Value, Vec<usize>), Fault> {
         self.hold_new_objects(|runtime| runtime.build_mutation_records_held(observer))
     }
 
-    fn build_mutation_records_held(&mut self, observer: usize) -> Result<Value, Fault> {
+    fn build_mutation_records_held(&mut self, observer: usize) -> Result<(Value, Vec<usize>), Fault> {
         let queue = self.take_mutation_queue(observer);
         self.mutations.records.try_reserve(queue.len()).map_err(|_| Fault::new("Cannot reserve MutationRecord identities."))?;
+        let mut built = Vec::new();
+        built.try_reserve_exact(queue.len()).map_err(|_| Fault::new("Cannot reserve MutationRecord identities."))?;
         let array = self.new_object(Some(queue.len()))?;
         for (index, record) in queue.into_iter().enumerate() {
             let id = self.new_object(None)?;
@@ -771,10 +779,21 @@ impl Runtime {
                 return Err(Fault::new("MutationRecord retained-value limit reached."));
             }
             self.mutations.records.insert(id, record);
+            built.push(id);
             self.value_bytes = retained;
             self.store_property(array, index.to_string(), Value::Object(id), Some((true, true, true)))?;
         }
-        Ok(Value::Object(array))
+        Ok((Value::Object(array), built))
+    }
+
+    /// Give the records of a list that no callback has seen back to their
+    /// observer. They stay as many and as large as they were.
+    fn return_mutation_records(&mut self, observer: usize, built: Vec<usize>) {
+        let records: Vec<_> = built.into_iter().filter_map(|id| self.mutations.records.remove(&id)).collect();
+        self.mutations.pending_records += records.len();
+        let observer = self.mutations.observers.get_mut(&observer).unwrap();
+        observer.pending = records;
+        observer.scheduled = true;
     }
 
     fn mutation_record_field(&mut self, id: usize, field: &str, host: &mut dyn Host) -> Result<Value, Fault> {
@@ -812,12 +831,25 @@ impl Runtime {
         }
     }
 
+    /// The next turn calls the observers that an interruption has left.
+    pub(super) fn requeue_mutation_observers(&mut self) {
+        // The job can have ended before it looked at the observers.
+        self.mutations.queued = self.has_queued_observer_job();
+        if !self.mutations.queued && self.mutations.observers.values().any(|observer| observer.scheduled) {
+            self.mutations.queued = self.uninterrupted(Self::enqueue_mutation_observers_first).is_ok();
+        }
+    }
+
+    /// https://dom.spec.whatwg.org/#notify-mutation-observers
     pub(super) fn notify_mutation_observers(&mut self, host: &mut dyn Host) -> Result<(), Fault> {
         self.mutations.queued = false;
         self.work(self.mutations.observers.len())?;
-        let batch: Vec<_> = self.mutations.observers.iter_mut()
-            .filter_map(|(&id, observer)| std::mem::take(&mut observer.scheduled).then_some(id)).collect();
-        for id in batch {
+        let mut batch: Vec<_> = self.mutations.observers.iter()
+            .filter(|(_, observer)| observer.scheduled).map(|(&id, observer)| (observer.created, id)).collect();
+        batch.sort_unstable();
+        for (_, id) in batch {
+            check_interrupt(self.execution_interrupt.as_ref())?;
+            self.mutations.observers.get_mut(&id).unwrap().scheduled = false;
             self.clear_transient_observer(id)?;
             let observer = &self.mutations.observers[&id];
             if observer.pending.is_empty() { continue; }
@@ -827,7 +859,11 @@ impl Runtime {
                 && self.objects[id].realm.is_none()
                 && matches!(&callback, Value::Function(index)
                     if self.function_realms.get(*index) == Some(&None));
-            let records = self.build_mutation_records(id)?;
+            let (records, built) = self.uninterrupted(|runtime| runtime.build_mutation_records(id))?;
+            if let Err(error) = check_interrupt(self.execution_interrupt.as_ref()) {
+                self.return_mutation_records(id, built);
+                return Err(error);
+            }
             let observer = Value::Object(id);
             if let Err(error) = self.call_value(callback, &[records, observer.clone()], observer, host) {
                 if error.exception.is_none() {
@@ -859,6 +895,30 @@ mod reachability_tests {
     use super::*;
 
     #[test]
+    fn a_list_that_no_callback_has_seen_goes_back_as_it_was() {
+        let mut runtime = Runtime::with_limits(limits::BROWSER);
+        let id = runtime.new_object(None).ok().unwrap();
+        let record = |text: &str| Record {
+            target: 1, old_value: Value::String(text.to_owned()), child_list: None, attribute: None, added_nodes: None, removed_nodes: None,
+        };
+        let pending = vec![record("first"), record("second value")];
+        runtime.value_bytes += pending.iter().map(Record::retained_bytes).sum::<usize>();
+        runtime.mutations.pending_records = pending.len();
+        runtime.mutations.observers.insert(id, Observer { created: 1, callback: Value::Undefined, targets: Vec::new(), pending, scheduled: false });
+        let (_, built) = runtime.build_mutation_records(id).ok().unwrap();
+        assert_eq!((built.len(), runtime.mutations.pending_records), (2, 0));
+        assert!(runtime.mutations.observers[&id].pending.is_empty());
+        let before = runtime.value_bytes;
+        runtime.return_mutation_records(id, built);
+        assert_eq!((runtime.value_bytes, runtime.mutations.pending_records, runtime.mutations.records.len()), (before, 2, 0));
+        let observer = &runtime.mutations.observers[&id];
+        assert!(observer.scheduled);
+        assert_eq!(observer.pending.iter().map(|record| record.old_value.to_text()).collect::<Vec<_>>(), ["first", "second value"]);
+        runtime.requeue_mutation_observers();
+        assert!(runtime.mutations.queued && runtime.has_queued_observer_job());
+    }
+
+    #[test]
     fn pending_observer_and_exposed_record_keep_their_arena_values_live() {
         let record = |old_value| Record {
             target: 1, old_value, child_list: None, attribute: None,
@@ -866,7 +926,7 @@ mod reachability_tests {
         };
         let mut arena = Arena::default();
         arena.observers.insert(7, Observer {
-            callback: Value::Function(5), targets: Vec::new(),
+            created: 1, callback: Value::Function(5), targets: Vec::new(),
             pending: vec![record(Value::Object(19))], scheduled: true,
         });
         arena.records.insert(13, record(Value::Object(23)));

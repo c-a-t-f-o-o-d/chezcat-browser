@@ -45,11 +45,20 @@ pub(crate) struct ExecutionInterrupt {
     document: Arc<AtomicBool>,
     turn: Option<(Arc<AtomicU64>, u64)>,
     request: Option<Arc<AtomicBool>>,
+    /// Checks that are left before a test cancels.
+    #[cfg(test)]
+    checks: Option<Arc<AtomicU64>>,
 }
 
 impl ExecutionInterrupt {
     pub(crate) fn from_flag(flag: Arc<AtomicBool>) -> Self {
-        Self { document: flag, turn: None, request: None }
+        Self { document: flag, turn: None, request: None, #[cfg(test)] checks: None }
+    }
+
+    /// Cancelled when it has been checked this often.
+    #[cfg(test)]
+    pub(crate) fn after_checks(checks: u64) -> Self {
+        Self { checks: Some(Arc::new(AtomicU64::new(checks))), ..Self::new() }
     }
 
     pub(crate) fn new() -> Self {
@@ -75,6 +84,12 @@ impl ExecutionInterrupt {
     }
 
     pub(crate) fn is_cancelled(&self) -> bool {
+        #[cfg(test)]
+        if let Some(checks) = &self.checks {
+            let left = checks.load(Ordering::Acquire);
+            if left == 0 { return true; }
+            checks.store(left - 1, Ordering::Release);
+        }
         self.document.load(Ordering::Acquire) ||
             self.request.as_ref().is_some_and(|flag| flag.load(Ordering::Acquire)) ||
             self.turn.as_ref().is_some_and(|(through, sequence)| through.load(Ordering::Acquire) >= *sequence)
@@ -6318,6 +6333,16 @@ impl Runtime {
     /// resets must keep a Stop that was already signalled for this generation.
     pub(crate) fn set_execution_interrupt(&mut self, interrupt: ExecutionInterrupt) {
         self.execution_interrupt = Some(interrupt);
+    }
+
+    pub(super) fn interrupted(&self) -> bool { self.execution_interrupt.as_ref().is_some_and(ExecutionInterrupt::is_cancelled) }
+
+    /// Work of the engine that no interruption cuts short.
+    fn uninterrupted<R>(&mut self, work: impl FnOnce(&mut Self) -> R) -> R {
+        let signal = self.execution_interrupt.take();
+        let result = work(self);
+        self.execution_interrupt = signal;
+        result
     }
 
     pub fn begin_job(&mut self) {
