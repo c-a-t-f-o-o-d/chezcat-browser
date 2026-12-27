@@ -320,8 +320,18 @@ impl Engine<'_> {
         }
     }
 
+    /// An image with automatic sizes has a size of its own, so that its file
+    /// can depend on it. This is what `contain: size` and
+    /// `contain-intrinsic-size: 300px 150px` do in the standard.
+    /// https://html.spec.whatwg.org/multipage/rendering.html#img-contain-size
+    pub(super) fn sized_alone(&self, node: usize) -> bool {
+        let item = &self.doc.nodes[node];
+        item.namespace == crate::html::Namespace::Html && matches!(&item.kind, NodeKind::Element { tag, .. } if tag == "img")
+            && self.doc.attr(node, "sizes").is_some_and(crate::image_selection::sizes_auto)
+    }
+
     pub(super) fn decoded_constrained_image(&self, node: usize) -> bool {
-        self.doc.nodes[node].namespace == crate::html::Namespace::Html
+        self.sized_alone(node) || self.doc.nodes[node].namespace == crate::html::Namespace::Html
             && (matches!(&self.doc.nodes[node].kind, NodeKind::Element { tag, .. } if tag == "img" || tag == "video")
                 || self.loaded_image_control(node))
             && self.image_sizes.get(&node).is_some_and(|&(w, h)| w > 0 && h > 0)
@@ -330,7 +340,8 @@ impl Engine<'_> {
     pub(super) fn image_dimensions(&self, node: usize, style: &Style, available: i32, height_reference: Option<i32>) -> (i32, i32) {
         if self.canvas(node) { return self.canvas_dimensions(node, style, available, height_reference); }
         if self.math(node) { let formula = self.formula(node); return (formula.width, formula.height); }
-        let natural = self.image_sizes.get(&node).copied();
+        let alone = self.sized_alone(node);
+        let natural = if alone { Some((300, 150)) } else { self.image_sizes.get(&node).copied() };
         let attribute = |name| {
             self.doc
                 .attr(node, name)
@@ -407,6 +418,14 @@ impl Engine<'_> {
             } else {
                 explicit_height
             };
+            if alone {
+                // The two sides are independent. The usual size is that of the
+                // content, also where a given one is that of the border box.
+                let (padding, border) = (self.edges(style.padding, available, style, false), self.border(style, available));
+                let edges = |a: usize, b: usize| if style.border_box { padding[a] + padding[b] + border[a] + border[b] } else { 0 };
+                return self.decoded_image_dimensions(style, available, explicit_width.or(Some(natural_width + edges(1, 3))),
+                    explicit_height.or(Some(natural_height + edges(0, 2))), (natural_width, natural_height), height_reference);
+            }
             return self.decoded_image_dimensions(style, available, explicit_width, explicit_height,
                 (natural_width, natural_height), height_reference);
         }

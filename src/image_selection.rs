@@ -89,8 +89,22 @@ fn note(notes: &mut Vec<String>, text: &str) {
     }
 }
 
+/// Whether `sizes` begins with the keyword for the size on the page.
+/// https://html.spec.whatwg.org/multipage/images.html#sizes-attributes
+pub(crate) fn sizes_auto(value: &str) -> bool {
+    value.get(..4).is_some_and(|word| word.eq_ignore_ascii_case("auto")) && matches!(value.as_bytes().get(4), None | Some(b','))
+}
+
+/// Whether an image chooses by the width that it has on the page.
+/// https://html.spec.whatwg.org/multipage/embedded-content.html#allows-auto-sizes
+pub(crate) fn allows_auto_sizes(doc: &Document, node: usize) -> bool {
+    crate::scripting::script_lazy_images::is_lazy(doc, node) && doc.attr(node, "sizes").is_some_and(sizes_auto)
+}
+
 pub struct Selector<'a> {
     document: &'a Document,
+    /// The widths of images on the page, in CSS pixels.
+    widths: Option<&'a HashMap<usize, f64>>,
     /// The sources of each `picture` that was asked for, with their positions.
     picture_sources: RefCell<HashMap<usize, Rc<Vec<(usize, usize)>>>>,
     environment: Environment,
@@ -98,8 +112,11 @@ pub struct Selector<'a> {
 
 impl<'a> Selector<'a> {
     pub fn new(document: &'a Document, environment: Environment) -> Self {
-        Self { document, picture_sources: RefCell::default(), environment: environment.bounded() }
+        Self { document, widths: None, picture_sources: RefCell::default(), environment: environment.bounded() }
     }
+
+    /// Images that allow it take their size from here.
+    pub(crate) fn with_widths(self, widths: &'a HashMap<usize, f64>) -> Self { Self { widths: Some(widths), ..self } }
 
     fn sources(&self, picture: usize) -> Rc<Vec<(usize, usize)>> {
         self.picture_sources.borrow_mut().entry(picture).or_insert_with(|| {
@@ -114,6 +131,7 @@ impl<'a> Selector<'a> {
             result.image = self.default_source(node);
             return result;
         }
+        let width = self.widths.and_then(|widths| widths.get(&node).copied()).filter(|_| allows_auto_sizes(self.document, node));
         if let Some((picture, place)) = self.picture(node).zip(self.document.nodes.position(node)) {
             let sources = self.sources(picture);
             for (examined, &(source, position)) in sources.iter().enumerate() {
@@ -159,6 +177,7 @@ impl<'a> Selector<'a> {
                 let size = source_size(
                     self.document.attr(source, "sizes").unwrap_or(""),
                     self.environment,
+                    width,
                     &mut result.diagnostics,
                 );
                 result.image = choose(candidates, size, self.environment.density, source, true);
@@ -188,6 +207,7 @@ impl<'a> Selector<'a> {
         let size = source_size(
             self.document.attr(node, "sizes").unwrap_or(""),
             self.environment,
+            width,
             &mut result.diagnostics,
         );
         result.image = choose(candidates, size, self.environment.density, node, responsive);
@@ -535,7 +555,8 @@ fn split_top(text: &str, delimiter: u8) -> Result<Vec<&str>, ()> {
     Ok(out)
 }
 
-fn source_size(input: &str, env: Environment, notes: &mut Vec<String>) -> f64 {
+/// `width` is that of the image on the page, if it may count and is known.
+fn source_size(input: &str, env: Environment, width: Option<f64>, notes: &mut Vec<String>) -> f64 {
     if input.is_empty() {
         return env.viewport_width;
     }
@@ -584,14 +605,15 @@ fn source_size(input: &str, env: Environment, notes: &mut Vec<String>) -> f64 {
         }
         let size = trim_css(&part[start..]);
         let condition = trim_css(&part[..start]);
-        if size.eq_ignore_ascii_case("auto") {
+        let auto = size.eq_ignore_ascii_case("auto");
+        if auto && width.is_none() {
             note(
                 notes,
-                "Sizes auto requires lazy layout sizing; using the next size or 100vw.",
+                "Sizes auto has no width of a lazy image here; using the next size or 100vw.",
             );
             continue;
         }
-        let Some(value) = length(size, env) else {
+        let Some(value) = width.filter(|_| auto).or_else(|| length(size, env)) else {
             note(notes, "Unsupported or invalid sizes value skipped.");
             continue;
         };
@@ -1104,20 +1126,28 @@ mod tests {
             source_size(
                 "auto, (min-width:1px) clamp(100px, 50vw, 600px)",
                 env,
+                None,
                 &mut notes
             ),
             512.0
         );
+        // The width of the image counts where the keyword stands.
+        for (sizes, size) in [("auto, 50vw", 320.0), ("AUTO", 320.0), ("(max-width:1px) auto, 20px", 20.0), ("(min-width:1px) auto, 20px", 320.0), ("30px, auto", 30.0)] {
+            assert_eq!(source_size(sizes, env, Some(320.0), &mut Vec::new()), size, "{sizes}");
+        }
+        for (sizes, auto) in [("auto", true), ("Auto, 9px", true), ("AUTO,", true), (" auto", false), ("auto 9px", false), ("automatic", false), ("9px, auto", false), ("", false), ("aut\u{f6}", false)] {
+            assert_eq!(sizes_auto(sizes), auto, "{sizes}");
+        }
         assert_eq!(
-            source_size("(unknown:1) 10px, bad(20px), 75vw", env, &mut notes),
+            source_size("(unknown:1) 10px, bad(20px), 75vw", env, None, &mut notes),
             768.0
         );
         assert_eq!(
-            source_size("50%, var(--size), -20px", env, &mut notes),
+            source_size("50%, var(--size), -20px", env, None, &mut notes),
             1024.0
         );
         assert_eq!(
-            source_size("calc(100vw / 2 - 20px)", env, &mut notes),
+            source_size("calc(100vw / 2 - 20px)", env, None, &mut notes),
             492.0
         );
     }
@@ -1203,7 +1233,7 @@ mod tests {
             ("(width: 1px)", false), ("(resolution: 1x)", false), ("screen", false), ("not print", false), ("only screen and (width)", false), ("(future: 1)", false), ("not (future: 1)", false),
         ] {
             let mut notes = Vec::new();
-            assert_eq!(source_size(&format!("{condition} 10px, 20px"), env, &mut notes), if expected { 10.0 } else { 20.0 }, "{condition}");
+            assert_eq!(source_size(&format!("{condition} 10px, 20px"), env, None, &mut notes), if expected { 10.0 } else { 20.0 }, "{condition}");
             assert_eq!(notes.is_empty(), expected || condition.ends_with(": 1px)") || condition.ends_with(": 1x)"), "{condition} {notes:?}");
         }
     }

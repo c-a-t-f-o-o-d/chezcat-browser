@@ -4,7 +4,7 @@ use crate::csp::PolicySet;
 const BASE: &str = "https://example.test/index";
 
 /// A page of 600 by 400 pixels that shows `body`, with images on or off.
-fn opened(body: &str, images: bool, policy: &PolicySet) -> (Document, Forms, Page) {
+pub(in crate::scripting) fn opened(body: &str, images: bool, policy: &PolicySet) -> (Document, Forms, Page) {
     let mut doc = crate::html::parse(&format!("<!doctype html><body style='margin:0'>{body}</body>"));
     doc.scripting_enabled = true;
     let mut forms = Forms::new(&doc);
@@ -17,18 +17,18 @@ fn opened(body: &str, images: bool, policy: &PolicySet) -> (Document, Forms, Pag
     (doc, forms, page)
 }
 
-fn eval(opened: &mut (Document, Forms, Page), source: &str) {
+pub(in crate::scripting) fn eval(opened: &mut (Document, Forms, Page), source: &str) {
     let (doc, forms, page) = opened;
     let outcome = page.console_eval(doc, forms, source);
     assert_eq!(outcome.errors, 0, "{source}\n{}", page.report());
 }
 
-fn asked(opened: &mut (Document, Forms, Page)) -> Vec<String> {
+pub(in crate::scripting) fn asked(opened: &mut (Document, Forms, Page)) -> Vec<String> {
     opened.2.take_image_changes().2.into_iter().map(|request| request.source.rsplit('/').next().unwrap().to_owned()).collect()
 }
 
 /// What the page asks for once it has been laid out at this place.
-fn shown(opened: &mut (Document, Forms, Page), scroll: i32) -> Vec<String> {
+pub(in crate::scripting) fn shown(opened: &mut (Document, Forms, Page), scroll: i32) -> Vec<String> {
     eval(opened, "document.body.getBoundingClientRect()");
     opened.2.set_geometry_scroll(scroll);
     let (doc, _, page) = opened;

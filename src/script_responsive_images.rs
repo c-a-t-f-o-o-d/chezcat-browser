@@ -49,7 +49,8 @@ impl Bridge<'_> {
             self.state.work(self.selection_work(node))?;
             choices.push((node, responsive));
         }
-        let selector = Selector::new(self.doc, environment);
+        for &(node, responsive) in &choices { self.state.begin_auto_sizes(self.doc, node, responsive); }
+        let selector = Selector::new(self.doc, environment).with_widths(&self.state.images.choices.widths);
         let choices: Vec<_> = choices.into_iter().map(|(node, responsive)| {
             let chosen = selector.select(node).image.map(|image| (image.url, image.density));
             // Without a usable candidate the image fails, and says so.

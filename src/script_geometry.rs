@@ -507,6 +507,13 @@ impl Geometry {
         self.nodes.offset_unavailable.get(node).copied().unwrap_or(false) && self.near_unmeasured(doc, node, margin)
     }
 
+    /// The width of the content box, in CSS pixels. Like above, this never
+    /// lays out.
+    pub(crate) fn content_width(&self, node: usize) -> Option<f64> {
+        let client = self.client(node)?;
+        Some(f64::from((client.width - client.padding[1] - client.padding[3]).max(0)) / f64::from(self.zoom))
+    }
+
     fn is_near(&self, [x, y, width, height]: [f64; 4], margin: f64) -> bool {
         let (view_width, view_height) = self.viewport_css_size();
         x <= view_width + margin && x + width >= -margin && y <= view_height + margin && y + height >= -margin

@@ -398,6 +398,9 @@ impl Engine<'_> {
                 intrinsic_style.max_width = None;
             }
             self.image_control_dimensions(node, &intrinsic_style, 0, None).0
+        } else if tag == "img" && self.sized_alone(node) {
+            let given = self.doc.attr(node, "width").and_then(|value| value.trim().parse::<f32>().ok()).filter(|value| value.is_finite() && *value >= 0.0);
+            (given.unwrap_or(300.0) * self.zoom).round() as i32
         } else if tag == "img" && self.image_sizes.contains_key(&node)
             && (style.width == Length::Auto || style.width.has_percentage())
             && !style.height.has_percentage()
