@@ -9,9 +9,29 @@ use std::borrow::Cow;
 pub(crate) fn space(byte: u8) -> bool { matches!(byte, b' ' | b'\t' | b'\n' | b'\r' | 0x0c) }
 fn line_break(byte: u8) -> bool { matches!(byte, b'\n' | b'\r' | 0x0c) }
 pub(crate) fn trim(text: &str) -> &str { text.trim_matches(|c: char| c.is_ascii() && space(c as u8)) }
-/// A byte of a name. Every letter outside of ASCII counts.
-fn name_byte(byte: u8) -> bool { byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_') || byte >= 0x80 }
-fn start_byte(byte: u8) -> bool { byte.is_ascii_alphabetic() || byte == b'_' || byte >= 0x80 }
+/// A character of a name. White space, arrows, private characters and signs
+/// for the direction of text are none.
+/// https://www.w3.org/TR/css-syntax-3/#non-ascii-ident-code-point
+pub(crate) fn name_character(character: char) -> bool {
+    character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '\u{b7}' | '\u{c0}'..='\u{d6}' | '\u{d8}'..='\u{f6}' | '\u{f8}'..='\u{37d}'
+        | '\u{37f}'..='\u{1fff}' | '\u{200c}' | '\u{200d}' | '\u{203f}' | '\u{2040}' | '\u{2070}'..='\u{218f}' | '\u{2c00}'..='\u{2fef}'
+        | '\u{3001}'..='\u{d7ff}' | '\u{f900}'..='\u{fdcf}' | '\u{fdf0}'..='\u{fffd}' | '\u{10000}'..)
+}
+/// The bytes of the character of a name here, or 0 if there is none.
+#[inline]
+fn name_width(text: &str, at: usize) -> usize {
+    match text.as_bytes().get(at) {
+        Some(byte) if byte.is_ascii() => usize::from(byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')),
+        Some(_) => wide_name_width(text, at),
+        None => 0,
+    }
+}
+/// The same for characters of more than one byte.
+#[inline(never)]
+fn wide_name_width(text: &str, at: usize) -> usize {
+    if !text.is_char_boundary(at) { return 0; }
+    text[at..].chars().next().filter(|&character| name_character(character)).map_or(0, char::len_utf8)
+}
 
 /// One kind of line break and no null characters, as the standard wants the
 /// text before anything reads it.
@@ -54,19 +74,55 @@ fn escaped(text: &str, at: usize) -> (char, usize) {
 /// The end of the name bytes and escapes from here.
 fn name_end(text: &str, mut at: usize) -> usize {
     let bytes = text.as_bytes();
-    while at < bytes.len() {
-        if name_byte(bytes[at]) { at += 1; }
-        else if escape(bytes, at) { at = escaped(text, at).1; }
-        else { break; }
+    loop {
+        while bytes.get(at).is_some_and(|&byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')) { at += 1; }
+        match bytes.get(at) {
+            Some(b'\\') if escape(bytes, at) => at = escaped(text, at).1,
+            Some(byte) if !byte.is_ascii() => match wide_name_width(text, at) { 0 => return at, width => at += width },
+            _ => return at,
+        }
     }
-    at
 }
 /// The end of the word that begins here. Without one, the same place.
 fn word_end(text: &str, at: usize) -> usize {
     let bytes = text.as_bytes();
-    let begins = |at: usize| at < bytes.len() && (start_byte(bytes[at]) || escape(bytes, at));
+    let begins = |at: usize| at < bytes.len() && (escape(bytes, at) || bytes[at] != b'-' && !bytes[at].is_ascii_digit() && name_width(text, at) != 0);
     let word = begins(at) || bytes.get(at) == Some(&b'-') && (bytes.get(at + 1) == Some(&b'-') || begins(at + 1));
     if word { name_end(text, at) } else { at }
+}
+/// The name that begins here, with the characters that its escapes stand for,
+/// and the place behind it.
+pub(crate) fn name_at(text: &str, at: usize) -> Option<(Cow<'_, str>, usize)> {
+    let end = word_end(text, at);
+    let source = &text[at..end];
+    (end != at).then(|| (if source.contains('\\') { name(source).into() } else { source.into() }, end))
+}
+/// The content of the string that begins here, and the place behind it. There
+/// is none if a line break or the end of the text cuts it off.
+pub(crate) fn string_at(text: &str, at: usize) -> Option<(Cow<'_, str>, usize)> {
+    let bytes = text.as_bytes();
+    let (kind, end) = string_end(bytes, at);
+    if kind == Kind::Broken || end < at + 2 || bytes[end - 1] != bytes[at] { return None; }
+    let content = &text[at + 1..end - 1];
+    if !content.contains('\\') { return Some((content.into(), end)); }
+    if content.bytes().rev().take_while(|&byte| byte == b'\\').count() % 2 == 1 { return None; }
+    let (mut out, mut at) = (String::with_capacity(content.len()), 0);
+    while let Some(character) = content[at..].chars().next() {
+        if character != '\\' { out.push(character); at += character.len_utf8(); }
+        else if escape(content.as_bytes(), at) {
+            let (character, end) = escaped(content, at);
+            out.push(character);
+            at = end;
+        } else { at += if content[at + 1..].starts_with("\r\n") { 3 } else { 2 }; }
+    }
+    Some((out.into(), end))
+}
+/// A text that a script gives as a whole, as the reader of a file sees it.
+pub(crate) fn given(text: &str) -> Cow<'_, str> {
+    match prepared(text.into()) {
+        Cow::Borrowed(text) => closed(text),
+        Cow::Owned(text) => closed(&text).into_owned().into(),
+    }
 }
 /// A name with the characters that its escapes stand for.
 pub(crate) fn name(text: &str) -> String {
@@ -126,7 +182,7 @@ pub(crate) fn address(text: &str, open: usize) -> bool {
     let bytes = text.as_bytes();
     let first = bytes[open + 1..].iter().find(|&&byte| !space(byte));
     if matches!(first, Some(b'"' | b'\'')) { return false; }
-    let boundary = |start: usize| start == 0 || !name_byte(bytes[start - 1]) && !matches!(bytes[start - 1], b'#' | b'@' | b'\\');
+    let boundary = |start: usize| text[..start].chars().next_back().is_none_or(|before| !name_character(before) && !matches!(before, '#' | '@' | '\\'));
     if open >= 3 && bytes[open - 3..open].eq_ignore_ascii_case(b"url") { return boundary(open - 3); }
     // The longest way to write the three letters has 24 bytes.
     let from = open.saturating_sub(24);
@@ -368,7 +424,7 @@ pub(crate) fn plain(text: &str) -> Cow<'_, str> {
     let bytes = text.as_bytes();
     let (mut out, mut start, mut at) = (String::with_capacity(text.len()), 0, 0);
     while at < bytes.len() {
-        if !name_byte(bytes[at]) && !escape(bytes, at) {
+        if name_width(text, at) == 0 && !escape(bytes, at) {
             at = token(text, at).map_or(at + 1, |(_, end)| end);
             continue;
         }
@@ -387,7 +443,7 @@ pub(crate) fn plain(text: &str) -> Cow<'_, str> {
 }
 fn written_out(source: &str, hash: bool) -> Option<String> {
     let word = name(source);
-    if !word.bytes().all(name_byte) { return None; }
+    if !word.chars().all(name_character) { return None; }
     if hash || word_end(&word, 0) == word.len() { return Some(word); }
     // A unit stays one only if its first letters cannot be an exponent.
     let sign = usize::from(source.starts_with('-'));
@@ -403,7 +459,7 @@ fn written_out(source: &str, hash: bool) -> Option<String> {
 pub(crate) fn function(text: &str, mut at: usize, wanted: &str) -> Option<(usize, usize)> {
     let bytes = text.as_bytes();
     while at < bytes.len() {
-        if !name_byte(bytes[at]) && !escape(bytes, at) {
+        if name_width(text, at) == 0 && !escape(bytes, at) {
             at = token(text, at).map_or(at + 1, |(_, end)| end);
             continue;
         }
@@ -420,10 +476,8 @@ pub(crate) fn function(text: &str, mut at: usize, wanted: &str) -> Option<(usize
 /// The one name in a text, if there is nothing else but space around it.
 pub(crate) fn only_name(text: &str) -> Option<Cow<'_, str>> {
     let first = gap_end(text.as_bytes(), 0);
-    let end = word_end(text, first);
-    if end == first || gap_end(text.as_bytes(), end) != text.len() { return None; }
-    let source = &text[first..end];
-    Some(if source.contains('\\') { name(source).into() } else { source.into() })
+    let (name, end) = name_at(text, first)?;
+    (gap_end(text.as_bytes(), end) == text.len()).then_some(name)
 }
 /// A name as a style sheet has to write it.
 /// https://www.w3.org/TR/cssom-1/#serialize-an-identifier
@@ -437,7 +491,9 @@ pub(crate) fn written_name(name: &str) -> Cow<'_, str> {
             '\u{1}'..='\u{1f}' | '\u{7f}' => out.push_str(&format!("\\{:x} ", u32::from(character))),
             '0'..='9' if first => out.push_str(&format!("\\{:x} ", u32::from(character))),
             '-' if name.len() == 1 => out.push_str("\\-"),
-            _ if character.is_ascii() && !name_byte(character as u8) => { out.push('\\'); out.push(character); }
+            // The standard leaves out the escape of the last ones, but the name
+            // could not be read again then.
+            _ if !name_character(character) => { out.push('\\'); out.push(character); }
             _ => out.push(character),
         }
     }

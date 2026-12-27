@@ -553,6 +553,7 @@ fn mix(tokens: &[Token]) -> Option<Vec<Step>> {
 
 /// Read a color. None is invalid.
 pub(crate) fn parse_solid_color(value: &str) -> Option<ParsedColor> {
+    let value = super::syntax::plain(value);
     if value.len() > 2048 || !value.is_ascii() {
         return None;
     }

@@ -1,5 +1,5 @@
 //! Finite solid Canvas 2D colors in the renderer's straight 0xAARRGGBB format.
-//! Parsing shares the CSS colors. Substitutions and escapes are not admitted.
+//! Parsing shares the CSS colors. Substitutions are not admitted.
 
 pub(crate) use crate::css::{parse_solid_color as parse, ParsedColor};
 
@@ -113,7 +113,6 @@ mod tests {
             "color(unknown 1 0 0)",
             "CanvasTexts",
             "forest green",
-            "r\\65 d",
             "/*x*red",
         ] {
             assert_eq!(parse(text), None, "{text}");
@@ -124,6 +123,7 @@ mod tests {
             ("rgb(none 0 0)", 0xff00_0000),
             ("rgb(calc(1) 2 3)", 0xff01_0203),
             ("rgb(1e999 2 3)", 0xffff_0203),
+            ("r\\65 d", 0xffff_0000),
             ("hsl(0 100% 50%)", 0xffff_0000),
             ("color(display-p3 1 0 0)", 0xffff_0000),
             ("CanvasText", 0xff26_364a),

@@ -1,6 +1,6 @@
 //! The grammar of media queries, their three truth values, and their text.
 //! https://www.w3.org/TR/mediaqueries-4/#mq-syntax
-use super::{Hover, MediaEnvironment};
+use super::{syntax, Hover, MediaEnvironment};
 use std::{borrow::Cow, fmt};
 
 /// Groups inside of each other beyond this number count as unknown.
@@ -70,17 +70,16 @@ fn tokens(source: &str) -> Vec<Token<'_>> {
             _ if number_starts(&bytes[at..]) => {
                 let value = number(source, &mut at);
                 let unit = at;
-                if bytes.get(at) == Some(&b'%') { at += 1; } else if name_starts(&bytes[at..]) { name(source, &mut at); }
+                at = if bytes.get(at) == Some(&b'%') { at + 1 } else { syntax::name_at(source, at).map_or(at, |(_, end)| end) };
                 Kind::Number(value, &source[unit..at])
-            }
-            _ if name_starts(&bytes[at..]) => {
-                let word = name(source, &mut at);
-                if bytes.get(at) == Some(&b'(') { at += 1; Kind::Function } else { Kind::Word(word) }
             }
             byte @ (b'(' | b'[' | b'{') => { at += 1; Kind::Open(byte) }
             byte @ (b')' | b']' | b'}') => { at += 1; Kind::Close(byte) }
-            byte if byte.is_ascii() => { at += 1; Kind::Symbol(byte) }
-            _ => { at += source[at..].chars().next().map_or(1, char::len_utf8); Kind::Other }
+            byte => if let Some((word, end)) = syntax::name_at(source, at) {
+                at = end;
+                if bytes.get(at) == Some(&b'(') { at += 1; Kind::Function } else { Kind::Word(word) }
+            } else if byte.is_ascii() { at += 1; Kind::Symbol(byte) }
+            else { at += source[at..].chars().next().map_or(1, char::len_utf8); Kind::Other },
         };
         let place = out.len();
         let mut token = Token { kind, start, end: at, close: place };
@@ -134,39 +133,6 @@ fn number(source: &str, at: &mut usize) -> f64 {
     }
     let limit = f64::from(f32::MAX);
     source[start..*at].parse().map_or(f64::NAN, |value: f64| value.clamp(-limit, limit))
-}
-
-fn name_byte(byte: u8) -> bool { byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_') || !byte.is_ascii() }
-fn escape(bytes: &[u8]) -> bool { bytes.first() == Some(&b'\\') && bytes.get(1).is_some_and(|byte| !matches!(byte, b'\n' | b'\r' | 0x0c)) }
-fn name_starts(bytes: &[u8]) -> bool {
-    let rest = if bytes.first() == Some(&b'-') { &bytes[1..] } else { bytes };
-    escape(rest) || rest.first().is_some_and(|&byte| name_byte(byte) && !byte.is_ascii_digit() && (byte != b'-' || rest.len() < bytes.len()))
-}
-
-fn name<'a>(source: &'a str, at: &mut usize) -> Cow<'a, str> {
-    let (bytes, start) = (source.as_bytes(), *at);
-    while bytes.get(*at).is_some_and(|&byte| name_byte(byte)) { *at += 1; }
-    if !escape(&bytes[*at..]) { return Cow::Borrowed(&source[start..*at]); }
-    let mut out = source[start..*at].to_owned();
-    loop {
-        if escape(&bytes[*at..]) {
-            *at += 1;
-            let digits = bytes[*at..].iter().take(6).take_while(|byte| byte.is_ascii_hexdigit()).count();
-            if digits == 0 {
-                let character = source[*at..].chars().next().unwrap_or('\u{fffd}');
-                *at += character.len_utf8();
-                out.push(character);
-            } else {
-                let code = u32::from_str_radix(&source[*at..*at + digits], 16).unwrap_or(0);
-                out.push(char::from_u32(code).filter(|&character| character != '\0').unwrap_or('\u{fffd}'));
-                *at += digits;
-                if bytes[*at..].starts_with(b"\r\n") { *at += 2; } else if bytes.get(*at).is_some_and(|&byte| super::space(byte)) { *at += 1; }
-            }
-        } else if let Some(character) = source[*at..].chars().next().filter(|&character| !character.is_ascii() || name_byte(character as u8)) {
-            *at += character.len_utf8();
-            out.push(character);
-        } else { return Cow::Owned(out); }
-    }
 }
 
 /// Visit the queries of a list: what each says now, or nothing for one that is

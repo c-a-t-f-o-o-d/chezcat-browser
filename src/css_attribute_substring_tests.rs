@@ -74,8 +74,8 @@ fn attribute_substring_invalid_members_and_existing_escape_boundary_refuse_whole
         "[data-key^ =prefix]", "[data-key$==suffix]", "[data-key**=fix]",
         "[data-key| =prefix]", "[data-key*=]", "[data-key*=1]",
         "[data-key*='prefix' q]", "[data-key*='prefix' i s]",
-        "[data-key*='prefix'", "[ns|data-key*=prefix]", "[*|data-key*=prefix]",
-        "[data-key*='pre\\66 ix']", "[data-key*='pre\nfix']",
+        "[ns|data-key*=prefix]", "[*|data-key*=prefix]",
+        "[data-key*='pre\nfix']",
     ] {
         let source = format!("#target,{invalid}");
         assert!(!valid_query_selector(&source), "{source}");
@@ -86,6 +86,14 @@ fn attribute_substring_invalid_members_and_existing_escape_boundary_refuse_whole
         assert!(query_all(&doc, &source, &[target(&doc)], None, &mut budget).is_err());
         assert_eq!(budget, 100_000, "invalid list must fail before partial matching");
     }
+    // An escape stands for its character, and the end of a query closes what is
+    // open. In a style sheet the block is a part of the string instead.
+    for valid in ["[data-key*='pre\\66 ix']", "[data-key*='prefix'"] {
+        assert_eq!(query_all(&doc, valid, &[target(&doc)], None, &mut 100_000), Ok(vec![target(&doc)]), "{valid}");
+    }
+    let mut rules = Vec::new();
+    parse_sheet("#target,[data-key*='prefix'{background:red}", &mut rules);
+    assert!(rules.is_empty());
     let oversized = format!("[data-key*='{}']", "a".repeat(MAX_SELECTOR_BYTES));
     assert!(!valid_query_selector(&oversized));
 }
