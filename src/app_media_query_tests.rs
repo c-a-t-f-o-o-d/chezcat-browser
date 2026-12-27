@@ -104,6 +104,72 @@ fn css_media_actual_app_paints_linked_auto_palette_and_resizes_at_initial_rem_br
     }
 }
 
+/// Sheets for two sizes of the window, one that needs a third size, one for paper
+/// and one whose condition nobody knows.
+const SHEETS: &str = r#"<link rel=stylesheet media="screen and (min-width: 900px)" href=wide.css>
+    <link rel=stylesheet media="not ((min-width: 900px) or (max-width: 500px))" href=middle.css>
+    <link rel=stylesheet media="(width <= 500px)" href=narrow.css><link rel=stylesheet media=print href=print.css>
+    <link rel=stylesheet media="(future: 1)" href=future.css><style media="(min-width: 60em)">#panel{height:60px}</style>"#;
+
+fn sheets(page: &str) -> Fixture {
+    let fixture = Fixture::from_source(page);
+    for (name, width) in [("wide", 300), ("middle", 200), ("narrow", 100), ("print", 40), ("future", 50)] {
+        std::fs::write(fixture.0.join(format!("{name}.css")), format!("#panel{{width:{width}px}}")).unwrap();
+    }
+    fixture
+}
+
+#[test]
+fn style_sheets_apply_for_the_size_that_their_media_names() {
+    let page = format!("<!doctype html><html><head><style>#panel{{height:30px;background:#176954}}</style>{SHEETS}</head><body><div id=panel></div></body></html>");
+    let fixture = sheets(&page);
+    let mut app = fixture.open();
+    // All that can apply are there, so a change of the window asks for nothing.
+    assert_eq!(app.styles.len(), 3, "{:?}", app.events);
+    for name in ["wide", "middle", "narrow", "print", "future"] { std::fs::remove_file(fixture.0.join(format!("{name}.css"))).unwrap(); }
+    let (panel, events) = (id(&app, "panel"), app.events.clone());
+    for (window, width, height) in [(1000, 300, 60), (960, 300, 60), (959, 300, 30), (900, 300, 30), (899, 200, 30), (501, 200, 30), (500, 100, 30), (1200, 300, 60)] {
+        app.resize(window, 760);
+        let rect = app.page.border_rects[panel].unwrap();
+        assert_eq!((rect.width, rect.height), (width, height), "{window}");
+        assert_eq!(sample(&app, panel), 0x176954);
+    }
+    // The zoom changes the size in the units of the page.
+    app.set_zoom(1.5);
+    assert_eq!(app.page.border_rects[panel].unwrap().width, 300);
+    assert_eq!(app.events, events);
+}
+
+#[test]
+fn scripts_see_the_sheets_of_the_present_window() {
+    let page = format!("<!doctype html><html><head><title>Waiting</title>{SHEETS}</head><body><div id=panel></div><script>
+        var links = document.querySelectorAll('link'), panel = document.getElementById('panel');
+        setInterval(function() {{
+            document.title = panel.offsetWidth + ' ' + links.length + ' ' + Array.from(links).map(link => matchMedia(link.media).matches ? 1 : 0).join('');
+        }}, 10);</script></body></html>");
+    let fixture = sheets(&page);
+    let run = |app: &mut App| {
+        app.scripts_enabled = true;
+        app.resize(1000, 700);
+        app.open(&fixture.0.join("page.html"));
+        for (window, expected) in [(1000, "300 5 10000"), (700, "200 5 01000"), (400, "100 5 00100"), (900, "300 5 10000")] {
+            app.resize(window, 700);
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(40);
+            while app.document.title != expected {
+                assert!(std::time::Instant::now() < until, "{window}: {} {:?}", app.document.title, app.events);
+                app.poll_load();
+                if app.next_page_timer().is_some_and(|due| due <= std::time::Instant::now()) { app.poll_page_timer(); }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        }
+    };
+    run(&mut App::new());
+    let mut session = crate::app::session::Session::adopt(Box::new(App::new()), crate::app::session::Limits::default()).map_err(|(_, error)| error).unwrap();
+    let window = session.window_ids().next().unwrap();
+    let tab = session.active(window).unwrap().unwrap();
+    session.with_tab(tab, run).unwrap();
+}
+
 #[test]
 fn css_media_actual_app_zoom_recomputes_css_viewport_without_reloading_source(){
     let fixture=Fixture::new();let mut app=fixture.open();let result=id(&app,"result");

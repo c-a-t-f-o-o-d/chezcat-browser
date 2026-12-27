@@ -87,7 +87,7 @@ impl PreparedStylesheetCache {
     pub(crate) fn for_loaded_document(
         doc: &Document, external: &HashMap<usize, String>,
     ) -> Option<Box<Self>> {
-        let sources = stylesheet_sources_with(doc, external, None, None).ok()?;
+        let sources = stylesheet_sources_with(doc, external, None, doc.media_environment, None).ok()?;
         parse_sources(doc, sources, doc.media_environment, true, None, None, Box::new).ok()?.cache
     }
 
@@ -154,11 +154,11 @@ pub(super) fn prepare(
     mut transform_meter: Option<&mut CssBudget<'_>>,
 ) -> Result<ParsedSheets, String> {
     let sources = if let Some(budget) = meter.as_deref_mut() {
-        stylesheet_sources_with(doc, external, None, Some(budget))?
+        stylesheet_sources_with(doc, external, None, environment, Some(budget))?
     } else if previous.is_some() {
-        stylesheet_sources_with(doc, external, None, transform_meter.as_deref_mut())?
+        stylesheet_sources_with(doc, external, None, environment, transform_meter.as_deref_mut())?
     } else {
-        stylesheet_sources_with(doc, external, None, None)?
+        stylesheet_sources_with(doc, external, None, environment, None)?
     };
     if let Some(previous) = previous {
         let matched = if let Some(budget) = meter.as_deref_mut() {

@@ -159,7 +159,7 @@ fn stylesheet_cache_comparison_has_exact_precharged_work_and_no_copy_or_refill()
     let sheet = id(&doc, "sheet");
     let external = HashMap::from([(sheet, large_sheet())]);
     let cache = cached(&doc, &external, None).stylesheet_cache.unwrap();
-    let sources = stylesheet_sources_with(&doc, &external, None, None).unwrap();
+    let sources = stylesheet_sources_with(&doc, &external, None, None, None).unwrap();
     let (mut work, mut copies) = (1025, 117);
     assert!(cache
         .matches(
@@ -185,7 +185,7 @@ fn stylesheet_cache_comparison_has_exact_precharged_work_and_no_copy_or_refill()
     );
     assert_eq!((work, copies), (0, 117));
     let mismatch = HashMap::from([(sheet, "#box{opacity:1}".into())]);
-    let sources = stylesheet_sources_with(&doc, &mismatch, None, None).unwrap();
+    let sources = stylesheet_sources_with(&doc, &mismatch, None, None, None).unwrap();
     let (mut work, mut copies) = (1, 117);
     assert!(!cache
         .matches(

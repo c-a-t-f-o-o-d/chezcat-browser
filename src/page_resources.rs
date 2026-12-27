@@ -134,7 +134,7 @@ pub(super) fn load_critical_resources(
             continue;
         }
         let tag = html::resource_name(item);
-        if tag=="style" && css::media_supported(loaded.document.attr(node,"media").unwrap_or("")) {
+        if tag=="style" && css::media_query_list_matches(loaded.document.attr(node,"media").unwrap_or(""),loaded.document.media_environment) {
             match css::inline_stylesheet(&loaded.document,node).and_then(|source|stylesheet_limits.accept(&source,css_usage)) {
                 Ok(next)=>css_usage=next,Err(error)=>loaded.events.push(format!("CSS node {node}: {error}")),
             }
@@ -251,8 +251,9 @@ pub(super) fn load_critical_resources(
             }
             if kind == "CSS" {
                 // The page also loads the sheets for other media. A script can
-                // make them apply.
-                if !later_sheet && !css::media_supported(loaded.document.attr(node, "media").unwrap_or("")) {
+                // make them apply. One for another size of the window is loaded
+                // here too, because the size can change.
+                if !later_sheet && !css::media_can_match(loaded.document.attr(node, "media").unwrap_or("")) {
                     return Err("Stylesheet media is inactive or unsupported.".to_owned());
                 }
                 if loaded.document.attr(node, "rel").is_some_and(|value| {

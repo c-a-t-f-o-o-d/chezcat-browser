@@ -409,7 +409,7 @@ impl Page {
 
 /// Whether the rules of a sheet apply on this screen. One for other media is
 /// loaded too, but nothing waits for it.
-fn media_applies(doc: &Document, node: usize) -> bool { crate::css::media_supported(doc.attr(node, "media").unwrap_or("")) }
+fn media_applies(doc: &Document, node: usize) -> bool { crate::css::media_query_list_matches(doc.attr(node, "media").unwrap_or(""), doc.media_environment) }
 
 /// Attributes of a link that decide which file it needs and how it applies.
 pub(super) fn link_resource_attribute(name: &str) -> bool {

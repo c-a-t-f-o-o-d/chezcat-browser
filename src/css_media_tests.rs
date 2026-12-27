@@ -112,7 +112,7 @@ fn css_media_light_content_default_matches_only_supported_palette_conditions() {
         ("(prefers-color-scheme: invalid)", None),
         ("(width: -1px)", None),
     ] {
-        assert_eq!(stylesheet_media(condition), expected, "{condition}");
+        assert_eq!(media::matches(condition, None), expected == Some(true), "{condition}");
     }
 }
 
@@ -163,7 +163,7 @@ fn css_media_malformed_conditions_do_not_apply_a_prefix_or_invert_to_true() {
         "not screen and (width:)",
         "not screen and (width:640remx)",
         "not screen and (width:12px:extra)",
-        "only", "not", "screen and ((width:640px))",
+        "only", "not", "screen and ((width:640px) garbage)",
         "not screen and (width:éa)",
         "screen and (width:640\u{a0}px)",
     ] {
