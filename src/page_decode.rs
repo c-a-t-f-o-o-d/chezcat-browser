@@ -1,84 +1,96 @@
 //! Decoding on the page side for what a page asks for after it opened. The
 //! thread with the connection hands over bytes and limits and waits. It runs
 //! no decoder itself.
-use crate::{audio, font, image, media, text_codec::Encoding};
-use std::sync::Arc;
+use crate::{app::page_worker::Crosses, audio, css::imports, font, image, media, navigation::Location, text_codec::Encoding};
+use std::{borrow::Cow, sync::{mpsc, Arc}};
 
 /// Reports a stop or the end of the time for a request.
 pub(crate) type Check<'a> = &'a (dyn Fn() -> Result<(), String> + Sync);
 
-/// One order for the page side. It holds plain data only.
-pub(crate) trait Order: Send {
-    type Result: Send;
+/// One order for the page side. Test builds let it and its result cross as
+/// bytes, so both hold plain data only.
+pub(crate) trait Order: Crosses + Send {
+    type Result: Crosses + Send;
     fn run(self, check: Check<'_>) -> Result<Self::Result, String>;
 }
 
 /// Runs an order on the page side.
 pub(crate) fn decode<O: Order>(order: O, check: Check<'_>) -> Result<O::Result, String> {
+    #[cfg(test)]
+    let order = crate::wire::across(order);
+    let result = on_page_side::<O, _>(move || order.run(check), || {});
+    #[cfg(test)]
+    let result = crate::wire::across(result);
+    result
+}
+
+/// Runs the work for `O` on the page side, and `meanwhile` here.
+fn on_page_side<O, T: Send>(work: impl FnOnce() -> Result<T, String> + Send, meanwhile: impl FnOnce()) -> Result<T, String> {
     std::thread::scope(|scope| {
-        let decoder = std::thread::Builder::new().name("page-decode".into()).spawn_scoped(scope, || order.run(check))
+        let decoder = std::thread::Builder::new().name("page-decode".into()).spawn_scoped(scope, work)
             .map_err(|error| format!("Cannot start the decoder of the page: {error}"))?;
         #[cfg(test)]
         tests::note::<O>(decoder.thread());
+        meanwhile();
         decoder.join().unwrap_or_else(|_| Err("The decoder of the page has failed.".into()))
     })
 }
 
 /// The bytes of a `data:` address.
-pub(crate) enum DataAddress<'a> { Picture(&'a str), Font(&'a str) }
+pub(crate) enum DataAddress<'a> { Picture(Cow<'a, str>), Font(Cow<'a, str>) }
 
 impl Order for DataAddress<'_> {
     type Result = Vec<u8>;
     fn run(self, check: Check<'_>) -> Result<Vec<u8>, String> {
         match self {
-            Self::Picture(address) => crate::image_data::prepare(address)?.bytes(&check),
-            Self::Font(address) => crate::image_data::open(address)?.bytes(&check),
+            Self::Picture(address) => crate::image_data::prepare(&address)?.bytes(&check),
+            Self::Font(address) => crate::image_data::open(&address)?.bytes(&check),
         }
     }
 }
 
-pub(crate) struct Picture<'a>(pub(crate) &'a [u8]);
+pub(crate) struct Picture<'a>(pub(crate) Cow<'a, [u8]>);
 
 impl Order for Picture<'_> {
     type Result = image::DecodedImage;
-    fn run(self, check: Check<'_>) -> Result<Self::Result, String> { image::decode_asset_checked(self.0, &check) }
+    fn run(self, check: Check<'_>) -> Result<Self::Result, String> { image::decode_asset_checked(&self.0, &check) }
 }
 
 /// A file whose elements a page draws with `use`.
-pub(crate) struct SvgFile<'a>(pub(crate) &'a [u8]);
+pub(crate) struct SvgFile<'a>(pub(crate) Cow<'a, [u8]>);
 
 impl Order for SvgFile<'_> {
-    type Result = image::SvgSprite;
-    fn run(self, check: Check<'_>) -> Result<Self::Result, String> { image::SvgSprite::parse(self.0, &check) }
+    type Result = Arc<image::SvgSprite>;
+    fn run(self, check: Check<'_>) -> Result<Self::Result, String> { image::SvgSprite::parse(&self.0, &check).map(Arc::new) }
 }
 
 /// A picture inside a drawing.
-pub(crate) struct SvgPicture<'a>(pub(crate) &'a [u8]);
+pub(crate) struct SvgPicture<'a>(pub(crate) Cow<'a, [u8]>);
 
 impl Order for SvgPicture<'_> {
-    type Result = image::SvgPicture;
-    fn run(self, check: Check<'_>) -> Result<Self::Result, String> { image::SvgPicture::decode(self.0, &check) }
+    type Result = Arc<image::SvgPicture>;
+    fn run(self, check: Check<'_>) -> Result<Self::Result, String> { image::SvgPicture::decode(&self.0, &check).map(Arc::new) }
 }
 
 pub(crate) struct Font<'a> {
-    pub(crate) bytes: &'a [u8],
+    pub(crate) bytes: Cow<'a, [u8]>,
     /// The part of the file that the address names.
-    pub(crate) part: Option<&'a str>,
+    pub(crate) part: Option<Cow<'a, str>>,
 }
 
 impl Order for Font<'_> {
-    type Result = font::Font;
-    fn run(self, _: Check<'_>) -> Result<Self::Result, String> { font::Font::parse_named(self.bytes, self.part) }
+    type Result = Arc<font::Font>;
+    fn run(self, _: Check<'_>) -> Result<Self::Result, String> { font::Font::parse_named(&self.bytes, self.part.as_deref()).map(Arc::new) }
 }
 
 pub(crate) struct Script<'a> {
-    pub(crate) bytes: &'a [u8],
-    pub(crate) content_type: &'a str,
+    pub(crate) bytes: Cow<'a, [u8]>,
+    pub(crate) content_type: Cow<'a, str>,
     pub(crate) fallback: Encoding,
     /// The largest size of the text.
     pub(crate) limit: usize,
     /// The value of the `integrity` attribute.
-    pub(crate) integrity: Option<&'a str>,
+    pub(crate) integrity: Option<Cow<'a, str>>,
     /// Whether the page may compare the bytes with it.
     pub(crate) comparable: bool,
 }
@@ -87,9 +99,94 @@ impl Order for Script<'_> {
     type Result = String;
     fn run(self, check: Check<'_>) -> Result<String, String> {
         if let Some(metadata) = self.integrity {
-            crate::subresource_integrity::verify(metadata, self.comparable, self.bytes, &check)?;
+            crate::subresource_integrity::verify(&metadata, self.comparable, &self.bytes, &check)?;
         }
-        crate::loader::decode_script(self.bytes, self.content_type, self.fallback, self.limit, &check)
+        crate::loader::decode_script(&self.bytes, &self.content_type, self.fallback, self.limit, &check)
+    }
+}
+
+/// The file of a style sheet as it came.
+#[derive(Clone, Debug)]
+pub(crate) struct SheetFile {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) content_type: String,
+    /// The address behind all redirects.
+    pub(crate) base: Location,
+}
+
+impl SheetFile {
+    fn read(&self, environment: Encoding, limit: usize, check: Check<'_>) -> Result<imports::Sheet, String> {
+        Ok(imports::Sheet {
+            source: crate::loader::decode_stylesheet(&self.bytes, &self.content_type, Some(environment), limit, &check)?,
+            base: self.base.clone(),
+            encoding: Encoding::of_stylesheet(&self.bytes, &self.content_type, Some(environment))?,
+        })
+    }
+}
+
+/// A style sheet that may import others.
+pub(crate) struct Sheet<'a> {
+    pub(crate) file: Cow<'a, SheetFile>,
+    /// The encoding of a sheet that names none.
+    pub(crate) environment: Encoding,
+    /// The largest size of the text with all imported sheets.
+    pub(crate) limit: usize,
+    /// The value of the `integrity` attribute.
+    pub(crate) integrity: Option<Cow<'a, str>>,
+    /// Whether the page may compare the bytes with it.
+    pub(crate) comparable: bool,
+}
+
+/// The page side asks for the files that these sheets import, each of at most
+/// so many bytes.
+pub(crate) struct Imports { pub(crate) wanted: Vec<imports::Wanted>, pub(crate) limit: usize }
+
+/// The answer, in the order of the question. An error ends the whole sheet.
+type Files = Result<Vec<Result<SheetFile, String>>, String>;
+
+/// The text of a sheet with everything that it imports, or nothing if the file
+/// can be used as it is, and what happened to the imported sheets.
+pub(crate) struct Whole { pub(crate) text: Result<Option<String>, String>, pub(crate) events: Vec<String> }
+
+impl Sheet<'_> {
+    /// Reads the sheet on the page side while this thread fetches for it.
+    pub(crate) fn whole(self, fetch: &mut dyn FnMut(&Imports) -> Files, check: Check<'_>) -> Result<Whole, String> {
+        #[cfg(test)]
+        let sheet = crate::wire::across(self);
+        #[cfg(not(test))]
+        let sheet = self;
+        let (asks, inbox) = mpsc::channel();
+        let (outbox, answers) = mpsc::channel();
+        let whole = on_page_side::<Self, _>(move || sheet.read(&asks, &answers, check), || for question in inbox {
+            #[cfg(test)]
+            let question = crate::wire::across(question);
+            let files = fetch(&question);
+            #[cfg(test)]
+            let files = crate::wire::across(files);
+            if outbox.send(files).is_err() { break; }
+        });
+        #[cfg(test)]
+        let whole = crate::wire::across(whole);
+        whole
+    }
+
+    fn read(self, asks: &mpsc::Sender<Imports>, answers: &mpsc::Receiver<Files>, check: Check<'_>) -> Result<Whole, String> {
+        if let Some(metadata) = &self.integrity {
+            crate::subresource_integrity::verify(metadata, self.comparable, &self.file.bytes, &check)?;
+        }
+        let mut events = Vec::new();
+        // What cannot be read here is reported where it is used.
+        let Ok(main) = self.file.read(self.environment, self.limit, check) else { return Ok(Whole { text: Ok(None), events }) };
+        let text = imports::whole(main, self.limit, &mut |wanted, limit| {
+            const ENDED: &str = "The network side of this style sheet has ended.";
+            let environments: Vec<_> = wanted.iter().map(|sheet| sheet.environment).collect();
+            let wanted = wanted.iter().map(|sheet| imports::Wanted { target: sheet.target.clone(), environment: sheet.environment }).collect();
+            asks.send(Imports { wanted, limit }).map_err(|_| ENDED)?;
+            let files = answers.recv().map_err(|_| ENDED)??;
+            if files.len() != environments.len() { return Err(ENDED.into()); }
+            Ok(files.into_iter().zip(environments).map(|(file, environment)| file?.read(environment, limit, check)).collect())
+        }, &mut events);
+        Ok(Whole { text, events })
     }
 }
 
@@ -110,6 +207,30 @@ impl Order for Film {
             Ok((media::Clip::load(self.bytes, self.limits, &check)?, None))
         }
     }
+}
+
+/// One frame of a film that plays. The window shows it.
+pub(crate) struct Frame {
+    pub(crate) clip: Arc<media::Clip>,
+    pub(crate) index: usize,
+}
+
+impl Order for Frame {
+    type Result = Arc<image::Bitmap>;
+    fn run(self, check: Check<'_>) -> Result<Self::Result, String> { self.clip.decode(self.index, &check) }
+}
+
+/// The next samples of a sound that plays, for the device of the window.
+pub(crate) struct Sound {
+    pub(crate) clip: Arc<audio::Clip>,
+    pub(crate) from: u64,
+    /// The largest number of frames.
+    pub(crate) count: usize,
+}
+
+impl Order for Sound {
+    type Result = Vec<i16>;
+    fn run(self, check: Check<'_>) -> Result<Self::Result, String> { self.clip.decode(self.from, self.count, &check) }
 }
 
 #[cfg(test)]

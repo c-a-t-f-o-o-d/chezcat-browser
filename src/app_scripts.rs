@@ -591,8 +591,8 @@ fn fetch(
         if job.cancel.load(Ordering::Relaxed) { Err("Script loading canceled.".into()) } else { Ok(()) }
     };
     let source = loader::page_decode::decode(loader::page_decode::Script {
-        bytes: &response.body, content_type: &content_type, fallback: job.request.fallback_encoding, limit: source_limit,
-        integrity: job.request.integrity.as_deref(), comparable: !fetched.muted_errors,
+        bytes: response.body.as_slice().into(), content_type: content_type.as_str().into(), fallback: job.request.fallback_encoding, limit: source_limit,
+        integrity: job.request.integrity.as_deref().map(Into::into), comparable: !fetched.muted_errors,
     }, &check)?;
     events.push(format!(
         "DYNAMIC SCRIPT node {}: loaded {} bytes from {}",

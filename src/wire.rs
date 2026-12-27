@@ -220,8 +220,8 @@ impl Pick {
 
 /// Writes a type field by field, and an enum with the number of its variant first.
 macro_rules! wire {
-    (struct $type:ident { $($field:ident),* $(,)? }) => { $crate::wire::wire!(@struct [] $type, { $($field),* }); };
-    (struct $type:ident ( $($field:ident),* $(,)? )) => { $crate::wire::wire!(@struct [] $type, ( $($field),* )); };
+    (struct $type:ident $(<$life:lifetime>)? { $($field:ident),* $(,)? }) => { $crate::wire::wire!(@struct [] $type$(<$life>)?, { $($field),* }); };
+    (struct $type:ident $(<$life:lifetime>)? ( $($field:ident),* $(,)? )) => { $crate::wire::wire!(@struct [] $type$(<$life>)?, ( $($field),* )); };
     (struct $type:ident <$context:ident> { $($field:ident),* $(,)? }) => {
         $crate::wire::wire!(@struct [<$context: $crate::wire::Wire>] $type<$context>, { $($field),* });
     };
@@ -264,8 +264,8 @@ macro_rules! wire {
     (@make $source:tt, Self { $($field:ident),* }) => {{ $(let $field = $source;)* Self { $($field),* } }};
     (@make $source:tt, Self ( $($field:ident),* )) => {{ $(let $field = $source;)* Self($($field),*) }};
     // All variants of an enum.
-    (enum $type:ident { $($variant:ident $(($($part:ident),*))? $({$($field:ident),*})?),* $(,)? }) => {
-        impl $crate::wire::Wire for $type {
+    (enum $type:ident $(<$life:lifetime>)? { $($variant:ident $(($($part:ident),*))? $({$($field:ident),*})?),* $(,)? }) => {
+        impl $crate::wire::Wire for $type$(<$life>)? {
             fn write(&self, out: &mut Vec<u8>) {
                 let mut tag = 0u8;
                 $($crate::wire::wire!(@arm self, out, tag, Self::$variant $(($($part),*))? $({$($field),*})?);)*
@@ -274,7 +274,7 @@ macro_rules! wire {
             $crate::wire::wire!(@read $($variant $(($($part),*))? $({$($field),*})?),*);
         }
         // A variant that is not named above does not compile.
-        const _: fn(&$type) = |value| match value { $($type::$variant { .. } => {})* };
+        const _: fn(&$type$(<$life>)?) = |value| match value { $($type::$variant { .. } => {})* };
     };
     // The variants of a message that have a byte form so far.
     (some of $type:ident <$context:ident> { $($variant:ident $(($($part:ident),*))? $({$($field:ident),*})?),* $(,)? }) => {
@@ -563,6 +563,18 @@ impl<T: Wire + Clone> Wire for Cow<'_, T> {
     fn write(&self, out: &mut Vec<u8>) { self.as_ref().write(out); }
     fn read(input: &mut Input<'_>) -> Result<Self, Broken> { T::read(input).map(Self::Owned) }
     fn any(pick: &mut Pick) -> Self { Self::Owned(T::any(pick)) }
+}
+
+impl Wire for Cow<'_, [u8]> {
+    fn write(&self, out: &mut Vec<u8>) { self.len().write(out); out.extend_from_slice(self); }
+    fn read(input: &mut Input<'_>) -> Result<Self, Broken> { Vec::read(input).map(Self::Owned) }
+    fn any(pick: &mut Pick) -> Self { Self::Owned(Vec::any(pick)) }
+}
+
+impl Wire for Cow<'_, str> {
+    fn write(&self, out: &mut Vec<u8>) { self.len().write(out); out.extend_from_slice(self.as_bytes()); }
+    fn read(input: &mut Input<'_>) -> Result<Self, Broken> { String::read(input).map(Self::Owned) }
+    fn any(pick: &mut Pick) -> Self { Self::Owned(String::any(pick)) }
 }
 
 impl<T: Wire, const COUNT: usize> Wire for [T; COUNT] {

@@ -302,7 +302,7 @@ fn fetch(job: &Job, trust: &crate::trust::Store, cookies: Arc<crate::cookies::Se
     let bytes = if crate::image_data::is_data(&job.request.source) {
         if file { return Err("A use element cannot draw a data address.".into()); }
         job.request.policy.allows_embedded_image(usize::MAX)?;
-        decode(DataAddress::Picture(&job.request.source), &check)?
+        decode(DataAddress::Picture(job.request.source.as_str().into()), &check)?
     } else {
         let target = job.request.policy.upgrade_resource(usize::MAX,
             &navigation::resolve(&job.request.source, &job.request.base)?)?;
@@ -334,16 +334,16 @@ fn fetch(job: &Job, trust: &crate::trust::Store, cookies: Arc<crate::cookies::Se
     };
     check()?;
     if file {
-        let sprite = decode(SvgFile(&bytes), &check)?;
+        let sprite = decode(SvgFile(bytes.into()), &check)?;
         events.push(format!("SVG FILE {}: {} bytes", job.request.source, sprite.bytes()));
-        return Ok(Loaded::Svg(svg_sprites::Resource::File(Arc::new(sprite))));
+        return Ok(Loaded::Svg(svg_sprites::Resource::File(sprite)));
     }
     if job.slot == Slot::SvgPicture {
-        let picture = decode(SvgPicture(&bytes), &check).map_err(|error| refused.take().unwrap_or(error))?;
+        let picture = decode(SvgPicture(bytes.into()), &check).map_err(|error| refused.take().unwrap_or(error))?;
         events.push(format!("SVG PICTURE {}: {picture:?}", job.request.source.chars().take(160).collect::<String>()));
-        return Ok(Loaded::Svg(svg_sprites::Resource::Picture(Arc::new(picture))));
+        return Ok(Loaded::Svg(svg_sprites::Resource::Picture(picture)));
     }
-    let mut asset = decode(Picture(&bytes), &check).map_err(|error| refused.take().unwrap_or(error))?;
+    let mut asset = decode(Picture(bytes.into()), &check).map_err(|error| refused.take().unwrap_or(error))?;
     loader::fit_image_budget(&mut asset, 0)?;
     let label = match job.slot { Slot::Background => "BACKGROUND", Slot::ScriptImage => "DYNAMIC", _ => "RESPONSIVE" };
     events.push(format!("{label} IMAGE node {}: decoded {} x {} pixels", job.request.node, asset.bitmap.width, asset.bitmap.height));

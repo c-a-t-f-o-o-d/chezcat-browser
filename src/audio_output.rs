@@ -1,6 +1,7 @@
-//! Low-level PCM device presentation. Original decoding lives in audio.rs.
+//! Low-level PCM device presentation. The page side decodes the samples.
 //! Headers and PCM storage stay at stable addresses until unprepared by the OS.
 use crate::audio::Clip;
+use crate::loader::page_decode::{decode, Check, Sound};
 use std::cell::UnsafeCell;
 use std::collections::VecDeque;
 use std::ffi::c_void;
@@ -345,12 +346,11 @@ impl<A: Api> Output<A> {
         }
         Ok(())
     }
-    fn fill(&mut self, check: &dyn Fn() -> Result<(), String>) -> Result<(), OutputFault> {
+    fn fill(&mut self, check: Check<'_>) -> Result<(), OutputFault> {
         while self.queue.len() < HEADERS && self.next < self.clip.frames {
             check().map_err(|_| OutputFault::Cancelled)?;
-            let samples = self
-                .clip
-                .decode(self.next, BLOCK.min(self.clip.decode_block_frames()), check)
+            let count = BLOCK.min(self.clip.decode_block_frames());
+            let samples = decode(Sound { clip: self.clip.clone(), from: self.next, count }, check)
                 .map_err(|error| {
                     if check().is_err() {
                         OutputFault::Cancelled
@@ -393,7 +393,7 @@ impl<A: Api> Output<A> {
         }
         Ok(())
     }
-    fn play(&mut self, check: &dyn Fn() -> Result<(), String>) -> Result<(), OutputFault> {
+    fn play(&mut self, check: Check<'_>) -> Result<(), OutputFault> {
         if self.failed {
             return Err(
                 "PCM output is retaining failed device ownership; reset must succeed before reuse."
@@ -418,7 +418,7 @@ impl<A: Api> Output<A> {
         self.playing = false;
         self.update_position()
     }
-    fn tick(&mut self, check: &dyn Fn() -> Result<(), String>) -> Result<(), OutputFault> {
+    fn tick(&mut self, check: Check<'_>) -> Result<(), OutputFault> {
         check().map_err(|_| OutputFault::Cancelled)?;
         if self.failed {
             return Err("PCM device remains in failed ownership state.".into());
@@ -1066,6 +1066,22 @@ mod tests {
         worker.submit(clip, 3, Action::Stop);
         assert!(wait_snapshot(&worker, 3).error.is_none());
         worker.clear();
+    }
+    #[test]
+    fn the_samples_of_the_device_come_from_the_page_side_in_order() {
+        let clip = clip();
+        let mut output = Output::open(Mock::default(), clip.clone(), 100).unwrap();
+        let _ = crate::loader::page_decode::tests::seen();
+        output.play(&|| Ok(())).unwrap();
+        assert_eq!(crate::loader::page_decode::tests::seen(), ["Sound on page-decode"; HEADERS]);
+        let queued: Vec<i16> = output.queue.iter().flat_map(|buffer| buffer._samples.iter().copied()).collect();
+        assert_eq!(queued, clip.decode(100, HEADERS * BLOCK, &|| Ok(())).unwrap());
+        output.close().unwrap();
+        // A stop is no failure of the device.
+        let mut output = Output::open(Mock::default(), clip, 0).unwrap();
+        assert!(matches!(output.play(&|| Err("stopped".into())), Err(OutputFault::Cancelled)));
+        assert!(!output.failed && output.queue.is_empty());
+        output.close().unwrap();
     }
     #[test]
     fn local_audio_mock_device_stable_ownership_pause_seek_drain_and_replay() {
