@@ -9,6 +9,7 @@ mod bidi;
 mod blocking;
 mod brotli;
 mod build_identity;
+mod cache_storage;
 mod canvas_2d_bitmap;
 mod canvas_color;
 mod compression;
