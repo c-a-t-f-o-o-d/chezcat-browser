@@ -507,7 +507,28 @@ pub(super) fn load_critical_resources(
             let resolved_name = resolved_location.display();
             if kind == "CSS" {
                 let output_limit = stylesheet_limits.sheet_bytes.min(stylesheet_limits.document_bytes.saturating_sub(css_usage.bytes));
-                let source = stylesheet_encoding::decode(&bytes, &encoding, Some(css_environment), output_limit, &|| check_cancel(cancel))?;
+                let mut source = stylesheet_encoding::decode(&bytes, &encoding, Some(css_environment), output_limit, &|| check_cancel(cancel))?;
+                let main = css::imports::Sheet {
+                    source: source.clone(), base: resolved_location.clone(),
+                    encoding: crate::text_codec::Encoding::of_stylesheet(&bytes, &encoding, Some(css_environment))?,
+                };
+                let mut events = Vec::new();
+                let mut told = Vec::new();
+                let whole = css::imports::whole(main, output_limit, &mut |wanted, limit| {
+                    let mut sheets = Vec::new();
+                    for wanted in wanted {
+                        check_cancel(cancel)?;
+                        sheets.push(import_stylesheet((&loaded.csp, &loaded.location), node, wanted, limit, stats, &mut events, cancel, port));
+                    }
+                    Ok(sheets)
+                }, &mut told)?;
+                loaded.events.extend(events);
+                loaded.events.extend(told);
+                if let Some(whole) = whole {
+                    source = whole;
+                    // Another link asks the policy for each import itself.
+                    attempted_key = None;
+                }
                 css_usage=stylesheet_limits.accept(&source,css_usage)?;
                 loaded.styles.insert(node, source);
                 style_bases.insert(node, resolved_location);
@@ -597,6 +618,50 @@ pub(super) fn load_critical_resources(
 }
 
 /// The policy that a `meta` element declares.
+/// A sheet that the sheet of a link imports. An import has no element, so
+/// neither a nonce nor a hash speaks for it.
+/// https://www.w3.org/TR/css-cascade-5/#fetch-an-import
+#[allow(clippy::too_many_arguments)]
+fn import_stylesheet(
+    (policies, document): (&csp::PolicySet, &Location), node: usize, wanted: &css::imports::Wanted, limit: usize,
+    stats: &mut LoadStats, events: &mut Vec<String>, cancel: &AtomicBool, port: &Port,
+) -> Result<css::imports::Sheet, String> {
+    let mode = http::CorsSettingsMode::NoCors;
+    let target = policies.upgrade_resource(node, &wanted.target)?;
+    policies.allows_external_style_redirected_with_mode(node, None, &target, false, mode)?;
+    let (bytes, content_type, base) = if let Some(url) = &target.url {
+        port.check(url)?;
+        let origin = policies.web_origin(document).ok_or("Local pages do not automatically fetch network resources. Follow a web link explicitly first.")?;
+        http::check_stylesheet_request(&origin, url)?;
+        stats.begin_attempt(true)?;
+        let remaining = stats.remaining_bytes();
+        if remaining == 0 { return Err("Page resource download budget is full (256 MiB).".into()); }
+        let fetched = port.stylesheet(WantedText { url: url.clone(), node, nonce: None, cors: mode, limit: limit.min(remaining), direct: false });
+        // A refused response still used the page allowance.
+        stats.network_bytes = stats.network_bytes.saturating_add(match &fetched {
+            Ok(fetched) => fetched.received_bytes,
+            Err(refused) => refused.received_bytes,
+        });
+        let response = fetched.map_err(|refused| refused.message)?;
+        let content_type = http::response_content_type(&response.headers).unwrap_or("").to_owned();
+        events.extend(response.events);
+        if !(200..300).contains(&response.status) { return Err(format!("HTTP {}", response.status)); }
+        if !matches!(media_type(&content_type).as_str(), "" | "text/css") {
+            return Err(format!("Stylesheet has unsupported media type {}", media_type(&content_type)));
+        }
+        (response.body, content_type, Location { url: Some(response.url), path: None, root: None, fragment: None })
+    } else {
+        if document.url.is_some() { return Err("A web document cannot load local files.".into()); }
+        stats.begin_attempt(false)?;
+        (port.file(&target, limit)?, String::new(), target)
+    };
+    Ok(css::imports::Sheet {
+        source: stylesheet_encoding::decode(&bytes, &content_type, Some(wanted.environment), limit, &|| check_cancel(cancel))?,
+        base,
+        encoding: crate::text_codec::Encoding::of_stylesheet(&bytes, &content_type, Some(wanted.environment))?,
+    })
+}
+
 fn declared_referrer_policy(doc: &Document, node: usize) -> Option<http::script_referrer::Policy> {
     let item = &doc.nodes[node];
     let meta = item.namespace == html::Namespace::Html && matches!(&item.kind, NodeKind::Element { tag, .. } if tag == "meta");

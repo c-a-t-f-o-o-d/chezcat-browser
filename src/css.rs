@@ -18,6 +18,8 @@ pub(crate) mod syntax;
 pub(crate) use syntax::{declaration_items, without_comments};
 #[path="css_media.rs"]
 mod media;
+#[path="css_imports.rs"]
+pub(crate) mod imports;
 #[path="css_selector_comments.rs"]
 mod selector_comments;
 #[path="css_selector_groups.rs"]

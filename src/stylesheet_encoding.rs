@@ -23,11 +23,17 @@ pub(crate) fn decode(
     check: &dyn Fn() -> Result<(),String>,
 ) -> Result<String,String> {
     check()?;
-    let encoding=if let Some(bom)=Encoding::bom(bytes) { bom } else {
-        mime::parse(content_type)?.as_ref().and_then(|mime|mime.charset()).and_then(Encoding::label)
-            .or_else(||declaration(bytes)).or(environment).unwrap_or(Encoding::UTF8)
-    };
-    text_codec::decode(bytes,encoding,limit,check)
+    text_codec::decode(bytes,Encoding::of_stylesheet(bytes,content_type,environment)?,limit,check)
+}
+
+impl Encoding {
+    /// The encoding of a sheet, which is also the fallback for the sheets that
+    /// it imports.
+    pub(crate) fn of_stylesheet(bytes: &[u8], content_type: &str, environment: Option<Encoding>) -> Result<Self,String> {
+        if let Some(bom)=Self::bom(bytes) { return Ok(bom); }
+        Ok(mime::parse(content_type)?.as_ref().and_then(|mime|mime.charset()).and_then(Self::label)
+            .or_else(||declaration(bytes)).or(environment).unwrap_or(Self::UTF8))
+    }
 }
 
 #[cfg(test)]

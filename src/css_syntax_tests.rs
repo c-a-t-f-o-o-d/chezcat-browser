@@ -226,6 +226,38 @@ fn words_are_written_out_only_when_they_stay_the_same_token() {
     }
 }
 
+/// Tokens next to each other, with a comment only where it is needed, are the
+/// same tokens when the text is read again.
+/// https://www.w3.org/TR/css-syntax-3/#serialization
+#[test]
+fn written_tokens_are_the_same_when_they_are_read_again() {
+    let read = |text: &str| {
+        let (mut found, mut at) = (Vec::new(), 0);
+        while at < text.len() {
+            let (kind, end) = piece(text, at);
+            if !text[at..].starts_with("/*") { found.push((kind, text[at..end].to_owned())); }
+            at = end;
+        }
+        found
+    };
+    let tokens = ["i", "e3", "E", "--x", "-i", "\\31 a", "\u{e9}", "f(", "-f(", "url(u)", "url(a\\)b)", "url(", "@i", "@-i", "#i", "#1", "#-", "1", "+1", "-1", "1.5", ".5", "1e3", "-1E-3", "1%", "+.5%", "1px", "1e", "1\\65 3", "1e-", "1--x",
+        "-->", "<!--", "'s'", "\"s\"", "-", "+", ".", "#", "@", "/", "*", "%", "<", "!", ",", ":", ";", "=", ")", "(", "[", "]", "{", "}", " ", "\\\n"];
+    for left in tokens {
+        // The bracket of an address is a part of its token.
+        if left == "url(" { continue; }
+        assert_eq!(read(left).iter().map(|(_, text)| text.as_str()).collect::<String>(), left);
+        for right in tokens {
+            let (Some((_, last)), Some((first, _))) = (pieces(left), pieces(right)) else { panic!("{left} {right}") };
+            let text = format!("{left}{}{right}", if last.joins(first) { "/**/" } else { "" });
+            let expected: Vec<_> = read(left).into_iter().chain(read(right)).collect();
+            assert_eq!(read(&text), expected, "{text}");
+            // The same with words that are written out.
+            let plain_text = plain(&text);
+            assert_eq!(read(&plain_text).iter().map(|token| token.0).collect::<Vec<_>>(), expected.iter().map(|token| token.0).collect::<Vec<_>>(), "{text} {plain_text}");
+        }
+    }
+}
+
 #[test]
 fn declarations_come_without_the_rules_between_them() {
     let items = |text: &'static str| declaration_items(text).map(trim).filter(|item| !item.is_empty()).collect::<Vec<_>>();

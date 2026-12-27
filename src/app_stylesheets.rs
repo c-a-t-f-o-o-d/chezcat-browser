@@ -13,6 +13,8 @@ struct Job {
     blocking: Arc<crate::blocking::Policy>,
     network: crate::network_trace::Trace,
     cancel: Arc<AtomicBool>,
+    /// The encoding of a sheet that names none.
+    environment: crate::text_codec::Encoding,
 }
 
 impl Job {
@@ -24,6 +26,7 @@ impl Job {
             && one.policy == two.policy && one.policy.same_at(one.policy_node, two.policy_node)
             && (&one.target, &one.origin, one.mode, &one.nonce, &one.integrity, one.sheet_bytes)
                 == (&two.target, &two.origin, two.mode, &two.nonce, &two.integrity, two.sheet_bytes)
+            && self.environment == other.environment
     }
 }
 
@@ -286,6 +289,7 @@ impl Drop for Worker {
     }
 }
 
+/// The sheet of a link with the sheets that it imports.
 fn fetch(
     job: &Job,
     trust: &crate::trust::Store,
@@ -295,11 +299,80 @@ fn fetch(
     if let Some(error) = &job.request.error {
         return Err(error.clone());
     }
-    let url = job
-        .request
-        .target
-        .url
-        .as_ref()
+    let request = &job.request;
+    let main = Asked { target: &request.target, nonce: request.nonce.as_deref(), integrity: request.integrity.as_deref(), mode: request.mode, limit: request.sheet_bytes };
+    let fetched = fetch_file(job, &main, trust, cookies.clone(), events)?;
+    // What cannot be read here is reported where it is used.
+    let Ok(sheet) = decoded(job, &fetched, job.environment, request.sheet_bytes) else { return Ok(fetched) };
+    let mut told = Vec::new();
+    let mut load = |wanted: &[crate::css::imports::Wanted], limit: usize| {
+        let mut sheets = Vec::new();
+        for some in wanted.chunks(loader::BACKGROUND_FETCH_PARALLELISM) {
+            let import = |wanted: &crate::css::imports::Wanted| {
+                let mut events = Vec::new();
+                let sheet = fetch_import(job, wanted, limit, trust, cookies.clone(), &mut events);
+                (sheet, events)
+            };
+            let answers: Vec<_> = if let [one] = some { vec![import(one)] } else {
+                std::thread::scope(|scope| {
+                    let threads: Vec<_> = some.iter().map(|wanted| {
+                        let import = &import;
+                        std::thread::Builder::new().name("stylesheet-import".into()).spawn_scoped(scope, move || import(wanted))
+                    }).collect();
+                    threads.into_iter().map(|thread| match thread {
+                        Ok(thread) => thread.join().unwrap_or_else(|_| (Err("The import failed.".into()), Vec::new())),
+                        Err(error) => (Err(format!("Cannot start a style sheet import: {error}")), Vec::new()),
+                    }).collect()
+                })
+            };
+            if job.cancel.load(Ordering::Acquire) { return Err("Stylesheet loading canceled.".into()); }
+            for (sheet, events) in answers { told.extend(events); sheets.push(sheet); }
+        }
+        Ok(sheets)
+    };
+    let whole = crate::css::imports::whole(sheet, request.sheet_bytes, &mut load, events)?;
+    events.extend(told);
+    Ok(match whole {
+        Some(text) => FetchedStylesheet { bytes: text.into_bytes(), content_type: "text/css;charset=utf-8".into(), base: fetched.base },
+        None => fetched,
+    })
+}
+
+fn decoded(job: &Job, file: &FetchedStylesheet, environment: crate::text_codec::Encoding, limit: usize) -> Result<crate::css::imports::Sheet, String> {
+    let check = || if job.cancel.load(Ordering::Relaxed) { Err("Stylesheet loading canceled.".into()) } else { Ok(()) };
+    Ok(crate::css::imports::Sheet {
+        source: loader::decode_stylesheet(&file.bytes, &file.content_type, Some(environment), limit, &check)?,
+        base: file.base.clone(),
+        encoding: crate::text_codec::Encoding::of_stylesheet(&file.bytes, &file.content_type, Some(environment))?,
+    })
+}
+
+/// An import has no element, so neither a nonce nor a hash speaks for it.
+/// https://www.w3.org/TR/css-cascade-5/#fetch-an-import
+fn fetch_import(job: &Job, wanted: &crate::css::imports::Wanted, limit: usize, trust: &crate::trust::Store,
+    cookies: Arc<crate::cookies::Session>, events: &mut Vec<String>) -> Result<crate::css::imports::Sheet, String> {
+    let target = job.request.policy.upgrade_resource(job.request.policy_node, &wanted.target)?;
+    let asked = Asked { target: &target, nonce: None, integrity: None, mode: crate::http::CorsSettingsMode::NoCors, limit };
+    decoded(job, &fetch_file(job, &asked, trust, cookies, events)?, wanted.environment, limit)
+}
+
+/// One request and what speaks for it.
+struct Asked<'a> {
+    target: &'a Location,
+    nonce: Option<&'a str>,
+    integrity: Option<&'a str>,
+    mode: crate::http::CorsSettingsMode,
+    limit: usize,
+}
+
+fn fetch_file(
+    job: &Job,
+    asked: &Asked<'_>,
+    trust: &crate::trust::Store,
+    cookies: Arc<crate::cookies::Session>,
+    events: &mut Vec<String>,
+) -> Result<FetchedStylesheet, String> {
+    let url = asked.target.url.as_ref()
         .ok_or("Dynamic stylesheet has no HTTP URL.")?;
     let origin = job.request.policy.web_origin(&job.request.origin)
         .ok_or("Dynamic stylesheet has no HTTP document origin.")?;
@@ -308,7 +381,7 @@ fn fetch(
         job.blocking.check(target)?;
         job.request.policy.allows_external_style_redirected_with_mode(
             job.request.policy_node,
-            job.request.nonce.as_deref(),
+            asked.nonce,
             &Location {
                 url: Some(target.clone()),
                 path: None,
@@ -316,7 +389,7 @@ fn fetch(
                 fragment: None,
             },
             false,
-            job.request.mode,
+            asked.mode,
         )
     };
     let pool = crate::http::Pool::new(&job.cancel, trust)
@@ -324,13 +397,13 @@ fn fetch(
         .with_network_trace(job.network.clone())
         .with_resource_filter(&filter);
     let network = job.request.parser_network.as_ref();
-    let mut reservation = network.map(|network| network.reserve(job.request.sheet_bytes, &job.cancel)).transpose()?;
+    let mut reservation = network.map(|network| network.reserve(asked.limit, &job.cancel)).transpose()?;
     let fetched = pool.fetch_stylesheet_upgraded(
         url,
-        reservation.as_ref().map_or(job.request.sheet_bytes, loader::NetworkReservation::limit),
+        reservation.as_ref().map_or(asked.limit, loader::NetworkReservation::limit),
         &origin,
         network.map_or(crate::http::FetchMode::Normal, loader::ParserNetwork::mode),
-        job.request.mode,
+        asked.mode,
         &filter,
         job.request.policy.upgrades_insecure_requests(job.request.policy_node)?,
         job.request.policy.requires_corp_cross_origin_resources(),
@@ -355,7 +428,7 @@ fn fetch(
     if !media_type.is_empty() && media_type != "text/css" {
         return Err("Dynamic external stylesheets require a text/css Content-Type.".into());
     }
-    if let Some(metadata) = &job.request.integrity {
+    if let Some(metadata) = asked.integrity {
         crate::subresource_integrity::verify(metadata, fetched.integrity_eligible, &response.body, &|| {
             if job.cancel.load(Ordering::Relaxed) {
                 Err("Stylesheet loading canceled.".into())
@@ -442,6 +515,7 @@ impl App {
             let job = Job {
                 epoch: self.script_epoch,
                 cancel: transfers.stop_of(number),
+                environment: loader::stylesheet_environment(&self.document, request.node),
                 request,
                 blocking: Arc::new(crate::blocking::Policy::new(
                     &self.profile.data().settings.blocking,
@@ -556,6 +630,9 @@ pub(super) fn decode_for_current_document(
     }
 }
 
+#[cfg(test)]
+#[path = "app_css_imports_tests.rs"]
+mod import_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -953,7 +1030,7 @@ document.head.appendChild(sheet);
             request.storage_limit = 16 * 1024;
             worker.submit(Job { epoch: app.script_epoch, request,
                 blocking: Arc::new(crate::blocking::Policy::new(&app.profile.data().settings.blocking)),
-                network: app.network.clone(), cancel: Arc::default() }).unwrap();
+                network: app.network.clone(), cancel: Arc::default(), environment: crate::text_codec::Encoding::UTF8 }).unwrap();
             let deadline = Instant::now() + Duration::from_secs(6);
             let completion = loop {
                 if let Some(completion) = worker.poll() { break completion; }

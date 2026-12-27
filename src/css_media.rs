@@ -152,7 +152,14 @@ fn layer_names(prelude: &str, statement: bool) -> Option<&str> {
     if rest.as_bytes().first().is_some_and(|b| !space(*b)) {
         return None;
     }
-    let names = trim(rest);
+    listed_names(rest, statement)
+}
+
+/// The one name of the layer of an import.
+pub(super) fn import_layer(text: &str) -> Option<&str> { listed_names(text, false).filter(|name| !name.is_empty()) }
+
+fn listed_names(text: &str, statement: bool) -> Option<&str> {
+    let names = trim(text);
     if names.is_empty() {
         return (!statement).then_some(names);
     }

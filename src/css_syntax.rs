@@ -533,7 +533,10 @@ fn piece(text: &str, at: usize) -> (Piece, usize) {
         let unit = word_end(text, end);
         return (if unit == end { Piece::Number } else { Piece::Dimension }, unit);
     }
-    if bytes[at].is_ascii_digit() { return (Piece::Number, at + bytes[at..].iter().take_while(|byte| byte.is_ascii_digit()).count()); }
+    // A dot without digits is no part of the number before it.
+    let first = at + usize::from(matches!(bytes[at], b'+' | b'-'));
+    let digits = bytes[first..].iter().take_while(|byte| byte.is_ascii_digit()).count();
+    if digits != 0 { return (Piece::Number, first + digits); }
     let end = word_end(text, at);
     if end != at {
         if bytes.get(end) != Some(&b'(') { return (Piece::Word, end); }
