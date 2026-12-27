@@ -367,6 +367,8 @@ struct Pending {
     depth: usize,
     x: i32,
     y: i32,
+    /// `x` is the right side of the place, not the left one.
+    from_right: bool,
     fixed: bool,
     placed_bounds: Option<ClipRect>,
 }
@@ -378,6 +380,8 @@ struct ContainingBlock {
     width: i32,
     height: i32,
     definite_height: bool,
+    /// It is written from right to left.
+    rtl: bool,
 }
 
 #[derive(Debug)]
@@ -901,8 +905,8 @@ impl ViewportLayout {
     pub(crate) fn root_scroll_x(&self) -> i32 { self.root_scroll_x }
 
     pub(crate) fn set_root_scroll_x(&mut self, offset: i32, viewport_width: i32) {
-        let maximum = self.viewport_scroll_width.saturating_sub(viewport_width).max(0);
-        let next = offset.clamp(0, maximum);
+        let (least, most) = self.viewport_scroll_range(viewport_width);
+        let next = offset.clamp(least, most);
         let delta = self.root_scroll_x.saturating_sub(next);
         if delta == 0 { return; }
         self.root_scroll_x = next;
@@ -1134,13 +1138,9 @@ impl ViewportLayout {
             return Ok(false);
         };
         if !(if horizontal { overflow.x } else { overflow.y }).scrollable() { return Ok(false); }
-        let client = self.client_boxes.get(node).copied().flatten()
-            .ok_or("Nested scroll requires a measured client box.")?;
-        let extent = (if horizontal { &self.scroll_widths } else { &self.scroll_heights })
-            .get(node).copied().flatten()
-            .ok_or("Nested scroll requires measured forward-origin geometry.")?;
-        let size = if horizontal { client.width } else { client.height };
-        let offset = offset.clamp(0, extent.saturating_sub(size).max(0));
+        let (least, most) = self.scroll_range(node, horizontal)
+            .ok_or("Nested scroll requires a measured scrolling area.")?;
+        let offset = offset.clamp(least, most);
         let previous = (if horizontal { &self.nested_scrolls_x } else { &self.nested_scrolls })
             .get(&node).copied().unwrap_or(0);
         let delta = previous.saturating_sub(offset);
@@ -1474,6 +1474,8 @@ struct Flow {
     empty_inline_predecessor: Option<usize>,
     preserved_break_after: bool,
     align: Align,
+    /// The container of these lines and boxes is written from right to left.
+    rtl: bool,
     /// For lines that find their own direction: whether they are aligned to
     /// their end.
     own_direction: Option<bool>,
@@ -1524,12 +1526,17 @@ impl Flow {
             empty_inline_predecessor: None,
             preserved_break_after: false,
             align,
+            rtl: false,
             own_direction: None,
             white_space,
         }
     }
     fn with_direction_of(mut self, style: &Style) -> Self {
         if style.direction_scope == css::DirectionScope::Plaintext { self.own_direction = style.align_end; }
+        self.with_rtl(style.spacing_rtl)
+    }
+    fn with_rtl(mut self, rtl: bool) -> Self {
+        self.rtl = rtl;
         self
     }
 }
@@ -2019,6 +2026,7 @@ fn format_from(
         if styles[node].display != Display::Block { std::sync::Arc::make_mut(&mut styles[node]).display = Display::Block; }
     }
     let levels = Levels::new(doc, &styles);
+    let page_rtl = scrolling::page_is_rtl(doc, &styles);
     let mut engine = Engine {
         levels,
         breaks: line_breaks::LineBreaks::new(doc, &styles),
@@ -2036,7 +2044,7 @@ fn format_from(
         image_sizes,
         zoom,
         layout: page,
-        flow: Flow::new(corner.0, corner.0.saturating_add(width), corner.1, Align::Left, WhiteSpace::Normal, (0, 0)),
+        flow: Flow::new(corner.0, corner.0.saturating_add(width), corner.1, Align::Left, WhiteSpace::Normal, (0, 0)).with_rtl(page_rtl),
         atoms: Vec::new(),
         decorations: Vec::new(),
         lists: Vec::new(),
@@ -2075,6 +2083,7 @@ fn format_from(
             width,
             height: height.clamp(1, 16_384),
             definite_height: true,
+            rtl: page_rtl,
         },
         parents,
         next_siblings,
@@ -2297,6 +2306,7 @@ impl<'a> Engine<'a> {
                             width: record.width + record.padding[1] + record.padding[3],
                             height: record.height + record.padding[0] + record.padding[2],
                             definite_height: true,
+                            rtl: style.spacing_rtl,
                         }
                     } else {
                         ContainingBlock {
@@ -2305,6 +2315,7 @@ impl<'a> Engine<'a> {
                             width: record.width,
                             height: record.height,
                             definite_height: record.definite_height,
+                            rtl: style.spacing_rtl,
                         }
                     };
                 }
@@ -2330,6 +2341,7 @@ impl<'a> Engine<'a> {
                                 width: right - x + padding[1] + padding[3],
                                 height: bottom - y + padding[0] + padding[2],
                                 definite_height: true,
+                                rtl: style.spacing_rtl,
                             };
                         }
                     }
@@ -2356,15 +2368,11 @@ impl<'a> Engine<'a> {
                     self.length(offset, container.height, style)
                 }
             };
-            // This engine has horizontal left-to-right writing: left wins an
-            // over-constrained horizontal pair, and top wins vertically.
-            let dx = self
-                .length(style.inset[3], container.width, style)
-                .or_else(|| {
-                    self.length(style.inset[1], container.width, style)
-                        .map(|n| -n)
-                })
-                .unwrap_or(0);
+            // The start side of the container wins an over-constrained
+            // horizontal pair, and top wins vertically.
+            let left = self.length(style.inset[3], container.width, style);
+            let right = self.length(style.inset[1], container.width, style).map(|n| -n);
+            let dx = if container.rtl { right.or(left) } else { left.or(right) }.unwrap_or(0);
             let dy = vertical(style.inset[0])
                 .or_else(|| vertical(style.inset[2]).map(|n| -n))
                 .unwrap_or(0);
@@ -2378,8 +2386,10 @@ impl<'a> Engine<'a> {
         extent: i32,
         margin: [i32; 2],
         auto_margin: [bool; 2],
-        fallback: i32,
+        // The place in the flow, and whether it is the end of the box.
+        (fallback, from_end): (i32, bool),
         vertical: bool,
+        rtl: bool,
     ) -> (i32,[i32;2]) {
         let [start, end] = inset;
         let [mut before, mut after] = margin;
@@ -2390,6 +2400,8 @@ impl<'a> Engine<'a> {
                 (true, true) => {
                     before = if vertical {
                         spare / 2
+                    } else if rtl && spare < 0 {
+                        spare
                     } else {
                         spare.max(0) / 2
                     };
@@ -2400,10 +2412,10 @@ impl<'a> Engine<'a> {
                 _ => {}
             }
         }
-        let position=start
-            .map(|start| start + before)
-            .or_else(|| end.map(|end| size - end - extent - after))
-            .unwrap_or(fallback + before);
+        let from_start = start.map(|start| start + before);
+        let from_the_end = end.map(|end| size - end - extent - after);
+        let position = if rtl { from_the_end.or(from_start) } else { from_start.or(from_the_end) }
+            .unwrap_or(if from_end { fallback - extent - after } else { fallback + before });
         (position,[before,after])
     }
 
@@ -2415,6 +2427,7 @@ impl<'a> Engine<'a> {
             let label = self.pending[cursor].label;
             let depth = self.pending[cursor].depth;
             let fallback = (self.pending[cursor].x, self.pending[cursor].y);
+            let from_right = self.pending[cursor].from_right;
             cursor += 1;
             if self.finished() {
                 break;
@@ -2597,8 +2610,9 @@ impl<'a> Engine<'a> {
                         original.margin[3] == Length::Auto,
                         original.margin[1] == Length::Auto,
                     ],
-                    fallback.0 - cb.x,
+                    (fallback.0 - cb.x, from_right),
                     false,
+                    cb.rtl,
                 );
             let (offset_y,vertical_margin)=Self::positioned_axis(
                     [inset[0], inset[2]],
@@ -2609,8 +2623,9 @@ impl<'a> Engine<'a> {
                         original.margin[0] == Length::Auto,
                         original.margin[2] == Length::Auto,
                     ],
-                    fallback.1 - cb.y,
+                    (fallback.1 - cb.y, false),
                     true,
+                    false,
                 );
             let x=cb.x.saturating_add(offset_x);let y=cb.y.saturating_add(offset_y);
             self.used_margins.insert(node,[vertical_margin[0],horizontal_margin[1],vertical_margin[1],horizontal_margin[0]]);
@@ -3187,8 +3202,11 @@ impl<'a> Engine<'a> {
                         link,
                         label: self.active_label,
                         depth,
-                        x: self.flow.x,
+                        x: if self.flow.rtl {
+                            self.flow.left.saturating_add(self.flow.right).saturating_sub(self.flow.x)
+                        } else { self.flow.x },
                         y: self.flow.y,
+                        from_right: self.flow.rtl,
                         fixed,
                         placed_bounds: None,
                     });

@@ -40,7 +40,7 @@ impl Engine<'_> {
         if captions.is_empty() { return y; }
         let metrics = self.line_metrics(style);
         let previous = std::mem::replace(&mut self.flow,
-            Flow::new(x, x.saturating_add(width), y, style.align, style.white_space, metrics));
+            Flow::new(x, x.saturating_add(width), y, style.align, style.white_space, metrics).with_rtl(style.spacing_rtl));
         for node in captions {
             if self.finished() { break; }
             self.walk(node, link, depth + 1);
@@ -199,6 +199,13 @@ impl Engine<'_> {
         let left = self.flow.left;
         self.flow.y = self.flow.y.saturating_add(gaps[1]).min(MAX_HEIGHT);
         let row_width = (width - 2 * gaps[0]).max(0);
+        // From right to left the first column is the rightmost one.
+        let mut columns_at = Vec::with_capacity(widths.len());
+        let mut before = 0_i32;
+        for &column in &widths {
+            columns_at.push(if style.spacing_rtl { row_width.saturating_sub(before).saturating_sub(column) } else { before });
+            before = before.saturating_add(column + gaps[0]).clamp(-MAX_HEIGHT, MAX_HEIGHT);
+        }
         let mut group_extents: HashMap<usize, (i32, i32)> = HashMap::new();
         for row in rows {
             if self.finished() {
@@ -229,12 +236,7 @@ impl Engine<'_> {
                     layers.push((node, color));
                 }
             }
-            let mut x = 0_i32;
-            let cells = widths.iter().take(row.cells.len()).map(|&cell_width| {
-                let cell = (x, cell_width);
-                x = x.saturating_add(cell_width + gaps[0]).clamp(-MAX_HEIGHT, MAX_HEIGHT);
-                cell
-            }).collect();
+            let cells = columns_at.iter().copied().zip(widths.iter().copied()).take(row.cells.len()).collect();
             let drawing = self.row_drawing(layers, cells);
             if let Some(node) = row.node {
                 if let Some(id) = self.anchor_label(node) {
@@ -246,8 +248,8 @@ impl Engine<'_> {
                 .unwrap_or(0)
                 .max(0);
             let mut placed = Vec::new();
-            let mut x = left + gaps[0];
             for (column, node) in row.cells.into_iter().enumerate() {
+                let x = (left + gaps[0]).saturating_add(columns_at[column]).clamp(-MAX_HEIGHT, MAX_HEIGHT);
                 let original = self.styles[node].clone();
                 let padding = self.edges(original.padding, width, &original, false);
                 let border = self.border(&original, width);
@@ -278,9 +280,6 @@ impl Engine<'_> {
                 self.flow = prior;
                 height = height.max(cell_height);
                 placed.push((node, cell_height, vertical));
-                x = x
-                    .saturating_add(widths[column] + gaps[0])
-                    .clamp(-MAX_HEIGHT, MAX_HEIGHT);
             }
             for (node, cell_height, vertical) in placed {
                 let alignment = self

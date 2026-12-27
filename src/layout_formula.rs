@@ -159,6 +159,7 @@ impl Engine<'_> {
             x: atom.x + edge(part.x + left), y: atom.y + edge(part.y + top),
             width: edge((part.width - left - right).max(0.0)), height: edge((part.height - top - bottom).max(0.0)),
             definite_height: true,
+            rtl: self.styles[node].spacing_rtl,
         })
     }
 

@@ -60,7 +60,7 @@ impl ViewportLayout {
     /// The copy for the window, which shows an area of the page.
     pub(crate) fn shown(&self, window: ClipRect) -> ShownPage {
         ShownPage {
-            height: self.height, scroll_width: self.viewport_scroll_width, fixed: self.has_fixed_paint(), root: self.root_hit_node,
+            height: self.height, scroll_width: self.viewport_scroll_width, from_right: self.viewport_from_right, fixed: self.has_fixed_paint(), root: self.root_hit_node,
             limit: ShownContent::reached_limit(self),
             texts: self.runs.iter().enumerate().map(|(index, run)| run.shown(self.run_clip(index))).collect(),
             parts: self.parts().collect(),
@@ -75,6 +75,7 @@ impl ViewportLayout {
 impl ShownContent for ViewportLayout {
     fn height(&self) -> i32 { self.height }
     fn scroll_width(&self) -> i32 { self.viewport_scroll_width }
+    fn from_right(&self) -> bool { self.viewport_from_right }
     fn has_fixed_paint(&self) -> bool { self.has_fixed_paint() }
     fn root(&self) -> Option<usize> { self.root_hit_node }
     fn reached_limit(&self) -> Option<LayoutLimit> { self.reached_limit.get().map(|reached| reached.limit) }

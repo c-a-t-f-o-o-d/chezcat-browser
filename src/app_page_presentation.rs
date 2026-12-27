@@ -1261,6 +1261,8 @@ impl ViewportRequest {
         let scroll_x = if alternate.is_none() {
             scroll_x_request.or(self.resolved_scroll_x.get()).or(unseen.map(|unseen| unseen.to.0)).unwrap_or(raster.scroll_x)
         } else { 0 };
+        let (least, most) = viewport.viewport_scroll_range(raster.width - 12);
+        let scroll_x = scroll_x.clamp(least, most);
         let asked = scroll_request.is_some() || scroll_x_request.is_some();
         if here && (asked || unseen.is_some()) {
             let frame = unseen.filter(|_| !asked).map_or(frame_number, |unseen| unseen.frame);

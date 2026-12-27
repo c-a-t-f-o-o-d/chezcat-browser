@@ -788,8 +788,8 @@ impl Engine<'_> {
         item.height = outer_height;
     }
 
-    pub(super) fn pack(pack: FlexPack, free: f64, count: usize, reverse: bool, horizontal: bool) -> (f64, f64) {
-        match pack.for_axis(reverse, free, horizontal) {
+    pub(super) fn pack(pack: FlexPack, free: f64, count: usize, reverse: bool, across: Option<bool>) -> (f64, f64) {
+        match pack.for_axis(reverse, free, across) {
             FlexPack::End | FlexPack::LogicalEnd => (free, 0.0),
             FlexPack::Center => (free / 2.0, 0.0),
             FlexPack::Between if free > 0.0 && count > 1 => (0.0, free / (count - 1) as f64),
@@ -820,10 +820,13 @@ impl Engine<'_> {
             group.style.flex_direction,
             FlexDirection::Row | FlexDirection::RowReverse
         );
-        let reverse = matches!(
+        let backward = matches!(
             group.style.flex_direction,
             FlexDirection::RowReverse | FlexDirection::ColumnReverse
         );
+        // Whether the main axis runs to the left or up.
+        let rtl = group.style.spacing_rtl;
+        let reverse = backward != (row && rtl);
         // `height` limits the lines, but one that results from the content is no
         // percentage basis: gaps then count percentages as zero.
         // https://drafts.csswg.org/css-gaps-1/#gap-percent
@@ -926,7 +929,9 @@ impl Engine<'_> {
         let height_reference = height;
         let height = height.unwrap_or(natural_height).clamp(0, MAX_HEIGHT);
         let container_cross = if row { height } else { width };
-        let reverse_cross = group.style.flex_wrap_reverse;
+        let wrap_reverse = group.style.flex_wrap_reverse;
+        // Whether the cross axis runs to the left or up.
+        let reverse_cross = wrap_reverse != (!row && rtl);
         let mut cross_offset = 0.0;
         let mut cross_extra = 0.0;
         if !wrap {
@@ -948,8 +953,8 @@ impl Engine<'_> {
                     group.style.align_content,
                     f64::from(spare),
                     cross_sizes.len(),
-                    reverse_cross,
-                    !row,
+                    wrap_reverse,
+                    (!row).then_some(rtl),
                 );
             }
         }
@@ -1002,14 +1007,19 @@ impl Engine<'_> {
                     f64::from(free)
                 },
                 count,
-                reverse,
-                row,
+                backward,
+                row.then_some(rtl),
             );
             for item in &mut group.items[line.clone()] {
                 let (align, safe) = item.style.align_self.unwrap_or(group.style.align_items).unpack();
+                // Whether the side that the value names is the end of the line.
+                let turned = match align {
+                    FlexAlign::SelfStart | FlexAlign::SelfEnd if !row => item.style.spacing_rtl != reverse_cross,
+                    _ => wrap_reverse,
+                };
                 let align = match align {
-                    FlexAlign::LogicalStart | FlexAlign::SelfStart if reverse_cross => FlexAlign::End,
-                    FlexAlign::LogicalEnd | FlexAlign::SelfEnd if reverse_cross => FlexAlign::Start,
+                    FlexAlign::LogicalStart | FlexAlign::SelfStart if turned => FlexAlign::End,
+                    FlexAlign::LogicalEnd | FlexAlign::SelfEnd if turned => FlexAlign::Start,
                     FlexAlign::LogicalStart | FlexAlign::SelfStart => FlexAlign::Start,
                     FlexAlign::LogicalEnd | FlexAlign::SelfEnd => FlexAlign::End,
                     other => other,
@@ -1077,8 +1087,9 @@ impl Engine<'_> {
                         } else {
                             spare
                         }
-                    } else if reverse_cross && spare < 0 {
-                        // Overflowing cross auto margins retain the physical start edge.
+                    } else if wrap_reverse && spare < 0 {
+                        // Overflowing cross auto margins retain the start edge
+                        // of the container.
                         spare
                     } else {
                         0

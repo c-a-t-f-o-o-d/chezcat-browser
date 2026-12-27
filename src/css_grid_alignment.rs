@@ -85,14 +85,21 @@ impl Justify {
         }
     }
 
-    /// Grid's supported horizontal LTR margin-box alignment after auto margins.
-    pub(crate) fn offset(self, spare: i32) -> i32 {
-        if spare < 0 && matches!(self, Self::Safe(_)) { return 0; }
-        match self.base() {
-            Self::Center => (f64::from(spare) / 2.0).round() as i32,
-            Self::End | Self::Right | Self::SelfEnd | Self::FlexEnd => spare,
-            _ => 0,
-        }
+    /// The distance of a margin box from the left side of its grid area, after
+    /// auto margins. `container` and `own` say whether the grid and the item
+    /// are written from right to left.
+    pub(crate) fn offset(self, spare: i32, container: bool, own: bool) -> i32 {
+        let at_right = match self.base() {
+            _ if spare < 0 && matches!(self, Self::Safe(_)) => container,
+            Self::Center => return (f64::from(spare) / 2.0).round() as i32,
+            Self::Left => false,
+            Self::Right => true,
+            Self::SelfStart => own,
+            Self::SelfEnd => !own,
+            Self::End | Self::FlexEnd => !container,
+            _ => container,
+        };
+        if at_right { spare } else { 0 }
     }
 }
 
@@ -344,7 +351,7 @@ mod overflow_tests {
     }
     #[test]
     fn grid_overflow_mode_offsets_preserve_default_and_signed_modes(){
-        for spare in [-40,0,40] {assert_eq!(Justify::Safe(JustifyPosition::Right).offset(spare),spare.max(0));assert_eq!(Justify::Unsafe(JustifyPosition::Right).offset(spare),spare);assert_eq!(Justify::Safe(JustifyPosition::Center).offset(spare),if spare<0{0}else{spare/2});assert_eq!(Justify::Unsafe(JustifyPosition::Center).offset(spare),spare/2);}
+        for spare in [-40,0,40] {assert_eq!(Justify::Safe(JustifyPosition::Right).offset(spare,false,false),spare.max(0));assert_eq!(Justify::Unsafe(JustifyPosition::Right).offset(spare,false,false),spare);assert_eq!(Justify::Safe(JustifyPosition::Center).offset(spare,false,false),if spare<0{0}else{spare/2});assert_eq!(Justify::Unsafe(JustifyPosition::Center).offset(spare,false,false),spare/2);}
         assert_ne!(Justify::Safe(JustifyPosition::Right),Justify::Unsafe(JustifyPosition::Right));assert_ne!(Justify::Unsafe(JustifyPosition::Right),Justify::Right);
     }
 }

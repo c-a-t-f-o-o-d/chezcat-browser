@@ -419,7 +419,10 @@ impl FlexPack {
         matches!(self, Self::Safe(_) | Self::Unsafe(_))
     }
 
-    pub(crate) fn for_axis(self, reverse: bool, free: f64, horizontal: bool) -> Self {
+    /// `reverse` says that the flex start is the end of the container. For a
+    /// horizontal axis `across` says whether the container is written from
+    /// right to left.
+    pub(crate) fn for_axis(self, reverse: bool, free: f64, across: Option<bool>) -> Self {
         let pack = match self {
             // Safe overflow resolves to the flex edge before physical positions
             // acquire their logical-start fallback on nonhorizontal axes.
@@ -436,9 +439,9 @@ impl FlexPack {
             other => other,
         };
         let pack = match pack {
-            Self::Left => Self::LogicalStart,
-            Self::Right if horizontal => Self::LogicalEnd,
-            Self::Right => Self::LogicalStart,
+            Self::Left if across == Some(true) => Self::LogicalEnd,
+            Self::Right if across == Some(false) => Self::LogicalEnd,
+            Self::Left | Self::Right => Self::LogicalStart,
             other => other,
         };
         match pack {

@@ -2653,9 +2653,9 @@ impl App {
             if let Some(page) = &mut self.scripting { page.set_geometry_scroll_x(self.scroll_x); }
             return;
         }
-        let maximum = self.input_viewport().map_or(0, |viewport|
-            viewport.scroll_width().saturating_sub(self.width - 12).max(0));
-        let scroll = scroll.clamp(0, maximum);
+        let (least, most) = self.input_viewport().map_or((0, 0), |viewport|
+            crate::layout::NodeGeometry::sideways_range(viewport.scroll_width(), self.width - 12, viewport.from_right()));
+        let scroll = scroll.clamp(least, most);
         let moved = scroll != self.scroll_x;
         if moved {
             self.smooth_root_scroll = None;
@@ -2746,11 +2746,8 @@ impl App {
                 if remaining == 0 { break; }
                 let previous = (if horizontal { self.page.nested_scrolls_x() } else { self.page.nested_scrolls() })
                     .get(&panel).copied().unwrap_or(0);
-                let maximum = (if horizontal { &self.page.scroll_widths } else { &self.page.scroll_heights })
-                    [panel].unwrap_or(0)
-                    .saturating_sub(self.page.client_boxes[panel].map_or(0,
-                        |client| if horizontal { client.width } else { client.height })).max(0);
-                let next = previous.saturating_add(remaining).clamp(0, maximum);
+                let (least, most) = self.page.scroll_range(panel, horizontal).unwrap_or((0, 0));
+                let next = previous.saturating_add(remaining).clamp(least, most);
                 let changed = if horizontal {
                     self.page.set_nested_scroll_x(&self.document, panel, next)
                 } else {
@@ -7684,6 +7681,9 @@ mod translate_transform_tests;
 #[cfg(test)]
 #[path = "app_scroll_offset_tests.rs"]
 mod scroll_offset_tests;
+#[cfg(test)]
+#[path = "app_scroll_start_tests.rs"]
+mod scroll_start_tests;
 
 #[cfg(test)]
 #[path = "app_computed_position_tests.rs"]
