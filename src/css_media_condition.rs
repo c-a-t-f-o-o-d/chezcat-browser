@@ -171,13 +171,19 @@ fn name<'a>(source: &'a str, at: &mut usize) -> Cow<'a, str> {
 /// Visit the queries of a list: what each says now, or nothing for one that is
 /// `not all`, whether it can be true in some window, and its text if `write`
 /// asks for it.
-pub(super) fn queries(source: &str, environment: Option<MediaEnvironment>, write: bool, mut visit: impl FnMut(Option<bool>, bool, &str)) {
+pub(super) fn queries(source: &str, environment: Option<MediaEnvironment>, write: bool, visit: impl FnMut(Option<bool>, bool, &str)) {
+    queries_at(source, environment, None, write, visit);
+}
+
+/// The same with a number of device pixels for each pixel of CSS. Only with it
+/// the resolution is a feature.
+pub(super) fn queries_at(source: &str, environment: Option<MediaEnvironment>, density: Option<f64>, write: bool, mut visit: impl FnMut(Option<bool>, bool, &str)) {
     let tokens = tokens(source);
     if tokens.iter().all(|token| token.kind == Kind::Space) { return; }
     let (mut start, mut at) = (0, 0);
     while at <= tokens.len() {
         if at == tokens.len() || tokens[at].kind == Kind::Symbol(b',') {
-            let mut reader = Reader { source, tokens: &tokens[..at], at: start, environment, text: write.then(String::new) };
+            let mut reader = Reader { source, tokens: &tokens[..at], at: start, environment, density, text: write.then(String::new) };
             let value = reader.query().filter(|value| !value.hopeless());
             visit(value.map(|value| value.now == Truth::Yes), value.is_some_and(|value| value.ever & Truth::Yes.bit() != 0), if value.is_some() { reader.text.as_deref().unwrap_or_default() } else { "not all" });
             start = at + 1;
@@ -186,7 +192,16 @@ pub(super) fn queries(source: &str, environment: Option<MediaEnvironment>, write
     }
 }
 
-struct Reader<'a, 'b> { source: &'a str, tokens: &'b [Token<'a>], at: usize, environment: Option<MediaEnvironment>, text: Option<String> }
+/// What one condition without a type says, or nothing if it has mistakes or
+/// only unknown parts.
+pub(super) fn condition(source: &str, environment: MediaEnvironment, density: f64) -> Option<bool> {
+    let tokens = tokens(source);
+    let mut reader = Reader { source, tokens: &tokens, at: 0, environment: Some(environment), density: Some(density), text: None };
+    let value = reader.condition(true, 0, tokens.len()).filter(|value| !value.hopeless())?;
+    Some(value.now == Truth::Yes)
+}
+
+struct Reader<'a, 'b> { source: &'a str, tokens: &'b [Token<'a>], at: usize, environment: Option<MediaEnvironment>, density: Option<f64>, text: Option<String> }
 
 impl<'a> Reader<'a, '_> {
     fn put(&mut self, part: fmt::Arguments<'_>) { if let Some(text) = &mut self.text { let _ = fmt::Write::write_fmt(text, part); } }
@@ -305,9 +320,9 @@ impl fmt::Display for Shown<'_> {
     }
 }
 
-/// A number, a length in pixels, or a ratio.
+/// A number, a length in pixels, a ratio, or dots for each pixel.
 #[derive(Clone, Copy, PartialEq)]
-enum Type { Length, Integer, Ratio }
+enum Type { Length, Integer, Ratio, Resolution }
 
 /// What the browser knows about the device behind a page, for features that
 /// have an order.
@@ -358,12 +373,16 @@ fn compare(a: f64, sign: &str, b: f64) -> bool {
 }
 
 impl<'a> Reader<'a, '_> {
+    fn measured(&self, name: &str) -> Option<(Type, Option<f64>)> {
+        if name == "resolution" { self.density.map(|density| (Type::Resolution, Some(density))) } else { measured(name, self.environment) }
+    }
+
     /// A feature alone, with a value, or with one or two comparisons. The words
     /// that nobody knows, and values that do not fit, are nothing here.
     fn feature(&mut self, start: usize, end: usize) -> Option<Value> {
         let parts: Vec<&Token<'a>> = self.tokens[start..end].iter().filter(|token| token.kind != Kind::Space).collect();
         if let Some(name) = word(&parts) {
-            let value = if let Some((_, value)) = measured(&name, self.environment) { value.map(|value| value != 0.0 && !value.is_nan()) }
+            let value = if let Some((_, value)) = self.measured(&name) { value.map(|value| value != 0.0 && !value.is_nan()) }
                 else { let (_, now, off) = chosen(&name, self.environment)?; now.map(|_| !off) };
             self.put(format_args!("{name}"));
             return Some(Value::known(&name, value));
@@ -372,7 +391,7 @@ impl<'a> Reader<'a, '_> {
             let name = word(&parts[..1])?;
             let value = &parts[2..];
             let (sign, plain) = if let Some(name) = name.strip_prefix("min-") { (">=", name) } else if let Some(name) = name.strip_prefix("max-") { ("<=", name) } else { ("=", &*name) };
-            if let Some((kind, now)) = measured(plain, self.environment) {
+            if let Some((kind, now)) = self.measured(plain) {
                 let (amount, text) = self.amount(value, kind)?;
                 self.put(format_args!("{name}: {text}"));
                 return Some(Value::known(plain, now.filter(|_| !amount.is_nan()).map(|now| compare(now, sign, amount))));
@@ -397,7 +416,7 @@ impl<'a> Reader<'a, '_> {
         }
         let turned = |sign| match sign { "<" => ">", "<=" => ">=", ">" => "<", ">=" => "<=", sign => sign };
         let check = |name: &str, tests: &[(&'static str, &[&Token<'a>])]| -> Option<(Value, [Shown<'a>; 2])> {
-            let (kind, now) = measured(name, self.environment)?;
+            let (kind, now) = self.measured(name)?;
             let (mut result, mut texts) = (Some(true), [Shown::Number(0.0), Shown::Number(0.0)]);
             for ((sign, value), shown) in tests.iter().zip(&mut texts) {
                 let (amount, text) = self.amount(value, kind)?;
@@ -410,7 +429,7 @@ impl<'a> Reader<'a, '_> {
         Some(match signs[..] {
             [(at, next, sign)] => {
                 let (left, right) = (&parts[..at], &parts[next..]);
-                if let Some(name) = word(left).filter(|name| measured(name, None).is_some()) {
+                if let Some(name) = word(left).filter(|name| self.measured(name).is_some()) {
                     let (value, texts) = check(&name, &[(sign, right)])?;
                     self.put(format_args!("{name} {sign} {}", texts[0]));
                     value
@@ -446,6 +465,11 @@ impl<'a> Reader<'a, '_> {
             (Type::Integer, [token]) => {
                 let value = number(token).filter(|value| value.fract() == 0.0 && !self.source[token.start..token.end].contains(['.', 'e', 'E']))?;
                 Some((value, Shown::Number(value)))
+            }
+            (Type::Resolution, [Token { kind: Kind::Number(value, unit), .. }]) => {
+                let unit = lower(unit);
+                let dots = match &*unit { "dppx" | "x" => *value, "dpi" => value / 96.0, "dpcm" => value * 2.54 / 96.0, _ => return None };
+                dots.is_finite().then(|| (dots, Shown::Length(value + 0.0, unit)))
             }
             (Type::Length, [token @ Token { kind: Kind::Number(value, unit), .. }]) => {
                 if unit.is_empty() { return number(token).filter(|value| *value == 0.0).map(|_| (0.0, Shown::Length(0.0, "px".into()))); }

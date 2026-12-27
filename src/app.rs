@@ -881,7 +881,6 @@ impl App {
         crate::css::MediaEnvironment::desktop_viewport(self.width,self.viewport_height(),self.zoom)
     }
     fn load_options(&self) -> loader::LoadOptions {
-        let image_environment = self.image_selection_environment();
         loader::LoadOptions {
             media_limits: self.media_limits,
             audio_limits: self.audio_limits,
@@ -893,9 +892,7 @@ impl App {
             blocking: std::sync::Arc::new(crate::blocking::Policy::new(
                 &self.profile.data().settings.blocking,
             )),
-            viewport_width: image_environment.viewport_width as u32,
-            viewport_height: image_environment.viewport_height as u32,
-            density_milli: (image_environment.density * 1000.0).round() as u32,
+            density_milli: (self.image_selection_environment().density * 1000.0).round() as u32,
             media_environment: Some(self.css_media_environment()),
             // The user asks for this load, also from a page in a sandbox. A
             // page that asks itself is told apart where the request starts.

@@ -39,11 +39,7 @@ impl PageOptions {
             stylesheet_limits: options.stylesheet_limits,
             script_capacity: options.script_capacity,
             media_environment: options.media_environment,
-            image_environment: crate::image_selection::Environment {
-                viewport_width: f64::from(options.viewport_width),
-                viewport_height: f64::from(options.viewport_height),
-                density: f64::from(options.density_milli) / 1000.0,
-            },
+            image_environment: options.media_environment.map(|window| crate::image_selection::Environment::new(window, f64::from(options.density_milli) / 1000.0)).unwrap_or_default(),
         }
     }
 }

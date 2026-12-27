@@ -93,11 +93,10 @@ pub struct LoadOptions {
     pub(crate) parser_async_scripts: bool,
     pub images: bool,
     pub blocking: Arc<crate::blocking::Policy>,
-    /// Captured CSS viewport and device/page-zoom density for image selection.
-    pub viewport_width: u32,
-    pub viewport_height: u32,
-    /// Unrounded CSS viewport including the App scrollbar; separate from image line width.
+    /// The window in pixels of CSS with the scrollbar of the App, for style
+    /// sheets and pictures.
     pub media_environment: Option<css::MediaEnvironment>,
+    /// Device pixels for each of them, in thousandths, for pictures.
     pub density_milli: u32,
     /// Previous top-level document, for conservative SameSite cookie checks.
     pub cookie_origin: Option<crate::url::Origin>,
@@ -147,8 +146,6 @@ impl Default for LoadOptions {
             parser_async_scripts: false,
             images: true,
             blocking: Arc::new(crate::blocking::Policy::default()),
-            viewport_width: 1068,
-            viewport_height: 660,
             media_environment: Some(css::MediaEnvironment::desktop_viewport(1080,660,1.0)),
             density_milli: 1000,
             cookie_origin: None,
@@ -1592,7 +1589,7 @@ mod tests {
         let loaded = local_with_options(
             &page,
             LoadOptions {
-                viewport_width: 800,
+                media_environment: Some(css::MediaEnvironment::desktop_viewport(800, 660, 1.0)),
                 ..Default::default()
             },
         )
@@ -1635,7 +1632,7 @@ mod tests {
         let narrow = local_with_options(
             &page,
             LoadOptions {
-                viewport_width: 500,
+                media_environment: Some(css::MediaEnvironment::desktop_viewport(500, 660, 1.0)),
                 ..Default::default()
             },
         )

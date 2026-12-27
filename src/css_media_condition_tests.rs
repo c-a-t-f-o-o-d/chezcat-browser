@@ -140,3 +140,11 @@ fn deep_and_long_conditions_end() {
     assert!(!says(&"not ".repeat(100_000)) && !says(&"(not ".repeat(100_000)));
     assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
 }
+
+#[test]
+fn only_a_known_density_makes_the_resolution_a_feature() {
+    let source = "(min-resolution: 1.5dppx)";
+    let at = |density| { let mut now = None; queries_at(source, window(), density, false, |value, _, _| now = value); now };
+    assert_eq!((at(Some(2.0)), at(Some(1.0)), at(None)), (Some(true), Some(false), None));
+    assert_eq!(read(source, window()), (Some(false), vec![false], "not all".to_owned()));
+}

@@ -204,10 +204,9 @@ fn responsive_picture_reselects_density_for_same_url_without_javascript_or_redec
     let image = node(&app, "thumb");
     let bitmap = app.images[&image].clone();
     assert_eq!((bitmap.width, bitmap.height), (4, 2));
-    // Initial selection reserves App's existing 12 px content gutter. Derive
-    // 50vw from that same observed viewport rather than the outer window width.
-    let narrow_source_size = f64::from(app.load_options().viewport_width) / 2.0;
-    assert_eq!(narrow_source_size, 314.0);
+    // The window of style sheets, with the scrollbar, is the one of vw here too.
+    let narrow_source_size = f64::from(app.css_media_environment().width) / 2.0;
+    assert_eq!(narrow_source_size, 320.0);
     assert_eq!(app.image_densities[&image], 4.0 / narrow_source_size);
     density_controls(&app, narrow_source_size as i32, narrow_source_size as i32 / 2);
 
@@ -232,8 +231,8 @@ fn responsive_picture_reselects_density_for_same_url_without_javascript_or_redec
     assert!(Arc::ptr_eq(&bitmap, &app.images[&image]), "same selected URL must retain its decoded image");
     assert_eq!(app.document.attr(image, "src"), Some("shared.ppm"));
     assert_eq!(app.document.attr(image, "srcset"), Some("shared.ppm 4w"));
-    let wide_source_size = f64::from(app.load_options().viewport_width) / 2.0;
-    assert_eq!(wide_source_size, 634.0);
+    let wide_source_size = f64::from(app.css_media_environment().width) / 2.0;
+    assert_eq!(wide_source_size, 640.0);
     assert_eq!(app.image_densities[&image], 4.0 / wide_source_size);
     density_controls(&app, wide_source_size as i32, wide_source_size as i32 / 2);
     assert_eq!(app.raw, raw);
@@ -272,8 +271,8 @@ fn responsive_picture_reselects_same_url_density_with_one_load_and_fresh_natural
     let image = node(&app, "thumb");
     let bitmap = app.images[&image].clone();
     assert_eq!((bitmap.width, bitmap.height), (4, 2));
-    assert_eq!(app.load_options().viewport_width, 628);
-    density_controls(&app, 314, 157);
+    assert_eq!(app.css_media_environment().width, 640.0);
+    density_controls(&app, 320, 160);
     // Local open has already decoded and committed its initial images. Install
     // these observers after that checkpoint: a settled load must not replay.
     let result = app.scripting.as_mut().unwrap().console_eval(
@@ -281,7 +280,7 @@ fn responsive_picture_reselects_same_url_density_with_one_load_and_fresh_natural
         &mut app.forms,
         r#"
 var densityImage=document.getElementById('thumb');
-if(!densityImage.complete||densityImage.naturalWidth!==314||densityImage.naturalHeight!==157)
+if(!densityImage.complete||densityImage.naturalWidth!==320||densityImage.naturalHeight!==160)
   throw 'independently available initial density dimensions';
 var densityLoads=0,densityErrors=0,densitySizes=[];
 densityImage.onload=function(event){
@@ -299,24 +298,24 @@ if(densityLoads!==0||densityErrors!==0||densitySizes.length!==0)
     app.resize(1280, 800);
     ready(&mut app);
     assert!(Arc::ptr_eq(&bitmap, &app.images[&image]), "density-only change must retain its original decoded bitmap");
-    assert_eq!(app.load_options().viewport_width, 1268);
-    density_controls(&app, 634, 317);
+    assert_eq!(app.css_media_environment().width, 1280.0);
+    density_controls(&app, 640, 320);
     current_source(&mut app, "shared.ppm");
     let result = app.scripting.as_mut().unwrap().console_eval(
         &mut app.document,
         &mut app.forms,
-        "if(densityLoads!==1||densityErrors!==0||densitySizes.length!==2||densitySizes[0]!==634||densitySizes[1]!==317||densityImage.naturalWidth!==634||densityImage.naturalHeight!==317)throw 'one environment load with fresh density dimensions';",
+        "if(densityLoads!==1||densityErrors!==0||densitySizes.length!==2||densitySizes[0]!==640||densitySizes[1]!==320||densityImage.naturalWidth!==640||densityImage.naturalHeight!==320)throw 'one environment load with fresh density dimensions';",
     );
     assert_eq!(result.errors, 0, "{}", app.scripting.as_ref().unwrap().report());
 
     app.resize(1280, 800);
     ready(&mut app);
     assert!(Arc::ptr_eq(&bitmap, &app.images[&image]));
-    density_controls(&app, 634, 317);
+    density_controls(&app, 640, 320);
     let result = app.scripting.as_mut().unwrap().console_eval(
         &mut app.document,
         &mut app.forms,
-        "if(densityLoads!==1||densityErrors!==0||densitySizes.length!==2||densityImage.naturalWidth!==634||densityImage.naturalHeight!==317)throw 'identical environment must not load again';",
+        "if(densityLoads!==1||densityErrors!==0||densitySizes.length!==2||densityImage.naturalWidth!==640||densityImage.naturalHeight!==320)throw 'identical environment must not load again';",
     );
     assert_eq!(result.errors, 0, "{}", app.scripting.as_ref().unwrap().report());
 }

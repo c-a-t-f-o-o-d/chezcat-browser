@@ -81,8 +81,9 @@ pub(super) fn follow(doc: &Document, page: Option<&mut crate::scripting::Page>, 
 }
 
 impl App {
+    /// The window that conditions of style sheets see.
     pub(super) fn image_selection_environment(&self) -> Environment {
-        Environment::of_window(self.width - 12, self.viewport_height(), self.zoom)
+        Environment::of_window(self.width, self.viewport_height(), self.zoom)
     }
 
     /// Pictures follow the window once the first load of the page is done.

@@ -20,6 +20,19 @@ impl MediaEnvironment {
         let css = |pixels: i32| f64::from(pixels.clamp(1, 16_384)) / f64::from(zoom);
         Self { width: css(width), height: css(height), hover: Hover::Hover }
     }
+    /// Whether the `media` of a source of a picture matches at this density, or
+    /// nothing if no query does and one of them cannot be read.
+    pub(crate) fn picture_media(self, value: &str, density: f64) -> Option<bool> {
+        let (mut empty, mut any, mut unread) = (true, false, false);
+        condition::queries_at(value, Some(self).filter(|window| window.valid()), Some(density), false, |now, _, _| {
+            empty = false;
+            any |= now == Some(true);
+            unread |= now.is_none();
+        });
+        if empty || any { Some(true) } else if unread { None } else { Some(false) }
+    }
+    /// Whether a condition of `sizes` is true, or nothing if it cannot be read.
+    pub(crate) fn picture_condition(self, value: &str, density: f64) -> Option<bool> { condition::condition(value, self, density) }
     pub(super) fn valid(self) -> bool {
         self.width.is_finite() && self.height.is_finite() && self.width >= 0.0 && self.height >= 0.0
     }
