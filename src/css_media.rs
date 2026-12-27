@@ -102,8 +102,17 @@ impl Layers {
     // A layer's own rules follow all its nested layers. Assign compact
     // priorities without recursion, even for deeply nested dotted names.
     pub(super) fn finish(self, rules: &mut [super::Rule]) {
+        let ranks = self.ranks();
+        if ranks.is_empty() { return; }
+        for rule in rules {
+            rule.layer = ranks[rule.layer];
+        }
+    }
+
+    /// The priority of each layer, or nothing if there is only the outer one.
+    pub(super) fn ranks(self) -> Vec<usize> {
         if self.children.is_empty() {
-            return;
+            return Vec::new();
         }
         let mut ranks = vec![0; self.children.len()];
         let mut stack = vec![(0, false)];
@@ -117,9 +126,7 @@ impl Layers {
                 stack.extend(self.children[id].iter().rev().map(|&child| (child, false)));
             }
         }
-        for rule in rules {
-            rule.layer = ranks[rule.layer];
-        }
+        ranks
     }
 }
 

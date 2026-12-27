@@ -80,7 +80,7 @@ fn text_without_size_has_neither_width_nor_ink() {
 fn a_new_rule_does_not_keep_the_old_measures() {
     let mut book = Book::empty();
     let font = Arc::new(Font::parse(&fixture_font()).unwrap());
-    let rules = |text: &str| vec![FaceRule { owner: 1, inline: true, face: Arc::new(rule(text)), base: None }];
+    let rules = |text: &str| vec![FaceRule { owner: 1, inline: true, layer: usize::MAX, face: Arc::new(rule(text)), base: None }];
     let load = |book: &mut Book| {
         at_page(book);
         for order in book.page_fonts.take_wanted() { book.settle(&order, font.clone()).unwrap(); }

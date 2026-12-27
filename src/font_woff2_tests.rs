@@ -521,3 +521,27 @@ fn woff2_page_fonts_load_and_share_one_collection_file() {
     let bytes = fixture_woff2().len() + collection().len() + super::super::cff::tests::letter_font(false).len();
     assert!(event(&format!("5 page face(s), {bytes} source bytes")), "{:?}", loaded.events);
 }
+
+#[test]
+fn woff2_metadata_and_private_bytes_do_not_change_the_font() {
+    let good = fixture_woff2();
+    let plain = decode(&good, None).unwrap();
+    // No stream, a stream of another size, a font, and what begins one.
+    for (metadata, length, private) in [(&b"<metadata"[..], 9usize, &b""[..]), (&[0xff; 64], u32::MAX as usize, b"\0"), (&good, 5, &good), (b"", 0, b"wOF2\0\x01\0\0"), (b"\x06", 0, b"glyf")] {
+        let mut file = good.clone();
+        let put = |file: &mut [u8], at: usize, value: usize| file[at..at + 4].copy_from_slice(&(value as u32).to_be_bytes());
+        for (field, block) in [(28, metadata), (40, private)] {
+            if block.is_empty() { continue; }
+            file.resize(file.len().next_multiple_of(4), 0);
+            let start = file.len();
+            put(&mut file, field, start);
+            put(&mut file, if field == 28 { 32 } else { 44 }, block.len());
+            file.extend_from_slice(block);
+        }
+        put(&mut file, 36, length);
+        let size = file.len();
+        put(&mut file, 8, size);
+        assert!(decode(&file, None).unwrap() == plain, "{} {length} {}", metadata.len(), private.len());
+        assert_eq!(Font::parse(&file).unwrap().glyph_index('A'), 2);
+    }
+}

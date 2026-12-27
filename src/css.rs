@@ -10,6 +10,8 @@ mod shared_styles;
 #[path="css_rule_candidates.rs"]
 mod rule_candidates;
 pub(crate) use stylesheet_cache::{sheet_faces, PreparedStylesheetCache, SheetFaces, StylesheetCache};
+#[cfg(test)]
+pub(crate) use stylesheet_cache::faces_of;
 
 #[path="css_media.rs"]
 mod media;
@@ -2609,84 +2611,92 @@ pub fn font_faces(source: &str) -> Vec<FontFace> {
     font_faces_with_limits(source,StylesheetLimits::default())
 }
 pub fn font_faces_with_limits(source:&str,limits:StylesheetLimits)->Vec<FontFace> { font_faces_for(source, limits, None) }
+
+/// Later faces of a sheet are not used.
+const MAX_SHEET_FACES: usize = 64;
+
 /// The faces outside of conditions and inside of the ones that hold.
 pub(crate) fn font_faces_for(source: &str, limits: StylesheetLimits, environment: Option<MediaEnvironment>) -> Vec<FontFace> {
     let mut faces = Vec::new();
     if limits.accept(source,StylesheetUsage::default()).is_err() {return faces;}
     let _ = media::walk(source, limits.rules, environment, |prelude, body, active| {
-        if active && prelude.starts_with('@') && without_comments(prelude).trim().eq_ignore_ascii_case("@font-face") {
-            let mut face = FontFace {
-                family: String::new(),
-                weight: 400,
-                heaviest: 400,
-                widths: (1000, 1000),
-                slants: crate::fonts::Slants::Oblique(0, 0),
-                sources: Vec::new(),
-                ranges: Vec::new(),
-                display: Default::default(),
-                family_display: None,
-                measures: Default::default(),
-                settings: Default::default(),
-                error: None,
-            };
-            for declaration in parse_declarations(body) {
-                if declaration.important {
-                    continue;
-                }
-                let value = declaration.value.trim();
-                match declaration.name.as_str() {
-                    "font-family" => match font_families(value).filter(|names| names.len() == 1) {
-                        Some(mut names) => face.family = names.remove(0),
-                        None => face.error = Some("Invalid font-face family descriptor.".into()),
-                    },
-                    "font-weight" => {
-                        match font_weights(value) {
-                            Some(weights) => (face.weight, face.heaviest) = weights,
-                            None => face.error = Some("Invalid font-face weight descriptor.".into()),
-                        }
-                    }
-                    "font-style" | "font-width" | "font-stretch" => {
-                        let mut extent = face.extent();
-                        if font_choice::descriptor(&mut extent, &declaration.name, value) {
-                            (face.widths, face.slants) = (extent.widths, extent.slants);
-                        } else {
-                            face.error = Some(format!("Invalid font-face {} descriptor.", declaration.name));
-                        }
-                    }
-                    // Another value is passed over like an unknown descriptor.
-                    "font-display" => if let Some(display) = crate::fonts::Display::named(value) {
-                        (face.display, face.family_display) = (display, Some(Default::default()));
-                    },
-                    "ascent-override" | "descent-override" | "line-gap-override" | "size-adjust" => {
-                        font_choice::measure(&mut face.measures, &declaration.name, value);
-                    }
-                    name if font_settings::descriptor(name) => { face.settings.read(name, value); }
-                    "src" => match font_sources(value) {
-                        Some(sources) => face.sources = sources,
-                        None => {
-                            face.error =
-                                Some("Invalid or unsupported font-face src descriptor.".into())
-                        }
-                    },
-                    "unicode-range" => match unicode_ranges(value) {
-                        Some(ranges) => face.ranges = ranges,
-                        None => {
-                            face.error = Some(
-                                "Invalid or oversized font-face unicode-range descriptor.".into(),
-                            )
-                        }
-                    },
-                    _ => {}
-                }
-            }
-            if face.family.is_empty() || face.sources.is_empty() {
-                face.error = Some("Font-face requires a family and a supported src list.".into());
-            }
-            faces.push(face);
-        }
-        faces.len() < 64
+        if active && is_font_face(prelude) { faces.push(font_face(body)); }
+        faces.len() < MAX_SHEET_FACES
     });
     faces
+}
+fn is_font_face(prelude: &str) -> bool { prelude.starts_with('@') && without_comments(prelude).trim().eq_ignore_ascii_case("@font-face") }
+
+/// The face that the block of a rule describes.
+fn font_face(body: &str) -> FontFace {
+    let mut face = FontFace {
+        family: String::new(),
+        weight: 400,
+        heaviest: 400,
+        widths: (1000, 1000),
+        slants: crate::fonts::Slants::Oblique(0, 0),
+        sources: Vec::new(),
+        ranges: Vec::new(),
+        display: Default::default(),
+        family_display: None,
+        measures: Default::default(),
+        settings: Default::default(),
+        error: None,
+    };
+    for declaration in parse_declarations(body) {
+        if declaration.important {
+            continue;
+        }
+        let value = declaration.value.trim();
+        match declaration.name.as_str() {
+            "font-family" => match font_families(value).filter(|names| names.len() == 1) {
+                Some(mut names) => face.family = names.remove(0),
+                None => face.error = Some("Invalid font-face family descriptor.".into()),
+            },
+            "font-weight" => {
+                match font_weights(value) {
+                    Some(weights) => (face.weight, face.heaviest) = weights,
+                    None => face.error = Some("Invalid font-face weight descriptor.".into()),
+                }
+            }
+            "font-style" | "font-width" | "font-stretch" => {
+                let mut extent = face.extent();
+                if font_choice::descriptor(&mut extent, &declaration.name, value) {
+                    (face.widths, face.slants) = (extent.widths, extent.slants);
+                } else {
+                    face.error = Some(format!("Invalid font-face {} descriptor.", declaration.name));
+                }
+            }
+            // Another value is passed over like an unknown descriptor.
+            "font-display" => if let Some(display) = crate::fonts::Display::named(value) {
+                (face.display, face.family_display) = (display, Some(Default::default()));
+            },
+            "ascent-override" | "descent-override" | "line-gap-override" | "size-adjust" => {
+                font_choice::measure(&mut face.measures, &declaration.name, value);
+            }
+            name if font_settings::descriptor(name) => { face.settings.read(name, value); }
+            "src" => match font_sources(value) {
+                Some(sources) => face.sources = sources,
+                None => {
+                    face.error =
+                        Some("Invalid or unsupported font-face src descriptor.".into())
+                }
+            },
+            "unicode-range" => match unicode_ranges(value) {
+                Some(ranges) => face.ranges = ranges,
+                None => {
+                    face.error = Some(
+                        "Invalid or oversized font-face unicode-range descriptor.".into(),
+                    )
+                }
+            },
+            _ => {}
+        }
+    }
+    if face.family.is_empty() || face.sources.is_empty() {
+        face.error = Some("Font-face requires a family and a supported src list.".into());
+    }
+    face
 }
 
 /// One or two weights. "auto" stands for the usual weight.

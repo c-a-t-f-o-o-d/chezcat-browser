@@ -25,25 +25,57 @@ pub(crate) struct PreparedStylesheetCache {
     faces: std::cell::OnceCell<SheetFaces>,
 }
 
-/// The font faces of all sheets in use, each with the element of its sheet.
-pub(crate) type SheetFaces = std::sync::Arc<Vec<(usize, std::sync::Arc<FontFace>)>>;
+/// The font faces of all sheets in use, each with the element of its sheet and
+/// the place of its cascade layer. Those outside of layers have the last place.
+pub(crate) type SheetFaces = std::sync::Arc<Vec<(usize, usize, std::sync::Arc<FontFace>)>>;
 
 /// Later faces of a page are not used.
 const MAX_FACES: usize = 128;
 
-fn faces_of<'a>(
-    sources: impl Iterator<Item = (usize, &'a str)>, limits: StylesheetLimits, environment: Option<MediaEnvironment>,
+/// Rules for fonts follow the order of cascade layers like all others.
+/// https://www.w3.org/TR/css-cascade-5/#layer-ordering
+pub(crate) fn faces_of<'a>(
+    sources: impl Iterator<Item = (usize, &'a str)> + Clone, limits: StylesheetLimits, environment: Option<MediaEnvironment>,
 ) -> SheetFaces {
-    let (mut faces, mut displays) = (Vec::new(), Vec::new());
-    for (owner, source) in sources {
-        if faces.len() < MAX_FACES && font_displays::names_rule(source, b"@font-face") {
-            faces.extend(font_faces_for(source, limits, environment).into_iter().map(|face| (owner, face)));
-            faces.truncate(MAX_FACES);
+    let read = |every_layer: bool| {
+        let (mut faces, mut displays, mut layers) = (Vec::new(), Vec::new(), media::Layers::default());
+        let mut others = false;
+        for (owner, source) in sources.clone() {
+            let names = |rule: &[u8]| font_displays::names_rule(source, rule);
+            if !names(b"@font-face") && !names(b"@font-feature-values") {
+                if !names(b"@layer") { continue; }
+                others = true;
+                if !every_layer { continue; }
+            }
+            if limits.accept(source, StylesheetUsage::default()).is_err() { continue; }
+            let room = MAX_FACES.min(faces.len() + MAX_SHEET_FACES);
+            let _ = media::walk_layered(source, limits.rules, environment, Some(&mut layers), |prelude, body, active, layer| {
+                if active && is_font_face(prelude) {
+                    if faces.len() < room { faces.push((owner, layer, font_face(body))); }
+                } else if active {
+                    font_displays::read(prelude, body, layer, &mut displays);
+                }
+                true
+            });
         }
-        font_displays::read(source, limits, environment, &mut displays);
+        (faces, displays, layers, others)
+    };
+    let (mut faces, mut displays, mut layers, others) = read(false);
+    // A sheet without fonts can still give the order of the layers.
+    if others && (faces.iter().any(|face| face.1 != 0) || displays.iter().any(|rule| rule.layer != 0)) {
+        (faces, displays, layers, _) = read(true);
     }
-    font_displays::apply(&mut faces, &displays);
-    std::sync::Arc::new(faces.into_iter().map(|(owner, face)| (owner, std::sync::Arc::new(face))).collect())
+    let ranks = layers.ranks();
+    let rank = |layer: usize| if layer == 0 { usize::MAX } else { ranks[layer] };
+    for rule in &mut displays { rule.layer = rank(rule.layer); }
+    for face in &mut faces { face.1 = rank(face.1); }
+    // Layers without fonts leave no gap, so that a new one changes nothing.
+    let mut used: Vec<usize> = faces.iter().map(|face| face.1).filter(|&layer| layer != usize::MAX).collect();
+    used.sort_unstable();
+    used.dedup();
+    for face in &mut faces { face.1 = used.binary_search(&face.1).unwrap_or(usize::MAX); }
+    font_displays::apply(faces.iter_mut().map(|face| &mut face.2), &displays);
+    std::sync::Arc::new(faces.into_iter().map(|(owner, layer, face)| (owner, layer, std::sync::Arc::new(face))).collect())
 }
 
 /// The font faces that the page has now. `cache` holds the sheets of the last

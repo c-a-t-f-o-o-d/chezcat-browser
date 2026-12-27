@@ -1220,3 +1220,57 @@ fn font_collection_supplies_the_face_with_mathematical_data() {
     assert!(Font::parse_math(&damaged).is_err());
     for length in [0, 3, 8, 14, 19, 30, 400] { assert!(Font::parse_math(&collection()[..length]).is_err(), "{length}"); }
 }
+
+/// A WOFF file with metadata and private bytes behind its tables. `length` is
+/// the size that the metadata claims to have when it is decompressed.
+fn with_blocks(metadata: &[u8], length: u32, private: &[u8]) -> Vec<u8> {
+    let mut out = fixture_woff();
+    for (field, block) in [(24, metadata), (36, private)] {
+        if block.is_empty() { continue; }
+        out.resize(out.len().next_multiple_of(4), 0);
+        let start = out.len() as u32;
+        put32(&mut out, field, start);
+        put32(&mut out, field + 4, block.len() as u32);
+        out.extend_from_slice(block);
+    }
+    if !metadata.is_empty() { put32(&mut out, 32, length); }
+    let size = out.len() as u32;
+    put32(&mut out, 8, size);
+    out
+}
+
+#[test]
+fn woff_metadata_and_private_bytes_do_not_change_the_font() {
+    let plain = decode_woff(&fixture_woff()).unwrap();
+    let other = fixture_woff();
+    let zeros = packed_zeros(9);
+    for (metadata, length, private) in [
+        // No stream at all, a stream of another size, and one that ends early.
+        (&b"<metadata"[..], 9, &b""[..]), (&zeros, 7, b""), (&zeros[..5], 1 + 258 * 9, b""), (&[0xff; 64], u32::MAX, b""), (&[0], 1, b"\0"),
+        // Private bytes that look like a font, a table or a header.
+        (b"", 0, &other), (b"", 0, b"glyf"), (&zeros, 1 + 258 * 9, &other), (&other, 5, &other), (b"", 0, b"wOFF\0\x01\0\0"),
+    ] {
+        let file = with_blocks(metadata, length, private);
+        assert_eq!(decode_woff(&file).unwrap(), plain, "{} {length} {}", metadata.len(), private.len());
+        let font = Font::parse(&file).unwrap();
+        assert_eq!((font.glyph_index('A'), font.rasterize(2, 37.0).unwrap().coverage), (2, Font::parse(&fixture_font()).unwrap().rasterize(2, 37.0).unwrap().coverage));
+    }
+}
+
+#[test]
+fn woff_metadata_and_private_bytes_have_their_own_places() {
+    let good = with_blocks(b"metadata", 20, b"private!");
+    let (metadata, private) = (u32_at(&good, 24).unwrap(), u32_at(&good, 36).unwrap());
+    let table = u32_at(&good, 48).unwrap();
+    assert!(Font::parse(&good).is_ok());
+    for (field, value, expected) in [
+        (24, metadata + 1, "optional"), (24, metadata + 2, "optional"), (24, 0, "optional"), (24, metadata + 4, "Overlapping"), (24, table, "Overlapping"), (24, 40, "Overlapping"), (24, u32::MAX - 3, "Truncated"),
+        (28, 0, "optional"), (28, 9, "Overlapping"), (28, u32::MAX, "Truncated"), (32, 0, "optional"),
+        (36, private + 1, "optional"), (36, 0, "optional"), (36, metadata, "Overlapping"), (36, table, "Overlapping"), (36, private + 4, "Truncated"), (40, 0, "optional"), (40, 9, "Truncated"),
+    ] {
+        let mut wrong = good.clone();
+        put32(&mut wrong, field, value);
+        let error = Font::parse(&wrong).unwrap_err();
+        assert!(error.contains(expected), "{field} {value}: {error}");
+    }
+}
