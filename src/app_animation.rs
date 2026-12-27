@@ -182,10 +182,11 @@ impl App {
         let new = new.into_iter().map(|(node, asset)| (node, Measure {
             still: numbers.part(&asset.bitmap),
             motion: asset.animation.as_ref().map(|animation| numbers.motion(animation)),
-            natural: super::natural_image_sizes(&HashMap::from([(node, asset.bitmap.clone())]), densities).remove(&node),
+            natural: super::natural_image_sizes(&HashMap::from([(node, asset.bitmap.clone())]), densities).remove(&node)
+                .map(|size| asset.animation.as_ref().map_or(size, |animation| animation.natural(size))),
             fault: asset.retained_bytes().err(),
         })).collect();
-        let natural = super::natural_image_sizes(&self.images, &self.image_densities);
+        let natural = super::inline_svg::page_sizes(&self.images, &self.image_densities, &HashMap::new(), &self.animations);
         (ImageBudget { stills, motions, natural }, new)
     }
 

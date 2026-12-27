@@ -4,6 +4,7 @@
 //! into the style of an element where no sheet gives the property.
 //! https://html.spec.whatwg.org/multipage/rendering.html#dimRendering
 use super::*;
+use crate::image::natural_size::Extent;
 
 /// The size that an attribute gives.
 fn hint(doc: &Document, node: usize, name: &str, drawing: bool) -> Option<Length> {
@@ -63,7 +64,7 @@ pub(super) fn apply(
 /// The size of its own that a picture has.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum DrawingSize {
-    /// No drawing in a page. Its file decides.
+    /// The size of the picture counts.
     Other,
     /// Two sides, and so a shape.
     Whole(f32, f32),
@@ -87,12 +88,25 @@ impl Engine<'_> {
         side("width").zip(side("height"))
     }
 
-    /// What a drawing in the page says about its own size. Its attributes can
-    /// be newer than its picture.
+    /// The natural size of a picture with pixels, and what its file has of it.
+    pub(super) fn natural_size(&self, node: usize) -> Option<((usize, usize), Extent)> {
+        self.image_sizes.get(&node).map(|&size| crate::image::natural_size::natural(size))
+    }
+
+    /// What a drawing says about its own size. The attributes of one in the
+    /// page can be newer than its picture.
     /// https://www.w3.org/TR/SVG2/coords.html#SizingSVGInCSS
     pub(super) fn drawing_size(&self, node: usize) -> DrawingSize {
+        if !self.inline_svg(node) {
+            return match self.natural_size(node) {
+                Some((_, Extent::Shape(ratio))) if !self.sized_alone(node) =>
+                    DrawingSize::Shape(MAX_WIDTH as f32 * ratio.min(1.0), MAX_WIDTH as f32 / ratio.max(1.0)),
+                Some(((w, h), Extent::Sides(_))) if !self.sized_alone(node) => DrawingSize::Sides(w as f32, h as f32),
+                _ => DrawingSize::Other,
+            };
+        }
         // A drawing that is the page itself fills the window.
-        if !self.inline_svg(node) || self.parents[node] == Some(0) { return DrawingSize::Other; }
+        if self.parents[node] == Some(0) { return DrawingSize::Other; }
         let style = &self.styles[node];
         let side = |name| hint(self.doc, node, name, true).filter(|size| !size.has_percentage())
             .and_then(|size| size.resolve(0.0, style.font_size, style.root_font_size)).filter(|size| size.is_finite() && *size >= 0.0);

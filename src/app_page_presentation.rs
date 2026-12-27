@@ -1030,10 +1030,11 @@ impl App {
             styles: self.styles.clone(),
             style_bases: self.style_bases.clone(),
             base: self.base_location.clone(),
-            natural_sizes: inline_svg::natural_sizes(
+            natural_sizes: inline_svg::page_sizes(
                 &self.images,
                 &self.image_densities,
                 &self.inline_svg_sources,
+                &self.animations,
             ),
             fonts: if self.view == View::Page {
                 self.fonts.apart()

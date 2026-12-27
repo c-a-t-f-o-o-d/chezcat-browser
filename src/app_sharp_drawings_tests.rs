@@ -179,3 +179,35 @@ fn files_that_move_and_other_pictures_have_no_other_size() {
     let empty: Films = HashMap::new();
     assert!(!Sharp::new(&empty, 1.0, None).has(0, Layer::Image));
 }
+
+#[test]
+fn files_without_a_size_fill_their_places() {
+    let shape = HALF.replace(" width='24' height='24' viewBox", " viewBox");
+    let none = "<svg xmlns='http://www.w3.org/2000/svg'><rect width='50%' height='100%' fill='#f00'/></svg>";
+    let line = "<svg xmlns='http://www.w3.org/2000/svg' width='100%' height='10'><rect width='50%' height='100%' fill='#f00'/></svg>";
+    let page = folder("sharp-no-size", "<div class=p style='top:0;width:100px'><img id=a src=shape.svg style='display:block'></div>
+        <img class=p src=shape.svg style='top:100px;width:200px;height:100px;object-fit:none'>
+        <div class=p style='top:200px;width:200px;height:40px;background:url(shape.svg) no-repeat'></div>
+        <div class=p style='top:240px;width:200px;height:40px;background:url(none.svg)'></div>
+        <div class=p style='top:280px;width:200px;height:40px;background:url(line.svg) no-repeat'></div>
+        <div class=p style='top:320px;width:200px;height:40px;background:url(shape.svg) no-repeat 0 0/60px'></div>
+        <img class=p src=none.svg style='top:360px;width:200px;height:40px;object-fit:contain'>
+        <script>onload=function(){var i=document.getElementById('a'),b=i.getBoundingClientRect();document.title='size '+i.naturalWidth+'x'+i.naturalHeight+' '+b.width+'x'+b.height}</script>",
+        &[("shape.svg", &shape), ("none.svg", none), ("line.svg", line)]);
+    in_both(&page, |app| {
+        let expected = [
+            (10, "r50 w250"),
+            (90, "r50 w250"),
+            (150, "w50 r50 w200"),
+            (220, "r20 w280"),
+            (260, "r100 w200"),
+            (285, "r100 w200"),
+            (300, "w300"),
+            (350, "r30 w270"),
+            (380, "r100 w200"),
+        ];
+        wait(app, |app| app.document.title.starts_with("size") && !app.is_loading() && [220, 260, 285, 350].iter().all(|&y| row(app, y) != "w300"));
+        for (y, runs) in expected { assert_eq!(row(app, y), runs, "row {y}"); }
+        assert_eq!(app.document.title, "size 24x24 100x100");
+    });
+}

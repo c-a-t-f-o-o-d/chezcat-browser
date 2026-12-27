@@ -2,6 +2,8 @@
 //! page shows, so that they are sharp. The pictures of the page stay as they
 //! are, and so do the sizes that layout and scripts read.
 use crate::app::svg_animation::{Films, Layer};
+use crate::css::{BackgroundSize, Length};
+use crate::image::natural_size::Extent;
 use crate::image::{Bitmap, Film, MAX_ANIMATION_PIXELS, MAX_DIMENSION, MAX_PIXELS};
 use crate::javascript::ExecutionInterrupt;
 use std::cell::Cell;
@@ -35,6 +37,28 @@ impl<'a> Sharp<'a> {
     fn film(&self, node: usize, layer: Layer) -> Option<&'a Film> {
         if self.films.is_empty() { return None; }
         self.films.get(&(node, layer))?.0.film.as_ref().filter(|film| !film.moves())
+    }
+
+    /// The size of a background whose file has only a shape, or no size.
+    /// https://www.w3.org/TR/css-backgrounds-3/#the-background-size
+    pub(super) fn background_size(&self, node: usize, size: BackgroundSize) -> BackgroundSize {
+        let whole = Length::Percent(100.0);
+        let Some((file, film)) = self.films.get(&(node, Layer::Background)).and_then(|(file, _)| Some((file, file.film.as_ref()?))) else { return size };
+        let none = BackgroundSize::Dimensions([Length::Auto; 2]);
+        let size = if size == BackgroundSize::Auto { none } else { size };
+        match (film.extent(), size) {
+            (Extent::Shape(_), _) if size == none => BackgroundSize::Contain,
+            (Extent::Sides(given), BackgroundSize::Dimensions(sides)) => {
+                let own = file.frames.first().map_or([0; 2], |frame| [frame.bitmap.width, frame.bitmap.height]);
+                BackgroundSize::Dimensions([0, 1].map(|axis| match sides[axis] {
+                    Length::Auto if given[axis] => Length::Px(own[axis] as f32),
+                    Length::Auto => whole,
+                    side => side,
+                }))
+            }
+            (Extent::Sides(_), _) => BackgroundSize::Dimensions([whole; 2]),
+            _ => size,
+        }
     }
 
     /// The picture of a node for a place of this size. None leaves the one

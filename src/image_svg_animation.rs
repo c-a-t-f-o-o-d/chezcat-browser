@@ -735,8 +735,7 @@ pub struct Film {
     /// Whether its elements for animations say how it looks.
     timed: bool,
     moves: bool,
-    /// Whether it follows another size. Without a `viewBox` it is stretched.
-    follows: std::sync::OnceLock<bool>,
+    own: OwnSize,
     drawn: std::sync::Mutex<Vec<Drawn>>,
 }
 
@@ -759,13 +758,16 @@ impl Film {
         let mut source = Vec::new();
         source.try_reserve_exact(data.len()).map_err(|_| "Cannot retain an SVG file.")?;
         source.extend_from_slice(data);
-        Ok(Self { source, timed, moves: false, follows: Default::default(), drawn: Default::default() })
+        Ok(Self { source, timed, moves: false, own: OwnSize::default(), drawn: Default::default() })
     }
 
     pub(crate) fn bytes(&self) -> usize { self.source.len() }
 
     /// Whether the file has another frame after its first one.
     pub(crate) fn moves(&self) -> bool { self.moves }
+
+    /// What the file says about its size.
+    pub(crate) fn extent(&self) -> super::super::natural_size::Extent { self.own.extent }
 
     /// The pixels at a document time in seconds, at the size of the file.
     pub(crate) fn frame(&self, time: f64, timeline: &std::cell::RefCell<Option<Timeline>>, check: &dyn Fn() -> ImageResult<()>) -> ImageResult<Bitmap> {
@@ -782,10 +784,8 @@ impl Film {
     /// The first frame in pixels of the page, with this many for a CSS pixel.
     /// https://www.w3.org/TR/css-images-3/#sizing
     pub(crate) fn at_size(&self, size: (usize, usize), zoom: f64, check: &dyn Fn() -> ImageResult<()>) -> ImageResult<Bitmap> {
-        let follows = match self.follows.get() {
-            Some(follows) => *follows,
-            None => { let follows = has_view_box(&self.source, check)?; *self.follows.get_or_init(|| follows) }
-        };
+        // Without a `viewBox` a file of a certain size is stretched.
+        let follows = self.own.view_box || matches!(self.own.extent, super::super::natural_size::Extent::Sides(_));
         let timeline = std::cell::RefCell::new(None);
         let playhead = self.timed.then_some(Playhead { timeline: &timeline, time: 0. });
         self.paint(if follows { Target { used: Some(size), zoom: Some(zoom), playhead, ..Target::default() } }
@@ -833,11 +833,13 @@ pub(super) fn moving(data: &[u8]) -> bool {
 
 /// An SVG file as it is at the begin of its document time, and its source.
 pub(in crate::image) fn decode_file(data: &[u8], check: &dyn Fn() -> ImageResult<()>) -> ImageResult<super::super::DecodedImage> {
-    let timeline = std::cell::RefCell::new(None);
+    let (timeline, own) = (std::cell::RefCell::new(None), std::cell::Cell::new(OwnSize::default()));
     let mut film = Film::new(data, moving(data))?;
-    let first = film.timed.then(|| film.frame(0., &timeline, check).ok()).flatten();
+    let target = Target { own: Some(&own), ..Target::default() };
+    let first = film.timed.then(|| film.paint(Target { playhead: Some(Playhead { timeline: &timeline, time: 0. }), ..target }, check).ok()).flatten();
     film.timed = first.is_some();
-    let first = match first { Some(first) => first, None => super::decode(data, check)? };
+    let first = match first { Some(first) => first, None => film.paint(target, check)? };
+    film.own = own.get();
     film.moves = timeline.borrow().as_ref().is_some_and(|timeline| film.timed && timeline.next().is_some());
     let mut image = super::super::DecodedImage::still(first);
     let frame = super::super::ImageFrame { bitmap: image.bitmap.clone(), delay_ms: 0 };

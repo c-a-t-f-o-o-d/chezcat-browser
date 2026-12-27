@@ -2458,7 +2458,7 @@ impl App {
         } else if let Some(viewport) = prepared {
             layout::Layout::from_parts(viewport, self.stylesheet_cache.clone())
         } else {
-            let sizes = inline_svg::natural_sizes(&self.images,&self.image_densities,&self.inline_svg_sources);
+            let sizes = inline_svg::page_sizes(&self.images,&self.image_densities,&self.inline_svg_sources,&self.animations);
             let checked = |node| {
                 self.forms
                     .controls
@@ -2516,7 +2516,7 @@ impl App {
                     self.width - 12,
                     viewport_height,
                     self.zoom,
-                    inline_svg::natural_sizes(&self.images,&self.image_densities,&self.inline_svg_sources),
+                    inline_svg::page_sizes(&self.images,&self.image_densities,&self.inline_svg_sources,&self.animations),
                     &self.page,
                 );
             }
@@ -3440,7 +3440,7 @@ impl App {
                 self.width - 12,
                 height,
                 self.zoom,
-                inline_svg::natural_sizes(&self.images,&self.image_densities,&self.inline_svg_sources),
+                inline_svg::page_sizes(&self.images,&self.image_densities,&self.inline_svg_sources,&self.animations),
             );
         }
     }

@@ -276,6 +276,7 @@ impl DocumentPainter<'_> {
                     if self.view == View::Page && visible {
                         {
                             let mut presentation = presentation;
+                            if let Some(sharp) = self.sharp { presentation.size = sharp.background_size(node, presentation.size); }
                             let mut bitmap = self.backgrounds.get(&node).cloned();
                             let rect = crate::paint::ClipRect::new(x, y, width, height);
                             let origin = crate::paint::ClipRect::new(rect.left.saturating_add(origin_insets[3]),

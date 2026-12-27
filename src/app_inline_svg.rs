@@ -66,6 +66,21 @@ impl SourceBudget {
     }
 }
 
+/// The natural sizes of the pictures of a page. Files that are drawings also
+/// say what they have of a size.
+pub(super) fn page_sizes(
+    images: &HashMap<usize, std::sync::Arc<Bitmap>>,
+    densities: &HashMap<usize, f64>,
+    sources: &HashMap<usize, Source>,
+    files: &HashMap<usize, super::animation::Playback>,
+) -> HashMap<usize, (usize, usize)> {
+    let mut sizes = natural_sizes(images, densities, sources);
+    for (node, file) in files {
+        if let Some(size) = sizes.get_mut(node).filter(|_| !sources.contains_key(node)) { *size = file.animation().natural(*size); }
+    }
+    sizes
+}
+
 pub(super) fn natural_sizes(
     images: &HashMap<usize, std::sync::Arc<Bitmap>>,
     densities: &HashMap<usize, f64>,
