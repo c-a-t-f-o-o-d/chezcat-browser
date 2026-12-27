@@ -427,6 +427,13 @@ impl NodeStore {
 
     pub(crate) fn picture_changed(&self, node: usize) -> bool { self.pictures.as_ref().is_some_and(|pictures| pictures.contains(&node)) }
 
+    /// How many such changes wait, and whether one after them was of this image.
+    pub(crate) fn picture_changes(&self) -> usize { self.pictures.as_ref().map_or(0, Vec::len) }
+
+    pub(crate) fn picture_changed_since(&self, node: usize, changes: usize) -> bool {
+        self.pictures.as_ref().and_then(|pictures| pictures.get(changes..)).is_some_and(|later| later.contains(&node))
+    }
+
     pub(crate) fn take_changed_pictures(&mut self) -> Vec<usize> { self.pictures.as_mut().map(take).unwrap_or_default() }
 
     /// Put a node in front of a child of `parent`, or after its last child.

@@ -2,13 +2,13 @@
 //! binding functions take from them. Register a new interface in INTERFACES.
 use super::*;
 use crate::interface_description::{Assignment, Conversion, Entry, Exposure, Interface, Kind, Member, Place, Presence, Registry, Signature, Step, Style, Type};
-use crate::javascript::ScriptedOperation;
+use crate::javascript::{NativePromise, NativePromiseFailure, ScriptedOperation};
 use std::sync::LazyLock;
 
 static INTERFACES: &[&Interface<Handles>] = &[&script_document_write::INTERFACE, &script_element_attribute_methods::ELEMENT,
     &script_svg_time::ANIMATION, &script_svg_time::ROOT, &script_svg_time::TIME_EVENT, &script_svg_text::CONTENT,
     &script_svg_shape::GRAPHICS, &script_svg_shape::GEOMETRY, &script_font_set::INTERFACE, &script_font_set::EVENT,
-    &script_foreign_element::HTML, &script_foreign_element::SVG, &script_foreign_element::MATHML];
+    &script_foreign_element::HTML, &script_image_decode::INTERFACE, &script_foreign_element::SVG, &script_foreign_element::MATHML];
 
 /// Interfaces whose objects are handles to nodes and other native objects.
 pub(super) struct Handles;
@@ -39,6 +39,8 @@ pub(super) enum Act {
     Native(fn(&mut Bridge<'_>, u32, &[Value]) -> Result<Value, String>),
     /// Creates script objects or runs other operations, so the engine runs it.
     Scripted(ScriptedOperation),
+    /// Gets the promise that the call returns, and settles it later.
+    Promised(fn(&mut Bridge<'_>, u32, NativePromise) -> Result<(), NativePromiseFailure>),
 }
 
 /// One installed operation: a method, a getter or a setter.
@@ -72,7 +74,7 @@ fn missing(interface: &Interface<Handles>, member: &Member<Handles>) -> Option<&
             (0..=signature.arguments.len()).any(|count| !member.conversions(count).iter().all(known)).then_some("this conversion"),
         Kind::Operation { .. } => Some("overloads and variadic arguments"),
         Kind::Attribute { set: Assignment::Replace | Assignment::Forward(_), .. } => Some("this assignment"),
-        Kind::Attribute { .. } => member.assignment().is_some_and(|value| !known(&value) || number(&value) || value.nullable).then_some("this conversion"),
+        Kind::Attribute { .. } => member.assignment().is_some_and(|value| !known(&value) || number(&value) || value.nullable && !text(&value)).then_some("this conversion"),
     }
 }
 
@@ -200,7 +202,12 @@ impl Described {
     }
 
     pub(super) fn scripted(&self) -> Option<ScriptedOperation> {
-        match self.behavior.act { Act::Scripted(operation) => Some(operation), Act::Native(_) => None }
+        match self.behavior.act { Act::Scripted(operation) => Some(operation), _ => None }
+    }
+
+    /// What runs with the promise that the engine has made for the call.
+    pub(super) fn promised(&self) -> Option<fn(&mut Bridge<'_>, u32, NativePromise) -> Result<(), NativePromiseFailure>> {
+        match self.behavior.act { Act::Promised(act) => Some(act), _ => None }
     }
 
     pub(super) fn run(&self, bridge: &mut Bridge<'_>, object: u32, args: &[Value]) -> Result<Value, String> {
@@ -217,7 +224,7 @@ impl Described {
                 act(bridge, object, &args.iter().enumerate().map(whole).collect::<Result<Vec<_>, _>>()?)
             }
             Act::Native(act) => act(bridge, object, args),
-            Act::Scripted(_) => Err(format!("{name} is not a native operation.")),
+            Act::Scripted(_) | Act::Promised(_) => Err(format!("{name} is not a native operation.")),
         }
     }
 }
@@ -227,6 +234,9 @@ pub(super) struct Assigned { described: &'static Described, readonly: bool, valu
 
 impl Assigned {
     pub(super) fn text(&self) -> bool { self.value.is_some_and(|value| value.step == Step::String(Type::DomString)) }
+
+    /// Whether null and undefined are assigned as null.
+    pub(super) fn nullable(&self) -> bool { self.value.is_some_and(|value| value.nullable) }
 
     /// The integer type that an assigned value is converted to.
     fn integer(&self) -> Option<Type> {

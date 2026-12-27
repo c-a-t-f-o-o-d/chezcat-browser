@@ -9,10 +9,12 @@ use crate::image_selection::{has_srcset_tokens, Selector};
 impl Page {
     /// Choose the files of images whose source set may have changed.
     pub(super) fn choose_images(&mut self, doc: &mut Document, forms: &mut Forms) {
-        if !doc.nodes.pictures_changed() && !self.state.images.has_undecided() { return; }
-        if let Err(error) = (Bridge { doc, forms, state: &mut self.state }).choose_images() {
-            self.state.error("Responsive picture", &error);
+        let decodes = self.begin_image_decodes(doc);
+        if doc.nodes.pictures_changed() || self.state.images.has_undecided() {
+            let chosen = (Bridge { doc: &mut *doc, forms, state: &mut self.state }).choose_images();
+            if let Err(error) = chosen { self.state.error("Responsive picture", &error); }
         }
+        self.follow_image_decodes(doc, decodes);
     }
 }
 

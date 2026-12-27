@@ -608,6 +608,7 @@ impl Runtime {
                 let image=*self.native_constructor_prototypes.get(&key).ok_or_else(||Fault::new("Missing canonical Image prototype."))?;
                 self.objects[image].prototype=Some(Ordinary::Object(parent));
                 self.store_symbol_property(image,self.symbol_to_string_tag.unwrap(),Value::String("HTMLImageElement".into()),Some((false,false,true)))?;
+                self.define_described_members(image,window,"HTMLImageElement")?;
             }
             self.define_dataset_interface(window)?;
             self.define_node_list_iteration_interface(window)?;
