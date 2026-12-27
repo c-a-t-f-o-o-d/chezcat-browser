@@ -281,3 +281,13 @@ fn registration_refuses_faulty_descriptions() {
     ]);
     assert_eq!(Registry::new(&[&ELEMENT]).err().unwrap(), ["Element: Node is not registered"]);
 }
+
+#[test]
+fn a_namespace_has_its_members_itself_and_nothing_to_construct() {
+    static GOOD: Interface<Table> = Interface { name: "Space", parent: Parent::Namespace, members: &[Member::operation("run", &[Signature::new(&[], T::Undefined)], 1).at(Place::Constructor)], ..PLAIN };
+    static FAULTY: Interface<Table> = Interface { name: "Faulty", parent: Parent::Namespace, constructor: Some((&[Signature::new(&[], T::Undefined)], 1)),
+        members: &[Member::operation("run", &[Signature::new(&[], T::Undefined)], 1)], ..PLAIN };
+    let registry = Registry::new(&[&GOOD]).unwrap_or_else(|problems| panic!("{}", problems.join("\n")));
+    assert!(registry.find("Space", "run").is_some() && !registry.inherits("Space", "Object"));
+    assert_eq!(Registry::new(&[&FAULTY]).err().unwrap(), ["Faulty.constructor: a namespace has none", "Faulty.run: a namespace has no prototype and no instance"]);
+}

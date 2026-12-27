@@ -1,12 +1,13 @@
 //! The described interfaces over engine objects: installation, conversion of
 //! arguments and calls. Register a new interface in INTERFACES.
 use super::{Accessors, Builtin, Declaration, Fault, Host, Runtime, Value};
-use crate::interface_description::{Assignment, Conversion, Exposure, Interface, Kind, Member, MemberNumber, Place, Registry, Step, Style, Type};
+use crate::interface_description::{Assignment, Conversion, Exposure, Interface, Kind, Member, MemberNumber, Parent, Place, Registry, Step, Style, Type};
 use std::sync::LazyLock;
 
 static INTERFACES: &[&Interface<Objects>] = &[&super::headers_api::HEADERS, &super::point_api::READ_ONLY, &super::point_api::POINT,
     &super::matrix_api::READ_ONLY, &super::matrix_api::MUTABLE, &super::quad_api::INTERFACE, &super::rect_list_api::INTERFACE,
-    &super::xml_serializer_api::INTERFACE, &super::font_face_api::INTERFACE, &super::font_face_api::EVENT_INTERFACE];
+    &super::xml_serializer_api::INTERFACE, &super::font_face_api::INTERFACE, &super::font_face_api::EVENT_INTERFACE,
+    &super::css_object_api::NAMESPACE];
 
 /// Interfaces whose objects are engine objects with native data.
 pub(super) struct Objects;
@@ -61,8 +62,8 @@ fn missing(member: &Member<Objects>) -> Option<&'static str> {
     match member.kind {
         Kind::Operation { run: Run::Constructor(_), .. } => Some("a constructor as a member"),
         Kind::Operation { run: Run::Static(_), .. } if member.place == Place::Prototype => Some("a receiver"),
-        Kind::Operation { run: Run::Static(_), signatures: [signature] } =>
-            (!signature.arguments.iter().all(|argument| argument.own_conversion)).then_some("this conversion"),
+        Kind::Operation { run: Run::Static(_), signatures } =>
+            (!signatures.iter().flat_map(|signature| signature.arguments).all(|argument| argument.own_conversion)).then_some("this conversion"),
         Kind::Operation { signatures: [signature], .. } if signature.variadic().is_none() =>
             (0..=signature.arguments.len()).any(|count| !member.conversions(count).iter().all(known)).then_some("this conversion"),
         Kind::Operation { .. } => Some("overloads and variadic arguments"),
@@ -142,6 +143,20 @@ impl Runtime {
         }
         self.store_symbol_property(prototype, self.symbol_to_string_tag.unwrap(), Value::String(name.into()), Some((false, false, true)))?;
         Ok(id)
+    }
+
+    /// Installs a namespace: an ordinary object with functions.
+    pub(super) fn install_described_namespace(&mut self, name: &'static str) -> Result<(), Fault> {
+        let namespace = TABLES.interfaces.iter().find(|interface| interface.name == name && matches!(interface.parent, Parent::Namespace))
+            .ok_or_else(|| Fault::new(format!("{name} is not described as a namespace.")))?;
+        let object = self.new_object(None)?;
+        for member in namespace.members() {
+            let number = TABLES.registry.find(name, member.name).expect("the registry has every member");
+            let function = self.native_function(Builtin::Described(Described::Operation(number)), member.name)?;
+            self.store_property(object, member.name.into(), function, Some((true, true, true)))?;
+        }
+        self.store_symbol_property(object, self.symbol_to_string_tag.unwrap(), Value::String(name.into()), Some((false, false, true)))?;
+        self.put_binding(self.global_environment, name.into(), Some(Value::Object(object)), Declaration::Var, false)
     }
 
     pub(super) fn call_described(&mut self, described: Described, args: &[Value], this: Value, host: &mut dyn Host) -> Result<Value, Fault> {

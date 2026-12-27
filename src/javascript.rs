@@ -591,6 +591,8 @@ pub(crate) use matrix_api::Matrix;
 mod quad_api;
 #[path = "xml_serializer_api.rs"]
 mod xml_serializer_api;
+#[path = "css_object_api.rs"]
+mod css_object_api;
 #[path = "font_face_api.rs"]
 mod font_face_api;
 pub(crate) use font_face_api::FaceChange;
@@ -1713,6 +1715,9 @@ pub trait Host {
     fn change_font_face(&mut self, _id: u64, _change: FaceChange) -> Result<(), String> { Ok(()) }
     /// The faces that a font and a text can need. None is a syntax error.
     fn matching_fonts(&mut self, _font: &str, _text: &str) -> Result<Option<Vec<crate::fonts::FaceState>>, String> { Ok(None) }
+    /// What CSS.supports() answers for a property with its value, or for a
+    /// condition alone.
+    fn css_supports(&mut self, _text: &str, _value: Option<&str>) -> Result<bool, String> { Err("The page has no style sheets.".into()) }
     /// Whether nothing is on its way that could need further fonts.
     fn fonts_can_settle(&self) -> bool { true }
     fn lay_out_for_fonts(&mut self) -> Result<(), String> { Ok(()) }
@@ -6132,6 +6137,7 @@ impl Runtime {
         self.reserve_deferred_global_orders(intrinsic_realms::MATRIX_GLOBALS)?;
         self.reserve_deferred_global_orders(intrinsic_realms::XML_SERIALIZER_GLOBALS)?;
         self.reserve_deferred_global_orders(intrinsic_realms::FONT_FACE_GLOBALS)?;
+        self.reserve_deferred_global_orders(intrinsic_realms::NAMESPACE_GLOBALS)?;
         if self.deferred_intrinsics & 16 == 0 { self.initialize_dom_exception()?; }
         else { self.reserve_deferred_global_orders(intrinsic_realms::DOM_EXCEPTION_GLOBALS)?; }
         if self.deferred_intrinsics & 32 == 0 { self.initialize_image_data()?; }
