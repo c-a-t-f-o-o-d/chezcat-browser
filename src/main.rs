@@ -81,6 +81,7 @@ mod password_store;
 mod permissions_policy;
 #[cfg(target_os = "windows")]
 mod platform;
+mod private_file_system;
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 mod profile;
 mod public_suffix;
