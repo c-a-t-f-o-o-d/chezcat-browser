@@ -53,7 +53,7 @@ impl Bridge<'_> {
         plain(self.state, &source[start..], &mut result)?;
         Ok(result)
     }
-    fn css_text_block(&mut self, source: &str, cssom: bool) -> Result<String, String> {
+    pub(super) fn css_text_block(&mut self, source: &str, cssom: bool) -> Result<String, String> {
         if source.len() > self.state.limits.host.string_bytes {
             return Err("Inline CSS exceeds the string limit.".into());
         }

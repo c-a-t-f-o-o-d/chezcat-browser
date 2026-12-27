@@ -356,7 +356,7 @@ pub(crate) enum Kind<S: Style> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Place {
     Prototype,
-    /// Static members.
+    /// Static members, and all members of a namespace.
     Constructor,
     /// [LegacyUnforgeable] members, and all members of a global.
     Instance,
@@ -532,6 +532,9 @@ pub(crate) enum Parent<S: Style> {
     Described(&'static Interface<S>),
     /// An interface that has no description yet.
     Named(&'static str),
+    /// No interface at all: a namespace object, which has its members itself.
+    /// https://webidl.spec.whatwg.org/#es-namespaces
+    Namespace,
 }
 
 /// The properties of a legacy platform object that follow its data.
@@ -637,9 +640,12 @@ impl<S: Style> Registry<S> {
                 signature_problems(signatures, &mut found);
                 problems.extend(found.into_iter().map(|problem| format!("{name}.constructor: {problem}")));
             }
+            let namespace = matches!(interface.parent, Parent::Namespace);
+            if namespace && interface.constructor.is_some() { problems.push(format!("{name}.constructor: a namespace has none")); }
             for member in interface.members() {
                 let mut found = Vec::new();
                 member.problems(&mut found);
+                if namespace && member.place != Place::Constructor { found.push("a namespace has no prototype and no instance".into()); }
                 let named = |part: &str| -> &'static str { Box::leak(format!("\0{name}.{part}{}", member.name).into_boxed_str()) };
                 let (part, setter) = match member.kind {
                     Kind::Attribute { set, .. } => ("get.", matches!(set, Assignment::Run(_)).then(|| named("set."))),
@@ -664,7 +670,7 @@ impl<S: Style> Registry<S> {
             }
         }
         for &interface in interfaces {
-            let parent = match interface.parent { Parent::Described(parent) => parent.name, Parent::Named(name) => name, Parent::None => continue };
+            let parent = match interface.parent { Parent::Described(parent) => parent.name, Parent::Named(name) => name, Parent::None | Parent::Namespace => continue };
             let described = matches!(interface.parent, Parent::Described(_));
             if described != registry.interfaces.contains_key(parent) {
                 problems.push(format!("{}: {parent} is {}", interface.name, if described { "not registered" } else { "described now" }));
@@ -690,7 +696,7 @@ impl<S: Style> Registry<S> {
         let mut at = self.interface(interface);
         while let Some(interface) = at {
             if interface.name == ancestor { return true; }
-            at = match interface.parent { Parent::Described(parent) => Some(parent), Parent::Named(name) => return name == ancestor, Parent::None => None };
+            at = match interface.parent { Parent::Described(parent) => Some(parent), Parent::Named(name) => return name == ancestor, Parent::None | Parent::Namespace => None };
         }
         false
     }

@@ -6811,6 +6811,7 @@ impl Host for Bridge<'_> {
     fn font_face_room(&self, bytes: usize) -> Result<(), String> { self.state.page_fonts.room(bytes) }
     fn change_font_face(&mut self, id: u64, change: crate::javascript::FaceChange) -> Result<(), String> { Bridge::change_font_face(self, id, change); Ok(()) }
     fn matching_fonts(&mut self, font: &str, text: &str) -> Result<Option<Vec<crate::fonts::FaceState>>, String> { Bridge::matching_fonts(self, font, text) }
+    fn css_supports(&mut self, text: &str, value: Option<&str>) -> Result<bool, String> { Bridge::css_supports(self, text, value) }
     fn fonts_can_settle(&self) -> bool { self.state.fonts_can_settle() }
     fn lay_out_for_fonts(&mut self) -> Result<(), String> { Bridge::lay_out_for_fonts(self) }
     fn fonts_changed(&mut self) { self.queue_fonts(); }
