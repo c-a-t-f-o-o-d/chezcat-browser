@@ -320,6 +320,19 @@ impl Engine<'_> {
         }
     }
 
+    /// The `width` or `height` attribute that counts for an image. In a picture
+    /// it can be that of the chosen source.
+    /// https://html.spec.whatwg.org/multipage/rendering.html#dimRendering
+    pub(super) fn image_attribute(&self, node: usize, name: &str) -> Option<&str> {
+        let picture = self.doc.nodes.parent(node).is_some_and(|parent| crate::html::html_name(&self.doc.nodes[parent]) == "picture");
+        if !picture { return self.doc.attr(node, name); }
+        let source = *self.leaves.dimension_sources.borrow_mut().entry(node).or_insert_with(|| {
+            let window = viewport_style_environment(self.doc, self.viewport.width, self.viewport.height, self.zoom);
+            crate::image_selection::Selector::new(self.doc, crate::image_selection::Environment::of_page(window, self.zoom)).dimension_source(node)
+        });
+        self.doc.attr(source, name)
+    }
+
     /// An image with automatic sizes has a size of its own, so that its file
     /// can depend on it. This is what `contain: size` and
     /// `contain-intrinsic-size: 300px 150px` do in the standard.
@@ -343,8 +356,7 @@ impl Engine<'_> {
         let alone = self.sized_alone(node);
         let natural = if alone { Some((300, 150)) } else { self.image_sizes.get(&node).copied() };
         let attribute = |name| {
-            self.doc
-                .attr(node, name)
+            self.image_attribute(node, name)
                 .and_then(|value| value.trim().parse::<f32>().ok())
                 .filter(|value| value.is_finite() && *value >= 0.0)
                 .map(|value| (value * self.zoom).round().clamp(0.0, MAX_WIDTH as f32) as i32)
@@ -752,3 +764,7 @@ impl Engine<'_> {
             && !self.finished()).then_some((node, false));
     }
 }
+
+#[cfg(test)]
+#[path = "layout_image_source_size_tests.rs"]
+mod image_source_size_tests;

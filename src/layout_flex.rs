@@ -562,8 +562,7 @@ impl Engine<'_> {
                 // hints. They also constrain flex sizing, including stretching.
                 let hint = |name| {
                     if self.canvas(child) { return None; }
-                    self.doc
-                        .attr(child, name)
+                    self.image_attribute(child, name)
                         .and_then(|v| v.trim().parse::<f32>().ok())
                         .filter(|n| n.is_finite() && *n >= 0.0)
                         .map(|n| Length::Px(n.min(MAX_WIDTH as f32 / self.zoom)))

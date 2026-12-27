@@ -1856,3 +1856,92 @@ fn an_image_with_automatic_sizes_asks_for_the_file_of_its_width() {
         assert_eq!(app.document.title, "small.ppmlarge.ppm");
     });
 }
+
+#[test]
+fn a_picture_takes_its_size_from_the_source_that_the_window_chooses() {
+    let page = format!("<!doctype html><title>Seen</title><body style='margin:0'><picture><source id=s media='(min-width:700px)' srcset='/large.ppm 2x' width=100 height=50><img id=i src=/small.ppm width=30 height=20></picture>\
+        <script>{LOOK}var i=document.getElementById('i'),s=document.getElementById('s');onkeydown=function(){{s.setAttribute('width','70');document.title+=' '+i.width+'x'+i.height+' '+i.offsetWidth+'x'+i.offsetHeight}}</script>");
+    let (small, large) = (colored(9, 9, "250 0 0"), colored(120, 40, "69 33 205"));
+    both(|app| {
+        let site = Site::new(&[("/page", &page), ("/small.ppm", &small), ("/large.ppm", &large)]);
+        site.open(app, "/page");
+        wait(app, "the size of the image", |app| area(app, 0xfa0000) == 30 * 20);
+        settled(app);
+        app.resize(800, 480);
+        wait(app, "the size of the source", |app| area(app, 0x4521cd) == 100 * 50);
+        app.key(0x41, false, false, false);
+        wait(app, "a new width of the source", |app| area(app, 0x4521cd) == 70 * 50);
+        assert!(app.document.title.ends_with(" 70x50 70x50"), "{}", app.document.title);
+        app.resize(640, 480);
+        wait(app, "the size of the image again", |app| area(app, 0xfa0000) == 30 * 20);
+    });
+}
+
+#[test]
+fn a_stopped_page_follows_the_window_when_it_goes_on() {
+    let (small, large) = (colored(9, 9, "250 0 0"), colored(120, 40, "69 33 205"));
+    both(|app| {
+        let site = Site::new(&[("/page", WIDE), ("/small.ppm", &small), ("/large.ppm", &large)]);
+        site.open(app, "/page");
+        wait(app, "the small file", |app| area(app, 0xfa0000) == 81);
+        settled(app);
+        app.stop_loading();
+        let stopped = app.native_page_stopped();
+        app.resize(800, 480);
+        go_on(app, 150);
+        assert_eq!(site.seen("/large.ppm"), !stopped);
+        assert_eq!(area(app, 0xfa0000) == 81, stopped);
+        // A page that Stop has halted goes on with the next key.
+        app.key(0x41, false, false, false);
+        wait(app, "the large file", |app| area(app, 0x4521cd) == 60 * 20);
+        assert!(!app.native_page_stopped());
+    });
+}
+
+#[test]
+fn an_image_of_the_markup_that_moves_needs_no_second_request() {
+    let page = format!("<!doctype html><title>Seen</title><body style='margin:0'><picture><source srcset=/large.ppm><img id=i src=/small.ppm></picture><p id=p></p><script>{LOOK}onkeydown=function(){{var i=document.getElementById('i');(i.parentNode.id=='p'?document.querySelector('picture'):document.getElementById('p')).append(i)}}</script>");
+    let (small, large) = (colored(9, 9, "250 0 0"), colored(60, 20, "69 33 205"));
+    both(|app| {
+        let site = Site::new(&[("/page", &page), ("/small.ppm", &small), ("/large.ppm", &large)]);
+        site.open(app, "/page");
+        wait(app, "the source", |app| area(app, 0x4521cd) == 60 * 20);
+        settled(app);
+        assert!(!site.seen("/small.ppm"));
+        app.key(0x41, false, false, false);
+        wait(app, "the own file", |app| area(app, 0xfa0000) == 81);
+        settled(app);
+        app.key(0x41, false, false, false);
+        wait(app, "the source again", |app| area(app, 0x4521cd) == 60 * 20);
+        settled(app);
+        assert_eq!((count(&site, "/small.ppm"), count(&site, "/large.ppm")), (1, 1));
+    });
+}
+
+#[test]
+fn a_source_that_a_script_changes_counts_for_the_image_after_it() {
+    let source = "var s=document.createElement('source');s.srcset='/large.ppm';s.setAttribute('width','30');s.setAttribute('height','10');document.getElementById('p').prepend(s)";
+    let (small, large) = (colored(9, 9, "250 0 0"), colored(60, 20, "69 33 205"));
+    let (large_seen, small_seen) = ((300, 0, "Seen i:large.ppm 60x20"), (0, 81, "Seen i:small.ppm 9x9"));
+    for (before, script, (large_area, small_area, title)) in [
+        ("", source.to_owned(), large_seen),
+        ("", format!("{source};s.media='print'"), small_seen),
+        ("<source srcset=/large.ppm>", "document.querySelector('source').remove()".into(), small_seen),
+        ("<source srcset=/small.ppm width=30 height=10>", "document.querySelector('source').srcset='/large.ppm'".into(), large_seen),
+    ] {
+        for rest in ["", "<script src=/held.js></script>"] {
+            let page = format!("<!doctype html><title>Seen</title><body style='margin:0'><script>{LOOK}</script><picture id=p>{before}<script>{script}</script><img id=i src=/small.ppm></picture>{rest}");
+            both(|app| {
+                let site = Site::new(&[("/page", &page), ("/small.ppm", &small), ("/large.ppm", &large), ("/held.js", "")]);
+                site.open(app, "/page");
+                wait(app, &script, |app| (area(app, 0x4521cd), area(app, 0xfa0000)) == (large_area, small_area));
+                go_on(app, 30);
+                site.release();
+                settled(app);
+                // The loader may ask for the file of the markup, but the page
+                // learns only of the one that the image has chosen, and once.
+                assert_eq!(app.document.title, title, "{script}{rest}");
+            });
+        }
+    }
+}

@@ -132,59 +132,11 @@ impl<'a> Selector<'a> {
             return result;
         }
         let width = self.widths.and_then(|widths| widths.get(&node).copied()).filter(|_| allows_auto_sizes(self.document, node));
-        if let Some((picture, place)) = self.picture(node).zip(self.document.nodes.position(node)) {
-            let sources = self.sources(picture);
-            for (examined, &(source, position)) in sources.iter().enumerate() {
-                if position >= place {
-                    break;
-                }
-                if examined == MAX_SOURCES {
-                    note(
-                        &mut result.diagnostics,
-                        "Picture source limit reached (64); using the img source set.",
-                    );
-                    break;
-                }
-                let Some(value) = self.document.attr(source, "srcset") else {
-                    continue;
-                };
-                if let Some(mime) = self.document.attr(source, "type") {
-                    if !supported_mime(mime) {
-                        note(
-                            &mut result.diagnostics,
-                            "A picture source has an unsupported image MIME type and was skipped.",
-                        );
-                        continue;
-                    }
-                }
-                if let Some(media) = self.document.attr(source, "media") {
-                    match self.environment.media().picture_media(media, self.environment.density) {
-                        Some(true) => {}
-                        Some(false) => continue,
-                        None => {
-                            note(
-                                &mut result.diagnostics,
-                                "Unsupported or invalid picture media condition skipped.",
-                            );
-                            continue;
-                        }
-                    }
-                }
-                let candidates = parse_srcset(value, &mut result.diagnostics);
-                if candidates.is_empty() {
-                    continue;
-                }
-                let size = source_size(
-                    self.document.attr(source, "sizes").unwrap_or(""),
-                    self.environment,
-                    width,
-                    &mut result.diagnostics,
-                );
-                result.image = choose(candidates, size, self.environment.density, source, true);
-                if result.image.is_some() {
-                    return result;
-                }
-            }
+        if let Some((source, candidates)) = self.picture_source(node, &mut result.diagnostics) {
+            let sizes = self.document.attr(source, "sizes").unwrap_or("");
+            let size = source_size(sizes, self.environment, width, &mut result.diagnostics);
+            result.image = choose(candidates, size, self.environment.density, source, true);
+            if result.image.is_some() { return result; }
         }
         let value = self.document.attr(node, "srcset").unwrap_or("");
         let mut candidates = parse_srcset(value, &mut result.diagnostics);
@@ -212,6 +164,45 @@ impl<'a> Selector<'a> {
         );
         result.image = choose(candidates, size, self.environment.density, node, responsive);
         result
+    }
+
+    /// The first source of the picture around an image that can be used.
+    fn picture_source(&self, node: usize, notes: &mut Vec<String>) -> Option<(usize, Vec<Candidate>)> {
+        let (picture, place) = self.picture(node).zip(self.document.nodes.position(node))?;
+        for (examined, &(source, position)) in self.sources(picture).iter().enumerate() {
+            if position >= place { break; }
+            if examined == MAX_SOURCES {
+                note(notes, "Picture source limit reached (64); using the img source set.");
+                break;
+            }
+            let Some(value) = self.document.attr(source, "srcset") else { continue };
+            if self.document.attr(source, "type").is_some_and(|mime| !supported_mime(mime)) {
+                note(notes, "A picture source has an unsupported image MIME type and was skipped.");
+                continue;
+            }
+            if let Some(media) = self.document.attr(source, "media") {
+                match self.environment.media().picture_media(media, self.environment.density) {
+                    Some(true) => {}
+                    Some(false) => continue,
+                    None => {
+                        note(notes, "Unsupported or invalid picture media condition skipped.");
+                        continue;
+                    }
+                }
+            }
+            let candidates = parse_srcset(value, notes);
+            if !candidates.is_empty() { return Some((source, candidates)); }
+        }
+        None
+    }
+
+    /// The element whose `width` and `height` attributes count for an image.
+    /// https://html.spec.whatwg.org/multipage/images.html#concept-img-dimension-attribute-source
+    pub(crate) fn dimension_source(&self, node: usize) -> usize {
+        let sized = |source: usize| ["width", "height"].iter().any(|name| self.document.attr(source, name).is_some());
+        let Some(picture) = self.picture(node).filter(|_| self.tag(node, "img")) else { return node };
+        if !self.sources(picture).iter().any(|&(source, _)| sized(source)) { return node; }
+        self.picture_source(node, &mut Vec::new()).map(|(source, _)| source).filter(|&source| sized(source)).unwrap_or(node)
     }
 
     /// A picture's initial fallback can still change when its media matches.

@@ -290,3 +290,20 @@ fn a_parsed_document_starts_with_its_facts() {
         assert!(order.iter().all(|&node| document.nodes.connected(node)));
     }
 }
+
+#[test]
+fn an_image_that_the_parser_puts_into_a_changed_picture_is_noted() {
+    let mut store = NodeStore::default();
+    let mut make = |tag: &str| store.create(NodeKind::Element { expanded_name: Vec::new(), tag: tag.into(), id: None, href: None, attrs: Vec::new() }, Namespace::Html).unwrap();
+    let [first, second, source, early, late, other] = ["picture", "picture", "source", "img", "img", "img"].map(&mut make);
+    // The parser puts them in place while nothing asks for changes.
+    store.place_before(early, first, None);
+    store.note_pictures(Some(Vec::new()));
+    store.place_before(source, first, None);
+    assert_eq!(store.take_changed_pictures(), [early]);
+    let list = store.note_pictures(None);
+    store.place_before(late, first, None);
+    store.place_before(other, second, None);
+    store.note_pictures(list);
+    assert_eq!(store.take_changed_pictures(), [late]);
+}
