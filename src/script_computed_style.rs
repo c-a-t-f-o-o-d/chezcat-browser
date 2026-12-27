@@ -628,7 +628,7 @@ impl Bridge<'_> {
                 .checked_add(1)
                 .ok_or("Computed name work overflow.")?,
         )?;
-        if !crate::css::computed_custom_property_name(name) {
+        if !crate::css::custom_property_name(name) {
             return self.string("");
         }
         // CSSOM's declaration list is empty for a disconnected Element. The

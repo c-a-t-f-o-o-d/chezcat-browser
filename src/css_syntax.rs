@@ -69,7 +69,7 @@ fn word_end(text: &str, at: usize) -> usize {
     if word { name_end(text, at) } else { at }
 }
 /// A name with the characters that its escapes stand for.
-fn name(text: &str) -> String {
+pub(crate) fn name(text: &str) -> String {
     let (mut out, mut at) = (String::with_capacity(text.len()), 0);
     while at < text.len() {
         if escape(text.as_bytes(), at) {
@@ -359,6 +359,109 @@ fn written_out(source: &str, hash: bool) -> Option<String> {
     let unit = &word.as_bytes()[digits..];
     let exponent = matches!(unit, [b'e' | b'E', b'0'..=b'9', ..] | [b'e' | b'E', b'-', b'0'..=b'9', ..]);
     (word_end(&word, digits) == word.len() && digits < word.len() && !exponent).then_some(word)
+}
+
+/// The next use of a function with this name, also inside of other functions,
+/// and its opening bracket.
+pub(crate) fn function(text: &str, mut at: usize, wanted: &str) -> Option<(usize, usize)> {
+    let bytes = text.as_bytes();
+    while at < bytes.len() {
+        if !name_byte(bytes[at]) && !escape(bytes, at) {
+            at = token(text, at).map_or(at + 1, |(_, end)| end);
+            continue;
+        }
+        let end = name_end(text, at);
+        let source = &text[at..end];
+        if bytes.get(end) == Some(&b'(') && (at == 0 || !matches!(bytes[at - 1], b'#' | b'@'))
+            && (source.eq_ignore_ascii_case(wanted) || source.contains('\\') && name(source).eq_ignore_ascii_case(wanted)) {
+            return Some((at, end));
+        }
+        at = end;
+    }
+    None
+}
+/// The one name in a text, if there is nothing else but space around it.
+pub(crate) fn only_name(text: &str) -> Option<Cow<'_, str>> {
+    let first = gap_end(text.as_bytes(), 0);
+    let end = word_end(text, first);
+    if end == first || gap_end(text.as_bytes(), end) != text.len() { return None; }
+    let source = &text[first..end];
+    Some(if source.contains('\\') { name(source).into() } else { source.into() })
+}
+/// A name as a style sheet has to write it.
+/// https://www.w3.org/TR/cssom-1/#serialize-an-identifier
+pub(crate) fn written_name(name: &str) -> Cow<'_, str> {
+    if word_end(name, 0) == name.len() && !name.contains('\\') { return name.into(); }
+    let mut out = String::with_capacity(name.len() + 4);
+    for (index, character) in name.chars().enumerate() {
+        let first = index == 0 || index == 1 && name.starts_with('-');
+        match character {
+            '\0' => out.push('\u{fffd}'),
+            '\u{1}'..='\u{1f}' | '\u{7f}' => out.push_str(&format!("\\{:x} ", u32::from(character))),
+            '0'..='9' if first => out.push_str(&format!("\\{:x} ", u32::from(character))),
+            '-' if name.len() == 1 => out.push_str("\\-"),
+            _ if character.is_ascii() && !name_byte(character as u8) => { out.push('\\'); out.push(character); }
+            _ => out.push(character),
+        }
+    }
+    out.into()
+}
+
+/// What a token is, as far as it matters for the token next to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Piece { Word, Call, At, Hash, Number, Percentage, Dimension, Arrow, Sign(u8), Other }
+impl Piece {
+    /// Whether two tokens would become others without a comment between them.
+    /// https://www.w3.org/TR/css-syntax-3/#serialization
+    pub(crate) fn joins(self, next: Self) -> bool {
+        use Piece::*;
+        let word = matches!(next, Word | Call | Arrow);
+        let number = matches!(next, Number | Percentage | Dimension);
+        match self {
+            Word => word || number || matches!(next, Sign(b'-' | b'(')),
+            At | Hash | Dimension | Sign(b'#' | b'-') => word || number || next == Sign(b'-'),
+            Number => word || number || next == Sign(b'%'),
+            Sign(b'@') => word || next == Sign(b'-'),
+            Sign(b'.' | b'+') => number,
+            Sign(b'/') => next == Sign(b'*'),
+            _ => false,
+        }
+    }
+}
+fn piece(text: &str, at: usize) -> (Piece, usize) {
+    let bytes = text.as_bytes();
+    if let Some((kind, end)) = token(text, at).filter(|(kind, _)| *kind != Kind::Escape) {
+        return (if kind != Kind::Comment && bytes[at] == b'(' { Piece::Call } else { Piece::Other }, end);
+    }
+    if bytes[at..].starts_with(b"-->") { return (Piece::Arrow, at + 3); }
+    if let Some(end) = matches!(bytes[at], b'0'..=b'9' | b'+' | b'-' | b'.').then(|| super::translate::number_end(&text[at..])).flatten() {
+        let end = at + end;
+        if bytes.get(end) == Some(&b'%') { return (Piece::Percentage, end + 1); }
+        let unit = word_end(text, end);
+        return (if unit == end { Piece::Number } else { Piece::Dimension }, unit);
+    }
+    if bytes[at].is_ascii_digit() { return (Piece::Number, at + bytes[at..].iter().take_while(|byte| byte.is_ascii_digit()).count()); }
+    let end = word_end(text, at);
+    if end != at {
+        if bytes.get(end) != Some(&b'(') { return (Piece::Word, end); }
+        return (Piece::Call, if address(text, end) { address_end(text, end).2 } else { end + 1 });
+    }
+    match bytes[at] {
+        b'@' if word_end(text, at + 1) != at + 1 => (Piece::At, word_end(text, at + 1)),
+        b'#' if name_end(text, at + 1) != at + 1 => (Piece::Hash, name_end(text, at + 1)),
+        byte if space(byte) => (Piece::Other, at + 1),
+        byte => (Piece::Sign(byte), at + 1),
+    }
+}
+/// The first and the last token of a text.
+pub(crate) fn pieces(text: &str) -> Option<(Piece, Piece)> {
+    if text.is_empty() { return None; }
+    let (first, mut at) = piece(text, 0);
+    let mut last = first;
+    while at < text.len() { (last, at) = piece(text, at); }
+    // An address closes itself, and a function is still open.
+    if last == Piece::Call { last = if text.ends_with('(') { Piece::Sign(b'(') } else { Piece::Other }; }
+    Some((first, last))
 }
 
 /// The value without `!important`, and whether that was there.

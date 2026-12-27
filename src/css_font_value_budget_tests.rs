@@ -9,7 +9,7 @@ fn id(doc: &Document, name: &str) -> usize {
 
 fn source(property: &str, heavy: bool) -> String {
     let repeated = if heavy {
-        format!("font-family:'{}';", "F".repeat(250)).repeat(520)
+        format!("font-family:'{}';", "F".repeat(250)).repeat(4000)
     } else { String::new() };
     let source = format!(
         "#parent{{font:italic 500 20px/1.75 'Parent Face',serif;--visible:yes}}\

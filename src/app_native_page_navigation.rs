@@ -983,9 +983,9 @@ mod tests {
         session.with_active(window, |app| {
             app.scripts_enabled = true;
             let mut outgoing = loaded("outgoing");
-            // The value expands beyond the limit, so the picture is refused.
-            let long = "x".repeat(1100);
-            outgoing.raw.push_str(&format!("<svg width='16' height='16'><rect width='9' height='9' style='--long:{long};fill:var(--long) var(--long)'></rect></svg>"));
+            // The values cost more than an element may spend, so the picture is refused.
+            let many = crate::css::overflowing_map();
+            outgoing.raw.push_str(&format!("<svg width='16' height='16'><rect width='9' height='9' style='{many}fill:var(--large)'></rect></svg>"));
             outgoing.document = crate::html::parse_loaded_document_with_scripting(
                 &outgoing.raw, true, &|| Ok(()),
             ).unwrap();

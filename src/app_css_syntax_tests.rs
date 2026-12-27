@@ -11,14 +11,29 @@ const SHEET: &str = "<!-- #a{width:40px} -->\r\n\
     @media screen{#d{width:40px} mistake; #e{width:9px;.x{width:1px} w\\69 dth:40p\\78}\0{}}\n\
     #f{width:40px} } #f{width:9px}\n@import url(it's;a.css);#g{width:[);width:9px];width:40px";
 
-fn check(app: &mut App) {
+fn check(app: &mut App, expected: &str) {
     let limit = Instant::now() + Duration::from_secs(20);
     while !app.document.title.starts_with("widths") {
         assert!(Instant::now() < limit, "{} {}", app.document.title, app.status);
         app.poll_load();
         std::thread::sleep(Duration::from_millis(2));
     }
-    assert_eq!(app.document.title, "widths a40 b40 c40 d40 e40 f40 g40 h40 i40");
+    assert_eq!(app.document.title, expected);
+}
+
+/// Opens a page in a window that keeps it and in one with a thread for it.
+fn open_in_both(page: &std::path::Path, expected: &str) {
+    let run = |app: &mut App| {
+        app.scripts_enabled = true;
+        app.resize(640, 480);
+        app.open(page);
+        check(app, expected);
+    };
+    run(&mut App::new());
+    let mut session = crate::app::session::Session::adopt(Box::new(App::new()), crate::app::session::Limits::default()).map_err(|(_, error)| error).unwrap();
+    let window = session.window_ids().next().unwrap();
+    let tab = session.active(window).unwrap().unwrap();
+    session.with_tab(tab, run).unwrap();
 }
 
 #[test]
@@ -33,17 +48,31 @@ fn a_page_keeps_the_rules_behind_a_mistake() {
         std::fs::write(&page, format!("<!doctype html><html><head><title>-</title>{sheet}</head><body>{boxes}<div id=h style=\"width:40px;x{{width:9px}}@y;height:url(it's);}} width:9px\">x</div><div id=i>x</div><script>
             document.getElementById('i').style.cssText='width:40px;height:url(a b;width:9px);--x:{{a;b}}';
             var out='widths';for(var id of 'abcdefghi')out+=' '+id+document.getElementById(id).offsetWidth;document.title=out;</script></body></html>")).unwrap();
-        let run = |app: &mut App| {
-            app.scripts_enabled = true;
-            app.resize(640, 480);
-            app.open(&page);
-            check(app);
-        };
-        run(&mut App::new());
-        let mut session = crate::app::session::Session::adopt(Box::new(App::new()), crate::app::session::Limits::default()).map_err(|(_, error)| error).unwrap();
-        let window = session.window_ids().next().unwrap();
-        let tab = session.active(window).unwrap().unwrap();
-        session.with_tab(tab, run).unwrap();
+        open_in_both(&page, "widths a40 b40 c40 d40 e40 f40 g40 h40 i40");
     }
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// Names with escapes, long names, pictures as addresses, and a value that grows
+/// without end, in sheets, attributes and scripts.
+#[test]
+fn custom_properties_take_long_and_escaped_values() {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let folder = std::env::temp_dir().join(format!("chezcat-css-values-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    std::fs::create_dir(&folder).unwrap();
+    let long = "--component__element--hover--".to_owned() + &"part-".repeat(30);
+    let grows: String = (1..40).map(|n| format!("--g{n}:var(--g{0}) var(--g{0});", n - 1)).collect();
+    let boxes: String = ('a'..='f').map(|id| format!("<div id={id}>x</div>")).collect();
+    let page = folder.join("page.html");
+    std::fs::write(&page, format!("<!doctype html><html><head><title>-</title><style>
+        :root{{{long}:40px;--w\\.5:40px;--g0:x;{grows}}}
+        #a{{width:var({long})}}#b{{width:v\\61r(--w\\2e 5)}}#c{{width:var(--g39,40px)}}#d{{--dots\\:x:40px;width:var(--dots\\:x,9px)}}#e{{--half:4;width:var(--half)0px}}</style></head>
+        <body>{boxes}<div id=g style=\"background:url(data:image/png;base64,{0});width:40px\">x</div><script>
+        var by=id=>document.getElementById(id),long='A'.repeat(100000);
+        by('f').style.setProperty('--long',long);by('f').style.setProperty('--a;width','9px');by('f').style.width='40px';
+        var out='widths';for(var id of 'abcdfg')out+=' '+id+by(id).offsetWidth;
+        out+=' e'+(by('e').offsetWidth>40)+' '+getComputedStyle(by('f')).getPropertyValue('--long').length+' '+getComputedStyle(by('d')).getPropertyValue('--dots:x')+' '+getComputedStyle(by('a')).getPropertyValue('{long}');
+        document.title=out;</script></body></html>", "A".repeat(100_000))).unwrap();
+    open_in_both(&page, "widths a40 b40 c40 d40 f40 g40 etrue 100000 40px 40px");
     std::fs::remove_dir_all(&folder).unwrap();
 }

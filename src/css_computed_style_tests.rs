@@ -200,8 +200,10 @@ fn computed_custom_readback_incomplete_snapshot_is_indeterminate_and_names_share
     for name in ["--bs-position", "--Case", "--é"] {
         assert!(computed_custom_property_name(name));
     }
-    for name in ["", "padding", "--", "--has space", "--escaped\\name"] {
+    for name in ["", "padding", "--", "--has space", "--escaped\\name", "--a;b"] {
         assert!(!computed_custom_property_name(name));
+        // Reading needs no escapes.
+        assert_eq!(custom_property_name(name), name.len() > 2 && name.starts_with("--"));
     }
 }
 

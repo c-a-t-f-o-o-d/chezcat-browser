@@ -458,7 +458,7 @@ fn text_cached_job_work_and_copy_refusals_preserve_sources_and_recover() {
 fn text_warm_substitution_charges_expanded_values_on_both_budget_routes() {
     for property in PROPERTIES {
         let selected = chosen(property);
-        let sheet = format!("html{{--empty:;--short:{selected};--large:{}{selected}}}div{{{CHILD}}}.smallval{{{property}:var(--short)}}.largeval{{{property}:var(--large)}}", "var(--empty)".repeat(80));
+        let sheet = format!("html{{--empty:;--short:{selected};--large:var(--empty){}{selected}}}div{{{CHILD}}}.smallval{{{property}:var(--short)}}.largeval{{{property}:var(--large)}}", " ".repeat(80));
         let mut doc = document(&sheet, "<div id=target class=smallval style='width:31px;color:#123456'></div>");
         let target = id(&doc, "target");
         let prior = compute_with_environment_and_properties_cached(&doc, &HashMap::new(), None, None, None);
@@ -487,9 +487,9 @@ fn text_warm_substitution_charges_expanded_values_on_both_budget_routes() {
 }
 
 fn finite_source(property: &str, heavy: bool) -> String {
-    // The stored value remains below 2048 bytes. Its repeated consumers copy
-    // more than 8 MiB even without any additional conservative parser reserve.
-    let pad = "var(--e)".repeat(200);
+    // The repeated consumers of the stored value copy more than small documents
+    // may spend, even without any additional conservative parser reserve.
+    let pad = format!("var(--e){}var(--e)", " ".repeat(2000));
     let consumers = if heavy { format!("{property}:var(--large);").repeat(4000) } else { String::new() };
     let source = format!("html{{--e:;--pad:{pad};--large:var(--pad)var(--pad)var(--pad){};--visible:yes}}\
         #parent{{{PARENT}}}#target{{{CHILD};font-size:23px;{consumers}{property}:var(--missing)}}", chosen(property));

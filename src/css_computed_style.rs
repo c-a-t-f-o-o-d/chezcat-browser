@@ -414,8 +414,8 @@ impl<'a> CssBudget<'a> {
     }
 
     // Parsing is finite: selectors have at most 16 alternatives / 12 parts,
-    // custom syntax has at most 32 nested fallback levels, and each declaration
-    // is at most 2048 bytes. One parsing work unit covers at most 64 inspected
+    // custom syntax has at most 32 nested fallback levels, and the length of a
+    // declaration is bounded. One parsing work unit covers at most 64 inspected
     // bytes; reserve 512 such passes plus 64 copied/allocated bytes per input
     // byte before admission and parsing. This
     // covers both admission and parse passes, token validation and their Vec /

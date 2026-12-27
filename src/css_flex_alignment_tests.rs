@@ -597,8 +597,8 @@ fn flex_alignment_warm_substitution_charges_expanded_values_on_both_budget_route
     }
     for property in PROPERTIES {
         let sheet = format!(
-            "html{{--empty:;--short:center;--large:{}center}}.smallval{{{property}:var(--short)}}.largeval{{{property}:var(--large)}}",
-            "var(--empty)".repeat(80));
+            "html{{--empty:;--short:center;--large:var(--empty){}center}}.smallval{{{property}:var(--short)}}.largeval{{{property}:var(--large)}}",
+            " ".repeat(80));
         let mut doc = document(&sheet, "<div id=target class=smallval style='width:23px;color:#123456'></div>");
         let target = id(&doc, "target");
         let prior = compute_with_environment_and_properties_cached(&doc, &HashMap::new(), None, None, None);
