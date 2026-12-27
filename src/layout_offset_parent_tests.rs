@@ -105,10 +105,10 @@ fn layout_offset_parent_truncated_layout_does_not_fabricate_null_or_body() {
 
 #[test]
 fn layout_offset_parent_refused_position_is_local_and_never_a_static_fallback() {
-    let huge = "x".repeat(2048);
+    let many = crate::css::overflowing_map();
     let (doc, page) = measure(
         "<div id=unknown><div id=inside></div><div id=fresh style='position:relative'><div id=in-fresh></div></div></div><div id=known style='position:relative'><div id=neighbor></div></div>",
-        &format!("#unknown{{--huge:{huge};position:var(--huge)}}"),
+        &format!("#unknown{{{many}position:var(--large)}}"),
         1.0,
     );
     for id in ["unknown", "inside"] {

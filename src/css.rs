@@ -95,8 +95,12 @@ mod svg_paint;
 mod computed_style;
 pub(crate) use computed_style::{CascadeOutput, ComputedProperties, ComputedStyleUnavailable, CssBudget};
 use computed_style::check_css_deadline;
-pub(crate) fn computed_custom_property_name(name: &str) -> bool { custom_properties::custom_name(name) }
-pub(crate) fn inline_custom_value(value: &str) -> bool { value.len() <= 2048 && custom_properties::valid_syntax(value) }
+#[cfg(test)]
+pub(crate) use custom_properties::overflowing_map;
+pub(crate) fn custom_property_name(name: &str) -> bool { custom_properties::custom_name(name) }
+/// Whether a style sheet can have the name of a custom property as it is.
+pub(crate) fn computed_custom_property_name(name: &str) -> bool { custom_property_name(name) && syntax::written_name(name) == name }
+pub(crate) fn inline_custom_value(value: &str) -> bool { value.len() <= custom_properties::MAX_OUTPUT && custom_properties::valid_syntax(value) }
 #[path="css_overflow.rs"]
 mod overflow;
 pub use overflow::{Overflow, OverflowValue};
@@ -1348,7 +1352,7 @@ fn compute_cascade(
             reserve_transform_storage(doc.nodes.len(), &mut transform_known, meter.as_deref_mut())?;
         }
     }
-    let mut variable_budget = custom_properties::Budget::default();
+    let mut variable_budget = custom_properties::Budget::for_elements(doc.nodes.len());
     let mut font_cache = font_values::LiteralCache::default();
     // Paint has no independent count/scratch ceiling: supplied CSS job budgets,
     // checked allocation, and the existing image/cache allowances govern it.
@@ -1644,7 +1648,7 @@ fn compute_cascade(
                 }
             }
         }
-        if let Some(meter) = meter.as_deref_mut() { meter.source(doc.attr(index, "style").map_or(0, |text| prefix(text, 16_384).len()))?; }
+        if let Some(meter) = meter.as_deref_mut() { meter.source(doc.attr(index, "style").map_or(0, str::len))?; }
         let inline = if let Some(text) = doc.attr(index, "style") {
             // Parser attributes honor the policy active at their source node.
             // Later attribute writes use all installed meta policies; individual
@@ -1656,11 +1660,11 @@ fn compute_cascade(
                 let pending_view;
                 let text = if let Some(records) = doc.pending_scroll_styles.get(&index) {
                     // Charge the selected meter without unifying its independent lifetime.
-                    pending_view = pending_scroll::source(prefix(text, 16_384), records, false, |work, copies| {
+                    pending_view = pending_scroll::source(text, records, false, |work, copies| {
                         if let Some(meter) = transform_meter.as_deref_mut() { meter.work(work)?; meter.copies(copies)?; } else if let Some(meter) = meter.as_deref_mut() { meter.work(work)?; meter.copies(copies)?; } Ok(())
                     })?;
                     pending_view.as_str()
-                } else { prefix(text, 16_384) };
+                } else { text };
                 if let Some(meter) = transform_meter.as_deref_mut() {
                     parse_declarations_inner(text,MAX_DECLARATIONS,true,Some(meter))?
                 } else {
@@ -2302,14 +2306,6 @@ fn compute_cascade(
     Ok(CascadeOutput { has_hover:prepared.has_hover,styles: computed, computed_properties: ComputedProperties::new(variables, eligible, complete, overflows, positions, transforms, has_transform_geometry, canvas_foregrounds, opacities, touch_actions, font_sizes, presentation, slots, svg_geometry).with_individual_translates(individual_translates), stylesheet_cache:prepared.cache })
 }
 
-fn prefix(text: &str, maximum: usize) -> &str {
-    let mut end = text.len().min(maximum);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    &text[..end]
-}
-
 fn user_agent(style: &mut Style, tag: &str, link: bool) {
     if tag=="video" {style.object_fit=ObjectFit::Contain;}
     if matches!(
@@ -2760,7 +2756,7 @@ pub(crate) fn background_image_url(value: &str) -> Option<String> {
         return None;
     }
     let url = css_address(argument)?;
-    (!url.is_empty() && url.len() <= 2048 && !url.chars().any(char::is_control))
+    (!url.is_empty() && (url.len() <= 2048 || crate::image_data::is_data(&url)) && !url.chars().any(char::is_control))
         .then_some(url)
 }
 
@@ -4234,7 +4230,8 @@ pub(crate) fn inline_text_declarations(source:&str,supported:&[&str],meter:&mut 
         let value = if decl.name == "overflow-wrap" {
             if let Some(value) = OverflowWrap::parse(easing_trim(&decl.value)) { value.text().to_owned() } else { decl.value }
         } else if let Some(value) = word_break::keyword(&decl.name, &decl.value) { value.to_owned() } else { decl.value };
-        result.push((decl.name,value,decl.important));
+        let name = if decl.name.starts_with("--") { syntax::written_name(&decl.name).into_owned() } else { decl.name };
+        result.push((name,value,decl.important));
     }
     Ok(result)
 }
@@ -4290,9 +4287,11 @@ fn gap_values(value: &str) -> Option<[Length; 2]> {
     parts.next().is_none().then_some([row, column])
 }
 pub(crate) fn declaration_priority(value: &str) -> (&str, bool) { syntax::priority(value) }
-/// A font inside of its rule and a path are as long as the sheet allows.
+/// A font or a picture inside of its rule and a path are as long as the sheet
+/// allows.
 fn value_limit(name: &str, value: &str) -> usize {
-    let embeds = name == "src" && value.as_bytes().windows(5).any(|part| part.eq_ignore_ascii_case(b"data:"));
+    if name.starts_with("--") { return custom_properties::MAX_OUTPUT; }
+    let embeds = matches!(name, "src" | "background" | "background-image") && value.as_bytes().windows(5).any(|part| part.eq_ignore_ascii_case(b"data:"));
     if embeds || matches!(name, "d" | "clip-path") { StylesheetLimits::default().sheet_bytes } else { 2_048 }
 }
 
@@ -4305,9 +4304,9 @@ fn parse_declarations_inner(source:&str,maximum:usize,validate_values:bool,
     let mut declarations = Vec::new();
     for item in declaration_items(&source) {
         if let Some((name, value)) = syntax::declaration_parts(item) {
-            let raw_name = syntax::plain(name);
-            if raw_name.len() > 64 { continue; }
+            let raw_name = if name.contains('\\') { syntax::name(name).into() } else { std::borrow::Cow::Borrowed(name) };
             let custom = raw_name.starts_with("--");
+            if raw_name.len() > 64 && !custom { continue; }
             let name = if custom { raw_name.into_owned() } else { raw_name.to_ascii_lowercase() };
             let name = match name.as_str() { "word-wrap" => "overflow-wrap".to_owned(), "font-stretch" => "font-width".to_owned(), _ => name };
             // The end of the text closes what is open in the last value.
@@ -4317,7 +4316,7 @@ fn parse_declarations_inner(source:&str,maximum:usize,validate_values:bool,
             let (value, important) = declaration_priority(&value);
             // Other white space than that of CSS belongs to no value.
             if !syntax::whole(value) || !custom && value.trim() != value { continue; }
-            if !name.is_empty() && name.len() <= 64 && value.len() <= value_limit(&name, value) && (!value.is_empty() || custom)
+            if value.len() <= value_limit(&name, value) && (!value.is_empty() || custom)
                 && (!custom || custom_properties::custom_name(&name))
                 && (name != "overflow-wrap" || overflow_wrap::valid(value))
                 && (!word_break::property(&name) || word_break::valid(&name, value))

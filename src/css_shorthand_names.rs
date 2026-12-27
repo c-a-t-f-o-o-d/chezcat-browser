@@ -43,7 +43,7 @@ pub(super) fn valid(name: &str, source: &str) -> bool {
 /// Split at white space, and at `/` and `,`, which are items of their own.
 /// Text in brackets or quotes stays whole.
 fn items(value: &str) -> Option<Vec<&str>> {
-    if value.len() > MAX_GROUPED_BOX_BYTES { return None; }
+    if value.len() > value_limit("background", value) { return None; }
     let mut result = Vec::new();
     let (mut start, mut depth, mut quote) = (None, 0usize, None);
     let mut address = 0;

@@ -226,7 +226,7 @@ fn order_budgeted_routes_refuse_short_allowances_and_recover_without_mutation() 
 #[test]
 fn order_resource_refusal_cannot_publish_complete_computed_values() {
     let doc = crate::html::parse("<!doctype html><link id=sheet rel=stylesheet href=order.css><div id=target></div>");
-    let repeated = format!("order:{};", "1".repeat(250)).repeat(520);
+    let repeated = format!("order:{};", "1".repeat(250)).repeat(4000);
     let mut sheets = HashMap::from([(id(&doc, "sheet"), format!("#target{{--control:yes;{repeated}order:var(--missing)}}"))]);
     let target = id(&doc, "target");
     let failed = compute_with_environment_and_properties(&doc, &sheets, None, None);

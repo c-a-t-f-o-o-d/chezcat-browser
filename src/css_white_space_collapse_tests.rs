@@ -107,7 +107,9 @@ fn white_space_collapse_authored_work_copy_refusals_allow_fresh_recovery() {
 fn white_space_collapse_css_whitespace_is_not_nonbreaking_space() {
     for source in ["preserve\u{00a0}","\u{00a0}preserve","preserve\u{00a0}!important"] {
         check("pre",&format!("white-space:nowrap;white-space-collapse:{source}"),WhiteSpace::NoWrap);
-        check("pre",&format!("white-space:nowrap;white-space-collapse:var(--missing,{source})"),WhiteSpace::Pre);
+        // The sign of a priority cannot stand in the fallback of a variable.
+        let fallback=if source.contains('!') {WhiteSpace::NoWrap} else {WhiteSpace::Pre};
+        check("pre",&format!("white-space:nowrap;white-space-collapse:var(--missing,{source})"),fallback);
     }
     check("normal","white-space:nowrap;white-space-collapse: \t preserve \r\n\u{c}",WhiteSpace::Pre);
     assert!(inline_declaration_names("white-space-collapse\u{00a0}:preserve",&["white-space-collapse"],None).unwrap().is_empty());

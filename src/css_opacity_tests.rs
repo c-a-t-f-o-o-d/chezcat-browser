@@ -134,8 +134,8 @@ fn css_opacity_external_priority_specificity_and_origin_layer_rollbacks() {
 
 #[test]
 fn css_opacity_unknown_winners_are_local_and_overrides_restore_certainty() {
-    let huge = "x".repeat(2048);
-    let (doc,out)=cascade(&format!("#parent{{--huge:{huge};opacity:var(--huge)}}#overridden{{--huge:{huge};opacity:var(--huge);opacity:.75}}"),concat!(
+    let many = custom_properties::overflowing_map();
+    let (doc,out)=cascade(&format!("#parent{{{many}opacity:var(--large)}}#overridden{{{many}opacity:var(--large);opacity:.75}}"),concat!(
         "<div id=parent><div id=inherit style='opacity:inherit'></div><div id=normal></div></div>",
         "<div id=sibling style='opacity:.5'></div><div id=overridden></div>",
         "<div id=math style='opacity:.25;opacity:min(.25,.5)'></div>",

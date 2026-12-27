@@ -57,7 +57,7 @@ fn computed_spacing_original_exact_copy_and_css_work_refusal(){
 }
 #[test]
 fn computed_spacing_original_unknown_font_dependency_and_independent_recovery(){
- let many=format!("--large:{};--over:var(--large) var(--large);","x".repeat(1025));
+ let many=crate::css::overflowing_map();
  let mut d=crate::html::parse(&format!("<html><head><style>html{{{many}font:var(--missing,22px Refused)}}#parent{{letter-spacing:2em;word-spacing:1rem}}#target{{font:24px Absolute}}.recovered{{letter-spacing:3px;word-spacing:normal}}#independent{{font:24px Absolute;letter-spacing:.5em;word-spacing:0rem}}</style></head><body><div id=parent><div id=target>AAA</div><div id=independent>AAA</div></div></body></html>"));
  d.scripting_enabled=true;let mut f=Forms::new(&d);let mut p=Page::with_limits(crate::javascript::limits::BROWSER);p.set_geometry(crate::script_geometry::Geometry::new(640,480,1.0,&HashMap::new(),HashMap::new(),&crate::fonts::Book::empty()));assert_eq!(p.start(&mut d,&mut f,&[]).errors,0);
  run(&mut d,&mut f,&mut p,"var target=document.getElementById('target'),saved=getComputedStyle(target);");

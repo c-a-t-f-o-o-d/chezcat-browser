@@ -27,7 +27,7 @@ fn render(css: &str, fragment: &str) -> Result<crate::image::Bitmap, String> {
 }
 /// A value that expands beyond the limit, so that its paint is not known.
 fn unknown() -> String {
-    format!("var(--long) var(--long);--long:{}", "x".repeat(1100))
+    format!("var(--large);{}", custom_properties::overflowing_map())
 }
 fn shape() -> &'static str {
     "<svg id='icon' width='20' height='10'><rect id='shape' width='20' height='10' fill='green'/></svg>"

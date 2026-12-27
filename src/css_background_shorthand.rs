@@ -23,7 +23,7 @@ impl Background {
 // whitespace and the size slash separate components. The shared declaration
 // byte allowance and existing function nesting allowance bound this scanner.
 fn parts(value: &str) -> Option<Vec<&str>> {
-    if value.len() > MAX_GROUPED_BOX_BYTES { return None; }
+    if value.len() > value_limit("background", value) { return None; }
     let mut result = Vec::new();
     let (mut start, mut depth, mut quote, mut escaped) = (None, 0usize, None, false);
     let mut address = 0;

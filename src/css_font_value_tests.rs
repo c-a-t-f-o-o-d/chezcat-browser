@@ -627,7 +627,7 @@ fn font_cached_job_work_and_copy_refusals_preserve_sources_and_recover() {
 fn font_warm_substitution_charges_expanded_values_on_both_budget_routes() {
     for property in PROPERTIES {
         let selected = chosen_value(property);
-        let sheet = format!("html{{--empty:;--short:{selected};--large:{}{selected}}}.smallval{{{property}:var(--short)}}.largeval{{{property}:var(--large)}}", "var(--empty)".repeat(80));
+        let sheet = format!("html{{--empty:;--short:{selected};--large:var(--empty){}{selected}}}.smallval{{{property}:var(--short)}}.largeval{{{property}:var(--large)}}", " ".repeat(80));
         let mut doc = document(&sheet, "<div id=target class=smallval style='width:31px;color:#123456'></div>");
         let target = id(&doc, "target");
         let prior = compute_with_environment_and_properties_cached(&doc, &HashMap::new(), None, None, None);

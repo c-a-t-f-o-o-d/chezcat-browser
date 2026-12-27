@@ -822,11 +822,11 @@ mod button_icon_tests {
             format!("<div style='visibility:hidden'>{ICON}</div>"),
             format!("<span style='opacity:0'>{ICON}</span>"),
             format!("<template>{ICON}</template>"),
-            // The value expands beyond the limit, so the picture is refused.
-            format!("<svg><rect width='9' height='9' style='--long:{};fill:var(--long) var(--long)'/></svg>", "x".repeat(1100)),
+            // The values cost more than an element may spend, so the picture is refused.
+            format!("<svg><rect width='9' height='9' style='{}fill:var(--large)'/></svg>", crate::css::overflowing_map()),
         ] {
             let mut app = button(&inner, "");
-            assert!(app.page.button_icons.is_empty(), "{inner}");
+            assert!(app.page.button_icons.is_empty(), "{}", &inner[..inner.len().min(200)]);
             let control = &app.page.controls[0];
             if inner.starts_with("Search") {
                 assert_eq!(app.forms.controls[&control.node].caption, "Search");

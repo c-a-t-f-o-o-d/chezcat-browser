@@ -307,14 +307,14 @@ fn css_overflow_snapshot_media_checkedness_eligibility_and_forced_budget_are_rea
 #[test]
 fn css_overflow_refused_substitution_is_local_and_later_axis_winners_restore_availability() {
     use OverflowValue::{Auto, Clip, Hidden, Visible};
-    // The bounded substituted output cannot hold this valid 2048-byte custom
-    // value plus token separators. No job or production allowance is enlarged.
-    let huge = "x".repeat(2048);
+    // These valid custom values cost more than the document may spend. No job
+    // or production allowance is enlarged.
+    let many = custom_properties::overflowing_map();
     // An independent node has the same refused shorthand followed by two
     // valid longhands, restoring both axes before normalization.
-    let body = format!("<div id=parent><div id=inherit style='overflow:inherit'></div><div id=axis style='overflow-y:inherit'></div><div id=unknown-axis style='overflow-x:inherit'></div></div><div id=sibling style='overflow:visible'></div><div id=restored style='overflow:var(--missing,clip);overflow-y:visible'></div><div id=overridden style='--huge:{huge};overflow:var(--huge);overflow-x:clip;overflow-y:visible'></div>");
+    let body = format!("<div id=parent><div id=inherit style='overflow:inherit'></div><div id=axis style='overflow-y:inherit'></div><div id=unknown-axis style='overflow-x:inherit'></div></div><div id=sibling style='overflow:visible'></div><div id=restored style='overflow:var(--missing,clip);overflow-y:visible'></div><div id=overridden style='{many}overflow:var(--large);overflow-x:clip;overflow-y:visible'></div>");
     let (doc, result) = cascade(
-        &format!("#parent{{--huge:{huge};overflow-y:hidden;overflow-x:var(--huge)}}"),
+        &format!("#parent{{{many}overflow-y:hidden;overflow-x:var(--large)}}"),
         &body,
     );
     for id in ["parent", "inherit", "unknown-axis"] {

@@ -699,9 +699,9 @@ mod tests {
 
     #[test]
     fn scroll_offset_geometry_refused_overflow_cannot_become_a_zero_fallback() {
-        let huge = "x".repeat(2048);
+        let many = crate::css::overflowing_map();
         let (doc, forms, mut geometry) = fixture(&format!(
-            "<div style='height:600px'></div><div id=blocked style='--huge:{huge};overflow:var(--huge)'></div><div id=neighbor style='overflow:clip'></div>"
+            "<div style='height:600px'></div><div id=blocked style='{many}overflow:var(--large)'></div><div id=neighbor style='overflow:clip'></div>"
         ), 1.0);
         access(&mut geometry, &doc, &forms, "root", Axis::Y, Some(25.0)).unwrap();
         for axis in [Axis::X, Axis::Y] {

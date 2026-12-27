@@ -3,12 +3,20 @@
 //! Values inherit after substitution. Supported background shorthand URLs use
 //! the existing image resource path; this adds no CSSOM expansion.
 use super::*;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-const MAX_OUTPUT: usize = 2048;
+/// A longer value is invalid when it is used. A picture inside of a style sheet
+/// is the longest value that pages have.
+pub(super) const MAX_OUTPUT: usize = 2 * 1024 * 1024;
+/// How deep the fallbacks of a value go, and how many layers of inherited
+/// values are kept apart.
 const MAX_DEPTH: usize = 32;
-const MAX_REFERENCES: usize = 4096;
+
+/// What the custom properties of one element may cost. One element that asks
+/// for more has none, and the others keep theirs.
+const ELEMENT: usize = 8 * 1024 * 1024;
 
 pub(super) struct Budget {
     work: usize, copies: usize,
@@ -19,6 +27,12 @@ impl Default for Budget {
     fn default() -> Self { Self::with_remaining(8 * 1024 * 1024, 8 * 1024 * 1024) }
 }
 impl Budget {
+    /// What the styles of a document may spend. Elements that set the same fifty
+    /// properties of a style system again need tens of kilobytes each.
+    pub(super) fn for_elements(count: usize) -> Self {
+        let amount = (4 * ELEMENT).saturating_add(count.saturating_mul(64 * 1024));
+        Self::with_remaining(amount, amount)
+    }
     pub(super) fn with_remaining(work: usize, copies: usize) -> Self {
         Self { work, copies, used_work: 0, used_copies: 0, failed_work: false, failed_copies: false }
     }
@@ -61,91 +75,57 @@ struct Layer {
 }
 #[derive(Clone, Copy)]
 enum Raw<'a> { Ready(Option<&'a str>), Tokens(&'a str) }
-enum Part<'a> { Text(&'a str), Var(&'a str, Option<&'a str>) }
+enum Part<'a> { Text(&'a str), Var(Cow<'a, str>, Option<&'a str>) }
 
-pub(super) fn custom_name(name: &str) -> bool {
-    name.len() > 2 && name.len() <= 64 && name.starts_with("--")
-        && name[2..].bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b,b'-'|b'_') || b >= 128)
+/// Whether a name, without escapes, is that of a custom property.
+pub(super) fn custom_name(name: &str) -> bool { name.len() > 2 && name.starts_with("--") }
+
+/// Whether a value can use another property at all. Most have no bracket.
+fn may_use(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    text.contains('\\') || text.match_indices('(').any(|(at, _)| at >= 3 && bytes[at - 3..at].eq_ignore_ascii_case(b"var"))
 }
-fn ident(b: u8) -> bool { b.is_ascii_alphanumeric() || matches!(b,b'_'|b'-') || b >= 128 }
 
-// Balanced token boundaries, strings and fallbacks; escapes outside strings are
-// outside this finite identifier subset. Never recognize var-looking string data.
+/// The text of a value and the uses of other properties in it. The words of
+/// strings and of addresses are no uses.
 fn parts<'a>(text: &'a str, budget: &mut Budget) -> Result<Vec<Part<'a>>, ()> {
     if text.len() > MAX_OUTPUT { return Err(()); }
     budget.work(text.len())?;
-    let bytes = text.as_bytes(); let mut result = Vec::new();
-    let mut stack = Vec::new(); let mut i = 0; let mut start = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'\'' | b'"' => {
-                let quote = bytes[i]; i += 1;
-                while i < bytes.len() && bytes[i] != quote {
-                    if bytes[i] == b'\\' { i += 1; }
-                    i += 1;
-                }
-                if i >= bytes.len() { return Err(()); } i += 1;
-            }
-            b'\\' => return Err(()),
-            b'(' | b'[' | b'{' => { if stack.len() == MAX_DEPTH { return Err(()); } stack.push(bytes[i]); i += 1; }
-            b')' | b']' | b'}' => {
-                let expected = match bytes[i] { b')'=>b'(', b']'=>b'[', _=>b'{' };
-                if stack.pop() != Some(expected) { return Err(()); } i += 1;
-            }
-            b if ident(b) => {
-                let begin = i; while i < bytes.len() && ident(bytes[i]) { i += 1; }
-                if !text[begin..i].eq_ignore_ascii_case("var") || bytes.get(i) != Some(&b'(') { continue; }
-                let body = i + 1; let mut end = body; let mut nesting = vec![b'(']; let mut comma = None;
-                while end < bytes.len() {
-                    match bytes[end] {
-                        b'\''|b'"' => {
-                            let quote = bytes[end]; end += 1;
-                            while end < bytes.len() && bytes[end] != quote {
-                                if bytes[end] == b'\\' { end += 1; } end += 1;
-                            }
-                            if end >= bytes.len() { return Err(()); }
-                        }
-                        b'\\' => return Err(()),
-                        b'('|b'['|b'{' => { if nesting.len() + stack.len() == MAX_DEPTH { return Err(()); } nesting.push(bytes[end]); }
-                        b')'|b']'|b'}' => {
-                            let expected = match bytes[end] { b')'=>b'(', b']'=>b'[', _=>b'{' };
-                            if nesting.pop() != Some(expected) { return Err(()); }
-                            if nesting.is_empty() { break; }
-                        }
-                        b',' if nesting.len() == 1 && comma.is_none() => comma = Some(end),
-                        _ => {}
-                    }
-                    end += 1;
-                }
-                if end == bytes.len() { return Err(()); }
-                let name = text[body..comma.unwrap_or(end)].trim();
-                if !custom_name(name) { return Err(()); }
-                budget.work(64)?;
-                result.push(Part::Text(&text[start..begin]));
-                result.push(Part::Var(name, comma.map(|comma| &text[comma+1..end])));
-                i = end + 1; start = i;
-            }
-            _ => i += 1,
+    if !may_use(text) { budget.work(32)?; return Ok(vec![Part::Text(text)]); }
+    if !syntax::whole(text) { return Err(()); }
+    let (mut result, mut start) = (Vec::new(), 0);
+    while let Some((begin, open)) = syntax::function(text, start, "var") {
+        let (end, behind) = syntax::block(text, open);
+        let inner = &text[open + 1..end];
+        let comma = syntax::find(inner, 0, |byte| byte == b',');
+        let name = syntax::only_name(&inner[..comma]).filter(|name| custom_name(name)).ok_or(())?;
+        let fallback = inner.get(comma + 1..);
+        if fallback.is_some_and(|fallback| !syntax::whole(fallback)) { return Err(()); }
+        budget.work(64)?;
+        result.push(Part::Text(&text[start..begin]));
+        result.push(Part::Var(name, fallback));
+        start = behind;
+    }
+    budget.work(32)?;
+    result.push(Part::Text(&text[start..]));
+    Ok(result)
+}
+fn references<'a>(text: &'a str, out: &mut Vec<Cow<'a, str>>, depth: usize, budget: &mut Budget) -> Result<(), ()> {
+    if depth > MAX_DEPTH { return Err(()); }
+    for part in parts(text, budget)? {
+        if let Part::Var(name, fallback) = part {
+            budget.work(size_of::<Cow<'_, str>>())?;
+            out.push(name);
+            if let Some(fallback) = fallback { references(fallback, out, depth + 1, budget)?; }
         }
     }
-    if !stack.is_empty() { return Err(()); }
-    budget.work(32)?; result.push(Part::Text(&text[start..])); Ok(result)
-}
-fn references<'a>(text: &'a str, out: &mut Vec<&'a str>, depth: usize, budget: &mut Budget) -> Result<(), ()> {
-    if depth > MAX_DEPTH { return Err(()); }
-    for part in parts(text,budget)? {
-        if let Part::Var(name,fallback) = part {
-            if out.len() == MAX_REFERENCES { return Err(()); }
-            budget.work(16)?; out.push(name);
-            if let Some(fallback) = fallback { references(fallback,out,depth+1,budget)?; }
-        }
-    } Ok(())
+    Ok(())
 }
 pub(super) fn valid_syntax(text: &str) -> bool {
-    references(text,&mut Vec::new(),0,&mut Budget::default()).is_ok()
+    (may_use(text) || text.len() <= MAX_OUTPUT && syntax::whole(text)) && references(text,&mut Vec::new(),0,&mut Budget::default()).is_ok()
 }
 pub(super) fn has_var(text: &str) -> bool {
-    parts(text,&mut Budget::default()).is_ok_and(|parts|parts.iter().any(|p|matches!(p,Part::Var(..))))
+    may_use(text) && parts(text,&mut Budget::default()).is_ok_and(|parts|parts.iter().any(|p|matches!(p,Part::Var(..))))
 }
 
 impl Variables {
@@ -166,7 +146,16 @@ impl Variables {
         self.lookup(name, None).map_err(|_| ComputedStyleUnavailable)
     }
     pub(super) fn cascade<'a>(parent: &Self, declarations: impl Iterator<Item=&'a Declaration>, budget: &mut Budget) -> Self {
-        Self::prepare(parent,declarations,budget).unwrap_or_else(|_|Self { blocked:true,..Self::default() })
+        let blocked = || Self { blocked:true,..Self::default() };
+        if budget.work.min(budget.copies) < ELEMENT {
+            return Self::prepare(parent,declarations,budget).unwrap_or_else(|_|blocked());
+        }
+        let mut own = budget.operation(ELEMENT,ELEMENT);
+        let result = Self::prepare(parent,declarations,&mut own);
+        let (work,copies,..) = own.usage();
+        budget.work -= work; budget.used_work += work;
+        budget.copies -= copies; budget.used_copies += copies;
+        result.unwrap_or_else(|_|blocked())
     }
     fn prepare<'a>(parent: &Self, declarations: impl Iterator<Item=&'a Declaration>, budget: &mut Budget) -> Result<Self,()> {
         if parent.blocked { return Err(()); }
@@ -186,8 +175,8 @@ impl Variables {
         // the shared job before allocating. Names and string payloads debit
         // their own bytes. Only winning local declarations require storage.
         let per_name = size_of::<(&str, Raw<'_>)>() + size_of::<Vec<usize>>()
-            + size_of::<(Option<usize>, usize, bool, usize, bool)>()
-            + size_of::<Option<Option<String>>>() + size_of::<(String, Option<String>)>();
+            + 3 * size_of::<usize>() + 2
+            + size_of::<Option<String>>() + size_of::<(String, Option<String>)>();
         budget.copy(local.len().saturating_mul(per_name).saturating_add(size_of::<Layer>()))?;
         let mut entries = Vec::with_capacity(local.len());
         for (name, text) in local {
@@ -197,31 +186,39 @@ impl Variables {
                 } else { Raw::Tokens(text) };
             entries.push((name, raw));
         }
-        let mut edges = vec![Vec::new();entries.len()]; let mut reference_count = 0;
+        let mut edges = vec![Vec::new();entries.len()];
         let search_work = entries.len().ilog2() as usize + 1;
         for (index,(_,value)) in entries.iter().enumerate() {
             if let Raw::Tokens(text) = value {
                 let mut refs = Vec::new(); references(text,&mut refs,0,budget)?;
-                reference_count += refs.len(); if reference_count > MAX_REFERENCES { return Err(()); }
                 for name in refs {
                     budget.work(search_work)?;
-                    if let Ok(target) = entries.binary_search_by_key(&name, |&(key,_)|key) {
+                    if let Ok(target) = entries.binary_search_by_key(&&*name, |(key,_)|key) {
                         budget.copy(size_of::<usize>())?;
                         edges[index].push(target);
                     }
                 }
             }
         }
-        let mut graph = CycleGraph { indices:vec![None;entries.len()], low:vec![0;entries.len()],
-            active:vec![false;entries.len()], stack:Vec::new(), next:0 };
-        let mut cyclic = vec![false;entries.len()];
-        for index in 0..entries.len() { cycles(index,&edges,&mut graph,0,&mut cyclic,budget)?; }
-        let mut resolver = Resolver { entries:&entries, cyclic:&cyclic, memo:vec![None;entries.len()], parent };
-        let mut values = BTreeMap::new();
-        for (index,(name,_)) in entries.iter().enumerate() {
-            let value = resolver.resolve(index,0,budget)?;
-            values.insert(budget.text(name)?,value);
+        let (order, cyclic) = cycles(&edges, budget)?;
+        // What a value uses comes before it in this order.
+        let mut computed: Vec<Option<String>> = vec![None;entries.len()];
+        for index in order {
+            if cyclic[index] { continue; }
+            let value = match entries[index].1 {
+                Raw::Ready(value) => value.map(|v|budget.text(v)).transpose()?,
+                Raw::Tokens(text) => expand(text,budget,&mut |name,budget| {
+                    budget.work(search_work)?;
+                    match entries.binary_search_by_key(&name, |&(key,_)|key) {
+                        Ok(next) => Ok(computed[next].as_deref()),
+                        Err(_) => parent.lookup(name,Some(budget)),
+                    }
+                })?,
+            };
+            computed[index] = value;
         }
+        let mut values = BTreeMap::new();
+        for ((name,_),value) in entries.iter().zip(computed) { values.insert(budget.text(name)?,value); }
 
         // Keep both lookup and recursive Arc destruction bounded even on
         // deeply nested content. Compact newest-first, preserving tombstones.
@@ -245,85 +242,90 @@ impl Variables {
     }
     pub(super) fn substitute(&self,text:&str,budget:&mut Budget)->Result<Option<String>,()> {
         if self.blocked { return Err(()); }
-        expand(text,0,budget,&mut |name,budget,_|self.lookup(name,Some(budget))?.map(|v|budget.text(v)).transpose())
+        let value = expand(text,budget,&mut |name,budget|self.lookup(name,Some(budget)))?;
+        // The sign between two joined words is a comment. Words with escapes are
+        // written out as in other declarations.
+        Ok(value.map(|value| {
+            let value = if value.contains("/*") { without_comments(&value) } else { value };
+            if value.contains('\\') { syntax::plain(&value).into_owned() } else { value }
+        }))
     }
 }
-struct CycleGraph { indices:Vec<Option<usize>>, low:Vec<usize>, active:Vec<bool>, stack:Vec<usize>, next:usize }
-// Tarjan's active component stack differs from the recursion stack: a completed
-// DFS child can still belong to an overlapping cycle reached by a later child.
-fn cycles(index:usize,edges:&[Vec<usize>],graph:&mut CycleGraph,depth:usize,cyclic:&mut[bool],budget:&mut Budget)->Result<(),()> {
-    budget.work(1)?;
-    if graph.indices[index].is_some() { return Ok(()); }
-    if depth == MAX_DEPTH { return Err(()); }
-    let ordinal=graph.next; graph.next+=1;
-    graph.indices[index]=Some(ordinal); graph.low[index]=ordinal;
-    graph.active[index]=true; budget.work(16)?; graph.stack.push(index);
-    for &next in &edges[index] {
-        budget.work(1)?;
-        if graph.indices[next].is_none() {
-            cycles(next,edges,graph,depth+1,cyclic,budget)?;
-            graph.low[index]=graph.low[index].min(graph.low[next]);
-        } else if graph.active[next] {
-            graph.low[index]=graph.low[index].min(graph.indices[next].ok_or(())?);
+
+/// The order in which the values can be computed, and which of them use
+/// themselves. These have no value.
+/// https://www.w3.org/TR/css-variables-1/#cycles
+fn cycles(edges: &[Vec<usize>], budget: &mut Budget) -> Result<(Vec<usize>, Vec<bool>), ()> {
+    const NEW: usize = usize::MAX;
+    let count = edges.len();
+    let (mut found, mut low, mut active, mut cyclic) = (vec![NEW; count], vec![0; count], vec![false; count], vec![false; count]);
+    let (mut order, mut open, mut path) = (Vec::with_capacity(count), Vec::new(), Vec::new());
+    let mut next = 0;
+    for first in 0..count {
+        if found[first] != NEW { continue; }
+        path.push((first, 0));
+        while let Some((index, edge)) = path.last_mut() {
+            let index = *index;
+            budget.work(8)?;
+            if *edge == 0 && found[index] == NEW {
+                (found[index], low[index], active[index]) = (next, next, true);
+                next += 1;
+                open.push(index);
+            }
+            if let Some(&target) = edges[index].get(*edge) {
+                *edge += 1;
+                if found[target] == NEW { path.push((target, 0)); }
+                else if active[target] { low[index] = low[index].min(found[target]); }
+                continue;
+            }
+            path.pop();
+            if let Some(&(user, _)) = path.last() { low[user] = low[user].min(low[index]); }
+            if low[index] != found[index] { continue; }
+            let from = open.iter().rposition(|&member| member == index).unwrap_or(0);
+            let several = open.len() - from > 1;
+            for member in open.drain(from..) {
+                active[member] = false;
+                cyclic[member] = several || edges[member].contains(&member);
+                order.push(member);
+            }
         }
     }
-    if graph.low[index] == ordinal {
-        let mut component=Vec::new();
-        loop {
-            budget.work(16)?;
-            let member=graph.stack.pop().ok_or(())?;
-            graph.active[member]=false; component.push(member);
-            if member==index {break;}
-        }
-        budget.work(edges[index].len())?;
-        if component.len()>1 || edges[index].contains(&index) {
-            for member in component {cyclic[member]=true;}
-        }
-    }
-    Ok(())
+    Ok((order, cyclic))
 }
-struct Resolver<'a> {
-    entries: &'a [(&'a str, Raw<'a>)],
-    cyclic: &'a [bool],
-    memo: Vec<Option<Option<String>>>,
-    parent: &'a Variables,
+
+/// A value with those of other properties in it, or nothing if one of them is
+/// missing or the value gets too long.
+fn expand<'v>(text: &str, budget: &mut Budget, lookup: &mut dyn FnMut(&str, &mut Budget) -> Result<Option<&'v str>, ()>) -> Result<Option<String>, ()> {
+    let mut out = String::new();
+    let mut last = syntax::Piece::Other;
+    Ok(join(text, 0, &mut out, &mut last, budget, lookup)?.then_some(out))
 }
-impl Resolver<'_> {
-    fn resolve(&mut self, index: usize, depth: usize, budget: &mut Budget) -> Result<Option<String>,()> {
-        if depth > MAX_DEPTH { return Err(()); }
-        if let Some(value) = &self.memo[index] { return value.as_deref().map(|v|budget.text(v)).transpose(); }
-        let value = if self.cyclic[index] { None } else { match self.entries[index].1 {
-            Raw::Ready(value) => value.map(|v|budget.text(v)).transpose()?,
-            Raw::Tokens(text) => expand(text,depth,budget,&mut |name,budget,depth| {
-                budget.work(self.entries.len().ilog2() as usize + 1)?;
-                match self.entries.binary_search_by_key(&name, |&(key,_)|key) {
-                    Ok(next) => self.resolve(next,depth+1,budget),
-                    Err(_) => self.parent.lookup(name,Some(budget))?.map(|v|budget.text(v)).transpose(),
+fn join<'v>(text: &str, depth: usize, out: &mut String, last: &mut syntax::Piece, budget: &mut Budget,
+    lookup: &mut dyn FnMut(&str, &mut Budget) -> Result<Option<&'v str>, ()>) -> Result<bool, ()> {
+    if depth > MAX_DEPTH { return Ok(false); }
+    for part in parts(text, budget)? {
+        let text = match part {
+            Part::Text(text) => text,
+            Part::Var(name, fallback) => match (lookup(&name, budget)?, fallback) {
+                (Some(value), _) => value,
+                (None, Some(fallback)) => {
+                    if !join(syntax::trim(fallback), depth + 1, out, last, budget, lookup)? { return Ok(false); }
+                    continue;
                 }
-            })?,
-        }};
-        self.memo[index]=Some(value.as_deref().map(|v|budget.text(v)).transpose()?); Ok(value)
+                (None, None) => return Ok(false),
+            },
+        };
+        if text.is_empty() { continue; }
+        let Some((first, end)) = syntax::pieces(text) else { continue };
+        // Words from two places stay two words.
+        let between = if last.joins(first) { "/**/" } else { "" };
+        if out.len() + between.len() + text.len() > MAX_OUTPUT { return Ok(false); }
+        budget.copy(between.len() + text.len())?;
+        out.push_str(between);
+        out.push_str(text);
+        *last = end;
     }
-}
-fn append(out:&mut String,text:&str,budget:&mut Budget)->Result<(),()> {
-    if out.len().checked_add(text.len()).ok_or(())? > MAX_OUTPUT { return Err(()); }
-    budget.copy(text.len())?; out.push_str(text); Ok(())
-}
-fn expand(text:&str,depth:usize,budget:&mut Budget,lookup:&mut impl FnMut(&str,&mut Budget,usize)->Result<Option<String>,()>)->Result<Option<String>,()> {
-    if depth > MAX_DEPTH { return Err(()); }
-    let mut output=String::new();
-    for part in parts(text,budget)? { match part {
-        Part::Text(text)=>append(&mut output,text,budget)?,
-        Part::Var(name,fallback)=> {
-            let value=match lookup(name,budget,depth)? {Some(value)=>Some(value),None=>match fallback {
-                Some(fallback)=>expand(fallback,depth+1,budget,lookup)?,None=>None,
-            }};
-            let Some(value)=value else{return Ok(None);};
-            // Token substitution cannot manufacture a dimension/function by
-            // adjoining source text to a substituted number/identifier.
-            append(&mut output," ",budget)?;append(&mut output,&value,budget)?;append(&mut output," ",budget)?;
-        }
-    }} Ok(Some(output))
+    Ok(true)
 }
 
 pub(super) fn flex_alignment_property(name:&str)->bool {
@@ -555,10 +557,15 @@ pub(super) fn apply_box_with_parent(style:&mut Style,parent:&Style,declaration:&
     true
 }
 
+#[cfg(test)]
+#[path = "css_custom_property_tests.rs"]
+mod value_tests;
+
 // Exercise an actual substitution refusal independently of theme size.
 #[cfg(test)]
-pub(super) fn overflowing_map() -> String {
-    format!("--large:{};--over:var(--large) var(--large);", "x".repeat(MAX_OUTPUT / 2 + 1))
+pub(crate) fn overflowing_map() -> String {
+    // Forty copies of a megabyte cost more than small documents may spend.
+    format!("--large:{};{}", "x".repeat(MAX_OUTPUT / 2), (0..40).map(|n| format!("--over{n}:var(--large);")).collect::<String>())
 }
 
 #[cfg(test)]
@@ -681,10 +688,15 @@ mod tests {
         assert!(Variables::cascade(&Variables::default(),[&decl].into_iter(),&mut exhausted).blocked);
         let many=overflowing_map();
         let declarations=parse_declarations(&many);assert!(Variables::cascade(&Variables::default(),declarations.iter(),&mut Budget::default()).blocked);
-        let mut chain=String::new();for index in 0..=MAX_DEPTH+1 {chain.push_str(&format!("--n{index:03}:var(--n{:03});",index+1));}chain.push_str("--n099:1px;");
-        let declarations=parse_declarations(&chain);assert!(Variables::cascade(&Variables::default(),declarations.iter(),&mut Budget::default()).blocked);
-        let mut doubling=String::from("--n0:1px;");for index in 1..=10 {doubling.push_str(&format!("--n{index}:var(--n{0}) var(--n{0});",index-1));}
-        let declarations=parse_declarations(&doubling);assert!(Variables::cascade(&Variables::default(),declarations.iter(),&mut Budget::default()).blocked);
+        // A long chain of uses costs one step for each of them.
+        let mut chain=String::new();for index in 0..3000 {chain.push_str(&format!("--n{index:04}:var(--n{:04});",index+1));}chain.push_str("--n3000:1px;");
+        let declarations=parse_declarations_bounded(&chain,4000);let variables=Variables::cascade(&Variables::default(),declarations.iter(),&mut Budget::default());
+        assert_eq!(variables.read("--n0000"),Ok(Some("1px")));
+        // A value that doubles without end has none, and the others stay.
+        let mut doubling=String::from("--n0:1px;--other:2px;");for index in 1..=40 {doubling.push_str(&format!("--n{index}:var(--n{0}) var(--n{0});",index-1));}
+        let declarations=parse_declarations(&doubling);let variables=Variables::cascade(&Variables::default(),declarations.iter(),&mut Budget::default());
+        assert_eq!(variables.read("--n10").unwrap().unwrap().len(),4*1024-1);assert_eq!(variables.read("--n19").unwrap().unwrap().len(),2*1024*1024-1);
+        assert_eq!(variables.read("--n20"),Ok(None));assert_eq!(variables.read("--n40"),Ok(None));assert_eq!(variables.read("--other"),Ok(Some("2px")));
         let mut large=String::new();for index in 0..40 {large.push_str(&format!("--n{index}:{};","x".repeat(2000)));}
         let declarations=parse_declarations(&large);
         assert!(Variables::cascade(&Variables::default(),declarations.iter(),&mut Budget::with_remaining(8 * 1024 * 1024, 64 * 1024)).blocked);
