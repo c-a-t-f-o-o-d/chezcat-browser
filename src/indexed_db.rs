@@ -63,3 +63,9 @@ fn sum(a: usize, b: usize) -> Result<usize> { a.checked_add(b).ok_or(Error::Limi
 #[cfg(test)]
 #[path = "indexed_db_key_tests.rs"]
 mod key_tests;
+
+#[path = "indexed_db_store.rs"]
+pub mod store;
+#[cfg(test)]
+#[path = "indexed_db_store_tests.rs"]
+mod store_tests;
