@@ -1,5 +1,6 @@
 //! Drawings and picture files of the page that change over time. A new frame
 //! replaces pixels only, and never parses, scripts or reflows the page.
+use super::document_paint::sharp::Prints;
 use super::*;
 use crate::image::{Animation, Drawing, SvgTimeline};
 use crate::html::svg_time::Clock;
@@ -45,6 +46,8 @@ struct Motion {
 #[derive(Default)]
 pub(super) struct Motions {
     nodes: HashMap<Key, Motion>,
+    /// What painting has drawn of the files at the sizes of their places.
+    pub(super) prints: Prints,
     /// Frames leave most of the time to the rest of the page.
     rest: Option<Instant>,
 }
@@ -80,7 +83,7 @@ pub(super) fn show(page: &layout::ViewportLayout, times: &[(usize, f64)]) {
 impl Motion {
     fn new(reel: Reel, now: Instant) -> Self { Self { reel, timeline: RefCell::new(None), time: None, shown: None, due: Some(now) } }
 
-    fn draw(&mut self, now: Instant) -> Result<Arc<Bitmap>, String> {
+    fn draw(&mut self, prints: &Prints, now: Instant) -> Result<Arc<Bitmap>, String> {
         let begun = Instant::now();
         let check = || if begun.elapsed() > PATIENCE { Err("SVG animation frame time limit reached.".into()) } else { Ok(()) };
         let since = |started: Instant| now.saturating_duration_since(started).as_secs_f64();
@@ -101,7 +104,7 @@ impl Motion {
                 let time = since(*started);
                 let picture = Arc::new(film.frame(time, &self.timeline, &check)?);
                 // Painting draws this frame at the size of its place.
-                film.shows(&picture, time);
+                prints.shows(animation, &picture, time);
                 (Clock::new(*started), picture)
             }
         };
@@ -115,8 +118,8 @@ impl Motion {
 impl Motion {
     /// When the next frame is due. Painting may have had much to do for the
     /// last one.
-    fn due(&self) -> Option<Instant> {
-        let rest = match &self.reel { Reel::File(animation, _) => animation.film.as_ref().and_then(crate::image::Film::rest), _ => None };
+    fn due(&self, prints: &Prints) -> Option<Instant> {
+        let rest = match &self.reel { Reel::File(animation, _) => prints.rest(animation), _ => None };
         self.due.map(|due| rest.map_or(due, |rest| due.max(rest)))
     }
 }
@@ -155,6 +158,7 @@ impl Motions {
             };
             self.nodes.insert(key, motion);
         }
+        self.prints.sweep();
         self.rest = None;
     }
 
@@ -164,7 +168,7 @@ impl Motions {
 
     /// When one of the visible pictures changes.
     pub(super) fn next(&self, visible: &HashMap<Key, ClipRect>) -> Option<Instant> {
-        let due = visible.keys().filter_map(|key| self.nodes.get(key)?.due()).min()?;
+        let due = visible.keys().filter_map(|key| self.nodes.get(key)?.due(&self.prints)).min()?;
         Some(self.rest.map_or(due, |rest| due.max(rest)))
     }
 
@@ -173,13 +177,13 @@ impl Motions {
         let mut drawn = Drawn::default();
         if self.rest.is_some_and(|rest| now < rest) { return drawn; }
         let mut due: Vec<(Instant, Key)> = visible.keys()
-            .filter_map(|key| self.nodes.get(key)?.due().filter(|due| *due <= now).map(|due| (due, *key))).collect();
+            .filter_map(|key| self.nodes.get(key)?.due(&self.prints).filter(|due| *due <= now).map(|due| (due, *key))).collect();
         due.sort_unstable();
         let begun = Instant::now();
         for (_, key) in due {
             if begun.elapsed() > TURN { break; }
             let Some(motion) = self.nodes.get_mut(&key) else { continue };
-            match motion.draw(now) {
+            match motion.draw(&self.prints, now) {
                 Ok(bitmap) => {
                     pictures.layer(key.1).insert(key.0, bitmap);
                     drawn.changed.push(key);
