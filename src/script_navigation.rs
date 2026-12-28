@@ -59,6 +59,7 @@ impl Page {
         self.has_media_promise_effects() || self.has_media_tasks() || self.has_media_selection() || self.has_navigation_request()
             || self.next_fetch_body_read().is_some()
             || self.state.history.pending
+            || self.state.fragments.waits()
             || self.state.stopped
             || !self.state.dynamic.pending.is_empty()
             || !self.state.stylesheets.pending.is_empty()
@@ -95,16 +96,28 @@ impl Bridge<'_> {
             .as_ref()
             .ok_or("Location requires a committed document URL.")?
             .source;
-        let origin = current
-            .url
-            .as_ref()
-            .ok_or("Script navigation currently requires an HTTP or HTTPS document.")?;
         let target = crate::navigation::resolve(reference, current)?;
         if operation == LocationOperation::Hash
             && current.fragment.as_deref().unwrap_or("") == target.fragment.as_deref().unwrap_or("")
         {
             return Ok(());
         }
+        // HTML Location-object navigate: auto becomes replace only before
+        // complete loading without transient incumbent-window activation.
+        // Capture here, not when App later drains the completed JS job.
+        let replace = matches!(operation, LocationOperation::Replace | LocationOperation::Reload)
+            || (!self.state.document_complete
+                && !self.state.incumbent_has_transient_activation(Instant::now()));
+        if operation != LocationOperation::Reload && self.state.history.active.is_some()
+            && script_fragment_moves::stays(current, &target)
+        {
+            let same = target == *current;
+            return self.begin_fragment_move(target, replace || same);
+        }
+        let origin = current
+            .url
+            .as_ref()
+            .ok_or("Script navigation currently requires an HTTP or HTTPS document.")?;
         let destination = target.url.as_ref().ok_or("Location requires a web destination.")?;
         // A child can hold a reference to the main Location. Only the main
         // window itself may request an origin change, and only for a full URL.
@@ -133,12 +146,7 @@ impl Bridge<'_> {
             target,
             request: crate::http::Request::Get,
             form_policy: None,
-            // HTML Location-object navigate: auto becomes replace only before
-            // complete loading without transient incumbent-window activation.
-            // Capture here, not when App later drains the completed JS job.
-            replace: matches!(operation, LocationOperation::Replace | LocationOperation::Reload)
-                || (!self.state.document_complete
-                    && !self.state.incumbent_has_transient_activation(Instant::now())),
+            replace,
             reload: operation == LocationOperation::Reload,
             fragment_navigation: reference.contains('#'),
         });

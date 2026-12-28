@@ -50,7 +50,7 @@ impl Runtime {
         host.show_focus(object, options).map_err(Fault::new)
     }
 
-    fn move_focus(&mut self, object: u32, gain: bool, host: &mut dyn Host) -> Result<(), Fault> {
+    pub(super) fn move_focus(&mut self, object: u32, gain: bool, host: &mut dyn Host) -> Result<(), Fault> {
         let caller = self.native_access_caller.unwrap_or_else(|| self.browser_global.map(|(window, _)| window));
         host.native_operation_caller(caller);
         let Some(token) = host.begin_focus_change(object, gain).map_err(Fault::new)? else { return Ok(()) };

@@ -150,7 +150,8 @@ impl Page {
             let next = self.state.location.as_ref().unwrap();
             let hash_changed = previous.filter(|old| old.source.fragment != next.source.fragment);
             if let Some(old) = hash_changed {
-                if let Err(error) = self.queue_hash_change(old.href) {
+                let new = next.href.clone();
+                if let Err(error) = self.state.queue_hash_change(old.href, new) {
                     self.state.error("hashchange", &error);
                 }
             }
@@ -176,40 +177,6 @@ impl Page {
         };
         let token = bridge.begin_native_pop_state(graph_state.as_ref())?;
         self.run_retained_event_with_payload(doc, forms, "popstate", token, graph_state)?;
-        Ok(())
-    }
-
-    fn queue_hash_change(&mut self, old_url: String) -> Result<(), String> {
-        let new_url = &self.state.location.as_ref().unwrap().href;
-        let bound = self.state.limits.host.string_bytes;
-        let available = self.state.retained_limit.saturating_sub(self.state.retained);
-        if old_url.len() > bound || new_url.len() > bound
-            || old_url.capacity().saturating_add(new_url.len()) > available
-        {
-            return Err("Queued hashchange URL allowance exceeded.".into());
-        }
-        self.state.copies(new_url.len())?;
-        let new_url = script_clone_node::copy_text(&self.state.location.as_ref().unwrap().href)?;
-        let task = HashChangeTask { queued: Instant::now(), old_url, new_url };
-        let bytes = task.retained_bytes();
-        let queue = &self.state.history_events.0;
-        let remaining = available.checked_sub(bytes).ok_or("Queued hashchange URL allowance exceeded.")?;
-        let mut added = 0;
-        if queue.len() == queue.capacity() {
-            let slot = size_of::<HashChangeTask>();
-            let growth = queue.capacity().max(4).min(remaining / slot);
-            if growth == 0 { return Err("Retained hashchange queue allowance exhausted.".into()); }
-            let mut next = VecDeque::new();
-            next.try_reserve_exact(queue.capacity() + growth)
-                .map_err(|_| "Could not reserve hashchange queue storage.")?;
-            added = (next.capacity() - queue.capacity()) * slot;
-            if added > remaining { return Err("Retained hashchange queue allowance exhausted.".into()); }
-            self.state.copies(queue.len() * slot)?;
-            next.append(&mut self.state.history_events.0);
-            self.state.history_events.0 = next;
-        }
-        self.state.history_events.0.push_back(task);
-        self.state.retained += bytes + added;
         Ok(())
     }
 
@@ -280,6 +247,40 @@ impl Page {
         );
     }
 }
+impl State {
+    pub(super) fn queue_hash_change(&mut self, old_url: String, new_url: String) -> Result<(), String> {
+        let bound = self.limits.host.string_bytes;
+        let available = self.retained_limit.saturating_sub(self.retained);
+        if old_url.len() > bound || new_url.len() > bound
+            || old_url.capacity().saturating_add(new_url.capacity()) > available
+        {
+            return Err("Queued hashchange URL allowance exceeded.".into());
+        }
+        self.copies(new_url.len())?;
+        let task = HashChangeTask { queued: Instant::now(), old_url, new_url };
+        let bytes = task.retained_bytes();
+        let queue = &self.history_events.0;
+        let remaining = available.checked_sub(bytes).ok_or("Queued hashchange URL allowance exceeded.")?;
+        let mut added = 0;
+        if queue.len() == queue.capacity() {
+            let slot = size_of::<HashChangeTask>();
+            let growth = queue.capacity().max(4).min(remaining / slot);
+            if growth == 0 { return Err("Retained hashchange queue allowance exhausted.".into()); }
+            let mut next = VecDeque::new();
+            next.try_reserve_exact(queue.capacity() + growth)
+                .map_err(|_| "Could not reserve hashchange queue storage.")?;
+            added = (next.capacity() - queue.capacity()) * slot;
+            if added > remaining { return Err("Retained hashchange queue allowance exhausted.".into()); }
+            self.copies(queue.len() * slot)?;
+            next.append(&mut self.history_events.0);
+            self.history_events.0 = next;
+        }
+        self.history_events.0.push_back(task);
+        self.retained += bytes + added;
+        Ok(())
+    }
+}
+
 impl Bridge<'_> {
     fn active_history(&self) -> Result<session_history::Shared, (&'static str, String)> {
         let shared = self.state.history.active.as_ref().ok_or((
@@ -432,6 +433,11 @@ impl Bridge<'_> {
     }
     pub(super) fn history_push(&mut self, args: &[Value]) -> Result<Value, String> {
         self.history_change(args, true)
+    }
+    /// Enter an address of this document without a state.
+    pub(super) fn enter_history_location(&mut self, target: Location, replace: bool) -> Result<(), String> {
+        let shared = self.active_history().map_err(|(_, error)| error)?;
+        self.commit_history_data(shared, target, HistoryData::Null, !replace).map(|_| ())
     }
     fn history_change(&mut self, args: &[Value], push: bool) -> Result<Value, String> {
         let shared = self.active_history().map_err(|(_, error)| error)?;

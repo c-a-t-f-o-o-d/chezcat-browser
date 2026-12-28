@@ -537,6 +537,7 @@ struct State {
     standalone_targets: Vec<u32>,
     message_channels: script_message_channel::State,
     history_events: script_history::HistoryEvents,
+    fragments: script_fragment_moves::FragmentMoves,
     details_toggles: script_details_toggle::ToggleTasks,
     style_events: script_style_events::StyleEvents,
     svg_timelines: script_svg_time::Timelines,
@@ -700,6 +701,7 @@ impl State {
             standalone_targets: Vec::new(),
             message_channels: script_message_channel::State::default(),
             history_events: script_history::HistoryEvents::default(),
+            fragments: Default::default(),
             details_toggles: script_details_toggle::ToggleTasks::default(),
             style_events: Default::default(),
             svg_timelines: Default::default(),
@@ -8940,6 +8942,9 @@ impl Host for Bridge<'_> {
     fn next_focus_event(&mut self, token: usize) -> Result<Option<usize>, String> { self.next_native_focus_event(token) }
     fn finish_focus_change(&mut self, token: usize) { self.finish_native_focus_change(token); }
     fn show_focus(&mut self, object: u32, options: crate::javascript::FocusOptions) -> Result<(), String> { self.show_native_focus(object, options) }
+    fn begun_fragment_move(&mut self) -> Option<usize> { self.take_begun_fragment_move() }
+    fn next_fragment_step(&mut self, token: usize) -> Result<crate::javascript::FragmentStep, String> { self.next_native_fragment_step(token) }
+    fn end_fragment_move(&mut self, token: usize) { self.finish_native_fragment_move(token); }
     fn take_invalid_control(&mut self) -> Option<u32> { self.state.dom.focus.invalid.take().map(node_handle) }
     fn begin_form_reset(&mut self,object:u32)->Result<Option<usize>,String>{self.begin_native_form_reset(object)}
     fn prepare_form_reset(&mut self,object:u32)->Result<(),String>{self.prepare_native_form_reset(object)}

@@ -26,6 +26,8 @@ pub(crate) struct BrowserRequests {
     pub(crate) fetch_body_read: Option<u64>,
     pub(crate) validation: Option<Option<usize>>,
     pub(crate) navigation: Option<Navigation>,
+    /// A script moved the page to a fragment.
+    pub(crate) fragment: Option<FragmentMoved>,
     pub(crate) history_delta: Option<i32>,
     pub(crate) more_history: bool,
     pub(crate) scripts: Vec<ScriptOrder>,
@@ -36,7 +38,7 @@ pub(crate) struct BrowserRequests {
 
 #[cfg(test)]
 crate::wire::wire!(struct BrowserRequests {
-    stopped, stylesheets, images, native, more_native, fetch_body_read, validation, navigation, history_delta, more_history, scripts,
+    stopped, stylesheets, images, native, more_native, fetch_body_read, validation, navigation, fragment, history_delta, more_history, scripts,
     recollect_document_work, fonts,
 });
 
@@ -201,6 +203,7 @@ impl Page {
             fetch_body_read: None,
             validation: self.take_validation_report(),
             navigation,
+            fragment: self.state.fragments.take(),
             history_delta,
             more_history: self.has_history_traversals(),
             scripts,

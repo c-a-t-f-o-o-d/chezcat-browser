@@ -2106,3 +2106,6 @@ fn a_style_element_hears_an_error_when_an_import_is_missing() {
     });
     std::fs::remove_dir_all(&folder).unwrap();
 }
+
+#[path = "app_fragment_moves_tests.rs"]
+mod fragment_moves_tests;

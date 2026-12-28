@@ -144,6 +144,12 @@ impl Bridge<'_> {
         self.scroll_element_into_view_block(object, ScrollIntoViewBlock::Focused, ScrollIntoViewBlock::Focused, false)
     }
 
+    /// https://drafts.csswg.org/cssom-view/#scroll-to-the-beginning-of-the-document
+    pub(super) fn scroll_to_beginning(&mut self, root: u32) -> Result<(), String> {
+        self.element_scroll_offset(root, Axis::X, Some(0.0))?;
+        self.element_scroll_offset(root, Axis::Y, Some(0.0)).map(|_| ())
+    }
+
     fn scroll_element_into_view_block(
         &mut self,
         object: u32,
