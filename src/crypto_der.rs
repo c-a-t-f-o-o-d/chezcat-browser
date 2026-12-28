@@ -172,6 +172,75 @@ pub fn encode_boolean(value: bool) -> Result<Vec<u8>, String> {
     encode(BOOLEAN_TAG, &[if value { 0xff } else { 0 }])
 }
 
+fn tagged_form(tagged: Tag, base: Tag, explicit: bool) -> Result<(), String> {
+    valid_tag(tagged)?;
+    valid_tag(base)?;
+    if tagged.class == TagClass::Universal
+        || tagged.constructed != (explicit || base.constructed)
+    {
+        return Err("Wrong DER tagged value class or constructed form.".into());
+    }
+    Ok(())
+}
+
+/// EXPLICIT tagging encloses one complete, schema-checked base encoding.
+pub fn decode_explicit<'a>(input: &'a [u8], tagged: Tag, base: Tag,
+    validate: for<'b> fn(Tlv<'b>) -> Result<(), String>) -> Result<Tlv<'a>, String>
+{
+    tagged_form(tagged, base, true)?;
+    let outer = decode_exact(input)?;
+    if outer.tag != tagged {
+        return Err("Wrong DER explicit tag.".into());
+    }
+    let inner = decode_exact(outer.value)?;
+    if inner.tag != base {
+        return Err("Wrong DER explicit base type.".into());
+    }
+    validate(inner)?;
+    Ok(inner)
+}
+
+pub fn encode_explicit(tagged: Tag, base: Tag,
+    validate: for<'a> fn(Tlv<'a>) -> Result<(), String>, value: &[u8])
+    -> Result<Vec<u8>, String>
+{
+    tagged_form(tagged, base, true)?;
+    let inner = decode_exact(value)?;
+    if inner.tag != base {
+        return Err("Wrong DER explicit base type.".into());
+    }
+    validate(inner)?;
+    encode(tagged, value)
+}
+
+/// IMPLICIT tagging replaces the identifier, retaining the base value and form.
+/// Return a canonical complete base frame so the selected schema can read it.
+pub fn decode_implicit(input: &[u8], tagged: Tag, base: Tag,
+    validate: for<'a> fn(Tlv<'a>) -> Result<(), String>) -> Result<Vec<u8>, String>
+{
+    tagged_form(tagged, base, false)?;
+    let outer = decode_exact(input)?;
+    if outer.tag != tagged {
+        return Err("Wrong DER implicit tag.".into());
+    }
+    let restored = encode(base, outer.value)?;
+    validate(decode_exact(&restored)?)?;
+    Ok(restored)
+}
+
+pub fn encode_implicit(tagged: Tag, base: Tag,
+    validate: for<'a> fn(Tlv<'a>) -> Result<(), String>, value: &[u8])
+    -> Result<Vec<u8>, String>
+{
+    tagged_form(tagged, base, false)?;
+    let inner = decode_exact(value)?;
+    if inner.tag != base {
+        return Err("Wrong DER implicit base type.".into());
+    }
+    validate(inner)?;
+    encode(tagged, inner.value)
+}
+
 const INTEGER_TAG: Tag = Tag { class: TagClass::Universal, constructed: false, number: 2 };
 
 /// Validate canonical signed two's-complement contents without applying a key schema.
@@ -1097,5 +1166,97 @@ mod tests {
         let large = encode_octet_string(&vec![7; MAX_VALUE_BYTES / 2]).unwrap();
         assert!(encode_sequence_of(OCTET_STRING_TAG,
             |value| octet_string_value(value).map(|_| ()), &[&large, &large]).is_err());
+    }
+
+    fn ec_public_bits(value: Tlv<'_>) -> Result<(), String> {
+        bit_string_value(value).map(|_| ())
+    }
+
+    fn empty_pkcs8_attributes(value: Tlv<'_>) -> Result<(), String> {
+        let set = Tag { class: TagClass::Universal, constructed: true, number: 17 };
+        if value.tag != set || !value.value.is_empty() {
+            return Err("Expected selected empty PKCS8 Attributes SET OF.".into());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn tagged_explicit_ec_private_key_fields_keep_complete_base_values() {
+        // RFC 5915's EXPLICIT TAGS module selects [0] namedCurve and [1]
+        // publicKey; point validity belongs to the EC key consumer.
+        let parameters = [6, 8, 0x2a, 0x86, 0x48, 0xce, 0x3d, 3, 1, 7];
+        let context0 = Tag { class: TagClass::ContextSpecific, constructed: true, number: 0 };
+        let tagged = encode_explicit(context0, OID_TAG, oid_component, &parameters).unwrap();
+        assert_eq!(tagged, [0xa0, 10, 6, 8, 0x2a, 0x86, 0x48, 0xce, 0x3d, 3, 1, 7]);
+        assert_eq!(decode_explicit(&tagged, context0, OID_TAG, oid_component).unwrap().full, parameters);
+
+        let context1 = Tag { class: TagClass::ContextSpecific, constructed: true, number: 1 };
+        let public = encode_bit_string(&[4, 0x11, 0x22], 0).unwrap();
+        let tagged_public = encode_explicit(context1, BIT_STRING_TAG, ec_public_bits, &public).unwrap();
+        assert_eq!(tagged_public, [0xa1, 6, 3, 4, 0, 4, 0x11, 0x22]);
+        assert_eq!(decode_explicit(&tagged_public, context1, BIT_STRING_TAG, ec_public_bits).unwrap().full, public);
+
+        let high = Tag { class: TagClass::ContextSpecific, constructed: true, number: 31 };
+        let integer = [2, 1, 0];
+        assert_eq!(encode_explicit(high, INTEGER_TAG, integer_component, &integer).unwrap(),
+            [0xbf, 0x1f, 3, 2, 1, 0]);
+        assert_eq!(decode_explicit(&[0xbf, 0x1f, 3, 2, 1, 0], high,
+            INTEGER_TAG, integer_component).unwrap().full, integer);
+    }
+
+    #[test]
+    fn tagged_implicit_pkcs8_attributes_replace_only_the_identifier() {
+        // RFC 5208 uses IMPLICIT TAGS: [0] Attributes keeps the SET OF form.
+        let set = Tag { class: TagClass::Universal, constructed: true, number: 17 };
+        let context0 = Tag { class: TagClass::ContextSpecific, constructed: true, number: 0 };
+        let empty = [0x31, 0];
+        let tagged = encode_implicit(context0, set, empty_pkcs8_attributes, &empty).unwrap();
+        assert_eq!(tagged, [0xa0, 0]);
+        assert_eq!(decode_implicit(&tagged, context0, set, empty_pkcs8_attributes).unwrap(), empty);
+
+        let primitive0 = Tag { class: TagClass::ContextSpecific, constructed: false, number: 0 };
+        let integer = [2, 1, 0];
+        assert_eq!(encode_implicit(primitive0, INTEGER_TAG, integer_component, &integer).unwrap(),
+            [0x80, 1, 0]);
+        assert_eq!(decode_implicit(&[0x80, 1, 0], primitive0, INTEGER_TAG, integer_component).unwrap(), integer);
+    }
+
+    #[test]
+    fn tagged_values_reject_wrong_class_form_schema_and_extra_bytes() {
+        let explicit = Tag { class: TagClass::ContextSpecific, constructed: true, number: 0 };
+        let implicit = Tag { class: TagClass::ContextSpecific, constructed: false, number: 0 };
+        let integer = [2, 1, 0];
+        assert!(encode_explicit(implicit, INTEGER_TAG, integer_component, &integer).is_err());
+        assert!(encode_explicit(INTEGER_TAG, INTEGER_TAG, integer_component, &integer).is_err());
+        assert!(encode_explicit(explicit, OID_TAG, oid_component, &integer).is_err());
+        assert!(encode_explicit(explicit, INTEGER_TAG, integer_component, &[2, 1, 0, 0]).is_err());
+        for invalid in [
+            &[0x80, 3, 2, 1, 0][..], // primitive tag cannot be EXPLICIT
+            &[0xa1, 3, 2, 1, 0], // wrong tag number
+            &[0xa0, 3, 6, 1, 0], // wrong base type
+            &[0xa0, 4, 2, 1, 0, 0], // extra inner content
+            &[0xa0, 4, 2, 2, 0, 0], // nonminimal INTEGER
+            &[0xa0, 3, 2, 1, 0, 0], // trailing outer content
+        ] {
+            assert!(decode_explicit(invalid, explicit, INTEGER_TAG, integer_component).is_err(),
+                "accepted {invalid:?}");
+        }
+        assert!(encode_implicit(explicit, INTEGER_TAG, integer_component, &integer).is_err());
+        assert!(encode_implicit(implicit, INTEGER_TAG, integer_component, &[2, 1, 0, 0]).is_err());
+        for invalid in [
+            &[0xa0, 1, 0][..], // constructed wrapper is not an implicit INTEGER
+            &[0x40, 1, 0], // wrong class
+            &[0x81, 1, 0], // wrong tag number
+            &[0x80, 2, 0, 1], // nonminimal restored INTEGER
+            &[0x80, 1], // truncated
+            &[0x80, 1, 0, 0], // trailing bytes
+        ] {
+            assert!(decode_implicit(invalid, implicit, INTEGER_TAG, integer_component).is_err(),
+                "accepted {invalid:?}");
+        }
+        let huge = encode_octet_string(&vec![0; MAX_VALUE_BYTES]).unwrap();
+        assert!(encode_explicit(explicit,
+            Tag { class: TagClass::Universal, constructed: false, number: 4 },
+            |value| octet_string_value(value).map(|_| ()), &huge).is_err());
     }
 }
