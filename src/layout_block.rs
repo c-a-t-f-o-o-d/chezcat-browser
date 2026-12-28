@@ -286,6 +286,7 @@ impl Engine<'_> {
             marker, list, atom_start, first_box: self.boxes.len(), first_line_completion, previous }
     }
 
+    #[inline(never)]
     fn block_content(&mut self, index: usize, style: &Style, link: Option<usize>, depth: usize, width: i32, open: &OpenBlock) -> Option<FormattingContext> {
         let OpenBlock { specified_height, reference, vertical, .. } = *open;
         if style.skip_contents {
@@ -304,23 +305,29 @@ impl Engine<'_> {
         } else if style.display.table() {
             Some(FormattingContext::Table(self.table(index, style, link, depth, width)))
         } else {
-            // An empty generated block can still establish intrinsic height
-            // through percentage padding. Its percentage basis is the host's
-            // content width, as for an ordinary in-flow block child.
-            if let Some(padding_top)=style.before_block_padding_top.clone() {
-                let generated_height=self.length(padding_top,width,style).unwrap_or(0).max(0);
-                if generated_height>0 {self.settle();}
-                self.flow.y=self.flow.y.saturating_add(generated_height).min(MAX_HEIGHT);
-            }
-            for &child in self.layout_children(index) {
-                self.walk(child, link, depth + 1);
-                if self.finished() {
-                    break;
-                }
-            }
-            if style.after_clear != css::FloatSide::None { self.clear_end(style.after_clear); }
+            self.block_children(index, style, link, depth, width);
             None
         }
+    }
+
+    /// The children of a block, one after the other.
+    #[inline(never)]
+    fn block_children(&mut self, index: usize, style: &Style, link: Option<usize>, depth: usize, width: i32) {
+        // An empty generated block can still establish intrinsic height
+        // through percentage padding. Its percentage basis is the host's
+        // content width, as for an ordinary in-flow block child.
+        if let Some(padding_top)=style.before_block_padding_top.clone() {
+            let generated_height=self.length(padding_top,width,style).unwrap_or(0).max(0);
+            if generated_height>0 {self.settle();}
+            self.flow.y=self.flow.y.saturating_add(generated_height).min(MAX_HEIGHT);
+        }
+        for &child in self.layout_children(index) {
+            self.walk(child, link, depth + 1);
+            if self.finished() {
+                break;
+            }
+        }
+        if style.after_clear != css::FloatSide::None { self.clear_end(style.after_clear); }
     }
 
     /// Give the box its final height and return to the parent flow, which goes
