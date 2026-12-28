@@ -390,8 +390,8 @@ fn valid_box(name:&str,value:&str)->bool {
     if inset_property(name) {
         return if name=="inset" {inset_values(value).is_some()} else {inset_length(value).is_some()};
     }
-    if matches!(name,"width"|"height"|"min-width"|"min-height"|"flex-basis"){return sizing_value(value,Length::Auto).is_some();}
-    if matches!(name,"max-width"|"max-height"){return max_sizing_value(value).is_some();}
+    if matches!(name,"width"|"height"|"min-width"|"min-height"|"flex-basis"){return sizing_keywords::size(value,Length::Auto).is_some();}
+    if matches!(name,"max-width"|"max-height"){return sizing_keywords::maximum(value).is_some();}
     if name=="list-style-type"{return list_style_type_value(value).is_some();}
     if name=="list-style"{return list_style::shorthand(value).is_some();}
     if name=="caption-side"{return matches!(value,"top"|"bottom");}

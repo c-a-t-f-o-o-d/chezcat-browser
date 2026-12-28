@@ -48,6 +48,9 @@ pub(crate) fn media_query_list_matches(query: &str, environment: Option<MediaEnv
 #[path="css_sizing_math.rs"]
 mod sizing_math;
 pub use sizing_math::{CalculatedLength, MathLength};
+#[path="css_sizing_keywords.rs"]
+mod sizing_keywords;
+pub use sizing_keywords::SizeKeyword;
 #[path="css_math.rs"]
 mod math;
 pub(crate) use math::{Calculation, Kind as MathKind, Percentages};
@@ -366,6 +369,8 @@ pub enum Length {
     Rem(f32),
     Calc(CalculatedLength),
     Math(std::sync::Arc<MathLength>),
+    /// A word that sizes a box. Lengths of other kinds never have it.
+    Keyword(SizeKeyword),
 }
 
 impl Length {
@@ -374,7 +379,7 @@ impl Length {
     pub fn has_percentage(&self)->bool{matches!(self,Self::Percent(_))||matches!(self,Self::Calc(value)if value.percentage)||matches!(self,Self::Math(value)if value.has_percentage())}
     pub fn resolve(&self, reference: f32, font: f32, root_font: f32) -> Option<f32> {
         let value = match *self {
-            Self::Auto => return None,
+            Self::Auto | Self::Keyword(_) => return None,
             Self::Math(ref value)=>value.resolve(reference,font,root_font)?.clamp(-100_000.0,100_000.0)as f32,
             Self::Px(value) => value,
             Self::Percent(value) => reference * value / 100.0,
@@ -4133,8 +4138,8 @@ fn inline_declaration_priorities(source: &str, supported: &[&str], query: Option
             "color" | "background-color" if !inline_color_value(&value) => continue,
             "animation-timing-function" if !inline_easing_value(&value) => continue,
             "touch-action" if touch_action::specified(&value).is_none() => continue,
-            "width" | "height" | "min-width" | "min-height" if !variable && !wide && sizing_value(&value,Length::Auto).is_none() => continue,
-            "max-width" | "max-height" if !variable && !wide && max_sizing_value(&value).is_none() => continue,
+            "width" | "height" | "min-width" | "min-height" if !variable && !wide && sizing_keywords::size(&value,Length::Auto).is_none() => continue,
+            "max-width" | "max-height" if !variable && !wide && sizing_keywords::maximum(&value).is_none() => continue,
             "top" | "right" | "bottom" | "left" if !variable && !wide && inset_length(&value).is_none() => continue,
             s if scroll_margin::property(s) && !variable && !wide && !scroll_margin::valid(s, &value) => continue,
             s if scroll_padding::property(s) && !variable && !wide && !scroll_padding::valid(s, &value) => continue,
@@ -4218,7 +4223,7 @@ fn finite_inline_value(name: &str, lower: &str, raw: &str) -> bool {
                 "flex-flow"=>flex_flow_value(lower).is_some(),
                 "overflow"|"overflow-x"|"overflow-y"=>overflow::specified(name,lower).is_some(),
                 "flex-grow"|"flex-shrink"=>flex_factor(lower).is_some(),
-                "flex-basis"=>sizing_value(lower,Length::Auto).is_some(),
+                "flex-basis"=>sizing_keywords::size(lower,Length::Auto).is_some(),
                 name if grid_alignment_property(name) => specified_grid_alignment(name, raw).is_some(),
                 "place-items" => place_items::valid(lower),
                 "place-self" => place_self::valid(lower),
@@ -4668,7 +4673,7 @@ fn flex_shorthand(value: &str) -> Option<(f32, f32, Length)> {
         if basis.is_some() || matches!(part, "inherit" | "initial" | "unset") {
             return None;
         }
-        basis = Some(sizing_value(part,Length::Auto)?);
+        basis = Some(sizing_keywords::size(part,Length::Auto)?);
         factors_ended = !factors.is_empty();
     }
     if count == 0 {
@@ -4987,12 +4992,12 @@ fn apply(style: &mut Style, parent: &Style, declaration: &Declaration, has_eleme
                 style.padding = values;
             }
         }
-        "width" => {if let Some(value)=sizing_value(&value,parent.width.clone()){(style.width,style.sized[0])=(value,true);}}
-        "height" => {if let Some(value)=sizing_value(&value,parent.height.clone()){(style.height,style.sized[1])=(value,true);}}
-        "min-width" => {if let Some(value)=sizing_value(&value,parent.min_width.clone()){style.min_width=value;}}
-        "min-height" => {if let Some(value)=sizing_value(&value,parent.min_height.clone()){style.min_height=value;}}
-        "max-width" => {if let Some(value)=max_sizing_value(&value){style.max_width=value;}}
-        "max-height" => {if let Some(value)=max_sizing_value(&value){style.max_height=value;}}
+        "width" => {if let Some(value)=sizing_keywords::size(&value,parent.width.clone()){(style.width,style.sized[0])=(value,true);}}
+        "height" => {if let Some(value)=sizing_keywords::size(&value,parent.height.clone()){(style.height,style.sized[1])=(value,true);}}
+        "min-width" => {if let Some(value)=sizing_keywords::size(&value,parent.min_width.clone()){style.min_width=value;}}
+        "min-height" => {if let Some(value)=sizing_keywords::size(&value,parent.min_height.clone()){style.min_height=value;}}
+        "max-width" => {if let Some(value)=sizing_keywords::maximum(&value){style.max_width=value;}}
+        "max-height" => {if let Some(value)=sizing_keywords::maximum(&value){style.max_height=value;}}
         "box-sizing" => match value.as_str() {
             "content-box" | "initial" | "unset" => style.border_box = false,
             "border-box" => style.border_box = true,
@@ -5053,7 +5058,7 @@ fn apply(style: &mut Style, parent: &Style, declaration: &Declaration, has_eleme
             }
         }
         "flex-basis" => {
-            if let Some(value) = sizing_value(&value,parent.flex_basis.clone()) {
+            if let Some(value) = sizing_keywords::size(&value,parent.flex_basis.clone()) {
                 style.flex_basis = value;
             }
         }

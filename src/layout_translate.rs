@@ -147,7 +147,7 @@ impl Engine<'_> {
                     } else { 0.0 };
                     value.resolve(reference, style.font_size, style.root_font_size)? * f64::from(self.zoom)
                 }
-                Length::Auto => return None,
+                Length::Auto | Length::Keyword(_) => return None,
             };
             (value.is_finite() && value.abs() <= f64::from(MAX_HEIGHT)).then_some(value)
         };

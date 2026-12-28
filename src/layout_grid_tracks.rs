@@ -126,8 +126,10 @@ impl Engine<'_> {
             });
         }
         let child = children[entry.nodes.start];
-        let intrinsic = self.grid_intrinsic_size(child, depth + 1)?;
+        let mut intrinsic = self.grid_intrinsic_size(child, depth + 1)?;
         let style = self.styles[child].clone();
+        // An item with a width counts with it, however little is inside.
+        if self.fixed_width(&style) && !self.replaced_image(child) { intrinsic.minimum = intrinsic.preferred; }
         let margin = self.edges(style.margin.clone(), 0, &style, true);
         let padding = self.edges(style.padding.clone(), 0, &style, false);
         let border = self.border(&style, 0);
@@ -139,7 +141,7 @@ impl Engine<'_> {
         let minimum = if style.width == Length::Auto || style.width.has_percentage() {
             if let Some(value) = self.dimension(style.min_width.clone(), None, &style, edges) {
                 value.saturating_add(edges)
-            } else if style.overflow.x.scrollable() { edges }
+            } else if style.overflow.x.scrollable() && !style.min_width.by_content() { edges }
             else {
                 // An automatic minimum is limited by the fixed maximum of its
                 // single track. Explicit min-width and definite width keep

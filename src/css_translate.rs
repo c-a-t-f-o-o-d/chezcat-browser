@@ -601,7 +601,7 @@ fn length_text(length: Length) -> String {
         Length::Percent(number) => (number, "%"),
         Length::Em(number) => (number, "em"),
         Length::Rem(number) => (number, "rem"),
-        Length::Auto => unreachable!("transform grammar never admits auto"),
+        Length::Auto | Length::Keyword(_) => unreachable!("transform grammar admits lengths only"),
         Length::Calc(value)=>return value.transform_text(),
         Length::Math(value) => return value.text(),
     };
@@ -743,7 +743,7 @@ fn computed(parsed: Translation, font: f32, root: f32, environment: Option<Media
             Length::Math(value) => Some(value.fixed(font, root, None)).filter(|length| length.resolve(0.0, 0.0, 0.0).is_some()),
             length => Some(length),
         },
-        Length::Auto => None,
+        Length::Auto | Length::Keyword(_) => None,
     };
     Some(Transform::Translate {
         x: resolve(parsed.x)?,

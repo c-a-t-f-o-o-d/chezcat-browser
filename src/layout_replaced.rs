@@ -62,8 +62,7 @@ impl Engine<'_> {
         let default_height = shape.filter(|_| style.width != Length::Auto)
             .map_or(default_height, |(w, h)| ((width - horizontal) as f32 * h / w).round().clamp(0.0, MAX_WIDTH as f32) as i32);
         let content_height = given_height.unwrap_or(default_height);
-        let height = self.constrained(content_height, style.min_height.clone(), style.max_height.clone(),
-            reference, style, vertical).saturating_add(vertical).clamp(0, MAX_WIDTH);
+        let height = self.constrained_height(content_height, default_height, style, reference, vertical).saturating_add(vertical).clamp(0, MAX_WIDTH);
         if width == 0 || height == 0 {
             return;
         }

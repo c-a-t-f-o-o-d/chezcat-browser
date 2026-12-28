@@ -231,7 +231,7 @@ impl Engine<'_> {
                         edges,
                     )
                     .saturating_add(edges)
-                } else if style.min_width == Length::Auto && style.overflow.x.scrollable() {
+                } else if style.min_width == Length::Auto && style.width.keyword().is_none() && style.overflow.x.scrollable() {
                     edges
                 } else {
                     self.grid_intrinsic_size(child, depth + 1)?.minimum
@@ -648,10 +648,13 @@ impl Engine<'_> {
             let mut alignment_offset = 0;
             if let Some(child) = row.node {
                 if let Some(record) = self.boxes.get(child) {
-                    let child_style = self.styles[child].clone();
+                    let (record_height, content) = (record.height, record.natural_height);
                     let vertical =
                         record.padding[0] + record.padding[2] + record.border[0] + record.border[2];
                     let margin = self.used_margins.get(&child).copied().unwrap_or([0; 4]);
+                    let room = Some((track_height - margin[0] - margin[2] - vertical).max(0));
+                    let child_style = self.styles[child].clone();
+                    let child_style = self.settled(child, &child_style, 0, [None, room], [0, vertical], depth + 1).unwrap_or(child_style);
                     let auto_top = child_style.margin[0] == Length::Auto;
                     let auto_bottom = child_style.margin[2] == Length::Auto;
                     let (align, safe) = child_style.align_self.unwrap_or(style.align_items).unpack();
@@ -663,21 +666,14 @@ impl Engine<'_> {
                         vertical,
                     );
                     let desired = specified.unwrap_or_else(|| {
-                        if align == FlexAlign::Stretch && !auto_top && !auto_bottom {
+                        if align == FlexAlign::Stretch && !auto_top && !auto_bottom && !child_style.height.by_content() {
                             (track_height - margin[0] - margin[2] - vertical).max(0)
                         } else {
                             natural
                         }
                     });
-                    let desired = self.constrained(
-                        desired,
-                        child_style.min_height.clone(),
-                        child_style.max_height.clone(),
-                        Some(track_height),
-                        &child_style,
-                        vertical,
-                    );
-                    if desired != record.height {
+                    let desired = self.constrained_height(desired, content, &child_style, Some(track_height), vertical);
+                    if desired != record_height {
                         self.resize_box(child, desired, depth + 1);
                     }
                     let spare = track_height - desired - vertical - margin[0] - margin[2];

@@ -115,7 +115,7 @@ fn literal(name: &str, value: &str) -> Option<Typed> {
         return if name.starts_with("margin") { spacing(name, value, true).map(Typed::Margin) } else { spacing(name, value, false).map(Typed::Padding) };
     }
     if let Some(side) = side(name) { return inset_length(value).map(|value| Typed::Inset(Box::new(one(side, value)))); }
-    let size = |size| sizing_value(value, Length::Auto).map(|value| Typed::Size(size, value));
+    let size = |size| sizing_keywords::size(value, Length::Auto).map(|value| Typed::Size(size, value));
     match name {
         "inset" => inset_values(value).map(|values| Typed::Inset(Box::new(values.map(Some)))),
         "color" => color(value).map(Typed::Color),
@@ -126,8 +126,8 @@ fn literal(name: &str, value: &str) -> Option<Typed> {
         "min-width" => size(Size::MinWidth),
         "min-height" => size(Size::MinHeight),
         "flex-basis" => size(Size::FlexBasis),
-        "max-width" => max_sizing_value(value).map(Typed::MaxWidth),
-        "max-height" => max_sizing_value(value).map(Typed::MaxHeight),
+        "max-width" => sizing_keywords::maximum(value).map(Typed::MaxWidth),
+        "max-height" => sizing_keywords::maximum(value).map(Typed::MaxHeight),
         "box-sizing" => match value { "border-box" => Some(Typed::BorderBox(true)), "content-box" => Some(Typed::BorderBox(false)), _ => None },
         "border-spacing" => border_spacing_value(value).map(Typed::BorderSpacing),
         "flex-direction" => flex_direction(value).map(Typed::FlexDirection),
