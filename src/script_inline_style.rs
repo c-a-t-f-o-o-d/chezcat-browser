@@ -1221,6 +1221,7 @@ impl Bridge<'_> {
             "length",
             "cssText",
             "parentRule",
+            "cssFloat",
             "item",
             "getPropertyValue",
             "getPropertyPriority",
@@ -1255,6 +1256,10 @@ impl Bridge<'_> {
         Ok(keys)
     }
 }
+
+#[cfg(test)]
+#[path = "script_style_names_tests.rs"]
+mod name_tests;
 
 #[cfg(test)]
 mod tests {

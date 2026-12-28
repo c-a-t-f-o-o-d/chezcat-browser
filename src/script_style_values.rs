@@ -9,13 +9,15 @@ use crate::css::syntax;
 pub(super) fn takes(name: &str, value: &str, state: &mut State) -> Result<bool, String> {
     match name {
         "background" | "text-decoration" | "text-decoration-line" => script_inline_style::finite_value_valid(name, value, state),
-        "fill" | "stroke" | "vertical-align" => {
+        "all" | "fill" | "stroke" | "vertical-align" => {
             state.work(value.len().saturating_mul(4))?;
             state.copies(value.len().saturating_mul(3))?;
             let value = crate::css::without_comments(value);
             let value = syntax::plain(syntax::trim(&value));
             if wide(&value) { return Ok(true); }
             if syntax::substituted(&value) { return Ok(crate::css::inline_custom_value(&value)); }
+            // It has the words that every property has, and no other value.
+            if name == "all" { return Ok(false); }
             if name != "vertical-align" { return Ok(paint(&value)); }
             // CSS 2, section 10.8.1: a word, a length or a percentage.
             let words = ["baseline", "sub", "super", "text-top", "text-bottom", "middle", "top", "bottom"];

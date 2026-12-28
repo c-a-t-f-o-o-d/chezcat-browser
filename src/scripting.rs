@@ -11925,6 +11925,8 @@ fn css_name(name: &str) -> Result<String, String> {
 }
 fn supported_css_name(name: &str) -> Option<String> {
     if name.len() > 64 { return None; }
+    // `float` was a reserved word of the language.
+    if name == "cssFloat" { return Some("float".into()); }
     let mut css = String::new();
     for ch in name.chars() {
         if ch.is_ascii_uppercase() {
