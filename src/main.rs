@@ -100,6 +100,7 @@ mod text_graphemes;
 mod text_letter_spacing;
 mod text_indic;
 mod text_joining;
+mod language_tag;
 mod text_language;
 mod text_myanmar;
 mod text_line;

@@ -104,6 +104,19 @@ fn response_facts_reach_the_document_and_its_policy() {
 }
 
 #[test]
+fn a_document_has_the_language_of_its_response() {
+    for kind in [DocumentKind::Html, DocumentKind::Text, DocumentKind::Xml] {
+        let body: &[u8] = b"<html xmlns='http://www.w3.org/1999/xhtml'><body><p>x</p></body></html>";
+        let loaded = open_with(ReceivedDocument { kind, language: "de".into(), ..document(body) }, &LoadOptions::default()).unwrap();
+        assert_eq!(loaded.document.response_language, "de", "{kind:?}");
+        let element = (0..loaded.document.nodes.len()).find(|&node| html::html_name(&loaded.document.nodes[node]) == "body").unwrap();
+        let mut budget = usize::MAX;
+        assert_eq!(crate::css::query_all(&loaded.document, ":lang(de)", &[element], None, &mut budget).unwrap(), [element], "{kind:?}");
+    }
+    assert_eq!(open_with(document(b"<p>x"), &LoadOptions::default()).unwrap().document.response_language, "");
+}
+
+#[test]
 fn a_cancelled_load_opens_nothing() {
     let stop = AtomicBool::new(true);
     for kind in [DocumentKind::Html, DocumentKind::Text, DocumentKind::Image, DocumentKind::Video, DocumentKind::Audio, DocumentKind::AudioAndVideo] {

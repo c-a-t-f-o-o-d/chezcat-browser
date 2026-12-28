@@ -11848,7 +11848,7 @@ fn copied_payload_extra(kind: &NodeKind) -> usize {
     }
 }
 fn document_bytes(doc: &Document) -> usize {
-    doc.nodes.capacity()*size_of::<Node>() + doc.nodes.fact_bytes() + doc.title.capacity() + doc.sheet_choice.preferred.capacity()
+    doc.nodes.capacity()*size_of::<Node>() + doc.nodes.fact_bytes() + doc.title.capacity() + doc.sheet_choice.preferred.capacity() + doc.response_language.capacity()
         + doc.initial_details_closed.capacity() * size_of::<usize>()
         + doc.styles_missing_imports.capacity() * size_of::<usize>()
         + doc.style_policy.owned_bytes()

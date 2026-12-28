@@ -95,6 +95,47 @@ fn node_of(doc: &Document, name: &str) -> usize {
 }
 
 #[test]
+fn a_control_tells_whether_it_is_right_after_the_user_has_worked_with_it() {
+    let (doc, mut forms) = page("<form id=f><input id=a required><input id=b value=x><input id=c type=email value=no><textarea id=d required></textarea>\
+        <select id=e required><option value=''>-<option>1</select><input id=g type=checkbox required><input id=h required readonly><input id=i required disabled>\
+        <input id=j type=hidden><input id=k type=submit><button id=l>x</button><input id=m type=number></form><input id=n required><p id=o></p>");
+    let states = |forms: &Forms| [":user-valid", ":user-invalid", ":not(:user-valid,:user-invalid)"].map(|selector| ids(&doc, forms, &format!("form :is(input,textarea,select,button){selector},input{selector},form{selector}")));
+    let all = "f a b c d e g h i j k l m n";
+    assert_eq!(states(&forms), ["", "", all]);
+    // One control alone, and then every control of the form.
+    forms.show_validity(node(&doc, "a"));
+    forms.show_validity(node(&doc, "b"));
+    forms.show_validity(node(&doc, "l"));
+    forms.show_validity(node(&doc, "o"));
+    assert_eq!(states(&forms), ["b", "a", "f c d e g h i j k l m n"]);
+    assert!(forms.show_validity_of_form(node(&doc, "f")));
+    assert!(!forms.show_validity_of_form(node(&doc, "f")));
+    assert_eq!(states(&forms), ["b k", "a c d e g", "f h i j l m n"]);
+    // It follows the value from there on.
+    forms.script_set_value(node(&doc, "a"), "x").unwrap();
+    forms.toggle(node(&doc, "g"));
+    assert_eq!(states(&forms), ["a b g k", "c d e", "f h i j l m n"]);
+    assert_eq!(ids(&doc, &forms, "form:has(:USER-INVALID)"), "f");
+}
+
+#[test]
+fn a_filled_field_is_marked_until_its_text_changes() {
+    let (doc, mut forms) = page("<input id=a><input id=b type=password><input id=c value=x>");
+    let filled = |forms: &Forms| { let found = ids(&doc, forms, ":autofill"); assert_eq!(found, ids(&doc, forms, ":-webkit-autofill")); found };
+    let nodes = ["a", "b", "c"].map(|id| node(&doc, id));
+    for node in nodes { forms.fill(node, "name").unwrap(); }
+    assert_eq!(filled(&forms), "a b c");
+    // The same text again is no change.
+    forms.script_set_value(nodes[0], "name").unwrap();
+    forms.script_set_value(nodes[1], "other").unwrap();
+    forms.controls.get_mut(&nodes[2]).unwrap().insert("s");
+    assert_eq!(filled(&forms), "a");
+    let mut budget = usize::MAX;
+    for wrong in [":autofill()", ":user-valid(a)", ":-webkit-user-valid"] { assert!(super::super::query_all(&doc, wrong, &nodes, None, &mut budget).is_err(), "{wrong}"); }
+    assert_eq!(ids(&doc, &forms, ":user-valid"), "");
+}
+
+#[test]
 fn the_print_follows_each_state_and_nothing_else() {
     let (doc, mut forms) = page("<input id=a><input id=b type=checkbox><select id=c><option>1<option>2</select>");
     let none = HashSet::new();
@@ -109,6 +150,10 @@ fn the_print_follows_each_state_and_nothing_else() {
     seen.push(print(&forms, &none));
     forms.select_option(node(&doc, "c"), 1).unwrap();
     seen.push(print(&forms, &none));
+    forms.show_validity(node(&doc, "a"));
+    seen.push(print(&forms, &none));
+    forms.controls.get_mut(&node(&doc, "a")).unwrap().user.filled = true;
+    seen.push(print(&forms, &none));
     let count = seen.len();
     seen.sort();
     seen.dedup();
@@ -121,7 +166,7 @@ fn the_print_follows_each_state_and_nothing_else() {
         super::super::compute_with_state(&doc, &HashMap::new(), Some(&live));
         live.followed().is_some()
     };
-    for (source, expected) in [("input:invalid{color:red}", true), ("input:checked{color:red}", false), ("p:invalid{color:red}", false), ("input:hover{color:red}", false), ("option:checked{color:red}", false)] {
+    for (source, expected) in [("input:invalid{color:red}", true), ("input:checked{color:red}", false), ("p:invalid{color:red}", false), ("input:user-invalid{color:red}", true), ("input:autofill{color:red}", true), ("input:hover{color:red}", false), ("option:checked{color:red}", false)] {
         assert_eq!(follows(source), expected, "{source}");
     }
 }

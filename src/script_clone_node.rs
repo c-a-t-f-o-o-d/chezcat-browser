@@ -234,7 +234,7 @@ impl Bridge<'_> {
         let mut form_plan=self.prepare_imported_controls(&mut staged,bytes)?;
         if let Some(plan)=form_plan.as_mut(){
             let limit=self.state.retained_limit.saturating_sub(self.state.retained).saturating_sub(bytes);let state=&mut *self.state;
-            for (node,control) in &copied_controls{self.forms.restore_copied_state(plan,*node,control.value.as_ref(),control.checked,limit,|work,copies|{state.work(work)?;state.copies(copies)})?;}
+            for (node,control) in &copied_controls{self.forms.restore_copied_state(plan,*node,control.value.as_ref(),control.checked,control.indeterminate,limit,|work,copies|{state.work(work)?;state.copies(copies)})?;}
         }
         let bytes=bytes.checked_add(form_plan.as_ref().map_or(0,|plan|plan.retained_bytes)).ok_or("Imported native control payload overflow.")?;
         self.publish_template_copies(&templates,deep,staged,bytes,form_plan)

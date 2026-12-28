@@ -133,7 +133,7 @@ box.oninput=function(){events+='input;';};box.onchange=function(){events+='chang
         if(events!=='click;click;input;change;')throw 'native event order';
         box.indeterminate=true;document.getElementById('f').reset();
         if(!box.indeterminate||box.checked)throw 'reset retains mixed flag';
-        if(box.cloneNode(true).indeterminate!==false||!box.indeterminate)throw 'clone fresh flag';
+        if(box.cloneNode(true).indeterminate!==true||!box.indeterminate)throw 'clone copies flag';
     "#);
     let page=app.scripting.as_ref().unwrap();
     assert_eq!(result.errors,0,"{}",page.report());assert_eq!(page.error_count(),0,"{}",page.report());

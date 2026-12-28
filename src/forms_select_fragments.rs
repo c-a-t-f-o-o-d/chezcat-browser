@@ -91,7 +91,7 @@ pub(super) fn fragment_editor_control_with_value(doc: &Document, node: usize, ki
         .and_then(|bytes| bytes.checked_add(value.chars.len().checked_mul(std::mem::size_of::<char>())?))
         .ok_or("Native control retained payload overflow.")?;
     let checked = doc.attr(node, "checked").is_some();
-    Ok((Control { owner: None, group_root: node, kind, value, password: kind == Kind::Text && doc.attr(node,"type").is_some_and(|value|value.eq_ignore_ascii_case("password")), text_state: TextInputState::from_document(doc, node), dirty_value, last_value_change_user: false,
+    Ok((Control { owner: None, group_root: node, kind, value, password: kind == Kind::Text && doc.attr(node,"type").is_some_and(|value|value.eq_ignore_ascii_case("password")), text_state: TextInputState::from_document(doc, node), dirty_value, last_value_change_user: false, user: UserMarks::default(),
         name: name.into(), caption, disabled: doc.attr(node, "disabled").is_some(),
         readonly: doc.attr(node, "readonly").is_some(), required: doc.attr(node, "required").is_some(), checked, indeterminate: false, dirty_checked: false,
         max_length: if kind==Kind::TextArea{textarea_max_length(doc.attr(node,"maxlength"))}else if kind==Kind::Text{input_max_length(doc.attr(node,"maxlength"))}else{doc.attr(node, "maxlength").and_then(|value| value.parse().ok()).unwrap_or(MAX_VALUE_UNITS).min(MAX_VALUE_UNITS)},
@@ -121,7 +121,7 @@ fn select_retained_payload(control: &Control) -> Result<usize, String> {
 
 fn native_select_control(doc: &Document, node: usize, identity: usize, selected: SelectState) -> Result<(Control, usize, usize), String> {
     let name = doc.attr(node, "name").unwrap_or("");
-    let mut control = Control { owner: None, group_root: identity, kind: Kind::Select, value: Editor::default(), password: false, text_state: TextInputState::Plain, dirty_value: false, last_value_change_user: false, name: name.into(),
+    let mut control = Control { owner: None, group_root: identity, kind: Kind::Select, value: Editor::default(), password: false, text_state: TextInputState::Plain, dirty_value: false, last_value_change_user: false, user: UserMarks::default(), name: name.into(),
         caption: String::new(), disabled: doc.attr(node, "disabled").is_some(), readonly: false,
         required: doc.attr(node, "required").is_some(), checked: false, indeterminate: false, dirty_checked: false, max_length: MAX_VALUE_UNITS,
         tab_index: doc.attr(node, "tabindex").and_then(parse_tab_index).unwrap_or(0),
@@ -147,7 +147,7 @@ impl Forms {
         let control = Control {
             owner: None, group_root: node, kind: Kind::TextArea, value: Editor::default(),
             password: false, text_state: TextInputState::Plain, dirty_value: false,
-            last_value_change_user: false, name: String::new(), caption: String::new(),
+            last_value_change_user: false, user: UserMarks::default(), name: String::new(), caption: String::new(),
             disabled: false, readonly: false, required: false, checked: false,
             indeterminate: false, dirty_checked: false, max_length: textarea_max_length(None), tab_index: 0,
             select: None, button_element: false, initial: String::new(),

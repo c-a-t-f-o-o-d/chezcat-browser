@@ -11,8 +11,6 @@ pub(super) struct FocusState {
     changes: Vec<Change>,
     /// The control that gets the focus from a validation report.
     pub(super) invalid: Option<usize>,
-    /// A control and its text before the user edited it.
-    edited: Option<(usize, String)>,
     /// Elements with `autofocus` in the order of their insertion.
     candidates: Vec<usize>,
     /// The page has used its one chance to place the focus by itself.
@@ -52,7 +50,7 @@ impl State {
     /// Take the next step of a move, up to an event. The element that loses
     /// the focus hears of it while no element has it. A listener that moves
     /// the focus itself has the last word.
-    fn next_focus_event(&mut self, doc: &Document, forms: &Forms, change: &mut Change) -> Result<Option<Fired>, String> {
+    fn next_focus_event(&mut self, doc: &Document, forms: &mut Forms, change: &mut Change) -> Result<Option<Fired>, String> {
         loop {
             self.rebuild(doc)?;
             let now = doc.native_focus.get();
@@ -86,10 +84,11 @@ impl State {
     }
 
     /// Whether the user changed the text of a control since the last time
-    /// that the page heard of it. A text that a script set does not count.
-    fn take_edit(&mut self, forms: &Forms, node: usize) -> bool {
-        let Some((edited, before)) = self.dom.focus.edited.take() else { return false };
-        edited == node && forms.controls.get(&node).is_some_and(|control| control.last_value_change_user && control.value.text() != before)
+    /// that the page heard of it.
+    fn take_edit(&mut self, forms: &mut Forms, node: usize) -> bool {
+        let changed = forms.complete_edit(node);
+        if changed { self.layout_changed(); }
+        changed
     }
 
     /// An element is hidden only if the page has a layout that says so.
@@ -123,13 +122,6 @@ impl Page {
     /// Whether an element that can hold the focus is shown.
     pub(crate) fn shows(&mut self, doc: &Document, forms: &Forms, node: usize) -> bool { self.state.shows(doc, forms, node) }
 
-    /// The user edited a control. It had this text before, and a script or
-    /// the user had written it.
-    pub(crate) fn note_edit(&mut self, node: usize, before: String, by_user: bool) {
-        let edited = &mut self.state.dom.focus.edited;
-        if !by_user || edited.as_ref().is_none_or(|(edited, _)| *edited != node) { *edited = Some((node, before)); }
-    }
-
     /// Tell the page about an edit that is complete, as Enter makes it.
     pub(crate) fn commit_edit(&mut self, doc: &mut Document, forms: &mut Forms, node: usize) -> Option<Outcome> {
         self.state.take_edit(forms, node).then(|| self.dispatch(doc, forms, node, "change", false))
@@ -141,7 +133,7 @@ impl Page {
         doc.fragment_focus_start.set(None);
         if previous == next || !self.state.enabled || !doc.scripting_enabled {
             let before = (doc.native_focus.get(), doc.user_action.followed());
-            crate::focusable::place(doc, forms, next);
+            crate::focusable::move_to(doc, forms, next);
             if before != (next, doc.user_action.followed()) { self.state.layout_changed(); }
             self.state.dom.focus.moved = false;
             return Outcome::default();

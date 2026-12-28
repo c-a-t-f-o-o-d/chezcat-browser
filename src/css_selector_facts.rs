@@ -55,6 +55,9 @@ pub(super) fn parse(name: &str, source: &str, position: &mut usize) -> Result<Op
         else if is("placeholder-shown") { Fact::State(control_states::State::Placeholder) }
         else if is("valid") { Fact::State(control_states::State::Valid) }
         else if is("invalid") { Fact::State(control_states::State::Invalid) }
+        else if is("user-valid") { Fact::State(control_states::State::UserValid) }
+        else if is("user-invalid") { Fact::State(control_states::State::UserInvalid) }
+        else if is("autofill") || is("-webkit-autofill") { Fact::State(control_states::State::Filled) }
         else { return Ok(None) }
     ))
 }
@@ -117,7 +120,9 @@ pub(super) struct Known {
     labeled: std::cell::OnceCell<Vec<usize>>,
 }
 
-/// https://html.spec.whatwg.org/multipage/semantics.html#attr-meta-http-equiv-content-language
+/// The language of a document: that of its last `meta` element for it, or else
+/// that of its response.
+/// https://html.spec.whatwg.org/multipage/dom.html#language
 pub(super) fn default_language(doc: &Document) -> &str {
     let connected = |mut node: usize| {
         while let Some(parent) = doc.nodes.parents().get(node).copied().flatten() {
@@ -133,7 +138,7 @@ pub(super) fn default_language(doc: &Document) -> &str {
     }).filter_map(|node| {
         let content = doc.attr(node, "content").filter(|content| !content.contains(','))?;
         content.split_ascii_whitespace().next().filter(|_| connected(node))
-    }).next().unwrap_or("")
+    }).next().unwrap_or(&doc.response_language)
 }
 
 const XML: &str = "http://www.w3.org/XML/1998/namespace";
@@ -174,7 +179,8 @@ impl MatchContext<'_> {
                 match (state, tag) {
                     (Indeterminate, "progress") => self.attribute(node, "value", budget).is_none(),
                     (Unchecked, "option") => !live(Selected, budget).unwrap_or_else(|| self.attribute(node, "selected", budget).is_some()),
-                    (Indeterminate | Unchecked | Placeholder, "input") | (Placeholder, "textarea")
+                    (Indeterminate | Unchecked | Placeholder | Filled, "input") | (Placeholder, "textarea")
+                    | (UserValid | UserInvalid, "input" | "textarea" | "select")
                     | (Valid | Invalid, "input" | "textarea" | "select" | "button" | "form" | "fieldset") => live(*state, budget).unwrap_or(false),
                     _ => false,
                 }

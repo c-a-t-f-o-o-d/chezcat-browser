@@ -153,6 +153,7 @@ struct GeneratedNode {
 pub(super) struct CopiedControl {
     pub(super) value: Option<crate::editor::Editor>,
     pub(super) checked: Option<bool>,
+    pub(super) indeterminate: bool,
 }
 
 enum Kind {
@@ -827,7 +828,7 @@ impl Bridge<'_> {
 
     // State that still follows its attributes needs no copy.
     fn changed_control(&mut self, index: usize) -> Result<Option<(Rc<CopiedControl>, usize)>, String> {
-        let Some(control) = self.forms.controls.get(&index).filter(|control| control.dirty_value || control.dirty_checked) else { return Ok(None); };
+        let Some(control) = self.forms.controls.get(&index).filter(|control| control.dirty_value || control.dirty_checked || control.indeterminate) else { return Ok(None); };
         let count = if control.dirty_value { control.value.chars.len() } else { 0 };
         self.state.copies(count.checked_mul(size_of::<char>()).ok_or("Copied control value overflow.")?)?;
         let control = &self.forms.controls[&index];
@@ -838,7 +839,7 @@ impl Bridge<'_> {
             Some(value)
         } else { None };
         let bytes = size_of::<CopiedControl>() + 2 * size_of::<usize>() + value.as_ref().map_or(0, |value| value.chars.capacity() * size_of::<char>());
-        Ok(Some((Rc::new(CopiedControl { value, checked: control.dirty_checked.then_some(control.checked) }), bytes)))
+        Ok(Some((Rc::new(CopiedControl { value, checked: control.dirty_checked.then_some(control.checked), indeterminate: control.indeterminate }), bytes)))
     }
 
     fn parsed_source(&self, source: ParsedSource) -> Option<(&Node, bool)> {

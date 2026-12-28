@@ -130,7 +130,7 @@ fn a_changed_text_is_told_before_its_field_loses_the_focus() {
         let (before, by_user) = (control.value.text(), control.last_value_change_user);
         control.value.select_all();
         control.insert(text);
-        page.page.note_edit(a, before, by_user);
+        page.forms.note_edit(a, before, by_user);
     };
     page.run("$('a').focus();log=[]");
     edit(&mut page, "one");

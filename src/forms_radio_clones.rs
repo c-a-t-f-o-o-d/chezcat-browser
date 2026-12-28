@@ -136,8 +136,7 @@ impl Forms {
                     original.dirty_value,
                 )?;
             debug_assert_eq!(actual_retained, retained);
-            control.checked = original.checked;
-            control.dirty_checked = original.dirty_checked;
+            control.copy_checkedness(original);
             control.group_root = clone_root;
             // Metadata assembly uses only this copied checkable's own attributes:
             // no owner or disabled-fieldset state leaks from the source tree.

@@ -142,6 +142,7 @@ pub(super) fn open(
     document.encoding = opened.encoding;
     document.response_referrer_policy = received.referrer_policy;
     document.sheet_choice.preferred = received.default_style;
+    document.response_language = received.language;
     let image = opened.image;
     let mut csp = csp::PolicySet::new(&received.location);
     for value in received.policies {

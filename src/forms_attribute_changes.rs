@@ -42,8 +42,10 @@ impl Forms {
         let Some(control) = self.controls.get_mut(&node) else { return };
         control.group_root = old.group_root;
         (control.checked, control.initially_checked, control.dirty_checked, control.indeterminate) = (old.checked, old.initially_checked, old.dirty_checked, old.indeterminate);
+        control.user.validity = old.user.validity;
         if value_mode(before) == ValueMode::Value && value_mode(doc.attr(node, "type")) == ValueMode::Value {
             (control.value, control.dirty_value, control.last_value_change_user) = (old.value, old.dirty_value, old.last_value_change_user);
+            control.user.filled = old.user.filled;
             if control.kind == Kind::Text { control.text_state.sanitize(&mut control.value); }
         }
         if control.kind == Kind::Radio && control.checked { self.check_radio(node); }
@@ -82,7 +84,7 @@ impl Forms {
                 let mut totals = (0, 0);
                 self.add_control(doc, node, kind, old.owner, doc.nodes.parents(), &mut totals);
                 self.collect_options(node);
-                if let Some(control) = self.controls.get_mut(&node) { control.group_root = old.group_root; }
+                if let Some(control) = self.controls.get_mut(&node) { (control.group_root, control.user) = (old.group_root, old.user); }
             }
             _ => {}
         }

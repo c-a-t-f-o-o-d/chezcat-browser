@@ -110,7 +110,7 @@ impl ResetPlan {
                 for o in &mut s.options{o.dirty_selected=false;}
             }
             if matches!(c.kind,Kind::Text|Kind::TextArea|Kind::Checkbox|Kind::Radio){c.dirty_value=false;c.last_value_change_user=false;}
-            c.checked=u.checked;c.dirty_checked=false;
+            c.checked=u.checked;c.dirty_checked=false;c.user=UserMarks::default();
         }
     }
 }

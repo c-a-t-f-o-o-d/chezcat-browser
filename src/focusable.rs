@@ -59,6 +59,13 @@ pub(crate) fn place(document: &Document, forms: &Forms, next: Option<usize>) {
     document.native_focus.set(next);
 }
 
+/// The same for a page without scripts, which has nobody to tell that the
+/// user leaves a changed field.
+pub(crate) fn move_to(document: &Document, forms: &mut Forms, next: Option<usize>) {
+    if let Some(left) = document.native_focus.get().filter(|&node| Some(node) != next) { forms.complete_edit(left); }
+    place(document, forms, next);
+}
+
 /// The element that a press on a node gives the focus to.
 pub(crate) fn nearest(document: &Document, forms: &Forms, node: usize) -> Option<usize> {
     if !document.nodes.connected(node) { return None; }

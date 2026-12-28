@@ -372,12 +372,13 @@ fn input_indeterminate_canonical_state_coercion_attributes_and_reset_are_indepen
 }
 
 #[test]
-fn input_indeterminate_factory_clone_and_type_transitions_keep_identity_not_clone_state() {
+fn input_indeterminate_factory_clone_and_type_transitions_keep_the_flag() {
     let(mut doc,mut forms,mut page)=fixture();
     let count_after_clone=forms.controls.len()+1;
     eval(&mut doc,&mut forms,&mut page,r#"
         box.indeterminate=true;box.checked=false;
-        var copy=box.cloneNode(true);if(copy.indeterminate!==false||copy.checked||!box.indeterminate)throw 'clone has fresh mixed flag and copied checkedness';
+        var copy=box.cloneNode(true);if(copy.indeterminate!==true||copy.checked||!box.indeterminate)throw 'clone copies mixed flag and checkedness';
+        copy.indeterminate=false;if(copy.indeterminate||!box.indeterminate)throw 'clone has its own flag';
         var fresh=document.createElement('input');if(fresh.indeterminate!==false)throw 'factory initial flag';
     "#);
     assert_eq!(forms.controls.len(), count_after_clone);
