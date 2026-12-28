@@ -598,7 +598,8 @@ impl Bridge<'_> {
         if self.state.embedded_video.is_some() { return None; }
         let node = nodes.iter().copied().find(|&node| tag(self.doc, node) == "video" && self.state.dom.created.contains(&node))?;
         if crate::embedded_video::authored_node(self.doc).is_some() { return None; }
-        let tasks = crate::media_tasks::Tasks::new(self.state.limits.host.media_tasks);
+        let side = self.state.cookies.as_ref().map_or_else(crate::loader::numbered::Side::new, crate::cookies::Door::side);
+        let tasks = crate::media_tasks::Tasks::of_page(side, self.state.limits.host.media_tasks);
         self.state.open_player_tasks(&tasks);
         Some(crate::embedded_video::Snapshot {
             tasks,

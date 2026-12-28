@@ -985,6 +985,7 @@ fn node_base_uri_actual_app_admitted_csp_base_history_resources_editor_pixels_an
 fn image_slot_job(app: &App, site: &Site, background: bool, generation: u64, source: &str) -> Job {
     let origin = site.location("/start");
     Job {
+        side: app.page_side,
         epoch: 19,
         slot: if background { Slot::Background } else { Slot::ScriptImage },
         request: DynamicImage { outside: false, available: false, marks: crate::http::image_request::ImageMarks::PLAIN, node: 7, generation, source: source.into(), density: 1.0, base: origin.clone(),

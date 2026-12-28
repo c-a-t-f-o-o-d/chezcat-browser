@@ -3,8 +3,8 @@ use super::*;
 use crate::app::page_presentation::shown_page::PartKind;
 use crate::embedded_video::{Completion, Plan, Snapshot};
 use crate::paint::ClipRect;
-fn new_media_tasks() -> WindowTasks {
-    WindowTasks::of(MediaTasks::new(crate::javascript::limits::BROWSER.host.media_tasks))
+fn new_media_tasks(side: crate::loader::numbered::Side) -> WindowTasks {
+    WindowTasks::of(MediaTasks::of_page(side, crate::javascript::limits::BROWSER.host.media_tasks))
 }
 impl App {
     /// Capture this document's ordinary resource authority, independently of
@@ -28,6 +28,7 @@ impl App {
             policy: self.document_policy.clone(),
             policy_scope,
             network: self.resource_network.clone(),
+            side: self.page_side,
         })
     }
     pub(super) fn page_runs_scripts(&self) -> bool { self.scripts_enabled && self.document.scripting_enabled }
@@ -52,7 +53,7 @@ impl App {
         let Some(node)=self.embedded_video.as_ref().filter(|v|v.source.starts_with("blob:")&&!v.film.retired()).map(|v|v.node) else {return false};
         let Some(bytes)=self.scripting.as_mut().and_then(|p|p.take_media_source_bytes()) else {return false};
         let film=crate::loader::page_decode::Film {bytes,limits:self.media_limits,audio:None};
-        match crate::loader::page_decode::decode(film,&||Ok(())) {
+        match crate::loader::page_decode::decode(self.page_side, film,&||Ok(())) {
             Ok((asset,_))=>{
                 self.install_media(Some(asset),Some(node),true);
                 if let Some(v)=&mut self.embedded_video {v.network=1;}
@@ -69,7 +70,7 @@ impl App {
     pub(in crate::app) fn apply_media_selection(&mut self, selection: crate::embedded_video::Selection, realm_tasks: Option<MediaTasks>, element: Result<crate::embedded_video::VideoElement,String>) -> bool {
         let tasks=self.embedded_video.as_ref().map(|v|v.tasks.clone())
             .or_else(||realm_tasks.map(WindowTasks::of))
-            .unwrap_or_else(new_media_tasks);
+            .unwrap_or_else(|| new_media_tasks(self.page_side));
         let film=tasks.source(selection.film);
         if film.retired() { return false; }
         if let Some(worker) = &self.embedded_video_worker {
@@ -141,7 +142,7 @@ impl App {
                     let plan = self.attach_embedded_network_context(plan, usize::MAX)?;
                     if self.embedded_video_worker.is_none() {
                         self.embedded_video_worker =
-                            Some(crate::embedded_video::Worker::new(self.wake.clone())?);
+                            Some(crate::embedded_video::Worker::new(self.wake.clone())?.of(self.page_side));
                     }
                     let plan = Arc::new(plan);
                     self.embedded_video_worker
@@ -245,8 +246,8 @@ impl App {
         };
         let node = video.node;
         let raw = video.source.clone().unwrap_or_default();
-        let tasks=if !self.page_runs_scripts() {WindowTasks::without_page()}
-            else {self.scripting.as_ref().and_then(|page|page.media_line()).map_or_else(new_media_tasks,WindowTasks::of)};
+        let tasks=if !self.page_runs_scripts() {WindowTasks::without_page(self.page_side)}
+            else {self.scripting.as_ref().and_then(|page|page.media_line()).map_or_else(|| new_media_tasks(self.page_side), WindowTasks::of)};
         let mut binding = Embedded {
             film: tasks.source(Film::new()),
             node,
@@ -276,7 +277,7 @@ impl App {
             let plan = self.attach_embedded_network_context(plan, node)?;
             if self.embedded_video_worker.is_none() {
                 self.embedded_video_worker =
-                    Some(crate::embedded_video::Worker::new(self.wake.clone())?);
+                    Some(crate::embedded_video::Worker::new(self.wake.clone())?.of(self.page_side));
             }
             let plan=Arc::new(plan);
             binding.source = plan.source.display();

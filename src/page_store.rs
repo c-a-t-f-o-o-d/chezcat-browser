@@ -1,6 +1,6 @@
 //! The parsed documents that wait on the page side for their start. The window
 //! gets the number of a document and the facts it needs, and never the tree.
-use super::numbered::{reach, Number, Numbered, Records};
+use super::numbered::{reach, Number, Numbered, Records, Side};
 use super::Loaded;
 use crate::embedded_video::AuthoredVideo;
 use crate::html::Document;
@@ -26,13 +26,13 @@ pub(crate) struct DocumentNumber(u64);
 crate::wire::wire!(struct DocumentNumber(number));
 
 impl DocumentNumber {
-    /// The page side takes each document once.
-    pub(crate) fn take(self) -> Result<Box<Document>, String> {
-        reach(self.0, |tree: &mut Tree| tree.0.take()).flatten().ok_or_else(|| "The loaded document is no longer available.".into())
+    /// The page side takes each of its documents once.
+    pub(crate) fn take(self, side: Side) -> Result<Box<Document>, String> {
+        reach(side, self.0, |tree: &mut Tree| tree.0.take()).flatten().ok_or_else(|| "The loaded document is no longer available.".into())
     }
 
     #[cfg(test)]
-    pub(crate) fn is_waiting(self) -> bool { reach(self.0, |tree: &mut Tree| tree.0.is_some()) == Some(true) }
+    pub(crate) fn is_waiting(self, side: Side) -> bool { reach(side, self.0, |tree: &mut Tree| tree.0.is_some()) == Some(true) }
 }
 
 /// What the window knows about a document that waits. A document that nobody
@@ -49,16 +49,17 @@ pub(crate) struct WaitingDocument {
 crate::wire::wire!(struct WaitingDocument { tree, title, content_type, video });
 
 impl WaitingDocument {
-    pub(crate) fn new(document: Document) -> Self {
+    pub(crate) fn new(side: Side, document: Document) -> Self {
         Self {
             title: document.title.clone(),
             content_type: document.content_type.clone(),
             video: AuthoredVideo::find(&document),
-            tree: Number::keep(Tree(Some(Box::new(document)))),
+            tree: Number::keep(side, Tree(Some(Box::new(document)))),
         }
     }
 
     pub(crate) fn number(&self) -> DocumentNumber { DocumentNumber(self.tree.number()) }
+    pub(crate) fn side(&self) -> Side { self.tree.side() }
 }
 
 impl<D> Loaded<D> {
@@ -101,20 +102,21 @@ impl<D> Loaded<D> {
 
 impl Loaded {
     /// Leaves the document on the page side and gives the rest to the window.
-    pub(crate) fn wait(self) -> Loaded<WaitingDocument> { self.with_document(WaitingDocument::new) }
+    pub(crate) fn wait(self, side: Side) -> Loaded<WaitingDocument> { self.with_document(|document| WaitingDocument::new(side, document)) }
 }
 
 impl Loaded<WaitingDocument> {
     /// The whole load, for a caller that has no window.
     pub(crate) fn with_tree(self) -> Result<Loaded, String> {
-        let document = self.document.number().take()?;
+        let document = self.document.number().take(self.document.side())?;
         Ok(self.with_document(|_| *document))
     }
 }
 
-impl From<Loaded> for Loaded<WaitingDocument> {
-    fn from(loaded: Loaded) -> Self { loaded.wait() }
-}
+/// A load for a window, whose document waits on the page side of its tab.
+pub(crate) trait Waits { fn waits(self, side: Side) -> Loaded<WaitingDocument>; }
+impl Waits for Loaded { fn waits(self, side: Side) -> Loaded<WaitingDocument> { self.wait(side) } }
+impl Waits for Loaded<WaitingDocument> { fn waits(self, _: Side) -> Self { self } }
 
 #[cfg(test)]
 mod tests {
@@ -126,40 +128,51 @@ mod tests {
 
     #[test]
     fn a_waiting_document_is_taken_once_by_its_number() {
-        let first = WaitingDocument::new(document("<title>First</title><p id=a>text"));
-        let second = WaitingDocument::new(document("<title>Second</title>"));
+        let first = WaitingDocument::new(Side::TEST, document("<title>First</title><p id=a>text"));
+        let second = WaitingDocument::new(Side::TEST, document("<title>Second</title>"));
         assert_ne!(first.number(), second.number());
         assert_eq!((first.title.as_str(), first.content_type.as_str()), ("First", "text/html"));
-        let tree = first.number().take().unwrap();
+        let tree = first.number().take(Side::TEST).unwrap();
         assert!((0..tree.nodes.len()).any(|node| tree.attr(node, "id") == Some("a")));
-        assert_eq!(first.number().take().err().as_deref(), Some("The loaded document is no longer available."));
-        assert!(second.number().is_waiting());
+        assert_eq!(first.number().take(Side::TEST).err().as_deref(), Some("The loaded document is no longer available."));
+        assert!(second.number().is_waiting(Side::TEST));
+    }
+
+    #[test]
+    fn another_page_side_cannot_take_a_document() {
+        let (own, other) = (Side::new(), Side::new());
+        let waiting = WaitingDocument::new(own, document("<title>Own</title>"));
+        assert_eq!(waiting.side(), own);
+        let number = waiting.number();
+        assert!(!number.is_waiting(other));
+        assert_eq!(number.take(other).err().as_deref(), Some("The loaded document is no longer available."));
+        assert_eq!(number.take(own).unwrap().title, "Own");
     }
 
     #[test]
     fn a_document_that_nobody_takes_goes_with_its_facts() {
-        let waiting = WaitingDocument::new(document("<title>Left</title>"));
+        let waiting = WaitingDocument::new(Side::TEST, document("<title>Left</title>"));
         let number = waiting.number();
-        assert!(number.is_waiting());
+        assert!(number.is_waiting(Side::TEST));
         drop(waiting);
-        assert!(!number.is_waiting());
-        assert!(number.take().is_err());
+        assert!(!number.is_waiting(Side::TEST));
+        assert!(number.take(Side::TEST).is_err());
     }
 
     #[test]
     fn a_document_waits_while_its_facts_cross() {
-        let waiting = crate::wire::across(WaitingDocument::new(document("<title>Sent</title><video src=a>")));
+        let waiting = crate::wire::across_line(Side::TEST, WaitingDocument::new(Side::TEST, document("<title>Sent</title><video src=a>")));
         assert_eq!((waiting.title.as_str(), waiting.content_type.as_str()), ("Sent", "text/html"));
         assert_eq!(waiting.video.as_ref().unwrap().source.as_deref(), Some("a"));
         let number = waiting.number();
-        assert!(number.is_waiting());
-        assert_eq!(number.take().unwrap().title, "Sent");
-        assert!(!number.is_waiting());
+        assert!(number.is_waiting(Side::TEST));
+        assert_eq!(number.take(Side::TEST).unwrap().title, "Sent");
+        assert!(!number.is_waiting(Side::TEST));
     }
 
     #[test]
     fn the_window_learns_the_first_player_of_the_markup() {
-        let video = |markup: &str| WaitingDocument::new(document(markup)).video.take();
+        let video = |markup: &str| WaitingDocument::new(Side::TEST, document(markup)).video.take();
         assert!(video("<p>none").is_none());
         assert!(video("<template><video src=a></video></template><noscript><video src=b></video></noscript>").is_none());
         let found = video("<p><video src='one.ivf' muted></video><video src='two.ivf'></video>").unwrap();

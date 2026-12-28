@@ -6,7 +6,7 @@
 //! the answer, so it does not go through the thread that draws the window.
 
 use super::Session;
-use crate::loader::numbered::{reach, Number, Numbered, Records};
+use crate::loader::numbered::{reach, Number, Numbered, Records, Side};
 use crate::url::{HttpUrl, Origin};
 use std::sync::{Arc, Mutex};
 
@@ -35,9 +35,9 @@ pub(crate) struct Door(Number<Arc<Behind>>);
 crate::wire::wire!(struct Door(number));
 
 impl Session {
-    /// Open a door for a document that comes from this address.
-    pub(crate) fn door(self: &Arc<Self>, document: Option<&HttpUrl>) -> Door {
-        Door(Number::keep(Arc::new(Behind {
+    /// Open a door of this page side for a document that comes from this address.
+    pub(crate) fn door(self: &Arc<Self>, side: Side, document: Option<&HttpUrl>) -> Door {
+        Door(Number::keep(side, Arc::new(Behind {
             session: self.clone(),
             origin: document.map(HttpUrl::origin),
             generation: document.and_then(|url| self.context_generation(url).ok()).unwrap_or(0),
@@ -59,10 +59,11 @@ type Answer = Result<String, String>;
 #[cfg(test)]
 crate::wire::wire!(struct Question { door, url, write });
 
-/// The window side. It believes no address that a page names.
-fn answer(question: Question) -> Answer {
+/// The window side. It believes no address that a page names, and no number of
+/// a door that it has opened for another one.
+fn answer(side: Side, question: Question) -> Answer {
     // The cookies are read and written when the records are free again.
-    let behind = reach(question.door, |behind: &mut Arc<Behind>| behind.clone()).ok_or("The document has no cookies any more.")?;
+    let behind = reach(side, question.door, |behind: &mut Arc<Behind>| behind.clone()).ok_or("The document has no cookies any more.")?;
     let url = &question.url;
     if !behind.origin.as_ref().is_some_and(|origin| origin.owns(url)) { return Err("The address is not of the document.".into()); }
     match question.write {
@@ -72,24 +73,26 @@ fn answer(question: Question) -> Answer {
 }
 
 /// The page side.
-fn ask(question: Question) -> Answer {
+fn ask(side: Side, question: Question) -> Answer {
     #[cfg(test)]
     let question = crate::wire::across(question);
-    let answer = answer(question);
+    let answer = answer(side, question);
     #[cfg(test)]
     let answer = crate::wire::across(answer);
     answer
 }
 
 impl Door {
+    /// The page side that this document belongs to.
+    pub(crate) fn side(&self) -> Side { self.0.side() }
 
     /// What `document.cookie` gives at this address of the document.
     pub(crate) fn read(&self, url: &HttpUrl) -> String {
-        ask(Question { door: self.0.number(), url: url.clone(), write: None }).unwrap_or_default()
+        ask(self.side(), Question { door: self.0.number(), url: url.clone(), write: None }).unwrap_or_default()
     }
 
     pub(crate) fn write(&self, url: &HttpUrl, text: &str) -> Result<(), String> {
-        ask(Question { door: self.0.number(), url: url.clone(), write: Some(text.into()) }).map(drop)
+        ask(self.side(), Question { door: self.0.number(), url: url.clone(), write: Some(text.into()) }).map(drop)
     }
 }
 

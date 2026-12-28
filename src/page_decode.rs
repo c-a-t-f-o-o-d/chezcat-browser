@@ -2,7 +2,7 @@
 //! thread with the connection hands over bytes and limits and waits. It runs
 //! no decoder itself.
 use crate::{app::page_worker::Crosses, audio, compression, css::imports, font, http::ContentCoding, image, media, navigation::Location, text_codec::Encoding};
-use super::numbered::{self, Number, Numbered, Records};
+use super::numbered::{self, Number, Numbered, Records, Side};
 use std::{borrow::Cow, sync::{mpsc, Arc, Mutex, OnceLock}, time::Duration};
 
 /// Reports a stop or the end of the time for a request. The side that waits
@@ -28,12 +28,12 @@ impl Numbered for Halt {
 struct Stop { order: u64, reason: String }
 
 impl Stop {
-    fn send(self) {
+    fn send(self, side: Side) {
         #[cfg(test)]
         let Self { order, reason } = crate::wire::across(self);
         #[cfg(not(test))]
         let Self { order, reason } = self;
-        numbered::reach::<Halt, _>(order, |halt| { let _ = halt.0.set(reason); });
+        numbered::reach::<Halt, _>(side, order, |halt| { let _ = halt.0.set(reason); });
     }
 }
 
@@ -47,24 +47,24 @@ pub(crate) trait Order: Crosses + Send {
     fn run(self, check: Check<'_>) -> Result<Self::Result, String>;
 }
 
-/// Runs an order on the page side.
-pub(crate) fn decode<O: Order>(order: O, check: Check<'_>) -> Result<O::Result, String> {
+/// Runs an order on this page side.
+pub(crate) fn decode<O: Order>(side: Side, order: O, check: Check<'_>) -> Result<O::Result, String> {
     #[cfg(test)]
-    let order = crate::wire::across(order);
-    let result = on_page_side::<O, _, ()>(move |_, check| order.run(check), |()| {}, check);
+    let order = crate::wire::across_line(side, order);
+    let result = on_page_side::<O, _, ()>(side, move |_, check| order.run(check), |()| {}, check);
     #[cfg(test)]
-    let result = crate::wire::across(result);
+    let result = crate::wire::across_line(side, result);
     result
 }
 
 /// Runs the work for `O` on the page side. This thread answers its questions
 /// meanwhile, and looks whether the work is still wanted.
 fn on_page_side<O, T: Send, Q: Send>(
-    work: impl FnOnce(mpsc::Sender<Q>, Check<'_>) -> Result<T, String> + Send, mut answer: impl FnMut(Q), check: Check<'_>,
+    side: Side, work: impl FnOnce(mpsc::Sender<Q>, Check<'_>) -> Result<T, String> + Send, mut answer: impl FnMut(Q), check: Check<'_>,
 ) -> Result<T, String> {
     // Nothing starts for a page that is stopped already.
     check()?;
-    let order = Number::keep(Halt::default());
+    let order = Number::keep(side, Halt::default());
     let halt = order.with(|halt| halt.0.clone());
     let (asks, inbox) = mpsc::channel();
     #[cfg(test)]
@@ -87,7 +87,7 @@ fn on_page_side<O, T: Send, Q: Send>(
             }
             if stopped { continue; }
             if let Err(reason) = check() {
-                Stop { order: order.number(), reason }.send();
+                Stop { order: order.number(), reason }.send(side);
                 stopped = true;
             }
         }
@@ -242,13 +242,13 @@ pub(crate) struct Whole { pub(crate) text: Result<Option<String>, String>, pub(c
 
 impl Sheet<'_> {
     /// Reads the sheet on the page side while this thread fetches for it.
-    pub(crate) fn whole(self, fetch: &mut dyn FnMut(&Imports) -> Files, check: Check<'_>) -> Result<Whole, String> {
+    pub(crate) fn whole(self, side: Side, fetch: &mut dyn FnMut(&Imports) -> Files, check: Check<'_>) -> Result<Whole, String> {
         #[cfg(test)]
         let sheet = crate::wire::across(self);
         #[cfg(not(test))]
         let sheet = self;
         let (outbox, answers) = mpsc::channel();
-        let whole = on_page_side::<Self, _, _>(move |asks, check| sheet.read(&asks, &answers, check), |question| {
+        let whole = on_page_side::<Self, _, _>(side, move |asks, check| sheet.read(&asks, &answers, check), |question| {
             #[cfg(test)]
             let question = crate::wire::across(question);
             let files = fetch(&question);

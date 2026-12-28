@@ -429,6 +429,8 @@ pub struct App {
     network: crate::network_trace::Trace,
     /// Committed page requests never inherit a provisional navigation's trace.
     resource_network: crate::network_trace::Trace,
+    /// Where the pages of this tab open, run and draw.
+    page_side: loader::numbered::Side,
     last_network_revision: u64,
     browsing_history: crate::history::View,
     history_commands: crate::history::Commands,
@@ -594,6 +596,7 @@ impl App {
             link_paint: HashMap::new(),
             network: crate::network_trace::Trace::default(),
             resource_network: crate::network_trace::Trace::default(),
+            page_side: loader::numbered::Side::new(),
             last_network_revision: 0,
             browsing_history,
             history_commands,
@@ -882,6 +885,7 @@ impl App {
     }
     fn load_options(&self) -> loader::LoadOptions {
         loader::LoadOptions {
+            side: self.page_side,
             media_limits: self.media_limits,
             audio_limits: self.audio_limits,
             stylesheet_limits: self.stylesheet_limits,
@@ -1702,14 +1706,14 @@ impl App {
     fn finish_navigation(
         &mut self,
         kind: NavigationKind,
-        loaded: impl Into<Loaded<WaitingDocument>>,
+        loaded: impl loader::Waits,
         images_pending: bool,
     ) -> bool {
         let initial = match self.reserve_initial_native_page() {
             Ok(initial) => initial,
             Err(error) => { self.error(error); return false; }
         };
-        self.finish_reserved_navigation(kind, loaded.into(), images_pending, initial)
+        self.finish_reserved_navigation(kind, loaded.waits(self.page_side), images_pending, initial)
     }
 
     fn finish_reserved_navigation(&mut self, mut kind: NavigationKind, mut loaded: Loaded<WaitingDocument>, images_pending: bool,
@@ -2248,7 +2252,7 @@ impl App {
             display.scripting_enabled = start.scripting;
             (page_document::PageDocument::with_forms(display, Forms::default()), None)
         } else {
-            let document = match start.open() {
+            let document = match start.open(self.page_side) {
                 Ok(document) => *document,
                 Err(error) => { self.error(error); return false; }
             };

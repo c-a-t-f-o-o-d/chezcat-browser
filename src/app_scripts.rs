@@ -16,6 +16,7 @@ struct Job {
     blocking: Arc<crate::blocking::Policy>,
     network: crate::network_trace::Trace,
     cancel: Arc<AtomicBool>,
+    side: loader::numbered::Side,
     _storage:Option<Lease>,
 }
 
@@ -278,7 +279,7 @@ mod completion_tests {
         Worker{state:Arc::new((Mutex::new(Shared{queue:VecDeque::new(),completed:VecDeque::new(),payload_used:Arc::new(AtomicUsize::new(0)),active:Default::default(),stopping:false,wake:Arc::new(||{})}),Condvar::new()))}
     }
     fn job(request:ScriptOrder,epoch:u64)->Job {
-        Job{epoch,request,blocking:Arc::new(crate::blocking::Policy::default()),network:crate::network_trace::Trace::default(),cancel:Arc::new(AtomicBool::new(false)),_storage:None}
+        Job{side:loader::numbered::Side::TEST,epoch,request,blocking:Arc::new(crate::blocking::Policy::default()),network:crate::network_trace::Trace::default(),cancel:Arc::new(AtomicBool::new(false)),_storage:None}
     }
     #[test]
     fn dynamic_classic_script_csp_path_applies_only_before_redirect() {
@@ -547,6 +548,7 @@ fn fetch(
         )
     };
     let pool = crate::http::Pool::new(&job.cancel, trust)
+        .for_page(job.side)
         .with_cookie_session(cookies, Some(origin.clone()))
         .with_network_trace(job.network.clone());
     let document_limit = crate::javascript::limits::BROWSER_CAPACITIES.source_bytes;
@@ -590,7 +592,7 @@ fn fetch(
     let check = || {
         if job.cancel.load(Ordering::Relaxed) { Err("Script loading canceled.".into()) } else { Ok(()) }
     };
-    let source = loader::page_decode::decode(loader::page_decode::Script {
+    let source = loader::page_decode::decode(job.side, loader::page_decode::Script {
         bytes: response.body.as_slice().into(), content_type: content_type.as_str().into(), fallback: job.request.fallback_encoding, limit: source_limit,
         integrity: job.request.integrity.as_deref().map(Into::into), comparable: !fetched.muted_errors,
     }, &check)?;
@@ -864,6 +866,7 @@ impl App {
             )),
             network: self.resource_network.clone(),
             cancel: Arc::new(AtomicBool::new(false)),
+            side: self.page_side,
             _storage:None,
         };
         match self.dynamic_scripts.as_ref().unwrap().submit(job) {

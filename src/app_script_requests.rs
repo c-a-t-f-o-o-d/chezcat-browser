@@ -30,7 +30,7 @@ impl App {
         if self.script_requests.is_none() {
             match Worker::new(self.wake.clone(), self.trust.clone(), self.cookies.clone(),
                 Default::default(), order.storage_limit) {
-                Ok(worker) => self.script_requests = Some(worker),
+                Ok(worker) => self.script_requests = Some(worker.of(self.page_side)),
                 Err(error) => {
                     self.events.push(format!("Script request worker refused: {error}"));
                     self.finish_page_transfer(TransferNews::refused(number));

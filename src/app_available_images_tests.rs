@@ -56,7 +56,7 @@ fn a_file_is_reused_only_where_a_request_would_be_allowed() {
         let mut set = crate::csp::PolicySet::new(&page);
         if let Some(policy) = policy { set.add_header(policy); }
         Job {
-            epoch: 0, slot: Slot::ScriptImage,
+            side: app.page_side, epoch: 0, slot: Slot::ScriptImage,
             request: DynamicImage { outside: false, available: false, marks: ImageMarks::PLAIN, node: 1, generation: 1, source: source.into(), density: 1.0, base: page.clone(), origin: page.clone(), policy: set },
             blocking: Arc::new(crate::blocking::Policy::new(&app.profile.data().settings.blocking)),
             network: app.network.clone(), cancel: Arc::new(AtomicBool::new(false)), enabled: true,

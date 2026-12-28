@@ -4,7 +4,7 @@
 //! and the controls that it has applied to the page. The page empties its
 //! inbox before it looks at the queue, so an event of the window comes before
 //! everything that the page does later.
-use crate::loader::numbered::{Number, Numbered, Records};
+use crate::loader::numbered::{Number, Numbered, Records, Side};
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
@@ -180,7 +180,9 @@ impl Numbered for Ends {
 pub(crate) type Tasks = Number<Ends>;
 
 impl Number<Ends> {
-    pub(crate) fn new(limit: usize) -> Self { Self::keep(Ends::new(limit)) }
+    #[cfg(test)]
+    pub(crate) fn new(limit: usize) -> Self { Self::of_page(Side::TEST, limit) }
+    pub(crate) fn of_page(side: Side, limit: usize) -> Self { Self::keep(side, Ends::new(limit)) }
 }
 
 /// The end of the window.
@@ -193,7 +195,7 @@ enum Page { Listens, HasNoScripts }
 impl WindowTasks {
     pub(crate) fn of(line: Tasks) -> Self { Self(line, Page::Listens) }
     /// For a page without scripts. Nobody would ever take its events.
-    pub(crate) fn without_page() -> Self { Self(Tasks::new(0), Page::HasNoScripts) }
+    pub(crate) fn without_page(side: Side) -> Self { Self(Tasks::of_page(side, 0), Page::HasNoScripts) }
     pub(crate) fn line(&self) -> &Tasks { &self.0 }
 
     /// The record that the window keeps of a film.

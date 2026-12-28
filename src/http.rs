@@ -15,6 +15,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::url::{HttpUrl, Origin};
 use crate::{network_trace, random, tls, trust};
+use crate::loader::numbered::Side;
 use crate::loader::page_decode::{decode, Packed};
 use network_trace::PhaseKind;
 
@@ -1548,6 +1549,8 @@ pub struct Pool<'a> {
     overall_timeout: Duration,
     script_timeout: Option<&'a ScriptTimeout>,
     script_preflight_cache: Option<&'a script_request::PreflightCache>,
+    /// The page side that unpacks the bodies.
+    side: Side,
 }
 
 type ResourceFilter<'a> = dyn Fn(&HttpUrl) -> Result<(), String> + Sync + 'a;
@@ -1598,7 +1601,14 @@ impl<'a> Pool<'a> {
             overall_timeout: OVERALL_TIMEOUT,
             script_timeout: None,
             script_preflight_cache: None,
+            side: Side::new(),
         }
+    }
+
+    /// Without this, a page side of its own unpacks the bodies.
+    pub(crate) fn for_page(mut self, side: Side) -> Self {
+        self.side = side;
+        self
     }
 
     pub(crate) fn new_overall_deadline(&self) -> Result<Instant, String> {
@@ -2154,6 +2164,7 @@ impl<'a> Pool<'a> {
                     Some(OpaqueMime::Style)
                 } else { None };
                 read_response_observed(
+                    self.side,
                     &mut connection.stream,
                     limits,
                     self.cancel,
@@ -2959,13 +2970,14 @@ fn read_response_traced<R: Read>(
     head_response: bool,
 ) -> Result<Message, ResponseFailure> {
     let redirect_body = if skip_redirect_body { RedirectBody::SkipWithLocation } else { RedirectBody::Read };
-    read_response_observed(source, limits, cancel, deadline, redirect_body, trace, document, head_response, None, None, None)
+    read_response_observed(Side::new(), source, limits, cancel, deadline, redirect_body, trace, document, head_response, None, None, None)
 }
 
 #[derive(Clone, Copy)]
 enum OpaqueMime { Script, Style }
 
 fn read_response_observed<'a, R: Read>(
+    side: Side,
     source: R,
     limits: BodyLimits,
     cancel: &AtomicBool,
@@ -3126,7 +3138,7 @@ fn read_response_observed<'a, R: Read>(
                 }
                 if final_decoder.is_some() {
                     let packed = Packed { body, codings: codings.clone(), decoded: response_limits.decoded, packed: response_limits.wire };
-                    body = decode(packed, &|| check(cancel, deadline))?;
+                    body = decode(side, packed, &|| check(cancel, deadline))?;
                 }
             } else if !redirect_body_skipped {
                 if let Some(observe) = on_response.as_deref_mut() {
@@ -3654,6 +3666,7 @@ mod tests {
             // failure proves the body reader and decoder were never reached.
             let bad = format!("HTTP/1.1 200 OK\r\nContent-Type: {invalid}\r\nContent-Length: 4\r\n\r\n");
             let failure = read_response_observed(
+                Side::TEST,
                 bad.as_bytes(), BodyLimits::uniform(128), &AtomicBool::new(false),
                 Instant::now() + Duration::from_secs(1), RedirectBody::Read,
                 None, false, false, None, None, Some(kind),
@@ -3661,6 +3674,7 @@ mod tests {
             assert!(failure.text.contains(expected), "{}", failure.text);
             let good = format!("HTTP/1.1 200 OK\r\nContent-Type: {valid}\r\nContent-Length: 4\r\n\r\nbody");
             let response = read_response_observed(
+                Side::TEST,
                 good.as_bytes(), BodyLimits::uniform(128), &AtomicBool::new(false),
                 Instant::now() + Duration::from_secs(1), RedirectBody::Read,
                 None, false, false, None, None, Some(kind),
@@ -3676,6 +3690,7 @@ mod tests {
         let read = |status: u16, fields: &str, require_corp: bool| {
             let wire = format!("HTTP/1.1 {status} Test\r\n{fields}Content-Length: 3\r\n\r\nabc");
             read_response_observed(
+                Side::TEST,
                 wire.as_bytes(), BodyLimits::uniform(8192), &AtomicBool::new(false),
                 Instant::now() + Duration::from_secs(2), RedirectBody::SkipWithLocation,
                 None, false, false, None, Some((&origin.origin(), &target, require_corp)), None,
@@ -4273,6 +4288,7 @@ mod tests {
         ] {
             let mut unexpected = |_: ResponseRead<'_>| panic!("stopped redirect reached the body observer");
             let message = read_response_observed(
+                Side::TEST,
                 wire,
                 BodyLimits::uniform(128),
                 &cancel,
@@ -4299,6 +4315,7 @@ mod tests {
             ResponseRead::Body(prefix, _) => observations.push(prefix.to_vec()),
         };
         let message = read_response_observed(
+            Side::TEST,
             b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nab\r\n2\r\ncd\r\n0\r\n\r\n".as_slice(),
             BodyLimits::uniform(128),
             &cancel,
@@ -4337,6 +4354,7 @@ mod tests {
                 ResponseRead::Body(..) => panic!("encoded bytes escaped as progressive body"),
             };
             let message = read_response_observed(
+                Side::TEST,
                 wire.as_slice(),
                 BodyLimits::uniform(128),
                 &AtomicBool::new(false),

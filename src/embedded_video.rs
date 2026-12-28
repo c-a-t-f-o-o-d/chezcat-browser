@@ -7,6 +7,7 @@ use crate::{
     media,
     navigation::Location,
 };
+use crate::loader::numbered::Side;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Condvar, Mutex,
@@ -235,7 +236,9 @@ impl Plan {
         self.network = Some(context);
         Ok(self)
     }
-    fn load(&self, cancel: &AtomicBool) -> Result<Asset, String> {
+    #[cfg(test)]
+    fn load(&self, cancel: &AtomicBool) -> Result<Asset, String> { self.load_at(Side::new(), cancel) }
+    fn load_at(&self, side: Side, cancel: &AtomicBool) -> Result<Asset, String> {
         let check = || {
             if cancel.load(Ordering::Relaxed) || self.retired.load(Ordering::Relaxed) {
                 Err("Embedded video source cancelled.".into())
@@ -245,7 +248,7 @@ impl Plan {
         };
         // The page side decodes, this thread only reads.
         let film = |bytes, audio| {
-            let (video, audio) = decode(Film { bytes, limits: self.limits, audio }, &check)?;
+            let (video, audio) = decode(side, Film { bytes, limits: self.limits, audio }, &check)?;
             Ok::<_, String>(Asset { video, audio })
         };
         check()?;
@@ -462,6 +465,7 @@ mod clock_tests {
 }
 
 struct Job {
+    side: Side,
     plan: Arc<Plan>,
     cancel: Arc<AtomicBool>,
 }
@@ -478,8 +482,11 @@ struct Shared {
 }
 pub struct Worker {
     shared: Arc<(Mutex<Shared>, Condvar)>,
+    side: Side,
 }
 impl Worker {
+    /// The same worker for the pages of one tab.
+    pub(crate) fn of(mut self, side: Side) -> Self { self.side = side; self }
     pub fn new(wake: crate::loader::Wake) -> Result<Self, String> {
         let shared = Arc::new((
             Mutex::new(Shared {
@@ -507,7 +514,7 @@ impl Worker {
                     s.active = Some(job.cancel.clone());
                     job
                 };
-                let result = job.plan.load(&job.cancel);
+                let result = job.plan.load_at(job.side, &job.cancel);
                 let wake = {
                     let mut s = background.0.lock().unwrap();
                     s.active = None;
@@ -528,7 +535,7 @@ impl Worker {
                 wake();
             })
             .map_err(|e| format!("Could not start embedded video source worker: {e}"))?;
-        Ok(Self { shared })
+        Ok(Self { shared, side: Side::new() })
     }
     pub fn set_wake(&self, wake: crate::loader::Wake) {
         self.shared.0.lock().unwrap().wake = wake;
@@ -537,6 +544,7 @@ impl Worker {
         self.cancel();
         let mut s = self.shared.0.lock().unwrap();
         s.queued = Some(Job {
+            side: self.side,
             plan,
             cancel: Arc::new(AtomicBool::new(false)),
         });
@@ -725,6 +733,7 @@ mod tests {
         denied.add_header("media-src 'none'");
         assert!(plan("clip", &location, &denied).err().unwrap().contains("media-src/default-src"));
         let make_context = |selected: &Plan, origin, policy| crate::network_media::Context {
+            side: Side::TEST,
             origin,
             credentials: selected.cors_mode,
             retired: selected.retired.clone(),
@@ -785,6 +794,7 @@ mod tests {
                 .err().unwrap().contains("media-src/default-src"));
         }
         let make_context = |plan: &Plan| crate::network_media::Context {
+            side: Side::TEST,
             origin: location.url.clone().unwrap().origin(), credentials: plan.cors_mode,
             retired: plan.retired.clone(),
             trust: Arc::new(crate::trust::Store::unconfigured()),

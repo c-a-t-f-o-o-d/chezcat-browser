@@ -537,6 +537,42 @@ mod tests {
     }
 
     #[test]
+    fn the_players_of_two_tabs_belong_to_the_page_of_their_tab() {
+        use crate::wire::{Broken, Input, Wire};
+        let folder = std::env::temp_dir().join(format!("chezcat-players-of-two-tabs-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = |name: &str, markup: &str| { let path = folder.join(name); std::fs::write(&path, markup).unwrap(); path };
+        // One player comes from the window, the other from a script of the page.
+        let pages = [file("written.html", "<!doctype html><video></video>"),
+            file("created.html", "<!doctype html><body><script>var video=document.createElement('video');document.body.appendChild(video);video.src='scene-intra.ivf';</script>")];
+        std::fs::copy(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tools/fixtures/scene-intra.ivf"), folder.join("scene-intra.ivf")).unwrap();
+        let mut lines = Vec::new();
+        for page in &pages {
+            let mut session = Session::adopt(Box::new(App::new()), Limits::default()).map_err(|(_, error)| error).unwrap();
+            let window = session.window_ids().next().unwrap();
+            let tab = session.active(window).unwrap().unwrap();
+            lines.push(session.with_tab(tab, |app| {
+                app.scripts_enabled = true;
+                app.resize(640, 800);
+                app.open(page);
+                let deadline = Instant::now() + Duration::from_secs(20);
+                while app.embedded_video.is_none() {
+                    assert!(Instant::now() < deadline, "{}: {}", page.display(), app.media_report());
+                    if !app.poll_load() { std::thread::sleep(Duration::from_millis(1)); }
+                }
+                (app.page_side, app.embedded_video.as_ref().unwrap().tasks.line().clone())
+            }).unwrap());
+        }
+        for (own, other) in [(0, 1), (1, 0)] {
+            let mut bytes = Vec::new();
+            lines[own].1.write(&mut bytes);
+            assert_eq!(MediaTasks::read(&mut Input::of(lines[own].0, &bytes)).unwrap().number(), lines[own].1.number());
+            assert_eq!(MediaTasks::read(&mut Input::of(lines[other].0, &bytes)).err(), Some(Broken::Value));
+        }
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
     fn a_video_that_leaves_while_it_loads_still_becomes_ready() {
         let mut app = App::new();
         app.scripts_enabled = true;

@@ -150,12 +150,12 @@ fn plain_messages_survive_as_bytes() {
         let message = Command::<PageStartup<'static>>::any_some(&mut pick);
         crate::wire::check(&message, |message, out| assert!(message.write_some(out)), Command::read_some);
         commands.insert(command(&message).0);
-        assert_eq!(command(&message), command(&message.across()));
+        assert_eq!(command(&message), command(&message.across(Side::TEST)));
         crate::wire::check(&Stop::any(&mut pick), Stop::write, Stop::read);
         let message = Completion::any_some(&mut pick);
         crate::wire::check(&message, |message, out| assert!(message.write_some(out)), Completion::read_some);
         completions.insert(completion(&message).0);
-        assert_eq!(completion(&message), completion(&message.across()));
+        assert_eq!(completion(&message), completion(&message.across(Side::TEST)));
     }
     let plain = |list: &[(&'static str, &[Barrier])]| list.iter().filter(|(_, barriers)| barriers.is_empty())
         .map(|(name, _)| *name).collect::<std::collections::BTreeSet<_>>();
@@ -171,6 +171,33 @@ fn a_message_without_a_byte_form_crosses_as_it_is() {
     let observe = Command::<()>::ObserveDocument(page_key, Box::new(move |_| drop(sender)));
     let mut bytes = Vec::new();
     assert!(!observe.write_some(&mut bytes) && bytes.is_empty());
-    assert!(matches!(observe.across(), Command::ObserveDocument(key, _) if key == page_key));
+    assert!(matches!(observe.across(Side::TEST), Command::ObserveDocument(key, _) if key == page_key));
     assert_eq!(seen.try_recv(), Err(TryRecvError::Disconnected));
+}
+
+/// A message that names a record is refused on the line of another page. The
+/// others are plain data without any number.
+#[test]
+fn messages_with_numbers_belong_to_the_page_of_their_line() {
+    let mut pick = crate::wire::Pick::default();
+    let (mut commands, mut completions) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
+    let other = Side::new();
+    let refused = |bytes: &[u8], read: &dyn Fn(&mut crate::wire::Input<'_>) -> Option<crate::wire::Broken>| match read(&mut crate::wire::Input::of(other, bytes)) {
+        Some(reason) => { assert_eq!(reason, crate::wire::Broken::Value); true }
+        None => false,
+    };
+    for round in 0.. {
+        if round >= 600 && pick.unseen().is_empty() { break; }
+        assert!(round < 20_000, "never chosen: {:?}", pick.unseen());
+        let (message, mut bytes) = (Command::<PageStartup<'static>>::any_some(&mut pick), Vec::new());
+        assert!(message.write_some(&mut bytes));
+        if refused(&bytes, &|input| Command::<PageStartup<'static>>::read_some(input).err()) { commands.insert(command(&message).0); }
+        let (message, mut bytes) = (Completion::any_some(&mut pick), Vec::new());
+        assert!(message.write_some(&mut bytes));
+        if refused(&bytes, &|input| Completion::read_some(input).err()) { completions.insert(completion(&message).0); }
+    }
+    // The cookies of a document that starts, and the line of a player.
+    assert_eq!(commands.into_iter().collect::<Vec<_>>(), ["Install", "InstallNavigation", "Media", "StartAdmitted"]);
+    // The line of a player that a script has made.
+    assert_eq!(completions.into_iter().collect::<Vec<_>>(), ["Media", "Requests"]);
 }

@@ -3,6 +3,7 @@
 //! network streaming or HTMLMediaElement capability is advertised.
 //! Header/timebase format reference: WebM project's ivfenc.c. Codec: RFC6386.
 use crate::image::Bitmap;
+use crate::loader::numbered::Side;
 use crate::loader::page_decode::{decode, Frame as Shown};
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -366,6 +367,7 @@ impl Clock {
 }
 
 struct Job {
+    side: Side,
     clip: Arc<Clip>,
     pub generation: u64,
     index: usize,
@@ -375,7 +377,7 @@ struct Job {
 impl Job {
     /// The page side decodes, the thread of the film only waits.
     fn run(&self) -> Result<Arc<Bitmap>, String> {
-        decode(Shown { clip: self.clip.clone(), index: self.index }, &|| {
+        decode(self.side, Shown { clip: self.clip.clone(), index: self.index }, &|| {
             if self.cancel.load(Ordering::Relaxed) || self.retired.as_ref().is_some_and(|flag| flag.load(Ordering::Relaxed)) {
                 Err("Video frame decode cancelled.".into())
             } else {
@@ -399,8 +401,11 @@ struct Shared {
 }
 pub struct Worker {
     shared: Arc<(Mutex<Shared>, Condvar)>,
+    side: Side,
 }
 impl Worker {
+    /// The same worker for the pages of one tab.
+    pub(crate) fn of(mut self, side: Side) -> Self { self.side = side; self }
     pub fn new(wake: crate::loader::Wake) -> Result<Self, String> {
         let shared = Arc::new((
             Mutex::new(Shared {
@@ -449,7 +454,7 @@ impl Worker {
                 wake();
             })
             .map_err(|error| format!("Could not start video decoder: {error}"))?;
-        Ok(Self { shared })
+        Ok(Self { shared, side: Side::new() })
     }
     pub fn set_wake(&self, wake: crate::loader::Wake) {
         self.shared.0.lock().unwrap().wake = wake;
@@ -465,6 +470,7 @@ impl Worker {
         }
         state.finished = None;
         state.queued = Some(Job {
+            side: self.side,
             clip,
             generation,
             index,
@@ -648,6 +654,7 @@ mod tests {
         let clip = Arc::new(clip());
         let _ = crate::loader::page_decode::tests::seen();
         let job = |cancel, retired| Job {
+            side: Side::TEST,
             clip: clip.clone(), generation: 1, index: 4,
             cancel: Arc::new(AtomicBool::new(cancel)), retired: Some(Arc::new(AtomicBool::new(retired))),
         };

@@ -3,6 +3,7 @@
 //! https://www.w3.org/TR/css-fonts-4/#font-display-timeline
 use super::*;
 use crate::fonts::Order;
+use crate::loader::numbered::Side;
 use crate::loader::page_decode::{self, decode};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
@@ -21,6 +22,7 @@ struct Job {
     policy: Arc<crate::csp::PolicySet>,
     blocking: Arc<crate::blocking::Policy>,
     network: crate::network_trace::Trace,
+    side: Side,
 }
 
 struct Completion { order: Order, finished: Instant, result: Outcome, events: Vec<String> }
@@ -116,7 +118,7 @@ impl Loader {
     fn load(&self, job: &Job, events: &mut Vec<String>) -> Outcome {
         if let Some(bytes) = &job.order.bytes {
             self.count(bytes.len())?;
-            return self.decode(bytes, None);
+            return self.decode(job.side, bytes, None);
         }
         let mut failures = Vec::new();
         for source in &job.order.face.sources {
@@ -138,8 +140,8 @@ impl Loader {
     }
 
     /// Parsed on the page side, not by the thread that fetches.
-    fn decode(&self, bytes: &[u8], part: Option<&str>) -> Outcome {
-        let font = decode(page_decode::Font { bytes: bytes.into(), part: part.map(Into::into) }, &|| self.check())?;
+    fn decode(&self, side: Side, bytes: &[u8], part: Option<&str>) -> Outcome {
+        let font = decode(side, page_decode::Font { bytes: bytes.into(), part: part.map(Into::into) }, &|| self.check())?;
         self.decoded.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| used.checked_add(font.size()).filter(|used| *used <= crate::fonts::MAX_DECODED_BYTES))
             .map_err(|_| crate::fonts::DECODED_FULL)?;
         Ok(font)
@@ -170,7 +172,7 @@ impl Loader {
         let key = (address, part.clone());
         let known = self.known.lock().map_err(|_| "The font loader has failed.")?.entry(key).or_default().clone();
         let result = known.get_or_init(|| self.bytes(job, source, target.as_ref(), events)
-            .and_then(|bytes| self.decode(&bytes, part.as_deref())));
+            .and_then(|bytes| self.decode(job.side, &bytes, part.as_deref())));
         self.check()?;
         result.clone()
     }
@@ -179,11 +181,11 @@ impl Loader {
         let limit = TOTAL_BYTES.saturating_sub(self.used.load(Ordering::Relaxed)).min(FONT_BYTES);
         if limit == 0 { return Err("Page font source budget is full (16 MiB).".into()); }
         let bytes = match target {
-            None => decode(page_decode::DataAddress::Font(source.into()), &|| self.check())?,
+            None => decode(job.side, page_decode::DataAddress::Font(source.into()), &|| self.check())?,
             Some(target) => match (&target.url, &job.policy.web_origin(&job.origin)) {
                 (Some(url), Some(origin)) => {
                     let filter = |url: &crate::url::HttpUrl| { self.check()?; job.blocking.check(url) };
-                    let pool = crate::http::Pool::new(&self.cancel, &self.trust).with_cookie_session(self.cookies.clone(), Some(origin.clone()))
+                    let pool = crate::http::Pool::new(&self.cancel, &self.trust).for_page(job.side).with_cookie_session(self.cookies.clone(), Some(origin.clone()))
                         .with_network_trace(job.network.clone()).with_resource_filter(&filter);
                     // The policy sees every address on the way.
                     let hops = std::sync::atomic::AtomicUsize::new(0);
@@ -247,6 +249,7 @@ impl App {
                 policy: Arc::new(self.document_policy.clone()),
                 blocking: Arc::new(crate::blocking::Policy::new(&self.profile.data().settings.blocking)),
                 network: self.resource_network.clone(),
+                side: self.page_side,
             };
             let busy = self.late_fonts.asked.len();
             let worker = self.late_fonts.worker.get_or_insert_with(|| {

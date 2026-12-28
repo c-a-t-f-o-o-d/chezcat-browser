@@ -336,7 +336,7 @@ impl App {
         };
         if self.audio_worker.is_none() {
             match Worker::new(self.wake.clone()) {
-                Ok(worker) => self.audio_worker = Some(worker),
+                Ok(worker) => self.audio_worker = Some(worker.of(self.page_side)),
                 Err(error) => {
                     player.error = Some(error);
                     player.event("error");

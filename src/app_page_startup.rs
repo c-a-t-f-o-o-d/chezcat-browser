@@ -5,7 +5,7 @@ use crate::embedded_video;
 use crate::fonts::{Book, SentBook};
 use crate::html::Document;
 use crate::image::Bitmap;
-use crate::loader::DocumentNumber;
+use crate::loader::{numbered::Side, DocumentNumber};
 use crate::navigation::Location;
 use crate::network_trace::DocumentTiming;
 use crate::script_geometry::{Geometry, Limits};
@@ -44,8 +44,8 @@ mod bytes {
 }
 
 impl DocumentStart {
-    pub(crate) fn open(self) -> Result<Box<Document>, String> {
-        let mut document = self.number.take()?;
+    pub(crate) fn open(self, side: Side) -> Result<Box<Document>, String> {
+        let mut document = self.number.take(side)?;
         if let Some(look) = self.home {
             home_search::populate_build_version(&mut document);
             look.fill(&mut document);
@@ -57,9 +57,9 @@ impl DocumentStart {
 
     /// Lets a finished document wait until a test starts it.
     #[cfg(test)]
-    pub(crate) fn of(document: Document) -> Self {
+    pub(crate) fn of(side: Side, document: Document) -> Self {
         let (scripting, environment) = (document.scripting_enabled, document.media_environment);
-        let waiting = std::mem::ManuallyDrop::new(crate::loader::WaitingDocument::new(document));
+        let waiting = std::mem::ManuallyDrop::new(crate::loader::WaitingDocument::new(side, document));
         Self { number: waiting.number(), scripting, environment, home: None }
     }
 }
@@ -102,7 +102,7 @@ impl App {
             base_is_document_url: self.base_is_document_url,
             document_epoch: self.script_epoch,
             visible: self.visibility.visible,
-            cookies: self.cookies.door(self.location.url.as_ref()),
+            cookies: self.cookies.door(self.page_side, self.location.url.as_ref()),
             timing,
             media: self.embedded_video_snapshot(),
             styles: Cow::Borrowed(&self.styles),

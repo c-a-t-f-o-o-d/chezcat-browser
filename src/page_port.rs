@@ -2,7 +2,7 @@
 //! asks for bytes. The network side checks each address and each redirect
 //! itself and answers. Only plain data belongs in these messages.
 use super::*;
-use super::numbered::{Number, Numbered, Records};
+use super::numbered::{Number, Numbered, Records, Side};
 use crate::url::{HttpUrl, Origin};
 use std::sync::mpsc;
 
@@ -145,23 +145,26 @@ pub(super) struct Port {
 const ENDED: &str = "The network side of this page load has ended.";
 
 impl Port {
-    fn new(asks: mpsc::Sender<Ask>, answers: mpsc::Receiver<Answer>) -> Self {
-        Self { asks, answers, stop: Number::keep(Stop(Arc::default())) }
+    fn new(side: Side, asks: mpsc::Sender<Ask>, answers: mpsc::Receiver<Answer>) -> Self {
+        Self { asks, answers, stop: Number::keep(side, Stop(Arc::default())) }
     }
+
+    /// The page side that opens the document.
+    pub(super) fn side(&self) -> Side { self.stop.side() }
 
     /// Set once this load was stopped.
     pub(super) fn stopped(&self) -> Arc<AtomicBool> { self.stop.with(|stop| stop.0.clone()) }
 
     fn tell(&self, note: Ask) {
         #[cfg(test)]
-        let note = bytes::asked(note);
+        let note = bytes::asked(self.side(), note);
         // Without a network side, the next question reports it.
         let _ = self.asks.send(note);
     }
 
     fn ask(&self, question: Ask) -> Result<Answer, String> {
         #[cfg(test)]
-        let question = bytes::asked(question);
+        let question = bytes::asked(self.side(), question);
         self.asks.send(question).map_err(|_| ENDED)?;
         self.answers.recv().map_err(|_| ENDED.into())
     }
@@ -212,6 +215,7 @@ impl Port {
 /// The network side of one page load. It knows from its own request which
 /// document it serves, and takes no address of the document from the page.
 pub(super) struct Network<'a, 'p> {
+    side: Side,
     pool: &'a http::Pool<'p>,
     mode: http::FetchMode,
     document: Location,
@@ -238,8 +242,8 @@ impl Hops {
 fn web(url: &HttpUrl) -> Location { Location { url: Some(url.clone()), path: None, root: None, fragment: None } }
 
 impl<'a, 'p> Network<'a, 'p> {
-    pub(super) fn new(pool: &'a http::Pool<'p>, mode: http::FetchMode, document: Location, progress: &'a dyn Fn(String), cancel: &'a AtomicBool) -> Self {
-        Self { pool, mode, document, policies: None, progress, cancel, budget: None,
+    pub(super) fn new(side: Side, pool: &'a http::Pool<'p>, mode: http::FetchMode, document: Location, progress: &'a dyn Fn(String), cancel: &'a AtomicBool) -> Self {
+        Self { side, pool, mode, document, policies: None, progress, cancel, budget: None,
             origin: Err("The page has not given its content policies.".into()) }
     }
 
@@ -247,7 +251,7 @@ impl<'a, 'p> Network<'a, 'p> {
     pub(super) fn serve<T: Send>(mut self, deliver: &mut Deliver<'_>, page: impl FnOnce(&Port) -> T + Send) -> Result<T, String> {
         let (asks, inbox) = mpsc::channel();
         let (outbox, answers) = mpsc::channel();
-        let port = Port::new(asks, answers);
+        let port = Port::new(self.side, asks, answers);
         let mut stop = Some(port.stop.clone());
         std::thread::scope(|scope| {
             let page = std::thread::Builder::new().name("page-open".into())
@@ -264,7 +268,7 @@ impl<'a, 'p> Network<'a, 'p> {
                 }
                 if let Some(answer) = answer {
                     #[cfg(test)]
-                    let answer = crate::wire::across(answer);
+                    let answer = crate::wire::across_line(self.side, answer);
                     let _ = outbox.send(answer);
                 }
             }

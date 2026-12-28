@@ -157,7 +157,7 @@ fn an_older_line_of_a_document_does_not_bring_its_films_back() {
 
 #[test]
 fn events_for_a_page_without_scripts_do_not_wait_for_anyone() {
-    let window = WindowTasks::without_page();
+    let window = WindowTasks::without_page(Side::TEST);
     let s = scope();
     for _ in 0..3 { window.enqueue(s, "timeupdate").unwrap(); }
     assert!(!window.has_pending() && !window.unread());
@@ -329,4 +329,15 @@ fn media_queue_many_interleaved_controls_keep_their_order_and_leave_at_the_front
     assert!(ids(&q).into_iter().eq((0..PAIRS).map(|index| (index * 2 + 3) as u64)));
     assert_eq!(q.len(), 0);
     assert!(!q.has_pending());
+}
+
+#[test]
+fn a_line_of_another_page_is_no_player() {
+    use crate::wire::{Broken, Input, Wire};
+    let (own, other) = (Side::new(), Side::new());
+    let line = Tasks::of_page(own, 4);
+    let mut bytes = Vec::new();
+    line.write(&mut bytes);
+    assert_eq!(Tasks::read(&mut Input::of(other, &bytes)).err(), Some(Broken::Value));
+    assert_eq!(Tasks::read(&mut Input::of(own, &bytes)).unwrap().number(), line.number());
 }

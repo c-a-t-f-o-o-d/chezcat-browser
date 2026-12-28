@@ -9,6 +9,7 @@
 //!
 //! The reader trusts nothing. Bytes that no writer makes give an error.
 
+use crate::loader::numbered::Side;
 use std::any::{Any, TypeId};
 use std::borrow::Cow;
 use std::cell::Cell;
@@ -53,16 +54,23 @@ pub(crate) trait Wire: Sized {
     fn any_shared(pick: &mut Pick) -> Arc<Self> { Arc::new(Self::any(pick)) }
 }
 
-/// What the other side gets of a value.
+/// What the other side gets of a value that names no record.
 pub(crate) fn across<T: Wire>(value: T) -> T {
     let mut bytes = Vec::new();
     value.write(&mut bytes);
-    read_whole(bytes, T::read)
+    read_whole(None, bytes, T::read)
+}
+
+/// What the other side gets of a value on a line of this page side.
+pub(crate) fn across_line<T: Wire>(side: Side, value: T) -> T {
+    let mut bytes = Vec::new();
+    value.write(&mut bytes);
+    read_whole(Some(side), bytes, T::read)
 }
 
 /// Read a message that this program has written.
-pub(crate) fn read_whole<T>(mut bytes: Vec<u8>, from: impl FnOnce(&mut Input<'_>) -> Result<T, Broken>) -> T {
-    let mut input = Input::new(&bytes);
+pub(crate) fn read_whole<T>(side: Option<Side>, mut bytes: Vec<u8>, from: impl FnOnce(&mut Input<'_>) -> Result<T, Broken>) -> T {
+    let mut input = Input { side, ..Input::new(&bytes) };
     let message = from(&mut input).expect("a page message can be read");
     input.end().expect("a page message is read whole");
     // It can hold a password.
@@ -135,9 +143,8 @@ pub(crate) use by_number;
 /// Bytes that are not read yet.
 pub(crate) struct Input<'a> {
     rest: &'a [u8],
-    /// Whether a number in them can take part in a record. Bytes that a test
-    /// has changed could name a record of another test.
-    owns: bool,
+    /// The page side of the line. A number names a record of this side only.
+    side: Option<Side>,
     /// How many values of a type that can hold itself are around the next one.
     nested: usize,
 }
@@ -147,8 +154,10 @@ pub(crate) struct Input<'a> {
 const MAX_NESTED: usize = 16;
 
 impl<'a> Input<'a> {
-    pub(crate) fn new(bytes: &'a [u8]) -> Self { Self { rest: bytes, owns: true, nested: 0 } }
-    pub(crate) fn owns(&self) -> bool { self.owns }
+    pub(crate) fn new(bytes: &'a [u8]) -> Self { Self { rest: bytes, side: None, nested: 0 } }
+    /// Bytes that come from this page side, or go to it.
+    pub(crate) fn of(side: Side, bytes: &'a [u8]) -> Self { Self { side: Some(side), ..Self::new(bytes) } }
+    pub(crate) fn side(&self) -> Option<Side> { self.side }
 
     pub(crate) fn take(&mut self, count: usize) -> Result<&'a [u8], Broken> {
         let (taken, rest) = self.rest.split_at_checked(count).ok_or(Broken::Short)?;
@@ -651,7 +660,7 @@ impl<A: Wire, B: Wire, C: Wire> Wire for (A, B, C) {
 pub(crate) fn check<T>(value: &T, write: impl Fn(&T, &mut Vec<u8>), read: impl Fn(&mut Input<'_>) -> Result<T, Broken>) {
     let mut bytes = Vec::new();
     write(value, &mut bytes);
-    let mut input = Input::new(&bytes);
+    let mut input = Input::of(Side::TEST, &bytes);
     let back = read(&mut input).expect("a written message can be read");
     input.end().expect("reading takes the whole message");
     let mut again = Vec::new();
@@ -661,12 +670,13 @@ pub(crate) fn check<T>(value: &T, write: impl Fn(&T, &mut Vec<u8>), read: impl F
     let step = bytes.len() / 500 + 1;
     let places = || (bytes.len() % step..bytes.len()).step_by(step);
     for end in places() {
-        assert!(read(&mut Input::new(&bytes[..end])).is_err(), "{} can be cut", std::any::type_name::<T>());
+        assert!(read(&mut Input::of(Side::TEST, &bytes[..end])).is_err(), "{} can be cut", std::any::type_name::<T>());
     }
     for place in places().collect::<Vec<_>>() {
         for wrong in [0xff, bytes[place] ^ 1, bytes[place].wrapping_add(0x7f)] {
             let kept = std::mem::replace(&mut bytes[place], wrong);
-            let _ = read(&mut Input { rest: &bytes, owns: false, nested: 0 });
+            // Without a side, a changed number takes part in no record of another test.
+            let _ = read(&mut Input::new(&bytes));
             bytes[place] = kept;
         }
     }

@@ -4,6 +4,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::time::Duration;
 
+/// The documents of these tests are made for the same page side.
+fn workers(limit: usize) -> PageWorkers { PageWorkers::new(limit).unwrap().of(Side::TEST) }
+
 const WATCHDOG: Duration = Duration::from_secs(10);
 
 pub(super) fn session_tabs() -> (Session, TabId, TabId) {
@@ -21,7 +24,7 @@ fn install(epoch: u64, title: &str, source: Option<&str>) -> Command<()> {
         node: 0, source: text.to_owned(), label: "Local inline script".into(),
     }).collect();
     Command::Install {
-        document_epoch: epoch, document: DocumentStart::of(document), sources, policy: PolicySet::default(), context: (),
+        document_epoch: epoch, document: DocumentStart::of(Side::TEST, document), sources, policy: PolicySet::default(), context: (),
     }
 }
 
@@ -47,7 +50,7 @@ fn queued_hover_burst_paints_last_target_without_crossing_keyboard_or_revoked_vi
     let (_session, tab, _) = session_tabs();
     let (notify, wake) = channel();
     let (painted, frames) = channel();
-    let pool = PageWorkers::new(1).unwrap();
+    let pool = workers(1);
     let mut worker = pool.spawn(tab, 16, Arc::new(move || { let _ = notify.send(()); }),
         |(), _, _| Ok(()), move |doc, _| {
             let hover = doc.document.native_hover.get();
@@ -98,7 +101,7 @@ fn deliver_content_ready<C: Crosses, P>(worker: &mut PageWorker<C, P>, wake: &Re
 fn native_content_ready_runs_after_install_and_before_latched_window_load() {
     let (_session, tab, _) = session_tabs();
     let (notify, wake) = channel();
-    let pool = PageWorkers::new(1).unwrap();
+    let pool = workers(1);
     let mut worker = pool.spawn(tab, 1, Arc::new(move || { let _ = notify.send(()); }),
         |(), _, _| Ok(()), |doc, _| Ok(doc.document.title.clone())).unwrap();
     let installed = submit(&mut worker, install(1, "Before", Some(r#"
@@ -141,7 +144,7 @@ setTimeout(function(){document.title+=' timer';},0);
 fn native_content_ready_survives_committed_document_handback() {
     let (_session, tab, _) = session_tabs();
     let (notify, wake) = channel();
-    let pool = PageWorkers::new(1).unwrap();
+    let pool = workers(1);
     let mut worker = pool.spawn(tab, 1, Arc::new(move || { let _ = notify.send(()); }),
         |(), _, _| Ok(()), |doc, _| Ok(doc.document.title.clone())).unwrap();
     let installed = submit(&mut worker, install(1, "Before", Some(r#"
@@ -171,7 +174,7 @@ window.addEventListener('load',function(){document.title+=' load';});
 #[test]
 fn native_details_toggle_from_parsed_markup_waits_for_document_startup() {
     let (_session, tab, _) = session_tabs();
-    let pool = PageWorkers::new(1).unwrap();
+    let pool = workers(1);
     let (notify, wake) = channel();
     let mut worker = pool.spawn(tab, 1, Arc::new(move || { let _ = notify.send(()); }),
         |(), _, _| Ok(()), |doc, _| Ok(doc.document.title.clone())).unwrap();
@@ -191,7 +194,7 @@ document.getElementById('d').ontoggle=function(e){
 "#.into(),
     }];
     let installed = submit(&mut worker, Command::Install {
-        document_epoch: 1, document: DocumentStart::of(document), sources,
+        document_epoch: 1, document: DocumentStart::of(Side::TEST, document), sources,
         policy: PolicySet::default(), context: (),
     });
     let event = next(&mut worker, &wake);
@@ -210,7 +213,7 @@ document.getElementById('d').ontoggle=function(e){
 fn verify_native_details_toggle_handback(committed: bool) {
     let (_session, tab, _) = session_tabs();
     let (notify, wake) = channel();
-    let pool = PageWorkers::new(1).unwrap();
+    let pool = workers(1);
     let mut worker = pool.spawn(tab, 1, Arc::new(move || { let _ = notify.send(()); }),
         |(), _, _| Ok(()), |doc, _| Ok(doc.document.title.clone())).unwrap();
     let document = crate::html::parse_loaded_document_with_scripting(
@@ -234,7 +237,7 @@ document.addEventListener('DOMContentLoaded',function(){
 "#.into(),
     }];
     let installed = submit(&mut worker, Command::Install {
-        document_epoch: 1, document: DocumentStart::of(document), sources,
+        document_epoch: 1, document: DocumentStart::of(Side::TEST, document), sources,
         policy: PolicySet::default(), context: (),
     });
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Installed(Some(Outcome { errors: 0, .. }))));
@@ -277,7 +280,7 @@ fn native_details_toggle_is_discarded_after_explicit_stop() {
 fn stopped_install_receipt_cannot_republish_pending_content_ready() {
     let (_session, tab, _) = session_tabs();
     let (notify, wake) = channel();
-    let pool = PageWorkers::new(1).unwrap();
+    let pool = workers(1);
     let mut worker = pool.spawn(tab, 1, Arc::new(move || { let _ = notify.send(()); }),
         |(), _, _| Ok(()), |doc, _| Ok(doc.document.title.clone())).unwrap();
     let installed = submit(&mut worker, install(1, "Before", Some(
@@ -303,7 +306,7 @@ fn stopped_install_receipt_cannot_republish_pending_content_ready() {
 fn exhausted_credits_reserve_one_resume_before_the_first_new_gesture() {
     let (_session, tab, _) = session_tabs();
     let (notify, wake) = channel();
-    let pool = PageWorkers::new(1).unwrap();
+    let pool = workers(1);
     let mut worker = pool.spawn(tab, 1, Arc::new(move || { let _ = notify.send(()); }),
         |(), _, _| Ok(()), |doc, _| Ok(doc.document.title.clone())).unwrap();
     let first = submit(&mut worker, install(1, "Before", Some(
@@ -339,7 +342,7 @@ fn exhausted_credits_reserve_one_resume_before_the_first_new_gesture() {
 fn another_stop_retires_the_reserved_generation_without_accepting_its_input() {
     let (_session, tab, _) = session_tabs();
     let (notify, wake) = channel();
-    let pool = PageWorkers::new(1).unwrap();
+    let pool = workers(1);
     let mut worker = pool.spawn(tab, 1, Arc::new(move || { let _ = notify.send(()); }),
         |(), _, _| Ok(()), |doc, _| Ok(doc.document.title.clone())).unwrap();
     let first = submit(&mut worker, install(1, "Original", None));
@@ -374,7 +377,7 @@ fn another_stop_retires_the_reserved_generation_without_accepting_its_input() {
 fn page_worker_routes_a_dynamic_script_to_its_requesting_document() {
     let (_session, tab, _) = session_tabs();
     let (notify, wake) = channel();
-    let pool = PageWorkers::new(1).unwrap();
+    let pool = workers(1);
     let mut worker = pool.spawn(tab, 2, Arc::new(move || { let _ = notify.send(()); }),
         |(), page, _| {
             let location = crate::navigation::address("https://example.test/start", &crate::navigation::Location::home())?;
@@ -417,7 +420,7 @@ fn page_worker_routes_a_dynamic_script_to_its_requesting_document() {
 fn page_worker_runs_ordered_dynamic_classics_before_window_load() {
     let (_session, tab, _) = session_tabs();
     let (notify, wake) = channel();
-    let pool = PageWorkers::new(1).unwrap();
+    let pool = workers(1);
     let mut worker = pool.spawn(tab, 2, Arc::new(move || { let _ = notify.send(()); }),
         |(), page, _| {
             let location = crate::navigation::address("https://example.test/start", &crate::navigation::Location::home())?;
@@ -469,7 +472,7 @@ window.addEventListener('load',function(){document.title=trace+' window';});
 fn navigation_interrupt_keeps_the_ready_ordered_dynamic_tail_after_refusal() {
     let (_session, tab, _) = session_tabs();
     let (notify, wake) = channel();
-    let pool = PageWorkers::new(1).unwrap();
+    let pool = workers(1);
     let location = crate::navigation::address("https://example.test/start", &crate::navigation::Location::home()).unwrap();
     let url = location.url.clone().unwrap();
     let cookies = Arc::new(crate::cookies::Session::default());
@@ -622,7 +625,7 @@ fn a_page_and_its_window_draw_with_fonts_of_their_own() {
 #[test]
 fn the_window_learns_of_a_waiting_result_and_still_takes_it() {
     let (_session, tab, _) = session_tabs();
-    let pool = PageWorkers::new(1).unwrap();
+    let pool = workers(1);
     let (notify, wake) = channel();
     let mut worker = pool.spawn(tab, 3, Arc::new(move || { let _ = notify.send(()); }),
         |(), _, _| Ok(()), |doc, _| Ok(doc.document.title.clone())).unwrap();
@@ -650,7 +653,7 @@ fn terminal_load_events_do_not_resume_after_explicit_stop() {
 fn terminal_load_interruption(phase: &str, stop: bool) {
     let (_session, tab, _) = session_tabs();
     let (notify, wake) = channel();
-    let pool = PageWorkers::new(1).unwrap();
+    let pool = workers(1);
     let location = crate::navigation::address("https://example.test/terminal", &crate::navigation::Location::home()).unwrap();
     let url = location.url.clone().unwrap();
     let cookies = Arc::new(crate::cookies::Session::default());
@@ -740,7 +743,7 @@ window.addEventListener('pageshow',function(event){
 #[test]
 fn page_worker_stamps_real_startup_timer_and_keyboard_completions_and_never_retargets_stale_input() {
     let (_session, tab, second) = session_tabs();
-    let pool = PageWorkers::new(2).unwrap();
+    let pool = workers(2);
     let (notify, wake) = channel();
     let gui = thread::current().id();
     let mut worker = pool.spawn(tab, 3, Arc::new(move || { let _ = notify.send(()); }),
@@ -789,7 +792,7 @@ fn page_worker_stamps_real_startup_timer_and_keyboard_completions_and_never_reta
 #[test]
 fn timer_remains_scheduled_when_frame_projection_fails() {
     let (_session, tab, _) = session_tabs();
-    let pool = PageWorkers::new(1).unwrap();
+    let pool = workers(1);
     let (notify, wake) = channel();
     let mut worker = pool.spawn(tab, 2, Arc::new(move || { let _ = notify.send(()); }),
         |(), _, _| Ok(()), |doc, _| {
@@ -822,7 +825,7 @@ fn image_callback_microtasks_publish_timer_before_asset_projection() {
     use super::super::page_resource_events::ResourceCommand;
 
     let (_session, tab, _) = session_tabs();
-    let pool = PageWorkers::new(1).unwrap();
+    let pool = workers(1);
     let (notify, wake) = channel();
     let mut worker = pool.spawn(tab, 2, Arc::new(move || { let _ = notify.send(()); }),
         |(), page, doc| {
@@ -847,7 +850,7 @@ fn image_callback_microtasks_publish_timer_before_asset_projection() {
     ).unwrap();
     let node = (0..pictured.nodes.len()).find(|&node| pictured.attr(node, "id") == Some("picture")).unwrap();
     let Command::Install { document, .. } = &mut command else { unreachable!() };
-    *document = DocumentStart::of(pictured);
+    *document = DocumentStart::of(Side::TEST, pictured);
     let first = submit(&mut worker, command);
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Installed(Some(Outcome { errors: 0, .. }))));
     assert_eq!(worker.take_presentation().unwrap().value, "Original");
@@ -875,7 +878,7 @@ fn image_callback_microtasks_publish_timer_before_asset_projection() {
 #[test]
 fn page_worker_stop_bypasses_exhausted_credits_and_resume_cannot_rebind_queued_input() {
     let (_session, tab, _) = session_tabs();
-    let pool = PageWorkers::new(1).unwrap();
+    let pool = workers(1);
     let (notify, wake) = channel();
     let mut worker = pool.spawn(tab, 1, Arc::new(move || { let _ = notify.send(()); }),
         |(), _, _| Ok(()), |doc, _| Ok(doc.document.title.clone())).unwrap();
@@ -909,7 +912,7 @@ fn navigation_interrupt_retires_only_queued_paints_before_preflight() {
     let (release, wait) = channel();
     let count = Arc::new(AtomicU64::new(0));
     let paints = count.clone();
-    let mut worker = PageWorkers::new(1).unwrap().spawn(
+    let mut worker = workers(1).spawn(
         tab, 5, Arc::new(move || { let _ = notify.send(()); }),
         |(), _, _| Ok(()), move |doc, _| {
             paints.fetch_add(1, Ordering::Relaxed);
@@ -961,7 +964,7 @@ fn navigation_interrupt_retires_only_queued_paints_before_preflight() {
 #[test]
 fn navigation_interrupt_keeps_the_committed_document_and_its_next_timer_after_refusal() {
     let (_session, tab, _) = session_tabs();
-    let pool = PageWorkers::new(1).unwrap();
+    let pool = workers(1);
     let (notify, wake) = channel();
     let location = crate::navigation::address("https://navigation.example.test/", &crate::navigation::Location::home()).unwrap();
     let url = location.url.clone().unwrap();
@@ -999,7 +1002,7 @@ fn navigation_interrupt_keeps_the_committed_document_and_its_next_timer_after_re
 #[test]
 fn microtasks_behind_an_interrupted_one_run_before_the_next_timer() {
     let (_session, tab, _) = session_tabs();
-    let pool = PageWorkers::new(1).unwrap();
+    let pool = workers(1);
     let (notify, wake) = channel();
     let location = crate::navigation::address("https://navigation.example.test/", &crate::navigation::Location::home()).unwrap();
     let url = location.url.clone().unwrap();
@@ -1043,7 +1046,7 @@ fn microtasks_behind_an_interrupted_one_run_before_the_next_timer() {
 #[test]
 fn page_worker_visibility_delivery_survives_interrupted_projection_and_refused_navigation() {
     let (_session, tab, _) = session_tabs();
-    let pool = PageWorkers::new(1).unwrap();
+    let pool = workers(1);
     let (notify, wake) = channel();
     let (projected, projecting) = channel();
     let (release, projection_release) = channel();
@@ -1087,7 +1090,7 @@ fn page_worker_visibility_delivery_survives_interrupted_projection_and_refused_n
 #[test]
 fn page_worker_drop_returns_before_running_startup_retires_its_tab_slot() {
     let (_session, tab, _) = session_tabs();
-    let pool = PageWorkers::new(1).unwrap();
+    let pool = workers(1);
     let (entered, active) = channel();
     let (release, gate) = channel();
     let (notify, retired) = channel();
@@ -1112,6 +1115,7 @@ fn page_worker_drop_returns_before_running_startup_retires_its_tab_slot() {
 
 fn history_event_context(location: &crate::navigation::Location, epoch: u64) -> PageStartup<'static> {
     let mut app = App::new();
+    app.page_side = Side::TEST;
     app.location = location.clone();
     app.base_location = location.clone();
     app.base_is_document_url = true;
@@ -1119,7 +1123,7 @@ fn history_event_context(location: &crate::navigation::Location, epoch: u64) -> 
     app.page_startup(None, Default::default(), false).into_owned()
 }
 fn history_event_document(script: bool) -> DocumentStart {
-    DocumentStart::of(crate::html::parse_loaded_document_with_scripting("<title>History</title>", script, &|| Ok(())).unwrap())
+    DocumentStart::of(Side::TEST, crate::html::parse_loaded_document_with_scripting("<title>History</title>", script, &|| Ok(())).unwrap())
 }
 
 #[test]
@@ -1137,7 +1141,7 @@ fn beforeunload_after_stop_delivers_prompt_and_history_without_outgoing_paint() 
     let (notify, wake) = channel();
     let paints = Arc::new(AtomicU64::new(0));
     let counter = paints.clone();
-    let (mut worker, _returned) = PageWorkers::new(1).unwrap().spawn_with_history(
+    let (mut worker, _returned) = workers(1).spawn_with_history(
         tab, 2, Arc::new(move || { let _ = notify.send(()); }), stack, move |doc, _| {
             counter.fetch_add(1, Ordering::Relaxed);
             Ok(doc.document.title.clone())
@@ -1202,7 +1206,7 @@ fn worker_commits_later_traversal_restores_script_state_and_retags_same_document
         stack.update(Entry { scroll_restoration: Default::default(), location, scroll: 5, request, document: epoch, data }, false).unwrap();
     }
     let (_session, tab, _) = session_tabs();
-    let pool = PageWorkers::new(1).unwrap();
+    let pool = workers(1);
     let (notify, wake) = channel();
     let (mut worker, returned) = pool.spawn_with_history(tab, 2, Arc::new(move || { let _ = notify.send(()); }),
         stack, |doc, _| Ok(doc.document.title.clone())).map_err(|(error, _)| error).unwrap();
@@ -1288,7 +1292,7 @@ fn initial_fragment_withdrawal_prevents_queued_author_work() {
     use crate::navigation::{self, Location};
     use crate::session_history::{Entry, Stack, BYTE_ALLOWANCE};
     let (_session, tab, _) = session_tabs();
-    let pool = PageWorkers::new(1).unwrap();
+    let pool = workers(1);
     let (notify, wake) = channel();
     let start = navigation::address("https://history.test/initial#target", &Location::home()).unwrap();
     let mut stack = Stack::new(BYTE_ALLOWANCE);
@@ -1299,7 +1303,7 @@ fn initial_fragment_withdrawal_prevents_queued_author_work() {
     let document = crate::html::parse_loaded_document_with_scripting(
         "<title>ready</title><p id=target hidden=until-found>Target</p>", true, &|| Ok(()),
     ).unwrap();
-    let installed = submit(&mut worker, Command::Install { document_epoch: 9, document: DocumentStart::of(document),
+    let installed = submit(&mut worker, Command::Install { document_epoch: 9, document: DocumentStart::of(Side::TEST, document),
         sources: vec![Script { node: 0, label: "queued fragment".into(),
             source: "document.addEventListener('beforematch',function(){history.scrollRestoration='manual';document.title+=' revealed';});".into() }],
         policy: PolicySet::default(), context: history_event_context(&start, 9) });
@@ -1389,7 +1393,7 @@ fn fragment_revealing_survives_interrupted_projection_and_refused_navigation() {
     stack.update(Entry { scroll_restoration: Default::default(), location: start.clone(), document: 9, scroll: 0,
         request: Request::Get, data: Default::default() }, false).unwrap();
     let (_session, tab, _) = session_tabs();
-    let pool = PageWorkers::new(1).unwrap();
+    let pool = workers(1);
     let (notify, wake) = channel();
     let (projected, projecting) = channel();
     let (release, projection_release) = channel();
@@ -1409,7 +1413,7 @@ fn fragment_revealing_survives_interrupted_projection_and_refused_navigation() {
     let document = crate::html::parse_loaded_document_with_scripting(
         "<title>ready</title><p id=target hidden=until-found>Target</p>", true, &|| Ok(()),
     ).unwrap();
-    let installed = submit(&mut worker, Command::Install { document_epoch: 9, document: DocumentStart::of(document),
+    let installed = submit(&mut worker, Command::Install { document_epoch: 9, document: DocumentStart::of(Side::TEST, document),
         sources: vec![Script { node: 0, label: "fragment notification".into(), source: r#"
 document.addEventListener('beforematch',function(){
     queueMicrotask(function(){document.title+=' revealed';});
@@ -1449,7 +1453,7 @@ fn history_event_worker_uses_commit_state_and_captured_urls_on_separate_turns() 
     stack.update(Entry { scroll_restoration: Default::default(), location: start.clone(), document: 9, scroll: 0, request: Request::Get,
         data: Data::Number(7.0) }, false).unwrap();
     let (_session, tab, _) = session_tabs();
-    let pool = PageWorkers::new(1).unwrap();
+    let pool = workers(1);
     let (notify, wake) = channel();
     let (mut worker, _) = pool.spawn_with_history(tab, 2, Arc::new(move || { let _ = notify.send(()); }),
         stack, |doc, _| Ok(doc.document.title.clone())).map_err(|(error, _)| error).unwrap();
@@ -1530,6 +1534,7 @@ fn page_worker_selects_a_history_target_without_scripting_or_replaying_a_post() 
     let address = navigation::address("https://history.example.test/browse", &Location::home()).unwrap();
     let previous = navigation::address("https://history.example.test/submitted", &Location::home()).unwrap();
     let mut app = App::new();
+    app.page_side = Side::TEST;
     app.location = address.clone();
     app.base_location = address.clone();
     app.script_epoch = 9;
@@ -1544,14 +1549,14 @@ fn page_worker_selects_a_history_target_without_scripting_or_replaying_a_post() 
         scroll_restoration: Default::default(),
         location: address.clone(), request: Request::Get, scroll: 0, document: 9, data: Data::Null,
     }, false).unwrap();
-    let pool = PageWorkers::new(1).unwrap();
+    let pool = workers(1);
     let (notify, wake) = channel();
     let (mut worker, returned) = pool.spawn_with_history(tab, 2,
         Arc::new(move || { let _ = notify.send(()); }), stack, |_, _| Ok(())
     ).map_err(|(error, _)| error).unwrap();
     let document = crate::html::parse_loaded_document_with_scripting("<title>No script</title>", false, &|| Ok(())).unwrap();
     let installed = submit(&mut worker, Command::Install {
-        document_epoch: 9, document: DocumentStart::of(document), policy: PolicySet::default(), context, sources: Vec::new(),
+        document_epoch: 9, document: DocumentStart::of(Side::TEST, document), policy: PolicySet::default(), context, sources: Vec::new(),
     });
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Installed(None)));
     let view = worker.take_presentation().unwrap().value.history.unwrap();
@@ -1581,10 +1586,11 @@ fn page_worker_restores_the_same_history_mutated_by_startup_and_preserves_it_on_
     use crate::session_history::{BYTE_ALLOWANCE, Data, Entry};
 
     let (_session, tab, _) = session_tabs();
-    let pool = PageWorkers::new(1).unwrap();
+    let pool = workers(1);
     let (notify, wake) = channel();
     let address = navigation::address("https://history.example.test/page", &Location::home()).unwrap();
     let mut app = App::new();
+    app.page_side = Side::TEST;
     app.location = address.clone();
     app.base_location = address.clone();
     app.base_is_document_url = true;
@@ -1601,7 +1607,7 @@ fn page_worker_restores_the_same_history_mutated_by_startup_and_preserves_it_on_
     assert!(returned.try_take().unwrap().is_none());
     let document = crate::html::parse_loaded_document_with_scripting("<title>Pending</title>", true, &|| Ok(())).unwrap();
     let installed = submit(&mut worker, Command::Install {
-        document_epoch: 17, document: DocumentStart::of(document), policy: PolicySet::default(), context,
+        document_epoch: 17, document: DocumentStart::of(Side::TEST, document), policy: PolicySet::default(), context,
         sources: vec![Script { node: 0, label: "Inline history fixture".into(),
             source: "if(history.state!==19)throw 'wrong authority';history.replaceState(23,'');document.title='Updated';".into() }],
     });
@@ -1638,7 +1644,7 @@ fn page_worker_restores_the_same_history_mutated_by_startup_and_preserves_it_on_
 fn native_page_worker_runs_finite_calls_with_desktop_stack_contract() {
     let (_session, tab, _) = session_tabs();
     let (notify, wake) = channel();
-    let pool = PageWorkers::new(1).unwrap();
+    let pool = workers(1);
     let mut worker = pool.spawn(tab, 2, Arc::new(move || { let _ = notify.send(()); }),
         |(), _, _| Ok(()), |doc, _| Ok(doc.document.title.clone())).unwrap();
     let installed = submit(&mut worker, install(1, "Before", Some(r#"
@@ -1660,7 +1666,7 @@ document.title='calls '+descend(64);
 fn native_page_worker_keeps_finite_calls_through_startup_and_timer_turns() {
     let (_session, tab, _) = session_tabs();
     let (notify, wake) = channel();
-    let pool = PageWorkers::new(1).unwrap();
+    let pool = workers(1);
     let mut worker = pool.spawn(tab, 2, Arc::new(move || { let _ = notify.send(()); }),
         |(), _, _| Ok(()), |doc, _| Ok(doc.document.title.clone())).unwrap();
     let installed = submit(&mut worker, install(1, "Before", Some(r#"
@@ -1697,7 +1703,7 @@ fn a_withdrawn_leave_check_ends_alone_and_its_page_goes_on() {
     let url = location.url.clone().unwrap();
     let cookies = Arc::new(crate::cookies::Session::default());
     let page_cookies = cookies.clone();
-    let mut worker = PageWorkers::new(1).unwrap().spawn(tab, 4, Arc::new(move || { let _ = notify.send(()); }),
+    let mut worker = workers(1).spawn(tab, 4, Arc::new(move || { let _ = notify.send(()); }),
         move |_: (), page, _| {
             page.set_location(&location);
             page.set_cookie_session(page_cookies.clone());
@@ -1746,7 +1752,7 @@ fn a_withdrawn_leave_check_ends_alone_and_its_page_goes_on() {
 #[test]
 fn a_permission_to_fill_ends_with_the_window_that_gave_it() {
     let (_session, tab, _) = session_tabs();
-    let worker = PageWorkers::new(1).unwrap().spawn(tab, 1, Arc::new(|| {}), |(): (), _, _| Ok(()), |_, _| Ok(())).unwrap();
+    let worker = workers(1).spawn(tab, 1, Arc::new(|| {}), |(): (), _, _| Ok(()), |_, _| Ok(())).unwrap();
     let allowed = |number: FillNumber| worker.stops.page().fill_is_allowed(number.0);
     let (first, second) = (worker.number_fill().unwrap(), worker.number_fill().unwrap());
     let (one, two) = (worker.allow_fill(first), worker.allow_fill(second));
@@ -1761,7 +1767,7 @@ fn a_permission_to_fill_ends_with_the_window_that_gave_it() {
 #[test]
 fn the_end_of_an_old_view_does_not_reach_the_views_of_the_next_page_thread() {
     let (_session, tab, other) = session_tabs();
-    let pool = PageWorkers::new(2).unwrap();
+    let pool = workers(2);
     let start = |tab| pool.spawn(tab, 1, Arc::new(|| {}), |(): (), _, _| Ok(()), |_, _| Ok(())).unwrap();
     let (old, new) = (start(tab), start(other));
     let (left, shown) = (old.show_view().unwrap(), new.show_view().unwrap());

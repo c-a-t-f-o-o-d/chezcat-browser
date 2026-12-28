@@ -851,7 +851,7 @@ impl App {
         }
         if self.media_worker.is_none() {
             match media::Worker::new(self.wake.clone()) {
-                Ok(worker) => self.media_worker = Some(worker),
+                Ok(worker) => self.media_worker = Some(worker.of(self.page_side)),
                 Err(error) => {
                     player.clock.pause(now);
                     if let Some(s)=&mut player.sync{s.playing=false;s.resume_after_seek=false;}

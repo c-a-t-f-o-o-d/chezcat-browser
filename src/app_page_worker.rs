@@ -17,6 +17,7 @@ use super::session::TabId;
 use crate::csp::PolicySet;
 use crate::html::Document;
 use crate::javascript::ExecutionInterrupt;
+use crate::loader::numbered::Side;
 use crate::loader::{Script, Wake};
 use crate::navigation::IndicatedPart;
 use crate::scripting::session_broadcast::{PageMail, Registry};
@@ -398,6 +399,8 @@ impl Pool {
 #[derive(Clone)]
 pub(crate) struct PageWorkers {
     pool: Rc<Pool>,
+    /// The page side that the next page threads belong to.
+    side: Side,
     /// The channels of all pages. No page thread reaches this list.
     broadcasts: Rc<RefCell<Registry>>,
 }
@@ -426,8 +429,11 @@ impl PageWorkers {
             limit: max_live_workers, running: RefCell::new(running),
             generation: Cell::new(0), handover: Cell::new(0), view: Cell::new(0), fill: Cell::new(0),
         };
-        Ok(Self { pool: Rc::new(pool), broadcasts: Rc::default() })
+        Ok(Self { pool: Rc::new(pool), side: Side::new(), broadcasts: Rc::default() })
     }
+
+    /// The same workers for the pages of one tab.
+    pub(crate) fn of(self, side: Side) -> Self { Self { side, ..self } }
 
     pub(crate) fn spawn<C: Send + 'static, P: Crosses + Send + 'static>(
         &self,
@@ -543,6 +549,7 @@ impl PageWorkers {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "The page command capacity is zero."));
         }
         let permit = self.pool.admit(tab, wake.clone())?;
+        let side = self.side;
         let (commands, incoming) = mpsc::sync_channel::<Envelope<C>>(queue_capacity);
         let (completed, events) = mpsc::sync_channel(queue_capacity);
         let (close, close_requested) = mpsc::sync_channel::<CloseDocument>(1);
@@ -653,7 +660,7 @@ impl PageWorkers {
                     } else { &signal };
                     // The window can have left more views since then.
                     input_state.leave_views(stops.views_left());
-                    run(&mut live, &mut admitted, ticket, execution, &wanted, command, &mut bind, history.as_ref(), &mut input_state, &stops)
+                    run(side, &mut live, &mut admitted, ticket, execution, &wanted, command, &mut bind, history.as_ref(), &mut input_state, &stops)
                 } else { Ok(Completion::Retired) };
                 let mut completion = result.unwrap_or_else(Completion::Failed);
                 if committed_event {
@@ -752,7 +759,7 @@ impl PageWorkers {
                     .and_then(|(_, doc)| doc.scripting.as_ref())
                     .is_some_and(Page::native_startup_task_pending);
                 #[cfg(test)]
-                let completion = completion.across();
+                let completion = completion.across(side);
                 if completed.send(Event { ticket, completion, presentation_error, timer_update, startup_task_pending,
                     #[cfg(test)] sent: std::time::Instant::now() }).is_err() { break }
                 wake();
@@ -774,7 +781,7 @@ impl PageWorkers {
             #[cfg(test)]
             recent: [(0, ""); 12],
             stops, transfers, skipped_paints: Cell::new(0), stopped_paint: None,
-            tab, pool: self.pool.clone(), commands, events, next: RefCell::default(), close, frames, capacity: queue_capacity,
+            tab, #[cfg(test)] side, pool: self.pool.clone(), commands, events, next: RefCell::default(), close, frames, capacity: queue_capacity,
             outstanding: 0, deferred_resume: None, pending_install: None, prior_document: None, starting_admitted: None, sequence: 0, active: None,
             initial_generation: None,
         })
@@ -820,6 +827,8 @@ pub(crate) struct PageWorker<C, P> {
     skipped_paints: Cell<u64>,
     stopped_paint: Option<StoppedPaint>,
     tab: TabId,
+    #[cfg(test)]
+    side: Side,
     pool: Rc<Pool>,
     commands: SyncSender<Envelope<C>>,
     events: Receiver<Event>,
@@ -1042,7 +1051,7 @@ impl<C, P> PageWorker<C, P> {
         };
         let ticket = Ticket { page_key, sequence };
         #[cfg(test)]
-        let command = command.across();
+        let command = command.across(self.side);
         #[cfg(test)]
         let label = command.trace_label();
         if defer {
@@ -1203,6 +1212,7 @@ fn retire_replaced_document(
 }
 
 fn run<C>(
+    side: Side,
     live: &mut Option<(u64, PageDocument)>,
     admitted: &mut Option<(PageKey, Option<u64>)>,
     ticket: Ticket,
@@ -1263,7 +1273,7 @@ fn run<C>(
             return Ok(Completion::NavigationRejected("Replacing this document requires its pending navigation.".into()));
         }
         *live = None;
-        let mut next = PageDocument::new(*document.open()?);
+        let mut next = PageDocument::new(*document.open(side)?);
         let scripting = if next.document.scripting_enabled { next.start_scripting() } else { None };
         let outcome = if let Some(mut page) = scripting {
             page.set_execution_interrupt(signal.clone());

@@ -315,7 +315,7 @@ pub(super) fn load(
     let hand_over = |mut loaded: Loaded| {
         check_cancel(cancel)?;
         first_view.prepare(&mut loaded, &stopped)?;
-        port.deliver(Part::Document(Box::new(loaded.wait())))
+        port.deliver(Part::Document(Box::new(loaded.wait(port.side()))))
     };
     let mut waiting = Some(loaded);
     if !options.complete { hand_over(waiting.take().expect("the document of this load"))?; }

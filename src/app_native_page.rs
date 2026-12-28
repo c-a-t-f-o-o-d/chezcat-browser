@@ -105,7 +105,7 @@ impl NativePage {
 
 impl App {
     pub(super) fn attach_native_page_owner(&mut self, tab: TabId, pool: PageWorkers) {
-        self.native_page.owner = Some((tab, pool));
+        self.native_page.owner = Some((tab, pool.of(self.page_side)));
     }
 
     pub(crate) fn native_page_active(&self) -> bool { self.native_page.worker.is_some() }
