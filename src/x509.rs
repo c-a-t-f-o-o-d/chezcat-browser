@@ -21,6 +21,9 @@ use crate::crypto_sha512::{sha384, sha512};
 use std::net::IpAddr;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[path = "crypto_der.rs"]
+pub(crate) mod crypto_der;
+
 pub const MAX_CERT_BYTES: usize = 64 * 1024;
 pub const MAX_CHAIN: usize = 8;
 pub const MAX_ROOTS: usize = 1024;
@@ -1492,41 +1495,18 @@ impl<'a> Reader<'a> {
             return Err("Unsupported or invalid DER tag.".into());
         }
         let first = *self.data.get(start + 1).ok_or("Truncated DER length.")?;
-        let (length, header) = if first < 0x80 {
-            (usize::from(first), 2)
-        } else {
+        if first >= 0x80 {
             let count = usize::from(first & 0x7f);
             if count == 0 || count > 3 {
                 return Err("Indefinite or oversized DER length.".into());
             }
-            let encoded = self
-                .data
-                .get(start + 2..start + 2 + count)
-                .ok_or("Truncated DER length.")?;
-            if encoded[0] == 0 {
-                return Err("DER length has a redundant leading zero.".into());
-            }
-            let length = encoded
-                .iter()
-                .fold(0usize, |value, byte| (value << 8) | usize::from(*byte));
-            if length < 128 {
-                return Err("DER length uses a non-minimal long form.".into());
-            }
-            (length, 2 + count)
-        };
-        let value_start = start.checked_add(header).ok_or("DER length overflow.")?;
-        let end = value_start
-            .checked_add(length)
-            .ok_or("DER length overflow.")?;
-        let value = self
-            .data
-            .get(value_start..end)
-            .ok_or("Truncated DER value.")?;
-        self.at = end;
+        }
+        let parsed = crypto_der::decode_prefix(&self.data[start..])?;
+        self.at = start + parsed.full.len();
         Ok(Tlv {
             tag,
-            value,
-            full: &self.data[start..end],
+            value: parsed.value,
+            full: parsed.full,
         })
     }
     fn expect(&mut self, tag: u8) -> Result<Tlv<'a>, String> {
