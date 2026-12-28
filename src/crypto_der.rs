@@ -243,6 +243,60 @@ pub fn encode_implicit(tagged: Tag, base: Tag,
     encode(tagged, inner.value)
 }
 
+pub const MAX_CHOICE_ALTERNATIVES: usize = 64;
+
+/// A CHOICE schema admits only these exact selected tags and validators.
+/// An open type or unknown algorithm identifier is not an alternative.
+#[derive(Clone, Copy)]
+pub struct ChoiceAlternative {
+    pub tag: Tag,
+    pub validate: for<'a> fn(Tlv<'a>) -> Result<(), String>,
+}
+
+fn check_choice_schema(alternatives: &[ChoiceAlternative]) -> Result<(), String> {
+    if alternatives.is_empty() || alternatives.len() > MAX_CHOICE_ALTERNATIVES {
+        return Err("DER CHOICE has no alternatives or exceeds the finite schema limit.".into());
+    }
+    for (index, alternative) in alternatives.iter().enumerate() {
+        valid_tag(alternative.tag)?;
+        if alternatives[..index].iter().any(|other| other.tag == alternative.tag) {
+            return Err("Ambiguous DER CHOICE alternative tag.".into());
+        }
+    }
+    Ok(())
+}
+
+/// CHOICE has no universal wrapper: its complete encoding is that of the
+/// selected declared alternative. Return its schema index and complete frame.
+pub fn decode_choice<'a>(input: &'a [u8], alternatives: &[ChoiceAlternative])
+    -> Result<(usize, Tlv<'a>), String>
+{
+    check_choice_schema(alternatives)?;
+    let selected = decode_exact(input)?;
+    let index = alternatives.iter().position(|item| item.tag == selected.tag)
+        .ok_or("Unknown DER CHOICE alternative tag or form.")?;
+    (alternatives[index].validate)(selected)?;
+    Ok((index, selected))
+}
+
+/// Validate and copy exactly the selected alternative's complete canonical
+/// encoding. Explicit tagging, when declared, uses the shared tagged codec.
+pub fn encode_choice(alternatives: &[ChoiceAlternative], index: usize, value: &[u8])
+    -> Result<Vec<u8>, String>
+{
+    check_choice_schema(alternatives)?;
+    let alternative = alternatives.get(index).ok_or("Unknown DER CHOICE alternative index.")?;
+    let selected = decode_exact(value)?;
+    if selected.tag != alternative.tag {
+        return Err("Wrong DER CHOICE selected alternative tag or form.".into());
+    }
+    (alternative.validate)(selected)?;
+    let mut output = Vec::new();
+    output.try_reserve_exact(value.len()).map_err(|_| "DER CHOICE allocation failed.")?;
+    output.extend_from_slice(value);
+    Ok(output)
+}
+
 const INTEGER_TAG: Tag = Tag { class: TagClass::Universal, constructed: false, number: 2 };
 
 /// Validate canonical signed two's-complement contents without applying a key schema.
@@ -1430,5 +1484,74 @@ mod tests {
         assert_eq!(decode_implicit(&tagged, context0, SET_TAG, selected_attributes).unwrap(), attributes);
         assert_eq!(decode_set_of(&attributes, SEQUENCE_TAG, selected_attribute).unwrap().len(), 1);
         assert!(decode_set_of(&tagged, SEQUENCE_TAG, selected_attribute).is_err());
+    }
+
+    #[test]
+    fn choice_uses_exact_selected_primitive_alternative_without_wrapper() {
+        let alternatives = [
+            ChoiceAlternative { tag: BOOLEAN_TAG, validate: |value| boolean_value(value).map(|_| ()) },
+            ChoiceAlternative { tag: OCTET_STRING_TAG, validate: |value| octet_string_value(value).map(|_| ()) },
+        ];
+        for (index, value) in [(0, &[1, 1, 0xff][..]), (1, &[4, 2, 0x11, 0x22][..])] {
+            let encoded = encode_choice(&alternatives, index, value).unwrap();
+            assert_eq!(encoded, value);
+            let (selected, decoded) = decode_choice(&encoded, &alternatives).unwrap();
+            assert_eq!(selected, index);
+            assert_eq!(decoded.full, value);
+        }
+        assert!(encode_choice(&alternatives, 0, &[4, 0]).is_err());
+        assert!(encode_choice(&alternatives, 2, &[4, 0]).is_err());
+    }
+
+    #[test]
+    fn choice_selected_constructed_and_high_tags_keep_exact_form() {
+        let constructed = Tag { class: TagClass::ContextSpecific, constructed: true, number: 4 };
+        let high = Tag { class: TagClass::Private, constructed: false, number: 128 };
+        let alternatives = [
+            ChoiceAlternative { tag: constructed, validate: |value| {
+                if value.value == [2, 1, 1] { Ok(()) } else { Err("Wrong selected child".into()) }
+            } },
+            ChoiceAlternative { tag: high, validate: |value| {
+                if value.value == [7] { Ok(()) } else { Err("Wrong selected value".into()) }
+            } },
+        ];
+        for (index, value) in [(0, &[0xa4, 3, 2, 1, 1][..]), (1, &[0xdf, 0x81, 0, 1, 7][..])] {
+            assert_eq!(encode_choice(&alternatives, index, value).unwrap(), value);
+            assert_eq!(decode_choice(value, &alternatives).unwrap().0, index);
+        }
+        assert!(decode_choice(&[0x84, 3, 2, 1, 1], &alternatives).is_err());
+        assert!(decode_choice(&[0xdf, 0x81, 0, 1, 8], &alternatives).is_err());
+    }
+
+    #[test]
+    fn choice_explicit_wrapper_is_separate_selected_tagged_codec() {
+        let context0 = Tag { class: TagClass::ContextSpecific, constructed: true, number: 0 };
+        let alternatives = [ChoiceAlternative { tag: INTEGER_TAG, validate: integer_component }];
+        let selected = encode_choice(&alternatives, 0, &[2, 1, 9]).unwrap();
+        let wrapped = encode_explicit(context0, INTEGER_TAG, integer_component, &selected).unwrap();
+        assert_eq!(wrapped, [0xa0, 3, 2, 1, 9]);
+        let inner = decode_explicit(&wrapped, context0, INTEGER_TAG, integer_component).unwrap();
+        assert_eq!(decode_choice(inner.full, &alternatives).unwrap().0, 0);
+        assert!(decode_choice(&wrapped, &alternatives).is_err());
+        assert!(decode_explicit(&[0xa0, 4, 2, 1, 9, 0], context0, INTEGER_TAG, integer_component).is_err());
+    }
+
+    #[test]
+    fn choice_refuses_ambiguous_or_unbounded_schema_and_noncanonical_values() {
+        let integer = ChoiceAlternative { tag: INTEGER_TAG, validate: integer_component };
+        assert!(decode_choice(&[2, 1, 1], &[]).is_err());
+        assert!(decode_choice(&[2, 1, 1], &[integer, integer]).is_err());
+        assert!(encode_choice(&[integer, integer], 0, &[2, 1, 1]).is_err());
+        assert!(decode_choice(&[2, 1, 1], &vec![integer; MAX_CHOICE_ALTERNATIVES + 1]).is_err());
+        for invalid in [
+            &[2, 2, 0, 1][..], // nonminimal selected INTEGER
+            &[2, 1][..], // truncated selected value
+            &[2, 1, 1, 0][..], // trailing data outside the selected value
+            &[0x22, 1, 1][..], // wrong constructed form
+            &[6, 1, 1][..], // open OID is not an admitted alternative
+        ] {
+            assert!(decode_choice(invalid, &[integer]).is_err(), "accepted {invalid:?}");
+            assert!(encode_choice(&[integer], 0, invalid).is_err(), "encoded {invalid:?}");
+        }
     }
 }
