@@ -24,7 +24,7 @@ fn effective<'a>(doc: &Document, styles: &'a [std::sync::Arc<Style>], node: usiz
     }
 }
 
-fn preorder(doc: &Document, parents: &[Option<usize>],
+fn preorder(doc: &Document, parents: &[Option<usize>], contents: &contents::Contents,
     children: &[Option<Vec<usize>>]) -> Result<Vec<usize>, String> {
     let count = doc.nodes.len();
     let mut ranks = reserve(count)?;
@@ -39,7 +39,7 @@ fn preorder(doc: &Document, parents: &[Option<usize>],
         ranks[node] = next;
         next += 1;
         let ordered = children.get(node).and_then(Option::as_deref)
-            .unwrap_or(&doc.nodes[node].children);
+            .unwrap_or_else(|| contents.children(node).unwrap_or(&doc.nodes[node].children));
         for &child in ordered.iter().rev() {
             if child < count && parents[child] == Some(node) && ranks[child] == usize::MAX {
                 ranks[child] = usize::MAX - 1;
@@ -51,7 +51,7 @@ fn preorder(doc: &Document, parents: &[Option<usize>],
 }
 
 impl ItemOrder {
-    pub(super) fn prepare(doc: &Document, styles: &[std::sync::Arc<Style>], parents: &[Option<usize>],
+    pub(super) fn prepare(doc: &Document, styles: &[std::sync::Arc<Style>], parents: &[Option<usize>], contents: &contents::Contents,
         start: Option<&foreign::Start>, mut budget: Option<&mut css::CssBudget<'_>>) -> Result<Self, String> {
         if !styles.iter().any(|style| !style.order.is_zero()) {
             return Ok(Self::default());
@@ -72,12 +72,13 @@ impl ItemOrder {
         let zero = css::order::Value::default();
         let mut changed = false;
         for (node, parent) in doc.nodes.iter().enumerate() {
-            if !styles.get(node).is_some_and(|s| !s.skip_contents && (s.display.flex_container() || s.display == Display::Grid))
-                || parent.children.len() < 2 {
+            let source = contents.children(node).unwrap_or(&parent.children);
+            if !styles.get(node).is_some_and(|s| !s.skip_contents && (s.display.holds_items()))
+                || source.len() < 2 {
                 continue;
             }
-            let length = parent.children.len();
-            let digits = parent.children.iter()
+            let length = source.len();
+            let digits = source.iter()
                 .map(|&child| effective(doc, styles, child, &zero).text().len()).max().unwrap_or(1);
             if let Some(meter) = budget.as_deref_mut() {
                 let levels = length.ilog2() as usize + 1;
@@ -88,15 +89,15 @@ impl ItemOrder {
             let mut indices = reserve(length)?;
             indices.extend(0..length);
             indices.sort_unstable_by(|&a, &b| {
-                effective(doc, styles, parent.children[a], &zero)
-                    .cmp(effective(doc, styles, parent.children[b], &zero))
+                effective(doc, styles, source[a], &zero)
+                    .cmp(effective(doc, styles, source[b], &zero))
                     .then_with(|| a.cmp(&b))
             });
             if indices.iter().enumerate().all(|(index, &value)| index == value) {
                 continue;
             }
             for index in &mut indices {
-                *index = parent.children[*index];
+                *index = source[*index];
             }
             children[node] = Some(indices);
             changed = true;
@@ -104,8 +105,8 @@ impl ItemOrder {
         if !changed {
             return Ok(Self::default());
         }
-        let source = preorder(doc, parents, &top)?;
-        let visual = preorder(doc, parents, &children)?;
+        let source = preorder(doc, parents, contents, &top)?;
+        let visual = preorder(doc, parents, contents, &children)?;
         Ok(Self { children, source, visual })
     }
 
@@ -117,8 +118,9 @@ impl ItemOrder {
         self.children.get(node).is_some_and(Option::is_some)
     }
 
-    pub(super) fn children<'a>(&'a self, doc: &'a Document, node: usize) -> &'a [usize] {
-        self.children.get(node).and_then(Option::as_deref).unwrap_or(&doc.nodes[node].children)
+    /// The children in their visual order, where it differs from the source.
+    pub(super) fn children(&self, node: usize) -> Option<&[usize]> {
+        self.children.get(node).and_then(Option::as_deref)
     }
 
     pub(super) fn source_rank(&self, node: usize) -> usize {
@@ -135,7 +137,7 @@ impl Engine<'_> {
         if self.start.is_some() && node == 0 || self.styles[node].skip_contents || self.closed_details.contains_key(&node) {
             self.layout_children(node)
         } else {
-            self.item_order.children(self.doc, node)
+            self.item_order.children(node).unwrap_or_else(|| self.layout_children(node))
         }
     }
 }

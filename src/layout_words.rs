@@ -132,13 +132,13 @@ impl Engine<'_> {
             let Some(index) = ancestor else { break; };
             let Some(owner) = self.styles.get(index) else { break; };
             let item = self.parents[index].and_then(|parent| self.styles.get(parent))
-                .is_some_and(|parent| parent.display.flex_container() || parent.display == Display::Grid);
+                .is_some_and(|parent| parent.display.holds_items());
             // Intrinsic measurement precedes the temporary used-display
             // override for positioned/flex items. Grid items likewise own a
             // block container even when their authored display is inline.
             let blockified = item || matches!(owner.position, Position::Absolute | Position::Fixed);
             if matches!(self.doc.nodes[index].kind, NodeKind::Element { .. })
-                && owner.display != Display::None
+                && !owner.display.boxless()
                 && (owner.display != Display::Inline || blockified) {
                 return self.space_width(owner);
             }

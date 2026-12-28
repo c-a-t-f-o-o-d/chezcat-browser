@@ -120,7 +120,7 @@ fn literal(name: &str, value: &str) -> Option<Typed> {
         "inset" => inset_values(value).map(|values| Typed::Inset(Box::new(values.map(Some)))),
         "color" => color(value).map(Typed::Color),
         "background-color" => background_color_value(value).map(Typed::BackgroundColor),
-        "display" => display_value(value).map(|display| Typed::Display(display, display_alias(value))),
+        "display" => display::parse(value).map(|(display, alias)| Typed::Display(display, alias)),
         "width" => size(Size::Width),
         "height" => size(Size::Height),
         "min-width" => size(Size::MinWidth),
@@ -153,22 +153,6 @@ fn literal(name: &str, value: &str) -> Option<Typed> {
         "caption-side" => match value { "top" => Some(Typed::CaptionBottom(false)), "bottom" => Some(Typed::CaptionBottom(true)), _ => None },
         _ => None,
     }
-}
-
-/// The two display values of formulas. The words may come in any order.
-/// https://www.w3.org/TR/mathml-core/#new-display-math-value
-pub(super) fn math_display(value: &str) -> Option<&'static str> {
-    let mut words = value.split_ascii_whitespace();
-    match (words.next()?, words.next(), words.next()) {
-        ("math", None, None) | ("math", Some("inline"), None) | ("inline", Some("math"), None) => Some("inline math"),
-        ("math", Some("block"), None) | ("block", Some("math"), None) => Some("block math"),
-        _ => None,
-    }
-}
-
-pub(super) fn display_alias(value: &str) -> Option<&'static str> {
-    if let Some(alias) = math_display(value) { return Some(alias); }
-    ["list-item", "table-caption", "table-header-group", "table-footer-group"].into_iter().find(|alias| *alias == value)
 }
 
 pub(super) fn prepare(declaration: &Declaration) -> Typed {

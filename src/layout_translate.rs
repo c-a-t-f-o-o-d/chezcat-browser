@@ -38,7 +38,7 @@ impl Engine<'_> {
     pub(super) fn transformable(&self, node: usize) -> bool {
         self.doc.nodes[node].namespace == crate::html::Namespace::Html
             && matches!(self.doc.nodes[node].kind, NodeKind::Element { .. })
-            && self.styles[node].display != Display::None
+            && !self.styles[node].display.boxless()
             && (self.styles[node].display != Display::Inline
                 || matches!(
                     self.styles[node].position,

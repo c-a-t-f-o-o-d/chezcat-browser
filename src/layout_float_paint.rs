@@ -25,7 +25,7 @@ impl Engine<'_> {
     fn floating(&self, node: usize) -> bool {
         self.styles[node].float != css::FloatSide::None && matches!(self.doc.nodes[node].kind, NodeKind::Element { .. })
             && self.parents[node].is_some_and(|parent| parent != 0
-                && !self.styles[parent].display.flex_container() && self.styles[parent].display != Display::Grid)
+                && !self.styles[parent].display.holds_items())
     }
 
     /// Whether the element starts a layer, which was sorted before.
@@ -36,7 +36,7 @@ impl Engine<'_> {
     fn painted_whole(&self, node: usize) -> bool {
         matches!(self.doc.nodes[node].kind, NodeKind::Element { .. }) && (self.layered(node)
             || self.styles[node].display.atomic_inline() || self.floating(node)
-            || self.parents[node].is_some_and(|parent| self.styles[parent].display.flex_container() || self.styles[parent].display == Display::Grid))
+            || self.parents[node].is_some_and(|parent| self.styles[parent].display.holds_items()))
     }
 
     fn whole_around(&self, places: &mut [Option<Place>], node: usize) -> Place {

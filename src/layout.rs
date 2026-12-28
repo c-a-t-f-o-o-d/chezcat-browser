@@ -146,6 +146,8 @@ mod formula;
 pub(crate) use foreign::{file_contents, ForeignContent};
 #[path = "layout_order.rs"]
 mod item_order;
+#[path = "layout_contents.rs"]
+mod contents;
 use grid::GridGroup;
 #[path = "layout_table_rows.rs"]
 mod table_rows;
@@ -786,6 +788,7 @@ impl ViewportLayout {
         !self.fixed.items.is_empty() || !self.fixed.runs.is_empty() || !self.fixed.controls.is_empty()
     }
 
+    #[cfg(test)]
     pub(crate) fn fragment_scroll(
         &self, doc: &Document, fragment: &str, check: impl Fn() -> Result<(), String>,
     ) -> Result<FragmentScroll, String> {
@@ -1611,6 +1614,7 @@ struct Engine<'a> {
     doc: &'a Document,
     styles: Vec<std::sync::Arc<Style>>,
     item_order: item_order::ItemOrder,
+    contents: &'a contents::Contents,
     closed_details: HashMap<usize, Option<usize>>,
     canvas_background:Option<usize>,
     image_sizes: &'a HashMap<usize, (usize, usize)>,
@@ -2007,7 +2011,7 @@ fn format_in(
             if matches!(&node.kind, NodeKind::Element { tag, .. } if tag == wanted) {
                 styles
                     .get(index)
-                    .filter(|style| style.display != Display::None)
+                    .filter(|style| !style.display.boxless())
                     .and_then(|style| style.background.map(|color|(index,color)))
             } else {
                 None
@@ -2091,12 +2095,13 @@ fn format_in(
         parents[start.node()] = Some(0);
         if let Some(next) = next_siblings.get_mut(start.node()) { *next = usize::MAX; }
     }
+    let contents = contents::Contents::prepare(doc, &mut styles, &mut parents, &mut next_siblings, &closed_details, budget.as_deref_mut())?;
     let corner = start.map_or((0, 0), foreign::Start::corner);
     // Recursive walks retain small shared handles rather than copying an entire
     // Style into every native stack frame. Used-style overrides remain distinct.
     let dimension_sources = size_hints::apply(doc, &mut styles, &parents, || crate::image_selection::Environment::of_page(
         viewport_style_environment(doc, width, height, zoom), zoom));
-    let item_order = item_order::ItemOrder::prepare(doc, &styles, &parents, start, budget.as_deref_mut())?;
+    let item_order = item_order::ItemOrder::prepare(doc, &styles, &parents, &contents, start, budget.as_deref_mut())?;
     // math-auto changes a text of one letter only.
     for (node, style) in styles.iter_mut().enumerate().filter(|(_, style)| style.math.auto) {
         let letter = matches!(&doc.nodes[node].kind, NodeKind::Text(text) | NodeKind::Cdata(text) if text.chars().nth(1).is_none());
@@ -2126,6 +2131,7 @@ fn format_in(
         doc,
         styles,
         item_order,
+        contents: &contents,
         closed_details,
         canvas_background:root_background.map(|(node,_)|node),
         image_sizes,
@@ -2350,6 +2356,8 @@ impl<'a> Engine<'a> {
         let children = &self.doc.nodes[node].children;
         if self.styles[node].skip_contents {
             &[]
+        } else if let Some(list) = self.contents.children(node) {
+            list
         } else if let Some(summary) = self.closed_details.get(&node) {
             summary.map_or(&[], |slot| &children[slot..=slot])
         } else {
@@ -2613,9 +2621,7 @@ impl<'a> Engine<'a> {
                     )
                 });
             let mut used = (*original).clone();
-            if matches!(used.display, Display::Inline | Display::InlineBlock | Display::InlineFlex) {
-                used.display = if used.display==Display::InlineFlex {Display::Flex}else{Display::Block};
-            }
+            used.display = used.display.blockified();
             used.margin = [const { Length::Px(0.0) }; 4];
             used.width = Length::Px(width as f32 / self.zoom);
             used.min_width = Length::Px(0.0);
@@ -3004,7 +3010,7 @@ impl<'a> Engine<'a> {
                     };
                     let a = &self.atoms[atom];
                     let mut node=if matches!(item,PaintItem::Text(_)){self.layout.runs[*run].node}else{self.layout.controls[*run].node};
-                    for _ in 0..self.doc.nodes.len(){if matches!(self.doc.nodes[node].kind,NodeKind::Element{..}){break;}let Some(parent)=self.parents[node]else{node=0;break;};node=parent;}
+                    for _ in 0..self.doc.nodes.len(){if matches!(self.doc.nodes[node].kind,NodeKind::Element{..}){break;}let Some(parent)=self.doc.nodes.parent(node)else{node=0;break;};node=parent;}
                     (
                         HitRegion {
                             node,
@@ -3227,7 +3233,7 @@ impl<'a> Engine<'a> {
         true
     }
 
-    fn walk(&mut self, index: usize, link: Option<usize>, depth: usize) {
+    fn walk_box(&mut self, index: usize, link: Option<usize>, depth: usize) {
         #[cfg(test)]
         depth::tests::note();
         if self.finished() || index >= self.styles.len() {
@@ -3244,7 +3250,7 @@ impl<'a> Engine<'a> {
         }
         if matches!(self.doc.nodes[index].kind, NodeKind::Element { .. }) {
             let style = &self.styles[index];
-            if style.display == Display::None || forms::kind(self.doc, index) == Some(Kind::Hidden)
+            if style.display.boxless() || forms::kind(self.doc, index) == Some(Kind::Hidden)
             {
                 return;
             }
@@ -3490,7 +3496,7 @@ impl<'a> Engine<'a> {
     #[inline(never)]
     fn inline_block_style(&self, style: &Style, padding: [i32; 4], border: [i32; 4], width: i32, containing_height: Option<i32>) -> std::sync::Arc<Style> {
         let mut used = style.clone();
-        used.display = if used.display==Display::InlineFlex {Display::Flex}else{Display::Block};
+        used.display = if used.display.atomic_inline() { used.display.blockified() } else { Display::Block };
         used.width = Length::Px(width as f32 / self.zoom);
         used.min_width = Length::Auto;
         used.max_width = None;

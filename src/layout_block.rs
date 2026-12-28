@@ -62,14 +62,14 @@ impl Engine<'_> {
     fn block_at(&mut self, index: usize, style: &Style, link: Option<usize>, depth: usize, mut geometry: BlockGeometry) {
         let BlockGeometry { x, outer_width, width, .. } = geometry;
         // Top captions precede the decorated grid in the table wrapper.
-        if style.display == Display::Table {
+        if style.display.table() {
             geometry.y = self.table_captions(index, style, link, depth, x, geometry.y, outer_width, false);
         }
         let open = self.open_block(index, style, link, &geometry);
         let formatting = self.block_content(index, style, link, depth, width, &open);
         self.close_block(index, style, depth, geometry, open, formatting);
         // Bottom captions extend wrapper flow, never the grid border/scroll box.
-        if style.display == Display::Table {
+        if style.display.table() {
             self.flow.y = self.table_captions(index, style, link, depth, x, self.flow.y, outer_width, true);
         }
     }
@@ -111,7 +111,7 @@ impl Engine<'_> {
         let room = (edges[1] - edges[0]).max(1);
         // Cells are already admitted at their column minima. Keep the outer
         // table and its clip wide enough to contain those same columns.
-        let table_minimum = if style.display == Display::Table {
+        let table_minimum = if style.display.table() {
             let rows = self.table_rows(index);
             let columns = self.table_columns(&rows, depth);
             if columns.is_empty() {
@@ -128,13 +128,13 @@ impl Engine<'_> {
         } else {
             0
         };
-        let caption_minimum = if style.display == Display::Table {
+        let caption_minimum = if style.display.table() {
             self.table_caption_minimum(index, depth)
         } else { 0 };
         let width = self
             .dimension(style.width.clone(), Some(available), style, horizontal)
             .unwrap_or_else(|| {
-                if style.display == Display::Table {
+                if style.display.table() {
                     let intrinsic = self.intrinsic(index, depth);
                     room
                         .max((intrinsic.minimum - horizontal).max(0))
@@ -238,7 +238,7 @@ impl Engine<'_> {
                 .clamp(-1_000_000, 1_000_000);
             self.lists.push(start);
         }
-        let marker = if style.display_alias == Some("list-item") {
+        let marker = if style.list_item() {
             let count = if let Some(counter) = self.lists.last_mut() {
                 if let Some(value) = self
                     .doc
@@ -294,11 +294,11 @@ impl Engine<'_> {
             let limits = [0, MAX_HEIGHT].map(|height| self.constrained(
                 height, style.min_height.clone(), style.max_height.clone(), reference, style, vertical));
             Some(FormattingContext::Flex(self.flex(index, style, link, depth, width, specified_height, limits)))
-        } else if style.display == Display::Grid {
+        } else if style.display.grid() {
             let group = self.grid(index, style, link, depth, width, specified_height);
             self.grid_budget.incomplete |= !group.complete;
             Some(FormattingContext::Grid(group))
-        } else if style.display == Display::Table {
+        } else if style.display.table() {
             Some(FormattingContext::Table(self.table(index, style, link, depth, width)))
         } else {
             // An empty generated block can still establish intrinsic height
@@ -373,7 +373,7 @@ impl Engine<'_> {
         }, drawing);
         self.used_margins.insert(index,margin);
         // A min/max-height constraint can establish a different final flex size.
-        if matches!(style.display, Display::Flex | Display::InlineFlex | Display::Grid) && content_height != natural_height {
+        if style.display.holds_items() && content_height != natural_height {
             self.resize_box(index, content_height, depth);
         }
         // Ordinary block descendants contribute their real in-flow baselines.
@@ -424,7 +424,7 @@ impl Engine<'_> {
                         // nothing repeats those items.
                         let outer = self.columns_final;
                         self.columns_final |= self.parents[node]
-                            .is_some_and(|parent| self.styles[parent].display == Display::Grid);
+                            .is_some_and(|parent| self.styles[parent].display.grid());
                         // Columns that need other item widths would overlap when
                         // the items cannot be repeated; keep the measured lines.
                         let measured = (self.columns_final && group.wraps_columns && !group.lines_kept)

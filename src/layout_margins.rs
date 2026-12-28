@@ -36,7 +36,7 @@ impl Engine<'_> {
 
     /// Whether the style alone gives a block a flow of its own.
     pub(super) fn holds_floats(style: &Style) -> bool {
-        style.display != Display::Block || [style.overflow.x, style.overflow.y].iter().any(|value| !matches!(value, css::OverflowValue::Visible | css::OverflowValue::Clip))
+        style.display != Display::Block || style.flow_root() || [style.overflow.x, style.overflow.y].iter().any(|value| !matches!(value, css::OverflowValue::Visible | css::OverflowValue::Clip))
     }
 
     /// Where the next line would begin.

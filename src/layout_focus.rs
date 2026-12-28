@@ -14,6 +14,8 @@ impl ViewportLayout {
     fn shows(&self, doc: &Document, styles: &[std::sync::Arc<Style>], node: usize) -> bool {
         if !styles[node].visible { return false; }
         if self.border_rects[node].is_some() { return true; }
+        // Without a box of its own an element shows through its children.
+        if styles[node].display == Display::Contents { return doc.nodes.ancestors(node).all(|node| styles[node].display != Display::None); }
         // The parts of a drawing have no boxes of their own.
         let Some(root) = doc.drawing_root(node).filter(|&root| root != node && self.border_rects[root].is_some()) else { return false };
         doc.nodes.ancestors(node).take_while(|&node| node != root).all(|node| styles[node].display != Display::None

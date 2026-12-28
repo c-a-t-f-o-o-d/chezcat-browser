@@ -42,7 +42,7 @@ pub(super) fn apply(
     let mut selector = None;
     for node in 0..doc.nodes.len().min(styles.len()) {
         let Some(drawing) = sized(doc, node) else { continue };
-        let inside = |name: &str| parents[node].is_some_and(|parent| crate::html::html_name(&doc.nodes[parent]) == name);
+        let inside = |name: &str| doc.nodes.parent(node).is_some_and(|parent| crate::html::html_name(&doc.nodes[parent]) == name);
         // Drawings inside of drawings place themselves.
         if drawing && parents[node].is_some_and(|parent| doc.nodes[parent].namespace == crate::html::Namespace::Svg) { continue; }
         let mut source = node;

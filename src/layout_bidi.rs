@@ -100,7 +100,7 @@ impl<'a> Engine<'a> {
 
     /// Whether a child takes part in the lines of the element around it.
     fn in_line(&self, node: usize) -> bool {
-        self.styles.get(node).is_some_and(|style| !style.display.block_level() && !style.display.atomic_inline() && style.display != Display::None
+        self.styles.get(node).is_some_and(|style| !style.display.block_level() && !style.display.atomic_inline() && !style.display.boxless()
             // A box with a place of its own holds its lines itself.
             && !matches!(style.position, Position::Absolute | Position::Fixed))
     }

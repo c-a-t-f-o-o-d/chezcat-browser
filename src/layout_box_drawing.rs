@@ -145,7 +145,7 @@ impl Engine<'_> {
             _ => border,
         };
         let mut rounded_border = false;
-        if style.background_image.is_some() || matches!(style.display, Display::Block | Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineBlock) {
+        if style.background_image.is_some() || matches!(style.display, Display::Block | Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid | Display::InlineBlock) {
             let circular = if style.background_image.is_none() && (border == [0; 4] || uniform.is_some()) { style.circular_radius() } else { None };
             let radius = circular.unwrap_or(0.0) * self.zoom;
             // Unequal rounded insets produce elliptical inner corners, outside
