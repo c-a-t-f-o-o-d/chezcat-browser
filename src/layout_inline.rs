@@ -55,6 +55,11 @@ impl Engine<'_> {
             let selected=self.inline_flex_baseline(index,synthesized);
             if style.overflow.y.scrollable(){selected.clamp(0,height)}else{selected}
         }
+            else if matches!(style.display, Display::InlineGrid | Display::InlineTable) {
+                let fallback = height.saturating_add(margin[2]);
+                let baseline = self.first_row_baseline(index, start.atoms..span.end.atoms, fallback);
+                if style.overflow.y.scrollable() { baseline.clamp(0, height) } else { baseline }
+            }
             else if style.overflow.y.scrollable() {height.saturating_add(margin[2]).clamp(0,height)}
             else if let Some(baseline)=self.boxes.get(index).and_then(|b|b.last_empty_baseline.map(|offset|b.y+offset)) {baseline}
             else {self.atoms[start.atoms..span.end.atoms]

@@ -429,7 +429,7 @@ impl Engine<'_> {
         // Confirm only genuine no-box cases. Unmeasured inline fragments or
         // truncated/unsupported layout retain an explicit unavailable result.
         let hidden = depth::from_ancestors(self.parents.len(), |node| self.parents[node], |node, parent: Option<(usize, bool)>| {
-            self.styles[node].display == Display::None
+            self.styles[node].display.boxless()
                 || parent.is_some_and(|(parent, hidden)| hidden
                     || self.styles[parent].skip_contents
                     || self.closed_details.contains_key(&parent) && self.layout_children(parent).first().copied() != Some(node)

@@ -36,6 +36,8 @@ fn inherited_properties_are_those_that_a_child_takes_over() {
     for longhand in LONGHANDS.iter().filter(|longhand| longhand.take.is_some()) {
         let Some((_, value, _)) = defaulting::tests::VALUES.iter().find(|(name, ..)| *name == longhand.name) else { panic!("{} has no value", longhand.name) };
         if longhand.name == "touch-action" { continue; }
+        // A flex container would change the display of its child.
+        let value = if longhand.name == "display" { &"table" } else { value };
         let document = crate::html::parse(&format!("<div style='{}:{value}'><i id=t></i></div>", longhand.name));
         let styles = compute(&document, &HashMap::new());
         let child = &styles[document.nodes.iter().position(|node| matches!(&node.kind, NodeKind::Element { tag, .. } if tag == "i")).unwrap()];

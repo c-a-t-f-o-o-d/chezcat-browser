@@ -57,7 +57,8 @@ impl Engine<'_> {
         // Detached and inert elements have a proved lack of CSS boxes even
         // though they cannot be reached by the renderer traversal below.
         for node in 1..count {
-            if self.layout.computed_properties.read_position(node) == Ok(None) {
+            // So have elements whose children stand in their place.
+            if self.layout.computed_properties.read_position(node) == Ok(None) || self.styles[node].display == Display::Contents {
                 self.geometry.offset_parents[node] = OffsetParent::None;
             }
         }
@@ -152,7 +153,7 @@ impl Engine<'_> {
                     }
                 }
             }
-            let children = self.start.filter(|_| node == 0).map_or(&entry.children[..], foreign::Start::nodes);
+            let children = self.start.filter(|_| node == 0).map_or_else(|| self.contents.children(node).unwrap_or(&entry.children), foreign::Start::nodes);
             for &child in children.iter().rev() {
                 if child < count && !seen[child] && self.parents[child] == Some(node) {
                     seen[child] = true;

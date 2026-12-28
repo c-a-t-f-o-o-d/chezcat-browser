@@ -396,7 +396,7 @@ fn valid_box(name:&str,value:&str)->bool {
     if name=="list-style"{return list_style::shorthand(value).is_some();}
     if name=="caption-side"{return matches!(value,"top"|"bottom");}
     if name=="border-spacing"{return border_spacing_value(value).is_some();}
-    if name=="display"{return display_value(value).is_some();}
+    if name=="display"{return display::parse(value).is_some();}
     if name=="box-sizing"{return matches!(value,"content-box"|"border-box");}
     if matches!(name,"flex-grow"|"flex-shrink"){return flex_factor(value).is_some();}
     if name=="flex"{return flex_shorthand(value).is_some();}

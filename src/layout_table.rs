@@ -24,7 +24,7 @@ impl Engine<'_> {
 
     pub(super) fn caption_grid_parent(&self, node: usize) -> Option<usize> {
         if self.styles[node].display_alias != Some("table-caption") { return None; }
-        self.parents[node].filter(|&parent| self.styles[parent].display == Display::Table)
+        self.parents[node].filter(|&parent| self.styles[parent].display.table())
     }
 
     pub(super) fn table_captions(
@@ -143,7 +143,7 @@ impl Engine<'_> {
     pub(super) fn table_cell_style(&self, original: &Style, padding: [i32; 4], border: [i32; 4], width: i32) -> std::sync::Arc<Style> {
         let horizontal = padding[1] + padding[3] + border[1] + border[3];
         let mut used = original.clone();
-        used.display = if used.display==Display::InlineFlex {Display::Flex}else{Display::Block};
+        used.display = if used.display.atomic_inline() { used.display.blockified() } else { Display::Block };
         used.margin = [const { Length::Px(0.0) }; 4];
         used.width = Length::Px((width - horizontal).max(0) as f32 / self.zoom);
         used.min_width = Length::Auto;

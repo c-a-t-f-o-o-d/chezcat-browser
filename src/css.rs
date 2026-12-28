@@ -389,33 +389,19 @@ impl Length {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Display {
     None,
+    Contents,
     Block,
     Inline,
     InlineBlock,
     InlineFlex,
+    InlineGrid,
+    InlineTable,
     Flex,
     Grid,
     Table,
     TableRowGroup,
     TableRow,
     TableCell,
-}
-
-impl Display {
-    pub fn flex_container(self)->bool{matches!(self,Self::Flex|Self::InlineFlex)}
-    pub fn atomic_inline(self)->bool{matches!(self,Self::InlineBlock|Self::InlineFlex)}
-    pub fn block_level(self) -> bool {
-        matches!(
-            self,
-            Self::Block
-                | Self::Flex
-                | Self::Grid
-                | Self::Table
-                | Self::TableRowGroup
-                | Self::TableRow
-                | Self::TableCell
-        )
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -670,6 +656,9 @@ pub struct Style {
     /// Empty block ::before with a supported top padding, resolved in layout.
     pub before_block_padding_top: Option<Length>,
     pub(crate) display_alias:Option<&'static str>,
+    /// The display of the nearest box: its own, or for `contents` the one of
+    /// the element around it.
+    pub(crate) box_around: Display,
     pub(crate) float:FloatSide,
     pub(crate) clear:FloatSide,
     /// The `clear` of an empty block `::after`.
@@ -798,6 +787,7 @@ impl Default for Style {
             float:FloatSide::None,
             clear:FloatSide::None,
             after_clear:FloatSide::None,
+            box_around: Display::Inline,
             skip_contents: false,
             position: Position::Static,
             transform: Transform::None,
@@ -1393,6 +1383,7 @@ fn compute_cascade(
     let mut variables = vec![custom_properties::Variables::default(); doc.nodes.len()];
     let mut eligible = vec![false; doc.nodes.len()];
     let mut complete = true;
+    let root = display::root(doc);
     let mut overflow_known = vec![[true; 2]; doc.nodes.len()];
     let mut position_known = vec![true; doc.nodes.len()];
     let mut canvas_foregrounds = HashMap::new();
@@ -2282,16 +2273,7 @@ fn compute_cascade(
             individual_translates.insert(index, known.then_some(value));
         }
         if !transform_known.is_empty() { transform_known[index] = known; }
-        float::settle(&mut style, parent.display.flex_container() || parent.display==Display::Grid,
-            matches!(parent.display, Display::Table | Display::TableRowGroup | Display::TableRow));
-        if style.display==Display::InlineFlex && (parent.display.flex_container() || parent.display==Display::Grid || matches!(style.position,Position::Absolute|Position::Fixed)) {style.display=Display::Flex;}
-        // Grid children establish independent formatting contexts. Retain the
-        // computed blockification for geometry and transform applicability too.
-        if parent.display == Display::Grid && matches!(style.display,
-            Display::Inline | Display::InlineBlock | Display::TableRowGroup | Display::TableRow | Display::TableCell)
-        {
-            style.display = Display::Block;
-        }
+        display::settle(&mut style, doc, index, &parent, Some(index) == root);
         if crate::html_canvas::element(doc, index) {
             let first = canvas_foregrounds.is_empty();
             if let Some(meter) = meter.as_deref_mut() { meter.canvas_foreground(first)?; }
@@ -4206,7 +4188,7 @@ fn finite_inline_value(name: &str, lower: &str, raw: &str) -> bool {
                 "background"|"font"|"text-decoration"|"text-decoration-line"=>shorthand_names::valid(name,raw),
                 // Only keywords for every property and variables.
                 "all"=>false,
-                "display"=>display_value(lower).is_some(),
+                "display"=>display::parse(lower).is_some(),
                 "background-clip"=>background_clip::valid(lower),
                 "background-origin"=>background_origin::valid(lower),
                 name if radius::property(name)=>radius::valid(name,lower),
@@ -4699,11 +4681,6 @@ fn flex_shorthand(value: &str) -> Option<(f32, f32, Length)> {
     ))
 }
 
-fn display_value(value:&str)->Option<Display>{
-    if let Some(alias)=typed_values::math_display(value){return Some(if alias=="block math"{Display::Block}else{Display::Inline});}
-    Some(match value{
-    "none"=>Display::None,"block"|"list-item"|"table-caption"=>Display::Block,"inline"=>Display::Inline,"inline-block"=>Display::InlineBlock,"inline-flex"=>Display::InlineFlex,"flex"=>Display::Flex,"grid"=>Display::Grid,"table"=>Display::Table,"table-row-group"|"table-header-group"|"table-footer-group"=>Display::TableRowGroup,"table-row"=>Display::TableRow,"table-cell"=>Display::TableCell,_=>return None,
-})}
 fn list_style_type_value(value: &str) -> Option<ListStyle> {
     Some(match value {
         "none" => ListStyle::None,
@@ -4868,7 +4845,7 @@ fn apply(style: &mut Style, parent: &Style, declaration: &Declaration, has_eleme
         return;
     }
     match declaration.name.as_str() {
-        "display" => {if let Some(parsed)=display_value(&value){style.display=parsed;style.display_alias=typed_values::display_alias(&value);}},
+        "display" => if let Some((display, alias)) = display::parse(&value) { (style.display, style.display_alias) = (display, alias); },
         "overflow" | "overflow-x" | "overflow-y" => { overflow::apply(style, parent, &declaration.name, &value); }
         "inset" => {
             if let Some(values) = inset_values(&value) {
@@ -5883,7 +5860,8 @@ mod tests {
                 child.flex_grow,
                 child.flex_shrink
             ),
-            (Display::Inline, FlexDirection::Row, 0.0, 1.0)
+            // A flex container makes blocks of its children.
+            (Display::Block, FlexDirection::Row, 0.0, 1.0)
         );
         assert_eq!(child.gap, [const { Length::Px(0.0) }; 2]);
         assert!(!child.border_box);
@@ -6531,6 +6509,8 @@ mod env_tests;
 #[path="css_margin_quirks.rs"]
 mod margin_quirks;
 
+#[path = "css_display.rs"]
+mod display;
 #[path="css_float.rs"]
 mod float;
 pub(crate) use float::Side as FloatSide;

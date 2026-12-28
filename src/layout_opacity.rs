@@ -106,7 +106,7 @@ impl Engine<'_> {
             order.push(node);
             let element = self.doc.nodes[node].namespace == crate::html::Namespace::Html
                 && matches!(self.doc.nodes[node].kind, NodeKind::Element { .. });
-            let value = if element && self.styles[node].display != Display::None {
+            let value = if element && !self.styles[node].display.boxless() {
                 self.layout.computed_properties.read_opacity(node)
             } else {
                 Ok(None)

@@ -39,9 +39,7 @@ impl Engine<'_> {
             used.min_height = Length::Auto;
             used.max_height = None;
         }
-        if matches!(used.display, Display::Inline | Display::InlineBlock | Display::InlineFlex) {
-            used.display = if used.display==Display::InlineFlex {Display::Flex}else{Display::Block};
-        }
+        used.display = used.display.blockified();
         std::sync::Arc::new(used)
     }
 
@@ -330,7 +328,7 @@ impl Engine<'_> {
         }
         let style = &self.styles[node];
         !matches!(style.position, Position::Absolute | Position::Fixed)
-            && self.parents[node].is_some_and(|parent| self.styles[parent].display == Display::Grid
+            && self.parents[node].is_some_and(|parent| self.styles[parent].display.grid()
                 && (style.height.has_percentage() || Self::stretches_height(style, &self.styles[parent])))
     }
 

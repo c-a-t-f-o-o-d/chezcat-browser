@@ -29,8 +29,8 @@ impl BoxKind {
     pub(super) fn of(display: Display) -> Self {
         match display {
             Display::Flex | Display::InlineFlex => Self::Flex,
-            Display::Grid => Self::Grid,
-            Display::Table => Self::Table,
+            Display::Grid | Display::InlineGrid => Self::Grid,
+            Display::Table | Display::InlineTable => Self::Table,
             _ => Self::Block,
         }
     }

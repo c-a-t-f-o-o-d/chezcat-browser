@@ -76,28 +76,6 @@ pub(super) fn hints(style: &mut Style, doc: &Document, node: usize, tag: &str) {
     }
 }
 
-/// What the other properties of the element make of its float, and what the
-/// float makes of its display.
-/// https://www.w3.org/TR/2011/REC-CSS2-20110607/visuren.html#dis-pos-flo
-pub(super) fn settle(style: &mut Style, item: bool, in_table: bool) {
-    if style.float == Side::None { return; }
-    if matches!(style.position, Position::Absolute | Position::Fixed) { style.float = Side::None; return; }
-    // The box of a floating cell or row would be a cell around the float. The
-    // table makes no such cell, so the element stays one itself.
-    if in_table && matches!(style.display, Display::TableRowGroup | Display::TableRow | Display::TableCell) { style.float = Side::None; return; }
-    // Items of flex and grid containers do not float, and have been changed
-    // by their container.
-    if item { return; }
-    match style.display {
-        Display::InlineFlex => style.display = Display::Flex,
-        Display::Inline | Display::InlineBlock | Display::TableRowGroup | Display::TableRow | Display::TableCell => {
-            style.display = Display::Block;
-            style.display_alias = None;
-        }
-        _ => {}
-    }
-}
-
 /// Whether the rule lets an `::after` box clear floats.
 pub(super) fn clears_after(rule: &Rule) -> bool {
     rule.selectors.iter().any(|selector| selector.target == SelectorTarget::After)
@@ -113,7 +91,7 @@ pub(super) fn after_clear<'a>(declarations: impl Iterator<Item = &'a Declaration
         match declaration.name.as_str() {
             "all" => (content, block, clear) = (false, false, Side::None),
             "content" => content = !matches!(value.as_str(), "none" | "normal" | "initial" | "inherit" | "unset" | "revert" | "revert-layer"),
-            "display" => block = matches!(value.as_str(), "block" | "table" | "flex" | "grid" | "list-item" | "flow-root"),
+            "display" => block = display::parse(&value).is_some_and(|(display, _)| matches!(display, Display::Block | Display::Table | Display::Flex | Display::Grid)),
             "clear" => clear = Side::parse("clear", &value).unwrap_or(Side::None),
             _ => {}
         }

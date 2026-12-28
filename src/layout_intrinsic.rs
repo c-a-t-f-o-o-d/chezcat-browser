@@ -489,7 +489,7 @@ impl Engine<'_> {
             NodeKind::Element { .. } => {
                 if let Some(kind) = forms::kind(self.doc, node) {
                     self.control_intrinsic(node, kind, &style)
-                } else if style.display == Display::Grid && style.grid_columns.tracks().is_some() {
+                } else if style.display.grid() && style.grid_columns.tracks().is_some() {
                     match self.explicit_grid_intrinsic(node, &style, depth) {
                         Some(value) => value,
                         None => { self.grid_budget.measurement_complete = false; Intrinsic::default() }
@@ -502,7 +502,7 @@ impl Engine<'_> {
                         );
                     let (mut line, mut preferred, mut minimum, mut count) =
                         (0i32, 0i32, 0i32, 0usize);
-                    let mut all_ascii_word = !style.display.flex_container() && style.display != Display::Grid;
+                    let mut all_ascii_word = !style.display.holds_items();
                     let mut has_ascii_word = false;
                     let (mut ascii_head, mut ascii_tail) = (0i32, 0i32);
                     // The room for the one that can show behind the last text.
@@ -541,7 +541,7 @@ impl Engine<'_> {
                         {
                             continue;
                         }
-                        if matches!(style.display, Display::Flex | Display::InlineFlex | Display::Grid)
+                        if style.display.holds_items()
                             && matches!(&self.doc.nodes[child].kind, NodeKind::Text(text) | NodeKind::Cdata(text) if text.chars().all(|c| matches!(c, ' ' | '\t' | '\r' | '\n' | '\u{000c}')))
                         {
                             continue;
@@ -573,7 +573,10 @@ impl Engine<'_> {
                             } else {
                                 [0; 4]
                             };
-                        let dimensions=if row {
+                        // Text shares the style record of its parent, but none
+                        // of its edges and limits.
+                        let element = matches!(self.doc.nodes[child].kind, NodeKind::Element { .. });
+                        let dimensions=if row && element {
                             let padding=self.edges(child_style.padding.clone(),0,child_style,false);
                             let border=self.border(child_style,0);
                             let kind=forms::kind(self.doc,child);
@@ -598,7 +601,7 @@ impl Engine<'_> {
                         } else { dimensions };
                         let outer = dimensions.preferred.saturating_add(margin[1] + margin[3]);
                         let mut child_min = dimensions.minimum.saturating_add(margin[1] + margin[3]);
-                        if child_style.float != css::FloatSide::None && !style.display.flex_container() && style.display != Display::Grid
+                        if child_style.float != css::FloatSide::None && !style.display.holds_items()
                             && matches!(self.doc.nodes[child].kind, NodeKind::Element { .. }) {
                             if child_style.clear != css::FloatSide::None { preferred = preferred.max(std::mem::take(&mut floating)); }
                             floating = floating.saturating_add(outer).max(0);
@@ -620,7 +623,7 @@ impl Engine<'_> {
                             };
                             count += 1;
                         } else if style.display.flex_container()
-                            || ((style.display == Display::Grid || child_style.display.block_level())
+                            || ((style.display.grid() || child_style.display.block_level())
                                 && matches!(self.doc.nodes[child].kind, NodeKind::Element { .. }))
                         {
                             tabs = 2;
@@ -909,7 +912,7 @@ impl Engine<'_> {
                     // suppress flex-item wrapping or independent grid/table
                     // intrinsic algorithms.
                     let inline_no_wrap = !style.display.flex_container()
-                        && !matches!(style.display, Display::Grid | Display::Table)
+                        && !style.display.grid() && !style.display.table()
                         && matches!(style.white_space, WhiteSpace::Pre | WhiteSpace::NoWrap
                             | WhiteSpace::PreLineNoWrap | WhiteSpace::BreakSpacesNoWrap);
                     Intrinsic {
@@ -919,7 +922,7 @@ impl Engine<'_> {
                 }
             }
         };
-        if style.display == Display::Table {
+        if style.display.table() {
             let rows = self.table_rows(node);
             let columns = self.table_columns(&rows, depth);
             let spacing = self
@@ -1042,7 +1045,7 @@ impl Engine<'_> {
                 }
             }
         }
-        if style.display == Display::Table {
+        if style.display.table() {
             // A definite table width or max-width cannot reduce CAPMIN. This
             // final border-edge floor also reaches shrink-to-fit ancestors.
             value.minimum = value.minimum.max(self.table_caption_minimum(node, depth));

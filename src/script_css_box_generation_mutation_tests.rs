@@ -11,7 +11,7 @@ fn css_box_generation_mutation_original_display_components(){let(mut d,mut f,mut
 
 #[test]
 fn css_box_generation_mutation_invalid_matrix_preserves_priorities_indices_and_observers(){let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
-var t=document.getElementById('target'),s=t.style,cases=[['display','block',['nonsense','block none','block block','table block']],['box-sizing','border-box',['nonsense','content-box border-box','-1']]];for(var row of cases)s.setProperty(row[0],row[1],'important');var observer=new MutationObserver(function(){});observer.observe(t,{attributes:true});var before=t.getAttribute('style'),length=s.length,first=s[0];
+var t=document.getElementById('target'),s=t.style,cases=[['display','block',['nonsense','block none','block block','table flex']],['box-sizing','border-box',['nonsense','content-box border-box','-1']]];for(var row of cases)s.setProperty(row[0],row[1],'important');var observer=new MutationObserver(function(){});observer.observe(t,{attributes:true});var before=t.getAttribute('style'),length=s.length,first=s[0];
 for(var row of cases){for(var value of row[2]){s.setProperty(row[0],value,'');s[row[0]]=value;}if(s.getPropertyValue(row[0])!==row[1]||s.getPropertyPriority(row[0])!=='important')throw 'invalid box keyword mutated';}
 if(t.getAttribute('style')!==before||s.length!==length||s[0]!==first||observer.takeRecords().length)throw 'invalid box keyword observation';s.setProperty('display','','urgent');if(s.display!==''||observer.takeRecords().length!==1)throw 'exact empty removal';
 "#);}

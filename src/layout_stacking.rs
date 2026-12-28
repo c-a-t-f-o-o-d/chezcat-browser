@@ -88,7 +88,7 @@ impl Engine<'_> {
         self.styles[node].position != Position::Static
             || self.parents[node]
                 .and_then(|p| self.styles.get(p))
-                .is_some_and(|s| s.display.flex_container() || s.display == Display::Grid)
+                .is_some_and(|s| s.display.holds_items())
     }
     pub(super) fn order_explicit_stacking(
         &mut self,
@@ -100,7 +100,7 @@ impl Engine<'_> {
             .styles
             .iter()
             .enumerate()
-            .any(|(i, s)| s.display != Display::None && s.z_index.is_some() && self.z_eligible(i))
+            .any(|(i, s)| !s.display.boxless() && s.z_index.is_some() && self.z_eligible(i))
         {
             return Ok(false);
         }
@@ -168,7 +168,7 @@ impl Engine<'_> {
             let explicit = self.z_eligible(node) && style.z_index.is_some();
             let creates = node != 0
                 && element
-                && style.display != Display::None
+                && !style.display.boxless()
                 && (root == Some(node)
                     || explicit
                     || own_opacity
@@ -192,7 +192,7 @@ impl Engine<'_> {
                 layer = usize::MAX;
             } else if node != 0
                 && element
-                && style.display != Display::None
+                && !style.display.boxless()
                 && style.position != Position::Static
             {
                 push(
