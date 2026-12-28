@@ -247,6 +247,7 @@ impl Runtime {
             self.store_property(properties, "prototype".into(), Value::Object(prototype), Some((false, false, false)))?;
             self.store_property(prototype, "constructor".into(), constructor.clone(), Some((false, true, true)))?;
             self.store_symbol_property(prototype, self.symbol_to_string_tag.unwrap(), Value::String(MEDIA_QUERY_LIST.into()), Some((false, false, true)))?;
+            self.define_described_members(prototype, window, MEDIA_QUERY_LIST)?;
             self.native_constructor_prototypes.insert((window, MEDIA_QUERY_LIST), prototype);
             self.put_binding(self.global_environment, MEDIA_QUERY_LIST.into(), Some(constructor), super::Declaration::Var, false)?;
             self.global_attributes.insert(MEDIA_QUERY_LIST.into(), (false, true, true));
@@ -1621,7 +1622,7 @@ impl Runtime {
     }
 
     fn native_event_has_unforgeable_slots(constructor:Option<(u32,&'static str)>,owner:u32)->bool {
-        matches!(constructor,Some((window,"Event"|"UIEvent"|"MouseEvent"|"WheelEvent"|"KeyboardEvent"|"FocusEvent"|"SubmitEvent"|"FormDataEvent"|"ProgressEvent"|"PageTransitionEvent"|"BeforeUnloadEvent"|"PopStateEvent"|"HashChangeEvent"|"ToggleEvent"|"AnimationEvent"|"TimeEvent"|"FontFaceSetLoadEvent"|"ErrorEvent"|"PromiseRejectionEvent"|"CustomEvent"|"MessageEvent")) if window==owner)
+        matches!(constructor,Some((window,"Event"|"UIEvent"|"MouseEvent"|"WheelEvent"|"KeyboardEvent"|"FocusEvent"|"SubmitEvent"|"FormDataEvent"|"ProgressEvent"|"PageTransitionEvent"|"BeforeUnloadEvent"|"PopStateEvent"|"HashChangeEvent"|"ToggleEvent"|"AnimationEvent"|"TimeEvent"|"FontFaceSetLoadEvent"|"MediaQueryListEvent"|"ErrorEvent"|"PromiseRejectionEvent"|"CustomEvent"|"MessageEvent")) if window==owner)
     }
 
     pub fn bind_host_object(

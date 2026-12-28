@@ -1151,7 +1151,8 @@ impl ViewportRequest {
         check()?;
         let raster = &self.raster;
         let height = (raster.bottom - raster.top).max(1);
-        page.document.media_environment = Some(self.environment);
+        let before = page.document.media_environment.replace(self.environment);
+        if let Some(realm) = &mut page.scripting { realm.follow_window(before, self.environment); }
         let mut picture_report = super::responsive_images::follow(&page.document, page.scripting.as_mut(), &mut page.pictures, &self.base, self.pictures);
         let script_report = self.script_notice.as_deref().map(Arc::<str>::from).or_else(|| {
             if !self.script_report_requested && !self.password_verification { return None; }

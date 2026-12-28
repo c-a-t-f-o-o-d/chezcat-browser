@@ -611,6 +611,8 @@ mod css_object_api;
 #[path = "font_face_api.rs"]
 mod font_face_api;
 pub(crate) use font_face_api::FaceChange;
+#[path = "media_query_event_api.rs"]
+mod media_query_event_api;
 #[path = "rect_list_api.rs"]
 mod rect_list_api;
 pub(crate) use rect_api::Shape;
@@ -1749,6 +1751,8 @@ pub trait Host {
     fn fonts_changed(&mut self) {}
     /// The set of the fonts of the document.
     fn font_set(&self) -> u32 { 0 }
+    /// The flags are bubbles, cancelable, composed and matches.
+    fn make_media_query_event(&mut self, _name: Value, _flags: [bool; 4], _media: Value) -> Result<u32, String> { Err("The page has no events.".into()) }
     fn make_font_event(&mut self, _name: Value, _flags: [bool; 3]) -> Result<u32, String> { Err("The page has no events.".into()) }
     /// The document time when an SVG animation element begins.
     fn animation_start(&mut self, _object: u32) -> Result<Option<f64>, String> { Ok(None) }

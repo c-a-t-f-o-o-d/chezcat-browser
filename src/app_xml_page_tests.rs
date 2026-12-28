@@ -192,7 +192,7 @@ fn svg_file_fills_the_window_and_has_a_document() {
     let at = |x: f64, y: f64| (left + (x * scale) as usize, top + (y * scale) as usize);
     let ((x, y), (u, v)) = (at(5.0, 5.0), at(30.0, 20.0));
     assert_eq!((pixel(&app, x, y), pixel(&app, u, v)), (0x00ff00, 0x0000ff), "{}", app.status);
-    same(&mut app, "[order,document.contentType,document.querySelectorAll('style').length,document.querySelector('style').localName,(function(r){return [r.left,r.top,r.width-innerWidth,r.height-innerHeight].join(' ')})(document.documentElement.getBoundingClientRect()),document.documentElement instanceof SVGSVGElement,document.title,document.body,document.head]", "true,true,image/svg+xml,1,style,0 0 0 0,true,Map,,");
+    same(&mut app, "[order,document.contentType,document.querySelectorAll('style').length,document.querySelector('style').localName,(function(r){return [r.left,r.top,r.width-document.documentElement.clientWidth,r.height-innerHeight].join(' ')})(document.documentElement.getBoundingClientRect()),document.documentElement instanceof SVGSVGElement,document.title,document.body,document.head]", "true,true,image/svg+xml,1,style,0 0 0 0,true,Map,,");
     assert!(app.page.height <= app.height as i32 - app.content_top(), "nothing to scroll");
     eval(&mut app, "document.getElementById('sea').setAttribute('style','fill:#ff0000')");
     assert_eq!(pixel(&app, u, v), 0xff0000);

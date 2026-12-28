@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 
 static INTERFACES: &[&Interface<Objects>] = &[&super::headers_api::HEADERS, &super::point_api::READ_ONLY, &super::point_api::POINT,
     &super::matrix_api::READ_ONLY, &super::matrix_api::MUTABLE, &super::quad_api::INTERFACE, &super::rect_list_api::INTERFACE,
-    &super::xml_serializer_api::INTERFACE, &super::font_face_api::INTERFACE, &super::font_face_api::EVENT_INTERFACE,
+    &super::xml_serializer_api::INTERFACE, &super::font_face_api::INTERFACE, &super::font_face_api::EVENT_INTERFACE, &super::media_query_event_api::INTERFACE,
     &super::css_object_api::NAMESPACE];
 
 /// Interfaces whose objects are engine objects with native data.

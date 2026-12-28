@@ -2,6 +2,8 @@
 
 #[path = "script_created_events.rs"]
 mod script_created_events;
+#[path = "script_window_size.rs"]
+mod script_window_size;
 #[path = "script_anchor_mouse.rs"]
 mod script_anchor_mouse;
 #[path = "script_focus_events.rs"]

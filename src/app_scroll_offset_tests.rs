@@ -1522,7 +1522,8 @@ fn window_viewport_readbacks_actual_app_scroll_progress_and_trusted_link() {
     let mut app = fixture.open();
     let marker = id(&app, "bottom-marker");
     let expected_height = app.viewport_height();
-    let expected_width = app.width - 12;
+    // The width of the window includes its scroll bar.
+    let expected_width = app.width;
     let source = format!(r#"
 var marker=document.getElementById('bottom-marker');
 marker.onclick=function(e){{if(!e.isTrusted)throw 'trusted viewport link required';e.preventDefault();document.title='Trusted_window_progress_link';}};

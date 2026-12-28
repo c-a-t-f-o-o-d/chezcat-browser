@@ -28,7 +28,7 @@ pub(super) fn content_event<'a>(doc: &Document, node: usize, name: &'a crate::ht
 /// The object that has the handler of an attribute. Some handlers of a body or
 /// a frameset belong to the window.
 pub(super) fn handler_owner(doc: &Document, node: usize, event: &str) -> u32 {
-    let window = matches!(event, "error" | "unhandledrejection" | "rejectionhandled" | "load" | "pageshow" | "pagehide" | "beforeunload" | "unload" | "popstate" | "hashchange");
+    let window = matches!(event, "error" | "unhandledrejection" | "rejectionhandled" | "load" | "pageshow" | "pagehide" | "beforeunload" | "unload" | "popstate" | "hashchange" | "resize");
     if window && html_window_error_element(doc, node) { WINDOW } else { node_handle(node) }
 }
 
