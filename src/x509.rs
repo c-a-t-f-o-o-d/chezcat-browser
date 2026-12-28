@@ -859,7 +859,7 @@ fn parse_extensions(sequence: Tlv<'_>) -> Result<Extensions<'_>, String> {
         } else {
             false
         };
-        let value = extension.expect(0x04)?.value;
+        let value = crypto_der::decode_octet_string(extension.expect(0x04)?.full)?;
         extension.finish()?;
         validate_der(value)?;
         match oid {
@@ -939,7 +939,7 @@ fn parse_extensions(sequence: Tlv<'_>) -> Result<Extensions<'_>, String> {
                 if critical {
                     return Err("Subject key identifiers must be noncritical.".into());
                 }
-                let id = single(value, 0x04)?.value;
+                let id = crypto_der::decode_octet_string(single(value, 0x04)?.full)?;
                 check_key_id(id)?;
                 extensions.subject_key_id = Some(id);
             }
