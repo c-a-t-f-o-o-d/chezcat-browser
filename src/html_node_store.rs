@@ -26,6 +26,8 @@ pub struct NodeStore {
     facts: Facts,
     /// Whether an animation element was ever made.
     animated: bool,
+    /// Whether a `selectedcontent` element was ever made.
+    copies_options: bool,
     /// What the parser did after the first script, until all of it is seen.
     pub(super) log: Option<Box<super::construction_log::ConstructionLog>>,
     /// The script that the end of the source cut off.
@@ -54,6 +56,8 @@ struct Facts {
 
 /// The attributes of images and sources that take part in the choice of a file.
 const PICTURE_ATTRIBUTES: [&str; 7] = ["srcset", "sizes", "media", "type", "crossorigin", "referrerpolicy", "loading"];
+
+fn copies_option(kind: &NodeKind) -> bool { matches!(kind, NodeKind::Element { tag, .. } if tag == "selectedcontent") }
 
 /// The position record of a node without a parent.
 const DETACHED: usize = usize::MAX;
@@ -113,7 +117,8 @@ pub(crate) struct Moved {
 impl From<Vec<Node>> for NodeStore {
     fn from(nodes: Vec<Node>) -> Self {
         let animated = nodes.iter().any(|node| super::animation_record(&node.kind, node.namespace));
-        let mut store = Self { nodes, animated, ..Self::default() };
+        let copies_options = nodes.iter().any(|node| copies_option(&node.kind));
+        let mut store = Self { nodes, animated, copies_options, ..Self::default() };
         store.facts.derive(&store.nodes);
         store
     }
@@ -145,6 +150,7 @@ impl<'a> IntoIterator for &'a NodeStore {
 impl NodeStore {
     /// False means that no node is an animation element.
     pub(crate) fn animated(&self) -> bool { self.animated }
+    pub(crate) fn copies_options(&self) -> bool { self.copies_options }
 
     /// The script without an end tag that the source ended in. It never runs.
     pub(crate) fn cut_script(&self) -> Option<usize> { self.cut }
@@ -373,6 +379,7 @@ impl NodeStore {
     pub(crate) fn add(&mut self, kind: NodeKind, namespace: Namespace) -> usize {
         self.update();
         self.animated |= super::animation_record(&kind, namespace);
+        self.copies_options |= copies_option(&kind);
         let node = Node { kind, namespace, children: Vec::new() };
         self.facts.push();
         self.facts.ids.push(&node);
@@ -387,6 +394,7 @@ impl NodeStore {
         for &child in &record.children { self.take_out(child); }
         for (position, &child) in record.children.iter().enumerate() { self.facts.set(child, node, position); }
         self.animated |= super::animation_record(&record.kind, record.namespace);
+        self.copies_options |= copies_option(&record.kind);
         std::mem::swap(&mut self.nodes[node], record);
         self.id_changed(node);
     }

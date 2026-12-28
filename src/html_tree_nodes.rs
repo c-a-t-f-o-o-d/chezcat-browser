@@ -75,6 +75,12 @@ impl Tree {
         })
     }
 
+    /// Count this much work, which can repeat for one input byte.
+    pub(super) fn charge(&mut self, units: usize) -> Result<(), String> { self.store().1(units) }
+
+    /// Whether scripts see each change as it happens.
+    pub(super) fn reports(&self) -> bool { self.events.is_some() }
+
     pub(super) fn parent(&self, node: usize) -> Option<usize> { self.document.nodes.parent(node) }
 
     /// Whether `node` is `other` or one of its ancestors.

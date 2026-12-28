@@ -16,6 +16,7 @@ pub(super) struct Followers {
     content: Option<forms::ContentPlan>,
     /// Which legend is the first of a fieldset can change.
     legend: bool,
+    contents: script_selected_content::NewContents,
 }
 
 impl Bridge<'_> {
@@ -61,7 +62,8 @@ impl Bridge<'_> {
         let content = self.prepare_form_content(change)?;
         let legend = self.moves_legend(change);
         if legend { self.state.work(self.doc.nodes.len().saturating_add(self.forms.controls.len().saturating_mul(16)))?; }
-        Ok(Followers { base, title, styles, video, content, legend })
+        let contents = self.new_contents(change);
+        Ok(Followers { base, title, styles, video, content, legend, contents })
     }
 
     /// Runs after the change. Nothing here can fail.
@@ -74,6 +76,7 @@ impl Bridge<'_> {
             self.doc.title = title;
         }
         if let Some(content) = followers.content { self.commit_form_content(content); }
+        self.connect_contents(followers.contents);
         if followers.legend { self.forms.refresh_disabled(self.doc); }
         self.commit_style_updates(followers.styles);
         if followers.video { self.bound_video_left(); }

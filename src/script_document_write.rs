@@ -570,6 +570,7 @@ impl Bridge<'_> {
         self.state.writing.open = open;
         self.connect_written(&closed);
         self.follow_parsed_controls();
+        self.finish_written_options(&closed);
         self.set_parsed_handlers();
         parser_records(self.doc, moves)
     }

@@ -56,6 +56,15 @@ fn button_identity(doc: &Document, node: usize) -> Result<(), String> {
 /// Accept passive component wrappers and inline icons. Each descendant
 /// still passes this check individually during the bounded caption walk.
 pub(crate) fn button_caption_node(doc: &Document, node: usize) -> bool {
+    doc.nodes.get(node).is_some() && (passive_node(doc, node) || shows_option(doc, node))
+}
+
+/// A `selectedcontent` element holds a copy of an option, whatever that has.
+pub(crate) fn shows_option(doc: &Document, node: usize) -> bool {
+    doc.nodes.ancestors(node).any(|node| doc.nodes[node].namespace == crate::html::Namespace::Html && tag(doc, node) == "selectedcontent")
+}
+
+fn passive_node(doc: &Document, node: usize) -> bool {
     use crate::html::Namespace;
     doc.nodes.get(node).is_some_and(|entry| match &entry.kind {
         NodeKind::Text(_) | NodeKind::Cdata(_) | NodeKind::Comment(_) | NodeKind::ProcessingInstruction { .. } => entry.namespace == Namespace::None && entry.children.is_empty(),
@@ -144,6 +153,8 @@ fn projected_caption(doc: &Document, root: usize, destination: Option<(usize, &[
                 }
             }
         }
+        // The list draws its choice itself.
+        if copy_of_choice(doc, node) { continue; }
         let children = destination.filter(|(index, _)| *index == node)
             .or_else(|| source.filter(|(index, _)| *index == node))
             .map_or(doc.nodes[node].children.as_slice(), |(_, children)| children);
@@ -156,6 +167,11 @@ fn projected_caption(doc: &Document, root: usize, destination: Option<(usize, &[
         }
     }
     Ok(caption)
+}
+
+/// Whether this element shows the choice of the list around it.
+pub(crate) fn copy_of_choice(doc: &Document, node: usize) -> bool {
+    tag(doc, node) == "selectedcontent" && crate::html::content_list(doc, node).is_some()
 }
 
 pub(crate) fn validate_button_caption(doc: &Document, node: usize) -> Result<(), String> {

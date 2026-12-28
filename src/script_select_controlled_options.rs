@@ -93,6 +93,7 @@ impl Bridge<'_>{
   script_text_content::deadline(self.state)?;
   let control=self.forms.controls.get_mut(&owner).unwrap();let state=control.select.as_mut().unwrap();state.options[index].dirty_selected=true;state.selected=selected;
   if let Some((caption,editor,retained))=replacement{control.caption=caption;control.value=editor;self.state.retained+=retained;}
+  self.forms.note_choice(owner,true);
   self.state.layout_changed();Ok(())
  }
 }

@@ -98,6 +98,7 @@ mod doctype;
 mod details_groups;
 #[path = "html_tree_builder.rs"]
 mod tree_builder;
+pub(crate) use tree_builder::{content_list, left_out};
 use tree_builder::empty_document;
 pub(crate) use tree_builder::{FragmentContext, LiveParser};
 #[cfg(test)]

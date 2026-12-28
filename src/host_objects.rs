@@ -1975,6 +1975,7 @@ impl Runtime {
         } else {
             self.finish_character_data_write(observation, name, host)?;
         }
+        self.update_choices(host)?;
         if self.drain_native_promise_effects(host)?!=0 {
             self.defer_host_microtask_after_effects(ticket)?;
         }

@@ -64,6 +64,7 @@ impl Bridge<'_> {
         let mut ancestor = Some(parent);
         while let Some(node) = ancestor {
             self.state.work(1)?;
+            if tag(self.doc, node) == "selectedcontent" && forms::shows_option(self.doc, node) { return Ok(()); }
             if self.fresh_button(node) {
                 self.state.work(nodes.len())?;
                 if nodes.iter().any(|&node| !forms::button_caption_node(self.doc,node)) {

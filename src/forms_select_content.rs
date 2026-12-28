@@ -130,6 +130,12 @@ fn plain_size(text: &str) -> TextSize {
 }
 
 impl Forms {
+    pub(crate) fn note_choice(&mut self, list: usize, at_once: bool) { *self.choices.entry(list).or_default() |= at_once; }
+
+    pub(crate) fn choices_noted(&self) -> bool { !self.choices.is_empty() }
+
+    pub(crate) fn take_choices(&mut self, all: bool) -> Vec<usize> { self.choices.extract_if(.., |_, at_once| all || *at_once).map(|(list, _)| list).collect() }
+
     /// Whether this change concerns a list or a text area.
     pub(crate) fn concerns_content(&self, doc: &Document, change: &ContentChange) -> bool {
         !self.controls.is_empty() && change.ends().any(|end| html(doc, end, "textarea") || around(doc, end, "select").is_some())
@@ -263,10 +269,11 @@ impl Forms {
     /// Runs after the change. Returns whether every list kept its limits.
     pub(crate) fn commit_content(&mut self, doc: &Document, plan: ContentPlan) -> bool {
         let ContentPlan { mut lists, areas, mut moved, parent } = plan;
+        let before: Vec<_> = lists.iter().map(|list| list.selected.map(|at| list.options[at].0)).collect();
         for list in &mut lists { list.remove_gone(&mut moved); }
         let mut offered = HashSet::new();
         let mut complete = true;
-        for list in &lists {
+        for (list, before) in lists.iter().zip(before) {
             if self.controls.get(&list.node).is_none() || kind(doc, list.node) != Some(Kind::Select) { continue; }
             let (mut state, limited, _) = select_state(doc, list.node);
             if limited {
@@ -302,8 +309,11 @@ impl Forms {
             if part.is_some() || stayed != kept.len() { selected = selected.or(first); }
             let control = self.controls.get_mut(&list.node).expect("list control");
             control.kind = Kind::Select;
+            let chosen = selected.map(|at| state.options[at].node);
             control.select = Some(state);
             control.set_selection(selected);
+            let entered = chosen.is_some_and(|chosen| !kept.contains_key(&chosen));
+            if entered && doc.nodes.connected(list.node) || !entered && chosen != before { self.note_choice(list.node, entered); }
         }
         for &option in &offered { self.loose_options.remove(&option); }
         for (option, (selected, dirty)) in moved {

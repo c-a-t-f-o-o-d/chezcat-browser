@@ -183,7 +183,9 @@ impl Bridge<'_> {
                 }
                 let name = view.tag(index);
                 if index != node && !leaving.contains(&node) && (matches!(name, "head" | "script" | "style" | "template" | "iframe" | "object" | "datalist")
-                    || (button || textarea || file) && matches!(name,"select"|"option"|"optgroup")
+                    // The first button of a list shows its choice.
+                    || button && matches!(name,"option"|"optgroup")
+                    || (textarea || file) && matches!(name,"select"|"option"|"optgroup")
                     || (textarea || file) && name=="button"
                     || name == "noscript" && self.doc.scripting_enabled) {
                     return Err("Native select connection in an inert context is not implemented.".into());
