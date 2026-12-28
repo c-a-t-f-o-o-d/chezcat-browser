@@ -703,8 +703,9 @@ fn public_key(spki: Tlv<'_>) -> Result<PublicKeyRef<'_>, String> {
                     None
                 }
             } else {
-                crypto_der::decode_null(algorithm.expect(0x05)?.full)
-                    .map_err(|_| "rsaEncryption needs NULL parameters.".to_owned())?;
+                if !algorithm.expect(0x05)?.value.is_empty() {
+                    return Err("rsaEncryption needs NULL parameters.".into());
+                }
                 None
             };
             algorithm.finish()?;
@@ -830,9 +831,8 @@ fn hash_algorithm(sequence: Tlv<'_>) -> Result<Hash, String> {
 }
 
 fn optional_null(fields: &mut Reader<'_>) -> Result<(), String> {
-    if fields.peek().is_some() {
-        crypto_der::decode_null(fields.expect(0x05)?.full)
-            .map_err(|_| "Algorithm NULL parameters must be empty.".to_owned())?;
+    if fields.peek().is_some() && !fields.expect(0x05)?.value.is_empty() {
+        return Err("Algorithm NULL parameters must be empty.".into());
     }
     fields.finish()
 }
@@ -1623,8 +1623,7 @@ fn validate_der(input: &[u8]) -> Result<(), String> {
                     0x03 => {
                         bit_string(item.value)?;
                     }
-                    0x05 => crypto_der::decode_null(item.full)
-                        .map_err(|_| "DER NULL must be empty.".to_owned())?,
+                    0x05 if !item.value.is_empty() => return Err("DER NULL must be empty.".into()),
                     0x06 => validate_oid(item.value)?,
                     0x0c => {
                         std::str::from_utf8(item.value)
