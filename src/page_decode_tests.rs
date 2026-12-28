@@ -288,6 +288,19 @@ fn every_order_and_its_result_survive_as_bytes() {
     }
 }
 
+/// The window keeps an SVG file that moves, and the page draws the frames.
+#[test]
+fn a_drawing_that_moves_draws_the_same_frames_after_it_crossed() {
+    let source = b"<svg xmlns='http://www.w3.org/2000/svg' width='4' height='2'><rect width='1' height='2' fill='red'><animate attributeName='width' from='1' to='4' dur='3s'/></rect></svg>".as_slice();
+    let go = || Ok(());
+    let [crossed, direct] = [decode(Side::new(), Picture(source.into()), &go).unwrap(), image::decode_asset_checked(source, &go).unwrap()].map(|image| image.animation.unwrap());
+    let [crossed, direct] = [&crossed, &direct].map(|image| image.film.as_ref().unwrap());
+    assert!(crossed.moves() && crossed.bytes() == source.len() && crossed.extent() == direct.extent());
+    let frame = |film: &image::Film, time| film.frame(time, &std::cell::RefCell::new(None), &go).unwrap().pixels;
+    for time in [0.0, 1.0, 2.0] { assert_eq!(frame(crossed, time), frame(direct, time)); }
+    assert_ne!(frame(crossed, 0.0), frame(crossed, 2.0));
+}
+
 #[test]
 fn a_stop_ends_an_order_with_its_reason() {
     let stop = || Err("stopped".to_owned());

@@ -47,8 +47,8 @@ pub(crate) trait Wire: Sized {
         Ok(list)
     }
 
-    /// A value with several owners. The other side gets a copy of its own,
-    /// except for the types of `by_number!`.
+    /// A value with several owners. The other side gets a copy of its own. For
+    /// the types of `once!` it is the same copy each time.
     fn write_shared(value: &Arc<Self>, out: &mut Output) { value.as_ref().write(out); }
     fn read_shared(input: &mut Input<'_>) -> Result<Arc<Self>, Broken> { Self::read(input).map(Arc::new) }
     fn any_shared(pick: &mut Pick) -> Arc<Self> { Arc::new(Self::any(pick)) }
@@ -221,68 +221,6 @@ macro_rules! once {
     (@any [$($field:ident),*] [$($apart:ident),*] $value:ident) => { fn any(pick: &mut $crate::wire::Pick) -> Self { Self::sample(pick) } };
 }
 pub(crate) use once;
-
-/// What has no bytes yet, and what only test builds have in a message. Both
-/// sides look it up here while somebody has it.
-/// The weak owner keeps the address, so it stands for one value only.
-struct Shared { open: BTreeMap<(TypeId, usize), Weak<dyn Any + Send + Sync>>, room: usize }
-
-static SHARED: Mutex<Shared> = Mutex::new(Shared { open: BTreeMap::new(), room: 64 });
-
-pub(crate) fn write_number<T: Any + Send + Sync>(value: &Arc<T>, out: &mut Output) {
-    let number = Arc::as_ptr(value) as usize;
-    let mut shared = SHARED.lock().unwrap();
-    if shared.open.len() >= shared.room {
-        shared.open.retain(|_, value| value.strong_count() > 0);
-        shared.room = (shared.open.len() * 2).max(64);
-    }
-    let known: Weak<T> = Arc::downgrade(value);
-    shared.open.insert((TypeId::of::<T>(), number), known);
-    drop(shared);
-    number.write(out);
-}
-
-pub(crate) fn read_number<T: Any + Send + Sync>(input: &mut Input<'_>) -> Result<Arc<T>, Broken> {
-    let number = usize::read(input)?;
-    let known = SHARED.lock().unwrap().open.get(&(TypeId::of::<T>(), number)).and_then(Weak::upgrade);
-    known.and_then(|value| value.downcast().ok()).ok_or(Broken::Value)
-}
-
-/// Types whose shared values cross by number, with a value for the tests. With
-/// its fields, a value that has only one owner crosses like others.
-macro_rules! by_number {
-    ($type:ident { $($field:ident),* }, $sample:expr) => {
-        $crate::wire::by_number!(@impl $type, $sample, {
-            fn write(&self, out: &mut $crate::wire::Output) { $crate::wire::wire!(@write self, out, Self { $($field),* }); }
-            fn read(input: &mut $crate::wire::Input<'_>) -> Result<Self, $crate::wire::Broken> {
-                Ok($crate::wire::wire!(@make ($crate::wire::Wire::read(input)?), Self { $($field),* }))
-            }
-            fn any(pick: &mut $crate::wire::Pick) -> Self {
-                $crate::wire::wire!(@make ($crate::wire::Wire::any(pick)), Self { $($field),* })
-            }
-        });
-    };
-    ($type:ident, $sample:expr) => {
-        $crate::wire::by_number!(@impl $type, $sample, {
-            fn write(&self, _: &mut $crate::wire::Output) { unreachable!("only shared ones cross, by number") }
-            fn read(_: &mut $crate::wire::Input<'_>) -> Result<Self, $crate::wire::Broken> { Err($crate::wire::Broken::Value) }
-            fn any(_: &mut $crate::wire::Pick) -> Self { $sample }
-        });
-    };
-    (@impl $type:ident, $sample:expr, { $($single:tt)* }) => {
-        impl $crate::wire::Wire for $type {
-            $($single)*
-            fn write_shared(value: &std::sync::Arc<Self>, out: &mut $crate::wire::Output) { $crate::wire::write_number(value, out); }
-            fn read_shared(input: &mut $crate::wire::Input<'_>) -> Result<std::sync::Arc<Self>, $crate::wire::Broken> { $crate::wire::read_number(input) }
-            fn any_shared(pick: &mut $crate::wire::Pick) -> std::sync::Arc<Self> {
-                // Nobody else keeps the values of a test.
-                static SAMPLES: std::sync::OnceLock<[std::sync::Arc<$type>; 2]> = std::sync::OnceLock::new();
-                SAMPLES.get_or_init(|| std::array::from_fn(|_| std::sync::Arc::new($sample)))[pick.below(2)].clone()
-            }
-        }
-    };
-}
-pub(crate) use by_number;
 
 /// Bytes that are not read yet.
 pub(crate) struct Input<'a> {
@@ -935,32 +873,6 @@ mod tests {
             assert!(odd.to_str().is_none());
             same([odd]);
         }
-    }
-
-    #[test]
-    fn a_shared_value_crosses_by_number_while_somebody_has_it() {
-        #[derive(Debug, PartialEq)]
-        struct Large { size: u8 }
-        by_number!(Large { size }, Large { size: 1 });
-        let (one, two) = (Arc::new(Large { size: 1 }), Arc::new(Large { size: 2 }));
-        // With one owner it crosses by value.
-        assert_eq!(bytes(&*two), [2]);
-        same([Large { size: 7 }]);
-        let (first, second) = (bytes(&one), bytes(&two));
-        assert!(first.len() == 8 && first != second);
-        assert!(back::<Arc<Large>>(&first).is_ok_and(|value| Arc::ptr_eq(&value, &one)));
-        assert!(back::<Arc<Large>>(&second).is_ok_and(|value| value.size == 2));
-        // The number means nothing for another type, or when the value has gone.
-        struct Other;
-        by_number!(Other, Other);
-        assert_eq!(back::<Arc<Other>>(&first).err(), Some(Broken::Value));
-        drop(one);
-        assert_eq!(back::<Arc<Large>>(&first).err(), Some(Broken::Value));
-        // Those that have gone make room for others.
-        for size in 0..200 { bytes(&Arc::new(Large { size })); }
-        assert!(back::<Arc<Large>>(&second).is_ok());
-        let kind = TypeId::of::<Large>();
-        assert!(SHARED.lock().unwrap().open.keys().filter(|key| key.0 == kind).count() < 200);
     }
 
     #[derive(Debug, PartialEq)]

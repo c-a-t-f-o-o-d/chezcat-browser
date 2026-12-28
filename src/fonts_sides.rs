@@ -65,6 +65,13 @@ impl SealedFace {
 }
 
 impl Face {
+    /// The same face without anything that drawing leaves behind.
+    fn apart(&self) -> Arc<Self> {
+        let face = Self::new(Arc::new(self.font.apart()), self.family.clone(), self.extent, self.place).like(self);
+        let _ = face.sealed.set(self.seal());
+        Arc::new(face)
+    }
+
     /// What the other side gets of this face, always the same one.
     pub(super) fn seal(&self) -> SealedFace {
         self.sealed.get_or_init(|| Sealed(Arc::new(Outside {
@@ -121,7 +128,7 @@ impl Installed {
 
     fn seal(&self) -> Sealed<Installed> {
         self.sealed.get_or_init(|| {
-            let faces = self.faces.iter().map(|(place, (origin, face))| (*place, (origin.clone(), face.clone()))).collect();
+            let faces = self.faces.iter().map(|(place, (origin, face))| (*place, (origin.clone(), face.apart()))).collect();
             let late = |own: &Late| Late { origin: own.origin.clone(), ..Late::default() };
             Sealed::of(Self { faces, math: late(&self.math), emoji: late(&self.emoji), on_use: self.on_use.opened(None), ..Self::none() })
         }).clone()
