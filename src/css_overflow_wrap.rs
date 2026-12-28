@@ -18,7 +18,7 @@ pub(super) fn valid(source:&str)->bool{
  let value=easing_trim(source);
  OverflowWrap::parse(value).is_some()||["initial","inherit","unset","revert","revert-layer"].iter().any(|wide|value.eq_ignore_ascii_case(wide))||custom_properties::has_var(value)&&custom_properties::valid_syntax(value)
 }
-pub(super) fn apply(style:&mut Style,parent:&Style,declaration:&Declaration,inline:bool,sheet:&mut OverflowWrap,variables:&custom_properties::Variables,budget:&mut custom_properties::Budget,has_parent:bool)->Result<bool,()>{
+pub(super) fn apply(style:&mut Style,parent:&Style,declaration:&Declaration,variables:&custom_properties::Variables,budget:&mut custom_properties::Budget,has_parent:bool)->Result<bool,()>{
  let source=&declaration.value;
  budget.work(source.len().max(1).div_ceil(64).saturating_mul(512))?;budget.copy(source.len().saturating_mul(64))?;
  let inherited=if has_parent{parent.overflow_wrap}else{OverflowWrap::Normal};
@@ -27,9 +27,8 @@ pub(super) fn apply(style:&mut Style,parent:&Style,declaration:&Declaration,inli
  budget.work(raw.len().max(1).div_ceil(64).saturating_mul(512))?;budget.copy(raw.len().saturating_mul(64))?;
  let value=easing_trim(raw);
  let result=if value.eq_ignore_ascii_case("initial"){Some(OverflowWrap::Normal)}
- else if ["inherit","unset","revert"].iter().any(|wide|value.eq_ignore_ascii_case(wide)){Some(inherited)}
- else if value.eq_ignore_ascii_case("revert-layer"){Some(if inline{*sheet}else{inherited})}
+ else if ["inherit","unset","revert","revert-layer"].iter().any(|wide|value.eq_ignore_ascii_case(wide)){Some(inherited)}
  else{OverflowWrap::parse(value)};
  let accepted=if let Some(value)=result{style.overflow_wrap=value;true}else if variable{style.overflow_wrap=inherited;true}else{false};
- if accepted&&!inline{*sheet=style.overflow_wrap;}Ok(accepted)
+ Ok(accepted)
 }

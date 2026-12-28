@@ -321,14 +321,14 @@ fn css_opacity_calculated_work_and_copy_refusals_are_unknown_and_fresh_budget_re
     let (work,copies)=sizing_math::cost(&declaration.value);
     for (w,c) in [(work+copies-1,usize::MAX),(usize::MAX,copies-1)] {
         let mut style=Style::default();style.opacity=0.25;
-        let mut sheet=(0.75,true);let mut known=true;
+        let mut known=true;
         let mut budget=Budget::with_remaining(w,c);
-        apply(&mut style,&declaration,false,&mut sheet,(0.6,true),&mut known,&vars,&mut budget);
+        apply(&mut style,&declaration,(0.6,true),&mut known,&vars,&mut budget);
         assert!(!known);
         let(_,_,wr,cr)=budget.usage();assert!(wr||cr);
         let mut fresh=Budget::with_remaining(work+copies,copies);
-        apply(&mut style,&declaration,false,&mut sheet,(0.6,true),&mut known,&vars,&mut fresh);
-        assert!(known);assert_eq!(style.opacity,0.5);assert_eq!(sheet,(0.5,true));
+        apply(&mut style,&declaration,(0.6,true),&mut known,&vars,&mut fresh);
+        assert!(known);assert_eq!(style.opacity,0.5);
         assert_eq!(fresh.remaining(),(0,0));
     }
 }

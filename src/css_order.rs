@@ -84,8 +84,6 @@ pub(super) fn apply(
     style: &mut Style,
     parent: &Style,
     declaration: &Declaration,
-    inline: bool,
-    sheet: &mut Value,
     variables: &custom_properties::Variables,
     budget: &mut custom_properties::Budget,
 ) -> Result<(), ()> {
@@ -106,9 +104,7 @@ pub(super) fn apply(
         declaration.value.as_str()
     };
     let value = source.trim_ascii();
-    let next = if inline && value.eq_ignore_ascii_case("revert-layer") {
-        Some(sheet.clone())
-    } else if value.eq_ignore_ascii_case("inherit") {
+    let next = if value.eq_ignore_ascii_case("inherit") {
         Some(parent.order.clone())
     } else if wide(value) {
         Some(Value::default())
@@ -124,7 +120,6 @@ pub(super) fn apply(
     };
     if let Some(next) = next {
         style.order = next;
-        if !inline { *sheet = style.order.clone(); }
     }
     Ok(())
 }

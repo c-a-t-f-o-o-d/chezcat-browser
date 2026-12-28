@@ -88,7 +88,7 @@ pub(super) fn valid(name: &str, source: &str) -> bool {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn apply(style: &mut Style, parent: &Style, declaration: &Declaration, inline: bool, sheet: &mut Values, variables: &custom_properties::Variables, budget: &mut custom_properties::Budget, has_parent: bool) -> Result<bool, ()> {
+pub(super) fn apply(style: &mut Style, parent: &Style, declaration: &Declaration, variables: &custom_properties::Variables, budget: &mut custom_properties::Budget, has_parent: bool) -> Result<bool, ()> {
     let source = &declaration.value;
     let charge = |text: &str, budget: &mut custom_properties::Budget| {
         budget.work(text.len().max(1).div_ceil(64).saturating_mul(512))?;
@@ -109,8 +109,7 @@ pub(super) fn apply(style: &mut Style, parent: &Style, declaration: &Declaration
     let value = easing_trim(raw);
     let is = |wide: &str| value.eq_ignore_ascii_case(wide);
     let found = if is("initial") { Some(Values::default()) }
-        else if is("inherit") || is("unset") || is("revert") { Some(inherited) }
-        else if is("revert-layer") { Some(if inline { *sheet } else { inherited }) }
+        else if ["inherit", "unset", "revert", "revert-layer"].into_iter().any(is) { Some(inherited) }
         else {
             match name {
                 "word-break" => find(&WORDS, value).map(|found| Values { word: found.2, ..inherited }),
@@ -123,6 +122,5 @@ pub(super) fn apply(style: &mut Style, parent: &Style, declaration: &Declaration
     let mut own = Values::of(style);
     own.take(name, value);
     (style.word_break, style.line_break, style.hyphens) = (own.word, own.line, own.hyphens);
-    if !inline { sheet.take(name, value); }
     Ok(true)
 }

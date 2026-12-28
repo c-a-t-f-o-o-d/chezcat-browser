@@ -14,7 +14,7 @@ pub(super) fn valid(name: &str, source: &str) -> bool {
     property(name) && radii(source, corner(name).is_some()).is_some()
 }
 
-fn corner(name: &str) -> Option<usize> {
+pub(super) fn corner(name: &str) -> Option<usize> {
     match name {
         "border-top-left-radius" => Some(0),
         "border-top-right-radius" => Some(1),

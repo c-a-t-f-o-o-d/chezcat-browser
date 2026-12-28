@@ -105,3 +105,29 @@ fn a_page_follows_changes_of_links_languages_directions_and_controls() {
         assert_eq!(title(app, |app| app.navigate_location(at(&server, "/page"), true)), "widths false 1 1 1 1 1 1 1,2 3 4 5 6 7 8 9,b,0,false 1 1 1 1 1 1 1", "{:?}", app.events);
     });
 }
+
+/// `all` and the keywords that take declarations back, also from scripts.
+/// https://www.w3.org/TR/2022/CR-css-cascade-5-20220113/#all-shorthand
+#[test]
+fn elements_are_reset_with_all_and_revert() {
+    let page = "<html><head><style>@layer base{.box{color:rgb(1,2,3);width:40px}} \
+        .box{display:block;color:red;width:90px;opacity:.5} .low{color:revert-layer;width:revert-layer} .none{all:unset} \
+        h1.look{font-size:9px;opacity:.5} h1.look.back{all:revert}</style></head><body>\
+        <div id=low class='box low'>a</div><div id=none class='box none' style='--x:1px'>a</div><div id=own class=box>a</div>\
+        <h1 id=plain>a</h1><h1 id=back class='look back'>a</h1><script>\
+        function of(id, name) { return getComputedStyle(document.getElementById(id)).getPropertyValue(name); }\
+        var out = ['widths', document.getElementById('low').offsetWidth, of('low', 'color'), of('low', 'opacity'),\
+            of('none', 'display'), of('none', 'color'), of('none', 'opacity'), of('none', '--x')];\
+        out.push(of('back', 'font-size') === of('plain', 'font-size') && of('back', 'opacity') === '1' && of('back', 'font-weight') === '700');\
+        out.push(CSS.supports('all', 'unset'), CSS.supports('all', 'red'), CSS.supports('all: revert-layer'));\
+        var own = document.getElementById('own');\
+        own.style.setProperty('all', 'revert-layer'); out.push(own.style.length > 0, own.offsetWidth, of('own', 'color'));\
+        own.setAttribute('style', 'all: initial'); out.push(of('own', 'display'), of('own', 'color'));\
+        own.setAttribute('style', 'width: revert-layer'); out.push(own.offsetWidth);\
+        document.title = out.join('|');</script></body></html>";
+    in_both(|app| {
+        let server = Server::new(move |path, port| match path { "/page" => html("", page), _ => small(path, port) });
+        assert_eq!(title(app, |app| app.navigate_location(at(&server, "/page"), true)),
+            "widths|40|rgb(1, 2, 3)|0.5|inline|rgb(38, 54, 74)|1|1px|true|true|false|true|true|90|rgb(255, 0, 0)|inline|rgb(38, 54, 74)|90", "{:?}", app.events);
+    });
+}

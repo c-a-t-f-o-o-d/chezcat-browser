@@ -345,7 +345,7 @@ pub(super) fn border_property(name:&str)->bool {
 }
 pub(super) fn box_property(name:&str)->bool {
     layout_property(name) || box_spacing::property(name) || scroll_margin::property(name) || scroll_padding::property(name) || border_property(name) || inset_property(name) || image_placement::property(name)
-        || matches!(name,"background-color"|"background"|"color"|"font-size"|"list-style"|"list-style-type"|"text-decoration"|"text-decoration-line")
+        || matches!(name,"background-color"|"background-image"|"background"|"border-spacing"|"color"|"font-size"|"list-style"|"list-style-type"|"text-decoration"|"text-decoration-line")
 }
 fn border_value(value:&str)->bool {
     parse_border(value).is_some()
@@ -363,6 +363,7 @@ fn valid_box(name:&str,value:&str)->bool {
     if name=="list-style-type"{return list_style_type_value(value).is_some();}
     if name=="list-style"{return list_style::shorthand(value).is_some();}
     if name=="caption-side"{return matches!(value,"top"|"bottom");}
+    if name=="border-spacing"{return border_spacing_value(value).is_some();}
     if name=="display"{return display_value(value).is_some();}
     if name=="box-sizing"{return matches!(value,"content-box"|"border-box");}
     if matches!(name,"flex-grow"|"flex-shrink"){return flex_factor(value).is_some();}
@@ -404,6 +405,8 @@ pub(super) fn reset_box(style:&mut Style,parent:&Style,name:&str,inherit:bool) {
     match name{
         "list-style"|"list-style-type"=>{style.list_style=source.list_style;return;},
         "caption-side"=>{style.caption_bottom=source.caption_bottom;return;},
+        "border-spacing"=>{style.border_spacing=source.border_spacing.map(length);return;},
+        "background-image"=>{style.background_image=source.background_image.clone();return;},
         "width"=>{(style.width,style.sized[0])=(length(source.width),true);return;},"height"=>{(style.height,style.sized[1])=(length(source.height),true);return;},"min-width"=>{style.min_width=length(source.min_width);return;},"min-height"=>{style.min_height=length(source.min_height);return;},"max-width"=>{style.max_width=source.max_width.map(length);return;},"max-height"=>{style.max_height=source.max_height.map(length);return;},
         "display"=>{style.display=source.display;style.display_alias=source.display_alias;return;},"box-sizing"=>{style.border_box=source.border_box;return;},
         "flex-grow"=>{style.flex_grow=source.flex_grow;return;},"flex-shrink"=>{style.flex_shrink=source.flex_shrink;return;},"flex-basis"=>{style.flex_basis=length(source.flex_basis);return;},"flex"=>{style.flex_grow=source.flex_grow;style.flex_shrink=source.flex_shrink;style.flex_basis=length(source.flex_basis);return;},
@@ -525,15 +528,15 @@ pub(super) fn apply_box_with_parent(style:&mut Style,parent:&Style,declaration:&
     let result=substituted.ok().flatten();
     let value=result.as_deref().unwrap_or("").trim().to_ascii_lowercase();
     let inherited=matches!(declaration.name.as_str(),"color"|"font-size")
-        || matches!(declaration.name.as_str(),"image-rendering"|"caption-side"|"list-style"|"list-style-type") && has_element_parent;
+        || matches!(declaration.name.as_str(),"image-rendering"|"caption-side"|"border-spacing"|"list-style"|"list-style-type") && has_element_parent;
     if value.contains("calc("){let (work,copies)=sizing_math::cost(&value);if budget.work(work).and_then(|_|budget.copy(copies)).is_err(){reset_box(style,parent,&declaration.name,inherited);return true;}}
     if matches!(value.as_str(),"inherit"|"initial"|"unset") {
         // The finite background shorthand can inherit an existing single image
         // layer. Charge its URL copy independently of substituted token storage.
-        if value=="inherit" && declaration.name=="background"
+        if value=="inherit" && matches!(declaration.name.as_str(),"background"|"background-image")
             && budget.copy(parent.background_image.as_ref().map_or(0,|image|image.url.len())).is_err() {
             reset_box(style,parent,&declaration.name,false);
-            style.background_clip=None;style.background_origin=None;
+            if declaration.name=="background" {style.background_clip=None;style.background_origin=None;}
             return true;
         }
         let inherit=(value=="inherit" || (inherited && value=="unset"))
@@ -551,6 +554,11 @@ pub(super) fn apply_box_with_parent(style:&mut Style,parent:&Style,declaration:&
         if let Some(background)=background_shorthand::parse(raw) {
             background_shorthand::apply(style,background,declaration.stylesheet);
         } else {reset_box(style,parent,"background",false);}
+    } else if declaration.name=="background-image" {
+        // Addresses keep their case.
+        let raw=result.as_deref().unwrap_or("").trim();
+        style.background_image=if budget.copy(raw.len()).is_err() {None} else {background_image_url(raw)}
+            .map(|url|BackgroundImage {url,stylesheet:declaration.stylesheet});
     } else if valid_box(&declaration.name,&value) {
         apply(style,parent,&Declaration {name:declaration.name.clone(),value,important:declaration.important,stylesheet:declaration.stylesheet},has_element_parent);
     } else {reset_box(style,parent,&declaration.name,inherited);}

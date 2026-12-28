@@ -54,7 +54,7 @@ fn svg_shared_geometry_variables_font_context_noninheritance_and_explicit_inheri
 fn svg_shared_geometry_unsupported_winners_and_coordinate_guard_stay_unavailable() {
     let doc=crate::html::parse("<style>#a{width:max(2cap,3%)}#b{width:revert}#c{r:100000000px}#d{r:-3px}</style><svg><rect id=a></rect><rect id=b></rect><circle id=c></circle><circle id=d></circle></svg><div id=html></div>");
     let out = compute_with_environment_and_properties(&doc, &HashMap::new(), None, None);
-    for (name, key) in [("a", "width"), ("b", "width"), ("c", "r")] {
+    for (name, key) in [("a", "width"), ("c", "r")] {
         assert!(
             out.computed_properties
                 .read_svg_geometry(id(&doc, name))

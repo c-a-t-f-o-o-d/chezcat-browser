@@ -29,14 +29,10 @@ pub(super) fn valid(value: &str) -> bool {
             && value.split(',').all(|part| keyword(part.trim()).is_some())
 }
 
-/// The sheet checkpoint excludes element-attached declarations. This supports
-/// inline revert-layer without a second variable substitution or cascade pass.
 pub(super) fn apply(
     style: &mut Style,
     parent: &Style,
     declaration: &Declaration,
-    is_inline: bool,
-    sheet: &mut Option<BackgroundOrigin>,
     variables: &custom_properties::Variables,
     budget: &mut custom_properties::Budget,
 ) -> bool {
@@ -54,9 +50,6 @@ pub(super) fn apply(
             Ok(None) => "initial",
             Err(()) => {
                 style.background_origin = None;
-                if !is_inline {
-                    *sheet = None;
-                }
                 return true;
             }
         }
@@ -68,17 +61,11 @@ pub(super) fn apply(
         Some(Some(origin))
     } else if value.eq_ignore_ascii_case("inherit") {
         Some(parent.background_origin)
-    } else if ["initial", "unset", "revert"]
+    } else if ["initial", "unset", "revert", "revert-layer"]
         .iter()
         .any(|word| value.eq_ignore_ascii_case(word))
     {
         Some(Some(BackgroundOrigin::PaddingBox))
-    } else if value.eq_ignore_ascii_case("revert-layer") {
-        Some(if is_inline {
-            *sheet
-        } else {
-            Some(BackgroundOrigin::PaddingBox)
-        })
     } else if valid(value) {
         // Retain a recognized but unsupported winner, rather than resurrecting
         // an earlier supported value. Multiple-layer positioning remains unavailable in
@@ -91,9 +78,6 @@ pub(super) fn apply(
     };
     if let Some(origin) = origin {
         style.background_origin = origin;
-        if !is_inline {
-            *sheet = origin;
-        }
     }
     true
 }

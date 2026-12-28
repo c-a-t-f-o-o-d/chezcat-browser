@@ -43,9 +43,9 @@ fn background_origin_variables_computed_invalids_sheet_rollback_and_refusal() {
     assert_eq!(style("#parent{background-origin:border-box;--x:var(--missing,inherit)}","background:var(--x)").background_origin,Some(BorderBox));
     assert_eq!(style("#target{background-origin:content-box}","background:blue;background-origin:revert-layer").background_origin,Some(ContentBox));
     assert_eq!(style("#target{background-origin:content-box;background:url(Tile.ppm)}","background-origin:revert-layer").background_origin,Some(PaddingBox));
-    let mut got=Style::default();got.background_origin=Some(ContentBox);let mut sheet=got.background_origin;
+    let mut got=Style::default();got.background_origin=Some(ContentBox);
     let mut budget=custom_properties::Budget::default().operation(0,0);
     let declaration=Declaration{name:"background-origin".into(),value:"var(--missing,content-box)".into(),important:false,stylesheet:None};
-    assert!(apply(&mut got,&Style::default(),&declaration,false,&mut sheet,&custom_properties::Variables::default(),&mut budget));
-    assert_eq!(got.background_origin,None);assert_eq!(sheet,None);
+    assert!(apply(&mut got,&Style::default(),&declaration,&custom_properties::Variables::default(),&mut budget));
+    assert_eq!(got.background_origin,None);
 }

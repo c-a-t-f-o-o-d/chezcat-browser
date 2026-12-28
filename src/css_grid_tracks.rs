@@ -177,7 +177,6 @@ fn placement(name: &str, value: &str, mut lines: [GridLine; 2]) -> Option<[GridL
 
 fn apply_placement(
     style: &mut Style, parent: &Style, name: &str, value: &str, variable: bool,
-    inline: bool, sheet: &mut [GridLine; 2],
 ) {
     let mut next = style.grid_column;
     if !wide(value) {
@@ -191,7 +190,6 @@ fn apply_placement(
     } else {
         let source = match value {
             "inherit" => parent.grid_column,
-            "revert-layer" if inline => *sheet,
             _ => [GridLine::Auto; 2],
         };
         match name {
@@ -201,12 +199,11 @@ fn apply_placement(
         }
     }
     style.grid_column = next;
-    if !inline { *sheet = next; }
 }
 
 pub(super) fn apply(
-    style: &mut Style, parent: &Style, declaration: &Declaration, inline: bool,
-    sheet: &mut GridColumns, placement_sheet: &mut [GridLine; 2], variables: &custom_properties::Variables,
+    style: &mut Style, parent: &Style, declaration: &Declaration,
+    variables: &custom_properties::Variables,
     budget: &mut custom_properties::Budget,
 ) -> Result<(), ()> {
     let variable = custom_properties::has_var(&declaration.value);
@@ -219,16 +216,14 @@ pub(super) fn apply(
     budget.copy(source.len())?;
     let value = source.trim_ascii().to_ascii_lowercase();
     if declaration.name != "grid-template-columns" {
-        apply_placement(style, parent, &declaration.name, &value, variable, inline, placement_sheet);
+        apply_placement(style, parent, &declaration.name, &value, variable);
         return Ok(());
     }
     let next = if value == "inherit" { Some(parent.grid_columns.clone()) }
-        else if inline && value == "revert-layer" { Some(sheet.clone()) }
         else if wide(&value) { Some(GridColumns::default()) }
         else { parse(source, budget)?.or_else(|| variable.then(GridColumns::default)) };
     if let Some(next) = next {
         style.grid_columns = next;
-        if !inline { *sheet = style.grid_columns.clone(); }
     }
     Ok(())
 }

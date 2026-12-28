@@ -30,8 +30,7 @@ fn values(value: &str) -> Option<Pair> {
 pub(super) fn valid(value: &str) -> bool { values(value).is_some() }
 
 pub(super) fn apply(
-    style: &mut Style, parent: &Style, declaration: &Declaration, inline: bool,
-    sheet_align: &mut FlexAlign, sheet_grid: &mut (Justify, Justify),
+    style: &mut Style, parent: &Style, declaration: &Declaration,
     variables: &custom_properties::Variables, budget: &mut custom_properties::Budget,
     has_element_parent: bool,
 ) -> Result<(), ()> {
@@ -45,8 +44,7 @@ pub(super) fn apply(
     let initial = (FlexAlign::Stretch, Justify::Normal);
     let pair = match value.as_str() {
         "inherit" if has_element_parent => Some((parent.align_items, parent.justify_items)),
-        "inherit" | "initial" | "unset" | "revert" => Some(initial),
-        "revert-layer" => Some(if inline { (*sheet_align, sheet_grid.0) } else { initial }),
+        "inherit" | "initial" | "unset" | "revert" | "revert-layer" => Some(initial),
         _ => match values(&value) {
             // A valid but unavailable first producer declines completeness;
             // neither half may be committed as a successful shorthand.
@@ -59,7 +57,6 @@ pub(super) fn apply(
     if let Some((align, justify)) = pair {
         style.align_items = align;
         style.justify_items = justify;
-        if !inline { *sheet_align = align; sheet_grid.0 = justify; }
     }
     Ok(())
 }
@@ -97,7 +94,7 @@ mod tests {
  }
  #[test]
  fn place_items_substitution_refusal_is_atomic_and_recovers(){
-  for(work,copies)in[(0,100000),(100000,0)]{let d=Declaration{name:"place-items".into(),value:"var(--missing,center right)".into(),important:false,stylesheet:None};let mut s=Style::default();s.align_items=FlexAlign::LogicalEnd;s.justify_items=Justify::SelfStart;s.width=Length::Px(23.0);let mut align=s.align_items;let mut grid=(s.justify_items,Justify::Auto);assert!(apply(&mut s,&Style::default(),&d,false,&mut align,&mut grid,&custom_properties::Variables::default(),&mut custom_properties::Budget::with_remaining(work,copies),true).is_err());assert_eq!((s.align_items,s.justify_items,align,grid.0,s.width),(FlexAlign::LogicalEnd,Justify::SelfStart,FlexAlign::LogicalEnd,Justify::SelfStart,Length::Px(23.0)));assert!(apply(&mut s,&Style::default(),&d,false,&mut align,&mut grid,&custom_properties::Variables::default(),&mut custom_properties::Budget::default(),true).is_ok());assert_eq!((s.align_items,s.justify_items,align,grid.0),(FlexAlign::Center,Justify::Right,FlexAlign::Center,Justify::Right));}
+  for(work,copies)in[(0,100000),(100000,0)]{let d=Declaration{name:"place-items".into(),value:"var(--missing,center right)".into(),important:false,stylesheet:None};let mut s=Style::default();s.align_items=FlexAlign::LogicalEnd;s.justify_items=Justify::SelfStart;s.width=Length::Px(23.0);assert!(apply(&mut s,&Style::default(),&d,&custom_properties::Variables::default(),&mut custom_properties::Budget::with_remaining(work,copies),true).is_err());assert_eq!((s.align_items,s.justify_items,s.width),(FlexAlign::LogicalEnd,Justify::SelfStart,Length::Px(23.0)));assert!(apply(&mut s,&Style::default(),&d,&custom_properties::Variables::default(),&mut custom_properties::Budget::default(),true).is_ok());assert_eq!((s.align_items,s.justify_items),(FlexAlign::Center,Justify::Right));}
   let d=document("#target{place-items:last baseline center}","<div id=target></div>");for transform in [false,true]{let(mut work,mut copies)=(usize::MAX,usize::MAX);let mut budget=CssBudget::new(&mut work,&mut copies);let result=if transform{compute_with_environment_and_properties_transform_budgeted_cached(&d,&HashMap::new(),None,None,&mut budget,None)}else{compute_with_environment_and_properties_budgeted_cached(&d,&HashMap::new(),None,None,&mut budget,None)};assert!(result.is_err());}
  }
  #[test]

@@ -87,9 +87,7 @@ pub(super) fn apply(
     style: &mut Style,
     parent: &Style,
     decl: &Declaration,
-    inline: bool,
     initial_hidden: bool,
-    sheet: &mut ([bool; 2], PointerEvents),
     variables: &custom_properties::Variables,
     budget: &mut custom_properties::Budget,
 ) -> bool {
@@ -115,31 +113,15 @@ pub(super) fn apply(
     };
     let value = source.trim_ascii().to_ascii_lowercase();
     if decl.name == "pointer-events" {
-        let result = if inline && value == "revert-layer" {
-            Some(sheet.1)
-        } else {
-            PointerEvents::parse(&value, parent.pointer_events).or_else(|| substituted.then_some(parent.pointer_events))
-        };
-        if let Some(value) = result {
+        if let Some(value) = PointerEvents::parse(&value, parent.pointer_events).or_else(|| substituted.then_some(parent.pointer_events)) {
             style.pointer_events = value;
-            if !inline {
-                sheet.1 = value;
-            }
         }
         return true;
     }
-    let result = if inline && value == "revert-layer" {
-        Some(sheet.0[index])
-    } else {
-        literal(&decl.name, &value, inherited, initial_hidden).or_else(|| substituted.then_some(unset))
-    };
-    if let Some(value) = result {
+    if let Some(value) = literal(&decl.name, &value, inherited, initial_hidden).or_else(|| substituted.then_some(unset)) {
         match index {
             0 => style.visible = value,
             _ => style.skip_contents = value,
-        }
-        if !inline {
-            sheet.0[index] = value;
         }
     }
     true

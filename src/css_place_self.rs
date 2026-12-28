@@ -29,8 +29,7 @@ fn values(value: &str) -> Option<Pair> {
 }
 pub(super) fn valid(value: &str) -> bool { values(value).is_some() }
 pub(super) fn apply(
-    style: &mut Style, parent: &Style, declaration: &Declaration, inline: bool,
-    sheet_align: &mut Option<FlexAlign>, sheet_grid: &mut (Justify, Justify),
+    style: &mut Style, parent: &Style, declaration: &Declaration,
     variables: &custom_properties::Variables, budget: &mut custom_properties::Budget,
     has_element_parent: bool,
 ) -> Result<(), ()> {
@@ -44,8 +43,7 @@ pub(super) fn apply(
     let initial = (None, Justify::Auto);
     let pair = match value.as_str() {
         "inherit" if has_element_parent => Some((parent.align_self, parent.justify_self)),
-        "inherit" | "initial" | "unset" | "revert" => Some(initial),
-        "revert-layer" => Some(if inline { (*sheet_align, sheet_grid.1) } else { initial }),
+        "inherit" | "initial" | "unset" | "revert" | "revert-layer" => Some(initial),
         _ => match values(&value) {
             Some(Pair { align: Align::Unavailable, .. }) => return Err(()),
             Some(Pair { align: Align::Known(align), justify }) => Some((align, justify)),
@@ -56,7 +54,6 @@ pub(super) fn apply(
     if let Some((align, justify)) = pair {
         style.align_self = align;
         style.justify_self = justify;
-        if !inline { *sheet_align = align; sheet_grid.1 = justify; }
     }
     Ok(())
 }
@@ -91,7 +88,7 @@ mod tests {
  }
  #[test]
  fn place_self_substitution_refusal_atomic_snapshot_recovery(){
-  for(work,copies)in[(0,100000),(100000,0)]{let d=Declaration{name:"place-self".into(),value:"var(--missing,center right)".into(),important:false,stylesheet:None};let mut s=Style::default();s.align_self=Some(FlexAlign::LogicalEnd);s.justify_self=Justify::SelfStart;s.width=Length::Px(23.0);let mut align=s.align_self;let mut grid=(Justify::Right,s.justify_self);assert!(apply(&mut s,&Style::default(),&d,false,&mut align,&mut grid,&custom_properties::Variables::default(),&mut custom_properties::Budget::with_remaining(work,copies),true).is_err());assert_eq!((s.align_self,s.justify_self,align,grid.0,grid.1,s.width),(Some(FlexAlign::LogicalEnd),Justify::SelfStart,Some(FlexAlign::LogicalEnd),Justify::Right,Justify::SelfStart,Length::Px(23.0)));assert!(apply(&mut s,&Style::default(),&d,false,&mut align,&mut grid,&custom_properties::Variables::default(),&mut custom_properties::Budget::default(),true).is_ok());assert_eq!((s.align_self,s.justify_self,align,grid.0,grid.1),(Some(FlexAlign::Center),Justify::Right,Some(FlexAlign::Center),Justify::Right,Justify::Right));}
+  for(work,copies)in[(0,100000),(100000,0)]{let d=Declaration{name:"place-self".into(),value:"var(--missing,center right)".into(),important:false,stylesheet:None};let mut s=Style::default();s.align_self=Some(FlexAlign::LogicalEnd);s.justify_self=Justify::SelfStart;s.width=Length::Px(23.0);assert!(apply(&mut s,&Style::default(),&d,&custom_properties::Variables::default(),&mut custom_properties::Budget::with_remaining(work,copies),true).is_err());assert_eq!((s.align_self,s.justify_self,s.width),(Some(FlexAlign::LogicalEnd),Justify::SelfStart,Length::Px(23.0)));assert!(apply(&mut s,&Style::default(),&d,&custom_properties::Variables::default(),&mut custom_properties::Budget::default(),true).is_ok());assert_eq!((s.align_self,s.justify_self),(Some(FlexAlign::Center),Justify::Right));}
  }
  #[test]
  fn place_self_unavailable_first_declines_both_metered_routes(){
