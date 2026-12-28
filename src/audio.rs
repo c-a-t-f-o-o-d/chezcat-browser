@@ -34,9 +34,27 @@ pub struct Clip {
     limits: Limits,
 }
 #[cfg(test)]
-crate::wire::by_number!(Clip, Clip {
-    data: Vec::new(), samples: 0..0, channels: 1, sample_rate: 8000, bits: 8, frames: 0, duration: Duration::ZERO, align: 1, limits: Limits::default(),
-});
+mod bytes {
+    use super::*;
+    use crate::wire::{once, Pick, Wire};
+    once!(Clip { data, samples, channels, sample_rate, bits, frames, duration, align, limits } if |clip| clip.holds());
+    impl Clip {
+        /// What everybody who plays a sound relies on.
+        fn holds(&self) -> bool {
+            self.samples.end <= self.data.len() && self.channels > 0 && self.sample_rate > 0 && self.limits.block_frames > 0
+                && self.align == usize::from(self.channels) * usize::from(self.bits.div_ceil(8)) && self.align > 0
+                && usize::try_from(self.frames).ok().and_then(|frames| frames.checked_mul(self.align)).is_some_and(|bytes| bytes <= self.samples.len())
+        }
+        fn sample(pick: &mut Pick) -> Self {
+            let (channels, frames) = (1 + pick.below(2) as u16, pick.below(4));
+            let align = 2 * usize::from(channels);
+            let before = pick.below(3);
+            let samples = before..before + frames * align;
+            Self { data: (0..samples.end).map(|_| Wire::any(pick)).collect(), samples, channels, sample_rate: 8000, bits: 16, frames: frames as u64,
+                duration: Wire::any(pick), align, limits: Limits { block_frames: 1 + pick.below(9), ..Wire::any(pick) } }
+        }
+    }
+}
 impl std::fmt::Debug for Clip {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PcmClip")

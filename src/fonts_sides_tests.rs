@@ -19,7 +19,7 @@ impl PageFonts {
         found.insert(Arc::as_ptr(&self.0.unseen) as usize);
         for face in &self.0.faces {
             found.extend([Arc::as_ptr(&face.progress) as usize, Arc::as_ptr(&face.since) as usize, Arc::as_ptr(&face.asked) as usize]);
-            if let Some(font) = &face.font { font.face().test_caches(found); }
+            if let Some(font) = &face.font { font.face().unwrap().test_caches(found); }
         }
         for family in &self.0.families { found.extend([Arc::as_ptr(&family.reach) as usize, Arc::as_ptr(&family.lowest) as usize]); }
     }
@@ -129,9 +129,12 @@ fn nobody_draws_with_what_crosses() {
     own.extend(page.test_caches());
     draw(&window);
     draw(&page);
-    let faces: Vec<&Arc<Face>> = sent.page_fonts.0.faces.iter().map(|face| &face.font.as_ref().unwrap().sealed.0)
-        .chain(sent.installed.iter().flat_map(|own| &own.0.faces).map(|face| &face.1.1)).collect();
-    assert!(faces.len() >= 5);
+    // A face of the page crosses as its font and what its rule says.
+    for face in sent.page_fonts.0.faces.iter().map(|face| &face.font.as_ref().unwrap().sealed) {
+        assert!(face.test_caches().iter().all(|cache| !own.contains(cache)));
+    }
+    let faces: Vec<&Arc<Face>> = sent.installed.iter().flat_map(|own| &own.0.faces).map(|face| &face.1.1).collect();
+    assert!(sent.page_fonts.0.faces.len() == 5 && !faces.is_empty());
     for face in faces {
         let mut found = HashSet::new();
         face.test_caches(&mut found);
@@ -165,7 +168,7 @@ fn both_sides_keep_their_faces_from_message_to_message() {
     let mut answer = page.page_fonts.apart();
     answer.link(&window.page_fonts);
     assert!(window.adopt(&answer));
-    let faces = |book: &Book| book.page_fonts.0.faces.iter().map(|face| face.font.as_ref().unwrap().face().clone()).collect::<Vec<_>>();
+    let faces = |book: &Book| book.page_fonts.0.faces.iter().map(|face| face.font.as_ref().unwrap().face().unwrap().clone()).collect::<Vec<_>>();
     let (theirs, ours, before) = (faces(&page), faces(&window), faces(&mine));
     assert!(theirs.iter().zip(&ours).all(|(theirs, ours)| !Arc::ptr_eq(theirs, ours) && theirs.is(ours)));
     // The other faces of the window are the ones that it had.
@@ -219,16 +222,35 @@ fn a_thread_lets_go_of_fonts_that_nothing_uses() {
     assert!(first.upgrade().is_none());
 }
 
+/// Text falls back when a message brings a font that cannot be read.
+#[test]
+fn a_damaged_font_is_like_none() {
+    let window = window();
+    let mut bytes = crate::wire::Output::new();
+    window.sent().write(&mut bytes);
+    let file = variable_fixture();
+    let at = bytes.windows(file.len()).position(|part| part == file).unwrap();
+    // The number of its tables.
+    bytes[at + 4..at + 6].fill(0xff);
+    let page = SentBook::read(&mut crate::wire::Input::new(&bytes)).unwrap().open(None);
+    assert_eq!(page.len() + 1, window.len());
+    let family = |name: &str| page.find(&[name.to_owned(), "Arial".to_owned()], &Wanted::new(400, false), Some('A')).unwrap().family.clone();
+    assert_eq!([family("Axis"), family("Plain")], ["Arial", "Plain"]);
+}
+
 #[test]
 fn a_book_of_fonts_survives_as_bytes() {
     let mut pick = crate::wire::Pick::default();
     for _ in 0..20 { crate::wire::check(&SentBook::any(&mut pick), SentBook::write, SentBook::read); }
     let window = window();
-    let page = super::bytes::crossed(&window, None);
+    let side = crate::loader::numbered::Side::new();
+    let page = super::bytes::crossed(side, &window, None);
     let (mut own, mut other) = (HashSet::new(), HashSet::new());
     window.page_fonts.test_caches(&mut own);
     page.page_fonts.test_caches(&mut other);
-    assert!(window.same_faces(&page) && own.is_disjoint(&other));
-    assert!(draw(&page) == draw(&window));
-    assert!(super::bytes::crossed(&window, Some(&page.page_fonts)).faces.iter().zip(&page.faces).all(|(one, two)| Arc::ptr_eq(one, two)));
+    assert!(own.is_disjoint(&other) && draw(&page) == draw(&window));
+    // Each side gets the fonts back that it had, and nothing looks changed.
+    assert!(super::bytes::crossed(side, &window, Some(&page.page_fonts)).faces.iter().zip(&page.faces).all(|(one, two)| Arc::ptr_eq(one, two)));
+    let home = super::bytes::crossed(side, &page, Some(&window.page_fonts));
+    assert!(home.same_faces(&window) && window.same_faces(&home) && home.test_faces() == window.test_faces());
 }

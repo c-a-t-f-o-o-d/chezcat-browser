@@ -327,6 +327,34 @@ pub(crate) fn fixture_font_with(more: &[(u32, u32)], tables: Vec<([u8; 4], Vec<u
     sfnt(all)
 }
 
+/// Other measures, a place on the axes and the text form of signs belong to a
+/// font and not to its file.
+#[test]
+fn a_font_that_crosses_keeps_what_differs_from_its_file() {
+    let sent = |font: &Font| {
+        let sealed = crate::wire::across_line(crate::loader::numbered::Side::new(), font.sealed());
+        assert!(sealed.read.get().is_none() && sealed.size() == font.size(), "only the file crosses");
+        sealed.opened().unwrap()
+    };
+    let same = |one: &Font, two: &Font| (1..5).all(|glyph| one.advance(glyph, 20.0) == two.advance(glyph, 20.0)
+        && one.rasterize(glyph, 20.0).unwrap().coverage == two.rasterize(glyph, 20.0).unwrap().coverage)
+        && (0..3).all(|line| one.own_line(line) == two.own_line(line)) && one.place() == two.place();
+    let plain = Arc::new(Font::parse(&variable_fixture()).unwrap());
+    let heavy = Arc::new(plain.instance(&[(*b"wght", 900.0)]).unwrap());
+    let measured = heavy.measured(1.5, [Some(0.5), None, Some(0.25)]);
+    for font in [&plain, &heavy, &measured] { assert!(same(font, &sent(font)) && font.file() != sent(font).file()); }
+    assert!(!same(&plain, &sent(&heavy)) && !same(&heavy, &sent(&measured)));
+    let signs = Font::parse(&fixture_font_with(&[], super::one_document())).unwrap();
+    assert!(sent(&signs).documents.is_some() && sent(&signs.without_colors()).documents.is_none());
+    // A place that the axes do not have, and a file that is cut.
+    let refused = |change: &dyn Fn(&mut Sealed)| {
+        let mut sealed = Sealed { file: heavy.bytes.clone(), directory: 0, units: 1000.0, lines: [None; 3], place: heavy.place().to_vec(), uncolored: false, read: OnceLock::new() };
+        change(&mut sealed);
+        Arc::new(sealed).opened().is_none()
+    };
+    assert!(!refused(&|_| {}) && refused(&|font| font.place.push(0)) && refused(&|font| font.directory = usize::MAX - 3) && refused(&|font| font.file = font.file[..40].into()));
+}
+
 pub(super) fn woff_from_sfnt(font: &[u8]) -> Vec<u8> {
     let n = usize::from(u16_at(font, 4).unwrap());
     let mut out = vec![0u8; 44 + n * 20];

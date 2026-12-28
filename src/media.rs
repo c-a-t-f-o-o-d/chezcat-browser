@@ -60,7 +60,27 @@ pub struct Clip {
     limits: Limits,
 }
 #[cfg(test)]
-crate::wire::by_number!(Clip, Clip { data: Vec::new(), frames: Vec::new(), width: 1, height: 1, duration: Duration::ZERO, limits: Limits::default() });
+mod bytes {
+    use super::*;
+    use crate::wire::{once, wire, Pick, Wire};
+    wire!(struct Frame { bytes, time, key_start });
+    once!(Clip { data, frames, width, height, duration, limits } if |clip| clip.holds());
+    impl Clip {
+        /// What everybody who shows a film relies on.
+        fn holds(&self) -> bool {
+            self.width > 0 && self.height > 0
+                && self.frames.iter().enumerate().all(|(index, frame)| frame.bytes.end <= self.data.len() && frame.key_start <= index)
+        }
+        fn sample(pick: &mut Pick) -> Self {
+            let data: Vec<u8> = (0..pick.below(9)).map(|_| Wire::any(pick)).collect();
+            let frames = (0..pick.below(4)).map(|index| {
+                let start = pick.below(data.len() + 1);
+                Frame { bytes: start..start + pick.below(data.len() - start + 1), time: Wire::any(pick), key_start: pick.below(index + 1) }
+            }).collect();
+            Self { data, frames, width: 1 + pick.below(9), height: 1 + pick.below(9), duration: Wire::any(pick), limits: Wire::any(pick) }
+        }
+    }
+}
 impl std::fmt::Debug for Clip {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Clip")

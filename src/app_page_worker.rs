@@ -308,7 +308,7 @@ pub(crate) struct Presentation<P> {
 
 impl<P: Crosses> Message for Presentation<P> {
     #[cfg(test)]
-    fn across(self) -> Self { Presentation::across(self) }
+    fn across(self, side: Side) -> Self { Presentation::across(self, side) }
 }
 
 pub(crate) struct PageView<P> {
@@ -557,7 +557,7 @@ impl PageWorkers {
         let (commands, incoming) = mpsc::sync_channel::<Envelope<C>>(queue_capacity);
         let (completed, events) = mpsc::sync_channel(queue_capacity);
         let (close, close_requested) = mpsc::sync_channel::<CloseDocument>(1);
-        let (finished, frames) = line();
+        let (finished, frames) = line(side);
         let (stops, page_stops) = Stops::line();
         let transfers = Arc::new(Transfers::default());
         let page_transfers = Changes::to(&transfers);

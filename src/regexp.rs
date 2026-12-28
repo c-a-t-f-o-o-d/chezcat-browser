@@ -1153,7 +1153,7 @@ pub struct Regex {
 /// can make a program that the compiler would not make.
 #[cfg(test)]
 impl crate::wire::Wire for Regex {
-    fn write(&self, out: &mut Vec<u8>) {
+    fn write(&self, out: &mut crate::wire::Output) {
         self.source_units.clone().unwrap_or_else(|| self.source.encode_utf16().collect()).write(out);
         let flags = self.flags;
         [(flags.has_indices, 'd'), (flags.global, 'g'), (flags.insensitive, 'i'), (flags.multiline, 'm'), (flags.dot_all, 's'),

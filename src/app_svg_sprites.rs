@@ -4,7 +4,8 @@
 //! requested once for a document, under its content rules.
 //! https://www.w3.org/TR/SVG2/linking.html#processingURL-fetch
 use super::*;
-use crate::image::{SvgPicture, SvgSprite};
+use crate::image::SvgPicture;
+use crate::loader::page_decode::SvgElements;
 use crate::scripting::DynamicImage;
 use image_jobs::Slot;
 use std::sync::Arc;
@@ -49,7 +50,7 @@ impl Wanted {
 pub(super) enum Resource {
     /// The address is that of the page itself.
     Document,
-    File(Arc<SvgSprite>),
+    File(Arc<SvgElements>),
     Picture(Arc<SvgPicture>),
 }
 
@@ -57,7 +58,7 @@ impl Resource {
     fn bytes(&self) -> usize {
         match self {
             Self::Document => 0,
-            Self::File(sprite) => sprite.bytes(),
+            Self::File(file) => file.bytes(),
             Self::Picture(picture) => picture.bytes(),
         }
     }
@@ -76,25 +77,31 @@ pub(super) fn same(one: &Available, two: &Available) -> bool {
     }))
 }
 
-/// Files that were read cross by number.
 #[cfg(test)]
 mod bytes {
     use super::*;
-    use crate::wire::{by_number, wire};
+    use crate::wire::wire;
     const DRAWING: &[u8] = b"<svg xmlns='http://www.w3.org/2000/svg' width='2' height='2'><rect id='a' width='2' height='2'/></svg>";
     wire!(enum Wanted { Elements { address, sheet }, Picture { address, cors } });
     wire!(enum Resource { Document, File(file), Picture(picture) });
-    by_number!(SvgSprite, SvgSprite::parse(DRAWING, &|| Ok(())).unwrap());
-    by_number!(SvgPicture, SvgPicture::decode(DRAWING, &|| Ok(())).unwrap());
 
     #[test]
     fn a_copy_has_the_same_files_until_one_changes() {
-        let sprite = || Resource::File(Arc::new(SvgSprite::parse(DRAWING, &|| Ok(())).unwrap()));
+        let sprite = || Resource::File(Arc::new(SvgElements::read(DRAWING.to_vec(), &|| Ok(())).unwrap()));
         let picture = || Resource::Picture(Arc::new(SvgPicture::decode(DRAWING, &|| Ok(())).unwrap()));
         let name = |address: &str| Wanted::Elements { address: address.into(), sheet: None };
         let files: Available = Arc::new(HashMap::from([(name("a"), sprite()), (name("b"), picture()), (name("c"), Resource::Document)]));
-        let copy = crate::wire::across(files.clone());
-        assert!(!Arc::ptr_eq(&files, &copy) && same(&files, &copy) && same(&files, &files));
+        // The page gets the files that it had, and the window its own ones.
+        let side = crate::loader::numbered::Side::new();
+        let copy = crate::wire::across_line(side, files.clone());
+        for (one, two) in [(&copy, &files), (&files, &copy)] {
+            let again = crate::wire::across_line(side, two.clone());
+            assert!(!Arc::ptr_eq(one, &again) && same(one, &again) && !same(two, &again));
+        }
+        assert!(same(&files, &files));
+        // Only the bytes have crossed, and they can be read.
+        let Some(Resource::File(file)) = copy.get(&name("a")) else { panic!("no file") };
+        assert!(file.bytes() == DRAWING.len() && file.elements().is_some_and(|elements| elements.find("a").is_some()));
         let with = |address: &str, file: Resource| { let mut other = (*files).clone(); other.insert(name(address), file); Arc::new(other) };
         for other in [with("d", sprite()), with("a", sprite()), with("a", picture()), with("b", picture()), with("c", sprite())] {
             assert!(!same(&files, &other) && !same(&other, &files));

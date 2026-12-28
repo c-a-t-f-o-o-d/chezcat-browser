@@ -1,12 +1,12 @@
-//! The byte form of a finished frame. Only the layout crosses by number, and
-//! only tests look at it.
+//! The byte form of a finished frame. Test builds put the layout beside it,
+//! which is no part of the message.
 use super::*;
 use crate::app::page_worker::PageView;
 use crate::html::Namespace;
 use crate::css::BackgroundImage;
 use crate::layout::{BorderRect, FragmentScroll, LayoutLimit, ViewportLayout};
 use super::shown_page::{Aims, ControlPlace, Edges, Inset, Part, PartKind, Region, ShownPage, Text};
-use crate::wire::{by_number, check, wire, Broken, Input, Pick, Wire};
+use crate::wire::{check, wire, Broken, Input, Pick, Wire};
 
 wire!(struct NativePageFrame {
     frame_number, alternate_document_scroll, fragment_scroll, find_matches, find_index, media_controls, media_work, inline_images, inline_notice,
@@ -25,7 +25,7 @@ wire!(struct Region { node, area, link, control, drawing, own });
 
 /// Only places that the text has are read, because they are looked up later.
 impl Wire for Edges {
-    fn write(&self, out: &mut Vec<u8>) {
+    fn write(&self, out: &mut crate::wire::Output) {
         match self {
             Self::Even(advance) => (true, *advance).write(out),
             Self::Shaped { along, starts, rtl } => { false.write(out); along.write(out); starts.write(out); rtl.write(out); }
@@ -51,7 +51,7 @@ impl Wire for Edges {
 
 /// The content of a drawing can have drawings with content.
 impl Wire for Inset {
-    fn write(&self, out: &mut Vec<u8>) {
+    fn write(&self, out: &mut crate::wire::Output) {
         (self.node, self.corner).write(out);
         self.area.write(out);
         self.placed.write(out);
@@ -73,11 +73,32 @@ wire!(struct InspectedNode { node, namespace, child_count, border });
 wire!(enum Namespace { None, Html, Svg, UnknownForeign, Other });
 wire!(struct BorderRect { x, y, width, height, fixed });
 wire!(enum FragmentScroll { Top, Position(offset), Stay, Missing });
-by_number!(ViewportLayout, layout::build(&html::parse("<p>Text"), 100, 1.0, &HashMap::new(), &HashMap::new()).into_parts().0);
+/// Tests find the layout of a frame here while somebody has it.
+static LAYOUTS: std::sync::Mutex<Vec<std::sync::Weak<ViewportLayout>>> = std::sync::Mutex::new(Vec::new());
+impl Wire for ViewportLayout {
+    fn write(&self, _: &mut crate::wire::Output) { unreachable!("a layout has several owners") }
+    fn read(_: &mut Input<'_>) -> Result<Self, Broken> { Err(Broken::Value) }
+    fn any(_: &mut Pick) -> Self { layout::build(&html::parse("<p>Text"), 100, 1.0, &HashMap::new(), &HashMap::new()).into_parts().0 }
+    fn write_shared(value: &Arc<Self>, out: &mut crate::wire::Output) {
+        let mut layouts = LAYOUTS.lock().unwrap();
+        layouts.retain(|layout| layout.strong_count() > 0);
+        layouts.push(Arc::downgrade(value));
+        (Arc::as_ptr(value) as usize).write(out);
+    }
+    fn read_shared(input: &mut Input<'_>) -> Result<Arc<Self>, Broken> {
+        let place = usize::read(input)?;
+        LAYOUTS.lock().unwrap().iter().filter(|layout| layout.as_ptr() as usize == place).find_map(std::sync::Weak::upgrade).ok_or(Broken::Value)
+    }
+    fn any_shared(pick: &mut Pick) -> Arc<Self> {
+        // Nobody else keeps the layouts of a test.
+        static SAMPLES: std::sync::OnceLock<[Arc<ViewportLayout>; 2]> = std::sync::OnceLock::new();
+        SAMPLES.get_or_init(|| std::array::from_fn(|_| Arc::new(Self::any(&mut Pick::default()))))[pick.below(2)].clone()
+    }
+}
 
 /// The pixels cross. The painter of a page leaves nothing else behind.
 impl Wire for Canvas {
-    fn write(&self, out: &mut Vec<u8>) {
+    fn write(&self, out: &mut crate::wire::Output) {
         assert!(self.ui_font_spec(1).is_none(), "the font of the browser is not for a page");
         (self.width, self.height).write(out);
         self.pixels.write(out);
@@ -116,7 +137,7 @@ fn the_pixels_of_a_frame_fit_its_size() {
     let sent = crate::wire::across(canvas);
     assert_eq!((sent.width, sent.height, sent.pixels[4]), (3, 2, 0x123456));
     let read = |size: (usize, usize), count: usize| {
-        let mut bytes = Vec::new();
+        let mut bytes = crate::wire::Output::new();
         size.write(&mut bytes);
         vec![7u32; count].write(&mut bytes);
         Canvas::read(&mut Input::new(&bytes)).err()

@@ -20,7 +20,7 @@ pub(crate) struct MultipartBoundary([u8; BOUNDARY_LEN]);
 /// Only the digits cross. A boundary of another form cannot be read.
 #[cfg(test)]
 impl crate::wire::Wire for MultipartBoundary {
-    fn write(&self, out: &mut Vec<u8>) { out.extend_from_slice(&self.0[PREFIX.len()..]); }
+    fn write(&self, out: &mut crate::wire::Output) { out.extend_from_slice(&self.0[PREFIX.len()..]); }
     fn read(input: &mut crate::wire::Input<'_>) -> Result<Self, crate::wire::Broken> {
         let digits = input.take(BOUNDARY_LEN - PREFIX.len())?;
         if !digits.iter().all(|digit| matches!(digit, b'0'..=b'9' | b'a'..=b'f')) { return Err(crate::wire::Broken::Value); }

@@ -779,6 +779,17 @@ impl Film {
     }
 }
 
+/// The file crosses, and who draws a frame reads it.
+#[cfg(test)]
+mod bytes {
+    use super::*;
+    use crate::image::natural_size::Extent;
+    use crate::wire::wire;
+    wire!(struct Film { source, timed, moves, own });
+    wire!(struct OwnSize { extent, view_box });
+    wire!(enum Extent { Whole, Shape(shape), Sides(given) });
+}
+
 /// Whether markup can change over time. Most files have no animation, and one
 /// look tells.
 pub(super) fn moving(data: &[u8]) -> bool {

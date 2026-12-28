@@ -54,7 +54,7 @@ fn sound(nodes: &[StateNode], root: usize) -> bool {
 }
 
 impl Wire for StateGraph {
-    fn write(&self, out: &mut Vec<u8>) {
+    fn write(&self, out: &mut crate::wire::Output) {
         self.nodes.write(out);
         self.root.write(out);
     }
@@ -105,7 +105,7 @@ impl Wire for StateGraph {
 fn node(kind: StateNodeKind) -> StateNode { StateNode { kind, properties: Vec::new() } }
 
 fn back(nodes: Vec<StateNode>, root: usize) -> Result<StateGraph, Broken> {
-    let mut bytes = Vec::new();
+    let mut bytes = crate::wire::Output::new();
     StateGraph::from_nodes(nodes, root).write(&mut bytes);
     StateGraph::read(&mut Input::new(&bytes))
 }

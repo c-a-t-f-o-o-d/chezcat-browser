@@ -288,6 +288,19 @@ fn every_order_and_its_result_survive_as_bytes() {
     }
 }
 
+/// The window keeps an SVG file that moves, and the page draws the frames.
+#[test]
+fn a_drawing_that_moves_draws_the_same_frames_after_it_crossed() {
+    let source = b"<svg xmlns='http://www.w3.org/2000/svg' width='4' height='2'><rect width='1' height='2' fill='red'><animate attributeName='width' from='1' to='4' dur='3s'/></rect></svg>".as_slice();
+    let go = || Ok(());
+    let [crossed, direct] = [decode(Side::new(), Picture(source.into()), &go).unwrap(), image::decode_asset_checked(source, &go).unwrap()].map(|image| image.animation.unwrap());
+    let [crossed, direct] = [&crossed, &direct].map(|image| image.film.as_ref().unwrap());
+    assert!(crossed.moves() && crossed.bytes() == source.len() && crossed.extent() == direct.extent());
+    let frame = |film: &image::Film, time| film.frame(time, &std::cell::RefCell::new(None), &go).unwrap().pixels;
+    for time in [0.0, 1.0, 2.0] { assert_eq!(frame(crossed, time), frame(direct, time)); }
+    assert_ne!(frame(crossed, 0.0), frame(crossed, 2.0));
+}
+
 #[test]
 fn a_stop_ends_an_order_with_its_reason() {
     let stop = || Err("stopped".to_owned());
@@ -308,15 +321,21 @@ fn a_script_is_compared_before_it_is_read() {
 mod bytes {
     use super::*;
     use crate::css::imports::Wanted;
-    use crate::font::Font as Program;
     use crate::image::DecodedImage;
-    use crate::wire::{by_number, wire};
+    use crate::wire::{once, wire, Pick, Wire};
     wire!(enum DataAddress<'_> { Picture(address), Font(address) });
     wire!(struct Picture<'_>(bytes));
     wire!(struct Stop { order, reason });
     wire!(struct Packed { body, codings, decoded, packed });
     wire!(struct SvgFile<'_>(bytes));
     wire!(struct SvgPicture<'_>(bytes));
+    once!(SvgElements { file, bytes } apart { read } if |read| read.bytes == read.file.len());
+    impl SvgElements {
+        fn sample(pick: &mut Pick) -> Self {
+            let file: Vec<u8> = Wire::any(pick);
+            Self { bytes: file.len(), file, read: OnceLock::new() }
+        }
+    }
     wire!(struct Font<'_> { bytes, part });
     wire!(struct Script<'_> { bytes, content_type, fallback, limit, integrity, comparable });
     wire!(struct SheetFile { bytes, content_type, base, incomplete });
@@ -328,7 +347,6 @@ mod bytes {
     wire!(struct Frame { clip, index });
     wire!(struct Sound { clip, from, count });
     wire!(struct DecodedImage { bitmap, animation, notice });
-    by_number!(Program, Program::parse(&crate::font::tests::fixture_font()).unwrap());
 }
 
 /// The files that fetch for a page, without their tests.

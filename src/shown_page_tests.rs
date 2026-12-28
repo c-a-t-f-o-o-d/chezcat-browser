@@ -111,7 +111,7 @@ fn a_page_that_nests_too_deep_or_names_missing_places_is_refused() {
             let inset = Inset { node, aims, corner: (0, 0), area: ClipRect::new(0, 0, 1, 1), placed: Placed::any(&mut Pick::default()) };
             aims = Aims { insets: HashMap::from([(1, vec![inset])]), ..Aims::default() };
         }
-        let mut bytes = Vec::new();
+        let mut bytes = crate::wire::Output::new();
         aims.write(&mut bytes);
         Aims::read(&mut Input::new(&bytes)).err()
     };
@@ -119,7 +119,7 @@ fn a_page_that_nests_too_deep_or_names_missing_places_is_refused() {
     assert_eq!((nest(8), nest(16), nest(17), nest(500)), (None, None, Some(Broken::Value), Some(Broken::Value)));
 
     let read = |edges: Edges| {
-        let mut bytes = Vec::new();
+        let mut bytes = crate::wire::Output::new();
         edges.write(&mut bytes);
         Edges::read(&mut Input::new(&bytes)).err()
     };

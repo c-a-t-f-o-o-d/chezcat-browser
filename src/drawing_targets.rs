@@ -139,7 +139,7 @@ mod bytes {
     /// Only names of clips and links that exist are read, and no clip can be
     /// around itself.
     impl Wire for Targets {
-        fn write(&self, out: &mut Vec<u8>) { self.shapes.write(out); self.clips.write(out); self.links.write(out); }
+        fn write(&self, out: &mut crate::wire::Output) { self.shapes.write(out); self.clips.write(out); self.links.write(out); }
         fn read(input: &mut Input<'_>) -> Result<Self, Broken> {
             let targets = Self { shapes: Wire::read(input)?, clips: Wire::read(input)?, links: Wire::read(input)? };
             let known = targets.clips.iter().enumerate().all(|(at, (_, around))| around.is_none_or(|around| around < at))
@@ -181,7 +181,7 @@ mod bytes {
         let area = || Area(vec![square(0., 0., 1.)]);
         let shape = |link, clip| Shape { node: 1, link, area: area(), clip, foreign: false };
         let read = |targets: Targets| {
-            let mut bytes = Vec::new();
+            let mut bytes = crate::wire::Output::new();
             targets.write(&mut bytes);
             Targets::read(&mut Input::new(&bytes)).map(|read| assert_eq!(read, targets)).err()
         };

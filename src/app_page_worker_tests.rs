@@ -616,7 +616,12 @@ fn a_page_and_its_window_draw_with_fonts_of_their_own() {
             first = of_page(app);
         }
         let mine = app.fonts.clone();
-        assert_eq!(first.test_files(), app.fonts.test_files());
+        // The installed fonts are in memory once, and those of the page cross
+        // with their files.
+        let (theirs, ours) = (first.test_files(), app.fonts.test_files());
+        let installed = app.base_fonts.len();
+        assert!(theirs.len() == installed + 4 && theirs[..installed] == ours[..installed]);
+        assert!(theirs[installed..].iter().zip(&ours[installed..]).all(|(one, two)| one.0 == two.0 && one.1 != two.1));
         let next = app.document.title.parse::<u32>().unwrap() + 5;
         turns(app, next);
         let page = of_page(app);
@@ -624,7 +629,11 @@ fn a_page_and_its_window_draw_with_fonts_of_their_own() {
         assert!(page.test_faces() == first.test_faces() && app.fonts.test_faces() == mine.test_faces());
         let shared: Vec<HashSet<usize>> = [&app.fonts, &app.base_fonts].map(|book| book.test_caches().intersection(&page.test_caches()).copied().collect()).into();
         assert!(shared.iter().all(HashSet::is_empty), "{shared:?}");
-        assert!(page.same_faces(&app.fonts));
+        // The window gets its own faces back.
+        let plan = app.test_page_read(|_, _, page| page.unwrap().page_fonts().apart());
+        let mut home = Book::system();
+        home.adopt(&crate::wire::across_line(app.page_side, plan));
+        assert!(home.same_faces(&app.fonts));
     }).unwrap();
     std::fs::remove_file(&path).unwrap();
 }

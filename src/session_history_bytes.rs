@@ -16,7 +16,7 @@ fn payload(entries: &[Entry], limit: usize) -> Option<usize> {
 }
 
 impl Wire for Stack {
-    fn write(&self, out: &mut Vec<u8>) {
+    fn write(&self, out: &mut crate::wire::Output) {
         self.handover.write(out);
         self.entries.write(out);
         self.index.write(out);
@@ -51,7 +51,7 @@ impl Wire for Stack {
 }
 
 fn copy(request: &Request) -> Request {
-    let mut bytes = Vec::new();
+    let mut bytes = crate::wire::Output::new();
     request.write(&mut bytes);
     Request::read(&mut Input::new(&bytes)).unwrap()
 }
@@ -68,7 +68,7 @@ fn two() -> Stack {
 }
 
 fn back(stack: &Stack) -> Result<Stack, Broken> {
-    let mut bytes = Vec::new();
+    let mut bytes = crate::wire::Output::new();
     stack.write(&mut bytes);
     let mut input = Input::new(&bytes);
     let stack = Stack::read(&mut input)?;

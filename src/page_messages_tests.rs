@@ -169,7 +169,7 @@ fn a_message_without_a_byte_form_crosses_as_it_is() {
     let page_key = PageKey { tab, document: 1, generation: 1 };
     let (sender, seen) = mpsc::channel::<()>();
     let observe = Command::<()>::ObserveDocument(page_key, Box::new(move |_| drop(sender)));
-    let mut bytes = Vec::new();
+    let mut bytes = crate::wire::Output::new();
     assert!(!observe.write_some(&mut bytes) && bytes.is_empty());
     assert!(matches!(observe.across(Side::TEST), Command::ObserveDocument(key, _) if key == page_key));
     assert_eq!(seen.try_recv(), Err(TryRecvError::Disconnected));
@@ -189,10 +189,10 @@ fn messages_with_numbers_belong_to_the_page_of_their_line() {
     for round in 0.. {
         if round >= 600 && pick.unseen().is_empty() { break; }
         assert!(round < 20_000, "never chosen: {:?}", pick.unseen());
-        let (message, mut bytes) = (Command::<PageStartup<'static>>::any_some(&mut pick), Vec::new());
+        let (message, mut bytes) = (Command::<PageStartup<'static>>::any_some(&mut pick), crate::wire::Output::new());
         assert!(message.write_some(&mut bytes));
         if refused(&bytes, &|input| Command::<PageStartup<'static>>::read_some(input).err()) { commands.insert(command(&message).0); }
-        let (message, mut bytes) = (Completion::any_some(&mut pick), Vec::new());
+        let (message, mut bytes) = (Completion::any_some(&mut pick), crate::wire::Output::new());
         assert!(message.write_some(&mut bytes));
         if refused(&bytes, &|input| Completion::read_some(input).err()) { completions.insert(completion(&message).0); }
     }
