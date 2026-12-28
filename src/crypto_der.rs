@@ -259,6 +259,24 @@ pub fn decode_named_bit_string(input: &[u8]) -> Result<(&[u8], u8), String> {
     Ok((bits, unused))
 }
 
+const OCTET_STRING_TAG: Tag = Tag { class: TagClass::Universal, constructed: false, number: 4 };
+
+/// Return the exact enclosed data octets without interpreting their contents.
+pub fn octet_string_value(tlv: Tlv<'_>) -> Result<&[u8], String> {
+    if tlv.tag != OCTET_STRING_TAG {
+        return Err("Expected primitive universal DER OCTET STRING.".into());
+    }
+    Ok(tlv.value)
+}
+
+pub fn decode_octet_string(input: &[u8]) -> Result<&[u8], String> {
+    octet_string_value(decode_exact(input)?)
+}
+
+pub fn encode_octet_string(value: &[u8]) -> Result<Vec<u8>, String> {
+    encode(OCTET_STRING_TAG, value)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -387,5 +405,37 @@ mod tests {
         let bits = vec![0xff; MAX_VALUE_BYTES - 1];
         let frame = encode_bit_string(&bits, 0).unwrap();
         assert_eq!(decode_bit_string(&frame).unwrap(), (bits.as_slice(), 0));
+    }
+
+    #[test]
+    fn octet_string_preserves_empty_zero_and_uninterpreted_octets() {
+        for (value, frame) in [
+            (&[][..], &[4, 0][..]),
+            (&[0][..], &[4, 1, 0]),
+            (&[0, 0xff, 2, 1][..], &[4, 4, 0, 0xff, 2, 1]),
+        ] {
+            assert_eq!(encode_octet_string(value).unwrap(), frame);
+            assert_eq!(decode_octet_string(frame).unwrap(), value);
+        }
+        for size in [127, 128, 255, 256, MAX_VALUE_BYTES] {
+            let mut value = vec![0xa5; size];
+            value[size - 1] = 0;
+            let frame = encode_octet_string(&value).unwrap();
+            assert_eq!(decode_octet_string(&frame).unwrap(), value);
+        }
+    }
+
+    #[test]
+    fn octet_string_rejects_constructed_and_malformed_frames() {
+        for frame in [
+            &[][..], &[4], &[4, 1], &[4, 0x81],
+            &[4, 0x81, 1, 0], &[0x24, 0], &[0x84, 0],
+            &[2, 1, 0], &[4, 0, 4, 0],
+        ] {
+            assert!(decode_octet_string(frame).is_err(), "accepted {frame:?}");
+        }
+        assert!(encode_octet_string(&vec![0; MAX_VALUE_BYTES + 1]).is_err());
+        let nested = [4, 2, 2, 1];
+        assert_eq!(decode_octet_string(&nested).unwrap(), &[2, 1]);
     }
 }
