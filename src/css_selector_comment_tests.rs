@@ -264,8 +264,7 @@ fn selector_comments_nested_openers_end_at_the_first_terminator() {
 fn selector_comments_large_query_payload_does_not_consume_selector_syntax_limit() {
     let selector = format!("p/*{}*/.x", "x".repeat(2048));
     assert_matches(&selector, COMPOUND_BODY, COMPOUND_NAMES, &["compound"]);
-    assert!(!valid_query_selector(&format!(".{}", "x".repeat(513))));
-    assert!(!valid_query_selector(&format!("p/*{}*/.x", "x".repeat(8192))));
+    assert_matches(&format!("p/*{}*/.x", "x".repeat(20_000)), COMPOUND_BODY, COMPOUND_NAMES, &["compound"]);
 }
 
 #[test]

@@ -63,11 +63,12 @@ fn responsive_pseudo_selector_suffixes_unknown_lists_and_existing_caps_remain_at
     // The size of a list is bounded by its source length, not by a member count.
     let more=parse_selector_list(&(sixteen+",::after"),true).unwrap();
     assert_eq!((more.len(),more[16].target),(17,SelectorTarget::After));
-    let longest="*,".repeat(MAX_SELECTOR_BYTES*8-4)+"::after";
-    assert_eq!(longest.len(),MAX_SELECTOR_BYTES*16-1);
+    let longest="*,".repeat(FREE_QUERY_BYTES/2-4)+"::after";
+    assert_eq!(longest.len(),FREE_QUERY_BYTES-1);
     assert_eq!(parse_selector_list(&longest,true).unwrap().last().unwrap().target,SelectorTarget::After);
-    assert!(parse_selector_list(&("*,".to_string()+&longest),true).is_none(),"No prefix success beyond the source limit");
-    assert!(parse_selector(&format!("{}::before","a".repeat(MAX_SELECTOR_BYTES))).is_none());
+    assert!(parse_selector_list(&("*,".repeat(20_000)+&longest),true).is_some_and(|list|list.last().unwrap().target==SelectorTarget::After));
+    assert!(parse_selector_list(&(longest+","),true).is_none());
+    assert!(parse_selector(&format!("{}::before","a".repeat(FREE_QUERY_BYTES))).is_some());
     for (source,target) in [("div:before",SelectorTarget::Before),("div:AFTER",SelectorTarget::After)] {
         let legacy=parse_selector_list(source,true).unwrap();
         assert_eq!((legacy.len(),legacy[0].target),(1,target),"{source}");

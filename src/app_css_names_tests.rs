@@ -63,3 +63,25 @@ fn a_page_follows_empty_elements_and_the_siblings_that_count() {
         assert_eq!(title(app, |app| app.navigate_location(at(&server, "/page"), true)), "widths 10 20 10 30 202e,0 10 20 30 201e,0 30 20 10 201e,0 30 10 10 201e,10 30 20 20 202e,10 30 20 20 102f,10 30 20 20 202e,10 30 20 20 102f,10 30 20 20 202e,10 30 20 20 202e,10 30 20 20 102f,10 30 20 20 202e,10 30 20 20 102f,10 30 20 20 102f", "{:?}", app.events);
     });
 }
+
+#[test]
+fn a_page_follows_everything_that_its_selectors_ask_for() {
+    let long = format!("{}.w", ".none,".repeat(300));
+    let page = format!("<!doctype html><html><head><title>-</title><style>
+        i{{display:block;width:1px}}
+        .on i.a{{width:2px}}#new i.b{{width:3px}}[data-x~=y] ~ div i.c{{width:4px}}#f:has(:checked) + div i.d{{width:5px}}
+        body:has(#gone) i.e{{width:6px}}:target ~ div i.f{{width:7px}}#box:not(:has(i.g ~ u)) i.g{{width:8px}}:is({long}) i.h{{width:9px}}
+        #f:focus-within ~ div i.k{{width:11px}}@media (max-width:1px){{i.a{{width:99px}}}}</style></head>
+        <body><p id=t></p><p id=s></p><p id=f><input id=c type=checkbox></p><div id=box><i class=a></i><i class=b></i><i class=c></i><i class=d></i><i class=e></i><i class=f></i><i class=g></i><i class=h></i><i class=k></i></div><b id=gone></b><script>window.onload=function(){{
+            var out=[],g=function(i){{return document.getElementById(i)}},box=g('box'),all=[].slice.call(box.children);
+            function look(){{out.push(all.map(function(n){{return n.offsetWidth.toString(16)}}).join(''))}}
+            look();box.className='on';look();box.id='new';look();g('s').setAttribute('data-x','z y');look();g('c').checked=true;look();g('c').checked=false;look();
+            document.body.removeChild(g('gone'));look();location.hash='t';setTimeout(function(){{look();box.id='box';look();box.appendChild(document.createElement('u'));look();
+            box.className='w';look();g('c').focus();look();g('c').blur();look();document.body.insertBefore(box,document.body.firstChild);look();
+            document.title='widths '+out.join(',')}},30)}}</script></body></html>");
+    in_both(|app| {
+        let page = page.clone();
+        let server = Server::new(move |path, port| match path { "/page" => html("", &page), _ => small(path, port) });
+        assert_eq!(title(app, |app| app.navigate_location(at(&server, "/page"), true)), "widths 111161811,211161811,231161111,234161111,234561111,234161111,234111111,234117111,214117811,214117111,114117191,11411719b,114117191,111111191", "{:?}", app.events);
+    });
+}

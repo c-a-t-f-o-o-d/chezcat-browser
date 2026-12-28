@@ -32,7 +32,7 @@ fn selector_ident_start_admission_refusal_preserves_dom_and_recovers(){
     let doc=crate::html::parse("<!doctype html><p class=😺></p>");let before=format!("{:?}",doc.nodes);let roots:Vec<_>=(0..doc.nodes.len()).collect();
     let mut work=0;assert!(query_first(&doc,".😺",&roots,None,&mut work).is_err());assert_eq!(work,0);assert_eq!(format!("{:?}",doc.nodes),before);
     let mut work=100_000;assert!(query_first(&doc,".😺",&roots,None,&mut work).unwrap().is_some());assert!(work<100_000);
-    assert!(parse_selector(&format!(".{}","猫".repeat(MAX_SELECTOR_BYTES))).is_none());
+    assert!(parse_selector(&format!(".{}","猫".repeat(FREE_QUERY_BYTES))).is_some());
     let (mut work,mut copies)=(100_000,100_000);
     let error=query_all_with_storage(&doc,".😺",&roots,None,&mut work,0,None,&mut copies).unwrap_err();
     assert!(error.contains("retained selector result allowance"));assert!(work<100_000);assert_eq!(format!("{:?}",doc.nodes),before);

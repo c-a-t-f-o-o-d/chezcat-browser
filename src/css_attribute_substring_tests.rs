@@ -95,8 +95,8 @@ fn attribute_substring_invalid_members_and_existing_escape_boundary_refuse_whole
     let mut rules = Vec::new();
     parse_sheet("#target,[data-key*='prefix'{background:red}", &mut rules);
     assert!(rules.is_empty());
-    let oversized = format!("[data-key*='{}']", "a".repeat(MAX_SELECTOR_BYTES));
-    assert!(!valid_query_selector(&oversized));
+    let oversized = format!("[data-key*='{}']", "a".repeat(FREE_QUERY_BYTES));
+    assert!(valid_query_selector(&oversized));
 }
 
 #[test]

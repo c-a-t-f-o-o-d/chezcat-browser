@@ -565,53 +565,57 @@ fn long_outer_lists_charge_syntax_and_keep_the_source_ceiling() {
     }
     let short = ["[data-list='a,b']/*,*/"; 16].join(",");
     assert_eq!(selector_groups::query_cost(&short), (0, 0));
-    let longest = "*,".repeat(MAX_SELECTOR_BYTES * 8 - 1) + "* ";
-    assert_eq!(longest.len(), MAX_SELECTOR_BYTES * 16);
-    assert!(valid_query_selector(&longest));
-    assert!(!valid_query_selector(&(longest + " ")));
+    // A long query pays for its syntax, however simple it is.
+    let longest = "p".repeat(FREE_QUERY_BYTES);
+    assert_eq!(selector_groups::query_cost(&longest), (0, 0));
+    let longer = longest + "p";
+    assert!(selector_groups::query_cost(&longer).0 >= longer.len() && valid_query_selector(&longer));
+    for (mut work, mut copies, reason) in [(1000, usize::MAX, "work"), (usize::MAX, 1000, "copy")] {
+        let error = query_with_topology(&doc, &longer, vec![target], None,
+            &mut work, &parents, &slots, false, &mut copies).unwrap_err();
+        assert!(error.contains("syntax") && error.contains(reason), "{error}");
+    }
 }
 
 #[test]
-fn selector_groups_count_every_attempted_member_against_list_capacity() {
+fn selector_groups_keep_every_member_of_a_long_list() {
     for function in FUNCTIONS {
         let mut members = vec![":unknown"; 15];
         members.push(".safe");
         assert_matches(&format!(":{function}({})", members.join(",")), "<p id=a class=safe>A</p>", &["a"], &["a"]);
         members.insert(0, ":unknown");
-        assert_refused(&format!(":{function}({})", members.join(",")));
+        assert_matches(&format!(":{function}({})", members.join(",")), "<p id=a class=safe>A</p>", &["a"], &["a"]);
         assert_matches(&format!(":{function}({}.safe)", ",".repeat(15)), "<p id=a class=safe>A</p>", &["a"], &["a"]);
-        assert_refused(&format!(":{function}({}.safe)", ",".repeat(16)));
-        assert_refused(&format!(":{function}(.safe,:is({}))", members.join(",")));
+        assert_matches(&format!(":{function}({}.safe)", ",".repeat(16)), "<p id=a class=safe>A</p>", &["a"], &["a"]);
+        assert_matches(&format!(":{function}(.none,:is({}))", members.join(",")), "<p id=a class=safe>A</p>", &["a"], &["a"]);
     }
 }
 
 #[test]
-fn selector_groups_preserve_complex_selector_compound_capacity() {
+fn selector_groups_keep_long_complex_selectors() {
     let body = format!("{}<p id=target class=safe>Target</p>{}", "<section>".repeat(11), "</section>".repeat(11));
     let accepted = format!("{}p", "section > ".repeat(11));
-    let refused = format!("{}p", "section > ".repeat(12));
+    let longer = format!("{}p", "section > ".repeat(12));
     for function in FUNCTIONS {
         assert_matches(&format!(":{function}({accepted})"), &body, &["target"], &["target"]);
-        assert_refused(&format!(":{function}(.safe,{refused})"));
+        assert_matches(&format!(":{function}({longer})"), &body, &["target"], &[]);
+        assert_matches(&format!(":{function}(body > {accepted},{longer})"), &body, &["target"], &["target"]);
     }
 }
 
 #[test]
-fn selector_groups_preserve_effective_and_raw_source_byte_limits() {
+fn selector_groups_keep_long_names_and_comments() {
     for function in FUNCTIONS {
         let prefix = format!(":{function}(.");
-        let class = "x".repeat(MAX_SELECTOR_BYTES - prefix.len() - 1);
+        let class = "x".repeat(FREE_QUERY_BYTES);
         let source = format!("{prefix}{class})");
-        assert_eq!(source.len(), MAX_SELECTOR_BYTES);
         assert_matches(&source, &format!("<p id=target class={class}>Target</p>"), &["target"], &["target"]);
-        assert_refused(&format!("{prefix}{class}x)"));
-        let base = format!(":{function}(/**/.safe)");
-        let source = format!(":{function}(/*{}*/.safe)", "x".repeat(MAX_SELECTOR_BYTES * 16 - base.len()));
-        assert_eq!(source.len(), MAX_SELECTOR_BYTES * 16);
+        assert_matches(&format!("{prefix}{class}x)"), &format!("<p id=target class={class}>Target</p>"), &["target"], &[]);
+        let source = format!(":{function}(/*{}*/.safe)", "x".repeat(FREE_QUERY_BYTES));
         let doc = document("", "<p id=target class=safe>Target</p>");
         assert!(valid_query_selector(&source));
         assert_eq!(query(&doc, &source, &[id(&doc, "target")]), vec![id(&doc, "target")]);
-        assert!(!valid_query_selector(&(source + " ")));
+        assert!(valid_query_selector(&(source + " ")));
     }
 }
 
