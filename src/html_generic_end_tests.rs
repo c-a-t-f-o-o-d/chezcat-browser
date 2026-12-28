@@ -275,11 +275,13 @@ fn generic_end_node_and_depth_limits_charge_actual_retained_and_reconstructed_no
     let full = "<span></span>".repeat(MAX_NODES - 1);
     assert_eq!(parse_fragment(&full, "div", true).unwrap().nodes.len(), MAX_NODES);
     assert!(parse_fragment(&format!("{full}<span>"), "div", true).unwrap_err().contains("node limit"));
-    let blocked = format!("<x-outer><section>{}</x-outer><i>", "<span>".repeat(MAX_DEPTH - 3));
-    assert!(parse_fragment(&blocked, "div", true).unwrap_err().contains("depth limit"));
-    let released = format!("<x-outer>{}</x-outer><em id=fresh>E", "<span>".repeat(MAX_DEPTH - 2));
+    let blocked = format!("<x-outer><section>{}</x-outer><i id=fresh>", "<span>".repeat(1000));
+    let doc = parse_fragment(&blocked, "div", true).unwrap();
+    assert_eq!(doc.nodes.len(), 1004);
+    assert!(!doc.nodes[0].children.contains(&id(&doc, "fresh")));
+    let released = format!("<x-outer>{}</x-outer><em id=fresh>E", "<span>".repeat(1000));
     let doc = parse_fragment(&released, "div", true).unwrap();
-    assert_eq!(doc.nodes.len(), MAX_DEPTH + 2);
+    assert_eq!(doc.nodes.len(), 1004);
     assert!(doc.nodes[0].children.contains(&id(&doc, "fresh")));
 }
 

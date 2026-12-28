@@ -7,7 +7,7 @@ impl Builder<'_> {
             "html" => {
                 self.error("unexpected-start-tag")?;
                 // A fragment's html element is never part of the result.
-                if self.is_open("template") || self.options.context.is_some() { return Ok(false); }
+                if self.options.context.is_some() || self.template_open()? { return Ok(false); }
                 let node = self.stack[0];
                 self.merge(node, tag)?;
             }
@@ -15,7 +15,7 @@ impl Builder<'_> {
             "body" => {
                 self.error("unexpected-start-tag")?;
                 let Some(&body) = self.stack.get(1).filter(|&&node| self.html(node) == "body") else { return Ok(false) };
-                if self.is_open("template") { return Ok(false); }
+                if self.template_open()? { return Ok(false); }
                 self.frameset_ok = false;
                 self.merge(body, tag)?;
             }
@@ -44,7 +44,7 @@ impl Builder<'_> {
                 self.frameset_ok = false;
             }
             "form" => {
-                let template = self.in_template();
+                let template = self.in_template()?;
                 if self.form.is_some() && !template { self.error("nested-form-start-tag")?; return Ok(false); }
                 self.close_open_paragraph()?;
                 let node = self.insert(tag)?;
@@ -199,7 +199,7 @@ impl Builder<'_> {
                 if !self.in_scope(Scope::Element, name) { self.error("unexpected-end-tag")?; return Ok(false); }
                 self.close_named(name, "")?;
             }
-            "form" if !self.in_template() => {
+            "form" if !self.in_template()? => {
                 let node = self.form.take();
                 let Some(node) = node.filter(|&node| self.in_scope_where(Scope::Element, |open, _| open == node)) else {
                     self.error("unexpected-end-tag")?;
@@ -214,7 +214,7 @@ impl Builder<'_> {
                 self.close_named("form", "")?;
             }
             "p" => {
-                if !self.in_scope(Scope::Button, "p") { self.error("unexpected-end-tag")?; self.insert_named("p")?; }
+                if !self.paragraph_open()? { self.error("unexpected-end-tag")?; self.insert_named("p")?; }
                 self.close_named("p", "p")?;
             }
             "li" => {
@@ -275,8 +275,10 @@ impl Builder<'_> {
         self.in_scope_where(Scope::Element, |_, name| name == "option" || group && name == "optgroup")
     }
 
+    fn paragraph_open(&mut self) -> Result<bool, String> { self.stack.paragraph_in_button_scope(&self.doc) }
+
     fn close_open_paragraph(&mut self) -> Result<(), String> {
-        if !self.in_scope(Scope::Button, "p") { return Ok(()); }
+        if !self.paragraph_open()? { return Ok(()); }
         self.close_named("p", "p")
     }
 

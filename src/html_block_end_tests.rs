@@ -258,8 +258,8 @@ fn ordinary_end_keeps_exact_node_depth_and_formatting_admission() {
     let full = "<section></section>".repeat(MAX_NODES - 1);
     assert_eq!(parse_fragment(&full, "div", true).unwrap().nodes.len(), MAX_NODES);
     assert!(parse_fragment(&format!("{full}<section>"), "div", true).unwrap_err().contains("node limit"));
-    let deep = "<section><object>".repeat(MAX_DEPTH);
-    assert!(parse_fragment(&deep, "div", true).unwrap_err().contains("depth limit"));
+    let deep = "<section><object>".repeat(1000);
+    assert_eq!(parse_fragment(&deep, "div", true).unwrap().nodes.len(), 2001);
 }
 
 #[test]

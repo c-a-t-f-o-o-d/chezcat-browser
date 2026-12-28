@@ -57,7 +57,7 @@ t.innerHTML='<div>Before<template></div><span>Inside</span></template>After</div
     );
 }
 #[test]
-fn nested_template_resources_stay_inert_and_a_refused_depth_is_atomic() {
+fn nested_template_resources_stay_inert_and_a_refused_size_is_atomic() {
     let (mut doc, mut forms, mut page) = fixture();
     run(
         &mut doc,
@@ -74,7 +74,7 @@ if(c.childNodes.length!==3||c.firstChild.textContent!=='document.title="never";'
     let out = page.console_eval(
         &mut doc,
         &mut forms,
-        "t.innerHTML='<template><table><tr><td>'+'<div>'.repeat(200);",
+        "t.innerHTML='<template><table><tr><td>'+'<br>'.repeat(20000);",
     );
     assert_eq!(out.errors, 1);
     assert_eq!(page.state.retained, retained);

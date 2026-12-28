@@ -210,7 +210,7 @@ impl Builder<'_> {
             Mode::InBody => return self.end_in_body(name),
             Mode::Text => {
                 let node = self.current();
-                self.close_text();
+                self.close_text()?;
                 self.end_script(node)?;
                 return Ok(false);
             }
@@ -312,26 +312,27 @@ impl Builder<'_> {
 
     /// Insert an element whose content the tokenizer reads as text.
     pub(super) fn open_text(&mut self, tag: &mut Tag, state: tokenizer::State) -> Result<(), String> {
-        self.insert_text_element(tag)?;
+        self.insert(tag)?;
         self.tokenizer.set_state(state);
         self.original = self.mode;
         self.mode = Mode::Text;
         Ok(())
     }
 
-    fn close_text(&mut self) {
+    fn close_text(&mut self) -> Result<(), String> {
         let node = self.current();
-        if self.html(node) == "title" && !self.titled && !self.in_template() {
+        if self.html(node) == "title" && !self.titled && !self.in_template()? {
             self.titled = true;
             let title = title_text(&self.doc, node);
             self.doc.set_title(title);
         }
         self.pop();
         self.mode = self.original;
+        Ok(())
     }
 
     pub(super) fn end_template(&mut self) -> Result<bool, String> {
-        if !self.is_open("template") { return self.ignore("unexpected-end-tag"); }
+        if !self.template_open()? { return self.ignore("unexpected-end-tag"); }
         while (implied_end(self.current_html()) || table_section(self.current_html())
             || matches!(self.current_html(), "caption" | "colgroup" | "td" | "th" | "tr")) && self.pop() {}
         if self.current_html() != "template" { self.error("end-tag-with-open-elements")?; }
@@ -372,7 +373,7 @@ impl Builder<'_> {
             "input" if hidden(tag) => { self.error("hidden-input-in-table")?; self.insert_void(tag)?; }
             "form" => {
                 self.error("form-in-table")?;
-                let template = self.in_template();
+                let template = self.in_template()?;
                 if self.form.is_some() && !template { return Ok(false); }
                 let node = self.insert(tag)?;
                 if !template { self.form = Some(node); }
@@ -449,7 +450,7 @@ impl Builder<'_> {
     pub(super) fn end_of_file(&mut self) -> Result<(), String> {
         loop {
             match self.mode {
-                Mode::Text => { self.error("eof-in-text")?; self.cut_script(); self.close_text(); }
+                Mode::Text => { self.error("eof-in-text")?; self.cut_script(); self.close_text()?; }
                 Mode::InTableText => self.flush_table_text()?,
                 Mode::Initial | Mode::BeforeHtml | Mode::BeforeHead | Mode::InHead | Mode::InHeadNoscript | Mode::AfterHead => self.leave_early_mode()?,
                 Mode::AfterBody | Mode::AfterFrameset | Mode::AfterAfterBody | Mode::AfterAfterFrameset => return Ok(()),
@@ -458,7 +459,7 @@ impl Builder<'_> {
                     return Ok(());
                 }
                 _ if !self.templates.is_empty() => {
-                    if !self.is_open("template") { return Ok(()); }
+                    if !self.template_open()? { return Ok(()); }
                     self.error("eof-in-template")?;
                     self.leave_template();
                 }

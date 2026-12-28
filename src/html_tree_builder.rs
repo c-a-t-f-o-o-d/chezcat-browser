@@ -17,6 +17,9 @@ pub(crate) use live::LiveParser;
 mod modes;
 #[path = "html_tree_nodes.rs"]
 mod nodes;
+#[path = "html_open_elements.rs"]
+mod open_elements;
+use open_elements::OpenElements;
 pub(super) use nodes::{empty_document, text_fragment};
 use nodes::{Place, Tree};
 
@@ -71,7 +74,7 @@ struct Builder<'a> {
     tokenizer: Tokenizer,
     /// Open elements. A document starts with its html element, a fragment with
     /// the root record, which stands for the html element of the algorithm.
-    stack: Vec<usize>,
+    stack: OpenElements,
     mode: Mode,
     original: Mode,
     templates: Vec<Mode>,
@@ -91,7 +94,7 @@ struct Builder<'a> {
     moved: bool,
     /// Some nodes may no longer be in the tree.
     dropped: bool,
-    /// A node or depth limit stopped construction.
+    /// The node limit stopped construction.
     full: bool,
     /// Stop when body content turns out to be a document.
     plain: bool,
@@ -200,7 +203,7 @@ impl<'a> Builder<'a> {
             doc: Tree::new(context.map_or("#document", |context| context.name), mode)?,
             options,
             tokenizer: Tokenizer::new(),
-            stack: Vec::new(),
+            stack: OpenElements::default(),
             mode: Mode::Initial,
             original: Mode::Initial,
             templates: Vec::new(),
@@ -236,7 +239,7 @@ impl<'a> Builder<'a> {
             _ => tokenizer::State::Data,
         };
         builder.tokenizer.set_state(state);
-        builder.stack.push(0);
+        builder.stack.push(0)?;
         if context.html_name() == "template" { builder.templates.push(Mode::InTemplate); }
         builder.reset_mode();
         builder.form = context.in_form.then_some(OUTER_FORM);
@@ -331,9 +334,10 @@ impl<'a> Builder<'a> {
 
     fn in_scope(&self, scope: Scope, target: &str) -> bool { self.in_scope_where(scope, |_, name| name == target) }
 
-    fn is_open(&self, target: &str) -> bool { self.stack.iter().any(|&node| self.html(node) == target) }
+    /// Whether an element of this document or fragment is an open template.
+    fn template_open(&mut self) -> Result<bool, String> { self.stack.template_open(&self.doc) }
 
-    fn in_template(&self) -> bool { self.is_open("template") || self.context_is("template") }
+    fn in_template(&mut self) -> Result<bool, String> { Ok(self.template_open()? || self.context_is("template")) }
 
     /// The html element never leaves the stack.
     fn pop(&mut self) -> bool { self.stack.len() > 1 && self.stack.pop().is_some() }
@@ -381,20 +385,6 @@ impl<'a> Builder<'a> {
             else { format!("HTML document node limit reached ({} nodes).", self.options.nodes) })
     }
 
-    /// Room for one more open element. Text-only elements close by themselves.
-    fn check_depth(&mut self) -> Result<(), String> {
-        // The document node counts as one open level above its html element.
-        let open = self.stack.len() + usize::from(self.options.context.is_none());
-        if open < MAX_DEPTH { return Ok(()); }
-        self.full = true;
-        Err(self.depth_error())
-    }
-
-    fn depth_error(&self) -> String {
-        if self.options.context.is_some() { "HTML fragment depth limit reached.".into() }
-        else { format!("HTML document nesting limit reached ({MAX_DEPTH} open nodes).") }
-    }
-
     /// The appropriate place for inserting a node, as a parent and the child
     /// that follows. Template content belongs to the template record itself.
     fn place(&self, target: Option<usize>) -> Place {
@@ -425,11 +415,7 @@ impl<'a> Builder<'a> {
         Ok(node)
     }
 
-    fn push_open(&mut self, node: usize) -> Result<(), String> {
-        self.stack.try_reserve(1).map_err(|_| "Cannot reserve HTML element stack.")?;
-        self.stack.push(node);
-        Ok(())
-    }
+    fn push_open(&mut self, node: usize) -> Result<(), String> { self.stack.push(node) }
 
     fn create(&mut self, tag: &mut Tag, namespace: Namespace, place: Place) -> Result<usize, String> {
         let unsafe_nonce = tag.duplicate_attributes && matches!(tag.name.as_str(), "script" | "style" | "link");
@@ -455,12 +441,6 @@ impl<'a> Builder<'a> {
 
     /// Insert an HTML element and make it the current node.
     fn insert(&mut self, tag: &mut Tag) -> Result<usize, String> {
-        self.check_depth()?;
-        self.insert_text_element(tag)
-    }
-
-    /// Insert an element whose content is only text. It has no open descendants.
-    fn insert_text_element(&mut self, tag: &mut Tag) -> Result<usize, String> {
         let node = self.create(tag, Namespace::Html, self.place(None))?;
         self.push_open(node)?;
         Ok(node)
@@ -475,7 +455,6 @@ impl<'a> Builder<'a> {
     fn insert_named(&mut self, name: &str) -> Result<usize, String> { self.insert(&mut Tag::bare(name)) }
 
     fn insert_foreign(&mut self, tag: &mut Tag, namespace: Namespace) -> Result<(), String> {
-        if !tag.self_closing { self.check_depth()?; }
         let node = self.create(tag, namespace, self.place(None))?;
         if tag.self_closing { self.acknowledged = true; self.end_script(node) } else { self.push_open(node) }
     }
@@ -745,9 +724,7 @@ impl<'a> Builder<'a> {
     /// consumer expects unlinked nodes.
     fn settle(&mut self) -> Result<(), String> {
         let ordered = self.options.context.is_some();
-        if !self.doc.settle(ordered, &mut self.doctype, self.options.check)? {
-            return if self.options.strict { Err(self.depth_error()) } else { Ok(()) };
-        }
+        self.doc.settle(ordered, &mut self.doctype, self.options.check)?;
         if self.dropped && self.titled { self.retitle(); }
         Ok(())
     }
@@ -800,11 +777,10 @@ pub(super) fn open_after_tag(doc: &mut Document, stack: &[usize], name: &str, cl
         details: false, check: &|| Ok(()) }).unwrap();
     let count = doc.nodes.len();
     builder.doc = Tree::reopen(std::mem::replace(doc, parse_fragment("", "div", true).unwrap()));
-    builder.stack = stack.to_vec();
+    builder.stack = OpenElements::of(stack);
     if closing { builder.end(name).unwrap(); } else { builder.start(&mut Tag::bare(name)).unwrap(); }
     *doc = builder.doc.rewind(count);
-    builder.stack.retain(|&node| node < count);
-    builder.stack
+    builder.stack.iter().copied().filter(|&node| node < count).collect()
 }
 
 /// Reopen one formatting element when its copies have used all their storage.
@@ -813,10 +789,10 @@ pub(super) fn reopen_without_storage(doc: &mut Document, open: &[usize], element
     let mut builder = Builder::new(Options { context: None, scripting: false, nodes: 100, strict: true, details: false,
         check: &|| Ok(()) }).unwrap();
     builder.doc = Tree::reopen(std::mem::replace(doc, parse_fragment("", "div", true).unwrap()));
-    builder.stack = open.to_vec();
+    builder.stack = OpenElements::of(open);
     builder.push_formatting(element).unwrap();
     builder.formatting.fill_storage();
     let result = builder.reconstruct_formatting();
     *doc = builder.doc.into_document();
-    (result, builder.stack)
+    (result, builder.stack.to_vec())
 }

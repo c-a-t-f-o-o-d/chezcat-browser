@@ -37,7 +37,6 @@ pub(super) fn document_node_property(name:&str)->bool {
     matches!(name,"nodeType"|"nodeName"|"isConnected"|"ownerDocument"|"parentNode"|"parentElement"|"firstChild"|"lastChild"|"previousSibling"|"nextSibling")
 }
 
-pub(super) const MAX_DOM_DEPTH: usize = 128;
 
 #[derive(Default)]
 pub(super) struct DomState {
@@ -536,8 +535,7 @@ impl Bridge<'_> {
             return Err(("HierarchyRequestError", "This Node cannot contain children.".into()));
         }
         let mut ancestor = Some(parent);
-        for _ in 0..=MAX_DOM_DEPTH {
-            let Some(node) = ancestor else { break; };
+        while let Some(node) = ancestor {
             if node_index(incoming) == Some(node) {
                 return Err(("HierarchyRequestError", "Insertion would create a DOM cycle.".into()));
             }
@@ -565,8 +563,7 @@ impl Bridge<'_> {
         }
         if let Some(host) = template.and_then(node_index) {
             let mut ancestor = Some(parent);
-            for _ in 0..=MAX_DOM_DEPTH {
-                let Some(node) = ancestor else { break; };
+            while let Some(node) = ancestor {
                 if node == host {
                     return Err(("HierarchyRequestError", "Fragment insertion would create a DOM cycle.".into()));
                 }
@@ -1017,7 +1014,7 @@ impl Bridge<'_> {
         Ok(())
     }
 
-    pub(super) fn mutation_subtree_with_styles(&mut self, root: usize) -> Result<(Vec<usize>, usize, Option<Policy>), String> {
+    pub(super) fn mutation_subtree_with_styles(&mut self, root: usize) -> Result<(Vec<usize>, Option<Policy>), String> {
         self.checked_mutation_subtree_with_metadata(root, false, true, true)
     }
 
@@ -1037,21 +1034,18 @@ impl Bridge<'_> {
         }))
     }
 
-    pub(super) fn checked_mutation_subtree(&mut self, root: usize, bare_links: bool, direct_style: bool) -> Result<(Vec<usize>, usize), String> {
-        let (nodes, depth, _) = self.checked_mutation_subtree_with_metadata(root, bare_links, direct_style, false)?;
-        Ok((nodes, depth))
+    pub(super) fn checked_mutation_subtree(&mut self, root: usize, bare_links: bool, direct_style: bool) -> Result<Vec<usize>, String> {
+        Ok(self.checked_mutation_subtree_with_metadata(root, bare_links, direct_style, false)?.0)
     }
 
     fn checked_mutation_subtree_with_metadata(
         &mut self, root: usize, bare_links: bool, direct_style: bool, allow_referrer: bool,
-    ) -> Result<(Vec<usize>, usize, Option<Policy>), String> {
+    ) -> Result<(Vec<usize>, Option<Policy>), String> {
         let mut nodes = Vec::new();
-        let mut stack = vec![(root, 1usize)];
-        let mut depth = 0;
+        let mut stack = vec![root];
         let mut referrer_policy = None;
-        while let Some((node, level)) = stack.pop() {
+        while let Some(node) = stack.pop() {
             self.state.work(1)?;
-            depth = depth.max(level);
             self.validate_svg_node(node)?;
             let blocked_noscript = tag(self.doc, node) == "noscript"
                 && self.doc.scripting_enabled && !self.movable_noscript_host(node)?;
@@ -1109,15 +1103,9 @@ impl Bridge<'_> {
             if frame && self.state.dom.created.contains(&node) && !self.live_blank_frame(node) { self.validate_blank_frame(node)?; }
             if image { self.validate_plain_image(node)?; }
             nodes.push(node);
-            stack.extend(
-                self.doc.nodes[node]
-                    .children
-                    .iter()
-                    .rev()
-                    .map(|&child| (child, level + 1)),
-            );
+            stack.extend(self.doc.nodes[node].children.iter().rev());
         }
-        Ok((nodes, depth, referrer_policy))
+        Ok((nodes, referrer_policy))
     }
 
     fn validate_replace_child(&self, object: u32, args: &[Value]) -> Result<(), (&'static str, String)> {
@@ -1222,7 +1210,7 @@ impl Bridge<'_> {
             source_guard.map_err(|error| format!("{error} (replacement source)"))?;
         }
         self.validate_svg_edge(node_handle(parent),node_handle(child))?;
-        let (incoming_nodes, depth, referrer_policy) = self.mutation_subtree_with_styles(child)?;
+        let (incoming_nodes, referrer_policy) = self.mutation_subtree_with_styles(child)?;
         self.validate_button_children(parent,&incoming_nodes)?;
         self.validate_resource_children(parent,&incoming_nodes)?;
         self.validate_native_control_resource_batch(&incoming_nodes)?;
@@ -1235,14 +1223,6 @@ impl Bridge<'_> {
             return Err("replaceChild in foreign, script, stylesheet or frame contexts is not implemented; no tree was changed.".into());
         }
         self.validate_source_parent(parent, &[child])?;
-        let mut parent_depth = 0usize;
-        let mut ancestor = Some(parent);
-        while let Some(node) = ancestor {
-            self.state.work(1)?;
-            parent_depth += 1;
-            ancestor = self.doc.nodes.parent(node);
-        }
-        if parent_depth.saturating_add(depth) > MAX_DOM_DEPTH { return Err("DOM tree depth limit reached during replacement.".into()); }
         let work = self.doc.nodes[parent].children.len()
             .checked_add(source_parent.map_or(0, |node| self.doc.nodes[node].children.len()))
             .and_then(|count| count.checked_add(incoming_nodes.len()))
@@ -1461,7 +1441,6 @@ impl Bridge<'_> {
             return Err("NotFoundError: The reference node is not a child of this parent.".into());
         }
         let mut ancestor = Some(parent);
-        let mut parent_depth = 0usize;
         let mut caption_owner = None;
         while let Some(index) = ancestor {
             self.state.work(1)?;
@@ -1469,7 +1448,6 @@ impl Bridge<'_> {
             if index == child && method != "removeChild" {
                 return Err("HierarchyRequestError: Insertion would create a DOM cycle.".into());
             }
-            parent_depth += 1;
             ancestor = self.doc.nodes.parent(index);
         }
         if reference == Some(child) {
@@ -1493,16 +1471,13 @@ impl Bridge<'_> {
                 self.text_child_mutation_ancestors(source, child)?;
             }
         }
-        let (descendants, depth, referrer_policy) = if method == "removeChild" {
-            (self.leaving_subtree(child)?, 0, None)
+        let (descendants, referrer_policy) = if method == "removeChild" {
+            (self.leaving_subtree(child)?, None)
         } else { self.mutation_subtree_with_styles(child).map_err(|error| format!(
             "{error} Operation={method}; parent={parent}; child={child}; old_parent={old_parent:?}."))? };
         if method!="removeChild"&&descendants.iter().any(|&node|tag(self.doc,node)=="style"){self.validate_style_destination(parent)?;}
         if method != "removeChild" { self.validate_button_children(parent,&descendants)?; self.validate_resource_children(parent,&descendants)?; self.validate_native_control_resource_batch(&descendants)?; }
         if method != "removeChild" { self.validate_source_parent(parent, &[child])?; }
-        if method != "removeChild" && parent_depth.saturating_add(depth) > MAX_DOM_DEPTH {
-            return Err("DOM tree depth limit reached (128).".into());
-        }
         self.state.work(
             self.doc.nodes[parent]
                 .children

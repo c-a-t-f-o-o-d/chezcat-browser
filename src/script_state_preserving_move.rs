@@ -53,10 +53,7 @@ impl Bridge<'_>{
   let Value::Host(handle)=adjusted[0]else{unreachable!()};let child=node_index(handle).ok_or("Native moving node index unavailable.")?;let parent=node_index(parent).ok_or("Native move parent index unavailable.")?;
   let old=self.doc.nodes.parent(child).ok_or("Native move old parent unavailable.")?;
   self.text_child_mutation_ancestors(parent,child)?;self.text_child_mutation_ancestors(old,child)?;
-  let(descendants,depth)=self.checked_mutation_subtree(child,false,false)?;
-  let mut ancestor=Some(parent);let mut parent_depth=0usize;
-  while let Some(node)=ancestor{self.state.work(1)?;parent_depth=parent_depth.checked_add(1).ok_or("Native move depth overflow.")?;ancestor=self.doc.nodes.parent(node);}
-  if parent_depth.saturating_add(depth)>dom_tree::MAX_DOM_DEPTH{return Err("Native move exceeds represented DOM depth.".into());}
+  let descendants=self.checked_mutation_subtree(child,false,false)?;
   self.validate_svg_edge(node_handle(parent),handle)?;self.validate_button_children(parent,&descendants)?;self.validate_resource_children(parent,&descendants)?;self.validate_source_parent(parent,&[child])?;
   let plan=self.prepare_select_form_change(None,&[(child,Some(parent))])?;
   let available=self.state.retained_limit.saturating_sub(self.state.retained).checked_sub(plan.retained_bytes).ok_or("Native move control storage exhausted.")?;

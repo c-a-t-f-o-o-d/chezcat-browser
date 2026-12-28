@@ -28,12 +28,12 @@ fn optgroup_fragments_resource_refusals_preserve_native_and_template_state(){
  }}
 }
 #[test]
-fn optgroup_fragments_nest_rich_content_and_a_refused_depth_keeps_the_existing_tree(){
+fn optgroup_fragments_nest_rich_content_and_a_refused_size_keeps_the_existing_tree(){
  for template in [false,true]{for (source,expected) in [("<optgroup><div><optgroup>","<optgroup><div><optgroup></optgroup></div></optgroup>"),("<optgroup><div></optgroup>A","<optgroup><div>A</div></optgroup>"),("<optgroup><select></optgroup>","<optgroup><select></select></optgroup>"),("<optgroup><option>One</option></optgroup>","<optgroup><option>One</option></optgroup>")]{
   let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,if template{"var target=document.createElement('template');target.innerHTML='<span>Old</span>';var container=target.content;"}else{"var target=document.getElementById('target'),container=target;"});
   run(&mut d,&mut f,&mut p,"var old=container.firstChild,watch=new MutationObserver(function(){});watch.observe(container,{childList:true});");
   p.state.rebuild(&d).unwrap();let tree=format!("{:?}",d.nodes);let before=(p.state.retained,p.state.dom_commits,p.state.inert_documents.backing_bytes());p.begin_job();
-  let code=format!("target.innerHTML='{source}'+'<div>'.repeat(200);");let error=p.runtime.execute(&code,&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();assert!(error.contains("HTML fragment depth limit"),"{error}");
+  let code=format!("target.innerHTML='{source}'+'<br>'.repeat(20000);");let error=p.runtime.execute(&code,&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap_err();assert!(error.contains("HTML fragment node limit"),"{error}");
   assert_eq!(format!("{:?}",d.nodes),tree);assert_eq!((p.state.retained,p.state.dom_commits,p.state.inert_documents.backing_bytes()),before);p.begin_job();
   run(&mut d,&mut f,&mut p,"if(container.firstChild!==old||watch.takeRecords().length)throw 'refusal atomic';");
   run(&mut d,&mut f,&mut p,&format!("target.innerHTML='{source}';if(target.innerHTML!=='{expected}'||old.parentNode!==null||watch.takeRecords().length!==1)throw target.innerHTML;"));

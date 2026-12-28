@@ -140,20 +140,17 @@ impl Bridge<'_> {
         let remaining = self.state.node_limit.saturating_sub(base.saturating_add(self.state.blank_frame_nodes))
             .min(((STYLE_BASE - NODE_BASE) as usize).saturating_sub(base));
         if remaining == 0 { return Err("DOM appended-node limit reached during import.".into()); }
-        let mut pending = vec![(*source, None, 1usize)];
+        let mut pending = vec![(*source, None)];
         let mut staged: Vec<DetachedCopy> = Vec::new();
         let mut bytes = 0usize;
         let mut templates=Vec::new();
         let mut copied_controls=Vec::new();
-        while let Some(&(handle, parent, depth)) = pending.get(staged.len()) {
+        while let Some(&(handle, parent)) = pending.get(staged.len()) {
             let passive_noscript=self.passive_inert_noscript_host(handle)?;
             let children = self.template_import_children(handle).ok_or("Inert import source is unavailable.")?;
             let count = if deep { children.len() } else { 0 };
             if count > remaining - pending.len() {
                 return Err("DOM appended-node limit reached during import.".into());
-            }
-            if count != 0 && depth >= dom_tree::MAX_DOM_DEPTH {
-                return Err("DOM depth limit reached during import.".into());
             }
             let attributes = match self.template_import_source(handle) {
                 Some(ImportSource::Parsed { node: Node { kind: NodeKind::Element { attrs, .. }, .. }, .. }) => attrs.iter().fold(attrs.len(),|n,a|n.saturating_add(a.name.bytes()).saturating_add(a.value.used_bytes())),
@@ -224,7 +221,7 @@ impl Bridge<'_> {
             pending.try_reserve(count).map_err(|_| "Cannot reserve DOM import traversal.")?;
             staged.try_reserve(1).map_err(|_| "Cannot reserve DOM import nodes.")?;
             let children = self.template_import_children(handle).ok_or("Inert import source is unavailable.")?;
-            pending.extend(children.iter().take(count).map(|&child| (child, Some(index), depth + 1)));
+            pending.extend(children.iter().take(count).map(|&child| (child, Some(index))));
             let mut children = Vec::new();
             self.state.copies(count.checked_mul(size_of::<usize>()).ok_or("Imported child-link copy work overflow.")?)?;
             children.try_reserve_exact(count).map_err(|_| "Cannot reserve DOM import child links.")?;
@@ -276,7 +273,7 @@ impl Bridge<'_> {
 
         // Each parent's direct children occupy a contiguous range in the plan.
         // All checks and copies finish before the first new handle is published.
-        let mut plan = vec![(root, None, 1usize)];
+        let mut plan = vec![(root, None)];
         let mut staged = Vec::new();
         let mut textareas = Vec::new();
         let mut checkables = Vec::new();
@@ -288,7 +285,7 @@ impl Bridge<'_> {
         let mut bytes = 0usize;
         while staged.len() < plan.len() {
             let offset = staged.len();
-            let (source, parent, depth) = plan[offset];
+            let (source, parent) = plan[offset];
             self.validate_svg_node(source)?;
             let image=tag(self.doc,source)=="img";
             let style=tag(self.doc,source)=="style";
@@ -313,12 +310,9 @@ impl Bridge<'_> {
             if children.len() > remaining - plan.len() {
                 return Err("DOM appended-node limit reached during cloning.".into());
             }
-            if !children.is_empty() && depth >= dom_tree::MAX_DOM_DEPTH {
-                return Err("DOM depth limit reached during cloning.".into());
-            }
             let first = base + plan.len();
             plan.try_reserve(children.len()).map_err(|_| "DOM clone plan reservation failed.")?;
-            plan.extend(children.iter().map(|&child| (child, Some(base + offset), depth + 1)));
+            plan.extend(children.iter().map(|&child| (child, Some(base + offset))));
 
             let mut metadata_bytes = 0;
             if let NodeKind::Element { tag, href, attrs, .. } = &item.kind {
@@ -407,15 +401,10 @@ impl Bridge<'_> {
             for (&node, control) in &mut native.additions {
                 let mut ancestor = Some(node);
                 let mut owner = None;
-                let mut depth = 0usize;
                 while let Some(index) = ancestor {
                     self.state.work(1)?;
-                    depth += 1;
                     let offset = index.checked_sub(base).filter(|&i| i < staged.len())
                         .ok_or("Cloned native control ancestry escaped its staged tree.")?;
-                    if depth > dom_tree::MAX_DOM_DEPTH {
-                        return Err("Cloned native control ancestry limit reached.".into());
-                    }
                     let item = &staged[offset].node;
                     if item.namespace != crate::html::Namespace::Html
                         && !(item.namespace == crate::html::Namespace::None && matches!(item.kind,NodeKind::DocumentFragment)) {
@@ -439,7 +428,7 @@ impl Bridge<'_> {
             .ok_or("DOM/native control clone size overflow.")?;
         if !lists.is_empty() {
             self.state.work(self.forms.default_scan_work().saturating_add(staged.len()))?;
-            let sources: Vec<usize> = plan.iter().map(|&(source, _, _)| source).collect();
+            let sources: Vec<usize> = plan.iter().map(|&(source, _)| source).collect();
             let controls = form_plan.as_ref().map_or(0, |plan| plan.additions.len());
             self.forms.admit_lists(self.doc, lists.len(), controls, &sources)?;
         }

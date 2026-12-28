@@ -132,18 +132,6 @@ impl Bridge<'_> {
                         "Text insertion requires a parent of a known namespace.",
                     ));
                 }
-                let mut current = Some(index);
-                let mut depth = 0;
-                while let Some(node) = current {
-                    self.state.work(1).map_err(storage)?;
-                    depth += 1;
-                    if depth + 1 > dom_tree::MAX_DOM_DEPTH {
-                        return Err(storage(
-                            "Adjacent insertion exceeds the native DOM depth limit.",
-                        ));
-                    }
-                    current = self.doc.nodes.parent(node);
-                }
             }
             if self.can_reserve_inert_leaf() {
                 Some(node_handle(self.doc.nodes.len()))

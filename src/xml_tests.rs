@@ -228,10 +228,10 @@ fn limits_and_cancellation_are_no_errors_of_the_document() {
     assert!(stopped("<a><b/><c/></a>", 3, 1000).contains("node limit"));
     assert_eq!(stopped(&format!("<a>{}</a>", "<b/>".repeat(1000)), 10_000, 6000), "no work left");
     let nested = |count: usize| "<a>".repeat(count) + &"</a>".repeat(count);
-    assert!(parse(&nested(MAX_DEPTH - 1), 10_000, &mut |_| Ok(())).is_ok());
-    assert!(stopped(&nested(MAX_DEPTH), 10_000, usize::MAX).contains("nesting limit"));
-    // Neither long input nor many bindings need more of the native stack.
-    std::thread::Builder::new().stack_size(128 * 1024).spawn(|| {
+    assert!(stopped(&nested(10_000), 10_000, usize::MAX).contains("node limit"));
+    // Neither deep nor long input nor many bindings need more of the native stack.
+    std::thread::Builder::new().stack_size(128 * 1024).spawn(move || {
+        assert_eq!(parse(&nested(9_999), 10_000, &mut |_| Ok(())).unwrap().nodes.len(), 10_000);
         let wide = format!("<a>{}</a>", "<b xmlns:p='u' p:c='1'>x</b>".repeat(5000));
         assert_eq!(parse(&wide, 20_000, &mut |_| Ok(())).unwrap().nodes.len(), 10_002);
     }).unwrap().join().unwrap();

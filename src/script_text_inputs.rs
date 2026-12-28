@@ -72,8 +72,7 @@ impl Bridge<'_> {
         }
         let mut ancestor = Some(node);
         let mut root = node;
-        for _ in 0..128 {
-            let Some(index) = ancestor else { return Ok(root); };
+        while let Some(index) = ancestor {
             root = index;
             self.state.work(1)?;
             let fragment = self.doc.nodes.get(index).is_some_and(|entry|
@@ -86,7 +85,7 @@ impl Bridge<'_> {
             }
             ancestor = self.doc.nodes.parent(index);
         }
-        Err("Native INPUT admission ancestry limit reached.".into())
+        Ok(root)
     }
 
     fn prepare_created_input_plan(&mut self, node: usize, attribute: Option<(&str, Option<&str>)>,

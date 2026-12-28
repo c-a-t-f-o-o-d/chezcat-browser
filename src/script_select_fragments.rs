@@ -41,21 +41,20 @@ impl Bridge<'_> {
         // Only controls in the subtrees that get a new parent can change their
         // form owner. The plan expects them in ascending order.
         let mut moved = Vec::new();
-        let mut stack: Vec<_> = overrides.iter().map(|&(root, _)| (root, 1usize)).collect();
+        let mut stack: Vec<_> = overrides.iter().map(|&(root, _)| root).collect();
         // The next legend becomes the first of its fieldset when one leaves.
         for &(root, _) in overrides {
             if tag(self.doc, root) != "legend" { continue; }
             let Some(parent) = self.doc.nodes.parent(root) else { continue };
             self.state.work(self.doc.nodes[parent].children.len())?;
-            stack.extend(self.doc.nodes[parent].children.iter().filter(|&&child| child != root && tag(self.doc, child) == "legend").map(|&child| (child, 1)));
+            stack.extend(self.doc.nodes[parent].children.iter().filter(|&&child| child != root && tag(self.doc, child) == "legend"));
         }
-        while let Some((node, level)) = stack.pop() {
+        while let Some(node) = stack.pop() {
             let Some(record) = self.doc.nodes.get(node) else { continue };
             self.state.work(1)?;
             let created = self.fresh_text_input(node) || self.detached_file_input(node) || self.fresh_button(node);
             if created || self.forms.controls.contains_key(&node) { moved.push(node); }
-            // The same bound as every other walk between a control and its form.
-            if level < 128 { stack.extend(record.children.iter().map(|&child| (child, level + 1))); }
+            stack.extend(&record.children);
         }
         moved.sort_unstable();
         moved.dedup();
@@ -64,7 +63,7 @@ impl Bridge<'_> {
         let mut leaving = HashSet::new();
         for &node in &moved {
             let mut top = node;
-            for _ in 0..128 {
+            loop {
                 self.state.work(overrides.len().saturating_add(1))?;
                 let parent = match overrides.iter().rev().find(|&&(root, _)| root == top) {
                     Some(&(_, parent)) => parent,
@@ -166,13 +165,11 @@ impl Bridge<'_> {
             let mut connected = false;
             let mut nearest_form = None;
             let mut disabled = view.attr(node, "disabled").is_some();
-            let mut depth = 0;
             let mut root = node;
             while let Some(index) = ancestor {
                 root = index;
                 self.state.work(1)?;
-                depth += 1;
-                if depth > 128 || index >= count { return Err("Select projected ancestry limit reached.".into()); }
+                if index >= count { return Err("Select parent projection is invalid.".into()); }
                 if input && index != 0 {
                     let (doc, local) = view.source(index);
                     if doc.nodes[local].namespace != crate::html::Namespace::Html
@@ -196,7 +193,7 @@ impl Bridge<'_> {
                     let legend = self.doc.nodes.get(index).and_then(|item| item.children.iter().copied().find(|&child| tag(self.doc, child) == "legend" && parent_of(child) == Some(index)));
                     let mut current = Some(node);
                     let mut inside_legend = false;
-                    for _ in 0..128 {
+                    loop {
                         if current == legend && legend.is_some() { inside_legend = true; break; }
                         if current == Some(index) || current.is_none() { break; }
                         self.state.work(1)?;

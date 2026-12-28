@@ -87,7 +87,6 @@ impl Builder<'_> {
         }
         for at in first..self.formatting.entries.len() {
             let Some(entry) = self.formatting.entries[at] else { continue };
-            self.check_depth()?;
             let node = self.copy_formatting(entry)?;
             let place = self.place(None);
             self.doc.insert(node, place)?;
@@ -161,7 +160,7 @@ impl Builder<'_> {
             let Some(index) = entry else { self.stack.remove(at); continue; };
             let copy = self.copy_formatting(node)?;
             self.formatting.entries[index] = Some(copy);
-            self.stack[at] = copy;
+            self.stack.replace(at, copy);
             if !bookmark_moved { bookmark = index + 1; bookmark_moved = true; }
             self.doc.remove(last)?;
             self.doc.insert(last, (copy, None))?;
@@ -177,10 +176,8 @@ impl Builder<'_> {
         self.formatting.entries.remove(index);
         if index < bookmark { bookmark -= 1; }
         self.formatting.push(bookmark, Some(copy))?;
-        self.stack.retain(|&node| node != element);
+        self.stack.remove(depth);
         let at = self.stack.iter().position(|&node| node == block).ok_or("Missing adopted HTML block.")?;
-        self.stack.try_reserve(1).map_err(|_| "Cannot reserve HTML element stack.")?;
-        self.stack.insert(at + 1, copy);
-        Ok(())
+        self.stack.insert(at + 1, copy)
     }
 }

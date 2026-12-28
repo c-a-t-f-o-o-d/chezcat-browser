@@ -305,10 +305,9 @@ impl NodeStore {
 
     /// Put each parent before its children if `ordered`, and drop all nodes
     /// outside the tree of node 0. `renumber` gets the new number of every
-    /// old node and the count of those that stay, unless all keep theirs. A
-    /// tree deeper than `depth` gives false and is left as it is.
-    pub(super) fn settle(&mut self, ordered: bool, depth: usize, check: &dyn Fn() -> Result<(), String>,
-        renumber: impl FnOnce(&[usize], usize) -> Result<(), String>) -> Result<bool, String> {
+    /// old node and the count of those that stay, unless all keep theirs.
+    pub(super) fn settle(&mut self, ordered: bool, check: &dyn Fn() -> Result<(), String>,
+        renumber: impl FnOnce(&[usize], usize) -> Result<(), String>) -> Result<(), String> {
         const UNSEEN: usize = usize::MAX;
         self.update();
         let count = self.nodes.len();
@@ -317,20 +316,19 @@ impl NodeStore {
         numbers.resize(count, UNSEEN);
         numbers[0] = 0;
         let mut path = Vec::new();
-        path.try_reserve_exact(depth + 1).map_err(|_| "Cannot verify HTML tree depth.")?;
         path.push((0usize, 0usize));
         let mut visited = 1;
         while let Some((parent, next)) = path.last_mut() {
             let Some(&child) = self.nodes[*parent].children.get(*next) else { path.pop(); continue; };
             *next += 1;
-            if path.len() > depth { return Ok(false); }
             if numbers[child] != UNSEEN { return Err("Duplicate native tree edge.".into()); }
             numbers[child] = visited;
             visited += 1;
             if visited % 512 == 0 { check()?; }
+            path.try_reserve(1).map_err(|_| "Cannot verify HTML tree order.")?;
             path.push((child, 0));
         }
-        if visited == count && !ordered { return Ok(true); }
+        if visited == count && !ordered { return Ok(()); }
         // Nodes outside the tree go last and are dropped.
         let mut outside = visited;
         for number in &mut numbers { if *number == UNSEEN { *number = outside; outside += 1; } }
@@ -350,7 +348,7 @@ impl NodeStore {
         }
         self.truncate(visited);
         self.facts.ids.fill(&self.nodes);
-        Ok(true)
+        Ok(())
     }
 }
 

@@ -240,13 +240,12 @@ fn settling_drops_nodes_outside_the_tree_and_orders_the_rest() {
     store.insert(5, 0, Some(1), &mut free).unwrap();
     store.remove(3, &mut free).unwrap();
     let mut numbers = Vec::new();
-    assert_eq!(store.settle(true, 8, &|| Ok(()), |new, count| { numbers = new[..].to_vec(); assert_eq!(count, 5); Ok(()) }), Ok(true));
+    assert_eq!(store.settle(true, &|| Ok(()), |new, count| { numbers = new[..].to_vec(); assert_eq!(count, 5); Ok(()) }), Ok(()));
     assert_eq!(numbers, [0, 2, 3, 5, 4, 1]);
     assert_eq!((store.len(), walk(&store)), (5, vec![0, 1, 2, 3, 4]));
     check(&store);
     let keep = |_: &[usize], _| -> Result<(), String> { unreachable!("nothing was renumbered") };
-    assert_eq!(store.settle(false, 8, &|| Ok(()), keep), Ok(true));
-    assert_eq!(store.settle(false, 1, &|| Ok(()), keep), Ok(false));
+    assert_eq!(store.settle(false, &|| Ok(()), keep), Ok(()));
 }
 
 #[test]

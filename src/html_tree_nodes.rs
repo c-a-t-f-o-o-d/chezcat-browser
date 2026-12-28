@@ -203,14 +203,13 @@ impl Tree {
         close_details_groups(&mut self.document, scripting, check)
     }
 
-    /// Check the real depth after content moved and remove unlinked nodes.
-    /// `ordered` also puts each parent before its children. False means the
-    /// tree is too deep.
-    pub(super) fn settle(&mut self, ordered: bool, doctype: &mut Option<usize>, check: &dyn Fn() -> Result<(), String>) -> Result<bool, String> {
+    /// Remove unlinked nodes after content moved.
+    /// `ordered` also puts each parent before its children.
+    pub(super) fn settle(&mut self, ordered: bool, doctype: &mut Option<usize>, check: &dyn Fn() -> Result<(), String>) -> Result<(), String> {
         let Document { nodes, nonce_unsafe_nodes: flags, .. } = &mut self.document;
         let mut renumbered = false;
         let mut cut = nodes.cut;
-        let fits = nodes.settle(ordered, MAX_DEPTH, check, |numbers, count| {
+        nodes.settle(ordered, check, |numbers, count| {
             renumbered = true;
             if !flags.is_empty() {
                 let mut kept = HashSet::new();
@@ -225,7 +224,7 @@ impl Tree {
         // The log has the old numbers.
         if renumbered { nodes.log = None; }
         nodes.cut = cut;
-        Ok(fits)
+        Ok(())
     }
 }
 

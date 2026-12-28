@@ -199,7 +199,7 @@ fn loaded_document_clone_refuses_unknown_namespaces_without_a_partial_copy() {
     assert_eq!((page.state.dom_commits, doc.nodes.len()), before);
     let mut doc = crate::html::parse("<!doctype html><html><body><p>x</p></body></html>");
     let mut parent = doc.nodes.iter().position(|node| matches!(&node.kind, NodeKind::Element { tag, .. } if tag == "p")).unwrap();
-    for _ in 0..dom_tree::MAX_DOM_DEPTH {
+    for _ in 0..300 {
         let kind = NodeKind::Element { expanded_name: Vec::new(), tag: "div".into(), id: None, href: None, attrs: Vec::new() };
         doc.nodes.push(Node { kind, namespace: crate::html::Namespace::Html, children: Vec::new() });
         let child = doc.nodes.len() - 1;
@@ -210,5 +210,5 @@ fn loaded_document_clone_refuses_unknown_namespaces_without_a_partial_copy() {
     let mut forms = Forms::new(&doc);
     let mut page = Page::new();
     assert_eq!(page.start(&mut doc, &mut forms, &[]).errors, 0);
-    run_in(&mut doc, &mut forms, &mut page, "fails(function(){document.cloneNode(true);},'NotSupportedError','depth limit');same(document.cloneNode(false).childNodes.length,0,'shallow copy');");
+    run_in(&mut doc, &mut forms, &mut page, "var copy=document.cloneNode(true);same(copy.getElementsByTagName('div').length,300,'deep copy');same(document.cloneNode(false).childNodes.length,0,'shallow copy');");
 }

@@ -189,13 +189,11 @@ fn button_start_counts_reconstructed_nodes_against_actual_inert_admission() {
 }
 
 #[test]
-fn button_start_performs_target_closure_before_depth_admission() {
-    let source = format!("{}<button id=old><span>A<button id=new>B", "<div>".repeat(125));
+fn button_start_closes_an_open_button_at_any_depth() {
+    let source = format!("{}<button id=old><span>A<button id=new>B", "<div>".repeat(1000));
     let doc = parse_fragment(&source, "div", true).unwrap();
-    assert_eq!(doc.nodes.len(), 131);
+    assert_eq!(doc.nodes.len(), 1006);
     assert_eq!(parent(&doc, id(&doc, "old")), parent(&doc, id(&doc, "new")));
-    let rejected = format!("{}<button><span>", "<div>".repeat(126));
-    assert!(parse_fragment(&rejected, "div", true).unwrap_err().contains("depth limit"));
 }
 
 #[test]

@@ -214,8 +214,8 @@ fn foreign_content_titles_and_metadata_do_not_affect_the_document() {
 
 #[test]
 fn foreign_content_limits_and_cancellation_publish_nothing() {
-    let deep = format!("<!doctype html><body><svg>{}", "<g>".repeat(MAX_DEPTH));
-    assert!(parse_loaded_document(&deep, &|| Ok(())).unwrap_err().contains("nesting limit"));
+    let deep = format!("<!doctype html><body><svg>{}", "<g>".repeat(1000));
+    assert_eq!(parse_loaded_document(&deep, &|| Ok(())).unwrap().nodes.len(), 1006);
     let wide = format!("<!doctype html><body><svg>{}</svg>", "<circle/>".repeat(64));
     assert!(parse_inert_html(&wide, 32, &|| Ok(())).unwrap_err().contains("node limit"));
     assert!(parse_inert_html(&format!("<!doctype html><body><svg>{}", "<![CDATA[x]]><g/>".repeat(32)), 24, &|| Ok(())).is_err());

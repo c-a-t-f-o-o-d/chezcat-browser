@@ -189,7 +189,7 @@ fn fragment_table_leaves_use_exact_shared_node_capacity_and_ignored_token_costs(
     let full = format!("<table>{}</table>", "<!---->".repeat(MAX_NODES - 2));
     assert_eq!(parse_fragment(&full, "div", false).unwrap().nodes.len(), MAX_NODES);
     assert!(parse_fragment(&format!("{full}<!---->"), "div", false).unwrap_err().contains("node limit"));
-    assert!(parse_fragment(&format!("{}<table> </table>", "<div>".repeat(MAX_DEPTH - 1)), "div", false).unwrap_err().contains("depth limit"));
+    assert_eq!(parse_fragment(&format!("{}<table> </table>", "<div>".repeat(1000)), "div", false).unwrap().nodes.len(), 1003);
 }
 
 #[test]
