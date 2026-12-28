@@ -333,7 +333,7 @@ impl Reader<'_> {
                     let not = |selector| Selector { compounds: vec![(Combinator::Descendant, vec![Simple::Not(vec![selector])])], specificity: [0; 3] };
                     Simple::Not(vec![not(first), not(last)])
                 }
-                "hover" | "active" | "focus" | "focus-visible" | "focus-within" | "visited" | "target" | "checked"
+                "hover" | "active" | "focus" | "focus-visible" | "focus-within" | "visited" | "target" | "checked" | "unchecked"
                 | "disabled" | "enabled" | "indeterminate" | "default" | "required" | "optional" | "valid" | "invalid"
                 | "in-range" | "out-of-range" | "read-write" | "read-only" | "placeholder-shown" | "autofill" | "fullscreen"
                 | "target-within" | "open" | "modal" | "playing" | "paused" => Simple::Never,

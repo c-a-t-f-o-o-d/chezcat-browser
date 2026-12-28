@@ -20,6 +20,8 @@ pub(super) enum Fact {
     Writable(bool),
     Default,
     Open,
+    /// What only the live control tells.
+    State(control_states::State),
 }
 
 /// The pseudo-class with this name, `Ok(None)` for another name and `Err` for
@@ -43,6 +45,11 @@ pub(super) fn parse(name: &str, source: &str, position: &mut usize) -> Result<Op
         else if is("read-only") { Fact::Writable(false) }
         else if is("default") { Fact::Default }
         else if is("open") { Fact::Open }
+        else if is("indeterminate") { Fact::State(control_states::State::Indeterminate) }
+        else if is("unchecked") { Fact::State(control_states::State::Unchecked) }
+        else if is("placeholder-shown") { Fact::State(control_states::State::Placeholder) }
+        else if is("valid") { Fact::State(control_states::State::Valid) }
+        else if is("invalid") { Fact::State(control_states::State::Invalid) }
         else { return Ok(None) }
     ))
 }
@@ -154,6 +161,17 @@ impl MatchContext<'_> {
                 "input" if self.input_is(node, &["checkbox", "radio"], budget) => self.attribute(node, "checked", budget).is_some(),
                 _ => self.submits(node, budget) && self.sends_first(node, budget),
             },
+            Fact::State(state) => {
+                use control_states::State::*;
+                let live = |state, budget: &mut usize| self.checked.and_then(|controls| controls.state(node, state, budget));
+                match (state, tag) {
+                    (Indeterminate, "progress") => self.attribute(node, "value", budget).is_none(),
+                    (Unchecked, "option") => !live(Selected, budget).unwrap_or_else(|| self.attribute(node, "selected", budget).is_some()),
+                    (Indeterminate | Unchecked | Placeholder, "input") | (Placeholder, "textarea")
+                    | (Valid | Invalid, "input" | "textarea" | "select" | "button" | "form" | "fieldset") => live(*state, budget).unwrap_or(false),
+                    _ => false,
+                }
+            }
             Fact::Open => matches!(tag, "details" | "dialog") && self.attribute(node, "open", budget).is_some(),
         }
     }

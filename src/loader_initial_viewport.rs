@@ -78,9 +78,7 @@ impl ViewportRequest {
             }
         }
         let forms = forms::Forms::new(doc);
-        let checked = |node| forms.controls.get(&node)
-            .filter(|c| matches!(c.kind, forms::Kind::Checkbox | forms::Kind::Radio))
-            .map(|c| c.checked);
+        let checked = crate::css::control_states::Live::new(doc, &forms, crate::css::control_states::no_messages);
         let mut fonts = self.base_fonts.clone();
         fonts.extend(&loaded.fonts);
         let interrupt = javascript::ExecutionInterrupt::from_flag(cancel.clone());

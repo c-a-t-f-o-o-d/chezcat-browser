@@ -53,6 +53,15 @@ impl Bridge<'_>{
   self.write_control_custom_error(object,args)
  }
  pub(super) fn write_control_custom_error(&mut self,object:u32,args:&[Value])->Result<Value,String>{
+  let result=self.store_control_custom_error(object,args)?;
+  if let Some(node)=node_index(object){
+   let present=self.state.output_custom_errors.get(&object).is_some();
+   // Rules with :valid and :invalid follow the message at once.
+   if self.state.geometry.as_mut().is_some_and(|geometry|geometry.set_message(node,present)){self.state.layout_changed();}
+  }
+  Ok(result)
+ }
+ fn store_control_custom_error(&mut self,object:u32,args:&[Value])->Result<Value,String>{
   let value=args.first().ok_or("Custom validity requires one DOMString argument.")?;
   self.state.rebuild(self.doc)?;
   let source=retained_storage::value_bytes(value);

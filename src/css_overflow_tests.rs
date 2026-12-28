@@ -246,17 +246,17 @@ fn css_overflow_snapshot_media_checkedness_eligibility_and_forced_budget_are_rea
     for (width, checked, expected) in [
         (
             640.0,
-            &off as &dyn Fn(usize) -> Option<bool>,
+            &off as &dyn control_states::Controls,
             pair(Clip, Visible),
         ),
         (
             1280.0,
-            &off as &dyn Fn(usize) -> Option<bool>,
+            &off as &dyn control_states::Controls,
             pair(Hidden, Auto),
         ),
         (
             640.0,
-            &on as &dyn Fn(usize) -> Option<bool>,
+            &on as &dyn control_states::Controls,
             pair(Hidden, OverflowValue::Scroll),
         ),
     ] {

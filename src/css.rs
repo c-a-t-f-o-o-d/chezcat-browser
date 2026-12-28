@@ -1022,7 +1022,7 @@ pub fn query_first(
     doc: &Document,
     source: &str,
     candidates: &[usize],
-    checked: Option<&dyn Fn(usize) -> Option<bool>>,
+    checked: Option<&dyn control_states::Controls>,
     budget: &mut usize,
 ) -> Result<Option<usize>, String> {
     let mut copy_budget=usize::MAX;
@@ -1037,7 +1037,7 @@ pub fn query_all(
     doc: &Document,
     source: &str,
     candidates: &[usize],
-    checked: Option<&dyn Fn(usize) -> Option<bool>>,
+    checked: Option<&dyn control_states::Controls>,
     budget: &mut usize,
 ) -> Result<Vec<usize>, String> {
     let mut copy_budget=usize::MAX;
@@ -1049,7 +1049,7 @@ pub fn query_all(
 /// atomically publishing its registry record.
 #[cfg(test)]
 pub fn query_all_with_storage(
-    doc:&Document,source:&str,candidates:&[usize],checked:Option<&dyn Fn(usize)->Option<bool>>,
+    doc:&Document,source:&str,candidates:&[usize],checked:Option<&dyn control_states::Controls>,
     budget:&mut usize,result_bytes:usize,result_limit:Option<usize>,copy_budget:&mut usize,
 )->Result<Vec<usize>,String> {
     query_matches(doc,source,candidates,checked,budget,false,result_bytes,result_limit,copy_budget)
@@ -1059,7 +1059,7 @@ pub fn query_all_with_storage(
 /// vector and checked topology; compaction reuses that backing for the result.
 #[cfg(test)]
 pub fn query_with_topology(
-    doc:&Document,source:&str,candidates:Vec<usize>,checked:Option<&dyn Fn(usize)->Option<bool>>,
+    doc:&Document,source:&str,candidates:Vec<usize>,checked:Option<&dyn control_states::Controls>,
     budget:&mut usize,parents:&[Option<usize>],sibling_slots:&[usize],first_only:bool,copy_budget:&mut usize,
 )->Result<Vec<usize>,String> {
     query_scoped_with_topology(doc,source,candidates,checked,budget,parents,sibling_slots,first_only,copy_budget,None)
@@ -1068,7 +1068,7 @@ pub fn query_with_topology(
 /// The query receiver is fixed before matching, including matches/closest.
 /// Descendant candidate filtering never replaces the receiver's scope identity.
 pub fn query_scoped_with_topology(
-    doc:&Document,source:&str,mut candidates:Vec<usize>,checked:Option<&dyn Fn(usize)->Option<bool>>,
+    doc:&Document,source:&str,mut candidates:Vec<usize>,checked:Option<&dyn control_states::Controls>,
     budget:&mut usize,parents:&[Option<usize>],sibling_slots:&[usize],first_only:bool,copy_budget:&mut usize,
     scope:Option<usize>,
 )->Result<Vec<usize>,String> {
@@ -1114,7 +1114,7 @@ fn query_matches(
     doc: &Document,
     source: &str,
     candidates: &[usize],
-    checked: Option<&dyn Fn(usize) -> Option<bool>>,
+    checked: Option<&dyn control_states::Controls>,
     budget: &mut usize,
     first_only: bool,
     result_bytes:usize,
@@ -1196,7 +1196,7 @@ fn query_matches(
 pub fn compute_with_state(
     doc: &Document,
     external: &HashMap<usize, String>,
-    checked: Option<&dyn Fn(usize) -> Option<bool>>,
+    checked: Option<&dyn control_states::Controls>,
 ) -> Vec<Style> {
     compute_with_environment(doc,external,checked,doc.media_environment)
 }
@@ -1204,7 +1204,7 @@ pub fn compute_with_state(
 pub(crate) fn compute_with_environment(
     doc: &Document,
     external: &HashMap<usize,String>,
-    checked: Option<&dyn Fn(usize)->Option<bool>>,
+    checked: Option<&dyn control_states::Controls>,
     environment: Option<MediaEnvironment>,
 ) -> Vec<Style> {
     let output = compute_with_environment_and_properties(doc, external, checked, environment);
@@ -1214,7 +1214,7 @@ pub(crate) fn compute_with_environment(
 pub(crate) fn compute_with_environment_and_properties(
     doc: &Document,
     external: &HashMap<usize, String>,
-    checked: Option<&dyn Fn(usize) -> Option<bool>>,
+    checked: Option<&dyn control_states::Controls>,
     environment: Option<MediaEnvironment>,
 ) -> CascadeOutput {
     // Only an explicitly supplied script budget makes the shared core fallible.
@@ -1224,7 +1224,7 @@ pub(crate) fn compute_with_environment_and_properties(
 pub(crate) fn compute_with_environment_and_properties_budgeted(
     doc: &Document,
     external: &HashMap<usize, String>,
-    checked: Option<&dyn Fn(usize) -> Option<bool>>,
+    checked: Option<&dyn control_states::Controls>,
     environment: Option<MediaEnvironment>,
     budget: &mut CssBudget<'_>,
 ) -> Result<CascadeOutput, String> {
@@ -1236,7 +1236,7 @@ pub(crate) fn compute_with_environment_and_properties_budgeted(
 pub(crate) fn compute_with_environment_and_properties_transform_budgeted(
     doc: &Document,
     external: &HashMap<usize, String>,
-    checked: Option<&dyn Fn(usize) -> Option<bool>>,
+    checked: Option<&dyn control_states::Controls>,
     environment: Option<MediaEnvironment>,
     budget: &mut CssBudget<'_>,
 ) -> Result<CascadeOutput, String> {
@@ -1244,21 +1244,21 @@ pub(crate) fn compute_with_environment_and_properties_transform_budgeted(
 }
 
 pub(crate) fn compute_with_environment_and_properties_cached(
-    doc: &Document, external: &HashMap<usize,String>, checked: Option<&dyn Fn(usize)->Option<bool>>,
+    doc: &Document, external: &HashMap<usize,String>, checked: Option<&dyn control_states::Controls>,
     environment: Option<MediaEnvironment>, cache: Option<&StylesheetCache>,
 ) -> CascadeOutput {
     compute_cascade(doc,external,checked,environment,None,None,cache,true).expect("unbudgeted cached CSS cascade")
 }
 
 pub(crate) fn compute_with_environment_and_properties_budgeted_cached(
-    doc: &Document, external: &HashMap<usize,String>, checked: Option<&dyn Fn(usize)->Option<bool>>,
+    doc: &Document, external: &HashMap<usize,String>, checked: Option<&dyn control_states::Controls>,
     environment: Option<MediaEnvironment>, budget: &mut CssBudget<'_>, cache: Option<&StylesheetCache>,
 ) -> Result<CascadeOutput,String> {
     compute_cascade(doc,external,checked,environment,Some(budget),None,cache,true)
 }
 
 pub(crate) fn compute_with_environment_and_properties_transform_budgeted_cached(
-    doc: &Document, external: &HashMap<usize,String>, checked: Option<&dyn Fn(usize)->Option<bool>>,
+    doc: &Document, external: &HashMap<usize,String>, checked: Option<&dyn control_states::Controls>,
     environment: Option<MediaEnvironment>, budget: &mut CssBudget<'_>, cache: Option<&StylesheetCache>,
 ) -> Result<CascadeOutput,String> {
     compute_cascade(doc,external,checked,environment,None,Some(budget),cache,true)
@@ -1281,7 +1281,7 @@ fn reserve_transform_storage(
 fn compute_cascade(
     doc: &Document,
     external: &HashMap<usize, String>,
-    checked: Option<&dyn Fn(usize) -> Option<bool>>,
+    checked: Option<&dyn control_states::Controls>,
     environment: Option<MediaEnvironment>,
     mut meter: Option<&mut CssBudget<'_>>,
     mut transform_meter: Option<&mut CssBudget<'_>>,
@@ -3554,7 +3554,7 @@ struct MatchContext<'a> {
     // Browser queries reuse checked native topology instead of allocating a
     // second whole-document previous-sibling table. Style passes use the table.
     sibling_slots:Option<&'a [usize]>,
-    checked: Option<&'a dyn Fn(usize) -> Option<bool>>,
+    checked: Option<&'a dyn control_states::Controls>,
     // Query jobs share their finite host-work allowance with string matching.
     // Style computation retains its existing node/compound accounting.
     charge_text: bool,
@@ -3782,7 +3782,7 @@ fn matches_selector_target(
             };
             if !context
                 .checked
-                .and_then(|checked| checked(node))
+                .and_then(|controls| if tag == "option" { controls.state(node, control_states::State::Selected, budget) } else { controls.checked(node) })
                 .unwrap_or(initial)
             {
                 return false;
@@ -6301,6 +6301,8 @@ mod media_tests;
 
 #[path="css_selector_state.rs"]
 mod selector_state;
+#[path = "css_control_states.rs"]
+pub(crate) mod control_states;
 #[path = "css_selector_facts.rs"]
 pub(crate) mod facts;
 #[cfg(test)]
