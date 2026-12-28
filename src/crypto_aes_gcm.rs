@@ -374,6 +374,40 @@ pub(crate) fn cbc_decrypt_aligned(key: &[u8], iv: &[u8; 16], ciphertext: &[u8]) 
     Ok(output)
 }
 
+/// XOR input with AES-CTR using the caller's complete initial counter block.
+/// Only the rightmost `counter_bits` change; the caller must keep counter blocks
+/// unique across messages under one key and authenticate data separately.
+pub(crate) fn ctr_xor_selected(
+    key: &[u8], initial_counter: &[u8; 16], counter_bits: usize, input: &[u8],
+) -> Result<Vec<u8>, String> {
+    if !(1..=128).contains(&counter_bits) {
+        return Err("AES-CTR counter length must be between 1 and 128 bits.".into());
+    }
+    if input.len() > MAX_INPUT_BYTES {
+        return Err("AES-CTR input is limited to 1 MiB.".into());
+    }
+    let blocks = input.len().div_ceil(16);
+    if counter_bits < 128 && (blocks as u128) > (1u128 << counter_bits) {
+        return Err("AES-CTR input would repeat a counter block.".into());
+    }
+    let aes = Aes::new(key)?;
+    let mut output = Vec::new();
+    output.try_reserve_exact(input.len()).map_err(|_| "Cannot allocate AES-CTR output.")?;
+    output.extend_from_slice(input);
+    let mask = if counter_bits == 128 { u128::MAX } else { (1u128 << counter_bits) - 1 };
+    let initial = u128::from_be_bytes(*initial_counter);
+    let fixed = initial & !mask;
+    let start = initial & mask;
+    for (index, chunk) in output.chunks_mut(16).enumerate() {
+        let counter = (fixed | (start.wrapping_add(index as u128) & mask)).to_be_bytes();
+        let stream = aes.encrypt(&counter);
+        for (byte, key_byte) in chunk.iter_mut().zip(stream) {
+            *byte ^= key_byte;
+        }
+    }
+    Ok(output)
+}
+
 fn counter_xor(aes: &Aes, initial: &[u8; 16], bytes: &mut [u8]) {
     debug_assert!(bytes.len() <= MAX_INPUT_BYTES);
     let mut counter = *initial;
@@ -790,6 +824,76 @@ mod tests {
         let changed_iv = [1u8; 16];
         assert_ne!(cbc_encrypt_aligned(&key, &iv, &[0; 16]).unwrap(),
                    cbc_encrypt_aligned(&key, &changed_iv, &[0; 16]).unwrap());
+    }
+
+    // NIST SP 800-38A (2001), section 6.5 and Appendix F.5. Every byte
+    // prefix also checks the most-significant part of a final partial block.
+    #[test]
+    fn sp800_38a_ctr_all_key_widths_and_partial_blocks() {
+        let counter: [u8; 16] = hex("f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff").try_into().unwrap();
+        let plaintext = hex(concat!(
+            "6bc1bee22e409f96e93d7e117393172a",
+            "ae2d8a571e03ac9c9eb76fac45af8e51",
+            "30c81c46a35ce411e5fbc1191a0a52ef",
+            "f69f2445df4f9b17ad2b417be66c3710",
+        ));
+        for (key, published) in [
+            ("2b7e151628aed2a6abf7158809cf4f3c", concat!(
+                "874d6191b620e3261bef6864990db6ce",
+                "9806f66b7970fdff8617187bb9fffdff",
+                "5ae4df3edbd5d35e5b4f09020db03eab",
+                "1e031dda2fbe03d1792170a0f3009cee")),
+            ("8e73b0f7da0e6452c810f32b809079e562f8ead2522c6b7b", concat!(
+                "1abc932417521ca24f2b0459fe7e6e0b",
+                "090339ec0aa6faefd5ccc2c6f4ce8e94",
+                "1e36b26bd1ebc670d1bd1d665620abf7",
+                "4f78a7f6d29809585a97daec58c6b050")),
+            ("603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4", concat!(
+                "601ec313775789a5b7a7f504bbf3d228",
+                "f443e3ca4d62b59aca84e990cacaf5c5",
+                "2b0930daa23de94ce87017ba2d84988d",
+                "dfc9c58db67aada613c2dd08457941a6")),
+        ] {
+            let key = hex(key);
+            let ciphertext = hex(published);
+            for length in 0..=plaintext.len() {
+                for counter_bits in [32, 128] {
+                    assert_eq!(ctr_xor_selected(&key, &counter, counter_bits, &plaintext[..length]).unwrap(),
+                               ciphertext[..length], "key {} length {length} bits {counter_bits}", key.len());
+                    assert_eq!(ctr_xor_selected(&key, &counter, counter_bits, &ciphertext[..length]).unwrap(),
+                               plaintext[..length]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ctr_counter_field_wrap_and_refusals() {
+        let key = [0u8; 16];
+        let aes = Aes::new(&key).unwrap();
+        let initial = [0xffu8; 16];
+        for (bits, second) in [
+            (1, [0xff; 15].into_iter().chain([0xfe]).collect::<Vec<_>>()),
+            (127, [0x80].into_iter().chain([0u8; 15]).collect::<Vec<_>>()),
+            (128, vec![0u8; 16]),
+        ] {
+            let output = ctr_xor_selected(&key, &initial, bits, &[0u8; 32]).unwrap();
+            assert_eq!(&output[..16], &aes.encrypt(&initial));
+            let second: [u8; 16] = second.try_into().unwrap();
+            assert_eq!(&output[16..], &aes.encrypt(&second));
+        }
+        let mut nine_bits = [0u8; 16];
+        nine_bits[14] = 0xab;
+        nine_bits[15] = 0xff;
+        let output = ctr_xor_selected(&key, &nine_bits, 9, &[0u8; 32]).unwrap();
+        nine_bits[14] = 0xaa;
+        nine_bits[15] = 0;
+        assert_eq!(&output[16..], &aes.encrypt(&nine_bits));
+        assert!(ctr_xor_selected(&key, &initial, 1, &[0u8; 33]).is_err());
+        assert!(ctr_xor_selected(&key, &initial, 0, &[]).is_err());
+        assert!(ctr_xor_selected(&key, &initial, 129, &[]).is_err());
+        assert!(ctr_xor_selected(&key, &initial, 128, &vec![0u8; MAX_INPUT_BYTES + 1]).is_err());
+        assert!(ctr_xor_selected(&[0u8; 15], &initial, 128, &[0]).is_err());
     }
 
     // NIST's AES_GCM.pdf, AES-128 and AES-256 examples 1–5 (128-bit tags).
