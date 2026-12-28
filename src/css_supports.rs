@@ -3,7 +3,7 @@
 //! selector or a font when the browser knows every part of it.
 //! https://www.w3.org/TR/css-conditional-3/#at-supports
 //! https://www.w3.org/TR/css-conditional-4/#at-supports-ext
-use super::{syntax, CssBudget};
+use super::{selector_names::Namespaces, syntax, CssBudget};
 
 /// The properties that a declaration can set, in the order of their bytes.
 pub(crate) const PROPERTIES: &[&str] = &[
@@ -193,8 +193,10 @@ impl Feature<'_> {
         let (Self::Declaration(name, value) | Self::Function(name, value)) = self;
         name.len().saturating_add(value.len())
     }
-    pub(crate) fn supported(self) -> bool {
-        match self { Self::Declaration(name, value) => declaration(name, value), Self::Function(name, content) => function(name, content) }
+    /// Scripts have no namespaces.
+    pub(crate) fn supported(self) -> bool { self.supported_in(&Namespaces::default()) }
+    fn supported_in(self, names: &Namespaces) -> bool {
+        match self { Self::Declaration(name, value) => declaration(name, value), Self::Function(name, content) => function(name, content, names) }
     }
 }
 
@@ -214,7 +216,9 @@ fn has(text: &str, sign: u8) -> bool { syntax::find(text, 0, |byte| byte == sign
 
 /// Whether the condition of a rule holds. One that does not follow the grammar
 /// takes its rule with it, which is the same.
-pub(crate) fn rule(condition: &str) -> bool { holds(condition, &mut |feature| Ok(feature.supported())).unwrap_or(false) }
+pub(crate) fn rule(condition: &str) -> bool { rule_in(condition, &Namespaces::default()) }
+/// The same in a sheet with these namespaces.
+pub(super) fn rule_in(condition: &str, names: &Namespaces) -> bool { holds(condition, &mut |feature| Ok(feature.supported_in(names))).unwrap_or(false) }
 
 /// A condition, or one declaration without brackets, as imports have it.
 pub(crate) fn either(text: &str) -> bool { rule(text) || rule(&format!("({text})")) }
@@ -352,10 +356,10 @@ pub(crate) fn paint(value: &str) -> bool {
         || super::parse_solid_color(value).is_some()
 }
 
-fn function(name: &str, content: &str) -> bool {
+fn function(name: &str, content: &str, names: &Namespaces) -> bool {
     let known = |list: &[&str]| syntax::only_name(content).is_some_and(|word| list.iter().any(|name| word.eq_ignore_ascii_case(name)));
     match name.to_ascii_lowercase().as_str() {
-        "selector" => selector(content),
+        "selector" => selector(content, names),
         "font-format" => known(&["collection", "opentype", "truetype", "woff", "woff2"]),
         // The reader of font files knows no other one.
         "font-tech" => known(&["variations"]),
@@ -366,7 +370,7 @@ fn function(name: &str, content: &str) -> bool {
 /// Whether the browser knows every part of one selector. A list in `:is()` or
 /// `:where()` leaves out what it does not know, so it is read as the list of
 /// `:not()`, which takes the same members and leaves out none.
-fn selector(source: &str) -> bool {
+fn selector(source: &str, names: &Namespaces) -> bool {
     if has(source, b',') { return false; }
     let bytes = source.as_bytes();
     let (mut strict, mut at) = (String::with_capacity(source.len() + 8), 0);
@@ -388,7 +392,7 @@ fn selector(source: &str) -> bool {
         }
         strict.push_str(&source[start..end]);
     }
-    super::valid_query_selector(&strict)
+    super::valid_selector_in(&strict, names)
 }
 
 #[cfg(test)]

@@ -1,23 +1,19 @@
 //! Borrowed attribute comparisons with bounded, linear substring matching.
 use super::{AttributeOperator, AttributeSelector, MatchContext};
 
-fn equal_byte(a: u8, b: u8, insensitive: bool) -> bool {
-    if insensitive { a.eq_ignore_ascii_case(&b) } else { a == b }
-}
-
-/// The selector's existing byte limit bounds this one table. Exact, token,
-/// prefix, suffix and presence selectors retain an empty, allocation-free Vec.
-pub(super) fn prefix_table(value: &str, insensitive: bool) -> Option<Vec<usize>> {
+/// The selector's existing byte limit bounds this one table, which folds ASCII
+/// letters. All other selectors retain an empty, allocation-free Vec.
+pub(super) fn prefix_table(value: &str) -> Option<Vec<usize>> {
     let bytes = value.as_bytes();
     let mut prefix = Vec::new();
     prefix.try_reserve_exact(bytes.len()).ok()?;
     prefix.resize(bytes.len(), 0);
     for i in 1..bytes.len() {
         let mut matched = prefix[i - 1];
-        while matched > 0 && !equal_byte(bytes[i], bytes[matched], insensitive) {
+        while matched > 0 && !bytes[i].eq_ignore_ascii_case(&bytes[matched]) {
             matched = prefix[matched - 1];
         }
-        if equal_byte(bytes[i], bytes[matched], insensitive) { matched += 1; }
+        if bytes[i].eq_ignore_ascii_case(&bytes[matched]) { matched += 1; }
         prefix[i] = matched;
     }
     Some(prefix)
@@ -27,11 +23,12 @@ pub(super) fn matches(
     selector: &AttributeSelector,
     actual: &str,
     expected: &str,
+    insensitive: bool,
     context: &MatchContext<'_>,
     budget: &mut usize,
 ) -> bool {
+    let (text, wanted) = (actual, expected);
     let (actual, expected) = (actual.as_bytes(), expected.as_bytes());
-    let insensitive = selector.ascii_insensitive;
     let equals = |a: &[u8], b: &[u8]| {
         if insensitive { a.eq_ignore_ascii_case(b) } else { a == b }
     };
@@ -70,12 +67,14 @@ pub(super) fn matches(
             // allocate/lowercase the actual DOM attribute.
             let cost = actual.len().saturating_mul(2).saturating_add(expected.len());
             if !context.text_work(cost, budget) { return false; }
+            // The search of the standard library is linear too.
+            if !insensitive { return text.contains(wanted); }
             let mut matched = 0;
             for &byte in actual {
-                while matched > 0 && !equal_byte(byte, expected[matched], insensitive) {
+                while matched > 0 && !byte.eq_ignore_ascii_case(&expected[matched]) {
                     matched = selector.substring_prefix[matched - 1];
                 }
-                if equal_byte(byte, expected[matched], insensitive) { matched += 1; }
+                if byte.eq_ignore_ascii_case(&expected[matched]) { matched += 1; }
                 if matched == expected.len() { return true; }
             }
             false
@@ -88,11 +87,11 @@ pub(super) fn matches(
 // The existing scalar fast paths remain unchanged. Raw comparisons precharge
 // their linear comparison bound; substring scratch is bounded by the parsed
 // selector operand, never by the native attribute length.
-pub(super) fn matches_units(selector:&AttributeSelector,actual:&[u16],expected:&str,context:&MatchContext<'_>,budget:&mut usize)->bool{
+pub(super) fn matches_units(selector:&AttributeSelector,actual:&[u16],expected:&str,insensitive:bool,context:&MatchContext<'_>,budget:&mut usize)->bool{
     let count=expected.encode_utf16().count();
     let cost=actual.len().saturating_mul(2).saturating_add(expected.len().saturating_mul(4)).saturating_add(1);
     if !context.text_work(cost,budget){return false;}
-    let fold=|u:u16|if selector.ascii_insensitive&&(65..=90).contains(&u){u+32}else{u};
+    let fold=|u:u16|if insensitive&&(65..=90).contains(&u){u+32}else{u};
     let equal=|units:&[u16]|units.iter().copied().map(fold).eq(expected.encode_utf16().map(fold));
     match selector.operator {
         AttributeOperator::Exact=>equal(actual),

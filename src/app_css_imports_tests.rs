@@ -6,6 +6,8 @@ use std::time::{Duration, Instant};
 
 #[path = "app_css_links_tests.rs"]
 mod links;
+#[path = "app_css_names_tests.rs"]
+mod names;
 
 /// The status and headers of a file and its bytes.
 type Answer = (String, Vec<u8>);

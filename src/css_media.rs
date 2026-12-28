@@ -38,6 +38,7 @@ impl MediaEnvironment {
     }
 }
 
+use super::selector_names::Namespaces;
 use super::supports;
 use super::syntax::{self, space, trim};
 
@@ -191,15 +192,16 @@ fn charge_layers(names: &str, blocks: &mut usize, maximum: usize, block: bool) -
 /// without needing a registry of layer names.
 pub(super) fn walk(source: &str, maximum_blocks: usize, environment: Option<MediaEnvironment>,
     mut visit: impl FnMut(&str, &str, bool) -> bool) -> Result<usize, String> {
-    walk_layered(source, maximum_blocks, environment, None, |prelude, body, active, _| {
+    walk_layered(source, maximum_blocks, environment, None, |prelude, body, active, _, _| {
         visit(prelude, body, active)
     })
 }
 
 pub(super) fn walk_layered(source: &str, maximum_blocks: usize, environment: Option<MediaEnvironment>,
     mut layers: Option<&mut Layers>,
-    mut visit: impl FnMut(&str, &str, bool, usize) -> bool) -> Result<usize, String> {
+    mut visit: impl FnMut(&str, &str, bool, usize, &Namespaces) -> bool) -> Result<usize, String> {
     let mut layer = 0;
+    let mut names = std::rc::Rc::new(Namespaces::of(source));
     // A sheet repeats a few conditions many times.
     let mut known = std::collections::HashMap::new();
     let mut supported = std::collections::HashMap::new();
@@ -210,7 +212,10 @@ pub(super) fn walk_layered(source: &str, maximum_blocks: usize, environment: Opt
     while let Some(rule) = syntax::rule(source, at, !parents.is_empty()) {
         let (start, open, possible) = match rule {
             syntax::Rule::Close(behind) => {
-                if let Some(parent) = parents.pop() { (active, layer) = parent; }
+                if let Some((outer, above, sheet)) = parents.pop() {
+                    (active, layer) = (outer, above);
+                    if let Some(sheet) = sheet { names = sheet; supported.clear(); }
+                }
                 at = behind;
                 continue;
             }
@@ -232,6 +237,16 @@ pub(super) fn walk_layered(source: &str, maximum_blocks: usize, environment: Opt
             }
             syntax::Rule::Block(start, open, possible) => (start, open, possible),
         };
+        // An imported sheet stands here, with namespaces of its own.
+        let own = (source.as_bytes()[start] == b'@').then(|| syntax::name_at(source, start + 1)).flatten()
+            .and_then(|(name, end)| Namespaces::of_scope(&name, &source[end..open]));
+        if let Some(own) = own {
+            at = open + 1;
+            parents.try_reserve(1).map_err(|_| "CSS conditional stack allocation failed.")?;
+            parents.push((active, layer, Some(std::mem::replace(&mut names, own.into()))));
+            supported.clear();
+            continue;
+        }
         blocks = blocks.checked_add(1).filter(|count| *count <= maximum_blocks)
             .ok_or_else(|| format!("Complete stylesheet refused: document parser block allowance {maximum_blocks} reached."))?;
         // The name of an at-rule may have escapes in it.
@@ -244,9 +259,9 @@ pub(super) fn walk_layered(source: &str, maximum_blocks: usize, environment: Opt
         let name = header.as_deref().and_then(|p| layer_names(p, false));
         if condition.is_some() || feature.is_some() || name.is_some() {
             at = open + 1;
-            if !visit(prelude, "", active, layer) { return Ok(blocks); }
+            if !visit(prelude, "", active, layer, &names) { return Ok(blocks); }
             parents.try_reserve(1).map_err(|_| "CSS conditional stack allocation failed.")?;
-            parents.push((active, layer));
+            parents.push((active, layer, None));
             if let Some(condition) = condition {
                 active = active && match known.get(condition) {
                     Some(&matched) => matched,
@@ -257,7 +272,7 @@ pub(super) fn walk_layered(source: &str, maximum_blocks: usize, environment: Opt
                     }
                 };
             } else if let Some(feature) = feature {
-                active = active && *supported.entry(feature).or_insert_with(|| supports::rule(feature));
+                active = active && *supported.entry(feature).or_insert_with(|| supports::rule_in(feature, &names));
             } else if let Some(name) = name {
                 charge_layers(name, &mut blocks, maximum_blocks, true)?;
                 if let Some(registry) = layers.as_deref_mut().filter(|_| active) {
@@ -268,7 +283,7 @@ pub(super) fn walk_layered(source: &str, maximum_blocks: usize, environment: Opt
         }
         let (end, behind) = syntax::block(source, open);
         at = behind;
-        if possible && !visit(prelude, &source[open + 1..end], active, layer) { return Ok(blocks); }
+        if possible && !visit(prelude, &source[open + 1..end], active, layer, &names) { return Ok(blocks); }
     }
     Ok(blocks)
 }

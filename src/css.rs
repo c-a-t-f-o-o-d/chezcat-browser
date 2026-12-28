@@ -28,6 +28,8 @@ pub(crate) mod links;
 mod selector_comments;
 #[path="css_selector_groups.rs"]
 mod selector_groups;
+#[path = "css_selector_names.rs"]
+mod selector_names;
 pub use media::{Hover, MediaEnvironment};
 pub(crate) use media::media_can_match;
 
@@ -935,6 +937,8 @@ struct Declaration {
 #[derive(Debug)]
 struct Compound {
     universal: bool,
+    // The address that the namespace has to have, which is empty for none.
+    namespace: Option<std::sync::Arc<str>>,
     tag: Option<String>,
     ids: Vec<String>,
     classes: Vec<String>,
@@ -955,13 +959,17 @@ struct Compound {
 
 #[derive(Debug)]
 struct AttributeSelector {
+    space: selector_names::Space,
     name: String,
-    // The authored case, kept only when it differs. Elements outside the HTML
-    // namespace compare it exactly.
+    // The authored case, kept only when it differs. All but HTML elements in
+    // an HTML document compare it exactly.
     cased: Option<String>,
     value: Option<String>,
     operator: AttributeOperator,
-    ascii_insensitive: bool,
+    // What the flag says, or nothing without one.
+    fold: Option<bool>,
+    // Whether HTML elements fold the values of this attribute without a flag.
+    listed: bool,
     substring_prefix: Vec<usize>,
 }
 #[derive(Clone,Copy,Debug)]
@@ -1094,8 +1102,9 @@ pub fn query_scoped_with_topology(
     candidates.truncate(kept);Ok(candidates)
 }
 
-pub fn valid_query_selector(source: &str) -> bool {
-    source.len() <= MAX_SELECTOR_BYTES * 16 && parse_selector_list(&syntax::given(source), false).is_some()
+pub fn valid_query_selector(source: &str) -> bool { valid_selector_in(source, &selector_names::Namespaces::default()) }
+fn valid_selector_in(source: &str, names: &selector_names::Namespaces) -> bool {
+    source.len() <= MAX_SELECTOR_BYTES * 16 && parse_selector_list_in(&syntax::given(source), false, names).is_some()
 }
 
 #[cfg(test)]
@@ -2505,7 +2514,7 @@ fn parse_sheet_with_media_inner(source:&str,rules:&mut Vec<Rule>,environment:Opt
     let mut allocation_failed=false;
     let mut budget_failure=None;
     let mut blocks=0u8;
-    let result=media::walk_layered(source,maximum_blocks,environment,Some(layers),|prelude,body,active,layer| {
+    let result=media::walk_layered(source,maximum_blocks,environment,Some(layers),|prelude,body,active,layer,names| {
         if blocks==0 {
             if let Err(error)=check_css_deadline(deadline) {
                 budget_failure=Some(error);
@@ -2529,7 +2538,7 @@ fn parse_sheet_with_media_inner(source:&str,rules:&mut Vec<Rule>,environment:Opt
                     return false;
                 }
             }
-            if let Some(selectors)=parse_selector_list(prelude, true) {
+            if let Some(selectors)=parse_selector_list_in(prelude, true, names) {
                 let parsed = if let Some(meter) = transform_meter.as_deref_mut() {
                     parse_declarations_inner(body,MAX_DECLARATIONS,true,Some(meter))
                 } else {
@@ -3176,12 +3185,19 @@ fn parse_selector_list(source: &str, pseudo_targets: bool) -> Option<Vec<Selecto
     selector_groups::list(source, pseudo_targets, &mut state)
 }
 
+/// A selector list in a sheet that declares these namespaces.
+fn parse_selector_list_in(source: &str, pseudo_targets: bool, names: &selector_names::Namespaces) -> Option<Vec<Selector>> {
+    let mut state = selector_groups::ParseState { names: Some(names), ..Default::default() };
+    selector_groups::list(source, pseudo_targets, &mut state)
+}
+
 fn parse_selector(source: &str) -> Option<Selector> {
     let mut state = selector_groups::ParseState::default();
     parse_selector_at_depth(source, 0, &mut state)
 }
 
-fn parse_selector_at_depth(source: &str, depth: usize, state: &mut selector_groups::ParseState) -> Option<Selector> {
+fn parse_selector_at_depth(source: &str, depth: usize, state: &mut selector_groups::ParseState<'_>) -> Option<Selector> {
+    let free_subject = std::mem::take(&mut state.free_subject);
     if !state.admit(depth <= MAX_SELECTOR_NESTING) { return None; }
     // White space at the end can belong to an escape.
     let source = source.trim_ascii_start();
@@ -3199,6 +3215,7 @@ fn parse_selector_at_depth(source: &str, depth: usize, state: &mut selector_grou
         let compound_start = position;
         let mut part = Compound {
             universal: false,
+            namespace: None,
             tag: None,
             ids: Vec::new(),
             classes: Vec::new(),
@@ -3216,14 +3233,15 @@ fn parse_selector_at_depth(source: &str, depth: usize, state: &mut selector_grou
             relational: Vec::new(),
             structural:Vec::new(),
         };
-        if bytes[position] == b'*' {
-            part.universal=true;
-            position += 1;
-        } else if let Some((name, end)) = syntax::name_at(source, position) {
-            position = end;
-            part.tag = Some(name.into_owned());
-            specificity.2 += 1;
+        let mut typed = false;
+        let mut space = selector_names::Space::Unnamed;
+        if let Some((named, local)) = selector_names::qualified(source, &mut position, true, state).ok()? {
+            (space, typed) = (named, true);
+            part.universal = local.is_none();
+            part.tag = local.map(std::borrow::Cow::into_owned);
+            specificity.2 += u16::from(part.tag.is_some());
         }
+        part.namespace = selector_names::wanted(space, state);
         loop {
             selector_comments::skip(bytes, &mut position);
             match bytes.get(position) {
@@ -3327,6 +3345,12 @@ fn parse_selector_at_depth(source: &str, depth: usize, state: &mut selector_grou
         if compound_start == position {
             return None;
         }
+        // The subject of an argument asks for the default namespace only with a
+        // type or `*` of its own.
+        // https://www.w3.org/TR/selectors-4/#matches
+        let mut behind = position;
+        skip_selector_space(bytes, &mut behind);
+        if free_subject && !typed && behind == bytes.len() { part.namespace = None; }
         parts.push(part);
         let separated = skip_selector_space(bytes, &mut position);
         if position == bytes.len() {
@@ -3363,29 +3387,32 @@ fn parse_selector_at_depth(source: &str, depth: usize, state: &mut selector_grou
     })
 }
 
-fn parse_attribute(source: &str, position: &mut usize, state: &mut selector_groups::ParseState) -> Option<AttributeSelector> {
+fn parse_attribute(source: &str, position: &mut usize, state: &mut selector_groups::ParseState<'_>) -> Option<AttributeSelector> {
     let bytes = source.as_bytes();
     *position += 1; // '['
     skip_selector_space(bytes, position);
-    let (authored, end) = syntax::name_at(source, *position)?;
-    *position = end;
+    let (space, authored) = selector_names::qualified(source, position, false, state).ok()??;
+    let authored = authored?;
     let name = authored.to_ascii_lowercase();
     let cased = (name != authored).then(|| authored.into_owned());
-    let mut ascii_insensitive = html_attribute_insensitive(&name);
+    let listed = html_attribute_insensitive(&name);
+    let mut fold = None;
     skip_selector_space(bytes, position);
     if bytes.get(*position) == Some(&b']') {
         *position += 1;
         return Some(AttributeSelector {
+            space,
             name,
             cased,
             value: None,
             operator:AttributeOperator::Exact,
-            ascii_insensitive,
+            fold,
+            listed,
             substring_prefix: Vec::new(),
         });
     }
     // Matcher delimiters can have comments between them, but no whitespace.
-    // Namespace syntax and malformed operators still reject the whole selector.
+    // Malformed operators still reject the whole selector.
     let operator = match bytes.get(*position) {
         Some(b'~') => AttributeOperator::Token,
         Some(b'|') => AttributeOperator::Dash,
@@ -3412,8 +3439,9 @@ fn parse_attribute(source: &str, position: &mut usize, state: &mut selector_grou
     *position = end;
     skip_selector_space(bytes, position);
     if let Some((flag, end)) = syntax::name_at(source, *position) {
-        ascii_insensitive = flag.eq_ignore_ascii_case("i");
-        if !ascii_insensitive && !flag.eq_ignore_ascii_case("s") { return None; }
+        let i = flag.eq_ignore_ascii_case("i");
+        if !i && !flag.eq_ignore_ascii_case("s") { return None; }
+        fold = Some(i);
         *position = end;
         skip_selector_space(bytes, position);
     }
@@ -3421,17 +3449,19 @@ fn parse_attribute(source: &str, position: &mut usize, state: &mut selector_grou
         return None;
     }
     *position += 1;
-    let substring_prefix = if matches!(operator, AttributeOperator::Substring) {
-        attribute_substrings::prefix_table(&value, ascii_insensitive).or_else(|| { state.refused = true; None })?
+    let substring_prefix = if matches!(operator, AttributeOperator::Substring) && fold.unwrap_or(listed) {
+        attribute_substrings::prefix_table(&value).or_else(|| { state.refused = true; None })?
     } else {
         Vec::new()
     };
     Some(AttributeSelector {
+        space,
         name,
         cased,
         value: Some(value),
         operator,
-        ascii_insensitive,
+        fold,
+        listed,
         substring_prefix,
     })
 }
@@ -3652,6 +3682,9 @@ fn matches_selector_target(
         else {
             return false;
         };
+        // The document stands above its root element in the tree, but it is no
+        // element, so that `* html` finds nothing.
+        if *namespace == crate::html::Namespace::None && tag == "#document" { return false; }
         if compound.scope && context.scope != Some(node) { return false; }
         if compound.root {
             // :root is the document element, not every parentless element or
@@ -3678,6 +3711,10 @@ fn matches_selector_target(
         {
             return false;
         }
+        if let Some(address) = &compound.namespace {
+            if !context.text_work(address.len(), budget) || !selector_names::within(*namespace, expanded_name, address) { return false; }
+        }
+        let quirks = selector_names::quirks(context.doc);
         if !compound.ids.is_empty() {
             let Some(id) = context.dom_attribute(node,"id",budget) else { return false; };
             let id = id.view();
@@ -3685,7 +3722,7 @@ fn matches_selector_target(
                 // Compare authoritative code units, never the render projection.
                 // Admit the complete borrowed scan before reading its units.
                 let cost = id.logical_bytes().saturating_add(expected.len());
-                if !context.text_work(cost,budget) || !id.equals(expected) { return false; }
+                if !context.text_work(cost,budget) || !selector_names::same_name(id, expected, quirks) { return false; }
             }
         }
         if !compound.classes.is_empty() {
@@ -3698,42 +3735,14 @@ fn matches_selector_target(
                 let cost = class.logical_bytes().saturating_mul(2).saturating_add(expected.len());
                 if !context.text_work(cost, budget)
                     || !crate::dom_string::ascii_whitespace_tokens(class)
-                        .any(|actual| actual.equals(expected))
+                        .any(|actual| selector_names::same_name(actual, expected, quirks))
                 {
                     return false;
                 }
             }
         }
-        for attribute in &compound.attributes {
-            let found = match &attribute.cased {
-                Some(name) if context.doc.nodes[node].namespace != crate::html::Namespace::Html => context.exact_attribute(node, name, budget),
-                _ => context.dom_attribute(node, &attribute.name, budget),
-            };
-            let Some(native) = found else {
-                return false;
-            };
-            if let Some(expected) = &attribute.value {
-                if let Some(units)=native.raw_units(){
-                    if !attribute_substrings::matches_units(attribute,units,expected,context,budget){return false;}
-                    continue;
-                }
-                let actual=native.render_projection();
-                let matches=match attribute.operator {
-                    AttributeOperator::Exact=>context.equal(actual, expected, attribute.ascii_insensitive, budget),
-                    AttributeOperator::Token=>{
-                        // Pay for token scanning/comparisons and expected-token
-                        // validation before scanning borrowed text. No token Vec.
-                        let cost=actual.len().saturating_mul(2).saturating_add(expected.len());
-                        context.text_work(cost,budget) && !expected.is_empty()
-                            && !expected.as_bytes().iter().any(u8::is_ascii_whitespace)
-                            && actual.split_ascii_whitespace().any(|token|if attribute.ascii_insensitive {token.eq_ignore_ascii_case(expected)}else{token==expected})
-                    }
-                    _ => attribute_substrings::matches(attribute, actual, expected, context, budget),
-                };
-                if !matches {
-                    return false;
-                }
-            }
+        if !compound.attributes.iter().all(|attribute| selector_names::attribute(attribute, node, context, budget)) {
+            return false;
         }
         if compound.target && context.doc.fragment_target.get() != Some(node) {
             return false;
@@ -6094,7 +6103,8 @@ mod tests {
             "[type$=]",
             "[type**=check]",
             "[ns|type]",
-            "[*|type]",
+            "[*|*]",
+            "[*type]",
             "[type=]",
             "[type=1]",
             "[type=-1]",
@@ -6118,6 +6128,10 @@ mod tests {
                 "unsupported selector became a rule: {selector}"
             );
         }
+        // The name of an attribute can be one of every namespace.
+        let mut rules = Vec::new();
+        parse_sheet("[*|type]{color:red}", &mut rules);
+        assert_eq!(rules.len(), 1);
         // An em space is no white space of CSS and no character of a name, so
         // this must not become a selector for input. An escape makes it a name.
         assert!(parse_selector("\u{2003}input").is_none());
