@@ -1,7 +1,7 @@
 //! Explicit grid column tracks and numeric row-flow placement.
 //! https://www.w3.org/TR/2025/CRD-css-grid-2-20250326/#track-sizing
 use super::*;
-use std::rc::Rc;
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Breadth {
@@ -21,7 +21,7 @@ pub(crate) struct Track {
 /// None denotes the initial implicit grid. An explicit list is shared while
 /// styles are copied; repeat expansion is admitted before allocating it.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct GridColumns(pub(crate) Option<Rc<Vec<Track>>>);
+pub struct GridColumns(pub(crate) Option<Arc<Vec<Track>>>);
 
 impl GridColumns {
     pub(crate) fn tracks(&self) -> Option<&[Track]> {
@@ -131,7 +131,7 @@ fn parse(source: &str, budget: &mut custom_properties::Budget) -> Result<Option<
         let (work, copies) = sizing_math::cost(&value);
         budget.work(work)?; budget.copy(copies)?;
     }
-    list(&value, true, budget).map(|value| value.map(|tracks| GridColumns(Some(Rc::new(tracks)))))
+    list(&value, true, budget).map(|value| value.map(|tracks| GridColumns(Some(Arc::new(tracks)))))
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -246,7 +246,7 @@ pub(super) fn computed(style: &mut Style, environment: Option<MediaEnvironment>,
         _ => breadth,
     };
     computed.extend(tracks.iter().map(|track| Track { min: value(track.min), max: value(track.max) }));
-    style.grid_columns = GridColumns(Some(Rc::new(computed)));
+    style.grid_columns = GridColumns(Some(Arc::new(computed)));
     Ok(())
 }
 

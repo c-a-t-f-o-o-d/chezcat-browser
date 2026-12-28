@@ -149,7 +149,7 @@ impl Engine<'_> {
             // earlier walk or an unvisited/refused suffix. No extra tree scan.
             self.last_inline_unforced = None;
             self.walk(child, link, depth + 1);
-            let unforced = if depth < MAX_DEPTH && child < self.styles.len() {
+            let unforced = if !self.too_deep(depth + 1) && child < self.styles.len() {
                 self.doc.nodes.get(child).and_then(|node| match &node.kind {
                     NodeKind::Comment(_) | NodeKind::ProcessingInstruction { .. } => Some(true),
                     NodeKind::Text(text) | NodeKind::Cdata(text) if text.is_empty() => Some(true),

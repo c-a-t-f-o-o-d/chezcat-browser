@@ -14,7 +14,6 @@ struct Frame {
     layer: usize,
     delta: [f64; 2],
     known: bool,
-    depth: usize,
 }
 
 fn shift_item(item: &mut PaintItem, delta: [i32; 2]) {
@@ -59,7 +58,7 @@ impl Engine<'_> {
             return None;
         }
         let mut parent = self.parents[node];
-        for _ in 0..MAX_DEPTH {
+        for _ in 0..self.parents.len() {
             let node = parent?;
             if self.transform_establishes_cb(node) {
                 return Some(node);
@@ -70,10 +69,11 @@ impl Engine<'_> {
     }
 
     pub(super) fn viewport_fixed(&self, node: usize) -> bool {
+        if let Some(around) = self.around.get(node) { return around.fixed; }
         let mut current = Some(node);
         let mut fixed = false;
         let transforms = self.layout.computed_properties.has_transform_geometry();
-        for _ in 0..=MAX_DEPTH {
+        for _ in 0..=self.parents.len() {
             let Some(node) = current else {
                 break;
             };
@@ -194,7 +194,7 @@ impl Engine<'_> {
             .saturating_add(self.pending.len())
             .saturating_add(decorations);
         let work = count
-            .saturating_mul(64 + 4 * MAX_DEPTH)
+            .saturating_mul(64 + 4 * self.room.steps())
             .saturating_add(edges.saturating_mul(4))
             .saturating_add(span_work.saturating_mul(4))
             .saturating_add(scene.saturating_mul(16))
@@ -202,7 +202,7 @@ impl Engine<'_> {
                 count
                     .saturating_mul(2)
                     .saturating_add(atoms)
-                    .saturating_mul(16 + 4 * MAX_DEPTH),
+                    .saturating_mul(16 + 4 * self.room.steps()),
             )
             .saturating_add(
                 items
@@ -271,7 +271,6 @@ impl Engine<'_> {
                 layer: 0,
                 delta: [0.0; 2],
                 known: true,
-                depth: 0,
             });
             seen[0] = true;
         }
@@ -281,7 +280,6 @@ impl Engine<'_> {
             mut layer,
             delta: inherited,
             known: parent_known,
-            depth,
         }) = stack.pop()
         {
             order.push(node);
@@ -367,19 +365,16 @@ impl Engine<'_> {
                     fixed: rect.fixed,
                 });
             }
-            if depth < MAX_DEPTH {
-                for &child in self.visual_children(node).iter().rev() {
-                    if child < count && !seen[child] && self.parents[child] == Some(node) {
-                        seen[child] = true;
-                        stack.push(Frame {
-                            node: child,
-                            context,
-                            layer,
-                            delta: deltas[node],
-                            known: certain,
-                            depth: depth + 1,
-                        });
-                    }
+            for &child in self.visual_children(node).iter().rev() {
+                if child < count && !seen[child] && self.parents[child] == Some(node) {
+                    seen[child] = true;
+                    stack.push(Frame {
+                        node: child,
+                        context,
+                        layer,
+                        delta: deltas[node],
+                        known: certain,
+                    });
                 }
             }
         }
@@ -513,6 +508,8 @@ impl Engine<'_> {
         {
             self.geometry.viewport_scroll_unavailable = true;
         }
+        // What has already passed an ancestor does not go on from there again.
+        let mut passed = vec![[false; 2]; count];
         for node in 1..count {
             if known[node] || self.geometry.border_rects[node].is_none() {
                 continue;
@@ -520,10 +517,12 @@ impl Engine<'_> {
             let mut current = Some(node);
             let mut unknown_height = true;
             let mut unknown_width = true;
-            for _ in 0..=MAX_DEPTH {
+            for _ in 0..=self.parents.len() {
                 let Some(parent) = current else {
                     break;
                 };
+                if (passed[parent][0] || !unknown_height) && (passed[parent][1] || !unknown_width) { break; }
+                passed[parent] = [passed[parent][0] || unknown_height, passed[parent][1] || unknown_width];
                 if unknown_height {
                     self.geometry.scroll_heights[parent] = None;
                 }
@@ -552,9 +551,7 @@ impl Engine<'_> {
 
     pub(super) fn translated_clips(&mut self) -> Option<Vec<Option<ClipRect>>> {
         let (items, atoms) = self.translated_owners.take()?;
-        let clips: Vec<_> = (0..self.doc.nodes.len())
-            .map(|node| self.ancestor_clip(node))
-            .collect();
+        let clips = &self.clips;
         self.layout.item_clips = items.iter().map(|&node| clips[node]).collect();
         let atoms = atoms.iter().map(|&node| clips[node]).collect();
         self.layout.run_clips = vec![None; self.layout.runs.len()];

@@ -32,7 +32,6 @@ const VISITS_PER_NODE: usize = 2;
 /// No document that the parser admits can use this up.
 const MAX_VISITS: usize = VISITS_PER_NODE * crate::html::MAX_LOADED_DOCUMENT_NODES;
 const MAX_WIDTH: i32 = 32_768;
-const MAX_DEPTH: usize = 128;
 /// Items of one flexible box or grid, rows, columns and cells of one table, and
 /// the positioned boxes of a page. Each of them has a node of its own, so that
 /// no document that the parser admits can use this up.
@@ -93,6 +92,8 @@ use fragments::Decoration;
 mod box_tree_tests;
 #[path = "layout_limits.rs"]
 mod limits;
+#[path = "layout_depth.rs"]
+mod depth;
 pub(crate) use limits::{LayoutLimit, ReachedLimit};
 #[cfg(test)]
 #[path = "layout_dump.rs"]
@@ -993,7 +994,7 @@ impl ViewportLayout {
         // The content of a drawing has no boxes, so start at the drawing.
         let Some(mut node) = self.hit_at(x, y).map(|hit| hit.region.node).filter(|&node| node != 0) else { return Vec::new(); };
         let mut panels = Vec::new();
-        for _ in 0..MAX_DEPTH {
+        for _ in 0..doc.nodes.len() {
             if node >= doc.nodes.len() { break; }
             if doc.nodes[node].namespace == crate::html::Namespace::Html
                 && Some(node) != self.root_hit_node
@@ -1044,7 +1045,7 @@ impl ViewportLayout {
         }
         let mut changed = Vec::new();
         let mut ancestor = self.scroll_parents.get(node).copied().flatten();
-        for _ in 0..MAX_DEPTH {
+        for _ in 0..doc.nodes.len() {
             let Some(panel) = ancestor else { break; };
             if panel >= doc.nodes.len() { break; }
             ancestor = self.scroll_parents.get(panel).copied().flatten();
@@ -1212,7 +1213,7 @@ impl ViewportLayout {
             for (index, &child) in descendants.iter().enumerate() {
                 if !child || ready[index] { continue; }
                 let mut current = index;
-                for _ in 0..MAX_DEPTH {
+                for _ in 0..doc.nodes.len() {
                     if current >= doc.nodes.len() || ready[current] { break; }
                     chain.push(current);
                     let Some(parent) = self.clip_parents.get(current).copied().flatten() else { break; };
@@ -1551,6 +1552,10 @@ struct TextInlineBox {
 }
 
 struct Engine<'a> {
+    room: depth::Room,
+    around: Vec<depth::Around>,
+    /// What the boxes around each node leave visible of it, at the end.
+    clips: Vec<Option<ClipRect>>,
     interrupt: Option<&'a crate::javascript::ExecutionInterrupt>,
     fonts: &'a Book,
     doc: &'a Document,
@@ -1854,14 +1859,29 @@ fn format_from(
     prepared: CascadedViewport<'_, '_>, start: Option<&foreign::Start>, image_sizes: &HashMap<usize, (usize, usize)>, fonts: &Book,
     interrupt: Option<&crate::javascript::ExecutionInterrupt>,
 ) -> Result<Layout, String> {
+    let CascadedViewport { doc, width, height, zoom, cascade, budget } = prepared;
+    // The cache stays on the thread of the caller.
+    let css::CascadeOutput { styles, computed_properties, stylesheet_cache, has_hover } = cascade;
+    let viewport = depth::with_room(doc, (styles, computed_properties, budget), |(styles, computed_properties, budget), room| {
+        let mut page = format_in(room, (doc, width, height, zoom), styles, computed_properties, budget, start, image_sizes, fonts, interrupt)?;
+        page.has_hover_styles = has_hover;
+        Ok::<_, String>(page)
+    })?;
+    Ok(Layout { viewport, stylesheet_cache })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn format_in(
+    room: depth::Room, (doc, width, height, zoom): (&Document, i32, i32, f32), mut styles: Vec<std::sync::Arc<Style>>,
+    computed_properties: css::ComputedProperties, mut budget: Option<&mut css::CssBudget<'_>>, start: Option<&foreign::Start>, image_sizes: &HashMap<usize, (usize, usize)>, fonts: &Book,
+    interrupt: Option<&crate::javascript::ExecutionInterrupt>,
+) -> Result<ViewportLayout, String> {
     let check = || {
         if interrupt.is_some_and(crate::javascript::ExecutionInterrupt::is_cancelled) {
             Err(String::from("Navigation canceled."))
         } else { Ok(()) }
     };
     check()?;
-    let CascadedViewport { doc, width, height, zoom, cascade, mut budget } = prepared;
-    let css::CascadeOutput { mut styles, computed_properties, stylesheet_cache,has_hover } = cascade;
     if let Some(meter) = budget.as_deref_mut() {
         if computed_properties.has_transform_geometry() {
             // This caller budget accounts for transform-bearing layout, not
@@ -1870,7 +1890,7 @@ fn format_from(
             meter.copies(styles.len().saturating_mul(std::mem::size_of::<Style>() + 3 * std::mem::size_of::<usize>()))?;
             // Additional containing-block/fixed-family walks and the fixed
             // ancestor context retained only for transform-bearing cascades.
-            meter.work(doc.nodes.len().saturating_mul(4 * MAX_DEPTH))?;
+            meter.work(doc.nodes.len().saturating_mul(4 * room.steps()))?;
             meter.copies(doc.nodes.len().saturating_mul(std::mem::size_of::<OffsetParent>()))?;
         }
     }
@@ -1878,7 +1898,7 @@ fn format_from(
     let mut page = ViewportLayout {
         zoom,
         unpainted_backgrounds:Vec::new(),
-        has_hover_styles:has_hover,
+        has_hover_styles: false,
         control_states: None,
         hover_node: doc.native_hover.get(),
         root_hit_node,
@@ -2039,6 +2059,9 @@ fn format_from(
     let levels = Levels::new(doc, &styles);
     let page_rtl = scrolling::page_is_rtl(doc, &styles);
     let mut engine = Engine {
+        room,
+        around: Vec::new(),
+        clips: Vec::new(),
         levels,
         breaks: line_breaks::LineBreaks::new(doc, &styles),
         text_breaks: None,
@@ -2113,6 +2136,7 @@ fn format_from(
         opacity_items: Vec::new(),
         opacity_contexts: Vec::new(),
     };
+    engine.find_surroundings();
     if !doc.nodes.is_empty() {
         engine.walk(0, None, 0);
     }
@@ -2174,7 +2198,7 @@ fn format_from(
                         b.width + b.padding[1] + b.padding[3] + b.border[1] + b.border[3],
                         b.height + b.padding[0] + b.padding[2] + b.border[0] + b.border[2],
                     );
-                    clipped_bottom(bounds, engine.ancestor_clip(node))
+                    clipped_bottom(bounds, engine.clips[node])
                 }),
         )
         .chain(
@@ -2183,7 +2207,7 @@ fn format_from(
                 .iter()
                 .filter(|pending| !pending.fixed)
                 .filter_map(|pending| {
-                    clipped_bottom(pending.placed_bounds?, engine.ancestor_clip(pending.node))
+                    clipped_bottom(pending.placed_bounds?, engine.clips[pending.node])
                 }),
         )
         .chain(
@@ -2196,7 +2220,7 @@ fn format_from(
                         PaintItem::Rect { x, y, width, height, .. }
                         | PaintItem::RoundedRect { x, y, width, height, .. } => clipped_bottom(
                             ClipRect::new(x, y, width, height),
-                            engine.ancestor_clip(decoration.node),
+                            engine.clips[decoration.node],
                         ),
                         _ => None,
                     })
@@ -2263,7 +2287,7 @@ fn format_from(
     }
     engine.layout.geometry = std::sync::Arc::new(engine.geometry);
     engine.layout.collect_focus_areas(doc, &engine.styles);
-    Ok(Layout { viewport: engine.layout, stylesheet_cache })
+    Ok(engine.layout)
 }
 
 impl<'a> Engine<'a> {
@@ -2303,7 +2327,7 @@ impl<'a> Engine<'a> {
         let fixed = positioned && self.styles[node].position == Position::Fixed;
         if fixed && !self.layout.computed_properties.has_transform_geometry() { return self.viewport; }
         let mut parent = self.parents[node];
-        for _ in 0..MAX_DEPTH {
+        for _ in 0..self.parents.len() {
             let Some(index) = parent else {
                 break;
             };
@@ -2680,7 +2704,7 @@ impl<'a> Engine<'a> {
                 // An absolute box escapes overflow on ancestors between it
                 // and its containing block (CSS 2.2 section 11.1).
                 let mut parent = self.parents[node];
-                for _ in 0..MAX_DEPTH {
+                for _ in 0..self.parents.len() {
                     let index = parent?;
                     if self.styles[index].position != Position::Static || self.transform_establishes_cb(index) {
                         return Some(index);
@@ -2694,39 +2718,37 @@ impl<'a> Engine<'a> {
         }
     }
 
-    fn ancestor_clip(&self, node: usize) -> Option<ClipRect> {
-        let mut node = node;
-        let mut clip: Option<ClipRect> = None;
-        for _ in 0..MAX_DEPTH {
-            let Some(parent) = self.clip_parent(node) else {
-                break;
-            };
-            if let Some(b) = self.boxes.get(parent) {
+    fn ancestor_clips(&self) -> Vec<Option<ClipRect>> {
+        depth::from_ancestors(self.parents.len(), |node| self.clip_parent(node), |_, parent: Option<(usize, Option<ClipRect>)>| {
+            let (parent, clip) = parent?;
+            let bounds = self.boxes.get(parent).and_then(|b| {
                 let padding = ClipRect::new(
                     b.x.saturating_add(b.border[3]),
                     b.y.saturating_add(b.border[0]),
                     b.width.saturating_add(b.padding[1]).saturating_add(b.padding[3]),
                     b.height.saturating_add(b.padding[0]).saturating_add(b.padding[2]),
                 );
-                if let Some(bounds) = overflow_clip(padding, self.styles[parent].overflow) {
-                    clip = Some(clip.map_or(bounds, |old| old.intersect(bounds)));
-                }
+                overflow_clip(padding, self.styles[parent].overflow)
+            });
+            match (bounds, clip) {
+                (Some(bounds), Some(clip)) => Some(bounds.intersect(clip)),
+                (bounds, clip) => bounds.or(clip),
             }
-            node = parent;
-        }
-        clip
+        })
     }
 
     fn clip_overflow(&mut self) -> Vec<Option<ClipRect>> {
+        self.clips = self.ancestor_clips();
         if let Some(clips) = self.translated_clips() { return clips; }
         self.layout.item_clips = vec![None; self.layout.items.len()];
         let mut atoms = vec![None; self.atoms.len()];
         // Parent spans include normal-flow descendants. Later child spans
         // replace them with their more specific clip; deferred positioned
         // spans receive their own containing-block-aware clip.
-        for (node, span) in self.spans.iter().enumerate() {
+        let clipped = self.clips.iter().any(Option::is_some);
+        for (node, span) in self.spans.iter().enumerate().filter(|_| clipped) {
             if let Some(span) = span {
-                let clip = self.ancestor_clip(node);
+                let clip = self.clips[node];
                 self.layout.item_clips[span.start.items..span.end.items].fill(clip);
                 atoms[span.start.atoms..span.end.atoms].fill(clip);
             }
@@ -3153,11 +3175,11 @@ impl<'a> Engine<'a> {
 
     fn walk(&mut self, index: usize, link: Option<usize>, depth: usize) {
         #[cfg(test)]
-        block::stack_tests::note();
+        depth::tests::note();
         if self.finished() || index >= self.styles.len() {
             return;
         }
-        if depth > MAX_DEPTH {
+        if self.too_deep(depth) {
             if self.has_box(index) { self.reached(LayoutLimit::Depth, index); }
             return;
         }
@@ -3228,7 +3250,7 @@ impl<'a> Engine<'a> {
     }
 
     fn walk_node(&mut self, index: usize, mut link: Option<usize>, depth: usize) {
-        if depth > MAX_DEPTH || self.finished() {
+        if self.finished() {
             return;
         }
         self.visits += 1;

@@ -13,7 +13,6 @@ struct Frame {
     node: usize,
     ordinary: OffsetParent,
     static_target: OffsetParent,
-    depth: usize,
 }
 
 /// Reserve the complete linear pass before a script-forced renderer rebuild.
@@ -69,13 +68,11 @@ impl Engine<'_> {
             node: 0,
             ordinary: OffsetParent::None,
             static_target: OffsetParent::None,
-            depth: 0,
         });
         while let Some(Frame {
             node,
             mut ordinary,
             mut static_target,
-            depth,
         }) = stack.pop()
         {
             let entry = &self.doc.nodes[node];
@@ -155,9 +152,6 @@ impl Engine<'_> {
                     }
                 }
             }
-            if depth >= MAX_DEPTH {
-                continue;
-            }
             let children = self.start.filter(|_| node == 0).map_or(&entry.children[..], foreign::Start::nodes);
             for &child in children.iter().rev() {
                 if child < count && !seen[child] && self.parents[child] == Some(node) {
@@ -167,7 +161,6 @@ impl Engine<'_> {
                         node: child,
                         ordinary,
                         static_target,
-                        depth: depth + 1,
                     });
                 }
             }

@@ -131,3 +131,64 @@ fn elements_are_reset_with_all_and_revert() {
             "widths|40|rgb(1, 2, 3)|0.5|inline|rgb(38, 54, 74)|1|1px|true|true|false|true|true|90|rgb(255, 0, 0)|inline|rgb(38, 54, 74)|90", "{:?}", app.events);
     });
 }
+
+/// Content below any number of elements is there for the pointer and for
+/// scripts, not only in the picture.
+#[test]
+fn a_deep_page_can_be_used_like_a_flat_one() {
+    let inside = "<div id=box style='width:80px;height:40px;overflow:auto;background:#010203'><div style='height:400px'></div></div>\
+        <button id=press type=button style='display:block;margin:0;width:80px;height:20px'>x</button><input id=field style='display:block;margin:0;width:80px;height:20px'>\
+        <a id=link href='#here' style='display:block;width:80px;height:20px'>x</a>";
+    for levels in [1, 400] {
+        let page = format!("<!doctype html><html><head><title>-</title><style>body{{margin:0}}</style></head><body>{}{inside}{}<script>\
+            var seen=0;document.getElementById('press').onclick=function(){{seen++;document.title='clicked '+seen}};\
+            document.getElementById('field').oninput=function(){{document.title='typed '+this.value}};\
+            document.getElementById('box').onscroll=function(){{document.title='scrolled '+(this.scrollTop>0)}};\
+            window.onload=function(){{var r=document.getElementById('press').getBoundingClientRect();document.title='widths '+[r.left,r.top,r.width,document.getElementById('box').scrollHeight]}}\
+            </script></body></html>", "<div>".repeat(levels), "</div>".repeat(levels));
+        in_both(|app| {
+            let page = page.clone();
+            let server = Server::new(move |path, port| match path { "/page" => html("", &page), _ => small(path, port) });
+            assert_eq!(title(app, |app| app.navigate_location(at(&server, "/page"), true)), "widths 0,40,80,400", "{levels}");
+            app.draw();
+            let top = app.content_top();
+            let until = |app: &mut App, wanted: &str| wait(app, |app| app.document.title == wanted);
+            app.pointer_down(10, top + 45, false); app.pointer_up(10, top + 45);
+            until(app, "clicked 1");
+            app.pointer_down(10, top + 70, false); app.pointer_up(10, top + 70); app.text_input('q');
+            until(app, "typed q");
+        });
+        // The pointer finds the link, and the wheel over the inner box moves
+        // that box and not the page.
+        let mut app = App::new();
+        app.resize(300, 300);
+        let page = page.clone();
+        let server = Server::new(move |path, port| match path { "/page" => html("", &page), _ => small(path, port) });
+        title(&mut app, |app| app.navigate_location(at(&server, "/page"), true));
+        app.draw();
+        let node = (0..app.document.nodes.len()).find(|&node| app.document.attr(node, "id") == Some("box")).unwrap();
+        let link = (0..app.document.nodes.len()).find(|&node| app.document.attr(node, "id") == Some("link"));
+        assert!(link.is_some() && app.page.link_node_at(10, 90) == link, "{levels}");
+        let top = app.content_top();
+        app.wheel_at(10, top + 10, -120, false, false);
+        assert!(app.page.nested_scrolls().get(&node).is_some_and(|&offset| offset > 0) && app.scroll == 0, "{levels}");
+    }
+}
+
+#[test]
+fn any_number_of_nested_groups_with_opacity_is_painted() {
+    for levels in [2, 127, 128, 400, 3000] {
+        let doc = format!("<!doctype html><html><head><title>-</title><style>body{{margin:0}}p{{margin:0}}div{{opacity:.999}}</style></head><body><p>before</p>{}\
+            <b style='position:absolute;left:0;top:100px;width:20px;height:10px;background:#010203'></b>{}</body></html>", "<div>".repeat(levels), "</div>".repeat(levels));
+        let server = Server::new(move |path, port| match path { "/page" => html("", &doc), _ => small(path, port) });
+        let mut app = App::new();
+        app.resize(300, 300);
+        app.navigate_location(at(&server, "/page"), true);
+        wait(&mut app, |app| app.document.title == "-" && !app.is_loading());
+        let canvas = app.draw();
+        assert!(!app.page.opacity_unavailable && !app.page.opacity_draw_refused.get(), "{levels}");
+        assert_eq!(app.page.reached_limit.get(), None, "{levels}");
+        let color = canvas.pixels[(app.content_top() + 105) as usize * canvas.width + 5] & 0xffffff;
+        assert_ne!(color, 0xffffff, "{levels}");
+    }
+}

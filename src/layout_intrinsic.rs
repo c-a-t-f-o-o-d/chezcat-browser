@@ -447,9 +447,10 @@ impl Engine<'_> {
 
     pub(super) fn intrinsic(&mut self, node: usize, depth: usize) -> Intrinsic {
         #[cfg(test)]
-        block::stack_tests::note();
-        if depth > MAX_DEPTH || self.measure_visits >= limits::budget().visits {
-            if depth <= MAX_DEPTH && self.has_box(node) { self.reached(LayoutLimit::Measurements, node); }
+        depth::tests::note();
+        let deep = self.too_deep(depth);
+        if deep || self.measure_visits >= limits::budget().visits {
+            if self.has_box(node) { self.reached(if deep { LayoutLimit::Depth } else { LayoutLimit::Measurements }, node); }
             if self.grid_budget.measuring { self.grid_budget.measurement_complete = false; }
             return Intrinsic::default();
         }

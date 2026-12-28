@@ -115,20 +115,13 @@ fn a_page_beyond_the_former_height_has_its_places() {
 
 #[test]
 fn content_below_the_depth_limit_is_reported() {
-    let nested = |depth: usize, text: &str| {
-        let mut doc = crate::html::parse(&format!("<!doctype html><body>{}{text}", "<div></div>".repeat(depth)));
-        let body = (0..doc.nodes.len()).find(|&node| matches!(&doc.nodes[node].kind, NodeKind::Element { tag, .. } if tag == "body")).unwrap();
-        // The parser stops at fewer open elements than script can nest.
-        let children = std::mem::take(&mut doc.nodes[body].children);
-        let mut parent = body;
-        for child in children {
-            doc.nodes[parent].children.push(child);
-            parent = child;
-        }
+    let nested = |depth: usize| {
+        let doc = crate::html::parse(&format!("<!doctype html><body>{}text", "<div>".repeat(depth)));
         build_viewport(&doc, 400, 300, 1.0, &HashMap::new(), &HashMap::new()).reached_limit.get().map(|reached| reached.limit)
     };
-    assert_eq!(nested(100, "text"), None);
-    assert_eq!(nested(150, "text"), Some(LayoutLimit::Depth));
+    assert_eq!([100, 150, 3000].map(nested), [None; 3]);
+    let few = |depth| depth::tests::with_levels(128, || nested(depth));
+    assert_eq!([100, 150, 3000].map(few), [None, Some(LayoutLimit::Depth), Some(LayoutLimit::Depth)]);
 }
 
 #[test]
@@ -224,7 +217,7 @@ fn cancellation_is_not_a_limit_and_descriptions_name_the_values() {
     let styles = |_: usize| None;
     assert!(build_worker_viewport(&doc, 400, 300, 1.0, &HashMap::new(), &HashMap::new(), &styles, &Book::empty(), &interrupt).is_err());
     for (limit, value) in [(LayoutLimit::Boxes, MAX_VISITS), (LayoutLimit::TextRuns, MAX_RUNS), (LayoutLimit::PaintItems, MAX_ITEMS),
-        (LayoutLimit::Height, MAX_HEIGHT as usize), (LayoutLimit::Depth, MAX_DEPTH), (LayoutLimit::PositionedBoxes, MAX_ENTRIES),
+        (LayoutLimit::Height, MAX_HEIGHT as usize), (LayoutLimit::PositionedBoxes, MAX_ENTRIES),
         (LayoutLimit::FlexItems, MAX_ENTRIES), (LayoutLimit::Measurements, MAX_VISITS)] {
         let digits: String = limit.description().chars().filter(char::is_ascii_digit).collect();
         assert_eq!(digits, value.to_string(), "{limit:?}");

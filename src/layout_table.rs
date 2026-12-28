@@ -220,7 +220,7 @@ impl Engine<'_> {
             // then give each fragment the final shared row height.
             let mut layers = Vec::new();
             let mut ancestor = Some(row.parent);
-            for _ in 0..MAX_DEPTH {
+            for _ in 0..self.parents.len() {
                 let Some(parent) = ancestor else { break };
                 if parent == index { break; }
                 if self.styles[parent].display == Display::TableRowGroup {
@@ -326,7 +326,7 @@ impl Engine<'_> {
             // the gaps to adjacent groups. Stop at this table so nested tables
             // cannot contribute their own rows to an outer group's bounds.
             let mut ancestor = Some(row.parent);
-            for _ in 0..MAX_DEPTH {
+            for _ in 0..self.parents.len() {
                 let Some(parent) = ancestor else { break };
                 if parent == index {
                     break;

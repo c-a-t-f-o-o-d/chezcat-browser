@@ -33,7 +33,7 @@ impl LayoutLimit {
             Self::TextRuns => "1,048,576 pieces of text",
             Self::PaintItems => "2,097,152 painted items",
             Self::Height => "a height of 16,777,216 pixels",
-            Self::Depth => "128 nested boxes",
+            Self::Depth => "the memory for nested boxes",
             Self::PositionedBoxes => "262,144 positioned boxes",
             Self::FlexItems => "262,144 items in one flex container",
             Self::FlexWork => "the work for flexible sizes",

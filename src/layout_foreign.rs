@@ -155,7 +155,7 @@ impl Engine<'_> {
             let mut path = vec![node];
             while let Some(parent) = self.parents[path[path.len() - 1]]
                 // A drawing directly inside a foreign element is another one.
-                .filter(|&parent| self.doc.nodes[parent].namespace == Namespace::Svg && !foreign(self.doc, parent) && path.len() < MAX_DEPTH) {
+                .filter(|&parent| self.doc.nodes[parent].namespace == Namespace::Svg && !foreign(self.doc, parent)) {
                 path.push(parent);
             }
             // Each step of the path has the same drawing around it.

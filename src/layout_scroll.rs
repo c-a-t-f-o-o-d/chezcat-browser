@@ -36,6 +36,8 @@ struct Areas {
     heights: Vec<Option<i32>>,
     widths: Vec<Option<i32>>,
     page: (i32, i32),
+    /// The largest area that has reached each box, and whether it is fixed.
+    reached: Vec<Option<(ClipRect, bool)>>,
 }
 
 impl Engine<'_> {
@@ -45,6 +47,7 @@ impl Engine<'_> {
             heights: clients.iter().map(|client| client.map(|client| client.height)).collect(),
             widths: clients.iter().map(|client| client.map(|client| client.width)).collect(),
             page: (0, 0),
+            reached: vec![None; clients.len()],
         };
         let from_end: Vec<[bool; 2]> = self.styles.iter().map(|style| starts(style)).collect();
         self.geometry.scroll_from_end = if from_end.iter().any(|&starts| starts != [false; 2]) { from_end } else { Vec::new() };
@@ -184,11 +187,20 @@ impl Engine<'_> {
         } else {
             self.clip_parent(node)
         };
-        for _ in 0..MAX_DEPTH {
+        for _ in 0..=self.parents.len() {
             let Some(parent) = current else {
                 self.page_contribution(area, fixed, &mut areas.page);
                 return;
             };
+            // A larger area before this one has already counted everywhere.
+            let covers = |(outer, outer_fixed): (ClipRect, bool), (inner, inner_fixed): (ClipRect, bool)|
+                (inner_fixed || !outer_fixed) && outer.left <= inner.left && outer.top <= inner.top
+                    && outer.right >= inner.right && outer.bottom >= inner.bottom;
+            match areas.reached[parent] {
+                Some(before) if covers(before, (area, fixed)) => return,
+                Some(before) if !covers((area, fixed), before) => {}
+                _ => areas.reached[parent] = Some((area, fixed)),
+            }
             if let Some(rect) = self.geometry.border_rects[parent] {
                 if let Some(client) = self.geometry.client_boxes[parent] {
                     let left = rect.x.saturating_add(client.left);
@@ -362,7 +374,7 @@ mod tests {
         }
         assert!(measured >= 6, "Measured {measured} deep renderer controls.");
         assert!(
-            longest >= MAX_DEPTH,
+            longest >= 128,
             "Deepest measured ancestor chain was {longest}."
         );
     }
