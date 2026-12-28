@@ -550,6 +550,75 @@ mod tests {
         assert_eq!(expanded.decrypt(&final_state.to_le_bytes()), plaintext);
     }
 
+    // FIPS 197 (2001), Appendices A.2 and C.2. AES-192 crosses a six-word
+    // key boundary in the middle of a four-word round key.
+    #[test]
+    fn fips197_aes192_round_keys_and_state_steps() {
+        let expanded = Aes::new(&hex("000102030405060708090a0b0c0d0e0f1011121314151617")).unwrap();
+        assert_eq!(expanded.rounds, 12);
+        for (round, expected) in [
+            "000102030405060708090a0b0c0d0e0f",
+            "10111213141516175846f2f95c43f4fe",
+            "544afef55847f0fa4856e2e95c43f4fe",
+            "40f949b31cbabd4d48f043b810b7b342",
+            "58e151ab04a2a5557effb5416245080c",
+            "2ab54bb43a02f8f662e3a95d66410c08",
+            "f501857297448d7ebdf1c6ca87f33e3c",
+            "e510976183519b6934157c9ea351f1e0",
+            "1ea0372a995309167c439e77ff12051e",
+            "dd7e0e887e2fff68608fc842f9dcc154",
+            "859f5f237a8d5a3dc0c02952beefd63a",
+            "de601e7827bcdf2ca223800fd8aeda32",
+            "a4970a331a78dc09c418c271e3a41d5d",
+        ]
+        .iter()
+        .enumerate()
+        {
+            assert_eq!(expanded.round_keys[round].to_le_bytes().as_slice(), hex(expected),
+                       "Appendix C.2 round key {round}");
+        }
+
+        let appendix_key = Aes::new(&hex("8e73b0f7da0e6452c810f32b809079e562f8ead2522c6b7b")).unwrap();
+        for (round, expected) in [
+            (1, "62f8ead2522c6b7bfe0c91f72402f5a5"),
+            (2, "ec12068e6c827f6b0e7a95b95c56fec2"),
+            (12, "e98ba06f448c773c8ecc720401002202"),
+        ] {
+            assert_eq!(appendix_key.round_keys[round].to_le_bytes().as_slice(), hex(expected),
+                       "Appendix A.2 round key {round}");
+        }
+
+        let plaintext: [u8; 16] = hex("00112233445566778899aabbccddeeff").try_into().unwrap();
+        let mut state = u128::from_le_bytes(plaintext) ^ expanded.round_keys[0];
+        assert_eq!(state.to_le_bytes().as_slice(), hex("00102030405060708090a0b0c0d0e0f0"));
+        let mut next_round = 1;
+        for (round, sbox, shifted, mixed, next) in [
+            (2, "84fb386f1ae1ac977941dd70832dd769", "84e1dd691a41d76f792d389783fbac70",
+             "9f487f794f955f662afc86abd7f1ab29", "cb02818c17d2af9c62aa64428bb25fd7"),
+            (6, "cdc972c53854a47e5d64c765904cc028", "cd54c7283864c0c55d4c727e90c9a465",
+             "921f748fd96e937d622d7725ba8ba50c", "671ef1fd4e2a1e03dfdcb1ef3d789b30"),
+            (11, "c4cedcabe694694e4b23bfdd6fb522fa", "c494bffae62322ab4bb5dc4e6fce69dd",
+             "71d720933b6d677dc00b8f28238e0fb7", "afb73eeb1cd1b85162280f27fb20d585"),
+        ] {
+            while next_round < round {
+                state = mix_columns(shift_rows(sub_bytes(state))) ^ expanded.round_keys[next_round];
+                next_round += 1;
+            }
+            let after_sub = sub_bytes(state);
+            assert_eq!(after_sub.to_le_bytes().as_slice(), hex(sbox), "SubBytes round {round}");
+            let after_shift = shift_rows(after_sub);
+            assert_eq!(after_shift.to_le_bytes().as_slice(), hex(shifted), "ShiftRows round {round}");
+            let after_mix = mix_columns(after_shift);
+            assert_eq!(after_mix.to_le_bytes().as_slice(), hex(mixed), "MixColumns round {round}");
+            state = after_mix ^ expanded.round_keys[round];
+            assert_eq!(state.to_le_bytes().as_slice(), hex(next), "round {round} start of next");
+            next_round = round + 1;
+        }
+        let final_state = shift_rows(sub_bytes(state)) ^ expanded.round_keys[12];
+        assert_eq!(final_state.to_le_bytes().as_slice(), hex("dda97ca4864cdfe06eaf70a0ec0d7191"));
+        assert_eq!(expanded.decrypt(&final_state.to_le_bytes()), plaintext);
+    }
+
     // NIST's AES_GCM.pdf, AES-128 and AES-256 examples 1–5 (128-bit tags).
     // https://csrc.nist.gov/CSRC/media/Projects/Cryptographic-Standards-and-Guidelines/documents/examples/AES_GCM.pdf
     #[test]
