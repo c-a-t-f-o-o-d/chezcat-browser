@@ -596,7 +596,10 @@ impl Bridge<'_> {
             if forms::kind(self.doc, node).is_some() { controls.push(node); }
             let result = match tag(self.doc, node) {
                 "img" => self.prepare_image_connections(&[node], true).map(|plans| self.commit_image_connections(plans)),
-                "style" => self.prepare_style_transfers(&[node], &[], true).map(|sheets| self.commit_inline_sheet_batch(sheets)),
+                "style" => self.prepare_style_transfers(&[node], &[], true).map(|sheets| {
+                    self.commit_inline_sheet_batch(sheets);
+                    self.state.parsed_link(self.doc, node);
+                }),
                 "link" => { let queued = self.queue_dynamic_stylesheet(node); self.state.parsed_link(self.doc, node); queued }
                 "meta" => { self.connect_written_meta(node); Ok(()) }
                 "base" => {

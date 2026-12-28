@@ -228,7 +228,9 @@ impl Bridge<'_> {
         Ok(InlineSheetBatch { plans, total })
     }
     pub(in crate::scripting) fn commit_inline_sheet_batch(&mut self, batch: InlineSheetBatch) {
+        let mut nodes = Vec::with_capacity(batch.plans.len());
         for (node, plan) in batch.plans {
+            nodes.push(node);
             match plan {
                 InlineSheetPlan::Disconnected => {
                     self.doc.withheld_inline_styles.remove(&node);
@@ -249,5 +251,6 @@ impl Bridge<'_> {
         }
         self.state.stylesheets.source_bytes = batch.total.bytes;
         self.state.stylesheets.source_rules = batch.total.rules;
+        for node in nodes { self.follow_style_imports(node); }
     }
 }

@@ -1,4 +1,4 @@
-//! Pages whose linked sheets import others, from a server and from files.
+//! Pages whose sheets import others, from a server and from files.
 use super::*;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -212,6 +212,144 @@ fn a_page_of_files_imports_files() {
         let events = app.events.join("\n");
         assert!(!events.contains("pic.ppm: "), "{events}");
         assert!(events.contains("IMPORTED STYLESHEET"), "{events}");
+    });
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// The sheet of the linked test in a style element with the same base address.
+fn site_with_block(path: &str, port: u16) -> Option<Answer> {
+    if path != "/block" { return site(path, port); }
+    let sheet = String::from_utf8(site("/css/main.css", port).unwrap().1).unwrap();
+    html("", &format!("<!doctype html><html><head><title>-</title><base href=/css/><style>{sheet}</style></head><body>{BOXES}{WIDTHS}</body></html>"))
+}
+
+#[test]
+fn imports_of_a_style_element_count_in_their_places() {
+    in_both(|app| {
+        let server = Server::new(site_with_block);
+        assert_eq!(title(app, |app| app.navigate_location(at(&server, "/block"), true)), "widths 11 22 22 33 44 55 66 77", "{:?}", app.events);
+        wait(app, |_| server.count("/css/a/pic.ppm") + server.count("/far/far.ppm") == 2);
+        for (path, times) in [("/css/a/one.css", 1), ("/b/two.css", 1), ("/css/layer.css", 1), ("/far/near.css", 1), ("/foreign.css", 1), ("/css/print.css", 0), ("/css/late.css", 0)] {
+            assert_eq!(server.count(path), times, "{path}: {:?}", server.requests.lock().unwrap());
+        }
+    });
+    let server = Server::new(site_with_block);
+    let mut app = App::new();
+    app.scripts_enabled = false;
+    app.resize(640, 480);
+    app.navigate_location(at(&server, "/block"), true);
+    wait(&mut app, |app| !app.is_loading());
+    let width = |id: &str| {
+        let node = (0..app.document.nodes.len()).find(|&node| app.document.attr(node, "id") == Some(id)).unwrap();
+        app.page.border_rects[node].unwrap().width
+    };
+    assert_eq!(["a", "b", "c", "d", "e", "f", "g", "h"].map(width), [11, 22, 22, 33, 44, 55, 66, 77], "{:?}", app.events);
+}
+
+/// Three boxes, and a function that gives their widths.
+const THREE: &str = "<div id=a>x</div><div id=b>x</div><div id=c>x</div>";
+const LOOK: &str = "function look(){return ' '+['a','b','c'].map(function(id){return document.getElementById(id).offsetWidth}).join(' ')}";
+
+fn small(path: &str, _: u16) -> Option<Answer> {
+    match path {
+        "/one.css" => css("#b{width:20px}"),
+        "/two.css" => css("#c{width:30px}"),
+        "/slow.css" => { std::thread::sleep(Duration::from_millis(150)); css("#b{width:44px}") }
+        _ => None,
+    }
+}
+
+#[test]
+fn scripts_wait_for_the_imports_of_a_style_element() {
+    for style in ["<style>@import 'slow.css';#a{width:10px}</style>", "<script>document.write(\"<style>@import 'slow.css';#a{width:10px}</style>\")</script>"] {
+        in_both(|app| {
+            let server = Server::new(move |path, port| match path {
+                "/page" => html("", &format!("<!doctype html><html><head><title>-</title></head><body>{THREE}{style}<script>{LOOK};document.title='widths'+look()</script></body></html>")),
+                _ => small(path, port),
+            });
+            assert_eq!(title(app, |app| app.navigate_location(at(&server, "/page"), true)), "widths 10 44 612", "{style} {:?}", app.events);
+        });
+    }
+}
+
+#[test]
+fn a_refused_style_element_asks_for_nothing() {
+    for (policy, attributes, expected, asked) in [
+        ("style-src 'unsafe-inline' 'self'", "", "widths 10 20 612", 1), ("style-src 'unsafe-inline'", "", "widths 10 612 612", 0),
+        ("style-src 'self'", "", "widths 612 612 612", 0), ("style-src 'nonce-ok'", "nonce=ok", "widths 10 612 612", 0),
+        ("style-src 'nonce-ok' 'self'", "nonce=ok", "widths 10 20 612", 1), ("style-src 'nonce-ok' 'self'", "nonce=no", "widths 612 612 612", 0),
+        ("style-src *", "", "widths 612 612 612", 0), ("img-src 'self'", "type=text/less", "widths 612 612 612", 0),
+        ("img-src 'self'", "type=TEXT/css", "widths 10 20 612", 1), ("img-src 'self'", "media=print", "widths 612 612 612", 1),
+    ] {
+        in_both(|app| {
+            let server = Server::new(move |path, port| match path {
+                "/page" => html(&format!("\r\nContent-Security-Policy: {policy}"), &format!("<!doctype html><html><head><title>-</title><style {attributes}>@import 'one.css';#a{{width:10px}}</style></head>
+                    <body>{THREE}<script>{LOOK};window.onload=function(){{document.title='widths'+look()}}</script></body></html>")),
+                _ => small(path, port),
+            });
+            let seen = title(app, |app| app.navigate_location(at(&server, "/page"), true));
+            assert_eq!((seen.as_str(), server.count("/one.css")), (expected, asked), "{policy} {attributes} {:?}", app.events);
+        });
+    }
+}
+
+#[test]
+fn imports_follow_the_changes_of_a_style_element() {
+    in_both(|app| {
+        let server = Server::new(|path, port| match path {
+            "/page" => html("", &format!("<!doctype html><html><head><title>-</title></head><body>{THREE}<script>{LOOK};
+                var seen=[],style=document.createElement('style');
+                function then(widths,next){{if(look()===widths)next();else setTimeout(function(){{then(widths,next)}},5)}}
+                style.textContent=\"@import 'one.css';#a{{width:10px}}\";document.head.appendChild(style);seen.push(look());
+                then(' 10 20 612',function(){{
+                    style.textContent=\"@import 'two.css';#a{{width:11px}}\";seen.push(look());
+                    then(' 11 612 30',function(){{
+                        style.textContent=\"@import 'slow.css';\";style.firstChild.data=\"@import 'one.css';#a{{width:12px}}\";seen.push(look());
+                        then(' 12 20 612',function(){{
+                            style.remove();seen.push(look());style.textContent=\"@import 'none.css';@import 'two.css';\";seen.push(look());document.body.appendChild(style);
+                            then(' 612 612 30',function(){{style.textContent='#a{{width:13px}}';seen.push(look());document.title='widths'+seen.join(',')}});
+                        }});
+                    }});
+                }});</script></body></html>")),
+            _ => small(path, port),
+        });
+        // The own rules count at once, and nothing of a text before stays.
+        assert_eq!(title(app, |app| app.navigate_location(at(&server, "/page"), true)),
+            "widths 10 612 612, 11 612 612, 12 612 612, 612 612 612, 612 612 612, 13 612 612", "{:?}", app.events);
+        let until = Instant::now() + Duration::from_millis(300);
+        wait(app, |_| Instant::now() > until);
+        assert_eq!((app.styles.len(), app.pending_stylesheets), (0, 0), "{:?}", app.events);
+        assert!(app.scripting.as_ref().is_none_or(|page| !page.report().contains("Error")), "{:?}", app.events);
+    });
+}
+
+#[test]
+fn sheets_without_an_encoding_have_that_of_the_page() {
+    in_both(|app| {
+        let server = Server::new(|path, _| match path {
+            "/page" => Some(("200 OK\r\nContent-Type: text/html;charset=windows-1252".into(), format!("<!doctype html><html><head><title>-</title><style>@import 'plain.css';@import 'own.css';</style><link rel=stylesheet href=link.css></head>
+                <body><div id=a class=\u{e9}>x</div><div id=b class=\u{e9}>x</div><div id=c class=\u{e9}>x</div><script>{LOOK};window.onload=function(){{document.title='widths'+look()}}</script></body></html>")
+                .chars().map(|character| character as u8).collect())),
+            "/link.css" => Some(("200 OK\r\nContent-Type: text/css".into(), b"#c.\xe9{width:30px}".to_vec())),
+            "/plain.css" => Some(("200 OK\r\nContent-Type: text/css".into(), b"#a.\xe9{width:10px}".to_vec())),
+            "/own.css" => Some(("200 OK\r\nContent-Type: text/css;charset=utf-8".into(), "#b.\u{e9}{width:20px}".into())),
+            _ => None,
+        });
+        assert_eq!(title(app, |app| app.navigate_location(at(&server, "/page"), true)), "widths 10 20 30", "{:?}", app.events);
+    });
+}
+
+#[test]
+fn a_style_element_of_a_file_imports_files() {
+    let folder = std::env::temp_dir().join(format!("chezcat-css-block-imports-{}", std::process::id()));
+    std::fs::create_dir_all(folder.join("css")).unwrap();
+    std::fs::write(folder.join("page.html"), format!("<!doctype html><html><head><title>-</title><style>@import 'css/one.css';@import 'gone.css';#a{{width:11px}}</style></head><body>{THREE}
+        <script>{LOOK};window.onload=function(){{var before=look();document.querySelector('style').textContent='#b{{width:44px}}';document.title='widths'+before+','+look()}}</script></body></html>")).unwrap();
+    std::fs::write(folder.join("css/one.css"), "@import 'two.css';#a{width:22px}#b{width:22px}").unwrap();
+    std::fs::write(folder.join("css/two.css"), "#c{width:33px}").unwrap();
+    in_both(|app| {
+        assert_eq!(title(app, |app| app.open(&folder.join("page.html"))), "widths 11 22 33, 612 44 612", "{:?}", app.events);
+        wait(app, |app| !app.is_loading() && app.styles.is_empty());
     });
     std::fs::remove_dir_all(&folder).unwrap();
 }

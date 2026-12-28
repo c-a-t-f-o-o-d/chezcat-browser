@@ -207,7 +207,7 @@ fn css(text: &str, name: &str) -> SheetFile {
 }
 
 fn sheet(file: &SheetFile, limit: usize) -> Sheet<'_> {
-    Sheet { file: Cow::Borrowed(file), environment: Encoding::UTF8, limit, integrity: None, comparable: true }
+    Sheet { file: Cow::Borrowed(file), environment: Encoding::UTF8, limit, integrity: None, comparable: true, inline: false }
 }
 
 #[test]
@@ -320,7 +320,7 @@ mod bytes {
     wire!(struct Font<'_> { bytes, part });
     wire!(struct Script<'_> { bytes, content_type, fallback, limit, integrity, comparable });
     wire!(struct SheetFile { bytes, content_type, base });
-    wire!(struct Sheet<'_> { file, environment, limit, integrity, comparable });
+    wire!(struct Sheet<'_> { file, environment, limit, integrity, comparable, inline });
     wire!(struct Wanted { target, environment });
     wire!(struct Imports { wanted, limit });
     wire!(struct Whole { text, events });

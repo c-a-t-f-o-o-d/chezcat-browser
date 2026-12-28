@@ -142,3 +142,9 @@ fn imports_have_a_depth_and_a_size() {
     assert_eq!(loaded(&files, needed).0.unwrap().unwrap(), "a{width:1px}p{}");
     assert_eq!(needed, files.iter().map(|(_, text)| text.len()).sum::<usize>());
 }
+
+#[test]
+fn a_sheet_tells_whether_it_imports() {
+    for sheet in ["@import 'a';", "@layer a;@import url(a)", "@IMPORT 'a' print;", "@\\69mport 'a';"] { assert!(any(sheet), "{sheet}"); }
+    for sheet in ["", "a{color:red}", "a{}@import 'a';", "@media print{@import 'a';}", "/*@import 'a';*/", "@import a;", "@layer a{}@import 'a';"] { assert!(!any(sheet), "{sheet}"); }
+}

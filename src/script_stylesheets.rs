@@ -36,6 +36,11 @@ pub struct StylesheetRequest {
     pub error: Option<String>,
     pub storage_limit: usize,
     pub(crate) parser_network: Option<crate::loader::ParserNetwork>,
+    /// The text of a style element, for the sheets that it imports. The target
+    /// is its base address.
+    pub(crate) inline: Option<Arc<str>>,
+    /// The encoding of a sheet that names none.
+    pub(crate) environment: crate::text_codec::Encoding,
     _storage: PendingStorage,
 }
 
@@ -45,6 +50,8 @@ struct SheetKey {
     nonce: Option<String>,
     integrity: Option<String>,
     crossorigin: Option<String>,
+    /// The text of a style element that imports sheets.
+    inline: Option<Arc<str>>,
 }
 
 #[derive(Default)]
@@ -376,7 +383,7 @@ impl Page {
                 }
                 // A sheet of the markup that is missing or refused is not a
                 // fault of the scripts of the page.
-                Err(error) if request.parser_network.is_some() => {
+                Err(error) if request.parser_network.is_some() || request.inline.is_some() => {
                     self.state.log(&format!("Stylesheet node {} did not load: {error}", request.node));
                     "error"
                 }
@@ -433,7 +440,7 @@ impl Bridge<'_> {
             let (NodeKind::Text(value) | NodeKind::Cdata(value)) = &self.doc.nodes[child].kind else { continue };
             bytes = bytes.checked_add(value.len()).ok_or("Stylesheet source size overflow.")?;
         }
-        if self.doc.attr(node, "type").is_some_and(|kind| !kind.is_empty() && !kind.eq_ignore_ascii_case("text/css")) {
+        if !crate::css::is_style_block(self.doc, node) {
             self.reserve_inline_withheld(1)?;
             return Ok(InlineSheetPlan::Withheld(None));
         }
@@ -538,7 +545,37 @@ impl Bridge<'_> {
             nonce: crate::csp::nonce(self.doc, node).map(str::to_owned),
             integrity: self.doc.attr(node, "integrity").map(str::to_owned),
             crossorigin: self.doc.attr(node, "crossorigin").map(str::to_owned),
+            inline: None,
         }))
+    }
+
+    /// What a style element needs besides its text. Most need nothing.
+    fn style_block_key(&mut self, node: usize) -> Result<Option<SheetKey>, String> {
+        if self.doc.withheld_inline_styles.contains(&node) { return Ok(None); }
+        let mut meter = crate::css::CssBudget::new(&mut self.state.host_work, &mut self.state.copy_work);
+        let bytes = self.doc.nodes[node].children.iter().map(|&child| match &self.doc.nodes[child].kind {
+            NodeKind::Text(value) | NodeKind::Cdata(value) => value.len(),
+            _ => 0,
+        }).fold(0, usize::saturating_add);
+        if bytes > self.doc.stylesheet_limits.sheet_bytes { return Ok(None); }
+        meter.source(bytes)?;
+        let source = crate::css::inline_stylesheet(self.doc, node)?;
+        if !crate::css::imports::any(&source) { return Ok(None); }
+        self.state.copies(bytes)?;
+        Ok(Some(SheetKey { href: String::new(), nonce: None, integrity: None, crossorigin: None, inline: Some(source.into()) }))
+    }
+
+    /// Ask for the sheets that a style element imports now, and drop those of
+    /// its text before. Its own rules stay.
+    pub(super) fn follow_style_imports(&mut self, node: usize) {
+        let key = if self.doc.nodes.connected(node) && self.doc.active(node) { self.style_block_key(node) } else { Ok(None) };
+        // Those of a file came with the page, without a request.
+        let known = self.state.stylesheets.entries.get(&node).is_some_and(|entry| entry.key.is_some())
+            || self.state.geometry.as_ref().is_some_and(|geometry| geometry.stylesheet_sources().contains_key(&node));
+        let result = key.and_then(|key| if key.is_some() || known { self.ask_for_sheet(node, key, true) } else { Ok(()) });
+        if let Err(error) = result {
+            self.state.log(&format!("The imports of style element {node} did not load: {error}"));
+        }
     }
 
     fn stylesheet_policy(&self) -> Arc<crate::csp::PolicySet> {
@@ -561,6 +598,13 @@ impl Bridge<'_> {
         // Only the policies before a link of the markup count for it.
         let policy_node = if parser_network.is_some() { node } else { usize::MAX };
         let prepare = (|| {
+            // The policy has admitted the text. Each import is asked about on
+            // its own.
+            if key.inline.is_some() {
+                self.state.origin.as_ref().filter(|_| origin.url.is_some())
+                    .ok_or("Local pages do not automatically fetch network stylesheets.")?;
+                return Ok(self.state.dynamic.base.as_ref().unwrap_or(&origin).clone());
+            }
             let target = self.state.dynamic.policy.upgrade_resource(policy_node,
                 &crate::navigation::resolve(
                     &key.href,
@@ -591,7 +635,8 @@ impl Bridge<'_> {
             .saturating_add(target.payload_bytes()).saturating_add(origin.payload_bytes())
             .saturating_add(key.nonce.as_ref().map_or(0, String::capacity))
             .saturating_add(integrity.as_ref().map_or(0, String::capacity))
-            .saturating_add(error.as_ref().map_or(0, String::capacity));
+            .saturating_add(error.as_ref().map_or(0, String::capacity))
+            .saturating_add(key.inline.as_ref().map_or(0, |text| text.len()));
         let storage_limit = self.state.limits.host.retained_bytes;
         let used = self.state.stylesheets.pending_storage.clone();
         used.try_update(Ordering::AcqRel, Ordering::Acquire,
@@ -613,6 +658,8 @@ impl Bridge<'_> {
             error,
             storage_limit,
             parser_network,
+            inline: key.inline,
+            environment: crate::loader::stylesheet_environment(self.doc, node),
             _storage: storage,
         }))
     }
@@ -634,11 +681,12 @@ impl Bridge<'_> {
         let policy = self.stylesheet_policy();
         for &node in nodes {
             self.state.work(self.state.stylesheets.pending.len().saturating_add(1))?;
-            if self.state.stylesheets.sources.contains_key(&node)
+            if self.state.stylesheets.sources.contains_key(&node) && !self.style_block(node)
                 || !self.state.stylesheets.permits_bare_fragment_removal(node) {
                 return Err("Fragment stylesheet has an existing request or source.".into());
             }
-            let Some(key) = self.stylesheet_key(node, true)? else { continue; };
+            let key = if self.style_block(node) { self.style_block_key(node)? } else { self.stylesheet_key(node, true)? };
+            let Some(key) = key else { continue; };
             let cancel = Arc::new(AtomicBool::new(false));
             let request = self.prepare_sheet_request(node, key.clone(), 1, cancel.clone(), policy.clone(), network.cloned())?;
             plans.push((SheetEntry { key: Some(key), generation: 1, asked: true, cancel }, request));
@@ -692,6 +740,13 @@ impl Bridge<'_> {
             self.state.sheet_settled();
             return Ok(());
         }
+        self.ask_for_sheet(node, key, false)
+    }
+
+    /// Stop the request of an element, drop the sheet that came, and ask for
+    /// another one. A style element keeps the record of its own text.
+    fn ask_for_sheet(&mut self, node: usize, key: Option<SheetKey>, own_text: bool) -> Result<(), String> {
+        let entry = self.state.stylesheets.entries.entry(node).or_default();
         // Retire the exact old source before a worker can follow another hop.
         // Token identity also keeps ownership exact if the counter saturates.
         self.state.stylesheets.asked.stop(&entry.cancel, &self.state.xhr.transfers);
@@ -703,7 +758,7 @@ impl Bridge<'_> {
         let generation = entry.generation;
         let cancel = entry.cancel.clone();
         self.state.sheet_settled();
-        self.state.stylesheets.retire_source(node);
+        if !own_text { self.state.stylesheets.retire_source(node); }
         self.state.stylesheets.removed.insert(node);
         if let Some(geometry) = &mut self.state.geometry {
             geometry.set_stylesheet(node, None);
