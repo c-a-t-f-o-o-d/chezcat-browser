@@ -1,12 +1,54 @@
 //! Document-owned CSSOM media-query readback for the supported CSS grammar.
 //! https://drafts.csswg.org/cssom-view/#dom-window-matchmedia
 use super::*;
+use super::script_interface_tables::{Act, Behavior, ChildDocuments, Handles};
+use crate::interface_description::{Exposure, Interface, LiveProperties, Member, Parent, Type};
 use crate::javascript::{MEDIA_QUERY_LIST, MEDIA_QUERY_MATCHES, MEDIA_QUERY_MEDIA};
 
 const BASE: u32 = 0x8b00_0000;
 const END: u32 = 0x8c00_0000;
 
+/// A list that a script has made.
+pub(super) struct Query {
+    pub(super) text: String,
+    /// Whether it matched when changes were reported the last time.
+    pub(super) matched: bool,
+}
+
+pub(super) fn handle(index: usize) -> Option<u32> { BASE.checked_add(u32::try_from(index).ok()?).filter(|&handle| handle < END) }
+
+const fn behavior(act: Act) -> Behavior { Behavior { child_documents: ChildDocuments::Refused, check: |_, _, _| Ok(()), act } }
+
+/// The handler of the lists. Their other members are bound by name.
+pub(super) static INTERFACE: Interface<Handles> = Interface {
+    name: MEDIA_QUERY_LIST,
+    parent: Parent::Named("EventTarget"),
+    exposed: Exposure::WINDOW,
+    secure_context: false,
+    is: |bridge, object| bridge.media_query_index(object).is_some(),
+    constructor: None,
+    mixins: &[],
+    members: &[Member::attribute("onchange", Type::Nullable(&Type::CallbackFunction),
+        behavior(Act::Native(|bridge, object, _| bridge.media_query_handler(object))),
+        behavior(Act::Native(|bridge, object, args| bridge.set_media_query_handler(object, &args[0])))).converts_itself()],
+    live: LiveProperties::NONE,
+};
+
 impl Bridge<'_> {
+    fn media_query_handler(&mut self, object: u32) -> Result<Value, String> {
+        self.state.work(self.state.listeners.len())?;
+        Ok(self.state.listeners.iter().find(|listener| listener.target == object && listener.property && listener.event == "change")
+            .map_or(Value::Null, |listener| listener.callback.clone()))
+    }
+
+    fn set_media_query_handler(&mut self, object: u32, value: &Value) -> Result<Value, String> {
+        match value {
+            Value::Function(_) => self.state.add_listener(object, "change", value.clone(), true, ListenerOptions::default())?,
+            _ => self.state.retain_listeners(|listener| !(listener.target == object && listener.property && listener.event == "change"))?,
+        }
+        Ok(Value::Undefined)
+    }
+
     fn media_query_index(&self, handle: u32) -> Option<usize> {
         let index = handle.checked_sub(BASE).filter(|_| handle < END)? as usize;
         (index < self.state.media_queries.len()).then_some(index)
@@ -32,25 +74,26 @@ impl Bridge<'_> {
         let available=self.state.retained_limit.saturating_sub(self.state.retained).checked_sub(payload).ok_or("MediaQueryList retained payload allowance exhausted.")?;
         let (replacement,added)=retained_storage::grow(&self.state.media_queries,1,available)?;
         if let Some(mut queries)=replacement {
-            self.state.copies(self.state.media_queries.len()*size_of::<String>())?;
+            self.state.copies(self.state.media_queries.len()*size_of::<Query>())?;
             queries.append(&mut self.state.media_queries);self.state.media_queries=queries;
         }
-        self.state.media_queries.push(serialized);
+        let matched = crate::css::media_query_list_matches(&serialized, self.doc.media_environment);
+        self.state.media_queries.push(Query { text: serialized, matched });
         self.state.retained+=payload+added;
         Ok(Value::Host(handle))
     }
 
     pub(super) fn media_query_get(&mut self, object: u32, method: &str) -> Result<Value, String> {
         let index = self.media_query_index(object).ok_or("MediaQueryList requires a genuine receiver.")?;
-        let len = self.state.media_queries[index].len();
+        let len = self.state.media_queries[index].text.len();
         self.state.work(len.saturating_add(1))?;
         match method {
             MEDIA_QUERY_MEDIA => {
                 self.state.copies(len)?;
-                Ok(Value::String(self.state.media_queries[index].clone()))
+                Ok(Value::String(self.state.media_queries[index].text.clone()))
             }
             MEDIA_QUERY_MATCHES => Ok(Value::Bool(crate::css::media_query_list_matches(
-                &self.state.media_queries[index], self.doc.media_environment,
+                &self.state.media_queries[index].text, self.doc.media_environment,
             ))),
             _ => Err(format!("{MEDIA_QUERY_LIST} operation is unavailable.")),
         }
@@ -70,7 +113,6 @@ impl Bridge<'_> {
         self.validate_media_query_listener(object, args).map_err(|(_, message)| message)?;
         // The legacy spellings share the ordinary change listener record,
         // including capture=false, duplicate identity and callback delivery.
-        // Registration does not manufacture a native change event producer.
         let method = if method == MEDIA_QUERY_ADD_LISTENER { "addEventListener" } else { "removeEventListener" };
         self.event_listener(object, method, &[Value::String("change".into()), args[0].clone()], None)
     }

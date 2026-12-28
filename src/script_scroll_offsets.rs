@@ -271,7 +271,7 @@ impl Bridge<'_> {
         let value = match property {
             "scrollX" | "pageXOffset" => self.element_scroll_offset(node_handle(root), Axis::X, None)?,
             "scrollY" | "pageYOffset" => self.element_scroll_offset(node_handle(root), Axis::Y, None)?,
-            "innerWidth" | "innerHeight" => {
+            "innerWidth" | "innerHeight" => if let Some(size) = self.window_size(property) { Value::Number(size) } else {
                 let geometry = self.state.geometry.as_mut()
                     .ok_or("Window viewport dimensions require the document renderer.")?;
                 let dimension = if property == "innerWidth" { "clientWidth" } else { "clientHeight" };

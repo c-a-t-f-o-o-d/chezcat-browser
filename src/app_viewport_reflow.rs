@@ -209,13 +209,20 @@ impl App {
         scheduler.wanted.is_some()
     }
 
+    /// Gives styles and scripts the size that the window has now.
+    pub(super) fn show_window_size(&mut self) {
+        let now = self.css_media_environment();
+        let before = self.document.media_environment.replace(now);
+        if let Some(page) = &mut self.scripting { page.follow_window(before, now); }
+    }
+
     pub(super) fn schedule_viewport_reflow(&mut self) -> bool {
         if !self.viewport_reflow.enabled || !self.inline_svg_sources.is_empty()
             || self.select_popup.is_some() || self.page.control_states.is_some() || !matches!(self.drag, Drag::None) { return false; }
         self.sync_native_focus_css();
         let Some(key) = Key::current(self) else { return false };
         self.viewport_reflow.retire();
-        self.document.media_environment = Some(self.css_media_environment());
+        self.show_window_size();
         self.update_script_geometry();
         self.anchor_geometry_scope = std::rc::Rc::new(());
         self.inspector.invalidate();
@@ -316,3 +323,7 @@ impl App {
         false
     }
 }
+
+#[cfg(test)]
+#[path = "app_window_size_tests.rs"]
+mod window_size_tests;

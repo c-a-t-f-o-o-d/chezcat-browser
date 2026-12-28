@@ -919,7 +919,7 @@ impl Bridge<'_> {
             return (object == DOCUMENT).then_some(&property[2..]);
         }
         if matches!(property, "onpageshow" | "onpagehide" | "onunload" | "onbeforeunload"
-            | "onpopstate" | "onhashchange" | "onunhandledrejection" | "onrejectionhandled") {
+            | "onpopstate" | "onhashchange" | "onresize" | "onunhandledrejection" | "onrejectionhandled") {
             let event = &property[2..];
             return (self.handler_target(object, event) == WINDOW).then_some(event);
         }

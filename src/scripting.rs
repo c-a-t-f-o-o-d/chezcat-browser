@@ -542,12 +542,13 @@ struct State {
     fragments: script_fragment_moves::FragmentMoves,
     details_toggles: script_details_toggle::ToggleTasks,
     style_events: script_style_events::StyleEvents,
+    window_size: script_window_size::WindowSize,
     svg_timelines: script_svg_time::Timelines,
     control_selects: script_control_select::SelectTasks,
     xhr:script_xhr::State,
     file_readers: script_file_reader::Readers,
     fetch: script_fetch::Requests,
-    media_queries: Vec<String>,
+    media_queries: Vec<script_media_query_list::Query>,
     abort_signals: Vec<script_abort::Record>,
     abort_timeout_deadline: Option<Instant>,
     synthetic_dispatches: Vec<script_dispatch::Dispatch>,
@@ -706,6 +707,7 @@ impl State {
             fragments: Default::default(),
             details_toggles: script_details_toggle::ToggleTasks::default(),
             style_events: Default::default(),
+            window_size: Default::default(),
             svg_timelines: Default::default(),
             control_selects: script_control_select::SelectTasks::default(),
             xhr:script_xhr::State::default(),
@@ -1489,6 +1491,7 @@ impl Page {
         runtime.define_animation_event_interface(WINDOW)?;
         runtime.define_time_event_interface(WINDOW)?;
         runtime.define_font_face_set_interfaces(WINDOW)?;
+        runtime.define_media_query_event_interface(WINDOW)?;
         runtime.define_error_event_interface(WINDOW)?;
         runtime.define_promise_rejection_event_interface(WINDOW)?;
         runtime.define_xhr_interfaces(WINDOW)?;
@@ -1667,6 +1670,7 @@ impl Page {
             .chain(self.state.history_events.deadline())
             .chain(self.state.details_toggles.deadline())
             .chain(self.state.style_events.deadline())
+            .chain(self.state.window_size.deadline())
             .chain(self.state.svg_timelines.deadline())
             .chain(self.state.fonts.deadline())
             .chain(self.state.images.decodes.deadline())
@@ -1753,6 +1757,11 @@ impl Page {
             due <= now && self.next_queued_timer_deadline() == Some(due)
         }) {
             return self.poll_style_event(doc, forms);
+        }
+        if self.state.window_size.deadline().is_some_and(|due| {
+            due <= now && self.next_queued_timer_deadline() == Some(due)
+        }) {
+            return Some(self.poll_window_size(doc, forms));
         }
         if self.state.autofocus_due().is_some_and(|due| {
             due <= now && self.next_queued_timer_deadline() == Some(due)
@@ -1908,6 +1917,7 @@ impl Page {
         self.clear_history_tasks();
         self.clear_details_toggles();
         self.clear_style_events();
+        self.state.window_size = Default::default();
         self.state.svg_timelines.clear();
         self.clear_control_selects();
         self.clear_history_traversals();
@@ -1925,6 +1935,7 @@ impl Page {
     ) -> Outcome {
         self.begin_job();
         let before = self.state.errors;
+        self.report_window_size(doc, forms);
         let timestamp = self.state.clock_ms(now);
         // Mark the current FIFO prefix after admitting its scan. New callbacks
         // append unmarked entries, independently of recycled native IDs.
@@ -4476,7 +4487,7 @@ impl Bridge<'_> {
         ) || event == "DOMContentLoaded" && matches!(handle, DOCUMENT | WINDOW)
             || matches!(event, "visibilitychange" | "readystatechange") && handle == DOCUMENT
             || matches!(event, "load" | "error" | "pageshow" | "pagehide" | "beforeunload" | "unload"
-                | "popstate" | "hashchange" | "unhandledrejection" | "rejectionhandled") && handle == WINDOW
+                | "popstate" | "hashchange" | "resize" | "unhandledrejection" | "rejectionhandled") && handle == WINDOW
             || matches!(event, "load" | "error") && self.element_result_handler_target(handle);
         if !allowed {
             return Err(format!("Event {event:?} is not supported on this target."));
@@ -5545,6 +5556,7 @@ impl Host for Bridge<'_> {
                 else if self.animation_receiver(object) {"AnimationEvent"}
                 else if self.time_event(object).is_some() {"TimeEvent"}
                 else if self.font_event(object) {"FontFaceSetLoadEvent"}
+                else if self.media_query_event(object).is_some() {"MediaQueryListEvent"}
                 else if self.progress_receiver(object) {"ProgressEvent"}
                 else if self.page_transition_receiver(object) {"PageTransitionEvent"}
                 else if self.beforeunload_receiver(object) {"BeforeUnloadEvent"}
@@ -6936,6 +6948,7 @@ impl Host for Bridge<'_> {
     fn lay_out_for_fonts(&mut self) -> Result<(), String> { Bridge::lay_out_for_fonts(self) }
     fn fonts_changed(&mut self) { self.queue_fonts(); }
     fn font_set(&self) -> u32 { DOCUMENT_FONTS }
+    fn make_media_query_event(&mut self, name: Value, flags: [bool; 4], media: Value) -> Result<u32, String> { self.new_media_query_event(name, flags, media) }
     fn make_font_event(&mut self, name: Value, flags: [bool; 3]) -> Result<u32, String> { self.new_font_event(name, flags) }
     fn animation_start(&mut self, object: u32) -> Result<Option<f64>, String> { Bridge::animation_start(self, object) }
     fn animation_duration(&self, object: u32) -> Option<f64> { Bridge::animation_duration(self, object) }
@@ -9387,7 +9400,7 @@ impl Host for Bridge<'_> {
                 ("scrollX", false), ("scrollY", false), ("pageXOffset", false), ("pageYOffset", false),
                 ("innerWidth", false), ("innerHeight", false), ("screen", false),
                 ("onclick", true), ("onauxclick", true), ("oninput", true), ("onchange", true), ("oncancel", true), ("onsubmit", true), ("onformdata", true),
-                ("onreset", true), ("oninvalid", true), ("onload", true), ("onpageshow", true), ("onpagehide", true), ("onunload", true), ("onbeforeunload", true), ("onpopstate", true), ("onhashchange", true), ("onkeydown", true), ("onkeyup", true),
+                ("onreset", true), ("oninvalid", true), ("onload", true), ("onpageshow", true), ("onpagehide", true), ("onunload", true), ("onbeforeunload", true), ("onpopstate", true), ("onhashchange", true), ("onresize", true), ("onkeydown", true), ("onkeyup", true),
                 ("onfocus",true),("onblur",true),("ontoggle",true),("onerror",true),
                 ("onunhandledrejection", true), ("onrejectionhandled", true), ("onmessage", true), ("onmessageerror", true)]);
         }
@@ -11802,7 +11815,7 @@ fn handler_event(property: &str) -> Option<&str> {
     match property {
         "onclick" | "onauxclick" | "oninput" | "onchange" | "oncancel" | "onsubmit" | "onformdata" | "onreset" | "oninvalid" | "onload" | "onkeydown"
         | "onkeyup" | "onerror" | "onfocus" | "onblur" | "onpageshow" | "onpagehide" | "onunload" | "onbeforeunload"
-        | "onpopstate" | "onhashchange" | "ontoggle" | "onunhandledrejection" | "onrejectionhandled" => Some(&property[2..]),
+        | "onpopstate" | "onhashchange" | "onresize" | "ontoggle" | "onunhandledrejection" | "onrejectionhandled" => Some(&property[2..]),
         _ => None,
     }
 }
@@ -11932,7 +11945,7 @@ fn validate_css_value(name: &str, value: &str, string_limit: usize) -> Result<()
     // What a value with a use of a custom property means is only known when it
     // is used, so every property takes it.
     // https://www.w3.org/TR/css-variables-1/#using-variables
-    if value.len() <= string_limit && crate::css::syntax::function(value, 0, "var").is_some() {
+    if value.len() <= string_limit && crate::css::syntax::substituted(value) {
         return if crate::css::inline_custom_value(value) { Ok(()) } else { Err("A use of a custom property is not complete.".into()) };
     }
     if name == "background" {

@@ -460,3 +460,12 @@ fn svg_files_say_what_they_have_of_a_size() {
         }
     }
 }
+
+#[test]
+fn a_value_with_a_substitution_is_no_start_for_an_animation() {
+    // The attribute stands in for it, whichever function brings the other text.
+    for style in ["", "x:var(--none, 30px)", "x:env(none, 30px)", "x:ENV(none, 30px)", "x:calc(1px + env(none, 30px))"] {
+        let film = Film::new(&format!("<rect width='10' height='20' fill='red' x='10' style='{style}'><animate attributeName='x' to='50' dur='4s'/></rect>"));
+        assert_eq!([2., 3.].map(|time| film.left(time)), [30, 40], "{style}");
+    }
+}

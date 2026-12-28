@@ -2441,7 +2441,7 @@ impl App {
         self.sync_native_focus_css();
         let svg_started=std::time::Instant::now();
         let environment=Some(self.css_media_environment());
-        self.document.media_environment=environment;
+        self.show_window_size();
         let previous_svg_error=self.status.starts_with("Inline SVG");
         let svg_complete=self.sync_inline_svg(svg_started);
         self.anchor_geometry_scope = std::rc::Rc::new(());

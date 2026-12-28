@@ -507,7 +507,7 @@ impl Timeline {
             let inline = nodes[*target].attr("style").and_then(|text| declarations(text).ok()).unwrap_or_default();
             let blocks = rules.get(*target).into_iter().flatten().flat_map(|block| block.iter());
             let (value, pinned) = priority::winner(blocks.chain(&inline), key);
-            (value.filter(|value| !value.contains("var(")).map(str::to_owned), pinned)
+            (value.filter(|value| !crate::css::syntax::substituted(value)).map(str::to_owned), pinned)
         }).collect();
         Self { schedule, tracks, parts, bases, pictures: HashMap::new(), held: 0, turn: None, foreign: None, fonts: None }
     }

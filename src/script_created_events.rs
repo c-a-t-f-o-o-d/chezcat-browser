@@ -494,6 +494,8 @@ enum UiRecord {
     Time(i32),
     /// The engine has the faces of this event.
     Fonts,
+    /// The text of a media query list, and whether it matches.
+    MediaQuery(Value, bool),
     Error(Vec<ErrorEventData>),
     PromiseRejection(PromiseRejectionData),
     NativeMessage {
@@ -556,6 +558,7 @@ impl UiRecord {
     fn wheel(&self)->Option<&WheelData>{if let Self::Wheel(_,data)=self{data.first()}else{None}}
     fn wheel_bytes(&self)->usize{if let Self::Wheel(_,data)=self{data.capacity()*std::mem::size_of::<WheelData>()}else{0}}
     fn error_event(&self)->Option<&ErrorEventData>{if let Self::Error(data)=self{data.first()}else{None}}
+    fn media_query_bytes(&self) -> usize { match self { Self::MediaQuery(media, _) => retained_storage::value_bytes(media), _ => 0 } }
     fn error_bytes(&self)->usize{if let Self::Error(data)=self{data.capacity()*std::mem::size_of::<ErrorEventData>()+data[0].payload_bytes()}else{0}}
     fn promise_rejection(&self) -> Option<&PromiseRejectionData> {
         if let Self::PromiseRejection(data) = self { Some(data) } else { None }
@@ -597,7 +600,7 @@ pub(super) struct CreatedEvent {
 mod storage_tests;
 
 impl CreatedEvent {
-    fn payload_bytes(&self)->usize {self.data.error_bytes()+self.data.wheel_bytes()+self.data.hash_change().map_or(0,HashChangeData::retained_bytes)+self.data.toggle().map_or(0,ToggleData::retained_bytes)+self.name.capacity()+owned_custom_bytes(self.custom.as_ref())+self.data.keyboard().map_or(0,KeyboardData::payload_bytes)+self.data.animation().map_or(0,AnimationData::payload_bytes)+owned_custom_bytes(self.data.beforeunload_value())
+    fn payload_bytes(&self)->usize {self.data.media_query_bytes()+self.data.error_bytes()+self.data.wheel_bytes()+self.data.hash_change().map_or(0,HashChangeData::retained_bytes)+self.data.toggle().map_or(0,ToggleData::retained_bytes)+self.name.capacity()+owned_custom_bytes(self.custom.as_ref())+self.data.keyboard().map_or(0,KeyboardData::payload_bytes)+self.data.animation().map_or(0,AnimationData::payload_bytes)+owned_custom_bytes(self.data.beforeunload_value())
         + self.data.promise_rejection().map_or(0, |data| retained_storage::value_bytes(&data.reason))
         + match &self.data {
             UiRecord::Message(fields) => fields[0].retained_bytes(),
@@ -966,6 +969,25 @@ impl Bridge<'_> {
         let id = self.created_event_index(event).ok_or("Missing FontFaceSetLoadEvent record.")?;
         self.state.created_events[id].data = UiRecord::Fonts;
         Ok(event)
+    }
+
+    pub(super) fn new_media_query_event(&mut self, name: Value, [bubbles, cancelable, composed, matches]: [bool; 4], media: Value) -> Result<u32, String> {
+        let bytes = retained_storage::value_bytes(&media);
+        if bytes > self.state.retained_limit.saturating_sub(self.state.retained) { return Err("MediaQueryListEvent retained text allowance exceeded.".into()); }
+        self.state.retained += bytes;
+        let fields = [("bubbles", Value::Bool(bubbles)), ("cancelable", Value::Bool(cancelable)), ("composed", Value::Bool(composed))];
+        let event = match self.construct_base_event(WINDOW, &[name], Some(&fields)) {
+            Ok(event) => event,
+            Err(error) => { self.state.retained -= bytes; return Err(error); }
+        };
+        let Value::Host(event) = event else { unreachable!() };
+        let id = self.created_event_index(event).ok_or("Missing MediaQueryListEvent record.")?;
+        self.state.created_events[id].data = UiRecord::MediaQuery(media, matches);
+        Ok(event)
+    }
+
+    pub(super) fn media_query_event(&self, handle: u32) -> Option<(&Value, bool)> {
+        match &self.state.created_events[self.created_event_index(handle)?].data { UiRecord::MediaQuery(media, matches) => Some((media, *matches)), _ => None }
     }
 
     pub(super) fn font_event(&self, handle: u32) -> bool {
