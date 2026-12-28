@@ -107,15 +107,10 @@ fn budgeted_value(source: &str, budget: &mut custom_properties::Budget) -> Optio
     value(source)
 }
 
-/// The existing priority-ordered pass supplies the stylesheet checkpoint.
-/// Inline revert-layer rolls back element-attached declarations. Other author
-/// rollback reaches initial 1 in the currently supported unlayered origin.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn apply(
     style: &mut Style,
     declaration: &Declaration,
-    inline: bool,
-    sheet: &mut (f64, bool),
     parent: (f64, bool),
     known: &mut bool,
     variables: &custom_properties::Variables,
@@ -137,15 +132,11 @@ pub(super) fn apply(
             ((if percentage { number / 100.0 } else { number }).clamp(0.0, 1.0), true),
         Some(Value::Initial(_)) => (1.0, true),
         Some(Value::Inherit) => parent,
-        Some(Value::RevertLayer) if inline => *sheet,
         Some(Value::RevertLayer) => (1.0, true),
         Some(Value::Unsupported) => (1.0, false),
         None => return,
     };
     (style.opacity, *known) = computed;
-    if !inline {
-        *sheet = computed;
-    }
 }
 
 /// CSSOM number serialization uses at most six decimal places, no exponent,

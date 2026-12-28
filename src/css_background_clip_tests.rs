@@ -215,7 +215,6 @@ fn background_clip_css_substitution_refusal_preserves_unknown_winner() {
     let mut style = Style::default();
     style.background_clip = Some(BackgroundClip::PaddingBox);
     let parent = Style::default();
-    let mut sheet = style.background_clip;
     let mut budget = custom_properties::Budget::default().operation(0, 0);
     let declaration = Declaration {
         name: "background-clip".into(),
@@ -227,13 +226,10 @@ fn background_clip_css_substitution_refusal_preserves_unknown_winner() {
         &mut style,
         &parent,
         &declaration,
-        false,
-        &mut sheet,
         &custom_properties::Variables::default(),
         &mut budget
     ));
     assert_eq!(style.background_clip, None);
-    assert_eq!(sheet, None);
     let declaration = Declaration {
         name: "background".into(),
         value: "var(--missing,inherit)".into(),

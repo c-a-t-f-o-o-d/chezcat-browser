@@ -36,14 +36,10 @@ pub(super) fn resets_background(value: &str) -> bool {
         || background_shorthand::parse(value).is_some()
 }
 
-/// The sheet checkpoint excludes element-attached declarations. This supports
-/// inline revert-layer without a second variable substitution or cascade pass.
 pub(super) fn apply(
     style: &mut Style,
     parent: &Style,
     declaration: &Declaration,
-    is_inline: bool,
-    sheet: &mut Option<BackgroundClip>,
     variables: &custom_properties::Variables,
     budget: &mut custom_properties::Budget,
 ) -> bool {
@@ -61,9 +57,6 @@ pub(super) fn apply(
             Ok(None) => "initial",
             Err(()) => {
                 style.background_clip = None;
-                if !is_inline {
-                    *sheet = None;
-                }
                 return true;
             }
         }
@@ -75,17 +68,11 @@ pub(super) fn apply(
         Some(Some(clip))
     } else if value.eq_ignore_ascii_case("inherit") {
         Some(parent.background_clip)
-    } else if ["initial", "unset", "revert"]
+    } else if ["initial", "unset", "revert", "revert-layer"]
         .iter()
         .any(|word| value.eq_ignore_ascii_case(word))
     {
         Some(Some(BackgroundClip::BorderBox))
-    } else if value.eq_ignore_ascii_case("revert-layer") {
-        Some(if is_inline {
-            *sheet
-        } else {
-            Some(BackgroundClip::BorderBox)
-        })
     } else if valid(value) {
         // Retain a recognized but unsupported winner, rather than resurrecting
         // an earlier supported value. This slice does not clip image/text or
@@ -98,9 +85,6 @@ pub(super) fn apply(
     };
     if let Some(clip) = clip {
         style.background_clip = clip;
-        if !is_inline {
-            *sheet = clip;
-        }
     }
     true
 }

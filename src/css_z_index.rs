@@ -109,8 +109,6 @@ pub(super) fn apply(
     style: &mut Style,
     parent: &Style,
     decl: &Declaration,
-    inline: bool,
-    sheet: &mut Option<Arc<Value>>,
     variables: &custom_properties::Variables,
     budget: &mut custom_properties::Budget,
 ) -> bool {
@@ -131,9 +129,7 @@ pub(super) fn apply(
         decl.value.as_str()
     };
     let value = source.trim_ascii();
-    let parsed = if inline && value.eq_ignore_ascii_case("revert-layer") {
-        Some(sheet.clone())
-    } else if value.eq_ignore_ascii_case("inherit") {
+    let parsed = if value.eq_ignore_ascii_case("inherit") {
         Some(parent.z_index.clone())
     } else if ["auto", "initial", "unset", "revert", "revert-layer"]
         .iter()
@@ -159,9 +155,6 @@ pub(super) fn apply(
     };
     if let Some(value) = parsed.or_else(|| substituted.then_some(None)) {
         style.z_index = value;
-        if !inline {
-            *sheet = style.z_index.clone();
-        }
     }
     true
 }

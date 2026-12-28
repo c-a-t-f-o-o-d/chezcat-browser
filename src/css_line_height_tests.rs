@@ -224,7 +224,6 @@ fn line_height_variable_refused_substitution_inherits_without_reviving_previous_
     style.color = 0x123456;
     let mut parent = Style::default();
     parent.line_height = LineHeight::Length(Length::Px(28.0));
-    let mut sheet = LineHeight::Factor(2.0);
     let declaration = Declaration {
         name: "line-height".into(),
         value: "var(--missing,2em)".into(),
@@ -232,17 +231,14 @@ fn line_height_variable_refused_substitution_inherits_without_reviving_previous_
         stylesheet: None,
     };
     let mut budget = custom_properties::Budget::default().operation(0, 0);
-    assert!(apply(
+    assert!(apply_known(
         &mut style,
         &parent,
         &declaration,
-        false,
-        &mut sheet,
         &custom_properties::Variables::default(),
         &mut budget
     ).unwrap());
     pixels(&style, 28.0);
-    assert!(matches!(sheet,LineHeight::Length(Length::Px(n)) if n==28.0));
     assert_eq!(style.font_size, 24.0);
     assert_eq!(style.color, 0x123456);
 }
@@ -320,13 +316,13 @@ fn calculated_leading_invalidity_ranges_priority_and_budget_recovery() {
     let (d,s)=styles("#p{line-height:1.25}#literal{line-height:3;line-height:calc(1 + 1px)}#invalid{--bad:calc(1 + 1px);line-height:3;line-height:var(--bad)}#priority{line-height:calc(1 + 1)!important}#negative{line-height:calc(1px - 20%);font-size:12px}#physical{line-height:calc(.25in + 0px)}#shorthand{line-height:3;font:italic 700 12px/calc(100% + 1em) Geometry}#rollback{font:12px/calc(1 + 1) Geometry}","<div id=p><span id=literal></span><span id=invalid></span><span id=priority style='line-height:4'></span><span id=negative></span><span id=physical></span><span id=shorthand></span><span id=rollback style='line-height:4;line-height:revert-layer'></span></div>");
     factor(at(&d,&s,"literal"),3.0);factor(at(&d,&s,"invalid"),1.25);factor(at(&d,&s,"priority"),2.0);pixels(at(&d,&s,"negative"),0.0);pixels(at(&d,&s,"physical"),24.0);pixels(at(&d,&s,"shorthand"),24.0);factor(at(&d,&s,"rollback"),2.0);
     for source in ["12px/inherit Geometry","12px/calc(1 + 1 Geometry","12px/calc(1 + 1)) Geometry","12px/calc(1 + 1)Geometry","12px/calc(1 + 1) / Geometry"] {assert!(font_shorthand(source,400).is_none(),"{source}");}
-    let declaration=Declaration{name:"line-height".into(),value:"calc(1 + 1)".into(),important:false,stylesheet:None};let mut parent=Style::default();parent.line_height=LineHeight::Factor(1.25);let mut style=Style::default();style.line_height=LineHeight::Factor(3.0);let mut sheet=LineHeight::Factor(2.0);
+    let declaration=Declaration{name:"line-height".into(),value:"calc(1 + 1)".into(),important:false,stylesheet:None};let mut parent=Style::default();parent.line_height=LineHeight::Factor(1.25);let mut style=Style::default();style.line_height=LineHeight::Factor(3.0);
     let (work,copies)=sizing_math::cost(&declaration.value);
     for (w,c) in [(work-1,copies),(work,copies-1)] {
         let mut budget=custom_properties::Budget::default().operation(w,c);
-        assert!(apply(&mut style,&parent,&declaration,false,&mut sheet,&custom_properties::Variables::default(),&mut budget).is_err());factor(&style,3.0);assert!(matches!(sheet,LineHeight::Factor(2.0)));
+        assert!(apply_known(&mut style,&parent,&declaration,&custom_properties::Variables::default(),&mut budget).is_err());factor(&style,3.0);
     }
-    let mut budget=custom_properties::Budget::default();assert!(apply(&mut style,&parent,&declaration,false,&mut sheet,&custom_properties::Variables::default(),&mut budget).unwrap());factor(&style,2.0);
+    let mut budget=custom_properties::Budget::default();assert!(apply_known(&mut style,&parent,&declaration,&custom_properties::Variables::default(),&mut budget).unwrap());factor(&style,2.0);
     let doc=crate::html::parse("<style>span{font:12px/calc(100% + 1em) Geometry}#large{font-size:24px}</style><span id=first></span><div id=large><span id=second></span></div>");let before=format!("{:?}",doc.nodes);
     for transform in [false,true] {
         let(mut w,mut c)=(0,usize::MAX);let mut budget=CssBudget::new(&mut w,&mut c);
@@ -381,12 +377,12 @@ fn viewport_leading_resource_cascade_and_zero_recovery() {
     }
     let d=crate::html::parse("<style>#p{font-size:12px;line-height:2}#literal{line-height:5vw!important}#invalid{--h:calc(1vw + 1);line-height:5vw;line-height:var(--h)}#rollback{line-height:5vh}#font{font:12px/calc(5vw + 4px) Geometry}</style><div id=p><span id=literal style='line-height:5vh'></span><span id=invalid></span><span id=rollback style='line-height:3;line-height:revert-layer'></span><span id=font></span></div>");
     let s=compute_with_environment(&d,&HashMap::new(),None,env);pixels(at(&d,&s,"literal"),32.0);factor(at(&d,&s,"invalid"),2.0);pixels(at(&d,&s,"rollback"),18.0);pixels(at(&d,&s,"font"),36.0);
-    let declaration=Declaration{name:"line-height".into(),value:"calc(5vw + 1em)".into(),important:false,stylesheet:None};let parent=Style::default();let mut style=Style::default();style.line_height=LineHeight::Factor(3.0);let mut sheet=LineHeight::Factor(2.0);let(work,copies)=sizing_math::cost(&declaration.value);
+    let declaration=Declaration{name:"line-height".into(),value:"calc(5vw + 1em)".into(),important:false,stylesheet:None};let parent=Style::default();let mut style=Style::default();style.line_height=LineHeight::Factor(3.0);let(work,copies)=sizing_math::cost(&declaration.value);
     for(w,c)in[(work-1,copies),(work,copies-1)] {
         let mut budget=custom_properties::Budget::default().operation(w,c);
-        assert!(apply(&mut style,&parent,&declaration,false,&mut sheet,&custom_properties::Variables::default(),&mut budget).is_err());factor(&style,3.0);assert!(matches!(sheet,LineHeight::Factor(n)if n==2.0));
+        assert!(apply_known(&mut style,&parent,&declaration,&custom_properties::Variables::default(),&mut budget).is_err());factor(&style,3.0);
     }
-    let mut budget=custom_properties::Budget::default();assert!(apply(&mut style,&parent,&declaration,false,&mut sheet,&custom_properties::Variables::default(),&mut budget).unwrap());style.line_height=computed(style.line_height,12.0,20.0,env);pixels(&style,44.0);
+    let mut budget=custom_properties::Budget::default();assert!(apply_known(&mut style,&parent,&declaration,&custom_properties::Variables::default(),&mut budget).unwrap());style.line_height=computed(style.line_height,12.0,20.0,env);pixels(&style,44.0);
     let before=format!("{:?}",d.nodes);
     for transform in [false,true] {
         let(mut w,mut c)=(0,usize::MAX);let mut budget=CssBudget::new(&mut w,&mut c);

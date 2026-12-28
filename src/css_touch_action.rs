@@ -96,10 +96,8 @@ pub(crate) fn specified(source: &str) -> Option<&str> {
 }
 pub(super) fn apply(
     current: &mut Option<TouchAction>,
-    sheet: &mut Option<TouchAction>,
     parent: Option<TouchAction>,
     declaration: &Declaration,
-    inline: bool,
     variables: &custom_properties::Variables,
     budget: &mut custom_properties::Budget,
 ) {
@@ -109,16 +107,10 @@ pub(super) fn apply(
             Ok(Some(value)) => value,
             Ok(None) => {
                 *current = Some(TouchAction::AUTO);
-                if !inline {
-                    *sheet = *current;
-                }
                 return;
             }
             Err(()) => {
                 *current = None;
-                if !inline {
-                    *sheet = None;
-                }
                 return;
             }
         };
@@ -128,14 +120,9 @@ pub(super) fn apply(
     };
     *current = if source.trim().eq_ignore_ascii_case("inherit") {
         parent
-    } else if source.trim().eq_ignore_ascii_case("revert-layer") && inline {
-        *sheet
     } else {
         Some(parse(source).unwrap_or(TouchAction::AUTO))
     };
-    if !inline {
-        *sheet = *current;
-    }
 }
 #[cfg(test)]
 mod tests {

@@ -120,6 +120,11 @@ pub(super) fn defaults(style: &mut Style, parent: &Style, doc: &Document, node: 
         if dir.eq_ignore_ascii_case("rtl") { style.spacing_rtl = true; }
         if dir.eq_ignore_ascii_case("ltr") { style.spacing_rtl = false; }
     }
+    if tag == "mi" && doc.attr(node, "mathvariant").is_some_and(|value| value.trim().eq_ignore_ascii_case("normal")) { style.math.auto = false; }
+}
+
+/// Color, background and size in attributes, which count as rules of the page.
+pub(super) fn attributes(style: &mut Style, parent: &Style, doc: &Document, node: usize) {
     let hint = |name| doc.attr(node, name).filter(|value| value.len() <= 256).map(|value| value.trim().to_ascii_lowercase());
     if let Some(value) = hint("mathcolor").and_then(|value| color(&value)) { style.color = value; }
     if let Some(value) = hint("mathbackground").and_then(|value| color(&value)) { style.background = Some(value); }
@@ -129,7 +134,6 @@ pub(super) fn defaults(style: &mut Style, parent: &Style, doc: &Document, node: 
             if let Some(size) = font_size_computed(length, parent.font_size, style.root_font_size, None) { style.font_size = size; }
         }
     }
-    if tag == "mi" && hint("mathvariant").as_deref() == Some("normal") { style.math.auto = false; }
 }
 
 /// font-size: math, with the scales of the font that the parent uses.

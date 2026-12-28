@@ -7,6 +7,11 @@ mod stylesheet_cache;
 mod typed_values;
 #[path="css_shared_styles.rs"]
 mod shared_styles;
+#[path = "css_property_table.rs"]
+mod property_table;
+use property_table::Status;
+#[path = "css_defaulting.rs"]
+mod defaulting;
 #[path="css_rule_candidates.rs"]
 mod rule_candidates;
 pub(crate) use stylesheet_cache::{sheet_faces, PreparedStylesheetCache, SheetFaces, StylesheetCache};
@@ -1008,6 +1013,8 @@ struct Rule {
     declarations: Vec<Declaration>,
     /// The typed value of each declaration, once the sheet is prepared.
     typed: Vec<typed_values::Typed>,
+    /// Whether `all`, or a keyword that takes declarations back, is among them.
+    resets: bool,
 }
 
 pub fn compute(doc: &Document, external: &HashMap<usize, String>) -> Vec<Style> {
@@ -1561,6 +1568,12 @@ fn compute_cascade(
             style.align_end = None;
         }
         if node.namespace == crate::html::Namespace::Html { style.direction_scope = text_direction::scope(doc, index, tag); }
+        // `revert` goes back to the look that the element has up to here.
+        let resets = matched.iter().any(|&(order, own, _)| own.is_some() && rules[order].resets)
+            || doc.attr(index, "style").is_some_and(|text| text.contains('\\') || defaulting::mentions(text)
+                || text.as_bytes().windows(3).any(|part| part.eq_ignore_ascii_case(b"all")));
+        let mut own_look = resets.then(|| style.clone());
+        if math_tag.is_some() { mathml::attributes(&mut style, &parent, doc, index); }
         // Legacy HTML presentation is a zero-specificity author hint. Apply it
         // before stylesheets and inline declarations so ordinary CSS wins.
         if tag == "font" {
@@ -1684,7 +1697,7 @@ fn compute_cascade(
                     meter.copies(rule.declarations.len().saturating_mul(128))?;
                 }
                 for (declaration_order,declaration) in rule.declarations.iter().enumerate() {
-                    if matches!(declaration.name.as_str(),"content"|"display"|"padding-top") {
+                    if matches!(declaration.name.as_str(),"content"|"display"|"padding-top"|"all") {
                         before_applicable.push(((declaration.important,specificity,order,declaration_order),declaration));
                     }
                 }
@@ -1743,8 +1756,11 @@ fn compute_cascade(
             let rank = if p.0 { usize::MAX - layer } else { layer };
             (p.0, p.1, rank, p.2, p.3, p.4)
         });
-        let cascade = |budget: &mut custom_properties::Budget| custom_properties::Variables::cascade(&inherited_variables,
-            applicable.iter().map(|(_,declaration)|*declaration), budget);
+        let cascade = |budget: &mut custom_properties::Budget| if resets {
+            custom_properties::Variables::cascade(&inherited_variables, defaulting::custom(rules, &applicable).into_iter(), budget)
+        } else {
+            custom_properties::Variables::cascade(&inherited_variables, applicable.iter().map(|(_, declaration)| *declaration), budget)
+        };
         variables[index] = if let Some(meter) = meter.as_deref_mut() { meter.variables(&mut variable_budget, cascade)? } else { cascade(&mut variable_budget) };
         if let Some(meter) = meter.as_deref_mut() {
             // Source preflight and reverse winner lookups inspect the list
@@ -1762,11 +1778,68 @@ fn compute_cascade(
                 }
             }
         }
+        style.language = text_direction::language(doc, index, parent.language);
+        // Map logical spacing against the winning direction, even if it is
+        // declared after a physical or logical edge in the same rule.
+        if node.namespace == crate::html::Namespace::Html {
+            if let Some(rtl) = text_direction::attribute(doc, index, tag) { style.spacing_rtl = rtl; }
+        }
+        let directions = if resets { defaulting::left(rules, &applicable, "direction") }
+            else if has_direction { applicable.iter().filter(|(_, d)| d.name == "direction").copied().collect() } else { Vec::new() };
+        if has_direction {
+            if let Some(meter) = meter.as_deref_mut() {
+                meter.work(applicable.len())?;
+            } else if let Some(meter) = transform_meter.as_deref_mut() {
+                meter.work(applicable.len())?;
+            }
+            for (_, declaration) in directions.iter().rev() {
+                let resolve = |budget: &mut custom_properties::Budget| {
+                    box_spacing::direction(&declaration.value, parent.spacing_rtl, &variables[index], budget)
+                };
+                let rtl = if let Some(meter) = meter.as_deref_mut() {
+                    meter.source(declaration.value.len())?;
+                    meter.variables(&mut variable_budget, resolve)?
+                } else if let Some(meter) = transform_meter.as_deref_mut() {
+                    meter.source(declaration.value.len())?;
+                    meter.variables(&mut variable_budget, resolve)?
+                } else {
+                    resolve(&mut variable_budget)
+                };
+                if let Some(rtl) = rtl {
+                    style.spacing_rtl = rtl;
+                    break;
+                }
+            }
+        }
+        if style.spacing_rtl && node.namespace == crate::html::Namespace::Html && matches!(tag.as_str(), "ul" | "ol" | "dd") {
+            // The room of the browser's own style sheet is at the start side.
+            for style in std::iter::once(&mut style).chain(&mut own_look) {
+                style.padding.swap(1, 3);
+                style.margin.swap(1, 3);
+            }
+        }
+        // From here on nothing is left of `all` and of keywords that take
+        // declarations back.
+        let settled = if resets {
+            let count = applicable.len();
+            let settle = |budget: &mut custom_properties::Budget| defaulting::settle(rules, &applicable, style.spacing_rtl, &variables[index], budget);
+            has_transform |= !transform_known.is_empty();
+            let settled = if let Some(meter) = meter.as_deref_mut() { meter.variables(&mut variable_budget, settle)? }
+                else if let Some(meter) = transform_meter.as_deref_mut() { meter.variables(&mut variable_budget, settle)? }
+                else { settle(&mut variable_budget) };
+            let entries = settled.runs.iter().map(|run| run.list.len()).sum::<usize>().saturating_add(settled.list.len());
+            if let Some(meter) = meter.as_deref_mut() {
+                meter.work(count.saturating_mul(settled.list.len().max(64)))?;
+                meter.copies(entries.saturating_mul(128))?;
+            }
+            settled
+        } else { defaulting::Settled { list: applicable, runs: Vec::new() } };
+        let applicable = &settled.list;
         // The width and the settings are also reset by the font shorthand.
         let mut choices = applicable.iter().filter(|(_, declaration)| font_choice::property(&declaration.name) || declaration.name == "font").peekable();
         if choices.peek().is_some() && (parent.font_choice.width != 1000 || parent.font_settings.is_some() || choices.any(|(_, declaration)| font_choice::property(&declaration.name) || declaration.value.contains(['d', 'D', '(']) || small_capitals(&declaration.value))) {
-            let mut resolve = |budget: &mut custom_properties::Budget| font_choice::cascade(&mut style, &parent,
-                applicable.iter().map(|(_, declaration)| *declaration), &variables[index], budget);
+            let mut resolve = |budget: &mut custom_properties::Budget| settled.each(&mut style, |style, list| font_choice::cascade(style, &parent,
+                list.iter().map(|(_, declaration)| *declaration), &variables[index], budget));
             if let Some(meter) = meter.as_deref_mut() {
                 meter.work(applicable.len())?;
                 meter.variables(&mut variable_budget, resolve)?;
@@ -1799,62 +1872,10 @@ fn compute_cascade(
         };
         style.position = computed_position;
         position_known[index] = known;
-        style.language = text_direction::language(doc, index, parent.language);
-        // Map logical spacing against the winning direction, even if it is
-        // declared after a physical or logical edge in the same rule.
-        if node.namespace == crate::html::Namespace::Html {
-            if let Some(rtl) = text_direction::attribute(doc, index, tag) { style.spacing_rtl = rtl; }
-        }
-        if has_direction {
-            if let Some(meter) = meter.as_deref_mut() {
-                meter.work(applicable.len())?;
-            } else if let Some(meter) = transform_meter.as_deref_mut() {
-                meter.work(applicable.len())?;
-            }
-            for (_, declaration) in applicable.iter().rev().filter(|(_, d)| d.name == "direction") {
-                let resolve = |budget: &mut custom_properties::Budget| {
-                    box_spacing::direction(&declaration.value, parent.spacing_rtl, &variables[index], budget)
-                };
-                let rtl = if let Some(meter) = meter.as_deref_mut() {
-                    meter.source(declaration.value.len())?;
-                    meter.variables(&mut variable_budget, resolve)?
-                } else if let Some(meter) = transform_meter.as_deref_mut() {
-                    meter.source(declaration.value.len())?;
-                    meter.variables(&mut variable_budget, resolve)?
-                } else {
-                    resolve(&mut variable_budget)
-                };
-                if let Some(rtl) = rtl {
-                    style.spacing_rtl = rtl;
-                    break;
-                }
-            }
-        }
-        if style.spacing_rtl && node.namespace == crate::html::Namespace::Html && matches!(tag.as_str(), "ul" | "ol" | "dd") {
-            // The room of the browser's own style sheet is at the start side.
-            style.padding.swap(1, 3);
-            style.margin.swap(1, 3);
-        }
         let mut has_radius = false;
-        let mut sheet_background_clip = Some(BackgroundClip::BorderBox);
-        let mut sheet_background_origin = Some(BackgroundOrigin::PaddingBox);
-        let mut sheet_line_height = (parent.line_height, parent.line_height_known);
-        let mut sheet_text_indent = (style.text_indent, style.text_indent_known);
-        let mut sheet_overflow_wrap = style.overflow_wrap;
-        let mut sheet_word_break = word_break::Values::of(&style);
-        let mut sheet_word_spacing = (style.word_spacing, style.word_spacing_known);
-        let mut sheet_letter_spacing = (style.letter_spacing, style.letter_spacing_known);
-        let mut sheet_z_index=None;
-        let mut sheet_order=order::Value::default();
         interaction_style::presentation(&mut style,&parent,doc,index);
-        let mut sheet_interaction=([parent.visible,hidden_until_found],style.pointer_events);
-        let mut sheet_grid_alignment = (style.justify_items, style.justify_self);
-        let mut sheet_align_items = style.align_items;
-        let mut sheet_align_self = style.align_self;
-        let mut sheet_grid_columns = GridColumns::default();
-        let mut sheet_grid_placement = style.grid_column;
         let parent_font_known=parents[index].and_then(|parent|font_sizes.get(&parent)).is_none_or(Option::is_some);
-        let mut font_known=parent_font_known;
+        let mut status = Status { overflow: overflow_known[index], font: parent_font_known, ..Status::INITIAL };
         if node.namespace==crate::html::Namespace::Svg {
             for name in ["font-family","font-style","font-weight"] {
                 let Some(text)=doc.attr(index,name) else {continue};
@@ -1864,35 +1885,30 @@ fn compute_cascade(
                 else {hint(&mut variable_budget);}
             }
             if let Some(text)=doc.attr(index,"font-size") {
-                let hint=|budget:&mut custom_properties::Budget|svg_geometry::font_hint(&mut style,&parent,text,&variables[index],budget,&mut font_known,parent_font_known,root_font_known);
+                let hint=|budget:&mut custom_properties::Budget|svg_geometry::font_hint(&mut style,&parent,text,&variables[index],budget,&mut status.font,parent_font_known,root_font_known);
                 if let Some(meter)=meter.as_deref_mut(){meter.variables(&mut variable_budget,hint)?;}
                 else if let Some(meter)=transform_meter.as_deref_mut(){meter.variables(&mut variable_budget,hint)?;}
                 else {let mut hint=hint;hint(&mut variable_budget);}
             }
         }
-        let mut sheet_touch_action = Some(TouchAction::AUTO);
-        let mut touch_action = Some(TouchAction::AUTO);
         let parent_touch_action = parents[index].and_then(|parent| touch_actions.get(&parent)).copied().unwrap_or(Some(TouchAction::AUTO));
-        let mut sheet_opacity = (1.0, true);
-        let mut opacity_known = true;
-        for (priority, declaration) in &applicable {
+        let mut turns = defaulting::Turns::new(&settled, &style, status);
+        for step in settled.steps() {
+            let Some((priority, declaration)) = step else {
+                if let Some(turns) = &mut turns { turns.turn(&settled, &mut style, &mut status); }
+                continue;
+            };
             if matches!(declaration.name.as_str(), "transform" | "translate") {
                 continue;
             }
             if matches!(declaration.name.as_str(), "position" | "direction") { continue; }
+            if let Some(own_look) = &own_look {
+                if defaulting::revert(priority, declaration, (&mut style, &mut status), (own_look, parent_font_known)) { continue; }
+            }
             if let Some(meter) = meter.as_deref_mut() { meter.source(declaration.name.len().saturating_add(declaration.value.len()))?; }
             let typed = if priority.1 { None } else { rules[priority.3].typed.get(priority.4) };
             if let Some(typed) = typed {
                 if typed.apply(&mut style, &parent, declaration.stylesheet) {
-                    match typed {
-                        typed_values::Typed::AlignItems(value) => sheet_align_items = *value,
-                        typed_values::Typed::AlignSelf(value) => sheet_align_self = *value,
-                        typed_values::Typed::Background(_) => {
-                            sheet_background_clip = style.background_clip;
-                            sheet_background_origin = style.background_origin;
-                        }
-                        _ => {}
-                    }
                     if custom_properties::flex_alignment_property(&declaration.name) && meter.is_none() {
                         if let Some(meter) = transform_meter.as_deref_mut() {
                             meter.source(declaration.name.len().saturating_add(declaration.value.len()))?;
@@ -1904,9 +1920,7 @@ fn compute_cascade(
             if radius::property(&declaration.name) { has_radius = true; continue; }
             if declaration.name == "place-items" {
                 let mut resolve = |budget: &mut custom_properties::Budget| {
-                    place_items::apply(&mut style, &parent, declaration, priority.1,
-                        &mut sheet_align_items, &mut sheet_grid_alignment,
-                        &variables[index], budget, has_element_parent)
+                    place_items::apply(&mut style, &parent, declaration, &variables[index], budget, has_element_parent)
                 };
                 if let Some(meter) = meter.as_deref_mut() {
                     meter.variables(&mut variable_budget, resolve)?
@@ -1920,9 +1934,7 @@ fn compute_cascade(
             }
             if declaration.name == "place-self" {
                 let mut resolve = |budget: &mut custom_properties::Budget| {
-                    place_self::apply(&mut style, &parent, declaration, priority.1,
-                        &mut sheet_align_self, &mut sheet_grid_alignment,
-                        &variables[index], budget, has_element_parent)
+                    place_self::apply(&mut style, &parent, declaration, &variables[index], budget, has_element_parent)
                 };
                 if let Some(meter) = meter.as_deref_mut() {
                     meter.variables(&mut variable_budget, resolve)?
@@ -1936,8 +1948,8 @@ fn compute_cascade(
             }
             if declaration.name == "font-size" {
                 let apply=|budget:&mut custom_properties::Budget| if let Some(typed_values::Typed::FontSize(size)) = typed {
-                    (style.font_size, font_known) = size.computed(&parent, style.root_font_size, budget, parent_font_known, root_font_known, environment);
-                } else { custom_properties::apply_font_size_with_environment(&mut style,&parent,declaration,&variables[index],budget,&mut font_known,parent_font_known,root_font_known,environment) };
+                    (style.font_size, status.font) = size.computed(&parent, style.root_font_size, budget, parent_font_known, root_font_known, environment);
+                } else { custom_properties::apply_font_size_with_environment(&mut style,&parent,declaration,&variables[index],budget,&mut status.font,parent_font_known,root_font_known,environment) };
                 if let Some(meter)=meter.as_deref_mut() {meter.variables(&mut variable_budget,apply)?;}
                 else if let Some(meter)=transform_meter.as_deref_mut() {
                     meter.source(declaration.name.len().saturating_add(declaration.value.len()))?;
@@ -1946,7 +1958,7 @@ fn compute_cascade(
                 continue;
             }
             if declaration.name == "touch-action" {
-                let apply = |budget: &mut custom_properties::Budget| touch_action::apply(&mut touch_action, &mut sheet_touch_action, parent_touch_action, declaration, priority.1, &variables[index], budget);
+                let apply = |budget: &mut custom_properties::Budget| touch_action::apply(&mut status.touch, parent_touch_action, declaration, &variables[index], budget);
                 if let Some(meter)=meter.as_deref_mut() {meter.variables(&mut variable_budget,apply)?;}
                 else if let Some(meter)=transform_meter.as_deref_mut() {
                     meter.source(declaration.name.len().saturating_add(declaration.value.len()))?;
@@ -1957,11 +1969,10 @@ fn compute_cascade(
             if declaration.name == "opacity" {
                 let mut apply_opacity = |budget: &mut custom_properties::Budget| {
                     if let Some(typed_values::Typed::Opacity(value)) = typed {
-                        (style.opacity, opacity_known, sheet_opacity) = (*value, true, (*value, true));
+                        (style.opacity, status.opacity) = (*value, true);
                         return;
                     }
-                    opacity::apply(&mut style,declaration,priority.1,&mut sheet_opacity,
-                        (parent.opacity,parent_opacity_known),&mut opacity_known,&variables[index],budget)
+                    opacity::apply(&mut style,declaration,(parent.opacity,parent_opacity_known),&mut status.opacity,&variables[index],budget)
                 };
                 if let Some(meter) = meter.as_deref_mut() {
                     meter.variables(&mut variable_budget,apply_opacity)?;
@@ -1975,8 +1986,7 @@ fn compute_cascade(
             }
             if declaration.name == "order" {
                 let mut resolve = |budget: &mut custom_properties::Budget| {
-                    order::apply(&mut style, &parent, declaration, priority.1,
-                        &mut sheet_order, &variables[index], budget)
+                    order::apply(&mut style, &parent, declaration, &variables[index], budget)
                 };
                 if let Some(meter) = meter.as_deref_mut() {
                     meter.variables(&mut variable_budget, resolve)?
@@ -1992,8 +2002,7 @@ fn compute_cascade(
             }
             if matches!(declaration.name.as_str(), "grid-template-columns" | "grid-column" | "grid-column-start" | "grid-column-end") {
                 let mut resolve = |budget: &mut custom_properties::Budget| {
-                    grid_tracks::apply(&mut style, &parent, declaration, priority.1,
-                        &mut sheet_grid_columns, &mut sheet_grid_placement, &variables[index], budget)
+                    grid_tracks::apply(&mut style, &parent, declaration, &variables[index], budget)
                 };
                 if let Some(meter) = meter.as_deref_mut() {
                     meter.variables(&mut variable_budget, resolve)?
@@ -2014,24 +2023,23 @@ fn compute_cascade(
             if font_property || leading_property || indent_property || spacing_property || wrapping_property || breaking_property || text_values::property(&declaration.name) {
                 let mut resolve = |budget: &mut custom_properties::Budget| {
                     if wrapping_property {
-                        overflow_wrap::apply(&mut style,&parent,declaration,priority.1,&mut sheet_overflow_wrap,&variables[index],budget,has_element_parent)
+                        overflow_wrap::apply(&mut style,&parent,declaration,&variables[index],budget,has_element_parent)
                     } else if breaking_property {
-                        word_break::apply(&mut style,&parent,declaration,priority.1,&mut sheet_word_break,&variables[index],budget,has_element_parent)
+                        word_break::apply(&mut style,&parent,declaration,&variables[index],budget,has_element_parent)
                     } else if indent_property {
-                        text_indent::apply_known(&mut style,&parent,declaration,priority.1,&mut sheet_text_indent,&variables[index],budget,has_element_parent)
+                        text_indent::apply_known(&mut style,&parent,declaration,&variables[index],budget,has_element_parent)
                     } else if declaration.name == "letter-spacing" {
-                        letter_spacing::apply(&mut style,&parent,declaration,priority.1,&mut sheet_letter_spacing,&variables[index],budget,has_element_parent)
+                        letter_spacing::apply(&mut style,&parent,declaration,&variables[index],budget,has_element_parent)
                     } else if spacing_property {
-                        word_spacing::apply(&mut style,&parent,declaration,priority.1,&mut sheet_word_spacing,&variables[index],budget,has_element_parent)
+                        word_spacing::apply(&mut style,&parent,declaration,&variables[index],budget,has_element_parent)
                     } else if let Some(typed_values::Typed::LineHeight(value)) = typed {
-                        (style.line_height, style.line_height_known, sheet_line_height) = (*value, true, (*value, true));
+                        (style.line_height, style.line_height_known) = (*value, true);
                         Ok(true)
                     } else if leading_property {
-                        line_height::apply_known(&mut style, &parent, declaration, priority.1,
-                            &mut sheet_line_height, &variables[index], budget)
+                        line_height::apply_known(&mut style, &parent, declaration, &variables[index], budget)
                     } else if font_property {
                         font_values::apply_with_environment(&mut style, &parent, declaration, &variables[index], budget,
-                            has_element_parent, &mut font_known, parent_font_known, root_font_known,
+                            has_element_parent, &mut status.font, parent_font_known, root_font_known,
                             &mut font_cache, (!priority.1).then_some((priority.3, priority.4)),environment)
                     } else {
                         text_values::apply(&mut style, &parent, declaration, &variables[index], budget, has_element_parent)
@@ -2039,23 +2047,17 @@ fn compute_cascade(
                 };
                 let refusal = if font_property { "CSS font computation allowance reached." }
                     else { "CSS text computation allowance reached." };
-                let accepted = if let Some(meter) = meter.as_deref_mut() {
+                if let Some(meter) = meter.as_deref_mut() {
                     meter.variables(&mut variable_budget, resolve)?
-                        .map_err(|()| refusal)?
+                        .map_err(|()| refusal)?;
                 } else if let Some(meter) = transform_meter.as_deref_mut() {
                     meter.source(declaration.name.len().saturating_add(declaration.value.len()))?;
                     meter.variables(&mut variable_budget, resolve)?
-                        .map_err(|()| refusal)?
-                } else {
-                    match resolve(&mut variable_budget) {
-                        Ok(accepted) => accepted,
-                        // Bounded rendering may retain a fallback, but a
-                        // refused value cannot publish complete computed values.
-                        Err(()) => { complete = false; false },
-                    }
-                };
-                if accepted && declaration.name == "font" && !priority.1 {
-                    sheet_line_height = (style.line_height, style.line_height_known);
+                        .map_err(|()| refusal)?;
+                } else if resolve(&mut variable_budget).is_err() {
+                    // Bounded rendering may retain a fallback, but a
+                    // refused value cannot publish complete computed values.
+                    complete = false;
                 }
                 continue;
             }
@@ -2069,15 +2071,15 @@ fn compute_cascade(
             let box_declaration = projected_scroll.as_ref().unwrap_or(declaration);
             let saved_scroll = (style.scroll_margin, style.scroll_padding);
             let mut apply_box = |budget: &mut custom_properties::Budget| {
-                if z_index::apply(&mut style,&parent,declaration,priority.1,&mut sheet_z_index,&variables[index],budget){true}
-                else if interaction_style::apply(&mut style,&parent,declaration,priority.1,hidden_until_found,&mut sheet_interaction,&variables[index],budget){true}
-                else if grid_alignment::apply(&mut style,&parent,declaration,priority.1,&mut sheet_grid_alignment,&variables[index],budget) {
+                if z_index::apply(&mut style,&parent,declaration,&variables[index],budget){true}
+                else if interaction_style::apply(&mut style,&parent,declaration,hidden_until_found,&variables[index],budget){true}
+                else if grid_alignment::apply(&mut style,&parent,declaration,&variables[index],budget) {
                     true
-                } else if background_origin::apply(&mut style,&parent,declaration,priority.1,&mut sheet_background_origin,&variables[index],budget) {
+                } else if background_origin::apply(&mut style,&parent,declaration,&variables[index],budget) {
                     true
-                } else if background_clip::apply(&mut style,&parent,declaration,priority.1,&mut sheet_background_clip,&variables[index],budget) {
+                } else if background_clip::apply(&mut style,&parent,declaration,&variables[index],budget) {
                     true
-                } else if custom_properties::apply_overflow(&mut style,&parent,declaration,&variables[index],budget,&mut overflow_known[index],parent_overflow_known) {
+                } else if custom_properties::apply_overflow(&mut style,&parent,declaration,&variables[index],budget,&mut status.overflow,parent_overflow_known) {
                     true
                 } else {
                     custom_properties::apply_box_with_parent(&mut style,&parent,box_declaration,&variables[index],budget,has_element_parent)
@@ -2100,48 +2102,42 @@ fn compute_cascade(
                 let (family, _, side) = pending_scroll::side(record.name).ok_or("Unknown native pending scroll side.")?;
                 for i in 0..4 { if i != side { if family == "scroll-margin" { style.scroll_margin[i] = saved_scroll.0[i]; } else { style.scroll_padding[i] = saved_scroll.1[i]; } } }
             }
-            if !priority.1 && declaration.name == "align-items" { sheet_align_items = style.align_items; }
-            if !priority.1 && declaration.name == "align-self" { sheet_align_self = style.align_self; }
-            if !priority.1 && declaration.name == "background"
-                && (applied || background_clip::resets_background(declaration.value.trim())) {
-                sheet_background_clip = style.background_clip;
-                sheet_background_origin = style.background_origin;
-            }
         }
         // currentColor computes to itself, including across explicit inherit;
         // its used value is this element's final foreground, independent of
         // declaration order. Existing foreground and border policy is unchanged.
         if style.background_current_color {style.background=Some(style.color);}
+        overflow_known[index] = status.overflow;
         style.overflow.computed_availability(&mut overflow_known[index]);
         style.overflow = style.overflow.computed();
         if tag == "html" {
             root_font_size = style.font_size;
-            root_font_known = font_known;
+            root_font_known = status.font;
             style.root_font_size = root_font_size;
         }
         if let LineHeight::Length(length) = style.line_height {
             // Freeze availability with the declaring element's font, just as
             // computation freezes the length before it can be inherited.
             if let Some(meter)=meter.as_deref_mut(){meter.work(1)?;}
-            style.line_height_known &= computed_style::spacing_source_known(length,font_known,root_font_known,style.font_size,style.root_font_size,environment)
+            style.line_height_known &= computed_style::spacing_source_known(length,status.font,root_font_known,style.font_size,style.root_font_size,environment)
                 && match length {
-                    Length::Percent(value)=>value==0.0||font_known,
-                    Length::Calc(value)=>value.coefficients[1]==0.0||font_known,
+                    Length::Percent(value)=>value==0.0||status.font,
+                    Length::Calc(value)=>value.coefficients[1]==0.0||status.font,
                     _=>true,
                 };
         }
         style.line_height = line_height::computed(style.line_height,style.font_size,style.root_font_size,environment);
         if transform_meter.is_none() || meter.is_some() {
             if let Some(meter)=meter.as_deref_mut(){meter.work(3)?;}
-            style.text_indent_known &= computed_style::spacing_source_known(style.text_indent.length,font_known,root_font_known,style.font_size,style.root_font_size,environment);
-            style.word_spacing_known &= computed_style::spacing_source_known(style.word_spacing,font_known,root_font_known,style.font_size,style.root_font_size,environment);
-            style.letter_spacing_known &= computed_style::spacing_source_known(style.letter_spacing,font_known,root_font_known,style.font_size,style.root_font_size,environment);
+            style.text_indent_known &= computed_style::spacing_source_known(style.text_indent.length,status.font,root_font_known,style.font_size,style.root_font_size,environment);
+            style.word_spacing_known &= computed_style::spacing_source_known(style.word_spacing,status.font,root_font_known,style.font_size,style.root_font_size,environment);
+            style.letter_spacing_known &= computed_style::spacing_source_known(style.letter_spacing,status.font,root_font_known,style.font_size,style.root_font_size,environment);
         }
         if let TabSize::Length(length) = style.tab_size {
             style.tab_size_known &= match length {
-                Length::Em(value)=>value==0.0||font_known,
+                Length::Em(value)=>value==0.0||status.font,
                 Length::Rem(value)=>value==0.0||root_font_known,
-                Length::Calc(value)=>(value.coefficients[2]==0.0||font_known)&&(value.coefficients[3]==0.0||root_font_known),
+                Length::Calc(value)=>(value.coefficients[2]==0.0||status.font)&&(value.coefficients[3]==0.0||root_font_known),
                 _=>true,
             };
             let length = sizing_math::resolve_viewport(length, environment);
@@ -2156,8 +2152,9 @@ fn compute_cascade(
             style.tab_size = TabSize::Length(computed);
             style.tab_size_known &= matches!(computed,Length::Px(_));
         }
+        let parts = defaulting::drawn_parts(&settled, &style);
         if paint_needed.get(index)==Some(&true) {
-            let paint=|budget:&mut custom_properties::Budget|svg_paint::compute(doc,index,&parent,applicable.iter().map(|(_,d)|*d),&variables[index],budget);
+            let paint=|budget:&mut custom_properties::Budget|svg_paint::compute(doc,index,&parent,applicable.iter().map(defaulting::drawn).chain(&parts),&variables[index],budget);
             let (paint,known)=if let Some(meter)=meter.as_deref_mut(){meter.variables(&mut paint_budget,paint)?}else if let Some(meter)=transform_meter.as_deref_mut(){meter.variables(&mut paint_budget,paint)?}else{paint(&mut paint_budget)};
             style.svg_paint=paint;style.svg_paint_known=known;
         }
@@ -2170,7 +2167,7 @@ fn compute_cascade(
             };
             if let Some(meter)=meter.as_deref_mut() {charge(meter)?;}
             else if let Some(meter)=transform_meter.as_deref_mut() {charge(meter)?;}
-            let resolve=|budget:&mut custom_properties::Budget|svg_geometry::compute(doc,index,tag,outer,parent_geometry,parent_geometry.is_some(),style.font_size,style.root_font_size,environment.map(|environment|(environment.width,environment.height)),font_known&&root_font_known,applicable.iter().map(|(_,d)|*d),&variables[index],budget);
+            let resolve=|budget:&mut custom_properties::Budget|svg_geometry::compute(doc,index,tag,outer,parent_geometry,parent_geometry.is_some(),style.font_size,style.root_font_size,environment.map(|environment|(environment.width,environment.height)),status.font&&root_font_known,applicable.iter().map(defaulting::drawn).chain(&parts),&variables[index],budget);
             let geometry=if let Some(meter)=meter.as_deref_mut() {meter.variables(&mut variable_budget,resolve)?} else if let Some(meter)=transform_meter.as_deref_mut() {meter.variables(&mut variable_budget,resolve)?} else {resolve(&mut variable_budget)};
             svg_geometry.try_reserve(1).map_err(|_|"SVG computed geometry snapshot reservation failed.")?;
             svg_geometry.insert(index,geometry.map(|mut geometry|{geometry.set_paint(style.svg_paint.clone(),style.svg_paint_known,0xff000000|style.color);if outer {svg_geometry::page_text(&mut geometry,&parent);}geometry}));
@@ -2196,9 +2193,9 @@ fn compute_cascade(
         if has_radius {
             if let Some(meter) = meter.as_deref_mut() { meter.work(applicable.len())?; }
             let resolve_radius = |budget: &mut custom_properties::Budget| {
-                radius::cascade(parent.border_radius, style.font_size, style.root_font_size,
-                    applicable.iter().rev().map(|(priority, declaration)| (*declaration, priority.1)),
-                    &variables[index], budget)
+                settled.corners(|list| radius::cascade(parent.border_radius, style.font_size, style.root_font_size,
+                    list.iter().rev().map(|(priority, declaration)| (*declaration, priority.1)),
+                    &variables[index], budget))
             };
             style.border_radius = if let Some(meter) = meter.as_deref_mut() {
                 meter.variables(&mut variable_budget, resolve_radius)?
@@ -2266,24 +2263,24 @@ fn compute_cascade(
             canvas_foregrounds.try_reserve(1).map_err(|_| "Canvas foreground snapshot reservation failed.")?;
             canvas_foregrounds.insert(index, style.color);
         }
-        if !font_known || style.font_size != INITIAL_FONT_SIZE {
+        if !status.font || style.font_size != INITIAL_FONT_SIZE {
             if let Some(meter)=meter.as_deref_mut() {meter.font_size(font_sizes.is_empty())?;}
             else if let Some(meter)=transform_meter.as_deref_mut() {meter.font_size(font_sizes.is_empty())?;}
             font_sizes.try_reserve(1).map_err(|_|"Font-size snapshot reservation failed.")?;
-            font_sizes.insert(index,font_known.then_some(style.font_size));
+            font_sizes.insert(index,status.font.then_some(style.font_size));
         }
-        if touch_action != Some(TouchAction::AUTO) {
+        if status.touch != Some(TouchAction::AUTO) {
             if let Some(meter)=meter.as_deref_mut() {meter.touch_action(touch_actions.is_empty())?;}
             else if let Some(meter)=transform_meter.as_deref_mut() {meter.touch_action(touch_actions.is_empty())?;}
             touch_actions.try_reserve(1).map_err(|_|"Touch-action snapshot reservation failed.")?;
-            touch_actions.insert(index,touch_action);
+            touch_actions.insert(index,status.touch);
         }
-        if !opacity_known || style.opacity != 1.0 {
+        if !status.opacity || style.opacity != 1.0 {
             let first = opacities.is_empty();
             if let Some(meter) = meter.as_deref_mut() { meter.opacity(first)?; }
             else if let Some(meter) = transform_meter.as_deref_mut() { meter.opacity(first)?; }
             opacities.try_reserve(1).map_err(|_| "Opacity snapshot reservation failed.")?;
-            opacities.insert(index, opacity_known.then_some(style.opacity));
+            opacities.insert(index, status.opacity.then_some(style.opacity));
         }
         if !before_applicable.is_empty() {
             if let Some(meter)=meter.as_deref_mut() {
@@ -2298,6 +2295,7 @@ fn compute_cascade(
             let (mut content,mut display,mut padding_top)=(None,None,None);
             for (_,declaration) in before_applicable {
                 match declaration.name.as_str() {
+                    "all"=>(content,display,padding_top)=(None,None,None),
                     "content"=>content=Some(matches!(declaration.value.trim(),"\"\""|"''")),
                     "display"=>display=Some(declaration.value.trim().eq_ignore_ascii_case("block")),
                     "padding-top"=>padding_top=Some(parse_length(declaration.value.trim(),false,false)),
@@ -2557,7 +2555,7 @@ fn parse_sheet_with_media_inner(source:&str,rules:&mut Vec<Rule>,environment:Opt
                 };
                 if !selectors.is_empty() && !declarations.is_empty() {
                     if rules.try_reserve(1).is_err() {allocation_failed=true;return false;}
-                    rules.push(Rule{layer,selectors,declarations,typed:Vec::new()});
+                    rules.push(Rule{layer,selectors,declarations,typed:Vec::new(),resets:false});
                 }
             }
         }
@@ -4160,6 +4158,8 @@ fn finite_inline_value(name: &str, lower: &str, raw: &str) -> bool {
     if let Some(initial) = text_reset_keyword(name) { return lower == initial; }
     match name{
                 "background"|"font"|"text-decoration"|"text-decoration-line"=>shorthand_names::valid(name,raw),
+                // Only keywords for every property and variables.
+                "all"=>false,
                 "display"=>display_value(lower).is_some(),
                 "background-clip"=>background_clip::valid(lower),
                 "background-origin"=>background_origin::valid(lower),
@@ -4315,6 +4315,7 @@ fn parse_declarations_inner(source:&str,maximum:usize,validate_values:bool,
                 && (name != "overflow-wrap" || overflow_wrap::valid(value))
                 && (!word_break::property(&name) || word_break::valid(&name, value))
                 && (name != "position" || position::valid_declaration(value))
+                && (name != "all" || defaulting::valid_all(value))
                 && (name != "touch-action" || touch_action::specified(value).is_some())
                 && (!(custom || value.to_ascii_lowercase().contains("var(")) || custom_properties::valid_syntax(&value)) {
                 if matches!(name.as_str(), "transform" | "translate") && validate_values {
@@ -4825,9 +4826,9 @@ fn apply(style: &mut Style, parent: &Style, declaration: &Declaration, has_eleme
     let border = custom_properties::border_property(&declaration.name);
     let inset = custom_properties::inset_property(&declaration.name);
     let alignment = custom_properties::flex_alignment_property(&declaration.name);
-    if (custom_properties::layout_property(&declaration.name) || box_spacing::property(&declaration.name) || border || inset)
+    if (custom_properties::layout_property(&declaration.name) || box_spacing::property(&declaration.name) || declaration.name == "border-spacing" || border || inset)
         && matches!(value.as_str(), "inherit" | "initial" | "unset") {
-        custom_properties::reset_box(style,parent,&declaration.name,value=="inherit" && (!(border || inset || alignment) || has_element_parent));
+        custom_properties::reset_box(style,parent,&declaration.name,(value=="inherit" || value=="unset" && declaration.name=="border-spacing") && (!(border || inset || alignment) || has_element_parent));
         return;
     }
     match declaration.name.as_str() {

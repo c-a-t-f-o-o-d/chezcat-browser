@@ -271,6 +271,7 @@ fn parse_sources<C>(
                 has_transform |= matches!(declaration.name.as_str(), "transform" | "translate");
             }
             rule.typed = rule.declarations.iter().map(typed_values::prepare).collect();
+            rule.resets = rule.declarations.iter().any(defaulting::concerns);
         }
     }
     layers.finish(&mut rules);

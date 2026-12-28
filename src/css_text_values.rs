@@ -84,6 +84,11 @@ pub(super) fn wrap_name(space: WhiteSpace) -> &'static str {
         WhiteSpace::PreLineNoWrap | WhiteSpace::BreakSpacesNoWrap) { "nowrap" } else { "wrap" }
 }
 
+/// The spaces of one value with the wrapping of another.
+pub(super) fn joined(spaces: WhiteSpace, wrapping: WhiteSpace) -> WhiteSpace {
+    wrap(spaces, wrap_name(wrapping)).unwrap_or(spaces)
+}
+
 fn wrap(space: WhiteSpace, value: &str) -> Option<WhiteSpace> {
     let seed = match value {
         "wrap" => WhiteSpace::Normal,

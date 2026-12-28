@@ -210,8 +210,6 @@ pub(super) fn apply(
     style: &mut Style,
     parent: &Style,
     declaration: &Declaration,
-    inline: bool,
-    sheet: &mut (Justify, Justify),
     variables: &custom_properties::Variables,
     budget: &mut custom_properties::Budget,
 ) -> bool {
@@ -237,13 +235,6 @@ pub(super) fn apply(
                     &mut style.justify_items
                 };
                 *target = Justify::Unavailable;
-                if !inline {
-                    if item {
-                        sheet.1 = Justify::Unavailable;
-                    } else {
-                        sheet.0 = Justify::Unavailable;
-                    }
-                }
                 return true;
             }
         }
@@ -257,16 +248,7 @@ pub(super) fn apply(
         } else {
             parent.justify_items
         }),
-        "initial" | "unset" | "revert" => Some(initial),
-        "revert-layer" => Some(if inline {
-            if item {
-                sheet.1
-            } else {
-                sheet.0
-            }
-        } else {
-            initial
-        }),
+        "initial" | "unset" | "revert" | "revert-layer" => Some(initial),
         _ => keyword(&value, item)
             .or_else(|| unsupported(&value, item).then_some(Justify::Unavailable))
             .or_else(|| substituted.then_some(initial)),
@@ -276,13 +258,6 @@ pub(super) fn apply(
             style.justify_self = value;
         } else {
             style.justify_items = value;
-        }
-        if !inline {
-            if item {
-                sheet.1 = value;
-            } else {
-                sheet.0 = value;
-            }
         }
     }
     true
@@ -309,7 +284,7 @@ mod physical_tests {
  }
  #[test]
  fn grid_physical_inline_budget_refusal_and_recovery_preserve_unrelated_state(){
-  for property in["justify-items","justify-self"]{for(work,copies)in[(0,100000),(100000,0)]{let declaration=Declaration{name:property.into(),value:"var(--missing,right)".into(),important:false,stylesheet:None};let mut s=Style::default();s.width=Length::Px(23.0);let mut sheet=(Justify::Normal,Justify::Auto);assert!(apply(&mut s,&Style::default(),&declaration,false,&mut sheet,&custom_properties::Variables::default(),&mut custom_properties::Budget::with_remaining(work,copies)));assert_eq!(if property=="justify-items"{s.justify_items}else{s.justify_self},Justify::Unavailable);assert_eq!(s.width,Length::Px(23.0));assert!(apply(&mut s,&Style::default(),&declaration,false,&mut sheet,&custom_properties::Variables::default(),&mut custom_properties::Budget::default()));assert_eq!(if property=="justify-items"{s.justify_items}else{s.justify_self},Justify::Right);}}
+  for property in["justify-items","justify-self"]{for(work,copies)in[(0,100000),(100000,0)]{let declaration=Declaration{name:property.into(),value:"var(--missing,right)".into(),important:false,stylesheet:None};let mut s=Style::default();s.width=Length::Px(23.0);assert!(apply(&mut s,&Style::default(),&declaration,&custom_properties::Variables::default(),&mut custom_properties::Budget::with_remaining(work,copies)));assert_eq!(if property=="justify-items"{s.justify_items}else{s.justify_self},Justify::Unavailable);assert_eq!(s.width,Length::Px(23.0));assert!(apply(&mut s,&Style::default(),&declaration,&custom_properties::Variables::default(),&mut custom_properties::Budget::default()));assert_eq!(if property=="justify-items"{s.justify_items}else{s.justify_self},Justify::Right);}}
  }
 }
 
@@ -344,9 +319,9 @@ mod overflow_tests {
     #[test]
     fn grid_overflow_mode_refused_substitution_and_recovery(){
         for property in ["justify-items","justify-self"] {for(work,copies)in[(0,100000),(100000,0)] {
-            let d=Declaration{name:property.into(),value:"var(--missing,safe right)".into(),important:false,stylesheet:None};let mut s=Style::default();s.width=Length::Px(29.0);let mut sheet=(Justify::Normal,Justify::Auto);
-            assert!(apply(&mut s,&Style::default(),&d,false,&mut sheet,&custom_properties::Variables::default(),&mut custom_properties::Budget::with_remaining(work,copies)));assert_eq!(if property=="justify-items"{s.justify_items}else{s.justify_self},Justify::Unavailable);assert_eq!(s.width,Length::Px(29.0));
-            assert!(apply(&mut s,&Style::default(),&d,false,&mut sheet,&custom_properties::Variables::default(),&mut custom_properties::Budget::default()));assert_eq!(if property=="justify-items"{s.justify_items}else{s.justify_self},Justify::Safe(JustifyPosition::Right));
+            let d=Declaration{name:property.into(),value:"var(--missing,safe right)".into(),important:false,stylesheet:None};let mut s=Style::default();s.width=Length::Px(29.0);
+            assert!(apply(&mut s,&Style::default(),&d,&custom_properties::Variables::default(),&mut custom_properties::Budget::with_remaining(work,copies)));assert_eq!(if property=="justify-items"{s.justify_items}else{s.justify_self},Justify::Unavailable);assert_eq!(s.width,Length::Px(29.0));
+            assert!(apply(&mut s,&Style::default(),&d,&custom_properties::Variables::default(),&mut custom_properties::Budget::default()));assert_eq!(if property=="justify-items"{s.justify_items}else{s.justify_self},Justify::Safe(JustifyPosition::Right));
         }}
     }
     #[test]
@@ -381,6 +356,6 @@ mod flow_tests {
  }
  #[test]
  fn grid_flow_position_refused_substitution_and_recovery(){
-  for property in ["justify-items","justify-self"]{for(work,copies)in[(0,100000),(100000,0)]{let d=Declaration{name:property.into(),value:"var(--missing,safe self-end)".into(),important:false,stylesheet:None};let mut s=Style::default();s.width=Length::Px(37.0);let mut sheet=(Justify::Normal,Justify::Auto);assert!(apply(&mut s,&Style::default(),&d,false,&mut sheet,&custom_properties::Variables::default(),&mut custom_properties::Budget::with_remaining(work,copies)));assert_eq!(if property=="justify-items"{s.justify_items}else{s.justify_self},Justify::Unavailable);assert_eq!(s.width,Length::Px(37.0));assert!(apply(&mut s,&Style::default(),&d,false,&mut sheet,&custom_properties::Variables::default(),&mut custom_properties::Budget::default()));assert_eq!(if property=="justify-items"{s.justify_items}else{s.justify_self},Justify::Safe(JustifyPosition::SelfEnd));}}
+  for property in ["justify-items","justify-self"]{for(work,copies)in[(0,100000),(100000,0)]{let d=Declaration{name:property.into(),value:"var(--missing,safe self-end)".into(),important:false,stylesheet:None};let mut s=Style::default();s.width=Length::Px(37.0);assert!(apply(&mut s,&Style::default(),&d,&custom_properties::Variables::default(),&mut custom_properties::Budget::with_remaining(work,copies)));assert_eq!(if property=="justify-items"{s.justify_items}else{s.justify_self},Justify::Unavailable);assert_eq!(s.width,Length::Px(37.0));assert!(apply(&mut s,&Style::default(),&d,&custom_properties::Variables::default(),&mut custom_properties::Budget::default()));assert_eq!(if property=="justify-items"{s.justify_items}else{s.justify_self},Justify::Safe(JustifyPosition::SelfEnd));}}
  }
 }

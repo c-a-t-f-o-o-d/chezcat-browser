@@ -79,5 +79,5 @@ fn background_variable_color_and_shorthand_preserve_the_single_layer_resource_bo
     assert_eq!(at(&doc,&styles,"badcolor").background,None);assert_eq!(at(&doc,&styles,"badcolor").background_image,Some(own.clone()));
     let parent=at(&doc,&styles,"p");let inherited=at(&doc,&styles,"inherit");
     assert_eq!(inherited.background,parent.background);assert_eq!(inherited.background_image,parent.background_image);assert_eq!(inherited.background_repeat,parent.background_repeat);assert_eq!(inherited.background_position,parent.background_position);assert_eq!(inherited.background_size,parent.background_size);
-    assert_eq!(at(&doc,&styles,"image").background_image,Some(own),"background-image var syntax is not admitted by this color-only slice");
+    assert_eq!(at(&doc,&styles,"image").background_image,Some(BackgroundImage {url:"UnrequestedCase.ppm".into(),..own}));
 }

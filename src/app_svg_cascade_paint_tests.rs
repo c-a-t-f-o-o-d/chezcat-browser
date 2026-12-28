@@ -78,7 +78,7 @@ var ns='http://www.w3.org/2000/svg',icon=document.createElementNS(ns,'svg'),shap
     assert_eq!(pixel(&mut app, 25, 15), 0x20a040);
     app.resize(480, 260);
     assert_eq!(pixel(&mut app, 25, 25), 0x20a040);
-    eval(&mut app, "shape.style.width='revert';");
+    eval(&mut app, "shape.setAttribute('style','width:max(2cap,3%)');");
     assert!(
         !app.images.contains_key(&icon),
         "unsupported winner discards old paint"

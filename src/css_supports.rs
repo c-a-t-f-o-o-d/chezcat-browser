@@ -10,6 +10,7 @@ pub(crate) const PROPERTIES: &[&str] = &[
     "align-content",
     "align-items",
     "align-self",
+    "all",
     "animation-timing-function",
     "background",
     "background-clip",

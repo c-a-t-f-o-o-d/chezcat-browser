@@ -10,7 +10,7 @@ pub(super) fn parse(value:&str)->Option<Length>{
  let length=box_spacing::length(value,true)?;
  (length!=Length::Auto&&!length.has_percentage()).then_some(length)
 }
-pub(super) fn apply(style:&mut Style,parent:&Style,declaration:&Declaration,inline:bool,sheet:&mut (Length,bool),variables:&custom_properties::Variables,budget:&mut custom_properties::Budget,has_parent:bool)->Result<bool,()>{
+pub(super) fn apply(style:&mut Style,parent:&Style,declaration:&Declaration,variables:&custom_properties::Variables,budget:&mut custom_properties::Budget,has_parent:bool)->Result<bool,()>{
  let source=&declaration.value;budget.work(source.len().max(1).div_ceil(64).saturating_mul(512))?;budget.copy(source.len().saturating_mul(64))?;
  let parent_value=if has_parent{(inherited(parent),parent.letter_spacing_known)}else{(Length::Px(0.0),true)};
  let variable=custom_properties::has_var(source);let substituted;
@@ -20,11 +20,9 @@ pub(super) fn apply(style:&mut Style,parent:&Style,declaration:&Declaration,inli
  if value.contains("calc("){let(work,copies)=sizing_math::cost(&value);budget.work(work)?;budget.copy(copies)?;}
  let result=match value.as_str(){
   "initial"=>Some((Length::Px(0.0),true)),
-  "inherit"|"unset"|"revert"=>Some(parent_value),
-  "revert-layer"=>Some(if inline{*sheet}else{parent_value}),
+  "inherit"|"unset"|"revert"|"revert-layer"=>Some(parent_value),
   _=>parse(&value).map(|length|(length,true)),
  };
  let accepted=if let Some((result,known))=result{style.letter_spacing=result;style.letter_spacing_known=known;true}else if variable{style.letter_spacing=parent_value.0;style.letter_spacing_known=parent_value.1;true}else{false};
- if accepted&&!inline{*sheet=(style.letter_spacing,style.letter_spacing_known);}
  Ok(accepted)
 }
