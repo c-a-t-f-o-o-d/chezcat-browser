@@ -576,7 +576,7 @@ impl Bridge<'_> {
         // Those of a file came with the page, without a request.
         let known = self.state.stylesheets.entries.get(&node).is_some_and(|entry| entry.key.is_some())
             || self.state.geometry.as_ref().is_some_and(|geometry| geometry.stylesheet_sources().contains_key(&node));
-        let result = key.and_then(|key| if key.is_some() || known { self.ask_for_sheet(node, key, true) } else { Ok(()) });
+        let result = key.and_then(|key| if key.is_some() || known { self.ask_for_sheet(node, key, true, None) } else { Ok(()) });
         if let Err(error) = result {
             self.state.log(&format!("The imports of style element {node} did not load: {error}"));
         }
@@ -600,7 +600,9 @@ impl Bridge<'_> {
             .unwrap_or_else(crate::navigation::Location::home);
         let mode = crate::http::StylesheetMode::from_attribute(key.crossorigin.as_deref());
         let base = self.state.dynamic.base.as_ref().unwrap_or(&origin);
-        let base = if parser_network.is_some() { crate::css::links::base(self.doc, node, &origin, base) } else { base };
+        // Before the first script the whole markup is in its place.
+        let ahead = parser_network.is_some() && self.state.writing.rest.is_none();
+        let base = if ahead { crate::css::links::base(self.doc, node, &origin, base) } else { base };
         // Only the policies before a link of the markup count for it.
         let policy_node = if parser_network.is_some() { node } else { usize::MAX };
         let prepare = (|| {
@@ -746,12 +748,26 @@ impl Bridge<'_> {
             self.state.sheet_settled();
             return Ok(());
         }
-        self.ask_for_sheet(node, key, false)
+        self.ask_for_sheet(node, key, false, None)
+    }
+
+    /// The parser has reached an element whose sheet has another address than
+    /// the one that was asked for.
+    pub(super) fn ask_for_moved_sheet(&mut self, node: usize, network: &crate::loader::ParserNetwork) -> Result<(), String> {
+        let sheets = &mut self.state.stylesheets;
+        let Some(key) = sheets.entries.get(&node).and_then(|entry| entry.key.clone()) else { return Ok(()) };
+        sheets.unreached.retain(|&(ended, _)| ended != node);
+        let holds_drawing = sheets.drawing.contains(&node);
+        let own_text = self.style_block(node);
+        let asked = self.ask_for_sheet(node, Some(key), own_text, Some(network));
+        let sheets = &mut self.state.stylesheets;
+        if asked.is_err() { sheets.unreached.push((node, "error")); } else if holds_drawing { sheets.drawing.insert(node); }
+        asked
     }
 
     /// Stop the request of an element, drop the sheet that came, and ask for
     /// another one. A style element keeps the record of its own text.
-    fn ask_for_sheet(&mut self, node: usize, key: Option<SheetKey>, own_text: bool) -> Result<(), String> {
+    fn ask_for_sheet(&mut self, node: usize, key: Option<SheetKey>, own_text: bool, network: Option<&crate::loader::ParserNetwork>) -> Result<(), String> {
         let entry = self.state.stylesheets.entries.entry(node).or_default();
         // Retire the exact old source before a worker can follow another hop.
         // Token identity also keeps ownership exact if the counter saturates.
@@ -787,7 +803,7 @@ impl Bridge<'_> {
         self.state.stylesheets.pending.try_reserve(1)
             .map_err(|_| "Cannot reserve dynamic stylesheet requests.")?;
         let policy = self.stylesheet_policy();
-        let request = self.prepare_sheet_request(node, key, generation, cancel, policy.clone(), None)?;
+        let request = self.prepare_sheet_request(node, key, generation, cancel, policy.clone(), network.cloned())?;
         self.state.stylesheets.policy = Some(policy);
         self.state.stylesheets.pending.push_back(request);
         self.state.stylesheets.in_flight = in_flight;

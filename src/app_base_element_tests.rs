@@ -122,3 +122,152 @@ fn a_script_moves_the_base_with_the_members_of_the_element() {
         assert_eq!(asked(&server), ["/own/two/a.js", "/own/two/a.ppm"]);
     });
 }
+
+/// Every kind of file behind a script that moves the base. The page asks for
+/// files ahead, so the server can see the old address too.
+#[test]
+fn files_behind_a_script_come_from_the_base_that_it_leaves() {
+    let files = "<link rel=stylesheet href=a.css><style>@import url(b.css);</style><script src=a.js></script><script async src=b.js></script><script defer src=c.js></script><img src=a.ppm><picture><source srcset=b.ppm><img src=no.ppm></picture>";
+    for (head, script, base) in [
+        ("<base href=/one/>", "document.querySelector('base').href='/two/'", "/two"),
+        ("", "var own=document.createElement('base');own.href='/two/';document.head.prepend(own)", "/two"),
+        ("<base href=/one/>", "document.querySelector('base').remove()", "/own"),
+        ("<base href=/one/>", "document.querySelector('base').removeAttribute('href')", "/own"),
+        ("", "history.replaceState(null,'','/two/page')", "/two"),
+        ("<base href=/one/><base href=/two/>", "document.querySelector('base').remove()", "/two"),
+    ] {
+        let page = format!("<!doctype html><html><head><title>-</title>{head}<script>var ran=''</script><script src=/first.js></script><script>{script}</script>{files}</head><body><p id=box>x</p><p id=far>x</p><script>
+            window.onload=function(){{document.title='widths '+[ran.split(' ').filter(function(one){{return one!=='/first.js'}}).sort().join(' '),Array.from(document.images).map(function(all){{return all.currentSrc.replace(/^.*:\\d+/,'')}}).join(),box.offsetWidth,far.offsetWidth].join('|')}};
+            var box=document.getElementById('box'),far=document.getElementById('far')</script></body></html>");
+        in_both(|app| {
+            let (page, folder) = (page.clone(), base.to_owned());
+            let server = Server::new(move |path, _| match path.rsplit_once('/')? {
+                (from, "a.css") => css(if from == folder { "#box{width:31px}" } else { "#box{width:77px}" }),
+                (from, "b.css") => css(if from == folder { "#far{width:32px}" } else { "#far{width:78px}" }),
+                _ => answer(&page, path),
+            });
+            assert_eq!(title(app, |app| app.navigate_location(at(&server, "/own/page"), true)),
+                format!("widths {base}/a.js {base}/b.js {base}/c.js|{base}/a.ppm,{base}/b.ppm|31|32"), "{head} {script} {:?}", app.events);
+        });
+    }
+}
+
+/// A script moves the base, and a `base` element of the markup takes over
+/// further down. Files between them use the base of the script.
+#[test]
+fn files_between_a_script_and_a_later_base_element() {
+    let page = "<!doctype html><html><head><title>-</title><base id=own href=/one/><script>var ran='';document.getElementById('own').removeAttribute('href')</script><script src=a.js></script><script async src=b.js></script>
+        <script defer src=c.js></script><base href=/far/><script defer src=d.js></script><script async src=e.js></script><img src=a.ppm></head><body><script src=f.js></script><script>
+        window.onload=function(){document.title='widths '+[ran.split(' ').sort().join(' '),document.images[0].currentSrc.replace(/^.*:\\d+/,'')].join('|')}</script></body></html>";
+    in_both(|app| {
+        let server = Server::new(move |path, _| answer(page, path));
+        assert_eq!(title(app, |app| app.navigate_location(at(&server, "/own/page"), true)), "widths /far/d.js /far/e.js /far/f.js /own/a.js /own/b.js /own/c.js|/far/a.ppm", "{:?}", app.events);
+    });
+}
+
+/// The same with a script that also writes markup.
+#[test]
+fn files_behind_a_script_that_writes_and_moves_the_base() {
+    let files = "<link rel=stylesheet href=a.css><script src=a.js></script><script async src=b.js></script><script defer src=c.js></script><img src=a.ppm>";
+    for (script, last, base) in [
+        ("document.write('<p>x</p>');document.querySelector('base').href='/two/'", "", "/two"),
+        ("document.write('<p>x</p>');document.querySelector('base').remove()", "", "/own"),
+        ("document.querySelector('base').remove();document.write('<base href=/two/>')", "", "/two"),
+        ("document.querySelector('base').remove();document.write('<p>x</p>')", "<base href=/two/>", "/two"),
+    ] {
+        let page = format!("<!doctype html><html><head><title>-</title><base href=/one/><script>var ran=''</script><script>{script}</script>{last}{files}<p id=box>x</p><script>
+            window.onload=function(){{document.title='widths '+[ran.split(' ').sort().join(' '),document.images[0].currentSrc.replace(/^.*:\\d+/,''),document.getElementById('box').offsetWidth].join('|')}}</script></body></html>");
+        in_both(|app| {
+            let (page, folder) = (page.clone(), base.to_owned());
+            let server = Server::new(move |path, _| match path.rsplit_once('/')? {
+                (from, "a.css") => css(if from == folder { "#box{width:31px}" } else { "#box{width:77px}" }),
+                _ => answer(&page, path),
+            });
+            assert_eq!(title(app, |app| app.navigate_location(at(&server, "/own/page"), true)), format!("widths {base}/a.js {base}/b.js {base}/c.js|{base}/a.ppm|31"), "{script} {last} {:?}", app.events);
+        });
+    }
+}
+
+/// A script with `async` arrives while the parser still waits for the one
+/// before it. It runs when the parser has reached it, with the right address.
+#[test]
+fn an_early_async_script_waits_for_the_parser() {
+    for (change, expected) in [("", "/one/b.js"), ("document.querySelector('base').href='/two/';", "/two/b.js")] {
+        let page = "<!doctype html><html><head><title>-</title><base href=/one/><script>var ran='',seen=[]</script><script src=/slow.js></script><p id=mark></p><script async id=late src=b.js></script></head><body><script>
+            window.onload=function(){document.title='widths '+ran+seen.join()}</script></body></html>";
+        in_both(|app| {
+            let early = Arc::new(AtomicBool::new(false));
+            let server = Server::new(move |path, _| {
+                if path == "/slow.js" {
+                    let end = Instant::now() + Duration::from_secs(5);
+                    while !early.load(Ordering::Acquire) && Instant::now() < end { std::thread::sleep(Duration::from_millis(5)); }
+                    std::thread::sleep(Duration::from_millis(80));
+                    return Some(("200 OK\r\nContent-Type: text/javascript".into(), change.as_bytes().to_vec()));
+                }
+                if path.ends_with("b.js") {
+                    early.store(true, Ordering::Release);
+                    let code = format!("ran+='{path}';seen.push(!!document.getElementById('late'),document.currentScript===document.getElementById('late'))");
+                    return Some(("200 OK\r\nContent-Type: text/javascript".into(), code.into_bytes()));
+                }
+                answer(page, path)
+            });
+            assert_eq!(title(app, |app| app.navigate_location(at(&server, "/own/page"), true)), format!("widths {expected}true,true"), "{:?}", app.events);
+        });
+    }
+}
+
+/// Markup that is replaced or stopped while the parser waits for a script. A
+/// script with `async` further down never runs, whether its file is there
+/// already or comes later, and the page does not wait for it.
+#[test]
+fn an_async_script_that_the_parser_never_reaches_does_not_run() {
+    let open = "document.open();document.write('<title>-</title><p>new</p><script>onload=function(){fetch(\"/shown\",{referrerPolicy:\"no-referrer\"});setTimeout(function(){document.title=\"widths \"+ran+\"end\"},300)}</'+'script>');document.close()";
+    let stop = "window.stop();setTimeout(function(){document.title='widths '+ran+'end'},300)";
+    for (change, early) in [(open, true), (open, false), (stop, true)] {
+        let page = format!("<!doctype html><html><head><title>-</title><script>var ran='';fetch('/go',{{referrerPolicy:'no-referrer'}}).then(function(){{setTimeout(function(){{{}}},0)}})</script><script src=/slow.js></script><p id=mark></p><script async src=/one/b.js></script></head><body></body></html>",
+            change.replace("</'+'script>", "<'+'/script>"));
+        in_both(|app| {
+            let page = page.clone();
+            let (answered, shown) = (AtomicBool::new(false), AtomicBool::new(false));
+            let until = |flag: &AtomicBool| {
+                let end = Instant::now() + Duration::from_secs(5);
+                while !flag.load(Ordering::Acquire) && Instant::now() < end { std::thread::sleep(Duration::from_millis(5)); }
+            };
+            let server = Server::new(move |path, _| {
+                match path {
+                    "/go" => {
+                        if early { until(&answered); }
+                        std::thread::sleep(Duration::from_millis(80));
+                        return Some(("200 OK\r\nContent-Type: text/plain".into(), Vec::new()));
+                    }
+                    "/slow.js" => std::thread::sleep(Duration::from_millis(1500)),
+                    "/shown" => { shown.store(true, Ordering::Release); return Some(("200 OK\r\nContent-Type: text/plain".into(), Vec::new())); }
+                    "/one/b.js" if early => answered.store(true, Ordering::Release),
+                    "/one/b.js" => until(&shown),
+                    _ => {}
+                }
+                answer(&page, path)
+            });
+            assert_eq!(title(app, |app| app.navigate_location(at(&server, "/own/page"), true)), "widths end", "{change} {early} {:?}", app.events);
+        });
+    }
+}
+
+/// Without another address nothing is asked for twice.
+#[test]
+fn files_with_the_same_address_are_asked_for_once() {
+    let files = "<link rel=stylesheet href=/far/a.css><style>@import url(/far/b.css);</style><script src=/far/a.js></script><script async src=/far/b.js></script><script defer src=/far/c.js></script><img src=/far/a.ppm>";
+    for script in ["", "document.querySelector('base').href='/two/'", "document.querySelector('base').target='x'"] {
+        // The base of a style element decides about its imports.
+        let files = if script.contains("href") { files.replace("<style>@import url(/far/b.css);</style>", "") } else { files.to_owned() };
+        let page = format!("<!doctype html><html><head><title>-</title><base href=/one/><script>var ran='';{script}</script>{files}</head><body><script>window.onload=function(){{document.title='widths '+ran.split(' ').sort().join(' ')}}</script></body></html>");
+        in_both(|app| {
+            let page = page.clone();
+            let server = Server::new(move |path, _| answer(&page, path));
+            assert_eq!(title(app, |app| app.navigate_location(at(&server, "/own/page"), true)), "widths /far/a.js /far/b.js /far/c.js", "{script} {:?}", app.events);
+            let mut expected = vec!["/far/a.css", "/far/a.js", "/far/a.ppm", "/far/b.css", "/far/b.js", "/far/c.js"];
+            if script.contains("href") { expected.remove(3); }
+            assert_eq!(asked(&server), expected, "{script}");
+        });
+    }
+}
