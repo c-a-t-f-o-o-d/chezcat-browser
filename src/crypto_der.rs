@@ -442,6 +442,119 @@ pub fn encode_oid(arcs: &[Vec<u8>]) -> Result<Vec<u8>, String> {
     encode(OID_TAG, &value)
 }
 
+const SEQUENCE_TAG: Tag = Tag { class: TagClass::Universal, constructed: true, number: 16 };
+pub const MAX_SEQUENCE_FIELDS: usize = 256;
+
+/// The caller supplies the exact ASN.1 component tags and a value validator for
+/// the selected schema. A default is its complete canonical DER encoding.
+#[derive(Clone, Copy)]
+pub enum SequencePresence<'a> {
+    Required,
+    Optional,
+    Default(&'a [u8]),
+}
+
+#[derive(Clone, Copy)]
+pub struct SequenceField<'a> {
+    pub tag: Tag,
+    pub presence: SequencePresence<'a>,
+    pub validate: for<'b> fn(Tlv<'b>) -> Result<(), String>,
+}
+
+fn check_sequence_schema(fields: &[SequenceField<'_>]) -> Result<(), String> {
+    if fields.len() > MAX_SEQUENCE_FIELDS {
+        return Err("DER SEQUENCE schema has too many fields.".into());
+    }
+    for (index, field) in fields.iter().enumerate() {
+        valid_tag(field.tag)?;
+        if !matches!(field.presence, SequencePresence::Required)
+            && fields.iter().enumerate().any(|(other, item)| index != other && item.tag == field.tag)
+        {
+            return Err("Ambiguous DER SEQUENCE optional field tag.".into());
+        }
+        if let SequencePresence::Default(default) = field.presence {
+            let parsed = decode_exact(default)?;
+            if parsed.tag != field.tag {
+                return Err("DER SEQUENCE default has the wrong tag.".into());
+            }
+            (field.validate)(parsed)?;
+        }
+    }
+    Ok(())
+}
+
+/// Decode complete children in the order of the selected ASN.1 SEQUENCE schema.
+/// `None` means an absent OPTIONAL or DEFAULT component, not an empty value.
+pub fn decode_sequence_fields<'a>(input: &'a [u8], fields: &[SequenceField<'_>])
+    -> Result<Vec<Option<Tlv<'a>>>, String>
+{
+    check_sequence_schema(fields)?;
+    let outer = decode_exact(input)?;
+    if outer.tag != SEQUENCE_TAG {
+        return Err("Expected constructed universal DER SEQUENCE.".into());
+    }
+    let mut cursor = outer.value;
+    let mut values = Vec::new();
+    values.try_reserve_exact(fields.len()).map_err(|_| "DER SEQUENCE allocation failed.")?;
+    for field in fields {
+        let next = if cursor.is_empty() { None } else { Some(decode_prefix(cursor)?) };
+        if next.is_some_and(|child| child.tag == field.tag) {
+            let child = next.unwrap();
+            (field.validate)(child)?;
+            if let SequencePresence::Default(default) = field.presence {
+                if child.full == default {
+                    return Err("DER SEQUENCE explicitly encodes a default value.".into());
+                }
+            }
+            values.push(Some(child));
+            cursor = &cursor[child.full.len()..];
+        } else if matches!(field.presence, SequencePresence::Required) {
+            return Err("Missing or misordered required DER SEQUENCE field.".into());
+        } else {
+            values.push(None);
+        }
+    }
+    if !cursor.is_empty() {
+        return Err("Duplicate or unexpected DER SEQUENCE field.".into());
+    }
+    Ok(values)
+}
+
+/// Encode one value per declared component. Complete children are checked
+/// before inclusion; present DEFAULT values are omitted as DER requires.
+pub fn encode_sequence_fields(fields: &[SequenceField<'_>], values: &[Option<&[u8]>])
+    -> Result<Vec<u8>, String>
+{
+    check_sequence_schema(fields)?;
+    if fields.len() != values.len() {
+        return Err("DER SEQUENCE field count differs from schema.".into());
+    }
+    let mut content = Vec::new();
+    for (field, value) in fields.iter().zip(values) {
+        let Some(value) = value else {
+            if matches!(field.presence, SequencePresence::Required) {
+                return Err("Missing required DER SEQUENCE field.".into());
+            }
+            continue;
+        };
+        let child = decode_exact(value)?;
+        if child.tag != field.tag {
+            return Err("Wrong DER SEQUENCE field tag or order.".into());
+        }
+        (field.validate)(child)?;
+        if matches!(field.presence, SequencePresence::Default(default) if default == *value) {
+            continue;
+        }
+        let size = content.len().checked_add(value.len()).ok_or("DER SEQUENCE size overflow.")?;
+        if size > MAX_VALUE_BYTES {
+            return Err("DER SEQUENCE exceeds the finite size limit.".into());
+        }
+        content.try_reserve(value.len()).map_err(|_| "DER SEQUENCE allocation failed.")?;
+        content.extend_from_slice(value);
+    }
+    encode(SEQUENCE_TAG, &content)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -676,5 +789,153 @@ mod tests {
         *huge_subidentifier.last_mut().unwrap() = 1;
         let huge_frame = encode(OID_TAG, &huge_subidentifier).unwrap();
         assert!(decode_oid(&huge_frame).is_err());
+    }
+
+    fn integer_component(value: Tlv<'_>) -> Result<(), String> {
+        integer_value(value).map(|_| ())
+    }
+
+    fn oid_component(value: Tlv<'_>) -> Result<(), String> {
+        oid_value(value).map(|_| ())
+    }
+
+    fn null_component(value: Tlv<'_>) -> Result<(), String> {
+        null_value(value)
+    }
+
+    fn explicit_integer_component(value: Tlv<'_>) -> Result<(), String> {
+        if value.tag.class != TagClass::ContextSpecific || !value.tag.constructed
+            || !matches!(value.tag.number, 2 | 3)
+        {
+            return Err("Wrong explicit INTEGER tag.".into());
+        }
+        decode_integer(value.value).map(|_| ())
+    }
+
+    fn explicit_sequence_component(value: Tlv<'_>) -> Result<(), String> {
+        if value.tag.class != TagClass::ContextSpecific || !value.tag.constructed
+            || !matches!(value.tag.number, 0 | 1)
+            || decode_exact(value.value)?.tag != SEQUENCE_TAG
+        {
+            return Err("Expected explicit algorithm SEQUENCE.".into());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn sequence_uses_selected_rsa_public_key_order_and_complete_children() {
+        // RFC 8017 A.1.1: RSAPublicKey has two required INTEGER components.
+        let fields = [
+            SequenceField { tag: INTEGER_TAG, presence: SequencePresence::Required, validate: integer_component },
+            SequenceField { tag: INTEGER_TAG, presence: SequencePresence::Required, validate: integer_component },
+        ];
+        let modulus = [2, 2, 0, 0x80];
+        let exponent = [2, 3, 1, 0, 1];
+        let encoded = encode_sequence_fields(&fields, &[Some(&modulus), Some(&exponent)]).unwrap();
+        assert_eq!(encoded, [0x30, 9, 2, 2, 0, 0x80, 2, 3, 1, 0, 1]);
+        let decoded = decode_sequence_fields(&encoded, &fields).unwrap();
+        assert_eq!(decoded[0].unwrap().full, modulus);
+        assert_eq!(decoded[1].unwrap().full, exponent);
+        for invalid in [
+            &[0x30, 4, 2, 2, 0, 0x80][..],
+            &[0x30, 9, 2, 2, 0, 0x80, 2, 3, 1, 0, 1, 0],
+            &[0x30, 8, 2, 2, 0, 0x80, 2, 3, 1, 0],
+            &[0x30, 9, 2, 2, 0, 0x80, 2, 3, 0, 0, 1],
+            &[0x10, 0],
+            &[0x31, 0],
+        ] {
+            assert!(decode_sequence_fields(invalid, &fields).is_err(), "accepted {invalid:?}");
+        }
+        assert!(encode_sequence_fields(&fields, &[Some(&modulus), None]).is_err());
+        assert!(encode_sequence_fields(&fields, &[Some(&modulus), Some(&[2, 1, 0, 0])]).is_err());
+    }
+
+    #[test]
+    fn sequence_distinguishes_optional_absence_from_present_empty_null() {
+        // AlgorithmIdentifier has an OID and an optional parameter value; this
+        // selected schema admits a present NULL parameter without erasing it.
+        let fields = [
+            SequenceField { tag: OID_TAG, presence: SequencePresence::Required, validate: oid_component },
+            SequenceField { tag: NULL_TAG, presence: SequencePresence::Optional, validate: null_component },
+        ];
+        let oid = [6, 1, 42];
+        let null = [5, 0];
+        let absent = encode_sequence_fields(&fields, &[Some(&oid), None]).unwrap();
+        let present = encode_sequence_fields(&fields, &[Some(&oid), Some(&null)]).unwrap();
+        assert_eq!(absent, [0x30, 3, 6, 1, 42]);
+        assert_eq!(present, [0x30, 5, 6, 1, 42, 5, 0]);
+        assert!(decode_sequence_fields(&absent, &fields).unwrap()[1].is_none());
+        assert_eq!(decode_sequence_fields(&present, &fields).unwrap()[1].unwrap().full, null);
+        assert!(decode_sequence_fields(&[0x30, 7, 6, 1, 42, 5, 0, 5, 0], &fields).is_err());
+        assert!(decode_sequence_fields(&[0x30, 5, 5, 0, 6, 1, 42], &fields).is_err());
+        assert!(encode_sequence_fields(&fields, &[Some(&oid), Some(&[5, 1, 0])]).is_err());
+    }
+
+    #[test]
+    fn sequence_omits_selected_pss_salt_default_and_rejects_explicit_default() {
+        // RFC 8017 A.2.3: saltLength [2] INTEGER DEFAULT 20.
+        let salt = [0xa2, 3, 2, 1, 20];
+        let fields = [SequenceField {
+            tag: Tag { class: TagClass::ContextSpecific, constructed: true, number: 2 },
+            presence: SequencePresence::Default(&salt), validate: explicit_integer_component,
+        }];
+        assert_eq!(encode_sequence_fields(&fields, &[Some(&salt)]).unwrap(), [0x30, 0]);
+        assert_eq!(encode_sequence_fields(&fields, &[None]).unwrap(), [0x30, 0]);
+        assert!(decode_sequence_fields(&[0x30, 0], &fields).unwrap()[0].is_none());
+        assert!(decode_sequence_fields(&[0x30, 5, 0xa2, 3, 2, 1, 20], &fields).is_err());
+        let nondefault = [0xa2, 3, 2, 1, 32];
+        let encoded = encode_sequence_fields(&fields, &[Some(&nondefault)]).unwrap();
+        assert_eq!(decode_sequence_fields(&encoded, &fields).unwrap()[0].unwrap().full, nondefault);
+        for malformed in [
+            &[0x30, 5, 0xa2, 3, 2, 2, 32][..],
+            &[0x30, 5, 0xa2, 3, 2, 2, 0],
+            &[0x30, 5, 0x82, 3, 2, 1, 32],
+        ] {
+            assert!(decode_sequence_fields(malformed, &fields).is_err());
+        }
+    }
+
+    #[test]
+    fn sequence_omits_all_rfc8017_pss_parameter_defaults() {
+        // RFC 8017 A.2.3 uses four distinct explicit context tags. Their
+        // algorithm values are still subject to the selected consumer policy.
+        let sha1 = [0x30, 9, 6, 5, 0x2b, 0x0e, 3, 2, 0x1a, 5, 0];
+        let hash = encode(Tag { class: TagClass::ContextSpecific, constructed: true, number: 0 }, &sha1).unwrap();
+        let mut mgf_content = vec![6, 9, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 1, 8];
+        mgf_content.extend_from_slice(&sha1);
+        let mgf_algorithm = encode(SEQUENCE_TAG, &mgf_content).unwrap();
+        let mgf = encode(Tag { class: TagClass::ContextSpecific, constructed: true, number: 1 }, &mgf_algorithm).unwrap();
+        let salt = [0xa2, 3, 2, 1, 20];
+        let trailer = [0xa3, 3, 2, 1, 1];
+        let fields = [
+            SequenceField { tag: Tag { class: TagClass::ContextSpecific, constructed: true, number: 0 }, presence: SequencePresence::Default(&hash), validate: explicit_sequence_component },
+            SequenceField { tag: Tag { class: TagClass::ContextSpecific, constructed: true, number: 1 }, presence: SequencePresence::Default(&mgf), validate: explicit_sequence_component },
+            SequenceField { tag: Tag { class: TagClass::ContextSpecific, constructed: true, number: 2 }, presence: SequencePresence::Default(&salt), validate: explicit_integer_component },
+            SequenceField { tag: Tag { class: TagClass::ContextSpecific, constructed: true, number: 3 }, presence: SequencePresence::Default(&trailer), validate: explicit_integer_component },
+        ];
+        assert_eq!(encode_sequence_fields(&fields, &[Some(&hash), Some(&mgf), Some(&salt), Some(&trailer)]).unwrap(), [0x30, 0]);
+        assert_eq!(decode_sequence_fields(&[0x30, 0], &fields).unwrap().len(), 4);
+        let nondefault_salt = [0xa2, 3, 2, 1, 32];
+        let encoded = encode_sequence_fields(&fields, &[None, None, Some(&nondefault_salt), None]).unwrap();
+        assert_eq!(encoded, [0x30, 5, 0xa2, 3, 2, 1, 32]);
+        let decoded = decode_sequence_fields(&encoded, &fields).unwrap();
+        assert!(decoded[0].is_none() && decoded[1].is_none() && decoded[3].is_none());
+        assert_eq!(decoded[2].unwrap().full, nondefault_salt);
+        for default in [&hash[..], &mgf, &salt, &trailer] {
+            let mut frame = vec![0x30, default.len() as u8];
+            frame.extend_from_slice(default);
+            assert!(decode_sequence_fields(&frame, &fields).is_err());
+        }
+        assert!(decode_sequence_fields(&[0x30, 10, 0xa2, 3, 2, 1, 32, 0xa2, 3, 2, 1, 33], &fields).is_err());
+        assert!(decode_sequence_fields(&[0x30, 10, 0xa3, 3, 2, 1, 2, 0xa2, 3, 2, 1, 32], &fields).is_err());
+    }
+
+    #[test]
+    fn sequence_rejects_ambiguous_schema_and_excess_fields() {
+        let optional = SequenceField { tag: INTEGER_TAG, presence: SequencePresence::Optional, validate: integer_component };
+        let required = SequenceField { tag: INTEGER_TAG, presence: SequencePresence::Required, validate: integer_component };
+        assert!(decode_sequence_fields(&[0x30, 0], &[optional, required]).is_err());
+        assert!(encode_sequence_fields(&[optional, required], &[None, Some(&[2, 1, 1])]).is_err());
+        assert!(decode_sequence_fields(&[0x30, 0], &vec![required; MAX_SEQUENCE_FIELDS + 1]).is_err());
     }
 }
