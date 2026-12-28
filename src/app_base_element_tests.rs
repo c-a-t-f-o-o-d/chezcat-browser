@@ -93,3 +93,32 @@ fn a_refused_base_element_changes_no_address() {
         assert_eq!(asked(&server), ["/own/a.js", "/own/a.ppm", "/own/b.js", "/own/b.ppm"]);
     });
 }
+
+/// The first `base` element stays in charge when its address is refused, so
+/// the second one has no effect.
+#[test]
+fn addresses_with_code_or_data_are_no_base() {
+    for address in ["data:text/html,x", "javascript:1", " JavaScript:void(0)", "da&#9;ta:x", "http://["] {
+        let page = format!("<!doctype html><html><head><title>-</title><script>var ran=''</script><base href='{address}'><base href=/far/><script src=a.js></script><img src=a.ppm>
+            </head><body><script>window.onload=function(){{document.title='widths '+document.baseURI.replace(/^.*:\\d+/,'')+ran}}</script></body></html>");
+        in_both(|app| {
+            let page = page.clone();
+            let server = Server::new(move |path, _| answer(&page, path));
+            assert_eq!(title(app, |app| app.navigate_location(at(&server, "/own/page"), true)), "widths /own/page /own/a.js", "{address} {:?}", app.events);
+            assert_eq!(asked(&server), ["/own/a.js", "/own/a.ppm"], "{address}");
+        });
+    }
+}
+
+#[test]
+fn a_script_moves_the_base_with_the_members_of_the_element() {
+    let page = "<!doctype html><html><head><title>-</title><base href=/one/ target=side><script>var ran='',base=document.querySelector('base'),all=[base.href,base.target];
+        base.href='two/';base.target='';all.push(base.href,base.target,document.baseURI);
+        var code=document.createElement('script'),dot=new Image;code.src='a.js';dot.src='a.ppm';document.head.append(code,dot)</script></head><body><script>
+        window.onload=function(){document.title='widths '+all.map(function(one){return one.replace(/^.*:\\d+/,'')}).join()+ran}</script></body></html>";
+    in_both(|app| {
+        let server = Server::new(move |path, _| answer(page, path));
+        assert_eq!(title(app, |app| app.navigate_location(at(&server, "/own/page"), true)), "widths /one/,side,/own/two/,,/own/two/ /own/two/a.js", "{:?}", app.events);
+        assert_eq!(asked(&server), ["/own/two/a.js", "/own/two/a.ppm"]);
+    });
+}

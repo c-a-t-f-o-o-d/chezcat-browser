@@ -251,6 +251,19 @@ impl Bridge<'_> {
         let raw=match self.state.inert_documents.node(owner).map(|n|&n.kind){Some(Kind::Document(d))=>d.url.as_str(),_=>"about:blank"};
         Ok(Value::String(script_clone_node::copy_text(raw)?))
     }
+    /// The base address of a document that a script holds, without its `base`
+    /// elements.
+    pub(super) fn inert_fallback_base(&mut self, owner: u32) -> Result<String, String> {
+        let document_url=match self.state.inert_documents.node(owner).map(|node|&node.kind){Some(Kind::Document(record))=>record.url.as_str(),Some(Kind::TemplateDocument{..})=>"about:blank",_=>return Ok("about:blank".into())};
+        let length = document_url.len();
+        self.state.work(length)?;
+        self.state.copies(length)?;
+        Ok(match &self.state.inert_documents.node(owner).unwrap().kind {
+            Kind::Document(document) => script_clone_node::copy_text(&document.url)?,
+            Kind::TemplateDocument{..}=>script_clone_node::copy_text("about:blank")?,
+            _ => unreachable!(),
+        })
+    }
     pub(super) fn inert_node_base_uri(&mut self, object: u32) -> Result<Value, String> {
         let owner = self
             .state
@@ -261,15 +274,7 @@ impl Bridge<'_> {
         if owner == DOCUMENT {
             return self.main_node_base_uri();
         }
-        let document_url=match self.state.inert_documents.node(owner).map(|node|&node.kind){Some(Kind::Document(record))=>record.url.as_str(),Some(Kind::TemplateDocument{..})=>"about:blank",_=>return self.string("about:blank")};
-        let length = document_url.len();
-        self.state.work(length)?;
-        self.state.copies(length)?;
-        let fallback = match &self.state.inert_documents.node(owner).unwrap().kind {
-            Kind::Document(document) => script_clone_node::copy_text(&document.url)?,
-            Kind::TemplateDocument{..}=>script_clone_node::copy_text("about:blank")?,
-            _ => unreachable!(),
-        };
+        let fallback = self.inert_fallback_base(owner)?;
         // Use the actual current inert tree and native attributes, never an
         // author-overridden query/getAttribute or an activating resource path.
         let Some(base)=self.first_inert_base_element(owner)? else {
@@ -759,6 +764,7 @@ impl Bridge<'_> {
             self.validate_button_children(parent, &indices)?;
             let mut changes=Vec::new();changes.try_reserve_exact(stylesheets.len()).map_err(|_|"Cannot reserve promoted stylesheet changes.")?;changes.extend(stylesheets.iter().map(|&node|(node,connected)));
             let inline=self.prepare_inline_sheet_batch(changes)?;
+            let base=if indices.iter().any(|&index|self.doc.base_address(index).is_some()){Some(self.prepare_base_change()?)}else{None};
             indices.sort_unstable();
             let shifted = self.state.inert_documents.adopted.retention_movement(|handle|
                 !node_index(*handle).is_some_and(|node| indices.binary_search(&node).is_ok()));
@@ -773,9 +779,9 @@ impl Bridge<'_> {
             let attr_changes=if source_owner!=DOCUMENT{let lookup=(usize::BITS-indices.len().leading_zeros()) as usize+1;self.prepare_attr_document_rebind(|owner|node_index(owner).is_some_and(|index|indices.binary_search(&index).is_ok()),lookup,DOCUMENT)?}else{Vec::new()};
             self.state.prepare_inert_range_changes(3)?;
             self.state.replace_storage(released, retained, retained)?;
-            Ok::<_, String>((inline,attr_changes))
+            Ok::<_, String>((inline,attr_changes,base))
         })();
-        let (inline,attr_changes) = match checked {
+        let (inline,attr_changes,base) = match checked {
             Ok(result) => result,
             Err(error) => {
                 for item in &mut plan {
@@ -808,6 +814,7 @@ impl Bridge<'_> {
             self.state.dom.created.insert(item.index);
             if !connected { self.state.detached_nodes.insert(item.index); }
         }
+        if let Some(old)=base{self.commit_base_change(old,&[]);}
         self.commit_inline_sheet_batch(inline);
         self.commit_attr_document_rebind(&attr_changes,DOCUMENT);
         self.commit_template_contents_adoption(contents);
@@ -906,7 +913,7 @@ impl Bridge<'_> {
             return Err(("NotSupportedError", "Template append supports ordinary HTML elements.".into()));
         };
         if node.namespace != crate::html::Namespace::Html || !node.children.is_empty()
-            || !(matches!(tag.as_str(),"area"|"param"|"datalist"|"optgroup"|"template") || script_clone_node::ordinary_clone_element(tag))
+            || !(matches!(tag.as_str(),"area"|"base"|"param"|"datalist"|"optgroup"|"template") || script_clone_node::ordinary_clone_element(tag))
         {
             return Err(("NotSupportedError", "Template append supports ordinary HTML leaves and inert nested templates.".into()));
         }
@@ -2053,7 +2060,7 @@ fn template_node_can_park(node: &Node) -> bool {
         NodeKind::Element { .. } if node.namespace != crate::html::Namespace::Html => svg_dom::foreign_data(node),
         NodeKind::Element { tag, .. } => {
             node.namespace == crate::html::Namespace::Html
-                && (matches!(tag.as_str(),"area"|"param"|"datalist"|"optgroup"|"style") || script_clone_node::ordinary_clone_element(tag)
+                && (matches!(tag.as_str(),"area"|"base"|"param"|"datalist"|"optgroup"|"style") || script_clone_node::ordinary_clone_element(tag)
                     || crate::html::valid_custom_element_name(tag))
         }
         _ => false,

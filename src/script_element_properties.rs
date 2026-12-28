@@ -112,6 +112,7 @@ fn specific(tag: &str) -> &'static str {
         "style" => "disabled media type sheet blocking",
         "meta" => "name httpEquiv content media charset scheme",
         "title" => "text",
+        "base" => "href target",
         "ol" => "reversed start type compact",
         "ul" => "type compact",
         "li" => "value type",

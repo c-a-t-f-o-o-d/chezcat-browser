@@ -923,6 +923,11 @@ impl Runtime {
                     self.define_host_attribute(prototype, window, property, get, Some(set))?;
                 }
             }
+            if name == "HTMLBaseElement" {
+                for &(property, get, set) in html_reflection_interface::BASE {
+                    self.define_host_attribute(prototype, window, property, get, Some(set))?;
+                }
+            }
             for &(interface, get, set) in html_reflection_interface::CHARSET {
                 if name == interface {
                     self.define_host_attribute(prototype, window, "charset", get, Some(set))?;

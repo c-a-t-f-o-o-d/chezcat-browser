@@ -18,9 +18,9 @@ pub(super) fn ordinary_clone_element(name:&str)->bool{
     ].iter().any(|tag|tag.eq_ignore_ascii_case(name))
 }
 
-// AREA, LEGEND, PARAM, TRACK, DATALIST and OPTGROUP have no private control payload.
+// AREA, BASE, LEGEND, PARAM, TRACK, DATALIST and OPTGROUP have no private control payload.
 // Connection and adoption retain their separate lifecycle admission.
-fn cloneable_html_element(name:&str)->bool{matches!(name,"picture"|"area"|"legend"|"param"|"track"|"datalist"|"optgroup")||ordinary_clone_element(name)}
+fn cloneable_html_element(name:&str)->bool{matches!(name,"picture"|"area"|"base"|"legend"|"param"|"track"|"datalist"|"optgroup")||ordinary_clone_element(name)}
 
 pub(super) fn copy_text(text:&str)->Result<String,String>{
     let mut copied=String::new();copied.try_reserve_exact(text.len()).map_err(|_|"Cannot reserve copied DOM text.")?;

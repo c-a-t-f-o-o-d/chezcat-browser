@@ -918,6 +918,7 @@ pub(crate) const ORDINARY_HTML_SUBCLASSES: &[(&str, &str)] = &[
     ("legend", "HTMLLegendElement"),
     ("ol", "HTMLOListElement"),
     ("li", "HTMLLIElement"),
+    ("base", "HTMLBaseElement"),
     ("meta", "HTMLMetaElement"),
     ("meter", "HTMLMeterElement"),
     ("output", "HTMLOutputElement"),
@@ -970,7 +971,7 @@ pub(crate) fn ordinary_html_interface(tag: &str) -> Option<&'static str> {
         return Some(name);
     }
     // Known HTML interfaces with partial implementation keep their native routing.
-    if matches!(tag, "audio" | "base" | "caption" | "col" | "colgroup" | "datalist" | "dialog" | "embed" | "object" | "optgroup" | "option" | "selectedcontent" | "source" | "style" | "table" | "tbody" | "td" | "tfoot" | "th" | "thead" | "tr" | "track" | "video" | "frame" | "frameset" | "marquee") {
+    if matches!(tag, "audio" | "caption" | "col" | "colgroup" | "datalist" | "dialog" | "embed" | "object" | "optgroup" | "option" | "selectedcontent" | "source" | "style" | "table" | "tbody" | "td" | "tfoot" | "th" | "thead" | "tr" | "track" | "video" | "frame" | "frameset" | "marquee") {
         return None;
     }
     Some("HTMLUnknownElement")

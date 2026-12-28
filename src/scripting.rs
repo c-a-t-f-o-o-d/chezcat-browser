@@ -47,7 +47,7 @@ use crate::dom_string::DomString;
 
 use crate::javascript::{adjacent_interface, NativeChildListChange};
 use crate::javascript::anchor_url_interface;
-use crate::javascript::html_reflection_interface::{meta_attribute, meta_operation, charset_operation};
+use crate::javascript::html_reflection_interface::{base_attribute, base_operation, charset_operation, meta_attribute, meta_operation};
 use crate::javascript::{Host, Runtime, Value,
     CREATE_CDATA_SECTION, CREATE_PROCESSING_INSTRUCTION, DOCUMENT_ACTIVE_ELEMENT_GET, DOCUMENT_CURRENT_SCRIPT_GET, DOCUMENT_IMPORT_NODE, DOCUMENT_ADOPT_NODE,
     TITLE_TEXT_GET, TITLE_TEXT_SET, HTML_SLOT_NAME_GET, HTML_SLOT_NAME_SET, HTML_TEMPLATE_CONTENT_GET, PROCESSING_INSTRUCTION_TARGET_GET,
@@ -4869,6 +4869,7 @@ impl Bridge<'_> {
         if self.node_metadata_property(object,property) {return true;}
         if self.charset_member(object, property) { return true; }
         if self.meta_member(object, property) { return true; }
+        if self.base_member(object, property) { return true; }
         if self.aria_reflection_member(object,property){return true;}
         if self.element_id_member(object,property){return true;}
         if self.element_class_name_member(object,property){return true;}
@@ -5396,6 +5397,7 @@ impl Host for Bridge<'_> {
         if property!="origin" && script_anchor_url::property(property) && self.native_anchor(target) {return Some(if property=="rel" {"rel"} else if property=="target" {"target"} else {"href"});}
         if self.charset_member(target, property) { return Some("charset"); }
         if self.meta_member(target, property) { return meta_attribute(property); }
+        if self.base_member(target, property) { return base_attribute(property); }
         if self.aria_reflection_attribute(target,property){return crate::javascript::aria_reflection_interface::property(property);}
         if self.html_reflection_receiver(target){if let Some(name)=crate::javascript::html_reflection_interface::attribute(property){return Some(name);}}
         if self.placeholder_member(target,property){return Some("placeholder");}
@@ -5742,6 +5744,7 @@ impl Host for Bridge<'_> {
         if self.node_metadata_property(object,property) {return false;}
         if self.charset_member(object, property) { return false; }
         if self.meta_member(object, property) { return false; }
+        if self.base_member(object, property) { return false; }
         if self.aria_reflection_member(object,property){return false;}
         if self.element_id_member(object,property){return false;}
         if self.element_class_name_member(object,property){return false;}
@@ -5998,6 +6001,7 @@ impl Host for Bridge<'_> {
         if property == "nodeValue" && self.text_content_receiver(object) { return !self.form_named_control(object, property); }
         if self.charset_member(object, property) { return true; }
         if self.meta_member(object, property) { return true; }
+        if self.base_member(object, property) { return true; }
         if self.aria_reflection_attribute(object,property){return true;}
         if self.placeholder_member(object,property){return true;}
         script_scroll_offsets::axis(property).is_some() && self.element_selector_receiver(object)
@@ -6299,6 +6303,7 @@ impl Host for Bridge<'_> {
         if self.aria_reflection_attribute(object,property){return true;}
         if self.charset_member(object, property) { return true; }
         if self.meta_member(object, property) { return true; }
+        if self.base_member(object, property) { return true; }
         if !matches!(property,"hidden"|"tabIndex")&&crate::javascript::html_reflection_interface::property(property).is_some()&&self.html_reflection_receiver(object){return true;}
         if property=="style"&&self.html_element_receiver(object){return true;}
         if self.placeholder_member(object,property){return true;}
@@ -6457,6 +6462,7 @@ impl Host for Bridge<'_> {
         if script_class_list::operation(method)==Some("set value"){return self.class_list_receiver(object).then_some("value");}
         if let Some((interface,true)) = charset_operation(method) { return (self.charset_interface(object)==Some(interface) && self.charset_member(object,"charset")).then_some("charset"); }
         if let Some((property, _, true)) = meta_operation(method) { return self.meta_receiver(object).then_some(property); }
+        if let Some((property, true)) = base_operation(method) { return self.base_receiver(object).then_some(property); }
         if let Some((name,_,true))=crate::javascript::aria_reflection_interface::operation(method){return (self.aria_reflection_receiver(object)&&!self.is_frame_handle(object)).then_some(name);}
         if let Some((name,true))=crate::javascript::html_reflection_interface::operation(method){return (self.html_reflection_receiver(object)&&!self.is_frame_handle(object)).then_some(name);}
         if matches!(method,ELEMENT_STYLE_SET|SVG_STYLE_SET)&&self.style_interface_receiver(object,method==SVG_STYLE_SET)&&!self.is_frame_handle(object)&&self.inert_node_type(object).is_none(){return Some("style");}
@@ -6686,6 +6692,7 @@ impl Host for Bridge<'_> {
         if property == "nodeValue" && self.text_content_receiver(object) { return true; }
         if self.charset_member(object, property) { return true; }
         if self.meta_member(object, property) { return true; }
+        if self.base_member(object, property) { return true; }
         self.doctype_receiver(object)&&matches!(property,"nodeValue"|"textContent")
             ||self.attr_receiver(object)&&matches!(property,"value"|"nodeValue"|"textContent")
             ||matches!(property,"data"|"nodeValue")&&self.mutation_observation_target(object)==Some(true)
@@ -7118,6 +7125,7 @@ impl Host for Bridge<'_> {
         if crate::javascript::child_remove_operation(method) && self.event_target_interface(object) {return Some(object);}
         if charset_operation(method).is_some() && self.event_target_interface(object) { return Some(object); }
         if meta_operation(method).is_some() && self.event_target_interface(object) { return Some(object); }
+        if base_operation(method).is_some() && self.event_target_interface(object) { return Some(object); }
         if crate::javascript::aria_reflection_interface::operation(method).is_some()&&self.event_target_interface(object){return Some(object);}
         if crate::javascript::html_reflection_interface::operation(method).is_some()&&self.event_target_interface(object){return Some(object);}
         if matches!(method, ELEMENT_STYLE_GET | ELEMENT_STYLE_SET |SVG_STYLE_GET|SVG_STYLE_SET)
@@ -7644,6 +7652,7 @@ impl Host for Bridge<'_> {
         }
         if let Some((interface,_)) = charset_operation(method) { return self.validate_charset(object,interface); }
         if meta_operation(method).is_some() { return self.validate_meta(object); }
+        if base_operation(method).is_some() { return self.validate_base(object); }
         if let Some((_,_,setter))=crate::javascript::aria_reflection_interface::operation(method){return self.validate_aria_reflection(object,setter);}
         if let Some((_,setter))=crate::javascript::html_reflection_interface::operation(method){return self.validate_html_reflection(object,setter);}
         if script_content_editable::accessor(method) {return self.validate_content_editable(object);}
@@ -8025,6 +8034,7 @@ impl Host for Bridge<'_> {
         if property == "nodeValue" && self.text_content_receiver(object) { self.native_node_access(object)?; }
         if self.charset_member(object, property) { return self.validate_charset(object,self.charset_interface(object).unwrap()); }
         if self.meta_member(object, property) { return self.validate_meta(object); }
+        if self.base_member(object, property) { return self.validate_base(object); }
         if property=="id"&&self.canonical_selector_receiver(object){return self.validate_element_id(object,true);}
         if property=="className"&&self.canonical_selector_receiver(object){return self.validate_element_class_name(object,true);}
         if self.aria_reflection_attribute(object,property){return self.validate_aria_reflection(object,true);}
@@ -8447,6 +8457,7 @@ impl Host for Bridge<'_> {
         }
         if let Some((interface,_)) = charset_operation(method) { return self.event_target_interface(object) && self.charset_interface(receiver)==Some(interface); }
         if meta_operation(method).is_some() { return self.event_target_interface(object) && self.meta_receiver(receiver); }
+        if base_operation(method).is_some() { return self.event_target_interface(object) && self.base_receiver(receiver); }
         if crate::javascript::aria_reflection_interface::operation(method).is_some(){return self.event_target_interface(object)&&self.aria_reflection_receiver(receiver);}
         if crate::javascript::html_reflection_interface::operation(method).is_some(){return self.event_target_interface(object)&&self.html_reflection_receiver(receiver);}
         if matches!(method, ELEMENT_STYLE_GET | ELEMENT_STYLE_SET |SVG_STYLE_GET|SVG_STYLE_SET) {
@@ -9737,6 +9748,7 @@ impl Host for Bridge<'_> {
         if self.aria_reflection_member(object,property){return self.aria_reflection_get(object,property);}
         if self.charset_member(object, property) { return self.charset_reflection_get(object); }
         if self.meta_member(object, property) { return self.meta_get(object, meta_attribute(property).unwrap()); }
+        if self.base_member(object, property) { return self.base_get(object, property); }
         if self.element_id_member(object,property){return self.element_id_get(object);}
         if self.element_class_name_member(object,property){return self.element_class_name_get(object);}
         if property=="labels"{if let Some(method)=self.control_labels_method(object){return self.html_control_labels_get(object,method);}}
@@ -10360,6 +10372,7 @@ impl Host for Bridge<'_> {
         if property!="origin" && script_anchor_url::property(property) && self.native_anchor(object){return self.anchor_reflection_set(object,property,&value);}
         if self.charset_member(object, property) { return self.charset_reflection_set(object, &value); }
         if self.meta_member(object, property) { return self.meta_set(object, meta_attribute(property).unwrap(), &value); }
+        if self.base_member(object, property) { return self.base_set(object, property, &value); }
         if property=="id"&&self.canonical_selector_receiver(object){return self.element_id_set(object,&value);}
         if property=="className"&&self.canonical_selector_receiver(object){return self.element_class_name_set(object,&value);}
         if self.html_label_for_member(object,property){return self.html_label_for_set(object,&value);}
@@ -10885,6 +10898,7 @@ impl Host for Bridge<'_> {
             return if setter { Err("Charset setters require the native conversion transaction.".into()) } else { self.charset_reflection_get(object) };
         }
         if let Some((_, attr, setter)) = meta_operation(method) { return if setter { Err("Meta setters require the native conversion transaction.".into()) } else { self.meta_get(object, attr) }; }
+        if let Some((name, setter)) = base_operation(method) { return if setter { Err("The setters of a base element need the native conversion.".into()) } else { self.base_get(object, name) }; }
         if let Some((name,_,setter))=crate::javascript::aria_reflection_interface::operation(method){return if setter{Err("ARIA setters require the native conversion transaction.".into())}else{self.aria_reflection_get(object,name)};}
         if let Some((name,setter))=crate::javascript::html_reflection_interface::operation(method){return if setter{Err("HTML reflection setters require the native conversion transaction.".into())}else{self.html_reflection_get(object,name)};}
         if method=="XMLHttpRequest"&&self.event_target_interface(object){return self.xhr_new(object);}
