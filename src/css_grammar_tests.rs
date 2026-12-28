@@ -123,7 +123,7 @@ fn values_that_are_not_drawn_yet_leave_the_earlier_one() {
         ("background", "red", &["linear-gradient(red, blue)", "url(a.png), blue", "fixed blue", "url(a.png) center / cover no-repeat, linear-gradient(red, blue)"][..]),
         ("background-image", "url(a.png)", &["linear-gradient(red, blue)", "url(b.png), none"]), ("background-repeat", "repeat-x", &["space round", "repeat, no-repeat"]),
         ("background-size", "cover", &["50% 50%, cover"]), ("background-position", "center", &["left, 1px 2px"]), ("border", "1px solid red", &["2px dotted blue"]),
-        ("border-style", "solid", &["none dashed", "double"]), ("display", "inline", &["run-in", "ruby"]), ("width", "3px", &["min-content", "fit-content(2px)", "stretch"]),
+        ("border-style", "solid", &["none dashed", "double"]), ("display", "inline", &["run-in", "ruby"]), ("width", "3px", &["fit-content(2px)", "contain"]),
         ("grid-template-columns", "1fr 2fr", &["subgrid", "[a] 1px"]), ("list-style", "square", &["\"x\"", "armenian", "linear-gradient(red, blue)"]), ("list-style-type", "square", &["\"x\""]),
         ("text-align", "center", &["justify"]), ("font", "12px a", &["caption"]),
     ] {

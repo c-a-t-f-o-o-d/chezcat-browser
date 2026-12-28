@@ -153,18 +153,7 @@ impl Engine<'_> {
         used.padding = padding.map(|n| Length::Px(n as f32 / self.zoom));
         used.border_width = border.map(|n| Length::Px(n as f32 / self.zoom));
         let vertical = padding[0] + padding[2] + border[0] + border[2];
-        used.height = self
-            .dimension(original.height.clone(), None, original, vertical)
-            .map(|n| Length::Px(n as f32 / self.zoom))
-            .unwrap_or(Length::Auto);
-        used.min_height = self
-            .dimension(original.min_height.clone(), None, original, vertical)
-            .map(|n| Length::Px(n as f32 / self.zoom))
-            .unwrap_or(Length::Auto);
-        used.max_height = original
-            .max_height.clone()
-            .and_then(|n| self.dimension(n, None, original, vertical))
-            .map(|n| Length::Px(n as f32 / self.zoom));
+        (used.height, used.min_height, used.max_height) = self.used_heights(original, None, vertical);
         std::sync::Arc::new(used)
     }
 

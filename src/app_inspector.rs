@@ -3197,6 +3197,7 @@ fn length(value: &crate::css::Length) -> String {
         crate::css::Length::Rem(value) => format!("{value}rem"),
         crate::css::Length::Calc(value)=>value.text(),
         crate::css::Length::Math(ref value)=>value.text(),
+        crate::css::Length::Keyword(word) => word.text().into(),
     }
 }
 

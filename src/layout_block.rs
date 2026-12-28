@@ -291,10 +291,13 @@ impl Engine<'_> {
         if style.skip_contents {
             None
         } else if style.display.flex_container() {
+            // The limits of a height that follow the content come after it.
+            let specified_height = specified_height.filter(|_| !sizing_keywords::content_limits(style));
             let limits = [0, MAX_HEIGHT].map(|height| self.constrained(
                 height, style.min_height.clone(), style.max_height.clone(), reference, style, vertical));
             Some(FormattingContext::Flex(self.flex(index, style, link, depth, width, specified_height, limits)))
         } else if style.display.grid() {
+            let specified_height = specified_height.filter(|_| !sizing_keywords::content_limits(style));
             let group = self.grid(index, style, link, depth, width, specified_height);
             self.grid_budget.incomplete |= !group.complete;
             Some(FormattingContext::Grid(group))
@@ -348,14 +351,8 @@ impl Engine<'_> {
         // https://www.w3.org/TR/2011/REC-CSS2-20110607/visudet.html#root-height
         let end = if own { self.flow.y.max(self.end_floats()) } else { self.flow.y };
         let natural_height = (end - top).max(0);
-        let content_height = self.constrained(
-            specified_height.unwrap_or(natural_height),
-            style.min_height.clone(),
-            style.max_height.clone(),
-            reference,
-            style,
-            vertical,
-        );
+        let content_height = self.constrained_height(
+            specified_height.unwrap_or(natural_height), natural_height, style, reference, vertical);
         let outer_height =
             (border[0] + padding[0] + content_height + padding[2] + border[2]).clamp(0, MAX_HEIGHT);
         self.boxes.push(BoxKind::of(style.display), Some(index), first_box, BoxRecord {

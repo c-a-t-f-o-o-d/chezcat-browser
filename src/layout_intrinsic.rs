@@ -585,12 +585,12 @@ impl Engine<'_> {
                             let contribution=|value:i32|{let mut value=f64::from((value-edges).max(0));if child_style.flex_grow==0.0{value=value.min(base);}if child_style.flex_shrink==0.0{value=value.max(base);} (value.clamp(min,max).ceil()as i32).saturating_add(edges)};
                             Intrinsic{preferred:contribution(dimensions.preferred),minimum:contribution(dimensions.minimum)}
                         } else if (style.display.flex_container() && style.flex_wrap
-                                || !style.display.flex_container() && child_style.display.block_level())
+                                || !style.display.flex_container() && (child_style.display.block_level() || child_style.display.atomic_inline()))
                             && matches!(self.doc.nodes[child].kind, NodeKind::Element { .. })
                             // A picture has its own smallest width.
                             && !self.replaced_image(child)
-                            && self.dimension(child_style.width.clone(), None, child_style, 0).is_some() {
-                            // A normal block's definite width contributes its
+                            && self.fixed_width(child_style) {
+                            // The definite width of a block or inline block contributes its
                             // constrained outer size even when its contents are
                             // empty, as does that of an item in wrapped columns.
                             // Other flex automatic minima keep the separate
@@ -957,7 +957,11 @@ impl Engine<'_> {
             } else {
                 padding[1] + padding[3] + border[1] + border[3]
             };
-            if let Some(width) = self.dimension(style.width.clone(), None, &style, edges) {
+            let [most, least] = match self.note_content(node, &style, value, depth) {
+                Some(content) => self.contributing(&style, content, edges),
+                None => [style.clone(), style.clone()],
+            };
+            if let Some(width) = self.dimension(most.width.clone(), None, &style, edges) {
                 if style.display == Display::TableCell {
                     // A finite cell width constrains its preferred contribution,
                     // while unbreakable content (including a nested table)
@@ -971,8 +975,8 @@ impl Engine<'_> {
             }
             value.preferred = self.constrained(
                 value.preferred,
-                style.min_width.clone(),
-                style.max_width.clone(),
+                most.min_width.clone(),
+                most.max_width.clone(),
                 None,
                 &style,
                 edges,
@@ -981,11 +985,11 @@ impl Engine<'_> {
             // the preferred contribution above still observes that bound.
             value.minimum = self.constrained(
                 value.minimum,
-                style.min_width.clone(),
+                least.min_width.clone(),
                 if style.display == Display::TableCell {
                     None
                 } else {
-                    style.max_width.clone()
+                    least.max_width.clone()
                 },
                 None,
                 &style,

@@ -113,7 +113,7 @@ fn component(value: &str) -> Option<ObjectPosition> {
         return Some(ObjectPosition::CENTER);
     }
     let (fraction, offset) = match inset_length(value)? {
-        Length::Auto => return None,
+        Length::Auto | Length::Keyword(_) => return None,
         Length::Percent(value) => (value / 100.0, Length::Px(0.0)),
         Length::Calc(mut value) => {
             // Painting applies fractions to the free space after image sizing.
@@ -142,7 +142,7 @@ fn negate(offset: Length) -> Length {
             Length::Calc(value)
         }
         Length::Math(value) => value.negated(),
-        Length::Auto => Length::Auto,
+        Length::Auto | Length::Keyword(_) => offset,
     }
 }
 

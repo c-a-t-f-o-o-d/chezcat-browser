@@ -148,6 +148,8 @@ pub(crate) use foreign::{file_contents, ForeignContent};
 mod item_order;
 #[path = "layout_contents.rs"]
 mod contents;
+#[path = "layout_sizing_keywords.rs"]
+mod sizing_keywords;
 use grid::GridGroup;
 #[path = "layout_table_rows.rs"]
 mod table_rows;
@@ -1642,6 +1644,8 @@ struct Engine<'a> {
     active_label: Option<usize>,
     intrinsics: Vec<Option<Intrinsic>>,
     intrinsic_inline: HashMap<usize, IntrinsicInline>,
+    /// The content of boxes whose sizes are words.
+    content_widths: HashMap<usize, Intrinsic>,
     canvas_sizes: HashMap<usize, (crate::html_canvas::NaturalDimension, crate::html_canvas::NaturalDimension)>,
     formulas: std::cell::RefCell<HashMap<usize, std::sync::Arc<crate::mathml::Picture>>>,
     /// Sizes of the elements that the page lays out inside of formulas.
@@ -2149,6 +2153,7 @@ fn format_in(
         active_label: None,
         intrinsics: vec![None; doc.nodes.len()],
         intrinsic_inline: HashMap::new(),
+        content_widths: HashMap::new(),
         canvas_sizes,
         formulas: Default::default(),
         formula_content: HashMap::new(),
@@ -2529,7 +2534,7 @@ impl<'a> Engine<'a> {
             if self.finished() {
                 break;
             }
-            let original = self.styles[node].clone();
+            let mut original = self.styles[node].clone();
             let cb = self.containing_block(node, true);
             let margin = self.edges(original.margin.clone(), cb.width, &original, true);
             let control = !original.skip_contents && forms::kind(self.doc, node).is_some();
@@ -2556,6 +2561,10 @@ impl<'a> Engine<'a> {
                     &original,
                 )
             });
+            let own = original.clone();
+            let room = [(1, 3, cb.width), (0, 2, cb.height)].map(|(a, b, whole)|
+                Some((whole - inset[a].unwrap_or(0) - inset[b].unwrap_or(0) - margin[a] - margin[b] - edges[usize::from(a == 0)]).max(0)));
+            if let Some(settled) = self.settled(node, &own, cb.width, room, edges, depth) { original = settled; }
             // Positioning has resolved the containing padding-box height,
             // including an auto-height ancestor or the fixed viewport.
             // Constrain a definite axis before deriving the automatic other
@@ -2602,7 +2611,7 @@ impl<'a> Engine<'a> {
                 .min(MAX_WIDTH);
             let height = specified_height
                 .or_else(|| {
-                    if replaced {
+                    if replaced || original.height.by_content() {
                         None
                     } else {
                         inset[0].zip(inset[2]).map(|(top, bottom)| {
@@ -2629,14 +2638,7 @@ impl<'a> Engine<'a> {
             used.height = height
                 .map(|value| Length::Px(value as f32 / self.zoom))
                 .unwrap_or(Length::Auto);
-            used.min_height = self
-                .dimension(original.min_height.clone(), Some(cb.height), &original, edges[1])
-                .map(|value| Length::Px(value as f32 / self.zoom))
-                .unwrap_or(Length::Auto);
-            used.max_height = original
-                .max_height.clone()
-                .and_then(|value| self.dimension(value, Some(cb.height), &original, edges[1]))
-                .map(|value| Length::Px(value as f32 / self.zoom));
+            (_, used.min_height, used.max_height) = self.used_heights(&original, Some(cb.height), edges[1]);
             used.padding = padding.map(|value| Length::Px(value as f32 / self.zoom));
             used.border_width = border.map(|value| Length::Px(value as f32 / self.zoom));
             used.border_box = false;
@@ -2707,7 +2709,7 @@ impl<'a> Engine<'a> {
             }
             self.pending[cursor - 1].placed_bounds =
                 Some(ClipRect::new(x, y, width.saturating_add(edges[0]), outer_height));
-            self.styles[node] = original;
+            self.styles[node] = own;
             self.positioning = previous_positioning;
             self.active_label = previous_label;
             self.pending_separator = separator;
@@ -3279,6 +3281,13 @@ impl<'a> Engine<'a> {
                 self.visits += 1;
                 return;
             }
+            if let Some(settled) = self.settled_here(index, depth) {
+                let style = std::mem::replace(&mut self.styles[index], settled);
+                self.walk_box(index, link, depth);
+                self.styles[index] = style;
+                return;
+            }
+            let style = &self.styles[index];
             // An item, a cell and the root stand alone in their flow. They do
             // not float.
             if style.float != css::FloatSide::None && self.flow.floats != usize::MAX && self.parents[index] != Some(0) {
@@ -3506,18 +3515,7 @@ impl<'a> Engine<'a> {
         used.padding = padding.map(|n| Length::Px(n as f32 / self.zoom));
         used.border_width = border.map(|n| Length::Px(n as f32 / self.zoom));
         let vertical = padding[0] + padding[2] + border[0] + border[2];
-        used.height = self
-            .dimension(style.height.clone(), containing_height, style, vertical)
-            .map(|n| Length::Px(n as f32 / self.zoom))
-            .unwrap_or(Length::Auto);
-        used.min_height = self
-            .dimension(style.min_height.clone(), containing_height, style, vertical)
-            .map(|n| Length::Px(n as f32 / self.zoom))
-            .unwrap_or(Length::Auto);
-        used.max_height = style
-            .max_height.clone()
-            .and_then(|n| self.dimension(n, containing_height, style, vertical))
-            .map(|n| Length::Px(n as f32 / self.zoom));
+        (used.height, used.min_height, used.max_height) = self.used_heights(style, containing_height, vertical);
         std::sync::Arc::new(used)
     }
 
