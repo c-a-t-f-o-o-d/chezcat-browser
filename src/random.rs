@@ -10,6 +10,9 @@ pub mod hmac_sha1;
 #[path = "crypto_pbkdf2_sha1.rs"]
 pub mod pbkdf2_sha1;
 
+#[path = "crypto_pbkdf2_sha256.rs"]
+pub mod pbkdf2_sha256;
+
 #[path = "crypto_hkdf_sha1.rs"]
 pub mod hkdf_sha1;
 
