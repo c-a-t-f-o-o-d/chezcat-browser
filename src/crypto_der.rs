@@ -343,6 +343,52 @@ pub fn encode_integer_i128(value: i128) -> Result<Vec<u8>, String> {
     encode_integer(&bytes[start..])
 }
 
+const ENUMERATED_TAG: Tag = Tag { class: TagClass::Universal, constructed: false, number: 10 };
+pub const MAX_ENUMERATED_ASSOCIATIONS: usize = 256;
+pub const MAX_ENUMERATED_BYTES: usize = 128;
+
+/// Each entry is one admitted associated integer value, in canonical signed
+/// contents form. The selected ASN.1 schema supplies the actual assignments.
+fn check_enumeration(associated: &[&[u8]]) -> Result<(), String> {
+    if associated.is_empty() || associated.len() > MAX_ENUMERATED_ASSOCIATIONS {
+        return Err("DER ENUMERATED schema is empty or exceeds the finite association limit.".into());
+    }
+    for (index, value) in associated.iter().enumerate() {
+        if value.len() > MAX_ENUMERATED_BYTES {
+            return Err("DER ENUMERATED associated integer exceeds the finite size limit.".into());
+        }
+        validate_integer_contents(value)?;
+        if associated[..index].contains(value) {
+            return Err("Duplicate DER ENUMERATED associated integer.".into());
+        }
+    }
+    Ok(())
+}
+
+/// Decode only a declared associated value. Its primitive ENUMERATED tag is
+/// distinct from INTEGER even though their canonical signed contents agree.
+pub fn decode_enumerated<'a>(input: &'a [u8], associated: &[&[u8]])
+    -> Result<(usize, &'a [u8]), String>
+{
+    check_enumeration(associated)?;
+    let selected = decode_exact(input)?;
+    if selected.tag != ENUMERATED_TAG || selected.value.len() > MAX_ENUMERATED_BYTES {
+        return Err("Expected bounded primitive universal DER ENUMERATED.".into());
+    }
+    validate_integer_contents(selected.value)?;
+    let index = associated.iter().position(|value| *value == selected.value)
+        .ok_or("Undeclared DER ENUMERATED associated integer.")?;
+    Ok((index, selected.value))
+}
+
+/// Encode the selected declaration, not an arbitrary numeric value supplied
+/// outside the selected enumeration's admitted assignments.
+pub fn encode_enumerated(associated: &[&[u8]], index: usize) -> Result<Vec<u8>, String> {
+    check_enumeration(associated)?;
+    let value = associated.get(index).ok_or("Unknown DER ENUMERATED declaration index.")?;
+    encode(ENUMERATED_TAG, value)
+}
+
 const BIT_STRING_TAG: Tag = Tag { class: TagClass::Universal, constructed: false, number: 3 };
 
 fn validate_bit_string_bits(bits: &[u8], unused: u8) -> Result<(), String> {
@@ -1553,5 +1599,62 @@ mod tests {
             assert!(decode_choice(invalid, &[integer]).is_err(), "accepted {invalid:?}");
             assert!(encode_choice(&[integer], 0, invalid).is_err(), "encoded {invalid:?}");
         }
+    }
+
+    #[test]
+    fn enumerated_round_trips_selected_signed_associations() {
+        let associated: [&[u8]; 6] = [
+            &[0], &[1], &[0x7f], &[0, 0x80], &[0xff], &[0x80],
+        ];
+        for (index, expected) in [
+            &[10, 1, 0][..], &[10, 1, 1], &[10, 1, 0x7f],
+            &[10, 2, 0, 0x80], &[10, 1, 0xff], &[10, 1, 0x80],
+        ].iter().enumerate() {
+            let encoded = encode_enumerated(&associated, index).unwrap();
+            assert_eq!(encoded, *expected);
+            let (decoded, value) = decode_enumerated(&encoded, &associated).unwrap();
+            assert_eq!(decoded, index);
+            assert_eq!(value, associated[index]);
+        }
+    }
+
+    #[test]
+    fn enumerated_tag_and_value_are_distinct_from_integer_and_open_values() {
+        let associated: [&[u8]; 2] = [&[0], &[0xff]];
+        assert_eq!(encode_enumerated(&associated, 1).unwrap(), [10, 1, 0xff]);
+        assert_eq!(encode_integer(&[0xff]).unwrap(), [2, 1, 0xff]);
+        for invalid in [
+            &[2, 1, 0][..], // INTEGER has the same signed contents but a different type
+            &[10, 1, 1], // canonical integer without a declared assignment
+            &[0x2a, 1, 0], // constructed ENUMERATED
+            &[0x8a, 1, 0], // context-specific tag is a separate schema
+            &[10, 1, 0, 0], // trailing bytes
+        ] {
+            assert!(decode_enumerated(invalid, &associated).is_err(), "accepted {invalid:?}");
+        }
+        assert!(encode_enumerated(&associated, 2).is_err());
+    }
+
+    #[test]
+    fn enumerated_refuses_nonminimal_truncated_and_empty_values() {
+        let associated: [&[u8]; 2] = [&[0], &[0x80]];
+        for invalid in [
+            &[10, 0][..], &[10, 2, 0, 0], &[10, 2, 0xff, 0xff],
+            &[10, 0x81, 1, 0], &[10, 2, 0], &[10, 1],
+        ] {
+            assert!(decode_enumerated(invalid, &associated).is_err(), "accepted {invalid:?}");
+        }
+        assert!(encode_enumerated(&[&[]], 0).is_err());
+        assert!(encode_enumerated(&[&[0, 0]], 0).is_err());
+    }
+
+    #[test]
+    fn enumerated_schema_requires_unique_bounded_canonical_associations() {
+        assert!(decode_enumerated(&[10, 1, 0], &[]).is_err());
+        assert!(decode_enumerated(&[10, 1, 0], &[&[0], &[0]]).is_err());
+        assert!(encode_enumerated(&vec![&[0][..]; MAX_ENUMERATED_ASSOCIATIONS + 1], 0).is_err());
+        assert!(encode_enumerated(&[&vec![0x7f; MAX_ENUMERATED_BYTES + 1]], 0).is_err());
+        let associated = [&[0][..], &[0xff][..]];
+        assert_eq!(decode_enumerated(&[10, 1, 0xff], &associated).unwrap().0, 1);
     }
 }
