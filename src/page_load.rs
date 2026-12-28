@@ -141,6 +141,7 @@ pub(super) fn open(
     document.content_type = received.document_type;
     document.encoding = opened.encoding;
     document.response_referrer_policy = received.referrer_policy;
+    document.sheet_choice.preferred = received.default_style;
     let image = opened.image;
     let mut csp = csp::PolicySet::new(&received.location);
     for value in received.policies {
@@ -276,14 +277,15 @@ pub(super) fn load(
         .iter()
         .map(|image| (image.node, image.density))
         .collect();
+    let bases = crate::scripting::PictureBases::new(&loaded.document, &loaded.location, &loaded.base);
     loaded.image_sources = image_plan.iter().map(|image| {
         let source = if crate::image_data::is_data(&image.target) { image.target.clone() }
-            else { navigation::resolve(&image.target, &loaded.base).map(|target| target.display()).unwrap_or_else(|_| image.target.clone()) };
+            else { navigation::resolve(&image.target, bases.of(image.node)).map(|target| target.display()).unwrap_or_else(|_| image.target.clone()) };
         (image.node, source)
     }).collect();
     if !options.images {
         for image in &image_plan {
-            if let Ok(resolved) = navigation::resolve(&image.target, &loaded.base) {
+            if let Ok(resolved) = navigation::resolve(&image.target, bases.of(image.node)) {
                 if let Some(url) = resolved.url {
                     port.blocked(&url.display(), ResourceKind::Image, "Images disabled by user.");
                 }
@@ -302,7 +304,6 @@ pub(super) fn load(
         "DISPLAY READY: {} ms after document request; style sheets, script files, fonts and images can load afterward.",
         started.elapsed().as_millis()
     ));
-    let base = loaded.base.clone();
     let origin = loaded.csp.web_origin(&loaded.location);
     let image_policy = loaded.csp.clone();
     let notice = loaded.notice.clone();
@@ -320,7 +321,7 @@ pub(super) fn load(
     if !options.complete { hand_over(waiting.take().expect("the document of this load"))?; }
     load_images(
         &image_plan,
-        &base,
+        &bases,
         origin.as_ref(),
         &image_policy,
         &mut stats,

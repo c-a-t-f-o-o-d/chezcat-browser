@@ -282,6 +282,7 @@ impl Bridge<'_> {
         self.state.stylesheets.source_bytes = batch.total.bytes;
         self.state.stylesheets.source_rules = batch.total.rules;
         for node in nodes {
+            self.doc.name_sheet_set(node);
             self.follow_style_imports(node);
             self.style_updated(node);
         }

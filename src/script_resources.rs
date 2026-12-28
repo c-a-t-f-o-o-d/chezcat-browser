@@ -718,11 +718,10 @@ impl Bridge<'_> {
             if reference.trim().is_empty() {
                 return Err("Dynamic script src is empty.".into());
             }
+            let base = self.state.dynamic.base.as_ref().unwrap_or(&origin);
+            let base = if parser_network.is_some() { crate::css::links::base(self.doc, node, &origin, base) } else { base };
             let target = self.state.dynamic.policy.upgrade_resource(policy_node,
-                &crate::navigation::resolve(
-                    reference,
-                    self.state.dynamic.base.as_ref().unwrap_or(&origin),
-                )?)?;
+                &crate::navigation::resolve(reference, base)?)?;
             let url = target
                 .url
                 .as_ref()

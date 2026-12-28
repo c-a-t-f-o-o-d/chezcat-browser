@@ -37,7 +37,7 @@ wire!(struct Asset { clip, first, initial_index });
 wire!(enum DocumentKind { Html, Xml, Text, Image, Video, Audio, AudioAndVideo });
 wire!(struct ReceivedDocument {
     kind, body, text_limit, content_type, document_type, location, request, redirected, cookie_same_site, timing, address_space, policies,
-    embedder_policies, referrer_policy, notice, events, waited,
+    embedder_policies, referrer_policy, default_style, notice, events, waited,
 });
 wire!(struct PageOptions {
     mode, complete, javascript, parser_async_scripts, images, media_limits, audio_limits, stylesheet_limits, script_capacity,

@@ -106,6 +106,9 @@ impl Capture {
             meta_referrer_policy: None,
             nonce_unsafe_nodes: copy_set(&src.nonce_unsafe_nodes, &mut storage)?,
             withheld_inline_styles: copy_set(&src.withheld_inline_styles, &mut storage)?,
+            sheet_choice: css::links::Choice {
+                enabled: copy_set(&src.sheet_choice.enabled, &mut storage)?, preferred: copy_string(&src.sheet_choice.preferred, &mut storage)?,
+            },
             ordinary_templates: copy_set(&src.ordinary_templates, &mut storage)?,
             style_policy: src.style_policy.clone(),
             cssom_style_authorized: copy_set(&src.cssom_style_authorized, &mut storage)?,

@@ -228,6 +228,7 @@ pub struct Document {
     /// Connected STYLE elements without an associated sheet after their type
     /// or content security policy was checked. Their text remains in the DOM.
     pub(crate) withheld_inline_styles: HashSet<usize>,
+    pub(crate) sheet_choice: crate::css::links::Choice,
     /// Template hosts whose child list holds ordinary children. Without an entry
     /// the list still holds the parser's contents, which belong to another tree.
     pub(crate) ordinary_templates: HashSet<usize>,

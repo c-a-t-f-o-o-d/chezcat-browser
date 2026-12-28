@@ -319,6 +319,7 @@ impl Bridge<'_> {
             scripting_enabled: false,
             nonce_unsafe_nodes: HashSet::new(),
             withheld_inline_styles: HashSet::new(),
+            sheet_choice: Default::default(),
             ordinary_templates: HashSet::new(),
             style_policy: crate::csp::PolicySet::default(),
             cssom_style_authorized: HashSet::new(),

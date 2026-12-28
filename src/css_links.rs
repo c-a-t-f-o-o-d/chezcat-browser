@@ -5,6 +5,47 @@ use crate::html::{self, Document, NodeKind};
 use crate::navigation::Location;
 use crate::html::xml::{legal, name_part, name_start};
 use std::borrow::Cow;
+use std::collections::HashSet;
+
+/// What a script has chosen among the sheets.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Choice {
+    /// Links whose `disabled` attribute is gone. They count as if they were no
+    /// alternate ones.
+    /// https://html.spec.whatwg.org/multipage/semantics.html#explicitly-enabled
+    pub(crate) enabled: HashSet<usize>,
+    /// The preferred set. The first sheet with a title names it, and the name
+    /// stays without that sheet.
+    /// https://www.w3.org/TR/cssom-1/#preferred-css-style-sheet-set-name
+    pub(crate) preferred: String,
+}
+
+/// The set that this node names when it comes into the document, and whether
+/// it does so after another one has.
+pub(crate) fn named(doc: &Document, node: usize) -> Option<(Cow<'_, str>, bool)> {
+    let entry = doc.nodes.get(node)?;
+    match &entry.kind {
+        NodeKind::ProcessingInstruction { .. } => {}
+        NodeKind::Element { .. } => match html::resource_name(entry) {
+            "meta" => return default_style(doc, node).map(|name| (name.into(), true)),
+            "style" | "link" if !doc.withheld_inline_styles.contains(&node) => {}
+            _ => return None,
+        },
+        _ => return None,
+    }
+    let owner = owner(doc, node).filter(|owner| owner.asks && !owner.alternate && !owner.title.is_empty())?;
+    Some((owner.title, false))
+}
+
+impl Document {
+    /// The nodes of the markup that can name the preferred set.
+    pub(crate) fn sheet_set_names(&self) -> Vec<usize> { (0..self.nodes.len()).filter(|&node| named(self, node).is_some()).collect() }
+}
+
+fn default_style(doc: &Document, node: usize) -> Option<&str> {
+    let named = doc.attr(node, "http-equiv").is_some_and(|name| name.trim().eq_ignore_ascii_case("default-style"));
+    doc.attr(node, "content").filter(|name| named && !name.is_empty())
+}
 
 /// A sheet in a file of its own.
 pub(crate) struct Link<'a> {
@@ -29,7 +70,7 @@ pub(crate) fn link(doc: &Document, node: usize) -> Option<Link<'_>> {
         let own = |name| doc.attr(node, name).map(Cow::Borrowed);
         (Link {
             href: own("href")?, media: own("media").unwrap_or_default(), charset: own("charset"), title: own("title").unwrap_or_default(),
-            alternate: has("alternate"),
+            alternate: has("alternate") && !doc.sheet_choice.enabled.contains(&node),
         }, own("type"))
     } else {
         let mut attributes = instruction(doc, node)?;
@@ -43,12 +84,11 @@ pub(crate) fn link(doc: &Document, node: usize) -> Option<Link<'_>> {
     (styles && !(link.alternate && link.title.is_empty())).then_some(link)
 }
 
-/// The address that a sheet of the markup starts from. A `base` element counts
+/// The address that a sheet or a script of the markup starts from. A `base` element counts
 /// only for what comes after it. The parser numbers the nodes in their order.
 /// https://html.spec.whatwg.org/multipage/urls-and-fetching.html#document-base-url
 pub(crate) fn base<'a>(doc: &Document, node: usize, page: &'a Location, base: &'a Location) -> &'a Location {
-    let named = |entry: &html::Node| html::html_name(entry) == "base";
-    let before = doc.nodes.iter().take(node).enumerate().any(|(at, entry)| named(entry) && doc.attr(at, "href").is_some());
+    let before = doc.first_base().is_none_or(|first| first < node);
     if before || page.url.is_none() && page.path.is_none() { base } else { page }
 }
 
@@ -115,24 +155,29 @@ pub(super) struct Owner<'a> {
     alternate: bool,
     /// The element asks for the sheet now.
     asks: bool,
+    /// The preferred set of the document, once it has a name.
+    preferred: &'a str,
 }
 
 /// The owner of a sheet, if the node can be one.
 pub(super) fn owner(doc: &Document, node: usize) -> Option<Owner<'_>> {
     let asked = link(doc, node);
+    let preferred = doc.sheet_choice.preferred.as_str();
     let entry = &doc.nodes[node];
     if matches!(entry.kind, NodeKind::ProcessingInstruction { .. }) {
-        return asked.map(|link| Owner { media: link.media, title: link.title, alternate: link.alternate, asks: true });
+        return asked.map(|link| Owner { media: link.media, title: link.title, alternate: link.alternate, asks: true, preferred });
     }
     let own = |name| Cow::Borrowed(doc.attr(node, name).unwrap_or(""));
     let link = html::html_name(entry) == "link";
-    let alternate = link && own("rel").split_ascii_whitespace().any(|word| word.eq_ignore_ascii_case("alternate"));
-    let owner = Owner { media: own("media"), title: own("title"), alternate, asks: !link || asked.is_some() };
+    let alternate = link && !doc.sheet_choice.enabled.contains(&node)
+        && own("rel").split_ascii_whitespace().any(|word| word.eq_ignore_ascii_case("alternate"));
+    let owner = Owner { media: own("media"), title: own("title"), alternate, asks: !link || asked.is_some(), preferred };
     (!alternate || !owner.title.is_empty()).then_some(owner)
 }
 
 /// Sheets with the same title are a set, and one set counts: that of a
-/// `default-style` element, or else that of the first sheet with a title.
+/// `default-style` element, or else the one that the document has chosen, or
+/// that of the first sheet with a title.
 #[derive(Default)]
 pub(super) struct Sets<'a> {
     preferred: Cow<'a, str>,
@@ -142,13 +187,14 @@ pub(super) struct Sets<'a> {
 
 impl<'a> Sets<'a> {
     pub(super) fn meta(&mut self, doc: &'a Document, node: usize) {
-        let named = doc.attr(node, "http-equiv").is_some_and(|name| name.trim().eq_ignore_ascii_case("default-style"));
-        if let Some(name) = doc.attr(node, "content").filter(|name| named && !name.is_empty()) { self.preferred = name.into(); }
+        if let Some(name) = default_style(doc, node) { self.preferred = name.into(); }
     }
 
     /// The next sheet of the document, also one for other media.
     pub(super) fn sheet(&mut self, owner: &Owner<'a>) {
-        if self.preferred.is_empty() && owner.asks && !owner.alternate { self.preferred = owner.title.clone(); }
+        if !self.preferred.is_empty() { return; }
+        if !owner.preferred.is_empty() { self.preferred = owner.preferred.into(); }
+        else if owner.asks && !owner.alternate { self.preferred = owner.title.clone(); }
     }
 
     /// The sheet of this owner gets this place in the list.

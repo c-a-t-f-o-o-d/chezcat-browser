@@ -1690,6 +1690,10 @@ impl Bridge<'_> {
             }
             self.state.dom_committed();
             self.state.invalidate_pi_attributes(object);
+            if self.doc.nodes.connected(node) && matches!(&self.doc.nodes[node].kind, NodeKind::ProcessingInstruction { target, .. } if target == "xml-stylesheet") {
+                self.queue_dynamic_stylesheet(node)?;
+                self.state.layout_changed();
+            }
             if let Some(followers) = followers { self.commit_followers(followers, &[]); }
             if self.doc.nodes.connected(node) && renders_text {
                 self.state.layout_changed();
