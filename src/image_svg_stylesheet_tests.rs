@@ -139,7 +139,7 @@ fn svg_stylesheet_recovers_from_invalid_rules() {
     }
     // Selectors that are not implemented drop their rule only.
     red(".a{fill:red} g:has(.a) .a, .a:lang(en){fill:blue} svg|rect.a{fill:blue}");
-    for css in [".a{fill:red; &amp; .b{fill:blue}}", "@layer x{.a{fill:red}}"] {
+    for css in [".a{fill:red; &amp; .b{fill:blue}}", "@container x{.a{fill:red}}"] {
         assert!(decode(&format!("<style>{css}</style>")).unwrap_err().contains("not implemented"), "{css}");
     }
 }
