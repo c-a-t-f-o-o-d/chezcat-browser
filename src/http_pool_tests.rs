@@ -256,6 +256,24 @@ fn a_closed_connection_costs_no_request() {
 }
 
 #[test]
+fn only_requests_without_an_effect_are_sent_again() {
+    use crate::http::script_request::{ScriptCredentials, ScriptMethod, ScriptRequest};
+    let ask = |method| {
+        let (server, browser) = (Server::new(), Browser::new());
+        // The server takes the next request on this connection and closes it.
+        browser.file(&server.at("/last"));
+        let request = ScriptRequest { method, headers: Vec::new(), body: Vec::new() };
+        let answer = browser.load(|pool| pool.fetch_script_request(&server.at("/again"), &request, 100, &server.url.origin(),
+            ScriptCredentials::SameOrigin, &crate::csp::PolicySet::new(&crate::navigation::Location::home()), &|_| Ok(())));
+        let seen = server.seen();
+        (answer.is_ok(), seen[1..].to_vec())
+    };
+    assert_eq!(ask(ScriptMethod::Head), (true, vec![(1, "HEAD /again".to_owned())]));
+    assert_eq!(ask(ScriptMethod::Options), (true, vec![(1, "OPTIONS /again".to_owned())]));
+    assert_eq!(ask(ScriptMethod::Post), (false, Vec::new()));
+}
+
+#[test]
 fn a_connection_forgets_the_request_that_it_served() {
     let clock = Clock::default();
     let cancel = Arc::new(AtomicBool::new(true));
