@@ -310,14 +310,14 @@ pub(crate) fn declaration(name: &str, value: &str) -> bool {
     // Of this shorthand, styles read the kind of the marker only.
     let name = if name == "list-style" { "list-style-type" } else { name.as_str() };
     if DRAWING.binary_search(&name).is_ok() {
-        return if syntax::function(value, 0, "var").is_some() { super::inline_custom_value(value) } else { crate::image::svg_follows(name, value) };
+        return if syntax::substituted(value) { super::inline_custom_value(value) } else { crate::image::svg_follows(name, value) };
     }
     // A style keeps these two as text, and nothing on the page follows them.
     if PROPERTIES.binary_search(&name).is_err() || matches!(name, "vertical-align" | "animation-timing-function") { return false; }
-    // What a value with a use of a custom property means is only known when it
-    // is used, so every property takes it.
+    // What a value with a use of a custom property or of an environment
+    // variable means is only known when it is used, so every property takes it.
     // https://www.w3.org/TR/css-variables-1/#using-variables
-    if syntax::function(value, 0, "var").is_some() { return super::inline_custom_value(value); }
+    if syntax::substituted(value) { return super::inline_custom_value(value); }
     let text = super::without_comments(value);
     let text = syntax::trim(&text);
     if text.is_empty() || name == "text-decoration" && !lines(text) { return false; }

@@ -241,9 +241,9 @@ fn opacity_paint_actual_app_live_zero_keeps_hit_and_edited_native_neighbor() {
 fn opacity_paint_actual_app_unsupported_element_retains_fallback_and_independent_group() {
     let fixture = Fixture::new();
     std::fs::write(&fixture.0, r#"<!doctype html><title>Opacity_unsupported_ready</title>
-<style>html,body{margin:0;background:white}.tile{position:absolute;top:80px;width:72px;height:48px;background:#010101}#bad{left:20px}#half{left:120px;opacity:.5}#neighbor{position:absolute;left:20px;top:20px;width:200px;height:28px}#toggle{position:absolute;left:280px;top:20px;width:180px;height:32px}</style>
+<style>html,body{margin:0;background:white}.tile{position:absolute;top:80px;width:72px;height:48px;background:#010101}#bad{left:20px;MANY opacity:var(--large)}#half{left:120px;opacity:.5}#neighbor{position:absolute;left:20px;top:20px;width:200px;height:28px}#toggle{position:absolute;left:280px;top:20px;width:180px;height:32px}</style>
 <form id=f><input id=neighbor value='neighbor seed'><button id=toggle type=button>Change supported group</button></form>
-<div id=bad class=tile style='opacity:calc(env(a) * .75)'></div><div id=half class=tile></div>
+<div id=bad class=tile></div><div id=half class=tile></div>
 <script>getComputedStyle(document.getElementById('bad')).opacity;document.title='Unreached_unsupported';</script>
 <script>
 if(document.title!=='Opacity_unsupported_ready'||getComputedStyle(document.getElementById('half')).opacity!=='0.5')throw 'independent following script and computed value';
@@ -251,7 +251,7 @@ document.title='Opacity_unsupported_following';
 document.getElementById('toggle').onclick=function(e){
  if(!e.isTrusted||e.currentTarget!==this||this.form!==document.getElementById('f'))throw 'real trusted owned button';
  document.getElementById('half').style.opacity='0';document.title='Opacity_unsupported_continued';
-};</script>"#).unwrap();
+};</script>"#.replace("MANY", &crate::css::overflowing_map())).unwrap();
     // Cascade unavailability is an existing fatal host-stage boundary, not a
     // catchable author exception. Keep that one exact report, then prove the
     // independent following script and trusted handler still execute.

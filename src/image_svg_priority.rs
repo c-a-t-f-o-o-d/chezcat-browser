@@ -23,7 +23,7 @@ fn bit(key: &str) -> Option<u128> {
 fn valid(key: &str, value: &str) -> bool {
     let value = value.trim();
     let lower = value.to_ascii_lowercase();
-    if lower.contains("var(") || matches!(lower.as_str(), "inherit" | "initial" | "unset" | "revert" | "currentcolor") { return !value.is_empty(); }
+    if crate::css::syntax::substituted(value) || matches!(lower.as_str(), "inherit" | "initial" | "unset" | "revert" | "currentcolor") { return !value.is_empty(); }
     match key {
         "color" => presentation::color(value).is_some(),
         "fill" | "stroke" => presentation::paint(value).is_some(),

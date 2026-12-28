@@ -280,7 +280,7 @@ fn physical_box_component_source<'a>(raw: &'a str, side: usize, state: &mut Stat
             i = (i + 2).min(bytes.len()); continue;
         }
         if b.is_ascii_whitespace() && depth == 0 { i += 1; continue; }
-        if bytes.get(i..i.saturating_add(4)).is_some_and(|s| s.eq_ignore_ascii_case(b"var(")) {
+        if bytes.get(i..i.saturating_add(4)).is_some_and(|s| s.eq_ignore_ascii_case(b"var(") || s.eq_ignore_ascii_case(b"env(")) {
             // Pending substitution has no specified physical longhand yet.
             return Ok("");
         }
@@ -932,11 +932,11 @@ pub(super) fn replace(
     let name = if name == "font-stretch" { "font-width" } else { name };
     // Values of these names are words and numbers.
     let lower;
-    let value = if (font_synthesis::property(name) && !crate::css::font_variants::grouped(name) || matches!(name, "font-width" | "direction" | "unicode-bidi")) && !value.to_ascii_lowercase().contains("var(") {
+    let value = if (font_synthesis::property(name) && !crate::css::font_variants::grouped(name) || matches!(name, "font-width" | "direction" | "unicode-bidi")) && !crate::css::syntax::substituted(value) {
         state.copies(value.len())?;
         lower = value.trim().to_ascii_lowercase();
         lower.as_str()
-    } else if crate::css::font_settings::property(name) && !value.to_ascii_lowercase().contains("var(") {
+    } else if crate::css::font_settings::property(name) && !crate::css::syntax::substituted(value) {
         state.copies(value.len().saturating_mul(2))?;
         lower = crate::css::font_settings::specified(name, value).unwrap_or_else(|| value.trim().to_ascii_lowercase());
         lower.as_str()

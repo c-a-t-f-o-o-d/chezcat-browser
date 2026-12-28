@@ -126,7 +126,7 @@ pub(super) fn length(source: &str, percentage: bool) -> Result<Length, Transform
         if percentage {
             if let Some(value) = sizing_math::transform_length(source) { return Ok(value); }
         }
-        return Err(unsupported(source, math::is_length(source)));
+        return Err(unsupported(math::is_length(source)));
     }
     if !source.is_ascii() || source.bytes().any(|byte| byte.is_ascii_whitespace()) {
         return Err(TransformSyntax::Invalid);
@@ -310,17 +310,16 @@ pub(super) fn math_value(source: &str) -> Result<(), TransformSyntax> {
     Ok(())
 }
 
-/// A calculation that gives another type is not valid. The value of env() is
-/// not known here.
-fn unsupported(source: &str, fits: bool) -> TransformSyntax {
-    if fits || source.to_ascii_lowercase().contains("env(") { TransformSyntax::Unsupported } else { TransformSyntax::Invalid }
+/// A calculation that gives another type is not valid.
+fn unsupported(fits: bool) -> TransformSyntax {
+    if fits { TransformSyntax::Unsupported } else { TransformSyntax::Invalid }
 }
 
 fn numeric(source: &str, percentage: bool) -> Result<f64, TransformSyntax> {
     let source = trim(source);
     if source.contains('(') {
         math_value(source)?;
-        return Err(unsupported(source, math::is(source, math::Kind::NUMBER) || percentage && math::is(source, math::Kind::PERCENT)));
+        return Err(unsupported(math::is(source, math::Kind::NUMBER) || percentage && math::is(source, math::Kind::PERCENT)));
     }
     let end = number_end(source).ok_or(TransformSyntax::Invalid)?;
     if end != source.len() && !(percentage && &source[end..] == "%") {
@@ -340,7 +339,7 @@ fn angle(source: &str) -> Result<(), TransformSyntax> {
     let source = trim(source);
     if source.contains('(') {
         math_value(source)?;
-        return Err(unsupported(source, math::is(source, math::Kind::ANGLE)));
+        return Err(unsupported(math::is(source, math::Kind::ANGLE)));
     }
     let end = number_end(source).ok_or(TransformSyntax::Invalid)?;
     let value = numeric(&source[..end], false)?;

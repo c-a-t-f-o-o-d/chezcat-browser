@@ -94,14 +94,14 @@ fn css_radius_calculated_percentage_winners_keep_unavailable_reference_state() {
 
 #[test]
 fn css_radius_absolute_calculations_resolve_fonts_and_clamp_final_range() {
-    let (doc,styles)=computed("html{font-size:20px}#font{font-size:24px;border-radius:calc(.5em + .4rem)}#negative{font-size:24px;border-radius:8px;border-radius:calc(2px - 1em)}#parent{border-radius:8px;border-radius:calc(-4px)}#inherited{border-radius:inherit}#literal{border-radius:8px;border-radius:-4px}#viewport{border-radius:8px;border-radius:calc(1vw + 4px)}#invalid{border-radius:8px;border-radius:calc(env(a) + 4px)}",
+    let (doc,styles)=computed("html{font-size:20px}#font{font-size:24px;border-radius:calc(.5em + .4rem)}#negative{font-size:24px;border-radius:8px;border-radius:calc(2px - 1em)}#parent{border-radius:8px;border-radius:calc(-4px)}#inherited{border-radius:inherit}#literal{border-radius:8px;border-radius:-4px}#viewport{border-radius:8px;border-radius:calc(1vw + 4px)}#invalid{border-radius:8px;border-radius:calc(1% + 4px)}",
         "<div id=font></div><div id=negative></div><div id=parent><div id=inherited></div></div><div id=literal></div><div id=viewport></div><div id=invalid></div>");
     assert_eq!(at(&doc,&styles,"font").border_radius,[const { Some(Length::Px(20.0)) }; 4]);
     for name in ["negative","parent","inherited"] {
         assert_eq!(at(&doc,&styles,name).border_radius,[const { Some(Length::Px(0.0)) }; 4],"{name}");
     }
     assert_eq!(at(&doc,&styles,"literal").circular_radius(),Some(8.0));
-    // Without a window its units have no size, and env() has no value here.
+    // Without a window its units have no size, and percentages need the box.
     for name in ["viewport","invalid"] {
         assert_eq!(at(&doc,&styles,name).border_radius,[const { None }; 4],"{name}: preserve existing capability refusal");
     }

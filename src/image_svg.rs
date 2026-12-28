@@ -971,7 +971,7 @@ fn computed(node:&Node,parent:&Style,rules:&[stylesheet::Block],viewport:Point,o
                 if cascade.is_some() && presentation::index(&d.key).is_some() {
                     // The typed cascade owns this value. Only keep refusing
                     // inline effects that are valid but not implemented.
-                    if !d.value.to_ascii_lowercase().contains("var(") {
+                    if !crate::css::syntax::substituted(&d.value) {
                         paint(&mut style.clone(), parent, &d.key, &d.value, viewport, true)?;
                     }
                 } else {

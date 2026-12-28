@@ -77,7 +77,7 @@ fn parts(group: &Group, style: &str, state: &mut State) -> Result<Vec<Option<Par
             if !finite_value_valid(name, value, state)? { continue; }
             value
         };
-        let variable = value.to_ascii_lowercase().contains("var(");
+        let variable = crate::css::syntax::substituted(value);
         let value = if variable { value.trim().to_owned() } else { group.text(name, value) };
         let words = group.split(&value).filter(|_| whole);
         for (at, part) in parts.iter_mut().enumerate().filter(|(at, _)| whole || own == Some(*at)) {
@@ -119,7 +119,7 @@ pub(super) fn replace(existing: &str, name: &str, value: &str, important: bool, 
     if value.is_empty() && parts.iter().enumerate().all(|(at, part)| part.is_none() || own.is_some_and(|own| own != at)) { return Ok(None); }
     let value = match group.split(value).filter(|_| own.is_none()) {
         Some(words) => group.join(&words.iter().map(String::as_str).collect::<Vec<_>>()).unwrap_or_default(),
-        None if value.is_empty() || value.to_ascii_lowercase().contains("var(") => value.to_owned(),
+        None if value.is_empty() || crate::css::syntax::substituted(value) => value.to_owned(),
         None => group.text(name, value),
     };
     if !value.is_empty() && read(existing, name, state)?.is_some_and(|current| current == (value.clone(), important)) { return Ok(None); }
