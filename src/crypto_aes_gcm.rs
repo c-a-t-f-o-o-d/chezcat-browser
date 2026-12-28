@@ -619,6 +619,74 @@ mod tests {
         assert_eq!(expanded.decrypt(&final_state.to_le_bytes()), plaintext);
     }
 
+    // FIPS 197 (2001), Appendices A.3 and C.3. AES-256 applies an extra
+    // SubWord halfway through each eight-word key expansion cycle.
+    #[test]
+    fn fips197_aes256_round_keys_and_state_steps() {
+        let expanded = Aes::new(&hex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")).unwrap();
+        assert_eq!(expanded.rounds, 14);
+        for (round, expected) in [
+            "000102030405060708090a0b0c0d0e0f",
+            "101112131415161718191a1b1c1d1e1f",
+            "a573c29fa176c498a97fce93a572c09c",
+            "1651a8cd0244beda1a5da4c10640bade",
+            "ae87dff00ff11b68a68ed5fb03fc1567",
+            "6de1f1486fa54f9275f8eb5373b8518d",
+            "c656827fc9a799176f294cec6cd5598b",
+            "3de23a75524775e727bf9eb45407cf39",
+            "0bdc905fc27b0948ad5245a4c1871c2f",
+            "45f5a66017b2d387300d4d33640a820a",
+            "7ccff71cbeb4fe5413e6bbf0d261a7df",
+            "f01afafee7a82979d7a5644ab3afe640",
+            "2541fe719bf500258813bbd55a721c0a",
+            "4e5a6699a9f24fe07e572baacdf8cdea",
+            "24fc79ccbf0979e9371ac23c6d68de36",
+        ].iter().enumerate() {
+            assert_eq!(expanded.round_keys[round].to_le_bytes().as_slice(), hex(expected),
+                       "Appendix C.3 round key {round}");
+        }
+
+        let appendix_key = Aes::new(&hex("603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4")).unwrap();
+        for (round, expected) in [
+            (2, "9ba354118e6925afa51a8b5f2067fcde"),
+            (3, "a8b09c1a93d194cdbe49846eb75d5b9a"),
+            (14, "fe4890d1e6188d0b046df344706c631e"),
+        ] {
+            assert_eq!(appendix_key.round_keys[round].to_le_bytes().as_slice(), hex(expected),
+                       "Appendix A.3 round key {round}");
+        }
+
+        let plaintext: [u8; 16] = hex("00112233445566778899aabbccddeeff").try_into().unwrap();
+        let mut state = u128::from_le_bytes(plaintext) ^ expanded.round_keys[0];
+        assert_eq!(state.to_le_bytes().as_slice(), hex("00102030405060708090a0b0c0d0e0f0"));
+        let mut next_round = 1;
+        for (round, sbox, shifted, mixed, next) in [
+            (2, "84fb386f1ae1ac97df5cfd237c49946b", "84e1fd6b1a5c946fdf4938977cfbac23",
+             "bd2a395d2b6ac438d192443e615da195", "1859fbc28a1c00a078ed8aadc42f6109"),
+            (6, "2e5bacf8af6ea9e73ac67a34c286ee2d", "2e6e7a2dafc6eef83a86ace7c25ba934",
+             "b951c33c02e9bd29ae25cdb1efa08cc7", "7f074143cb4e243ec10c815d8375d54c"),
+            (13, "d133f22a1aed2a7bfa0f44697c4f3ffd", "d1ed44fd1a0f3f2afa4ff27b7c332a69",
+             "2c21a820306f154ab712c75eee0da04f", "627bceb9999d5aaac945ecf423f56da5"),
+        ] {
+            while next_round < round {
+                state = mix_columns(shift_rows(sub_bytes(state))) ^ expanded.round_keys[next_round];
+                next_round += 1;
+            }
+            let after_sub = sub_bytes(state);
+            assert_eq!(after_sub.to_le_bytes().as_slice(), hex(sbox), "SubBytes round {round}");
+            let after_shift = shift_rows(after_sub);
+            assert_eq!(after_shift.to_le_bytes().as_slice(), hex(shifted), "ShiftRows round {round}");
+            let after_mix = mix_columns(after_shift);
+            assert_eq!(after_mix.to_le_bytes().as_slice(), hex(mixed), "MixColumns round {round}");
+            state = after_mix ^ expanded.round_keys[round];
+            assert_eq!(state.to_le_bytes().as_slice(), hex(next), "round {round} start of next");
+            next_round = round + 1;
+        }
+        let final_state = shift_rows(sub_bytes(state)) ^ expanded.round_keys[14];
+        assert_eq!(final_state.to_le_bytes().as_slice(), hex("8ea2b7ca516745bfeafc49904b496089"));
+        assert_eq!(expanded.decrypt(&final_state.to_le_bytes()), plaintext);
+    }
+
     // NIST's AES_GCM.pdf, AES-128 and AES-256 examples 1–5 (128-bit tags).
     // https://csrc.nist.gov/CSRC/media/Projects/Cryptographic-Standards-and-Guidelines/documents/examples/AES_GCM.pdf
     #[test]
