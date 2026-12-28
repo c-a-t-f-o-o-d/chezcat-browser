@@ -295,3 +295,93 @@ fn small_scripts_break_where_their_letters_allow() {
     assert_ne!(places("\u{a000}\u{a015}\u{a001}"), none);
     assert_ne!(places("\u{a500}\u{a60d}\u{a501}"), none);
 }
+
+/// Scripts whose signs stand one after another from left to right: the tag
+/// that their fonts use, signs of several kinds, and two of their letters.
+const PLAIN: [(&[u8; 4], &str, &str); 14] = [
+    // Ugaritic: two letters, the sign that looks like two others, and the divider of words.
+    (b"ugar", "\u{10380}\u{10381}\u{10398}\u{1039f}", "\u{10380}\u{10381}"),
+    // Old Persian: two syllables, the divider of words and a number.
+    (b"xpeo", "\u{103a0}\u{103a1}\u{103d0}\u{103d1}", "\u{103a0}\u{103a1}"),
+    // Cuneiform: two signs, a number and a mark of punctuation.
+    (b"xsux", "\u{12000}\u{12001}\u{12400}\u{12470}", "\u{12000}\u{12001}"),
+    // Lycian: letters around the divider of two dots.
+    (b"lyci", "\u{10280}\u{205a}\u{10281}\u{1029c}", "\u{10280}\u{10281}"),
+    // Mro: two letters, a digit and a danda.
+    (b"mroo", "\u{16a40}\u{16a41}\u{16a60}\u{16a6e}", "\u{16a40}\u{16a41}"),
+    // Pau Cin Hau: a consonant, a vowel, a final consonant and a tone.
+    (b"pauc", "\u{11ac0}\u{11ad5}\u{11adc}\u{11ae5}", "\u{11ac0}\u{11ad5}"),
+    // Shavian: the dot of a name, and two letters beside the one sign for both.
+    (b"shaw", "\u{b7}\u{1046d}\u{1046e}\u{10478}", "\u{1046d}\u{1046e}"),
+    // Sora Sompeng: two letters that are read as one sound, and two digits.
+    (b"sora", "\u{110dd}\u{110d4}\u{110f0}\u{110f1}", "\u{110dd}\u{110d4}"),
+    // New Tai Lue: a vowel on the left, its consonant, a vowel on the right and a tone, as they are stored.
+    (b"talu", "\u{19b5}\u{1982}\u{19b0}\u{19c8}", "\u{1982}\u{1983}"),
+    // Braille: the cell without dots between two others, and the cell with all dots.
+    (b"brai", "\u{2801}\u{2800}\u{2803}\u{28ff}", "\u{2801}\u{2803}"),
+    // Canadian syllabics: a syllable, the same one turned, a final and the full stop.
+    (b"cans", "\u{1401}\u{1403}\u{1449}\u{166e}", "\u{1401}\u{1403}"),
+    // Cherokee: the capital and the small letter of two syllables.
+    (b"cher", "\u{13a0}\u{ab70}\u{13a1}\u{ab71}", "\u{13a0}\u{13a1}"),
+    // Deseret: a capital and its small letter, and a historical letter in both sizes.
+    (b"dsrt", "\u{10400}\u{10428}\u{10426}\u{1044e}", "\u{10400}\u{10401}"),
+    // Osmanya: the two letters that also stand for long vowels, a long vowel of its own and a digit.
+    (b"osma", "\u{10493}\u{1049b}\u{10495}\u{104a0}", "\u{10493}\u{10495}"),
+];
+
+/// Each sign has the glyph of its own character, and they stand in the order
+/// of the text from left to right.
+fn stands_as_written(text: &str) {
+    let signs: Vec<char> = text.chars().collect();
+    let (plain, map) = font(text, Vec::new());
+    assert!(!rtl(text), "{text:?}");
+    let expected: Vec<_> = signs.iter().enumerate().map(|(at, &sign)| (glyph(&map, sign), at, 1)).collect();
+    let drawn: Vec<_> = plain.shape(text).glyphs.iter().map(|glyph| (glyph.id, glyph.first, glyph.count)).collect();
+    assert_eq!(drawn, expected, "{text:?}");
+    let line = plain.line(text, None);
+    let ends: Vec<i32> = (0..=signs.len()).map(|at| line.x(at)).collect();
+    assert!(ends.windows(2).all(|pair| pair[0] < pair[1]), "{text:?} {ends:?}");
+}
+
+#[test]
+fn signs_of_scripts_without_an_order_of_their_own_stand_as_written() {
+    for (_, text, _) in PLAIN { stands_as_written(text); }
+    // New Tai Lue stores four vowels before the consonant that they are read after.
+    for vowel in ['\u{19b5}', '\u{19b6}', '\u{19b7}', '\u{19ba}'] { stands_as_written(&format!("{vowel}\u{1980}\u{19c8}")); }
+    // The blocks of these scripts, four signs at a time.
+    for block in [
+        0x10380..=0x1039d, 0x103a0..=0x103c3, 0x103c8..=0x103d5, 0x12000..=0x12399, 0x12400..=0x1246e, 0x10280..=0x1029c, 0x16a40..=0x16a5e, 0x16a60..=0x16a69,
+        0x11ac0..=0x11af8, 0x10450..=0x1047f, 0x110d0..=0x110e8, 0x110f0..=0x110f9, 0x1980..=0x19ab, 0x19b0..=0x19c9, 0x19d0..=0x19da, 0x2800..=0x28ff,
+        0x1401..=0x167f, 0x13a0..=0x13f5, 0x13f8..=0x13fd, 0xab70..=0xabbf, 0x10400..=0x1044f, 0x10480..=0x1049d, 0x104a0..=0x104a9,
+    ] {
+        let signs: Vec<char> = block.filter_map(char::from_u32).collect();
+        for four in signs.chunks(4) { stands_as_written(&four.iter().collect::<String>()); }
+    }
+}
+
+#[test]
+fn rules_of_a_font_reach_these_scripts_under_their_own_tag_alone() {
+    for (tag, _, text) in PLAIN {
+        let letters: Vec<char> = text.chars().collect();
+        let (plain, map) = font(text, Vec::new());
+        let ids: Vec<u16> = letters.iter().map(|&letter| glyph(&map, letter)).collect();
+        let apart = vec![(ids[0], 0, 1), (ids[1], 1, 1)];
+        for feature in [b"liga", b"calt", b"ccmp"] {
+            let (ruled, _) = font(text, whole(tag, feature, &ids));
+            let one = ruled.shape(text);
+            assert_eq!(parts(&one), [(7, 0, 2)], "{text:?}");
+            // Each letter keeps a place of its own.
+            let edges = [0, 1, 2].map(|at| one.along(at));
+            assert!(edges[0] == 0 && edges[0] < edges[1] && edges[1] < edges[2], "{text:?} {edges:?}");
+            let stopped = format!("{}\u{200c}{}", letters[0], letters[1]);
+            assert_eq!(parts(&ruled.shape(&stopped)), [(ids[0], 0, 1), (ids[1], 2, 1)], "{text:?}");
+        }
+        // Without rules, or with those of another script, nothing changes.
+        assert_eq!(parts(&plain.shape(text)), apart, "{text:?}");
+        assert_eq!(parts(&font(text, whole(b"goth", b"liga", &ids)).0.shape(text)), apart, "{text:?}");
+        // The rules of one font do not reach the letters of another.
+        let numbers: Vec<(u32, u32)> = map.iter().map(|&(letter, glyph)| (letter as u32, glyph.into())).collect();
+        let two = font_of(&[("First", fixture_font_with(&numbers[..1], whole(tag, b"liga", &ids))), ("Second", fixture_font_with(&numbers, Vec::new()))]);
+        assert_eq!(parts(&two.shape(text)), apart, "{text:?}");
+    }
+}
