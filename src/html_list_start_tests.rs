@@ -148,8 +148,8 @@ fn definition_start_keeps_real_node_depth_and_formatting_capacity_admission() {
     let full = format!("<dl>{}", "<dt>".repeat(MAX_NODES - 2));
     assert_eq!(parse_fragment(&full, "div", true).unwrap().nodes.len(), MAX_NODES);
     assert!(parse_fragment(&format!("{full}<dd>"), "div", true).unwrap_err().contains("node limit"));
-    let deep = format!("<dl>{}<dd>", "<dt><section>".repeat(MAX_DEPTH));
-    assert!(parse_fragment(&deep, "div", true).unwrap_err().contains("depth limit"));
+    let deep = format!("<dl>{}<dd>", "<dt><section>".repeat(1000));
+    assert_eq!(parse_fragment(&deep, "div", true).unwrap().nodes.len(), 2003);
 }
 
 #[test]

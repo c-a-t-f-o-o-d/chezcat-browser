@@ -105,6 +105,9 @@ mod document_structure_tests;
 #[path = "html_table_construction_tests.rs"]
 mod table_construction_tests;
 #[cfg(test)]
+#[path = "html_deep_tree_tests.rs"]
+mod deep_tree_tests;
+#[cfg(test)]
 #[path = "html_tree_builder_tests.rs"]
 mod tree_builder_tests;
 #[cfg(test)]
@@ -123,7 +126,6 @@ pub(crate) use element_names::{ExpandedElementName,ElementNamespaceValue};
 
 const MAX_NODES: usize = 20_000;
 pub(crate) const MAX_LOADED_DOCUMENT_NODES: usize = 262_144;
-const MAX_DEPTH: usize = 128; // Open-element stack, including the synthetic root.
 
 /// A host-only node identity. Vec indices cannot reach usize::MAX, which
 /// represents no target. Atomic storage preserves Document's Sync use.
@@ -1128,9 +1130,9 @@ mod tests {
     }
 
     #[test]
-    fn limits_tree_size_and_nesting_without_recursion() {
-        let deep = parse(&"<div>".repeat(MAX_DEPTH * 2));
-        assert_eq!(deep.nodes.len(), MAX_DEPTH);
+    fn limits_tree_size_but_not_nesting_without_recursion() {
+        let deep = parse(&"<div>".repeat(MAX_NODES * 2));
+        assert_eq!(deep.nodes.len(), MAX_NODES);
         let wide = parse(&"<br>".repeat(MAX_NODES * 2));
         assert_eq!(wide.nodes.len(), MAX_NODES);
         assert_eq!(wide.nodes[0].children.len(), MAX_NODES - 1);
@@ -1161,9 +1163,8 @@ mod tests {
                 "HTML document node limit reached (6 nodes)."
             );
         }
-        let deep = "<div>".repeat(MAX_DEPTH);
-        assert!(parse_loaded_document(&deep, &|| Ok(())).unwrap_err()
-            .starts_with("HTML document nesting limit reached"));
+        let deep = "<div>".repeat(1000);
+        assert_eq!(parse_loaded_document(&deep, &|| Ok(())).unwrap().nodes.len(), 1004);
 
         let checks = std::cell::Cell::new(0);
         let wide = "<br>".repeat(512);

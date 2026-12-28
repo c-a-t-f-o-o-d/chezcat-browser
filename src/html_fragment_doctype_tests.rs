@@ -130,8 +130,8 @@ fn fragment_doctype_ignored_tokens_consume_no_node_slots_and_keep_real_limits() 
         Some(LoadedTree { nodes: 2, check_cancel: &|| Ok(()) }), None).unwrap_err().contains("node limit"));
     let wide = format!("<!doctype html>{}", "<br>".repeat(MAX_NODES));
     assert!(parse_fragment(&wide, "div", true).unwrap_err().contains("node limit"));
-    let deep = format!("<!doctype html>{}", "<div>".repeat(MAX_DEPTH));
-    assert!(parse_fragment(&deep, "div", true).unwrap_err().contains("depth limit"));
+    let deep = format!("<!doctype html>{}", "<div>".repeat(1000));
+    assert_eq!(parse_fragment(&deep, "div", true).unwrap().nodes.len(), 1001);
 }
 
 #[test]

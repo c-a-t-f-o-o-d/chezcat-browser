@@ -164,7 +164,7 @@ fn evaluate(lines:&[&str])->Result<(&'static str,String),String> {
     let kind=lines[1];let entry=lines[2];let scripting=match lines[3] {"on"=>true,"off"=>false,_=>return Err("Invalid scripting mode.".into())};
     let namespace=decode(lines[4])?;let context=decode(lines[5])?;let source=decode(lines[6])?;
     if kind=="capabilities" {
-        return Ok(("capabilities",format!("{{\"tree\":true,\"page\":true,\"tokenizer\":true,\"diagnostics\":true,\"script_integration\":false,\"foreign_fragment\":true,\"document_node_guard\":{MAX_LOADED_DOCUMENT_NODES},\"fragment_node_guard\":{MAX_NODES},\"open_element_guard\":{MAX_DEPTH}}}")));
+        return Ok(("capabilities",format!("{{\"tree\":true,\"page\":true,\"tokenizer\":true,\"diagnostics\":true,\"script_integration\":false,\"foreign_fragment\":true,\"document_node_guard\":{MAX_LOADED_DOCUMENT_NODES},\"fragment_node_guard\":{MAX_NODES}}}")));
     }
     if kind=="tokenizer" {return tokens(&source,&namespace,&context);}
     if kind=="page" {

@@ -261,19 +261,19 @@ fn ruby_implied_pops_count_only_real_nodes_and_avoid_false_nesting_refusal() {
     assert_eq!(tree(&doc, id(&doc, "host")), "<ruby><rb></rb><rtc><rt></rt><rp></rp></rtc></ruby>");
     assert_eq!(doc.nodes.len(), 9);
     assert!(parse_inert_html(source, 8, &|| Ok(())).unwrap_err().contains("node limit"));
-    let source = format!("<ruby id=host>{}", "<rt>".repeat(MAX_DEPTH * 2));
+    let source = format!("<ruby id=host>{}", "<rt>".repeat(256));
     for doc in documents(&source) {
-        assert_eq!(doc.nodes[id(&doc, "host")].children.len(), MAX_DEPTH * 2);
+        assert_eq!(doc.nodes[id(&doc, "host")].children.len(), 256);
         assert!(doc.nodes[id(&doc, "host")].children.iter().all(|&node| doc.nodes[node].children.is_empty()));
         unique_links(&doc);
     }
     let doc = parse_fragment(&source, "div", false).unwrap();
-    assert_eq!(doc.nodes[id(&doc, "host")].children.len(), MAX_DEPTH * 2);
-    assert_eq!(doc.nodes.len(), MAX_DEPTH * 2 + 2);
+    assert_eq!(doc.nodes[id(&doc, "host")].children.len(), 256);
+    assert_eq!(doc.nodes.len(), 258);
     unique_links(&doc);
-    let too_deep = format!("<ruby>{}<rt>", "<span>".repeat(MAX_DEPTH));
-    assert!(parse_loaded_document(&too_deep, &|| Ok(())).unwrap_err().contains("nesting limit"));
-    assert!(parse_fragment(&too_deep, "div", false).unwrap_err().contains("depth limit"));
+    let deep = format!("<ruby>{}<rt>", "<span>".repeat(1000));
+    assert_eq!(parse_loaded_document(&deep, &|| Ok(())).unwrap().nodes.len(), 1006);
+    assert_eq!(parse_fragment(&deep, "div", false).unwrap().nodes.len(), 1003);
 }
 
 #[test]

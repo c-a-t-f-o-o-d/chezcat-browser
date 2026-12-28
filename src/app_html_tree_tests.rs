@@ -51,11 +51,56 @@ document.getElementById('second').innerHTML='<caption id=note>Note</caption><tr>
 }
 
 #[test]
-fn html_tree_actual_app_reports_a_document_that_passes_the_depth_limit() {
+fn html_tree_actual_app_opens_a_deeply_nested_document() {
     let file = Fixture(std::env::temp_dir().join(format!("chezcat-html-tree-deep-{}.html", std::process::id())));
     std::fs::write(&file.0, format!("<title>Deep</title>{}", "<div>".repeat(5000))).unwrap();
     let mut app = App::new();
     app.resize(480, 360);
     app.open(&file.0);
-    assert!(app.status.contains("nesting limit"), "{}", app.status);
+    assert_eq!(app.document.title, "Deep", "{}", app.status);
+    assert_eq!(app.document.nodes.len(), 5006);
+    app.draw();
+}
+
+/// Run once with a page of the App and once with one on its own thread.
+fn both(run: impl Fn(&mut App)) {
+    run(&mut App::new());
+    let mut session = crate::app::session::Session::adopt(Box::new(App::new()), crate::app::session::Limits::default())
+        .map_err(|(_, error)| error).unwrap();
+    let window = session.window_ids().next().unwrap();
+    let tab = session.active(window).unwrap().unwrap();
+    session.with_tab(tab, |app| run(app)).unwrap();
+}
+
+/// Open a page with this many nested elements, and draw and scroll it.
+fn deep(levels: usize, style: &str) {
+    let file = Fixture(std::env::temp_dir().join(format!("chezcat-html-tree-levels-{levels}-{}-{}.html", style.len(), std::process::id())));
+    std::fs::write(&file.0, format!("<!DOCTYPE html><title>Waiting</title><style>{style}</style><p>Start</p>{}<b id=inner>Text</b>{}<p>End</p>\
+        <script>var inner=document.querySelector('div > b'),count=document.querySelectorAll('div').length;\
+        onload=function(){{document.title=count+' '+inner.id+' '+getComputedStyle(inner).color}};</script>",
+        "<div>".repeat(levels), "</div>".repeat(levels))).unwrap();
+    both(|app| {
+        app.resize(480, 360);
+        app.set_javascript_enabled(true);
+        let start = std::time::Instant::now();
+        app.open(&file.0);
+        while app.document.title == "Waiting" || app.is_loading() {
+            app.poll_load();
+            app.poll_page_timer();
+            assert!(start.elapsed().as_secs() < 100 && !app.failed, "{levels} {} {:?}", app.status, app.document.title);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(app.document.title, format!("{levels} inner rgb(1, 2, 3)"));
+        app.draw();
+        app.key(0x23, false, true, false);
+        app.draw();
+    });
+}
+
+#[test]
+fn html_tree_actual_app_shows_pages_of_any_depth() {
+    for levels in [150, 3000] {
+        for style in ["div div b{color:rgb(1,2,3)}", "div{display:flex}b{color:rgb(1,2,3)}", "div{display:grid}b{color:rgb(1,2,3)}", "div{display:inline}b{color:rgb(1,2,3)}",
+            "div{position:relative;opacity:.99}b{color:rgb(1,2,3)}", "div{display:table}b{color:rgb(1,2,3)}", "div{float:left;overflow:auto}b{color:rgb(1,2,3)}"] { deep(levels, style); }
+    }
 }

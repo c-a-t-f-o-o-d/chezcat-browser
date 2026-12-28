@@ -83,7 +83,7 @@ impl Bridge<'_> {
         self.state.copies(root_count.checked_mul(std::mem::size_of::<usize>()).ok_or("Fragment child copy overflow.")?)?;
         let mut roots=Vec::new();roots.try_reserve(root_count).map_err(|_|"Fragment root reservation failed.")?;
         if fragment{roots.extend(self.doc.nodes[donor].children.iter().copied());}else{roots.push(donor);}
-        let mut incoming=Vec::new();let mut seen=HashSet::new();let mut maximum_depth=0;
+        let mut incoming=Vec::new();let mut seen=HashSet::new();
         self.state.work(self.doc.nodes.len())?;
         self.state.copies(self.doc.nodes.len().checked_mul(8*std::mem::size_of::<usize>()).ok_or("Fragment staging copy overflow.")?)?;
         seen.try_reserve(self.doc.nodes.len()).map_err(|_|"Fragment topology reservation failed.")?;
@@ -91,9 +91,8 @@ impl Bridge<'_> {
         let mut links = Vec::new();
         for &root in &roots {
             if root>=self.doc.nodes.len() || fragment&&self.doc.nodes.parent(root)!=Some(donor) {return Err("Fragment donor child identity mismatch.".into());}
-            let (nodes, depth, policy) = self.mutation_subtree_with_styles(root)?;
+            let (nodes, policy) = self.mutation_subtree_with_styles(root)?;
             referrer_policy = policy.or(referrer_policy);
-            maximum_depth=maximum_depth.max(depth);
             incoming.try_reserve(nodes.len()).map_err(|_|"Fragment descendant reservation failed.")?;
             for node in nodes {
                 if !seen.insert(node) {return Err("Fragment donor repeats a Node identity.".into());}
@@ -122,13 +121,12 @@ impl Bridge<'_> {
             }
         }
         self.validate_source_parent(parent, &roots)?;
-        let mut ancestor=Some(parent);let mut parent_depth:usize=0;
+        let mut ancestor=Some(parent);
         while let Some(node)=ancestor {
-            self.state.work(1)?;parent_depth+=1;
-            if node==donor || parent_depth>128 {return Err("HierarchyRequestError: Fragment ancestry is cyclic or too deep.".into());}
+            self.state.work(1)?;
+            if node==donor {return Err("HierarchyRequestError: Fragment insertion would create a cycle.".into());}
             ancestor=self.doc.nodes.parent(node);
         }
-        if parent_depth.saturating_add(maximum_depth)>128 {return Err("Fragment insertion depth limit reached; no tree was changed.".into());}
         let old_count=if all{self.doc.nodes[parent].children.len()}else{usize::from(old.is_some())};
         self.state.work(old_count)?;self.state.copies(old_count.checked_mul(std::mem::size_of::<usize>()).ok_or("Replacement roots size overflow.")?)?;
         let mut old_roots=Vec::new();old_roots.try_reserve_exact(old_count).map_err(|_|"Cannot reserve replacement roots.")?;

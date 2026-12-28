@@ -62,8 +62,7 @@ impl Bridge<'_> {
 
     pub(super) fn validate_button_children(&mut self, parent: usize, nodes: &[usize]) -> Result<(),String> {
         let mut ancestor = Some(parent);
-        for _ in 0..128 {
-            let Some(node) = ancestor else {return Ok(());};
+        while let Some(node) = ancestor {
             self.state.work(1)?;
             if self.fresh_button(node) {
                 self.state.work(nodes.len())?;
@@ -74,9 +73,7 @@ impl Bridge<'_> {
             }
             ancestor = self.doc.nodes.parent(node);
         }
-        // The final permitted step may exhaust the chain. The tree operation
-        // still checks the prospective parent-plus-child depth independently.
-        if ancestor.is_none() {Ok(())} else {Err("BUTTON caption ancestry limit reached.".into())}
+        Ok(())
     }
 }
 

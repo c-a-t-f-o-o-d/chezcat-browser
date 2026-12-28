@@ -260,9 +260,9 @@ fn limits_and_cancellation_stop_every_kind_of_move() {
     let count = limited(100, "<!DOCTYPE html><p>a<b>c").unwrap();
     assert_eq!(limited(count, "<!DOCTYPE html><p>a<b>c").unwrap(), count);
     assert_eq!(limited(count - 1, "<!DOCTYPE html><p>a<b>c").unwrap_err(), format!("HTML document node limit reached ({} nodes).", count - 1));
-    let deep = "<div>".repeat(MAX_DEPTH + 1);
-    assert!(build(&deep, options(None, false)).unwrap_err().starts_with("HTML document nesting limit reached"));
-    assert!(build(&deep, options(Some(FragmentContext::html("div")), false)).unwrap_err().contains("fragment depth"));
+    let deep = "<div>".repeat(1000);
+    assert_eq!(build(&deep, options(None, false)).unwrap().0.nodes.len(), 1004);
+    assert_eq!(build(&deep, options(Some(FragmentContext::html("div")), false)).unwrap().0.nodes.len(), 1001);
     let source = format!("<table>{}</table>", "<a>x<div>y</a>".repeat(3000));
     let calls = std::cell::Cell::new(0);
     let counted = || { calls.set(calls.get() + 1); Ok(()) };

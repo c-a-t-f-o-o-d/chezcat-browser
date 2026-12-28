@@ -1067,7 +1067,7 @@ document.title='verified-template-inner-html';
     assert!(!page.has_host_tasks());
     let before = page.state.retained;
     let live_nodes = doc.nodes.len();
-    let refused = page.console_eval(&mut doc, &mut forms, "template.innerHTML='<table><tr><td>'+'<div>'.repeat(200);");
+    let refused = page.console_eval(&mut doc, &mut forms, "template.innerHTML='<table><tr><td>'+'<br>'.repeat(20000);");
     assert_eq!(refused.errors, 1);
     assert_eq!(page.state.retained, before);
     assert_eq!(doc.nodes.len(), live_nodes);
@@ -4184,14 +4184,13 @@ fn general_dom_creation_shares_the_existing_node_growth_bound() {
 }
 
 #[test]
-fn dynamic_dom_depth_is_bounded_and_next_script_can_run() {
+fn scripts_can_build_trees_of_any_depth() {
     let (doc, _, page, outcome) = page("<p>depth</p>", &[
         "var tree=document.createElement('div'),tail=tree;for(var i=0;i<150;i++){var child=document.createElement('div');tail.appendChild(child);tail=child;}",
-        "if(tree.isConnected||tail.parentNode===null)throw 'invalid detached tree';document.title='DOM depth recovered';",
+        "var levels=0;for(var at=tail;at;at=at.parentNode)levels++;if(tree.isConnected||levels!==151)throw 'invalid detached tree';document.title='DOM depth recovered';",
     ]);
-    assert_eq!(outcome.errors, 1, "{}", page.report());
+    assert_eq!(outcome.errors, 0, "{}", page.report());
     assert_eq!(doc.title, "DOM depth recovered");
-    assert!(page.report().contains("tree depth limit"), "{}", page.report());
 }
 
 #[test]

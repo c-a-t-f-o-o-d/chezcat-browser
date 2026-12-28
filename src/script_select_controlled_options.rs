@@ -63,7 +63,7 @@ impl Bridge<'_>{
  fn option_state_work(&mut self,object:u32)->Result<(),String>{
   let options=node_index(object).and_then(|node|forms::option_list(self.doc,node)).and_then(|list|self.forms.controls.get(&list))
    .and_then(|control|control.select.as_ref()).map_or(0,|state|state.options.len());
-  self.state.work(options.saturating_mul(2).saturating_add(dom_tree::MAX_DOM_DEPTH))
+  self.state.work(options.saturating_mul(2).saturating_add(128))
  }
  fn native_option_selected_target(&mut self,object:u32)->Result<(usize,usize),String>{
   self.validate_option_selected(object).map_err(|(_,message)|message)?;let node=self.node(object)?;

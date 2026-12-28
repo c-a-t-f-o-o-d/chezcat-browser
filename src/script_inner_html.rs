@@ -292,16 +292,8 @@ impl Bridge<'_> {
         let mut images = Vec::new();
         let mut undecided = Vec::new();
         let mut styles = Vec::new();
-        let mut depth = vec![0usize; staged.nodes.len()];
-        let mut parent_depth = 0usize;
-        let mut ancestor = Some(node);
-        while let Some(parent) = ancestor { self.state.work(1)?; parent_depth += 1; ancestor = self.doc.nodes.parent(parent); }
         for local in 0..staged.nodes.len() {
             self.state.work(1 + staged.nodes[local].children.len())?;
-            for &child in &staged.nodes[local].children {
-                depth[child] = depth[local] + 1;
-                if depth[child].saturating_add(parent_depth) > 128 { return Err("DOM tree depth limit reached during HTML replacement.".into()); }
-            }
             if local == 0 { continue; }
             let item = &staged.nodes[local];
             bytes = bytes.checked_add(node_bytes(item)).ok_or("HTML fragment retained size overflow.")?;

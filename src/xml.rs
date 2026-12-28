@@ -659,8 +659,6 @@ impl<'a> Parser<'a> {
             attrs.push(Attribute { name: AttributeName { namespace: AttributeName::namespace_storage(namespace)?, qualified: attribute.into() }, value: value.into() });
         }
         self.flush()?;
-        // The root record counts as one of the nested nodes.
-        if self.open.len() + 1 >= MAX_DEPTH { return Err(Failure::Stopped(format!("XML document nesting limit reached ({MAX_DEPTH} open nodes)."))); }
         let node = self.element(&name, namespace.as_deref(), attrs)?;
         self.root = true;
         if empty { self.bindings.truncate(bindings); self.finish(node) } else { push(&mut self.open, Open { node, name, bindings }) }

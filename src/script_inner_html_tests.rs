@@ -295,8 +295,8 @@ var root=document.getElementById('root');
     let (mut doc,mut forms,mut page,_)=run("<div id=root>held</div>","");
     let root=(0..doc.nodes.len()).find(|&node|doc.attr(node,"id")==Some("root")).unwrap();
     let children=doc.nodes[root].children.clone();
-    let deep="<div>".repeat(200);
-    for source in ["<b>x</b><template>x</template>","<svg><script></script></svg>",&deep] {
+    let large="<br>".repeat(20_000);
+    for source in ["<b>x</b><template>x</template>","<svg><script></script></svg>",&large] {
         let nodes=doc.nodes.len();
         assert!(Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state}.set_inner_html(root,source).is_err(),"{source}");
         assert_eq!((doc.nodes.len(),&doc.nodes[root].children),(nodes,&children),"{source}");
@@ -329,7 +329,7 @@ var root=document.getElementById('root');
     let script = crate::html::parse_fragment("<script>x</script\u{b}><img src=still-script>", "div", true).unwrap();
     assert_eq!(script.nodes.len(), 3);
     assert!(matches!(&script.nodes[2].kind, NodeKind::Text(text) if text.contains("<img")));
-    assert!(crate::html::parse_fragment(&"<div>".repeat(129), "div", true).is_err());
+    assert_eq!(crate::html::parse_fragment(&"<div>".repeat(129), "div", true).unwrap().nodes.len(), 130);
     assert!(crate::html::parse_fragment(&"<br>".repeat(20_000), "div", true).is_err());
 }
 
@@ -394,7 +394,7 @@ check(document.getElementById('body'),'<table></table>','');
     assert_eq!(outcome.errors, 0, "{}", page.report());
     let nested = crate::html::parse_fragment("<section><table></table><table></table></section>", "div", true).unwrap();
     assert_eq!(nested.nodes[1].children.len(), 2);
-    assert!(crate::html::parse_fragment(&format!("{}<table></table>", "<div>".repeat(127)), "div", true).is_err());
+    assert_eq!(crate::html::parse_fragment(&format!("{}<table></table>", "<div>".repeat(127)), "div", true).unwrap().nodes.len(), 129);
 }
 
 #[test]
@@ -541,17 +541,16 @@ Promise.resolve().then(function(){if(calls!==1)throw 'missing mutation delivery'
 }
 
 #[test]
-fn fragment_formatting_adopted_depth_refuses_before_publication_and_allows_recovery(){
+fn fragment_formatting_is_adopted_at_any_depth(){
     let source=format!("{}<div id=root><i>old</i></div>{}","<div>".repeat(122),"</div>".repeat(122));
     let(mut doc,mut forms,mut page,out)=run(&source,"");
     assert_eq!(out.errors,0,"{}",page.report());
     let root=(0..doc.nodes.len()).find(|&i|doc.attr(i,"id")==Some("root")).unwrap();
-    let original=doc.nodes[root].children.clone();let count=doc.nodes.len();
+    let original=doc.nodes[root].children.clone();
     let mut bridge=Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state};
-    let error=bridge.set_inner_html(root,"<a>prefix<p><span><b>deep</b></span></a></p>").unwrap_err();
-    assert!(error.contains("depth limit"),"{error}");
-    assert_eq!(bridge.doc.nodes.len(),count);assert_eq!(bridge.doc.nodes[root].children,original);
-    assert_eq!(bridge.doc.nodes.parent(original[0]),Some(root));
+    bridge.set_inner_html(root,"<a>prefix<p><span><b>deep</b></span></a></p>").unwrap();
+    assert_eq!(bridge.doc.nodes[root].children.len(),2);
+    assert_eq!(bridge.doc.nodes.parent(original[0]),None);
     bridge.set_inner_html(root,"<i>ok</i>").unwrap();
     assert_ne!(bridge.doc.nodes[root].children,original);
 }
@@ -692,10 +691,10 @@ verify(detached);verify(connected);
         page.begin_job();
         page.runtime.execute(&format!("var checked={target},retained=checked.firstChild,before=checked.innerHTML;"),
             &mut Bridge {doc:&mut doc,forms:&mut forms,state:&mut page.state}).unwrap();
-        let deep = format!("<span>A<section>B</span>C</section>D{}", "<div>".repeat(200));
+        let large = format!("<span>A<section>B</span>C</section>D{}", "<br>".repeat(8_000));
         for (markup, expected) in [
             ("<select><option><span>A</span></option></select><form><template></template></form>", "HTML fragment replacement of native controls/forms or unsupported resources is not implemented."),
-            (deep.as_str(), "HTML fragment depth limit reached."),
+            (large.as_str(), "DOM appended-node limit reached"),
         ] {
             page.begin_job();
             let tree=format!("{:?}",doc.nodes);

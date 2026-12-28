@@ -313,11 +313,11 @@ if(button.name!=='via-alias'||button.value!=='raw\r\nvalue'||button.form!==docum
 }
 
 #[test]
-fn created_button_caption_ancestry_preserves_exact_tree_depth_boundary_and_recovery() {
+fn created_button_caption_ancestry_is_checked_at_any_depth() {
     let (mut doc,mut forms,mut page)=fixture();
     run(&mut doc,&mut forms,&mut page,r#"
 var boundaryRoot=document.createElement('div'),boundaryTail=boundaryRoot;
-for(var depth=1;depth<128;depth++){
+for(var depth=1;depth<200;depth++){
  var next=document.createElement('div');boundaryTail.appendChild(next);boundaryTail=next;
 }
 var beyond=document.createElement('span');
@@ -328,29 +328,20 @@ if(boundaryTail.getRootNode()!==boundaryRoot||boundaryRoot.isConnected||boundary
             && doc.nodes.parent(node).is_none() && !entry.children.is_empty()).then_some(node)).unwrap();
     let mut tail=root;let mut depth=1;
     while let Some(&child)=doc.nodes[tail].children.first() {tail=child;depth+=1;}
-    assert_eq!(depth,128,"The original maximum tree must remain admissible");
+    assert_eq!(depth,200);
     let beyond=doc.nodes.iter().enumerate().find_map(|(node,_)|
         (page.state.dom.created.contains(&node) && tag(&doc,node)=="span" && doc.nodes.parent(node).is_none()).then_some(node)).unwrap();
     {
         let mut bridge=Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state};
-        assert!(bridge.validate_button_children(tail,&[beyond]).is_ok(),"An exactly exhausted128-step ancestry is complete");
-        // Internal cycle control: completing128steps is not sufficient when
-        // ancestry is still present. Restore the synthetic link immediately.
+        assert!(bridge.validate_button_children(tail,&[beyond]).is_ok());
+        // A cycle, which no operation makes, ends with the work of the job.
         bridge.doc.nodes.set_wrong_parent(root,Some(root));
-        assert!(bridge.validate_button_children(tail,&[beyond]).unwrap_err().contains("BUTTON caption ancestry limit"));
+        assert!(bridge.validate_button_children(tail,&[beyond]).is_err());
         bridge.doc.nodes.set_wrong_parent(root,None);
     }
-    let model=controls(&forms);let parents=doc.nodes.parents().clone();let connected=doc.nodes.connections();
-    let children=doc.nodes.iter().map(|entry|entry.children.clone()).collect::<Vec<_>>();
-    let retained=page.state.retained;let commits=page.state.dom_commits;
-    let result=page.console_eval(&mut doc,&mut forms,"boundaryTail.appendChild(beyond);");
-    assert_eq!(result.errors,1,"{}",page.report());
-    assert!(page.report().contains("DOM tree depth limit reached"),"{}",page.report());
-    assert_eq!(controls(&forms),model);assert_eq!(*doc.nodes.parents(),parents);assert_eq!(doc.nodes.connections(),connected);
-    assert_eq!(doc.nodes.iter().map(|entry|entry.children.clone()).collect::<Vec<_>>(),children);
-    assert_eq!(page.state.retained,retained);assert_eq!(page.state.dom_commits,commits);
-    run(&mut doc,&mut forms,&mut page,"if(boundaryTail.getRootNode()!==boundaryRoot||beyond.parentNode!==null||boundaryRoot.isConnected)throw 'partial depth mutation';document.title='Exact depth recovered';");
-    assert_eq!(doc.title,"Exact depth recovered");
+    page.begin_job();
+    run(&mut doc,&mut forms,&mut page,"boundaryTail.appendChild(beyond);if(beyond.getRootNode()!==boundaryRoot||beyond.parentNode!==boundaryTail||boundaryRoot.isConnected)throw 'deep insertion';document.title='Deep insertion passed';");
+    assert_eq!(doc.title,"Deep insertion passed");
 }
 
 #[test]

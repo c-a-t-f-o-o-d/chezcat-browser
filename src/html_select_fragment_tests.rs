@@ -88,7 +88,7 @@ fn select_fragment_rich_content_nesting_and_misplaced_ends_follow_the_body_rules
         assert_eq!(fragment_shape(source, "div"), expected, "{source}");
     }
     assert!(parse_fragment(&format!("<select>{}</select>", "<option>x".repeat(MAX_NODES)), "div", true).is_err());
-    assert!(parse_fragment(&format!("{}<select><option>x", "<div>".repeat(MAX_DEPTH - 2)), "div", true).is_err());
+    assert_eq!(parse_fragment(&format!("{}<select><option>x", "<div>".repeat(1000)), "div", true).unwrap().nodes.len(), 1004);
     let template = parse_fragment("<select><option>x</option></select>", "template", true).unwrap();
     assert_eq!(template.nodes[0].children.len(), 1);
     assert_eq!(node_tag(&template, template.nodes[0].children[0]), "select");

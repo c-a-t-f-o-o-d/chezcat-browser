@@ -143,10 +143,10 @@ fn fragment_legacy_void_uses_real_node_budget_without_growing_open_depth() {
         assert_eq!(parse_fragment(&full, "div", true).unwrap().nodes.len(), MAX_NODES);
         assert!(parse_fragment(&format!("{full}<{name}>"), "div", true).unwrap_err().contains("node limit"));
     }
-    let deep = format!("{}<basefont><bgsound>A", "<div>".repeat(MAX_DEPTH - 1));
+    let deep = format!("{}<basefont><bgsound>A", "<div>".repeat(1000));
     let doc = parse_fragment(&deep, "div", true).unwrap();
-    assert_eq!(doc.nodes.len(), MAX_DEPTH + 3);
-    assert!(parse_fragment(&format!("{deep}<span>"), "div", true).unwrap_err().contains("depth limit"));
+    assert_eq!(doc.nodes.len(), 1004);
+    assert_eq!(parse_fragment(&format!("{deep}<span>"), "div", true).unwrap().nodes.len(), 1005);
 }
 
 #[test]

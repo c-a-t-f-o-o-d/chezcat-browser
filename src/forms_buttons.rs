@@ -121,14 +121,13 @@ fn projected_caption(doc: &Document, root: usize, destination: Option<(usize, &[
     seen.try_reserve(doc.nodes.len()).map_err(|_| "BUTTON caption topology reservation failed.")?;
     seen.resize(doc.nodes.len(),false);
     seen[root] = true;
-    stack.push((root,1usize,true));
+    stack.push((root,true));
     let mut queued = 1usize;
     let mut raw_chars = 0usize;
     let mut pending_space = false;
     let mut caption = String::new();
     caption.try_reserve(256 * 4).map_err(|_| "BUTTON caption reservation failed.")?;
-    while let Some((node,depth,visible)) = stack.pop() {
-        if depth > 128 { return Err("BUTTON caption depth limit reached; no control was admitted.".into()); }
+    while let Some((node,visible)) = stack.pop() {
         if node != root && !button_caption_node(doc,node) {
             return Err("BUTTON captions require passive text, wrappers or inline shapes; unsupported descendants cannot be admitted.".into());
         }
@@ -153,7 +152,7 @@ fn projected_caption(doc: &Document, root: usize, destination: Option<(usize, &[
                 return Err("BUTTON caption topology or walk limit reached; no control was admitted.".into());
             }
             seen[child] = true; queued += 1;
-            stack.push((child,depth + 1,visible));
+            stack.push((child,visible));
         }
     }
     Ok(caption)

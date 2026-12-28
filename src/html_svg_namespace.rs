@@ -59,7 +59,7 @@ pub(super) fn dom_attribute(tag:&str,name:&super::AttributeName,value:&str)->boo
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::html::{parse, parse_fragment, Document, Node, NodeKind, MAX_DEPTH, MAX_NODES};
+    use crate::html::{parse, parse_fragment, Document, Node, NodeKind, MAX_NODES};
 
     #[test]
     fn template_svg_keeps_background_values_and_only_safe_ones_transfer() {
@@ -239,17 +239,17 @@ mod tests {
     }
 
     #[test]
-    fn svg_namespace_node_and_stack_limits_preserve_prefix_and_fragment_refusal() {
-        let depth = format!("<svg id=root>{}{}", "<g>".repeat(MAX_DEPTH), "</g>".repeat(MAX_DEPTH));
+    fn svg_namespace_node_limit_preserves_prefix_and_fragment_refusal() {
+        let depth = format!("<svg id=root>{}{}", "<g>".repeat(1000), "</g>".repeat(1000));
         let doc = parse(&depth);
-        assert_eq!(doc.nodes.len(), MAX_DEPTH);
+        assert_eq!(doc.nodes.len(), 1002);
         assert_eq!(node(&doc, "root").namespace, Namespace::Svg);
         let many = format!("<svg id=root>{}</svg>", "<circle/>".repeat(MAX_NODES));
         let doc = parse(&many);
         assert_eq!(doc.nodes.len(), MAX_NODES);
         assert!(doc.nodes[1..].iter().all(|n| n.namespace == Namespace::Svg));
         assert!(parse_fragment(&many, "div", true).unwrap_err().contains("node limit"));
-        assert!(parse_fragment(&depth, "div", true).unwrap_err().contains("depth limit"));
+        assert_eq!(parse_fragment(&depth, "div", true).unwrap().nodes.len(), 1002);
         // An HTML element that is only named svg does not select foreign rules.
         let doc = parse_fragment("<circle/>", "svg", false).unwrap();
         assert_eq!(doc.nodes[1].namespace, Namespace::Html);

@@ -252,8 +252,8 @@ fn scoped_end_retains_real_node_depth_and_formatting_capacity_limits() {
     let full = "<h2></h1>".repeat(MAX_NODES - 1);
     assert_eq!(parse_fragment(&full, "div", true).unwrap().nodes.len(), MAX_NODES);
     assert!(parse_fragment(&format!("{full}<h2>"), "div", true).unwrap_err().contains("node limit"));
-    let deep = format!("{}<h2>A</h1>", "<span>".repeat(MAX_DEPTH));
-    assert!(parse_fragment(&deep, "div", true).unwrap_err().contains("depth limit"));
+    let deep = format!("{}<h2>A</h1>", "<span>".repeat(1000));
+    assert_eq!(parse_fragment(&deep, "div", true).unwrap().nodes.len(), 1003);
 }
 
 #[test]

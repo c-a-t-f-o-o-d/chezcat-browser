@@ -346,10 +346,10 @@ fn stray_ends_charge_real_node_capacity_and_preserve_ordinary_depth_guards() {
     let full = "</p>".repeat(MAX_NODES - 1);
     assert_eq!(parse_fragment(&full, "div", true).unwrap().nodes.len(), MAX_NODES);
     assert!(parse_fragment(&format!("{full}</br>"), "div", true).unwrap_err().contains("node limit"));
-    let deep = "<div>".repeat(MAX_DEPTH - 1);
-    assert!(parse_fragment(&format!("{deep}</p>"), "div", true).unwrap_err().contains("depth limit"));
+    let deep = "<div>".repeat(1000);
+    assert_eq!(parse_fragment(&format!("{deep}</p>"), "div", true).unwrap().nodes.len(), 1002);
     let void = parse_fragment(&format!("{deep}</br>"), "div", true).unwrap();
-    assert_eq!(void.nodes.len(), MAX_DEPTH + 1);
+    assert_eq!(void.nodes.len(), 1002);
     empty_native(&void, void.nodes.len() - 1, "br");
 }
 
@@ -477,5 +477,5 @@ fn stray_ends_bound_template_state_by_open_depth_and_charge_only_real_nodes() {
         Some(LoadedTree { nodes, check_cancel: &|| Ok(()) }), None);
     assert_eq!(limited(3).unwrap().nodes.len(), 3);
     assert!(limited(2).unwrap_err().contains("node limit"));
-    assert!(parse_fragment(&"<template>".repeat(MAX_DEPTH), "template", true).unwrap_err().contains("depth limit"));
+    assert_eq!(parse_fragment(&"<template>".repeat(1000), "template", true).unwrap().nodes.len(), 1001);
 }

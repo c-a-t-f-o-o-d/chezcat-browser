@@ -88,6 +88,9 @@ mod generic_document_tests;
 #[path="script_loaded_document_clone_tests.rs"]
 mod loaded_document_clone_tests;
 #[cfg(test)]
+#[path="script_deep_tree_tests.rs"]
+mod deep_tree_tests;
+#[cfg(test)]
 #[path="script_pi_domstring_validation_tests.rs"]
 mod pi_domstring_validation_tests;
 #[cfg(test)]
