@@ -97,7 +97,8 @@ fn stopped_press_keeps_focus_and_selection_and_still_clicks() {
         press(app, 10, 50);
         release(app, 10, 50);
         logged(app, "mousedown:field focus click:field mousedown:tool click:tool");
-        assert!(app.selection.is_none());
+        // A frame can overtake the answer to the press.
+        until(app, "the old selection", |app| app.selection.is_none());
         press(app, 20, 90);
         logged(app, "mousedown:field focus click:field mousedown:tool click:tool mousedown:plain blur");
     });
