@@ -31,7 +31,7 @@ pub(crate) struct Encoding(Kind);
 /// Encodings cross by their names.
 #[cfg(test)]
 impl crate::wire::Wire for Encoding {
-    fn write(&self, out: &mut Vec<u8>) { self.name().to_owned().write(out); }
+    fn write(&self, out: &mut crate::wire::Output) { self.name().to_owned().write(out); }
     fn read(input: &mut crate::wire::Input<'_>) -> Result<Self, crate::wire::Broken> {
         let name = String::read(input)?;
         Self::label(&name).filter(|encoding| encoding.name() == name).ok_or(crate::wire::Broken::Value)

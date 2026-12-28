@@ -564,7 +564,7 @@ mod tests {
             }).unwrap());
         }
         for (own, other) in [(0, 1), (1, 0)] {
-            let mut bytes = Vec::new();
+            let mut bytes = crate::wire::Output::new();
             lines[own].1.write(&mut bytes);
             assert_eq!(MediaTasks::read(&mut Input::of(lines[own].0, &bytes)).unwrap().number(), lines[own].1.number());
             assert_eq!(MediaTasks::read(&mut Input::of(lines[other].0, &bytes)).err(), Some(Broken::Value));

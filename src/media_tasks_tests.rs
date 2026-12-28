@@ -336,7 +336,7 @@ fn a_line_of_another_page_is_no_player() {
     use crate::wire::{Broken, Input, Wire};
     let (own, other) = (Side::new(), Side::new());
     let line = Tasks::of_page(own, 4);
-    let mut bytes = Vec::new();
+    let mut bytes = crate::wire::Output::new();
     line.write(&mut bytes);
     assert_eq!(Tasks::read(&mut Input::of(other, &bytes)).err(), Some(Broken::Value));
     assert_eq!(Tasks::read(&mut Input::of(own, &bytes)).unwrap().number(), line.number());

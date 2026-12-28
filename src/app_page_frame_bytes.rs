@@ -25,7 +25,7 @@ wire!(struct Region { node, area, link, control, drawing, own });
 
 /// Only places that the text has are read, because they are looked up later.
 impl Wire for Edges {
-    fn write(&self, out: &mut Vec<u8>) {
+    fn write(&self, out: &mut crate::wire::Output) {
         match self {
             Self::Even(advance) => (true, *advance).write(out),
             Self::Shaped { along, starts, rtl } => { false.write(out); along.write(out); starts.write(out); rtl.write(out); }
@@ -51,7 +51,7 @@ impl Wire for Edges {
 
 /// The content of a drawing can have drawings with content.
 impl Wire for Inset {
-    fn write(&self, out: &mut Vec<u8>) {
+    fn write(&self, out: &mut crate::wire::Output) {
         (self.node, self.corner).write(out);
         self.area.write(out);
         self.placed.write(out);
@@ -77,7 +77,7 @@ by_number!(ViewportLayout, layout::build(&html::parse("<p>Text"), 100, 1.0, &Has
 
 /// The pixels cross. The painter of a page leaves nothing else behind.
 impl Wire for Canvas {
-    fn write(&self, out: &mut Vec<u8>) {
+    fn write(&self, out: &mut crate::wire::Output) {
         assert!(self.ui_font_spec(1).is_none(), "the font of the browser is not for a page");
         (self.width, self.height).write(out);
         self.pixels.write(out);
@@ -116,7 +116,7 @@ fn the_pixels_of_a_frame_fit_its_size() {
     let sent = crate::wire::across(canvas);
     assert_eq!((sent.width, sent.height, sent.pixels[4]), (3, 2, 0x123456));
     let read = |size: (usize, usize), count: usize| {
-        let mut bytes = Vec::new();
+        let mut bytes = crate::wire::Output::new();
         size.write(&mut bytes);
         vec![7u32; count].write(&mut bytes);
         Canvas::read(&mut Input::new(&bytes)).err()

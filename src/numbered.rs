@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// The page side of one tab: the threads that read, run and draw its pages.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Side(u64);
 
 impl Side {
@@ -99,7 +99,7 @@ impl<T: Numbered> Drop for Number<T> {
 /// it belongs to the page side of this line.
 #[cfg(test)]
 impl<T: Numbered> crate::wire::Wire for Number<T> {
-    fn write(&self, out: &mut Vec<u8>) { self.0.write(out); }
+    fn write(&self, out: &mut crate::wire::Output) { self.0.write(out); }
     fn read(input: &mut crate::wire::Input<'_>) -> Result<Self, crate::wire::Broken> {
         let number = u64::read(input)?;
         let mut records = open::<T>();
@@ -142,7 +142,7 @@ mod tests {
         assert_eq!(note.side(), own);
         let text = |side| reach(side, note.number(), |note: &mut Note| note.0);
         assert_eq!((text(own), text(other)), (Some("own"), None));
-        let mut bytes = Vec::new();
+        let mut bytes = crate::wire::Output::new();
         note.write(&mut bytes);
         // A line without a side takes no number at all.
         for mut input in [Input::of(other, &bytes), Input::new(&bytes)] {

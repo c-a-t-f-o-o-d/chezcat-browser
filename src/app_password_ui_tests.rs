@@ -892,9 +892,9 @@ fn authorized(app: &mut App, id: u64) -> Result<Vec<u8>, String> {
     let prepared = app.prepare_native_password(&site, &username)?;
     app.passwords_mut().unwrap().native_target = Some(prepared);
     let fill = app.authorize_password_fill(id)?;
-    let mut bytes = Vec::new();
+    let mut bytes = crate::wire::Output::new();
     crate::wire::Wire::write(&fill, &mut bytes);
-    Ok(bytes)
+    Ok(bytes.to_vec())
 }
 
 fn times(bytes: &[u8], text: &str) -> usize {
@@ -916,7 +916,7 @@ fn a_fill_carries_one_password_and_no_other_record() {
         app.select_password(id);
         app.passwords_mut().unwrap().revealed = Some((id, Instant::now() + REVEAL_TIME));
         assert_eq!(app.password_revealed_text(), Some(SECRET));
-        let mut view = Vec::new();
+        let mut view = crate::wire::Output::new();
         crate::wire::Wire::write(&app.capture_viewport_request(1, None).unwrap(), &mut view);
         for own in [SECRET, USER, "Second-secret", "notes.example"] { assert_eq!(times(&view, own), 0, "{own} crosses with a view"); }
     });

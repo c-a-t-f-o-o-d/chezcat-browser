@@ -46,9 +46,9 @@ fn opaque_origins_have_one_text_and_equal_only_themselves() {
 #[test]
 fn second_process_makes_an_origin() {
     if std::env::var_os("CHEZCAT_TEST_OTHER_PAGE").is_none() { return; }
-    let mut bytes = Vec::new();
+    let mut bytes = crate::wire::Output::new();
     crate::wire::Wire::write(&Origin::opaque(), &mut bytes);
-    println!("origin:{bytes:?};");
+    println!("origin:{:?};", bytes.to_vec());
 }
 
 #[test]

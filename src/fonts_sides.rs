@@ -191,7 +191,7 @@ mod bytes {
 
     /// A sealed value never changes, so it crosses by number.
     impl<T: Sample> Wire for Sealed<T> {
-        fn write(&self, out: &mut Vec<u8>) { write_number(&self.0, out); }
+        fn write(&self, out: &mut crate::wire::Output) { write_number(&self.0, out); }
         fn read(input: &mut Input<'_>) -> Result<Self, Broken> { read_number(input).map(Self) }
         fn any(pick: &mut Pick) -> Self { T::samples()[pick.below(2)].clone() }
     }
@@ -216,14 +216,14 @@ mod bytes {
     wire!(struct SentBook { installed, page_fonts, others });
 
     impl Wire for Drawn {
-        fn write(&self, out: &mut Vec<u8>) { self.sealed.write(out); }
+        fn write(&self, out: &mut crate::wire::Output) { self.sealed.write(out); }
         fn read(input: &mut Input<'_>) -> Result<Self, Broken> { Ok(Self { sealed: Wire::read(input)?, own: Arc::default() }) }
         fn any(pick: &mut Pick) -> Self { Self { sealed: Wire::any(pick), own: Arc::default() } }
     }
 
     /// A page load hands its fonts over in a book.
     impl Wire for Book {
-        fn write(&self, out: &mut Vec<u8>) { self.sent().write(out); }
+        fn write(&self, out: &mut crate::wire::Output) { self.sent().write(out); }
         fn read(input: &mut Input<'_>) -> Result<Self, Broken> { Ok(SentBook::read(input)?.open(None)) }
         fn any(pick: &mut Pick) -> Self { SentBook::any(pick).open(None) }
     }

@@ -1652,7 +1652,7 @@ pub(crate) mod tests {
 
     /// A copy that shares no memory with this one, except for loaded fonts.
     fn sent<T: crate::wire::Wire>(value: &T) -> T {
-        let mut bytes = Vec::new();
+        let mut bytes = crate::wire::Output::new();
         value.write(&mut bytes);
         T::read(&mut crate::wire::Input::new(&bytes)).unwrap()
     }
@@ -1921,7 +1921,7 @@ mod bytes {
     wire!(struct FontFace { family, weight, heaviest, widths, slants, sources, ranges, display, family_display, measures, settings, error });
 
     impl Wire for PageFace {
-        fn write(&self, out: &mut Vec<u8>) {
+        fn write(&self, out: &mut crate::wire::Output) {
             let Self { id, standing, rule, face, changed, extent, ranges, progress, since, font, first, asked, bytes, held } = self;
             // The object of a script stays with its page, which links it again.
             let _ = held;
@@ -1957,7 +1957,7 @@ mod bytes {
     }
 
     impl Wire for PageFonts {
-        fn write(&self, out: &mut Vec<u8>) {
+        fn write(&self, out: &mut crate::wire::Output) {
             let Plan { version, faces, families, bytes, unseen } = &*self.0;
             // The families follow from the faces. What a picture has left out
             // stays with the one who paints it.

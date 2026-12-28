@@ -364,7 +364,7 @@ fn what_a_load_names_belongs_to_its_page() {
     let scripts = ParserNetwork::keep(own, ParserAsyncNetwork {
         mode: http::FetchMode::Normal, started: Instant::now(), allowance: Arc::new(NetworkAllowance::default()),
     });
-    let mut bytes = Vec::new();
+    let mut bytes = crate::wire::Output::new();
     Ask::Budget { scripts, unspent: 7 }.write(&mut bytes);
     assert_eq!(Ask::read(&mut Input::of(other, &bytes)).err(), Some(Broken::Value));
     // The question is gone, and its record with it.
@@ -373,7 +373,7 @@ fn what_a_load_names_belongs_to_its_page() {
     let (_, answers) = mpsc::channel();
     let port = Port::new(own, asks, answers);
     assert_eq!(port.side(), own);
-    let mut stop = Vec::new();
+    let mut stop = crate::wire::Output::new();
     port.stop.write(&mut stop);
     assert_eq!(Number::<Stop>::read(&mut Input::of(other, &stop)).err(), Some(Broken::Value));
     assert!(Number::<Stop>::read(&mut Input::of(own, &stop)).is_ok());

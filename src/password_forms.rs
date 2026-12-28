@@ -20,7 +20,7 @@ pub struct Candidate {
 /// The user typed it into the page. It crosses to the window once, to be saved.
 #[cfg(test)]
 impl crate::wire::Wire for Candidate {
-    fn write(&self, out: &mut Vec<u8>) {
+    fn write(&self, out: &mut crate::wire::Output) {
         let Self { origin, username, secret } = self;
         for text in [origin, username] { text.write(out); }
         secret.write(out);

@@ -32,7 +32,7 @@ mod bytes {
     use crate::wire::{wire, Broken, Input, Pick, Wire};
     type Startup = PageStartup<'static>;
     impl Wire for StartFonts<'static> {
-        fn write(&self, out: &mut Vec<u8>) { self.sent().write(out); }
+        fn write(&self, out: &mut crate::wire::Output) { self.sent().write(out); }
         fn read(input: &mut Input<'_>) -> Result<Self, Broken> { SentBook::read(input).map(Self::Sent) }
         fn any(pick: &mut Pick) -> Self { Self::Sent(SentBook::any(pick)) }
     }

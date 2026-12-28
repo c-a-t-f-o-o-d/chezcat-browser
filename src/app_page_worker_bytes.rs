@@ -17,7 +17,7 @@ use crate::script_request_core::{Consumer, Failure, TargetScope, TransferNews};
 use crate::scripting::{DynamicImage, Navigation as PageNavigation};
 use crate::session_history::ScrollRestoration;
 use crate::url::HttpUrl;
-use crate::wire::{by_number, read_whole, wire, Wire};
+use crate::wire::{by_number, once, read_whole, wire, Broken, Input, Output, Pick, Wire};
 
 wire!(struct PageKey { tab, document, generation });
 wire!(struct Ticket { page_key, sequence });
@@ -62,7 +62,13 @@ wire!(struct ImageMarks { cors, referrer, priority });
 wire!(struct DynamicImage { marks, node, generation, source, density, base, origin, policy, outside, available });
 wire!(struct PageNavigation { target, request, form_policy, replace, reload, fragment_navigation });
 // Pictures are decoded on the page side, and nobody changes them later.
-by_number!(Bitmap { width, height, pixels }, Bitmap { width: 1, height: 1, pixels: vec![0xff00_0000] });
+once!(Bitmap { width, height, pixels } if |read| read.width.checked_mul(read.height) == Some(read.pixels.len()));
+impl Bitmap {
+    fn sample(pick: &mut Pick) -> Self {
+        let (width, height) = (pick.below(3), pick.below(3));
+        Self { width, height, pixels: (0..width * height).map(|_| Wire::any(pick)).collect() }
+    }
+}
 by_number!(Animation, Animation { frames: Vec::new(), plays: None, film: None });
 wire!(enum Layer { Image, Background });
 wire!(struct MediaEnvironment { width, height, hover });
@@ -104,8 +110,8 @@ wire!(some of Completion {
 impl<C: Wire> Command<C> {
     /// What the other side gets of this command.
     pub(super) fn across(self, side: Side) -> Self {
-        let mut bytes = Vec::new();
-        if self.write_some(&mut bytes) { read_whole(Some(side), bytes, Self::read_some) } else { self }
+        let mut bytes = Output::of(side);
+        if self.write_some(&mut bytes) { read_whole(bytes, Self::read_some) } else { self }
     }
 }
 
@@ -113,7 +119,7 @@ impl<P: Wire> Presentation<P> {
     /// What the window gets of a finished frame. All of it is on the screen or
     /// for the window, so nothing has to be erased here.
     pub(super) fn across(self) -> Self {
-        let mut bytes = Vec::new();
+        let mut bytes = Output::new();
         self.write(&mut bytes);
         let mut input = crate::wire::Input::new(&bytes);
         let view = Self::read(&mut input).expect("a frame can be read");
@@ -125,7 +131,7 @@ impl<P: Wire> Presentation<P> {
 impl Completion {
     /// What the other side gets of this result.
     pub(super) fn across(self, side: Side) -> Self {
-        let mut bytes = Vec::new();
-        if self.write_some(&mut bytes) { read_whole(Some(side), bytes, Self::read_some) } else { self }
+        let mut bytes = Output::of(side);
+        if self.write_some(&mut bytes) { read_whole(bytes, Self::read_some) } else { self }
     }
 }

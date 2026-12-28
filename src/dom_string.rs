@@ -165,7 +165,7 @@ impl From<&str> for DomString {fn from(text:&str)->Self{Self::from(text.to_owned
 /// Its code units cross. The text for the screen follows from them.
 #[cfg(test)]
 impl crate::wire::Wire for DomString {
-    fn write(&self, out: &mut Vec<u8>) { self.code_units().collect::<Vec<u16>>().write(out); }
+    fn write(&self, out: &mut crate::wire::Output) { self.code_units().collect::<Vec<u16>>().write(out); }
     fn read(input: &mut crate::wire::Input<'_>) -> Result<Self, crate::wire::Broken> {
         Self::from_units(&Vec::<u16>::read(input)?, usize::MAX).map_err(|_| crate::wire::Broken::Value)
     }
