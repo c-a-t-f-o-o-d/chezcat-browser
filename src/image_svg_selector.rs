@@ -34,9 +34,44 @@ enum Simple {
     Link,
     /// States that a static image never has, and generated content.
     Never,
-    Nth { step: i64, offset: i64, last: bool, of_type: bool },
+    /// `of` is the list that chooses the siblings that count.
+    Nth { step: i64, offset: i64, last: bool, of_type: bool, of: Option<Box<Counted>> },
     Any(Vec<Selector>),
     Not(Vec<Selector>),
+}
+
+/// The list behind `of` in `:nth-child()`. A selector is used for one file, so
+/// the places of its elements are counted once.
+struct Counted {
+    list: Vec<Selector>,
+    places: std::cell::OnceCell<Vec<i64>>,
+}
+
+impl Counted {
+    /// The place of each element among its siblings that match the list, and 0
+    /// for the others.
+    fn places(&self, nodes: &[Node], places: &[Place], last: bool, work: &mut Work<'_>) -> ImageResult<&[i64]> {
+        if let Some(found) = self.places.get() { return Ok(found); }
+        let mut found = vec![0; nodes.len()];
+        let mut count = |at: usize, place: &mut i64| -> ImageResult<()> {
+            if nodes[at].name == "#text" { return Ok(()); }
+            for selector in &self.list {
+                if selector.matches(nodes, places, at, work)? {
+                    *place += 1;
+                    found[at] = *place;
+                    break;
+                }
+            }
+            Ok(())
+        };
+        count(0, &mut 0)?;
+        for node in nodes {
+            let mut place = 0;
+            let mut children = node.children.iter();
+            while let Some(&child) = if last { children.next_back() } else { children.next() } { count(child, &mut place)?; }
+        }
+        Ok(self.places.get_or_init(|| found))
+    }
 }
 
 /// The namespace of an attribute in a selector.
@@ -277,7 +312,7 @@ impl Reader<'_> {
             specificity[2] += 1;
             return if known { Ok(Simple::Never) } else { Err(Stop::Invalid) };
         }
-        let nth = |step, offset, last, of_type| Simple::Nth { step, offset, last, of_type };
+        let nth = |step, offset, last, of_type| Simple::Nth { step, offset, last, of_type, of: None };
         let Some(argument) = argument else {
             specificity[1] += 1;
             return Ok(match name.as_str() {
@@ -331,12 +366,15 @@ impl Reader<'_> {
             "nth-child" | "nth-last-child" | "nth-of-type" | "nth-last-of-type" => {
                 specificity[1] += 1;
                 let of_type = name.ends_with("of-type");
-                let argument = argument.to_ascii_lowercase();
-                if argument.split_ascii_whitespace().any(|word| word == "of") {
-                    return Err(Stop::Invalid);
-                }
-                let (step, offset) = formula(argument.trim()).ok_or(Stop::Invalid)?;
-                Ok(nth(step, offset, last, of_type))
+                let (end, listed) = crate::css::formula_end(&argument, 0).unwrap_or((argument.len(), false));
+                let (step, offset) = formula(argument[..end].to_ascii_lowercase().trim()).ok_or(Stop::Invalid)?;
+                if !listed { return Ok(nth(step, offset, last, of_type)); }
+                if of_type { return Err(Stop::Invalid); }
+                let (_, behind) = name_at(&argument, end).ok_or(Stop::Invalid)?;
+                let mut reader = Reader { text: &argument, at: behind, names: self.names, free: false };
+                let list = reader.list(depth + 1)?;
+                add_most_specific(specificity, &list);
+                Ok(Simple::Nth { step, offset, last, of_type, of: Some(Box::new(Counted { list, places: std::cell::OnceCell::new() })) })
             }
             // Selectors 4 treats a selector without support as invalid.
             _ => Err(Stop::Invalid),
@@ -398,6 +436,14 @@ impl Reader<'_> {
             if typed || !(self.free && subject) { out.insert(whole, Simple::Within(space)); }
         }
         Ok(out)
+    }
+
+    fn list(&mut self, depth: usize) -> Parsed<Vec<Selector>> {
+        let mut out = Vec::new();
+        loop {
+            out.push(self.selector(depth)?);
+            if !self.eat(',') { return Ok(out); }
+        }
     }
 
     fn selector(&mut self, depth: usize) -> Parsed<Selector> {
@@ -494,14 +540,7 @@ pub(super) fn parse(text: &str, names: &Namespaces) -> Parsed<Vec<Selector>> {
 }
 
 fn parse_at(text: &str, depth: usize, names: &Namespaces) -> Parsed<Vec<Selector>> {
-    let mut reader = Reader { text, at: 0, names, free: depth != 0 };
-    let mut out = Vec::new();
-    loop {
-        out.push(reader.selector(depth)?);
-        if !reader.eat(',') {
-            return Ok(out);
-        }
-    }
+    Reader { text, at: 0, names, free: depth != 0 }.list(depth)
 }
 
 impl Selector {
@@ -583,12 +622,21 @@ impl Simple {
                 false
             }
             Self::Root => index == 0,
-            Self::Empty => node.children.is_empty() && node.text.is_empty(),
+            Self::Empty => {
+                // White space that only sets out the source does not count.
+                let blank = |text: &str| text.bytes().all(|byte| matches!(byte, b' ' | b'\t' | b'\n'));
+                work.tick(node.text.len() / 64 + node.children.len())?;
+                blank(&node.text) && node.children.iter().all(|&child| nodes[child].name == "#text" && blank(&nodes[child].text))
+            }
             Self::Link => node.name == "a" && (node.attr("href").is_some() || node.attr("xlink:href").is_some()),
             Self::Never => false,
-            Self::Nth { step, offset, last, of_type } => {
+            Self::Nth { step, offset, last, of_type, of } => {
                 let place = &places[index];
-                let position = if *of_type { place.index_of_type } else { place.index }[usize::from(*last)];
+                let mut position = if *of_type { place.index_of_type } else { place.index }[usize::from(*last)];
+                if let Some(list) = of {
+                    position = list.places(nodes, places, *last, work)?[index];
+                    if position == 0 { return Ok(false); }
+                }
                 let distance = position - offset;
                 if *step == 0 { distance == 0 } else { distance % step == 0 && distance / step >= 0 }
             }

@@ -285,8 +285,8 @@ pub(super) fn read_xml(text: &str, document: bool, mut tree: Option<&mut foreign
                 if let Some(tree) = tree.as_deref_mut() { tree.text(&content)?; }
                 if let Some(parent) = open.node {
                     append_text(&mut nodes, parent, &content)?;
-                } else if let Some(at) = open.outside.filter(|_| !content.is_empty()) {
-                    nodes[at].text = " ".into();
+                } else if let Some(at) = open.outside.filter(|_| content.contains(|c| !matches!(c, ' ' | '\t' | '\n'))) {
+                    nodes[at].text = "x".into();
                 }
             } else if !text[at..end].trim().is_empty() {
                 return Err("SVG text occurs outside the root element.".into());
@@ -308,8 +308,8 @@ pub(super) fn read_xml(text: &str, document: bool, mut tree: Option<&mut foreign
             if let Some(tree) = tree.as_deref_mut() { tree.text(&text[at + 9..at + 9 + end])?; }
             if let Some(parent) = open.node {
                 append_text(&mut nodes, parent, &text[at + 9..at + 9 + end])?;
-            } else if let Some(at) = open.outside.filter(|_| end != 0) {
-                nodes[at].text = " ".into();
+            } else if let Some(at) = open.outside.filter(|_| text[at + 9..at + 9 + end].contains(|c| !matches!(c, ' ' | '\t' | '\n'))) {
+                nodes[at].text = "x".into();
             }
             at += 9 + end + 3;
             continue;
@@ -492,7 +492,7 @@ pub(super) fn read_xml(text: &str, document: bool, mut tree: Option<&mut foreign
                 Some(index)
             }
             Some(Open { outside: Some(at), .. }) => {
-                nodes[*at].text = " ".into();
+                nodes[*at].text = "x".into();
                 None
             }
             _ => None,

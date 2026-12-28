@@ -45,6 +45,8 @@ pub(super) struct Nth {
     b: Integer,
     reverse: bool,
     typed: bool,
+    /// The list behind `of`: only siblings that match it are counted.
+    of: Option<Listed>,
     scratch: RefCell<Scratch>,
 }
 #[derive(Debug)]
@@ -115,7 +117,7 @@ fn subtract(a: &mut Vec<u8>, b: &[u8], budget: &mut usize) -> Option<()> {
     Some(())
 }
 impl Nth {
-    fn new(a: Integer, b: Integer, reverse: bool, typed: bool, refused: &mut bool) -> Option<Self> {
+    fn new(a: Integer, b: Integer, reverse: bool, typed: bool, of: Option<Listed>, refused: &mut bool) -> Option<Self> {
         let Some(length) = a
             .digits
             .len()
@@ -141,6 +143,7 @@ impl Nth {
             b,
             reverse,
             typed,
+            of,
             scratch: RefCell::new(Scratch { delta, remainder }),
         })
     }
@@ -243,7 +246,28 @@ pub(super) fn name(name: &str) -> bool {
     .iter()
     .any(|n| name.eq_ignore_ascii_case(n))
 }
-pub(super) fn parse(name: &str, source: &str, position: &mut usize, refused: &mut bool) -> Option<Predicate> {
+/// Where the `of` stands that ends a formula, and where the function ends
+/// without one. The word is a token of its own, so `2of` is none.
+pub(crate) fn formula_end(source: &str, start: usize) -> Option<(usize, bool)> {
+    let bytes = source.as_bytes();
+    let mut at = start;
+    while at < bytes.len() {
+        if selector_comments::skip(bytes, &mut at) { continue; }
+        if bytes[at] == b')' { return Some((at, false)); }
+        if bytes[at].is_ascii_digit() {
+            while bytes.get(at).is_some_and(u8::is_ascii_digit) { at += 1; }
+            if let Some((_, end)) = syntax::name_at(source, at) { at = end; }
+            continue;
+        }
+        match syntax::name_at(source, at) {
+            Some((name, _)) if name.eq_ignore_ascii_case("of") => return Some((at, true)),
+            Some((_, end)) => at = end,
+            None => at += 1,
+        }
+    }
+    None
+}
+pub(super) fn parse(name: &str, source: &str, position: &mut usize, depth: usize, state: &mut selector_groups::ParseState<'_>) -> Option<Predicate> {
     let name = name.to_ascii_lowercase();
     let typed = name.ends_with("of-type");
     let reverse = name.contains("last");
@@ -253,20 +277,21 @@ pub(super) fn parse(name: &str, source: &str, position: &mut usize, refused: &mu
     if name.starts_with("only-") {
         return Some(Predicate::Only(typed));
     }
+    let mut of = None;
     let (a, b) = if name.starts_with("nth-") {
         if source.as_bytes().get(*position) != Some(&b'(') {
             return None;
         }
         let start = *position + 1;
-        let bytes = source.as_bytes();
-        let mut end = start;
-        while end < bytes.len() {
-            if selector_comments::skip(bytes, &mut end) { continue; }
-            if bytes[end] == b')' { break; }
-            end += 1;
-        }
-        if bytes.get(end) != Some(&b')') { return None; }
+        let (end, listed) = formula_end(source, start)?;
         *position = end + 1;
+        if listed {
+            if typed { return None; }
+            let (_, behind) = syntax::name_at(source, end)?;
+            *position = behind;
+            of = Some(Listed::new(selector_groups::counted(source, position, depth, state)?));
+        }
+        let refused = &mut state.refused;
         let raw = &source[start..end];
         // A comment can separate the sign from an n behind it, white space cannot.
         let normalized = without_comments(raw);
@@ -298,11 +323,18 @@ pub(super) fn parse(name: &str, source: &str, position: &mut usize, refused: &mu
             (Integer::parse("0", refused)?, Integer::parse(body, refused)?)
         }
     } else {
-        (Integer::parse("0", refused)?, Integer::parse("1", refused)?)
+        (Integer::parse("0", &mut state.refused)?, Integer::parse("1", &mut state.refused)?)
     };
-    Some(Predicate::Nth(Nth::new(a, b, reverse, typed, refused)?))
+    Some(Predicate::Nth(Nth::new(a, b, reverse, typed, of, &mut state.refused)?))
 }
 impl Predicate {
+    /// The selectors that decide which siblings count.
+    pub(super) fn listed(&self) -> &[Selector] {
+        match self {
+            Self::Nth(Nth { of: Some(list), .. }) => &list.selectors,
+            _ => &[],
+        }
+    }
     pub(super) fn matches(
         &self,
         context: &MatchContext<'_>,
@@ -310,66 +342,27 @@ impl Predicate {
         budget: &mut usize,
     ) -> bool {
         if let Self::Empty = self {
-            for &child in &context.doc.nodes[node].children {
+            // The content of a template is not among its children.
+            for &child in context.doc.dom_children(node) {
                 if !pay(budget, 1) {
                     return false;
                 }
                 match context.doc.nodes.get(child).map(|n| &n.kind) {
                     Some(NodeKind::Element { .. }) => return false,
-                    Some(NodeKind::Text(t) | NodeKind::Cdata(t)) if !t.is_empty() => return false,
+                    // White space that only sets out the source does not count.
+                    // https://www.w3.org/TR/selectors-4/#the-empty-pseudo
+                    Some(NodeKind::Text(t) | NodeKind::Cdata(t)) => {
+                        let text = t.render_projection();
+                        let content = text.bytes().position(|byte| !matches!(byte, b' ' | b'\t' | b'\n'));
+                        if !pay(budget, content.unwrap_or(text.len()) / 64 + 1) || content.is_some() { return false; }
+                    }
                     None => return false,
                     _ => {}
                 }
             }
             return true;
         }
-        let typed = match self {
-            Self::Only(typed) => *typed,
-            Self::Nth(nth) => nth.typed,
-            _ => false,
-        };
-        let Some(NodeKind::Element { tag, .. }) = context.doc.nodes.get(node).map(|n| &n.kind)
-        else {
-            return false;
-        };
-        let (mut count, mut ordinal) = (0usize, 0usize);
-        if let Some(parent) = context.parents.get(node).copied().flatten() {
-            let Some(parent) = context.doc.nodes.get(parent) else {
-                return false;
-            };
-            for &child in &parent.children {
-                if !pay(budget, 1) {
-                    return false;
-                }
-                let Some(candidate) = context.doc.nodes.get(child) else {
-                    return false;
-                };
-                let NodeKind::Element { tag: other, .. } = &candidate.kind else {
-                    continue;
-                };
-                if typed {
-                    if !pay(
-                        budget,
-                        tag.len().saturating_add(other.len()).max(1).div_ceil(64),
-                    ) {
-                        return false;
-                    }
-                    if !selector_names::same_type(candidate, &context.doc.nodes[node]) {
-                        continue;
-                    }
-                }
-                count += 1;
-                if child == node {
-                    ordinal = count;
-                }
-            }
-        } else {
-            count = 1;
-            ordinal = 1;
-        }
-        if ordinal == 0 {
-            return false;
-        }
+        let Some((ordinal, count)) = self.place(context, node, budget) else { return false };
         match self {
             Self::Only(_) => count == 1,
             Self::Nth(nth) => nth.ordinal(
@@ -382,6 +375,122 @@ impl Predicate {
             ),
             Self::Empty => unreachable!(),
         }
+    }
+
+    /// The place of an element among the siblings that count, and their number.
+    /// There is none for an element that does not count itself.
+    fn place(&self, context: &MatchContext<'_>, node: usize, budget: &mut usize) -> Option<(usize, usize)> {
+        let kind = match self {
+            Self::Only(typed) => usize::from(*typed),
+            Self::Nth(Nth { of: Some(list), .. }) => list.number,
+            Self::Nth(nth) => usize::from(nth.typed),
+            Self::Empty => return None,
+        };
+        let element = |at: usize| matches!(context.doc.nodes.get(at).map(|node| &node.kind), Some(NodeKind::Element { .. }));
+        if !element(node) { return None; }
+        let counts = |at: usize, budget: &mut usize| self.listed().is_empty() || self.listed().iter().any(|selector| matches_selector(selector, at, context, budget));
+        let Some(parent) = context.parents.get(node).copied().flatten() else {
+            return counts(node, budget).then_some((1, 1));
+        };
+        let children = &context.doc.nodes.get(parent)?.children;
+        // The anchor of a relative selector never reaches a list, so all share them.
+        let tables = context.positions.filter(|_| children.len() >= MANY);
+        if let Some(tables) = tables {
+            let known = tables.0.borrow().get(&(parent, kind)).cloned();
+            match known {
+                Some(Some(table)) => {
+                    if !pay(budget, 1) { return None; }
+                    let at = table.places.binary_search_by_key(&node, |place| place.0).ok()?;
+                    let (_, ordinal, group) = table.places[at];
+                    return Some((ordinal, table.totals[group]));
+                }
+                Some(None) => {
+                    let table = std::rc::Rc::new(Table::count(context, children, kind == TYPED, counts, budget)?);
+                    tables.0.borrow_mut().insert((parent, kind), Some(table));
+                    return self.place(context, node, budget);
+                }
+                // One question alone costs less than a table.
+                None => { tables.0.borrow_mut().insert((parent, kind), None); }
+            }
+        }
+        // An element outside of the list has no place in it.
+        if !counts(node, budget) { return None; }
+        let (mut ordinal, mut count) = (0, 0);
+        for &child in children {
+            if !pay(budget, 1) { return None; }
+            if !element(child) || kind == TYPED && !alike(context, child, node, budget)? { continue; }
+            let counted = child == node || counts(child, budget);
+            if *budget == 0 { return None; }
+            if !counted { continue; }
+            count += 1;
+            if child == node { ordinal = count; }
+        }
+        (ordinal != 0).then_some((ordinal, count))
+    }
+}
+
+/// From this number of children on, their places are counted once.
+const MANY: usize = 32;
+/// The kind of a table that counts each type by itself. Kind 0 counts all
+/// elements, and every other kind is the number of a list.
+const TYPED: usize = 1;
+
+/// Whether two elements have the same type, or nothing without work left.
+fn alike(context: &MatchContext<'_>, a: usize, b: usize, budget: &mut usize) -> Option<bool> {
+    let (a, b) = (&context.doc.nodes[a], &context.doc.nodes[b]);
+    let (NodeKind::Element { tag, .. }, NodeKind::Element { tag: other, .. }) = (&a.kind, &b.kind) else { return Some(false) };
+    pay(budget, tag.len().saturating_add(other.len()).max(1).div_ceil(64)).then(|| selector_names::same_type(a, b))
+}
+
+/// The places of the children of one parent.
+#[derive(Debug)]
+struct Table {
+    /// The child, its place and the group that it is in, sorted by child.
+    places: Vec<(usize, usize, usize)>,
+    /// The number of children in each group.
+    totals: Vec<usize>,
+}
+
+impl Table {
+    fn count(context: &MatchContext<'_>, children: &[usize], typed: bool, counts: impl Fn(usize, &mut usize) -> bool, budget: &mut usize) -> Option<Self> {
+        let mut table = Self { places: Vec::new(), totals: Vec::new() };
+        let mut first = Vec::new();
+        for &child in children {
+            if !pay(budget, 1) { return None; }
+            if !matches!(context.doc.nodes.get(child).map(|node| &node.kind), Some(NodeKind::Element { .. })) { continue; }
+            let counted = counts(child, budget);
+            if *budget == 0 { return None; }
+            if !counted { continue; }
+            let mut group = 0;
+            while typed && group < first.len() && !alike(context, first[group], child, budget)? { group += 1; }
+            if group == table.totals.len() {
+                first.push(child);
+                table.totals.push(0);
+            }
+            table.totals[group] += 1;
+            table.places.push((child, table.totals[group], group));
+        }
+        table.places.sort_unstable();
+        Some(table)
+    }
+}
+
+/// The tables of one pass over an unchanged document, by parent and kind.
+/// Nothing stands for a table that was asked for once.
+#[derive(Default)]
+pub(super) struct Positions(RefCell<HashMap<(usize, usize), Option<std::rc::Rc<Table>>>>);
+
+/// The list behind `of` with a number that no other list has.
+#[derive(Debug)]
+struct Listed {
+    selectors: Vec<Selector>,
+    number: usize,
+}
+
+impl Listed {
+    fn new(selectors: Vec<Selector>) -> Self {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(TYPED + 1);
+        Self { selectors, number: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) }
     }
 }
 

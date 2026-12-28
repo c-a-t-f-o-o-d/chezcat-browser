@@ -44,3 +44,22 @@ fn queries_of_scripts_know_no_prefix() {
         assert_eq!(title(app, |app| app.navigate_location(at(&server, "/page"), true)), "widths 3 1 3 0 2 3 3 1 3 1 3 1 0 0 3 1", "{:?}", app.events);
     });
 }
+
+#[test]
+fn a_page_follows_empty_elements_and_the_siblings_that_count() {
+    let page = "<!doctype html><html><head><title>-</title><style>
+        .r{width:10px}.r:nth-child(even of :not([hidden])){width:20px}.r:nth-last-child(1 of .k){width:30px}
+        #e{width:10px}#e:empty{width:20px}</style></head><body><div id=box><div class=r></div><div class=r></div><div class=r></div><div class='r k'></div></div><div id=e>
+        </div><script>window.onload=function(){
+            var out=[],box=document.getElementById('box'),rows=[].slice.call(box.children),e=document.getElementById('e');
+            function look(){out.push(rows.concat(e).map(function(node){return node.offsetWidth}).join(' ')+(box.querySelectorAll(':nth-child(even of :not([hidden]))').length)+(e.matches(':empty')?'e':'f'))}
+            look();rows[0].setAttribute('hidden','');look();rows[1].className='r k';rows[3].className='r';look();
+            box.insertBefore(rows[3],rows[1]);look();rows[0].removeAttribute('hidden');box.removeChild(rows[2]);box.appendChild(rows[2]);look();
+            e.firstChild.data='x';look();e.firstChild.data=' ';look();e.appendChild(document.createTextNode('y'));look();e.lastChild.data='';look();
+            e.appendChild(document.createComment('c'));look();e.appendChild(document.createElement('b'));look();e.removeChild(e.lastChild);look();e.firstChild.data='\\r';look();e.firstChild.data='\\f';look();
+            document.title='widths '+out.join(',')}</script></body></html>";
+    in_both(|app| {
+        let server = Server::new(move |path, port| match path { "/page" => html("", page), _ => small(path, port) });
+        assert_eq!(title(app, |app| app.navigate_location(at(&server, "/page"), true)), "widths 10 20 10 30 202e,0 10 20 30 201e,0 30 20 10 201e,0 30 10 10 201e,10 30 20 20 202e,10 30 20 20 102f,10 30 20 20 202e,10 30 20 20 102f,10 30 20 20 202e,10 30 20 20 202e,10 30 20 20 102f,10 30 20 20 202e,10 30 20 20 102f,10 30 20 20 102f", "{:?}", app.events);
+    });
+}

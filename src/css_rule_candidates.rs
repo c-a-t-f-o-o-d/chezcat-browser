@@ -292,7 +292,7 @@ mod tests {
         let parents = vec![None; doc.nodes.len()];
         let context = MatchContext {
             doc: &doc, parents: &parents, previous_elements: &parents, sibling_slots: None,
-            checked: None, charge_text: false, scope: None, relative_anchor: None,
+            checked: None, charge_text: false, scope: None, relative_anchor: None, positions: None,
         };
         let index = RuleCandidates::build(&rules, None).unwrap();
         let selected = index.for_element(&context, target, rules.len(), None).unwrap().collect::<Vec<_>>();
