@@ -139,6 +139,8 @@ mod script_details_group;
 mod script_details_insert;
 #[path = "script_details_toggle.rs"]
 mod script_details_toggle;
+#[path = "script_style_events.rs"]
+mod script_style_events;
 #[cfg(test)]
 #[path="script_ol_start_tests.rs"]
 mod ol_start_tests;

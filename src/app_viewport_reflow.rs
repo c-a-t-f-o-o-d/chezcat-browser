@@ -116,6 +116,7 @@ impl Capture {
             parser_script_failures: Vec::new(),
             parser_async_scripts: None,
             initial_details_closed: Vec::new(),
+            styles_missing_imports: Vec::new(),
         };
         document.native_focus.set(key.focus);
         document.native_hover.set(key.hover);

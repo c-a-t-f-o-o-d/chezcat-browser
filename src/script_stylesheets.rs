@@ -60,6 +60,8 @@ struct SheetEntry {
     generation: u64,
     /// The current request has no answer yet.
     asked: bool,
+    /// A sheet that this one imports could not be had.
+    incomplete: bool,
     cancel: Arc<AtomicBool>,
 }
 
@@ -301,15 +303,29 @@ impl Page {
         let (mut reached, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.state.stylesheets.unreached).into_iter()
             .partition(|&(node, _)| all || doc.nodes.connected(node));
         self.state.stylesheets.unreached = later;
-        // The files arrive in any order, but the parser reaches one link after
-        // the other. It has numbered them in this order.
+        // The files arrive in any order, but the parser reaches one element
+        // after the other. It has numbered those of the source in this order.
+        // Those that scripts have written have later numbers.
         reached.sort_by_key(|&(node, _)| node);
+        if reached.len() > 1 && self.state.writing.took_over() {
+            let mut places: HashMap<usize, usize> = reached.iter().map(|&(node, _)| (node, usize::MAX)).collect();
+            for (place, node) in crate::css::document_order(doc).into_iter().enumerate() {
+                if let Some(slot) = places.get_mut(&node) { *slot = place; }
+            }
+            reached.sort_by_key(|(node, _)| places[node]);
+        }
         if !reached.is_empty() { self.state.sheet_settled(); }
         for (node, event) in reached {
             if self.state.writing.dropped(node) { continue; }
             self.begin_job();
             self.dispatch(doc, forms, node, event, false);
         }
+    }
+
+    /// The answer to this request lacks a sheet that it imports.
+    pub(crate) fn sheet_misses_imports(&mut self, request: &DynamicStylesheet) {
+        if !self.owns_dynamic_stylesheet(request) { return; }
+        if let Some(entry) = self.state.stylesheets.entries.get_mut(&request.node) { entry.incomplete = true; }
     }
 
     /// Generation ownership remains meaningful after an author load callback.
@@ -379,7 +395,10 @@ impl Page {
                     // callback or the load-ready check can finish window load.
                     self.defer_backgrounds_for_layout(true);
                     changed = true;
-                    "load"
+                    // The rules apply without a missing import. For a style
+                    // element that is an error, and for a link it is none.
+                    let entry = self.state.stylesheets.entries.get(&request.node);
+                    if request.inline.is_some() && entry.is_some_and(|entry| entry.incomplete) { "error" } else { "load" }
                 }
                 // A sheet of the markup that is missing or refused is not a
                 // fault of the scripts of the page.
@@ -676,7 +695,7 @@ impl Bridge<'_> {
             let Some(key) = key else { continue; };
             let cancel = Arc::new(AtomicBool::new(false));
             let request = self.prepare_sheet_request(node, key.clone(), 1, cancel.clone(), policy.clone(), network.cloned())?;
-            plans.push((SheetEntry { key: Some(key), generation: 1, asked: true, cancel }, request));
+            plans.push((SheetEntry { key: Some(key), generation: 1, asked: true, incomplete: false, cancel }, request));
         }
         Ok(FragmentLinks(plans))
     }
@@ -698,7 +717,7 @@ impl Bridge<'_> {
         match sheets.entries.get_mut(&node) {
             Some(entry) if entry.key.is_some() || held => {
                 sheets.asked.stop(&entry.cancel, &self.state.xhr.transfers);
-                *entry = SheetEntry { key: None, generation: entry.generation.saturating_add(1), asked: false, cancel: Arc::new(AtomicBool::new(false)) };
+                *entry = SheetEntry { key: None, generation: entry.generation.saturating_add(1), asked: false, incomplete: false, cancel: Arc::new(AtomicBool::new(false)) };
             }
             None if held => {}
             _ => return,
@@ -741,6 +760,7 @@ impl Bridge<'_> {
         entry.generation = entry.generation.saturating_add(1);
         entry.key = key.clone();
         entry.asked = false;
+        entry.incomplete = false;
         self.state.stylesheets.drawing.remove(&node);
         let generation = entry.generation;
         let cancel = entry.cancel.clone();

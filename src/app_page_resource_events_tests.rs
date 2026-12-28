@@ -2053,3 +2053,56 @@ fn files_of_style_sheets_have_one_kind_of_line_break_and_no_null_characters() {
         assert_eq!(app.document.title, "1%0A2%0A3%0A4%0A5%uFFFD%206|1%0A2%uFFFD|1%0A2|3%0A4|%27a%uFFFDb%27||1|rgb%281%2C%202%2C%203%29");
     });
 }
+
+/// A style element is complete once its imports are there, and the script
+/// after it waits for that.
+#[test]
+fn a_style_element_hears_load_once_its_imports_have_come() {
+    let page = "<!doctype html><title>Log</title><script>var log='';function note(event){log+=' '+event.type+':'+event.target.id}</script>\
+        <style id=a onload=note(event) onerror=note(event)>@import '/held.css';</style><script>log+=' one'</script>\
+        <style id=b onload=note(event) onerror=note(event)>p{}</style><p id=p>x</p><script>log+=' two';onload=function(){log+=' window';\
+        var made=document.createElement('style');made.id='c';made.onerror=note;made.onload=function(event){note(event);\
+        if(made.id==='c'){made.id='d';made.textContent='p{}'}else document.title=log};made.textContent=\"@import '/quick.css';\";document.head.append(made)}</script>";
+    both(|app| {
+        let site = Site::new(&[("/page", page), ("/held.css", "p{margin:0}"), ("/quick.css", "p{margin:1px}")]);
+        site.open(app, "/page");
+        wait(app, "the request", |_| site.seen("/held.css"));
+        for _ in 0..20 { turn(app); }
+        assert_eq!(app.document.title, "Log");
+        site.release();
+        wait(app, "the last event", |app| app.document.title.contains(':'));
+        assert_eq!(app.document.title.trim(), "load:a one load:b two window load:c load:d");
+    });
+}
+
+/// An import that is missing is an error of a style element, and its other
+/// rules apply. In a file the imports come with the page, without a request.
+#[test]
+fn a_style_element_hears_an_error_when_an_import_is_missing() {
+    let page = "<!doctype html><title>Log</title><script>var log='';function note(event){log+=' '+event.type+':'+event.target.id}</script>\
+        <style id=a onload=note(event) onerror=note(event)>@import 'good.css';@import 'none.css';p{width:40px}</style><script>log+=' '+document.querySelectorAll('style').length</script>\
+        <style id=b onload=note(event) onerror=note(event)>@import 'good.css';</style><script>log+=' 2'</script><style id=c onload=note(event) onerror=note(event)>@import 'nested.css';</style>\
+        <p id=p>x</p><script>log+=' script';onload=function(){var p=document.getElementById('p');log+=' '+p.offsetWidth+'x'+p.offsetHeight;more()}</script>";
+    let made = "<script>function more(){var made=document.createElement('style');made.id='d';made.onload=made.onerror=function(event){note(event);\
+        if(made.id==='d'){made.id='e';made.textContent=\"@import 'good.css';\"}else document.title=log};made.textContent=\"@import 'none.css';\";document.head.append(made)}</script>";
+    let (good, nested) = ("p{height:30px}", "@import 'none.css';");
+    let served = page.replace("<style id=a", &format!("{made}<style id=a"));
+    both(|app| {
+        let site = Site::new(&[("/page", &served), ("/good.css", good), ("/nested.css", nested)]);
+        site.open(app, "/page");
+        wait(app, "the last event", |app| app.document.title.contains(':'));
+        assert_eq!(app.document.title.trim(), "error:a 1 load:b 2 error:c script 40x30 error:d load:e");
+    });
+    let folder = std::env::temp_dir().join(format!("chezcat-style-imports-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let local = page.replace("<style id=a", "<script>function more(){document.title=log}</script><style id=a");
+    for (name, text) in [("page.html", local.as_str()), ("good.css", good), ("nested.css", nested)] { std::fs::write(folder.join(name), text).unwrap(); }
+    both(|app| {
+        app.resize(640, 480);
+        app.scripts_enabled = true;
+        app.open(&folder.join("page.html"));
+        wait(app, "the page of files", |app| app.document.title.contains(':'));
+        assert_eq!(app.document.title.trim(), "error:a 1 load:b 2 error:c script 40x30");
+    });
+    std::fs::remove_dir_all(&folder).unwrap();
+}

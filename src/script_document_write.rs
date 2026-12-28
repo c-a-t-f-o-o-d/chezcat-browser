@@ -599,6 +599,7 @@ impl Bridge<'_> {
                 "style" => self.prepare_style_transfers(&[node], &[], true).map(|sheets| {
                     self.commit_inline_sheet_batch(sheets);
                     self.state.parsed_link(self.doc, node);
+                    self.state.parsed_style(node);
                 }),
                 "link" => { let queued = self.queue_dynamic_stylesheet(node); self.state.parsed_link(self.doc, node); queued }
                 "meta" => { self.connect_written_meta(node); Ok(()) }

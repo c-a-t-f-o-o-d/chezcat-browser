@@ -4,6 +4,36 @@ pub(in crate::scripting) struct InlineSheetBatch {
     plans: Vec<(usize, InlineSheetPlan)>,
     total: crate::css::StylesheetUsage,
 }
+impl StylesheetState {
+    /// The event of this sheet comes when the parser has reached it, in the
+    /// order of the markup.
+    pub(in crate::scripting) fn sheet_ended(&mut self, node: usize, event: &'static str) { self.unreached.push((node, event)); }
+}
+impl State {
+    fn has_style_block(&self, doc: &Document, node: usize) -> bool {
+        doc.nodes.connected(node) && doc.active(node) && !doc.withheld_inline_styles.contains(&node) && crate::css::is_style_block(doc, node)
+    }
+
+    /// The event of an element that was updated just now. None if it has no
+    /// sheet, or if the answer for its imports brings the event.
+    pub(in crate::scripting) fn updated_style_event(&self, doc: &Document, node: usize) -> Option<&'static str> {
+        if !self.has_style_block(doc, node) { return None; }
+        match self.stylesheets.entries.get(&node).filter(|entry| entry.key.is_some()) {
+            Some(entry) if entry.asked => None,
+            // There was no room for the request.
+            Some(_) => Some("error"),
+            None => Some("load"),
+        }
+    }
+
+    /// Whether an element of the source is complete as it is. A request for
+    /// its imports brings its own event, also when it was refused.
+    pub(in crate::scripting) fn parsed_style_complete(&self, doc: &Document, node: usize) -> bool {
+        self.has_style_block(doc, node)
+            && !self.stylesheets.entries.get(&node).is_some_and(|entry| entry.key.is_some())
+            && !self.stylesheets.unreached.iter().any(|&(ended, _)| ended == node)
+    }
+}
 impl Bridge<'_> {
     pub(in crate::scripting) fn reserve_inline_withheld(&mut self, additional: usize) -> Result<(), String> {
         let before = self.state.stylesheets.withheld_capacity;
@@ -251,6 +281,9 @@ impl Bridge<'_> {
         }
         self.state.stylesheets.source_bytes = batch.total.bytes;
         self.state.stylesheets.source_rules = batch.total.rules;
-        for node in nodes { self.follow_style_imports(node); }
+        for node in nodes {
+            self.follow_style_imports(node);
+            self.style_updated(node);
+        }
     }
 }

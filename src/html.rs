@@ -220,6 +220,8 @@ pub struct Document {
     // Parser-open details that became closed on admission to a name group.
     // Stored in arena order until the main document's initial task batch.
     pub(crate) initial_details_closed: Vec<usize>,
+    /// Style elements that came with the page and lack a sheet that they import.
+    pub(crate) styles_missing_imports: Vec<usize>,
     /// CSP nonceability needs duplicate-attribute evidence even though normal
     /// HTML attribute lookup keeps only the first occurrence.
     pub nonce_unsafe_nodes: HashSet<usize>,
