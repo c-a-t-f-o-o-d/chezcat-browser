@@ -25,6 +25,12 @@ const SHEET: &str = "\u{10fffe}";
 impl Namespaces {
     pub(super) fn is_empty(&self) -> bool { self.default.is_none() && self.prefixes.is_empty() }
 
+    /// The address of the default namespace.
+    pub(crate) fn unnamed(&self) -> Option<&str> { self.default.as_deref() }
+
+    /// The address of a declared prefix.
+    pub(crate) fn prefix(&self, name: &str) -> Option<&str> { self.prefixes.get(name).map(|address| &**address) }
+
     /// The rule around the text of a sheet with these namespaces, up to its block.
     pub(super) fn scope(&self) -> String {
         let mut out = format!("@{SHEET}");
@@ -64,7 +70,7 @@ impl Namespaces {
 
     /// The namespaces of a prepared sheet. Their rules stand behind the
     /// imports and before all other valid rules.
-    pub(super) fn of(source: &str) -> Self {
+    pub(crate) fn of(source: &str) -> Self {
         let mut found = Self::default();
         let declares = |(at, _): (usize, &str)| syntax::name_at(source, at + 1).is_some_and(|(name, _)| name.eq_ignore_ascii_case("namespace"));
         if !source.match_indices('@').any(declares) { return found; }

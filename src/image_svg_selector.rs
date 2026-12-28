@@ -1,7 +1,7 @@
 //! Selectors for style sheets inside SVG images. Names are case-sensitive.
 //! https://www.w3.org/TR/selectors-4/
 use super::*;
-use crate::css::syntax::{name_at, name_character, string_at};
+use crate::css::{selector_names::Namespaces, syntax::{name_at, name_character, string_at}};
 
 const MAX_NESTING: usize = 8;
 
@@ -24,9 +24,11 @@ enum Combinator {
 
 enum Simple {
     Type(String),
+    /// The address of a namespace, which is empty for none.
+    Within(String),
     Id(String),
     Class(String),
-    Attribute { name: String, test: u8, value: String, fold: bool },
+    Attribute { space: Space, name: String, test: u8, value: String, fold: bool },
     Root,
     Empty,
     Link,
@@ -35,6 +37,70 @@ enum Simple {
     Nth { step: i64, offset: i64, last: bool, of_type: bool },
     Any(Vec<Selector>),
     Not(Vec<Selector>),
+}
+
+/// The namespace of an attribute in a selector.
+#[derive(Clone)]
+enum Space {
+    None,
+    Any,
+    Of(String),
+}
+
+/// The part of a name before the local name and its sign, if it ends with them.
+fn before<'a>(name: &'a str, sign: char, local: &str) -> Option<&'a str> {
+    let rest = name.strip_suffix(local)?;
+    // An escape can write the sign into a selector, but no local name has it.
+    if local.contains(sign) { return None; }
+    if rest.is_empty() { Some(rest) } else { rest.strip_suffix(sign) }
+}
+
+/// The name of an element of another namespace: its address and local name with
+/// a sign between them that no name in a document can have.
+pub(super) fn foreign(address: &str, local: &str) -> String { format!("{address}|{local}") }
+
+/// Take the elements of other namespaces out of the tree. Only selectors see
+/// them, because they count as siblings. The text around them is one again.
+pub(super) fn drop_foreign(nodes: &mut [Node]) {
+    for at in 0..nodes.len() {
+        if !nodes[at].children.iter().any(|&child| nodes[child].name.contains('|')) { continue; }
+        let mut children = std::mem::take(&mut nodes[at].children);
+        children.retain(|&child| !nodes[child].name.contains('|'));
+        children.dedup_by(|next, kept| {
+            let joined = nodes[*next].name == "#text" && nodes[*kept].name == "#text";
+            if joined {
+                let text = std::mem::take(&mut nodes[*next].text);
+                nodes[*kept].text.push_str(&text);
+            }
+            joined
+        });
+        nodes[at].children = children;
+    }
+}
+
+/// The values of the attributes with this local name in the namespace.
+fn attributes<'a>(nodes: &'a [Node], index: usize, space: &'a Space, name: &'a str) -> impl Iterator<Item = &'a str> + 'a {
+    nodes[index].attrs.iter().filter(move |(key, _)| {
+        before(key, ':', name).is_some_and(|prefix| match space {
+            Space::Any => true,
+            Space::None => prefix.is_empty() && key != "xmlns",
+            Space::Of(wanted) => address(nodes, index, prefix, key).is_some_and(|own| own == wanted),
+        })
+    }).map(|(_, value)| value.as_str())
+}
+
+/// The namespace of an attribute by the declarations around its element.
+fn address<'a>(nodes: &'a [Node], index: usize, prefix: &str, key: &str) -> Option<&'a str> {
+    match prefix {
+        "" if key != "xmlns" => return None,
+        "" | "xmlns" => return Some("http://www.w3.org/2000/xmlns/"),
+        "xml" => return Some("http://www.w3.org/XML/1998/namespace"),
+        _ => {}
+    }
+    let declared = std::iter::successors(Some(index), |&at| nodes[at].parent)
+        .find_map(|at| nodes[at].attrs.iter().find(|(key, _)| key.strip_prefix("xmlns:") == Some(prefix)));
+    // The reader gives all names of this namespace the same prefix.
+    declared.map(|(_, value)| value.as_str()).or((prefix == "xlink").then_some(XLINK_NAMESPACE))
 }
 
 pub(super) struct Selector {
@@ -90,6 +156,10 @@ pub(super) fn places(nodes: &[Node]) -> Vec<Place> {
 struct Reader<'a> {
     text: &'a str,
     at: usize,
+    names: &'a Namespaces,
+    /// Whether the default namespace leaves a subject without a type alone, as
+    /// in the arguments of `:is()`, `:not()` and `:where()`.
+    free: bool,
 }
 
 impl Reader<'_> {
@@ -148,13 +218,26 @@ impl Reader<'_> {
 
     fn attribute(&mut self) -> Parsed<Simple> {
         self.spaces();
-        if self.eat('*') && !self.eat('|') {
+        let (mut space, mut name) = (Space::None, String::new());
+        if self.eat('*') {
+            space = Space::Any;
+        } else if self.peek() != Some('|') {
+            name = self.ident()?;
+        }
+        let rest = &self.text[self.at..];
+        if rest.starts_with('|') && !rest.starts_with("|=") {
+            self.at += 1;
+            if !name.is_empty() {
+                space = Space::Of(self.names.prefix(&name).ok_or(Stop::Invalid)?.to_owned());
+                if matches!(&space, Space::Of(address) if address.is_empty()) { space = Space::None; }
+            }
+            name = self.ident()?;
+        } else if name.is_empty() {
             return Err(Stop::Invalid);
         }
-        let name = self.ident()?;
         self.spaces();
         if self.eat(']') {
-            return Ok(Simple::Attribute { name, test: b' ', value: String::new(), fold: false });
+            return Ok(Simple::Attribute { space, name, test: b' ', value: String::new(), fold: false });
         }
         let test = match self.next().ok_or(Stop::Invalid)? {
             '=' => b'=',
@@ -171,18 +254,16 @@ impl Reader<'_> {
             _ => self.ident()?,
         };
         self.spaces();
-        let fold = match self.peek() {
-            Some('i' | 'I') => true,
-            _ => false,
+        let fold = self.peek() != Some(']') && match self.ident()?.as_str() {
+            "i" | "I" => true,
+            "s" | "S" => false,
+            _ => return Err(Stop::Invalid),
         };
-        if matches!(self.peek(), Some('i' | 'I' | 's' | 'S')) {
-            self.at += 1;
-        }
         self.spaces();
         if !self.eat(']') {
             return Err(Stop::Invalid);
         }
-        Ok(Simple::Attribute { name, test, value, fold })
+        Ok(Simple::Attribute { space, name, test, value, fold })
     }
 
     fn pseudo(&mut self, depth: usize, specificity: &mut [u32; 3]) -> Parsed<Simple> {
@@ -228,7 +309,7 @@ impl Reader<'_> {
         let last = name.starts_with("nth-last-");
         match name.as_str() {
             "not" => {
-                let list = parse_at(&argument, depth + 1)?;
+                let list = parse_at(&argument, depth + 1, self.names)?;
                 add_most_specific(specificity, &list);
                 Ok(Simple::Not(list))
             }
@@ -236,7 +317,7 @@ impl Reader<'_> {
                 // These lists drop their invalid members.
                 let mut list = Vec::new();
                 for part in split(&argument) {
-                    match parse_at(part, depth + 1) {
+                    match parse_at(part, depth + 1, self.names) {
                         Ok(selectors) => list.extend(selectors),
                         Err(Stop::Invalid) => {}
                         Err(stop) => return Err(stop),
@@ -265,18 +346,28 @@ impl Reader<'_> {
     fn compound(&mut self, depth: usize, specificity: &mut [u32; 3]) -> Parsed<Vec<Simple>> {
         let mut out = Vec::new();
         let start = self.at;
-        if self.eat('*') {
-            if self.eat('|') && !self.eat('*') {
-                out.push(Simple::Type(self.ident()?));
-                specificity[2] += 1;
-            }
-        } else if self.peek().is_some_and(|c| c == '\\' || name_character(c)) {
-            out.push(Simple::Type(self.ident()?));
+        let name = |reader: &mut Self| -> Parsed<Option<String>> {
+            if reader.eat('*') { return Ok(None); }
+            reader.ident().map(Some)
+        };
+        let begins = |c: char| matches!(c, '*' | '\\') || name_character(c);
+        let mut local = if self.peek().is_some_and(begins) { Some(name(self)?) } else { None };
+        // Nothing before a name stands for the default namespace.
+        let mut space = self.names.unnamed().map(str::to_owned);
+        let typed = local.is_some() || self.peek() == Some('|');
+        if self.eat('|') {
+            space = match local {
+                None => Some(String::new()),
+                Some(None) => None,
+                Some(Some(prefix)) => Some(self.names.prefix(&prefix).ok_or(Stop::Invalid)?.to_owned()),
+            };
+            local = Some(name(self)?);
+        }
+        if let Some(Some(local)) = local {
+            out.push(Simple::Type(local));
             specificity[2] += 1;
         }
-        if self.peek() == Some('|') {
-            return Err(Stop::Invalid);
-        }
+        let whole = out.len();
         loop {
             match self.peek() {
                 Some('#') => {
@@ -301,7 +392,12 @@ impl Reader<'_> {
                 _ => break,
             }
         }
-        if self.at == start { Err(Stop::Invalid) } else { Ok(out) }
+        if self.at == start { return Err(Stop::Invalid); }
+        if let Some(space) = space {
+            let subject = matches!(self.text[self.at..].trim_start().chars().next(), None | Some(','));
+            if typed || !(self.free && subject) { out.insert(whole, Simple::Within(space)); }
+        }
+        Ok(out)
     }
 
     fn selector(&mut self, depth: usize) -> Parsed<Selector> {
@@ -393,12 +489,12 @@ fn formula(text: &str) -> Option<(i64, i64)> {
     Some((step, number(&format!("{sign}{digits}"))?))
 }
 
-pub(super) fn parse(text: &str) -> Parsed<Vec<Selector>> {
-    parse_at(text, 0)
+pub(super) fn parse(text: &str, names: &Namespaces) -> Parsed<Vec<Selector>> {
+    parse_at(text, 0, names)
 }
 
-fn parse_at(text: &str, depth: usize) -> Parsed<Vec<Selector>> {
-    let mut reader = Reader { text, at: 0 };
+fn parse_at(text: &str, depth: usize, names: &Namespaces) -> Parsed<Vec<Selector>> {
+    let mut reader = Reader { text, at: 0, names, free: depth != 0 };
     let mut out = Vec::new();
     loop {
         out.push(reader.selector(depth)?);
@@ -458,30 +554,33 @@ impl Simple {
     fn matches(&self, nodes: &[Node], places: &[Place], index: usize, work: &mut Work<'_>) -> ImageResult<bool> {
         let node = &nodes[index];
         Ok(match self {
-            Self::Type(name) => node.name == *name,
+            Self::Type(name) => before(&node.name, '|', name).is_some(),
+            Self::Within(space) => node.name.rsplit_once('|').map_or(SVG_NAMESPACE, |(address, _)| address) == space,
             Self::Id(name) => node.attr("id") == Some(name),
             Self::Class(name) => {
                 let classes = node.attr("class").unwrap_or("");
                 work.tick(classes.len() / 16)?;
                 classes.split_ascii_whitespace().any(|class| class == name)
             }
-            Self::Attribute { name, test, value, fold } => {
-                let Some(actual) = node.attr(name) else {
-                    return Ok(false);
-                };
-                work.tick(actual.len() / 16)?;
-                let equal = |a: &str, b: &str| if *fold { a.eq_ignore_ascii_case(b) } else { a == b };
-                let (text, wanted) = if *fold { (actual.to_ascii_lowercase(), value.to_ascii_lowercase()) } else { (actual.to_owned(), value.clone()) };
-                match test {
-                    b' ' => true,
-                    b'=' => equal(actual, value),
-                    b'~' => actual.split_ascii_whitespace().any(|word| equal(word, value)),
-                    b'|' => text.strip_prefix(&wanted).is_some_and(|rest| rest.is_empty() || rest.starts_with('-')),
-                    _ if wanted.is_empty() => false,
-                    b'^' => text.starts_with(&wanted),
-                    b'$' => text.ends_with(&wanted),
-                    _ => text.contains(&wanted),
+            Self::Attribute { space, name, test, value, fold } => {
+                work.tick(node.attrs.len() / 4)?;
+                for actual in attributes(nodes, index, space, name) {
+                    work.tick(actual.len() / 16)?;
+                    let equal = |a: &str, b: &str| if *fold { a.eq_ignore_ascii_case(b) } else { a == b };
+                    let (text, wanted) = if *fold { (actual.to_ascii_lowercase(), value.to_ascii_lowercase()) } else { (actual.to_owned(), value.clone()) };
+                    let found = match test {
+                        b' ' => true,
+                        b'=' => equal(actual, value),
+                        b'~' => actual.split_ascii_whitespace().any(|word| equal(word, value)),
+                        b'|' => text.strip_prefix(&wanted).is_some_and(|rest| rest.is_empty() || rest.starts_with('-')),
+                        _ if wanted.is_empty() => false,
+                        b'^' => text.starts_with(&wanted),
+                        b'$' => text.ends_with(&wanted),
+                        _ => text.contains(&wanted),
+                    };
+                    if found { return Ok(true); }
                 }
+                false
             }
             Self::Root => index == 0,
             Self::Empty => node.children.is_empty() && node.text.is_empty(),

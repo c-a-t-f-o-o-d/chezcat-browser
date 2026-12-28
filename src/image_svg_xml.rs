@@ -3,8 +3,8 @@
 //! https://www.w3.org/TR/xml/ and https://www.w3.org/TR/xml-names/
 use super::*;
 
-const SVG_NAMESPACE: &str = "http://www.w3.org/2000/svg";
-const XLINK_NAMESPACE: &str = "http://www.w3.org/1999/xlink";
+pub(super) const SVG_NAMESPACE: &str = "http://www.w3.org/2000/svg";
+pub(super) const XLINK_NAMESPACE: &str = "http://www.w3.org/1999/xlink";
 const MAX_ENTITIES: usize = 256;
 const MAX_ENTITY_DEPTH: usize = 16;
 
@@ -253,6 +253,8 @@ struct Open<'a> {
     name: &'a str,
     /// None inside content from another namespace, which never renders.
     node: Option<usize>,
+    /// The element of another namespace whose content this is.
+    outside: Option<usize>,
     scopes: usize,
 }
 
@@ -272,6 +274,8 @@ pub(super) fn read_xml(text: &str, document: bool, mut tree: Option<&mut foreign
     let (mut declared, mut typed) = (false, false);
     // A document without any namespace declaration for its root is read as SVG.
     let mut implied = false;
+    // Only a file with rules needs the elements of other namespaces.
+    let ruled = document && (text.contains("<style") || text.contains(":style"));
     while at < bytes.len() {
         work.tick(1)?;
         if bytes[at] != b'<' {
@@ -281,6 +285,8 @@ pub(super) fn read_xml(text: &str, document: bool, mut tree: Option<&mut foreign
                 if let Some(tree) = tree.as_deref_mut() { tree.text(&content)?; }
                 if let Some(parent) = open.node {
                     append_text(&mut nodes, parent, &content)?;
+                } else if let Some(at) = open.outside.filter(|_| !content.is_empty()) {
+                    nodes[at].text = " ".into();
                 }
             } else if !text[at..end].trim().is_empty() {
                 return Err("SVG text occurs outside the root element.".into());
@@ -302,6 +308,8 @@ pub(super) fn read_xml(text: &str, document: bool, mut tree: Option<&mut foreign
             if let Some(tree) = tree.as_deref_mut() { tree.text(&text[at + 9..at + 9 + end])?; }
             if let Some(parent) = open.node {
                 append_text(&mut nodes, parent, &text[at + 9..at + 9 + end])?;
+            } else if let Some(at) = open.outside.filter(|_| end != 0) {
+                nodes[at].text = " ".into();
             }
             at += 9 + end + 3;
             continue;
@@ -424,6 +432,7 @@ pub(super) fn read_xml(text: &str, document: bool, mut tree: Option<&mut foreign
         }
         let outer = scopes.len();
         let mut local = name;
+        let mut other = "";
         let mut drawn = stack.last().is_none_or(|open| open.node.is_some());
         if document {
             for (key, value) in &attrs {
@@ -440,6 +449,7 @@ pub(super) fn read_xml(text: &str, document: bool, mut tree: Option<&mut foreign
             }
             let own = namespace(prefix).or((implied && prefix.is_empty()).then_some(SVG_NAMESPACE));
             drawn &= own == Some(SVG_NAMESPACE);
+            other = own.unwrap_or("");
             if stack.is_empty() && !drawn {
                 return Err("Unsupported SVG namespace.".into());
             }
@@ -448,16 +458,18 @@ pub(super) fn read_xml(text: &str, document: bool, mut tree: Option<&mut foreign
                 if self_closing { tree.close(); }
             }
         }
+        let xlink = |key: &str| {
+            let (prefix, local) = key.split_once(':')?;
+            let (_, uri) = scopes.iter().rev().find(|(name, _)| *name == prefix)?;
+            (uri == XLINK_NAMESPACE).then(|| format!("xlink:{local}"))
+        };
+        let seen = drawn || ruled && stack.last().is_some_and(|open| open.node.is_some());
+        let mut others: Attributes = attrs.into_iter().filter(|_| seen).map(|(key, value)| (xlink(key).unwrap_or_else(|| key.to_owned()), value)).collect();
         let node = if drawn {
             if nodes.len() >= MAX_NODES {
                 return Err("SVG XML node or nesting limit reached.".into());
             }
-            let xlink = |key: &str| {
-                let (prefix, local) = key.split_once(':')?;
-                let (_, uri) = scopes.iter().rev().find(|(name, _)| *name == prefix)?;
-                (uri == XLINK_NAMESPACE).then(|| format!("xlink:{local}"))
-            };
-            let attrs = attrs.into_iter().map(|(key, value)| (xlink(key).unwrap_or_else(|| key.to_owned()), value)).collect();
+            let attrs = std::mem::take(&mut others);
             let index = nodes.len();
             let parent = stack.last().and_then(|open| open.node);
             nodes.push(Node { name: local.into(), attrs, children: Vec::new(), parent, text: String::new() });
@@ -468,10 +480,27 @@ pub(super) fn read_xml(text: &str, document: bool, mut tree: Option<&mut foreign
         } else {
             None
         };
+        // Selectors see the outermost element of other content as a sibling.
+        let outside = match stack.last() {
+            Some(Open { node: Some(parent), .. }) if node.is_none() && ruled => {
+                if nodes.len() >= MAX_NODES {
+                    return Err("SVG XML node or nesting limit reached.".into());
+                }
+                let index = nodes.len();
+                nodes.push(Node { name: selector::foreign(other, local), attrs: others, children: Vec::new(), parent: Some(*parent), text: String::new() });
+                nodes[*parent].children.push(index);
+                Some(index)
+            }
+            Some(Open { outside: Some(at), .. }) => {
+                nodes[*at].text = " ".into();
+                None
+            }
+            _ => None,
+        };
         if self_closing {
             scopes.truncate(outer);
         } else {
-            stack.push(Open { name, node, scopes: outer });
+            stack.push(Open { name, node, outside, scopes: outer });
         }
     }
     if !stack.is_empty() || nodes.first().is_none_or(|n| n.name != "svg") {

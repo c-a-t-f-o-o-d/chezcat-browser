@@ -54,8 +54,9 @@ impl Sprite {
             check,
         };
         check()?;
-        let nodes = parse_xml(text, true, &mut work)?;
+        let mut nodes = parse_xml(text, true, &mut work)?;
         let rules = stylesheet::matched(&nodes, ENVIRONMENT, &mut work)?;
+        selector::drop_foreign(&mut nodes);
         let mut ids = HashMap::new();
         let mut declared = Vec::with_capacity(nodes.len());
         for (index, node) in nodes.iter().enumerate() {

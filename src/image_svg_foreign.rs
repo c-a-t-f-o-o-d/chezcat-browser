@@ -221,7 +221,7 @@ pub(crate) fn decode(data: &[u8], view: &View, geometry: &[ComputedValues], inse
 pub(super) fn numbered(nodes: &[Node]) -> Vec<usize> {
     let mut next = 0;
     nodes.iter().map(|node| {
-        next += usize::from(node.name != "#text");
+        next += usize::from(node.name != "#text" && !node.name.contains('|'));
         next - 1
     }).collect()
 }
