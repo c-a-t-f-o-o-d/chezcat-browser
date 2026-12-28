@@ -47,6 +47,10 @@ const RELAYOUT_BYTES_PER_UNIT: usize = 32;
 mod button_icon;
 #[path = "layout_block.rs"]
 mod block;
+#[path = "layout_float.rs"]
+mod float;
+#[path = "layout_float_paint.rs"]
+mod float_paint;
 #[path = "layout_margins.rs"]
 mod margins;
 #[cfg(test)]
@@ -1473,6 +1477,21 @@ struct Flow {
     /// No block opened this flow: it holds a single box, an anonymous text or
     /// the page.
     fresh: bool,
+    /// The border of a block with clearance does not begin above this.
+    floor: i32,
+    /// The open margins hold those of an empty block with clearance.
+    cleared: bool,
+    /// The first float of this formatting context in the list of the engine.
+    floats: usize,
+    /// How much floats take of the current line on the left and right side.
+    aside: [i32; 2],
+    /// What a float on the left side took after the line had begun.
+    pushed: i32,
+    /// How high the current line is known to be. Floats beside any part of it
+    /// make it shorter.
+    tall: i32,
+    /// Floats that wait for the end of the line.
+    late: Vec<float::Float>,
     line_height: i32,
     minimum_line_height: i32,
     minimum_ascent: i32,
@@ -1504,9 +1523,9 @@ struct Flow {
 
 impl Flow {
     fn line_start(&self)->i32 {
-        if self.indent==0{return self.left;}
+        if self.indent==0{return self.line_left();}
         let indent=if self.indent_first ^ self.indent_hanging{self.indent}else{0};
-        self.left.saturating_add(indent).clamp(-MAX_HEIGHT,MAX_HEIGHT)
+        self.line_left().saturating_add(indent).clamp(-MAX_HEIGHT,MAX_HEIGHT)
     }
     fn with_indent(mut self,indent:i32,hanging:bool,each_line:bool)->Self {
         self.indent=indent;self.indent_hanging=hanging;self.indent_each_line=each_line;self.x=self.line_start();self
@@ -1532,6 +1551,13 @@ impl Flow {
             top: Some(y),
             waiting: 0,
             fresh: true,
+            floor: i32::MIN,
+            cleared: false,
+            floats: usize::MAX,
+            aside: [0; 2],
+            pushed: 0,
+            tall: 0,
+            late: Vec::new(),
             line_height: minimum_line_height,
             minimum_line_height,
             minimum_ascent,
@@ -1574,6 +1600,9 @@ struct Engine<'a> {
     room: depth::Room,
     /// What stands in blocks whose upper edge is still open.
     waiting: Vec<margins::Waiting>,
+    floats: Vec<float::Float>,
+    /// The page has floats.
+    floated: bool,
     around: Vec<depth::Around>,
     /// What the boxes around each node leave visible of it, at the end.
     clips: Vec<Option<ClipRect>>,
@@ -2082,6 +2111,8 @@ fn format_in(
     let mut engine = Engine {
         room,
         waiting: Vec::new(),
+        floats: Vec::new(),
+        floated: false,
         around: Vec::new(),
         clips: Vec::new(),
         levels,
@@ -2260,6 +2291,7 @@ fn format_in(
     if !engine.order_explicit_stacking(budget.as_deref_mut())? {
         engine.order_positioned_paint(positioned_groups, budget.as_deref_mut())?;
     }
+    engine.order_floats(budget.as_deref_mut())?;
     engine.filter_visibility_paint(budget.as_deref_mut())?;
     engine.finish_opacity();
     #[cfg(test)]
@@ -3227,7 +3259,7 @@ impl<'a> Engine<'a> {
                         label: self.active_label,
                         depth,
                         x: if self.flow.rtl {
-                            self.flow.left.saturating_add(self.flow.right).saturating_sub(self.flow.x)
+                            self.flow.line_left().saturating_add(self.flow.line_end()).saturating_sub(self.flow.x)
                         } else { self.flow.x },
                         y: self.here(),
                         from_right: self.flow.rtl,
@@ -3240,6 +3272,11 @@ impl<'a> Engine<'a> {
                 }
                 self.visits += 1;
                 return;
+            }
+            // An item, a cell and the root stand alone in their flow. They do
+            // not float.
+            if style.float != css::FloatSide::None && self.flow.floats != usize::MAX && self.parents[index] != Some(0) {
+                return self.float(index, link, depth);
             }
         }
         let start = self.mark();
@@ -3283,6 +3320,7 @@ impl<'a> Engine<'a> {
         let Some(style) = self.styles.get(index).cloned() else {
             return;
         };
+        if self.flow.atoms.is_empty() && !(style.display.block_level() && matches!(node.kind, NodeKind::Element { .. })) { self.narrow(); }
         match &node.kind {
             NodeKind::Comment(_) | NodeKind::ProcessingInstruction { .. } | NodeKind::DocumentFragment | NodeKind::DocumentType(_) => {},
             NodeKind::Text(text) | NodeKind::Cdata(text) => {
@@ -3331,6 +3369,7 @@ impl<'a> Engine<'a> {
                         self.anchor(index, id, self.here());
                     }
                     self.finish_line(true, self.line_height(&style));
+                    self.clear_line(style.clear);
                     self.separate("\n");
                     return;
                 }
@@ -3359,7 +3398,11 @@ impl<'a> Engine<'a> {
                         return;
                     }
                     let edges = style.display.block_level().then(|| self.begin_block_line(&style));
-                    if edges.is_some() { self.separate("\n"); }
+                    if edges.is_some() {
+                        // As for a picture, no line of text is around this block.
+                        (self.flow.line_height, self.flow.ascent, self.flow.descent) = (0, 0, 0);
+                        self.separate("\n");
+                    }
                     if let Some(id) = self.anchor_label(index) {
                         self.anchor(index, id, self.here());
                     }

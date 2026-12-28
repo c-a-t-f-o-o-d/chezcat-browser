@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 fn a_page_gets_the_layout_that_its_conditions_allow() {
     let folder = std::env::temp_dir().join(format!("chezcat-css-supports-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(folder.join("page.css"), "@import 'yes.css' supports(display:grid);@import 'no.css' supports(float:left);
+    std::fs::write(folder.join("page.css"), "@import 'yes.css' supports(display:grid);@import 'no.css' supports(float:middle);
         .row{width:200px}.row>i{display:block;height:20px;background:#0000ff}
         @supports not (display:grid){.row>i{width:10px}}
         @supports (display:grid) and (gap:10px){.row{display:grid;grid-template-columns:1fr 1fr;column-gap:20px}}
@@ -20,7 +20,7 @@ fn a_page_gets_the_layout_that_its_conditions_allow() {
         <body><div class=row><i></i><i id=b></i></div><p id=a>A</p><script>
         onload=function(){
             var box=function(id){return document.getElementById(id).getBoundingClientRect()},b=box('b'),out='sizes '+b.left+' '+b.top+' '+b.width+' '+b.height+' '+box('a').height;
-            var sheet=document.createElement('style');sheet.textContent='@supports (display:grid){#a{height:33px}}@supports (float:left){#a{height:3px}}';document.head.appendChild(sheet);
+            var sheet=document.createElement('style');sheet.textContent='@supports (display:grid){#a{height:33px}}@supports (float:middle){#a{height:3px}}';document.head.appendChild(sheet);
             document.title=out+' '+box('a').height;
         }</script></body></html>").unwrap();
     let run = |app: &mut App| {

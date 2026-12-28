@@ -1,6 +1,9 @@
 //! Pages whose sheets name elements and attributes by their namespace.
 use super::*;
 
+#[path = "app_float_tests.rs"]
+mod floats;
+
 const PAGE: &str = "<html xmlns='http://www.w3.org/1999/xhtml' xmlns:x='urn:x' xmlns:y='urn:y'><head><title>-</title><link rel='stylesheet' href='main.css'/>
     <style>@namespace y 'urn:x';y|b+div{width:40px!important}</style></head><body><x:b/><div id='a' class='m'>x</div><b/><div id='b' class='m'>x</div><div id='c' x:t='1' y:t='2'>x</div>
     <script>LOOK;function error(selector){try{document.querySelector(selector);return 'none'}catch(problem){return problem.name}}

@@ -270,6 +270,7 @@ impl Room<'_> {
         (style.min_width, style.max_width) = (Length::Auto, None);
         (style.min_height, style.max_height) = (Length::Auto, None);
         style.before_block_padding_top = None;
+        style.after_clear = css::FloatSide::None;
         style.z_index = None;
         let style = Arc::new(style);
         let lay_out = |corner: (i32, i32)| -> Result<Box<ViewportLayout>, String> {

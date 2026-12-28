@@ -49,6 +49,7 @@ pub(crate) const PROPERTIES: &[&str] = &[
     "bottom",
     "box-sizing",
     "caption-side",
+    "clear",
     "color",
     "column-gap",
     "content-visibility",
@@ -62,6 +63,7 @@ pub(crate) const PROPERTIES: &[&str] = &[
     "flex-grow",
     "flex-shrink",
     "flex-wrap",
+    "float",
     "font",
     "font-family",
     "font-feature-settings",
@@ -339,7 +341,7 @@ pub(crate) fn declaration(name: &str, value: &str) -> bool {
         "z-index" => super::z_index::specified(text).is_some(),
         "order" => super::order::specified(text).is_some(),
         "grid-template-columns" => super::grid_tracks::specified(text, &mut meter).is_ok_and(|value| value.is_some()),
-        "visibility" | "pointer-events" => super::specified_interaction_value(name, text).is_some(),
+        "visibility" | "pointer-events" | "float" | "clear" => super::specified_interaction_value(name, text).is_some(),
         _ => true,
     }
 }

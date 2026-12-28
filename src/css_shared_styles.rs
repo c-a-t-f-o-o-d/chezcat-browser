@@ -6,8 +6,8 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 /// A rule that applies: its order, and the specificities with which it matches
-/// the element itself and its `::before` box.
-pub(super) type Match = (usize, Option<(u16, u16, u16)>, Option<(u16, u16, u16)>);
+/// the element itself and its `::before` and `::after` boxes.
+pub(super) type Match = (usize, Option<(u16, u16, u16)>, [Option<(u16, u16, u16)>; 2]);
 
 /// Everything that decides the style of an ordinary HTML element, apart from
 /// values that are the same for the whole document.

@@ -16,6 +16,8 @@ struct BlockGeometry {
     own: bool,
     /// Nothing separates the upper margin from that of the first child.
     open: bool,
+    /// It stands below floats that it clears.
+    cleared: bool,
 }
 
 /// Drawing and the interrupted parent flow of a box whose children are
@@ -35,7 +37,29 @@ struct OpenBlock {
 
 impl Engine<'_> {
     pub(super) fn block(&mut self, index: usize, style: &Style, link: Option<usize>, depth: usize) {
-        let mut geometry = self.measure_block(index, style, depth);
+        let (geometry, beside) = self.measure_block(index, style, depth);
+        self.block_at(index, style, link, depth, geometry);
+        if let Some(beside) = beside { self.block_beside(index, style, link, depth, beside); }
+        if self.flow.fresh { self.settle(); }
+        // Following anonymous inline content is not the first child line.
+        self.flow.indent_first = false;
+        self.flow.x = self.flow.line_start();
+        self.flow.space_pending = false;
+        self.separate("\n");
+    }
+
+    /// Lay the block out again while floats leave it less room for its height.
+    #[inline(never)]
+    fn block_beside(&mut self, index: usize, style: &Style, link: Option<usize>, depth: usize, mut beside: Box<float::Beside>) {
+        let mut tall = 1;
+        while self.try_again(index, &mut beside, &mut tall) {
+            let geometry = self.block_geometry(index, style, depth, beside.edges, beside.cleared);
+            self.block_at(index, style, link, depth, geometry);
+        }
+    }
+
+    /// Lay out the block at its place.
+    fn block_at(&mut self, index: usize, style: &Style, link: Option<usize>, depth: usize, mut geometry: BlockGeometry) {
         let BlockGeometry { x, outer_width, width, .. } = geometry;
         // Top captions precede the decorated grid in the table wrapper.
         if style.display == Display::Table {
@@ -48,23 +72,43 @@ impl Engine<'_> {
         if style.display == Display::Table {
             self.flow.y = self.table_captions(index, style, link, depth, x, self.flow.y, outer_width, true);
         }
-        if self.flow.fresh { self.settle(); }
-        // Following anonymous inline content is not the first child line.
-        self.flow.indent_first = false;
-        self.flow.x = self.flow.line_start();
-        self.flow.space_pending = false;
-        self.separate("\n");
     }
 
     #[inline(never)]
-    fn measure_block(&mut self, index: usize, style: &Style, depth: usize) -> BlockGeometry {
+    fn measure_block(&mut self, index: usize, style: &Style, depth: usize) -> (BlockGeometry, Option<Box<float::Beside>>) {
         self.finish_line(false, 0);
         self.separate("\n");
+        let available = (self.flow.right - self.flow.left).max(1);
+        let margin = self.edges(style.margin.clone(), available, style, true);
+        let padding = self.edges(style.padding.clone(), available, style, false);
+        let border = self.border(style, available);
+        let horizontal = padding[1] + padding[3] + border[1] + border[3];
+        let own = self.own_flow(index, style);
+        let open = !own && padding[0] == 0 && border[0] == 0;
+        let cleared = self.clearance(style.clear, margin[0]);
+        if !cleared { self.flow.strut = self.flow.strut.with(margin[0]); }
+        if !open { self.settle(); }
+        let (edges, mut beside) = if own && self.has_floats() {
+            let needed = self.dimension(style.width.clone(), Some(available), style, horizontal)
+                .map(|width| self.constrained(width, style.min_width.clone(), style.max_width.clone(), Some(available), style, horizontal).saturating_add(horizontal))
+                .unwrap_or_else(|| self.intrinsic(index, depth).minimum);
+            self.stand_beside(margin, needed)
+        } else { ([self.flow.left, self.flow.right], None) };
+        if let Some(beside) = &mut beside { beside.cleared = cleared; }
+        (self.block_geometry(index, style, depth, edges, cleared), beside)
+    }
+
+    /// The sizes and the place of a block between these edges.
+    #[inline(never)]
+    fn block_geometry(&mut self, index: usize, style: &Style, depth: usize, edges: [i32; 2], cleared: bool) -> BlockGeometry {
         let available = (self.flow.right - self.flow.left).max(1);
         let mut margin = self.edges(style.margin.clone(), available, style, true);
         let padding = self.edges(style.padding.clone(), available, style, false);
         let border = self.border(style, available);
         let horizontal = padding[1] + padding[3] + border[1] + border[3];
+        let own = self.own_flow(index, style);
+        let open = !own && padding[0] == 0 && border[0] == 0;
+        let room = (edges[1] - edges[0]).max(1);
         // Cells are already admitted at their column minima. Keep the outer
         // table and its clip wide enough to contain those same columns.
         let table_minimum = if style.display == Display::Table {
@@ -92,11 +136,11 @@ impl Engine<'_> {
             .unwrap_or_else(|| {
                 if style.display == Display::Table {
                     let intrinsic = self.intrinsic(index, depth);
-                    available
+                    room
                         .max((intrinsic.minimum - horizontal).max(0))
                         .min((intrinsic.preferred - horizontal).max(0))
                 } else {
-                    available.saturating_sub(margin[1] + margin[3] + horizontal)
+                    room.saturating_sub(margin[1] + margin[3] + horizontal)
                 }
             })
             .clamp(0, MAX_WIDTH);
@@ -115,7 +159,7 @@ impl Engine<'_> {
             // here because block sizing adds them once to its content width.
             .max(caption_minimum.saturating_sub(horizontal).max(0))
             .min(MAX_WIDTH);
-        let free = available - width - horizontal - margin[1] - margin[3];
+        let free = room - width - horizontal - margin[1] - margin[3];
         let spare = free.max(0);
         // In a container from right to left the left margin takes up the rest.
         // https://www.w3.org/TR/CSS22/visudet.html#blockwidth
@@ -142,14 +186,10 @@ impl Engine<'_> {
             }
             _ => {}
         }
-        let x = (self.flow.left + margin[3]).saturating_add(aside).clamp(-MAX_HEIGHT, MAX_HEIGHT);
-        let own = self.own_flow(index, style);
-        let open = !own && padding[0] == 0 && border[0] == 0;
-        self.flow.strut = self.flow.strut.with(margin[0]);
-        if !open { self.settle(); }
+        let x = (edges[0] + margin[3]).saturating_add(aside).clamp(-MAX_HEIGHT, MAX_HEIGHT);
         let y = self.here();
         let outer_width = (width + horizontal).max(0);
-        BlockGeometry { margin, padding, border, width, outer_width, x, y, own, open }
+        BlockGeometry { margin, padding, border, width, outer_width, x, y, own, open, cleared }
     }
 
     /// Settle the drawing below the content and start the inner flow.
@@ -183,7 +223,9 @@ impl Engine<'_> {
             self.flow.y = previous.y;
             self.flow.strut = previous.strut;
             self.flow.top = None;
+            self.flow.floor = previous.floor;
         }
+        self.flow.floats = if geometry.own { self.floats.len() } else { previous.floats };
         self.flow.waiting = if previous.top.is_none() { previous.waiting } else { self.waiting.len() };
         if let Some(id) = self.anchor_label(index) { self.anchor(index, id, y); }
         let list = matches!(tag.as_str(), "ul" | "ol");
@@ -273,6 +315,7 @@ impl Engine<'_> {
                     break;
                 }
             }
+            if style.after_clear != css::FloatSide::None { self.clear_end(style.after_clear); }
             None
         }
     }
@@ -281,7 +324,7 @@ impl Engine<'_> {
     /// on below the box.
     #[inline(never)]
     fn close_block(&mut self, index: usize, style: &Style, depth: usize, geometry: BlockGeometry, open: OpenBlock, formatting: Option<FormattingContext>) {
-        let BlockGeometry { margin, padding, border, width, x, y, own, .. } = geometry;
+        let BlockGeometry { margin, padding, border, width, x, y, own, cleared, .. } = geometry;
         let OpenBlock { vertical, reference, specified_height, drawing,
             marker, list, atom_start, first_box, first_line_completion, previous } = open;
         self.finish_line(false, 0);
@@ -289,7 +332,7 @@ impl Engine<'_> {
         // nor a height of the box stand between them.
         let plain = !own && padding[2] == 0 && border[2] == 0
             && self.dimension(style.min_height.clone(), reference, style, vertical).unwrap_or(0) == 0;
-        let shared = plain && specified_height.is_none();
+        let shared = plain && specified_height.is_none() && !self.flow.cleared;
         // Without anything inside, the upper and the lower margin meet too.
         let through = self.flow.top.is_none() && plain && specified_height.unwrap_or(0) == 0;
         if !through && (!shared || self.flow.top.is_none()) { self.settle(); }
@@ -301,7 +344,10 @@ impl Engine<'_> {
         if list {
             self.lists.pop();
         }
-        let natural_height = (self.flow.y - top).max(0);
+        // A box with a flow of its own holds its floats.
+        // https://www.w3.org/TR/2011/REC-CSS2-20110607/visudet.html#root-height
+        let end = if own { self.flow.y.max(self.end_floats()) } else { self.flow.y };
+        let natural_height = (end - top).max(0);
         let content_height = self.constrained(
             specified_height.unwrap_or(natural_height),
             style.min_height.clone(),
@@ -337,15 +383,22 @@ impl Engine<'_> {
         let last_empty_line = (style.display==Display::Block && !style.overflow.y.scrollable())
             .then_some(self.flow.last_empty_line).flatten()
             .filter(|(line,_)|*line==self.line_completions);
-        let inner = std::mem::replace(&mut self.flow, previous);
+        let mut inner = std::mem::replace(&mut self.flow, previous);
         if through {
+            if cleared {
+                // Margins before the clearance do not meet those after it.
+                inner.strut = margins::Strut::default().with(margin[0]);
+                (self.flow.y, self.flow.floor) = (y.saturating_sub(inner.strut.sum()), i32::MIN);
+            }
             if self.flow.top.is_some() { self.place_waiting(inner.waiting, y); }
             else if let Some(id) = self.boxes.principal(index) { self.wait(margins::Waiting::Box(id)); }
         } else {
+            self.flow.floor = i32::MIN;
             self.flow.top.get_or_insert(y);
             self.flow.y = y.saturating_add(outer_height).clamp(-MAX_HEIGHT, MAX_HEIGHT);
         }
         self.flow.strut = if through || shared { inner.strut } else { margins::Strut::default() }.with(margin[2]);
+        self.flow.cleared = through && (cleared || inner.cleared || self.flow.cleared);
         if self.flow.first_empty_line.is_none() { self.flow.first_empty_line=first_empty_line; }
         if let Some(line)=last_empty_line { self.flow.last_empty_line=Some(line); }
     }

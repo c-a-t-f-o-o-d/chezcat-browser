@@ -137,7 +137,7 @@ impl Engine<'_> {
                     }));
                 }
                 NodeKind::Element { tag, .. } => {
-                    if style.display == Display::None || matches!(style.position, Position::Absolute | Position::Fixed) { continue; }
+                    if style.display == Display::None || style.float != css::FloatSide::None || matches!(style.position, Position::Absolute | Position::Fixed) { continue; }
                     if tag == "br" || style.display.block_level() {
                         lines.text.push('\n');
                     } else if style.display.atomic_inline() || style.skip_contents || self.replaced(node, tag) {
@@ -290,7 +290,8 @@ impl Engine<'_> {
         let fitting = |start: usize, available: i32| shaped.as_ref().map_or_else(|| (available.max(0) / advance) as usize, |shape| shape.fitting_count(start, available));
         let ahead = if wraps { self.ahead(lines, from + count, false) } else { 0 };
         let boundary = Edge::between(space_letter.or_else(|| self.previous_edge()), self.first_edge(text, style));
-        let room = self.flow.right.saturating_sub(self.flow.x).saturating_sub(gap).saturating_sub(boundary);
+        self.deepen_for(style);
+        let room = self.flow.line_end().saturating_sub(self.flow.x).saturating_sub(gap).saturating_sub(boundary);
         // No line divides a text that fits, so no hyphen shows in it.
         let hyphen = if characters.contains(&SOFT_HYPHEN) && count > fitting(0, room.saturating_sub(ahead)) { self.hyphen_width(style) } else { 0 };
         let fits = |start: usize, end: usize, available: i32| {
@@ -325,8 +326,9 @@ impl Engine<'_> {
         }
         let mut start = 0;
         while start < count && !self.finished() {
+            self.deepen_for(style);
             let edge = if start == 0 { self.letter_boundary(text, style) } else { 0 };
-            let available = self.flow.right.saturating_sub(self.flow.x).saturating_sub(edge);
+            let available = self.flow.line_end().saturating_sub(self.flow.x).saturating_sub(edge);
             let room = fitting(start, available);
             let mut cut = (!wraps || fits(start, count, available) || start == 0 && parts_width.is_some_and(|width| width <= available)).then_some(count);
             if cut.is_none() {
@@ -336,6 +338,8 @@ impl Engine<'_> {
                     at = end(at);
                 }
             }
+            // Beside floats an empty line moves down until something fits.
+            if cut.is_none() && self.step_down() { continue; }
             let next = match cut {
                 Some(cut) => cut,
                 None if emergency => {

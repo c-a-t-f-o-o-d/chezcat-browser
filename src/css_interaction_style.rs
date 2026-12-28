@@ -1,7 +1,7 @@
 //! Content and element visibility and HTML pointer eligibility in the ordered cascade.
 use super::*;
 pub(super) fn property(name: &str) -> bool {
-    matches!(name, "visibility" | "pointer-events" | "content-visibility")
+    matches!(name, "visibility" | "pointer-events" | "content-visibility") || float::property(name)
 }
 /// What a pointer over an element can hit. An HTML box only distinguishes
 /// `none` from every other value.
@@ -80,6 +80,7 @@ pub(super) fn presentation(style: &mut Style, parent: &Style, doc: &Document, no
 pub(super) fn valid(name: &str, source: &str) -> bool {
     let value = source.trim_ascii().to_ascii_lowercase();
     (if name == "pointer-events" { PointerEvents::parse(&value, PointerEvents::Auto).is_some() }
+        else if float::property(name) { float::valid(name, &value) }
         else { literal(name, &value, true, false).is_some() })
         || custom_properties::has_var(source) && custom_properties::valid_syntax(source)
 }
@@ -112,6 +113,10 @@ pub(super) fn apply(
         decl.value.as_str()
     };
     let value = source.trim_ascii().to_ascii_lowercase();
+    if float::property(&decl.name) {
+        float::apply(style, parent, &decl.name, &value, substituted);
+        return true;
+    }
     if decl.name == "pointer-events" {
         if let Some(value) = PointerEvents::parse(&value, parent.pointer_events).or_else(|| substituted.then_some(parent.pointer_events)) {
             style.pointer_events = value;

@@ -261,6 +261,7 @@ impl Engine<'_> {
                     NodeKind::Element { tag, .. } => {
                         let skip = next_style.display == Display::None
                             || forms::kind(self.doc, node) == Some(Kind::Hidden)
+                            || next_style.float != css::FloatSide::None
                             || matches!(next_style.position, Position::Absolute | Position::Fixed)
                             || matches!(tag.as_str(), "head" | "title" | "script" | "style" | "link"
                                 | "meta" | "base" | "template" | "iframe" | "object" | "datalist")

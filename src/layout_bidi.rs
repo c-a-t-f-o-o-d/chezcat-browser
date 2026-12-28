@@ -163,7 +163,7 @@ impl<'a> Engine<'a> {
                     }
                 }
                 NodeKind::Element { tag, .. } => {
-                    if style.display == Display::None || matches!(style.position, Position::Absolute | Position::Fixed) { continue; }
+                    if style.display == Display::None || style.float != css::FloatSide::None || matches!(style.position, Position::Absolute | Position::Fixed) { continue; }
                     if tag == "br" || style.display.block_level() {
                         finish(&mut paragraph, &open, &mut found);
                     } else if style.display.atomic_inline() || style.skip_contents || self.replaced(node, tag) {
@@ -385,7 +385,7 @@ impl<'a> Engine<'a> {
         // Boxes and the room between them, in the order of the text.
         let mut items: Vec<(i32, Option<usize>)> = Vec::with_capacity(atoms.len() * 2 + 1);
         let mut levels = Vec::with_capacity(atoms.len() * 2 + 1);
-        let mut end = self.flow.left;
+        let mut end = self.flow.line_left();
         let mut previous = base;
         for (index, &atom) in atoms.iter().enumerate() {
             let atom = &self.atoms[atom];
@@ -403,7 +403,7 @@ impl<'a> Engine<'a> {
         items.push((self.flow.x.saturating_sub(end), None));
         levels.push(base);
         let mut places = vec![0; atoms.len()];
-        let mut x = self.flow.left;
+        let mut x = self.flow.line_left();
         let mut place = 0;
         for item in bidi::order(&levels) {
             let (width, index) = items[item];

@@ -14,8 +14,8 @@ fn color(sheet: &str) -> u32 {
 #[test]
 fn rules_apply_when_the_browser_does_what_the_condition_asks() {
     for (condition, holds) in [
-        ("(display:grid)", true), ("(display: grid)", true), ("not (display:grid)", false), ("(float:left)", false), ("not (float:left)", true),
-        ("(display:grid) and (not (float:left))", true), ("(float:left) or (color:red)", true), ("(display:grid) and (float:left)", false),
+        ("(display:grid)", true), ("(display: grid)", true), ("not (display:grid)", false), ("(float:middle)", false), ("not (float:middle)", true),
+        ("(display:grid) and (not (float:middle))", true), ("(float:middle) or (color:red)", true), ("(display:grid) and (float:middle)", false),
         ("((display:grid))", true), ("(--a:b)", true), ("(width:calc(1px + 2px))", true), ("(width:var(--a))", true), ("(gap:1px)", true),
         ("(content:\"}\") or (color:red)", true), ("/**/(/**/display/**/:/**/grid)", true), ("(DISPLAY:GRID)", true), ("(display:grid !important)", true),
         ("selector(a > b)", true), ("selector(:nothing)", false), ("not selector(:nothing)", true), ("font-format(woff2)", true), ("font-tech(color-COLRv1)", false),
@@ -41,11 +41,11 @@ fn rules_apply_when_the_browser_does_what_the_condition_asks() {
 fn conditions_layers_and_media_stand_inside_of_each_other() {
     for (sheet, expected) in [
         ("p{color:blue}@media screen{@supports (display:grid){p{color:red}}}", RED), ("p{color:blue}@media print{@supports (display:grid){p{color:red}}}", BLUE),
-        ("p{color:blue}@supports (display:grid){@media print{p{color:red}}}", BLUE), ("p{color:blue}@supports (float:left){@media screen{p{color:red}}}", BLUE),
-        ("p{color:blue}@supports (display:grid){@supports (float:left){p{color:red}}}", BLUE), ("@supports (float:left){@supports (display:grid){p{color:blue}}p{color:blue}}p{color:red}", RED),
+        ("p{color:blue}@supports (display:grid){@media print{p{color:red}}}", BLUE), ("p{color:blue}@supports (float:middle){@media screen{p{color:red}}}", BLUE),
+        ("p{color:blue}@supports (display:grid){@supports (float:middle){p{color:red}}}", BLUE), ("@supports (float:middle){@supports (display:grid){p{color:blue}}p{color:blue}}p{color:red}", RED),
         ("@supports (display:grid){@layer a{p.c{color:blue}}}p{color:red}", RED),
         // Only a block whose condition holds gives an order of layers.
-        ("@supports (display:grid){@layer b,a;}@layer a{p{color:red}}@layer b{p{color:blue}}", RED), ("@supports (float:left){@layer b,a;}@layer a{p{color:red}}@layer b{p{color:blue}}", BLUE),
+        ("@supports (display:grid){@layer b,a;}@layer a{p{color:red}}@layer b{p{color:blue}}", RED), ("@supports (float:middle){@layer b,a;}@layer a{p{color:red}}@layer b{p{color:blue}}", BLUE),
     ] { assert_eq!(color(sheet), expected, "{sheet}"); }
     let faces = font_faces("@supports (display:grid){@font-face{font-family:A;src:url(a)}}@supports not (display:grid){@font-face{font-family:B;src:url(b)}}");
     assert_eq!(faces.iter().map(|face| &*face.family).collect::<Vec<_>>(), ["A"]);
@@ -54,9 +54,9 @@ fn conditions_layers_and_media_stand_inside_of_each_other() {
 #[test]
 fn blocks_count_with_what_is_in_them() {
     let count = |source: &str| StylesheetLimits::default().accept(source, StylesheetUsage::default()).unwrap().rules;
-    assert_eq!(count("@supports (float:left){p{}q{}}"), 3);
+    assert_eq!(count("@supports (float:middle){p{}q{}}"), 3);
     let few = StylesheetLimits { rules: 2, ..StylesheetLimits::default() };
-    assert!(few.accept("@supports (float:left){p{}q{}}", StylesheetUsage::default()).is_err());
+    assert!(few.accept("@supports (float:middle){p{}q{}}", StylesheetUsage::default()).is_err());
     // Nesting costs no stack.
     let deep = format!("p{{color:blue}}{}p{{color:red}}{}", "@supports (display:grid){".repeat(5000), "}".repeat(5000));
     assert_eq!(color(&deep), RED);

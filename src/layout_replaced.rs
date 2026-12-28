@@ -1,7 +1,6 @@
 //! Size and place of images, canvases, formulas and form controls.
 use super::*;
 use super::size_hints::DrawingSize;
-use crate::text_breaks::Break;
 
 impl Engine<'_> {
     /// The room for the text of a button or a list of options.
@@ -68,19 +67,7 @@ impl Engine<'_> {
         if width == 0 || height == 0 {
             return;
         }
-        let gap = if self.flow.space_pending && !self.flow.atoms.is_empty() {
-            self.flow.pending_space_width
-        } else {
-            0
-        };
-        if !matches!(self.flow.white_space, WhiteSpace::NoWrap | WhiteSpace::PreLineNoWrap | WhiteSpace::BreakSpacesNoWrap | WhiteSpace::Pre)
-            && !self.flow.atoms.is_empty()
-            && self.flow.x + gap + margin[3] + width + margin[1] > self.flow.right
-        {
-            self.end_line_at(Break::Hyphen);
-        } else {
-            self.flow.x += gap;
-        }
+        self.enter_line(margin[3] + width + margin[1], [height + margin[0] + margin[2], 0]);
         let x = self.flow.x + margin[3];
         let y = self.flow.y + margin[0];
         let index = self.control_leaf(ControlBox {
@@ -173,19 +160,7 @@ impl Engine<'_> {
                 _ => {}
             }
         }
-        let gap = if self.flow.space_pending && !self.flow.atoms.is_empty() {
-            self.flow.pending_space_width
-        } else {
-            0
-        };
-        if !matches!(self.flow.white_space, WhiteSpace::NoWrap | WhiteSpace::PreLineNoWrap | WhiteSpace::BreakSpacesNoWrap | WhiteSpace::Pre)
-            && !self.flow.atoms.is_empty()
-            && self.flow.x + gap + margin[3] + width + margin[1] > self.flow.right
-        {
-            self.end_line_at(Break::Hyphen);
-        } else {
-            self.flow.x += gap;
-        }
+        self.enter_line(margin[3] + width + margin[1], [height + margin[0] + margin[2], 0]);
         let x = self.flow.x + margin[3];
         let y = self.flow.y + margin[0];
         let index = self.control_leaf(ControlBox {
@@ -577,19 +552,8 @@ impl Engine<'_> {
                 _ => {}
             }
         }
-        let gap = if self.flow.space_pending && !self.flow.atoms.is_empty() {
-            self.flow.pending_space_width
-        } else {
-            0
-        };
-        if !matches!(self.flow.white_space, WhiteSpace::NoWrap | WhiteSpace::PreLineNoWrap | WhiteSpace::BreakSpacesNoWrap | WhiteSpace::Pre)
-            && !self.flow.atoms.is_empty()
-            && self.flow.x + gap + margin[3] + width + horizontal + margin[1] > self.flow.right
-        {
-            self.end_line_at(Break::Hyphen);
-        } else {
-            self.flow.x += gap;
-        }
+        self.enter_line(margin[3] + width + horizontal + margin[1],
+            [ascent + padding[0] + border[0] + margin[0], height - ascent + padding[2] + border[2] + margin[2]]);
         self.flow.x += margin[3] + border[3] + padding[3];
         let x = self.flow.x;
         let y = self.flow.y + margin[0];
