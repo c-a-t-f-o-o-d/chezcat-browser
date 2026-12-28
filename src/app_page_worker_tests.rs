@@ -547,9 +547,14 @@ fn the_window_holds_nothing_that_its_page_changes() {
         (include_str!("media_tasks.rs"), "struct Queue {"),
         (include_str!("app_page_media.rs"), "pub(crate) struct PageMediaCommand {"),
         (include_str!("app_page_media.rs"), "pub(crate) struct PageMediaResult {"),
+        // A book of fonts is what one side draws with. The other gets it sealed.
+        (include_str!("app_page_presentation.rs"), "pub(crate) struct ViewportRequest {"),
+        (include_str!("app_page_resource_events.rs"), "pub(crate) enum ResourceCommand {"),
+        (include_str!("app_media.rs"), "pub(super) struct EmbeddedBar {"),
+        (include_str!("fonts_sides.rs"), "pub(crate) struct SentBook {"),
     ] {
         let fields = source.split_once(name).unwrap().1.split_once("\n}").unwrap().0;
-        for shared in ["Mutex", "Atomic", "Arc<Stops>", "RwLock", "Arc<()>", "Arc<Pool>", "Number<"] {
+        for shared in ["Mutex", "Atomic", "Arc<Stops>", "RwLock", "Arc<()>", "Arc<Pool>", "Number<", "fonts::Book", "Arc<Face>"] {
             assert!(!fields.contains(shared), "{name} holds {shared}");
         }
     }
@@ -557,6 +562,60 @@ fn the_window_holds_nothing_that_its_page_changes() {
     for shared in ["Mutex", "Atomic", "RwLock"] {
         assert!(!include_str!("script_session_broadcast.rs").contains(shared), "the channels of the tabs are behind {shared}");
     }
+}
+
+/// A page with fonts of its own and of the system, on its own thread. The text
+/// changes, and one font is only needed then.
+#[test]
+fn a_page_and_its_window_draw_with_fonts_of_their_own() {
+    use crate::fonts::Book;
+    use std::collections::HashSet;
+    let url = |font: Vec<u8>| font.iter().map(|byte| format!("%{byte:02x}")).collect::<String>();
+    let fonts = [("Fitted", crate::font::fitted_bars()), ("Axis", crate::font::tests::variable_fixture()),
+        ("Colors", crate::font::pictures_only(true)), ("Later", crate::font::tests::fixture_font())];
+    let rules: String = fonts.into_iter().map(|(name, font)| format!("@font-face{{font-family:{name};font-weight:100 900;src:url(data:,{})}}", url(font))).collect();
+    let path = std::env::temp_dir().join(format!("chezcat-own-fonts-{}.html", std::process::id()));
+    std::fs::write(&path, format!("<!doctype html><title>0</title><style>{rules}</style><p style='font:20px Fitted'>ABAB<p style='font:700 20px Axis'>ABAB
+        <p style='font:20px Colors'>ABAB<p style='font:20px Arial'>Text &#x1f600; &#x4e2d;<p id=more><input value=Field><script>var turns=0;setInterval(function(){{
+        turns++;document.getElementById('more').style.fontFamily='Later';document.getElementById('more').textContent='ABAB '+turns;document.title=turns}},20)</script>")).unwrap();
+    let mut session = Session::adopt(Box::new(App::new()), Limits::default()).map_err(|(_, error)| error).unwrap();
+    let window = session.window_ids().next().unwrap();
+    let tab = session.active(window).unwrap().unwrap();
+    session.with_tab(tab, |app| {
+        app.base_fonts = Book::system();
+        app.fonts = app.base_fonts.clone();
+        app.resize(640, 480);
+        app.scripts_enabled = true;
+        app.open(&path);
+        let turns = |app: &mut App, least: u32| {
+            let until = Instant::now() + WATCHDOG;
+            while app.document.title.parse::<u32>().unwrap_or(0) < least || app.fonts.test_files().len() != app.base_fonts.len() + 4 {
+                assert!(Instant::now() < until, "{} {:?}", app.document.title, app.fonts.test_files());
+                app.poll_load();
+                app.poll_page_timer();
+                app.draw();
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        let of_page = |app: &mut App| app.test_page_read(|_, _, page| {
+            let mut book = Book::system();
+            book.adopt(&page.unwrap().page_fonts());
+            book
+        });
+        turns(app, 3);
+        assert!(app.native_page_active());
+        let (first, mine) = (of_page(app), app.fonts.clone());
+        assert_eq!(first.test_files(), app.fonts.test_files());
+        let next = app.document.title.parse::<u32>().unwrap() + 5;
+        turns(app, next);
+        let page = of_page(app);
+        // Neither side has got other faces with the frames in between.
+        assert!(page.test_faces() == first.test_faces() && app.fonts.test_faces() == mine.test_faces());
+        let shared: Vec<HashSet<usize>> = [&app.fonts, &app.base_fonts].map(|book| book.test_caches().intersection(&page.test_caches()).copied().collect()).into();
+        assert!(shared.iter().all(HashSet::is_empty), "{shared:?}");
+        assert!(page.same_faces(&app.fonts));
+    }).unwrap();
+    std::fs::remove_file(&path).unwrap();
 }
 
 /// A result that waits is found without a counter that the page writes.

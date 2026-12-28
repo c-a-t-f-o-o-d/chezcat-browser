@@ -2,7 +2,7 @@
 //! weights than regular and bold, and the large ones for Chinese, Japanese and
 //! Korean. Before that only the character map of a font is read, to find out
 //! what it has.
-use super::{eastern, matching, Extent, Face, Origin, Rank, Search, Wanted};
+use super::{eastern, matching, sides, Extent, Face, Origin, Rank, Search, Wanted};
 use crate::font::{Font, Map};
 use std::sync::{Arc, OnceLock};
 
@@ -80,22 +80,28 @@ impl OnUse {
 
     pub(super) fn same(&self, other: &Self) -> bool { self.0.iter().map(|font| &font.origin).eq(other.0.iter().map(|font| &font.origin)) }
 
+    /// The same fonts for another thread. One that it had before stays.
+    pub(super) fn opened(&self, before: Option<&Self>) -> Self {
+        Self(self.0.iter().enumerate().map(|(at, font)| {
+            let known = before.and_then(|before| before.0.get(at)).filter(|known| known.origin == font.origin);
+            known.cloned().unwrap_or_else(|| Sleeping { origin: font.origin.clone(), ..Sleeping::default() })
+        }).collect())
+    }
+
     fn has(&self, at: usize, character: char) -> bool {
         let (font, own) = (&self.0[at], &FONTS[at]);
         font.map.get_or_init(|| {
-            font.origin.as_ref()?;
-            Search::new(false).map(own.family, own.style, own.file).map(Arc::new)
+            sides::map_once((own.family, own.style, own.file), font.origin.as_ref(), || Search::new(false).map(own.family, own.style, own.file))
         }).as_ref().is_some_and(|map| map.has(character))
     }
 
     pub(super) fn face(&self, at: usize) -> Option<Arc<Face>> {
         let (font, own) = (&self.0[at], &FONTS[at]);
-        font.face.get_or_init(|| {
-            font.origin.as_ref()?;
+        font.face.get_or_init(|| sides::face_once((own.family, own.style, own.file), font.origin.as_ref(), || {
             let read = Search::new(false).font(own.family, own.style, own.file, None, |bytes, index| Font::parse_installed(bytes, index).ok().map(Arc::new))?.1;
             let extent = own.extent();
-            Some(Arc::new(Face::new(read, own.family.into(), extent, extent.nearest(&Wanted::new(own.style.0, own.style.1)))))
-        }).clone()
+            Some(Face::new(read, own.family.into(), extent, extent.nearest(&Wanted::new(own.style.0, own.style.1))))
+        })).clone()
     }
 
     /// The fonts that a name leads to.

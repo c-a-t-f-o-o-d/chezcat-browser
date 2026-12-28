@@ -303,7 +303,8 @@ impl App {
             let in_time = self.fonts.page_fonts.asked(order.id) || order.face.shown().patience().is_none_or(|patience| finished.saturating_duration_since(asked.at) <= patience);
             let result = match result {
                 Ok(_) if !in_time => { self.fonts.page_fonts.late(order.id); Ok("arrived too late for its font-display") }
-                Ok(font) => self.fonts.settle(&order, font).map(|()| "loaded after the page was shown"),
+                // The worker can have the font of a `local()` source itself.
+                Ok(font) => self.fonts.settle(&order, Arc::new(font.apart())).map(|()| "loaded after the page was shown"),
                 Err(error) => { self.fonts.page_fonts.failed(order.id); Err(error) }
             };
             self.events.push(format!("FONT {}: {}", label(&order), result.map_or_else(|error| error, str::to_owned)));

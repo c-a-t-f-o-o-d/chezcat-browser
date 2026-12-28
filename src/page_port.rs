@@ -297,6 +297,8 @@ impl<'a, 'p> Network<'a, 'p> {
         match part {
             Part::Document(mut loaded) => {
                 loaded.network = Some(self.pool.network_trace().clone());
+                // The page side has read fonts of Windows for `local()` too.
+                loaded.fonts = loaded.fonts.sent().open(None);
                 Delivery::Document(loaded)
             }
             Part::Images(update) => Delivery::Images(update),

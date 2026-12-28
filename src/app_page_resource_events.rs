@@ -31,7 +31,7 @@ pub(crate) enum ResourceCommand {
     Picture(DynamicImage, Result<Measure, String>, ImageBudget),
     /// The pictures of the parser by node, and in source order whether each has loaded.
     Initial { pictures: HashMap<usize, Measure>, outcomes: Vec<(usize, bool)>, budget: ImageBudget, dispatch_events: bool },
-    Fonts(crate::fonts::Book),
+    Fonts(crate::fonts::SentBook),
 }
 
 pub(crate) enum ResourceResult {
@@ -92,6 +92,7 @@ impl ResourceCommand {
             }
             Self::Fonts(fonts) => {
                 let Some(page) = page else { return ResourceResult::Retired };
+                let fonts = fonts.open(Some(&page.page_fonts()));
                 page.update_fonts(&fonts);
                 ResourceResult::Fonts
             }
@@ -289,7 +290,7 @@ impl App {
                 let result = result.map(|()| sizes.remove(&request.node).expect("the picture was measured"));
                 make(request, result, budget)
             }
-            Delivery::Fonts => ResourceCommand::Fonts(self.fonts.apart()),
+            Delivery::Fonts => ResourceCommand::Fonts(self.fonts.sent()),
             Delivery::Initial(mut update) => {
                 pictures.assets = update.images.into_iter().map(|(node, bitmap)|
                     (node, DecodedImage { bitmap, animation: update.animations.remove(&node), notice: None })).collect();

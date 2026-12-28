@@ -5,8 +5,9 @@
 //! 2.0 containers, and color glyphs of `COLR` and `CPAL`. `name`, `post` and `OS/2` are required and have a few
 //! consumers. Other tables are optional and take no part in admission.
 //! Variable fonts have an own `Font` for each instance.
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, OnceLock, Weak};
 
 pub const MAX_FONT_BYTES: usize = 16 * 1024 * 1024;
 /// The files of installed fonts for thousands of letters are larger.
@@ -201,7 +202,15 @@ pub struct Font {
     documents: Option<Arc<documents::Documents>>,
     /// Ink edges of glyphs that are pictures only.
     edges: color::Edges,
+    twin: Twin,
 }
+
+/// The same font as another thread gets it. Nobody draws with that one. A font
+/// that is made from this one is another font and has another twin.
+#[derive(Debug, Default)]
+struct Twin(OnceLock<Arc<Font>>);
+
+impl Clone for Twin { fn clone(&self) -> Self { Self::default() } }
 
 #[derive(Clone, Copy, Debug)]
 pub struct Metrics {
@@ -440,6 +449,42 @@ impl Font {
     pub(crate) fn size(&self) -> usize { self.bytes.len() }
     pub(crate) fn file(&self) -> usize { self.bytes.as_ptr() as usize }
 
+    /// The same font for another thread. Both share the file and what was read
+    /// from it, which never changes, and nothing that drawing leaves behind.
+    pub(crate) fn apart(&self) -> Self {
+        Self {
+            programs: self.programs.as_ref().map(|programs| Arc::new(programs.apart())),
+            documents: self.documents.as_ref().map(|documents| Arc::new(documents.apart())),
+            edges: Default::default(),
+            ..self.clone()
+        }
+    }
+
+    /// Where drawing leaves something behind.
+    #[cfg(test)]
+    pub(crate) fn test_caches(&self) -> Vec<usize> {
+        let programs = self.programs.as_ref().map(|programs| Arc::as_ptr(programs) as usize);
+        let documents = self.documents.as_ref().map(|documents| Arc::as_ptr(documents) as usize);
+        [Some(Arc::as_ptr(&self.edges) as usize), programs, documents].into_iter().flatten().collect()
+    }
+
+    /// What another thread gets of this font, always the same one.
+    pub(crate) fn sealed(&self) -> Arc<Self> { self.twin.0.get_or_init(|| Arc::new(self.apart())).clone() }
+
+    /// This sealed font for this thread. Faces of one font share it here too.
+    pub(crate) fn opened(self: &Arc<Self>) -> Arc<Self> {
+        thread_local! { static OPEN: RefCell<HashMap<usize, Weak<Font>>> = RefCell::default(); }
+        OPEN.with_borrow_mut(|open| {
+            // An open font keeps its twin, so the address stands for one only.
+            let at = Arc::as_ptr(self) as usize;
+            if let Some(known) = open.get(&at).and_then(Weak::upgrade) { return known; }
+            open.retain(|_, font| font.strong_count() > 0);
+            let font = Arc::new(Self { twin: Twin(self.clone().into()), ..self.apart() });
+            open.insert(at, Arc::downgrade(&font));
+            font
+        })
+    }
+
     pub fn parse(source: &[u8]) -> Result<Self> {
         Self::parse_named(source, None)
     }
@@ -618,6 +663,7 @@ impl Font {
             pictures: pictures.map(Arc::new),
             documents: documents::Documents::read(source, &tables).map(Arc::new),
             edges: Default::default(),
+            twin: Default::default(),
         })
     }
 

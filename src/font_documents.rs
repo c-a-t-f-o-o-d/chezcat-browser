@@ -28,6 +28,11 @@ impl Documents {
     }
 }
 
+impl Documents {
+    /// The same documents, without the one that was read last.
+    pub(super) fn apart(&self) -> Self { Self { list: self.list, palette: self.palette, last: Mutex::new(None) } }
+}
+
 /// Where the document of a glyph is in the list.
 fn place(list: &[u8], glyph: u16) -> Option<std::ops::Range<usize>> {
     let records = list.get(2..)?.as_chunks::<12>().0;

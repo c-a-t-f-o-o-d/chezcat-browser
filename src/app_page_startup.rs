@@ -2,7 +2,7 @@
 use super::{home_search, inline_svg, theme_home::HomeLook, App};
 use crate::cookies;
 use crate::embedded_video;
-use crate::fonts::Book;
+use crate::fonts::{Book, SentBook};
 use crate::html::Document;
 use crate::image::Bitmap;
 use crate::loader::DocumentNumber;
@@ -29,8 +29,13 @@ pub(crate) struct DocumentStart {
 #[cfg(test)]
 mod bytes {
     use super::*;
-    use crate::wire::wire;
+    use crate::wire::{wire, Broken, Input, Pick, Wire};
     type Startup = PageStartup<'static>;
+    impl Wire for StartFonts<'static> {
+        fn write(&self, out: &mut Vec<u8>) { self.sent().write(out); }
+        fn read(input: &mut Input<'_>) -> Result<Self, Broken> { SentBook::read(input).map(Self::Sent) }
+        fn any(pick: &mut Pick) -> Self { Self::Sent(SentBook::any(pick)) }
+    }
     wire!(struct DocumentStart { number, scripting, environment, home });
     wire!(struct Startup {
         location, base, base_is_document_url, document_epoch, visible, cookies, timing, media, styles, image_sources, present_images,
@@ -78,7 +83,7 @@ pub(crate) struct PageStartup<'a> {
     height: i32,
     zoom: f32,
     natural_sizes: HashMap<usize, (usize, usize)>,
-    fonts: Cow<'a, Book>,
+    fonts: StartFonts<'a>,
     style_bases: Cow<'a, HashMap<usize, Location>>,
     geometry_limits: Limits,
     /// The environment in which the loader has chosen the pictures.
@@ -110,12 +115,21 @@ impl App {
             height: self.viewport_height(),
             zoom: self.zoom,
             natural_sizes: inline_svg::page_sizes(&self.images, &self.image_densities, &self.inline_svg_sources, &self.animations),
-            fonts: Cow::Borrowed(&self.fonts),
+            fonts: StartFonts::Here(&self.fonts),
             style_bases: Cow::Borrowed(&self.style_bases),
             geometry_limits: self.geometry_limits,
             image_environment: self.responsive_images.loaded(),
         }
     }
+}
+
+/// The fonts of a page that starts: those of its App, or what a page on its own
+/// thread gets of them.
+enum StartFonts<'a> { Here(&'a Book), Sent(SentBook) }
+
+impl StartFonts<'_> {
+    fn sent(&self) -> SentBook { match self { Self::Here(book) => book.sent(), Self::Sent(book) => book.clone() } }
+    fn open(&self) -> Cow<'_, Book> { match self { Self::Here(book) => Cow::Borrowed(book), Self::Sent(book) => Cow::Owned(book.open(None)) } }
 }
 
 impl PageStartup<'_> {
@@ -144,7 +158,7 @@ impl PageStartup<'_> {
             height: self.height,
             zoom: self.zoom,
             natural_sizes: self.natural_sizes,
-            fonts: Cow::Owned(self.fonts.apart()),
+            fonts: StartFonts::Sent(self.fonts.sent()),
             style_bases: Cow::Owned(self.style_bases.into_owned()),
             geometry_limits: self.geometry_limits,
             image_environment: self.image_environment,
@@ -163,12 +177,13 @@ impl PageStartup<'_> {
         page.set_resource_base(self.base.as_ref());
         page.attach_session_history(history.clone(), self.document_epoch, self.base_is_document_url);
         page.set_stylesheet_sources(document, self.styles.as_ref());
-        page.set_page_fonts(self.fonts.page_fonts.clone());
+        let fonts = self.fonts.open();
+        page.set_page_fonts(fonts.page_fonts.clone());
         page.set_font_bases(self.style_bases.as_ref());
         page.begin_pictures(self.image_environment);
         page.set_initial_images(self.image_sources, self.present_images.as_ref(), self.images_pending, self.images_enabled);
         let geometry = Geometry::new(self.width, self.height, self.zoom, self.styles.as_ref(),
-            self.natural_sizes, self.fonts.as_ref()).with_limits(self.geometry_limits);
+            self.natural_sizes, fonts.as_ref()).with_limits(self.geometry_limits);
         page.set_geometry(geometry);
     }
 }

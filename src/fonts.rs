@@ -17,6 +17,10 @@ mod catalog;
 mod eastern;
 #[path = "fonts_on_use.rs"]
 mod on_use;
+#[path = "fonts_sides.rs"]
+mod sides;
+pub(crate) use sides::SentBook;
+use sides::{Drawn, Sealed};
 pub(crate) use matching::{Extent, Slant, SlantSynthesis, Slants, Synthesis, Wanted, USUAL_ANGLE};
 use matching::{Place, Rank};
 
@@ -82,6 +86,8 @@ pub struct Face {
     uncolored: OnceLock<Arc<Face>>,
     /// What the rule of the page says about features and axes.
     settings: FontSettings,
+    /// What the other side gets of it, or what it has been opened from.
+    sealed: OnceLock<Sealed<Face>>,
 }
 
 /// A place, and the axes that a text sets itself, with the bits of a number.
@@ -95,7 +101,7 @@ impl Face {
     fn new(font: Arc<Font>, family: String, extent: Extent, place: Place) -> Self {
         Self {
             font, family, place, aliases: Vec::new(), ranges: Vec::new(), web: false,
-            cache: Mutex::new(GlyphCache::default()), shaper: Default::default(), extent, instances: Mutex::new(Vec::new()), uncolored: OnceLock::new(), settings: FontSettings::default(),
+            cache: Mutex::new(GlyphCache::default()), shaper: Default::default(), extent, instances: Mutex::new(Vec::new()), uncolored: OnceLock::new(), settings: FontSettings::default(), sealed: OnceLock::new(),
         }
     }
 
@@ -452,7 +458,7 @@ struct PageFace {
     /// When text needed it first.
     since: Arc<OnceLock<Instant>>,
     /// What has been loaded for it.
-    font: Option<Arc<Face>>,
+    font: Option<Drawn>,
     /// It was there before the page.
     first: bool,
     /// A script asked for it, and takes it whenever it comes.
@@ -609,8 +615,12 @@ impl PageFonts {
             face.since = Arc::new((*face.since).clone());
             face.asked = Arc::new(AtomicBool::new(face.asked.load(Ordering::Relaxed)));
             face.held = Default::default();
+            face.font = face.font.as_ref().map(Drawn::apart);
         }
-        for family in &mut plan.families { family.lowest = Arc::new(AtomicU32::new(family.lowest.load(Ordering::Relaxed))); }
+        for family in &mut plan.families {
+            family.lowest = Arc::new(AtomicU32::new(family.lowest.load(Ordering::Relaxed)));
+            family.reach = Default::default();
+        }
         plan.unseen = Default::default();
         Self(Arc::new(plan))
     }
@@ -630,6 +640,11 @@ impl PageFonts {
             if face.asked.load(Ordering::Relaxed) { mine.asked.store(true, Ordering::Relaxed); }
             if mine.open() && face.progress() as u8 > mine.progress() as u8 { here.set(index, face.progress()); }
             (face.progress, face.since, face.asked, face.held) = (mine.progress.clone(), mine.since.clone(), mine.asked.clone(), mine.held.clone());
+            if let Some(font) = &mut face.font { font.follow(mine.font.as_ref()); }
+        }
+        // The same plan has the same families, and this side can know their reach.
+        if plan.version == here.0.version {
+            for (family, mine) in plan.families.iter_mut().zip(&here.0.families) { family.reach = mine.reach.clone(); }
         }
         for family in &plan.families { plan.measure(family); }
     }
@@ -713,7 +728,7 @@ impl PageFonts {
         let mut faces = self.0.faces.clone();
         let changed = &mut faces[index];
         (changed.extent, changed.ranges, changed.face, changed.changed) = (face.extent(), Arc::new(merged(&face.ranges)), Arc::new(face), next_number());
-        if let Some(font) = &changed.font { changed.font = Some(Arc::new(Face::of_page(changed.face.family.clone(), changed.extent, changed.face.measures.apply(&font.font), changed.face.ranges.clone(), changed.face.settings.clone()))); }
+        if let Some(font) = &changed.font { changed.font = Some(Drawn::of(Arc::new(Face::of_page(changed.face.family.clone(), changed.extent, changed.face.measures.apply(&font.face().font), changed.face.ranges.clone(), changed.face.settings.clone())))); }
         self.replace(faces);
     }
 
@@ -848,9 +863,6 @@ impl Book {
         if self.page_fonts.0.faces.is_empty() && !Arc::ptr_eq(own, &system()) && self.faces.len() == own.faces.len() && self.faces.iter().zip(&own.faces).all(|(face, own)| Arc::ptr_eq(face, &own.1.1)) { *self = Self::system(); }
     }
 
-    /// A copy for the other side of the page.
-    pub(crate) fn apart(&self) -> Self { Self { page_fonts: self.page_fonts.apart(), ..self.clone() } }
-
     pub fn extend(&mut self, other: &Book) {
         let remaining = 96usize.saturating_sub(self.faces.len());
         self.faces
@@ -876,7 +888,7 @@ impl Book {
     pub(crate) fn planned(&self, rule: FaceRule, progress: Progress) -> Option<Planned> {
         if rule.face.error.is_some() { return None; }
         let mut face = PageFace::new(rule, progress);
-        if progress == Progress::Loaded { face.font = self.faces.last().filter(|last| last.web && last.family == face.face.family).cloned(); }
+        if progress == Progress::Loaded { face.font = self.faces.last().filter(|last| last.web && last.family == face.face.family).cloned().map(Drawn::of); }
         Some(Planned(face))
     }
 
@@ -917,7 +929,7 @@ impl Book {
         self.faces.retain(|face| !face.web);
         let mut faces: Vec<&PageFace> = self.page_fonts.0.faces.iter().filter(|face| face.member() && face.font.is_some()).collect();
         faces.sort_by_key(|face| face.rule.layer);
-        self.faces.extend(faces.into_iter().filter_map(|face| face.font.clone()));
+        self.faces.extend(faces.into_iter().filter_map(|face| face.font.as_ref()).map(|font| font.face().clone()));
     }
 
     pub(crate) fn record_source_bytes(&mut self, bytes: usize) { Arc::make_mut(&mut self.page_fonts.0).bytes = bytes; }
@@ -928,7 +940,7 @@ impl Book {
         // A script can have changed the descriptors since.
         let face = self.page_fonts.0.faces[index].face.clone();
         let result = self.page_face(face.family.clone(), face.extent(), face.measures.apply(&font), face.ranges.clone(), face.settings.clone()).map(|font| {
-            Arc::make_mut(&mut self.page_fonts.0).faces[index].font = Some(font);
+            Arc::make_mut(&mut self.page_fonts.0).faces[index].font = Some(Drawn::of(font));
             self.gather();
         });
         self.page_fonts.set(index, if result.is_ok() { Progress::Loaded } else { Progress::Failed });
@@ -957,7 +969,7 @@ impl Book {
                     .filter(|(face, _)| face.open() && face.covers(character))
                     .min_by_key(|(face, at)| (face.extent.rank(wanted), std::cmp::Reverse(plan.place(*at))));
                 let here = near.map(|at| (&plan.faces[at], at))
-                    .filter(|(face, _)| face.font.as_ref().is_some_and(|font| font.supports(character)))
+                    .filter(|(face, _)| face.font.as_ref().is_some_and(|font| font.face().supports(character)))
                     .map(|(face, at)| (face.extent.rank(wanted), std::cmp::Reverse(plan.place(at)))).min();
                 let Some((face, at)) = best.filter(|(face, at)| here.is_none_or(|here| (face.extent.rank(wanted), std::cmp::Reverse(plan.place(*at))) < here)) else {
                     if here.is_some() { break; }
@@ -985,7 +997,7 @@ impl Book {
 
     pub(crate) fn same_faces(&self, other: &Self) -> bool {
         self.faces.len() == other.faces.len()
-            && self.faces.iter().zip(&other.faces).all(|(a, b)| Arc::ptr_eq(a, b))
+            && self.faces.iter().zip(&other.faces).all(|(a, b)| a.is(b))
             // Families without a font in use still hide the installed ones.
             && self.page_fonts.members().eq(other.page_fonts.members())
     }
@@ -1030,7 +1042,7 @@ impl Book {
 
     /// What the fonts of the page take, with this one. Faces can share a font.
     fn unpacked(&self, other: Option<&Arc<Font>>) -> usize {
-        let loose = self.page_fonts.0.faces.iter().filter(|face| !face.member()).filter_map(|face| face.font.as_ref());
+        let loose = self.page_fonts.0.faces.iter().filter(|face| !face.member()).filter_map(|face| face.font.as_ref()).map(Drawn::face);
         let fonts = self.faces.iter().filter(|face| face.web).chain(loose).map(|face| &face.font).chain(other);
         let mut seen = std::collections::HashSet::new();
         fonts.filter(|font| seen.insert(font.file())).map(|font| font.size()).sum()
@@ -1153,7 +1165,7 @@ impl Book {
         // can have a character.
         if let Some(planned) = self.page_fonts.family(family).filter(|_| !local_only) {
             let plan = &self.page_fonts.0;
-            let best = |faces: &mut dyn Iterator<Item = usize>| faces.filter_map(|at| plan.faces[at].font.as_ref().map(|font| (font, at)))
+            let best = |faces: &mut dyn Iterator<Item = usize>| faces.filter_map(|at| plan.faces[at].font.as_ref().map(|font| (font.face(), at)))
                 .filter(|(font, _)| character.is_none_or(|character| font.supports(character)))
                 .min_by_key(|(font, at)| (font.extent.rank(wanted), std::cmp::Reverse(plan.place(*at)))).map(|(font, _)| font.placed(wanted));
             let best = match character { Some(character) => best(&mut plan.near(planned, character)), None => best(&mut planned.faces.iter().copied()) };
@@ -1308,8 +1320,11 @@ pub(crate) struct Installed {
     math: Late,
     emoji: Late,
     on_use: on_use::OnUse,
-    /// The characters that the families have, by blocks of 256.
-    blocks: Vec<OnceLock<[u64; 4]>>,
+    /// The characters that the families have, by planes of 65,536 and by blocks
+    /// of 256. Most texts need one plane.
+    blocks: [OnceLock<Box<[OnceLock<[u64; 4]>; 256]>>; 17],
+    /// What the other side gets of these fonts, or what they are opened from.
+    sealed: OnceLock<Sealed<Installed>>,
 }
 
 #[cfg(windows)]
@@ -1320,7 +1335,7 @@ const MATH: (&str, &str) = ("DejaVu Math TeX Gyre", "DejaVuMathTeXGyre.ttf");
 const EMOJI: (&str, &str) = ("Segoe UI Emoji", "seguiemj.ttf");
 
 impl Installed {
-    fn none() -> Self { Self { faces: Vec::new(), math: Late::default(), emoji: Late::default(), on_use: Default::default(), blocks: (0..0x1100).map(|_| OnceLock::new()).collect() } }
+    fn none() -> Self { Self { faces: Vec::new(), math: Late::default(), emoji: Late::default(), on_use: Default::default(), blocks: Default::default(), sealed: OnceLock::new() } }
 
     fn load(search: &Search, before: Option<&Self>) -> Self {
         let places: Vec<(usize, usize)> = matching::SYSTEM.iter().enumerate()
@@ -1380,7 +1395,8 @@ impl Installed {
     /// characters asks them once.
     fn has(&self, character: char) -> bool {
         let code = character as u32;
-        let block = self.blocks[code as usize >> 8].get_or_init(|| {
+        let plane = self.blocks[code as usize >> 16].get_or_init(|| Box::new([const { OnceLock::new() }; 256]));
+        let block = plane[code as usize >> 8 & 255].get_or_init(|| {
             let mut known = [0; 4];
             for low in 0..256 {
                 let own = char::from_u32(code & !255 | low);
@@ -1391,13 +1407,12 @@ impl Installed {
         block[code as usize >> 6 & 3] >> (code & 63) & 1 != 0
     }
 
-    fn late(late: &Late, (family, file): (&str, &str), read: impl Fn(&[u8], usize) -> Option<Font>) -> Option<Arc<Face>> {
-        late.face.get_or_init(|| {
-            late.origin.as_ref()?;
+    fn late(late: &Late, (family, file): (&'static str, &'static str), read: impl Fn(&[u8], usize) -> Option<Font>) -> Option<Arc<Face>> {
+        late.face.get_or_init(|| sides::face_once((family, (400, false), file), late.origin.as_ref(), || {
             let font = Search::new(false).font(family, (400, false), file, None, |bytes, index| read(bytes, index).map(Arc::new))?.1;
             let extent = Extent::new(400, false);
-            Some(Arc::new(Face::new(font, family.into(), extent, extent.nearest(&Wanted::new(400, false)))))
-        }).clone()
+            Some(Face::new(font, family.into(), extent, extent.nearest(&Wanted::new(400, false))))
+        })).clone()
     }
 
     /// The font with mathematical layout data.
@@ -1412,24 +1427,27 @@ impl Installed {
     fn emoji(&self) -> Option<Arc<Face>> { None }
 }
 
-type Generation = Mutex<Option<Arc<Installed>>>;
+type Generation = Mutex<Option<Sealed<Installed>>>;
 static SYSTEM: Generation = Mutex::new(None);
 
-/// The newest generation of the installed fonts.
+/// The newest generation of the installed fonts, for this thread.
 fn system() -> Arc<Installed> { newest(&SYSTEM) }
 
-fn newest(generation: &Generation) -> Arc<Installed> {
+fn newest(generation: &Generation) -> Arc<Installed> { present(generation).here() }
+
+fn present(generation: &Generation) -> Sealed<Installed> {
     let mut newest = generation.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    newest.get_or_insert_with(|| Arc::new(Installed::load(&Search::new(false), None))).clone()
+    newest.get_or_insert_with(|| Sealed::of(Installed::load(&Search::new(false), None))).clone()
 }
 
 /// Look at the installed fonts again. A changed set replaces the present one
 /// as a whole once all of it is read, and shares the fonts that stayed.
 fn renew(generation: &Generation, search: &Search) -> bool {
-    let before = newest(generation);
-    let next = Installed::load(search, Some(&before));
-    if next.same(&before) { return false; }
-    *generation.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::new(next));
+    let before = present(generation);
+    let next = Installed::load(search, Some(before.found()));
+    if next.same(before.found()) { return false; }
+    sides::forget(&next);
+    *generation.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Sealed::of(next));
     true
 }
 
@@ -1469,7 +1487,7 @@ pub(crate) mod tests {
         let rules = faces.into_iter().map(|face| FaceRule { owner: 1, inline: true, layer: usize::MAX, face: Arc::new(face), base: None }).collect();
         let mut page = Book::empty();
         page.replan(rules);
-        let window = page.apart();
+        let window = page.sent().open(None);
         let ids: Vec<u64> = page.page_fonts.states().map(|state| state.id).collect();
         let progress = |book: &Book| book.page_fonts.states().map(|state| state.progress).collect::<Vec<_>>();
         let tell = |message: &Book, side: &Book| message.page_fonts.clone().link(&side.page_fonts);
@@ -1481,7 +1499,7 @@ pub(crate) mod tests {
         assert!(wait.hides());
         assert_eq!(progress(&page), [Progress::Wanted, Progress::Unused]);
         assert_eq!(progress(&window), [Progress::Unused, Progress::Unused]);
-        let request = page.apart();
+        let request = page.sent().open(None);
         tell(&request, &window);
         assert!(window.page_fonts.asked(ids[0]) && !window.page_fonts.asked(ids[1]));
         let orders = window.page_fonts.take_wanted();
@@ -1492,10 +1510,10 @@ pub(crate) mod tests {
         tell(&request, &window);
         assert!(window.page_fonts.take_wanted().is_empty());
 
-        let loading = window.apart();
+        let loading = window.sent().open(None);
         window.page_fonts.failed(ids[0]);
         assert!(wait.hides(), "nobody has told the page yet");
-        tell(&window.apart(), &page);
+        tell(&window.sent().open(None), &page);
         tell(&loading, &page);
         assert_eq!(progress(&page), [Progress::Failed, Progress::Unused]);
         assert!(!wait.hides() && !page.page_fonts.waiting());
@@ -1654,9 +1672,10 @@ pub(crate) mod tests {
         assert_eq!((orders.len(), &*orders[0].face.family), (1, "F"));
         let font = Arc::new(Font::parse(&crate::font::tests::fixture_font()).unwrap());
         window.settle(&orders[0], font).unwrap();
-        // The page gets the loaded font itself, and no face looks changed.
+        // The page gets a face of its own for the loaded font, and none looks changed.
         let mut page = sent(&window);
-        assert!(window.same_faces(&page) && Arc::ptr_eq(&window.faces[0], &page.faces[0]));
+        assert!(window.same_faces(&page) && !Arc::ptr_eq(&window.faces[0], &page.faces[0]) && !Arc::ptr_eq(&window.faces[0].font, &page.faces[0].font));
+        assert_eq!(window.faces[0].font.file(), page.faces[0].font.file());
         assert_eq!(page.page_fonts.states().map(|state| state.progress).collect::<Vec<_>>(), [Progress::Loaded, Progress::Unused]);
         // Only a new change of the descriptors looks like one.
         let id = page.page_fonts.states().nth(1).unwrap().id;
@@ -1901,12 +1920,6 @@ mod bytes {
     wire!(enum FontSource { Local(name), Url { url, format, unsupported_technology } });
     wire!(struct FontFace { family, weight, heaviest, widths, slants, sources, ranges, display, family_display, measures, settings, error });
 
-    crate::wire::by_number!(Face, Face::of_page("A".into(), Extent::new(400, false),
-        Arc::new(Font::parse(&crate::font::tests::fixture_font()).unwrap()), Vec::new(), FontSettings::default()));
-
-    // The installed fonts belong to the browser. Only their number crosses.
-    crate::wire::by_number!(Installed, Installed::none());
-
     impl Wire for PageFace {
         fn write(&self, out: &mut Vec<u8>) {
             let Self { id, standing, rule, face, changed, extent, ranges, progress, since, font, first, asked, bytes, held } = self;
@@ -1957,20 +1970,5 @@ mod bytes {
             Ok(Self(Arc::new(Plan::of(version, Wire::read(input)?, bytes))))
         }
         fn any(pick: &mut Pick) -> Self { Self(Arc::new(Plan::of(Wire::any(pick), Wire::any(pick), Wire::any(pick)))) }
-    }
-
-    impl Wire for Book {
-        fn write(&self, out: &mut Vec<u8>) {
-            let Self { faces, system, page_fonts } = self;
-            faces.write(out);
-            system.write(out);
-            page_fonts.write(out);
-        }
-        fn read(input: &mut Input<'_>) -> Result<Self, Broken> {
-            Ok(Self { faces: Wire::read(input)?, system: Wire::read(input)?, page_fonts: Wire::read(input)? })
-        }
-        fn any(pick: &mut Pick) -> Self {
-            Self { faces: Wire::any(pick), system: Wire::any(pick), page_fonts: Wire::any(pick) }
-        }
     }
 }
