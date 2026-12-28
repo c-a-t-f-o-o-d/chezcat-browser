@@ -1898,6 +1898,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn certificate_length_refusals_survive_shared_der_reader() {
+        let chain =
+            parse_pem_certificates(include_bytes!("../tools/https-demo/server-chain.pem")).unwrap();
+        let leaf = &chain[0];
+        assert!(parse_certificate(leaf).is_ok());
+        assert_eq!(leaf[0], 0x30);
+        assert_eq!(leaf[1], 0x82);
+        let body = &leaf[4..];
+
+        let cases: [(&str, Vec<u8>); 5] = [
+            ("truncated length", vec![0x30, 0x82, leaf[2]]),
+            ("redundant leading zero", [vec![0x30, 0x83, 0, leaf[2], leaf[3]], body.to_vec()].concat()),
+            ("long form below 128", [vec![0x30, 0x81, 0x7f], body.to_vec()].concat()),
+            ("oversized length width", [vec![0x30, 0x84, 0xff, 0xff, 0xff, 0xff], body.to_vec()].concat()),
+            ("declared length exceeds input", [vec![0x30, 0x83, 0xff, 0xff, 0xff], body.to_vec()].concat()),
+        ];
+        for (name, malformed) in cases {
+            assert!(parse_certificate(&malformed).is_err(), "{name}");
+        }
+        // With at most three length octets, usize overflow is unreachable;
+        // oversized declarations and excessive width must still be refused.
+    }
+
+    #[test]
     fn der_rejects_noncanonical_lengths_integers_bits_and_sets() {
         for invalid in [
             &[0x30, 0x80, 0, 0][..],
