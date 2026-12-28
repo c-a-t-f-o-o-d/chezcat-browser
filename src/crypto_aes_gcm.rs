@@ -482,6 +482,66 @@ fn authenticate(aes: &Aes, initial: &[u8; 16], aad: &[u8], ciphertext: &[u8]) ->
     (accumulator ^ u128::from_be_bytes(aes.encrypt(initial))).to_be_bytes()
 }
 
+/// RFC 3394 key wrap with the default integrity value. This accepts whole
+/// 64-bit data blocks, with at least two blocks, and no padded-wrap variant.
+pub(crate) fn kw_wrap(kek: &[u8], key_data: &[u8]) -> Result<Vec<u8>, String> {
+    let aes = Aes::new(kek)?;
+    if key_data.len() < 16 || !key_data.len().is_multiple_of(8) || key_data.len() > MAX_INPUT_BYTES {
+        return Err("AES-KW requires 16 bytes to 1 MiB of whole 8-byte blocks.".into());
+    }
+    let count = key_data.len() / 8;
+    let mut output = Vec::new();
+    output.try_reserve_exact(key_data.len() + 8).map_err(|_| "Cannot allocate AES-KW output.")?;
+    output.extend_from_slice(&[0xa6; 8]);
+    output.extend_from_slice(key_data);
+    let mut a = u64::from_be_bytes([0xa6; 8]);
+    for round in 0..6 {
+        for index in 0..count {
+            let offset = 8 + index * 8;
+            let mut block = [0u8; 16];
+            block[..8].copy_from_slice(&a.to_be_bytes());
+            block[8..].copy_from_slice(&output[offset..offset + 8]);
+            block = aes.encrypt(&block);
+            a = u64::from_be_bytes(block[..8].try_into().unwrap()) ^ (round * count + index + 1) as u64;
+            output[offset..offset + 8].copy_from_slice(&block[8..]);
+        }
+    }
+    output[..8].copy_from_slice(&a.to_be_bytes());
+    Ok(output)
+}
+
+/// RFC 3394 unwrap. No key data is returned before the default IV matches.
+pub(crate) fn kw_unwrap(kek: &[u8], wrapped: &[u8]) -> Result<Vec<u8>, String> {
+    let aes = Aes::new(kek)?;
+    if wrapped.len() < 24 || !wrapped.len().is_multiple_of(8) || wrapped.len() > MAX_INPUT_BYTES + 8 {
+        return Err("AES-KW wrapped input requires 24 bytes to 1 MiB plus IV in whole 8-byte blocks.".into());
+    }
+    let count = wrapped.len() / 8 - 1;
+    let mut data = Vec::new();
+    data.try_reserve_exact(wrapped.len() - 8).map_err(|_| "Cannot allocate AES-KW plaintext buffer.")?;
+    data.extend_from_slice(&wrapped[8..]);
+    let mut a = u64::from_be_bytes(wrapped[..8].try_into().unwrap());
+    for round in (0..6).rev() {
+        for index in (0..count).rev() {
+            let offset = index * 8;
+            let mut block = [0u8; 16];
+            block[..8].copy_from_slice(&(a ^ (round * count + index + 1) as u64).to_be_bytes());
+            block[8..].copy_from_slice(&data[offset..offset + 8]);
+            block = aes.decrypt(&block);
+            a = u64::from_be_bytes(block[..8].try_into().unwrap());
+            data[offset..offset + 8].copy_from_slice(&block[8..]);
+        }
+    }
+    let mut difference = 0u8;
+    for byte in a.to_be_bytes() { difference |= byte ^ 0xa6; }
+    if difference != 0 {
+        for byte in &mut data { unsafe { std::ptr::write_volatile(byte, 0) }; }
+        compiler_fence(Ordering::SeqCst);
+        return Err("AES-KW integrity check failed.".into());
+    }
+    Ok(data)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1209,6 +1269,64 @@ mod tests {
         let sealed = seal_with_iv(&key, &edge, &aad, &plaintext, 16).unwrap();
         assert_eq!(open_with_iv(&key, &edge, &aad, &sealed, 16).unwrap(), plaintext);
         assert!(seal_with_iv(&key, &[0; 65], &aad, &plaintext, 16).is_err());
+    }
+
+    #[test]
+    fn rfc3394_all_six_published_wrap_and_unwrap_vectors() {
+        // RFC 3394 section 4, including every published KEK width and data length.
+        let cases = [
+            ("000102030405060708090A0B0C0D0E0F",
+             "00112233445566778899AABBCCDDEEFF",
+             "1FA68B0A8112B447AEF34BD8FB5A7B829D3E862371D2CFE5"),
+            ("000102030405060708090A0B0C0D0E0F1011121314151617",
+             "00112233445566778899AABBCCDDEEFF",
+             "96778B25AE6CA435F92B5B97C050AED2468AB8A17AD84E5D"),
+            ("000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F",
+             "00112233445566778899AABBCCDDEEFF",
+             "64E8C3F9CE0F5BA263E9777905818A2A93C8191E7D6E8AE7"),
+            ("000102030405060708090A0B0C0D0E0F1011121314151617",
+             "00112233445566778899AABBCCDDEEFF0001020304050607",
+             "031D33264E15D33268F24EC260743EDCE1C6C7DDEE725A936BA814915C6762D2"),
+            ("000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F",
+             "00112233445566778899AABBCCDDEEFF0001020304050607",
+             "A8F9BC1612C68B3FF6E6F4FBE30E71E4769C8B80A32CB8958CD5D17D6B254DA1"),
+            ("000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F",
+             "00112233445566778899AABBCCDDEEFF000102030405060708090A0B0C0D0E0F",
+             "28C9F404C4B810F4CBCCB35CFB87F8263F5786E2D80ED326CBC7F0E71A99F43BFB988B9B7A02DD21"),
+        ];
+        for (key, plain, expected) in cases {
+            let key = hex(key);
+            let plain = hex(plain);
+            let expected = hex(expected);
+            assert_eq!(kw_wrap(&key, &plain).unwrap(), expected);
+            assert_eq!(kw_unwrap(&key, &expected).unwrap(), plain);
+            let mut wrong_key = key.clone();
+            wrong_key[0] ^= 1;
+            assert!(kw_unwrap(&wrong_key, &expected).is_err());
+            for index in 0..expected.len() {
+                let mut altered = expected.clone();
+                altered[index] ^= 1;
+                assert!(kw_unwrap(&key, &altered).is_err(), "tampered byte {index}");
+            }
+        }
+    }
+
+    #[test]
+    fn rfc3394_length_and_default_iv_refusals() {
+        let key = hex("000102030405060708090A0B0C0D0E0F");
+        for length in [0, 1, 8, 15, 17, 23, MAX_INPUT_BYTES + 8] {
+            assert!(kw_wrap(&key, &vec![0; length]).is_err(), "wrap length {length}");
+        }
+        for length in [0, 8, 16, 23, 25, MAX_INPUT_BYTES + 16] {
+            assert!(kw_unwrap(&key, &vec![0; length]).is_err(), "unwrap length {length}");
+        }
+        assert!(kw_wrap(&[0; 15], &[0; 16]).is_err());
+        assert!(kw_unwrap(&[0; 33], &[0; 24]).is_err());
+        let wrapped = kw_wrap(&key, &[0x5a; 16]).unwrap();
+        assert!(kw_unwrap(&key, &wrapped).is_ok());
+        let mut changed = wrapped;
+        changed[0] ^= 1;
+        assert!(kw_unwrap(&key, &changed).is_err());
     }
 
 }
