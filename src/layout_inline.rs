@@ -910,6 +910,7 @@ impl Engine<'_> {
     }
 
     pub(super) fn finish_line(&mut self, force: bool, minimum: i32) {
+        if force || !self.flow.atoms.is_empty() { self.settle(); }
         if force { self.retain_inline_strut(); }
         if force && self.doc.scripting_enabled && !self.finished() && self.line_break(self.current_node) {
             let (node, style) = (self.current_node, self.styles[self.current_node].clone());
@@ -929,7 +930,7 @@ impl Engine<'_> {
             if self.boxes.has_open_places() {
                 let spare = self.flow.right.saturating_sub(self.flow.x).max(0);
                 let shift = match self.flow.align { Align::Left => 0, Align::Center => spare / 2, Align::Right => spare };
-                self.boxes.close_places(self.inline_context, self.flow.y.saturating_add(self.flow.ascent), shift, self.flow.x, None);
+                self.boxes.close_places(self.inline_context, self.here().saturating_add(self.flow.ascent), shift, self.flow.x, None);
             }
             if force {
                 self.flow.y = self.flow.y.saturating_add(minimum.max(self.flow.line_height).max(self.flow.ascent.saturating_add(self.flow.descent)).max(0)).min(MAX_HEIGHT);

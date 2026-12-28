@@ -1379,6 +1379,8 @@ fn compute_cascade(
     let document = crate::text_language::inherited(None, Some(facts::default_language(doc)), None)
         .map(|language| std::sync::Arc::new(Style { language: Some(language), ..Style::default() }));
     let mut shared = shared_styles::Shared::new(doc.nodes.len());
+    let quirks = selector_names::quirks(doc);
+    let mut margin_edges = margin_quirks::Edges::default();
     let mut matched: Vec<shared_styles::Match> = Vec::new();
     let mut variables = vec![custom_properties::Variables::default(); doc.nodes.len()];
     let mut eligible = vec![false; doc.nodes.len()];
@@ -1500,7 +1502,9 @@ fn compute_cascade(
             }
         }
         // An earlier element with the same inputs already has the result.
-        let inputs = if complete { shared.inputs(doc, &parents, index, paint_needed.get(index) == Some(&true)) } else { None };
+        let no_margins = if quirks { margin_edges.without_margins(doc, parents[index], index, tag) } else { [false; 2] };
+        // The place among the siblings is no input of a shared result.
+        let inputs = if complete && no_margins == [false; 2] { shared.inputs(doc, &parents, index, paint_needed.get(index) == Some(&true)) } else { None };
         if let Some(origin) = inputs.as_ref().and_then(|inputs| shared.find(inputs, &matched)) {
             shared.origins[index] = origin;
             computed[index] = computed[origin].clone();
@@ -1540,6 +1544,7 @@ fn compute_cascade(
         style.root_font_size = root_font_size;
         let hidden_until_found = tag != "embed" && doc.is_hidden_until_found(index);
         user_agent(&mut style, tag, doc.attr(index, "href").is_some());
+        for (side, none) in [0, 2].into_iter().zip(no_margins) { if none { style.margin[side] = Length::Px(0.0); } }
         if let Some(math_tag) = math_tag {
             let owner = parents[index].and_then(|parent| Some((parent, crate::mathml::element(doc, parent)?)));
             let place = previous_elements[index].map_or_else(Default::default, |previous| {
@@ -6492,3 +6497,6 @@ mod env;
 #[cfg(test)]
 #[path="css_env_tests.rs"]
 mod env_tests;
+
+#[path="css_margin_quirks.rs"]
+mod margin_quirks;

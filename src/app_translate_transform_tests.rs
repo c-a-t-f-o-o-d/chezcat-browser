@@ -24,7 +24,8 @@ html,body,form{margin:0;padding:0;border:0;background:#ffffff}
 </style></head><body><div id=flow></div><form id=f><input id=neighbor name=neighbor value="neighbor seed"><button id=change name=change type=button>Translate menu</button><div id=menu><a id=subject href=#destination></a><button id=choice name=choice type=button>Choose</button></div></form><div id=destination></div><script>
 var menu=document.getElementById('menu'),subject=document.getElementById('subject'),changes=0,links=0,choices=0;
 function measured(x,y,lx,ly){
- if(menu.offsetLeft!==220||menu.offsetTop!==160||subject.offsetLeft!==10||subject.offsetTop!==10||subject.offsetParent!==menu)throw 'translation changed layout offsets';
+ // The margin of #flow goes through the body, so the body begins at 100.
+ if(menu.offsetLeft!==220||menu.offsetTop!==60||subject.offsetLeft!==10||subject.offsetTop!==10||subject.offsetParent!==menu)throw 'translation changed layout offsets';
  var m=menu.getBoundingClientRect(),s=subject.getBoundingClientRect(),flow=document.getElementById('flow').getBoundingClientRect();
  if(m.x!==x||m.y!==y||m.width!==180||m.height!==80||s.x!==lx||s.y!==ly||s.width!==60||s.height!==20)throw 'translation missing from actual DOMRect';
  if(flow.x!==20||flow.y!==100||flow.width!==100||flow.height!==24)throw 'translation moved normal flow';

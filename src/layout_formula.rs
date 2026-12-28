@@ -135,6 +135,9 @@ impl Engine<'_> {
         if placed.is_empty() { return; }
         let formula = self.formula(root);
         let pen = (self.flow.x, self.flow.y);
+        // The places are inside of the picture, and no margin of the page
+        // around it belongs to them.
+        let (strut, top) = (std::mem::take(&mut self.flow.strut), self.flow.top.replace(0));
         for node in placed {
             let parent = self.parents[node].and_then(|parent| formula.parts.iter().find(|part| part.node == parent));
             let [left, top] = parent.map_or([0.0; 2], |part| [part.x + part.border[3] + part.padding[3], part.y + part.border[0] + part.padding[0]]);
@@ -142,6 +145,7 @@ impl Engine<'_> {
             self.walk(node, link, depth + 1);
         }
         (self.flow.x, self.flow.y) = pen;
+        (self.flow.strut, self.flow.top) = (strut, top);
     }
 
     /// The padding box of a part of a formula, for the positioned boxes in it.
