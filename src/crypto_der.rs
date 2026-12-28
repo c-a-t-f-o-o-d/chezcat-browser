@@ -1,6 +1,8 @@
 //! Bounded DER identifier, length, and content framing (X.690, 8.1 and 10.1).
 //! Callers apply the ASN.1 schema to the returned tag and value.
 
+use std::cmp::Ordering;
+
 pub const MAX_VALUE_BYTES: usize = 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -534,6 +536,7 @@ pub fn encode_oid(arcs: &[Vec<u8>]) -> Result<Vec<u8>, String> {
 }
 
 const SEQUENCE_TAG: Tag = Tag { class: TagClass::Universal, constructed: true, number: 16 };
+const SET_TAG: Tag = Tag { class: TagClass::Universal, constructed: true, number: 17 };
 pub const MAX_SEQUENCE_FIELDS: usize = 256;
 
 /// The caller supplies the exact ASN.1 component tags and a value validator for
@@ -701,6 +704,84 @@ pub fn encode_sequence_of(element_tag: Tag,
         content.extend_from_slice(value);
     }
     encode(SEQUENCE_TAG, &content)
+}
+
+pub const MAX_SET_OF_ELEMENTS: usize = 8192;
+
+// X.690 11.6 pads only for comparison. No padding enters an encoded member.
+fn set_of_order(left: &[u8], right: &[u8]) -> Ordering {
+    for index in 0..left.len().max(right.len()) {
+        match left.get(index).copied().unwrap_or(0).cmp(&right.get(index).copied().unwrap_or(0)) {
+            Ordering::Equal => {}
+            order => return order,
+        }
+    }
+    Ordering::Equal
+}
+
+/// Decode a selected SET OF schema, refusing any noncanonical member order.
+/// The caller applies the selected type and cardinality constraints.
+pub fn decode_set_of<'a>(input: &'a [u8], element_tag: Tag,
+    validate: for<'b> fn(Tlv<'b>) -> Result<(), String>) -> Result<Vec<Tlv<'a>>, String>
+{
+    valid_tag(element_tag)?;
+    let outer = decode_exact(input)?;
+    if outer.tag != SET_TAG {
+        return Err("Expected constructed universal DER SET OF.".into());
+    }
+    let mut cursor = outer.value;
+    let mut values: Vec<Tlv<'a>> = Vec::new();
+    while !cursor.is_empty() {
+        if values.len() >= MAX_SET_OF_ELEMENTS {
+            return Err("DER SET OF has too many elements.".into());
+        }
+        let child = decode_prefix(cursor)?;
+        if child.tag != element_tag {
+            return Err("Wrong DER SET OF element type.".into());
+        }
+        validate(child)?;
+        if values.last().is_some_and(|previous| set_of_order(previous.full, child.full) == Ordering::Greater) {
+            return Err("DER SET OF elements are not in canonical order.".into());
+        }
+        values.try_reserve(1).map_err(|_| "DER SET OF allocation failed.")?;
+        values.push(child);
+        cursor = &cursor[child.full.len()..];
+    }
+    Ok(values)
+}
+
+/// Encode complete selected-type members in canonical SET OF order. Equal
+/// encodings remain duplicated; comparison padding is never emitted.
+pub fn encode_set_of(element_tag: Tag,
+    validate: for<'b> fn(Tlv<'b>) -> Result<(), String>, values: &[&[u8]])
+    -> Result<Vec<u8>, String>
+{
+    valid_tag(element_tag)?;
+    if values.len() > MAX_SET_OF_ELEMENTS {
+        return Err("DER SET OF has too many elements.".into());
+    }
+    let mut members = Vec::new();
+    members.try_reserve_exact(values.len()).map_err(|_| "DER SET OF allocation failed.")?;
+    let mut size = 0usize;
+    for value in values {
+        let child = decode_exact(value)?;
+        if child.tag != element_tag {
+            return Err("Wrong DER SET OF element type.".into());
+        }
+        validate(child)?;
+        size = size.checked_add(value.len()).ok_or("DER SET OF size overflow.")?;
+        if size > MAX_VALUE_BYTES {
+            return Err("DER SET OF exceeds the finite size limit.".into());
+        }
+        members.push(*value);
+    }
+    members.sort_by(|left, right| set_of_order(left, right));
+    let mut content = Vec::new();
+    content.try_reserve_exact(size).map_err(|_| "DER SET OF allocation failed.")?;
+    for member in members {
+        content.extend_from_slice(member);
+    }
+    encode(SET_TAG, &content)
 }
 
 #[cfg(test)]
@@ -1258,5 +1339,96 @@ mod tests {
         assert!(encode_explicit(explicit,
             Tag { class: TagClass::Universal, constructed: false, number: 4 },
             |value| octet_string_value(value).map(|_| ()), &huge).is_err());
+    }
+
+    #[test]
+    fn set_of_sorts_complete_values_and_preserves_duplicates() {
+        let zero = [2, 1, 0];
+        let one = [2, 1, 1];
+        let encoded = encode_set_of(INTEGER_TAG, integer_component, &[&one, &zero, &one]).unwrap();
+        assert_eq!(encoded, [0x31, 9, 2, 1, 0, 2, 1, 1, 2, 1, 1]);
+        let values = decode_set_of(&encoded, INTEGER_TAG, integer_component).unwrap();
+        assert_eq!(values.iter().map(|value| value.full).collect::<Vec<_>>(),
+            vec![&zero[..], &one[..], &one[..]]);
+        assert_eq!(encode_set_of(INTEGER_TAG, integer_component, &[]).unwrap(), [0x31, 0]);
+        assert!(decode_set_of(&[0x31, 0], INTEGER_TAG, integer_component).unwrap().is_empty());
+    }
+
+    #[test]
+    fn set_of_comparison_padding_never_enters_encoding() {
+        assert_eq!(set_of_order(&[1], &[1, 0]), Ordering::Equal);
+        assert_eq!(set_of_order(&[1], &[1, 0, 1]), Ordering::Less);
+        assert_eq!(set_of_order(&[1, 0, 1], &[1]), Ordering::Greater);
+        let shorter = [4, 1, 0];
+        let longer = [4, 2, 0, 1];
+        let encoded = encode_set_of(OCTET_STRING_TAG,
+            |value| octet_string_value(value).map(|_| ()), &[&longer, &shorter]).unwrap();
+        assert_eq!(encoded, [0x31, 7, 4, 1, 0, 4, 2, 0, 1]);
+        assert_eq!(decode_set_of(&encoded, OCTET_STRING_TAG,
+            |value| octet_string_value(value).map(|_| ())).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn set_of_rejects_wrong_order_type_and_unbounded_members() {
+        let zero = [2, 1, 0];
+        let one = [2, 1, 1];
+        assert!(encode_set_of(INTEGER_TAG, integer_component, &[&one, &[4, 1, 0]]).is_err());
+        assert!(encode_set_of(INTEGER_TAG, integer_component, &[&[2, 2, 0, 0]]).is_err());
+        for invalid in [
+            &[0x31, 6, 2, 1, 1, 2, 1, 0][..], // descending complete encodings
+            &[0x30, 3, 2, 1, 0], // SEQUENCE OF is a different grammar
+            &[0x31, 3, 4, 1, 0], // wrong selected element type
+            &[0x31, 4, 2, 2, 0, 0], // nonminimal INTEGER
+            &[0x31, 3, 2, 1], // truncated child
+            &[0x31, 0, 0], // trailing data
+        ] {
+            assert!(decode_set_of(invalid, INTEGER_TAG, integer_component).is_err(),
+                "accepted {invalid:?}");
+        }
+        let too_many = vec![&zero[..]; MAX_SET_OF_ELEMENTS + 1];
+        assert!(encode_set_of(INTEGER_TAG, integer_component, &too_many).is_err());
+        let encoded = encode(SET_TAG, &zero.repeat(MAX_SET_OF_ELEMENTS + 1)).unwrap();
+        assert!(decode_set_of(&encoded, INTEGER_TAG, integer_component).is_err());
+        let large = encode_octet_string(&vec![7; MAX_VALUE_BYTES / 2]).unwrap();
+        assert!(encode_set_of(OCTET_STRING_TAG,
+            |value| octet_string_value(value).map(|_| ()), &[&large, &large]).is_err());
+        assert_eq!(encode_set_of(INTEGER_TAG, integer_component, &[&one, &zero]).unwrap(),
+            [0x31, 6, 2, 1, 0, 2, 1, 1]);
+    }
+
+    fn selected_attribute_values(value: Tlv<'_>) -> Result<(), String> {
+        decode_set_of(value.full, INTEGER_TAG, integer_component).map(|_| ())
+    }
+
+    fn selected_attribute(value: Tlv<'_>) -> Result<(), String> {
+        let fields = [
+            SequenceField { tag: OID_TAG, presence: SequencePresence::Required, validate: oid_component },
+            SequenceField { tag: SET_TAG, presence: SequencePresence::Required, validate: selected_attribute_values },
+        ];
+        decode_sequence_fields(value.full, &fields).map(|_| ())
+    }
+
+    fn selected_attributes(value: Tlv<'_>) -> Result<(), String> {
+        decode_set_of(value.full, SEQUENCE_TAG, selected_attribute).map(|_| ())
+    }
+
+    #[test]
+    fn set_of_composes_with_selected_implicit_attributes_without_schema_confusion() {
+        // PKCS8's outer [0] replaces the Attributes SET OF tag. The Attribute
+        // value SET OF remains a separate selected schema; this test uses one
+        // illustrative INTEGER value type without admitting an attribute OID.
+        let oid = [6, 2, 0x2a, 3];
+        let values = encode_set_of(INTEGER_TAG, integer_component, &[&[2, 1, 1], &[2, 1, 0]]).unwrap();
+        let fields = [
+            SequenceField { tag: OID_TAG, presence: SequencePresence::Required, validate: oid_component },
+            SequenceField { tag: SET_TAG, presence: SequencePresence::Required, validate: selected_attribute_values },
+        ];
+        let attribute = encode_sequence_fields(&fields, &[Some(&oid), Some(&values)]).unwrap();
+        let attributes = encode_set_of(SEQUENCE_TAG, selected_attribute, &[&attribute]).unwrap();
+        let context0 = Tag { class: TagClass::ContextSpecific, constructed: true, number: 0 };
+        let tagged = encode_implicit(context0, SET_TAG, selected_attributes, &attributes).unwrap();
+        assert_eq!(decode_implicit(&tagged, context0, SET_TAG, selected_attributes).unwrap(), attributes);
+        assert_eq!(decode_set_of(&attributes, SEQUENCE_TAG, selected_attribute).unwrap().len(), 1);
+        assert!(decode_set_of(&tagged, SEQUENCE_TAG, selected_attribute).is_err());
     }
 }
