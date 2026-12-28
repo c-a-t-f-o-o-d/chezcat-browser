@@ -81,6 +81,7 @@ fn svg_stylesheet_selectors_match_attributes_and_pseudo_classes() {
         ("g:where(.first) rect", [true, true, false, false]),
         ("rect:empty", [true; 4]),
         ("rect:hover, g:focus rect, rect:active", NONE),
+        ("rect:not(:user-valid, :user-invalid, :autofill, :-webkit-autofill)", [true; 4]),
         ("rect::before, .tile:after", NONE),
     ] {
         assert_eq!(selected(selector), expected, "{selector}");

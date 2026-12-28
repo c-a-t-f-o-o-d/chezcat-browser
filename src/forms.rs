@@ -1,7 +1,7 @@
 //! Small, explicit HTML form model. Submission is user-initiated HTTP GET or
 //! URL-encoded POST. Layout owns rectangles; this module owns submitted values.
 //! This module owns values; layout only owns rectangles. Script writes use the
-//! same bounded model. There is no autofill or persisted form state.
+//! same bounded model. There is no persisted form state.
 use std::collections::{BTreeMap, HashMap};
 
 use crate::editor::Editor;
@@ -453,6 +453,7 @@ pub struct Control {
     pub dirty_value: bool,
     /// True only when the current value was last changed by a native user edit.
     pub last_value_change_user: bool,
+    pub(crate) user: UserMarks,
     pub name: String,
     pub caption: String,
     pub disabled: bool,
@@ -488,6 +489,7 @@ impl Control {
     pub fn mark_user_value_change(&mut self) {
         self.mark_value_dirty();
         if matches!(self.kind,Kind::Text|Kind::TextArea){self.last_value_change_user=true;}
+        self.user.filled = false;
         if self.kind == Kind::Text { self.text_state.sanitize(&mut self.value); }
     }
     pub fn editable(&self) -> bool {
@@ -566,6 +568,7 @@ impl TextDefaultPlan {
         if let Some(value) = self.value {
             control.value = value;
             control.last_value_change_user=false;
+            control.user.filled = false;
         }
     }
 }
@@ -629,6 +632,9 @@ fn set_form_value(editor: &mut Editor, text: &str, kind: Kind) {
     editor.side = 0;
 }
 
+#[path = "forms_user_marks.rs"]
+mod user_marks;
+pub(crate) use user_marks::UserMarks;
 #[path="forms_reset.rs"]
 mod forms_reset;
 pub(crate) use forms_reset::ResetPlan;
@@ -654,6 +660,8 @@ pub struct Forms {
     /// The options that no list offers and whose selectedness and dirtiness
     /// do not follow from their attributes.
     loose_options: BTreeMap<usize, (bool, bool)>,
+    /// A control and its text before the user edited it.
+    edited: Option<(usize, String)>,
     room: limits::Room,
 }
 
@@ -718,6 +726,7 @@ impl Forms {
             limited: false,
             explicit: false,
             loose_options: BTreeMap::new(),
+            edited: None,
             room: Default::default(),
         };
         let mut parents = vec![None; doc.nodes.len()];
@@ -870,7 +879,7 @@ impl Forms {
             value,
             password,
             text_state,
-            dirty_value: false, last_value_change_user: false,
+            dirty_value: false, last_value_change_user: false, user: UserMarks::default(),
             name: name.chars().take(MAX_QUERY).collect(),
             caption: if matches!(kind, Kind::Select | Kind::Text | Kind::Hidden | Kind::Checkbox | Kind::Radio) {
                 String::new()
@@ -1016,6 +1025,7 @@ impl Forms {
         let same_text = matches!(kind, Kind::Text | Kind::TextArea)
             && control.value.chars.iter().copied().eq(text.chars());
         if !same_text {
+            control.user.filled = false;
             control.value.chars = text.chars().collect();
             control.value.cursor = control.value.chars.len();
             control.value.anchor = control.value.cursor;
@@ -1102,6 +1112,7 @@ impl Forms {
     fn reset_values(&mut self, owner: usize) {
         for control in self.controls.values_mut() {
             if control.owner == Some(owner) {
+                control.user = UserMarks::default();
                 if let Some(state) = &mut control.select {
                     for option in &mut state.options {option.dirty_selected=false;}
                     let selected = state

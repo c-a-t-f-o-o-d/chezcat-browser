@@ -246,9 +246,10 @@ impl AuthorizedFill {
         if let Some(value) = username {
             let node = target.form.username_node.filter(|node| fits(doc.forms.controls[node].max_length, value))
                 .ok_or(NO_EXACT_VALUE)?;
-            doc.forms.script_set_value(node, value)?;
+            doc.forms.fill(node, value)?;
             event(doc, node, "input");
             self.verify(doc, &mut view, signal, username, allowed)?;
+            doc.forms.show_validity(node);
             event(doc, node, "change");
         }
         self.verify(doc, &mut view, signal, username, allowed)?;
@@ -257,7 +258,7 @@ impl AuthorizedFill {
         }
         // From here on the fill runs to its end.
         if !allowed(self.number) { return Err("The saved password authorization expired.".into()); }
-        doc.forms.script_set_value(password, self.secret.as_str())?;
+        doc.forms.fill(password, self.secret.as_str())?;
         let previous = doc.document.native_focus.get();
         if let Some(vm) = &mut doc.scripting {
             vm.begin_job();
@@ -275,6 +276,7 @@ impl AuthorizedFill {
         if current(doc) {
             event(doc, password, "input");
             if current(doc) {
+                doc.forms.show_validity(password);
                 event(doc, password, "change");
             }
         }

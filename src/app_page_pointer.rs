@@ -331,5 +331,9 @@ mod focusable_tests;
 mod pressed_state_tests;
 
 #[cfg(test)]
+#[path = "app_user_validity_tests.rs"]
+mod user_validity_tests;
+
+#[cfg(test)]
 #[path = "app_autofocus_tests.rs"]
 mod autofocus_tests;

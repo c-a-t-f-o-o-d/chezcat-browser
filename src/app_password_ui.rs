@@ -603,7 +603,7 @@ impl App {
         let epoch = self.script_epoch; let request = self.next_request;
         if let Some(node) = target.form.username_node {
             if target.username_before != username {
-                self.forms.script_set_value(node, &username)?;
+                self.forms.fill(node, &username)?;
                 self.script_event(node, "input", false);
                 if self.script_epoch != epoch || self.next_request != request || self.pending.is_some()
                     || self.scripting.as_ref().is_some_and(|page| page.has_navigation_request()) {
@@ -611,6 +611,7 @@ impl App {
                 }
                 target.validate(&self.document, &self.forms, &self.password_visible_nodes(),
                     &self.location, &self.base_location, Some(&username))?;
+                self.forms.show_validity(node);
                 self.script_event(node, "change", false);
             }
         }
@@ -623,12 +624,15 @@ impl App {
         if !fits(self.forms.controls[&target.form.password_node].max_length, secret.as_str()) {
             return Err("The password field changed. The password was not filled.".into());
         }
-        self.forms.script_set_value(target.form.password_node, secret.as_str())?;
+        self.forms.fill(target.form.password_node, secret.as_str())?;
         self.close_browser_panel();
         self.focus_control(target.form.password_node);
         if self.script_epoch != epoch || self.next_request != request { return Ok(()); }
         self.script_event(target.form.password_node, "input", false);
-        if self.script_epoch == epoch && self.next_request == request { self.script_event(target.form.password_node, "change", false); }
+        if self.script_epoch == epoch && self.next_request == request {
+            self.forms.show_validity(target.form.password_node);
+            self.script_event(target.form.password_node, "change", false);
+        }
         self.sync_editors();
         self.status = "Saved sign-in filled. Review the form, then sign in.".into();
         Ok(())

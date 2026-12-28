@@ -471,7 +471,8 @@ fn worker_saved_fill_cases(scenarios: &[&str]) {
                 let at = |id| (0..d.nodes.len()).find(|&n| d.attr(n,"id")==Some(id)).unwrap();
                 (f.controls[&at("u")].value.chars.iter().copied().eq(USER.chars()),
                  f.controls[&at("p")].value.chars.iter().copied().eq(SECRET.chars()),
-                 f.controls[&at("p")].value.chars.is_empty(), d.title.clone())
+                 f.controls[&at("p")].value.chars.is_empty(), d.title.clone(),
+                 [f.controls[&at("u")].user, f.controls[&at("p")].user])
             });
             assert!(result.0, "{scenario}: the username was not written, panel error {:?}, fill pending {}",
                 app.browser_panel.as_ref().map(|panel| panel.error.as_str()),
@@ -481,6 +482,7 @@ fn worker_saved_fill_cases(scenarios: &[&str]) {
             } else {
                 assert!(result.1);
                 assert_eq!(result.3, "uIuCpIpC");
+                assert_eq!(result.4, [crate::forms::UserMarks { validity: true, filled: true }; 2]);
             }
         }).unwrap();
     }
@@ -489,7 +491,8 @@ fn worker_saved_fill_cases(scenarios: &[&str]) {
 #[test]
 fn password_fill_requires_authentication_and_never_submits_the_form() {
     let fixture = Fixture::new();
-    let source = format!("{LOGIN}<script>document.getElementById('p').onchange=function(){{document.title='Password field changed';}};</script>");
+    let source = format!("{LOGIN}<script>document.getElementById('p').onchange=function(){{document.title='Password field changed';}};
+        document.getElementById('p').addEventListener('change',function(){{if(document.querySelectorAll('input:autofill:user-valid').length!==2)throw 'marks'}});</script>");
     let mut app = fixture.page(&source);
     add_record(&mut app, SITE, USER, SECRET);
     app.show_passwords();

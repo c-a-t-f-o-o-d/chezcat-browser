@@ -664,9 +664,9 @@ fn edited(
         return Outcome::default();
     }
     control.mark_user_value_change();
+    doc.forms.note_edit(node, before, by_user);
     if let Some(page) = &mut doc.scripting {
         page.invalidate_geometry();
-        page.note_edit(node, before, by_user);
         page.begin_job();
     }
     event(doc, node, "input", false)
@@ -781,7 +781,9 @@ fn submit(
         .as_mut()
         .map(|page| page.set_native_submission(Some(owner)));
     let result = (|| -> Result<Option<Effect>, String> {
+        let marked = doc.forms.show_validity_of_form(owner);
         let (validation, invalid, unhandled) = if let Some(page) = &mut doc.scripting {
+            if marked { page.invalidate_geometry(); }
             page.validate_native_submission(&mut doc.document, &mut doc.forms, owner, submitter)?
         } else {
             let snapshot =
@@ -805,7 +807,7 @@ fn submit(
                     page.focus_transition(&mut doc.document, &mut doc.forms, previous, Some(node)),
                 );
             } else {
-                crate::focusable::place(&doc.document, &doc.forms, Some(node));
+                crate::focusable::move_to(&doc.document, &mut doc.forms, Some(node));
             }
             let message = match &doc.scripting {
                 Some(page) => {
@@ -1075,7 +1077,7 @@ impl InputState {
                             page.focus_transition(&mut doc.document, &mut doc.forms, focused, node),
                         );
                     } else {
-                        crate::focusable::place(&doc.document, &doc.forms, node);
+                        crate::focusable::move_to(&doc.document, &mut doc.forms, node);
                     }
                     if focused != doc.document.native_focus.get() {
                         self.space = None;
@@ -1125,7 +1127,7 @@ impl InputState {
                                         page.begin_job();
                                         let told = page.commit_edit(&mut doc.document, &mut doc.forms, node);
                                         merge(&mut result.outcome, told.unwrap_or_default());
-                                    }
+                                    } else { doc.forms.complete_edit(node); }
                                     if doc.document.native_focus.get() != Some(node) { return result; }
                                     if let Some(context) = form.as_deref() {
                                         match doc.forms.implicit_submitter(node) {
@@ -1360,7 +1362,7 @@ impl InputState {
                     merge(&mut result.outcome,
                         page.focus_transition(&mut doc.document, &mut doc.forms, previous, next));
                 } else {
-                    crate::focusable::place(&doc.document, &doc.forms, next);
+                    crate::focusable::move_to(&doc.document, &mut doc.forms, next);
                 }
             }
             PageInput::Release {
@@ -1408,7 +1410,7 @@ impl InputState {
                         if label_focus {
                             if let Some(page) = &mut doc.scripting {
                                 merge(&mut result.outcome, page.focus_transition(&mut doc.document, &mut doc.forms, previous, Some(control)));
-                            } else { crate::focusable::place(&doc.document, &doc.forms, Some(control)); }
+                            } else { crate::focusable::move_to(&doc.document, &mut doc.forms, Some(control)); }
                         }
                         if doc.scripting.as_ref().is_some_and(|page| page.has_navigation_request())
                             || label_source(&doc.document, node, control) != Some(label) { return result; }
@@ -1545,6 +1547,7 @@ struct PendingAnchor {
 }
 fn choose(doc: &mut PageDocument, node: usize, index: usize, out: &mut Outcome) {
     if doc.forms.select_option(node, index).unwrap_or(false) {
+        doc.forms.show_validity(node);
         if let Some(page) = &mut doc.scripting {
             page.begin_job();
             page.invalidate_geometry();
