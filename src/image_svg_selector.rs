@@ -1,7 +1,7 @@
 //! Selectors for style sheets inside SVG images. Names are case-sensitive.
 //! https://www.w3.org/TR/selectors-4/
 use super::*;
-use crate::css::{selector_names::Namespaces, syntax::{name_at, name_character, string_at}};
+use crate::css::{facts, selector_names::Namespaces, syntax::{name_at, name_character, string_at}};
 
 const MAX_NESTING: usize = 8;
 
@@ -32,6 +32,8 @@ enum Simple {
     Root,
     Empty,
     Link,
+    /// The ranges of `:lang()`.
+    Language(Vec<String>),
     /// States that a static image never has, and generated content.
     Never,
     /// `of` is the list that chooses the siblings that count.
@@ -333,7 +335,7 @@ impl Reader<'_> {
                 }
                 "hover" | "active" | "focus" | "focus-visible" | "focus-within" | "visited" | "target" | "checked"
                 | "disabled" | "enabled" | "indeterminate" | "default" | "required" | "optional" | "valid" | "invalid"
-                | "in-range" | "out-of-range" | "read-write" | "placeholder-shown" | "autofill" | "fullscreen"
+                | "in-range" | "out-of-range" | "read-write" | "read-only" | "placeholder-shown" | "autofill" | "fullscreen"
                 | "target-within" | "open" | "modal" | "playing" | "paused" => Simple::Never,
                 _ => return Err(Stop::Invalid),
             });
@@ -343,6 +345,16 @@ impl Reader<'_> {
         }
         let last = name.starts_with("nth-last-");
         match name.as_str() {
+            "lang" | "dir" => {
+                specificity[1] += 1;
+                let words = facts::words(&format!("{argument})"), &mut 0, name == "lang").map_err(|_| Stop::Invalid)?;
+                Ok(match facts::direction(&words[0]) {
+                    _ if name == "lang" => Simple::Language(words),
+                    // A drawing has no direction of its own, which counts as left to right.
+                    Some(false) => Simple::Not(Vec::new()),
+                    _ => Simple::Never,
+                })
+            }
             "not" => {
                 let list = parse_at(&argument, depth + 1, self.names)?;
                 add_most_specific(specificity, &list);
@@ -650,6 +662,17 @@ impl Simple {
                 blank(&node.text) && node.children.iter().all(|&child| nodes[child].name == "#text" && blank(&nodes[child].text))
             }
             Self::Link => node.name == "a" && (node.attr("href").is_some() || node.attr("xlink:href").is_some()),
+            Self::Language(ranges) => {
+                let (mut at, mut depth) = (Some(index), 0);
+                let own = loop {
+                    let Some(here) = at else { break "" };
+                    depth += 1;
+                    if let Some(own) = nodes[here].attr("xml:lang").or_else(|| nodes[here].attr("lang")) { break own; }
+                    at = nodes[here].parent;
+                };
+                work.tick(depth + ranges.len())?;
+                ranges.iter().any(|range| facts::in_range(range, own))
+            }
             Self::Never => false,
             Self::Nth { step, offset, last, of_type, of } => {
                 let place = &places[index];

@@ -482,6 +482,7 @@ pub(super) struct Positions {
     tables: RefCell<HashMap<(usize, usize), Option<std::rc::Rc<Table>>>>,
     /// The place of each node in the child list of its parent.
     slots: std::cell::OnceCell<Vec<usize>>,
+    pub(super) facts: facts::Known,
 }
 
 impl Positions {

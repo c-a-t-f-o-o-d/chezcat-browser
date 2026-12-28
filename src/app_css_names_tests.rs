@@ -76,12 +76,32 @@ fn a_page_follows_everything_that_its_selectors_ask_for() {
             var out=[],g=function(i){{return document.getElementById(i)}},box=g('box'),all=[].slice.call(box.children);
             function look(){{out.push(all.map(function(n){{return n.offsetWidth.toString(16)}}).join(''))}}
             look();box.className='on';look();box.id='new';look();g('s').setAttribute('data-x','z y');look();g('c').checked=true;look();g('c').checked=false;look();
-            document.body.removeChild(g('gone'));look();location.hash='t';setTimeout(function(){{look();box.id='box';look();box.appendChild(document.createElement('u'));look();
+            document.body.removeChild(g('gone'));look();location.hash='t';setTimeout(function wait(){{if(!g('t').matches(':target'))return setTimeout(wait,5);look();box.id='box';look();box.appendChild(document.createElement('u'));look();
             box.className='w';look();g('c').focus();look();g('c').blur();look();document.body.insertBefore(box,document.body.firstChild);look();
-            document.title='widths '+out.join(',')}},30)}}</script></body></html>");
+            document.title='widths '+out.join(',')}},5)}}</script></body></html>");
     in_both(|app| {
         let page = page.clone();
         let server = Server::new(move |path, port| match path { "/page" => html("", &page), _ => small(path, port) });
         assert_eq!(title(app, |app| app.navigate_location(at(&server, "/page"), true)), "widths 111161811,211161811,231161111,234161111,234561111,234161111,234111111,234117111,214117811,214117111,114117191,11411719b,114117191,111111191", "{:?}", app.events);
+    });
+}
+
+#[test]
+fn a_page_follows_changes_of_links_languages_directions_and_controls() {
+    const SHEET: &str = "i{display:block;width:1px}#a:link{width:2px}#a:visited{width:99px}#b:lang(de){width:3px}#c:dir(rtl){width:4px}
+        div:has(input:required) + #d{width:5px}div:has(:read-only) + #e{width:6px}form:has(#send:default) ~ #f{width:7px}details:open + #g{width:8px}div:has(#x:enabled) ~ #h{width:9px}";
+    let page = "<!doctype html><html><head><title>-</title><link rel=stylesheet href=/s.css></head><body><a id=a style='display:block'>x</a><p id=l><i id=b>x</i><i id=c>x</i></p>
+        <div><input id=n></div><i id=d>x</i><div><input id=r></div><i id=e>x</i><form id=o><button id=send type=button>x</button></form><i id=f>x</i><details id=q><summary>x</summary></details><i id=g>x</i>
+        <div><input id=x disabled></div><i id=h>x</i><script>window.onload=function(){
+        function $(id){return document.getElementById(id)}
+        function all(){return 'abcdefgh'.split('').map(function(id){return $(id).offsetWidth}).join(' ')}
+        var out=[$('a').matches(':link')+all().slice(all().indexOf(' '))];
+        $('a').setAttribute('href','/page');$('l').setAttribute('lang','de-CH');$('l').dir='rtl';$('n').required=true;$('r').readOnly=true;$('send').type='submit';$('q').open=true;$('x').disabled=false;
+        out.push(all(),$('b').closest(':lang(\"*-CH\")').id,document.querySelectorAll(':visited').length);
+        $('a').removeAttribute('href');$('l').lang='fr';$('l').dir='ltr';$('n').required=false;$('r').readOnly=false;$('send').type='reset';$('q').open=false;$('x').disabled=true;
+        out.push($('a').matches(':any-link')+all().slice(all().indexOf(' ')));document.title='widths '+out.join(',')}</script></body></html>";
+    in_both(|app| {
+        let server = Server::new(move |path, port| match path { "/page" => html("", page), "/s.css" => css(SHEET), _ => small(path, port) });
+        assert_eq!(title(app, |app| app.navigate_location(at(&server, "/page"), true)), "widths false 1 1 1 1 1 1 1,2 3 4 5 6 7 8 9,b,0,false 1 1 1 1 1 1 1", "{:?}", app.events);
     });
 }

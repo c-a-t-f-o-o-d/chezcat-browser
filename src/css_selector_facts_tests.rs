@@ -1,0 +1,145 @@
+use super::*;
+
+fn ids(doc: &Document, selector: &str) -> String {
+    let nodes: Vec<usize> = (0..doc.nodes.len()).filter(|&node| matches!(doc.nodes[node].kind, NodeKind::Element { .. })).collect();
+    let mut budget = usize::MAX;
+    query_all(doc, selector, &nodes, None, &mut budget).unwrap().iter().filter_map(|&node| doc.attr(node, "id")).collect::<Vec<_>>().join(" ")
+}
+
+fn page(markup: &str) -> Document { crate::html::parse(&format!("<!doctype html><html><head></head><body>{markup}</body></html>")) }
+
+#[test]
+fn a_link_is_an_element_with_an_address_and_never_a_visited_one() {
+    let doc = page("<a id=a href=''>x</a><a id=b>x</a><a id=c name=c>x</a><map><area id=d href=x><area id=e></map><link id=f href=x>\
+        <button id=g href=x></button><svg><a id=h href=x></a><a id=i xlink:href=x></a><a id=j></a><g id=k href=x></g></svg><math><a id=l href=x></a></math>");
+    for selector in [":link", ":any-link", ":LINK", ":is(:link,:visited)", ":link:not(:visited)"] {
+        assert_eq!(ids(&doc, selector), "a d h i", "{selector}");
+    }
+    for selector in [":visited", ":link:visited", "a:not(:link):visited", ":has(:visited)"] { assert_eq!(ids(&doc, selector), "", "{selector}"); }
+    assert_eq!(ids(&doc, "a:not(:any-link)"), "b c j l");
+}
+
+#[test]
+fn a_range_finds_languages_by_their_parts() {
+    // The table of RFC 4647, 3.3.2, and the examples of Selectors 4.
+    for tag in ["de-DE", "de-de", "de-Latn-DE", "de-Latf-DE", "de-DE-x-goethe", "de-Latn-DE-1996", "de-Deva-DE"] {
+        for range in ["de-DE", "de-*-DE", "*-DE", "de", "*", "DE-de"] { assert!(facts::in_range(range, tag), "{range} {tag}"); }
+    }
+    for tag in ["de", "de-x-DE", "de-Deva"] {
+        for range in ["de-DE", "de-*-DE"] { assert!(!facts::in_range(range, tag), "{range} {tag}"); }
+    }
+    for (range, tag, found) in [
+        ("", "", true), ("*", "", false), ("de", "", false), ("", "de", false), ("*", "und", true), ("und", "und", true),
+        ("fr", "french", false), ("fr", "fr", true), ("*-CH", "rm-CH", true), ("*-CH", "ch", false), ("de-*", "de", true), ("de-", "de", false),
+    ] { assert_eq!(facts::in_range(range, tag), found, "{range:?} {tag:?}"); }
+}
+
+#[test]
+fn a_language_comes_from_the_nearest_element_that_has_one() {
+    let markup = "<div id=a lang=de-AT><p id=b>x</p><p id=c lang=''><b id=d>x</b></p><p id=e LANG=FR-ch><b id=f>x</b></p>\
+        <svg id=g xml:lang=ja><text id=h>x</text></svg><svg id=i lang=it xml:lang=ja></svg></div><p id=k>x</p>";
+    let doc = page(markup);
+    for (selector, found) in [
+        (":lang(de)", "a b"), (":lang('de')", "a b"), (":lang( de , fr )", "a b e f"), (":lang(FR)", "e f"), (":lang(\"*-CH\",\\*-at)", "a b e f"),
+        (":lang(\\*)", "a b e f g h i"), (":lang('')", "c d k"), ("[lang|=de]", "a"), (":lang(ja)", "g h i"), ("b:not(:lang(fr))", "d"), (":lang(it)", ""),
+        ("[lang]:lang(de)", "a"), (":lang(d\\65)", "a b"), (":lang(/**/de/**/)", "a b"),
+    ] { assert_eq!(ids(&doc, selector), found, "{selector}"); }
+    // The language of the whole document.
+    for (meta, found) in [
+        ("<meta http-equiv=Content-Language content=' en-GB x'>", "k"), ("<meta http-equiv=content-language content='en,de'>", ""),
+        ("<meta http-equiv=content-language content=''>", ""), ("<meta http-equiv=content-language content=en><meta http-equiv=content-language content=pl>", ""),
+        ("<template><meta http-equiv=content-language content=en></template>", ""), ("<meta name=content-language content=en>", ""),
+    ] {
+        let doc = crate::html::parse(&format!("<!doctype html><html><head>{meta}</head><body>{markup}</body></html>"));
+        assert_eq!(ids(&doc, ":lang(en)"), found, "{meta}");
+        assert_eq!(ids(&doc, "[id]:lang('')"), if meta.contains("template") || found.is_empty() && !meta.contains("pl") { "c d k" } else { "c d" }, "{meta}");
+    }
+}
+
+#[test]
+fn the_content_of_a_template_inherits_nothing_from_its_place() {
+    let doc = page("<div lang=de dir=rtl contenteditable><template><b id=a>x</b><i id=b lang=fr dir=rtl contenteditable>x</i></template></div>");
+    for (selector, found) in [("[id]:lang('')", "a"), ("[id]:lang(fr)", "b"), ("[id]:dir(ltr)", "a"), ("[id]:read-only", "a")] { assert_eq!(ids(&doc, selector), found, "{selector}"); }
+}
+
+#[test]
+fn a_language_in_xml_can_have_the_name_of_xml() {
+    let doc = crate::html::xml::parse_page("<r id='a' xml:lang='nl'><b id='b'/><h:p xmlns:h='http://www.w3.org/1999/xhtml' id='c' lang='de'/>\
+        <h:p xmlns:h='http://www.w3.org/1999/xhtml' id='d' lang='de' xml:lang='sv'/><b id='e' lang='de'/><b id='f' xml:lang=''/></r>", None, false, &|| Ok(())).unwrap().0;
+    for (selector, found) in [(":lang(nl)", "a b e"), (":lang(de)", "c"), (":lang(sv)", "d"), (":lang('')", "f")] { assert_eq!(ids(&doc, selector), found, "{selector}"); }
+}
+
+#[test]
+fn a_direction_comes_from_the_markup_and_not_from_the_style() {
+    let doc = page("<div id=a dir=RTL><p id=b>x</p><p id=c dir=ltr style='direction:rtl'><b id=d>x</b></p><p id=e dir=x>x</p><bdi id=f>x</bdi><bdi id=g>\u{5d0}</bdi>\
+        <input id=h type=tel><input id=i><svg id=j><text id=k>x</text></svg></div><p id=l dir=auto>1 \u{5d0} <b id=m>x</b></p><p id=n dir=auto>1</p>\
+        <input id=o dir=auto value='\u{5d0}'><p id=p style='direction:rtl'>x</p>");
+    assert_eq!(ids(&doc, "[id]:dir(rtl)"), "a b e g i j k l m o");
+    assert_eq!(ids(&doc, "[id]:dir( LTR )"), "c d f h n p");
+    assert_eq!(ids(&doc, ":dir(auto)"), "");
+    assert_eq!(ids(&doc, "[id]:not(:dir(auto)):not(:dir(rtl))"), "c d f h n p");
+}
+
+#[test]
+fn a_control_tells_what_it_is_and_allows() {
+    let doc = page("<input id=a><input id=b type=hidden required><input id=c type=checkbox required><input id=d readonly><textarea id=e required></textarea>\
+        <textarea id=f readonly></textarea><select id=g required></select><fieldset id=h disabled><legend><input id=i></legend><input id=j><button id=k></button></fieldset>\
+        <button id=l required readonly></button><input id=m type=RANGE required><p id=n contenteditable>x<b id=o>x</b><i id=p contenteditable=false>x</i><u id=q contenteditable=x>x</u></p>\
+        <p id=r contenteditable=no>x</p><a id=s href=x>x</a><input id=t type=wrong required><svg id=u contenteditable></svg><input id=v disabled><optgroup id=w></optgroup><p id=x required>x</p>");
+    for (selector, found) in [
+        ("[id]:enabled", "a b c d e f g i l m t w"), ("[id]:disabled", "h j k v"), (":required", "c e g t"), (":optional", "a d f i j v"),
+        (":read-write", "a e i n o q t"), ("[id]:read-only", "b c d f g h j k l m p r s v w x"),
+    ] { assert_eq!(ids(&doc, selector), found, "{selector}"); }
+    let doc = page("<form id=f><button id=a type=button></button><input id=b type=checkbox checked><input id=c type=radio><button id=d disabled></button><button id=e type=submit></button></form>\
+        <button id=g form=h></button><form id=h><input id=i type=submit><input id=j type=text checked></form><button id=k></button><button id=l form=no></button>\
+        <form><button id=m form=none></button><input id=n type=image></form><select><option id=o selected><option id=p></select><details id=q open></details><details id=r></details><dialog id=s open></dialog><p id=t open>x</p>\
+        <form><button id=u form=q></button></form><form id=h><button id=v form=h></button><button id=w></button></form>\
+        <form><template><button id=x></button><i id=z></i></template><button id=y form=z></button><button id=aa></button></form><b id=z></b>");
+    assert_eq!(ids(&doc, ":default"), "b d g n o w aa");
+    assert_eq!(ids(&doc, ":open"), "q s");
+    assert_eq!(ids(&doc, "form:has(:default)"), "f h");
+}
+
+#[test]
+fn mistakes_in_these_functions_drop_the_rule() {
+    for selector in [":lang()", ":lang", ":lang(,de)", ":lang(de,)", ":lang(de fr)", ":lang(1)", ":lang(*)", ":lang(de-*)", ":lang(-)", ":lang(de", ":dir()", ":dir", ":dir('rtl')",
+        ":dir(ltr,rtl)", ":dir(ltr rtl)", ":link()", ":enabled(x)", ":open(", "::link", "::lang(de)", ":lang (de)"] {
+        assert!(parse_selector(selector).is_none(), "{selector}");
+    }
+    for selector in [":link", ":lang(de,'fr')", ":dir(rtl)", ":dir(x)", ":read-only", ":default", "a:hover:link", ":lang('')"] {
+        assert_eq!(parse_selector(selector).unwrap().specificity.1, 1 + u16::from(selector.contains("hover")), "{selector}");
+        assert_eq!(parse_selector(&format!(":where({selector})")).unwrap().specificity, (0, 0, 0));
+    }
+}
+
+#[test]
+fn many_links_buttons_and_automatic_directions_take_one_walk_each() {
+    let mut markup = String::from("<div dir=auto>");
+    for at in 0..4000 { markup.push_str(&format!("<p id=p{at}><form><button id=b{at}></button></form></p>")); }
+    let doc = page(&(markup + "</div>"));
+    let nodes: Vec<usize> = (0..doc.nodes.len()).collect();
+    for (selector, found) in [("button:default", 4000), ("button:dir(ltr)", 4000), ("button:lang('')", 4000)] {
+        let start = usize::MAX / 2;
+        let mut budget = start;
+        assert_eq!(query_all(&doc, selector, &nodes, None, &mut budget).unwrap().len(), found, "{selector}");
+        assert!(start - budget < 40 * doc.nodes.len(), "{selector} {}", (start - budget) / doc.nodes.len());
+    }
+    // Without the work a query says so and finds nothing else.
+    for selector in [":default", ":dir(ltr)", ":lang(de)", ":read-only", ":not(:lang(de))", ":not(:default)"] {
+        assert!(query_all(&doc, selector, &nodes, None, &mut 3000).is_err(), "{selector}");
+    }
+}
+
+#[test]
+fn text_without_a_language_has_that_of_the_document() {
+    let of = |head: &str, body: &str| {
+        let doc = crate::html::parse(&format!("<!doctype html><html><head>{head}</head><body>{body}</body></html>"));
+        let node = (0..doc.nodes.len()).find(|&node| doc.attr(node, "id") == Some("t")).unwrap();
+        compute(&doc, &HashMap::new())[node].language
+    };
+    let meta = "<meta http-equiv=content-language content=ja>";
+    assert_eq!(of("", "<p id=t>x</p>"), None);
+    assert_eq!(of(meta, "<p id=t>x</p>"), Some(*b"JAN "));
+    assert_eq!(of(meta, "<p id=t lang=ko>x</p>"), Some(*b"KOR "));
+    assert_eq!(of(meta, "<div lang=''><p id=t>x</p></div>"), None);
+}

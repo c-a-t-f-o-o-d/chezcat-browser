@@ -956,6 +956,7 @@ struct Compound {
     groups: Vec<Vec<Selector>>,
     relational: Vec<Vec<Selector>>,
     structural:Vec<structural::Predicate>,
+    facts: Vec<facts::Fact>,
 }
 
 #[derive(Debug)]
@@ -1360,6 +1361,9 @@ fn compute_cascade(
     let has_transform_rules = prepared.has_transform;
 
     let mut computed = vec![std::sync::Arc::new(Style::default()); doc.nodes.len()];
+    // What the document gives to its elements.
+    let document = crate::text_language::inherited(None, Some(facts::default_language(doc)), None)
+        .map(|language| std::sync::Arc::new(Style { language: Some(language), ..Style::default() }));
     let mut shared = shared_styles::Shared::new(doc.nodes.len());
     let mut matched: Vec<shared_styles::Match> = Vec::new();
     let mut variables = vec![custom_properties::Variables::default(); doc.nodes.len()];
@@ -1405,6 +1409,7 @@ fn compute_cascade(
         }
         let parent = parents[index]
             .and_then(|parent| computed.get(parent))
+            .or(document.as_ref().filter(|_| index == 0))
             .cloned()
             .unwrap_or_default();
         let has_element_parent = parents[index].is_some_and(|parent| {
@@ -3238,6 +3243,7 @@ fn parse_selector_at_depth(source: &str, depth: usize, state: &mut selector_grou
             groups: Vec::new(),
             relational: Vec::new(),
             structural:Vec::new(),
+            facts: Vec::new(),
         };
         let mut typed = false;
         let mut space = selector_names::Space::Unnamed;
@@ -3342,7 +3348,8 @@ fn parse_selector_at_depth(source: &str, depth: usize, state: &mut selector_grou
                     } else if name.eq_ignore_ascii_case("disabled") {
                         part.disabled=true;add_specificity(&mut specificity, (0, 1, 0));
                     } else {
-                        return None;
+                        part.facts.push(facts::parse(name, source, &mut position).ok()??);
+                        add_specificity(&mut specificity, (0, 1, 0));
                     }
                 }
                 _ => break,
@@ -3784,6 +3791,9 @@ fn matches_selector_target(
         if compound.disabled {
             let disabled=context.actually_disabled(node,budget);
             if !disabled || *budget==0 {return false;}
+        }
+        for fact in &compound.facts {
+            if !context.fact(fact, node, budget) || *budget == 0 { return false; }
         }
         for arguments in &compound.groups {
             let included = arguments.iter().any(|argument| matches_selector(argument, node, context, budget));
@@ -6291,6 +6301,11 @@ mod media_tests;
 
 #[path="css_selector_state.rs"]
 mod selector_state;
+#[path = "css_selector_facts.rs"]
+pub(crate) mod facts;
+#[cfg(test)]
+#[path = "css_selector_facts_tests.rs"]
+mod facts_tests;
 
 #[cfg(test)]
 #[path="css_selector_negation_tests.rs"]
