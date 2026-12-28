@@ -1562,18 +1562,7 @@ fn validate_integer(input: &[u8]) -> Result<(), String> {
 }
 
 fn bit_string(input: &[u8]) -> Result<(&[u8], u8), String> {
-    let (&unused, bits) = input
-        .split_first()
-        .ok_or("Empty DER bit-string encoding.")?;
-    if unused > 7
-        || bits.is_empty() && unused != 0
-        || bits
-            .last()
-            .is_some_and(|byte| byte & ((1 << unused) - 1) != 0)
-    {
-        return Err("Invalid unused bits in DER bit string.".into());
-    }
-    Ok((bits, unused))
+    crypto_der::bit_string_contents(input)
 }
 
 fn validate_oid(input: &[u8]) -> Result<(), String> {

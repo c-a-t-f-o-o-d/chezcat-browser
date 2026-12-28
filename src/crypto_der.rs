@@ -196,6 +196,69 @@ pub fn encode_integer_i128(value: i128) -> Result<Vec<u8>, String> {
     encode_integer(&bytes[start..])
 }
 
+const BIT_STRING_TAG: Tag = Tag { class: TagClass::Universal, constructed: false, number: 3 };
+
+fn validate_bit_string_bits(bits: &[u8], unused: u8) -> Result<(), String> {
+    if bits.len().checked_add(1).is_none_or(|size| size > MAX_VALUE_BYTES)
+        || unused > 7
+        || bits.is_empty() && unused != 0
+        || bits.last().is_some_and(|byte| byte & ((1 << unused) - 1) != 0)
+    {
+        return Err("Invalid unused bits in DER bit string.".into());
+    }
+    Ok(())
+}
+
+/// Validate primitive BIT STRING contents without changing the caller's bit length.
+pub fn bit_string_contents(value: &[u8]) -> Result<(&[u8], u8), String> {
+    let (&unused, bits) = value.split_first().ok_or("Empty DER bit-string encoding.")?;
+    validate_bit_string_bits(bits, unused)?;
+    Ok((bits, unused))
+}
+
+pub fn bit_string_value(tlv: Tlv<'_>) -> Result<(&[u8], u8), String> {
+    if tlv.tag != BIT_STRING_TAG {
+        return Err("Expected primitive universal DER BIT STRING.".into());
+    }
+    bit_string_contents(tlv.value)
+}
+
+pub fn decode_bit_string(input: &[u8]) -> Result<(&[u8], u8), String> {
+    bit_string_value(decode_exact(input)?)
+}
+
+/// Encode exactly the bits supplied; zero bits at the end remain part of the value.
+pub fn encode_bit_string(bits: &[u8], unused: u8) -> Result<Vec<u8>, String> {
+    let size = bits.len().checked_add(1).ok_or("DER BIT STRING length overflow.")?;
+    if size > MAX_VALUE_BYTES {
+        return Err("DER value exceeds the finite size limit.".into());
+    }
+    validate_bit_string_bits(bits, unused)?;
+    let mut value = Vec::new();
+    value.try_reserve_exact(size).map_err(|_| "DER allocation failed.")?;
+    value.push(unused);
+    value.extend_from_slice(bits);
+    encode(BIT_STRING_TAG, &value)
+}
+
+/// Named-bit ASN.1 schemas remove trailing zero bits before DER encoding.
+pub fn encode_named_bit_string(bits: &[u8], unused: u8) -> Result<Vec<u8>, String> {
+    validate_bit_string_bits(bits, unused)?;
+    let Some(last) = bits.iter().rposition(|byte| *byte != 0) else {
+        return encode_bit_string(&[], 0);
+    };
+    let trailing = bits[last].trailing_zeros() as u8;
+    encode_bit_string(&bits[..=last], trailing)
+}
+
+pub fn decode_named_bit_string(input: &[u8]) -> Result<(&[u8], u8), String> {
+    let (bits, unused) = decode_bit_string(input)?;
+    if bits.last().is_some_and(|byte| byte & (1 << unused) == 0) {
+        return Err("Non-minimal named DER bit string.".into());
+    }
+    Ok((bits, unused))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -288,5 +351,41 @@ mod tests {
         assert_eq!(&frame[..3], &[2, 0x81, 0x80]);
         assert_eq!(decode_integer(&frame).unwrap(), wide);
         assert!(validate_integer_contents(&vec![1; MAX_VALUE_BYTES + 1]).is_err());
+    }
+
+    #[test]
+    fn bit_string_preserves_exact_bits_and_named_form_trims_only_when_requested() {
+        let x690_example = [3, 7, 4, 0x0a, 0x3b, 0x5f, 0x29, 0x1c, 0xd0];
+        assert_eq!(decode_bit_string(&x690_example).unwrap(), (&x690_example[3..], 4));
+        assert_eq!(encode_bit_string(&x690_example[3..], 4).unwrap(), x690_example);
+        for (bits, unused) in [(&[][..], 0), (&[0x80][..], 7), (&[0x80, 0][..], 0),
+                               (&[0xff, 0xf0][..], 4), (&[0][..], 0)] {
+            let frame = encode_bit_string(bits, unused).unwrap();
+            assert_eq!(decode_bit_string(&frame).unwrap(), (bits, unused));
+        }
+        assert_eq!(encode_named_bit_string(&[0x80, 0], 0).unwrap(), [3, 2, 7, 0x80]);
+        assert_eq!(encode_named_bit_string(&[0, 0], 0).unwrap(), [3, 1, 0]);
+        assert_eq!(decode_named_bit_string(&[3, 2, 7, 0x80]).unwrap(), (&[0x80][..], 7));
+        assert!(decode_named_bit_string(&[3, 2, 0, 0x80]).is_err());
+        assert!(decode_named_bit_string(&[3, 2, 0, 0]).is_err());
+    }
+
+    #[test]
+    fn bit_string_rejects_malformed_constructed_and_oversized_values() {
+        for frame in [
+            &[3, 0][..], &[3, 1, 1], &[3, 2, 8, 0], &[3, 2, 1, 1],
+            &[3, 2, 7, 0x81], &[0x23, 1, 0], &[0x83, 1, 0],
+            &[3, 0x81, 1, 0], &[3, 2, 0], &[3, 1], &[3, 1, 0, 0],
+        ] {
+            assert!(decode_bit_string(frame).is_err(), "accepted {frame:?}");
+        }
+        for (bits, unused) in [(&[][..], 1), (&[0][..], 8), (&[0x81][..], 7)] {
+            assert!(encode_bit_string(bits, unused).is_err());
+            assert!(encode_named_bit_string(bits, unused).is_err());
+        }
+        assert!(encode_bit_string(&vec![0; MAX_VALUE_BYTES], 0).is_err());
+        let bits = vec![0xff; MAX_VALUE_BYTES - 1];
+        let frame = encode_bit_string(&bits, 0).unwrap();
+        assert_eq!(decode_bit_string(&frame).unwrap(), (bits.as_slice(), 0));
     }
 }
