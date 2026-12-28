@@ -607,7 +607,15 @@ fn a_page_and_its_window_draw_with_fonts_of_their_own() {
         });
         turns(app, 3);
         assert!(app.native_page_active());
-        let (first, mine) = (of_page(app), app.fonts.clone());
+        // The window draws with a font before the page hears of it.
+        let until = Instant::now() + WATCHDOG;
+        let mut first = of_page(app);
+        while first.test_files().len() < app.fonts.test_files().len() && Instant::now() < until {
+            app.poll_load();
+            std::thread::sleep(Duration::from_millis(1));
+            first = of_page(app);
+        }
+        let mine = app.fonts.clone();
         assert_eq!(first.test_files(), app.fonts.test_files());
         let next = app.document.title.parse::<u32>().unwrap() + 5;
         turns(app, next);

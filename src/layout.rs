@@ -47,6 +47,11 @@ const RELAYOUT_BYTES_PER_UNIT: usize = 32;
 mod button_icon;
 #[path = "layout_block.rs"]
 mod block;
+#[path = "layout_margins.rs"]
+mod margins;
+#[cfg(test)]
+#[path = "layout_margin_tests.rs"]
+mod margin_tests;
 #[path = "layout_box_tree.rs"]
 mod box_tree;
 use box_tree::{BoxKind, BoxRecord, BoxTree};
@@ -1458,6 +1463,16 @@ struct Flow {
     right: i32,
     x: i32,
     y: i32,
+    /// Margins below `y` that nothing has ended yet.
+    strut: margins::Strut,
+    /// The upper border edge of the block that opened this flow. It is open
+    /// while only margins have been seen.
+    top: Option<i32>,
+    /// What waits for that edge begins here in the list of the engine.
+    waiting: usize,
+    /// No block opened this flow: it holds a single box, an anonymous text or
+    /// the page.
+    fresh: bool,
     line_height: i32,
     minimum_line_height: i32,
     minimum_ascent: i32,
@@ -1513,6 +1528,10 @@ impl Flow {
             right: right.max(left + 1),
             x: left,
             y,
+            strut: margins::Strut::default(),
+            top: Some(y),
+            waiting: 0,
+            fresh: true,
             line_height: minimum_line_height,
             minimum_line_height,
             minimum_ascent,
@@ -1553,6 +1572,8 @@ struct TextInlineBox {
 
 struct Engine<'a> {
     room: depth::Room,
+    /// What stands in blocks whose upper edge is still open.
+    waiting: Vec<margins::Waiting>,
     around: Vec<depth::Around>,
     /// What the boxes around each node leave visible of it, at the end.
     clips: Vec<Option<ClipRect>>,
@@ -2060,6 +2081,7 @@ fn format_in(
     let page_rtl = scrolling::page_is_rtl(doc, &styles);
     let mut engine = Engine {
         room,
+        waiting: Vec::new(),
         around: Vec::new(),
         clips: Vec::new(),
         levels,
@@ -3207,11 +3229,12 @@ impl<'a> Engine<'a> {
                         x: if self.flow.rtl {
                             self.flow.left.saturating_add(self.flow.right).saturating_sub(self.flow.x)
                         } else { self.flow.x },
-                        y: self.flow.y,
+                        y: self.here(),
                         from_right: self.flow.rtl,
                         fixed,
                         placed_bounds: None,
                     });
+                    self.wait(margins::Waiting::Positioned(self.pending.len() - 1));
                 } else {
                     self.reached(LayoutLimit::PositionedBoxes, index);
                 }
@@ -3305,15 +3328,15 @@ impl<'a> Engine<'a> {
                 if tag == "br" {
                     self.inline_boxes[index] = true;
                     if let Some(id) = self.anchor_label(index) {
-                        self.anchor(index, id, self.flow.y);
+                        self.anchor(index, id, self.here());
                     }
                     self.finish_line(true, self.line_height(&style));
                     self.separate("\n");
                     return;
                 }
                 if !style.skip_contents && (tag == "img" || self.video(index) || self.canvas(index) || self.vector(index)) {
+                    let edges = style.display.block_level().then(|| self.begin_block_line(&style));
                     if style.display.block_level() {
-                        self.finish_line(false, 0);
                         // This item is a block, not an occupied inline line.
                         // finish_line restores the containing inline floor after it.
                         self.flow.line_height = 0;
@@ -3322,11 +3345,11 @@ impl<'a> Engine<'a> {
                         self.separate("\n");
                     }
                     if let Some(id) = self.anchor_label(index) {
-                        self.anchor(index, id, self.flow.y);
+                        self.anchor(index, id, self.here());
                     }
                     self.image(index, &style, link, depth);
-                    if style.display.block_level() {
-                        self.finish_line(false, 0);
+                    if let Some(edges) = edges {
+                        self.end_block_line(edges);
                         self.separate("\n");
                     }
                     return;
@@ -3335,20 +3358,18 @@ impl<'a> Engine<'a> {
                     if kind == Kind::Hidden {
                         return;
                     }
-                    if style.display.block_level() {
-                        self.finish_line(false, 0);
-                        self.separate("\n");
-                    }
+                    let edges = style.display.block_level().then(|| self.begin_block_line(&style));
+                    if edges.is_some() { self.separate("\n"); }
                     if let Some(id) = self.anchor_label(index) {
-                        self.anchor(index, id, self.flow.y);
+                        self.anchor(index, id, self.here());
                     }
                     if self.loaded_image_control(index) {
                         self.image_control(index, &style);
                     } else {
                         self.control(index, &style, kind);
                     }
-                    if style.display.block_level() {
-                        self.finish_line(false, 0);
+                    if let Some(edges) = edges {
+                        self.end_block_line(edges);
                         self.separate("\n");
                     }
                     return;
@@ -3361,7 +3382,7 @@ impl<'a> Engine<'a> {
                     self.inline_block(index, &style, link, depth);
                 } else {
                     if let Some(id) = self.anchor_label(index) {
-                        self.anchor(index, id, self.flow.y);
+                        self.anchor(index, id, self.here());
                     }
                     self.inline(index, &style, link, depth);
                 }

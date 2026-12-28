@@ -215,6 +215,23 @@ fn addresses_of_custom_properties_are_asked_for_by_their_users() {
     });
 }
 
+/// Margins that meet become one, also after a script has changed what stands
+/// between them.
+/// https://www.w3.org/TR/2011/REC-CSS2-20110607/box.html#collapsing-margins
+#[test]
+fn a_page_joins_margins_and_follows_its_scripts() {
+    let page = "<!doctype html><html><head><style>html,body{margin:0}div{line-height:20px}#a{height:20px;margin-bottom:10px}#p{margin-top:30px}#c{height:20px;margin:40px 0}#n{height:20px;margin-top:15px}</style></head><body>\
+        <div id=a></div><div id=p><div id=c></div></div><div id=n></div><script>window.onload=function(){\
+        function e(id){return document.getElementById(id)}function all(){return ['p','c','n'].map(function(id){return e(id).getBoundingClientRect().top}).join(' ')+' '+e('p').offsetHeight}\
+        var out=[all()];e('p').style.paddingTop='1px';out.push(all());e('p').style.paddingTop='0';e('p').style.overflow='hidden';out.push(all());\
+        e('p').style.overflow='visible';e('p').removeChild(e('c'));out.push([e('p').getBoundingClientRect().top,e('n').getBoundingClientRect().top].join(' '));\
+        document.title='widths '+out.join()}</script></body></html>";
+    in_both(|app| {
+        let server = Server::new(move |path, port| match path { "/page" => html("", page), _ => small(path, port) });
+        assert_eq!(title(app, |app| app.navigate_location(at(&server, "/page"), true)), "widths 60 60 120 20,50 91 151 61,50 90 165 100,50 50", "{:?}", app.events);
+    });
+}
+
 /// Content below any number of elements is there for the pointer and for
 /// scripts, not only in the picture.
 #[test]

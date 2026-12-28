@@ -79,7 +79,7 @@ impl<T> Placed<T> {
 pub(super) struct Anchor {
     node: usize,
     id: String,
-    y: i32,
+    pub(super) y: i32,
 }
 
 #[derive(Default)]
@@ -170,6 +170,7 @@ impl Engine<'_> {
 
     pub(super) fn anchor(&mut self, node: usize, id: &str, y: i32) {
         self.leaves.anchors.push(Anchor { node, id: id.to_owned(), y });
+        self.wait(margins::Waiting::Anchor(self.leaves.anchors.len() - 1));
     }
 
     pub(super) fn link(&mut self, node: usize, target: &str) -> usize {

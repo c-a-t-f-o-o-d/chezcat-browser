@@ -541,7 +541,7 @@ impl Engine<'_> {
         let border = self.border(style, available);
         let (width, height) = self.image_dimensions(node, style, available, self.flow.definite_height);
         if !self.canvas(node) && (width == 0 || height == 0) {
-            if self.math(node) { self.formula_placed(node, [self.flow.x, self.flow.y], link, depth); }
+            if self.math(node) { self.formula_placed(node, [self.flow.x, self.here()], link, depth); }
             // Decoded images and videos retain their padding and border box
             // even when either content dimension reaches zero.
             let decoded_box = self.doc.nodes[node].namespace == crate::html::Namespace::Html

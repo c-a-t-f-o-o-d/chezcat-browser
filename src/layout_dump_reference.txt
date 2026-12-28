@@ -1,159 +1,159 @@
 == block
-height 406 scroll 400x390
-box n0 0,0 400x390 link=None control=None
-box n2 0,0 400x390 link=None control=None
-box n6 8,8 384x374 link=None control=None
-box n7 8,29 384x40 link=None control=None
-text n8 8,31 120x36 #26364a "Title"
-rect n9 8,85 214x126 #eeeeee/255
-rect n9 8,85 214x2 #ff0000/255
-rect n9 220,85 2x126 #ff0000/255
-rect n9 8,209 214x2 #ff0000/255
-rect n9 8,85 2x126 #ff0000/255
-box n9 8,85 214x126 link=None control=None
-box n10 15,108 200x20 link=None control=None
-text n11 15,109 36x18 #26364a "One"
-box n12 15,164 200x20 link=None control=None
-text n13 15,165 36x18 #26364a "Two"
-box n14 8,227 384x92 link=None control=None
-box n15 40,227 352x20 link=None control=None
-text n15 20,228 12x18 #26364a "•"
-text n16 40,228 12x18 #26364a "a"
-box n17 40,247 352x72 link=None control=None
-text n17 20,248 12x18 #26364a "•"
-text n18 40,248 12x18 #26364a "b"
-box n19 40,283 352x20 link=None control=None
-box n20 72,283 320x20 link=None control=None
-text n20 52,284 12x18 #26364a "•"
-text n21 72,284 12x18 #26364a "c"
-rect n22 8,343 384x1 #b9c2cc/255
-box n22 8,343 384x1 link=None control=None
-rect n23 8,352 90x30 #aabbcc/255
-box n23 8,352 90x30 link=None control=None
-text n24 8,353 60x18 #26364a "Short"
-hit n0 0,0 400x390 link=None control=None
-hit n2 0,0 400x390 link=None control=None
-hit n6 8,8 384x374 link=None control=None
-hit n7 8,29 384x40 link=None control=None
-hit n7 8,31 120x36 link=None control=None
-hit n9 8,85 214x126 link=None control=None
-hit n9 8,85 214x2 link=None control=None
-hit n9 220,85 2x126 link=None control=None
-hit n9 8,209 214x2 link=None control=None
-hit n9 8,85 2x126 link=None control=None
-hit n9 8,85 214x126 link=None control=None
-hit n10 15,108 200x20 link=None control=None
-hit n10 15,109 36x18 link=None control=None
-hit n12 15,164 200x20 link=None control=None
-hit n12 15,165 36x18 link=None control=None
-hit n14 8,227 384x92 link=None control=None
-hit n15 40,227 352x20 link=None control=None
-hit n15 40,228 12x18 link=None control=None
-hit n17 40,247 352x72 link=None control=None
-hit n17 40,248 12x18 link=None control=None
-hit n19 40,283 352x20 link=None control=None
-hit n20 72,283 320x20 link=None control=None
-hit n20 72,284 12x18 link=None control=None
-hit n22 8,343 384x1 link=None control=None
-hit n22 8,343 384x1 link=None control=None
-hit n23 8,352 90x30 link=None control=None
-hit n23 8,352 90x30 link=None control=None
-hit n23 8,353 60x18 link=None control=None
-border n0 0,0 400x390
-border n2 0,0 400x390
-border n6 8,8 384x374
-border n7 8,29 384x40
-border n9 8,85 214x126
-border n10 15,108 200x20
-border n12 15,164 200x20
-border n14 8,227 384x92
-border n15 40,227 352x20
-border n17 40,247 352x72
-border n19 40,283 352x20
-border n20 72,283 320x20
-border n22 8,343 384x1
-border n23 8,352 90x30
+height 358 scroll 400x342
+box n0 0,0 400x342 link=None control=None
+box n2 0,0 400x342 link=None control=None
+box n6 8,21 384x313 link=None control=None
+box n7 8,21 384x40 link=None control=None
+text n8 8,23 120x36 #26364a "Title"
+rect n9 8,77 214x110 #eeeeee/255
+rect n9 8,77 214x2 #ff0000/255
+rect n9 220,77 2x110 #ff0000/255
+rect n9 8,185 214x2 #ff0000/255
+rect n9 8,77 2x110 #ff0000/255
+box n9 8,77 214x110 link=None control=None
+box n10 15,100 200x20 link=None control=None
+text n11 15,101 36x18 #26364a "One"
+box n12 15,140 200x20 link=None control=None
+text n13 15,141 36x18 #26364a "Two"
+box n14 8,203 384x76 link=None control=None
+box n15 40,203 352x20 link=None control=None
+text n15 20,204 12x18 #26364a "•"
+text n16 40,204 12x18 #26364a "a"
+box n17 40,223 352x56 link=None control=None
+text n17 20,224 12x18 #26364a "•"
+text n18 40,224 12x18 #26364a "b"
+box n19 40,259 352x20 link=None control=None
+box n20 72,259 320x20 link=None control=None
+text n20 52,260 12x18 #26364a "•"
+text n21 72,260 12x18 #26364a "c"
+rect n22 8,295 384x1 #b9c2cc/255
+box n22 8,295 384x1 link=None control=None
+rect n23 8,304 90x30 #aabbcc/255
+box n23 8,304 90x30 link=None control=None
+text n24 8,305 60x18 #26364a "Short"
+hit n0 0,0 400x342 link=None control=None
+hit n2 0,0 400x342 link=None control=None
+hit n6 8,21 384x313 link=None control=None
+hit n7 8,21 384x40 link=None control=None
+hit n7 8,23 120x36 link=None control=None
+hit n9 8,77 214x110 link=None control=None
+hit n9 8,77 214x2 link=None control=None
+hit n9 220,77 2x110 link=None control=None
+hit n9 8,185 214x2 link=None control=None
+hit n9 8,77 2x110 link=None control=None
+hit n9 8,77 214x110 link=None control=None
+hit n10 15,100 200x20 link=None control=None
+hit n10 15,101 36x18 link=None control=None
+hit n12 15,140 200x20 link=None control=None
+hit n12 15,141 36x18 link=None control=None
+hit n14 8,203 384x76 link=None control=None
+hit n15 40,203 352x20 link=None control=None
+hit n15 40,204 12x18 link=None control=None
+hit n17 40,223 352x56 link=None control=None
+hit n17 40,224 12x18 link=None control=None
+hit n19 40,259 352x20 link=None control=None
+hit n20 72,259 320x20 link=None control=None
+hit n20 72,260 12x18 link=None control=None
+hit n22 8,295 384x1 link=None control=None
+hit n22 8,295 384x1 link=None control=None
+hit n23 8,304 90x30 link=None control=None
+hit n23 8,304 90x30 link=None control=None
+hit n23 8,305 60x18 link=None control=None
+border n0 0,0 400x342
+border n2 0,0 400x342
+border n6 8,21 384x313
+border n7 8,21 384x40
+border n9 8,77 214x110
+border n10 15,100 200x20
+border n12 15,140 200x20
+border n14 8,203 384x76
+border n15 40,203 352x20
+border n17 40,223 352x56
+border n19 40,259 352x20
+border n20 72,259 320x20
+border n22 8,295 384x1
+border n23 8,304 90x30
 == inline
-height 290 scroll 400x274
-box n0 0,0 400x274 link=None control=None
-box n2 0,0 400x274 link=None control=None
-box n6 8,8 384x258 link=None control=None
-box n7 8,24 180x102 link=None control=None
-text n8 8,25 48x18 #26364a "Some"
-text n10 68,25 48x18 #26364a "bold"
-text n12 128,25 36x18 #26364a "and"
-text n12 8,45 72x18 #26364a "italic"
-text n13 92,45 60x18 #26364a "text,"
-rect n14 164,43 14x22 #ffff00/255
-box n14 164,43 14x22 link=Some(0) control=None
-rect n14 8,63 156x22 #ffff00/255
-box n14 8,63 156x22 link=Some(0) control=None
-rect n14 8,83 146x22 #ffff00/255
-box n14 8,83 146x22 link=Some(0) control=None
-text n15 166,45 12x18 #1569b6 "a"
-text n15 8,65 96x18 #1569b6 "wrapping"
-text n15 116,65 48x18 #1569b6 "link"
-text n15 8,85 48x18 #1569b6 "that"
-text n15 68,85 24x18 #1569b6 "is"
-text n15 104,85 48x18 #1569b6 "long"
-text n17 8,106 48x18 #26364a "next"
-rect n18 68,104 42x1 #26364a/255
-rect n18 109,104 1x22 #26364a/255
-rect n18 68,125 42x1 #26364a/255
-rect n18 68,104 1x22 #26364a/255
-box n18 68,104 42x22 link=None control=None
-text n19 69,106 36x18 #26364a "box"
-text n20 122,106 36x18 #26364a "end"
-box n21 8,158 384x40 link=None control=None
-text n22 8,159 12x18 #26364a "a"
-text n22 20,159 84x18 #26364a "\t"
-text n22 104,159 12x18 #26364a "b"
-text n22 8,179 36x18 #26364a "  c"
-box n23 8,230 384x20 link=None control=None
-text n24 152,231 96x18 #26364a "centered"
-hit n0 0,0 400x274 link=None control=None
-hit n2 0,0 400x274 link=None control=None
-hit n6 8,8 384x258 link=None control=None
-hit n7 8,24 180x102 link=None control=None
-hit n7 8,25 48x18 link=None control=None
-hit n9 68,25 48x18 link=None control=None
-hit n11 128,25 36x18 link=None control=None
-hit n11 8,45 72x18 link=None control=None
-hit n7 92,45 60x18 link=None control=None
-hit n14 164,43 14x22 link=None control=None
-hit n14 164,43 14x22 link=Some(0) control=None
-hit n14 8,63 156x22 link=None control=None
-hit n14 8,63 156x22 link=Some(0) control=None
-hit n14 8,83 146x22 link=None control=None
-hit n14 8,83 146x22 link=Some(0) control=None
-hit n14 166,45 12x18 link=Some(0) control=None
-hit n14 8,65 96x18 link=Some(0) control=None
-hit n14 116,65 48x18 link=Some(0) control=None
-hit n14 8,85 48x18 link=Some(0) control=None
-hit n14 68,85 24x18 link=Some(0) control=None
-hit n14 104,85 48x18 link=Some(0) control=None
-hit n7 8,106 48x18 link=None control=None
-hit n18 68,104 42x1 link=None control=None
-hit n18 109,104 1x22 link=None control=None
-hit n18 68,125 42x1 link=None control=None
-hit n18 68,104 1x22 link=None control=None
-hit n18 68,104 42x22 link=None control=None
-hit n18 69,106 36x18 link=None control=None
-hit n7 122,106 36x18 link=None control=None
-hit n21 8,158 384x40 link=None control=None
-hit n21 8,159 12x18 link=None control=None
-hit n21 20,159 84x18 link=None control=None
-hit n21 104,159 12x18 link=None control=None
-hit n21 8,179 36x18 link=None control=None
-hit n23 8,230 384x20 link=None control=None
-hit n23 152,231 96x18 link=None control=None
-border n0 0,0 400x274
-border n2 0,0 400x274
-border n6 8,8 384x258
-border n7 8,24 180x102
-border n18 68,104 42x22
-border n21 8,158 384x40
-border n23 8,230 384x20
+height 242 scroll 400x226
+box n0 0,0 400x226 link=None control=None
+box n2 0,0 400x226 link=None control=None
+box n6 8,16 384x194 link=None control=None
+box n7 8,16 180x102 link=None control=None
+text n8 8,17 48x18 #26364a "Some"
+text n10 68,17 48x18 #26364a "bold"
+text n12 128,17 36x18 #26364a "and"
+text n12 8,37 72x18 #26364a "italic"
+text n13 92,37 60x18 #26364a "text,"
+rect n14 164,35 14x22 #ffff00/255
+box n14 164,35 14x22 link=Some(0) control=None
+rect n14 8,55 156x22 #ffff00/255
+box n14 8,55 156x22 link=Some(0) control=None
+rect n14 8,75 146x22 #ffff00/255
+box n14 8,75 146x22 link=Some(0) control=None
+text n15 166,37 12x18 #1569b6 "a"
+text n15 8,57 96x18 #1569b6 "wrapping"
+text n15 116,57 48x18 #1569b6 "link"
+text n15 8,77 48x18 #1569b6 "that"
+text n15 68,77 24x18 #1569b6 "is"
+text n15 104,77 48x18 #1569b6 "long"
+text n17 8,98 48x18 #26364a "next"
+rect n18 68,96 42x1 #26364a/255
+rect n18 109,96 1x22 #26364a/255
+rect n18 68,117 42x1 #26364a/255
+rect n18 68,96 1x22 #26364a/255
+box n18 68,96 42x22 link=None control=None
+text n19 69,98 36x18 #26364a "box"
+text n20 122,98 36x18 #26364a "end"
+box n21 8,134 384x40 link=None control=None
+text n22 8,135 12x18 #26364a "a"
+text n22 20,135 84x18 #26364a "\t"
+text n22 104,135 12x18 #26364a "b"
+text n22 8,155 36x18 #26364a "  c"
+box n23 8,190 384x20 link=None control=None
+text n24 152,191 96x18 #26364a "centered"
+hit n0 0,0 400x226 link=None control=None
+hit n2 0,0 400x226 link=None control=None
+hit n6 8,16 384x194 link=None control=None
+hit n7 8,16 180x102 link=None control=None
+hit n7 8,17 48x18 link=None control=None
+hit n9 68,17 48x18 link=None control=None
+hit n11 128,17 36x18 link=None control=None
+hit n11 8,37 72x18 link=None control=None
+hit n7 92,37 60x18 link=None control=None
+hit n14 164,35 14x22 link=None control=None
+hit n14 164,35 14x22 link=Some(0) control=None
+hit n14 8,55 156x22 link=None control=None
+hit n14 8,55 156x22 link=Some(0) control=None
+hit n14 8,75 146x22 link=None control=None
+hit n14 8,75 146x22 link=Some(0) control=None
+hit n14 166,37 12x18 link=Some(0) control=None
+hit n14 8,57 96x18 link=Some(0) control=None
+hit n14 116,57 48x18 link=Some(0) control=None
+hit n14 8,77 48x18 link=Some(0) control=None
+hit n14 68,77 24x18 link=Some(0) control=None
+hit n14 104,77 48x18 link=Some(0) control=None
+hit n7 8,98 48x18 link=None control=None
+hit n18 68,96 42x1 link=None control=None
+hit n18 109,96 1x22 link=None control=None
+hit n18 68,117 42x1 link=None control=None
+hit n18 68,96 1x22 link=None control=None
+hit n18 68,96 42x22 link=None control=None
+hit n18 69,98 36x18 link=None control=None
+hit n7 122,98 36x18 link=None control=None
+hit n21 8,134 384x40 link=None control=None
+hit n21 8,135 12x18 link=None control=None
+hit n21 20,135 84x18 link=None control=None
+hit n21 104,135 12x18 link=None control=None
+hit n21 8,155 36x18 link=None control=None
+hit n23 8,190 384x20 link=None control=None
+hit n23 152,191 96x18 link=None control=None
+border n0 0,0 400x226
+border n2 0,0 400x226
+border n6 8,16 384x194
+border n7 8,16 180x102
+border n18 68,96 42x22
+border n21 8,134 384x40
+border n23 8,190 384x20
 == flex
 height 246 scroll 400x230
 box n0 0,0 400x230 link=None control=None
@@ -326,10 +326,10 @@ border n20 66,58 174x46
 border n25 10,106 54x26
 border n27 66,106 174x26
 == positioned
-height 164 scroll 400x148
-box n0 0,0 400x148 link=None control=None
-box n2 0,0 400x148 link=None control=None
-box n6 8,8 384x132 link=None control=None
+height 156 scroll 400x140
+box n0 0,0 400x140 link=None control=None
+box n2 0,0 400x140 link=None control=None
+box n6 8,8 384x116 link=None control=None
 rect n7 8,8 200x80 #eeeeee/255 layer=1
 box n7 8,8 200x80 link=None control=None layer=1
 box n8 131,63 72x20 link=None control=None layer=2
@@ -340,9 +340,9 @@ box n12 350,0 50x20 link=None control=None layer=4 fixed
 text n13 350,1 60x18 #26364a "fixed" layer=4 fixed
 box n14 8,104 384x20 link=None control=None layer=5
 text n15 8,105 48x18 #26364a "half" layer=5
-hit n0 0,0 400x148 link=None control=None
-hit n2 0,0 400x148 link=None control=None
-hit n6 8,8 384x132 link=None control=None
+hit n0 0,0 400x140 link=None control=None
+hit n2 0,0 400x140 link=None control=None
+hit n6 8,8 384x116 link=None control=None
 hit n7 8,8 200x80 link=None control=None
 hit n7 8,8 200x80 link=None control=None
 hit n8 131,63 72x20 link=None control=None
@@ -353,9 +353,9 @@ hit n12 350,0 50x20 link=None control=None fixed
 hit n12 350,1 60x18 link=None control=None fixed
 hit n14 8,104 384x20 link=None control=None
 hit n14 8,105 48x18 link=None control=None
-border n0 0,0 400x148
-border n2 0,0 400x148
-border n6 8,8 384x132
+border n0 0,0 400x140
+border n2 0,0 400x140
+border n6 8,8 384x116
 border n7 8,8 200x80
 border n8 131,63 72x20
 border n12 350,0 50x20 fixed
@@ -375,8 +375,8 @@ text n9 9,10 48x18 #26364a "tall" clip=9,9,159,69
 box n10 9,29 150x30 link=None control=None clip=9,9,159,69
 box n11 9,45 150x20 link=None control=None clip=9,29,159,59
 text n12 9,46 84x18 #26364a "clipped" clip=9,29,159,59
-box n13 9,97 150x20 link=None control=None clip=9,29,159,59
-text n14 9,98 48x18 #26364a "gone" clip=9,29,159,59
+box n13 9,81 150x20 link=None control=None clip=9,29,159,59
+text n14 9,82 48x18 #26364a "gone" clip=9,29,159,59
 hit n0 0,0 400x78 link=None control=None
 hit n2 0,0 400x78 link=None control=None
 hit n6 8,8 384x62 link=None control=None
@@ -390,8 +390,8 @@ hit n8 9,10 48x18 link=None control=None clip=9,9,159,69
 hit n10 9,29 150x30 link=None control=None clip=9,9,159,69
 hit n11 9,45 150x14 link=None control=None clip=9,29,159,59
 hit n11 9,46 84x13 link=None control=None clip=9,29,159,59
-hit n13 9,97 150x0 link=None control=None clip=9,29,159,59
-hit n13 9,98 48x0 link=None control=None clip=9,29,159,59
+hit n13 9,81 150x0 link=None control=None clip=9,29,159,59
+hit n13 9,82 48x0 link=None control=None clip=9,29,159,59
 border n0 0,0 400x78
 border n2 0,0 400x78
 border n6 8,8 384x62
@@ -399,7 +399,7 @@ border n7 8,8 152x62
 border n8 9,9 150x200
 border n10 9,29 150x30
 border n11 9,45 150x20
-border n13 9,97 150x20
+border n13 9,81 150x20
 == forms
 height 143 scroll 400x127
 box n0 0,0 400x127 link=None control=None
@@ -433,9 +433,9 @@ border n15 8,39 72x26
 border n21 8,70 252x44
 border n23 260,88 68x26
 == long
-16010 lines, checksum fddf20415d50d459
-border n1982 8,36364 384x60
-border n1987 8,36456 384x60
-border n1992 8,36548 384x60
-border n1997 8,36640 384x60
-border n2002 8,36732 384x60
+16010 lines, checksum f84a18933c0674ab
+border n1982 8,30036 384x60
+border n1987 8,30112 384x60
+border n1992 8,30188 384x60
+border n1997 8,30264 384x60
+border n2002 8,30340 384x60
