@@ -138,8 +138,8 @@ fn css_opacity_unknown_winners_are_local_and_overrides_restore_certainty() {
     let (doc,out)=cascade(&format!("#parent{{{many}opacity:var(--large)}}#overridden{{{many}opacity:var(--large);opacity:.75}}"),concat!(
         "<div id=parent><div id=inherit style='opacity:inherit'></div><div id=normal></div></div>",
         "<div id=sibling style='opacity:.5'></div><div id=overridden></div>",
-        "<div id=math style='opacity:.25;opacity:min(.25,.5)'></div>",
-        "<div id=restored style='opacity:min(.25,.5);opacity:1'></div>"
+        "<div id=math style='opacity:.25;opacity:calc(env(a) * .5)'></div>",
+        "<div id=restored style='opacity:calc(env(a) * .5);opacity:1'></div>"
     ));
     for id in ["parent", "inherit", "math"] {
         assert_eq!(
@@ -304,12 +304,15 @@ fn css_opacity_typed_calculations_preserve_ranges_units_variables_and_noninherit
         let (doc,out)=cascade("",&format!("<div id=target style='--alpha:{text};opacity:var(--alpha)'></div>"));
         values(&doc,&out,&[("target",expected)]);
     }
-    // Expressions outside the existing finite typed evaluator retain its explicit
-    // capability refusal; do not silently mix numbers/percentages or erase units.
-    for text in ["calc(.25 + 25%)","calc(1px - 1px)","calc(0 * 1px)",
-        "calc(.5 / 0)","min(.25,.5)","calc(1\u{000b}+ 1)"] {
-        let (doc,out)=cascade("",&format!("<div id=target style='opacity:{text}'></div>"));
-        assert_eq!(out.computed_properties.read_opacity(node(&doc,"target")),Err(ComputedStyleUnavailable),"{text}");
+    // Numbers and percentages do not mix, and lengths are no opacity. Such a
+    // declaration is not valid, so the one before it counts.
+    for text in ["calc(.25 + 25%)","calc(1px - 1px)","calc(0 * 1px)","min(.25,25%)","calc(1\u{000b}+ 1)"] {
+        let (doc,out)=cascade("",&format!("<div id=target style='opacity:.75;opacity:{text}'></div>"));
+        values(&doc,&out,&[("target",0.75)]);
+    }
+    for (text,expected) in [("calc(.5 / 0)",1.0),("calc(-.5 / 0)",0.0),("min(.25,.5)",0.25),("max(25%,50%)",0.5),("clamp(.1,.9,.3)",0.3),("calc(NaN)",0.0)] {
+        let (doc,out)=cascade("",&format!("<div id=target style='opacity:.75;opacity:{text}'></div>"));
+        values(&doc,&out,&[("target",expected)]);
     }
 }
 

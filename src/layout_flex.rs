@@ -9,29 +9,29 @@ impl Engine<'_> {
     #[inline(never)]
     pub(super) fn flex_item_style(&self, old: &Style, item: &FlexItem, width: i32, height: Option<i32>, assigned: Option<i32>) -> std::sync::Arc<Style> {
         let mut used = old.clone();
-        used.margin = [Length::Px(0.0); 4];
+        used.margin = [const { Length::Px(0.0) }; 4];
         used.width = Length::Px(item.width as f32 / self.zoom);
         used.min_width = Length::Px(0.0);
         used.max_width = None;
         used.border_box = false;
         used.padding = self
-            .edges(old.padding, width, old, false)
+            .edges(old.padding.clone(), width, old, false)
             .map(|n| Length::Px(n as f32 / self.zoom));
         used.border_width = self
             .border(old, width)
             .map(|n| Length::Px(n as f32 / self.zoom));
         // The assigned content width must not change the original height's box model.
         if let Some(h) =
-            self.dimension(item.style.height, height, &item.style, item.edges[1])
+            self.dimension(item.style.height.clone(), height, &item.style, item.edges[1])
         {
             used.height = Length::Px(h as f32 / self.zoom);
         }
         used.min_height = self
-            .dimension(old.min_height, height, old, item.edges[1])
+            .dimension(old.min_height.clone(), height, old, item.edges[1])
             .map(|n| Length::Px(n as f32 / self.zoom))
             .unwrap_or(Length::Auto);
         used.max_height = old
-            .max_height
+            .max_height.clone()
             .and_then(|n| self.dimension(n, height, old, item.edges[1]))
             .map(|n| Length::Px(n as f32 / self.zoom));
         if let Some(h) = assigned {
@@ -111,6 +111,9 @@ impl Engine<'_> {
         let physical=if let Length::Calc(value)=length{
             let reference=if length.has_percentage(){reference? as f32/self.zoom}else{0.0};
             Some(value.resolve(reference,style.font_size,style.root_font_size)?*f64::from(self.zoom))
+        }else if let Length::Math(value)=&length{
+            let reference=if value.has_percentage(){reference? as f32/self.zoom}else{0.0};
+            Some(value.resolve(reference,style.font_size,style.root_font_size)?*f64::from(self.zoom))
         }else if let Length::Percent(percent)=length {
             // Avoid a lossy CSS/physical round trip: two exact halves must not
             // exceed their reference because of division by fractional zoom.
@@ -127,13 +130,13 @@ impl Engine<'_> {
 
     pub(super) fn flex_main_limits(&self,style:&Style,edges:i32,natural:i32,automatic_min:i32,row:bool,reference:Option<i32>)->(f64,f64,f64){
         let specified = self.flex_dimension(
-            if row { style.width } else { style.height },
+            if row { style.width.clone() } else { style.height.clone() },
             reference,
             style,
             edges,
         );
         let base =
-            self.flex_dimension(style.flex_basis, reference, style, edges)
+            self.flex_dimension(style.flex_basis.clone(), reference, style, edges)
                 .or(specified)
                 .unwrap_or(f64::from(natural));
         // Scrollable computed overflow removes the content-based automatic
@@ -142,18 +145,18 @@ impl Engine<'_> {
         let automatic_min = if overflow.scrollable() { 0 } else { automatic_min };
         let automatic_min = specified.map_or(f64::from(automatic_min), |n| f64::from(automatic_min).min(n));
         let maximum = (if row {
-            style.max_width
+            style.max_width.clone()
         } else {
-            style.max_height
+            style.max_height.clone()
         })
         .and_then(|v| self.flex_dimension(v, reference, style, edges));
         let automatic_min = maximum.map_or(automatic_min, |n| automatic_min.min(n));
         let minimum =
             self.flex_dimension(
                 if row {
-                    style.min_width
+                    style.min_width.clone()
                 } else {
-                    style.min_height
+                    style.min_height.clone()
                 },
                 reference,
                 style,
@@ -376,7 +379,7 @@ impl Engine<'_> {
             return Ok(Some(self.containing_block(node, true).height));
         }
         let percentages = style.height.has_percentage() || style.min_height.has_percentage()
-            || style.max_height.is_some_and(Length::has_percentage);
+            || style.max_height.as_ref().is_some_and(Length::has_percentage);
         if !percentages && !self.stretched_height(node) { return Ok(None); }
         match self.containing_parent(node) {
             Some(parent) if self.parents[parent].is_some() => Err(parent),
@@ -388,18 +391,18 @@ impl Engine<'_> {
     fn height_on(&self, node: usize, basis: Option<i32>) -> (Option<i32>, [i32; 2]) {
         let style = &self.styles[node];
         let border = self.border(style, 0);
-        let padding = self.edges(style.padding, 0, style, false);
+        let padding = self.edges(style.padding.clone(), 0, style, false);
         let vertical = padding[0] + padding[2] + border[0] + border[2];
-        let margin = self.edges(style.margin, 0, style, true);
+        let margin = self.edges(style.margin.clone(), 0, style, true);
         let positioned = matches!(style.position, Position::Absolute | Position::Fixed);
         let limits = [0, MAX_HEIGHT].map(|height| self.constrained(
-            height, style.min_height, style.max_height, basis, style, vertical));
-        let height = self.dimension(style.height, basis, style, vertical).or_else(|| {
+            height, style.min_height.clone(), style.max_height.clone(), basis, style, vertical));
+        let height = self.dimension(style.height.clone(), basis, style, vertical).or_else(|| {
             let outer = margin[0] + margin[2] + vertical;
             if self.stretched_height(node) {
                 basis.map(|basis| (basis - outer).max(0))
             } else if positioned && style.height == Length::Auto {
-                let inset = |side: usize| self.length(style.inset[side], basis.unwrap_or(0), style);
+                let inset = |side: usize| self.length(style.inset[side].clone(), basis.unwrap_or(0), style);
                 Some((basis? - inset(0)? - inset(2)? - outer).max(0))
             } else {
                 None
@@ -431,7 +434,7 @@ impl Engine<'_> {
             return None;
         };
         self.flex_relayout -= cost;
-        let gap = self.length(style.gap[1], 0, style).unwrap_or(0).clamp(0, MAX_WIDTH);
+        let gap = self.length(style.gap[1].clone(), 0, style).unwrap_or(0).clamp(0, MAX_WIDTH);
         let width = preferred.clamp(0, MAX_WIDTH);
         let flow = std::mem::replace(
             &mut self.flow, Flow::new(0, width, 0, style.align, style.white_space, (0, 0)));
@@ -579,8 +582,8 @@ impl Engine<'_> {
                 self.styles[child].clone()
             };
             let image = self.replaced_image(child);
-            let margin = self.edges(child_style.margin, basis.unwrap_or(0), &child_style, true);
-            let padding = self.edges(child_style.padding, basis.unwrap_or(0), &child_style, false);
+            let margin = self.edges(child_style.margin.clone(), basis.unwrap_or(0), &child_style, true);
+            let padding = self.edges(child_style.padding.clone(), basis.unwrap_or(0), &child_style, false);
             let border = self.border(&child_style, width);
             let control = forms::kind(self.doc, child).is_some();
             let replaced = control || image;
@@ -629,7 +632,7 @@ impl Engine<'_> {
             group.items.sort_unstable_by_key(|item| self.item_order.visual_rank(item.nodes[0]));
         }
         let column_gap = self
-            .length(style.gap[1], width, style)
+            .length(style.gap[1].clone(), width, style)
             .unwrap_or(0)
             .clamp(0, MAX_WIDTH);
         if row {
@@ -657,7 +660,7 @@ impl Engine<'_> {
                 && style.align_content == FlexPack::Stretch;
             for item in &mut group.items {
                 let explicit =
-                    self.dimension(item.style.width, basis, &item.style, item.edges[0]);
+                    self.dimension(item.style.width.clone(), basis, &item.style, item.edges[0]);
                 let (align, _) = item.style.align_self.unwrap_or(style.align_items).unpack();
                 let available = (width - item.edges[0] - item.margin[1] - item.margin[3]).max(0);
                 let auto_margin =
@@ -665,8 +668,8 @@ impl Engine<'_> {
                 let stretches = align == FlexAlign::Stretch && !auto_margin && explicit.is_none();
                 let constrain = |desired| self.constrained(
                     desired,
-                    item.style.min_width,
-                    item.style.max_width,
+                    item.style.min_width.clone(),
+                    item.style.max_width.clone(),
                     basis,
                     &item.style,
                     item.edges[0],
@@ -727,7 +730,7 @@ impl Engine<'_> {
             if item.anonymous {
                 // Anonymous text establishes its own block-container line flow.
                 // Element items establish theirs in block(), so indent only here.
-                let indent = self.length(item.style.text_indent.length, item.width, &item.style).unwrap_or(0);
+                let indent = self.length(item.style.text_indent.length.clone(), item.width, &item.style).unwrap_or(0);
                 flow = flow.with_indent(indent, item.style.text_indent.hanging, item.style.text_indent.each_line);
             }
             let prior = std::mem::replace(&mut self.flow, flow);
@@ -837,11 +840,11 @@ impl Engine<'_> {
         // https://drafts.csswg.org/css-gaps-1/#gap-percent
         let definite_height = height.filter(|_| height != group.bounded_height);
         let row_gap = self
-            .length(group.style.gap[0], definite_height.unwrap_or(0), &group.style)
+            .length(group.style.gap[0].clone(), definite_height.unwrap_or(0), &group.style)
             .unwrap_or(0)
             .clamp(0, MAX_WIDTH);
         let column_gap = self
-            .length(group.style.gap[1], width, &group.style)
+            .length(group.style.gap[1].clone(), width, &group.style)
             .unwrap_or(0)
             .clamp(0, MAX_WIDTH);
         if !row {
@@ -870,9 +873,9 @@ impl Engine<'_> {
         if row {
             for item in &mut group.items {
                 if Self::flex_baseline_participant(item, &group.style) {
-                    let specified = self.dimension(item.style.height, height, &item.style, item.edges[1]);
+                    let specified = self.dimension(item.style.height.clone(), height, &item.style, item.edges[1]);
                     let desired = self.constrained(specified.unwrap_or((item.natural_height-item.edges[1]).max(0)),
-                        item.style.min_height, item.style.max_height, height, &item.style, item.edges[1]);
+                        item.style.min_height.clone(), item.style.max_height.clone(), height, &item.style, item.edges[1]);
                     self.resize_flex_item(item, desired + item.edges[1], depth);
                 }
             }
@@ -886,11 +889,11 @@ impl Engine<'_> {
             for item in &group.items[line.clone()] {
                 let value = if row {
                     let specified =
-                        self.dimension(item.style.height, height, &item.style, item.edges[1]);
+                        self.dimension(item.style.height.clone(), height, &item.style, item.edges[1]);
                     self.constrained(
                         specified.unwrap_or((item.natural_height - item.edges[1]).max(0)),
-                        item.style.min_height,
-                        item.style.max_height,
+                        item.style.min_height.clone(),
+                        item.style.max_height.clone(),
                         height,
                         &item.style,
                         item.edges[1],
@@ -1038,7 +1041,7 @@ impl Engine<'_> {
                 let cross_size = cross_sizes[line_index];
                 if row {
                     let specified = self.dimension(
-                        item.style.height,
+                        item.style.height.clone(),
                         height_reference,
                         &item.style,
                         item.edges[1],
@@ -1055,8 +1058,8 @@ impl Engine<'_> {
                     };
                     let desired = self.constrained(
                         desired.max(0),
-                        item.style.min_height,
-                        item.style.max_height,
+                        item.style.min_height.clone(),
+                        item.style.max_height.clone(),
                         height_reference,
                         &item.style,
                         item.edges[1],
@@ -1065,11 +1068,11 @@ impl Engine<'_> {
                 } else if wrap {
                     let stretches = align == FlexAlign::Stretch
                         && item.style.margin[1] != Length::Auto && item.style.margin[3] != Length::Auto
-                        && self.dimension(item.style.width, Some(width), &item.style, item.edges[0]).is_none();
+                        && self.dimension(item.style.width.clone(), Some(width), &item.style, item.edges[0]).is_none();
                     item.line_width = if stretches {
                         self.constrained(
                             (cross_size - item.margin[1] - item.margin[3] - item.edges[0]).max(0),
-                            item.style.min_width, item.style.max_width, Some(width), &item.style, item.edges[0],
+                            item.style.min_width.clone(), item.style.max_width.clone(), Some(width), &item.style, item.edges[0],
                         ).min(MAX_WIDTH)
                     } else {
                         item.unstretched_width

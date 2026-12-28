@@ -11,5 +11,5 @@ fn word_spacing_grammar_original_signed_lengths_and_calc(){
 #[test]
 fn word_spacing_grammar_original_normal_wide_and_invalid_controls(){
  for value in ["normal","inherit","initial","unset","revert","revert-layer","var(--Spacing)"]{assert_eq!(admitted(value).len(),1,"{value}");}
- for value in ["auto","10%","calc(10% + 2px)","8","1px 2px","normal 1px","calc(1px + 1)","calc(1px / 0)","1px,2px"]{assert!(admitted(value).is_empty(),"{value}");}
+ for value in ["auto","10%","calc(10% + 2px)","8","1px 2px","normal 1px","calc(1px + 1)","1px,2px"]{assert!(admitted(value).is_empty(),"{value}");}
 }

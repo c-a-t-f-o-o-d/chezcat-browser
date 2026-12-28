@@ -209,7 +209,7 @@ impl<'a> Engine<'a> {
     /// https://www.w3.org/TR/css-text-3/#boundary-shaping
     fn has_edge(&self, style: &Style, side: usize) -> bool {
         const WIDTH: i32 = 10_000;
-        self.edges(style.margin, WIDTH, style, true)[side] != 0 || self.edges(style.padding, WIDTH, style, false)[side] != 0 || self.border(style, WIDTH)[side] != 0
+        self.edges(style.margin.clone(), WIDTH, style, true)[side] != 0 || self.edges(style.padding.clone(), WIDTH, style, false)[side] != 0 || self.border(style, WIDTH)[side] != 0
     }
 
     pub(super) fn replaced(&self, node: usize, tag: &str) -> bool {

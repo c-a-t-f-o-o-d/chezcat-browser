@@ -108,5 +108,5 @@ fn selector_comment_boundaries_keep_long_names_and_outer_trim() {
          <p id=target class='{} y safe'></p>", "x".repeat(508)
     ));
     let style = &compute(&doc, &HashMap::new())[id(&doc, "target")];
-    assert_eq!((style.width, style.height), (Length::Px(37.0), Length::Px(41.0)));
+    assert_eq!((style.width.clone(), style.height.clone()), (Length::Px(37.0), Length::Px(41.0)));
 }

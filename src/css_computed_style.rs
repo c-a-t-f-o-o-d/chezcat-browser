@@ -3,18 +3,19 @@ use super::*;
 use std::sync::Arc;
 
 // Preserve availability before inheritance freezes font-relative lengths.
-pub(super) fn spacing_source_known(value:Length,font_known:bool,root_known:bool,font:f32,root:f32,environment:Option<MediaEnvironment>)->bool {
-    let fonts=match value {
+pub(super) fn spacing_source_known(value:&Length,font_known:bool,root_known:bool,font:f32,root:f32,environment:Option<MediaEnvironment>)->bool {
+    let fonts=match *value {
         Length::Em(number)=>number==0.0||font_known,
         Length::Rem(number)=>number==0.0||root_known,
         Length::Calc(value)=>(value.coefficients[2]==0.0||font_known)&&(value.coefficients[3]==0.0||root_known),
+        Length::Math(ref value)=>value.fonts().iter().zip([font_known,root_known]).all(|(used,known)|!used||known),
         _=>true,
     };
-    fonts&&sizing_math::resolve_viewport(value,environment).resolve(0.0,font,root).is_some_and(f32::is_finite)
+    fonts&&sizing_math::resolve_viewport(value.clone(),environment).resolve(0.0,font,root).is_some_and(f32::is_finite)
 }
-pub(super) fn spacing_value(value:Length,known:bool,style:&Style,environment:Option<MediaEnvironment>)->Option<f32> {
+pub(super) fn spacing_value(value:&Length,known:bool,style:&Style,environment:Option<MediaEnvironment>)->Option<f32> {
     if !known{return None;}
-    sizing_math::resolve_viewport(value,environment).resolve(0.0,style.font_size,style.root_font_size).filter(|number|number.is_finite())
+    sizing_math::resolve_viewport(value.clone(),environment).resolve(0.0,style.font_size,style.root_font_size).filter(|number|number.is_finite())
 }
 
 
@@ -67,7 +68,7 @@ pub(super) fn line_height_value(style:&Style,font_known:bool)->Option<LineHeight
 // Font availability was saved before inherited lengths lost their source.
 pub(super) fn text_indent_value(style:&Style,environment:Option<MediaEnvironment>)->Option<TextIndent> {
     if !style.text_indent_known { return None; }
-    let length=custom_properties::inherited_layout_length(sizing_math::resolve_viewport(style.text_indent.length,environment),style);
+    let length=custom_properties::inherited_layout_length(sizing_math::resolve_viewport(style.text_indent.length.clone(),environment),style);
     let finite=match length {
         Length::Px(value)|Length::Percent(value)=>value.is_finite(),
         Length::Calc(value)=>value.coefficients.iter().all(|number|number.is_finite())&&value.coefficients[2..].iter().all(|number|*number==0.0),
@@ -230,7 +231,7 @@ impl ComputedProperties {
     pub(crate) fn read_translate(&self, node: usize) -> Result<Option<Transform>, ComputedStyleUnavailable> {
         if !*self.0.eligible.get(node).ok_or(ComputedStyleUnavailable)? { return Ok(None); }
         if !self.0.complete { return Err(ComputedStyleUnavailable); }
-        self.0.individual_translates.get(&node).copied().unwrap_or(Some(Transform::None)).map(Some).ok_or(ComputedStyleUnavailable)
+        self.0.individual_translates.get(&node).cloned().unwrap_or(Some(Transform::None)).map(Some).ok_or(ComputedStyleUnavailable)
     }
     pub(crate) fn read_transform(
         &self,
@@ -246,7 +247,7 @@ impl ComputedProperties {
         if self.0.transforms.is_empty() {
             return Ok(Some(Transform::None));
         }
-        self.0.transforms.get(node).copied().flatten()
+        self.0.transforms.get(node).cloned().flatten()
             .map(Some).ok_or(ComputedStyleUnavailable)
     }
     pub(crate) fn read_svg_geometry(&self,node:usize)->Result<Option<&crate::image::SvgStyle>,ComputedStyleUnavailable> {

@@ -196,7 +196,7 @@ fn background_contain_cover_and_auto_zoom_use_the_positioning_area() {
         let mut canvas = Canvas::new(4, 4);
         canvas.pixels.fill(0x123456);
         let mut style = presentation();
-        style.size = size;
+        style.size = size.clone();
         style.repeat = [false, false];
         style.position = [(0.5, 0.0); 2];
         canvas.background_image(
@@ -329,7 +329,7 @@ fn explicit_background_dimensions_resolve_auto_percent_zoom_repeat_position_and_
         for repeat in [[false,false],[true,false],[false,true],[true,true]] {
             let mut canvas=Canvas::new(12,10);canvas.pixels.fill(0x123456);
             let clip=ClipRect::new(3,2,7,6);canvas.set_clip(Some(clip));
-            let mut style=presentation();style.size=BackgroundSize::Dimensions(dimensions);
+            let mut style=presentation();style.size=BackgroundSize::Dimensions(dimensions.clone());
             style.scale=scale;style.repeat=repeat;style.position=[(1.0,-1.0),(0.5,0.0)];
             canvas.background_image(ClipRect::new(1,1,11,9),ClipRect::new(2,2,8,6),&bitmap,style);
             let start_x=2+(8-width)-1;let start_y=(2.0+(6-height) as f32*0.5).round() as i32;

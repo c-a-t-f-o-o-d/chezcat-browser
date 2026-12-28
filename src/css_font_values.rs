@@ -98,7 +98,7 @@ impl LiteralCache {
         }
         if let Parsed::Shorthand((size,line,..))=value {
             for source in std::iter::once(size.as_str()).chain(line.as_deref()) {
-                if source.starts_with("calc(") {
+                if math::starts(source) {
                     let (work,copies)=sizing_math::cost(source);
                     budget.work(work)?;budget.copy(copies)?;
                 }
@@ -140,7 +140,7 @@ fn reset(style: &mut Style, parent: Option<&Style>, name: &str,
     }
     if whole {
         style.font_size = parent.map_or(INITIAL_FONT_SIZE, |parent| parent.font_size);
-        style.line_height = parent.map_or(LineHeight::Normal, |parent| parent.line_height);
+        style.line_height = parent.map_or(LineHeight::Normal, |parent| parent.line_height.clone());
         style.line_height_known = available && parent.is_none_or(|parent|parent.line_height_known);
         *known = available && (parent.is_none() || parent_known);
     }
@@ -207,7 +207,7 @@ pub(super) fn apply_with_environment(style: &mut Style, parent: &Style, declarat
             }
             substituted.as_str()
         } else { declaration.value.as_str() };
-        if name == "font" && source.as_bytes().windows(5).any(|part| part.eq_ignore_ascii_case(b"calc(")) {
+        if name == "font" && math::contained(source) {
             // Cold shorthand validates and applies both size and leading.
             // Reserve four complete parses before either parser allocates;
             // cache hits fund each actual component application above.
@@ -243,7 +243,7 @@ pub(super) fn apply_with_environment(style: &mut Style, parent: &Style, declarat
             let parent_size = parent.map_or(INITIAL_FONT_SIZE, |parent| parent.font_size);
             if let Some(length) = font_size_length(&size) {
                 let size_value=font_size_computed(length,parent_size,style.root_font_size,environment);
-                let parent_line = parent.map_or(LineHeight::Normal, |parent| parent.line_height);
+                let parent_line = parent.map_or(LineHeight::Normal, |parent| parent.line_height.clone());
                 let leading = line.as_deref().and_then(|line| line_height::literal(line, parent_line))
                     .unwrap_or(LineHeight::Normal);
                 style.font_size = size_value.unwrap_or(parent_size);

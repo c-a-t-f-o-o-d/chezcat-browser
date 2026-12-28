@@ -108,7 +108,7 @@ impl Engine<'_> {
                 // Any applicable non-None transform, including identity,
                 // establishes both absolute and fixed containing blocks.
                 match transform {
-                    Ok(Some(value)) if value != css::Transform::None => {
+                    Ok(Some(ref value)) if *value != css::Transform::None => {
                         fixed = candidate;
                     }
                     Err(_) => { fixed = OffsetParent::Unavailable; }
@@ -136,7 +136,7 @@ impl Engine<'_> {
                         }
                     }
                     match transform {
-                        Ok(Some(value)) if value != css::Transform::None => {
+                        Ok(Some(ref value)) if *value != css::Transform::None => {
                             ordinary = candidate;
                             static_target = candidate;
                         }

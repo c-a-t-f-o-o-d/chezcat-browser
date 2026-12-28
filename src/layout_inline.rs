@@ -7,13 +7,13 @@ use crate::text_joining::Place;
 impl Engine<'_> {
     pub(super) fn inline_block(&mut self, index: usize, style: &Style, link: Option<usize>, depth: usize) {
         let available = (self.flow.right - self.flow.left).max(1);
-        let margin = self.edges(style.margin, available, style, true);
-        let padding = self.edges(style.padding, available, style, false);
+        let margin = self.edges(style.margin.clone(), available, style, true);
+        let padding = self.edges(style.padding.clone(), available, style, false);
         let border = self.border(style, available);
         let horizontal = padding[1] + padding[3] + border[1] + border[3];
         let room = (available - margin[1] - margin[3] - horizontal).max(0);
         let width = self
-            .dimension(style.width, Some(available), style, horizontal)
+            .dimension(style.width.clone(), Some(available), style, horizontal)
             .unwrap_or_else(|| {
                 // Intrinsic widths are needed only for automatic shrink-to-fit.
                 let intrinsic = self.intrinsic(index, depth);
@@ -23,8 +23,8 @@ impl Engine<'_> {
         let width = self
             .constrained(
                 width,
-                style.min_width,
-                style.max_width,
+                style.min_width.clone(),
+                style.max_width.clone(),
                 Some(available),
                 style,
                 horizontal,
@@ -125,8 +125,8 @@ impl Engine<'_> {
         }
         self.flow.white_space = style.white_space;
         let available = (self.flow.right - self.flow.left).max(1);
-        let padding = self.edges(style.padding, available, style, false);
-        let margin = self.edges(style.margin, available, style, true);
+        let padding = self.edges(style.padding.clone(), available, style, false);
+        let margin = self.edges(style.margin.clone(), available, style, true);
         let border = self.border(style, available);
         let before = self.drawn;
         let start = self.atoms.len();

@@ -76,7 +76,7 @@ impl BlockDrawing {
         }
         if let Some(image) = &self.image {
             push(PaintItem::Background {
-                node, x, y, width, height, image: image.image.clone(), presentation: image.presentation,
+                node, x, y, width, height, image: image.image.clone(), presentation: image.presentation.clone(),
                 clip_insets: image.clip_insets, origin_insets: image.origin_insets,
                 radius: image.radius, backing_color: image.backing_color,
             });

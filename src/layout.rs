@@ -344,7 +344,7 @@ impl FlexGroup {
     fn has_height_percentages(&self) -> bool {
         self.style.gap[0].has_percentage() || self.items.iter().any(|item| {
             let style = &item.style;
-            [style.height, style.min_height, style.flex_basis].into_iter().chain(style.max_height)
+            [&style.height, &style.min_height, &style.flex_basis].into_iter().chain(&style.max_height)
                 .any(Length::has_percentage)
         })
     }
@@ -2369,7 +2369,7 @@ impl<'a> Engine<'a> {
                             ));
                         }
                         if let Some((x, y, right, bottom)) = bounds {
-                            let padding = self.edges(style.padding, right - x, style, false);
+                            let padding = self.edges(style.padding.clone(), right - x, style, false);
                             return ContainingBlock {
                                 x: x - padding[3],
                                 y: y - padding[0],
@@ -2405,11 +2405,11 @@ impl<'a> Engine<'a> {
             };
             // The start side of the container wins an over-constrained
             // horizontal pair, and top wins vertically.
-            let left = self.length(style.inset[3], container.width, style);
-            let right = self.length(style.inset[1], container.width, style).map(|n| -n);
+            let left = self.length(style.inset[3].clone(), container.width, style);
+            let right = self.length(style.inset[1].clone(), container.width, style).map(|n| -n);
             let dx = if container.rtl { right.or(left) } else { left.or(right) }.unwrap_or(0);
-            let dy = vertical(style.inset[0])
-                .or_else(|| vertical(style.inset[2]).map(|n| -n))
+            let dy = vertical(style.inset[0].clone())
+                .or_else(|| vertical(style.inset[2].clone()).map(|n| -n))
                 .unwrap_or(0);
             self.move_span(span, dx, dy);
         }
@@ -2469,14 +2469,14 @@ impl<'a> Engine<'a> {
             }
             let original = self.styles[node].clone();
             let cb = self.containing_block(node, true);
-            let margin = self.edges(original.margin, cb.width, &original, true);
+            let margin = self.edges(original.margin.clone(), cb.width, &original, true);
             let control = !original.skip_contents && forms::kind(self.doc, node).is_some();
             let image = !original.skip_contents && self.replaced_image(node);
             let replaced = control || image;
             let padding = if control && !image && !native_button_padding(forms::kind(self.doc,node)) {
                 [0; 4]
             } else {
-                self.edges(original.padding, cb.width, &original, false)
+                self.edges(original.padding.clone(), cb.width, &original, false)
             };
             let border = if control && !image {
                 [0; 4]
@@ -2489,7 +2489,7 @@ impl<'a> Engine<'a> {
             ];
             let inset: [Option<i32>; 4] = std::array::from_fn(|side| {
                 self.length(
-                    original.inset[side],
+                    original.inset[side].clone(),
                     if side % 2 == 0 { cb.height } else { cb.width },
                     &original,
                 )
@@ -2504,10 +2504,10 @@ impl<'a> Engine<'a> {
                     self.image_dimensions_in(node, &original, cb.width, cb.width.saturating_sub(taken), Some(cb.height))
                 });
             let specified_width = self
-                .dimension(original.width, Some(cb.width), &original, edges[0])
+                .dimension(original.width.clone(), Some(cb.width), &original, edges[0])
                 .or_else(|| replaced_size.map(|size| size.0));
             let specified_height = self
-                .dimension(original.height, Some(cb.height), &original, edges[1])
+                .dimension(original.height.clone(), Some(cb.height), &original, edges[1])
                 .or_else(|| replaced_size.map(|size| size.1));
             let available = (cb.width
                 - inset[1].unwrap_or(0)
@@ -2531,8 +2531,8 @@ impl<'a> Engine<'a> {
             let width = self
                 .constrained(
                     width,
-                    original.min_width,
-                    original.max_width,
+                    original.min_width.clone(),
+                    original.max_width.clone(),
                     Some(cb.width),
                     &original,
                     edges[0],
@@ -2551,8 +2551,8 @@ impl<'a> Engine<'a> {
                 .map(|height| {
                     self.constrained(
                         height,
-                        original.min_height,
-                        original.max_height,
+                        original.min_height.clone(),
+                        original.max_height.clone(),
                         Some(cb.height),
                         &original,
                         edges[1],
@@ -2562,7 +2562,7 @@ impl<'a> Engine<'a> {
             if matches!(used.display, Display::Inline | Display::InlineBlock | Display::InlineFlex) {
                 used.display = if used.display==Display::InlineFlex {Display::Flex}else{Display::Block};
             }
-            used.margin = [Length::Px(0.0); 4];
+            used.margin = [const { Length::Px(0.0) }; 4];
             used.width = Length::Px(width as f32 / self.zoom);
             used.min_width = Length::Px(0.0);
             used.max_width = None;
@@ -2570,11 +2570,11 @@ impl<'a> Engine<'a> {
                 .map(|value| Length::Px(value as f32 / self.zoom))
                 .unwrap_or(Length::Auto);
             used.min_height = self
-                .dimension(original.min_height, Some(cb.height), &original, edges[1])
+                .dimension(original.min_height.clone(), Some(cb.height), &original, edges[1])
                 .map(|value| Length::Px(value as f32 / self.zoom))
                 .unwrap_or(Length::Auto);
             used.max_height = original
-                .max_height
+                .max_height.clone()
                 .and_then(|value| self.dimension(value, Some(cb.height), &original, edges[1]))
                 .map(|value| Length::Px(value as f32 / self.zoom));
             used.padding = padding.map(|value| Length::Px(value as f32 / self.zoom));
@@ -3112,7 +3112,7 @@ impl<'a> Engine<'a> {
     }
 
     fn border(&self, style: &Style, reference: i32) -> [i32; 4] {
-        let widths = self.edges(style.border_width, reference, style, false);
+        let widths = self.edges(style.border_width.clone(), reference, style, false);
         std::array::from_fn(|index| {
             if style.border_solid[index] {
                 widths[index].min(512)
@@ -3133,7 +3133,7 @@ impl<'a> Engine<'a> {
         let height = match style.line_height {
             LineHeight::Normal => return font_height.clamp(1, 20_000),
             LineHeight::Factor(factor) => style.font_size * factor,
-            LineHeight::Length(length) => length
+            LineHeight::Length(ref length) => length
                 .resolve(style.font_size, style.font_size, style.root_font_size)
                 .unwrap_or(style.font_size * 1.5),
         };
@@ -3431,21 +3431,21 @@ impl<'a> Engine<'a> {
         used.min_width = Length::Auto;
         used.max_width = None;
         used.border_box = false;
-        used.margin = [Length::Px(0.0); 4];
+        used.margin = [const { Length::Px(0.0) }; 4];
         // Percentage edges refer to the containing block, not the shrunken box.
         used.padding = padding.map(|n| Length::Px(n as f32 / self.zoom));
         used.border_width = border.map(|n| Length::Px(n as f32 / self.zoom));
         let vertical = padding[0] + padding[2] + border[0] + border[2];
         used.height = self
-            .dimension(style.height, containing_height, style, vertical)
+            .dimension(style.height.clone(), containing_height, style, vertical)
             .map(|n| Length::Px(n as f32 / self.zoom))
             .unwrap_or(Length::Auto);
         used.min_height = self
-            .dimension(style.min_height, containing_height, style, vertical)
+            .dimension(style.min_height.clone(), containing_height, style, vertical)
             .map(|n| Length::Px(n as f32 / self.zoom))
             .unwrap_or(Length::Auto);
         used.max_height = style
-            .max_height
+            .max_height.clone()
             .and_then(|n| self.dimension(n, containing_height, style, vertical))
             .map(|n| Length::Px(n as f32 / self.zoom));
         std::sync::Arc::new(used)

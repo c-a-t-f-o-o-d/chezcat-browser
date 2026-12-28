@@ -67,7 +67,7 @@ impl Formula<'_> {
         }
         let inner = |cell: &Cell, side: usize| cell.padding[side] + cell.border[side];
         let style = self.style(node);
-        let gap = style.border_spacing.map(|value| value.resolve(0.0, style.font_size, style.root_font_size).map_or(0.0, |value| f64::from(value.max(0.0)) * self.zoom));
+        let gap = style.border_spacing.clone().map(|value| value.resolve(0.0, style.font_size, style.root_font_size).map_or(0.0, |value| f64::from(value.max(0.0)) * self.zoom));
         // The size that rules ask of a cell or row. Content is never cut.
         let asked = |node: Option<usize>, vertical: bool, natural: f64| node.map_or(natural, |node| self.fixed(self.style(node), vertical, natural).max(natural));
         let mut widths = vec![0.0f64; covered.len()];

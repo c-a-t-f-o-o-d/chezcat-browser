@@ -199,7 +199,7 @@ fn a_list_behind_of_chooses_the_siblings_that_count() {
 fn a_list_behind_of_adds_its_specificity() {
     let width = |css: &str| {
         let d = crate::html::parse(&format!("<style>{css}</style><p id=a class='x y'></p>"));
-        compute(&d, &HashMap::new())[id(&d, "a")].width
+        compute(&d, &HashMap::new())[id(&d, "a")].width.clone()
     };
     // One pseudo-class and the strongest selector of the list, whichever matches.
     assert_eq!(width("p:nth-child(1 of .x){width:1px} p.x{width:2px}"), Length::Px(1.));

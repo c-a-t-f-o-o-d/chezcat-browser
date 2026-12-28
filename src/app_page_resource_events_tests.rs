@@ -685,6 +685,20 @@ fn a_slow_style_sheet_does_not_hold_back_the_others() {
     });
 }
 
+/// The order of the elements counts, and not the one in which files arrive.
+#[test]
+fn an_earlier_style_sheet_that_arrives_last_stays_the_weaker_one() {
+    let page = format!("<!doctype html><title>Waiting</title><body><script>var log='';onload=function(){{log+=' load'}};setInterval(function(){{var s=getComputedStyle(document.querySelector('p'));document.title=s.color+' '+s.opacity+log}},20)</script>{LISTEN}\
+        <p>a</p><link id=slow rel=stylesheet href=/held.css><link id=quick rel=stylesheet href=/quick.css>");
+    both(|app| {
+        let site = Site::new(&[("/page", &page), ("/held.css", "p{color:rgb(4, 5, 6);opacity:.5}"), ("/quick.css", RULE)]);
+        site.open(app, "/page");
+        wait(app, "the second style sheet", |app| app.document.title == "rgb(1, 2, 3) 1 quick-load" && site.seen("/held.css"));
+        site.release();
+        wait(app, "the load event", |app| app.document.title == "rgb(1, 2, 3) 0.5 quick-load slow-load load");
+    });
+}
+
 #[test]
 fn style_sheets_that_a_script_adds_leave_room_for_one_that_a_script_waits_for() {
     let add = "<script>for(var i=0;i<6;i++){var sheet=document.createElement('link');sheet.rel='stylesheet';sheet.href='/held'+i+'.css';document.head.appendChild(sheet)}\

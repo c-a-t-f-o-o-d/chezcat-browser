@@ -318,8 +318,8 @@ fn cascade_layers_nested_reopened_and_anonymous_keep_their_own_order() {
     let item = &styles[node(&doc, "item")];
     assert_eq!(item.width, Length::Px(200.0));
     assert_eq!(item.height, Length::Px(15.0));
-    assert_eq!(item.margin, [Length::Px(8.0); 4]);
-    assert_eq!(item.padding, [Length::Px(4.0); 4]);
+    assert_eq!(item.margin, [const { Length::Px(8.0) }; 4]);
+    assert_eq!(item.padding, [const { Length::Px(4.0) }; 4]);
 }
 
 #[test]

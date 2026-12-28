@@ -9,7 +9,7 @@ pub(super) fn literal(value: &str, parent: LineHeight) -> Option<LineHeight> {
         "inherit" | "unset" | "revert" | "revert-layer" => return Some(parent),
         _ => {}
     }
-    if value.starts_with("calc(") { return sizing_math::line_height(value); }
+    if math::starts(value) { return sizing_math::line_height(value); }
     // Substitution cannot manufacture a dimension by adjoining separate tokens,
     // e.g. var(--number)px. Only the existing single-token unit grammar is used.
     if !value.is_ascii() || value.bytes().any(|byte| byte.is_ascii_whitespace()) {
@@ -18,10 +18,7 @@ pub(super) fn literal(value: &str, parent: LineHeight) -> Option<LineHeight> {
     if let Some(number) = syntax::whole_number(value) {
         return (number >= 0.0).then_some(LineHeight::Factor(number as f32));
     }
-    if value.ends_with("vw") || value.ends_with("vh") {
-        return sizing_math::viewport_literal(value, false).map(LineHeight::Length);
-    }
-    parse_length(value, false, false).map(LineHeight::Length)
+    sizing_math::viewport_literal(value, false).or_else(|| parse_length(value, false, false)).map(LineHeight::Length)
 }
 
 pub(super) fn apply_known(
@@ -51,15 +48,15 @@ pub(super) fn apply_known(
         declaration.value.as_str()
     };
     let value = source.trim().to_ascii_lowercase();
-    if value.starts_with("calc(") {
+    if math::starts(&value) {
         let (work, copies) = sizing_math::cost(&value);
         budget.work(work)?;
         budget.copy(copies)?;
     }
     let inherited=matches!(value.as_str(),"inherit"|"unset"|"revert"|"revert-layer");
-    let computed = match literal(&value, parent.line_height) {
+    let computed = match literal(&value, parent.line_height.clone()) {
         Some(value)=>Some((value,!inherited||parent.line_height_known)),
-        None if substituted=>Some((parent.line_height,parent.line_height_known)),
+        None if substituted=>Some((parent.line_height.clone(),parent.line_height_known)),
         None=>None,
     };
     if let Some((value,known)) = computed {
@@ -76,6 +73,10 @@ pub(super) fn computed(value: LineHeight, font: f32, root_font: f32,
         LineHeight::Length(length) => {
             let length = match length {
                 Length::Calc(value) => Length::Calc(value.leading_computed(font, root_font, environment)),
+                Length::Math(_) => match sizing_math::resolve_viewport(length, environment) {
+                    Length::Math(value) => value.fixed(font, root_font, Some(font)),
+                    length => length,
+                },
                 value => value,
             };
             LineHeight::Length(length.resolve(font, font, root_font)

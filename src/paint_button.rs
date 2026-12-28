@@ -29,7 +29,7 @@ pub(crate) fn draw_native_button(
             ClipRect::new(x, y, width, height),
             ClipRect::new(x + 1, y + 1, (width - 2).max(0), (height - 2).max(0)),
             bitmap,
-            background.presentation,
+            background.presentation.clone(),
         );
     }
     let border = if focused { 0x178b78 } else { 0x7c8b96 };

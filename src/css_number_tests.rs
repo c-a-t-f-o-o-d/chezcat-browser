@@ -52,6 +52,9 @@ fn no_property_takes_what_is_no_number() {
             if property == "flex" && number.is_empty() { continue; }
             // Only these take a number and a word, or a list.
             if template == "N" && number == "7," { continue; }
+            // Inside a calculation these words are numbers.
+            // https://www.w3.org/TR/css-values-4/#calc-error-constants
+            if template == "calc(1px * N)" && matches!(number, "nan" | "infinity" | "NaN") { continue; }
             assert_eq!(style(&(value(property, template, "20") + &value(property, template, number))), plain, "{property}:{template} {number:?}");
         }
     }

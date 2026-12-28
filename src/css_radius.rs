@@ -45,7 +45,7 @@ fn length(source: &str) -> Option<Option<Length>> {
 
 fn axis(source: &str) -> Option<[Option<Length>; 4]> {
     let parts = border_parts(source)?;
-    let mut lengths = [None; 4];
+    let mut lengths = [const { None }; 4];
     for (index, part) in parts.iter().enumerate() {
         lengths[index] = length(part)?;
     }
@@ -57,14 +57,14 @@ type RadiusAxes = (Option<Length>, Option<Length>);
 fn radii(source: &str, single_corner: bool) -> Option<[RadiusAxes; 4]> {
     // Keep the existing grouped border-component limits. A refused source is
     // unavailable, rather than permission to resurrect a lower circular value.
-    if source.len() > 2048 { return Some([(None, None); 4]); }
+    if source.len() > 2048 { return Some([const { (None, None) }; 4]); }
     let mut depth = 0usize;
     let mut slash = None;
     for (index, byte) in source.bytes().enumerate() {
         match byte {
             b'(' => {
                 depth += 1;
-                if depth > 8 { return Some([(None, None); 4]); }
+                if depth > 8 { return Some([const { (None, None) }; 4]); }
             }
             b')' => depth = depth.checked_sub(1)?,
             b'/' if depth == 0 => {
@@ -81,35 +81,36 @@ fn radii(source: &str, single_corner: bool) -> Option<[RadiusAxes; 4]> {
         if slash.is_some() { return None; }
         let parts = border_parts(source)?;
         let (x, y) = match parts.as_slice() {
-            [x] => { let x = length(x)?; (x, x) }
+            [x] => { let x = length(x)?; (x.clone(), x) }
             [x, y] => (length(x)?, length(y)?),
             _ => return None,
         };
-        return Some([(x, y); 4]);
+        return Some(std::array::from_fn(|_| (x.clone(), y.clone())));
     }
     let (horizontal, vertical) = if let Some(index) = slash {
         (axis(&source[..index])?, axis(&source[index + 1..])?)
     } else {
         let horizontal = axis(source)?;
-        (horizontal, horizontal)
+        (horizontal.clone(), horizontal)
     };
     // Authored units and calculation structure need not match for the final
     // absolute axes to describe the same circle. Retain both until computation.
-    Some(std::array::from_fn(|index| (horizontal[index], vertical[index])))
+    Some(std::array::from_fn(|index| (horizontal[index].clone(), vertical[index].clone())))
 }
 
 pub(super) fn cascade<'a>(
     parent: [Option<Length>; 4],
     font: f32,
     root_font: f32,
+    environment: Option<MediaEnvironment>,
     declarations: impl Iterator<Item = (&'a Declaration, bool)>,
     variables: &custom_properties::Variables,
     budget: &mut custom_properties::Budget,
 ) -> [Option<Length>; 4] {
-    let mut result = [Some(Length::Px(0.0)); 4];
+    let mut result = [const { Some(Length::Px(0.0)) }; 4];
     let mut done = [false; 4];
     let mut skip_inline = [false; 4];
-    let initial = [(Some(Length::Px(0.0)), Some(Length::Px(0.0))); 4];
+    let initial = [const { (Some(Length::Px(0.0)), Some(Length::Px(0.0))) }; 4];
     for (declaration, is_inline) in declarations {
         if !property(&declaration.name) { continue; }
         let affected: [bool; 4] = std::array::from_fn(|index| {
@@ -137,18 +138,18 @@ pub(super) fn cascade<'a>(
             continue;
         }
         let value = match text.as_str() {
-            "inherit" => Some(parent.map(|radius| (radius, radius))),
-            "initial" | "unset" | "revert" | "revert-layer" => Some(initial),
+            "inherit" => Some(parent.clone().map(|radius| (radius.clone(), radius))),
+            "initial" | "unset" | "revert" | "revert-layer" => Some(initial.clone()),
             _ => radii(&text, corner(&declaration.name).is_some()),
         };
-        let Some(value) = value.or_else(|| substituted.then_some(initial)) else { continue; };
+        let Some(value) = value.or_else(|| substituted.then_some(initial.clone())) else { continue; };
         for index in 0..4 {
             if affected[index] {
-                let (x, y) = value[index];
+                let (x, y) = value[index].clone();
                 let resolve = |length: Option<Length>| length
-                    .and_then(|length| length.resolve(0.0, font, root_font))
+                    .and_then(|length| sizing_math::resolve_viewport(length, environment).resolve(0.0, font, root_font))
                     .map(|value| value.max(0.0));
-                let horizontal = resolve(x);
+                let horizontal = resolve(x.clone());
                 result[index] = if x == y {
                     // Preserve the existing identical-axis path and bounds.
                     horizontal.map(Length::Px)
@@ -170,7 +171,7 @@ pub(super) fn cascade<'a>(
 
 pub(super) fn uniform(radii: [Option<Length>; 4]) -> Option<f32> {
     let Some(Length::Px(radius)) = radii[0] else { return None; };
-    (radius.is_finite() && radius > 0.0 && radii == [Some(Length::Px(radius)); 4]).then_some(radius)
+    (radius.is_finite() && radius > 0.0 && radii.iter().all(|other| *other == Some(Length::Px(radius)))).then_some(radius)
 }
 
 #[cfg(test)]

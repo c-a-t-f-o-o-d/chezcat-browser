@@ -59,7 +59,7 @@ impl Engine<'_> {
 
     fn formula_box_width(&mut self, node: usize, depth: usize) -> i32 {
         let style = self.styles[node].clone();
-        let margin = self.edges(style.margin, 0, &style, true);
+        let margin = self.edges(style.margin.clone(), 0, &style, true);
         self.intrinsic(node, depth + 1).preferred.saturating_add(margin[1] + margin[3]).clamp(0, MAX_WIDTH)
     }
 

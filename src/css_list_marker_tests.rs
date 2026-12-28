@@ -44,16 +44,16 @@ fn predefined_marker_variable_work_copy_refusal_and_recovery_preserve_other_styl
     let mut parent=Style::default();parent.list_style=ListStyle::Circle;
     let declaration=Declaration{name:"list-style-type".into(),value:"var(--missing,square)".into(),important:false,stylesheet:None};
     let mut style=Style::default();style.list_style=ListStyle::None;style.color=0x123456;
-    style.padding=[Length::Px(7.0);4];style.font_size=19.0;style.background=Some(0xabcdef);
+    style.padding=[const { Length::Px(7.0) }; 4];style.font_size=19.0;style.background=Some(0xabcdef);
     for (work,copies,has_parent,expected) in [(0,10000,true,ListStyle::Circle),(10000,0,true,ListStyle::Circle),(0,0,false,ListStyle::Disc)] {
         style.list_style=ListStyle::None;
         let mut budget=Budget::with_remaining(work,copies);
         assert!(apply_box_with_parent(&mut style,&parent,&declaration,&Variables::default(),&mut budget,has_parent));
         assert_eq!(style.list_style,expected);let usage=budget.usage();assert!(usage.2||usage.3);
-        assert_eq!(style.color,0x123456);assert_eq!(style.padding,[Length::Px(7.0);4]);assert_eq!(style.font_size,19.0);assert_eq!(style.background,Some(0xabcdef));
+        assert_eq!(style.color,0x123456);assert_eq!(style.padding,[const { Length::Px(7.0) }; 4]);assert_eq!(style.font_size,19.0);assert_eq!(style.background,Some(0xabcdef));
     }
     let mut recovered=Budget::with_remaining(10000,10000);
     assert!(apply_box_with_parent(&mut style,&parent,&declaration,&Variables::default(),&mut recovered,true));
     assert_eq!(style.list_style,ListStyle::Square);let usage=recovered.usage();assert!(usage.0>0&&usage.1>0&&!usage.2&&!usage.3);
-    assert_eq!(parent.list_style,ListStyle::Circle);assert_eq!(style.color,0x123456);assert_eq!(style.padding,[Length::Px(7.0);4]);
+    assert_eq!(parent.list_style,ListStyle::Circle);assert_eq!(style.color,0x123456);assert_eq!(style.padding,[const { Length::Px(7.0) }; 4]);
 }

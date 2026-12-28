@@ -349,7 +349,7 @@ fn calculated_font_size_native_font_query_keeps_balanced_typed_size_grammar() {
         let (families,_,_)=crate::css::font_check_query(source).expect(source);
         assert_eq!(families,["Geometry"],"{source}");
     }
-    for source in ["calc(1 + 1) Geometry","calc(1px + 1em Geometry","calc(1px / 0) Geometry","12 px Geometry","initial Geometry"] {
+    for source in ["calc(1 + 1) Geometry","calc(1px + 1em Geometry","12 px Geometry","initial Geometry"] {
         assert!(crate::css::font_check_query(source).is_none(),"{source}");
     }
 }

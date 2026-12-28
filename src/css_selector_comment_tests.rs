@@ -309,8 +309,8 @@ fn selector_comments_external_cache_matches_fresh_computation_after_source_chang
         external.insert(sheet, source.to_owned());
         let cached = compute_with_environment_and_properties_cached(&doc, &external, None, None, first.stylesheet_cache.as_ref());
         let fresh = compute_with_environment_and_properties(&doc, &external, None, None);
-        assert_eq!((cached.styles[node].width, cached.styles[child].width), (parent, descendant));
-        assert_eq!((fresh.styles[node].width, fresh.styles[child].width), (parent, descendant));
+        assert_eq!((cached.styles[node].width.clone(), cached.styles[child].width.clone()), (parent.clone(), descendant.clone()));
+        assert_eq!((fresh.styles[node].width.clone(), fresh.styles[child].width.clone()), (parent, descendant));
     }
 }
 

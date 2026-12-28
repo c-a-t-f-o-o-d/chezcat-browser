@@ -373,7 +373,7 @@ fn border_defaults_invalid_literal_keywords_preserve_fallback_but_invalid_substi
 #[test]
 fn border_defaults_invalid_widths_and_styles_preserve_borders_and_other_box_properties() {
     let doc = document(
-        "#parent{border:7px solid red;margin:31px;padding:33px;width:90px}#child{border:inherit;border-width:-2px;border-right-width:10%;border-bottom-width:auto;border-left-width:calc(2px * 2);border-style:solid invalid;border-color:inherit invalid;margin:3px;padding:5px;width:21px;height:22px;gap:6px}",
+        "#parent{border:7px solid red;margin:31px;padding:33px;width:90px}#child{border:inherit;border-width:-2px;border-right-width:10%;border-bottom-width:auto;border-left-width:calc(2px * 2px);border-style:solid invalid;border-color:inherit invalid;margin:3px;padding:5px;width:21px;height:22px;gap:6px}",
         "<div id=parent><div id=child></div></div>",
     );
     let styles = compute(&doc, &HashMap::new());
@@ -383,7 +383,7 @@ fn border_defaults_invalid_widths_and_styles_preserve_borders_and_other_box_prop
     assert_eq!(child.padding, pixels([5.0; 4]));
     assert_eq!(child.width, Length::Px(21.0));
     assert_eq!(child.height, Length::Px(22.0));
-    assert_eq!(child.gap, [Length::Px(6.0); 2]);
+    assert_eq!(child.gap, [const { Length::Px(6.0) }; 2]);
 }
 
 #[test]

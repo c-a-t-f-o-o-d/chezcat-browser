@@ -117,3 +117,21 @@ fn written_names_can_be_read_again() {
         assert_eq!(syntax::only_name(expected).unwrap(), name.replace('\0', "\u{fffd}"), "{name:?}");
     }
 }
+
+/// An address in a custom property is only text. The sheet of the property
+/// that uses it says what it is relative to.
+/// https://www.w3.org/TR/css-variables-1/#variables-in-shorthands
+#[test]
+fn an_address_follows_the_sheet_that_uses_it() {
+    let doc = crate::html::parse("<!doctype html><style id=one>:root{--picture:url(own.png)}</style>\
+        <style id=two>#a{background-image:var(--picture)}#b{background:var(--none,var(--picture)) no-repeat}</style>\
+        <div id=a></div><div id=b></div><div id=c style='background-image:var(--picture)'></div><div id=d></div>");
+    let find = |id: &str| (0..doc.nodes.len()).find(|&node| doc.attr(node, "id") == Some(id)).unwrap();
+    let styles = compute(&doc, &HashMap::new());
+    for (id, sheet) in [("a", Some(find("two"))), ("b", Some(find("two"))), ("c", None)] {
+        let picture = styles[find(id)].background_image.as_ref().expect(id);
+        assert_eq!((picture.url.as_str(), picture.stylesheet), ("own.png", sheet), "{id}");
+    }
+    // To define or to inherit the property asks for no picture.
+    assert!(styles[find("d")].background_image.is_none());
+}

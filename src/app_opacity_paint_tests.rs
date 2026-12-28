@@ -243,7 +243,7 @@ fn opacity_paint_actual_app_unsupported_element_retains_fallback_and_independent
     std::fs::write(&fixture.0, r#"<!doctype html><title>Opacity_unsupported_ready</title>
 <style>html,body{margin:0;background:white}.tile{position:absolute;top:80px;width:72px;height:48px;background:#010101}#bad{left:20px}#half{left:120px;opacity:.5}#neighbor{position:absolute;left:20px;top:20px;width:200px;height:28px}#toggle{position:absolute;left:280px;top:20px;width:180px;height:32px}</style>
 <form id=f><input id=neighbor value='neighbor seed'><button id=toggle type=button>Change supported group</button></form>
-<div id=bad class=tile style='opacity:min(.5,.75)'></div><div id=half class=tile></div>
+<div id=bad class=tile style='opacity:calc(env(a) * .75)'></div><div id=half class=tile></div>
 <script>getComputedStyle(document.getElementById('bad')).opacity;document.title='Unreached_unsupported';</script>
 <script>
 if(document.title!=='Opacity_unsupported_ready'||getComputedStyle(document.getElementById('half')).opacity!=='0.5')throw 'independent following script and computed value';

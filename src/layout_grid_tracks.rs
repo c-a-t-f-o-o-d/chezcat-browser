@@ -128,8 +128,8 @@ impl Engine<'_> {
         let child = children[entry.nodes.start];
         let intrinsic = self.grid_intrinsic_size(child, depth + 1)?;
         let style = self.styles[child].clone();
-        let margin = self.edges(style.margin, 0, &style, true);
-        let padding = self.edges(style.padding, 0, &style, false);
+        let margin = self.edges(style.margin.clone(), 0, &style, true);
+        let padding = self.edges(style.padding.clone(), 0, &style, false);
         let border = self.border(&style, 0);
         let kind = forms::kind(self.doc, child);
         let edges = if kind.is_some() && !self.loaded_image_control(child) {
@@ -137,7 +137,7 @@ impl Engine<'_> {
         } else { padding[1] + padding[3] + border[1] + border[3] };
         let outside = margin[1] + margin[3];
         let minimum = if style.width == Length::Auto || style.width.has_percentage() {
-            if let Some(value) = self.dimension(style.min_width, None, &style, edges) {
+            if let Some(value) = self.dimension(style.min_width.clone(), None, &style, edges) {
                 value.saturating_add(edges)
             } else if style.overflow.x.scrollable() { edges }
             else {
@@ -180,7 +180,7 @@ impl Engine<'_> {
         contributions.try_reserve_exact(count).ok()?;
         contributions.resize(count, Contribution::default());
         let gap = if width.is_none() && style.gap[1].has_percentage() { 0 }
-            else { self.length(style.gap[1], width.unwrap_or(0), style).unwrap_or(0).max(0) };
+            else { self.length(style.gap[1].clone(), width.unwrap_or(0), style).unwrap_or(0).max(0) };
         for entry in entries {
             if entry.positioned { continue; }
             let column = entry.columns.start;
@@ -203,7 +203,7 @@ impl Engine<'_> {
                 }
                 continue;
             }
-            let maximum = match tracks[column].max {
+            let maximum = match tracks[column].max.clone() {
                 Breadth::Length(length) if width.is_some() || !length.has_percentage() =>
                     self.length(length, width.unwrap_or(0), style).map(|value| value.max(0)),
                 _ => None,
@@ -223,20 +223,20 @@ impl Engine<'_> {
             _ => None,
         };
         for (track, contribution) in tracks.iter().zip(&contributions) {
-            let base = definite(track.min).unwrap_or_else(|| match track.min {
+            let base = definite(track.min.clone()).unwrap_or_else(|| match track.min {
                 Breadth::MinContent => contribution.min_content,
                 Breadth::MaxContent => contribution.max_content,
                 // Indefinite percentage tracks have auto sizing for this pass.
                 _ if width.is_none() => contribution.limited_min_content,
                 _ => contribution.minimum,
             });
-            let limit = definite(track.max).unwrap_or_else(|| match track.max {
+            let limit = definite(track.max.clone()).unwrap_or_else(|| match track.max {
                 Breadth::MinContent => contribution.min_content,
                 Breadth::Flex(_) => base,
                 _ => contribution.max_content,
             }).max(base);
             sizes.push(Size { base, limit, flex: match track.max { Breadth::Flex(value) => f64::from(value), _ => 0.0 },
-                auto: track.max == Breadth::Auto || matches!(track.max, Breadth::Length(value) if value.has_percentage() && width.is_none()),
+                auto: track.max == Breadth::Auto || matches!(&track.max, Breadth::Length(value) if value.has_percentage() && width.is_none()),
                 preferred: contribution.max_content, frozen: !matches!(track.max, Breadth::Flex(value) if value > 0.0) });
         }
         let gaps = f64::from(gap) * count.saturating_sub(1) as f64;
@@ -295,7 +295,7 @@ impl Engine<'_> {
         if !self.grid_budget.charge(0, sizes.len().checked_mul(std::mem::size_of::<Column>())?) { return None; }
         let mut columns = Vec::new();
         columns.try_reserve_exact(sizes.len()).ok()?;
-        let gap = self.length(style.gap[1], width, style).unwrap_or(0).max(0);
+        let gap = self.length(style.gap[1].clone(), width, style).unwrap_or(0).max(0);
         let used = sizes.iter().map(|s| s.base).sum::<f64>() + f64::from(gap) * sizes.len().saturating_sub(1) as f64;
         let free = f64::from(width) - used;
         let free = if style.justify_content.explicit_overflow() { free } else { free.max(0.0) };
@@ -317,7 +317,7 @@ impl Engine<'_> {
         let entries = self.grid_entries(node)?;
         let minimum = self.grid_track_sizes(node, style, tracks, &entries, None, true, depth)?;
         let preferred = self.grid_track_sizes(node, style, tracks, &entries, None, false, depth)?;
-        let gap = if style.gap[1].has_percentage() { 0 } else { self.length(style.gap[1], 0, style).unwrap_or(0).max(0) };
+        let gap = if style.gap[1].has_percentage() { 0 } else { self.length(style.gap[1].clone(), 0, style).unwrap_or(0).max(0) };
         let gaps = f64::from(gap) * tracks.len().saturating_sub(1) as f64;
         Some(Intrinsic {
             minimum: (minimum.iter().map(|s| s.base).sum::<f64>() + gaps).ceil().clamp(0.0, f64::from(MAX_WIDTH)) as i32,

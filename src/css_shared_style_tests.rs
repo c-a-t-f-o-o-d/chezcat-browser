@@ -78,8 +78,8 @@ fn attributes_with_an_effect_of_their_own_are_kept_apart() {
 fn a_cell_uses_the_padding_of_its_own_table() {
     let doc = crate::html::parse("<table cellpadding=1><tr><td id=a>a</table><table cellpadding=8><tr><td id=b>b</table>");
     let styles = compute(&doc, &HashMap::new());
-    assert_eq!(styles[id(&doc, "a")].padding, [Length::Px(1.0); 4]);
-    assert_eq!(styles[id(&doc, "b")].padding, [Length::Px(8.0); 4]);
+    assert_eq!(styles[id(&doc, "a")].padding, [const { Length::Px(1.0) }; 4]);
+    assert_eq!(styles[id(&doc, "b")].padding, [const { Length::Px(8.0) }; 4]);
 }
 
 #[test]

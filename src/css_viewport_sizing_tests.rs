@@ -32,7 +32,7 @@ fn viewport_sizing_literals_and_math_use_real_width_height_with_variable_and_fon
         );
         assert_eq!(s.min_width.resolve(200.0, 20.0, 16.0), Some(w * 0.1));
         assert_eq!(
-            s.max_height.unwrap().resolve(200.0, 20.0, 16.0),
+            s.max_height.clone().unwrap().resolve(200.0, 20.0, 16.0),
             Some(h * 0.5 - 20.0)
         );
         assert_eq!(s.padding[0].resolve(200.0, 20.0, 16.0), Some(w * 0.01));

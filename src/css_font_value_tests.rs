@@ -20,7 +20,7 @@ struct Font {
 }
 
 fn font(style: &Style) -> Font {
-    let leading = match style.line_height {
+    let leading = match style.line_height.clone() {
         LineHeight::Normal => Leading::Normal,
         LineHeight::Factor(value) => Leading::Factor(value),
         LineHeight::Length(Length::Px(value)) => Leading::Pixels(value),
@@ -343,7 +343,7 @@ fn font_nested_fallbacks_comments_and_keyword_case_preserve_family_text() {
 fn font_longhand_values_outside_the_finite_grammar_preserve_literal_winners() {
     for (property, unsupported) in [
         ("font-family", vec!["12", "Face,", ",Face", "url(Unrequested.ttf)", "'One' 'Two'"]),
-        ("font-weight", vec!["0", "1001", "-1", "500.5", "5e2", "600px", "normal bold", "'var(--x)'"]),
+        ("font-weight", vec!["0", "1001", "-1", "0.5", "1000.5", "600px", "normal bold", "'var(--x)'"]),
         ("font-style", vec!["oblique 12px", "italic normal", "bold", "'var(--x)'"]),
     ] {
         for source in unsupported { assert_target(property, &format!("{property}:{source}!important"), child()); }
@@ -467,9 +467,9 @@ fn font_invalid_variable_resets_preserve_nonfont_computed_state() {
         let styles = compute(&doc, &HashMap::new()); let style = at(&doc, &styles, "target");
         let mut expected = child(); replace(&mut expected, &parent(), property);
         assert_eq!(font(style), expected);
-        assert_eq!((style.display, style.width, style.height), (Display::Flex, Length::Px(31.0), Length::Px(17.0)));
+        assert_eq!((style.display, style.width.clone(), style.height.clone()), (Display::Flex, Length::Px(31.0), Length::Px(17.0)));
         assert_eq!((style.color, style.background), (0x123456, Some(0xabcdef)));
-        assert_eq!((style.padding, style.margin, style.gap), ([Length::Px(3.0); 4], [Length::Px(4.0); 4], [Length::Px(5.0); 2]));
+        assert_eq!((style.padding.clone(), style.margin.clone(), style.gap.clone()), ([const { Length::Px(3.0) }; 4], [const { Length::Px(4.0) }; 4], [const { Length::Px(5.0) }; 2]));
     }
 }
 
@@ -597,7 +597,7 @@ fn font_longhand_blocked_variable_maps_inherit_only_the_target_and_fresh_sources
         replace(&mut expected, &chosen(), property);
         let style = at(&doc, &next.styles, "target");
         assert_eq!(font(style), expected);
-        assert_eq!((style.width, style.color), (Length::Px(31.0), 0x123456));
+        assert_eq!((style.width.clone(), style.color), (Length::Px(31.0), 0x123456));
     }
 }
 
@@ -651,7 +651,7 @@ fn font_warm_substitution_charges_expanded_values_on_both_budget_routes() {
             let recovered = run_cached(&doc, transform, &mut CssBudget::new(&mut work, &mut copies), prior.stylesheet_cache.as_ref()).unwrap();
             let mut expected = initial(); replace(&mut expected, &chosen(), property);
             assert_eq!(font(&recovered.styles[target]), expected);
-            assert_eq!((recovered.styles[target].width, recovered.styles[target].color), (Length::Px(31.0), 0x123456));
+            assert_eq!((recovered.styles[target].width.clone(), recovered.styles[target].color), (Length::Px(31.0), 0x123456));
             assert_eq!(format!("{:?}", doc.nodes), before);
         }
     }

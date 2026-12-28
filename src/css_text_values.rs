@@ -101,7 +101,7 @@ fn wrap(space: WhiteSpace, value: &str) -> Option<WhiteSpace> {
 fn tab_size(value: &str) -> Option<TabSize> {
     // Vertical tab is not CSS whitespace, including inside arithmetic.
     if value.bytes().any(|byte| byte == 0x0b) { return None; }
-    if value.starts_with("calc(") { return sizing_math::tab_size(value); }
+    if math::starts(value) { return sizing_math::tab_size(value); }
     if value.bytes().any(|byte| byte.is_ascii_whitespace()) { return None; }
     let (number, unit) = syntax::number(value)?;
     let number = number as f32;
@@ -154,7 +154,7 @@ fn reset(style: &mut Style, parent: Option<&Style>, name: &str) {
             let inherited = parent.map_or("wrap", |parent| wrap_name(parent.white_space));
             if let Some(space) = wrap(style.white_space, inherited) { style.white_space = space; }
         }
-        "tab-size" => {style.tab_size = parent.map_or(TabSize::Spaces(8.0), |parent| parent.tab_size);style.tab_size_known=parent.is_none_or(|parent|parent.tab_size_known);},
+        "tab-size" => {style.tab_size = parent.map_or(TabSize::Spaces(8.0), |parent| parent.tab_size.clone());style.tab_size_known=parent.is_none_or(|parent|parent.tab_size_known);},
         _ => {}
     }
 }
@@ -229,7 +229,7 @@ pub(super) fn apply(style: &mut Style, parent: &Style, declaration: &Declaration
     } else { declaration.value.as_str() };
     let source = if matches!(name, "white-space" | "white-space-collapse" | "text-wrap-mode" | "tab-size") { easing_trim(source) } else { source.trim() };
     let value = source.to_ascii_lowercase();
-    if name == "tab-size" && value.starts_with("calc(") {
+    if name == "tab-size" && math::starts(&value) {
         let (work, copies) = sizing_math::cost(&value);
         budget.work(work)?;
         budget.copy(copies)?;

@@ -19,9 +19,9 @@ impl Engine<'_> {
         }
         let available = (self.flow.right - self.flow.left).max(1);
         let scale = self.scale(style);
-        let margin = self.edges(style.margin, available, style, true);
+        let margin = self.edges(style.margin.clone(), available, style, true);
         let button_padding = native_button_padding(Some(kind));
-        let padding = if button_padding {self.edges(style.padding,available,style,false)} else {[0;4]};
+        let padding = if button_padding {self.edges(style.padding.clone(),available,style,false)} else {[0;4]};
         let horizontal = padding[1] + padding[3];
         let vertical = padding[0] + padding[2];
         let toggle = matches!(kind, Kind::Checkbox | Kind::Radio);
@@ -37,18 +37,18 @@ impl Engine<'_> {
         // An image button without its file has the shape that its attributes give.
         let shape = if kind == Kind::Image { self.given_shape(node) } else { None };
         let reference = self.flow.definite_height;
-        let given_height = self.dimension(style.height, reference, style, vertical);
+        let given_height = self.dimension(style.height.clone(), reference, style, vertical);
         let default_width = shape.zip(given_height)
             .map_or(default_width, |((w, h), height)| (height as f32 * w / h).round().min(MAX_WIDTH as f32) as i32);
         let mut width = self
-            .dimension(style.width, Some(available), style, horizontal)
+            .dimension(style.width.clone(), Some(available), style, horizontal)
             .unwrap_or(default_width)
             .clamp(0, MAX_WIDTH);
         // Intrinsic controls fit the column. An explicit CSS width may overflow it.
         if style.width == Length::Auto {
             width = width.min((available-horizontal).max(0));
         }
-        let width = self.constrained(width, style.min_width, style.max_width,
+        let width = self.constrained(width, style.min_width.clone(), style.max_width.clone(),
             Some(available), style, horizontal).saturating_add(horizontal).clamp(0, MAX_WIDTH);
         let default_height = if kind == Kind::TextArea {
             let rows=(crate::decimal_number::html_positive_with_fallback(self.doc.attr(node,"rows").unwrap_or(""),2) as i32).clamp(1,100);
@@ -63,7 +63,7 @@ impl Engine<'_> {
         let default_height = shape.filter(|_| style.width != Length::Auto)
             .map_or(default_height, |(w, h)| ((width - horizontal) as f32 * h / w).round().clamp(0.0, MAX_WIDTH as f32) as i32);
         let content_height = given_height.unwrap_or(default_height);
-        let height = self.constrained(content_height, style.min_height, style.max_height,
+        let height = self.constrained(content_height, style.min_height.clone(), style.max_height.clone(),
             reference, style, vertical).saturating_add(vertical).clamp(0, MAX_WIDTH);
         if width == 0 || height == 0 {
             return;
@@ -145,9 +145,9 @@ impl Engine<'_> {
             return;
         }
         let available = (self.flow.right - self.flow.left).max(1);
-        let padding = self.edges(style.padding, available, style, false);
+        let padding = self.edges(style.padding.clone(), available, style, false);
         let border = self.border(style, available);
-        let mut margin = self.edges(style.margin, available, style, true);
+        let mut margin = self.edges(style.margin.clone(), available, style, true);
         let (content_width, content_height) = self.image_dimensions(node, style, available, self.flow.definite_height);
         let width = content_width + padding[1] + padding[3] + border[1] + border[3];
         let height = content_height + padding[0] + padding[2] + border[0] + border[2];
@@ -247,9 +247,9 @@ impl Engine<'_> {
 
     pub(super) fn background_presentation(&self, style: &Style) -> crate::paint::BackgroundPresentation {
         crate::paint::BackgroundPresentation {
-            size: style.background_size,
+            size: style.background_size.clone(),
             repeat: style.background_repeat,
-            position: style.background_position.map(|position| {
+            position: style.background_position.clone().map(|position| {
                 (
                     position.fraction,
                     self.length(position.offset, 0, style).unwrap_or(0) as f32,
@@ -276,7 +276,7 @@ impl Engine<'_> {
                 _ => style.object_fit,
             },
             rendering: style.image_rendering,
-            position: style.object_position.map(|position| {
+            position: style.object_position.clone().map(|position| {
                 (
                     position.fraction,
                     self.length(position.offset, 0, style).unwrap_or(0) as f32,
@@ -298,7 +298,7 @@ impl Engine<'_> {
 
     pub(super) fn image_dimensions(&self, node: usize, style: &Style, available: i32, height_reference: Option<i32>) -> (i32, i32) {
         let taken = || {
-            let (margin, padding, border) = (self.edges(style.margin, available, style, true), self.edges(style.padding, available, style, false), self.border(style, available));
+            let (margin, padding, border) = (self.edges(style.margin.clone(), available, style, true), self.edges(style.padding.clone(), available, style, false), self.border(style, available));
             [margin, padding, border].iter().map(|edges| edges[1] + edges[3]).sum::<i32>()
         };
         let room = if matches!(self.drawing_size(node), DrawingSize::Shape(..)) { available - taken() } else { available };
@@ -318,12 +318,12 @@ impl Engine<'_> {
             _ => self.natural_size(node).map(|((w, h), _)| (w.min(32_768) as f32, h.min(32_768) as f32)),
         };
         let whole = |size: f32| (size * self.zoom).round() as i32;
-        let explicit_width = self.length(style.width, available, style);
+        let explicit_width = self.length(style.width.clone(), available, style);
         // Intrinsic measurement supplies no basis. Actual placement uses only
         // a specified containing content height, never natural height.
         let explicit_height = if style.height.has_percentage() {
-            height_reference.and_then(|reference| self.length(style.height, reference, style))
-        } else { self.length(style.height, 0, style) };
+            height_reference.and_then(|reference| self.length(style.height.clone(), reference, style))
+        } else { self.length(style.height.clone(), 0, style) };
         let shape = match own {
             DrawingSize::Shape(w, h) => Some((w, h)),
             _ if natural.is_none() => self.given_shape(node),
@@ -363,15 +363,15 @@ impl Engine<'_> {
                 _ => whole,
             }
         });
-        let explicit_width = explicit_width.or_else(|| share(style.width, "width", natural_width, available));
-        let explicit_height = explicit_height.or_else(|| share(style.height, "height", natural_height, self.viewport.height));
+        let explicit_width = explicit_width.or_else(|| share(style.width.clone(), "width", natural_width, available));
+        let explicit_height = explicit_height.or_else(|| share(style.height.clone(), "height", natural_height, self.viewport.height));
         // The room for a text says nothing about the width of the picture.
         let explicit_width = explicit_width.or_else(|| (natural.is_none() && shape.is_none() && explicit_height.is_some()
             && !self.video(node)).then_some(natural_width));
         if alone || matches!(own, DrawingSize::Sides(..)) {
             // The two sides are independent. The usual size is that of the
             // content, also where a given one is that of the border box.
-            let (padding, border) = (self.edges(style.padding, available, style, false), self.border(style, available));
+            let (padding, border) = (self.edges(style.padding.clone(), available, style, false), self.border(style, available));
             let edges = |a: usize, b: usize| if style.border_box { padding[a] + padding[b] + border[a] + border[b] } else { 0 };
             return self.decoded_image_dimensions(style, available, explicit_width.or(Some(natural_width + edges(1, 3))),
                 explicit_height.or(Some(natural_height + edges(0, 2))), (natural_width, natural_height), height_reference);
@@ -395,21 +395,21 @@ impl Engine<'_> {
 
     /// The smallest and the largest width and height of the content.
     fn image_bounds(&self, style: &Style, available: i32, height_reference: Option<i32>) -> [[i32; 2]; 2] {
-        let (padding, border) = (self.edges(style.padding, available, style, false), self.border(style, available));
+        let (padding, border) = (self.edges(style.padding.clone(), available, style, false), self.border(style, available));
         let edges = [padding[1] + padding[3] + border[1] + border[3], padding[0] + padding[2] + border[0] + border[2]];
         let references = [Some(available), height_reference];
         let bound = |value: Length, axis: usize| self.dimension(value, references[axis], style, edges[axis]);
-        let low = [style.min_width, style.min_height];
-        let high = [style.max_width, style.max_height];
-        let low = [0, 1].map(|axis| bound(low[axis], axis).unwrap_or(0).clamp(0, MAX_WIDTH));
-        [low, [0, 1].map(|axis| high[axis].and_then(|value| bound(value, axis)).unwrap_or(MAX_WIDTH).clamp(low[axis], MAX_WIDTH))]
+        let low = [style.min_width.clone(), style.min_height.clone()];
+        let high = [style.max_width.clone(), style.max_height.clone()];
+        let low = [0, 1].map(|axis| bound(low[axis].clone(), axis).unwrap_or(0).clamp(0, MAX_WIDTH));
+        [low, [0, 1].map(|axis| high[axis].clone().and_then(|value| bound(value, axis)).unwrap_or(MAX_WIDTH).clamp(low[axis], MAX_WIDTH))]
     }
 
     pub(super) fn decoded_image_dimensions(
         &self, style: &Style, available: i32, width: Option<i32>, height: Option<i32>,
         natural: (i32, i32), height_reference: Option<i32>,
     ) -> (i32, i32) {
-        let padding = self.edges(style.padding, available, style, false);
+        let padding = self.edges(style.padding.clone(), available, style, false);
         let border = self.border(style, available);
         let edges = [padding[1] + padding[3] + border[1] + border[3],
             padding[0] + padding[2] + border[0] + border[2]];
@@ -463,24 +463,24 @@ impl Engine<'_> {
     pub(super) fn canvas_dimensions(&self, node: usize, style: &Style, available: i32, height_reference: Option<i32>) -> (i32, i32) {
         let &(natural_width, natural_height) = self.canvas_sizes.get(&node)
             .expect("Every genuine context-none canvas has preflighted natural dimensions.");
-        let padding = self.edges(style.padding, available, style, false);
+        let padding = self.edges(style.padding.clone(), available, style, false);
         let border = self.border(style, available);
         let horizontal = padding[1] + padding[3] + border[1] + border[3];
         let vertical = padding[0] + padding[2] + border[0] + border[2];
-        let explicit_width = self.dimension(style.width, Some(available), style, horizontal);
-        let explicit_height = self.dimension(style.height, height_reference, style, vertical);
+        let explicit_width = self.dimension(style.width.clone(), Some(available), style, horizontal);
+        let explicit_height = self.dimension(style.height.clone(), height_reference, style, vertical);
         let zoom = f64::from(self.zoom);
         let natural_width_px = natural_width.bounded_value(f64::from(MAX_HEIGHT) / zoom) * zoom;
         let natural_height_px = natural_height.bounded_value(f64::from(MAX_HEIGHT) / zoom) * zoom;
         let bounded = |value: f64| value.round().clamp(0.0, f64::from(MAX_HEIGHT)) as i32;
         let low = [
-            self.dimension(style.min_width, Some(available), style, horizontal).unwrap_or(0).clamp(0, MAX_HEIGHT),
-            self.dimension(style.min_height, height_reference, style, vertical).unwrap_or(0).clamp(0, MAX_HEIGHT),
+            self.dimension(style.min_width.clone(), Some(available), style, horizontal).unwrap_or(0).clamp(0, MAX_HEIGHT),
+            self.dimension(style.min_height.clone(), height_reference, style, vertical).unwrap_or(0).clamp(0, MAX_HEIGHT),
         ];
         let high = [
-            style.max_width.and_then(|n| self.dimension(n, Some(available), style, horizontal))
+            style.max_width.clone().and_then(|n| self.dimension(n, Some(available), style, horizontal))
                 .unwrap_or(MAX_HEIGHT).clamp(low[0], MAX_HEIGHT),
-            style.max_height.and_then(|n| self.dimension(n, height_reference, style, vertical))
+            style.max_height.clone().and_then(|n| self.dimension(n, height_reference, style, vertical))
                 .unwrap_or(MAX_HEIGHT).clamp(low[1], MAX_HEIGHT),
         ];
         // Keep ratios in the admitted raw natural dimensions, even when their
@@ -536,8 +536,8 @@ impl Engine<'_> {
         }
         if self.math(node) { self.measure_formula(node, depth); }
         let available = (self.flow.right - self.flow.left).max(1);
-        let mut margin = self.edges(style.margin, available, style, true);
-        let padding = self.edges(style.padding, available, style, false);
+        let mut margin = self.edges(style.margin.clone(), available, style, true);
+        let padding = self.edges(style.padding.clone(), available, style, false);
         let border = self.border(style, available);
         let (width, height) = self.image_dimensions(node, style, available, self.flow.definite_height);
         if !self.canvas(node) && (width == 0 || height == 0) {

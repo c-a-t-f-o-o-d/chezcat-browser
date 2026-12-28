@@ -167,7 +167,7 @@ impl Engine<'_> {
     fn edge_width(&self, node: usize, side: usize) -> i32 {
         let style = &self.styles[node];
         let available = (self.flow.right - self.flow.left).max(1);
-        self.edges(style.margin, available, style, true)[side].saturating_add(self.edges(style.padding, available, style, false)[side])
+        self.edges(style.margin.clone(), available, style, true)[side].saturating_add(self.edges(style.padding.clone(), available, style, false)[side])
             .saturating_add(self.border(style, available)[side])
     }
 

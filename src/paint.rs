@@ -784,7 +784,7 @@ fn image_mix_coverage(samples: [u32; 4], x: u32, y: u32, background: u32, covera
     output
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct BackgroundPresentation {
     pub size: crate::css::BackgroundSize,
     /// Horizontal and vertical repetition of the single background layer.
@@ -810,7 +810,7 @@ impl BackgroundPresentation {
                 let factor = (ow as f64 / sw).max(oh as f64 / sh);
                 (sw * factor, sh * factor)
             }
-            crate::css::BackgroundSize::Dimensions(dimensions) => {
+            crate::css::BackgroundSize::Dimensions(ref dimensions) => {
                 let scale = f64::from(self.scale);
                 let mut resolved = [None; 2];
                 for (axis, reference) in [ow, oh].into_iter().enumerate() {
@@ -1618,11 +1618,11 @@ mod tests {
                     let mut image=Canvas::new(40,30);image.pixels.fill(0xbbaadd);image.set_clip(clip);
                     let mut expected=Canvas::new(40,30);expected.pixels.fill(0xbbaadd);expected.set_clip(clip);
                     if let Some(color)=backing {
-                        image.colored_background_image(rect,origin,Some(&single),presentation,radius,color);
-                        expected.colored_background_image(rect,origin,Some(&uniform),presentation,radius,color);
+                        image.colored_background_image(rect,origin,Some(&single),presentation.clone(),radius,color);
+                        expected.colored_background_image(rect,origin,Some(&uniform),presentation.clone(),radius,color);
                     } else {
-                        image.rounded_background_image(rect,origin,&single,presentation,radius);
-                        expected.rounded_background_image(rect,origin,&uniform,presentation,radius);
+                        image.rounded_background_image(rect,origin,&single,presentation.clone(),radius);
+                        expected.rounded_background_image(rect,origin,&uniform,presentation.clone(),radius);
                     }
                     assert_eq!(image.pixels,expected.pixels,"{rect:?}/{radius}/{backing:?}/{clip:?}");
                     if radius==3.0 {assert!(expected.pixels.contains(&0x228844),"nonempty positive control");}

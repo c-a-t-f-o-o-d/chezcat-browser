@@ -21,7 +21,7 @@ fn css_radius_cascade_variables_final_fonts_and_noninheritance() {
         ("child", None), ("invalid-var", None), ("zero", None), ("unset", None)] {
         assert_eq!(at(&doc, &styles, id).circular_radius(), value, "{id}");
     }
-    assert_eq!(at(&doc, &styles, "invalid-var").border_radius, [Some(Length::Px(0.0)); 4]);
+    assert_eq!(at(&doc, &styles, "invalid-var").border_radius, [const { Some(Length::Px(0.0)) }; 4]);
 }
 
 #[test]
@@ -34,7 +34,7 @@ fn css_radius_shorthand_longhand_priorities_rollback_and_finite_boundaries() {
     for id in ["priority", "different", "ellipse", "percent", "unlayered"] { assert_eq!(at(&doc, &styles, id).circular_radius(), None, "{id}"); }
     assert_eq!(at(&doc, &styles, "priority").border_radius,
         [Some(Length::Px(8.0)), Some(Length::Px(4.0)), Some(Length::Px(4.0)), Some(Length::Px(4.0))]);
-    assert_eq!(at(&doc, &styles, "percent").border_radius, [None; 4]);
+    assert_eq!(at(&doc, &styles, "percent").border_radius, [const { None }; 4]);
 }
 
 #[test]
@@ -43,11 +43,11 @@ fn css_radius_refused_substitution_never_becomes_a_supported_circle() {
     let valid = Declaration { name: "border-radius".into(), value: "6px".into(), important: false, stylesheet: None };
     let variables = custom_properties::Variables::default();
     let mut budget = custom_properties::Budget::default().operation(0, 0);
-    let result = cascade([Some(Length::Px(9.0)); 4], 16.0, 16.0,
+    let result = cascade([const { Some(Length::Px(9.0)) }; 4], 16.0, 16.0, None,
         [(&refused, false)].into_iter(), &variables, &mut budget);
-    assert_eq!(result, [None; 4]);
+    assert_eq!(result, [const { None }; 4]);
     let mut budget = custom_properties::Budget::default().operation(0, 0);
-    let result = cascade([None; 4], 16.0, 16.0,
+    let result = cascade([const { None }; 4], 16.0, 16.0, None,
         [(&valid, false), (&refused, false)].into_iter(), &variables, &mut budget);
     assert_eq!(uniform(result), Some(6.0), "A winning literal needs no refused lower substitution");
 }
@@ -64,7 +64,7 @@ fn css_radius_grouped_supported_math_and_unavailable_shapes_keep_cascade_order()
     for id in ["axes", "longhand"] {
         assert_eq!(at(&doc, &styles, id).circular_radius(), None, "{id}");
     }
-    assert_eq!(at(&doc, &styles, "spaces").border_radius, [Some(Length::Px(10.0)); 4]);
+    assert_eq!(at(&doc, &styles, "spaces").border_radius, [const { Some(Length::Px(10.0)) }; 4]);
     assert_eq!(at(&doc, &styles, "longhand").border_radius,
         [Some(Length::Px(4.0)), Some(Length::Px(8.0)), Some(Length::Px(8.0)), Some(Length::Px(8.0))]);
     for id in ["malformed", "malformed-longhand"] {
@@ -72,7 +72,7 @@ fn css_radius_grouped_supported_math_and_unavailable_shapes_keep_cascade_order()
     }
     assert!(radii("calc(8px / 2", false).is_none());
     assert!(radii("calc(8px / 2))", false).is_none());
-    assert_eq!(radii(&"calc(".repeat(9), false), Some([(None, None); 4]), "Depth refusal remains unavailable");
+    assert_eq!(radii(&"calc(".repeat(9), false), Some([const { (None, None) }; 4]), "Depth refusal remains unavailable");
 }
 
 
@@ -81,11 +81,11 @@ fn css_radius_calculated_percentage_winners_keep_unavailable_reference_state() {
     for value in ["calc(50% + 8px)", "calc(-50% + 8px)", "calc(0% + 8px)",
         "calc(50% - 50% + 8px)", "calc(0 * 50% + 8px)", "calc(1em + 0%)"] {
         assert!(valid("border-radius", value), "{value}: specified grammar stays admitted");
-        assert_eq!(radii(value, false), Some([(None, None); 4]), "{value}");
+        assert_eq!(radii(value, false), Some([const { (None, None) }; 4]), "{value}");
         let (doc, styles)=computed(&format!("#direct{{border-radius:8px;border-radius:{value}}}#variable{{--r:{value};border-radius:8px;border-radius:var(--r)}}#corner{{border-radius:8px;border-top-left-radius:{value}}}#important{{border-radius:{value}!important;border-radius:8px}}#parent{{border-radius:{value}}}#child{{border-radius:inherit}}"),
             "<div id=direct></div><div id=variable></div><div id=corner></div><div id=important></div><div id=parent><div id=child></div></div>");
         for name in ["direct","variable","important","parent","child"] {
-            assert_eq!(at(&doc,&styles,name).border_radius,[None;4],"{name}: {value}");
+            assert_eq!(at(&doc,&styles,name).border_radius,[const { None }; 4],"{name}: {value}");
         }
         assert_eq!(at(&doc,&styles,"corner").border_radius,
             [None,Some(Length::Px(8.0)),Some(Length::Px(8.0)),Some(Length::Px(8.0))],"{value}");
@@ -94,17 +94,16 @@ fn css_radius_calculated_percentage_winners_keep_unavailable_reference_state() {
 
 #[test]
 fn css_radius_absolute_calculations_resolve_fonts_and_clamp_final_range() {
-    let (doc,styles)=computed("html{font-size:20px}#font{font-size:24px;border-radius:calc(.5em + .4rem)}#negative{font-size:24px;border-radius:8px;border-radius:calc(2px - 1em)}#parent{border-radius:8px;border-radius:calc(-4px)}#inherited{border-radius:inherit}#literal{border-radius:8px;border-radius:-4px}#viewport{border-radius:8px;border-radius:calc(1vw + 4px)}#invalid{border-radius:8px;border-radius:calc(4px / 0);border-radius:calc(1px + 1)}",
+    let (doc,styles)=computed("html{font-size:20px}#font{font-size:24px;border-radius:calc(.5em + .4rem)}#negative{font-size:24px;border-radius:8px;border-radius:calc(2px - 1em)}#parent{border-radius:8px;border-radius:calc(-4px)}#inherited{border-radius:inherit}#literal{border-radius:8px;border-radius:-4px}#viewport{border-radius:8px;border-radius:calc(1vw + 4px)}#invalid{border-radius:8px;border-radius:calc(env(a) + 4px)}",
         "<div id=font></div><div id=negative></div><div id=parent><div id=inherited></div></div><div id=literal></div><div id=viewport></div><div id=invalid></div>");
-    assert_eq!(at(&doc,&styles,"font").border_radius,[Some(Length::Px(20.0));4]);
+    assert_eq!(at(&doc,&styles,"font").border_radius,[const { Some(Length::Px(20.0)) }; 4]);
     for name in ["negative","parent","inherited"] {
-        assert_eq!(at(&doc,&styles,name).border_radius,[Some(Length::Px(0.0));4],"{name}");
+        assert_eq!(at(&doc,&styles,name).border_radius,[const { Some(Length::Px(0.0)) }; 4],"{name}");
     }
     assert_eq!(at(&doc,&styles,"literal").circular_radius(),Some(8.0));
-    // Balanced arithmetic outside the shared evaluator retains its existing
-    // unavailable state; this does not claim complete math type validation.
+    // Without a window its units have no size, and env() has no value here.
     for name in ["viewport","invalid"] {
-        assert_eq!(at(&doc,&styles,name).border_radius,[None;4],"{name}: preserve existing capability refusal");
+        assert_eq!(at(&doc,&styles,name).border_radius,[const { None }; 4],"{name}: preserve existing capability refusal");
     }
     assert!(!valid("border-radius","-4px"));
     assert!(valid("border-radius","calc(-4px)"));
@@ -116,7 +115,7 @@ fn css_radius_equivalent_axes_compute_fonts_and_inherit_absolute_values() {
         "html{font-size:20px}#em{font-size:16px;border-radius:1em / 16px}#rem{font-size:24px;border-radius:.8rem / 16px}#calc{border-radius:calc(.5em + .3rem) / calc(8px + 8px)}#parent{font-size:24px;border-radius:1em / 24px}#child{font-size:12px;border-radius:inherit}#zero{font-size:16px;border-radius:calc(1px - 1em) / calc(-8px)}",
         "<div id=em></div><div id=rem></div><div id=calc></div><div id=parent><div id=child></div></div><div id=zero></div>");
     for(name,radius)in[("em",16.0),("rem",16.0),("calc",16.0),("parent",24.0),("child",24.0),("zero",0.0)] {
-        assert_eq!(at(&doc,&styles,name).border_radius,[Some(Length::Px(radius));4],"{name}");
+        assert_eq!(at(&doc,&styles,name).border_radius,std::array::from_fn(|_| Some(Length::Px(radius))),"{name}");
     }
 }
 
@@ -128,7 +127,7 @@ fn css_radius_equivalent_corner_axes_preserve_precedence_and_unavailable_winners
     for name in ["corners","priority","variable"] {
         assert_eq!(at(&doc,&styles,name).circular_radius(),Some(16.0),"{name}");
     }
-    for name in ["unequal","different-font"] {assert_eq!(at(&doc,&styles,name).border_radius,[None;4],"{name}");}
+    for name in ["unequal","different-font"] {assert_eq!(at(&doc,&styles,name).border_radius,[const { None }; 4],"{name}");}
     assert_eq!(at(&doc,&styles,"corner").border_radius,[None,Some(Length::Px(16.0)),Some(Length::Px(16.0)),Some(Length::Px(16.0))]);
     assert_eq!(at(&doc,&styles,"invalid").circular_radius(),Some(4.0));
 }
@@ -142,5 +141,5 @@ fn css_radius_axis_equivalence_never_comes_from_coordinate_saturation() {
         "<div id=different></div><div id=same></div><div id=within></div><div id=percent></div><div id=viewport></div>");
     assert_eq!(at(&doc,&styles,"same").circular_radius(),Some(100_000.0));
     assert_eq!(at(&doc,&styles,"within").circular_radius(),Some(9_900.0));
-    for name in ["different","percent","viewport"] {assert_eq!(at(&doc,&styles,name).border_radius,[None;4],"{name}");}
+    for name in ["different","percent","viewport"] {assert_eq!(at(&doc,&styles,name).border_radius,[const { None }; 4],"{name}");}
 }

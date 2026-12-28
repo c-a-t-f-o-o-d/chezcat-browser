@@ -1,10 +1,10 @@
 //! Original finite indentation data and inherited-value cascade.
 use super::*;
-#[derive(Clone,Copy,Debug,PartialEq)]
+#[derive(Clone,Debug,PartialEq)]
 pub(crate) struct TextIndent { pub(crate) length:Length, pub(crate) hanging:bool, pub(crate) each_line:bool }
 impl Default for TextIndent {fn default()->Self{Self{length:Length::Px(0.0),hanging:false,each_line:false}}}
 impl TextIndent {
- pub(super) fn inherited(parent:&Style)->Self {Self{length:custom_properties::inherited_layout_length(parent.text_indent.length,parent),..parent.text_indent}}
+ pub(super) fn inherited(parent:&Style)->Self {Self{length:custom_properties::inherited_layout_length(parent.text_indent.length.clone(),parent),..parent.text_indent}}
 }
 pub(super) fn parse(value:&str)->Option<TextIndent> {
  let parts=border_parts(value)?;if parts.is_empty()||parts.len()>3{return None;}
@@ -26,10 +26,10 @@ pub(super) fn apply_known(style:&mut Style,parent:&Style,declaration:&Declaratio
  let raw=if variable{match variables.substitute(source,budget)?{Some(value)=>{substituted=value;substituted.as_str()},None=>"unset"}}else{source.as_str()};
  budget.work(raw.len().max(1).div_ceil(64).saturating_mul(512))?;budget.copy(raw.len().saturating_mul(64))?;
  let value=raw.trim_ascii().to_ascii_lowercase();
- if value.contains("calc("){let(work,copies)=sizing_math::cost(&value);budget.work(work)?;budget.copy(copies)?;}
+ if math::contained(&value){let(work,copies)=sizing_math::cost(&value);budget.work(work)?;budget.copy(copies)?;}
  let result=match value.as_str(){
   "initial"=>Some((TextIndent::default(),true)),
-  "inherit"|"unset"|"revert"|"revert-layer"=>Some(inherited),
+  "inherit"|"unset"|"revert"|"revert-layer"=>Some(inherited.clone()),
   _=>parse(&value).map(|value|(value,true)),
  };
  let accepted=if let Some((value,known))=result{style.text_indent=value;style.text_indent_known=known;true}else if variable{style.text_indent=inherited.0;style.text_indent_known=inherited.1;true}else{false};

@@ -81,7 +81,7 @@ var target=document.getElementById('target'),parent=document.getElementById('par
 for(var entry of [[1,400,1],[99,400,99],[100,400,100],[349,400,100],[350,700,100],[549,700,100],[550,900,400],[749,900,400],[750,900,700],[899,900,700],[900,900,700],[1000,1000,700]]){
 parent.style.fontWeight=String(entry[0]);target.style.fontWeight='bolder';if(saved.fontWeight!==String(entry[1]))throw 'bolder '+entry[0];
 target.style.fontWeight='lighter';if(saved.fontWeight!==String(entry[2]))throw 'lighter '+entry[0];}
-target.style.fontWeight='700';if(saved.fontWeight!=='700')throw 'invalid preservation precondition';for(var invalid of ['0','1001','400.5','NaN','Infinity','700 400']){target.style.fontWeight=invalid;if(saved.fontWeight!=='700')throw 'invalid native integer grammar '+invalid;}
+target.style.fontWeight='700';if(saved.fontWeight!=='700')throw 'invalid preservation precondition';for(var invalid of ['0','1001','1000.5','NaN','Infinity','700 400']){target.style.fontWeight=invalid;if(saved.fontWeight!=='700')throw 'invalid native integer grammar '+invalid;}
 target.style.font='italic 800 20px/1.5 serif';if(saved.fontWeight!=='800')throw 'shorthand numeric';
 target.style.font='16px serif';if(saved.fontWeight!=='400')throw 'shorthand resets weight';
 "#);

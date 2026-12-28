@@ -35,7 +35,7 @@ fn background(
                 index,
                 ClipRect::new(*x, *y, *width, *height),
                 *origin_insets,
-                *presentation,
+                presentation.clone(),
             )),
             _ => None,
         })

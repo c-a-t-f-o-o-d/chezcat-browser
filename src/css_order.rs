@@ -55,6 +55,8 @@ pub(crate) fn specified(source: &str) -> Option<String> {
     let value = source.trim_ascii();
     if wide(value) {
         Some(value.to_ascii_lowercase())
+    } else if math::starts(value) {
+        sizing_math::number_text(value)
     } else if z_index::valid_integer(value) {
         z_index::integer(value)
     } else if custom_properties::has_var(value) && custom_properties::valid_syntax(value) {

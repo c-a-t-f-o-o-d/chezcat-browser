@@ -63,7 +63,7 @@ fn tab_size_missing_viewport_retains_unresolved_length_and_freezes_font_units() 
 #[test]
 fn tab_size_length_math_cssom_validation_preserves_types_and_real_refusals() {
  for source in ["5vw","5vh","calc(1em + 3px)","calc(2 * 3pt)","calc(-3px)"] {assert_eq!(inline_declaration_names(&format!("tab-size:{source}"),&["tab-size"],None).unwrap(),vec!["tab-size"]);}
- for source in ["calc(1% - 1% + 3px)","calc(3px + 1%)","calc(2px * 3px)","calc(3px / 0)","calc(2 * 1ch)","-5vw","1 vw","calc(1px + 2)"] {let(_,c)=styles("tab-size:3",&format!("tab-size:5;tab-size:{source}"));assert_eq!(c.tab_size,TabSize::Spaces(5.0),"{source}");assert!(inline_declaration_names(&format!("tab-size:{source}"),&["tab-size"],None).unwrap().is_empty(),"{source}");let(_,c)=styles("tab-size:3",&format!("--tab:{source};tab-size:5;tab-size:var(--tab)"));assert_eq!(c.tab_size,TabSize::Spaces(3.0),"variable/{source}");}
+ for source in ["calc(1% - 1% + 3px)","calc(3px + 1%)","calc(2px * 3px)","calc(2 * 1ch)","-5vw","1 vw","calc(1px + 2)"] {let(_,c)=styles("tab-size:3",&format!("tab-size:5;tab-size:{source}"));assert_eq!(c.tab_size,TabSize::Spaces(5.0),"{source}");assert!(inline_declaration_names(&format!("tab-size:{source}"),&["tab-size"],None).unwrap().is_empty(),"{source}");let(_,c)=styles("tab-size:3",&format!("--tab:{source};tab-size:5;tab-size:var(--tab)"));assert_eq!(c.tab_size,TabSize::Spaces(3.0),"variable/{source}");}
  let oversized=format!("calc({}1px)"," ".repeat(2_048));assert!(inline_declaration_names(&format!("tab-size:{oversized}"),&["tab-size"],None).unwrap().is_empty());
 }
 
@@ -75,7 +75,7 @@ fn tab_size_length_math_budget_refusal_is_distinct_and_fresh_application_recover
  for source in ["CaLc(1em + 3px)","var(--missing,calc(1em + 3px))"] {
   let declaration=Declaration{name:"tab-size".into(),value:source.into(),important:false,stylesheet:None};let mut initial=Style::default();initial.tab_size=TabSize::Spaces(5.0);
   let mut ample=Budget::default();let mut control=initial.clone();assert_eq!(text_values::apply(&mut control,&parent,&declaration,&vars,&mut ample,true),Ok(true));let(used_work,used_copies,_,_)=ample.usage();
-  let TabSize::Length(length)=control.tab_size else {panic!("missing arithmetic value")};assert_eq!(length.resolve(0.0,20.0,16.0),Some(23.0));
+  let TabSize::Length(ref length)=control.tab_size else {panic!("missing arithmetic value")};assert_eq!(length.resolve(0.0,20.0,16.0),Some(23.0));
   // Leave enough for normalization/substitution, but remove the evaluator's
   // declared charge. Either caller allowance must produce a real refusal.
   for (work,copies) in [(used_work-math_work,8*1024*1024),(8*1024*1024,used_copies-math_copies)] {let mut budget=Budget::with_remaining(work,copies);let mut refused=initial.clone();assert_eq!(text_values::apply(&mut refused,&parent,&declaration,&vars,&mut budget,true),Err(()),"{source}/{work}/{copies}");assert_eq!(refused.tab_size,initial.tab_size);let(_,_,work_refused,copy_refused)=budget.usage();assert!(work_refused||copy_refused);let mut fresh=Budget::default();assert_eq!(text_values::apply(&mut refused,&parent,&declaration,&vars,&mut fresh,true),Ok(true));assert_eq!(refused.tab_size,control.tab_size);}
@@ -94,7 +94,7 @@ fn tab_size_number_math_keeps_length_types_and_other_property_grammars() {
 }
 #[test]
 fn tab_size_number_math_invalid_types_and_ranges_preserve_cascade_rules() {
- for source in ["calc(2 / 0)","calc(2 + 3px)","calc(2px * 3px)","calc(1% - 1%)"] {let(_,c)=styles("tab-size:3",&format!("tab-size:5;tab-size:{source}"));assert_eq!(c.tab_size,TabSize::Spaces(5.0),"{source}");let(_,c)=styles("tab-size:3",&format!("--tab:{source};tab-size:5;tab-size:var(--tab)"));assert_eq!(c.tab_size,TabSize::Spaces(3.0),"variable/{source}");assert!(inline_declaration_names(&format!("tab-size:{source}"),&["tab-size"],None).unwrap().is_empty());}
+ for source in ["calc(2 + 3px)","calc(2px * 3px)","calc(1% - 1%)"] {let(_,c)=styles("tab-size:3",&format!("tab-size:5;tab-size:{source}"));assert_eq!(c.tab_size,TabSize::Spaces(5.0),"{source}");let(_,c)=styles("tab-size:3",&format!("--tab:{source};tab-size:5;tab-size:var(--tab)"));assert_eq!(c.tab_size,TabSize::Spaces(3.0),"variable/{source}");assert!(inline_declaration_names(&format!("tab-size:{source}"),&["tab-size"],None).unwrap().is_empty());}
 }
 #[test]
 fn tab_size_number_math_work_and_copy_refusals_recover_without_style_mutation() {
@@ -182,7 +182,7 @@ fn tab_size_physical_arithmetic_resolves_ratios_and_font_before_inheritance() {
 }
 #[test]
 fn tab_size_physical_arithmetic_keeps_types_boundaries_and_other_length_grammar() {
- for value in ["calc(1in + 1)","calc(1in * 2cm)","calc(1in / 0)","calc(1in + 0%)","calc(1 in)","calc(1in+2px)","calc(1in \u{000b}+ 2px)"] {
+ for value in ["calc(1in + 1)","calc(1in * 2cm)","calc(1in + 0%)","calc(1 in)","calc(1in+2px)","calc(1in \u{000b}+ 2px)"] {
   let(_,c)=styles("tab-size:3",&format!("tab-size:5;tab-size:{value}"));assert_eq!(c.tab_size,TabSize::Spaces(5.0),"{value}");
   let(_,c)=styles("tab-size:3",&format!("--Tab:{value};tab-size:var(--Tab)"));assert_eq!(c.tab_size,TabSize::Spaces(3.0),"var {value}");
  }

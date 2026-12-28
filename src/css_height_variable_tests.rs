@@ -252,11 +252,11 @@ fn height_variable_shares_one_substitution_budget_and_preserves_other_dimensions
     assert_eq!(style.height, Length::Px(16.0));
     assert_eq!(
         (
-            style.width,
-            style.min_width,
-            style.max_width,
-            style.min_height,
-            style.max_height
+            style.width.clone(),
+            style.min_width.clone(),
+            style.max_width.clone(),
+            style.min_height.clone(),
+            style.max_height.clone()
         ),
         (
             Length::Percent(25.0),

@@ -87,7 +87,7 @@ pub(super) fn page_text(value: &mut crate::image::SvgStyle, parent: &Style) {
         &parent.font_families,
         parent.wanted_font(),
         parent.font_settings.clone(),
-        [pixels(parent.letter_spacing, parent.letter_spacing_known), pixels(parent.word_spacing, parent.word_spacing_known)],
+        [pixels(parent.letter_spacing.clone(), parent.letter_spacing_known), pixels(parent.word_spacing.clone(), parent.word_spacing_known)],
         matches!(parent.white_space, WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::BreakSpaces | WhiteSpace::BreakSpacesNoWrap),
         parent.spacing_rtl,
     );

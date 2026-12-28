@@ -141,8 +141,8 @@ fn css_translate_invalid_literals_do_not_win_and_unsupported_values_never_become
         "rotate(10deg)",
         "scale(2)",
         "matrix(2,0,0,1,2,3)",
-        "translate(1vmin)",
-        "translate(calc(1vmin + 2px))",
+        "translate(1cqw)",
+        "translate(calc(env(a) + 2px))",
         "translate(10001px)",
     ] {
         assert_eq!(
@@ -219,7 +219,7 @@ fn css_translate_computed_lengths_use_final_fonts_and_inherit_absolute_values() 
         x: Length::Percent(25.0),
         y: Length::Percent(50.0),
     };
-    expect(&doc, &output, "percent", percent);
+    expect(&doc, &output, "percent", percent.clone());
     expect(&doc, &output, "percent-inherit", percent);
     let text = doc.nodes[node(&doc, "parent")].children[0];
     assert!(matches!(doc.nodes[text].kind, NodeKind::Text(_)));
@@ -507,7 +507,7 @@ fn translation_lists_specified_functions_and_actual_cascade() {
         assert_eq!(normalize_transform(source),Ok(expected.to_owned()),"{source}");
         let (doc,out)=cascade("",&format!("<div id=target style='transform:{source}'></div>"));
         let value=out.computed_properties.read_transform(node(&doc,"target"));
-        assert!(matches!(value,Ok(Some(t)) if !t.is_none()),"known explicit transform required: {value:?}");
+        assert!(matches!(&value,Ok(Some(t)) if !t.is_none()),"known explicit transform required: {value:?}");
     }
     let(doc,out)=cascade("html{font-size:16px}","<div id=target style='font-size:10px;--move:translateX(2em) translateY(1rem);transform:var(--move)'></div>");
     assert!(matches!(out.computed_properties.read_transform(node(&doc,"target")),Ok(Some(t)) if !t.is_none()));
@@ -565,7 +565,7 @@ fn individual_translate_grammar_cascade_snapshot_and_funded_failure() {
     for source in ["1px,2px","1px 2px 0%","1px 2px 0px 4px","1px calc(1px + 2px) potato","potato","translateX(3px)"] {
         assert_eq!(normalize_individual_translate(source), Err(TransformSyntax::Invalid), "{source}");
     }
-    for source in ["1px 2px 1px","1px 2px 1e-999px","10001px","1px calc(1vmin + 2px)"] {
+    for source in ["1px 2px 1px","1px 2px 1e-999px","10001px","1px calc(env(a) + 2px)"] {
         assert_eq!(normalize_individual_translate(source), Err(TransformSyntax::Unsupported), "{source}");
     }
     let (doc,out)=cascade("#parent{font-size:20px;translate:2em 25%}#inherited{font-size:10px;translate:inherit}","<div id=parent><div id=inherited></div><div id=normal></div></div><div id=variable style='--move:3px 5%;translate:var(--move)'></div><div id=bad style='translate:7px;translate:1px,2px'></div><div id=unknown style='translate:1px 2px 1px'></div>");
@@ -590,11 +590,14 @@ fn css_translate_calculated_units_types_bounds_and_computed_inheritance() {
         ("translate(calc(2 * (10px + 5%)))", "translate(calc(10% + 20px))"),
         ("translate(calc(2px - 5px))", "translate(calc(-3px))"),
         ("translate(calc(100% - 100% + 1em))", "translate(calc(0% + 1em))"),
+        ("translate(min(1px,2px))", "translate(calc(1px))"),
+        ("translate(calc(2px / 0))", "translate(calc(infinity * 1px))"),
+        ("translate(calc(1vmin + 2px))", "translate(calc(1vmin + 2px))"),
+        ("translate(MAX(1EM, 5%), 1VMIN)", "translate(max(1em, 5%), 1vmin)"),
     ] { assert_eq!(normalize_transform(source), Ok(expected.to_owned()), "{source}"); }
     for source in [
-        "translate(calc(2px / 0))",
         "translate(calc(10001px))", "translate(calc(1e999px))",
-        "translate(calc(1vmin + 2px))", "translate(min(1px,2px))",
+        "translate(calc(env(a) + 2px))", "translate(min(1px,env(a)))",
         "translate3d(1px,2px,calc(0px))",
     ] { assert_eq!(normalize_transform(source), Err(TransformSyntax::Unsupported), "{source}"); }
     // These are no calculations of a length.
@@ -631,7 +634,7 @@ fn css_translate_viewport_normalization_context_inheritance_and_refusal() {
         ("translate(calc(5vh - 2vw))","translate(calc(5vh + -2vw))"),
     ] {assert_eq!(normalize_transform(source),Ok(expected.into()),"{source}");}
     assert_eq!(normalize_individual_translate("-5VW 2VH"),Ok("-5vw 2vh".into()));
-    for source in ["translate(10001vw)","translate3d(1px,2px,0vw)","translate(calc(10001vh))","translate(1vmin)"] {
+    for source in ["translate(10001vw)","translate3d(1px,2px,0vw)","translate(calc(10001vh))","translate(1cqmin)"] {
         assert_eq!(normalize_transform(source),Err(TransformSyntax::Unsupported),"{source}");
     }
     let doc=crate::html::parse("<style>#parent{font-size:20px;translate:calc(5vw + 1em + 5%) 5vh;transform:translateX(10vw)}#child{font-size:10px;translate:inherit;transform:inherit}#variable{--x:calc(-5vw + 2px);transform:translateX(var(--x))}</style><div id=parent><div id=child></div></div><div id=variable></div>");

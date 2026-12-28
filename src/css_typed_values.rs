@@ -72,25 +72,26 @@ fn side(name: &str) -> Option<usize> {
     ["top", "right", "bottom", "left"].iter().position(|side| *side == name)
 }
 
-fn one<T: Copy>(side: usize, value: T) -> Sides<T> {
-    let mut sides = [None; 4];
+fn one<T>(side: usize, value: T) -> Sides<T> {
+    let mut sides = [const { None }; 4];
     sides[side] = Some(value);
     sides
 }
 
 fn spacing(name: &str, value: &str, margin: bool) -> Option<Box<[Sides<Length>; 2]>> {
     if matches!(name, "margin" | "padding") {
-        return box_spacing::shorthand(value, margin).map(|values| Box::new([values.map(Some); 2]));
+        return box_spacing::shorthand(value, margin).map(|values| { let values = values.map(Some); Box::new([values.clone(), values]) });
     }
     if let Some(sides) = box_spacing::logical_sides(name, false) {
         let values = box_spacing::logical_values(value, margin, sides.len())?;
-        let mut result = [[None; 4]; 2];
+        let mut result = [const { [const { None }; 4] }; 2];
         for (rtl, result) in result.iter_mut().enumerate() {
-            for (&side, value) in box_spacing::logical_sides(name, rtl == 1)?.iter().zip(values) { result[side] = Some(value); }
+            for (&side, value) in box_spacing::logical_sides(name, rtl == 1)?.iter().zip(&values) { result[side] = Some(value.clone()); }
         }
         return Some(Box::new(result));
     }
-    Some(Box::new([one(side(name.split_once('-')?.1)?, box_spacing::length(value, margin)?); 2]))
+    let sides = one(side(name.split_once('-')?.1)?, box_spacing::length(value, margin)?);
+    Some(Box::new([sides.clone(), sides]))
 }
 
 fn border(name: &str, value: &str) -> Option<Typed> {
@@ -185,7 +186,7 @@ pub(super) fn prepare(declaration: &Declaration) -> Typed {
         (_, "inherit" | "initial" | "unset" | "revert" | "revert-layer") => return Typed::Text,
         _ => {}
     }
-    let calculated = value.contains("calc(");
+    let calculated = math::contained(&value);
     match name {
         // Calculations here are charged to the page's allowance when they run.
         "font-size" | "line-height" | "opacity" if calculated => Typed::Text,
@@ -209,9 +210,9 @@ pub(super) fn prepare(declaration: &Declaration) -> Typed {
     }
 }
 
-fn set<T: Copy>(target: &mut [T; 4], sides: &Sides<T>) {
+fn set<T: Clone>(target: &mut [T; 4], sides: &Sides<T>) {
     for (target, value) in target.iter_mut().zip(sides) {
-        if let Some(value) = value { *target = *value; }
+        if let Some(value) = value { target.clone_from(value); }
     }
 }
 
@@ -223,7 +224,7 @@ impl FontSize {
         if budget.work(self.bytes.saturating_mul(8)).and_then(|_| budget.copy(self.bytes.saturating_mul(3))).is_err() {
             return (parent.font_size, false);
         }
-        let size = font_size_computed(self.length, parent.font_size, root, environment);
+        let size = font_size_computed(self.length.clone(), parent.font_size, root, environment);
         (size.unwrap_or(parent.font_size), size.is_some() && (parent_known || !self.needs_parent) && (root_known || !self.needs_root))
     }
 }
@@ -240,19 +241,19 @@ impl Typed {
             Self::Background(value) => background_shorthand::apply(style, value.as_ref().clone(), stylesheet),
             Self::BackgroundImage(url) => style.background_image = url.clone().map(|url| BackgroundImage { url, stylesheet }),
             Self::Display(display, alias) => (style.display, style.display_alias) = (*display, *alias),
-            Self::Size(Size::Width, value) => (style.width, style.sized[0]) = (*value, true),
-            Self::Size(Size::Height, value) => (style.height, style.sized[1]) = (*value, true),
-            Self::Size(Size::MinWidth, value) => style.min_width = *value,
-            Self::Size(Size::MinHeight, value) => style.min_height = *value,
-            Self::Size(Size::FlexBasis, value) => style.flex_basis = *value,
-            Self::MaxWidth(value) => style.max_width = *value,
-            Self::MaxHeight(value) => style.max_height = *value,
+            Self::Size(Size::Width, value) => (style.width, style.sized[0]) = (value.clone(), true),
+            Self::Size(Size::Height, value) => (style.height, style.sized[1]) = (value.clone(), true),
+            Self::Size(Size::MinWidth, value) => style.min_width = value.clone(),
+            Self::Size(Size::MinHeight, value) => style.min_height = value.clone(),
+            Self::Size(Size::FlexBasis, value) => style.flex_basis = value.clone(),
+            Self::MaxWidth(value) => style.max_width = value.clone(),
+            Self::MaxHeight(value) => style.max_height = value.clone(),
             Self::BorderBox(value) => style.border_box = *value,
             Self::Inset(sides) => set(&mut style.inset, sides),
             Self::Margin(sides) => set(&mut style.margin, &sides[usize::from(style.spacing_rtl)]),
             Self::Padding(sides) => set(&mut style.padding, &sides[usize::from(style.spacing_rtl)]),
             Self::Border(edges, (width, solid, color, alpha)) => for index in (0..4).filter(|&index| edges[index]) {
-                style.border_width[index] = *width;
+                style.border_width[index] = width.clone();
                 style.border_solid[index] = *solid;
                 style.border_color[index] = *color;
                 style.border_alpha[index] = *alpha;
@@ -262,15 +263,15 @@ impl Typed {
             Self::BorderColor(sides) => for (index, value) in sides.iter().enumerate() {
                 if let Some(value) = value { (style.border_color[index], style.border_alpha[index]) = *value; }
             },
-            Self::BorderSpacing(value) => style.border_spacing = *value,
+            Self::BorderSpacing(value) => style.border_spacing = value.clone(),
             Self::FlexDirection(value) => style.flex_direction = *value,
             Self::FlexWrap(wrap, reverse) => (style.flex_wrap, style.flex_wrap_reverse) = (*wrap, *reverse),
             Self::FlexFlow(direction, wrap, reverse) => (style.flex_direction, style.flex_wrap, style.flex_wrap_reverse) = (*direction, *wrap, *reverse),
-            Self::Flex(grow, shrink, basis) => (style.flex_grow, style.flex_shrink, style.flex_basis) = (*grow, *shrink, *basis),
+            Self::Flex(grow, shrink, basis) => (style.flex_grow, style.flex_shrink, style.flex_basis) = (*grow, *shrink, basis.clone()),
             Self::FlexGrow(value) => style.flex_grow = *value,
             Self::FlexShrink(value) => style.flex_shrink = *value,
             Self::Gap(values) => for (target, value) in style.gap.iter_mut().zip(values) {
-                if let Some(value) = value { *target = *value; }
+                if let Some(value) = value { target.clone_from(value); }
             },
             Self::JustifyContent(pack, stretch) => (style.justify_content, style.grid_auto_stretch) = (*pack, *stretch),
             Self::AlignContent(value) => style.align_content = *value,
