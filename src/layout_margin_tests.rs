@@ -231,3 +231,11 @@ fn margins_of_any_blocks_agree_with_the_definitions() {
     }
     assert!(empty > 1000 && deep > 300, "{empty} {deep}");
 }
+
+/// A control that is a block takes its own height and none of a line of text.
+#[test]
+fn a_block_control_leaves_no_room_for_a_line() {
+    for control in ["<button id=a>x</button>", "<input id=a>", "<textarea id=a></textarea>", "<select id=a><option>x</select>"] {
+        check("#a{display:block;box-sizing:border-box;height:40px;margin:0 0 7px}#n{font-size:30px}", &format!("{control}<div id=n></div>"), &[("a", 0, 40), ("n", 47, 0)]);
+    }
+}

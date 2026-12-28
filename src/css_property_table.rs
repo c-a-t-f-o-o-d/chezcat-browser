@@ -84,6 +84,8 @@ table! {
     "image-rendering" YES (image_rendering);
     "display" NO (display, display_alias);
     "position" NO (position);
+    "float" NO (float);
+    "clear" NO (clear);
     "top" NO (inset[0]);
     "right" NO (inset[1]);
     "bottom" NO (inset[2]);

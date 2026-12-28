@@ -24,14 +24,14 @@ fn an_import_has_an_address_a_layer_and_media_queries() {
         ("@import 'a.css' layer;", "a.css", Some(""), ""), ("@import 'a.css' layer(x.y) screen;", "a.css", Some("x.y"), "screen"), ("@import url(a.css)LAYER( x )print;", "a.css", Some("x"), "print"), ("@import '';", "", None, ""),
         ("@import 'a.css' layer();", "a.css", None, "layer()"), ("@import 'a.css' layer(a,b);", "a.css", None, "layer(a,b)"), ("@import 'a.css' layer(inherit) all;", "a.css", None, "layer(inherit) all"),
         ("@import 'a.css' supports(display:block) screen;", "a.css", None, "screen"), ("@import 'a.css' layer(x) supports((display:block));", "a.css", Some("x"), ""),
-        ("@import 'a.css' supports(float:left) screen;", "a.css", None, "not all"), ("@import 'a.css' supports(not (float:left)) print;", "a.css", None, "print"), ("@import 'a.css' supports(selector(a) and (color:red));", "a.css", None, ""), ("@import 'a.css' supports();", "a.css", None, "not all"), ("@import 'a.css' supports (display:block);", "a.css", None, "supports (display:block)"),
+        ("@import 'a.css' supports(float:middle) screen;", "a.css", None, "not all"), ("@import 'a.css' supports(not (float:middle)) print;", "a.css", None, "print"), ("@import 'a.css' supports(selector(a) and (color:red));", "a.css", None, ""), ("@import 'a.css' supports();", "a.css", None, "not all"), ("@import 'a.css' supports (display:block);", "a.css", None, "supports (display:block)"),
         ("@import 'a.css' screen supports(display:block);", "a.css", None, "screen supports(display:block)"), ("@import src('a.css');", "a.css", None, ""), ("@import 'a.css' screen } p;", "a.css", None, "not all"), ("@import 'a.css' (min-width:1px", "a.css", None, "(min-width:1px)")] {
         assert_eq!(list(rule), [(address.to_owned(), layer.map(str::to_owned), media.to_owned())], "{rule}");
     }
     for rule in ["@import;", "@import a.css;", "@import url(a b.css);", "@import 'a.css", "@import {}", "@import 'a.css' {}", "@import foo('a.css');", "@imports 'a.css';", "@import src(a.css);", "import 'a.css';", "@import 1 'a.css';"] {
         assert_eq!(list(rule).len(), usize::from(rule == "@import 'a.css"), "{rule}");
     }
-    for (media, wanted) in [("", true), ("screen", true), ("(min-width:99999px)", true), ("print", false), ("not all", false), ("layer()", false), ("supports(float:left)", false), ("supports(color:red)", true), ("supports(color:red) print", false)] {
+    for (media, wanted) in [("", true), ("screen", true), ("(min-width:99999px)", true), ("print", false), ("not all", false), ("layer()", false), ("supports(float:middle)", false), ("supports(color:red)", true), ("supports(color:red) print", false)] {
         assert_eq!(imports(&format!("@import 'a' {media};"))[0].wanted(), wanted, "{media}");
     }
 }
@@ -56,7 +56,7 @@ fn rules_of_an_import_count_in_its_place() {
     let files = [("red", "p{color:red}"), ("blue", "p{color:blue}"), ("strong", "p.b{color:blue}"), ("open", "p{color:blue"), ("open media", "@media all{p{color:blue}"), ("brackets", "}p{color:red} p{color:blue}}"), ("words", "p{color:blue} trailing } words"),
         ("string", "p{color:blue}q{content:'a"), ("comment", "p{color:blue}/* a"), ("important", "p{color:blue!important}"), ("empty", "")];
     for (source, expected) in [("@import 'red';p{color:blue}", BLUE), ("@import 'strong';p{color:red}", BLUE), ("@import 'red';@import 'blue';", BLUE), ("@import 'blue';@import 'red';", RED), ("@import 'red';@import 'blue';@import 'red';", RED),
-        ("@import 'blue' print;p{}", 0), ("@import 'blue' screen;", BLUE), ("@import 'blue' (min-width:99999px);", 0), ("@import 'blue' print,screen;", BLUE), ("@import 'blue' junk junk;", 0), ("@import 'blue' supports(color:red);", BLUE), ("@import 'blue' supports(float:left);", 0), ("@import 'blue' supports(color:red) print;", 0), ("@import 'red' layer(a) supports(float:left);@import 'blue' layer(b);", BLUE),
+        ("@import 'blue' print;p{}", 0), ("@import 'blue' screen;", BLUE), ("@import 'blue' (min-width:99999px);", 0), ("@import 'blue' print,screen;", BLUE), ("@import 'blue' junk junk;", 0), ("@import 'blue' supports(color:red);", BLUE), ("@import 'blue' supports(float:middle);", 0), ("@import 'blue' supports(color:red) print;", 0), ("@import 'red' layer(a) supports(float:middle);@import 'blue' layer(b);", BLUE),
         ("@import 'strong' layer;p{color:red}", RED), ("@import 'red' layer(a);@import 'blue' layer(b);", BLUE), ("@layer b,a;@import 'red' layer(a);@import 'blue' layer(b);", RED), ("@import 'important' layer(a);p{color:red!important}", BLUE),
         ("@import 'missing' layer(b);@import 'blue' layer(a);@layer b{p{color:red}}", BLUE), ("@import 'missing' layer(b) print;@import 'blue' layer(a);@layer b{p{color:red}}", RED), ("@import 'missing';p{color:blue}", BLUE),
         ("@import 'open';@import 'red' print;p.c{color:red}", BLUE), ("@import 'open media' screen;p.c{color:red}", BLUE), ("@import 'brackets' screen;.c{color:red}", BLUE), ("@import 'words' layer;@layer x{.c{color:red}}", BLUE),

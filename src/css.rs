@@ -670,6 +670,10 @@ pub struct Style {
     /// Empty block ::before with a supported top padding, resolved in layout.
     pub before_block_padding_top: Option<Length>,
     pub(crate) display_alias:Option<&'static str>,
+    pub(crate) float:FloatSide,
+    pub(crate) clear:FloatSide,
+    /// The `clear` of an empty block `::after`.
+    pub(crate) after_clear:FloatSide,
     pub(crate) skip_contents: bool,
     pub position: Position,
     /// A non-none identity translation still establishes a containing block.
@@ -791,6 +795,9 @@ impl Default for Style {
             display: Display::Inline,
             before_block_padding_top: None,
             display_alias:None,
+            float:FloatSide::None,
+            clear:FloatSide::None,
+            after_clear:FloatSide::None,
             skip_contents: false,
             position: Position::Static,
             transform: Transform::None,
@@ -1382,6 +1389,7 @@ fn compute_cascade(
     let quirks = selector_names::quirks(doc);
     let mut margin_edges = margin_quirks::Edges::default();
     let mut matched: Vec<shared_styles::Match> = Vec::new();
+    let after_clears = rules.iter().any(float::clears_after);
     let mut variables = vec![custom_properties::Variables::default(); doc.nodes.len()];
     let mut eligible = vec![false; doc.nodes.len()];
     let mut complete = true;
@@ -1490,6 +1498,10 @@ fn compute_cascade(
                 .filter(|selector| selector.target==SelectorTarget::Before)
                 .filter(|selector| matches_selector_target(selector,index,&match_context,&mut rule_budget,SelectorTarget::Before))
                 .map(|selector| selector.specificity).max();
+            let after_specificity = if !after_clears { None } else { rule.selectors.iter()
+                .filter(|selector| selector.target==SelectorTarget::After)
+                .filter(|selector| matches_selector_target(selector,index,&match_context,&mut rule_budget,SelectorTarget::After))
+                .map(|selector| selector.specificity).max() };
             let spent = before - rule_budget;
             budget -= spent;
             if let Some(meter) = meter.as_deref_mut() {
@@ -1497,8 +1509,8 @@ fn compute_cascade(
                 if rule_budget == 0 && meter.remaining_work() == 0 { return Err("CSS selector job work limit reached.".into()); }
             }
             if budget == 0 { complete = false; }
-            if specificity.is_some() || before_specificity.is_some() {
-                matched.push((order, specificity, before_specificity));
+            if specificity.is_some() || before_specificity.is_some() || after_specificity.is_some() {
+                matched.push((order, specificity, [before_specificity, after_specificity]));
             }
         }
         // An earlier element with the same inputs already has the result.
@@ -1649,6 +1661,7 @@ fn compute_cascade(
         if tag == "textarea" && doc.attr(index, "wrap").is_some_and(|wrap| wrap.eq_ignore_ascii_case("off")) {
             style.white_space = WhiteSpace::Pre;
         }
+        float::hints(&mut style, doc, index, tag);
         if tag == "table" {
             if let Some(spacing) = doc.attr(index, "cellspacing").and_then(html_pixels) {
                 style.border_spacing = [Length::Px(spacing), Length::Px(spacing)];
@@ -1679,9 +1692,10 @@ fn compute_cascade(
         }
         let mut applicable = Vec::new();
         let mut before_applicable = Vec::new();
+        let mut after_applicable = Vec::new();
         let mut has_transform = false;
         let mut has_direction = false;
-        for &(order, specificity, before_specificity) in &matched {
+        for &(order, specificity, [before_specificity, after_specificity]) in &matched {
             let rule = &rules[order];
             if let Some(specificity) = specificity {
                 if let Some(meter) = meter.as_deref_mut() {
@@ -1713,6 +1727,12 @@ fn compute_cascade(
                         before_applicable.push(((declaration.important,specificity,order,declaration_order),declaration));
                     }
                 }
+            }
+            if let Some(specificity) = after_specificity {
+                if let Some(meter) = meter.as_deref_mut() { meter.work(rule.declarations.len())?; meter.copies(rule.declarations.len().saturating_mul(128))?; }
+                after_applicable.extend(rule.declarations.iter().enumerate()
+                    .filter(|(_, declaration)| matches!(declaration.name.as_str(), "content" | "display" | "clear" | "all"))
+                    .map(|(at, declaration)| ((declaration.important, specificity, order, at), declaration)));
             }
         }
         if let Some(meter) = meter.as_deref_mut() { meter.source(doc.attr(index, "style").map_or(0, str::len))?; }
@@ -2262,6 +2282,8 @@ fn compute_cascade(
             individual_translates.insert(index, known.then_some(value));
         }
         if !transform_known.is_empty() { transform_known[index] = known; }
+        float::settle(&mut style, parent.display.flex_container() || parent.display==Display::Grid,
+            matches!(parent.display, Display::Table | Display::TableRowGroup | Display::TableRow));
         if style.display==Display::InlineFlex && (parent.display.flex_container() || parent.display==Display::Grid || matches!(style.position,Position::Absolute|Position::Fixed)) {style.display=Display::Flex;}
         // Grid children establish independent formatting contexts. Retain the
         // computed blockification for geometry and transform applicability too.
@@ -2320,6 +2342,14 @@ fn compute_cascade(
                 style.before_block_padding_top=padding_top.flatten();
             }
         }
+        if !after_applicable.is_empty() {
+            if let Some(meter)=meter.as_deref_mut() { meter.work(after_applicable.len().saturating_mul(16))?; }
+            after_applicable.sort_by_key(|&(priority,_)| {
+                let layer=rules[priority.2].layer;
+                (priority.0,if priority.0 {usize::MAX-layer}else{layer},priority.1,priority.2,priority.3)
+            });
+            style.after_clear = float::after_clear(after_applicable.into_iter().map(|(_, declaration)| declaration));
+        }
         if let Some(end) = style.align_end { style.align = if end == style.spacing_rtl { Align::Left } else { Align::Right }; }
         computed[index] = std::sync::Arc::new(style);
         if let Some(inputs) = inputs.filter(|_| complete) { shared.offer(inputs, &matched, index); }
@@ -2355,7 +2385,7 @@ fn compute_cascade(
         presentation.try_reserve_exact(presented.len()).map_err(|_|"Computed presentation snapshot reservation failed.")?;
         let extra=presentation.capacity().checked_sub(presented.len()).and_then(|n|n.checked_mul(std::mem::size_of::<computed_style::ComputedPresentation>())).ok_or("Computed presentation extra backing overflow.")?;
         if extra!=0{if let Some(meter)=meter.as_deref_mut(){meter.copies(extra)?;}}
-        presentation.extend(presented.iter().map(|&index|(index,&computed[index])).map(|(index,style)|computed_style::ComputedPresentation{font_choice:style.font_choice,font_settings:style.font_settings.clone(),italic:style.italic,rtl:style.spacing_rtl,scope:style.direction_scope,align:style.align,align_end:style.align_end,font_weight:style.font_weight,image_rendering:style.image_rendering,text_indent:computed_style::text_indent_value(style,environment),line_height:computed_style::line_height_value(style,font_sizes.get(&index).is_none_or(Option::is_some)),object_fit:style.object_fit,object_position:style.object_position.clone().map(computed_style::object_position_value),display:computed_style::style_display(style),color:style.color,visible:style.visible,skip_contents:style.skip_contents,pointer_events:style.pointer_events,z_index:style.z_index.clone(),order:style.order.clone(),white_space:style.white_space,overflow_wrap:style.overflow_wrap,word_break:style.word_break,line_break:style.line_break,hyphens:style.hyphens,tab_size:style.tab_size_known.then_some(style.tab_size.clone()),word_spacing:computed_style::spacing_value(&style.word_spacing,style.word_spacing_known,style,environment),letter_spacing:computed_style::spacing_value(&style.letter_spacing,style.letter_spacing_known,style,environment),justify_items:style.justify_items,justify_self:style.justify_self,scroll_margin:style.scroll_margin.clone().map(|value|value.resolve(0.0,style.font_size,style.root_font_size)),scroll_padding:style.scroll_padding.clone().map(|value|scroll_padding::computed(value,style.font_size,style.root_font_size))}));
+        presentation.extend(presented.iter().map(|&index|(index,&computed[index])).map(|(index,style)|computed_style::ComputedPresentation{font_choice:style.font_choice,font_settings:style.font_settings.clone(),italic:style.italic,rtl:style.spacing_rtl,scope:style.direction_scope,align:style.align,align_end:style.align_end,font_weight:style.font_weight,image_rendering:style.image_rendering,text_indent:computed_style::text_indent_value(style,environment),line_height:computed_style::line_height_value(style,font_sizes.get(&index).is_none_or(Option::is_some)),object_fit:style.object_fit,object_position:style.object_position.clone().map(computed_style::object_position_value),display:computed_style::style_display(style),color:style.color,visible:style.visible,skip_contents:style.skip_contents,pointer_events:style.pointer_events,float:style.float,clear:style.clear,z_index:style.z_index.clone(),order:style.order.clone(),white_space:style.white_space,overflow_wrap:style.overflow_wrap,word_break:style.word_break,line_break:style.line_break,hyphens:style.hyphens,tab_size:style.tab_size_known.then_some(style.tab_size.clone()),word_spacing:computed_style::spacing_value(&style.word_spacing,style.word_spacing_known,style,environment),letter_spacing:computed_style::spacing_value(&style.letter_spacing,style.letter_spacing_known,style,environment),justify_items:style.justify_items,justify_self:style.justify_self,scroll_margin:style.scroll_margin.clone().map(|value|value.resolve(0.0,style.font_size,style.root_font_size)),scroll_padding:style.scroll_padding.clone().map(|value|scroll_padding::computed(value,style.font_size,style.root_font_size))}));
     }
     Ok(CascadeOutput { has_hover:prepared.has_hover,styles: computed, computed_properties: ComputedProperties::new(variables, eligible, complete, overflows, positions, transforms, has_transform_geometry, canvas_foregrounds, opacities, touch_actions, font_sizes, presentation, slots, svg_geometry).with_individual_translates(individual_translates), stylesheet_cache:prepared.cache })
 }
@@ -6500,3 +6530,10 @@ mod env_tests;
 
 #[path="css_margin_quirks.rs"]
 mod margin_quirks;
+
+#[path="css_float.rs"]
+mod float;
+pub(crate) use float::Side as FloatSide;
+#[cfg(test)]
+#[path="css_float_tests.rs"]
+mod float_tests;

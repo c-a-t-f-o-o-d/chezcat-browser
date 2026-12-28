@@ -528,6 +528,8 @@ impl Engine<'_> {
                     let mut leading_space = false;
                     let mut leading_space_width = 0;
                     let mut started = false;
+                    // The floats beside the current line.
+                    let mut floating = 0i32;
                     let mut collapsed_context = matches!(style.white_space, WhiteSpace::PreLine | WhiteSpace::PreLineNoWrap);
                     for &child in self.layout_children(node) {
                         if self.styles[child].display == Display::None
@@ -555,7 +557,7 @@ impl Engine<'_> {
                             hyphen = 0;
                             if first_line.is_none() { first_line = Some(line); first_line_content = line_content; }
                             else { middle = middle.max(line); }
-                            preferred = preferred.max(line);
+                            preferred = preferred.max(line.saturating_add(std::mem::take(&mut floating)));
                             line = 0;
                             pending_space = false;
                             last_letter = None;
@@ -596,6 +598,13 @@ impl Engine<'_> {
                         } else { dimensions };
                         let outer = dimensions.preferred.saturating_add(margin[1] + margin[3]);
                         let mut child_min = dimensions.minimum.saturating_add(margin[1] + margin[3]);
+                        if child_style.float != css::FloatSide::None && !style.display.flex_container() && style.display != Display::Grid
+                            && matches!(self.doc.nodes[child].kind, NodeKind::Element { .. }) {
+                            if child_style.clear != css::FloatSide::None { preferred = preferred.max(std::mem::take(&mut floating)); }
+                            floating = floating.saturating_add(outer).max(0);
+                            minimum = minimum.max(child_min);
+                            continue;
+                        }
                         if row {
                             tabs = 2;
                             preferred_tabs_compatible = false;
@@ -620,7 +629,10 @@ impl Engine<'_> {
                             ascii_head_open = false;
                             ascii_tail = 0;
                             hyphen = 0;
-                            preferred = preferred.max(line).max(outer);
+                            let beside = std::mem::take(&mut floating);
+                            preferred = preferred.max(line.saturating_add(beside)).max(outer);
+                            // A block with its own flow stands beside the floats.
+                            if child_style.clear == css::FloatSide::None && Self::holds_floats(child_style) { preferred = preferred.max(outer.saturating_add(beside)); }
                             line = 0;
                             last_letter = None;
                             minimum = minimum.max(child_min);
@@ -782,7 +794,7 @@ impl Engine<'_> {
                                         first_line_content = line_content || fragment.first_content;
                                     } else { middle = middle.max(joined); }
                                     middle = middle.max(fragment.middle);
-                                    preferred = preferred.max(joined).max(fragment.middle);
+                                    preferred = preferred.max(joined.saturating_add(std::mem::take(&mut floating))).max(fragment.middle);
                                     line = fragment.last.saturating_add(margin[1]);
                                     line_content = fragment.last_content;
                                     last_letter = fragment.last_letter;
@@ -885,7 +897,7 @@ impl Engine<'_> {
                     // A newly joined tab minimum is also a lower bound on
                     // preferred width; full mixed-tab max-content joins remain
                     // a separate approximation.
-                    let mut preferred = preferred.max(line).max(tab_minimum).clamp(0, MAX_WIDTH);
+                    let mut preferred = preferred.max(line.saturating_add(floating)).max(tab_minimum).clamp(0, MAX_WIDTH);
                     // Exact single-word contribution: percentage terms resolve
                     // against zero here and the actual inner width at placement.
                     // Complex multi-line intrinsic summaries stay independent.

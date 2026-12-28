@@ -19,7 +19,7 @@ pub(in crate::css) const VALUES: &[(&str, &str, &str)] = &[
     ("math-style", "compact", "compact"), ("math-shift", "compact", "compact"), ("math-depth", "2", "3"),
     ("list-style-type", "square", "none"), ("caption-side", "bottom", "bottom"), ("border-spacing", "5px", "6px"),
     ("visibility", "hidden", "hidden"), ("pointer-events", "none", "all"), ("image-rendering", "pixelated", "pixelated"),
-    ("display", "flex", "inline-block"), ("position", "relative", "absolute"), ("top", "1px", "2px"), ("right", "1px", "2px"),
+    ("display", "flex", "inline-block"), ("position", "relative", "absolute"), ("float", "left", "right"), ("clear", "left", "both"), ("top", "1px", "2px"), ("right", "1px", "2px"),
     ("bottom", "1px", "2px"), ("left", "1px", "2px"), ("z-index", "3", "4"), ("order", "3", "4"), ("opacity", "0.5", "0.25"),
     ("overflow-x", "hidden", "scroll"), ("overflow-y", "hidden", "scroll"), ("content-visibility", "hidden", "hidden"),
     ("touch-action", "none", "pan-x"),
