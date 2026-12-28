@@ -396,7 +396,7 @@ impl Predicate {
         // The anchor of a relative selector never reaches a list, so all share them.
         let tables = context.positions.filter(|_| children.len() >= MANY);
         if let Some(tables) = tables {
-            let known = tables.0.borrow().get(&(parent, kind)).cloned();
+            let known = tables.tables.borrow().get(&(parent, kind)).cloned();
             match known {
                 Some(Some(table)) => {
                     if !pay(budget, 1) { return None; }
@@ -406,11 +406,11 @@ impl Predicate {
                 }
                 Some(None) => {
                     let table = std::rc::Rc::new(Table::count(context, children, kind == TYPED, counts, budget)?);
-                    tables.0.borrow_mut().insert((parent, kind), Some(table));
+                    tables.tables.borrow_mut().insert((parent, kind), Some(table));
                     return self.place(context, node, budget);
                 }
                 // One question alone costs less than a table.
-                None => { tables.0.borrow_mut().insert((parent, kind), None); }
+                None => { tables.tables.borrow_mut().insert((parent, kind), None); }
             }
         }
         // An element outside of the list has no place in it.
@@ -478,7 +478,27 @@ impl Table {
 /// The tables of one pass over an unchanged document, by parent and kind.
 /// Nothing stands for a table that was asked for once.
 #[derive(Default)]
-pub(super) struct Positions(RefCell<HashMap<(usize, usize), Option<std::rc::Rc<Table>>>>);
+pub(super) struct Positions {
+    tables: RefCell<HashMap<(usize, usize), Option<std::rc::Rc<Table>>>>,
+    /// The place of each node in the child list of its parent.
+    slots: std::cell::OnceCell<Vec<usize>>,
+}
+
+impl Positions {
+    pub(super) fn slot(&self, doc: &Document, node: usize, budget: &mut usize) -> Option<usize> {
+        if self.slots.get().is_none() && !pay(budget, doc.nodes.len()) { return None; }
+        let slots = self.slots.get_or_init(|| {
+            let mut slots = vec![usize::MAX; doc.nodes.len()];
+            for parent in &doc.nodes {
+                for (slot, &child) in parent.children.iter().enumerate() {
+                    if let Some(place) = slots.get_mut(child) { *place = slot; }
+                }
+            }
+            slots
+        });
+        slots.get(node).copied()
+    }
+}
 
 /// The list behind `of` with a number that no other list has.
 #[derive(Debug)]

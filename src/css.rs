@@ -208,7 +208,8 @@ const INITIAL_COLOR:u32=0x26364a;
 
 const MAX_DECLARATIONS: usize = 4096;
 const MAX_GROUPED_BOX_BYTES: usize = 2048;
-const MAX_SELECTOR_BYTES: usize = 512;
+/// Queries up to this length pay nothing for their syntax when it is simple.
+const FREE_QUERY_BYTES: usize = 8 * 1024;
 const MAX_SELECTOR_NESTING: usize = 8;
 const MAX_MATCH_STEPS: usize = 128_000_000;
 use crate::stylesheet_source_budget::{STYLESHEET_DOCUMENT_BYTES,SOURCE_WORK_CHUNK,SOURCE_WORK_PER_CHUNK};
@@ -978,7 +979,7 @@ enum AttributeOperator {Exact,Token,Dash,Prefix,Suffix,Substring}
 #[path="css_attribute_substrings.rs"]
 mod attribute_substrings;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Relation {
     Descendant,
     Child,
@@ -1070,7 +1071,6 @@ pub fn query_scoped_with_topology(
     budget:&mut usize,parents:&[Option<usize>],sibling_slots:&[usize],first_only:bool,copy_budget:&mut usize,
     scope:Option<usize>,
 )->Result<Vec<usize>,String> {
-    if source.len()>MAX_SELECTOR_BYTES*16{return Err("Selector query exceeds 8 KiB.".into());}
     let (group_work, group_storage)=selector_groups::query_cost(source);
     let storage=structural::query_cost(source).max(group_storage);
     let syntax_work=group_work.max(if storage==0{0}else{source.len().saturating_mul(4)});
@@ -1105,7 +1105,7 @@ pub fn query_scoped_with_topology(
 
 pub fn valid_query_selector(source: &str) -> bool { valid_selector_in(source, &selector_names::Namespaces::default()) }
 fn valid_selector_in(source: &str, names: &selector_names::Namespaces) -> bool {
-    source.len() <= MAX_SELECTOR_BYTES * 16 && parse_selector_list_in(&syntax::given(source), false, names).is_some()
+    parse_selector_list_in(&syntax::given(source), false, names).is_some()
 }
 
 #[cfg(test)]
@@ -1120,9 +1120,6 @@ fn query_matches(
     result_limit:Option<usize>,
     copy_budget:&mut usize,
 ) -> Result<Vec<usize>, String> {
-    if source.len() > MAX_SELECTOR_BYTES * 16 {
-        return Err("Selector query exceeds 8 KiB.".into());
-    }
     let selectors = parse_selector_list(&syntax::given(source), false)
         .ok_or("Invalid selector or selector syntax outside the supported subset.")?;
     let cost = doc.nodes.len().saturating_mul(3);
@@ -3201,13 +3198,17 @@ fn parse_selector(source: &str) -> Option<Selector> {
     parse_selector_at_depth(source, 0, &mut state)
 }
 
+/// Each part stays at its highest value and never carries into the next one.
+fn add_specificity(sum: &mut (u16, u16, u16), more: (u16, u16, u16)) {
+    *sum = (sum.0.saturating_add(more.0), sum.1.saturating_add(more.1), sum.2.saturating_add(more.2));
+}
+
 fn parse_selector_at_depth(source: &str, depth: usize, state: &mut selector_groups::ParseState<'_>) -> Option<Selector> {
     let free_subject = std::mem::take(&mut state.free_subject);
     if !state.admit(depth <= MAX_SELECTOR_NESTING) { return None; }
     // White space at the end can belong to an escape.
     let source = source.trim_ascii_start();
     if source.is_empty() { return None; }
-    if !state.admit(selector_comments::within_limit(source, MAX_SELECTOR_BYTES, true)) { return None; }
     let bytes = source.as_bytes();
     let mut position = 0;
     skip_selector_space(bytes, &mut position);
@@ -3216,7 +3217,7 @@ fn parse_selector_at_depth(source: &str, depth: usize, state: &mut selector_grou
     let mut relations = Vec::new();
     let mut specificity = (0u16, 0u16, 0u16);
     let mut target=SelectorTarget::Element;
-    while position < bytes.len() && parts.len() < 12 {
+    while position < bytes.len() {
         let compound_start = position;
         let mut part = Compound {
             universal: false,
@@ -3244,7 +3245,7 @@ fn parse_selector_at_depth(source: &str, depth: usize, state: &mut selector_grou
             (space, typed) = (named, true);
             part.universal = local.is_none();
             part.tag = local.map(std::borrow::Cow::into_owned);
-            specificity.2 += u16::from(part.tag.is_some());
+            add_specificity(&mut specificity, (0, 0, u16::from(part.tag.is_some())));
         }
         part.namespace = selector_names::wanted(space, state);
         loop {
@@ -3259,16 +3260,16 @@ fn parse_selector_at_depth(source: &str, depth: usize, state: &mut selector_grou
                     position = end;
                     if id {
                         part.ids.push(name.into_owned());
-                        specificity.0 += 1;
+                        add_specificity(&mut specificity, (1, 0, 0));
                     } else {
                         part.classes.push(name.into_owned());
-                        specificity.1 += 1;
+                        add_specificity(&mut specificity, (0, 1, 0));
                     }
                 }
                 Some(b'[') => {
                     part.attributes
                         .push(parse_attribute(source, &mut position, state)?);
-                    specificity.1 += 1;
+                    add_specificity(&mut specificity, (0, 1, 0));
                 }
                 Some(b':') => {
                     position += 1;
@@ -3286,7 +3287,7 @@ fn parse_selector_at_depth(source: &str, depth: usize, state: &mut selector_grou
                         // It never repairs a malformed suffix or later combinator.
                         skip_selector_space(bytes, &mut position);
                         if position != bytes.len() {return None;}
-                        specificity.2+=1;
+                        add_specificity(&mut specificity, (0, 0, 1));
                         break;
                     }
                     let (name,end)=syntax::name_at(source,position)?;
@@ -3299,16 +3300,14 @@ fn parse_selector_at_depth(source: &str, depth: usize, state: &mut selector_grou
                         target=if name.eq_ignore_ascii_case("before") {SelectorTarget::Before} else {SelectorTarget::After};
                         skip_selector_space(bytes,&mut position);
                         if position!=bytes.len() {return None;}
-                        specificity.2+=1;
+                        add_specificity(&mut specificity, (0, 0, 1));
                         break;
                     } else if name.eq_ignore_ascii_case("not") || name.eq_ignore_ascii_case("is") || name.eq_ignore_ascii_case("where") {
                         let negation = name.eq_ignore_ascii_case("not");
                         let arguments = selector_groups::arguments(source, &mut position, depth, !negation, state)?;
                         if !name.eq_ignore_ascii_case("where") {
                             let maximum = arguments.iter().map(|selector| selector.specificity).max().unwrap_or((0, 0, 0));
-                            specificity.0 = specificity.0.checked_add(maximum.0).or_else(|| { state.refused = true; None })?;
-                            specificity.1 = specificity.1.checked_add(maximum.1).or_else(|| { state.refused = true; None })?;
-                            specificity.2 = specificity.2.checked_add(maximum.2).or_else(|| { state.refused = true; None })?;
+                            add_specificity(&mut specificity, maximum);
                         }
                         let groups = if negation { &mut part.negations } else { &mut part.groups };
                         state.reserve(groups, 1)?;
@@ -3317,34 +3316,31 @@ fn parse_selector_at_depth(source: &str, depth: usize, state: &mut selector_grou
                         if state.in_has { return None; }
                         let arguments = selector_groups::relative_arguments(source, &mut position, depth, state)?;
                         let maximum = arguments.iter().map(|selector| selector.specificity).max()?;
-                        specificity.0 = specificity.0.checked_add(maximum.0).or_else(|| { state.refused = true; None })?;
-                        specificity.1 = specificity.1.checked_add(maximum.1).or_else(|| { state.refused = true; None })?;
-                        specificity.2 = specificity.2.checked_add(maximum.2).or_else(|| { state.refused = true; None })?;
+                        add_specificity(&mut specificity, maximum);
                         state.reserve(&mut part.relational, 1)?;
                         part.relational.push(arguments);
                     } else if name.eq_ignore_ascii_case("scope") {
-                        part.scope=true;specificity.1+=1;
+                        part.scope=true;add_specificity(&mut specificity, (0, 1, 0));
                     } else if structural::name(name) {
                         let predicate = structural::parse(name, source, &mut position, depth, state)?;
                         let maximum = predicate.listed().iter().map(|selector| selector.specificity).max().unwrap_or((0, 0, 0));
-                        specificity.0 = specificity.0.checked_add(maximum.0).or_else(|| { state.refused = true; None })?;
-                        specificity.1 = specificity.1.checked_add(maximum.1).and_then(|sum| sum.checked_add(1)).or_else(|| { state.refused = true; None })?;
-                        specificity.2 = specificity.2.checked_add(maximum.2).or_else(|| { state.refused = true; None })?;
+                        add_specificity(&mut specificity, maximum);
+                        add_specificity(&mut specificity, (0, 1, 0));
                         part.structural.push(predicate);
                     } else if name.eq_ignore_ascii_case("root") {
-                        part.root=true;specificity.1+=1;
+                        part.root=true;add_specificity(&mut specificity, (0, 1, 0));
                     } else if name.eq_ignore_ascii_case("target") {
-                        part.target=true;specificity.1+=1;
+                        part.target=true;add_specificity(&mut specificity, (0, 1, 0));
                     } else if name.eq_ignore_ascii_case("hover") {
-                        part.hover=true;specificity.1+=1;
+                        part.hover=true;add_specificity(&mut specificity, (0, 1, 0));
                     } else if name.eq_ignore_ascii_case("focus") {
-                        part.focus=true;specificity.1+=1;
+                        part.focus=true;add_specificity(&mut specificity, (0, 1, 0));
                     } else if name.eq_ignore_ascii_case("focus-within") {
-                        part.focus_within=true;specificity.1+=1;
+                        part.focus_within=true;add_specificity(&mut specificity, (0, 1, 0));
                     } else if name.eq_ignore_ascii_case("checked") {
-                        part.checked=true;specificity.1+=1;
+                        part.checked=true;add_specificity(&mut specificity, (0, 1, 0));
                     } else if name.eq_ignore_ascii_case("disabled") {
-                        part.disabled=true;specificity.1+=1;
+                        part.disabled=true;add_specificity(&mut specificity, (0, 1, 0));
                     } else {
                         return None;
                     }
@@ -3384,7 +3380,6 @@ fn parse_selector_at_depth(source: &str, depth: usize, state: &mut selector_grou
             return None;
         }
     }
-    if !state.admit(position == bytes.len() || parts.len() < 12) { return None; }
     if position != bytes.len() || relations.len() + 1 != parts.len() {
         return None;
     }
@@ -3668,7 +3663,9 @@ fn matches_selector_target(
         if *budget!=0 {*budget-=1;}
         return false;
     }
-    fn at(
+    /// Whether one compound matches an element, for the first one with the
+    /// relation to the anchor of `:has()`.
+    fn fits(
         selector: &Selector,
         part: usize,
         node: usize,
@@ -3808,44 +3805,50 @@ fn matches_selector_target(
         if part == 0 {
             return selector.relative.is_none_or(|relation|relational::anchored(relation,node,context,budget));
         }
-        let mut parent = context.parents.get(node).copied().flatten();
-        match selector.relations[part - 1] {
-            Relation::Child => {
-                parent.is_some_and(|parent| at(selector, part - 1, parent, context, budget))
-            }
-            Relation::Descendant => {
-                for _ in 0..128 {
-                    let Some(index) = parent else {
-                        break;
-                    };
-                    if at(selector, part - 1, index, context, budget) {
-                        return true;
-                    }
-                    if *budget == 0 {
-                        break;
-                    }
-                    parent = context.parents.get(index).copied().flatten();
-                }
-                false
-            }
-            Relation::AdjacentSibling => context.previous_element(node,budget)
-                .is_some_and(|previous| at(selector, part - 1, previous, context, budget)),
-            Relation::GeneralSibling => {
-                let mut previous = context.previous_element(node,budget);
-                while let Some(index) = previous {
-                    if at(selector, part - 1, index, context, budget) {
-                        return true;
-                    }
-                    if *budget == 0 {
-                        break;
-                    }
-                    previous = context.previous_element(index,budget);
-                }
-                false
+        true
+    }
+    // From the subject to the left. A compound that fails sends the search back
+    // to the last step with a choice: first to an earlier sibling, then to a
+    // higher ancestor. Steps before the last descendant step never help, since
+    // a lower start has all ancestors of a higher one. So two places are enough,
+    // however long the selector is.
+    let (mut part, mut node) = (selector.parts.len() - 1, node);
+    let (mut ancestors, mut siblings) = (None, None);
+    loop {
+        let mut next = None;
+        if fits(selector, part, node, context, budget) {
+            if part == 0 { return true; }
+            part -= 1;
+            let relation = selector.relations[part];
+            next = match relation {
+                Relation::Child | Relation::Descendant => context.parents.get(node).copied().flatten(),
+                Relation::AdjacentSibling | Relation::GeneralSibling => context.previous_element(node, budget),
+            };
+            match (relation, next) {
+                // Without a parent there is no higher ancestor to go to.
+                (Relation::Child | Relation::Descendant, None) => return false,
+                (Relation::Descendant, Some(at)) => (ancestors, siblings) = (Some((part, at)), None),
+                (Relation::GeneralSibling, Some(at)) => siblings = Some((part, at)),
+                _ => {}
             }
         }
+        if *budget == 0 { return false; }
+        if next.is_none() {
+            if let Some((from, at)) = siblings {
+                next = context.previous_element(at, budget);
+                siblings = next.map(|at| (from, at));
+                part = from;
+            }
+        }
+        if next.is_none() {
+            let Some((from, at)) = ancestors else { return false; };
+            next = context.parents.get(at).copied().flatten();
+            ancestors = next.map(|at| (from, at));
+            part = from;
+        }
+        let Some(at) = next else { return false; };
+        node = at;
     }
-    at(selector, selector.parts.len() - 1, node, context, budget)
 }
 
 fn parse_declarations(source: &str) -> Vec<Declaration> {
@@ -6157,9 +6160,9 @@ mod tests {
         let order:Vec<_>=(0..doc.nodes.len()).collect();
         assert!(query_first(&doc,"[type='check\\box']",&order,None,&mut work).unwrap().is_none());
         assert!(parse_selector(&["div"; 12].join(" ~ ")).is_some());
-        assert!(parse_selector(&["div"; 13].join(" ~ ")).is_none());
+        assert!(parse_selector(&["div"; 13].join(" ~ ")).is_some());
         assert!(
-            parse_selector(&format!("[data-x='{}']", "a".repeat(MAX_SELECTOR_BYTES))).is_none()
+            parse_selector(&format!("[data-x='{}']", "a".repeat(FREE_QUERY_BYTES * 2))).is_some()
         );
         assert!(parse_selector_list(&["input"; 16].join(","), false).is_some());
         assert!(parse_selector_list(&["input"; 17].join(","), false).is_some());

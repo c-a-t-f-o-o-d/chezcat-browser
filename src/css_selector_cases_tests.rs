@@ -147,10 +147,172 @@ fn places_among_many_siblings_are_those_of_a_count() {
             ("[id]:only-of-type", String::new()),
         ];
         for (selector, wanted) in cases { assert_eq!(styled(&body, selector), wanted, "{selector} among {length}"); }
-        // Each element with a later sibling asks for the same places. The walk to
-        // the later siblings takes most of the work, so this stays with short rows.
-        if length > 33 { continue; }
+        // Each element with a later sibling asks for the same places.
         let d = html::parse(&body);
         assert_eq!(found(&d, "[id]:has(~ .k:nth-last-child(1 of .k))"), all(&|i| (i + 1..length).any(&marked)), "{length}");
     }
+}
+
+/// The definition of the combinators, without any shortcut.
+fn by_definition(d: &Document, parents: &[usize], node: usize, steps: &[(char, String)]) -> bool {
+    let ((_, compound), rest) = steps.split_last().unwrap();
+    let fits = match compound.strip_prefix('.') { Some(class) => d.attr(node, "class") == Some(class), None => compound == "*" || matches!(&d.nodes[node].kind, NodeKind::Element { tag, .. } if tag == compound) };
+    if !fits { return false; }
+    if rest.is_empty() { return true; }
+    let above = |node: usize| std::iter::successors(Some(parents[node]), |&at| Some(parents[at])).take_while(|&at| at != 0);
+    let before = |node: usize| {
+        let row = &d.nodes[parents[node]].children;
+        let at = row.iter().position(|&child| child == node).unwrap();
+        row[..at].iter().rev().copied().filter(|&child| matches!(d.nodes[child].kind, NodeKind::Element { .. }))
+    };
+    let go = |at: usize| by_definition(d, parents, at, rest);
+    match steps[steps.len() - 1].0 {
+        ' ' => above(node).any(go),
+        '>' => above(node).take(1).any(go),
+        '+' => before(node).take(1).any(go),
+        _ => before(node).any(go),
+    }
+}
+
+#[test]
+fn combinators_agree_with_their_definition() {
+    let mut seed = 7_u64;
+    let mut next = |below: u64| { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (seed >> 33) % below };
+    let (mut hits, mut misses) = (0, 0);
+    for _ in 0..12 {
+        let (mut body, mut open) = (String::new(), Vec::new());
+        for i in 0..70 {
+            while open.len() > 9 || !open.is_empty() && next(5) < 2 { body += &format!("</{}>", open.pop().unwrap()); }
+            let tag = ["div", "b", "i"][next(3) as usize];
+            body += &format!("<{tag} id=n{i} class={}>t", ["k", "m", "n"][next(3) as usize]);
+            open.push(tag);
+        }
+        while let Some(tag) = open.pop() { body += &format!("</{tag}>"); }
+        let d = html::parse(&body);
+        let mut parents = vec![0; d.nodes.len()];
+        for (at, node) in d.nodes.iter().enumerate() { for &child in &node.children { parents[child] = at; } }
+        for _ in 0..60 {
+            let steps: Vec<(char, String)> = (0..2 + next(5)).map(|_| ([' ', ' ', '>', '+', '~'][next(5) as usize], ["div", "b", "i", ".k", ".m", "*"][next(6) as usize].to_owned())).collect();
+            let selector: String = steps.iter().enumerate().map(|(i, (step, compound))| if i == 0 { compound.clone() } else { format!(" {step} {compound}") }).collect();
+            let selector = format!("{selector}[id]");
+            let wanted: Vec<_> = ids(&d).into_iter().filter(|&node| by_definition(&d, &parents, node, &steps)).map(|node| d.attr(node, "id").unwrap()).collect();
+            hits += wanted.len();
+            misses += 70 - wanted.len();
+            assert_eq!(found(&d, &selector), wanted.join(" "), "{selector} in {body}");
+        }
+    }
+    assert!(hits > 3000 && misses > 3000, "{hits} {misses}");
+}
+
+/// A document with elements below each other, deeper than the parser goes. The
+/// last one has the id `last`.
+fn deep(levels: usize) -> Document {
+    let mut d = html::parse(&format!("<body id=top><div id=x></div>{}<div id=last></div></body>", "<div></div>".repeat(levels - 1)));
+    let body = ids(&d)[0];
+    let row = std::mem::take(&mut d.nodes[body].children);
+    d.nodes[body].children.push(row[0]);
+    for pair in row.windows(2) { d.nodes[pair[0]].children.push(pair[1]); }
+    d
+}
+
+#[test]
+fn a_selector_reaches_every_ancestor() {
+    for levels in [126, 127, 128, 129, 3000] {
+        let d = deep(levels);
+        let last = *ids(&d).last().unwrap();
+        let hit = |selector: &str, budget: &mut usize| query_all(&d, selector, &[last], None, budget).unwrap() == [last];
+        let work = &mut 1_000_000;
+        assert!(hit("#top div", work) && hit("#x div", work) && hit("body > #x div > div", work) && hit("html #x *", work), "{levels}");
+        assert!(!hit("div:not(#top div)", work) && !hit("#y div", work) && hit(":is(#y, #x) :not(#x)", work), "{levels}");
+        // Many steps that all fit until the first one do not multiply the work.
+        let many = format!("#none {}div", "div ".repeat(60));
+        let mut work = 40 * levels + 100_000;
+        assert!(!hit(&many, &mut work), "{levels}");
+    }
+}
+
+#[test]
+fn a_selector_has_as_many_parts_as_it_needs() {
+    let d = html::parse(&format!("<body>{}<p id=a class='a b'>{}", "<div class=d>".repeat(40), "</div>".repeat(40)));
+    for (selector, wanted) in [
+        (format!("{}p", "div > ".repeat(40)), "a"), (format!("{}p", "div > ".repeat(41)), ""), (format!("body > {}p", "div.d > ".repeat(40)), "a"), (format!("{}p", "div ".repeat(40)), "a"), (format!("{}p", "div ".repeat(41)), ""),
+        (format!("p{}", ".a.b".repeat(4000)), "a"), (format!("p{}.c", ".a.b".repeat(4000)), ""), (format!("p:not(.{})", "x".repeat(20_000)), "a"), (format!("p[title='{}'], .a", "x".repeat(20_000)), "a"),
+        (format!("p:is({}.a)", ".x,".repeat(5000)), "a"), (format!("p:not({}.a)", ".x,".repeat(5000)), ""), (format!("p:where({}.y)", ".x,".repeat(5000)), ""), (format!("body:has({}.a) p", ".x,".repeat(200)), "a"), (format!("{}.a", "#x,".repeat(5000)), "a"),
+    ] {
+        let name = &selector[..selector.len().min(40)];
+        assert_eq!(found(&d, &selector), wanted, "{name}");
+    }
+    // One invalid member still makes a long strict list invalid.
+    for invalid in [format!("p:not({}:none)", ".x,".repeat(40)), format!("p:has({}:none)", ".x,".repeat(40)), format!("{}:none", ".x,".repeat(4000)), format!("{}>", "div > ".repeat(40))] {
+        assert!(!valid_query_selector(&invalid), "{}", &invalid[..20]);
+    }
+    assert!(valid_query_selector(&format!("p:is({}:none)", ".x,".repeat(40))));
+}
+
+#[test]
+fn a_part_of_the_specificity_never_carries() {
+    let many = |simple: &str, count: usize| parse_selector(&simple.repeat(count)).unwrap().specificity;
+    assert_eq!(many(".a", 300), (0, 300, 0));
+    assert_eq!(many(".a", 70_000), (0, u16::MAX, 0));
+    assert_eq!(many("#a", 70_000), (u16::MAX, 0, 0));
+    assert_eq!(parse_selector(&format!("{}a", "a ".repeat(70_000))).unwrap().specificity, (0, 0, u16::MAX));
+    assert_eq!(parse_selector(&format!(":not({}){}:nth-child(1)", ".a".repeat(65_000), ":is(.a)".repeat(600))).unwrap().specificity, (0, u16::MAX, 0));
+    let body = "<p id=a class='a'></p>";
+    let d = html::parse(&format!("<style>#a{{width:7px}}{}{{width:9px}}p.a{{height:7px}}{}p{{height:9px}}</style>{body}", ".a".repeat(70_000), "html ".repeat(1)));
+    let style = &compute(&d, &HashMap::new())[ids(&d)[0]];
+    assert_eq!((style.width, style.height), (Length::Px(7.), Length::Px(7.)));
+}
+
+#[test]
+fn has_looks_from_each_anchor_only() {
+    let body = "<div id=a class=k><p id=b><i id=c></i></p><p id=d class=k></p></div><div id=e><p id=f></p></div>";
+    for (selector, wanted) in [
+        ("[id]:has(i)", "a b"), ("[id]:has(> i)", "b"), ("[id]:has(+ p)", "b"), ("[id]:has(~ div)", "a"), ("[id]:has(~ div p)", "a"), ("[id]:has(> p > i, + .k)", "a b"),
+        // What stands left in the argument has to be below the anchor too.
+        ("[id]:has(.k p)", ""), ("[id]:has(p i)", "a"), ("[id]:has(:is(.k p))", "a"), ("[id]:has(:scope i)", ""), ("[id]:not(:has(*))", "c d f"), ("[id]:not(:has(> i, + p))", "a c d e f"), ("[id]:has(p):has(i)", "a"),
+        ("p:has(i) + p", "d"), ("div:has(i) p", "b d"), ("[id]:has(> :nth-child(2))", "a"), ("[id]:where(:has(+ .k)) i", "c"),
+    ] {
+        assert_eq!(styled(body, selector), wanted, "{selector}");
+    }
+    for invalid in [":has()", ":has(:has(i))", ":has(p, :is(:has(i)", ":has(p,)", ":has(:none)", ":has(p, :none)", ":has(::before)", ":has(> )", ":has(> > p)", ":has(p >)", ":has"] {
+        assert!(!valid_query_selector(&format!("div{invalid}")) || invalid.contains(":is"), "{invalid}");
+    }
+    // A forgiving list inside of the argument drops the nested one.
+    assert_eq!(styled(body, "[id]:has(:is(:has(i), .k))"), "a");
+}
+
+#[test]
+fn has_among_many_siblings_takes_no_more_than_a_walk() {
+    let body: String = format!("<body>{}<p id=last class=k></p>", "<p id=n></p>".repeat(1500));
+    let d = html::parse(&body);
+    let nodes = ids(&d);
+    let mut work = 60_000;
+    assert_eq!(query_all(&d, "p:has(+ .k)", &nodes, None, &mut work).unwrap().len(), 1);
+    let mut work = 8_000_000;
+    assert_eq!(query_all(&d, "p:has(~ .k)", &nodes, None, &mut work).unwrap().len(), 1500);
+}
+
+#[test]
+fn groups_keep_their_own_rules_for_mistakes_and_weight() {
+    let weight = |selector: &str| parse_selector(selector).unwrap().specificity;
+    for (selector, wanted) in [
+        ("p", (0, 0, 1)), ("*", (0, 0, 0)), ("p *#a.b[c]:root", (1, 3, 1)), (".a.a.a", (0, 3, 0)), ("p::before", (0, 0, 2)), ("p:before", (0, 0, 2)),
+        (":is(p, #a, .b)", (1, 0, 0)), (":not(p, .b .c)", (0, 2, 0)), (":has(> .a, p p)", (0, 1, 0)), (":where(#a, .b)", (0, 0, 0)), (":is(p, :none, #a:none)", (0, 0, 1)), (":is()", (0, 0, 0)), (":is(:where(#a) p)", (0, 0, 1)),
+        (":nth-child(2)", (0, 1, 0)), (":nth-child(2 of p, #a)", (1, 1, 0)), (":nth-last-child(1 of :where(#a))", (0, 1, 0)), (":not(:is(.a, p.b.c))", (0, 2, 1)),
+    ] {
+        assert_eq!(weight(selector), wanted, "{selector}");
+    }
+    let body = "<p id=a class=k></p><p id=b></p>";
+    for (selector, wanted) in [(":is(.k, :none)", "a"), (":is(:none)", ""), (":is()", ""), (":where(,.k,)", "a"), (":is(::before, .k)", "a"), ("p:not(:is())", "a b"), ("p:not(:is(:none))", "a b"), (":is(p > , .k)", "a")] {
+        assert_eq!(styled(body, selector), wanted, "{selector}");
+    }
+    for invalid in [":not()", ":not(:none)", ":not(.k, :none)", ":not(.k,)", ":not(::before)", ".k, :none", ".k,", ",.k", ".k,,p", "x|p, .k"] {
+        assert!(!valid_query_selector(invalid), "{invalid}");
+        let d = html::parse(&format!("<style>{invalid}{{width:7px}}</style>{body}"));
+        assert!(compute(&d, &HashMap::new()).iter().all(|style| style.width != Length::Px(7.)), "{invalid}");
+    }
+    // The selector that matches decides in a list, the strongest one in a group.
+    let d = html::parse(&format!("<style>#none, p{{width:1px}}.k{{width:2px}}:is(#none, p){{height:1px}}.k{{height:2px}}</style>{body}"));
+    let style = &compute(&d, &HashMap::new())[ids(&d)[0]];
+    assert_eq!((style.width, style.height), (Length::Px(2.), Length::Px(1.)));
 }

@@ -464,9 +464,6 @@ impl Reader<'_> {
                 self.at += 1;
                 self.spaces();
             }
-            if compounds.len() >= 32 {
-                return Err(Stop::Unsupported("SVG selector length limit reached."));
-            }
             compounds.push((combinator, self.compound(depth, &mut specificity)?));
         }
     }
@@ -562,30 +559,54 @@ impl Selector {
         self.matches_at(self.compounds.len() - 1, nodes, places, index, work)
     }
 
-    fn matches_at(&self, at: usize, nodes: &[Node], places: &[Place], index: usize, work: &mut Work<'_>) -> ImageResult<bool> {
-        let (combinator, compound) = &self.compounds[at];
+    /// Whether one compound matches an element.
+    fn fits(&self, at: usize, nodes: &[Node], places: &[Place], index: usize, work: &mut Work<'_>) -> ImageResult<bool> {
+        let compound = &self.compounds[at].1;
         work.tick(compound.len() + 1)?;
         for simple in compound {
-            if !simple.matches(nodes, places, index, work)? {
-                return Ok(false);
+            if !simple.matches(nodes, places, index, work)? { return Ok(false); }
+        }
+        Ok(true)
+    }
+
+    /// Goes from the subject to the left. A compound that fails sends the search
+    /// back to an earlier sibling and then to a higher ancestor of the last step
+    /// that has a choice.
+    fn matches_at(&self, mut at: usize, nodes: &[Node], places: &[Place], mut index: usize, work: &mut Work<'_>) -> ImageResult<bool> {
+        let (mut ancestors, mut siblings) = (None, None);
+        loop {
+            let mut next = None;
+            if self.fits(at, nodes, places, index, work)? {
+                if at == 0 { return Ok(true); }
+                let combinator = self.compounds[at].0;
+                at -= 1;
+                next = match combinator {
+                    Combinator::Descendant | Combinator::Child => nodes[index].parent,
+                    Combinator::Next | Combinator::Later => places[index].previous,
+                };
+                match (combinator, next) {
+                    (Combinator::Descendant | Combinator::Child, None) => return Ok(false),
+                    (Combinator::Descendant, Some(found)) => (ancestors, siblings) = (Some((at, found)), None),
+                    (Combinator::Later, Some(found)) => siblings = Some((at, found)),
+                    _ => {}
+                }
             }
-        }
-        if at == 0 {
-            return Ok(true);
-        }
-        let step = |from: usize| match combinator {
-            Combinator::Descendant | Combinator::Child => nodes[from].parent,
-            Combinator::Next | Combinator::Later => places[from].previous,
-        };
-        let repeat = matches!(combinator, Combinator::Descendant | Combinator::Later);
-        let mut next = step(index);
-        while let Some(candidate) = next {
-            if self.matches_at(at - 1, nodes, places, candidate, work)? {
-                return Ok(true);
+            if next.is_none() {
+                if let Some((from, last)) = siblings {
+                    next = places[last].previous;
+                    siblings = next.map(|found| (from, found));
+                    at = from;
+                }
             }
-            next = if repeat { step(candidate) } else { None };
+            if next.is_none() {
+                let Some((from, last)) = ancestors else { return Ok(false) };
+                next = nodes[last].parent;
+                ancestors = next.map(|found| (from, found));
+                at = from;
+            }
+            let Some(found) = next else { return Ok(false) };
+            index = found;
         }
-        Ok(false)
     }
 }
 

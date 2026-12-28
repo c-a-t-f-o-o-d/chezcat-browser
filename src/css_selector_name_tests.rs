@@ -88,6 +88,6 @@ fn escapes_do_not_change_the_weight_of_a_selector_or_the_limits() {
     assert_eq!((selector.specificity, selector.target), ((2, 2, 2), SelectorTarget::Before));
     let part = &selector.parts[0];
     assert_eq!((part.tag.as_deref(), part.ids[0].as_str(), part.classes[0].as_str(), part.attributes[0].name.as_str(), part.attributes[0].value.as_deref()), (Some("div"), "a:b", "c,d", "e=f", Some("]")));
-    assert!(parse_selector(&format!(".{}", r"\:".repeat(MAX_SELECTOR_BYTES / 2 - 1))).is_some());
-    assert!(parse_selector(&format!(".{}", r"\:".repeat(MAX_SELECTOR_BYTES))).is_none());
+    assert!(parse_selector(&format!(".{}", r"\:".repeat(FREE_QUERY_BYTES / 2 - 1))).is_some());
+    assert!(parse_selector(&format!(".{}", r"\:".repeat(FREE_QUERY_BYTES))).is_some());
 }

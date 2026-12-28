@@ -1,6 +1,6 @@
 //! Shared boundaries and refusal propagation for functional selector lists.
 use super::{selector_comments, AttributeSelector, Compound, Relation, Selector, SelectorTarget,
-    MAX_SELECTOR_BYTES, MAX_SELECTOR_NESTING};
+    FREE_QUERY_BYTES, MAX_SELECTOR_NESTING};
 
 #[derive(Default)]
 pub(super) struct ParseState<'a> {
@@ -28,13 +28,12 @@ impl ParseState<'_> {
     }
 }
 
-// Functional lists retain their existing per-level cap. Top-level lists
-// share the inline slots and can spill within the whole-list byte allowance.
-const FUNCTION_MEMBERS: usize = 16;
+// Short lists need no allocation for their boundaries.
+const INLINE_MEMBERS: usize = 16;
 
 #[derive(Default)]
 struct Boundaries {
-    ends: [usize; FUNCTION_MEMBERS],
+    ends: [usize; INLINE_MEMBERS],
     count: usize,
     extra: Vec<usize>,
 }
@@ -50,6 +49,9 @@ impl Boundaries {
         self.count += 1;
         Some(())
     }
+
+    /// The end of the last member.
+    fn last(&self) -> usize { self.extra.last().copied().unwrap_or(self.ends[self.count.clamp(1, INLINE_MEMBERS) - 1]) }
 }
 
 // Escapes are consumed only to locate boundaries. The selector grammar still
@@ -80,10 +82,7 @@ fn boundaries(source: &str, start: usize, function: bool, depth: usize,
     state: &mut ParseState<'_>) -> Option<Boundaries> {
     let bytes = source.as_bytes();
     let mut bounds = Boundaries::default();
-    // An accepted member has at most MAX_SELECTOR_BYTES effective bytes, so
-    // its opening delimiters fit here without allocating for ordinary queries.
-    let mut stack = [0; MAX_SELECTOR_BYTES];
-    let mut stack_len = 0;
+    let mut stack = Vec::new();
     let mut parentheses = depth;
     let mut quote = 0;
     let mut position = start;
@@ -110,29 +109,23 @@ fn boundaries(source: &str, start: usize, function: bool, depth: usize,
                     parentheses += 1;
                     if !state.admit(parentheses <= MAX_SELECTOR_NESTING) { return None; }
                 }
-                if !state.admit(stack_len < stack.len()) { return None; }
-                stack[stack_len] = match byte { b'(' => b')', b'[' => b']', _ => b'}' };
-                stack_len += 1;
+                state.reserve(&mut stack, 1)?;
+                stack.push(match byte { b'(' => b')', b'[' => b']', _ => b'}' });
             }
-            b')' if stack_len == 0 && function => {
+            b')' if stack.is_empty() && function => {
                 bounds.push(position, state)?;
                 return Some(bounds);
             }
             b')' | b']' | b'}' => {
-                if stack_len == 0 || stack[stack_len - 1] != byte { return None; }
-                stack_len -= 1;
+                if stack.pop() != Some(byte) { return None; }
                 if byte == b')' { parentheses -= 1; }
             }
-            b',' if stack_len == 0 => {
-                // Count attempted arguments, including discarded and empty ones.
-                if function && !state.admit(bounds.count < FUNCTION_MEMBERS - 1) { return None; }
-                bounds.push(position, state)?;
-            }
+            b',' if stack.is_empty() => bounds.push(position, state)?,
             _ => {}
         }
         position += 1;
     }
-    if function || quote != 0 || stack_len != 0 { return None; }
+    if function || quote != 0 || !stack.is_empty() { return None; }
     bounds.push(position, state)?;
     Some(bounds)
 }
@@ -173,7 +166,6 @@ fn members(source: &str, mut start: usize, bounds: &Boundaries, pseudo_targets: 
 }
 
 pub(super) fn list(source: &str, pseudo_targets: bool, state: &mut ParseState<'_>) -> Option<Vec<Selector>> {
-    if !state.admit(selector_comments::within_limit(source, MAX_SELECTOR_BYTES * 16, false)) { return None; }
     let bounds = boundaries(source, 0, false, 0, state)?;
     members(source, 0, &bounds, pseudo_targets, 0, false, false, false, state)
 }
@@ -185,7 +177,7 @@ pub(super) fn arguments(source: &str, position: &mut usize, depth: usize,
     let start = *position + 1;
     let bounds = boundaries(source, start, true, depth + 1, state)?;
     let arguments = members(source, start, &bounds, false, depth + 1, forgiving, false, true, state)?;
-    *position = bounds.ends[bounds.count - 1] + 1;
+    *position = bounds.last() + 1;
     Some(arguments)
 }
 
@@ -195,7 +187,7 @@ pub(super) fn counted(source: &str, position: &mut usize, depth: usize, state: &
     if !state.admit(depth < MAX_SELECTOR_NESTING) { return None; }
     let bounds = boundaries(source, *position, true, depth + 1, state)?;
     let list = members(source, *position, &bounds, false, depth + 1, false, false, false, state)?;
-    *position = bounds.ends[bounds.count - 1] + 1;
+    *position = bounds.last() + 1;
     Some(list)
 }
 
@@ -211,7 +203,7 @@ pub(super) fn relative_arguments(source: &str, position: &mut usize, depth: usiz
     state.in_has = true;
     let arguments = members(source, start, &bounds, false, depth + 1, false, true, false, state);
     state.in_has = was_in_has;
-    *position = bounds.ends[bounds.count - 1] + 1;
+    *position = bounds.last() + 1;
     arguments
 }
 
@@ -231,6 +223,7 @@ fn group_cost(source: &str) -> (usize, usize) {
 }
 
 pub(super) fn query_cost(source: &str) -> (usize, usize) {
+    if source.len() > FREE_QUERY_BYTES { return group_cost(source); }
     let bytes = source.as_bytes();
     let mut position = 0;
     let mut quote = 0;
@@ -239,7 +232,7 @@ pub(super) fn query_cost(source: &str) -> (usize, usize) {
         if quote == 0 && selector_comments::skip(bytes, &mut position) { continue; }
         if quote == 0 && byte == b',' {
             commas += 1;
-            if commas == FUNCTION_MEMBERS { return group_cost(source); }
+            if commas == INLINE_MEMBERS { return group_cost(source); }
         }
         if byte == b':' {
             let mut name = position + 1;

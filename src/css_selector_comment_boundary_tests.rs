@@ -91,20 +91,22 @@ fn selector_comment_boundaries_terminal_pseudo_elements_keep_strict_lists() {
 }
 
 #[test]
-fn selector_comment_boundaries_preserve_exact_spelling_capacity_and_outer_trim() {
-    let at_limit = format!(".{}/*{}*/.y", "x".repeat(508), "payload".repeat(128));
-    let over_limit = format!(".{}/*{}*/.y", "x".repeat(509), "payload".repeat(128));
-    assert!(valid_query_selector(&at_limit));
-    assert!(!valid_query_selector(&over_limit));
-    assert!(!valid_query_selector(&format!(".{}/*one*//*two*/.y", "x".repeat(508))));
+fn selector_comment_boundaries_keep_long_names_and_outer_trim() {
+    let first = format!(".{}/*{}*/.y", "x".repeat(508), "payload".repeat(128));
+    let second = format!(".{}/*{}*/.y", "x".repeat(509), "payload".repeat(128));
+    assert!(valid_query_selector(&first));
+    assert!(valid_query_selector(&second));
+    assert!(valid_query_selector(&format!(".{}/*one*//*two*/.y", "x".repeat(508))));
 
     let outer = format!("/*before*/ \t.{}/*after*/\n", "x".repeat(511));
     assert!(valid_query_selector(&outer));
-    assert!(!valid_query_selector(&format!("/*before*/.{}/*after*/", "x".repeat(512))));
+    assert!(valid_query_selector(&format!("/*before*/.{}/*after*/", "x".repeat(512))));
+    assert!(!valid_query_selector(&format!("/*before*/.{}/*after*/.", "x".repeat(512))));
 
     let doc = crate::html::parse(&format!(
-        "<style>{at_limit}{{width:37px}}.safe,{over_limit}{{width:99px}}</style>\
+        "<style>{first}{{width:37px}}{second}{{width:99px}}.safe,{second}{{height:41px}}</style>\
          <p id=target class='{} y safe'></p>", "x".repeat(508)
     ));
-    assert_eq!(compute(&doc, &HashMap::new())[id(&doc, "target")].width, Length::Px(37.0));
+    let style = &compute(&doc, &HashMap::new())[id(&doc, "target")];
+    assert_eq!((style.width, style.height), (Length::Px(37.0), Length::Px(41.0)));
 }

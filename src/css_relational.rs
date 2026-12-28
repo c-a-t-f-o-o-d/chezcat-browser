@@ -54,6 +54,8 @@ fn next_sibling(node: usize, context: &MatchContext<'_>, budget: &mut usize) -> 
         let slot = *slots.get(node)?;
         if children.get(slot) != Some(&node) { return None; }
         slot
+    } else if let Some(positions) = context.positions {
+        positions.slot(context.doc, node, budget)?
     } else {
         let mut slot = None;
         for (index,&child) in children.iter().enumerate() {
@@ -88,18 +90,28 @@ pub(super) fn matches(selector: &Selector, anchor: usize, context: &MatchContext
             (parent,next_sibling(anchor,context,budget))
         }
     };
+    let sideways = |relation: &Relation| matches!(relation, Relation::AdjacentSibling | Relation::GeneralSibling);
+    // `+ a b` stays below the next element, and `> a > b` two levels deep.
+    let one_branch = relation == Relation::AdjacentSibling && !selector.relations.iter().any(sideways);
+    let levels = if relation == Relation::Descendant || selector.relations.contains(&Relation::Descendant) { usize::MAX }
+        else { selector.relations.iter().filter(|&&relation| relation == Relation::Child).count() };
+    let mut level = 0;
     let relative = MatchContext { relative_anchor: Some(anchor), ..*context };
     while let Some(node) = current {
         if !charge(budget) { return false; }
         if matches_selector(selector,node,&relative,budget) { return *budget != 0; }
         if *budget == 0 { return false; }
-        if let Some(child) = first_child(node,context,budget) { current = Some(child); continue; }
+        if level < levels {
+            if let Some(child) = first_child(node,context,budget) { current = Some(child); level += 1; continue; }
+        }
         let mut cursor = node;
         current = loop {
             if *budget == 0 || cursor == boundary { break None; }
+            if one_branch && level == 0 && matches!(context.doc.nodes[cursor].kind, NodeKind::Element {..}) { break None; }
             if let Some(sibling) = next_sibling(cursor,context,budget) { break Some(sibling); }
             let Some(parent) = context.parents.get(cursor).copied().flatten() else { break None; };
             cursor = parent;
+            level = level.saturating_sub(1);
         };
     }
     false

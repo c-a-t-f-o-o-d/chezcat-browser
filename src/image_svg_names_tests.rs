@@ -105,3 +105,16 @@ fn svg_elements_with_white_space_only_are_empty() {
         assert_eq!(red(NAMES, "*|*:empty + rect", "xmlns:o='urn:o'", &format!("{first}{box_}")), expected, "{first}");
     }
 }
+
+#[test]
+fn svg_selectors_can_be_long_and_go_back() {
+    let many = "<g/>".repeat(3000);
+    let body = format!("{many}<g class='a'><g class='b'><g class='a'/><g class='c'><rect id='box' width='4' height='4'/></g></g></g>");
+    for (selector, expected) in [
+        (format!("{}g rect", "g ~ ".repeat(2900)), true), (format!("{}g rect", "g ~ ".repeat(3100)), false), (format!("{}rect", "g ".repeat(3)), true), (format!("{}rect", "g ".repeat(4)), false),
+        (".a > .b rect".to_owned(), true), (".b > g rect".to_owned(), true), (".b > .a rect".to_owned(), false), (".a + .c > rect".to_owned(), true), ("g + .a > .b > .a ~ g rect".to_owned(), true), (".a .a ~ .c rect".to_owned(), true), (".c .a ~ .c rect".to_owned(), false),
+        (format!("rect:is({}#box)", ".x,".repeat(3000)), true), (format!("rect:not({}#box)", ".x,".repeat(3000)), false),
+    ] {
+        assert_eq!(red("", &selector, "", &body), expected, "{}", &selector[..selector.len().min(30)]);
+    }
+}
