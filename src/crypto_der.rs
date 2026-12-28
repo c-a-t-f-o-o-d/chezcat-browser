@@ -295,6 +295,153 @@ pub fn encode_null() -> Result<Vec<u8>, String> {
     encode(NULL_TAG, &[])
 }
 
+const OID_TAG: Tag = Tag { class: TagClass::Universal, constructed: false, number: 6 };
+pub const MAX_OID_ARCS: usize = 8192;
+pub const MAX_OID_ARC_BYTES: usize = 4096;
+
+// Subidentifiers use little-endian octets internally so base-128 arithmetic cannot
+// truncate an admitted arc to a machine integer.
+fn oid_subidentifier(input: &[u8], at: &mut usize, max_bytes: usize) -> Result<Vec<u8>, String> {
+    let mut value = vec![0u8];
+    let mut first = true;
+    loop {
+        let byte = *input.get(*at).ok_or("Unterminated DER OID subidentifier.")?;
+        *at += 1;
+        if first && byte == 0x80 {
+            return Err("Non-minimal DER OID subidentifier.".into());
+        }
+        first = false;
+        let mut carry = u16::from(byte & 0x7f);
+        for digit in &mut value {
+            let wide = u16::from(*digit) * 128 + carry;
+            *digit = wide as u8;
+            carry = wide >> 8;
+        }
+        while carry != 0 {
+            if value.len() >= max_bytes {
+                return Err("DER OID arc exceeds the finite size limit.".into());
+            }
+            value.try_reserve(1).map_err(|_| "DER OID allocation failed.")?;
+            value.push(carry as u8);
+            carry >>= 8;
+        }
+        if byte & 0x80 == 0 {
+            return Ok(value);
+        }
+    }
+}
+
+fn oid_subtract_small(value: &mut Vec<u8>, amount: u8) {
+    let mut borrow = u16::from(amount);
+    for digit in value.iter_mut() {
+        if borrow == 0 { break; }
+        let current = u16::from(*digit);
+        *digit = current.wrapping_sub(borrow) as u8;
+        borrow = u16::from(current < borrow);
+    }
+    while value.len() > 1 && value.last() == Some(&0) {
+        value.pop();
+    }
+}
+
+fn oid_append_subidentifier(output: &mut Vec<u8>, arc: &[u8]) -> Result<(), String> {
+    let mut value = Vec::new();
+    value.try_reserve_exact(arc.len()).map_err(|_| "DER OID allocation failed.")?;
+    value.extend(arc.iter().rev().copied());
+    let mut groups = Vec::new();
+    while value.len() != 1 || value[0] != 0 {
+        let mut remainder = 0u16;
+        for digit in value.iter_mut().rev() {
+            let wide = (remainder << 8) | u16::from(*digit);
+            *digit = (wide / 128) as u8;
+            remainder = wide % 128;
+        }
+        groups.try_reserve(1).map_err(|_| "DER OID allocation failed.")?;
+        groups.push(remainder as u8);
+        while value.len() > 1 && value.last() == Some(&0) {
+            value.pop();
+        }
+    }
+    if groups.is_empty() { groups.push(0); }
+    if output.len().checked_add(groups.len()).is_none_or(|size| size > MAX_VALUE_BYTES) {
+        return Err("DER OID exceeds the finite size limit.".into());
+    }
+    output.try_reserve(groups.len()).map_err(|_| "DER OID allocation failed.")?;
+    for (index, group) in groups.iter().rev().enumerate() {
+        output.push(*group | if index + 1 == groups.len() { 0 } else { 0x80 });
+    }
+    Ok(())
+}
+
+/// Each arc is a canonical unsigned big-endian magnitude; zero is `[0]`.
+pub fn oid_value(tlv: Tlv<'_>) -> Result<Vec<Vec<u8>>, String> {
+    if tlv.tag != OID_TAG || tlv.value.is_empty() {
+        return Err("Expected nonempty primitive universal DER OBJECT IDENTIFIER.".into());
+    }
+    let mut at = 0;
+    let mut combined = oid_subidentifier(tlv.value, &mut at, MAX_OID_ARC_BYTES + 1)?;
+    let root = if combined.len() == 1 && combined[0] < 40 {
+        0
+    } else if combined.len() == 1 && combined[0] < 80 {
+        oid_subtract_small(&mut combined, 40);
+        1
+    } else {
+        oid_subtract_small(&mut combined, 80);
+        2
+    };
+    if combined.len() > MAX_OID_ARC_BYTES {
+        return Err("DER OID arc exceeds the finite size limit.".into());
+    }
+    combined.reverse();
+    let mut arcs = vec![vec![root], combined];
+    while at < tlv.value.len() {
+        if arcs.len() >= MAX_OID_ARCS {
+            return Err("DER OID has too many arcs.".into());
+        }
+        let mut arc = oid_subidentifier(tlv.value, &mut at, MAX_OID_ARC_BYTES)?;
+        arc.reverse();
+        arcs.try_reserve(1).map_err(|_| "DER OID allocation failed.")?;
+        arcs.push(arc);
+    }
+    Ok(arcs)
+}
+
+pub fn decode_oid(input: &[u8]) -> Result<Vec<Vec<u8>>, String> {
+    oid_value(decode_exact(input)?)
+}
+
+/// Encode numeric arcs without applying an algorithm allowlist or a key schema.
+pub fn encode_oid(arcs: &[Vec<u8>]) -> Result<Vec<u8>, String> {
+    if !(2..=MAX_OID_ARCS).contains(&arcs.len()) || arcs[0].len() != 1 || arcs[0][0] > 2 {
+        return Err("Invalid DER OID root arcs.".into());
+    }
+    for arc in arcs {
+        if arc.is_empty() || arc.len() > MAX_OID_ARC_BYTES || arc.len() > 1 && arc[0] == 0 {
+            return Err("Noncanonical or oversized DER OID arc.".into());
+        }
+    }
+    if arcs[0][0] < 2 && (arcs[1].len() != 1 || arcs[1][0] > 39) {
+        return Err("DER OID second arc exceeds its root range.".into());
+    }
+    let mut first = arcs[1].clone();
+    let mut carry = u16::from(arcs[0][0]) * 40;
+    for digit in first.iter_mut().rev() {
+        let wide = u16::from(*digit) + carry;
+        *digit = wide as u8;
+        carry = wide >> 8;
+    }
+    if carry != 0 {
+        first.try_reserve(1).map_err(|_| "DER OID allocation failed.")?;
+        first.insert(0, carry as u8);
+    }
+    let mut value = Vec::new();
+    oid_append_subidentifier(&mut value, &first)?;
+    for arc in &arcs[2..] {
+        oid_append_subidentifier(&mut value, arc)?;
+    }
+    encode(OID_TAG, &value)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -474,5 +621,60 @@ mod tests {
             assert!(decode_null(frame).is_err(), "accepted {frame:?}");
         }
         assert!(null_value(decode_prefix(&[5, 1, 0]).unwrap()).is_err());
+    }
+
+    #[test]
+    fn oid_packs_first_two_arcs_and_preserves_known_values() {
+        for (arcs, frame) in [
+            (vec![vec![0], vec![0]], vec![6, 1, 0]),
+            (vec![vec![0], vec![39]], vec![6, 1, 39]),
+            (vec![vec![1], vec![0]], vec![6, 1, 40]),
+            (vec![vec![1], vec![39]], vec![6, 1, 79]),
+            (vec![vec![2], vec![0]], vec![6, 1, 80]),
+            (vec![vec![2], vec![3, 231], vec![3]], vec![6, 3, 0x88, 0x37, 3]),
+        ] {
+            assert_eq!(encode_oid(&arcs).unwrap(), frame);
+            assert_eq!(decode_oid(&frame).unwrap(), arcs);
+        }
+        let rsa_encryption = [6, 9, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 1, 1];
+        let arcs = decode_oid(&rsa_encryption).unwrap();
+        assert_eq!(&arcs[..3], &[vec![1], vec![2], vec![3, 72]]);
+        assert_eq!(encode_oid(&arcs).unwrap(), rsa_encryption);
+        assert_ne!(decode_oid(&[6, 1, 42]).unwrap(), decode_oid(&[6, 1, 43]).unwrap());
+    }
+
+    #[test]
+    fn oid_large_arcs_round_trip_without_machine_integer_truncation() {
+        let mut large = vec![0xff; 128];
+        large[0] = 0x80;
+        let arcs = vec![vec![2], large, vec![0], vec![0x80, 0, 1]];
+        let frame = encode_oid(&arcs).unwrap();
+        assert!(frame.len() > 64);
+        assert_eq!(decode_oid(&frame).unwrap(), arcs);
+        assert_eq!(encode_oid(&decode_oid(&frame).unwrap()).unwrap(), frame);
+    }
+
+    #[test]
+    fn oid_refuses_nonminimal_truncated_wrong_tag_and_invalid_roots() {
+        for frame in [
+            &[][..], &[6], &[6, 0], &[6, 1], &[0x26, 1, 0], &[0x86, 1, 0],
+            &[6, 2, 0x80, 0], &[6, 1, 0x81], &[6, 2, 0x81, 0x80],
+            &[6, 0x81, 1, 0], &[6, 1, 0, 6, 1, 0],
+        ] {
+            assert!(decode_oid(frame).is_err(), "accepted {frame:?}");
+        }
+        for arcs in [
+            vec![], vec![vec![2]], vec![vec![3], vec![0]],
+            vec![vec![0], vec![40]], vec![vec![1], vec![40]],
+            vec![vec![2], vec![]], vec![vec![2], vec![0, 1]],
+        ] {
+            assert!(encode_oid(&arcs).is_err(), "encoded {arcs:?}");
+        }
+        assert!(encode_oid(&[vec![2], vec![1; MAX_OID_ARC_BYTES + 1]]).is_err());
+        assert!(encode_oid(&vec![vec![0]; MAX_OID_ARCS + 1]).is_err());
+        let mut huge_subidentifier = vec![0x81; 5_000];
+        *huge_subidentifier.last_mut().unwrap() = 1;
+        let huge_frame = encode(OID_TAG, &huge_subidentifier).unwrap();
+        assert!(decode_oid(&huge_frame).is_err());
     }
 }
