@@ -52,6 +52,19 @@ pub(crate) fn meta_operation(method: &str) -> Option<(&'static str, &'static str
     })
 }
 
+// The members of HTMLBaseElement have the names of their attributes.
+pub(crate) const BASE: &[(&str, &str, &str)] = &[
+    ("href", "\0HTMLBaseElement.get.href", "\0HTMLBaseElement.set.href"),
+    ("target", "\0HTMLBaseElement.get.target", "\0HTMLBaseElement.set.target"),
+];
+
+pub(crate) fn base_attribute(name: &str) -> Option<&'static str> {
+    BASE.iter().find_map(|&(key, _, _)| (name == key).then_some(key))
+}
+pub(crate) fn base_operation(method: &str) -> Option<(&'static str, bool)> {
+    BASE.iter().find_map(|&(key, get, set)| (method == get || method == set).then_some((key, method == set)))
+}
+
 pub(crate) const CHARSET: &[(&str, &str, &str)] = &[
     ("HTMLScriptElement", "\0HTMLScriptElement.get.charset", "\0HTMLScriptElement.set.charset"),
     ("HTMLLinkElement", "\0HTMLLinkElement.get.charset", "\0HTMLLinkElement.set.charset"),

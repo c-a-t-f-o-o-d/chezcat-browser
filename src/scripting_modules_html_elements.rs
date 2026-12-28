@@ -6,6 +6,8 @@ mod script_named_map;
 mod script_anchor_url;
 #[path = "script_meta_element.rs"]
 mod script_meta_element;
+#[path = "script_base_element.rs"]
+mod script_base_element;
 #[path="script_title_element.rs"]
 mod script_title_element;
 #[path = "script_identity_map.rs"]

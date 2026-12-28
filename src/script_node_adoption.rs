@@ -34,7 +34,7 @@ impl Bridge<'_>{
     let item=&self.doc.nodes[index];
     if matches!(item.namespace,crate::html::Namespace::UnknownForeign){return Err(failure("Adoption requires known namespace provenance."));}
     if self.doc.native_focus.get()==Some(index){return Err(failure("Adopting the native focused subtree requires focus lifecycle integration."));}
-    if self.forms.controls.contains_key(&index)||matches!(&item.kind,NodeKind::Element{tag,..} if matches!(tag.as_str(),"html"|"head"|"body"|"title"|"base"|"meta"|"form"|"fieldset"|"legend"|"input"|"button"|"select"|"option"|"textarea"|"img"|"iframe"|"object"|"embed"|"script"|"style"|"link"|"canvas"|"video"|"audio"|"source") || tag=="optgroup" && item.namespace!=crate::html::Namespace::Html){
+    if self.forms.controls.contains_key(&index)||matches!(&item.kind,NodeKind::Element{tag,..} if matches!(tag.as_str(),"html"|"head"|"body"|"title"|"meta"|"form"|"fieldset"|"legend"|"input"|"button"|"select"|"option"|"textarea"|"img"|"iframe"|"object"|"embed"|"script"|"style"|"link"|"canvas"|"video"|"audio"|"source") || tag=="optgroup" && item.namespace!=crate::html::Namespace::Html){
      return Err(failure("Adopting native structural, resource or control state requires its dedicated lifecycle hooks."));
     }
     if item.namespace==crate::html::Namespace::Svg&&!svg_dom::foreign_data(item){return Err(failure("Adopting unsupported SVG native state is unavailable."));}
@@ -85,6 +85,7 @@ impl Bridge<'_>{
   let (growth,added)=if records.is_empty(){(None,0)}else{self.prepare_adopted_index(tree.nodes.iter().copied(),self.state.retained_limit.saturating_sub(self.state.retained).checked_sub(payload).ok_or("Adoption payload allowance exhausted.")?)?};
   if tree.native{self.state.prepare_range_changes(1,count)?;}else if let Some(parent)=tree.parent{self.prepare_document_children_sync(parent,0)?;self.state.prepare_inert_range_changes(1)?;}
   self.state.replace_storage(0,payload.checked_add(added).ok_or("Adoption storage overflow.")?,0)?;
+  let base=if indices.iter().any(|&index|self.doc.base_address(index).is_some()){Some(self.prepare_base_change()?)}else{None};
   // Every fallible allocation and move is admitted. Publish source removal
   // and owner changes without callbacks between these native record writes.
   if tree.native{
@@ -94,6 +95,7 @@ impl Bridge<'_>{
    if document!=DOCUMENT{self.state.inert_documents.adopted.commit(growth);for(handle,record)in records{self.state.inert_documents.adopted.insert(handle,record);}}
    for index in indices{if document==DOCUMENT{self.state.detached_nodes.insert(index);}else{self.state.detached_nodes.remove(&index);}}
    self.state.dirty=true;if connected{self.state.layout_changed();}
+   if let Some(old)=base{self.commit_base_change(old,&[]);}
   }else{
    if let Some(parent)=tree.parent{self.state.ranges_remove_inert(parent,slot.unwrap(),1);self.state.inert_documents.node_mut(parent).unwrap().children.remove(slot.unwrap());self.sync_document_children(parent);}
    for &handle in &tree.nodes{let node=self.state.inert_documents.node_mut(handle).unwrap();node.owner=document;if handle==source{node.parent=None;}}
