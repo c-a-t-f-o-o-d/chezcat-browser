@@ -110,6 +110,30 @@ fn loads_of_one_session_share_their_connections() {
     assert_eq!(server.connections(), 2);
 }
 
+/// A visit of the user can open a connection into the local network. A page of
+/// a public address still needs its own permission to use it.
+#[test]
+fn an_open_connection_gives_no_permission() {
+    use crate::http::{AddressSpace, LocalNetworkAccess};
+    let (server, browser) = (Server::new(), Browser::new());
+    browser.visit(&server.at("/page"));
+    let ask = |source| {
+        let trace = network_trace::Trace::default();
+        trace.set_local_network_owner(Arc::<LocalNetworkAccess>::default()).unwrap();
+        trace.bind_document_address(server.url.origin(), source).unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let pool = Pool::new(&cancel, &browser.trust).with_cookie_session(browser.session.clone(), None).with_network_trace(trace);
+        pool.fetch_kind(&server.at("/picture"), 100, Some(&server.url.origin()), FetchMode::Normal, "image").map(drop)
+    };
+    assert_eq!(browser.session.connections().waiting(), 1);
+    let refused = ask(AddressSpace::Public).unwrap_err();
+    assert!(refused.contains("cannot access a more private network address"), "{refused}");
+    assert_eq!(server.seen().len(), 1, "nothing was sent");
+    // A page that came from there may ask.
+    ask(AddressSpace::Loopback).unwrap();
+    assert_eq!(server.seen().len(), 2);
+}
+
 #[test]
 fn a_connection_tells_no_server_who_comes_from_elsewhere() {
     let (server, browser) = (Server::new(), Browser::new());
