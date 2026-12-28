@@ -1,5 +1,6 @@
 //! What selectors ask about controls that change without a change of the
-//! markup: checked, undetermined, valid, and whether a placeholder is shown.
+//! markup: checked, undetermined, valid, filled in by the browser, and whether
+//! a placeholder is shown.
 //! https://html.spec.whatwg.org/multipage/semantics-other.html#pseudo-classes
 use crate::forms::{self, Control, Forms, Kind};
 use crate::html::{Document, Namespace, NodeKind};
@@ -8,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum State { Indeterminate, Unchecked, Placeholder, Selected, Valid, Invalid }
+pub(crate) enum State { Indeterminate, Unchecked, Placeholder, Selected, Valid, Invalid, UserValid, UserInvalid, Filled }
 
 /// The controls of a page as selectors see them.
 pub(crate) trait Controls {
@@ -177,6 +178,13 @@ impl<M: Fn() -> HashSet<usize>> Controls for Live<'_, M> {
                 };
                 if state == State::Indeterminate { undetermined } else { !undetermined && !control.checked }
             }
+            State::Filled => control?.user.filled,
+            // Only the user makes a control tell whether it is right.
+            State::UserValid | State::UserInvalid if !control?.user.validity => false,
+            State::UserValid | State::UserInvalid => {
+                let Some(valid) = self.valid(node, budget) else { *budget = 0; return None };
+                valid? == (state == State::UserValid)
+            }
             State::Valid | State::Invalid => {
                 let valid = if self.is(node, "form") || self.is(node, "fieldset") {
                     if self.broken.get().is_none() {
@@ -215,7 +223,7 @@ impl Controls for Copied {
 pub(crate) fn print(forms: &Forms, messages: &HashSet<usize>) -> u64 {
     let of = |parts: &dyn Fn(&mut std::hash::DefaultHasher)| { let mut hasher = std::hash::DefaultHasher::new(); parts(&mut hasher); hasher.finish() };
     let controls = forms.controls.iter().map(|(node, control)| of(&|hasher| {
-        (node, control.checked, control.indeterminate, control.dirty_value, control.last_value_change_user).hash(hasher);
+        (node, control.checked, control.indeterminate, control.dirty_value, control.last_value_change_user, control.user).hash(hasher);
         control.select.as_ref().and_then(|select| select.selected).hash(hasher);
         control.value.chars.hash(hasher);
     }));

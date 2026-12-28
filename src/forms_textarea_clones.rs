@@ -127,7 +127,7 @@ impl Forms {
             value.chars.extend_from_slice(&original.value.chars);
             value.cursor = value.chars.len();
             value.anchor = value.cursor;
-            let (control, actual_retained) = select_fragments::fragment_editor_control_with_value(
+            let (mut control, actual_retained) = select_fragments::fragment_editor_control_with_value(
                 doc,
                 source,
                 original.kind,
@@ -137,6 +137,7 @@ impl Forms {
                 original.dirty_value,
             )?;
             debug_assert_eq!(actual_retained, retained);
+            control.copy_checkedness(original);
             plan.additions.insert(destination, control);
         }
         self.admit(Growth { bytes: payload, ..Growth::default() }, "nothing was cloned")?;
@@ -150,14 +151,16 @@ impl Forms {
         node: usize,
         value: Option<&Editor>,
         checked: Option<bool>,
+        indeterminate: bool,
         retained_limit: usize,
         mut charge: impl FnMut(usize, usize) -> Result<(), String>,
     ) -> Result<(), String> {
         let Some(control) = plan.additions.get_mut(&node) else { return Ok(()); };
-        if let Some(checked) = checked.filter(|_| matches!(control.kind, Kind::Checkbox | Kind::Radio)) {
+        if let Some(checked) = checked {
             control.checked = checked;
             control.dirty_checked = true;
         }
+        control.indeterminate = indeterminate;
         let Some(value) = value.filter(|_| matches!(control.kind, Kind::Text | Kind::TextArea)) else { return Ok(()); };
         let bytes = value.chars.len().checked_mul(std::mem::size_of::<char>()).ok_or("Imported control value overflow.")?;
         charge(self.default_scan_work().saturating_add(value.chars.len()), bytes)?;

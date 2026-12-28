@@ -2903,7 +2903,9 @@ impl App {
             else{held.filter(|node|self.focus==Focus::Page && self.page.focus_areas.contains(node) && !self.forms.controls.contains_key(node))}
         }else{None};
         if held==next{return false;}
-        crate::focusable::place(&self.document,&self.forms,next);self.invalidate_script_geometry();true
+        if self.scripting.is_none(){crate::focusable::move_to(&self.document,&mut self.forms,next);}
+        else{crate::focusable::place(&self.document,&self.forms,next);}
+        self.invalidate_script_geometry();true
     }
     fn apply_native_focus_css(&mut self){
         if !self.sync_native_focus_css(){return;}
@@ -3079,6 +3081,7 @@ impl App {
     }
     fn submit_form_in_job_guarded(&mut self, owner: usize, submitter: Option<usize>) {
         let home_epoch = self.home_search_authorized().then_some(self.script_epoch);
+        if self.forms.show_validity_of_form(owner) { self.invalidate_script_geometry(); }
         let validation=if let Some(page)=&mut self.scripting{
             page.validate_native_submission(&mut self.document,&mut self.forms,owner,submitter)
         }else{
@@ -3393,6 +3396,7 @@ impl App {
         self.select_popup = None;
         self.drag = Drag::None;
         if self.forms.select_option(node, index).unwrap_or(false) {
+            self.forms.show_validity(node);
             self.script_begin_job();
             self.invalidate_script_geometry();
             self.script_event(node, "input", false);
@@ -3499,7 +3503,7 @@ impl App {
                     by_user = control.last_value_change_user;
                     control.mark_user_value_change();
                 }
-                if let Some(page) = &mut self.scripting { page.note_edit(node, previous, by_user); }
+                self.forms.note_edit(node, previous, by_user);
                 self.script_begin_job();
                 self.invalidate_script_geometry();
                 self.script_event(node, "input", false);

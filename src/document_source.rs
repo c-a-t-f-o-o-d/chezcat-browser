@@ -39,6 +39,8 @@ pub(super) struct ReceivedDocument {
     pub referrer_policy: Option<http::script_referrer::Policy>,
     /// The set of style sheets that the response prefers, or nothing.
     pub default_style: String,
+    /// The one language that the response is meant for, or nothing.
+    pub language: String,
     pub notice: String,
     pub events: Vec<String>,
     /// The time since the document was requested.
@@ -124,6 +126,7 @@ fn receive_response(
     // Each field changes the name, so the last one counts.
     // https://www.w3.org/TR/cssom-1/#the-default-style-header
     let default_style = fields("default-style").pop().unwrap_or_default();
+    let language = crate::language_tag::of_response(fields("content-language").iter().map(String::as_str)).unwrap_or_default().to_owned();
     if response
         .headers
         .iter()
@@ -194,6 +197,7 @@ fn receive_response(
         embedder_policies,
         referrer_policy,
         default_style,
+        language,
         notice,
         events,
         waited: Duration::ZERO,
@@ -237,6 +241,7 @@ fn read_file(location: Location, options: &LoadOptions, cancel: &AtomicBool, eve
         embedder_policies: Vec::new(),
         referrer_policy: None,
         default_style: String::new(),
+        language: String::new(),
         notice: String::new(),
         events,
         waited: Duration::ZERO,

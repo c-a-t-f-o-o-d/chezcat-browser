@@ -39,6 +39,7 @@ impl Bridge<'_>{
             retained_storage::capacity(&self.state.form_requests,capacity,available)?
         }else{(None,0)};
         script_text_content::deadline(self.state)?;self.state.replace_storage(0,growth,0)?;
+        if self.forms.show_validity_of_form(owner){self.state.layout_changed();}
         if let Some(mut replacement)=replacement{replacement.append(&mut self.state.form_requests);self.state.form_requests=replacement;}
         let token=self.state.form_requests.len();self.state.form_requests.push(Pending{form:object,submitter});Ok(Some(token))
     }

@@ -335,7 +335,7 @@ impl Reader<'_> {
                 }
                 "hover" | "active" | "focus" | "focus-visible" | "focus-within" | "visited" | "target" | "checked" | "unchecked"
                 | "disabled" | "enabled" | "indeterminate" | "default" | "required" | "optional" | "valid" | "invalid"
-                | "in-range" | "out-of-range" | "read-write" | "read-only" | "placeholder-shown" | "autofill" | "fullscreen"
+                | "user-valid" | "user-invalid" | "-webkit-autofill" | "in-range" | "out-of-range" | "read-write" | "read-only" | "placeholder-shown" | "autofill" | "fullscreen"
                 | "target-within" | "open" | "modal" | "playing" | "paused" => Simple::Never,
                 _ => return Err(Stop::Invalid),
             });
