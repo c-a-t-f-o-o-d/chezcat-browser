@@ -110,6 +110,7 @@ impl Capture {
             meta_referrer_policy: None,
             nonce_unsafe_nodes: copy_set(&src.nonce_unsafe_nodes, &mut storage)?,
             withheld_inline_styles: copy_set(&src.withheld_inline_styles, &mut storage)?,
+            response_language: copy_string(&src.response_language, &mut storage)?,
             sheet_choice: css::links::Choice {
                 enabled: copy_set(&src.sheet_choice.enabled, &mut storage)?, preferred: copy_string(&src.sheet_choice.preferred, &mut storage)?,
             },

@@ -234,6 +234,8 @@ pub struct Document {
     /// or content security policy was checked. Their text remains in the DOM.
     pub(crate) withheld_inline_styles: HashSet<usize>,
     pub(crate) sheet_choice: crate::css::links::Choice,
+    /// The language of the document if nothing in it names one.
+    pub(crate) response_language: String,
     /// Template hosts whose child list holds ordinary children. Without an entry
     /// the list still holds the parser's contents, which belong to another tree.
     pub(crate) ordinary_templates: HashSet<usize>,

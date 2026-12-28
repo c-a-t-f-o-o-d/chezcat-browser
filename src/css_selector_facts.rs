@@ -120,7 +120,9 @@ pub(super) struct Known {
     labeled: std::cell::OnceCell<Vec<usize>>,
 }
 
-/// https://html.spec.whatwg.org/multipage/semantics.html#attr-meta-http-equiv-content-language
+/// The language of a document: that of its last `meta` element for it, or else
+/// that of its response.
+/// https://html.spec.whatwg.org/multipage/dom.html#language
 pub(super) fn default_language(doc: &Document) -> &str {
     let connected = |mut node: usize| {
         while let Some(parent) = doc.nodes.parents().get(node).copied().flatten() {
@@ -136,7 +138,7 @@ pub(super) fn default_language(doc: &Document) -> &str {
     }).filter_map(|node| {
         let content = doc.attr(node, "content").filter(|content| !content.contains(','))?;
         content.split_ascii_whitespace().next().filter(|_| connected(node))
-    }).next().unwrap_or("")
+    }).next().unwrap_or(&doc.response_language)
 }
 
 const XML: &str = "http://www.w3.org/XML/1998/namespace";

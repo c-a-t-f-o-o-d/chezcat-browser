@@ -261,6 +261,7 @@ pub(in crate::html) fn empty_document(root: &str, mode: DocumentMode) -> Result<
         nonce_unsafe_nodes: HashSet::new(),
         withheld_inline_styles: HashSet::new(),
         sheet_choice: Default::default(),
+        response_language: String::new(),
         ordinary_templates: HashSet::new(),
         style_policy: crate::csp::PolicySet::default(),
         cssom_style_authorized: HashSet::new(),

@@ -127,6 +127,28 @@ fn the_response_can_choose_the_sheets_of_a_page() {
 }
 
 #[test]
+fn a_response_with_one_language_gives_it_to_its_page() {
+    let look = "var seen=['de','en'].map(function(tag){return document.querySelector('p:lang('+tag+')')?tag:''}).join('');
+        document.title='widths '+seen+document.getElementById('one').offsetWidth";
+    for (head, more, expected) in [
+        ("", "", "612"), ("\r\nContent-Language: de-AT", "", "de30"), ("\r\ncontent-language: DE", "", "de30"), ("\r\nContent-Language: de, en", "", "612"),
+        ("\r\nContent-Language: de\r\nContent-Language: en", "", "612"), ("\r\nContent-Language: de_AT", "", "612"),
+        // What the page says itself comes first.
+        ("\r\nContent-Language: de", "<meta http-equiv=content-language content=en>", "en40"), ("\r\nContent-Language: de", "<meta http-equiv=content-language content='en, fr'>", "de30"),
+        ("\r\nContent-Language: de", "<script>document.documentElement.lang='en'</script>", "en40"), ("\r\nContent-Language: de", "<script>document.documentElement.lang=''</script>", "612"),
+    ] {
+        in_both(|app| {
+            let server = Server::new(move |path, port| match path {
+                "/page" => html(head, &format!("<!doctype html><html><head><title>-</title>{more}<style>p{{margin:0}}p:lang(de){{width:30px}}p:lang(en){{width:40px}}</style></head>
+                    <body><p id=one>x</p><script>window.onload=function(){{{look}}}</script></body></html>")),
+                _ => small(path, port),
+            });
+            assert_eq!(title(app, |app| app.navigate_location(at(&server, "/page"), true)), format!("widths {expected}"), "{head} {more} {:?}", app.events);
+        });
+    }
+}
+
+#[test]
 fn a_file_loads_only_the_links_that_count() {
     let folder = std::env::temp_dir().join(format!("chezcat-css-links-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
