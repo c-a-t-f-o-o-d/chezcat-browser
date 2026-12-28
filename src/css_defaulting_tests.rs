@@ -289,3 +289,114 @@ fn a_box_before_the_content_follows_all() {
     assert!(padding(""));
     assert!(!padding("all:unset"));
 }
+
+#[test]
+fn custom_properties_follow_keywords_that_come_from_var() {
+    let page = "<div id=p><span id=t>a</span></div>";
+    let red = look("#t{color:red}", page);
+    for sheet in [
+        "#p{--c:red}#t{--c:blue;--c:var(--none,inherit);color:var(--c)}",
+        "#p{--c:red}#t{--c:var(--none, UNSET );color:var(--c)}",
+        "#p{--c:blue}#t{--c:var(--none,initial);color:var(--c,red)}",
+        "#p{--c:red}#t{--c:blue;--c:var(--none,revert);color:var(--c)}",
+        "@layer a{#t{--c:red}}#t{--c:blue;--c:var(--none,Revert-Layer);color:var(--c)}",
+        "@layer a{#t{--c:red}}@layer b{#t{--c:blue}}#t{--c:var(--none,revert-layer);color:red;color:var(--c)}@layer b{#t{--c:var(--none,revert-layer)}}",
+        // What uses the property sees the value below, in any order.
+        "@layer a{#t{--c:red}}#t{--b:var(--c);--c:var(--none,revert-layer);--d:var(--b);color:var(--d)}",
+        "@layer a{#t{--c:red}}#t{--b:var(--c,revert-layer);--c:var(--none,revert-layer);color:var(--b)}",
+        "@layer a{#t{--w:revert-layer;--c:red}}#t{--c:var(--w,revert-layer);color:var(--c)}",
+        // A keyword with other words is an ordinary value.
+        "#p{--c:blue}#t{--c:var(--none,inherit) x;--d:red;color:var(--d)}",
+        // The property of a cycle has no value.
+        "#p{--c:blue}#t{--c:var(--c,inherit);color:var(--c,red)}",
+    ] { same(sheet, &look(sheet, page), &red); }
+}
+
+/// A value that turns out to be wrong only after `var()` took the place of
+/// all others already. An invalid declaration was never there.
+/// https://www.w3.org/TR/css-variables-1/#invalid-at-computed-value-time
+#[test]
+fn a_value_that_becomes_invalid_acts_like_unset() {
+    const WRONG: &str = "#p{--wrong:12garbage();--loop:var(--loop);--empty:;--first:var(--second);--second:var(--first)}";
+    let page = "<div id=p><span id=t>a</span></div>";
+    let mut found = Vec::new();
+    let shorthands = [("margin", "1px 2px"), ("margin-inline", "1px"), ("margin-block", "1px"), ("padding", "1px 2px"), ("padding-inline", "1px"), ("padding-block", "1px"),
+        ("border", "2px solid red"), ("border-top", "2px solid red"), ("border-width", "2px"), ("border-style", "solid"), ("border-color", "red"), ("border-radius", "3px"),
+        ("inset", "1px"), ("gap", "1px 2px"), ("flex", "2 3 4px"), ("flex-flow", "column wrap"), ("font", "italic 700 20px/2 Arial"), ("font-variant", "small-caps"),
+        ("font-synthesis", "none"), ("background", "red"), ("overflow", "hidden"), ("list-style", "square"), ("text-decoration", "underline"), ("white-space", "pre"),
+        ("place-content", "center"), ("place-items", "center"), ("place-self", "center"), ("grid-column", "2 / 3"), ("scroll-margin", "1px"), ("scroll-padding", "1px")];
+    for (name, one) in VALUES.iter().map(|&(name, one, _)| (name, one)).chain(shorthands) {
+        let lines = if name.ends_with("-width") { "#p,#t{border-style:solid}" } else { "" };
+        let with = |last: &str| look(&format!("{WRONG}{lines}#t{{{name}:{one}}}#t{{{last}}}"), page);
+        let unset = with(&format!("{name}:unset"));
+        for value in ["var(--none)", "var(--wrong)", "var(--loop)", "var(--first)", "var(--none,var(--none))", "var(--wrong) var(--wrong)", "var(--none,12garbage())"] {
+            found.push(difference(&format!("{name}: {value}"), &with(&format!("{name}:{value}")), &unset));
+            found.push(difference(&format!("{name}: important {value}"), &with(&format!("{name}:{value}!important;{name}:{one}")), &unset));
+        }
+        let kept = with("");
+        for value in ["12garbage()", "var(none)", "var()", "var(--none))", ")", "var(--a b)"] {
+            found.push(difference(&format!("{name}: {value}"), &with(&format!("{name}:{value}")), &kept));
+        }
+    }
+    none(found);
+}
+
+/// Shorthands with values that leave out what they can. Those of drawings
+/// have no part in the look of an element.
+const SHORT: &[(&str, &[&str])] = &[
+    ("background", &["none", "#abcdef", "url(c.png)", "0 0 / 3px 4px repeat-y #abcdef", "content-box", "border-box content-box"]),
+    ("border", &["none", "solid", "7px", "7px solid #abcdef"]), ("border-top", &["solid", "7px solid #abcdef"]), ("border-right", &["solid", "#abcdef"]),
+    ("border-bottom", &["solid", "7px"]), ("border-left", &["solid", "7px solid #abcdef"]), ("border-width", &["7px", "7px 8px", "7px 8px 9px 6px"]),
+    ("border-style", &["solid", "none solid"]), ("border-color", &["#abcdef", "#abcdef #fedcba"]), ("border-radius", &["7px", "7px 8px 9px", "7px / 8px"]),
+    ("flex", &["none", "auto", "5", "5 7px", "7px"]), ("flex-flow", &["column-reverse", "wrap", "nowrap row"]),
+    ("font", &["15px Verdana", "oblique 15px/3 Verdana", "small-caps 600 expanded 15px Verdana"]), ("font-synthesis", &["none", "weight", "style small-caps"]),
+    ("font-variant", &["normal", "none", "all-small-caps tabular-nums"]), ("gap", &["7px", "7px 8px"]), ("grid-column", &["4", "4 / 5", "span 2"]),
+    ("inset", &["7px", "7px auto", "7px 8px 9px"]), ("list-style", &["none", "circle", "inside"]), ("margin", &["7px", "7px auto", "7px 8px 9px 6px"]),
+    ("overflow", &["clip", "auto", "visible"]), ("padding", &["7px", "7px 8px"]), ("place-content", &["end", "start end"]), ("place-items", &["end", "start end"]),
+    ("place-self", &["end", "start end"]), ("scroll-margin", &["7px", "7px 8px"]), ("scroll-padding", &["7px", "auto 8px"]),
+    ("text-decoration", &["none", "line-through", "dotted"]), ("white-space", &["normal", "pre-line", "nowrap"]),
+    ("margin-inline", &["7px", "7px 8px"]), ("margin-block", &["7px"]), ("padding-inline", &["7px 8px"]), ("padding-block", &["7px"]),
+];
+
+/// CSS Cascade 5, section 3: a shorthand sets all its parts, those that it
+/// leaves out to their first value, and all with one importance.
+#[test]
+fn a_shorthand_acts_like_all_of_its_parts_at_once() {
+    let page = "<div id=p><span id=t>a</span></div>";
+    let mut found = Vec::new();
+    for (name, values) in SHORT {
+        let parts: Vec<&str> = property_table::places(name, false).into_iter().map(|at| LONGHANDS[at].name).collect();
+        assert!(parts.len() > 1 || matches!(*name, "list-style" | "text-decoration"), "{name}");
+        let others: Vec<_> = VALUES.iter().filter(|(own, ..)| parts.contains(own)).collect();
+        assert_eq!(others.len(), parts.len(), "{name}");
+        let all = |end: &str| others.iter().map(|(part, one, _)| format!("{part}:{one}{end};")).collect::<String>();
+        let own = |text: &str| look(&format!("#t{{{text}}}"), page);
+        for value in *values {
+            let (short, alone) = (format!("{name}:{value}"), own(&format!("{name}:{value}")));
+            for (what, text) in [
+                ("after its parts", format!("{}{short}", all(""))),
+                ("twice", format!("{name}:{};{short}", values[values.len() - 1])),
+                ("above later parts", format!("{short}!important;{}", all(""))),
+                ("after important parts", format!("{}{short}!important", all("!important"))),
+                ("from a variable", format!("--v:{value};{}{name}:var(--v)", all(""))),
+                ("important from a variable", format!("--v:{value};{name}:var(--v)!important;{}", all(""))),
+                ("before a wrong one", format!("{short};{name}:{value} bogus!;{name}:;{name}:{value} 7garbage()")),
+            ] { found.push(difference(&format!("{short} {what}"), &own(&text), &alone)); }
+            for (part, _, two) in &others {
+                let late = own(&format!("{short};{part}:{two}"));
+                found.push(difference(&format!("{short} and {part} by importance"), &own(&format!("{part}:{two}!important;{short}")), &late));
+                found.push(difference(&format!("{short} and {part} by layer"), &look(&format!("@layer a{{#t{{{short}}}}}#t{{{part}:{two}}}"), page), &late));
+                found.push(difference(&format!("{short} and {part} by variable"), &own(&format!("--v:{value};{name}:var(--v);{part}:{two}")), &late));
+            }
+        }
+        for keyword in ["initial", "inherit", "unset", "revert", "revert-layer"] {
+            let each: String = parts.iter().map(|part| format!("{part}:{keyword};")).collect();
+            let with = |text: &str| look(&format!("#p{{{}}}@layer a{{#t{{{}}}}}#t{{{}{text}}}", all(""), others.iter().map(|(part, _, two)| format!("{part}:{two};")).collect::<String>(), all("")), page);
+            found.push(difference(&format!("{name}:{keyword}"), &with(&format!("{name}:{keyword}")), &with(&each)));
+        }
+    }
+    none(found);
+    // Every shorthand of the table is here, but those of drawings.
+    let missing: Vec<_> = supports::PROPERTIES.iter().filter(|name| property_table::places(name, false).len() > 1 && !SHORT.iter().any(|(own, _)| own == *name)).collect();
+    assert!(missing.iter().all(|name| matches!(**name, "all" | "mask" | "marker")), "{missing:?}");
+}

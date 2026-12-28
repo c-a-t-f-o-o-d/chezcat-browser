@@ -162,6 +162,21 @@ pub(super) fn property(name: &str) -> bool {
     matches!(name, "math-style" | "math-shift" | "math-depth" | "text-transform")
 }
 
+pub(super) fn takes(name: &str, value: &str) -> bool {
+    match value {
+        "initial" | "inherit" | "unset" | "revert" | "revert-layer" => true,
+        "normal" | "compact" => name == "math-style" || name == "math-shift",
+        "math-auto" | "none" | "uppercase" | "lowercase" | "capitalize" | "full-width" | "full-size-kana" => name == "text-transform",
+        _ => name == "math-depth" && (value == "auto-add" || depth(value).is_some()),
+    }
+}
+
+/// The number of a `math-depth`, and whether it adds to the one of the parent.
+fn depth(value: &str) -> Option<(i16, bool)> {
+    let added = value.strip_prefix("add(").and_then(|rest| rest.strip_suffix(')'));
+    Some((added.unwrap_or(value).trim().parse().ok()?, added.is_some()))
+}
+
 /// Author declarations in ascending priority. The font size of a MathML element
 /// follows a changed depth here, so a later font-size declaration still wins.
 pub(super) fn cascade<'a>(style: &mut Style, parent: &Style, sized: bool, declarations: impl Iterator<Item = &'a Declaration>,
@@ -172,7 +187,7 @@ pub(super) fn cascade<'a>(style: &mut Style, parent: &Style, sized: bool, declar
         let substituted;
         let value = if custom_properties::has_var(&declaration.value) {
             match variables.substitute(&declaration.value, budget) {
-                Ok(Some(value)) => { substituted = value; substituted.as_str() }
+                Ok(Some(value)) if takes(&declaration.name, &value.trim().to_ascii_lowercase()) => { substituted = value; substituted.as_str() }
                 _ => "unset",
             }
         } else { declaration.value.as_str() };
@@ -193,9 +208,8 @@ pub(super) fn cascade<'a>(style: &mut Style, parent: &Style, sized: bool, declar
             ("math-shift", "normal" | "compact") => math.cramped = value == "compact",
             ("math-depth", "auto-add") => math.depth = parent.math.depth + i16::from(parent.math.compact),
             ("math-depth", _) => {
-                let added = value.strip_prefix("add(").and_then(|rest| rest.strip_suffix(')'));
-                if let Ok(number) = added.unwrap_or(&value).trim().parse::<i16>() {
-                    math.depth = if added.is_some() { parent.math.depth.saturating_add(number) } else { number };
+                if let Some((number, added)) = self::depth(&value) {
+                    math.depth = if added { parent.math.depth.saturating_add(number) } else { number };
                 }
             }
             ("text-transform", "math-auto") => math.auto = true,

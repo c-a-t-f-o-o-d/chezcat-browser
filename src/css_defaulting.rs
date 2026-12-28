@@ -82,12 +82,12 @@ fn taken(rules: &[Rule], own: &Priority, earlier: &Priority) -> bool {
 
 /// The declarations that count for one property, which is no part of a
 /// shorthand. A last one with `revert` stays.
-pub(super) fn left<'a>(rules: &[Rule], entries: &[Entry<'a>], name: &str) -> Vec<Entry<'a>> {
+pub(super) fn left<'a>(rules: &[Rule], entries: &[Entry<'a>], name: &str, back: &[(Priority, usize)]) -> Vec<Entry<'a>> {
     let mut left: Vec<Entry<'a>> = Vec::new();
     let mut layers: Vec<Priority> = Vec::new();
     for &(priority, declaration) in entries.iter().rev().filter(|(_, declaration)| declaration.name == name) {
         if layers.iter().any(|own| taken(rules, own, &priority)) { continue; }
-        match keyword(&declaration.value) {
+        match given(&priority, declaration, back) {
             Some(LAYER) => layers.push(priority),
             Some(REVERT) => { left.push((priority, declaration)); break; }
             _ => left.push((priority, declaration)),
@@ -97,13 +97,37 @@ pub(super) fn left<'a>(rules: &[Rule], entries: &[Entry<'a>], name: &str) -> Vec
     left
 }
 
+/// The keyword of a declaration, as written or as its value became.
+fn given(priority: &Priority, declaration: &Declaration, back: &[(Priority, usize)]) -> Option<usize> {
+    back.iter().find(|(place, _)| place == priority).map(|&(_, keyword)| keyword).or_else(|| keyword(&declaration.value))
+}
+
+/// The custom properties of an element. A value that becomes `revert` or
+/// `revert-layer` through `var()` acts like the keyword itself, so the
+/// declaration below it counts, which can change the values that use it.
+/// https://www.w3.org/TR/css-variables-1/#substitute-a-var
+pub(super) fn variables(rules: &[Rule], entries: &[Entry<'_>], parent: &custom_properties::Variables,
+    budget: &mut custom_properties::Budget) -> custom_properties::Variables {
+    let mut back = Vec::new();
+    loop {
+        let list = custom(rules, entries, &back);
+        let (variables, words) = custom_properties::Variables::cascade_back(parent, list.iter().map(|&(_, declaration)| declaration), budget);
+        let before = back.len();
+        for (name, word) in words {
+            let last = list.iter().rev().find(|(_, declaration)| declaration.name == name);
+            back.extend(last.map(|&(priority, _)| priority).zip(keyword(&word)));
+        }
+        if back.len() == before { return variables; }
+    }
+}
+
 /// The same for all custom properties. Without a declaration they inherit.
-pub(super) fn custom<'a>(rules: &[Rule], entries: &[Entry<'a>]) -> Vec<&'a Declaration> {
+fn custom<'a>(rules: &[Rule], entries: &[Entry<'a>], back: &[(Priority, usize)]) -> Vec<Entry<'a>> {
     let mut names: Vec<&str> = entries.iter().map(|(_, declaration)| declaration.name.as_str()).filter(|name| name.starts_with("--")).collect();
     names.sort_unstable();
     names.dedup();
-    names.into_iter().flat_map(|name| left(rules, entries, name)).map(|(_, declaration)| declaration)
-        .filter(|declaration| keyword(&declaration.value) != Some(REVERT)).collect()
+    names.into_iter().flat_map(|name| left(rules, entries, name, back))
+        .filter(|(priority, declaration)| given(priority, declaration, back) != Some(REVERT)).collect()
 }
 
 /// Declarations that give the values of some longhands, which others would

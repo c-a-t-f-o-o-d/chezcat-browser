@@ -25,6 +25,7 @@ mod selector;
 mod stylesheet;
 #[path="image_svg_supports.rs"]
 mod supports;
+pub(crate) use supports::declaration as follows;
 use stylesheet::declarations;
 #[path="image_svg_transform.rs"]
 mod transforms;
@@ -735,6 +736,11 @@ fn style_property(
     value: &str,
     viewport: Point,
 ) -> ImageResult<bool> {
+    // Words have no case. Strings, addresses and names of fonts keep theirs.
+    if value.bytes().any(|byte| byte.is_ascii_uppercase()) && !key.starts_with("font") && !value.contains(['"', '\'']) {
+        let lower = value.to_ascii_lowercase();
+        if !lower.contains("url(") { return style_property(style, parent, key, &lower, viewport); }
+    }
     if key == "vector-effect" {
         let Some(value) = vector_effect(value, Some(parent.non_scaling_stroke)) else { return Ok(false) };
         style.non_scaling_stroke = value;

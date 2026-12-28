@@ -40,7 +40,8 @@ fn background_origin_variables_computed_invalids_sheet_rollback_and_refusal() {
         assert_eq!(style("#target{--cycle:var(--cycle)}",&format!("background-origin:content-box;background:{value}")).background_origin,Some(PaddingBox));
     }
     assert_eq!(style("#parent{background-origin:border-box;--x:inherit}","background:var(--x)").background_origin,Some(PaddingBox));
-    assert_eq!(style("#parent{background-origin:border-box;--x:var(--missing,inherit)}","background:var(--x)").background_origin,Some(BorderBox));
+    assert_eq!(style("#parent{background-origin:border-box;--x:var(--missing,inherit)}","background:var(--x)").background_origin,Some(PaddingBox));
+    assert_eq!(style("#parent{background-origin:border-box}","background:var(--missing,inherit)").background_origin,Some(BorderBox));
     assert_eq!(style("#target{background-origin:content-box}","background:blue;background-origin:revert-layer").background_origin,Some(ContentBox));
     assert_eq!(style("#target{background-origin:content-box;background:url(Tile.ppm)}","background-origin:revert-layer").background_origin,Some(PaddingBox));
     let mut got=Style::default();got.background_origin=Some(ContentBox);

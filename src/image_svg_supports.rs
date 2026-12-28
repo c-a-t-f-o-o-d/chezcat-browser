@@ -64,7 +64,8 @@ fn term<'a>(text: &'a str, depth: usize, names: &Namespaces) -> Option<(bool, &'
     Some((value, rest))
 }
 
-fn declaration(key: &str, value: &str) -> bool {
+/// Whether drawings follow a declaration.
+pub(crate) fn declaration(key: &str, value: &str) -> bool {
     if key.starts_with("--") {
         return true;
     }
