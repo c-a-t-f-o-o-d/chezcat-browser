@@ -26,7 +26,7 @@ pub(super) fn copy_text(text:&str)->Result<String,String>{
     let mut copied=String::new();copied.try_reserve_exact(text.len()).map_err(|_|"Cannot reserve copied DOM text.")?;
     copied.push_str(text);Ok(copied)
 }
-pub(super) fn copy_node_kind(kind: &NodeKind) -> Result<NodeKind,String> {
+pub(crate) fn copy_node_kind(kind: &NodeKind) -> Result<NodeKind,String> {
     Ok(match kind {
         NodeKind::Element { tag, id, href, attrs ,expanded_name} => {
             let mut copied=Vec::new();copied.try_reserve_exact(attrs.len()).map_err(|_|"Cannot reserve copied element attributes.")?;

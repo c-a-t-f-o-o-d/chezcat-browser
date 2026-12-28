@@ -30,6 +30,8 @@ pub(crate) use script_interface_tables::{installation as described_installation,
 mod script_content_removal;
 #[path = "script_form_content.rs"]
 mod script_form_content;
+#[path = "script_selected_content.rs"]
+mod script_selected_content;
 #[path = "script_resource_text.rs"]
 mod script_resource_text;
 #[path = "script_document_base.rs"]
@@ -3349,6 +3351,10 @@ impl Page {
             return Outcome::default();
         }
         let before = self.state.errors;
+        // Listeners see the copies of what the user has chosen.
+        if let Err(error) = self.runtime.finish_choices(&mut Bridge { doc: &mut *doc, forms: &mut *forms, state: &mut self.state }) {
+            self.state.error("selectedcontent", &error);
+        }
         // Direct activation is currently wired only for supported form controls
         // and forms; ancestors can still observe these bubbling events.
         let supported = match event {
@@ -8942,6 +8948,8 @@ impl Host for Bridge<'_> {
     fn next_focus_event(&mut self, token: usize) -> Result<Option<usize>, String> { self.next_native_focus_event(token) }
     fn finish_focus_change(&mut self, token: usize) { self.finish_native_focus_change(token); }
     fn show_focus(&mut self, object: u32, options: crate::javascript::FocusOptions) -> Result<(), String> { self.show_native_focus(object, options) }
+    fn choices_noted(&self) -> bool { self.forms.choices_noted() }
+    fn update_choices(&mut self, all: bool) -> Vec<crate::javascript::NativeChildListChange> { self.update_contents(all) }
     fn begun_fragment_move(&mut self) -> Option<usize> { self.take_begun_fragment_move() }
     fn next_fragment_step(&mut self, token: usize) -> Result<crate::javascript::FragmentStep, String> { self.next_native_fragment_step(token) }
     fn end_fragment_move(&mut self, token: usize) { self.finish_native_fragment_move(token); }
@@ -11868,6 +11876,7 @@ pub(crate) fn layout_node_bytes(node: &Node) -> usize {
     node_bytes(node).saturating_add(names).saturating_add(child_link_bytes(&node.children))
 }
 
+pub(crate) use script_clone_node::copy_node_kind;
 pub(crate) fn copy_layout_node(node: &Node) -> Result<Node, String> {
     let mut children = Vec::new();
     children.try_reserve_exact(node.children.len()).map_err(|_| "Cannot copy layout children.")?;

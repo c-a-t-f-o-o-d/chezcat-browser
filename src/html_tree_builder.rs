@@ -20,6 +20,9 @@ mod nodes;
 #[path = "html_open_elements.rs"]
 mod open_elements;
 use open_elements::OpenElements;
+#[path = "html_selected_content.rs"]
+mod selected_content;
+pub(crate) use selected_content::{content_list, left_out};
 pub(super) use nodes::{empty_document, text_fragment};
 use nodes::{Place, Tree};
 
@@ -99,6 +102,8 @@ struct Builder<'a> {
     /// Stop when body content turns out to be a document.
     plain: bool,
     structured: bool,
+    /// Open lists whose chosen option also stands in other elements.
+    mirrors: Vec<selected_content::Mirror>,
     /// Write down the changes after the first script.
     log_scripts: bool,
     /// Stop at the end tag of a script, and at which script it stopped.
@@ -223,6 +228,7 @@ impl<'a> Builder<'a> {
             full: false,
             plain: false,
             structured: false,
+            mirrors: Vec::new(),
             log_scripts: false,
             pauses: false,
             paused: None,
@@ -290,9 +296,10 @@ impl<'a> Builder<'a> {
             Token::Comment(data) => { let data = tokenizer::owned(data)?; self.markup(NodeKind::Comment(data.into()))?; }
             Token::Instruction { target, data } => self.markup(NodeKind::ProcessingInstruction { target, data: data.into() })?,
             Token::Doctype(token) => self.doctype(token)?,
-            Token::End => { self.end_of_file()?; return Ok(false); }
+            Token::End => { self.end_of_file()?; self.finish_selected()?; return Ok(false); }
             Token::Suspended(_) => {}
         }
+        if !self.mirrors.is_empty() { self.follow_selected()?; }
         Ok(true)
     }
 
@@ -432,6 +439,9 @@ impl<'a> Builder<'a> {
         self.known.note(tag.end, node)?;
         self.doc.insert(node, place)?;
         if unsafe_nonce { self.doc.mark_unsafe_nonce(node)?; }
+        if namespace == Namespace::Html && (tag.name == "selectedcontent" || !self.mirrors.is_empty() && tag.name == "option") {
+            self.note_selected(node, place.1.is_some())?;
+        }
         if self.options.details && !self.named_details && namespace == Namespace::Html && self.doc.is_details(node) {
             self.named_details = self.doc.dom_attr(node, "open").is_some()
                 && self.doc.dom_attr(node, "name").is_some_and(|name| !name.is_empty());
@@ -578,7 +588,10 @@ impl<'a> Builder<'a> {
     /// The parser reached the end tag of an element. If it is a script, the
     /// script runs with the document as it is now.
     fn end_script(&mut self, node: usize) -> Result<(), String> {
-        if !self.log_scripts && !self.pauses || foreign_content::resource_name(&self.doc.nodes[node]) != "script" { return Ok(()); }
+        if foreign_content::resource_name(&self.doc.nodes[node]) != "script" { return Ok(()); }
+        // Every parse of a source has to make the same nodes in the same order.
+        if !self.mirrors.is_empty() { self.show_selected()?; }
+        if !self.log_scripts && !self.pauses { return Ok(()); }
         if self.pauses { self.paused = Some(node); return Ok(()); }
         self.doc.log_script(node)
     }
@@ -714,7 +727,9 @@ impl<'a> Builder<'a> {
     // Completion
 
     fn finish(mut self) -> Result<(Document, Option<usize>), String> {
-        if self.moved || self.dropped { self.settle()?; }
+        // Replaced copies of an option stay where the log of the changes is.
+        let ordered = self.options.context.is_some();
+        if self.dropped || self.moved && (ordered || self.doc.nodes.log.is_none()) { self.settle()?; }
         if self.named_details { self.doc.close_details_groups(self.options.scripting, self.options.check)?; }
         (self.options.check)()?;
         Ok((self.doc.into_document(), self.doctype))

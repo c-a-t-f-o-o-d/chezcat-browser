@@ -84,6 +84,7 @@ impl Forms {
                 let mut totals = (0, 0);
                 self.add_control(doc, node, kind, old.owner, doc.nodes.parents(), &mut totals);
                 self.collect_options(node);
+                if name == "multiple" { self.note_choice(node, true); }
                 if let Some(control) = self.controls.get_mut(&node) { (control.group_root, control.user) = (old.group_root, old.user); }
             }
             _ => {}

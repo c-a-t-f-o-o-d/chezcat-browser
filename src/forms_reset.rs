@@ -108,6 +108,7 @@ impl ResetPlan {
             if let Some(selected)=u.selection{
                 let s=c.select.as_mut().unwrap();s.selected=selected;
                 for o in &mut s.options{o.dirty_selected=false;}
+                forms.choices.insert(u.node,true);
             }
             if matches!(c.kind,Kind::Text|Kind::TextArea|Kind::Checkbox|Kind::Radio){c.dirty_value=false;c.last_value_change_user=false;}
             c.checked=u.checked;c.dirty_checked=false;c.user=UserMarks::default();

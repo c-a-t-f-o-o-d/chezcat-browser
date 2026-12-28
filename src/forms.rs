@@ -127,6 +127,7 @@ pub fn caption(doc: &Document, node: usize, kind: Kind) -> String {
         let mut text = String::new();
         let mut stack: Vec<_> = doc.nodes[node].children.iter().rev().copied().collect();
         while let Some(child) = stack.pop() {
+            if buttons::copy_of_choice(doc, child) { continue; }
             match &doc.nodes[child].kind {
                 NodeKind::Comment(_) | NodeKind::ProcessingInstruction { .. } | NodeKind::DocumentType(_) => {},
                 NodeKind::DocumentFragment => stack.extend(doc.nodes[child].children.iter().rev().copied()),
@@ -660,6 +661,9 @@ pub struct Forms {
     /// The options that no list offers and whose selectedness and dirtiness
     /// do not follow from their attributes.
     loose_options: BTreeMap<usize, (bool, bool)>,
+    /// The lists whose choice was set, and whether copies of the chosen option
+    /// follow at once and not in a microtask.
+    choices: BTreeMap<usize, bool>,
     /// A control and its text before the user edited it.
     edited: Option<(usize, String)>,
     room: limits::Room,
@@ -725,7 +729,7 @@ impl Forms {
             controls: BTreeMap::new(),
             limited: false,
             explicit: false,
-            loose_options: BTreeMap::new(),
+            loose_options: BTreeMap::new(), choices: BTreeMap::new(),
             edited: None,
             room: Default::default(),
         };
@@ -931,7 +935,9 @@ impl Forms {
             return Err("This option is not available.".into());
         }
         control.select.as_mut().unwrap().options[index].dirty_selected=true;
-        Ok(control.set_selection(Some(index)))
+        let changed = control.set_selection(Some(index));
+        self.note_choice(node, true);
+        Ok(changed)
     }
 
     pub fn script_set_selected_index(&mut self, node: usize, index: i32) -> Result<(), String> {
@@ -948,6 +954,7 @@ impl Forms {
             .filter(|&index| index < state.options.len());
         if let Some(index)=selected{control.select.as_mut().unwrap().options[index].dirty_selected=true;}
         control.set_selection(selected);
+        self.note_choice(node, true);
         Ok(())
     }
 
@@ -1017,6 +1024,7 @@ impl Forms {
                 .position(|option| option.value == text);
             if let Some(index)=selected{control.select.as_mut().unwrap().options[index].dirty_selected=true;}
             control.set_selection(selected);
+            self.note_choice(node, true);
             return Ok(());
         }
         let old = self.controls[&node].value.chars.iter().map(|ch| ch.len_utf8()).sum();
@@ -1110,10 +1118,11 @@ impl Forms {
     }
 
     fn reset_values(&mut self, owner: usize) {
-        for control in self.controls.values_mut() {
+        for (&node, control) in &mut self.controls {
             if control.owner == Some(owner) {
                 control.user = UserMarks::default();
                 if let Some(state) = &mut control.select {
+                    self.choices.insert(node, true);
                     for option in &mut state.options {option.dirty_selected=false;}
                     let selected = state
                         .initially_selected
@@ -1779,7 +1788,7 @@ mod text_inputs;
 mod parsed;
 #[path = "forms_buttons.rs"]
 mod buttons;
-pub(crate) use buttons::{button_caption_node, button_caption_work, projected_button_caption, validate_button_caption, ButtonAttributePlan};
+pub(crate) use buttons::{shows_option, button_caption_node, button_caption_work, projected_button_caption, validate_button_caption, ButtonAttributePlan};
 pub(crate) use text_inputs::InputPlan;
 pub(crate) use select_fragments::{fragment_checkbox_input, native_radio_input, fragment_text_input, textarea_content, SelectFormPlan};
 #[path = "forms_textarea_clones.rs"]
@@ -2892,7 +2901,7 @@ impl OptionDefaultPlan{
   let control=forms.controls.get_mut(&self.select).unwrap();let state=control.select.as_mut().unwrap();
   state.options[self.option].default_selected=self.present;
   state.initially_selected=state.options.iter().rposition(|entry|entry.default_selected);
-  if let Some((selected,caption,editor))=self.replacement{state.selected=selected;control.caption=caption;control.value=editor;}
+  if let Some((selected,caption,editor))=self.replacement{state.selected=selected;control.caption=caption;control.value=editor;forms.note_choice(self.select,true);}
  }
 }
 impl Forms{

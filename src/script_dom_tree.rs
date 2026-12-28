@@ -994,12 +994,14 @@ impl Bridge<'_> {
         self.own_template_children(node)?;
         let button_text_data = passive_text && matches!(self.doc.nodes[node].kind, NodeKind::Text(_));
         let mut crossed_noscript = false;
+        // What shows an option is no caption of the button around it.
+        let shows_option = forms::shows_option(self.doc, node);
         let mut current = Some(node);
         while let Some(index) = current {
             self.state.work(1)?;
             // Lists and text areas follow their content.
             if self.forms.controls.contains_key(&index) && !matches!(tag(self.doc, index), "select" | "textarea") && caption_owner != Some(index)
-                && !(button_text_data && !crossed_noscript
+                && !((button_text_data && !crossed_noscript || shows_option)
                     && tag(self.doc, index) == "button")
                 || tag(self.doc, index) == "input"
                 || matches!(svg_dom::change_name(self.doc, index), "iframe" | "video" | "audio" | "source")
@@ -1153,6 +1155,7 @@ impl Bridge<'_> {
     pub(super) fn caption_owner_at(&mut self, mut ancestor: Option<usize>) -> Result<Option<usize>, String> {
         while let Some(index) = ancestor {
             self.state.work(1)?;
+            if tag(self.doc, index) == "selectedcontent" && forms::shows_option(self.doc, index) { return Ok(None); }
             if self.native_button(index) { return Ok(Some(index)); }
             ancestor = self.doc.nodes.parent(index);
         }

@@ -890,6 +890,7 @@ pub(crate) const ORDINARY_HTML_SUBCLASSES: &[(&str, &str)] = &[
     ("details", "HTMLDetailsElement"),
     ("option", "HTMLOptionElement"),
     ("optgroup", "HTMLOptGroupElement"),
+    ("selectedcontent", "HTMLSelectedContentElement"),
     ("div", "HTMLDivElement"),
     ("dl", "HTMLDListElement"),
     ("applet", "HTMLUnknownElement"),
@@ -971,7 +972,7 @@ pub(crate) fn ordinary_html_interface(tag: &str) -> Option<&'static str> {
         return Some(name);
     }
     // Known HTML interfaces with partial implementation keep their native routing.
-    if matches!(tag, "audio" | "caption" | "col" | "colgroup" | "datalist" | "dialog" | "embed" | "object" | "optgroup" | "option" | "selectedcontent" | "source" | "style" | "table" | "tbody" | "td" | "tfoot" | "th" | "thead" | "tr" | "track" | "video" | "frame" | "frameset" | "marquee") {
+    if matches!(tag, "audio" | "caption" | "col" | "colgroup" | "datalist" | "dialog" | "embed" | "object" | "optgroup" | "option" | "source" | "style" | "table" | "tbody" | "td" | "tfoot" | "th" | "thead" | "tr" | "track" | "video" | "frame" | "frameset" | "marquee") {
         return None;
     }
     Some("HTMLUnknownElement")
@@ -1376,6 +1377,9 @@ pub trait Host {
     fn next_focus_event(&mut self, _token: usize) -> Result<Option<usize>, String> { Err("The focus is unavailable.".into()) }
     fn finish_focus_change(&mut self, _token: usize) {}
     fn show_focus(&mut self, _object: u32, _options: FocusOptions) -> Result<(), String> { Ok(()) }
+    /// Whether a list has a new choice that its copies do not show yet.
+    fn choices_noted(&self) -> bool { false }
+    fn update_choices(&mut self, _all: bool) -> Vec<NativeChildListChange> { Vec::new() }
     /// The move to a fragment that the last member of `location` began.
     fn begun_fragment_move(&mut self) -> Option<usize> { None }
     fn next_fragment_step(&mut self, _token: usize) -> Result<FragmentStep, String> { Err("Moves to a fragment are unavailable.".into()) }
@@ -12716,7 +12720,8 @@ impl Runtime {
                     }
                     host.native_operation_caller(self.native_access_caller
                         .unwrap_or_else(||self.browser_global.map(|(window,_)|window)));
-                    host.complete_form_reset(object).map_err(Fault::new)
+                    host.complete_form_reset(object).map_err(Fault::new)?;
+                    self.update_choices(host)
                 })();
                 host.finish_form_reset(object);
                 result?;
@@ -12887,6 +12892,7 @@ impl Runtime {
             self.native_result(result, host)
         };
         self.finish_tree_observation(observation, host)?;
+        self.update_choices(host)?;
         if result.is_ok() {
             if let Some(token)=host.begin_pending_blank_frame_load().map_err(Fault::new)? {
                 self.dispatch_native_event(token,host)?;

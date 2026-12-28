@@ -234,6 +234,8 @@ enum Job {
     // retire it. The existing deque owns this storage; no cleanup allocation.
     CancelledHost(u64),
     MutationObservers,
+    /// Options have left lists that show a copy of the chosen one.
+    Choices,
 }
 
 #[derive(Clone, Copy)]
@@ -248,7 +250,7 @@ type QueuedJob = (JobRealm, Job);
 
 impl Job {
     fn allocation_kind(&self) -> usize {
-        match self { Self::Callback(_) | Self::Host(_) | Self::CancelledHost(_) | Self::MutationObservers => 0, Self::Reaction { .. } | Self::Await { .. } | Self::StreamIteration { .. } | Self::StreamController { .. } => 1, Self::Thenable { .. } => 2 }
+        match self { Self::Callback(_) | Self::Host(_) | Self::CancelledHost(_) | Self::MutationObservers | Self::Choices => 0, Self::Reaction { .. } | Self::Await { .. } | Self::StreamIteration { .. } | Self::StreamController { .. } => 1, Self::Thenable { .. } => 2 }
     }
 
     fn payload_bytes(&self) -> usize {
@@ -265,7 +267,7 @@ impl Job {
                         + capability.reject.bytes()
                         + value.bytes()
                 }
-                Self::Callback(_) | Self::Host(_) | Self::CancelledHost(_) | Self::MutationObservers => 0,
+                Self::Callback(_) | Self::Host(_) | Self::CancelledHost(_) | Self::MutationObservers | Self::Choices => 0,
             }
     }
 }
@@ -408,7 +410,7 @@ impl Arena {
         for pipe in &self.pipes { pipe.reachability_edges(add); }
         for (_, job) in &self.jobs {
             match job {
-                Job::Host(_) | Job::CancelledHost(_) | Job::MutationObservers => {},
+                Job::Host(_) | Job::CancelledHost(_) | Job::MutationObservers | Job::Choices => {},
                 Job::Callback(id) => add(Edge::Function(*id)),
                 Job::Await { frame, value, .. } => {
                     frame.reachability_edges(add);
@@ -1198,7 +1200,7 @@ impl Runtime {
         };
         let realm = match &job {
             Job::Reaction { handler: None, .. } => JobRealm::NoRealm,
-            Job::Host(_) | Job::CancelledHost(_) | Job::MutationObservers => JobRealm::Designated(None),
+            Job::Host(_) | Job::CancelledHost(_) | Job::MutationObservers | Job::Choices => JobRealm::Designated(None),
             Job::Await { frame, .. } => JobRealm::Designated(frame.realm()),
             Job::StreamIteration { output, .. } => JobRealm::Designated(self.objects[*output].realm),
             Job::StreamController { stream, .. } => JobRealm::Designated(self.objects[*stream].realm),
@@ -1207,6 +1209,22 @@ impl Runtime {
         self.promises.jobs.push_back((realm, job));
         Ok(())
     }
+
+    /// Lists whose choice was set show it from now on, or from the next
+    /// microtask if options have left them.
+    pub(super) fn update_choices(&mut self, host: &mut dyn Host) -> Result<(), Fault> {
+        if !host.choices_noted() { return Ok(()); }
+        self.copy_choices(false, host)?;
+        if host.choices_noted() && !self.promises.jobs.iter().any(|(_, job)| matches!(job, Job::Choices)) { self.promise_enqueue(Job::Choices)?; }
+        Ok(())
+    }
+
+    fn copy_choices(&mut self, all: bool, host: &mut dyn Host) -> Result<(), Fault> {
+        let changes = host.update_choices(all);
+        self.queue_parser_changes(changes.into_iter().map(super::NativeParserChange::Children), host).map_err(Fault::new)
+    }
+
+    pub(crate) fn finish_choices(&mut self, host: &mut dyn Host) -> Result<(), String> { self.update_choices(host).map_err(Fault::display) }
 
     pub(super) fn enqueue_mutation_observers(&mut self) -> Result<(), Fault> {
         self.promise_enqueue(Job::MutationObservers)
@@ -2474,7 +2492,7 @@ impl Runtime {
         let result = (|| {
             use super::function_reachability::Edge;
             match &job {
-                Job::Host(_) | Job::CancelledHost(_) | Job::MutationObservers => {},
+                Job::Host(_) | Job::CancelledHost(_) | Job::MutationObservers | Job::Choices => {},
                 Job::Callback(function) => self.push_transient_root(Edge::Function(*function))?,
                 Job::Await { frame, value, .. } => {
                     let mut registered = Ok(());
@@ -2559,6 +2577,7 @@ impl Runtime {
             Job::Host(ticket)=>{host.run_native_microtask(ticket).map_err(Fault::new)?;}
             Job::CancelledHost(_) => return Err(Fault::new("Cancelled native microtask reached execution.")),
             Job::MutationObservers => self.notify_mutation_observers(host)?,
+            Job::Choices => self.copy_choices(true, host)?,
             Job::Await { frame, value, rejection } => self.resume_await_body(frame, value, rejection, host)?,
             Job::StreamController { stream, action, value, rejection } => {
                 let rejection = rejection.map(|source| (value, source));
@@ -2712,6 +2731,7 @@ impl Runtime {
         if self.job_failed_fatally || self.promises.draining || self.call_depth != 0 || self.eval_depth != 0 {
             return Ok(Vec::new());
         }
+        self.finish_choices(host)?;
         self.promises.draining = true;
         self.promises.interrupted = None;
         self.promises.allocation_trace = AllocationTrace::default();
