@@ -4,6 +4,9 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::time::{Duration, Instant};
 
+#[path = "app_css_links_tests.rs"]
+mod links;
+
 /// The status and headers of a file and its bytes.
 type Answer = (String, Vec<u8>);
 

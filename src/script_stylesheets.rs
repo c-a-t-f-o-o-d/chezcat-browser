@@ -168,7 +168,7 @@ impl State {
 
     pub(super) fn sheet_holds_scripts(&self, doc: &Document) -> bool {
         let sheets = &self.stylesheets;
-        sheets.parsed.iter().any(|&node| sheets.entries.get(&node).is_some_and(|entry| entry.asked) && media_applies(doc, node) && doc.nodes.connected(node))
+        sheets.parsed.iter().any(|&node| sheets.entries.get(&node).is_some_and(|entry| entry.asked) && crate::css::links::awaited(doc, node) && doc.nodes.connected(node))
     }
 
     /// Whether a style sheet of the head is on its way. The page shows nothing
@@ -176,7 +176,7 @@ impl State {
     /// https://html.spec.whatwg.org/multipage/dom.html#render-blocked
     pub(super) fn sheet_holds_drawing(&self, doc: &Document) -> bool {
         let sheets = &self.stylesheets;
-        sheets.drawing.iter().any(|&node| sheets.entries.get(&node).is_some_and(|entry| entry.asked) && media_applies(doc, node)
+        sheets.drawing.iter().any(|&node| sheets.entries.get(&node).is_some_and(|entry| entry.asked) && crate::css::links::awaited(doc, node)
             && (self.startup.is_some() || doc.nodes.connected(node)))
     }
 
@@ -270,7 +270,7 @@ impl Page {
     /// Ask for a style sheet of the markup, also before the parser gets to it.
     pub(super) fn expect_sheet(&mut self, doc: &mut Document, forms: &mut Forms, node: usize, holds_drawing: bool, network: &crate::loader::ParserNetwork) {
         // A later change of the media does not hold back what goes on already.
-        let applies = media_applies(doc, node);
+        let applies = crate::css::links::awaited(doc, node);
         if applies { self.state.stylesheets.parsed.insert(node); }
         if applies && holds_drawing { self.state.stylesheets.drawing.insert(node); }
         let mut bridge = Bridge { doc, forms, state: &mut self.state };
@@ -362,7 +362,7 @@ impl Page {
                 // The immutable fetch profile still applies to this complete
                 // source; document retention uses the current connected set.
                 request.limits.accept(&source,crate::css::StylesheetUsage::default())?;
-                if !unreached && media_applies(doc, request.node) { crate::css::check_stylesheet_candidate(doc,styles,request.node,&source)?; }
+                if !unreached && crate::css::links::awaited(doc, request.node) { crate::css::check_stylesheet_candidate(doc,styles,request.node,&source)?; }
                 let (record, total) = self.state.prepare_stylesheet_source(request.node, &source, doc.stylesheet_limits)?;
                 Ok((source,record,total))
             });
@@ -413,10 +413,6 @@ impl Page {
         }
     }
 }
-
-/// Whether the rules of a sheet apply on this screen. One for other media is
-/// loaded too, but nothing waits for it.
-fn media_applies(doc: &Document, node: usize) -> bool { crate::css::media_query_list_matches(doc.attr(node, "media").unwrap_or(""), doc.media_environment) }
 
 /// Attributes of a link that decide which file it needs and how it applies.
 pub(super) fn link_resource_attribute(name: &str) -> bool {
@@ -518,20 +514,9 @@ impl Bridge<'_> {
     }
 
     fn stylesheet_key(&mut self, node: usize, active: bool) -> Result<Option<SheetKey>, String> {
-        let rel = self.doc.attr(node, "rel").unwrap_or("");
-        let kind = self.doc.attr(node, "type").unwrap_or("").trim();
-        let href = self.doc.attr(node, "href").unwrap_or("");
-        let enabled = active
-            && self.doc.attr(node, "disabled").is_none()
-            && rel
-                .split_ascii_whitespace()
-                .any(|word| word.eq_ignore_ascii_case("stylesheet"))
-            && !rel
-                .split_ascii_whitespace()
-                .any(|word| word.eq_ignore_ascii_case("alternate"))
-            && (kind.is_empty() || kind.eq_ignore_ascii_case("text/css"))
-            && !href.trim().is_empty();
-        if enabled {
+        let sheet = crate::css::links::link(self.doc, node).filter(|sheet| active && !sheet.href.trim().is_empty());
+        let href = sheet.as_ref().map_or("", |sheet| &sheet.href);
+        if sheet.is_some() {
             // A key is retained beside the DOM attributes and cloned into a
             // prepared request. Account those copies to the same host job.
             let bytes = href.len()
@@ -540,7 +525,7 @@ impl Bridge<'_> {
                 + self.doc.attr(node, "crossorigin").map_or(0, str::len);
             self.state.copies(bytes.saturating_mul(2))?;
         }
-        Ok(enabled.then(|| SheetKey {
+        Ok(sheet.is_some().then(|| SheetKey {
             href: href.to_owned(),
             nonce: crate::csp::nonce(self.doc, node).map(str::to_owned),
             integrity: self.doc.attr(node, "integrity").map(str::to_owned),
@@ -595,6 +580,8 @@ impl Bridge<'_> {
             .map(|location| location.source.clone())
             .unwrap_or_else(crate::navigation::Location::home);
         let mode = crate::http::StylesheetMode::from_attribute(key.crossorigin.as_deref());
+        let base = self.state.dynamic.base.as_ref().unwrap_or(&origin);
+        let base = if parser_network.is_some() { crate::css::links::base(self.doc, node, &origin, base) } else { base };
         // Only the policies before a link of the markup count for it.
         let policy_node = if parser_network.is_some() { node } else { usize::MAX };
         let prepare = (|| {
@@ -603,12 +590,12 @@ impl Bridge<'_> {
             if key.inline.is_some() {
                 self.state.origin.as_ref().filter(|_| origin.url.is_some())
                     .ok_or("Local pages do not automatically fetch network stylesheets.")?;
-                return Ok(self.state.dynamic.base.as_ref().unwrap_or(&origin).clone());
+                return Ok(base.clone());
             }
             let target = self.state.dynamic.policy.upgrade_resource(policy_node,
                 &crate::navigation::resolve(
                     &key.href,
-                    self.state.dynamic.base.as_ref().unwrap_or(&origin),
+                    base,
                 )?)?;
             let url = target
                 .url
@@ -726,7 +713,7 @@ impl Bridge<'_> {
     }
 
     pub(super) fn queue_dynamic_stylesheet(&mut self, node: usize) -> Result<(), String> {
-        if !self.dom_stylesheet(node) {
+        if !self.dom_stylesheet(node) && !matches!(self.doc.nodes[node].kind, NodeKind::ProcessingInstruction { .. }) {
             return Ok(());
         }
         self.state.rebuild(self.doc)?;

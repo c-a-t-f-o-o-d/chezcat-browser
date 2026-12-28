@@ -6,7 +6,8 @@ use crate::text_codec::{self, Encoding};
 mod mime;
 
 pub(crate) fn environment(doc: &crate::html::Document, node: usize) -> Encoding {
-    doc.dom_attr(node,"charset").and_then(|value|value.scalar().ok()).and_then(Encoding::label).unwrap_or(doc.encoding)
+    doc.dom_attr(node,"charset").and_then(|value|value.scalar().ok()).and_then(Encoding::label)
+        .or_else(|| crate::css::links::link(doc,node)?.charset.as_deref().and_then(Encoding::label)).unwrap_or(doc.encoding)
 }
 
 fn declaration(bytes: &[u8]) -> Option<Encoding> {
