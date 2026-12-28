@@ -61,6 +61,7 @@ fn parts(source: &str) -> Option<(bool, &str)> {
     ))
 }
 pub(super) fn integer(source: &str) -> Option<String> {
+    if math::starts(source) { return sizing_math::integer(source.trim_ascii()).map(|value| value.to_string()); }
     let (negative, digits) = parts(source)?;
     let bytes = digits.len().checked_add(usize::from(negative))?;
     if bytes > MAX_GROUPED_BOX_BYTES {
@@ -77,7 +78,7 @@ pub(super) fn integer(source: &str) -> Option<String> {
 pub(super) fn valid_integer(source: &str) -> bool {
     parts(source).is_some_and(|(negative, digits)| {
         digits.len() + usize::from(negative) <= MAX_GROUPED_BOX_BYTES
-    })
+    }) || math::starts(source) && sizing_math::integer(source.trim_ascii()).is_some()
 }
 pub(crate) fn valid(source: &str) -> bool {
     let value = source.trim_ascii();
@@ -92,9 +93,7 @@ pub(crate) fn valid(source: &str) -> bool {
     .iter()
     .any(|s| value.eq_ignore_ascii_case(s))
         || custom_properties::has_var(value) && custom_properties::valid_syntax(value)
-        || parts(value).is_some_and(|(negative, digits)| {
-            digits.len() + usize::from(negative) <= MAX_GROUPED_BOX_BYTES
-        })
+        || valid_integer(value)
 }
 pub(crate) fn specified(source: &str) -> Option<String> {
     if !valid(source) {
@@ -103,6 +102,8 @@ pub(crate) fn specified(source: &str) -> Option<String> {
     if custom_properties::has_var(source) {
         return Some(source.trim_ascii().to_owned());
     }
+    // A calculation stays one here, and is rounded when it is computed.
+    if math::starts(source) { return sizing_math::number_text(source.trim_ascii()); }
     integer(source).or_else(|| Some(source.trim_ascii().to_ascii_lowercase()))
 }
 pub(super) fn apply(
@@ -136,9 +137,11 @@ pub(super) fn apply(
         .any(|s| value.eq_ignore_ascii_case(s))
     {
         Some(None)
-    } else if parts(value).is_some() {
+    } else if valid_integer(value) {
+        let (work, copies) = if math::starts(value) { sizing_math::cost(value) } else { (0, 0) };
         if budget
-            .work(value.len())
+            .work(value.len().saturating_add(work))
+            .and_then(|_| budget.copy(copies))
             .and_then(|_| {
                 budget.copy(value.len().saturating_add(
                     std::mem::size_of::<Value>() + 2 * std::mem::size_of::<usize>(),

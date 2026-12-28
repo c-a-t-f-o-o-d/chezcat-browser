@@ -28,10 +28,9 @@ fn value(source: &str) -> Option<Value> {
     }
     if source.contains('(') {
         translate::math_value(source).ok()?;
-        return Some(match sizing_math::opacity(source) {
-            Some((number, percentage)) => Value::Calculated(number, percentage),
-            None => Value::Unsupported,
-        });
+        // The value of env() is not known here, so its result is not known.
+        return sizing_math::opacity(source).map(|(number, percentage)| Value::Calculated(number, percentage))
+            .or_else(|| (source.to_ascii_lowercase().contains("env(") && custom_properties::valid_syntax(source)).then_some(Value::Unsupported));
     }
     let (mut number, unit) = syntax::number(source)?;
     let percentage = unit == "%";
@@ -78,14 +77,7 @@ pub(crate) fn specified(source: &str) -> Option<Specified<'_>> {
 }
 
 pub(super) fn valid_declaration(source: &str) -> bool {
-    // Admission keeps the established capability boundary without allocating
-    // arithmetic stacks before the cascade or CSSOM caller charges them.
-    if source.contains('(') {
-        return translate::math_value(source.trim_matches(|ch|
-            matches!(ch, ' ' | '\t' | '\n' | '\r' | '\u{000c}'))).is_ok()
-            || custom_properties::has_var(source);
-    }
-    value(source).is_some()
+    custom_properties::has_var(source) || value(source).is_some()
 }
 
 /// A number or percentage, without anything that depends on the element.
@@ -98,7 +90,7 @@ pub(super) fn literal(source: &str) -> Option<f64> {
 
 fn budgeted_value(source: &str, budget: &mut custom_properties::Budget) -> Option<Value> {
     let source = source.trim_matches(|ch| matches!(ch, ' ' | '\t' | '\n' | '\r' | '\u{000c}'));
-    if source.get(..5).is_some_and(|prefix| prefix.eq_ignore_ascii_case("calc(")) {
+    if math::starts(source) {
         let (work, copies) = sizing_math::cost(source);
         if budget.work(work).and_then(|_| budget.copy(copies)).is_err() {
             return Some(Value::Unsupported);

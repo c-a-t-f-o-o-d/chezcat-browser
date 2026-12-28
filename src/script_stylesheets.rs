@@ -1125,7 +1125,7 @@ mod source_lifetime_tests {
         eval(&mut doc,&mut forms,&mut page,"if(loads!==1||errors!==0)throw 'sheet for other media';");
         let computed = |doc: &Document, styles: &HashMap<usize,String>| crate::css::compute(doc, styles);
         let target = (0..doc.nodes.len()).find(|&n| doc.attr(n,"id") == Some("target")).unwrap();
-        let width = |doc: &Document| crate::css::compute(doc, &HashMap::new())[target].width;
+        let width = |doc: &Document| crate::css::compute(doc, &HashMap::new())[target].width.clone();
         assert_eq!(width(&doc), crate::css::Length::Auto);
         assert_eq!(computed(&doc, &styles)[target].height, crate::css::Length::Auto);
         eval(&mut doc,&mut forms,&mut page,r#"

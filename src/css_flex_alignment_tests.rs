@@ -419,9 +419,9 @@ fn flex_alignment_invalid_variable_reset_preserves_other_computed_fields() {
         let mut expected = child_values(); replace(&mut expected, initial(), property);
         assert_eq!(alignment(style), expected);
         assert_eq!((style.display, style.flex_direction, style.flex_wrap), (Display::Flex, FlexDirection::ColumnReverse, true));
-        assert_eq!((style.width, style.height), (Length::Px(23.0), Length::Px(29.0)));
-        assert_eq!(style.margin, [Length::Px(3.0); 4]);
-        assert_eq!(style.gap, [Length::Px(7.0); 2]);
+        assert_eq!((style.width.clone(), style.height.clone()), (Length::Px(23.0), Length::Px(29.0)));
+        assert_eq!(style.margin, [const { Length::Px(3.0) }; 4]);
+        assert_eq!(style.gap, [const { Length::Px(7.0) }; 2]);
         assert_eq!(style.color, 0x123456);
     }
 }
@@ -468,13 +468,13 @@ fn flex_alignment_bounded_substitution_refusal_resets_only_the_target_and_recove
             style.justify_content = FlexPack::End; style.align_content = FlexPack::Between;
             style.align_items = FlexAlign::Start; style.align_self = Some(FlexAlign::Center);
             style.width = Length::Px(23.0); style.height = Length::Px(29.0);
-            style.color = 0x123456; style.margin = [Length::Px(3.0); 4];
+            style.color = 0x123456; style.margin = [const { Length::Px(3.0) }; 4];
             assert!(custom_properties::apply_box_with_parent(&mut style, &Style::default(), &declaration,
                 &variables, &mut custom_properties::Budget::with_remaining(work, copies), true));
             let mut expected = child_values(); replace(&mut expected, initial(), property);
             assert_eq!(alignment(&style), expected, "{property}: work {work}, copies {copies}");
-            assert_eq!((style.width, style.height, style.color, style.margin),
-                (Length::Px(23.0), Length::Px(29.0), 0x123456, [Length::Px(3.0); 4]));
+            assert_eq!((style.width.clone(), style.height.clone(), style.color, style.margin.clone()),
+                (Length::Px(23.0), Length::Px(29.0), 0x123456, [const { Length::Px(3.0) }; 4]));
             assert!(custom_properties::apply_box_with_parent(&mut style, &Style::default(), &declaration,
                 &custom_properties::Variables::default(), &mut custom_properties::Budget::default(), true));
             replace(&mut expected, centered(), property);
@@ -622,7 +622,7 @@ fn flex_alignment_warm_substitution_charges_expanded_values_on_both_budget_route
             let recovered = run(&doc, transform, &mut CssBudget::new(&mut work, &mut copies), prior.stylesheet_cache.as_ref()).unwrap();
             let mut expected = initial(); replace(&mut expected, centered(), property);
             assert_eq!(alignment(&recovered.styles[target]), expected);
-            assert_eq!((recovered.styles[target].width, recovered.styles[target].color), (Length::Px(23.0), 0x123456));
+            assert_eq!((recovered.styles[target].width.clone(), recovered.styles[target].color), (Length::Px(23.0), 0x123456));
             assert_eq!(format!("{:?}", doc.nodes), before);
         }
     }
@@ -787,7 +787,7 @@ fn flex_place_content_exhausted_substitution_resets_both_and_recovers() {
  let d=Declaration{name:"place-content".into(),value:"var(--missing,safe center unsafe right)".into(),important:false,stylesheet:None};
  for(work,copies)in[(0,100000),(100000,0)] {
   let mut s=Style::default();s.align_content=FlexPack::End;s.justify_content=FlexPack::Center;s.grid_auto_stretch=false;s.align_items=FlexAlign::Baseline;s.width=Length::Px(23.0);
-  assert!(custom_properties::apply_box_with_parent(&mut s,&Style::default(),&d,&custom_properties::Variables::default(),&mut custom_properties::Budget::with_remaining(work,copies),true));assert_eq!((s.align_content,s.justify_content,s.grid_auto_stretch),(FlexPack::Stretch,FlexPack::Start,true));assert_eq!((s.align_items,s.width),(FlexAlign::Baseline,Length::Px(23.0)));
+  assert!(custom_properties::apply_box_with_parent(&mut s,&Style::default(),&d,&custom_properties::Variables::default(),&mut custom_properties::Budget::with_remaining(work,copies),true));assert_eq!((s.align_content,s.justify_content,s.grid_auto_stretch),(FlexPack::Stretch,FlexPack::Start,true));assert_eq!((s.align_items,s.width.clone()),(FlexAlign::Baseline,Length::Px(23.0)));
   assert!(custom_properties::apply_box_with_parent(&mut s,&Style::default(),&d,&custom_properties::Variables::default(),&mut custom_properties::Budget::default(),true));assert_eq!((s.align_content,s.justify_content,s.grid_auto_stretch),(FlexPack::Safe(FlexContentPosition::Center),FlexPack::Unsafe(FlexContentPosition::Right),false));
  }
 }

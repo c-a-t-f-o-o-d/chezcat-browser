@@ -88,7 +88,7 @@ fn order_inline_revert_layer_restores_the_actual_stylesheet_winner() {
 #[test]
 fn order_invalid_literals_preserve_prior_winners_and_recover() {
     for source in ["auto", "1.0", "1e2", "2px", "1 2", "- 1", "--1", "+", "NaN",
-        "infinity", "'7'", "calc(1 + 1)", "var(not-custom)"] {
+        "infinity", "'7'", "calc(1 + 1px)", "var(not-custom)"] {
         let doc = document(&format!("#target{{order:-4;order:{source}}}#next{{order:8}}"),
             "<div id=target></div><div id=next></div>");
         assert_eq!(at(&doc, "target").text(), "-4", "{source}");
@@ -160,7 +160,7 @@ fn order_computed_presentation_serializes_the_same_exact_value() {
 #[test]
 fn order_inline_names_filter_bad_values_without_moving_valid_occurrences() {
     let supported = ["color", "order"];
-    for source in ["1.5", "auto", "var(not-custom)", "calc(1 + 1)"] {
+    for source in ["1.5", "auto", "var(not-custom)", "calc(1 + 1px)"] {
         let input = format!("order:-2;color:red;order:{source}");
         assert_eq!(inline_declaration_names(&input, &supported, None).unwrap(), ["order", "color"]);
     }

@@ -85,7 +85,7 @@ impl Engine<'_> {
                 let own = self.image_sizes.get(&node).map_or(0, |size| (size.0.min(32_768) as f32 * self.zoom).round() as i32);
                 let (w, h) = self.image_dimensions_in(node, style, width, own, Some(height));
                 let h = if style.height.has_percentage() {
-                    self.dimension(style.height, Some(height), style, 0).unwrap_or(h).min(MAX_WIDTH)
+                    self.dimension(style.height.clone(), Some(height), style, 0).unwrap_or(h).min(MAX_WIDTH)
                 } else {
                     h
                 };
@@ -104,8 +104,8 @@ impl Engine<'_> {
             {
                 break;
             }
-            width = self.dimension(style.width, Some(width), style, 0).unwrap_or(width);
-            height = self.dimension(style.height, Some(height), style, 0).unwrap_or(height);
+            width = self.dimension(style.width.clone(), Some(width), style, 0).unwrap_or(width);
+            height = self.dimension(style.height.clone(), Some(height), style, 0).unwrap_or(height);
             parent = node;
         }
         Ok(None)

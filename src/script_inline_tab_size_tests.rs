@@ -22,7 +22,7 @@ style.tabSize='-0';if(style.tabSize!=='0')throw 'negative zero';
 fn inline_tab_size_invalid_values_and_css_boundaries_preserve_source(){
     let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
 var target=document.getElementById('target'),style=target.style;style.tabSize='4';var before=target.getAttribute('style');
-for(var bad of ['-1','20%','1 px','normal','calc(2px * 3px)','calc(2px / 0)','calc(1px + 1%)','var(--x;','4\u00a0','\u20034']){style.tabSize=bad;if(target.getAttribute('style')!==before)throw 'invalid assignment '+bad;}
+for(var bad of ['-1','20%','1 px','normal','calc(2px * 3px)','calc(1px + 1%)','var(--x;','4\u00a0','\u20034']){style.tabSize=bad;if(target.getAttribute('style')!==before)throw 'invalid assignment '+bad;}
 style.setProperty('tab-size','5','invalid');if(target.getAttribute('style')!==before)throw 'invalid priority';
 style.tabSize=' \t 2.5 \n';if(style.tabSize!=='2.5')throw 'CSS whitespace control';
 "#);
@@ -101,7 +101,7 @@ var target=document.getElementById('target'),style=target.style,saved=getCompute
 style.tabSize='calc(1IN + 2px)';if(style.tabSize!=='calc(1in + 2px)'||saved.tabSize!=='98px')throw 'physical arithmetic';
 style.tabSize='var(--Physical)';document.getElementById('parent').style.setProperty('--Physical','calc(1in + 1em)');
 style.fontSize='16px';if(saved.tabSize!=='112px')throw 'mixed native font';style.fontSize='8px';if(saved.tabSize!=='104px')throw 'live font';
-var before=target.getAttribute('style');for(var bad of ['calc(1in + 1)','calc(1in * 1cm)','calc(1in + 0%)','calc(1in / 0)']){style.tabSize=bad;if(target.getAttribute('style')!==before)throw 'invalid preservation';}
+var before=target.getAttribute('style');for(var bad of ['calc(1in + 1)','calc(1in * 1cm)','calc(1in + 0%)']){style.tabSize=bad;if(target.getAttribute('style')!==before)throw 'invalid preservation';}
 style.tabSize='calc(1in + 2px)';if(saved.tabSize!=='98px')throw 'final native pixels';
 "#);
  let layout=crate::layout::build_viewport(&d,640,480,1.0,&HashMap::new(),&HashMap::new());let a=layout.runs.iter().find(|r|r.text=="a").unwrap();let b=layout.runs.iter().find(|r|r.text=="b").unwrap();assert_eq!(b.x-a.x,98);

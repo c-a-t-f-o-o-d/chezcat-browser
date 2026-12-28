@@ -13,7 +13,7 @@ impl Engine<'_> {
         for node in captions {
             let style = self.styles[node].clone();
             // Intrinsic percentage margins have no definite reference here.
-            let margin = self.edges(style.margin, 0, &style, true);
+            let margin = self.edges(style.margin.clone(), 0, &style, true);
             let width = self.intrinsic(node, depth + 1).minimum
                 .saturating_add(margin[1]).saturating_add(margin[3])
                 .clamp(0, MAX_WIDTH);
@@ -144,7 +144,7 @@ impl Engine<'_> {
         let horizontal = padding[1] + padding[3] + border[1] + border[3];
         let mut used = original.clone();
         used.display = if used.display==Display::InlineFlex {Display::Flex}else{Display::Block};
-        used.margin = [Length::Px(0.0); 4];
+        used.margin = [const { Length::Px(0.0) }; 4];
         used.width = Length::Px((width - horizontal).max(0) as f32 / self.zoom);
         used.min_width = Length::Auto;
         used.max_width = None;
@@ -154,15 +154,15 @@ impl Engine<'_> {
         used.border_width = border.map(|n| Length::Px(n as f32 / self.zoom));
         let vertical = padding[0] + padding[2] + border[0] + border[2];
         used.height = self
-            .dimension(original.height, None, original, vertical)
+            .dimension(original.height.clone(), None, original, vertical)
             .map(|n| Length::Px(n as f32 / self.zoom))
             .unwrap_or(Length::Auto);
         used.min_height = self
-            .dimension(original.min_height, None, original, vertical)
+            .dimension(original.min_height.clone(), None, original, vertical)
             .map(|n| Length::Px(n as f32 / self.zoom))
             .unwrap_or(Length::Auto);
         used.max_height = original
-            .max_height
+            .max_height.clone()
             .and_then(|n| self.dimension(n, None, original, vertical))
             .map(|n| Length::Px(n as f32 / self.zoom));
         std::sync::Arc::new(used)
@@ -191,7 +191,7 @@ impl Engine<'_> {
         }
         let columns = self.table_columns(&rows, depth);
         let gaps = style
-            .border_spacing
+            .border_spacing.clone()
             .map(|v| self.length(v, 0, style).unwrap_or(0).max(0));
         let edges = gaps[0].saturating_mul(columns.len() as i32 + 1);
         let room = width.saturating_sub(edges).max(0);
@@ -244,14 +244,14 @@ impl Engine<'_> {
                 }
             }
             let mut height = row_style.as_ref()
-                .and_then(|style| self.length(style.height, 0, style))
+                .and_then(|style| self.length(style.height.clone(), 0, style))
                 .unwrap_or(0)
                 .max(0);
             let mut placed = Vec::new();
             for (column, node) in row.cells.into_iter().enumerate() {
                 let x = (left + gaps[0]).saturating_add(columns_at[column]).clamp(-MAX_HEIGHT, MAX_HEIGHT);
                 let original = self.styles[node].clone();
-                let padding = self.edges(original.padding, width, &original, false);
+                let padding = self.edges(original.padding.clone(), width, &original, false);
                 let border = self.border(&original, width);
                 let vertical = padding[0] + padding[2] + border[0] + border[2];
                 let used = self.table_cell_style(&original, padding, border, widths[column]);

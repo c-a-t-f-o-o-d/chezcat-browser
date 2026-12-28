@@ -140,6 +140,13 @@ impl Engine<'_> {
                         * f64::from(self.zoom)
                         + f64::from(value.coefficients[1]) * f64::from(reference) / 100.0
                 }
+                Length::Math(value) => {
+                    let reference = if value.has_percentage() {
+                        let rect = rect?;
+                        (if horizontal { rect.width } else { rect.height }) as f32 / self.zoom
+                    } else { 0.0 };
+                    value.resolve(reference, style.font_size, style.root_font_size)? * f64::from(self.zoom)
+                }
                 Length::Auto => return None,
             };
             (value.is_finite() && value.abs() <= f64::from(MAX_HEIGHT)).then_some(value)

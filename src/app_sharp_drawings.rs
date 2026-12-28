@@ -164,19 +164,19 @@ impl<'a> Sharp<'a> {
     pub(super) fn background_size(&self, node: usize, size: BackgroundSize) -> BackgroundSize {
         let whole = Length::Percent(100.0);
         let Some((file, film)) = self.film(node, Layer::Background) else { return size };
-        let none = BackgroundSize::Dimensions([Length::Auto; 2]);
-        let size = if size == BackgroundSize::Auto { none } else { size };
-        match (film.extent(), size) {
+        let none = BackgroundSize::Dimensions([const { Length::Auto }; 2]);
+        let size = if size == BackgroundSize::Auto { none.clone() } else { size };
+        match (film.extent(), size.clone()) {
             (Extent::Shape(_), _) if size == none => BackgroundSize::Contain,
             (Extent::Sides(given), BackgroundSize::Dimensions(sides)) => {
                 let own = file.frames.first().map_or([0; 2], |frame| [frame.bitmap.width, frame.bitmap.height]);
-                BackgroundSize::Dimensions([0, 1].map(|axis| match sides[axis] {
+                BackgroundSize::Dimensions([0, 1].map(|axis| match sides[axis].clone() {
                     Length::Auto if given[axis] => Length::Px(own[axis] as f32),
-                    Length::Auto => whole,
+                    Length::Auto => whole.clone(),
                     side => side,
                 }))
             }
-            (Extent::Sides(_), _) => BackgroundSize::Dimensions([whole; 2]),
+            (Extent::Sides(_), _) => BackgroundSize::Dimensions([whole.clone(), whole]),
             _ => size,
         }
     }

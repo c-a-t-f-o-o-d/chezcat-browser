@@ -52,7 +52,7 @@ fn color_variable_final_foreground_drives_background_marker_and_preserves_box_re
     let literal=at(&doc,&styles,"literal-child");assert_eq!(literal.color,0xabcdef);assert_eq!(literal.background,Some(0x112233));assert!(!literal.background_current_color);
     let keep=at(&doc,&styles,"keep");assert_eq!(keep.color,0xabcdef);assert_eq!(keep.background,Some(0x0d6efd));assert!(!keep.background_current_color);
     assert_eq!(keep.background_image,Some(BackgroundImage{url:"KeptCase.ppm".into(),stylesheet:Some(node(&doc,"sheet"))}));assert_eq!(keep.background_repeat,[false;2]);assert_eq!(keep.background_size,BackgroundSize::Contain);
-    assert_eq!(keep.padding,[Length::Px(6.0);4]);assert_eq!(keep.border_width,[Length::Px(2.0);4]);assert_eq!(keep.border_color,[Some(0);4]);assert_eq!(keep.border_alpha,[51;4]);
+    assert_eq!(keep.padding,[const { Length::Px(6.0) }; 4]);assert_eq!(keep.border_width,[const { Length::Px(2.0) }; 4]);assert_eq!(keep.border_color,[Some(0);4]);assert_eq!(keep.border_alpha,[51;4]);
     assert_eq!(keep.font_families,vec!["monospace".to_string()]);assert_eq!(keep.font_size,19.0);assert!(keep.bold);
 }
 

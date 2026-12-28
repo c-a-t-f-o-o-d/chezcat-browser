@@ -305,7 +305,7 @@ fragment.appendChild(fresh);fresh.appendChild(text);fresh.appendChild(comment);
         crate::layout::build_viewport(&doc, 640, 480, 1.0, &HashMap::new(), &HashMap::new());
     let styles = crate::css::compute(&doc, &HashMap::new());
     let menu = contains_id(&doc, "menu");
-    let css = (styles[menu].width, styles[menu].padding, styles[menu].color);
+    let css = (styles[menu].width.clone(), styles[menu].padding.clone(), styles[menu].color);
     contains_run(
         &mut doc,
         &mut forms,
@@ -324,7 +324,7 @@ if(document.getElementById('neighbor').value!=='edited neighbor'||document.getEl
         crate::layout::build_viewport(&doc, 640, 480, 1.0, &HashMap::new(), &HashMap::new());
     let styles = crate::css::compute(&doc, &HashMap::new());
     assert_eq!(
-        (styles[menu].width, styles[menu].padding, styles[menu].color),
+        (styles[menu].width.clone(), styles[menu].padding.clone(), styles[menu].color),
         css
     );
     for id in ["menu", "inside", "outside", "neighbor"] {

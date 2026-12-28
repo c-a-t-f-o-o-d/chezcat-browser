@@ -62,8 +62,8 @@ impl Engine<'_> {
         self.finish_line(false, 0);
         self.separate("\n");
         let available = (self.flow.right - self.flow.left).max(1);
-        let mut margin = self.edges(style.margin, available, style, true);
-        let padding = self.edges(style.padding, available, style, false);
+        let mut margin = self.edges(style.margin.clone(), available, style, true);
+        let padding = self.edges(style.padding.clone(), available, style, false);
         let border = self.border(style, available);
         let horizontal = padding[1] + padding[3] + border[1] + border[3];
         // Cells are already admitted at their column minima. Keep the outer
@@ -74,7 +74,7 @@ impl Engine<'_> {
             if columns.is_empty() {
                 0
             } else {
-                let spacing = self.length(style.border_spacing[0], 0, style)
+                let spacing = self.length(style.border_spacing[0].clone(), 0, style)
                     .unwrap_or(0).max(0);
                 let gaps = spacing.saturating_mul(
                     columns.len().saturating_add(1).min(129) as i32);
@@ -89,7 +89,7 @@ impl Engine<'_> {
             self.table_caption_minimum(index, depth)
         } else { 0 };
         let width = self
-            .dimension(style.width, Some(available), style, horizontal)
+            .dimension(style.width.clone(), Some(available), style, horizontal)
             .unwrap_or_else(|| {
                 if style.display == Display::Table {
                     let intrinsic = self.intrinsic(index, depth);
@@ -104,8 +104,8 @@ impl Engine<'_> {
         let width = self
             .constrained(
                 width,
-                style.min_width,
-                style.max_width,
+                style.min_width.clone(),
+                style.max_width.clone(),
                 Some(available),
                 style,
                 horizontal,
@@ -170,7 +170,7 @@ impl Engine<'_> {
             _ => String::new(),
         };
         let minimum_line_height = self.line_metrics(style);
-        let indent = self.length(style.text_indent.length,width,style).unwrap_or(0);
+        let indent = self.length(style.text_indent.length.clone(),width,style).unwrap_or(0);
         let previous = std::mem::replace(
             &mut self.flow,
             Flow::new(
@@ -231,8 +231,8 @@ impl Engine<'_> {
         } else {
             previous.definite_height
         };
-        let specified_height = self.dimension(style.height, reference, style, vertical)
-            .map(|height| self.constrained(height, style.min_height, style.max_height,
+        let specified_height = self.dimension(style.height.clone(), reference, style, vertical)
+            .map(|height| self.constrained(height, style.min_height.clone(), style.max_height.clone(),
                 reference, style, vertical));
         self.flow.definite_height = specified_height;
         OpenBlock { top, vertical, reference, specified_height, drawing,
@@ -245,7 +245,7 @@ impl Engine<'_> {
             None
         } else if style.display.flex_container() {
             let limits = [0, MAX_HEIGHT].map(|height| self.constrained(
-                height, style.min_height, style.max_height, reference, style, vertical));
+                height, style.min_height.clone(), style.max_height.clone(), reference, style, vertical));
             Some(FormattingContext::Flex(self.flex(index, style, link, depth, width, specified_height, limits)))
         } else if style.display == Display::Grid {
             let group = self.grid(index, style, link, depth, width, specified_height);
@@ -257,7 +257,7 @@ impl Engine<'_> {
             // An empty generated block can still establish intrinsic height
             // through percentage padding. Its percentage basis is the host's
             // content width, as for an ordinary in-flow block child.
-            if let Some(padding_top)=style.before_block_padding_top {
+            if let Some(padding_top)=style.before_block_padding_top.clone() {
                 let generated_height=self.length(padding_top,width,style).unwrap_or(0).max(0);
                 self.flow.y=self.flow.y.saturating_add(generated_height).min(MAX_HEIGHT);
             }
@@ -287,8 +287,8 @@ impl Engine<'_> {
         let natural_height = (self.flow.y - top).max(0);
         let content_height = self.constrained(
             specified_height.unwrap_or(natural_height),
-            style.min_height,
-            style.max_height,
+            style.min_height.clone(),
+            style.max_height.clone(),
             reference,
             style,
             vertical,

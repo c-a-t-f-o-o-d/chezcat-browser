@@ -63,7 +63,7 @@ fn computed_tab_size_funded_string_and_cascade_refusals_recover(){
 #[test]
 fn computed_tab_size_unresolved_native_viewport_length_refuses_instead_of_guessing(){
     let d=crate::html::parse("<div id=target style='tab-size:10vw'>a\tb</div>");let out=crate::css::compute_with_environment_and_properties(&d,&HashMap::new(),None,None);let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("target")).unwrap();
-    let native=out.computed_properties.read_presentation(n).unwrap().unwrap();assert!(native.tab_size.is_none());assert!(tab_size_text(Some(out.styles[n].tab_size)).is_err());assert!(tab_size_text(native.tab_size).is_err());
+    let native=out.computed_properties.read_presentation(n).unwrap().unwrap();assert!(native.tab_size.is_none());assert!(tab_size_text(Some(out.styles[n].tab_size.clone())).is_err());assert!(tab_size_text(native.tab_size).is_err());
     assert_eq!(tab_size_text(Some(crate::css::TabSize::Spaces(-0.0))).unwrap().text(),"0");
     for number in [f32::NAN,f32::INFINITY,-1.0]{assert!(tab_size_text(Some(crate::css::TabSize::Spaces(number))).is_err());}
 }

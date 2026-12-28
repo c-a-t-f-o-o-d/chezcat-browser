@@ -31,7 +31,7 @@ fn background_variable_currentcolor_uses_final_color_and_inherits_the_keyword() 
     for name in ["p","a","b","c","d","e","f","g","h"] {assert!(at(&doc,&styles,name).background_current_color,"{name}");}
     for name in ["literal-parent","literal-child","override","reset"] {assert!(!at(&doc,&styles,name).background_current_color,"{name}");}
     assert_eq!(at(&doc,&styles,"reset").background,None);
-    let a=at(&doc,&styles,"a");assert_eq!(a.padding,[Length::Px(5.0);4]);assert_eq!(a.border_color,[None;4]);assert_eq!(a.border_alpha,[255;4]);
+    let a=at(&doc,&styles,"a");assert_eq!(a.padding,[const { Length::Px(5.0) }; 4]);assert_eq!(a.border_color,[const { None }; 4]);assert_eq!(a.border_alpha,[255;4]);
     let b=at(&doc,&styles,"b");assert_eq!(b.border_color,[Some(0);4]);assert_eq!(b.border_alpha,[51;4]);
     let(doc,styles)=compute_styles(
         "#p{color:#123456;--paint:currentColor}#plain-a,#a{color:red;color:currentColor}#plain-b,#b{color:red;color:inherit}#plain-c,#c{color:red;color:unset}#plain-d,#d{color:red;color:initial}#a,#b,#c,#d{background-color:var(--paint)}",

@@ -205,8 +205,8 @@ impl Engine<'_> {
             }
             let style = &self.styles[child];
             let minimum = if matches!(self.doc.nodes[child].kind, NodeKind::Element { .. }) {
-                let margin = self.edges(style.margin, width, style, true);
-                let padding = self.edges(style.padding, width, style, false);
+                let margin = self.edges(style.margin.clone(), width, style, true);
+                let padding = self.edges(style.padding.clone(), width, style, false);
                 let border = self.border(style, width);
                 let kind = forms::kind(self.doc, child);
                 let edges = if kind.is_some() && !self.loaded_image_control(child) {
@@ -219,13 +219,13 @@ impl Engine<'_> {
                     padding[1] + padding[3] + border[1] + border[3]
                 };
                 let specified = self
-                    .dimension(style.width, None, style, edges)
-                    .or_else(|| self.dimension(style.min_width, None, style, edges));
+                    .dimension(style.width.clone(), None, style, edges)
+                    .or_else(|| self.dimension(style.min_width.clone(), None, style, edges));
                 let minimum = if let Some(content) = specified {
                     self.constrained(
                         content,
-                        style.min_width,
-                        style.max_width,
+                        style.min_width.clone(),
+                        style.max_width.clone(),
                         Some(width),
                         style,
                         edges,
@@ -336,7 +336,7 @@ impl Engine<'_> {
             Some(self.grid_intrinsic_size(child, depth + 1).ok_or(())?)
         };
         let style = &self.styles[child];
-        let padding = self.edges(style.padding, width, style, false);
+        let padding = self.edges(style.padding.clone(), width, style, false);
         let border = self.border(style, width);
         let kind = forms::kind(self.doc, child);
         let edges = if kind.is_some() && !self.loaded_image_control(child) {
@@ -348,7 +348,7 @@ impl Engine<'_> {
         } else {
             padding[1] + padding[3] + border[1] + border[3]
         };
-        let margin = self.edges(style.margin, width, style, true);
+        let margin = self.edges(style.margin.clone(), width, style, true);
         let room = width.saturating_sub(margin[1] + margin[3] + edges).max(0);
         let desired = intrinsic.map_or(room, |size| {
             room.max((size.minimum - edges).max(0))
@@ -357,8 +357,8 @@ impl Engine<'_> {
         let desired = self
             .constrained(
                 desired,
-                style.min_width,
-                style.max_width,
+                style.min_width.clone(),
+                style.max_width.clone(),
                 Some(width),
                 style,
                 edges,
@@ -438,7 +438,7 @@ impl Engine<'_> {
             return self.replaced_image(child) || forms::kind(self.doc, child).is_some();
         };
         let style = &self.styles[child];
-        let mut margin = self.edges(style.margin, width, style, true);
+        let mut margin = self.edges(style.margin.clone(), width, style, true);
         let spare = width
             .saturating_sub(border_width)
             .saturating_sub(margin[1] + margin[3]);
@@ -491,7 +491,7 @@ impl Engine<'_> {
             group.complete = false; return group;
         }
         let (left, top) = (self.flow.left, self.flow.y);
-        let gap = self.length(style.gap[0], height.unwrap_or(0), style).unwrap_or(0).max(0);
+        let gap = self.length(style.gap[0].clone(), height.unwrap_or(0), style).unwrap_or(0).max(0);
         for entry in entries {
             if self.finished() || !self.grid_work(1) { group.complete = false; break; }
             let children = self.layout_children(node);
@@ -535,13 +535,13 @@ impl Engine<'_> {
             if !entry.element {
                 // Percentage indentation belongs to this anonymous item's actual
                 // inner width, including a fixed track or non-stretched item.
-                let indent = self.length(style.text_indent.length, item_width, style).unwrap_or(0);
+                let indent = self.length(style.text_indent.length.clone(), item_width, style).unwrap_or(0);
                 flow = flow.with_indent(indent, style.text_indent.hanging, style.text_indent.each_line);
             }
             let prior = std::mem::replace(&mut self.flow, flow);
             self.separate("\n");
             let start = self.mark();
-            let original_width = self.styles[child].width;
+            let original_width = self.styles[child].width.clone();
             if entry.element {
                 match self.grid_item_width(child, style, width, depth) {
                     Ok(Some(value)) => std::sync::Arc::make_mut(&mut self.styles[child]).width = value,
@@ -608,7 +608,7 @@ impl Engine<'_> {
         }
         let style = self.styles[node].clone();
         let gap = self
-            .length(style.gap[0], height.unwrap_or(group.natural_height), &style)
+            .length(style.gap[0].clone(), height.unwrap_or(group.natural_height), &style)
             .unwrap_or(0)
             .max(0);
         let used = group.row_heights.iter().map(|&height| i64::from(height)).sum::<i64>()
@@ -657,7 +657,7 @@ impl Engine<'_> {
                     let (align, safe) = child_style.align_self.unwrap_or(style.align_items).unpack();
                     let natural = (row.natural_height - margin[0] - margin[2] - vertical).max(0);
                     let specified = self.dimension(
-                        child_style.height,
+                        child_style.height.clone(),
                         Some(track_height),
                         &child_style,
                         vertical,
@@ -671,8 +671,8 @@ impl Engine<'_> {
                     });
                     let desired = self.constrained(
                         desired,
-                        child_style.min_height,
-                        child_style.max_height,
+                        child_style.min_height.clone(),
+                        child_style.max_height.clone(),
                         Some(track_height),
                         &child_style,
                         vertical,

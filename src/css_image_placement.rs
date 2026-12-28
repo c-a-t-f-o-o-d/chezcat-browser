@@ -81,7 +81,7 @@ pub(super) fn size(value: &str) -> Option<BackgroundSize> {
         [width, height] => [component(width)?, component(height)?],
         _ => return None,
     };
-    Some(if dimensions == [Length::Auto; 2] { BackgroundSize::Auto }
+    Some(if dimensions == [const { Length::Auto }; 2] { BackgroundSize::Auto }
         else { BackgroundSize::Dimensions(dimensions) })
 }
 
@@ -123,6 +123,9 @@ fn component(value: &str) -> Option<ObjectPosition> {
             value.percentage = false;
             (fraction, Length::Calc(value))
         }
+        // The painter knows the free space, and takes a fraction of it and a
+        // fixed length.
+        Length::Math(value) if value.has_percentage() => return None,
         offset => (0.0, offset),
     };
     Some(ObjectPosition { fraction, offset })
@@ -138,6 +141,7 @@ fn negate(offset: Length) -> Length {
             value.coefficients = value.coefficients.map(|coefficient| -coefficient);
             Length::Calc(value)
         }
+        Length::Math(value) => value.negated(),
         Length::Auto => Length::Auto,
     }
 }
@@ -232,15 +236,15 @@ pub(super) fn position(value: &str, background: bool) -> Option<[ObjectPosition;
 pub(super) fn reset(style: &mut Style, parent: &Style, name: &str, inherit: bool) {
     match name {
         "object-position" => {
-            style.object_position = if inherit { parent.object_position } else { [ObjectPosition::CENTER; 2] };
+            style.object_position = if inherit { parent.object_position.clone() } else { [ObjectPosition::CENTER; 2] };
         }
         "background-position" => {
-            style.background_position = if inherit { parent.background_position } else { [ObjectPosition::START; 2] };
+            style.background_position = if inherit { parent.background_position.clone() } else { [ObjectPosition::START; 2] };
         }
         "object-fit" => style.object_fit = if inherit { parent.object_fit } else { ObjectFit::Fill },
         "image-rendering" => style.image_rendering = if inherit { parent.image_rendering } else { ImageRendering::Auto },
         "background-repeat" => style.background_repeat = if inherit { parent.background_repeat } else { [true; 2] },
-        "background-size" => style.background_size = if inherit { parent.background_size } else { BackgroundSize::Auto },
+        "background-size" => style.background_size = if inherit { parent.background_size.clone() } else { BackgroundSize::Auto },
         _ => {}
     }
 }
@@ -282,7 +286,7 @@ fn computed_length(length: Length, style: &Style, environment: Option<MediaEnvir
             .clamp(-(f32::MAX as f64), f32::MAX as f64) as f32),
         Length::Rem(value) => Length::Px((value as f64 * style.root_font_size as f64)
             .clamp(-(f32::MAX as f64), f32::MAX as f64) as f32),
-        Length::Calc(value) => Length::Calc(value.inherited(style)),
+        length @ (Length::Calc(_) | Length::Math(_)) => super::custom_properties::inherited_layout_length(length, style),
         value => value,
     }
 }
@@ -296,11 +300,11 @@ pub(super) fn computed(style: &mut Style, environment: Option<MediaEnvironment>)
     // Parents finish this step before descendants enter the cascade. Explicit
     // inheritance, including the background shorthand, then copies computed
     // offsets without applying the descendant's font metrics a second time.
-    let object = style.object_position.map(|position| computed_axis(position, style, environment));
-    let background = style.background_position.map(|position| computed_axis(position, style, environment));
+    let object = style.object_position.clone().map(|position| computed_axis(position, style, environment));
+    let background = style.background_position.clone().map(|position| computed_axis(position, style, environment));
     style.object_position = object;
     style.background_position = background;
-    if let BackgroundSize::Dimensions(dimensions) = style.background_size {
-        style.background_size = BackgroundSize::Dimensions(dimensions.map(|length| computed_length(length, style, environment)));
+    if let BackgroundSize::Dimensions(dimensions) = &style.background_size {
+        style.background_size = BackgroundSize::Dimensions(dimensions.clone().map(|length| computed_length(length, style, environment)));
     }
 }

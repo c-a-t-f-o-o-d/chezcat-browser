@@ -17,6 +17,11 @@ impl Kind {
     pub(crate) const ANGLE: Self = Self([0, 1, 0, 0, 0, 0]);
     pub(crate) const PERCENT: Self = Self([0, 0, 0, 0, 0, 1]);
 
+    /// The unit that numbers of this type have here.
+    fn unit(self) -> &'static str {
+        self.0.iter().position(|power| *power != 0).map_or("", |at| ["px", "deg", "s", "hz", "dppx", "%"][at])
+    }
+
     fn combine(self, other: Self, power: fn(i8, i8) -> Option<i8>) -> Option<Self> {
         let mut out = self;
         for (value, other) in out.0.iter_mut().zip(other.0) {
@@ -69,15 +74,129 @@ enum Function {
     Sign,
 }
 
+impl Function {
+    fn name(self) -> (&'static str, Option<&'static str>) {
+        let name = match self {
+            Self::Min => "min",
+            Self::Max => "max",
+            Self::Clamp => "clamp",
+            Self::Round(strategy) => return ("round", match strategy {
+                Strategy::Nearest => None,
+                Strategy::Up => Some("up"),
+                Strategy::Down => Some("down"),
+                Strategy::ToZero => Some("to-zero"),
+            }),
+            Self::Mod => "mod",
+            Self::Rem => "rem",
+            Self::Sin(_) => "sin",
+            Self::Cos(_) => "cos",
+            Self::Tan(_) => "tan",
+            Self::Asin => "asin",
+            Self::Acos => "acos",
+            Self::Atan => "atan",
+            Self::Atan2 => "atan2",
+            Self::Pow => "pow",
+            Self::Sqrt => "sqrt",
+            Self::Hypot => "hypot",
+            Self::Log => "log",
+            Self::Exp => "exp",
+            Self::Abs => "abs",
+            Self::Sign => "sign",
+        };
+        (name, None)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Step {
-    Value(f64),
+    /// A number and the unit it is written with.
+    Value(f64, &'static str),
     /// A part of the reference size.
     Percent(f64),
     /// A number that is known later, by its place in the list of names.
     Name(usize),
+    /// A number of a unit whose size is known later.
+    Unit(f64, &'static str),
     Binary(u8),
     Call(Function, usize),
+}
+
+/// The one number that a step gives for numbers, where a unit can say what it is.
+fn known(step: Step, parts: &[Step]) -> Option<Step> {
+    let part = |step: &Step| match *step { Step::Value(value, unit) => Some((value, unit)), Step::Percent(value) => Some((value, "of")), _ => None };
+    let numbers: Vec<(f64, &'static str)> = parts.iter().map(part).collect::<Option<_>>()?;
+    let (value, unit) = match step {
+        Step::Binary(operator) => {
+            let [(left, unit), (right, other)] = numbers[..] else { return None };
+            let unit = match operator {
+                b'+' | b'-' if unit == other => unit,
+                b'*' if unit.is_empty() => other,
+                b'*' | b'/' if other.is_empty() => unit,
+                b'/' if unit == other => "",
+                _ => return None,
+            };
+            (binary(operator, left, right), unit)
+        }
+        // Which of two percentages is less depends on the sign of their size.
+        Step::Call(..) if numbers.iter().any(|(_, unit)| *unit == "of") => return None,
+        Step::Call(function, _) => {
+            let unit = match function {
+                Function::Min | Function::Max | Function::Clamp | Function::Round(_) | Function::Mod | Function::Rem | Function::Hypot | Function::Abs =>
+                    numbers.iter().map(|number| number.1).find(|unit| *unit != "none")?,
+                Function::Asin | Function::Acos | Function::Atan | Function::Atan2 => "deg",
+                _ => "",
+            };
+            (call(function, &numbers.iter().map(|number| number.0).collect::<Vec<_>>()), unit)
+        }
+        _ => return None,
+    };
+    Some(if unit == "of" { Step::Percent(value) } else { Step::Value(value, unit) })
+}
+
+/// How long a unit of length is: in pixels, or a part of a size that is known
+/// later. These sizes are the fonts of the element and of the root, and the
+/// width and the height of the window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Size {
+    Pixels(f64),
+    Part(u8, f64),
+    /// A part of the smaller or of the larger side of the window.
+    Side(bool),
+}
+
+pub(super) const FONT: u8 = 0;
+pub(super) const ROOT: u8 = 1;
+pub(super) const WIDTH: u8 = 2;
+pub(super) const HEIGHT: u8 = 3;
+
+/// The units of length that a page knows. The window has one size: no bar of
+/// the browser covers a part of it, and its lines run from left to right.
+/// https://www.w3.org/TR/css-values-4/#lengths
+const UNITS: &[(&str, Size)] = &[
+    ("px", Size::Pixels(1.)), ("pt", Size::Pixels(4. / 3.)), ("pc", Size::Pixels(16.)), ("in", Size::Pixels(96.)),
+    ("cm", Size::Pixels(96. / 2.54)), ("mm", Size::Pixels(96. / 25.4)), ("q", Size::Pixels(96. / 101.6)),
+    ("em", Size::Part(FONT, 1.)), ("rem", Size::Part(ROOT, 1.)),
+    ("vw", Size::Part(WIDTH, 0.01)), ("vh", Size::Part(HEIGHT, 0.01)), ("vmin", Size::Side(false)), ("vmax", Size::Side(true)),
+    ("vi", Size::Part(WIDTH, 0.01)), ("vb", Size::Part(HEIGHT, 0.01)),
+    ("svw", Size::Part(WIDTH, 0.01)), ("svh", Size::Part(HEIGHT, 0.01)), ("svmin", Size::Side(false)), ("svmax", Size::Side(true)),
+    ("svi", Size::Part(WIDTH, 0.01)), ("svb", Size::Part(HEIGHT, 0.01)),
+    ("lvw", Size::Part(WIDTH, 0.01)), ("lvh", Size::Part(HEIGHT, 0.01)), ("lvmin", Size::Side(false)), ("lvmax", Size::Side(true)),
+    ("lvi", Size::Part(WIDTH, 0.01)), ("lvb", Size::Part(HEIGHT, 0.01)),
+    ("dvw", Size::Part(WIDTH, 0.01)), ("dvh", Size::Part(HEIGHT, 0.01)), ("dvmin", Size::Side(false)), ("dvmax", Size::Side(true)),
+    ("dvi", Size::Part(WIDTH, 0.01)), ("dvb", Size::Part(HEIGHT, 0.01)),
+];
+
+fn unit(name: &str) -> Option<&'static (&'static str, Size)> { UNITS.iter().find(|(known, _)| *known == name) }
+
+/// Whether lengths of a page can have this unit. It is in lower case.
+pub(super) fn page_unit(name: &str) -> bool { unit(name).is_some() }
+
+/// The step for a number of a unit.
+fn page_step(name: &str, number: f64) -> Option<Step> {
+    unit(name).map(|&(name, size)| match size {
+        Size::Pixels(factor) => Step::Value(number * factor, "px"),
+        _ => Step::Unit(number, name),
+    })
 }
 
 enum Waiting {
@@ -108,6 +227,20 @@ pub(super) fn is_length(text: &str) -> bool { type_of(text, Percentages::Length)
 
 /// Whether a calculation gives this type, where percentages stay alone.
 pub(super) fn is(text: &str, kind: Kind) -> bool { type_of(text, Percentages::Separate) == Some(kind) }
+
+/// Whether a value starts like a calculation.
+pub(super) fn starts(value: &str) -> bool {
+    let value = value.trim_ascii_start();
+    value.split_once('(').is_some_and(|(name, _)| is_function(name))
+}
+
+/// Whether a value has a calculation in it.
+pub(super) fn contained(value: &str) -> bool {
+    value.match_indices('(').any(|(at, _)| {
+        let start = value[..at].bytes().rposition(|byte| !byte.is_ascii_alphanumeric()).map_or(0, |before| before + 1);
+        value.is_char_boundary(start) && is_function(&value[start..at])
+    })
+}
 
 /// Whether this is the name of a calculation.
 pub(super) fn is_function(name: &str) -> bool { name.len() <= 5 && function(&name.to_ascii_lowercase()).is_some() }
@@ -248,7 +381,7 @@ impl Parser {
     }
 
     fn value(&mut self, value: f64, kind: Option<Kind>) {
-        self.steps.push(Step::Value(value));
+        self.steps.push(Step::Value(value, kind.map_or("none", Kind::unit)));
         self.kinds.push(kind);
     }
 }
@@ -277,9 +410,69 @@ impl Calculation {
         Self::parse_with_names(text, percentages, length, &[])
     }
 
+    /// As `parse`, with the units of a page. Fonts and the window are known
+    /// when the result is asked for.
+    pub(super) fn parse_with_units(text: &str, percentages: Percentages) -> Option<Self> {
+        Self::read(text, percentages, &page_step, &[]).map(|math| math.reduced())
+    }
+
+    /// One size without a function around it.
+    pub(super) fn single(number: f64, unit: &str) -> Option<Self> {
+        Some(Self { kind: Kind::LENGTH, steps: [page_step(unit, number)?].into() })
+    }
+
+    /// A fixed length and a percentage of one.
+    pub(super) fn sum(pixels: f64, percent: f64) -> Self {
+        Self { kind: Kind::LENGTH, steps: [Step::Value(pixels, "px"), Step::Percent(percent), Step::Binary(b'+')].into() }
+    }
+
+    pub(super) fn plus(&self, other: &Self) -> Self {
+        Self { kind: self.kind, steps: self.steps.iter().chain(other.steps.iter()).copied().chain([Step::Binary(b'+')]).collect() }
+    }
+
+    pub(super) fn negated(&self) -> Self {
+        Self { kind: self.kind, steps: self.steps.iter().copied().chain([Step::Value(-1., ""), Step::Binary(b'*')]).collect() }
+    }
+
+    /// Whether a part of the result depends on the reference size.
+    pub(super) fn has_percent(&self) -> bool { self.steps.iter().any(|step| matches!(step, Step::Percent(_))) }
+
+    /// The sizes that are still unknown, one bit for each.
+    pub(super) fn unknown(&self) -> u8 {
+        self.steps.iter().fold(0, |all, step| match step {
+            Step::Unit(_, name) => match unit(name) {
+                Some((_, Size::Part(at, _))) => all | 1 << at,
+                _ => all | 1 << WIDTH | 1 << HEIGHT,
+            },
+            _ => all,
+        })
+    }
+
+    /// Put in the sizes that are known now, and the reference if it is.
+    pub(super) fn with(&self, sizes: [Option<f64>; 4], reference: Option<f64>) -> Self {
+        let size = |name: &str| match unit(name)?.1 {
+            Size::Pixels(factor) => Some(factor),
+            Size::Part(at, factor) => sizes[usize::from(at)].map(|size| size * factor),
+            Size::Side(larger) => {
+                let (width, height) = sizes[usize::from(WIDTH)].zip(sizes[usize::from(HEIGHT)])?;
+                Some(if larger { width.max(height) } else { width.min(height) } * 0.01)
+            }
+        };
+        let steps = self.steps.iter().map(|&step| match step {
+            Step::Unit(number, name) => size(name).map_or(step, |size| Step::Value(number * size, "px")),
+            Step::Percent(number) => reference.map_or(step, |size| Step::Value(number * size / 100., "px")),
+            step => step,
+        });
+        Self { kind: self.kind, steps: steps.collect() }.reduced()
+    }
+
     /// As `parse`, where each of the names stands for a number that is known
     /// when the result is asked for.
     pub(crate) fn parse_with_names(text: &str, percentages: Percentages, length: &dyn Fn(&str) -> Option<f64>, names: &[&str]) -> Option<Self> {
+        Self::read(text, percentages, &|unit, number| length(unit).map(|factor| Step::Value(number * factor, "px")), names)
+    }
+
+    fn read(text: &str, percentages: Percentages, length: &dyn Fn(&str, f64) -> Option<Step>, names: &[&str]) -> Option<Self> {
         let text = text.trim_ascii().to_ascii_lowercase();
         let bytes = text.as_bytes();
         let mut parser = Parser { steps: Vec::new(), kinds: Vec::new(), waiting: Vec::new() };
@@ -393,12 +586,14 @@ impl Calculation {
                     let end = word(at);
                     let unit = &text[at..end];
                     at = end;
-                    let (kind, factor) = if unit.is_empty() {
-                        (Kind::NUMBER, 1.)
+                    if unit.is_empty() {
+                        parser.value(number, Some(Kind::NUMBER));
+                    } else if let Some((kind, factor)) = fixed_unit(unit) {
+                        parser.value(number * factor, Some(kind));
                     } else {
-                        fixed_unit(unit).or_else(|| length(unit).map(|factor| (Kind::LENGTH, factor)))?
-                    };
-                    parser.value(number * factor, Some(kind));
+                        parser.steps.push(length(unit, number)?);
+                        parser.kinds.push(Some(Kind::LENGTH));
+                    }
                 }
             }
             // A number needs a function around it.
@@ -429,9 +624,11 @@ impl Calculation {
         let mut stack: Vec<f64> = Vec::new();
         for step in self.steps.iter() {
             let value = match *step {
-                Step::Value(value) => value,
+                Step::Value(value, _) => value,
                 Step::Percent(value) => value * reference / 100.,
                 Step::Name(at) => names.get(at).copied().unwrap_or(0.),
+                // Who asks puts the sizes in before.
+                Step::Unit(..) => f64::NAN,
                 Step::Binary(operator) => {
                     let (right, left) = (stack.pop().unwrap_or(f64::NAN), stack.pop().unwrap_or(f64::NAN));
                     binary(operator, left, right)
@@ -449,14 +646,73 @@ impl Calculation {
         stack.pop().filter(|value| !value.is_nan()).unwrap_or(0.)
     }
 
+    /// The same calculation with one number for each part that is known.
+    /// https://www.w3.org/TR/css-values-4/#calc-simplification
+    fn reduced(self) -> Self {
+        let mut steps: Vec<Step> = Vec::with_capacity(self.steps.len());
+        // Where the steps of each part begin.
+        let mut parts: Vec<usize> = Vec::new();
+        for &step in self.steps.iter() {
+            let count = match step { Step::Binary(_) => 2, Step::Call(_, count) => count, _ => 0 };
+            let first = parts.len().saturating_sub(count);
+            let start = parts.get(first).copied().filter(|_| count != 0).unwrap_or(steps.len());
+            parts.truncate(first);
+            parts.push(start);
+            match if steps.len() - start == count && count != 0 { known(step, &steps[start..]) } else { None } {
+                Some(number) => { steps.truncate(start); steps.push(number); }
+                None => steps.push(step),
+            }
+        }
+        Self { kind: self.kind, steps: steps.into() }
+    }
+
+    /// The calculation as text, with a function around it.
+    /// https://www.w3.org/TR/css-values-4/#serialize-a-math-function
+    pub(super) fn text(&self) -> String {
+        let number = |value: f64, unit: &str| match value {
+            _ if unit == "none" => unit.to_owned(),
+            value if value.is_finite() => format!("{}{unit}", if value == 0. { 0. } else { value }),
+            value => format!("{}{}", if value.is_nan() { "NaN" } else if value > 0. { "infinity" } else { "-infinity" },
+                if unit.is_empty() { String::new() } else { format!(" * 1{unit}") }),
+        };
+        // Each part with how strongly its last operator binds.
+        let mut stack: Vec<(String, u8)> = Vec::new();
+        for step in self.steps.iter() {
+            let part = match *step {
+                Step::Value(value, unit) => (number(value, unit), if value.is_finite() || unit.len() != 2 { 3 } else { 2 }),
+                Step::Percent(value) => (number(value, "%"), 3),
+                Step::Unit(value, unit) => (number(value, unit), 3),
+                Step::Name(_) => (String::new(), 3),
+                Step::Binary(operator) => {
+                    let (right, left) = (stack.pop().unwrap_or_default(), stack.pop().unwrap_or_default());
+                    let least = precedence(operator);
+                    let around = |(text, binds): (String, u8), bracket: bool| if bracket && binds != 0 { format!("({text})") } else { text };
+                    let (left_bracket, right_bracket) = (left.1 < least, right.1 <= least);
+                    (format!("{} {} {}", around(left, left_bracket), char::from(operator), around(right, right_bracket)), least)
+                }
+                Step::Call(function, count) => {
+                    let parts = stack.split_off(stack.len().saturating_sub(count));
+                    let (name, strategy) = function.name();
+                    let parts: Vec<String> = strategy.map(str::to_owned).into_iter().chain(parts.into_iter().map(|part| part.0)).collect();
+                    (format!("{name}({})", parts.join(", ")), 4)
+                }
+            };
+            stack.push(part);
+        }
+        match stack.pop().unwrap_or_default() {
+            (text, 4) => text,
+            (text, _) => format!("calc({text})"),
+        }
+    }
+
     /// The result as a fixed part and a percentage, if it has this form.
     pub(crate) fn linear(&self) -> Option<(f64, f64)> {
         let mut stack: Vec<(f64, f64)> = Vec::new();
         for step in self.steps.iter() {
             let value = match *step {
-                Step::Value(value) => (value, 0.),
+                Step::Value(value, _) => (value, 0.),
                 Step::Percent(value) => (0., value),
-                Step::Name(_) => return None,
+                Step::Name(_) | Step::Unit(..) => return None,
                 Step::Binary(operator) => {
                     let (right, left) = (stack.pop()?, stack.pop()?);
                     let scaled = |(a, b): (f64, f64), by: f64| (binary(operator, a, by), if b == 0. { 0. } else { binary(operator, b, by) });

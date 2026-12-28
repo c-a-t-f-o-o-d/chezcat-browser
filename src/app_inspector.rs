@@ -2850,9 +2850,9 @@ fn selected_details(document: &Document, viewport: &layout::ViewportLayout, view
             format!(
                 "  object-position: {}% + {}; {}% + {}",
                 style.object_position[0].fraction * 100.0,
-                length(style.object_position[0].offset),
+                length(&style.object_position[0].offset),
                 style.object_position[1].fraction * 100.0,
-                length(style.object_position[1].offset)
+                length(&style.object_position[1].offset)
             ),
             format!("  color: #{:06x}", style.color),
             format!(
@@ -2872,18 +2872,18 @@ fn selected_details(document: &Document, viewport: &layout::ViewportLayout, view
             format!("  line-height: {:?}", style.line_height),
             format!("  text-align: {:?}", style.align),
             format!("  white-space: {:?}", style.white_space),
-            format!("  width: {}", length(style.width)),
-            format!("  height: {}", length(style.height)),
-            format!("  min-width: {}", length(style.min_width)),
-            format!("  min-height: {}", length(style.min_height)),
+            format!("  width: {}", length(&style.width)),
+            format!("  height: {}", length(&style.height)),
+            format!("  min-width: {}", length(&style.min_width)),
+            format!("  min-height: {}", length(&style.min_height)),
             format!(
                 "  max-width: {}",
-                style.max_width.map(length).unwrap_or_else(|| "none".into())
+                style.max_width.as_ref().map(length).unwrap_or_else(|| "none".into())
             ),
             format!(
                 "  max-height: {}",
                 style
-                    .max_height
+                    .max_height.as_ref()
                     .map(length)
                     .unwrap_or_else(|| "none".into())
             ),
@@ -2903,10 +2903,10 @@ fn selected_details(document: &Document, viewport: &layout::ViewportLayout, view
             format!("  flex-wrap: {}", if style.flex_wrap_reverse {"wrap-reverse"} else if style.flex_wrap {"wrap"} else {"nowrap"}),
             format!("  flex-grow: {}", style.flex_grow),
             format!("  flex-shrink: {}", style.flex_shrink),
-            format!("  flex-basis: {}", length(style.flex_basis)),
+            format!("  flex-basis: {}", length(&style.flex_basis)),
             format!("  justify-content: {:?}", style.justify_content),
             format!("  align-items: {:?}", style.align_items),
-            format!("  gap: {} {}", length(style.gap[0]), length(style.gap[1])),
+            format!("  gap: {} {}", length(&style.gap[0]), length(&style.gap[1])),
         ]);
     }
     lines
@@ -3188,21 +3188,21 @@ mod native_document_tests {
     }
 }
 
-fn length(value: crate::css::Length) -> String {
-    match value {
+fn length(value: &crate::css::Length) -> String {
+    match *value {
         crate::css::Length::Auto => "auto".into(),
         crate::css::Length::Px(value) => format!("{value}px"),
         crate::css::Length::Percent(value) => format!("{value}%"),
         crate::css::Length::Em(value) => format!("{value}em"),
         crate::css::Length::Rem(value) => format!("{value}rem"),
         crate::css::Length::Calc(value)=>value.text(),
+        crate::css::Length::Math(ref value)=>value.text(),
     }
 }
 
 fn lengths(values: &[crate::css::Length; 4]) -> String {
     values
         .iter()
-        .copied()
         .map(length)
         .collect::<Vec<_>>()
         .join(" ")

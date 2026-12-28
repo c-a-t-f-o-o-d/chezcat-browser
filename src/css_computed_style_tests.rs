@@ -30,7 +30,7 @@ fn computed_custom_readback_uses_real_external_inline_priority_and_resolved_inhe
     assert_eq!(values.read(child, "--empty"), Ok(Some("")));
     assert_eq!(values.read(child, "--cycle"), Ok(None));
     assert_eq!(values.read(child, "--absent"), Ok(None));
-    assert_eq!(result.styles[child].padding, [Length::Px(4.0); 4]);
+    assert_eq!(result.styles[child].padding, [const { Length::Px(4.0) }; 4]);
 }
 
 #[test]
@@ -133,7 +133,7 @@ fn computed_custom_readback_shares_job_counters_and_never_returns_a_partial_budg
     );
     assert_eq!(
         result.styles[node(&doc, "child")].padding,
-        [Length::Px(4.0); 4]
+        [const { Length::Px(4.0) }; 4]
     );
     assert!(copies < 64 * 1024 * 1024);
     let used = start - work;
@@ -299,7 +299,7 @@ fn computed_tab_size_snapshot_preserves_native_computation_before_inheritance(){
     for(parent,child,expected)in[("font-size:20px;tab-size:2em","font-size:10px",TabSize::Length(Length::Px(40.0))),("font-size:20px;tab-size:2","font-size:10px",TabSize::Spaces(2.0)),("font-size:20px","font-size:10px;tab-size:2em",TabSize::Length(Length::Px(20.0))),("tab-size:4","tab-size:initial",TabSize::Spaces(8.0))]{
         let d=crate::html::parse(&format!("<div style='{parent}'><span id=target style='{child}'>a\tb</span></div>"));
         let out=compute_with_environment_and_properties(&d,&HashMap::new(),None,None);let n=node(&d,"target");
-        let value=out.computed_properties.read_presentation(n).unwrap().unwrap();assert_eq!(value.tab_size,Some(expected));assert_eq!(value.tab_size,Some(out.styles[n].tab_size));
+        let value=out.computed_properties.read_presentation(n).unwrap().unwrap();assert_eq!(value.tab_size,Some(expected));assert_eq!(value.tab_size,Some(out.styles[n].tab_size.clone()));
     }
 }
 

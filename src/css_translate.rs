@@ -25,7 +25,7 @@ pub(super) fn preflight(meter: &mut CssBudget<'_>, bytes: usize) -> Result<(), S
     meter.copies(copies)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Transform {
     None,
     Translate { x: Length, y: Length },
@@ -35,11 +35,11 @@ pub enum Transform {
 }
 
 impl Transform {
-    pub fn is_none(self) -> bool {
+    pub fn is_none(&self) -> bool {
         matches!(self, Self::None)
     }
 
-    pub fn establishes_containing_block(self) -> bool {
+    pub fn establishes_containing_block(&self) -> bool {
         !self.is_none()
     }
 }
@@ -61,7 +61,7 @@ enum Function {
     Individual,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Translation {
     function: Function,
     x: Length,
@@ -167,15 +167,14 @@ pub(super) fn length(source: &str, percentage: bool) -> Result<Length, Transform
             Ok(Length::Px(pixels))
         } else { Err(TransformSyntax::Unsupported) };
     }
-    if percentage && (unit.eq_ignore_ascii_case("vw") || unit.eq_ignore_ascii_case("vh")) {
+    if percentage && math::page_unit(&unit.to_ascii_lowercase()) {
         return sizing_math::viewport_literal(source, true).ok_or(TransformSyntax::Unsupported);
     }
     // Known CSS lengths outside the existing finite length consumer are a
     // capability boundary, rather than successful identity translations.
     if [
         "ex", "ch", "cap", "ic", "lh", "rlh", "rex", "rch", "rcap", "ric",
-        "vw", "vh", "vi", "vb", "vmin", "vmax", "svw", "svh", "svi", "svb", "svmin", "svmax",
-        "lvw", "lvh", "lvi", "lvb", "lvmin", "lvmax", "dvw", "dvh", "dvi", "dvb", "dvmin", "dvmax",
+        "vw", "vh", "vi", "vb", "vmin", "vmax",
         "cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax",
     ]
     .iter()
@@ -518,7 +517,7 @@ fn translation(name: &str, arguments: &str) -> Result<Translation, TransformSynt
         }),
         (Function::Z, None, None) => {
             zero_z(first)?;
-            Ok(Translation { function, x: zero, y: zero })
+            Ok(Translation { function, x: zero.clone(), y: zero })
         }
         (Function::Three, Some(second), Some(third)) => {
             let ((x, y), z) = combine(
@@ -556,7 +555,7 @@ fn value_for(source: &str, individual: bool) -> Result<Value, TransformSyntax> {
     if individual { return individual_value(source); }
     let mut remaining = source;
     let mut count = 0;
-    let mut first = None;
+    let mut first: Option<Translation> = None;
     let mut translations = Vec::new();
     let mut unsupported = false;
     while !remaining.is_empty() {
@@ -566,12 +565,12 @@ fn value_for(source: &str, individual: bool) -> Result<Value, TransformSyntax> {
         let (name, arguments, rest) = function(remaining)?;
         match translation(name, arguments) {
             Ok(parsed) => {
-                if let Some(first) = first {
+                if let Some(first) = &first {
                     // Allocate only for a real list. The existing bounded CSS
                     // source preflight covers these at most 32 parsed terms.
                     if count == 1 {
                         translations.try_reserve(2).map_err(|_| TransformSyntax::Unsupported)?;
-                        translations.push(first);
+                        translations.push(first.clone());
                     }
                     translations.try_reserve(1).map_err(|_| TransformSyntax::Unsupported)?;
                     translations.push(parsed);
@@ -605,6 +604,7 @@ fn length_text(length: Length) -> String {
         Length::Rem(number) => (number, "rem"),
         Length::Auto => unreachable!("transform grammar never admits auto"),
         Length::Calc(value)=>return value.transform_text(),
+        Length::Math(value) => return value.text(),
     };
     format!("{}{unit}", if number == 0.0 { 0.0 } else { number })
 }
@@ -740,6 +740,10 @@ fn computed(parsed: Translation, font: f32, root: f32, environment: Option<Media
             (pixels.is_finite() && pixels.abs() <= 100_000.0).then_some(Length::Px(pixels))
         }
         Length::Calc(value) => value.transform_computed(font, root, environment),
+        Length::Math(_) => match sizing_math::resolve_viewport(length, environment) {
+            Length::Math(value) => Some(value.fixed(font, root, None)).filter(|length| length.resolve(0.0, 0.0, 0.0).is_some()),
+            length => Some(length),
+        },
         Length::Auto => None,
     };
     Some(Transform::Translate {
@@ -750,11 +754,13 @@ fn computed(parsed: Translation, font: f32, root: f32, environment: Option<Media
 
 fn computed_list(list: Vec<Translation>, font: f32, root: f32, environment: Option<MediaEnvironment>) -> Option<Transform> {
     let (mut pixels, mut percentages) = ([0.0f64; 2], [0.0f64; 2]);
+    let mut whole = [const { Length::Px(0.0) }; 2];
     for parsed in list {
         // Resolve every original term under the existing finite length guards
         // before adding. Cancellation must not conceal an unsupported term.
         let Transform::Translate { x, y } = computed(parsed, font, root, environment)? else { return None; };
         for (axis, length) in [x, y].into_iter().enumerate() {
+            whole[axis] = sizing_math::sum(&whole[axis], &length)?;
             match length {
                 Length::Px(value) => pixels[axis] += f64::from(value),
                 Length::Percent(value) => percentages[axis] += f64::from(value),
@@ -762,11 +768,16 @@ fn computed_list(list: Vec<Translation>, font: f32, root: f32, environment: Opti
                     pixels[axis] += f64::from(value.coefficients[0]);
                     percentages[axis] += f64::from(value.coefficients[1]);
                 }
+                Length::Math(_) => {}
                 _ => return None,
             }
         }
     }
     if !pixels.iter().chain(&percentages).all(|value| value.is_finite()) { return None; }
+    if whole.iter().any(|length| matches!(length, Length::Math(_))) {
+        let [x, y] = whole;
+        return Some(Transform::Translate { x, y });
+    }
     // An explicit identity still establishes a containing block and context.
     Some(Transform::TranslateSum { pixels, percentages })
 }
@@ -803,7 +814,7 @@ pub(super) fn cascade_property<'a>(
         let parsed = if substituted {
             match variables.substitute(&declaration.value, budget) {
                 Ok(Some(text)) => {
-                    if text.as_bytes().windows(5).any(|part| part.eq_ignore_ascii_case(b"calc(")) {
+                    if math::contained(&text) {
                         let (work, copies) = sizing_math::cost(&text);
                         if budget.work(work).and_then(|()| budget.copy(copies)).is_err() {
                             return (Transform::None, false);
@@ -815,7 +826,7 @@ pub(super) fn cascade_property<'a>(
                 Err(()) => return (Transform::None, false),
             }
         } else {
-            if declaration.value.as_bytes().windows(5).any(|part| part.eq_ignore_ascii_case(b"calc(")) {
+            if math::contained(&declaration.value) {
                 let (work, copies) = sizing_math::cost(&declaration.value);
                 if budget.work(work).and_then(|()| budget.copy(copies)).is_err() {
                     return (Transform::None, false);

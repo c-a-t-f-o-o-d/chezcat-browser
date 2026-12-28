@@ -154,6 +154,30 @@ fn layers_of_all_sheets_of_a_page_have_one_order() {
     });
 }
 
+/// Calculations and units of the window in a page, also after the window has
+/// another size and from scripts. A scroll bar takes nothing from the units.
+/// https://www.w3.org/TR/css-values-4/#math
+#[test]
+fn boxes_follow_calculations_and_the_window() {
+    let page = "<html><head><style>body{margin:0;--half:calc(100% / 2)}div{height:10px}#a{width:min(100% - 2rem,300px)}#b{width:max(10vmin,20px)}\
+        #c{width:clamp(50px,50vw,400px)}#d{width:round(down,var(--half),50px)}#e{width:calc(10dvw + 1em);font-size:max(20px,1rem)}#f{width:hypot(30px,40px)}</style></head><body>\
+        <div id=a></div><div id=b></div><div id=c></div><div id=d></div><div id=e></div><div id=f></div><script>\
+        function sizes(){return 'abcdef'.split('').map(function(id){return document.getElementById(id).offsetWidth})}\
+        function tell(){var w=document.documentElement.clientWidth,all=innerWidth>500?640:400,rem=16;\
+        var want=[Math.min(w-2*rem,300),Math.max(Math.min(all,innerHeight)/10,20),Math.min(Math.max(50,all/2),400),Math.floor(w/2/50)*50,all/10+20,50];\
+        var near=sizes().every(function(size,at){return Math.abs(size-want[at])<=1});document.title='widths '+innerWidth+' '+(near?'right':sizes()+' not '+want)}\
+        window.onload=function(){var f=document.getElementById('f');f.style.width='calc(1px * (2 + 3))';var set=f.offsetWidth;f.style.width='calc(1px + 1)';\
+        if(set!==5||f.offsetWidth!==5)document.title='widths wrong '+set;else{f.style.width='';setInterval(tell,20)}}</script></body></html>";
+    in_both(|app| {
+        let server = Server::new(move |path, port| match path { "/page" => html("", page), _ => small(path, port) });
+        let first = title(app, |app| app.navigate_location(at(&server, "/page"), true));
+        assert!(first.ends_with(" right"), "{first} {:?}", app.events);
+        app.resize(400, 300);
+        wait(app, |app| app.document.title != first);
+        assert!(app.document.title.ends_with(" right"), "{}", app.document.title);
+    });
+}
+
 /// Content below any number of elements is there for the pointer and for
 /// scripts, not only in the picture.
 #[test]

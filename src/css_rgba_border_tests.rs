@@ -41,7 +41,7 @@ fn rgba_border_numbers_are_complete_ascii_css_tokens_before_float_conversion() {
 fn rgba_border_functional_tokens_shorthands_and_longhands_publish_alpha_together() {
     assert_eq!(border_parts("4px solid rgba(0, 0, 0, .2)").unwrap(),["4px","solid","rgba(0, 0, 0, .2)"]);
     let(doc,styles)=styles("#a{border:4px solid RGBA(0, 0, 0, .2)}#b{border:2px solid red;border-color:rgba(255,0,0,.2) rgba(0,255,0,.4) transparent currentColor;border-left-color:rgba(0,0,255,.6)}#c{color:#123456;border:3px solid currentColor}");
-    let a=at(&doc,&styles,"a");assert_eq!(a.border_width,[Length::Px(4.0);4]);assert_eq!(a.border_solid,[true;4]);assert_eq!(a.border_color,[Some(0);4]);assert_eq!(a.border_alpha,[51;4]);
+    let a=at(&doc,&styles,"a");assert_eq!(a.border_width,[const { Length::Px(4.0) }; 4]);assert_eq!(a.border_solid,[true;4]);assert_eq!(a.border_color,[Some(0);4]);assert_eq!(a.border_alpha,[51;4]);
     let b=at(&doc,&styles,"b");assert_eq!(b.border_color,[Some(0xff0000),Some(0x00ff00),Some(0),Some(0x0000ff)]);assert_eq!(b.border_alpha,[51,102,0,153]);
     let c=at(&doc,&styles,"c");assert_eq!(c.border_color,[None;4]);assert_eq!(c.border_alpha,[255;4]);assert_eq!(c.color,0x123456);
 }
@@ -53,19 +53,19 @@ fn rgba_border_invalid_literal_grammar_never_partially_changes_prior_components(
     for value in ["4px solid rgba(0,0,0,.2", "4px solid rgba(0,0,0,.2))", "2px 3px solid red", "solid solid red", "red blue"] {assert!(parse_border(value).is_none(),"{value}");}
     assert!(border_parts(&"x".repeat(2049)).is_none());
     let(doc,styles)=styles("#a{border:6px solid red;border:4px solid rgba(0,bad,0,.2)}#b{border:6px solid red;border-color:rgba(0,0,0,.2) bad-color}#c{border:6px solid red;border-left-color:rgba(0,0,0,bad)}");
-    for name in ["a","b","c"] {let style=at(&doc,&styles,name);assert_eq!(style.border_width,[Length::Px(6.0);4]);assert_eq!(style.border_solid,[true;4]);assert_eq!(style.border_color,[Some(0xff0000);4]);assert_eq!(style.border_alpha,[255;4]);}
+    for name in ["a","b","c"] {let style=at(&doc,&styles,name);assert_eq!(style.border_width,[const { Length::Px(6.0) }; 4]);assert_eq!(style.border_solid,[true;4]);assert_eq!(style.border_color,[Some(0xff0000);4]);assert_eq!(style.border_alpha,[255;4]);}
 }
 #[test]
 fn rgba_border_variable_substitution_and_computed_invalid_reset_keep_alpha_atomic() {
     let(doc,styles)=styles("#a{--edge:RGBA(100%,0%,0%,.8);border:4px solid var(--edge);border-left:var(--missing)}#b{--bad:rgba(no);border:6px solid red;border-color:var(--bad)}#c{border:6px solid red;border:var(--missing)}");
     let a=at(&doc,&styles,"a");assert_eq!(a.border_alpha,[204,204,204,255]);assert_eq!(a.border_color,[Some(0xff0000),Some(0xff0000),Some(0xff0000),None]);assert_eq!(a.border_solid,[true,true,true,false]);
-    let b=at(&doc,&styles,"b");assert_eq!(b.border_width,[Length::Px(6.0);4]);assert_eq!(b.border_solid,[true;4]);assert_eq!(b.border_color,[None;4]);assert_eq!(b.border_alpha,[255;4]);
-    let c=at(&doc,&styles,"c");assert_eq!(c.border_width,[Length::Px(3.0);4]);assert_eq!(c.border_solid,[false;4]);assert_eq!(c.border_color,[None;4]);assert_eq!(c.border_alpha,[255;4]);
+    let b=at(&doc,&styles,"b");assert_eq!(b.border_width,[const { Length::Px(6.0) }; 4]);assert_eq!(b.border_solid,[true;4]);assert_eq!(b.border_color,[const { None }; 4]);assert_eq!(b.border_alpha,[255;4]);
+    let c=at(&doc,&styles,"c");assert_eq!(c.border_width,[const { Length::Px(3.0) }; 4]);assert_eq!(c.border_solid,[false;4]);assert_eq!(c.border_color,[const { None }; 4]);assert_eq!(c.border_alpha,[255;4]);
 }
 #[test]
 fn rgba_border_transparent_and_explicit_inherit_do_not_change_other_color_consumers() {
     let(doc,styles)=styles("#parent{border:2px solid rgba(1,2,3,.4)}#a{border:4px solid transparent}#b{border-color:var(--missing,inherit)}#c{color:red;color:rgba(0,0,0,.2);background:green;background:rgba(0,0,0,.2);border:2px solid currentColor}");
-    let a=at(&doc,&styles,"a");assert_eq!(a.border_width,[Length::Px(4.0);4]);assert_eq!(a.border_solid,[true;4]);assert_eq!(a.border_color,[Some(0);4]);assert_eq!(a.border_alpha,[0;4]);
+    let a=at(&doc,&styles,"a");assert_eq!(a.border_width,[const { Length::Px(4.0) }; 4]);assert_eq!(a.border_solid,[true;4]);assert_eq!(a.border_color,[Some(0);4]);assert_eq!(a.border_alpha,[0;4]);
     let b=at(&doc,&styles,"b");assert_eq!(b.border_color,[Some(0x010203);4]);assert_eq!(b.border_alpha,[102;4]);
     let c=at(&doc,&styles,"c");assert_eq!(c.color,0xff0000);assert_eq!(c.background,Some(0x008000));assert_eq!(c.border_color,[None;4]);assert_eq!(c.border_alpha,[255;4]);
 }
@@ -95,6 +95,6 @@ fn rgba_border_short_and_long_hex_keep_alpha_through_variables_and_sides() {
     assert_eq!(b.border_color[3], Some(0x112233));
     let c = at(&doc, &styles, "c");
     assert_eq!(c.border_alpha, [255; 4]);
-    assert_eq!(c.border_width, [Length::Px(3.0); 4]);
+    assert_eq!(c.border_width, [const { Length::Px(3.0) }; 4]);
     assert_eq!(c.border_color, [Some(0xaabbcc); 4]);
 }

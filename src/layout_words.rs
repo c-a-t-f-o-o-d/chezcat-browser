@@ -18,7 +18,7 @@ impl Engine<'_> {
     }
 
     pub(super) fn letter_spacing(&self, style: &Style) -> i32 {
-        if style.letter_spacing == Length::Px(0.0) { 0 } else { self.length(style.letter_spacing, 0, style).unwrap_or(0) }
+        if style.letter_spacing == Length::Px(0.0) { 0 } else { self.length(style.letter_spacing.clone(), 0, style).unwrap_or(0) }
     }
 
     /// What a text asks for before it.
@@ -110,7 +110,7 @@ impl Engine<'_> {
         // Collapsed U0020 gaps are handled separately. Other retained word
         // separators belong to their text run in every whitespace mode.
         if text.chars().any(|c| crate::text::is_word_separator(c) && (c != ' ' || preserved)) {
-            self.length(style.word_spacing, 0, style).unwrap_or(0)
+            self.length(style.word_spacing.clone(), 0, style).unwrap_or(0)
         } else { 0 }
     }
 
@@ -118,7 +118,7 @@ impl Engine<'_> {
         let width = self.text_width(" ", style);
         // Preserve the base metric floor, and never add spacing to a
         // zero-advance separator. Word glyphs and tab stops retain their metrics.
-        let extra = if width > 0 { self.length(style.word_spacing, 0, style).unwrap_or(0) } else { 0 };
+        let extra = if width > 0 { self.length(style.word_spacing.clone(), 0, style).unwrap_or(0) } else { 0 };
         width.max(1).saturating_add(extra).clamp(-MAX_TEXT_WIDTH, MAX_TEXT_WIDTH)
     }
 
@@ -150,7 +150,7 @@ impl Engine<'_> {
     pub(super) fn tab_interval(&self, style: &Style, tab_space: i32) -> i32 {
         match style.tab_size {
             TabSize::Spaces(count) => (count * tab_space as f32).round().clamp(0.0, MAX_HEIGHT as f32) as i32,
-            TabSize::Length(length) => self.length(length, 0, style).unwrap_or(0).max(0),
+            TabSize::Length(ref length) => self.length(length.clone(), 0, style).unwrap_or(0).max(0),
         }
     }
 
@@ -191,8 +191,8 @@ impl Engine<'_> {
             && self.word_preview_whitespace(style.white_space)
             && {
                 let available = (self.flow.right - self.flow.left).max(1);
-                let padding = self.edges(style.padding, available, style, false);
-                let margin = self.edges(style.margin, available, style, true);
+                let padding = self.edges(style.padding.clone(), available, style, false);
+                let margin = self.edges(style.margin.clone(), available, style, true);
                 let border = self.border(style, available);
                 [padding[1], padding[3], margin[1], margin[3], border[1], border[3]]
                     .iter().all(|edge| *edge == 0)

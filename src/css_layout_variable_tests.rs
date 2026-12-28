@@ -31,7 +31,7 @@ fn layout_variable_sizing_display_flex_and_gaps_share_supported_literal_grammars
     assert_eq!(child.flex_basis, Length::Percent(25.0));
     let short = at(&d, &s, "short");
     assert_eq!(
-        (short.flex_grow, short.flex_shrink, short.flex_basis),
+        (short.flex_grow, short.flex_shrink, short.flex_basis.clone()),
         (2.0, 3.0, Length::Px(60.0))
     );
 }
@@ -44,10 +44,10 @@ fn layout_variable_invalid_computed_values_reset_without_reviving_lower_cascade_
     assert_eq!(bad.width, Length::Auto);
     assert_eq!(bad.max_width, None);
     assert_eq!(
-        (bad.flex_grow, bad.flex_shrink, bad.flex_basis),
+        (bad.flex_grow, bad.flex_shrink, bad.flex_basis.clone()),
         (0.0, 1.0, Length::Auto)
     );
-    assert_eq!(bad.gap, [Length::Px(0.0); 2]);
+    assert_eq!(bad.gap, [const { Length::Px(0.0) }; 2]);
     let inherited = at(&d, &s, "inherit");
     assert_eq!(inherited.width, Length::Px(200.0));
     assert_eq!(inherited.min_width, Length::Px(25.0));
@@ -64,6 +64,6 @@ fn layout_variable_inherited_relative_sizing_uses_parent_computed_metrics() {
     assert_eq!(child.min_width, Length::Px(20.0));
     assert_eq!(child.max_width, Some(Length::Px(60.0)));
     assert_eq!(child.height, Length::Px(40.0));
-    assert_eq!(child.gap, [Length::Px(20.0); 2]);
+    assert_eq!(child.gap, [const { Length::Px(20.0) }; 2]);
     assert_eq!(child.flex_basis, Length::Px(60.0));
 }

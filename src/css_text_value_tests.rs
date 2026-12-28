@@ -300,9 +300,9 @@ fn text_defaulting_preserves_other_computed_style_components() {
         assert_eq!((style.font_size, style.font_weight, style.bold, style.italic), (23.0, 700, true, true));
         assert_eq!(style.font_families, vec!["Face"]);
         assert!(matches!(style.line_height, LineHeight::Factor(2.0)));
-        assert_eq!((style.display, style.width, style.height), (Display::Flex, Length::Px(31.0), Length::Px(17.0)));
+        assert_eq!((style.display, style.width.clone(), style.height.clone()), (Display::Flex, Length::Px(31.0), Length::Px(17.0)));
         assert_eq!((style.color, style.background), (0x123456, Some(0xabcdef)));
-        assert_eq!((style.padding, style.margin, style.gap), ([Length::Px(3.0); 4], [Length::Px(4.0); 4], [Length::Px(5.0); 2]));
+        assert_eq!((style.padding.clone(), style.margin.clone(), style.gap.clone()), ([const { Length::Px(3.0) }; 4], [const { Length::Px(4.0) }; 4], [const { Length::Px(5.0) }; 2]));
         assert_eq!(result.computed_properties.read_font_size(id(&doc, "target")), Ok(Some(23.0)));
     }
 }
@@ -481,7 +481,7 @@ fn text_warm_substitution_charges_expanded_values_on_both_budget_routes() {
             let (mut work, mut copies) = (usize::MAX, usize::MAX);
             let recovered = run_cached(&doc, &HashMap::new(), transform, &mut CssBudget::new(&mut work, &mut copies), prior.stylesheet_cache.as_ref()).unwrap();
             assert_eq!(value(&recovered.styles[target]), replacing(CHILD_VALUE, property, CHOSEN));
-            assert_eq!((recovered.styles[target].width, recovered.styles[target].color), (Length::Px(31.0), 0x123456));
+            assert_eq!((recovered.styles[target].width.clone(), recovered.styles[target].color), (Length::Px(31.0), 0x123456));
         }
     }
 }

@@ -260,7 +260,7 @@ fn a_part_of_the_specificity_never_carries() {
     let body = "<p id=a class='a'></p>";
     let d = html::parse(&format!("<style>#a{{width:7px}}{}{{width:9px}}p.a{{height:7px}}{}p{{height:9px}}</style>{body}", ".a".repeat(70_000), "html ".repeat(1)));
     let style = &compute(&d, &HashMap::new())[ids(&d)[0]];
-    assert_eq!((style.width, style.height), (Length::Px(7.), Length::Px(7.)));
+    assert_eq!((style.width.clone(), style.height.clone()), (Length::Px(7.), Length::Px(7.)));
 }
 
 #[test]
@@ -314,5 +314,5 @@ fn groups_keep_their_own_rules_for_mistakes_and_weight() {
     // The selector that matches decides in a list, the strongest one in a group.
     let d = html::parse(&format!("<style>#none, p{{width:1px}}.k{{width:2px}}:is(#none, p){{height:1px}}.k{{height:2px}}</style>{body}"));
     let style = &compute(&d, &HashMap::new())[ids(&d)[0]];
-    assert_eq!((style.width, style.height), (Length::Px(2.), Length::Px(1.)));
+    assert_eq!((style.width.clone(), style.height.clone()), (Length::Px(2.), Length::Px(1.)));
 }

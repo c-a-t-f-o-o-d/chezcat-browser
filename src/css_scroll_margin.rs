@@ -17,7 +17,7 @@ pub(super) fn valid(name: &str, value: &str) -> bool {
 
 fn shorthand(value: &str) -> Option<[Length; 4]> {
     let parts = border_parts(value)?;
-    let mut values = [Length::Px(0.0); 4];
+    let mut values = [const { Length::Px(0.0) }; 4];
     for (slot, part) in values.iter_mut().zip(&parts) { *slot = length(part)?; }
     four(&values[..parts.len()])
 }
@@ -54,8 +54,8 @@ mod tests {
     fn physical_scroll_margin_cascades_and_does_not_inherit_implicitly() {
         let style = computed("#parent{scroll-margin:8px 12px} #test{scroll-margin:1em 2px 3px;scroll-margin-left:-4px}");
         assert_eq!(style.scroll_margin, [Length::Em(1.0),Length::Px(2.0),Length::Px(3.0),Length::Px(-4.0)]);
-        assert_eq!(computed("#parent{scroll-margin:8px}").scroll_margin, [Length::Px(0.0);4]);
-        assert_eq!(computed("#parent{scroll-margin:8px} #test{scroll-margin:inherit}").scroll_margin, [Length::Px(8.0);4]);
+        assert_eq!(computed("#parent{scroll-margin:8px}").scroll_margin, [const { Length::Px(0.0) }; 4]);
+        assert_eq!(computed("#parent{scroll-margin:8px} #test{scroll-margin:inherit}").scroll_margin, [const { Length::Px(8.0) }; 4]);
     }
 
     #[test]
@@ -84,6 +84,6 @@ mod tests {
         for value in ["auto", "10%", "calc(10% + 2px)", "1px 2px 3px 4px 5px", "2px bogus"] {
             assert!(!valid("scroll-margin", value), "{value}");
         }
-        assert_eq!(computed("#test{scroll-margin:7px;scroll-margin:2px bogus}").scroll_margin, [Length::Px(7.0);4]);
+        assert_eq!(computed("#test{scroll-margin:7px;scroll-margin:2px bogus}").scroll_margin, [const { Length::Px(7.0) }; 4]);
     }
 }

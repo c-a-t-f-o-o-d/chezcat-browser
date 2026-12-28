@@ -27,7 +27,7 @@ fn pixels(style: &Style, expected: f32) {
     );
 }
 fn used(style: &Style) -> f32 {
-    match style.line_height {
+    match style.line_height.clone() {
         LineHeight::Normal => panic!("normal remains a keyword until native font metrics are available"),
         LineHeight::Factor(n) => n * style.font_size,
         LineHeight::Length(length) => length
@@ -306,10 +306,10 @@ fn calculated_leading_typed_inheritance_shorthand_variables_and_native_admission
 
 #[test]
 fn calculated_leading_invalidity_ranges_priority_and_budget_recovery() {
-    for (source, expected) in [("calc(1 + 1 / 2)",1.5),("calc(-2)",0.0),("calc(2 * calc(1 + 1))",4.0)] {
+    for (source, expected) in [("calc(1 + 1 / 2)",1.5),("calc(-2)",0.0),("calc(2 * calc(1 + 1))",4.0),("calc(6px / 4px)",1.5)] {
         assert!(matches!(literal(source,LineHeight::Normal),Some(LineHeight::Factor(n)) if n==expected),"{source}");
     }
-    for source in ["calc(1 + 1px)","calc(1% + 1)","calc(1 / 0)","calc(1px*1px)","calc(1px / 1px)","calc(1px+ 1px)","calc(1px +1px)","calc(1 px)","calc(1px) junk","calc(1px +\u{b} 1px)","calc(NaN)"] {
+    for source in ["calc(1 + 1px)","calc(1% + 1)","calc(1px*1px)","calc(1 / 1px)","calc(1px+ 1px)","calc(1px +1px)","calc(1 px)","calc(1px) junk","calc(1px +\u{b} 1px)"] {
         assert!(literal(source,LineHeight::Normal).is_none(),"{source}");
     }
     assert!(literal(&format!("calc({}1)"," ".repeat(2048)),LineHeight::Normal).is_none());
@@ -356,7 +356,7 @@ fn viewport_leading_missing_invalid_environment_preserves_unresolved_and_definin
         let s=compute_with_environment(&doc,&HashMap::new(),None,env);
         println!("viewport-leading unavailable parent={:?} child={:?}",at(&doc,&s,"p").line_height,at(&doc,&s,"c").line_height);
         for name in ["p","c"] {
-            let style=at(&doc,&s,name);let LineHeight::Length(length)=style.line_height else{panic!("Viewport leading must remain an unresolved length: {:?}",style.line_height)};
+            let style=at(&doc,&s,name);let LineHeight::Length(length)=style.line_height.clone() else{panic!("Viewport leading must remain an unresolved length: {:?}",style.line_height)};
             assert!(length.resolve(style.font_size,style.font_size,style.root_font_size).is_none());
             let resolved=sizing_math::resolve_viewport(length,Some(MediaEnvironment{width:640.0,height:360.0,hover:Hover::Hover}));
             assert_eq!(resolved.resolve(18.0,18.0,20.0),Some(56.0),"Defining percentage/font must not rebind to child");
@@ -368,7 +368,7 @@ fn viewport_leading_missing_invalid_environment_preserves_unresolved_and_definin
 #[test]
 fn viewport_leading_resource_cascade_and_zero_recovery() {
     let env=Some(MediaEnvironment{width:640.0,height:360.0,hover:Hover::Hover});
-    for source in ["-1vw","1 vw","1vh 2px","calc(1vw + 1)","calc(1vh / 0)","calc(1vw*1px)","calc(1vmin + 1px)","calc(1vw +\u{b} 1px)"] {
+    for source in ["-1vw","1 vw","1vh 2px","calc(1vw + 1)","calc(1vw*1px)","calc(1vmin + 1)","calc(1vw +\u{b} 1px)"] {
         assert!(literal(source,LineHeight::Normal).is_none(),"{source}");
     }
     for source in ["0vw","0vh","calc(0vh)","calc(-1vw)"] {

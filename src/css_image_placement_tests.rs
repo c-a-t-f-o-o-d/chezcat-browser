@@ -27,7 +27,7 @@ fn at<'a, S: std::borrow::Borrow<Style>>(doc: &Document, styles: &'a [S], name: 
 }
 
 fn position(style: &Style, property: &str) -> [ObjectPosition; 2] {
-    if property == "object-position" { style.object_position } else { style.background_position }
+    if property == "object-position" { style.object_position.clone() } else { style.background_position.clone() }
 }
 
 fn used(style: &Style, property: &str, free_space: [f32; 2]) -> [Option<f32>; 2] {
@@ -59,7 +59,7 @@ fn set_style(doc: &mut Document, node: usize, value: &str) {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct Placement {
     object: [Option<f32>; 2],
     background: [Option<f32>; 2],
@@ -74,7 +74,7 @@ fn snapshot(style: &Style) -> Placement {
         object: used(style, "object-position", [200.0, 100.0]),
         background: used(style, "background-position", [200.0, 100.0]),
         fit: style.object_fit, rendering: style.image_rendering,
-        repeat: style.background_repeat, size: style.background_size,
+        repeat: style.background_repeat, size: style.background_size.clone(),
     }
 }
 
@@ -553,7 +553,7 @@ fn image_placement_variable_substitution_cannot_join_dimension_function_or_keywo
 fn image_placement_invalid_math_is_atomic_and_later_declarations_and_rules_survive() {
     for property in POSITIONS {
         for value in [
-            "calc(1px + 0)", "calc(2px * 3px)", "calc(20px / 0)", "calc(1px+2px)",
+            "calc(1px + 0)", "calc(2px * 3px)", "calc(1px+2px)",
             "calc(1px +2px)", "calc(2 * 3 px)",
             "calc(2px + auto)", "calc(2px + 1ch)", "calc(2px))", "calc()",
         ] {
@@ -625,7 +625,7 @@ fn image_placement_external_source_changes_invalidate_cached_positions_and_keywo
     let child = at(&doc, &next.styles, "child");
     assert_used(child, "object-position", [200.0, 100.0], [36.0, 75.0]);
     assert_used(child, "background-position", [200.0, 100.0], [0.0, 95.0]);
-    assert_eq!((child.object_fit, child.image_rendering, child.background_repeat, child.background_size),
+    assert_eq!((child.object_fit, child.image_rendering, child.background_repeat, child.background_size.clone()),
         (ObjectFit::Contain, ImageRendering::Smooth, [false, true], BackgroundSize::Contain));
     assert_eq!(snapshot(child), snapshot(at(&doc, &fresh, "child")));
     assert!(!first.stylesheet_cache.as_ref().unwrap().shares_rules(next.stylesheet_cache.as_ref().unwrap()));
@@ -671,7 +671,7 @@ fn image_placement_work_and_copy_refusals_preserve_sources_and_allow_fresh_recov
     let child = at(&doc, &recovered.styles, "child");
     assert_used(child, "object-position", [200.0, 100.0], [110.0, 70.0]);
     assert_used(child, "background-position", [200.0, 100.0], [40.0, 20.0]);
-    assert_eq!((child.object_fit, child.image_rendering, child.background_repeat, child.background_size),
+    assert_eq!((child.object_fit, child.image_rendering, child.background_repeat, child.background_size.clone()),
         (ObjectFit::Cover, ImageRendering::Pixelated, [true, false], BackgroundSize::Contain));
     assert_eq!(format!("{:?}", doc.nodes), before);
     assert!(work < 1_000_000 && copies < 1_000_000);
@@ -699,7 +699,7 @@ fn image_placement_inline_names_use_the_same_property_specific_position_and_keyw
         ("background-repeat", "repeat no-repeat repeat"), ("background-size", "-32px auto"),
     ] { assert_names(&format!("{property}:{invalid}"), &[]); }
     for property in POSITIONS {
-        for invalid in ["2", "1.px", "1.e2px", "2 px", "NaNpx", "calc(1px * 2px)", "calc(20px / 0)"] {
+        for invalid in ["2", "1.px", "1.e2px", "2 px", "NaNpx", "calc(1px * 2px)"] {
             assert_names(&format!("{property}:{invalid}"), &[]);
             assert_names(&format!("{property}:left;object-fit:cover;{property}:{invalid}"), &[property, "object-fit"]);
         }
@@ -740,7 +740,7 @@ fn physical_css_image_positions_and_sizes_share_literal_and_calc_conversion() {
     println!("physical-css observed image positions: {:?} {:?}",used(s,"object-position",[200.0,100.0]),used(s,"background-position",[200.0,100.0]));
     assert_used(s,"object-position",[200.0,100.0],[188.0,71.0]);
     assert_used(s,"background-position",[200.0,100.0],[12.0,12.0]);
-    let BackgroundSize::Dimensions(size)=s.background_size else {panic!("physical image dimensions required");};
+    let BackgroundSize::Dimensions(size)=s.background_size.clone() else {panic!("physical image dimensions required");};
     assert!((size[0].resolve(200.0,s.font_size,s.root_font_size).unwrap()-68.0).abs()<0.0005);
     assert!((size[1].resolve(100.0,s.font_size,s.root_font_size).unwrap()-48.0).abs()<0.0005);
 }

@@ -3,7 +3,7 @@
 use super::*;
 use std::sync::Arc;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Breadth {
     Auto,
     MinContent,
@@ -12,7 +12,7 @@ pub(crate) enum Breadth {
     Flex(f32),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Track {
     pub(crate) min: Breadth,
     pub(crate) max: Breadth,
@@ -70,7 +70,7 @@ fn track(source: &str) -> Option<Track> {
         return Some(Track { min: breadth(min, false)?, max: breadth(max, true)? });
     }
     let value = breadth(source, true)?;
-    Some(Track { min: if matches!(value, Breadth::Flex(_)) { Breadth::Auto } else { value }, max: value })
+    Some(Track { min: if matches!(value, Breadth::Flex(_)) { Breadth::Auto } else { value.clone() }, max: value })
 }
 
 fn reserve(tracks: &mut Vec<Track>, count: usize, budget: &mut custom_properties::Budget) -> Result<(), ()> {
@@ -104,9 +104,14 @@ fn list(source: &str, repeats: bool, budget: &mut custom_properties::Budget) -> 
         if let Some(body) = token.strip_prefix("repeat(").and_then(|v| v.strip_suffix(')')) {
             if !repeats { return Ok(None); }
             let Some((count, body)) = split_comma(body) else { return Ok(None); };
-            let digits = count.strip_prefix('+').unwrap_or(count);
-            if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) { return Ok(None); }
-            let count = digits.parse::<usize>().map_err(|_| ())?;
+            let count = if math::starts(count) {
+                let Some(count) = self::count(count, 1) else { return Ok(None); };
+                count as usize
+            } else {
+                let digits = count.strip_prefix('+').unwrap_or(count);
+                if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) { return Ok(None); }
+                digits.parse::<usize>().map_err(|_| ())?
+            };
             if count == 0 { return Ok(None); }
             let Some(repeated) = list(body, false, budget)? else { return Ok(None); };
             let total = repeated.len().checked_mul(count).ok_or(())?;
@@ -127,7 +132,7 @@ fn parse(source: &str, budget: &mut custom_properties::Budget) -> Result<Option<
     let cleaned = without_comments(source);
     let value = cleaned.trim_ascii().to_ascii_lowercase();
     if value == "none" { return Ok(Some(GridColumns::default())); }
-    if value.contains("calc(") {
+    if math::contained(&value) {
         let (work, copies) = sizing_math::cost(&value);
         budget.work(work)?; budget.copy(copies)?;
     }
@@ -142,34 +147,40 @@ pub(crate) enum GridLine {
     Span(usize),
 }
 
+/// A whole number, also from a calculation, which ends at the least one allowed.
+fn count(source: &str, least: i32) -> Option<i32> {
+    if math::starts(source) { return sizing_math::integer(source).map(|value| value.max(least)); }
+    source.parse().ok().filter(|value| *value >= least)
+}
+
 fn grid_line(value: &str) -> Option<GridLine> {
-    let mut parts = value.split_ascii_whitespace();
-    let first = parts.next()?;
-    let second = parts.next();
-    if parts.next().is_some() { return None; }
-    match (first, second) {
-        ("auto", None) => Some(GridLine::Auto),
-        (n, None) => n.parse::<i32>().ok().filter(|n| *n != 0).map(GridLine::Line),
-        ("span", Some(n)) | (n, Some("span")) => {
-            n.parse::<usize>().ok().filter(|n| *n > 0).map(GridLine::Span)
-        }
+    match border_parts(value)?[..] {
+        ["auto"] => Some(GridLine::Auto),
+        // There is no line with the number zero.
+        [line] => count(line, i32::MIN).filter(|line| *line != 0).map(GridLine::Line),
+        ["span", size] | [size, "span"] => count(size, 1).map(|size| GridLine::Span(size as usize)),
         _ => None,
     }
+}
+
+/// The parts of a value between slashes that are not in a function.
+fn between_slashes(value: &str) -> Vec<&str> {
+    let mut level = 0usize;
+    value.split(|ch| {
+        match ch { '(' => level += 1, ')' => level = level.saturating_sub(1), _ => {} }
+        ch == '/' && level == 0
+    }).collect()
 }
 
 fn placement(name: &str, value: &str, mut lines: [GridLine; 2]) -> Option<[GridLine; 2]> {
     match name {
         "grid-column-start" => lines[0] = grid_line(value)?,
         "grid-column-end" => lines[1] = grid_line(value)?,
-        "grid-column" => {
-            let mut parts = value.split('/');
-            lines[0] = grid_line(parts.next()?)?;
-            lines[1] = match parts.next() {
-                Some(end) => grid_line(end)?,
-                None => GridLine::Auto,
-            };
-            if parts.next().is_some() { return None; }
-        }
+        "grid-column" => lines = match between_slashes(value)[..] {
+            [start] => [grid_line(start)?, GridLine::Auto],
+            [start, end] => [grid_line(start)?, grid_line(end)?],
+            _ => return None,
+        },
         _ => return None,
     }
     Some(lines)
@@ -242,13 +253,13 @@ pub(super) fn computed(style: &mut Style, environment: Option<MediaEnvironment>,
             let length = sizing_math::resolve_viewport(length, environment);
             Breadth::Length(match length {
                 Length::Em(_) | Length::Rem(_) => Length::Px(length.resolve(0.0, style.font_size, style.root_font_size).unwrap()),
-                Length::Calc(value) => Length::Calc(value.inherited(style)),
+                Length::Calc(_) | Length::Math(_) => custom_properties::inherited_layout_length(length, style),
                 _ => length,
             })
         }
         _ => breadth,
     };
-    computed.extend(tracks.iter().map(|track| Track { min: value(track.min), max: value(track.max) }));
+    computed.extend(tracks.iter().map(|track| Track { min: value(track.min.clone()), max: value(track.max.clone()) }));
     style.grid_columns = GridColumns(Some(Arc::new(computed)));
     Ok(())
 }

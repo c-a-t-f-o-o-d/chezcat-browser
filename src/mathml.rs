@@ -554,9 +554,9 @@ impl<'a> Formula<'a> {
     /// The width or height of a content box. Style rules win over the natural
     /// size. Percentages have no reference in a formula and count as unset.
     fn fixed(&self, style: &Style, vertical: bool, natural: f64) -> f64 {
-        let (size, least, most) = if vertical { (style.height, style.min_height, style.max_height) }
-            else { (style.width, style.min_width, style.max_width) };
-        if matches!((size, least, most), (Length::Auto, Length::Auto | Length::Px(0.0), None)) { return natural; }
+        let (size, least, most) = if vertical { (style.height.clone(), style.min_height.clone(), style.max_height.clone()) }
+            else { (style.width.clone(), style.min_width.clone(), style.max_width.clone()) };
+        if matches!((size.clone(), least.clone(), most.clone()), (Length::Auto, Length::Auto | Length::Px(0.0), None)) { return natural; }
         let [_, border, padding] = self.edges(style);
         let sides = if vertical { [0, 2] } else { [1, 3] };
         let around = if style.border_box { sides.map(|side| border[side] + padding[side]).iter().sum() } else { 0.0 };
@@ -656,7 +656,7 @@ impl<'a> Formula<'a> {
             let reference = reference.unwrap_or(0.0) / self.zoom;
             value.resolve(reference as f32, style.font_size, style.root_font_size).map(|value| (f64::from(value) * self.zoom).clamp(-100_000.0, 100_000.0))
         };
-        let [top, right, bottom, left] = style.inset;
+        let [top, right, bottom, left] = style.inset.clone();
         let (left, right) = (resolve(left, Some(width)), resolve(right, Some(width)).map(|value| -value));
         let x = if around.spacing_rtl { right.or(left) } else { left.or(right) };
         let height = definite.then_some(height);
@@ -717,10 +717,10 @@ impl<'a> Formula<'a> {
     fn edges(&self, style: &Style) -> [[f64; 4]; 3] {
         let resolve = |value: Length| value.resolve(0.0, style.font_size, style.root_font_size).map_or(0.0, |value| f64::from(value) * self.zoom);
         let border = std::array::from_fn(|side| if style.border_solid[side] {
-            let width = resolve(style.border_width[side]);
+            let width = resolve(style.border_width[side].clone());
             if width > 0.0 { width.round().max(1.0) } else { 0.0 }
         } else { 0.0 });
-        [style.margin.map(resolve), border, style.padding.map(|value| resolve(value).max(0.0))]
+        [style.margin.clone().map(resolve), border, style.padding.clone().map(|value| resolve(value).max(0.0))]
     }
 
     /// Add the margin, border, padding and background of an element.

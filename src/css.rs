@@ -47,7 +47,7 @@ pub(crate) fn media_query_list_matches(query: &str, environment: Option<MediaEnv
 }
 #[path="css_sizing_math.rs"]
 mod sizing_math;
-pub use sizing_math::CalculatedLength;
+pub use sizing_math::{CalculatedLength, MathLength};
 #[path="css_math.rs"]
 mod math;
 pub(crate) use math::{Calculation, Kind as MathKind, Percentages};
@@ -354,7 +354,7 @@ pub(crate) fn inline_stylesheet(doc:&Document,node:usize)->Result<String,String>
 pub fn stylesheet_usage(doc:&Document,external:&HashMap<usize,String>)->StylesheetUsage {accepted_stylesheets(doc,external).2}
 pub fn stylesheet_diagnostics(doc:&Document,external:&HashMap<usize,String>)->Vec<String> {accepted_stylesheets(doc,external).1}
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Length {
     Auto,
     Px(f32),
@@ -362,13 +362,17 @@ pub enum Length {
     Em(f32),
     Rem(f32),
     Calc(CalculatedLength),
+    Math(std::sync::Arc<MathLength>),
 }
 
 impl Length {
-    pub fn has_percentage(self)->bool{matches!(self,Self::Percent(_))||matches!(self,Self::Calc(value)if value.percentage)}
-    pub fn resolve(self, reference: f32, font: f32, root_font: f32) -> Option<f32> {
-        let value = match self {
+    /// Whether the size of the window can still change what this is.
+    fn waits(&self)->bool{matches!(self,Self::Calc(_)|Self::Math(_))}
+    pub fn has_percentage(&self)->bool{matches!(self,Self::Percent(_))||matches!(self,Self::Calc(value)if value.percentage)||matches!(self,Self::Math(value)if value.has_percentage())}
+    pub fn resolve(&self, reference: f32, font: f32, root_font: f32) -> Option<f32> {
+        let value = match *self {
             Self::Auto => return None,
+            Self::Math(ref value)=>value.resolve(reference,font,root_font)?.clamp(-100_000.0,100_000.0)as f32,
             Self::Px(value) => value,
             Self::Percent(value) => reference * value / 100.0,
             Self::Em(value) => font * value,
@@ -537,7 +541,7 @@ pub enum Align {
 
 /// Inherited tab intervals: numbers retain their space-metric multiplier;
 /// lengths are computed to CSS pixels before inheritance.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum TabSize { Spaces(f32), Length(Length) }
 
 pub(crate) fn whitespace_components(space: WhiteSpace) -> (&'static str, &'static str) {
@@ -600,7 +604,7 @@ impl ImageRendering {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ObjectPosition {
     pub fraction: f32,
     pub offset: Length,
@@ -625,7 +629,7 @@ pub struct BackgroundImage {
     pub stylesheet: Option<usize>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum BackgroundSize {
     Auto,
     Contain,
@@ -650,7 +654,7 @@ pub enum ListStyle {
     None,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub enum LineHeight {
     Normal,
     Factor(f32),
@@ -791,7 +795,7 @@ impl Default for Style {
             overflow: Overflow::default(),
             visible:true,pointer_events:PointerEvents::Auto,z_index:None,
             order: order::Value::default(),
-            inset: [Length::Auto; 4],
+            inset: [const { Length::Auto }; 4],
             color: INITIAL_COLOR,
             svg_paint:None,svg_paint_known:true,
             opacity: 1.0,
@@ -838,15 +842,15 @@ impl Default for Style {
             letter_spacing_known: true,
             spacing_rtl: false,
             language: None,
-            margin: [Length::Px(0.0); 4],
-            scroll_margin: [Length::Px(0.0); 4],
-            scroll_padding: [Length::Auto; 4],
-            padding: [Length::Px(0.0); 4],
-            border_width: [Length::Px(3.0); 4],
+            margin: [const { Length::Px(0.0) }; 4],
+            scroll_margin: [const { Length::Px(0.0) }; 4],
+            scroll_padding: [const { Length::Auto }; 4],
+            padding: [const { Length::Px(0.0) }; 4],
+            border_width: [const { Length::Px(3.0) }; 4],
             border_color: [None; 4],
             border_alpha: [255; 4],
             border_solid: [false; 4],
-            border_radius: [Some(Length::Px(0.0)); 4],
+            border_radius: [const { Some(Length::Px(0.0)) }; 4],
             width: Length::Auto,
             max_width: None,
             height: Length::Auto,
@@ -867,11 +871,11 @@ impl Default for Style {
             flex_grow: 0.0,
             flex_shrink: 1.0,
             flex_basis: Length::Auto,
-            gap: [Length::Px(0.0); 2],
+            gap: [const { Length::Px(0.0) }; 2],
             grid_columns: GridColumns::default(),
             grid_column: [grid_tracks::GridLine::Auto; 2],
             grid_auto_stretch: true,
-            border_spacing: [Length::Px(0.0); 2],
+            border_spacing: [const { Length::Px(0.0) }; 2],
             caption_bottom: false,
         }
     }
@@ -879,7 +883,7 @@ impl Default for Style {
 
 impl Style {
     pub(crate) fn circular_radius(&self) -> Option<f32> {
-        radius::uniform(self.border_radius)
+        radius::uniform(self.border_radius.clone())
     }
 
     pub(crate) fn inherited(parent: &Self) -> Self {
@@ -902,14 +906,14 @@ impl Style {
             legacy_align: parent.legacy_align,
             align_end: parent.align_end,
             direction_scope: DirectionScope::Normal,
-            line_height: parent.line_height,
+            line_height: parent.line_height.clone(),
             line_height_known: parent.line_height_known,
             white_space: parent.white_space,
             overflow_wrap: parent.overflow_wrap,
             word_break: parent.word_break,
             line_break: parent.line_break,
             hyphens: parent.hyphens,
-            tab_size: parent.tab_size,
+            tab_size: parent.tab_size.clone(),
             tab_size_known: parent.tab_size_known,
             list_style: parent.list_style,
             text_indent: TextIndent::inherited(parent),
@@ -918,7 +922,7 @@ impl Style {
             word_spacing_known: parent.word_spacing_known,
             letter_spacing: letter_spacing::inherited(parent),
             letter_spacing_known: parent.letter_spacing_known,
-            border_spacing: parent.border_spacing,
+            border_spacing: parent.border_spacing.clone(),
             caption_bottom: parent.caption_bottom,
             spacing_rtl: parent.spacing_rtl,
             language: parent.language,
@@ -1519,7 +1523,7 @@ fn compute_cascade(
                 opacities.try_reserve(1).map_err(|_| "Opacity snapshot reservation failed.")?;
                 opacities.insert(index, opacity);
             }
-            if let Some(&translate) = individual_translates.get(&origin) {
+            if let Some(translate) = individual_translates.get(&origin).cloned() {
                 let copies = 3 * std::mem::size_of::<(usize, Option<Transform>)>();
                 if let Some(meter) = transform_meter.as_deref_mut() { meter.copies(copies)?; }
                 else if let Some(meter) = meter.as_deref_mut() { meter.copies(copies)?; }
@@ -1639,7 +1643,7 @@ fn compute_cascade(
         }
         if tag == "table" {
             if let Some(spacing) = doc.attr(index, "cellspacing").and_then(html_pixels) {
-                style.border_spacing = [Length::Px(spacing); 2];
+                style.border_spacing = [Length::Px(spacing), Length::Px(spacing)];
             }
             if doc
                 .attr(index, "align")
@@ -1658,7 +1662,7 @@ fn compute_cascade(
                 if matches!(&doc.nodes[node].kind, NodeKind::Element { tag, .. } if tag == "table")
                 {
                     if let Some(padding) = doc.attr(node, "cellpadding").and_then(html_pixels) {
-                        style.padding = [Length::Px(padding); 4];
+                        style.padding = std::array::from_fn(|_| Length::Px(padding));
                     }
                     break;
                 }
@@ -2033,7 +2037,7 @@ fn compute_cascade(
                     } else if spacing_property {
                         word_spacing::apply(&mut style,&parent,declaration,&variables[index],budget,has_element_parent)
                     } else if let Some(typed_values::Typed::LineHeight(value)) = typed {
-                        (style.line_height, style.line_height_known) = (*value, true);
+                        (style.line_height, style.line_height_known) = (value.clone(), true);
                         Ok(true)
                     } else if leading_property {
                         line_height::apply_known(&mut style, &parent, declaration, &variables[index], budget)
@@ -2069,7 +2073,7 @@ fn compute_cascade(
                 })?)
             } else { None };
             let box_declaration = projected_scroll.as_ref().unwrap_or(declaration);
-            let saved_scroll = (style.scroll_margin, style.scroll_padding);
+            let saved_scroll = retained_scroll.map(|_| (style.scroll_margin.clone(), style.scroll_padding.clone()));
             let mut apply_box = |budget: &mut custom_properties::Budget| {
                 if z_index::apply(&mut style,&parent,declaration,&variables[index],budget){true}
                 else if interaction_style::apply(&mut style,&parent,declaration,hidden_until_found,&variables[index],budget){true}
@@ -2098,9 +2102,9 @@ fn compute_cascade(
             if !applied {
                 apply(&mut style, &parent, box_declaration, has_element_parent);
             }
-            if let Some(record) = retained_scroll {
+            if let Some((record, saved_scroll)) = retained_scroll.zip(saved_scroll) {
                 let (family, _, side) = pending_scroll::side(record.name).ok_or("Unknown native pending scroll side.")?;
-                for i in 0..4 { if i != side { if family == "scroll-margin" { style.scroll_margin[i] = saved_scroll.0[i]; } else { style.scroll_padding[i] = saved_scroll.1[i]; } } }
+                for i in 0..4 { if i != side { if family == "scroll-margin" { style.scroll_margin[i] = saved_scroll.0[i].clone(); } else { style.scroll_padding[i] = saved_scroll.1[i].clone(); } } }
             }
         }
         // currentColor computes to itself, including across explicit inherit;
@@ -2115,42 +2119,42 @@ fn compute_cascade(
             root_font_known = status.font;
             style.root_font_size = root_font_size;
         }
-        if let LineHeight::Length(length) = style.line_height {
+        if let LineHeight::Length(length) = &style.line_height {
             // Freeze availability with the declaring element's font, just as
             // computation freezes the length before it can be inherited.
             if let Some(meter)=meter.as_deref_mut(){meter.work(1)?;}
             style.line_height_known &= computed_style::spacing_source_known(length,status.font,root_font_known,style.font_size,style.root_font_size,environment)
-                && match length {
+                && match *length {
                     Length::Percent(value)=>value==0.0||status.font,
                     Length::Calc(value)=>value.coefficients[1]==0.0||status.font,
+                    Length::Math(ref value)=>!value.has_percentage()||status.font,
                     _=>true,
                 };
         }
         style.line_height = line_height::computed(style.line_height,style.font_size,style.root_font_size,environment);
         if transform_meter.is_none() || meter.is_some() {
             if let Some(meter)=meter.as_deref_mut(){meter.work(3)?;}
-            style.text_indent_known &= computed_style::spacing_source_known(style.text_indent.length,status.font,root_font_known,style.font_size,style.root_font_size,environment);
-            style.word_spacing_known &= computed_style::spacing_source_known(style.word_spacing,status.font,root_font_known,style.font_size,style.root_font_size,environment);
-            style.letter_spacing_known &= computed_style::spacing_source_known(style.letter_spacing,status.font,root_font_known,style.font_size,style.root_font_size,environment);
+            style.text_indent_known &= computed_style::spacing_source_known(&style.text_indent.length,status.font,root_font_known,style.font_size,style.root_font_size,environment);
+            style.word_spacing_known &= computed_style::spacing_source_known(&style.word_spacing,status.font,root_font_known,style.font_size,style.root_font_size,environment);
+            style.letter_spacing_known &= computed_style::spacing_source_known(&style.letter_spacing,status.font,root_font_known,style.font_size,style.root_font_size,environment);
         }
-        if let TabSize::Length(length) = style.tab_size {
+        if let TabSize::Length(length) = style.tab_size.clone() {
             style.tab_size_known &= match length {
                 Length::Em(value)=>value==0.0||status.font,
                 Length::Rem(value)=>value==0.0||root_font_known,
                 Length::Calc(value)=>(value.coefficients[2]==0.0||status.font)&&(value.coefficients[3]==0.0||root_font_known),
+                Length::Math(ref value)=>value.fonts().iter().zip([status.font,root_font_known]).all(|(used,known)|!used||known),
                 _=>true,
             };
             let length = sizing_math::resolve_viewport(length, environment);
-            let computed = length.resolve(0.0, style.font_size, style.root_font_size)
-                .map(|value| Length::Px(value.max(0.0)))
-                .unwrap_or_else(|| match length {
-                    // An unavailable viewport stays unresolved. Freeze font
-                    // units at this element before its value is inherited.
-                    Length::Calc(value) => Length::Calc(value.inherited(&style)),
-                    value => value,
-                });
-            style.tab_size = TabSize::Length(computed);
+            let computed = match length.resolve(0.0, style.font_size, style.root_font_size) {
+                Some(value) => Length::Px(value.max(0.0)),
+                // An unavailable viewport stays unresolved. Freeze font
+                // units at this element before its value is inherited.
+                None => custom_properties::inherited_layout_length(length, &style),
+            };
             style.tab_size_known &= matches!(computed,Length::Px(_));
+            style.tab_size = TabSize::Length(computed);
         }
         let parts = defaulting::drawn_parts(&settled, &style);
         if paint_needed.get(index)==Some(&true) {
@@ -2172,9 +2176,11 @@ fn compute_cascade(
             svg_geometry.try_reserve(1).map_err(|_|"SVG computed geometry snapshot reservation failed.")?;
             svg_geometry.insert(index,geometry.map(|mut geometry|{geometry.set_paint(style.svg_paint.clone(),style.svg_paint_known,0xff000000|style.color);if outer {svg_geometry::page_text(&mut geometry,&parent);}geometry}));
         }
-        let viewport_length=|value|sizing_math::resolve_viewport(value,environment);
-        style.width=viewport_length(style.width);style.height=viewport_length(style.height);style.min_width=viewport_length(style.min_width);style.min_height=viewport_length(style.min_height);style.max_width=style.max_width.map(viewport_length);style.max_height=style.max_height.map(viewport_length);style.flex_basis=viewport_length(style.flex_basis);style.margin=style.margin.map(viewport_length);style.scroll_margin=style.scroll_margin.map(viewport_length);style.scroll_padding=style.scroll_padding.map(viewport_length);style.padding=style.padding.map(viewport_length);style.gap=style.gap.map(viewport_length);
-        style.inset=style.inset.map(viewport_length);
+        let window=|value:&mut Length|if value.waits(){*value=sizing_math::resolve_viewport(std::mem::replace(value,Length::Auto),environment);};
+        for value in [&mut style.width,&mut style.height,&mut style.min_width,&mut style.min_height,&mut style.flex_basis] {window(value);}
+        style.max_width.iter_mut().chain(&mut style.max_height).chain(&mut style.margin).chain(&mut style.padding).chain(&mut style.gap).chain(&mut style.inset)
+            .chain(&mut style.scroll_margin).chain(&mut style.scroll_padding).chain(&mut style.border_width).chain(&mut style.border_spacing)
+            .chain([&mut style.text_indent.length,&mut style.letter_spacing,&mut style.word_spacing]).for_each(window);
         let mut compute_tracks = |budget: &mut custom_properties::Budget| grid_tracks::computed(&mut style, environment, budget);
         if let Some(meter) = meter.as_deref_mut() {
             meter.variables(&mut variable_budget, compute_tracks)?
@@ -2193,7 +2199,7 @@ fn compute_cascade(
         if has_radius {
             if let Some(meter) = meter.as_deref_mut() { meter.work(applicable.len())?; }
             let resolve_radius = |budget: &mut custom_properties::Budget| {
-                settled.corners(|list| radius::cascade(parent.border_radius, style.font_size, style.root_font_size,
+                settled.corners(|list| radius::cascade(parent.border_radius.clone(), style.font_size, style.root_font_size, environment,
                     list.iter().rev().map(|(priority, declaration)| (*declaration, priority.1)),
                     &variables[index], budget))
             };
@@ -2207,7 +2213,7 @@ fn compute_cascade(
             let candidates = applicable.iter().rev()
                 .filter(|(_, declaration)| declaration.name == "transform")
                 .map(|(priority, declaration)| (*declaration, priority.1));
-            translate::cascade_property(parent.transform, parent_transform_known, style.font_size,
+            translate::cascade_property(parent.transform.clone(), parent_transform_known, style.font_size,
                 style.root_font_size, candidates, &variables[index], budget, false, environment)
         };
         let (computed_transform, known) = if !has_transform {
@@ -2227,7 +2233,7 @@ fn compute_cascade(
         if has_transform && applicable.iter().any(|(_, d)| d.name == "translate") {
             let parent_known = parents[index].and_then(|p| individual_translates.get(&p)).is_none_or(Option::is_some);
             let resolve = |budget: &mut custom_properties::Budget| {
-                translate::cascade_property(parent.translate, parent_known, style.font_size, style.root_font_size,
+                translate::cascade_property(parent.translate.clone(), parent_known, style.font_size, style.root_font_size,
                     applicable.iter().rev().filter(|(_, d)| d.name == "translate").map(|(p, d)| (*d, p.1)),
                     &variables[index], budget, true, environment)
             };
@@ -2236,7 +2242,7 @@ fn compute_cascade(
             } else if let Some(meter) = meter.as_deref_mut() {
                 meter.variables(&mut variable_budget, resolve)?
             } else { resolve(&mut variable_budget) };
-            style.translate = value;
+            style.translate = value.clone();
             let first = individual_translates.is_empty();
             let copies = (if first { 6 } else { 3 }) * std::mem::size_of::<(usize, Option<Transform>)>();
             if let Some(meter) = transform_meter.as_deref_mut() {
@@ -2316,7 +2322,7 @@ fn compute_cascade(
     let has_transform_declarations = !transform_known.is_empty();
     let transforms = computed.iter().zip(transform_known).zip(&eligible).map(|((style, known), eligible)| {
         has_transform_geometry |= *eligible && (!known || !style.transform.is_none() || !style.translate.is_none());
-        known.then_some(style.transform)
+        known.then_some(style.transform.clone())
     }).collect();
     has_transform_geometry |= individual_translates.values().any(|value| value.is_none());
     if has_transform_declarations {
@@ -2341,7 +2347,7 @@ fn compute_cascade(
         presentation.try_reserve_exact(presented.len()).map_err(|_|"Computed presentation snapshot reservation failed.")?;
         let extra=presentation.capacity().checked_sub(presented.len()).and_then(|n|n.checked_mul(std::mem::size_of::<computed_style::ComputedPresentation>())).ok_or("Computed presentation extra backing overflow.")?;
         if extra!=0{if let Some(meter)=meter.as_deref_mut(){meter.copies(extra)?;}}
-        presentation.extend(presented.iter().map(|&index|(index,&computed[index])).map(|(index,style)|computed_style::ComputedPresentation{font_choice:style.font_choice,font_settings:style.font_settings.clone(),italic:style.italic,rtl:style.spacing_rtl,scope:style.direction_scope,align:style.align,align_end:style.align_end,font_weight:style.font_weight,image_rendering:style.image_rendering,text_indent:computed_style::text_indent_value(style,environment),line_height:computed_style::line_height_value(style,font_sizes.get(&index).is_none_or(Option::is_some)),object_fit:style.object_fit,object_position:style.object_position.map(computed_style::object_position_value),display:computed_style::style_display(style),color:style.color,visible:style.visible,skip_contents:style.skip_contents,pointer_events:style.pointer_events,z_index:style.z_index.clone(),order:style.order.clone(),white_space:style.white_space,overflow_wrap:style.overflow_wrap,word_break:style.word_break,line_break:style.line_break,hyphens:style.hyphens,tab_size:style.tab_size_known.then_some(style.tab_size),word_spacing:computed_style::spacing_value(style.word_spacing,style.word_spacing_known,style,environment),letter_spacing:computed_style::spacing_value(style.letter_spacing,style.letter_spacing_known,style,environment),justify_items:style.justify_items,justify_self:style.justify_self,scroll_margin:style.scroll_margin.map(|value|value.resolve(0.0,style.font_size,style.root_font_size)),scroll_padding:style.scroll_padding.map(|value|scroll_padding::computed(value,style.font_size,style.root_font_size))}));
+        presentation.extend(presented.iter().map(|&index|(index,&computed[index])).map(|(index,style)|computed_style::ComputedPresentation{font_choice:style.font_choice,font_settings:style.font_settings.clone(),italic:style.italic,rtl:style.spacing_rtl,scope:style.direction_scope,align:style.align,align_end:style.align_end,font_weight:style.font_weight,image_rendering:style.image_rendering,text_indent:computed_style::text_indent_value(style,environment),line_height:computed_style::line_height_value(style,font_sizes.get(&index).is_none_or(Option::is_some)),object_fit:style.object_fit,object_position:style.object_position.clone().map(computed_style::object_position_value),display:computed_style::style_display(style),color:style.color,visible:style.visible,skip_contents:style.skip_contents,pointer_events:style.pointer_events,z_index:style.z_index.clone(),order:style.order.clone(),white_space:style.white_space,overflow_wrap:style.overflow_wrap,word_break:style.word_break,line_break:style.line_break,hyphens:style.hyphens,tab_size:style.tab_size_known.then_some(style.tab_size.clone()),word_spacing:computed_style::spacing_value(&style.word_spacing,style.word_spacing_known,style,environment),letter_spacing:computed_style::spacing_value(&style.letter_spacing,style.letter_spacing_known,style,environment),justify_items:style.justify_items,justify_self:style.justify_self,scroll_margin:style.scroll_margin.clone().map(|value|value.resolve(0.0,style.font_size,style.root_font_size)),scroll_padding:style.scroll_padding.clone().map(|value|scroll_padding::computed(value,style.font_size,style.root_font_size))}));
     }
     Ok(CascadeOutput { has_hover:prepared.has_hover,styles: computed, computed_properties: ComputedProperties::new(variables, eligible, complete, overflows, positions, transforms, has_transform_geometry, canvas_foregrounds, opacities, touch_actions, font_sizes, presentation, slots, svg_geometry).with_individual_translates(individual_translates), stylesheet_cache:prepared.cache })
 }
@@ -2416,16 +2422,16 @@ fn user_agent(style: &mut Style, tag: &str, link: bool) {
         }
         "table" => {
             style.display = Display::Table;
-            style.border_spacing = [Length::Px(2.0); 2];
+            style.border_spacing = [const { Length::Px(2.0) }; 2];
         }
         "caption" => {style.display=Display::Block;style.display_alias=Some("table-caption");},
         "thead" | "tbody" | "tfoot" => {style.display=Display::TableRowGroup;style.display_alias=match tag{"thead"=>Some("table-header-group"),"tfoot"=>Some("table-footer-group"),_=>None};},
         "tr" => style.display = Display::TableRow,
         "td" | "th" => {
             style.display = Display::TableCell;
-            style.padding = [Length::Px(1.0); 4];
+            style.padding = [const { Length::Px(1.0) }; 4];
         }
-        "body" => style.margin = [Length::Px(8.0); 4],
+        "body" => style.margin = [const { Length::Px(8.0) }; 4],
         "p" | "pre" | "ul" | "ol" | "dl" | "figure" => {
             style.margin[0] = Length::Em(1.0);
             style.margin[2] = Length::Em(1.0);
@@ -2718,12 +2724,10 @@ fn font_face(body: &str) -> FontFace {
 /// https://www.w3.org/TR/css-fonts-4/#font-prop-desc
 fn font_weights(value: &str) -> Option<(u16, u16)> {
     let lower = value.to_ascii_lowercase();
-    let weights: Vec<u16> = lower.split_ascii_whitespace().map(|word| match word {
+    let weights: Vec<u16> = border_parts(&lower)?.into_iter().map(|word| match word {
         "inherit" | "unset" | "initial" | "revert" | "revert-layer" | "bolder" | "lighter" => None,
         "auto" if lower == "auto" => Some(400),
-        // Faces are kept with whole weights.
-        _ => font_weight(word, 400).or_else(|| syntax::whole_number(word)
-            .filter(|weight| (1.0..=1000.0).contains(weight)).map(|weight| weight.round() as u16)),
+        _ => font_weight(word, 400),
     }).collect::<Option<_>>()?;
     match weights[..] {
         [one] => Some((one, one)),
@@ -2984,10 +2988,10 @@ fn font_weight(value: &str, parent: u16) -> Option<u16> {
         } else {
             700
         }),
-        _ => value
-            .parse::<u16>()
-            .ok()
-            .filter(|weight| (1..=1000).contains(weight)),
+        _ => if math::starts(value) { sizing_math::any_number(value).map(|weight| weight.clamp(1.0, 1000.0)) }
+            else { syntax::whole_number(value).filter(|weight| (1.0..=1000.0).contains(weight)) }
+            // Faces are kept with whole weights.
+            .map(|weight| weight.round() as u16),
     }
 }
 
@@ -3144,7 +3148,7 @@ pub(crate) fn specified_font_component(value: &str, name: &str, meter: &mut CssB
     if custom_properties::has_var(value) {
         return Ok(custom_properties::valid_syntax(value).then(String::new));
     }
-    if lower.as_bytes().windows(5).any(|part| part == b"calc(") {
+    if lower.as_bytes().iter().any(|&byte| byte == b'(') && math::contained(lower.as_str()) {
         let (work, copies) = sizing_math::cost(value);
         meter.work(work.saturating_mul(2))?;
         meter.copies(copies.saturating_mul(2))?;
@@ -3175,7 +3179,7 @@ pub(crate) fn font_components_for_removal(value: &str, meter: &mut CssBudget<'_>
             Err("Individual font removal cannot split a pending-substitution shorthand.".into())
         } else { Ok(None) };
     }
-    if lower.as_bytes().windows(5).any(|part| part == b"calc(") {
+    if lower.as_bytes().iter().any(|&byte| byte == b'(') && math::contained(lower.as_str()) {
         let (work, copies) = sizing_math::cost(value);
         meter.work(work.saturating_mul(14))?;
         meter.copies(copies.saturating_mul(14))?;
@@ -3974,7 +3978,7 @@ fn inline_declaration_priorities(source: &str, supported: &[&str], query: Option
             if let Some(meter) = meter.as_deref_mut() {
                 // Fund arithmetic token backing before raw CSSOM validation.
                 // Two evaluations conservatively cover shorthand validation.
-                if decl.value.as_bytes().windows(5).any(|part| part.eq_ignore_ascii_case(b"calc(")) {
+                if math::contained(&decl.value) {
                     let (work, copies) = sizing_math::cost(&decl.value);
                     meter.work(work.saturating_mul(2))?;
                     meter.copies(copies.saturating_mul(2))?;
@@ -4245,7 +4249,7 @@ pub(crate) fn whitespace_component_source_cost(name: &str, source: &str) -> (usi
     let basic = source.len().saturating_mul(2);
     if name != "tab-size" { return (basic, basic); }
     let source = easing_trim(source);
-    let (work, copies) = if source.get(..5).is_some_and(|prefix| prefix.eq_ignore_ascii_case("calc(")) { sizing_math::cost(source) } else { (0, 0) };
+    let (work, copies) = if math::starts(source) { sizing_math::cost(source) } else { (0, 0) };
     (basic.saturating_add(work), basic.saturating_add(copies).saturating_add(384))
 }
 pub(crate) fn specified_whitespace_component(name: &str, source: &str) -> Option<String> {
@@ -4275,7 +4279,7 @@ pub(crate) fn inline_color_value(value: &str) -> bool {
 
 fn gap_length(value: &str) -> Option<Length> {
     if value == "normal" { Some(Length::Px(0.0)) }
-    else if value.starts_with("calc(") { sizing_math::length(value, false) }
+    else if math::starts(value) { sizing_math::length(value, false) }
     else { sizing_math::viewport_literal(value, false).or_else(|| parse_length(value, false, false)) }
 }
 
@@ -4283,7 +4287,7 @@ fn gap_values(value: &str) -> Option<[Length; 2]> {
     let grouped = border_parts(value)?;
     let mut parts = grouped.iter().copied();
     let row = gap_length(parts.next()?)?;
-    let column = match parts.next() { Some(part) => gap_length(part)?, None => row };
+    let column = match parts.next() { Some(part) => gap_length(part)?, None => row.clone() };
     parts.next().is_none().then_some([row, column])
 }
 pub(crate) fn declaration_priority(value: &str) -> (&str, bool) { syntax::priority(value) }
@@ -4416,32 +4420,24 @@ pub(crate) fn drawing_size(value: &str) -> Option<Length> {
     sizing_value(value, Length::Auto).filter(|size| *size != Length::Auto)
 }
 
-fn four<T: Copy>(values: &[T]) -> Option<[T; 4]> {
-    Some(match values {
-        [a] => [*a; 4],
-        [a, b] => [*a, *b, *a, *b],
-        [a, b, c] => [*a, *b, *c, *b],
-        [a, b, c, d] => [*a, *b, *c, *d],
-        _ => return None,
-    })
+fn four<T: Clone>(values: &[T]) -> Option<[T; 4]> {
+    let places = match values.len() { 1 => [0; 4], 2 => [0, 1, 0, 1], 3 => [0, 1, 2, 1], 4 => [0, 1, 2, 3], _ => return None };
+    Some(places.map(|at| values[at].clone()))
 }
 
 fn inset_length(value: &str) -> Option<Length> {
     let value = value.trim_ascii();
     if !value.eq_ignore_ascii_case("auto")
-        && !value.get(..5).is_some_and(|prefix| prefix.eq_ignore_ascii_case("calc(")) {
-        let end = translate::number_end(value)?;
-        if !matches!(value[end..].to_ascii_lowercase().as_str(),
-            "" | "px" | "pt" | "pc" | "in" | "cm" | "mm" | "q" | "em" | "rem" | "%" | "vw" | "vh") {
-            return None;
-        }
+        && !math::starts(value) {
+        let unit = value[translate::number_end(value)?..].to_ascii_lowercase();
+        if !matches!(unit.as_str(), "" | "%") && !math::page_unit(&unit) { return None; }
     }
     box_spacing::length(value, true)
 }
 
 fn inset_values(value: &str) -> Option<[Length; 4]> {
     let parts = border_parts(value)?;
-    let mut values = [Length::Auto; 4];
+    let mut values = [const { Length::Auto }; 4];
     for (slot, part) in values.iter_mut().zip(&parts) {
         *slot = inset_length(part)?;
     }
@@ -4452,8 +4448,7 @@ fn border_width_property(name: &str) -> bool {
     matches!(name, "border-width" | "border-top-width" | "border-right-width" | "border-bottom-width" | "border-left-width")
 }
 fn border_width_values(value: &str) -> Option<[Length; 4]> {
-    let values: Option<Vec<_>> = value.split_ascii_whitespace().take(5).map(border_length).collect();
-    values.and_then(|values| four(&values))
+    four(&border_parts(value)?.into_iter().map(border_length).collect::<Option<Vec<_>>>()?)
 }
 fn border_style_value(value: &str) -> Option<bool> {
     match value { "solid" => Some(true), "none" | "hidden" => Some(false), _ => None }
@@ -4498,11 +4493,12 @@ fn border_length(value: &str) -> Option<Length> {
         "thin" => Some(Length::Px(1.0)),
         "medium" => Some(Length::Px(3.0)),
         "thick" => Some(Length::Px(5.0)),
-        _ => parse_length(value, false, false).filter(|value| !matches!(value, Length::Percent(_))),
+        _ => box_spacing::length(value, false).filter(|value| !value.has_percentage()),
     }
 }
 
 fn flex_factor(value: &str) -> Option<f32> {
+    if math::starts(value) { return sizing_math::any_number(value).map(|n| n.clamp(0.0, 10_000.0) as f32); }
     syntax::whole_number(value).filter(|n| *n >= 0.0).map(|n| n.min(10_000.0) as f32)
 }
 
@@ -4688,14 +4684,10 @@ fn list_style_type_value(value: &str) -> Option<ListStyle> {
     })
 }
 fn border_spacing_value(value: &str) -> Option<[Length; 2]> {
-    let values: Option<Vec<_>> = value
-        .split_ascii_whitespace()
-        .take(3)
-        .map(|v| parse_length(v, false, false).filter(|v| !matches!(v, Length::Percent(_))))
-        .collect();
-    match values?.as_slice() {
-        [all] => Some([*all; 2]),
-        [horizontal, vertical] => Some([*horizontal, *vertical]),
+    let length = |part: &str| box_spacing::length(part, false).filter(|value| !value.has_percentage());
+    match border_parts(value)?[..] {
+        [all] => length(all).map(|all| [all.clone(), all]),
+        [horizontal, vertical] => Some([length(horizontal)?, length(vertical)?]),
         _ => None,
     }
 }
@@ -4707,7 +4699,7 @@ fn flex_flow_value(value:&str)->Option<(FlexDirection,bool,bool)>{
 }
 fn max_sizing_value(value:&str)->Option<Option<Length>>{
     let value=value.trim();if value.eq_ignore_ascii_case("none"){return Some(None);}
-    if value.starts_with("calc("){return sizing_math::length(value,false).map(Some);}
+    if math::starts(value){return sizing_math::length(value,false).map(Some);}
     if let Some(value)=sizing_math::viewport_literal(value,false){return Some(Some(value));}
     if !value.is_ascii()||value.bytes().any(|b|b.is_ascii_whitespace()){return None;}
     parse_length(value,false,false).map(Some)
@@ -4721,7 +4713,7 @@ fn sizing_value(value: &str, parent: Length) -> Option<Length> {
     if value.eq_ignore_ascii_case("initial") || value.eq_ignore_ascii_case("unset") {
         return Some(Length::Auto);
     }
-    if value.to_ascii_lowercase().starts_with("calc("){return sizing_math::length(value,false);}
+    if math::starts(value){return sizing_math::length(value,false);}
     if let Some(value)=sizing_math::viewport_literal(value,false){return Some(value);}
     if !value.is_ascii() || value.bytes().any(|byte|byte.is_ascii_whitespace()) { return None; }
     parse_length(value,true,false)
@@ -4733,8 +4725,8 @@ fn sizing_value(value: &str, parent: Length) -> Option<Length> {
 fn font_size_length(value:&str)->Option<Length> {
     // Validate independently of the viewport: admission cannot reject a valid
     // value just because its computed reference is unavailable at this stage.
-    // Only calc() may contain internal whitespace; var(--n)px stays two tokens.
-    if value.starts_with("calc(") { return sizing_math::length(value,false); }
+    // Only a calculation may contain internal whitespace; var(--n)px stays two tokens.
+    if math::starts(value) { return sizing_math::length(value,false); }
     if !value.is_ascii() || value.bytes().any(|byte|byte.is_ascii_whitespace()) {return None;}
     Some(match value {
         "inherit"|"unset"=>Length::Percent(100.0),
@@ -4774,7 +4766,7 @@ fn apply_font_with_availability(style: &mut Style,parent:&Style,declaration:&Dec
         style.font_weight = parent.font_weight;
         style.bold = parent.bold;
         (style.italic, style.font_choice.angle) = (parent.italic, parent.font_choice.angle);
-        style.line_height = parent.line_height;
+        style.line_height = parent.line_height.clone();
     } else if value == "initial" {
         *known=true;
         style.font_size = INITIAL_FONT_SIZE;
@@ -4797,7 +4789,7 @@ fn apply_font_with_availability(style: &mut Style,parent:&Style,declaration:&Dec
             stylesheet: declaration.stylesheet,
         },true);
         if let Some(line) = line {
-            if let Some(value) = line_height::literal(&line,parent.line_height) {
+            if let Some(value) = line_height::literal(&line,parent.line_height.clone()) {
                 style.line_height = value;
             }
         }
@@ -4902,8 +4894,8 @@ fn apply(style: &mut Style, parent: &Style, declaration: &Declaration, has_eleme
                 style.background_clip = parent.background_clip;
                 style.background_origin = parent.background_origin;
                 style.background_repeat = parent.background_repeat;
-                style.background_position = parent.background_position;
-                style.background_size = parent.background_size;
+                style.background_position = parent.background_position.clone();
+                style.background_size = parent.background_size.clone();
             } else if matches!(value.as_str(), "initial" | "unset") {
                 custom_properties::reset_box(style, parent, "background", false);
             } else if let Some(background) = background_shorthand::parse(&declaration.value) {
@@ -4949,7 +4941,7 @@ fn apply(style: &mut Style, parent: &Style, declaration: &Declaration, has_eleme
             text_values::literal(style, has_element_parent.then_some(parent), &declaration.name, &value);
         }
         "line-height" => {
-            if let Some(value) = line_height::literal(&value,parent.line_height) {style.line_height=value;}
+            if let Some(value) = line_height::literal(&value,parent.line_height.clone()) {style.line_height=value;}
         }
         "border-spacing" => {
             if let Some(value) = border_spacing_value(&value) { style.border_spacing = value; }
@@ -4980,10 +4972,10 @@ fn apply(style: &mut Style, parent: &Style, declaration: &Declaration, has_eleme
                 style.padding = values;
             }
         }
-        "width" => {if let Some(value)=sizing_value(&value,parent.width){(style.width,style.sized[0])=(value,true);}}
-        "height" => {if let Some(value)=sizing_value(&value,parent.height){(style.height,style.sized[1])=(value,true);}}
-        "min-width" => {if let Some(value)=sizing_value(&value,parent.min_width){style.min_width=value;}}
-        "min-height" => {if let Some(value)=sizing_value(&value,parent.min_height){style.min_height=value;}}
+        "width" => {if let Some(value)=sizing_value(&value,parent.width.clone()){(style.width,style.sized[0])=(value,true);}}
+        "height" => {if let Some(value)=sizing_value(&value,parent.height.clone()){(style.height,style.sized[1])=(value,true);}}
+        "min-width" => {if let Some(value)=sizing_value(&value,parent.min_width.clone()){style.min_width=value;}}
+        "min-height" => {if let Some(value)=sizing_value(&value,parent.min_height.clone()){style.min_height=value;}}
         "max-width" => {if let Some(value)=max_sizing_value(&value){style.max_width=value;}}
         "max-height" => {if let Some(value)=max_sizing_value(&value){style.max_height=value;}}
         "box-sizing" => match value.as_str() {
@@ -5046,7 +5038,7 @@ fn apply(style: &mut Style, parent: &Style, declaration: &Declaration, has_eleme
             }
         }
         "flex-basis" => {
-            if let Some(value) = sizing_value(&value,parent.flex_basis) {
+            if let Some(value) = sizing_value(&value,parent.flex_basis.clone()) {
                 style.flex_basis = value;
             }
         }
@@ -5125,7 +5117,7 @@ fn apply_border(style: &mut Style, side: Option<usize>, value: &str) {
     let Some((width,solid,rgb,alpha))=parse_border(value) else {return;};
     for index in 0..4 {
         if side.is_none() || side == Some(index) {
-            style.border_width[index] = width;
+            style.border_width[index] = width.clone();
             style.border_solid[index] = solid;
             style.border_color[index] = rgb;
             style.border_alpha[index] = alpha;
@@ -5505,9 +5497,9 @@ mod tests {
         };
         let center = axis(0.5, 0.0);
         for (text, expected) in [
-            ("center", [center, center]),
-            ("top", [center, axis(0.0, 0.0)]),
-            ("25%", [axis(0.25, 0.0), center]),
+            ("center", [center.clone(), center.clone()]),
+            ("top", [center.clone(), axis(0.0, 0.0)]),
+            ("25%", [axis(0.25, 0.0), center.clone()]),
             ("bottom right", [axis(1.0, 0.0), axis(1.0, 0.0)]),
             ("left 10px", [axis(0.0, 0.0), axis(0.0, 10.0)]),
             ("10px top", [axis(0.0, 10.0), axis(0.0, 0.0)]),
@@ -5565,9 +5557,9 @@ mod tests {
             [axis(0.25, 0.0), axis(0.75, 0.0)]
         );
         assert_eq!(styles[node("b")].object_fit, ObjectFit::Fill);
-        assert_eq!(styles[node("b")].object_position, [center, center]);
+        assert_eq!(styles[node("b")].object_position, [center.clone(), center]);
         assert_eq!(styles[node("c")].object_fit, ObjectFit::Cover);
-        assert_eq!(styles[node("c")].object_position, [axis(0.0, 0.0); 2]);
+        assert_eq!(styles[node("c")].object_position, [axis(0.0, 0.0), axis(0.0, 0.0)]);
     }
 
     #[test]
@@ -5703,12 +5695,12 @@ mod tests {
         assert_eq!(by_id("outer").legacy_align, Some(Align::Center));
         assert_eq!(by_id("table").display, Display::Table);
         assert_eq!(by_id("table").width, Length::Percent(50.0));
-        assert_eq!(by_id("table").border_spacing, [Length::Px(4.0); 2]);
+        assert_eq!(by_id("table").border_spacing, [const { Length::Px(4.0) }; 2]);
         assert_eq!(by_id("cell").display, Display::TableCell);
         assert_eq!(by_id("cell").align, Align::Right);
         assert_eq!(by_id("cell").legacy_align, None);
         assert_eq!(by_id("cell").white_space, WhiteSpace::NoWrap);
-        assert_eq!(by_id("cell").padding, [Length::Px(7.0); 4]);
+        assert_eq!(by_id("cell").padding, [const { Length::Px(7.0) }; 4]);
         assert_eq!(by_id("cell").width, Length::Px(80.0));
     }
 
@@ -5835,7 +5827,7 @@ mod tests {
         assert_eq!(parent.flex_direction, FlexDirection::ColumnReverse);
         assert!(parent.flex_wrap && parent.border_box);
         assert_eq!(
-            (parent.flex_grow, parent.flex_shrink, parent.flex_basis),
+            (parent.flex_grow, parent.flex_shrink, parent.flex_basis.clone()),
             (2.0, 3.0, Length::Percent(25.0))
         );
         assert_eq!(parent.gap, [Length::Px(8.0), Length::Em(2.0)]);
@@ -5855,7 +5847,7 @@ mod tests {
             ),
             (Display::Inline, FlexDirection::Row, 0.0, 1.0)
         );
-        assert_eq!(child.gap, [Length::Px(0.0); 2]);
+        assert_eq!(child.gap, [const { Length::Px(0.0) }; 2]);
         assert!(!child.border_box);
         for invalid in [
             "1 10px 2",
@@ -5902,7 +5894,7 @@ mod tests {
             ]
         );
         assert_eq!(by_id("child").position, Position::Static);
-        assert_eq!(by_id("child").inset, [Length::Auto; 4]);
+        assert_eq!(by_id("child").inset, [const { Length::Auto }; 4]);
         assert_eq!(by_id("inherit").position, Position::Relative);
         assert_eq!(by_id("inherit").inset,
             [Length::Px(1.0), Length::Percent(2.0), Length::Px(-48.0), Length::Auto]);
@@ -6487,3 +6479,7 @@ mod letter_spacing_tests;
 #[cfg(test)]
 #[path="css_cascade_order_tests.rs"]
 mod cascade_order_tests;
+
+#[cfg(test)]
+#[path="css_lengths_tests.rs"]
+mod lengths_tests;

@@ -265,7 +265,7 @@ impl Room<'_> {
         style.display = Display::Block;
         style.position = Position::Static;
         (style.transform, style.translate) = (css::Transform::None, css::Transform::None);
-        (style.margin, style.padding, style.border_width) = ([Length::Px(0.); 4], [Length::Px(0.); 4], [Length::Px(0.); 4]);
+        (style.margin, style.padding, style.border_width) = ([const { Length::Px(0.) }; 4], [const { Length::Px(0.) }; 4], [const { Length::Px(0.) }; 4]);
         (style.width, style.height) = (pixels(width), pixels(height));
         (style.min_width, style.max_width) = (Length::Auto, None);
         (style.min_height, style.max_height) = (Length::Auto, None);

@@ -393,7 +393,7 @@ impl Engine<'_> {
         // no containing block at this stage. They count as not given in the
         // preferred width, and as parts of zero in the smallest one.
         // https://www.w3.org/TR/css-sizing-3/#cyclic-percentage-contribution
-        let (whole, most) = (style.width.has_percentage(), style.max_width.is_some_and(Length::has_percentage));
+        let (whole, most) = (style.width.has_percentage(), style.max_width.as_ref().is_some_and(Length::has_percentage));
         if matches!(self.drawing_size(node), DrawingSize::Shape(..)) && (whole || style.width == Length::Auto) {
             // A drawing with a shape and no size fills any place. Without one
             // it has its smallest sizes, or else the width of the window.
@@ -401,9 +401,9 @@ impl Engine<'_> {
             free.width = Length::Auto;
             if most { free.max_width = None; }
             let least = |size: Length| self.length(size, 0, style).is_some_and(|least| least > 0);
-            let room = if least(style.min_width) || least(style.min_height) { 0 } else { self.viewport.width };
+            let room = if least(style.min_width.clone()) || least(style.min_height.clone()) { 0 } else { self.viewport.width };
             let preferred = within(self.image_dimensions_in(node, &free, 0, room, None).0);
-            let minimum = if self.length(style.height, 0, style).is_some() && !style.height.has_percentage() && !whole { preferred }
+            let minimum = if self.length(style.height.clone(), 0, style).is_some() && !style.height.has_percentage() && !whole { preferred }
                 else { within(self.image_dimensions_in(node, style, 0, 0, None).0) };
             return Intrinsic { preferred, minimum: minimum.min(preferred) };
         }
@@ -417,9 +417,9 @@ impl Engine<'_> {
         let preferred = within(self.image_dimensions(node, &free, 0, None).0);
         let mut minimum = within(self.image_dimensions(node, style, 0, None).0);
         // A smallest height reaches the width through the ratio.
-        if self.length(style.min_height, 0, style).is_some_and(|least| least > 0) {
+        if self.length(style.min_height.clone(), 0, style).is_some_and(|least| least > 0) {
             free.width = Length::Auto;
-            free.height = style.min_height;
+            free.height = style.min_height.clone();
             free.max_width = None;
             minimum = minimum.max(within(self.image_dimensions(node, &free, 0, None).0));
         }
@@ -567,12 +567,12 @@ impl Engine<'_> {
                         let child_style = &self.styles[child];
                         let margin =
                             if matches!(self.doc.nodes[child].kind, NodeKind::Element { .. }) {
-                                self.edges(child_style.margin, 0, child_style, true)
+                                self.edges(child_style.margin.clone(), 0, child_style, true)
                             } else {
                                 [0; 4]
                             };
                         let dimensions=if row {
-                            let padding=self.edges(child_style.padding,0,child_style,false);
+                            let padding=self.edges(child_style.padding.clone(),0,child_style,false);
                             let border=self.border(child_style,0);
                             let kind=forms::kind(self.doc,child);
                             let edges=if kind.is_some()&&!self.replaced_image(child){if native_button_padding(kind){padding[1]+padding[3]}else{0}}else{padding[1]+padding[3]+border[1]+border[3]};
@@ -584,7 +584,7 @@ impl Engine<'_> {
                             && matches!(self.doc.nodes[child].kind, NodeKind::Element { .. })
                             // A picture has its own smallest width.
                             && !self.replaced_image(child)
-                            && self.dimension(child_style.width, None, child_style, 0).is_some() {
+                            && self.dimension(child_style.width.clone(), None, child_style, 0).is_some() {
                             // A normal block's definite width contributes its
                             // constrained outer size even when its contents are
                             // empty, as does that of an item in wrapped columns.
@@ -869,7 +869,7 @@ impl Engine<'_> {
                         });
                     }
                     if row {
-                        let gap = self.length(style.gap[1], 0, &style).unwrap_or(0).max(0);
+                        let gap = self.length(style.gap[1].clone(), 0, &style).unwrap_or(0).max(0);
                         let gaps =
                             gap.saturating_mul(count.saturating_sub(1).min(MAX_ENTRIES) as i32);
                         preferred = preferred.saturating_add(gaps);
@@ -890,7 +890,7 @@ impl Engine<'_> {
                     // against zero here and the actual inner width at placement.
                     // Complex multi-line intrinsic summaries stay independent.
                     if ascii_word && matches!(style.display,Display::Block|Display::InlineBlock) && !style.text_indent.hanging {
-                        let indent=self.length(style.text_indent.length,0,&style).unwrap_or(0);
+                        let indent=self.length(style.text_indent.length.clone(),0,&style).unwrap_or(0);
                         if indent!=0{preferred=preferred.saturating_add(indent).clamp(0,MAX_WIDTH);minimum=preferred;}
                     }
                     // Inline no-wrap joins the full forced line. It does not
@@ -911,7 +911,7 @@ impl Engine<'_> {
             let rows = self.table_rows(node);
             let columns = self.table_columns(&rows, depth);
             let spacing = self
-                .length(style.border_spacing[0], 0, &style)
+                .length(style.border_spacing[0].clone(), 0, &style)
                 .unwrap_or(0)
                 .max(0);
             let edges = spacing.saturating_mul((columns.len() + 1) as i32);
@@ -934,7 +934,7 @@ impl Engine<'_> {
         }
         if matches!(self.doc.nodes[node].kind, NodeKind::Element { .. }) {
             let undecorated_preferred = value.preferred;
-            let padding = self.edges(style.padding, 0, &style, false);
+            let padding = self.edges(style.padding.clone(), 0, &style, false);
             let border = self.border(&style, 0);
             let kind = forms::kind(self.doc,node);
             let edges = if kind.is_some() && !self.loaded_image_control(node) {
@@ -942,7 +942,7 @@ impl Engine<'_> {
             } else {
                 padding[1] + padding[3] + border[1] + border[3]
             };
-            if let Some(width) = self.dimension(style.width, None, &style, edges) {
+            if let Some(width) = self.dimension(style.width.clone(), None, &style, edges) {
                 if style.display == Display::TableCell {
                     // A finite cell width constrains its preferred contribution,
                     // while unbreakable content (including a nested table)
@@ -956,8 +956,8 @@ impl Engine<'_> {
             }
             value.preferred = self.constrained(
                 value.preferred,
-                style.min_width,
-                style.max_width,
+                style.min_width.clone(),
+                style.max_width.clone(),
                 None,
                 &style,
                 edges,
@@ -966,11 +966,11 @@ impl Engine<'_> {
             // the preferred contribution above still observes that bound.
             value.minimum = self.constrained(
                 value.minimum,
-                style.min_width,
+                style.min_width.clone(),
                 if style.display == Display::TableCell {
                     None
                 } else {
-                    style.max_width
+                    style.max_width.clone()
                 },
                 None,
                 &style,

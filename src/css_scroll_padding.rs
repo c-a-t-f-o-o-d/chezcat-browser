@@ -17,7 +17,7 @@ pub(super) fn valid(name: &str, value: &str) -> bool {
 
 fn shorthand(value: &str) -> Option<[Length; 4]> {
     let parts = border_parts(value)?;
-    let mut values = [Length::Auto; 4];
+    let mut values = [const { Length::Auto }; 4];
     for (slot, part) in values.iter_mut().zip(&parts) { *slot = length(part)?; }
     four(&values[..parts.len()])
 }
@@ -70,8 +70,8 @@ mod tests {
     fn scroll_padding_cascades_auto_percentages_and_noninheritance() {
         assert_eq!(computed_style("#test{scroll-padding:auto 10% 2em 4px}").scroll_padding,
             [Length::Auto, Length::Percent(10.0), Length::Em(2.0), Length::Px(4.0)]);
-        assert_eq!(computed_style("#parent{scroll-padding:8px}").scroll_padding, [Length::Auto;4]);
-        assert_eq!(computed_style("#parent{scroll-padding:8px} #test{scroll-padding:inherit}").scroll_padding, [Length::Px(8.0);4]);
+        assert_eq!(computed_style("#parent{scroll-padding:8px}").scroll_padding, [const { Length::Auto }; 4]);
+        assert_eq!(computed_style("#parent{scroll-padding:8px} #test{scroll-padding:inherit}").scroll_padding, [const { Length::Px(8.0) }; 4]);
         assert_eq!(computed(Length::Percent(25.0), 16.0, 16.0), Some((0.0, 25.0)));
     }
 
@@ -85,7 +85,7 @@ mod tests {
 
     #[test]
     fn scroll_padding_mixed_sign_calc_keeps_percentage_until_scrollport_resolution() {
-        let value = computed_style("#test{scroll-padding-top:calc(10% - 20px)}").scroll_padding[0];
+        let value = computed_style("#test{scroll-padding-top:calc(10% - 20px)}").scroll_padding[0].clone();
         assert_eq!(computed(value, 16.0, 16.0), Some((-20.0, 10.0)));
     }
 
@@ -94,6 +94,6 @@ mod tests {
         for value in ["-1px", "-10%", "1px bad", "1px 2px 3px 4px 5px"] {
             assert!(!valid("scroll-padding", value), "{value}");
         }
-        assert_eq!(computed_style("#test{scroll-padding:7px;scroll-padding:2px bad}").scroll_padding,[Length::Px(7.0);4]);
+        assert_eq!(computed_style("#test{scroll-padding:7px;scroll-padding:2px bad}").scroll_padding,[const { Length::Px(7.0) }; 4]);
     }
 }

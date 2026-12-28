@@ -411,7 +411,7 @@ fn valid_box(name:&str,value:&str)->bool {
     !parts.is_empty() && parts.len()<=if shorthand{4}else{1} && parts.iter().all(|part|valid(part))
 }
 pub(super) fn inherited_layout_length(value:Length,parent:&Style)->Length{
-    let pixels=match value{Length::Calc(value)=>return Length::Calc(value.inherited(parent)),Length::Em(value)=>value as f64*parent.font_size as f64,Length::Rem(value)=>value as f64*parent.root_font_size as f64,_=>return value};
+    let pixels=match value{Length::Calc(value)=>return value.inherited(parent).shortest(),Length::Math(value)=>return value.fixed(parent.font_size,parent.root_font_size,None),Length::Em(value)=>value as f64*parent.font_size as f64,Length::Rem(value)=>value as f64*parent.root_font_size as f64,_=>return value};
     Length::Px(pixels.clamp(-(f32::MAX as f64),f32::MAX as f64)as f32)
 }
 pub(super) fn reset_box(style:&mut Style,parent:&Style,name:&str,inherit:bool) {
@@ -421,16 +421,16 @@ pub(super) fn reset_box(style:&mut Style,parent:&Style,name:&str,inherit:bool) {
     match name{
         "list-style"|"list-style-type"=>{style.list_style=source.list_style;return;},
         "caption-side"=>{style.caption_bottom=source.caption_bottom;return;},
-        "border-spacing"=>{style.border_spacing=source.border_spacing.map(length);return;},
+        "border-spacing"=>{style.border_spacing=source.border_spacing.clone().map(length);return;},
         "background-image"=>{style.background_image=source.background_image.clone();return;},
-        "width"=>{(style.width,style.sized[0])=(length(source.width),true);return;},"height"=>{(style.height,style.sized[1])=(length(source.height),true);return;},"min-width"=>{style.min_width=length(source.min_width);return;},"min-height"=>{style.min_height=length(source.min_height);return;},"max-width"=>{style.max_width=source.max_width.map(length);return;},"max-height"=>{style.max_height=source.max_height.map(length);return;},
+        "width"=>{(style.width,style.sized[0])=(length(source.width.clone()),true);return;},"height"=>{(style.height,style.sized[1])=(length(source.height.clone()),true);return;},"min-width"=>{style.min_width=length(source.min_width.clone());return;},"min-height"=>{style.min_height=length(source.min_height.clone());return;},"max-width"=>{style.max_width=source.max_width.clone().map(length);return;},"max-height"=>{style.max_height=source.max_height.clone().map(length);return;},
         "display"=>{style.display=source.display;style.display_alias=source.display_alias;return;},"box-sizing"=>{style.border_box=source.border_box;return;},
-        "flex-grow"=>{style.flex_grow=source.flex_grow;return;},"flex-shrink"=>{style.flex_shrink=source.flex_shrink;return;},"flex-basis"=>{style.flex_basis=length(source.flex_basis);return;},"flex"=>{style.flex_grow=source.flex_grow;style.flex_shrink=source.flex_shrink;style.flex_basis=length(source.flex_basis);return;},
+        "flex-grow"=>{style.flex_grow=source.flex_grow;return;},"flex-shrink"=>{style.flex_shrink=source.flex_shrink;return;},"flex-basis"=>{style.flex_basis=length(source.flex_basis.clone());return;},"flex"=>{style.flex_grow=source.flex_grow;style.flex_shrink=source.flex_shrink;style.flex_basis=length(source.flex_basis.clone());return;},
         "flex-direction"=>{style.flex_direction=source.flex_direction;return;},"flex-wrap"=>{style.flex_wrap=source.flex_wrap;style.flex_wrap_reverse=source.flex_wrap_reverse;return;},"flex-flow"=>{style.flex_direction=source.flex_direction;style.flex_wrap=source.flex_wrap;style.flex_wrap_reverse=source.flex_wrap_reverse;return;},
         "place-content"=>{style.align_content=source.align_content;style.justify_content=source.justify_content;style.grid_auto_stretch=source.grid_auto_stretch;return;},
         "justify-content"=>{style.justify_content=source.justify_content;style.grid_auto_stretch=source.grid_auto_stretch;return;},"align-content"=>{style.align_content=source.align_content;return;},
         "align-items"=>{style.align_items=source.align_items;return;},"align-self"=>{style.align_self=source.align_self;return;},
-        "gap"=>{style.gap=source.gap.map(length);return;},"row-gap"=>{style.gap[0]=length(source.gap[0]);return;},"column-gap"=>{style.gap[1]=length(source.gap[1]);return;},_=>{},
+        "gap"=>{style.gap=source.gap.clone().map(length);return;},"row-gap"=>{style.gap[0]=length(source.gap[0].clone());return;},"column-gap"=>{style.gap[1]=length(source.gap[1].clone());return;},_=>{},
     }
     if name=="color" {style.color=source.color;return;}
     if name=="font-size" {style.font_size=source.font_size;return;}
@@ -444,8 +444,8 @@ pub(super) fn reset_box(style:&mut Style,parent:&Style,name:&str,inherit:bool) {
             style.background_origin=source.background_origin;
             style.background_image=source.background_image.clone();
             style.background_repeat=source.background_repeat;
-            style.background_position=source.background_position;
-            style.background_size=source.background_size;
+            style.background_position=source.background_position.clone();
+            style.background_size=source.background_size.clone();
         }
         return;
     }
@@ -453,23 +453,23 @@ pub(super) fn reset_box(style:&mut Style,parent:&Style,name:&str,inherit:bool) {
         let from = box_spacing::logical_sides(name, source.spacing_rtl).unwrap();
         for (&to, &from) in sides.iter().zip(from) {
             if name.starts_with("margin-") {
-                style.margin[to] = length(source.margin[from]);
+                style.margin[to] = length(source.margin[from].clone());
             } else {
-                style.padding[to] = length(source.padding[from]);
+                style.padding[to] = length(source.padding[from].clone());
             }
         }
         return;
     }
     for (side,index) in [("top",0),("right",1),("bottom",2),("left",3)] {
-        if name=="inset" || name==side {style.inset[index]=length(source.inset[index]);}
-        if name=="margin" || name==format!("margin-{side}") {style.margin[index]=length(source.margin[index]);}
-        if name=="scroll-margin" || name==format!("scroll-margin-{side}") {style.scroll_margin[index]=length(source.scroll_margin[index]);}
-        if name=="scroll-padding" || name==format!("scroll-padding-{side}") {style.scroll_padding[index]=length(source.scroll_padding[index]);}
-        if name=="padding" || name==format!("padding-{side}") {style.padding[index]=length(source.padding[index]);}
+        if name=="inset" || name==side {style.inset[index]=length(source.inset[index].clone());}
+        if name=="margin" || name==format!("margin-{side}") {style.margin[index]=length(source.margin[index].clone());}
+        if name=="scroll-margin" || name==format!("scroll-margin-{side}") {style.scroll_margin[index]=length(source.scroll_margin[index].clone());}
+        if name=="scroll-padding" || name==format!("scroll-padding-{side}") {style.scroll_padding[index]=length(source.scroll_padding[index].clone());}
+        if name=="padding" || name==format!("padding-{side}") {style.padding[index]=length(source.padding[index].clone());}
         let entire=name=="border" || name==format!("border-{side}");
         if entire || name=="border-width" || name==format!("border-{side}-width") {
             style.border_width[index]=if inherit && !source.border_solid[index] {Length::Px(0.0)}
-                else {length(source.border_width[index])};
+                else {length(source.border_width[index].clone())};
         }
         if entire || name=="border-style" || name==format!("border-{side}-style") {style.border_solid[index]=source.border_solid[index];}
         if entire || name=="border-color" || name==format!("border-{side}-color") {
@@ -513,7 +513,7 @@ pub(super) fn apply_font_size_with_environment(style:&mut Style,parent:&Style,de
         };
         substituted.as_str()
     } else {declaration.value.as_str()};
-    let calculated=source.as_bytes().windows(5).any(|part|part.eq_ignore_ascii_case(b"calc("));
+    let calculated=math::contained(source);
     let (work,copies)=if calculated{sizing_math::cost(source)}else{(0,0)};
     // Fund the scans and temporary lowercase strings in this path and the
     // shared dimension readers before parsing, including ordinary literals.
@@ -545,7 +545,7 @@ pub(super) fn apply_box_with_parent(style:&mut Style,parent:&Style,declaration:&
     let value=result.as_deref().unwrap_or("").trim().to_ascii_lowercase();
     let inherited=matches!(declaration.name.as_str(),"color"|"font-size")
         || matches!(declaration.name.as_str(),"image-rendering"|"caption-side"|"border-spacing"|"list-style"|"list-style-type") && has_element_parent;
-    if value.contains("calc("){let (work,copies)=sizing_math::cost(&value);if budget.work(work).and_then(|_|budget.copy(copies)).is_err(){reset_box(style,parent,&declaration.name,inherited);return true;}}
+    if math::contained(&value){let (work,copies)=sizing_math::cost(&value);if budget.work(work).and_then(|_|budget.copy(copies)).is_err(){reset_box(style,parent,&declaration.name,inherited);return true;}}
     if matches!(value.as_str(),"inherit"|"initial"|"unset") {
         // The finite background shorthand can inherit an existing single image
         // layer. Charge its URL copy independently of substituted token storage.
@@ -609,42 +609,42 @@ mod tests {
             "<div id=theme><div id=panel><a href=next style='display:block;width:20px;height:10px;background:#cc3300'></a></div></div>");
         let panel=at(&doc,&styles,"panel");
         assert_eq!(panel.padding,[Length::Px(6.0),Length::Px(10.0),Length::Px(6.0),Length::Px(10.0)]);
-        assert_eq!(panel.border_width,[Length::Px(2.0);4]);assert_eq!(panel.border_solid,[true;4]);assert_eq!(panel.border_color,[Some(0x003366);4]);
+        assert_eq!(panel.border_width,[const { Length::Px(2.0) }; 4]);assert_eq!(panel.border_solid,[true;4]);assert_eq!(panel.border_color,[Some(0x003366);4]);
     }
     #[test]
     fn custom_box_cascade_finishes_before_use_and_inherits_computed_aliases() {
         let(doc,styles)=styles("#p{--x:4px;--alias:var(--x);--Priority:3px!important}#c{padding:var(--later);--later:var(--alias);--x:9px;border-width:var(--Priority);border-style:solid}#c{--later:var(--alias)}",
             "<div id=p><div id=c style='--Priority:8px'></div><div id=other style='padding:var(--alias)'></div></div>");
-        assert_eq!(at(&doc,&styles,"c").padding,[Length::Px(4.0);4]);
+        assert_eq!(at(&doc,&styles,"c").padding,[const { Length::Px(4.0) }; 4]);
         // A child declaration wins over an inherited value regardless of the
         // parent's priority; importance is applied on the declaring element.
-        assert_eq!(at(&doc,&styles,"c").border_width,[Length::Px(8.0);4]);
-        assert_eq!(at(&doc,&styles,"other").padding,[Length::Px(4.0);4]);
+        assert_eq!(at(&doc,&styles,"c").border_width,[const { Length::Px(8.0) }; 4]);
+        assert_eq!(at(&doc,&styles,"other").padding,[const { Length::Px(4.0) }; 4]);
     }
     #[test]
     fn custom_box_same_element_priority_specificity_and_inline_remain_ordered() {
         let(doc,styles)=styles("div{--p:1px}#c{--p:2px!important;--p:7px}#c{padding:var(--p)}",
             "<div id=c style='--p:8px'></div><div id=d style='--p:3px!important;padding:var(--p)'></div>");
-        assert_eq!(at(&doc,&styles,"c").padding,[Length::Px(2.0);4]);assert_eq!(at(&doc,&styles,"d").padding,[Length::Px(3.0);4]);
+        assert_eq!(at(&doc,&styles,"c").padding,[const { Length::Px(2.0) }; 4]);assert_eq!(at(&doc,&styles,"d").padding,[const { Length::Px(3.0) }; 4]);
     }
     #[test]
     fn custom_box_cycles_include_unused_fallbacks_and_invalid_dependencies_can_fall_back() {
         let(doc,styles)=styles("#c{--a:var(--b);--b:var(--a);padding:var(--a,5px)}#self{--x:var(--x,9px);padding:var(--x,4px)}#unused{--ok:2px;--x:var(--ok,var(--x));padding:var(--x,6px)}#dependent{--bad:var(--bad);--good:var(--bad,7px);padding:var(--good)}",
             "<div id=c></div><div id=self></div><div id=unused></div><div id=dependent></div>");
-        for(name,value)in[("c",5.0),("self",4.0),("unused",6.0),("dependent",7.0)] {assert_eq!(at(&doc,&styles,name).padding,[Length::Px(value);4],"{name}");}
+        for(name,value)in[("c",5.0),("self",4.0),("unused",6.0),("dependent",7.0)] {assert_eq!(at(&doc,&styles,name).padding,std::array::from_fn(|_| Length::Px(value)),"{name}");}
     }
     #[test]
     fn custom_box_overlapping_cycle_invalidates_the_entire_strong_component() {
         let(doc,styles)=styles("#c{--a:var(--b) var(--c);--b:var(--a);--c:var(--b,7px);padding:var(--c,5px)}#outside{--a:var(--b) var(--c);--b:var(--a);--c:var(--b,7px);--d:var(--c,6px);padding:var(--d)}",
             "<div id=c></div><div id=outside></div>");
-        assert_eq!(at(&doc,&styles,"c").padding,[Length::Px(5.0);4],"c is part of a->c->b->a, even after DFS finishes b");
-        assert_eq!(at(&doc,&styles,"outside").padding,[Length::Px(6.0);4],"a dependent outside the SCC may still use its fallback");
+        assert_eq!(at(&doc,&styles,"c").padding,[const { Length::Px(5.0) }; 4],"c is part of a->c->b->a, even after DFS finishes b");
+        assert_eq!(at(&doc,&styles,"outside").padding,[const { Length::Px(6.0) }; 4],"a dependent outside the SCC may still use its fallback");
     }
     #[test]
     fn custom_box_empty_values_initial_inherit_unset_and_nested_fallback_are_distinct() {
         let(doc,styles)=styles("#p{--x:3px}#empty{--x:;padding:var(--x,9px)}#initial{--x:initial;padding:var(--x,4px)}#inherit{--x:inherit;padding:var(--x)}#unset{--x:unset;padding:var(--x)}#nested{padding:var(--missing,var(--other,2px 5px));border:var(--missing,2px solid #123456)}#blank{padding:var(--missing,)}",
             "<div id=p><div id=empty></div><div id=initial></div><div id=inherit></div><div id=unset></div><div id=nested></div><div id=blank></div></div>");
-        for(name,value)in[("empty",0.0),("initial",4.0),("inherit",3.0),("unset",3.0),("blank",0.0)] {assert_eq!(at(&doc,&styles,name).padding,[Length::Px(value);4],"{name}");}
+        for(name,value)in[("empty",0.0),("initial",4.0),("inherit",3.0),("unset",3.0),("blank",0.0)] {assert_eq!(at(&doc,&styles,name).padding,std::array::from_fn(|_| Length::Px(value)),"{name}");}
         assert_eq!(at(&doc,&styles,"nested").padding,[Length::Px(2.0),Length::Px(5.0),Length::Px(2.0),Length::Px(5.0)]);
         assert_eq!(at(&doc,&styles,"nested").border_color,[Some(0x123456);4]);
     }
@@ -653,8 +653,8 @@ mod tests {
         let(doc,styles)=styles("#c{--n:2;padding:9px;padding:var(--n)px;padding-left:3px;border:7px solid red;border:var(--missing)}#wrong{--x:solid;padding:8px;padding:var(--x)}#malformed{padding:9px;padding:var(not-custom)}#wide{padding:8px;padding:var(--missing,initial)}",
             "<div id=c></div><div id=wrong></div><div id=malformed></div><div id=wide></div>");
         let c=at(&doc,&styles,"c");assert_eq!(c.padding,[Length::Px(0.0),Length::Px(0.0),Length::Px(0.0),Length::Px(3.0)]);
-        assert_eq!(c.border_width,[Length::Px(3.0);4]);assert_eq!(c.border_solid,[false;4]);assert_eq!(c.border_color,[None;4]);
-        assert_eq!(at(&doc,&styles,"wrong").padding,[Length::Px(0.0);4]);assert_eq!(at(&doc,&styles,"malformed").padding,[Length::Px(9.0);4]);assert_eq!(at(&doc,&styles,"wide").padding,[Length::Px(0.0);4]);
+        assert_eq!(c.border_width,[const { Length::Px(3.0) }; 4]);assert_eq!(c.border_solid,[false;4]);assert_eq!(c.border_color,[const { None }; 4]);
+        assert_eq!(at(&doc,&styles,"wrong").padding,[const { Length::Px(0.0) }; 4]);assert_eq!(at(&doc,&styles,"malformed").padding,[const { Length::Px(9.0) }; 4]);assert_eq!(at(&doc,&styles,"wide").padding,[const { Length::Px(0.0) }; 4]);
     }
     #[test]
     fn custom_box_scanner_preserves_quoted_case_and_checks_nested_grammar() {
@@ -677,10 +677,10 @@ mod tests {
         for (_, card) in cards {
             assert_eq!(card.color, 0x123456);
             assert_eq!(card.background, Some(0xfedcba));
-            assert_eq!(card.padding, [Length::Px(8.0); 4]);
+            assert_eq!(card.padding, [const { Length::Px(8.0) }; 4]);
         }
         assert_eq!(at(&doc,&computed,"after").color, 0x123456);
-        assert_eq!(at(&doc,&computed,"after").padding, [Length::Px(7.0); 4]);
+        assert_eq!(at(&doc,&computed,"after").padding, [const { Length::Px(7.0) }; 4]);
     }
 
     #[test]
@@ -732,9 +732,9 @@ mod tests {
     #[test]
     fn background_variable_exhausted_and_blocked_allowances_reset_without_resource_growth() {
         let declaration=Declaration{name:"background-color".into(),value:"var(--missing,#0d6efd)".into(),important:false,stylesheet:None};
-        let mut style=Style::default();style.background=Some(0xff0000);style.background_current_color=true;style.padding=[Length::Px(7.0);4];style.border_alpha=[51;4];
+        let mut style=Style::default();style.background=Some(0xff0000);style.background_current_color=true;style.padding=[const { Length::Px(7.0) }; 4];style.border_alpha=[51;4];
         assert!(apply_box(&mut style,&Style::default(),&declaration,&Variables::default(),&mut Budget::with_remaining(0,0)));
-        assert_eq!(style.background,None);assert!(!style.background_current_color);assert_eq!(style.padding,[Length::Px(7.0);4]);assert_eq!(style.border_alpha,[51;4]);
+        assert_eq!(style.background,None);assert!(!style.background_current_color);assert_eq!(style.padding,[const { Length::Px(7.0) }; 4]);assert_eq!(style.border_alpha,[51;4]);
         let many=overflowing_map();
         let declarations=parse_declarations(&many);let blocked=Variables::cascade(&Variables::default(),declarations.iter(),&mut Budget::default());
         assert!(blocked.blocked);style.background=Some(0xff0000);
@@ -754,7 +754,7 @@ mod tests {
         let mut parent=Style::default();parent.color=0x112233;
         let mut style=Style::default();style.color=0xff0000;style.background=Some(0x0d6efd);style.background_current_color=true;
         style.background_image=Some(BackgroundImage{url:"KeptCase.ppm".into(),stylesheet:Some(17)});style.background_size=BackgroundSize::Contain;
-        style.padding=[Length::Px(7.0);4];style.border_color=[Some(0);4];style.border_alpha=[51;4];style.font_families=vec!["monospace".into()];style.font_size=19.0;
+        style.padding=[const { Length::Px(7.0) }; 4];style.border_color=[Some(0);4];style.border_alpha=[51;4];style.font_families=vec!["monospace".into()];style.font_size=19.0;
         let snapshot=style.clone();
         assert!(apply_box(&mut style,&parent,&declaration,&Variables::default(),&mut Budget::with_remaining(0,0)));assert_eq!(style.color,0x112233);
         let many=overflowing_map();
@@ -771,7 +771,7 @@ mod tests {
         let declaration=Declaration{name:"font-size".into(),value:"var(--missing,24px)".into(),important:false,stylesheet:None};
         let mut parent=Style::default();parent.font_size=18.0;
         let mut style=Style::default();style.font_size=99.0;style.root_font_size=32.0;style.font_families=vec!["Geometry".into()];style.font_weight=700;style.italic=true;style.line_height=LineHeight::Factor(2.0);
-        style.color=0x123456;style.background=Some(0x0d6efd);style.background_image=Some(BackgroundImage{url:"KeptCase.ppm".into(),stylesheet:Some(17)});style.padding=[Length::Px(7.0);4];style.border_alpha=[51;4];
+        style.color=0x123456;style.background=Some(0x0d6efd);style.background_image=Some(BackgroundImage{url:"KeptCase.ppm".into(),stylesheet:Some(17)});style.padding=[const { Length::Px(7.0) }; 4];style.border_alpha=[51;4];
         let snapshot=style.clone();
         for mut budget in [Budget::with_remaining(0,0),Budget::with_remaining(10000,0)] {
             style.font_size=99.0;assert!(apply_box(&mut style,&parent,&declaration,&Variables::default(),&mut budget));assert_eq!(style.font_size,18.0);

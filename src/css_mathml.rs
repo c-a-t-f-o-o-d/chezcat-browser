@@ -58,11 +58,11 @@ pub(super) fn defaults(style: &mut Style, parent: &Style, doc: &Document, node: 
             style.letter_spacing = Length::Px(0.0);
             style.word_spacing = Length::Px(0.0);
             style.spacing_rtl = false;
-            style.border_spacing = [Length::Px(0.0); 2];
+            style.border_spacing = [const { Length::Px(0.0) }; 2];
         }
         "mi" => style.math.auto = true,
         "merror" => {
-            style.border_width = [Length::Px(1.0); 4];
+            style.border_width = [const { Length::Px(1.0) }; 4];
             style.border_solid = [true; 4];
             style.border_color = [Some(0xff0000); 4];
             style.background = Some(0xffffe0);

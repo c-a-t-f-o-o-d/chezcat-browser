@@ -139,10 +139,10 @@ if(p.getAttributeNode('style')!==styleAttr||p.style.backgroundImage!=='none'||p.
     assert_eq!(styles[node].background_repeat, [false, true]);
     assert_eq!(
         styles[node].background_position,
-        [crate::css::ObjectPosition {
+        [const { crate::css::ObjectPosition {
             fraction: 0.5,
             offset: crate::css::Length::Px(0.0)
-        }; 2]
+        } }; 2]
     );
     assert_eq!(
         styles[node].background_size,

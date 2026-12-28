@@ -34,12 +34,12 @@ fn rounded_bitmap_preserves_scaled_repeat_phase_and_square_output() {
     for rendering in [ImageRendering::Auto,ImageRendering::Pixelated,ImageRendering::CrispEdges] {
         for repeat in [[false,false],[true,false],[false,true],[true,true]] {
             for size in [BackgroundSize::Auto,BackgroundSize::Contain,BackgroundSize::Cover] {
-                let mut p=style();p.rendering=rendering;p.repeat=repeat;p.size=size;p.position=[(0.5,-2.0),(1.0,3.0)];
+                let mut p=style();p.rendering=rendering;p.repeat=repeat;p.size=size.clone();p.position=[(0.5,-2.0),(1.0,3.0)];
                 let mut square=Canvas::new(36,30);square.pixels.fill(0x971ad3);
                 let mut zero=Canvas::new(36,30);zero.pixels.fill(0x971ad3);
                 let mut rounded=Canvas::new(36,30);rounded.pixels.fill(0x971ad3);
-                square.background_image(rect,origin,&bitmap,p);
-                zero.rounded_background_image(rect,origin,&bitmap,p,0.0);
+                square.background_image(rect,origin,&bitmap,p.clone());
+                zero.rounded_background_image(rect,origin,&bitmap,p.clone(),0.0);
                 rounded.rounded_background_image(rect,origin,&bitmap,p,8.0);
                 assert_eq!(square.pixels,zero.pixels,"zero radius must preserve every byte");
                 for y in 0..30 {for x in 0..36 {
@@ -110,9 +110,9 @@ fn colored_bitmap_fractional_sampling_and_no_repeat_gaps_preserve_phase() {
     for rendering in [ImageRendering::Auto,ImageRendering::Pixelated,ImageRendering::CrispEdges] {
         for repeat in [[false,false],[true,false],[false,true],[true,true]] {
             for size in [BackgroundSize::Auto,BackgroundSize::Contain,BackgroundSize::Cover] {
-                let mut p=style();p.rendering=rendering;p.repeat=repeat;p.size=size;p.position=[(0.5,-2.0),(1.0,3.0)];
+                let mut p=style();p.rendering=rendering;p.repeat=repeat;p.size=size.clone();p.position=[(0.5,-2.0),(1.0,3.0)];
                 let mut square=Canvas::new(36,30);square.pixels.fill(0x971ad3);
-                square.fill_rect(2,2,30,24,0x3366cc);square.background_image(rect,origin,&bitmap,p);
+                square.fill_rect(2,2,30,24,0x3366cc);square.background_image(rect,origin,&bitmap,p.clone());
                 let mut joint=Canvas::new(36,30);joint.pixels.fill(0x971ad3);
                 joint.colored_background_image(rect,origin,Some(&bitmap),p,8.0,0x3366cc);
                 for y in 0..30 {for x in 0..36 {
@@ -159,7 +159,7 @@ fn uniform_bitmap_material_full_frames_preserve_coverage_phase_and_alpha() {
                         for size in [BackgroundSize::Auto,BackgroundSize::Contain,BackgroundSize::Cover] {
                             for alpha in [0u32,128,255] {for backing in [None,Some(0x3366cc)] {
                                 let bitmap=Bitmap{width:1,height:1,pixels:vec![(alpha<<24)|0x228844]};
-                                let mut p=style();p.scale=1.25;p.repeat=repeat;p.position=position;p.size=size;
+                                let mut p=style();p.scale=1.25;p.repeat=repeat;p.position=position;p.size=size.clone();
                                 let mut canvas=Canvas::new(40,30);canvas.pixels.fill(0xbbaadd);canvas.set_clip(clip);
                                 if let Some(color)=backing {
                                     canvas.colored_background_image(rect,origin,Some(&bitmap),p,radius,color);

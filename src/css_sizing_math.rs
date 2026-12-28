@@ -1,6 +1,7 @@
 //! Finite typed length-percentage arithmetic, evaluated without recursive parsing.
 //! https://drafts.csswg.org/css-values-4/#calc-syntax
 use super::*;
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CalculatedLength {
@@ -121,7 +122,85 @@ impl CalculatedLength {
         if self.units & 12 != 0 { self.units = (self.units & !12) | 1; }
         self
     }
+    /// One number of pixels where nothing else is a part of the length.
+    pub(super) fn shortest(self) -> Length {
+        if self.percentage || self.coefficients[1..].iter().any(|part| *part != 0.0) { return Length::Calc(self); }
+        let pixels = self.coefficients[0].clamp(-100_000.0, 100_000.0);
+        Length::Px(if self.nonnegative { pixels.max(0.0) } else { pixels })
+    }
 }
+/// A length that is more than a sum of units, such as the least of some.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MathLength {
+    math: math::Calculation,
+    negative: bool,
+    /// Written without a function around it, as in `1vmin`.
+    literal: bool,
+}
+
+impl MathLength {
+    /// The shortest form of a calculated length.
+    fn length(math: math::Calculation, negative: bool) -> Length {
+        let limit = |value: f64| if negative { value } else { value.max(0.0) }.clamp(-100_000.0, 100_000.0) as f32;
+        if math.unknown() == 0 {
+            match (math.has_percent(), math.linear()) {
+                (false, _) => return Length::Px(limit(math.value(0.0))),
+                (true, Some((pixels, percent))) if pixels == 0.0 && percent.is_finite() => return Length::Percent(limit(percent)),
+                (true, Some((pixels, percent))) if pixels.is_finite() && percent.is_finite() => return Length::Calc(CalculatedLength {
+                    coefficients: [pixels as f32, percent as f32, 0.0, 0.0, 0.0, 0.0],
+                    nonnegative: !negative,
+                    percentage: true,
+                    units: 3,
+                    literal: false,
+                }),
+                _ => {}
+            }
+        }
+        Length::Math(Arc::new(Self { math, negative, literal: false }))
+    }
+    pub(crate) fn has_percentage(&self) -> bool { self.math.has_percent() }
+    /// Whether the window has to be known first.
+    fn waits(&self) -> bool { self.math.unknown() & (1 << math::WIDTH | 1 << math::HEIGHT) != 0 }
+    /// Whether the fonts of the element and of the root are a part of it.
+    pub(super) fn fonts(&self) -> [bool; 2] { [math::FONT, math::ROOT].map(|size| self.math.unknown() & 1 << size != 0) }
+    pub(crate) fn resolve(&self, reference: f32, font: f32, root: f32) -> Option<f64> {
+        if self.waits() { return None; }
+        let value = self.math.with([Some(font.into()), Some(root.into()), None, None], None).value(reference.into());
+        Some(if self.negative { value } else { value.max(0.0) })
+    }
+    fn viewport(&self, environment: Option<MediaEnvironment>) -> Option<Length> {
+        let window = environment.filter(|window| [window.width, window.height].iter().all(|side| side.is_finite() && *side >= 0.0))?;
+        self.waits().then(|| Self::length(self.math.with([None, None, Some(window.width), Some(window.height)], None), self.negative))
+    }
+    /// Put in the fonts, and the size that percentages refer to.
+    pub(super) fn fixed(&self, font: f32, root: f32, reference: Option<f32>) -> Length {
+        Self::length(self.math.with([Some(font.into()), Some(root.into()), None, None], reference.map(f64::from)), self.negative)
+    }
+    pub(crate) fn text(&self) -> String {
+        let text = self.math.text();
+        text.strip_prefix("calc(").and_then(|text| text.strip_suffix(')')).filter(|_| self.literal).map_or_else(|| text.clone(), str::to_owned)
+    }
+    pub(super) fn negated(&self) -> Length { Self::length(self.math.negated(), true) }
+}
+
+/// The sum of two lengths whose fonts are known.
+pub(super) fn sum(first: &Length, second: &Length) -> Option<Length> {
+    let math = |length: &Length| Some(match length {
+        Length::Px(value) => math::Calculation::sum(f64::from(*value), 0.0),
+        Length::Percent(value) => math::Calculation::sum(0.0, f64::from(*value)),
+        Length::Calc(value) if value.coefficients[2..].iter().all(|part| *part == 0.0) =>
+            math::Calculation::sum(f64::from(value.coefficients[0]), f64::from(value.coefficients[1])),
+        Length::Math(value) => value.math.clone(),
+        _ => return None,
+    });
+    Some(MathLength::length(math(first)?.plus(&math(second)?), true))
+}
+
+fn general(source: &str, percentages: Percentages) -> Option<math::Calculation> {
+    if source.len() > MAX_GROUPED_BOX_BYTES || !source.is_ascii() || source.bytes().any(|byte| byte == 0x0b) { return None; }
+    math::Calculation::parse_with_units(source, percentages)
+}
+
 #[derive(Clone, Copy)]
 enum Value {
     Number(f64),
@@ -298,12 +377,12 @@ pub(super) fn viewport_literal(source: &str, negative: bool) -> Option<Length> {
         return None;
     }
     let source = source.to_ascii_lowercase();
-    let (number, slot) = if let Some(number) = source.strip_suffix("vw") {
-        (number, 4)
-    } else if let Some(number) = source.strip_suffix("vh") {
-        (number, 5)
-    } else {
-        return None;
+    let slot = if source.ends_with("vw") { 4 } else { 5 };
+    let Some(number) = source.strip_suffix("vw").or_else(|| source.strip_suffix("vh"))
+        .filter(|number| number.ends_with(|end: char| end.is_ascii_digit())) else {
+        let (number, unit) = syntax::number(&source).filter(|(value, unit)| unit.contains('v') && (negative || *value >= 0.0))?;
+        return math::Calculation::single(number.clamp(-10_000.0, 10_000.0), unit)
+            .map(|math| Length::Math(Arc::new(MathLength { math, negative, literal: true })));
     };
     let number = syntax::whole_number(number).filter(|value| negative || *value >= 0.0)? as f32;
     let mut c = [0.0; 6];
@@ -317,10 +396,10 @@ pub(super) fn viewport_literal(source: &str, negative: bool) -> Option<Length> {
     }))
 }
 pub(super) fn resolve_viewport(value: Length, environment: Option<MediaEnvironment>) -> Length {
-    if let Length::Calc(value) = value {
-        Length::Calc(value.viewport(environment))
-    } else {
-        value
+    match value {
+        Length::Calc(value) => Length::Calc(value.viewport(environment)),
+        Length::Math(ref math) => math.viewport(environment).unwrap_or(value),
+        value => value,
     }
 }
 
@@ -340,19 +419,19 @@ fn calculation_with(source: &str, unit: &dyn Fn(&str) -> Option<(usize, f64)>) -
 // Retain the percentage type through arithmetic and specified serialization;
 // conversion to the unit interval belongs to the opacity computed-value stage.
 pub(super) fn opacity(source: &str) -> Option<(f64, bool)> {
-    if source.as_bytes().contains(&0x0b)
-        || !source.get(..5).is_some_and(|prefix| prefix.eq_ignore_ascii_case("calc("))
-    { return None; }
-    match calculation(source, true)? {
-        Value::Number(value) => Some((value, false)),
-        Value::Length(c, units) if units == 2 => Some((c[1], true)),
+    let math = general(source, Percentages::Separate)?;
+    let value = math.value(0.0).clamp(-f64::from(f32::MAX), f64::from(f32::MAX));
+    match math.kind() {
+        MathKind::NUMBER => Some((value, false)),
+        MathKind::PERCENT => Some((value, true)),
         _ => None,
     }
 }
 
 pub(super) fn length(source: &str, negative: bool) -> Option<Length> {
-    let Value::Length(c, units) = calculation(source, true)? else { return None; };
-    length_value(c, units, negative)
+    if let Some(Value::Length(c, units)) = calculation(source, true) { return length_value(c, units, negative); }
+    let math = general(source, Percentages::Length).filter(|math| math.kind() == MathKind::LENGTH)?;
+    Some(MathLength::length(math, negative))
 }
 
 // Leading preserves a unitless inherited factor or a computed length.
@@ -360,25 +439,37 @@ pub(super) fn length(source: &str, negative: bool) -> Option<Length> {
 // unavailable dimensions remain unresolved before inheritance.
 pub(super) fn line_height(source: &str) -> Option<LineHeight> {
     if source.as_bytes().contains(&0x0b) { return None; }
-    match calculation(source, true)? {
-        Value::Number(value) => (value.is_finite() && value.abs() <= f32::MAX as f64)
-            .then(|| LineHeight::Factor(value.max(0.0) as f32)),
-        Value::Length(c, units) =>
-            length_value(c, units, false).map(LineHeight::Length),
-    }
+    number(source).map(LineHeight::Factor).or_else(|| length(source, false).map(LineHeight::Length))
 }
 
 // A tab interval preserves the evaluator's number/length type. Parse once;
 // callers retain the same declared arithmetic work and storage charge.
 pub(super) fn tab_size(source: &str) -> Option<TabSize> {
-    match calculation(source, true)? {
-        Value::Number(value) => (value.is_finite() && value.abs() <= f32::MAX as f64)
-            .then(|| TabSize::Spaces(value.max(0.0) as f32)),
-        Value::Length(c, units) => {
-            let length = length_value(c, units, false)?;
-            (!length.has_percentage()).then_some(TabSize::Length(length))
-        }
-    }
+    number(source).map(TabSize::Spaces)
+        .or_else(|| length(source, false).filter(|length| !length.has_percentage()).map(TabSize::Length))
+}
+
+/// A calculated number. Infinity ends at the largest number.
+pub(super) fn any_number(source: &str) -> Option<f64> {
+    let math = general(source, Percentages::Invalid).filter(|math| math.kind() == MathKind::NUMBER)?;
+    Some(math.value(0.0).clamp(-f64::from(f32::MAX), f64::from(f32::MAX)))
+}
+
+/// A calculated number as a whole one. A half goes up.
+/// https://www.w3.org/TR/css-values-4/#calc-integer
+pub(super) fn integer(source: &str) -> Option<i32> {
+    // The conversion ends at the limits of its type.
+    any_number(source).map(|value| (value + 0.5).floor() as i32)
+}
+
+/// How a calculated number is written in a declaration.
+pub(super) fn number_text(source: &str) -> Option<String> {
+    general(source, Percentages::Invalid).filter(|math| math.kind() == MathKind::NUMBER).map(|math| math.text())
+}
+
+/// A calculated number that is not below zero.
+fn number(source: &str) -> Option<f32> {
+    any_number(source).map(|value| value.max(0.0) as f32)
 }
 
 fn length_value(c: [f64; 6], units: u8, negative: bool) -> Option<Length> {
@@ -414,14 +505,27 @@ fn length_value(c: [f64; 6], units: u8, negative: bool) -> Option<Length> {
 // The outer transform grammar checks source size/depth before this evaluator.
 pub(super) fn transform_length(source: &str) -> Option<Length> {
     if source.as_bytes().contains(&0x0b) { return None; }
-    let Value::Length(c, units) = calculation(source, true)? else { return None; };
-    if !c.iter().all(|v| v.is_finite() && v.abs() <= 10_000.0)
-    { return None; }
-    Some(Length::Calc(CalculatedLength {
-        coefficients: c.map(|v| v as f32),
-        nonnegative: false,
-        percentage: units & 2 != 0,
-        units,
-        literal: false,
-    }))
+    if let Some(Value::Length(c, units)) = calculation(source, true) {
+        if !c.iter().all(|v| v.is_finite() && v.abs() <= 10_000.0) { return None; }
+        return Some(Length::Calc(CalculatedLength {
+            coefficients: c.map(|v| v as f32),
+            nonnegative: false,
+            percentage: units & 2 != 0,
+            units,
+            literal: false,
+        }));
+    }
+    let math = general(source, Percentages::Length).filter(|math| math.kind() == MathKind::LENGTH)?;
+    // The text of the declaration keeps the function, also around one number
+    // and around infinity. Computing the value brings it into its range.
+    Some(match math.linear().filter(|_| math.unknown() == 0) {
+        Some((pixels, percent)) if pixels.is_finite() && percent.is_finite() => Length::Calc(CalculatedLength {
+            coefficients: [pixels as f32, percent as f32, 0.0, 0.0, 0.0, 0.0],
+            nonnegative: false,
+            percentage: math.has_percent(),
+            units: 1 | u8::from(math.has_percent()) << 1,
+            literal: false,
+        }),
+        _ => Length::Math(Arc::new(MathLength { math, negative: true, literal: false })),
+    })
 }

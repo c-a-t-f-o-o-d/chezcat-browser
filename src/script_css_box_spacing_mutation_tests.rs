@@ -350,7 +350,7 @@ fn css_scroll_spacing_side_pending_substitution_survives_mutation_and_custom_pro
         let name=format!("{family}-{}",["top","right","bottom","left"][side]);p.begin_job();let mut b=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};let result=b.set_style(n,&name,if clear{""}else{"9px"},"");assert!(result.is_ok(),"Pending-substitution qualification must succeed without losing sibling semantics: {family}/{side}/clear={clear}: {result:?}");drop(b);
         for values in [[1,2,3,4],[8,12,16,20]] {
             let update=format!("document.getElementById('target').style.setProperty('--Gap','{}px {}px {}px {}px');",values[0],values[1],values[2],values[3]);run(&mut d,&mut f,&mut p,&update);
-            let styles=crate::css::compute(&d,&HashMap::new());let actual=if family=="scroll-margin"{styles[n].scroll_margin}else{styles[n].scroll_padding};
+            let styles=crate::css::compute(&d,&HashMap::new());let actual=if family=="scroll-margin"{styles[n].scroll_margin.clone()}else{styles[n].scroll_padding.clone()};
             for i in 0..4 {let expected=if i==side{if clear{if family=="scroll-margin"{crate::css::Length::Px(0.0)}else{crate::css::Length::Auto}}else{crate::css::Length::Px(9.0)}}else{crate::css::Length::Px(values[i]as f32)};assert_eq!(actual[i],expected,"pending sibling {family}/{side}/{i}");}
         }
     }}}
@@ -422,7 +422,7 @@ for(var family of ['scroll-margin','scroll-padding'])for(var side of ['top','rig
         let edited=d.attr(n,"style").unwrap();assert_eq!(edited.find(&format!("{family}-inline-start:")).unwrap()>edited.find(&format!("{family}-left:")).unwrap(),logical_after);
         for values in [[1,2,3,4],[8,12,16,20]] {
             run(&mut d,&mut f,&mut p,&format!("document.getElementById('target').style.setProperty('--Gap','{}px {}px {}px {}px');",values[0],values[1],values[2],values[3]));
-            let styles=crate::css::compute(&d,&HashMap::new());let actual=if family=="scroll-margin"{styles[n].scroll_margin}else{styles[n].scroll_padding};
+            let styles=crate::css::compute(&d,&HashMap::new());let actual=if family=="scroll-margin"{styles[n].scroll_margin.clone()}else{styles[n].scroll_padding.clone()};
             assert_eq!(actual,[crate::css::Length::Px(values[0]as f32),crate::css::Length::Px(9.0),crate::css::Length::Px(values[2]as f32),crate::css::Length::Px(values[3]as f32)],"pending physical computation {family}/{logical_after}");
         }
     }}

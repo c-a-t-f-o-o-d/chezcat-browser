@@ -267,7 +267,7 @@ impl DocumentPainter<'_> {
                             }));
                     }
                 }
-                PaintItem::Background { node, x, y, width, height, origin_insets, clip_insets, presentation, radius, backing_color, .. } => {
+                PaintItem::Background { node, x, y, width, height, origin_insets, clip_insets, ref presentation, radius, backing_color, .. } => {
                     let y = y + top - self.scroll;
                     let visible = x < self.width && x.saturating_add(width) > 0
                         && y < bottom && y.saturating_add(height) > top;
@@ -275,7 +275,7 @@ impl DocumentPainter<'_> {
                     let visible = visible || PAINT_OFFSCREEN_BACKGROUNDS.load(std::sync::atomic::Ordering::Relaxed);
                     if self.view == View::Page && visible {
                         {
-                            let mut presentation = presentation;
+                            let mut presentation = presentation.clone();
                             if let Some(sharp) = self.sharp { presentation.size = sharp.background_size(node, presentation.size); }
                             let mut bitmap = self.backgrounds.get(&node).cloned();
                             let rect = crate::paint::ClipRect::new(x, y, width, height);

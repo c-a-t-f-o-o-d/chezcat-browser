@@ -56,9 +56,9 @@ fn spacing_defaults_each_literal_longhand_inherits_only_its_own_side() {
             let mut margin = pixels([11.0, 12.0, 13.0, 14.0]);
             let mut padding = pixels([21.0, 22.0, 23.0, 24.0]);
             if property == "margin" {
-                margin[index] = pixels([2.0, 4.0, 6.0, 8.0])[index];
+                margin[index] = pixels([2.0, 4.0, 6.0, 8.0])[index].clone();
             } else {
-                padding[index] = pixels([3.0, 5.0, 7.0, 9.0])[index];
+                padding[index] = pixels([3.0, 5.0, 7.0, 9.0])[index].clone();
             }
             assert_eq!(child.margin, margin, "{property}-{side}");
             assert_eq!(child.padding, padding, "{property}-{side}");
@@ -305,5 +305,5 @@ fn spacing_defaults_leave_other_box_properties_and_invalid_ranges_unchanged() {
     assert_eq!(child.border_width, pixels([2.0; 4]));
     assert_eq!(child.border_solid, [true; 4]);
     assert_eq!(child.border_color, [Some(0x0000ff); 4]);
-    assert_eq!(child.gap, [Length::Px(3.0); 2]);
+    assert_eq!(child.gap, [const { Length::Px(3.0) }; 2]);
 }

@@ -1,7 +1,7 @@
 //! Original signed-length collapsed word-spacing data and cascade.
 use super::*;
 pub(super) fn inherited(parent:&Style)->Length {
- custom_properties::inherited_layout_length(parent.word_spacing,parent)
+ custom_properties::inherited_layout_length(parent.word_spacing.clone(),parent)
 }
 pub(super) fn parse(value:&str)->Option<Length>{
  if value=="normal"{return Some(Length::Px(0.0));}
@@ -17,10 +17,10 @@ pub(super) fn apply(style:&mut Style,parent:&Style,declaration:&Declaration,vari
  let raw=if variable{match variables.substitute(source,budget)?{Some(value)=>{substituted=value;substituted.as_str()},None=>"unset"}}else{source.as_str()};
  budget.work(raw.len().max(1).div_ceil(64).saturating_mul(512))?;budget.copy(raw.len().saturating_mul(64))?;
  let value=raw.trim_ascii().to_ascii_lowercase();
- if value.contains("calc("){let(work,copies)=sizing_math::cost(&value);budget.work(work)?;budget.copy(copies)?;}
+ if math::contained(&value){let(work,copies)=sizing_math::cost(&value);budget.work(work)?;budget.copy(copies)?;}
  let result=match value.as_str(){
   "initial"=>Some((Length::Px(0.0),true)),
-  "inherit"|"unset"|"revert"|"revert-layer"=>Some(parent_value),
+  "inherit"|"unset"|"revert"|"revert-layer"=>Some(parent_value.clone()),
   _=>parse(&value).map(|length|(length,true)),
  };
  let accepted=if let Some((result,known))=result{style.word_spacing=result;style.word_spacing_known=known;true}else if variable{style.word_spacing=parent_value.0;style.word_spacing_known=parent_value.1;true}else{false};
