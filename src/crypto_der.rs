@@ -150,6 +150,411 @@ pub fn encode(tag: Tag, value: &[u8]) -> Result<Vec<u8>, String> {
     Ok(output)
 }
 
+const INTEGER_TAG: Tag = Tag { class: TagClass::Universal, constructed: false, number: 2 };
+
+/// Validate canonical signed two's-complement contents without applying a key schema.
+pub fn validate_integer_contents(value: &[u8]) -> Result<(), String> {
+    if value.is_empty()
+        || value.len() > MAX_VALUE_BYTES
+        || value.len() > 1
+            && (value[0] == 0 && value[1] & 0x80 == 0
+                || value[0] == 0xff && value[1] & 0x80 != 0)
+    {
+        return Err("Empty or non-minimal DER integer.".into());
+    }
+    Ok(())
+}
+
+/// Decode an admitted INTEGER frame; the returned bytes retain the signed form.
+pub fn integer_value(tlv: Tlv<'_>) -> Result<&[u8], String> {
+    if tlv.tag != INTEGER_TAG {
+        return Err("Expected primitive universal DER INTEGER.".into());
+    }
+    validate_integer_contents(tlv.value)?;
+    Ok(tlv.value)
+}
+
+pub fn decode_integer(input: &[u8]) -> Result<&[u8], String> {
+    integer_value(decode_exact(input)?)
+}
+
+/// The caller supplies canonical signed contents, never an unsigned key magnitude.
+pub fn encode_integer(value: &[u8]) -> Result<Vec<u8>, String> {
+    validate_integer_contents(value)?;
+    encode(INTEGER_TAG, value)
+}
+
+pub fn encode_integer_i128(value: i128) -> Result<Vec<u8>, String> {
+    let bytes = value.to_be_bytes();
+    let mut start = 0;
+    while start + 1 < bytes.len()
+        && (bytes[start] == 0 && bytes[start + 1] & 0x80 == 0
+            || bytes[start] == 0xff && bytes[start + 1] & 0x80 != 0)
+    {
+        start += 1;
+    }
+    encode_integer(&bytes[start..])
+}
+
+const BIT_STRING_TAG: Tag = Tag { class: TagClass::Universal, constructed: false, number: 3 };
+
+fn validate_bit_string_bits(bits: &[u8], unused: u8) -> Result<(), String> {
+    if bits.len().checked_add(1).is_none_or(|size| size > MAX_VALUE_BYTES)
+        || unused > 7
+        || bits.is_empty() && unused != 0
+        || bits.last().is_some_and(|byte| byte & ((1 << unused) - 1) != 0)
+    {
+        return Err("Invalid unused bits in DER bit string.".into());
+    }
+    Ok(())
+}
+
+/// Validate primitive BIT STRING contents without changing the caller's bit length.
+pub fn bit_string_contents(value: &[u8]) -> Result<(&[u8], u8), String> {
+    let (&unused, bits) = value.split_first().ok_or("Empty DER bit-string encoding.")?;
+    validate_bit_string_bits(bits, unused)?;
+    Ok((bits, unused))
+}
+
+pub fn bit_string_value(tlv: Tlv<'_>) -> Result<(&[u8], u8), String> {
+    if tlv.tag != BIT_STRING_TAG {
+        return Err("Expected primitive universal DER BIT STRING.".into());
+    }
+    bit_string_contents(tlv.value)
+}
+
+pub fn decode_bit_string(input: &[u8]) -> Result<(&[u8], u8), String> {
+    bit_string_value(decode_exact(input)?)
+}
+
+/// Encode exactly the bits supplied; zero bits at the end remain part of the value.
+pub fn encode_bit_string(bits: &[u8], unused: u8) -> Result<Vec<u8>, String> {
+    let size = bits.len().checked_add(1).ok_or("DER BIT STRING length overflow.")?;
+    if size > MAX_VALUE_BYTES {
+        return Err("DER value exceeds the finite size limit.".into());
+    }
+    validate_bit_string_bits(bits, unused)?;
+    let mut value = Vec::new();
+    value.try_reserve_exact(size).map_err(|_| "DER allocation failed.")?;
+    value.push(unused);
+    value.extend_from_slice(bits);
+    encode(BIT_STRING_TAG, &value)
+}
+
+/// Named-bit ASN.1 schemas remove trailing zero bits before DER encoding.
+pub fn encode_named_bit_string(bits: &[u8], unused: u8) -> Result<Vec<u8>, String> {
+    validate_bit_string_bits(bits, unused)?;
+    let Some(last) = bits.iter().rposition(|byte| *byte != 0) else {
+        return encode_bit_string(&[], 0);
+    };
+    let trailing = bits[last].trailing_zeros() as u8;
+    encode_bit_string(&bits[..=last], trailing)
+}
+
+pub fn decode_named_bit_string(input: &[u8]) -> Result<(&[u8], u8), String> {
+    let (bits, unused) = decode_bit_string(input)?;
+    if bits.last().is_some_and(|byte| byte & (1 << unused) == 0) {
+        return Err("Non-minimal named DER bit string.".into());
+    }
+    Ok((bits, unused))
+}
+
+const OCTET_STRING_TAG: Tag = Tag { class: TagClass::Universal, constructed: false, number: 4 };
+
+/// Return the exact enclosed data octets without interpreting their contents.
+pub fn octet_string_value(tlv: Tlv<'_>) -> Result<&[u8], String> {
+    if tlv.tag != OCTET_STRING_TAG {
+        return Err("Expected primitive universal DER OCTET STRING.".into());
+    }
+    Ok(tlv.value)
+}
+
+pub fn decode_octet_string(input: &[u8]) -> Result<&[u8], String> {
+    octet_string_value(decode_exact(input)?)
+}
+
+pub fn encode_octet_string(value: &[u8]) -> Result<Vec<u8>, String> {
+    encode(OCTET_STRING_TAG, value)
+}
+
+const NULL_TAG: Tag = Tag { class: TagClass::Universal, constructed: false, number: 5 };
+
+/// A present NULL has exactly zero content octets. Schema policy decides whether it is present.
+pub fn null_value(tlv: Tlv<'_>) -> Result<(), String> {
+    if tlv.tag != NULL_TAG || !tlv.value.is_empty() {
+        return Err("Expected empty primitive universal DER NULL.".into());
+    }
+    Ok(())
+}
+
+pub fn decode_null(input: &[u8]) -> Result<(), String> {
+    null_value(decode_exact(input)?)
+}
+
+pub fn encode_null() -> Result<Vec<u8>, String> {
+    encode(NULL_TAG, &[])
+}
+
+const OID_TAG: Tag = Tag { class: TagClass::Universal, constructed: false, number: 6 };
+pub const MAX_OID_ARCS: usize = 8192;
+pub const MAX_OID_ARC_BYTES: usize = 4096;
+
+// Subidentifiers use little-endian octets internally so base-128 arithmetic cannot
+// truncate an admitted arc to a machine integer.
+fn oid_subidentifier(input: &[u8], at: &mut usize, max_bytes: usize) -> Result<Vec<u8>, String> {
+    let mut value = vec![0u8];
+    let mut first = true;
+    loop {
+        let byte = *input.get(*at).ok_or("Unterminated DER OID subidentifier.")?;
+        *at += 1;
+        if first && byte == 0x80 {
+            return Err("Non-minimal DER OID subidentifier.".into());
+        }
+        first = false;
+        let mut carry = u16::from(byte & 0x7f);
+        for digit in &mut value {
+            let wide = u16::from(*digit) * 128 + carry;
+            *digit = wide as u8;
+            carry = wide >> 8;
+        }
+        while carry != 0 {
+            if value.len() >= max_bytes {
+                return Err("DER OID arc exceeds the finite size limit.".into());
+            }
+            value.try_reserve(1).map_err(|_| "DER OID allocation failed.")?;
+            value.push(carry as u8);
+            carry >>= 8;
+        }
+        if byte & 0x80 == 0 {
+            return Ok(value);
+        }
+    }
+}
+
+fn oid_subtract_small(value: &mut Vec<u8>, amount: u8) {
+    let mut borrow = u16::from(amount);
+    for digit in value.iter_mut() {
+        if borrow == 0 { break; }
+        let current = u16::from(*digit);
+        *digit = current.wrapping_sub(borrow) as u8;
+        borrow = u16::from(current < borrow);
+    }
+    while value.len() > 1 && value.last() == Some(&0) {
+        value.pop();
+    }
+}
+
+fn oid_append_subidentifier(output: &mut Vec<u8>, arc: &[u8]) -> Result<(), String> {
+    let mut value = Vec::new();
+    value.try_reserve_exact(arc.len()).map_err(|_| "DER OID allocation failed.")?;
+    value.extend(arc.iter().rev().copied());
+    let mut groups = Vec::new();
+    while value.len() != 1 || value[0] != 0 {
+        let mut remainder = 0u16;
+        for digit in value.iter_mut().rev() {
+            let wide = (remainder << 8) | u16::from(*digit);
+            *digit = (wide / 128) as u8;
+            remainder = wide % 128;
+        }
+        groups.try_reserve(1).map_err(|_| "DER OID allocation failed.")?;
+        groups.push(remainder as u8);
+        while value.len() > 1 && value.last() == Some(&0) {
+            value.pop();
+        }
+    }
+    if groups.is_empty() { groups.push(0); }
+    if output.len().checked_add(groups.len()).is_none_or(|size| size > MAX_VALUE_BYTES) {
+        return Err("DER OID exceeds the finite size limit.".into());
+    }
+    output.try_reserve(groups.len()).map_err(|_| "DER OID allocation failed.")?;
+    for (index, group) in groups.iter().rev().enumerate() {
+        output.push(*group | if index + 1 == groups.len() { 0 } else { 0x80 });
+    }
+    Ok(())
+}
+
+/// Each arc is a canonical unsigned big-endian magnitude; zero is `[0]`.
+pub fn oid_value(tlv: Tlv<'_>) -> Result<Vec<Vec<u8>>, String> {
+    if tlv.tag != OID_TAG || tlv.value.is_empty() {
+        return Err("Expected nonempty primitive universal DER OBJECT IDENTIFIER.".into());
+    }
+    let mut at = 0;
+    let mut combined = oid_subidentifier(tlv.value, &mut at, MAX_OID_ARC_BYTES + 1)?;
+    let root = if combined.len() == 1 && combined[0] < 40 {
+        0
+    } else if combined.len() == 1 && combined[0] < 80 {
+        oid_subtract_small(&mut combined, 40);
+        1
+    } else {
+        oid_subtract_small(&mut combined, 80);
+        2
+    };
+    if combined.len() > MAX_OID_ARC_BYTES {
+        return Err("DER OID arc exceeds the finite size limit.".into());
+    }
+    combined.reverse();
+    let mut arcs = vec![vec![root], combined];
+    while at < tlv.value.len() {
+        if arcs.len() >= MAX_OID_ARCS {
+            return Err("DER OID has too many arcs.".into());
+        }
+        let mut arc = oid_subidentifier(tlv.value, &mut at, MAX_OID_ARC_BYTES)?;
+        arc.reverse();
+        arcs.try_reserve(1).map_err(|_| "DER OID allocation failed.")?;
+        arcs.push(arc);
+    }
+    Ok(arcs)
+}
+
+pub fn decode_oid(input: &[u8]) -> Result<Vec<Vec<u8>>, String> {
+    oid_value(decode_exact(input)?)
+}
+
+/// Encode numeric arcs without applying an algorithm allowlist or a key schema.
+pub fn encode_oid(arcs: &[Vec<u8>]) -> Result<Vec<u8>, String> {
+    if !(2..=MAX_OID_ARCS).contains(&arcs.len()) || arcs[0].len() != 1 || arcs[0][0] > 2 {
+        return Err("Invalid DER OID root arcs.".into());
+    }
+    for arc in arcs {
+        if arc.is_empty() || arc.len() > MAX_OID_ARC_BYTES || arc.len() > 1 && arc[0] == 0 {
+            return Err("Noncanonical or oversized DER OID arc.".into());
+        }
+    }
+    if arcs[0][0] < 2 && (arcs[1].len() != 1 || arcs[1][0] > 39) {
+        return Err("DER OID second arc exceeds its root range.".into());
+    }
+    let mut first = arcs[1].clone();
+    let mut carry = u16::from(arcs[0][0]) * 40;
+    for digit in first.iter_mut().rev() {
+        let wide = u16::from(*digit) + carry;
+        *digit = wide as u8;
+        carry = wide >> 8;
+    }
+    if carry != 0 {
+        first.try_reserve(1).map_err(|_| "DER OID allocation failed.")?;
+        first.insert(0, carry as u8);
+    }
+    let mut value = Vec::new();
+    oid_append_subidentifier(&mut value, &first)?;
+    for arc in &arcs[2..] {
+        oid_append_subidentifier(&mut value, arc)?;
+    }
+    encode(OID_TAG, &value)
+}
+
+const SEQUENCE_TAG: Tag = Tag { class: TagClass::Universal, constructed: true, number: 16 };
+pub const MAX_SEQUENCE_FIELDS: usize = 256;
+
+/// The caller supplies the exact ASN.1 component tags and a value validator for
+/// the selected schema. A default is its complete canonical DER encoding.
+#[derive(Clone, Copy)]
+pub enum SequencePresence<'a> {
+    Required,
+    Optional,
+    Default(&'a [u8]),
+}
+
+#[derive(Clone, Copy)]
+pub struct SequenceField<'a> {
+    pub tag: Tag,
+    pub presence: SequencePresence<'a>,
+    pub validate: for<'b> fn(Tlv<'b>) -> Result<(), String>,
+}
+
+fn check_sequence_schema(fields: &[SequenceField<'_>]) -> Result<(), String> {
+    if fields.len() > MAX_SEQUENCE_FIELDS {
+        return Err("DER SEQUENCE schema has too many fields.".into());
+    }
+    for (index, field) in fields.iter().enumerate() {
+        valid_tag(field.tag)?;
+        if !matches!(field.presence, SequencePresence::Required)
+            && fields.iter().enumerate().any(|(other, item)| index != other && item.tag == field.tag)
+        {
+            return Err("Ambiguous DER SEQUENCE optional field tag.".into());
+        }
+        if let SequencePresence::Default(default) = field.presence {
+            let parsed = decode_exact(default)?;
+            if parsed.tag != field.tag {
+                return Err("DER SEQUENCE default has the wrong tag.".into());
+            }
+            (field.validate)(parsed)?;
+        }
+    }
+    Ok(())
+}
+
+/// Decode complete children in the order of the selected ASN.1 SEQUENCE schema.
+/// `None` means an absent OPTIONAL or DEFAULT component, not an empty value.
+pub fn decode_sequence_fields<'a>(input: &'a [u8], fields: &[SequenceField<'_>])
+    -> Result<Vec<Option<Tlv<'a>>>, String>
+{
+    check_sequence_schema(fields)?;
+    let outer = decode_exact(input)?;
+    if outer.tag != SEQUENCE_TAG {
+        return Err("Expected constructed universal DER SEQUENCE.".into());
+    }
+    let mut cursor = outer.value;
+    let mut values = Vec::new();
+    values.try_reserve_exact(fields.len()).map_err(|_| "DER SEQUENCE allocation failed.")?;
+    for field in fields {
+        let next = if cursor.is_empty() { None } else { Some(decode_prefix(cursor)?) };
+        if next.is_some_and(|child| child.tag == field.tag) {
+            let child = next.unwrap();
+            (field.validate)(child)?;
+            if let SequencePresence::Default(default) = field.presence {
+                if child.full == default {
+                    return Err("DER SEQUENCE explicitly encodes a default value.".into());
+                }
+            }
+            values.push(Some(child));
+            cursor = &cursor[child.full.len()..];
+        } else if matches!(field.presence, SequencePresence::Required) {
+            return Err("Missing or misordered required DER SEQUENCE field.".into());
+        } else {
+            values.push(None);
+        }
+    }
+    if !cursor.is_empty() {
+        return Err("Duplicate or unexpected DER SEQUENCE field.".into());
+    }
+    Ok(values)
+}
+
+/// Encode one value per declared component. Complete children are checked
+/// before inclusion; present DEFAULT values are omitted as DER requires.
+pub fn encode_sequence_fields(fields: &[SequenceField<'_>], values: &[Option<&[u8]>])
+    -> Result<Vec<u8>, String>
+{
+    check_sequence_schema(fields)?;
+    if fields.len() != values.len() {
+        return Err("DER SEQUENCE field count differs from schema.".into());
+    }
+    let mut content = Vec::new();
+    for (field, value) in fields.iter().zip(values) {
+        let Some(value) = value else {
+            if matches!(field.presence, SequencePresence::Required) {
+                return Err("Missing required DER SEQUENCE field.".into());
+            }
+            continue;
+        };
+        let child = decode_exact(value)?;
+        if child.tag != field.tag {
+            return Err("Wrong DER SEQUENCE field tag or order.".into());
+        }
+        (field.validate)(child)?;
+        if matches!(field.presence, SequencePresence::Default(default) if default == *value) {
+            continue;
+        }
+        let size = content.len().checked_add(value.len()).ok_or("DER SEQUENCE size overflow.")?;
+        if size > MAX_VALUE_BYTES {
+            return Err("DER SEQUENCE exceeds the finite size limit.".into());
+        }
+        content.try_reserve(value.len()).map_err(|_| "DER SEQUENCE allocation failed.")?;
+        content.extend_from_slice(value);
+    }
+    encode(SEQUENCE_TAG, &content)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -200,5 +605,337 @@ mod tests {
         assert!(decode_exact(&outer).is_err());
         let malformed = decode_prefix(&[0x30, 2, 0x02, 1, 9]).unwrap();
         assert!(decode_prefix(malformed.value).is_err());
+    }
+
+    #[test]
+    fn integer_signed_zero_and_sign_bit_boundaries() {
+        for (number, bytes) in [
+            (0, &[2, 1, 0][..]), (1, &[2, 1, 1]), (127, &[2, 1, 0x7f]),
+            (128, &[2, 2, 0, 0x80]), (255, &[2, 2, 0, 0xff]),
+            (256, &[2, 2, 1, 0]), (-1, &[2, 1, 0xff]),
+            (-128, &[2, 1, 0x80]), (-129, &[2, 2, 0xff, 0x7f]),
+            (-256, &[2, 2, 0xff, 0]),
+        ] {
+            assert_eq!(encode_integer_i128(number).unwrap(), bytes);
+            assert_eq!(decode_integer(bytes).unwrap(), &bytes[2..]);
+        }
+        for number in [i128::MIN, i128::MIN + 1, -65537, 65536, i128::MAX] {
+            let encoded = encode_integer_i128(number).unwrap();
+            let value = decode_integer(&encoded).unwrap();
+            assert_eq!(encode_integer(value).unwrap(), encoded);
+            assert_eq!(value[0] & 0x80 != 0, number < 0);
+        }
+    }
+
+    #[test]
+    fn integer_rejects_nonminimal_constructed_and_wrong_tags() {
+        for value in [&[][..], &[0, 0], &[0, 0x7f], &[0xff, 0xff], &[0xff, 0x80]] {
+            assert!(validate_integer_contents(value).is_err());
+            assert!(encode_integer(value).is_err());
+        }
+        for bytes in [
+            &[2, 0][..], &[2, 2, 0, 1], &[2, 2, 0xff, 0xff],
+            &[0x22, 1, 0], &[0x82, 1, 0], &[3, 1, 0],
+            &[2, 0x81, 1, 0], &[2, 2, 0], &[2, 1],
+        ] {
+            assert!(decode_integer(bytes).is_err(), "accepted {bytes:?}");
+        }
+        assert!(decode_integer(&[2, 1, 0, 2, 1, 1]).is_err());
+        assert_eq!(integer_value(decode_prefix(&[2, 1, 0, 2, 1, 1]).unwrap()).unwrap(), &[0]);
+        let wide = vec![1; 128];
+        let frame = encode_integer(&wide).unwrap();
+        assert_eq!(&frame[..3], &[2, 0x81, 0x80]);
+        assert_eq!(decode_integer(&frame).unwrap(), wide);
+        assert!(validate_integer_contents(&vec![1; MAX_VALUE_BYTES + 1]).is_err());
+    }
+
+    #[test]
+    fn bit_string_preserves_exact_bits_and_named_form_trims_only_when_requested() {
+        let x690_example = [3, 7, 4, 0x0a, 0x3b, 0x5f, 0x29, 0x1c, 0xd0];
+        assert_eq!(decode_bit_string(&x690_example).unwrap(), (&x690_example[3..], 4));
+        assert_eq!(encode_bit_string(&x690_example[3..], 4).unwrap(), x690_example);
+        for (bits, unused) in [(&[][..], 0), (&[0x80][..], 7), (&[0x80, 0][..], 0),
+                               (&[0xff, 0xf0][..], 4), (&[0][..], 0)] {
+            let frame = encode_bit_string(bits, unused).unwrap();
+            assert_eq!(decode_bit_string(&frame).unwrap(), (bits, unused));
+        }
+        assert_eq!(encode_named_bit_string(&[0x80, 0], 0).unwrap(), [3, 2, 7, 0x80]);
+        assert_eq!(encode_named_bit_string(&[0, 0], 0).unwrap(), [3, 1, 0]);
+        assert_eq!(decode_named_bit_string(&[3, 2, 7, 0x80]).unwrap(), (&[0x80][..], 7));
+        assert!(decode_named_bit_string(&[3, 2, 0, 0x80]).is_err());
+        assert!(decode_named_bit_string(&[3, 2, 0, 0]).is_err());
+    }
+
+    #[test]
+    fn bit_string_rejects_malformed_constructed_and_oversized_values() {
+        for frame in [
+            &[3, 0][..], &[3, 1, 1], &[3, 2, 8, 0], &[3, 2, 1, 1],
+            &[3, 2, 7, 0x81], &[0x23, 1, 0], &[0x83, 1, 0],
+            &[3, 0x81, 1, 0], &[3, 2, 0], &[3, 1], &[3, 1, 0, 0],
+        ] {
+            assert!(decode_bit_string(frame).is_err(), "accepted {frame:?}");
+        }
+        for (bits, unused) in [(&[][..], 1), (&[0][..], 8), (&[0x81][..], 7)] {
+            assert!(encode_bit_string(bits, unused).is_err());
+            assert!(encode_named_bit_string(bits, unused).is_err());
+        }
+        assert!(encode_bit_string(&vec![0; MAX_VALUE_BYTES], 0).is_err());
+        let bits = vec![0xff; MAX_VALUE_BYTES - 1];
+        let frame = encode_bit_string(&bits, 0).unwrap();
+        assert_eq!(decode_bit_string(&frame).unwrap(), (bits.as_slice(), 0));
+    }
+
+    #[test]
+    fn octet_string_preserves_empty_zero_and_uninterpreted_octets() {
+        for (value, frame) in [
+            (&[][..], &[4, 0][..]),
+            (&[0][..], &[4, 1, 0]),
+            (&[0, 0xff, 2, 1][..], &[4, 4, 0, 0xff, 2, 1]),
+        ] {
+            assert_eq!(encode_octet_string(value).unwrap(), frame);
+            assert_eq!(decode_octet_string(frame).unwrap(), value);
+        }
+        for size in [127, 128, 255, 256, MAX_VALUE_BYTES] {
+            let mut value = vec![0xa5; size];
+            value[size - 1] = 0;
+            let frame = encode_octet_string(&value).unwrap();
+            assert_eq!(decode_octet_string(&frame).unwrap(), value);
+        }
+    }
+
+    #[test]
+    fn octet_string_rejects_constructed_and_malformed_frames() {
+        for frame in [
+            &[][..], &[4], &[4, 1], &[4, 0x81],
+            &[4, 0x81, 1, 0], &[0x24, 0], &[0x84, 0],
+            &[2, 1, 0], &[4, 0, 4, 0],
+        ] {
+            assert!(decode_octet_string(frame).is_err(), "accepted {frame:?}");
+        }
+        assert!(encode_octet_string(&vec![0; MAX_VALUE_BYTES + 1]).is_err());
+        let nested = [4, 2, 2, 1];
+        assert_eq!(decode_octet_string(&nested).unwrap(), &[2, 1]);
+    }
+
+    #[test]
+    fn null_is_present_primitive_and_empty() {
+        assert_eq!(encode_null().unwrap(), [5, 0]);
+        assert_eq!(decode_null(&[5, 0]), Ok(()));
+        assert_eq!(null_value(decode_prefix(&[5, 0, 2, 1, 0]).unwrap()), Ok(()));
+        assert!(decode_null(&[]).is_err());
+    }
+
+    #[test]
+    fn null_rejects_nonempty_constructed_and_noncanonical_frames() {
+        for frame in [
+            &[][..], &[5], &[5, 1], &[5, 1, 0], &[0x25, 0],
+            &[0x85, 0], &[4, 0], &[5, 0x81, 0], &[5, 0, 5, 0],
+        ] {
+            assert!(decode_null(frame).is_err(), "accepted {frame:?}");
+        }
+        assert!(null_value(decode_prefix(&[5, 1, 0]).unwrap()).is_err());
+    }
+
+    #[test]
+    fn oid_packs_first_two_arcs_and_preserves_known_values() {
+        for (arcs, frame) in [
+            (vec![vec![0], vec![0]], vec![6, 1, 0]),
+            (vec![vec![0], vec![39]], vec![6, 1, 39]),
+            (vec![vec![1], vec![0]], vec![6, 1, 40]),
+            (vec![vec![1], vec![39]], vec![6, 1, 79]),
+            (vec![vec![2], vec![0]], vec![6, 1, 80]),
+            (vec![vec![2], vec![3, 231], vec![3]], vec![6, 3, 0x88, 0x37, 3]),
+        ] {
+            assert_eq!(encode_oid(&arcs).unwrap(), frame);
+            assert_eq!(decode_oid(&frame).unwrap(), arcs);
+        }
+        let rsa_encryption = [6, 9, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 1, 1];
+        let arcs = decode_oid(&rsa_encryption).unwrap();
+        assert_eq!(&arcs[..3], &[vec![1], vec![2], vec![3, 72]]);
+        assert_eq!(encode_oid(&arcs).unwrap(), rsa_encryption);
+        assert_ne!(decode_oid(&[6, 1, 42]).unwrap(), decode_oid(&[6, 1, 43]).unwrap());
+    }
+
+    #[test]
+    fn oid_large_arcs_round_trip_without_machine_integer_truncation() {
+        let mut large = vec![0xff; 128];
+        large[0] = 0x80;
+        let arcs = vec![vec![2], large, vec![0], vec![0x80, 0, 1]];
+        let frame = encode_oid(&arcs).unwrap();
+        assert!(frame.len() > 64);
+        assert_eq!(decode_oid(&frame).unwrap(), arcs);
+        assert_eq!(encode_oid(&decode_oid(&frame).unwrap()).unwrap(), frame);
+    }
+
+    #[test]
+    fn oid_refuses_nonminimal_truncated_wrong_tag_and_invalid_roots() {
+        for frame in [
+            &[][..], &[6], &[6, 0], &[6, 1], &[0x26, 1, 0], &[0x86, 1, 0],
+            &[6, 2, 0x80, 0], &[6, 1, 0x81], &[6, 2, 0x81, 0x80],
+            &[6, 0x81, 1, 0], &[6, 1, 0, 6, 1, 0],
+        ] {
+            assert!(decode_oid(frame).is_err(), "accepted {frame:?}");
+        }
+        for arcs in [
+            vec![], vec![vec![2]], vec![vec![3], vec![0]],
+            vec![vec![0], vec![40]], vec![vec![1], vec![40]],
+            vec![vec![2], vec![]], vec![vec![2], vec![0, 1]],
+        ] {
+            assert!(encode_oid(&arcs).is_err(), "encoded {arcs:?}");
+        }
+        assert!(encode_oid(&[vec![2], vec![1; MAX_OID_ARC_BYTES + 1]]).is_err());
+        assert!(encode_oid(&vec![vec![0]; MAX_OID_ARCS + 1]).is_err());
+        let mut huge_subidentifier = vec![0x81; 5_000];
+        *huge_subidentifier.last_mut().unwrap() = 1;
+        let huge_frame = encode(OID_TAG, &huge_subidentifier).unwrap();
+        assert!(decode_oid(&huge_frame).is_err());
+    }
+
+    fn integer_component(value: Tlv<'_>) -> Result<(), String> {
+        integer_value(value).map(|_| ())
+    }
+
+    fn oid_component(value: Tlv<'_>) -> Result<(), String> {
+        oid_value(value).map(|_| ())
+    }
+
+    fn null_component(value: Tlv<'_>) -> Result<(), String> {
+        null_value(value)
+    }
+
+    fn explicit_integer_component(value: Tlv<'_>) -> Result<(), String> {
+        if value.tag.class != TagClass::ContextSpecific || !value.tag.constructed
+            || !matches!(value.tag.number, 2 | 3)
+        {
+            return Err("Wrong explicit INTEGER tag.".into());
+        }
+        decode_integer(value.value).map(|_| ())
+    }
+
+    fn explicit_sequence_component(value: Tlv<'_>) -> Result<(), String> {
+        if value.tag.class != TagClass::ContextSpecific || !value.tag.constructed
+            || !matches!(value.tag.number, 0 | 1)
+            || decode_exact(value.value)?.tag != SEQUENCE_TAG
+        {
+            return Err("Expected explicit algorithm SEQUENCE.".into());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn sequence_uses_selected_rsa_public_key_order_and_complete_children() {
+        // RFC 8017 A.1.1: RSAPublicKey has two required INTEGER components.
+        let fields = [
+            SequenceField { tag: INTEGER_TAG, presence: SequencePresence::Required, validate: integer_component },
+            SequenceField { tag: INTEGER_TAG, presence: SequencePresence::Required, validate: integer_component },
+        ];
+        let modulus = [2, 2, 0, 0x80];
+        let exponent = [2, 3, 1, 0, 1];
+        let encoded = encode_sequence_fields(&fields, &[Some(&modulus), Some(&exponent)]).unwrap();
+        assert_eq!(encoded, [0x30, 9, 2, 2, 0, 0x80, 2, 3, 1, 0, 1]);
+        let decoded = decode_sequence_fields(&encoded, &fields).unwrap();
+        assert_eq!(decoded[0].unwrap().full, modulus);
+        assert_eq!(decoded[1].unwrap().full, exponent);
+        for invalid in [
+            &[0x30, 4, 2, 2, 0, 0x80][..],
+            &[0x30, 9, 2, 2, 0, 0x80, 2, 3, 1, 0, 1, 0],
+            &[0x30, 8, 2, 2, 0, 0x80, 2, 3, 1, 0],
+            &[0x30, 9, 2, 2, 0, 0x80, 2, 3, 0, 0, 1],
+            &[0x10, 0],
+            &[0x31, 0],
+        ] {
+            assert!(decode_sequence_fields(invalid, &fields).is_err(), "accepted {invalid:?}");
+        }
+        assert!(encode_sequence_fields(&fields, &[Some(&modulus), None]).is_err());
+        assert!(encode_sequence_fields(&fields, &[Some(&modulus), Some(&[2, 1, 0, 0])]).is_err());
+    }
+
+    #[test]
+    fn sequence_distinguishes_optional_absence_from_present_empty_null() {
+        // AlgorithmIdentifier has an OID and an optional parameter value; this
+        // selected schema admits a present NULL parameter without erasing it.
+        let fields = [
+            SequenceField { tag: OID_TAG, presence: SequencePresence::Required, validate: oid_component },
+            SequenceField { tag: NULL_TAG, presence: SequencePresence::Optional, validate: null_component },
+        ];
+        let oid = [6, 1, 42];
+        let null = [5, 0];
+        let absent = encode_sequence_fields(&fields, &[Some(&oid), None]).unwrap();
+        let present = encode_sequence_fields(&fields, &[Some(&oid), Some(&null)]).unwrap();
+        assert_eq!(absent, [0x30, 3, 6, 1, 42]);
+        assert_eq!(present, [0x30, 5, 6, 1, 42, 5, 0]);
+        assert!(decode_sequence_fields(&absent, &fields).unwrap()[1].is_none());
+        assert_eq!(decode_sequence_fields(&present, &fields).unwrap()[1].unwrap().full, null);
+        assert!(decode_sequence_fields(&[0x30, 7, 6, 1, 42, 5, 0, 5, 0], &fields).is_err());
+        assert!(decode_sequence_fields(&[0x30, 5, 5, 0, 6, 1, 42], &fields).is_err());
+        assert!(encode_sequence_fields(&fields, &[Some(&oid), Some(&[5, 1, 0])]).is_err());
+    }
+
+    #[test]
+    fn sequence_omits_selected_pss_salt_default_and_rejects_explicit_default() {
+        // RFC 8017 A.2.3: saltLength [2] INTEGER DEFAULT 20.
+        let salt = [0xa2, 3, 2, 1, 20];
+        let fields = [SequenceField {
+            tag: Tag { class: TagClass::ContextSpecific, constructed: true, number: 2 },
+            presence: SequencePresence::Default(&salt), validate: explicit_integer_component,
+        }];
+        assert_eq!(encode_sequence_fields(&fields, &[Some(&salt)]).unwrap(), [0x30, 0]);
+        assert_eq!(encode_sequence_fields(&fields, &[None]).unwrap(), [0x30, 0]);
+        assert!(decode_sequence_fields(&[0x30, 0], &fields).unwrap()[0].is_none());
+        assert!(decode_sequence_fields(&[0x30, 5, 0xa2, 3, 2, 1, 20], &fields).is_err());
+        let nondefault = [0xa2, 3, 2, 1, 32];
+        let encoded = encode_sequence_fields(&fields, &[Some(&nondefault)]).unwrap();
+        assert_eq!(decode_sequence_fields(&encoded, &fields).unwrap()[0].unwrap().full, nondefault);
+        for malformed in [
+            &[0x30, 5, 0xa2, 3, 2, 2, 32][..],
+            &[0x30, 5, 0xa2, 3, 2, 2, 0],
+            &[0x30, 5, 0x82, 3, 2, 1, 32],
+        ] {
+            assert!(decode_sequence_fields(malformed, &fields).is_err());
+        }
+    }
+
+    #[test]
+    fn sequence_omits_all_rfc8017_pss_parameter_defaults() {
+        // RFC 8017 A.2.3 uses four distinct explicit context tags. Their
+        // algorithm values are still subject to the selected consumer policy.
+        let sha1 = [0x30, 9, 6, 5, 0x2b, 0x0e, 3, 2, 0x1a, 5, 0];
+        let hash = encode(Tag { class: TagClass::ContextSpecific, constructed: true, number: 0 }, &sha1).unwrap();
+        let mut mgf_content = vec![6, 9, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 1, 8];
+        mgf_content.extend_from_slice(&sha1);
+        let mgf_algorithm = encode(SEQUENCE_TAG, &mgf_content).unwrap();
+        let mgf = encode(Tag { class: TagClass::ContextSpecific, constructed: true, number: 1 }, &mgf_algorithm).unwrap();
+        let salt = [0xa2, 3, 2, 1, 20];
+        let trailer = [0xa3, 3, 2, 1, 1];
+        let fields = [
+            SequenceField { tag: Tag { class: TagClass::ContextSpecific, constructed: true, number: 0 }, presence: SequencePresence::Default(&hash), validate: explicit_sequence_component },
+            SequenceField { tag: Tag { class: TagClass::ContextSpecific, constructed: true, number: 1 }, presence: SequencePresence::Default(&mgf), validate: explicit_sequence_component },
+            SequenceField { tag: Tag { class: TagClass::ContextSpecific, constructed: true, number: 2 }, presence: SequencePresence::Default(&salt), validate: explicit_integer_component },
+            SequenceField { tag: Tag { class: TagClass::ContextSpecific, constructed: true, number: 3 }, presence: SequencePresence::Default(&trailer), validate: explicit_integer_component },
+        ];
+        assert_eq!(encode_sequence_fields(&fields, &[Some(&hash), Some(&mgf), Some(&salt), Some(&trailer)]).unwrap(), [0x30, 0]);
+        assert_eq!(decode_sequence_fields(&[0x30, 0], &fields).unwrap().len(), 4);
+        let nondefault_salt = [0xa2, 3, 2, 1, 32];
+        let encoded = encode_sequence_fields(&fields, &[None, None, Some(&nondefault_salt), None]).unwrap();
+        assert_eq!(encoded, [0x30, 5, 0xa2, 3, 2, 1, 32]);
+        let decoded = decode_sequence_fields(&encoded, &fields).unwrap();
+        assert!(decoded[0].is_none() && decoded[1].is_none() && decoded[3].is_none());
+        assert_eq!(decoded[2].unwrap().full, nondefault_salt);
+        for default in [&hash[..], &mgf, &salt, &trailer] {
+            let mut frame = vec![0x30, default.len() as u8];
+            frame.extend_from_slice(default);
+            assert!(decode_sequence_fields(&frame, &fields).is_err());
+        }
+        assert!(decode_sequence_fields(&[0x30, 10, 0xa2, 3, 2, 1, 32, 0xa2, 3, 2, 1, 33], &fields).is_err());
+        assert!(decode_sequence_fields(&[0x30, 10, 0xa3, 3, 2, 1, 2, 0xa2, 3, 2, 1, 32], &fields).is_err());
+    }
+
+    #[test]
+    fn sequence_rejects_ambiguous_schema_and_excess_fields() {
+        let optional = SequenceField { tag: INTEGER_TAG, presence: SequencePresence::Optional, validate: integer_component };
+        let required = SequenceField { tag: INTEGER_TAG, presence: SequencePresence::Required, validate: integer_component };
+        assert!(decode_sequence_fields(&[0x30, 0], &[optional, required]).is_err());
+        assert!(encode_sequence_fields(&[optional, required], &[None, Some(&[2, 1, 1])]).is_err());
+        assert!(decode_sequence_fields(&[0x30, 0], &vec![required; MAX_SEQUENCE_FIELDS + 1]).is_err());
     }
 }

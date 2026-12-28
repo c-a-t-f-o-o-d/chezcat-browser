@@ -859,7 +859,7 @@ fn parse_extensions(sequence: Tlv<'_>) -> Result<Extensions<'_>, String> {
         } else {
             false
         };
-        let value = extension.expect(0x04)?.value;
+        let value = crypto_der::decode_octet_string(extension.expect(0x04)?.full)?;
         extension.finish()?;
         validate_der(value)?;
         match oid {
@@ -939,7 +939,7 @@ fn parse_extensions(sequence: Tlv<'_>) -> Result<Extensions<'_>, String> {
                 if critical {
                     return Err("Subject key identifiers must be noncritical.".into());
                 }
-                let id = single(value, 0x04)?.value;
+                let id = crypto_der::decode_octet_string(single(value, 0x04)?.full)?;
                 check_key_id(id)?;
                 extensions.subject_key_id = Some(id);
             }
@@ -1558,29 +1558,11 @@ fn integer_u32(input: &[u8]) -> Result<u32, String> {
 }
 
 fn validate_integer(input: &[u8]) -> Result<(), String> {
-    if input.is_empty()
-        || input.len() > 1
-            && (input[0] == 0 && input[1] & 0x80 == 0 || input[0] == 0xff && input[1] & 0x80 != 0)
-    {
-        Err("Empty or non-minimal DER integer.".into())
-    } else {
-        Ok(())
-    }
+    crypto_der::validate_integer_contents(input)
 }
 
 fn bit_string(input: &[u8]) -> Result<(&[u8], u8), String> {
-    let (&unused, bits) = input
-        .split_first()
-        .ok_or("Empty DER bit-string encoding.")?;
-    if unused > 7
-        || bits.is_empty() && unused != 0
-        || bits
-            .last()
-            .is_some_and(|byte| byte & ((1 << unused) - 1) != 0)
-    {
-        return Err("Invalid unused bits in DER bit string.".into());
-    }
-    Ok((bits, unused))
+    crypto_der::bit_string_contents(input)
 }
 
 fn validate_oid(input: &[u8]) -> Result<(), String> {
@@ -1914,6 +1896,30 @@ fn decode_base64(input: &[u8]) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn certificate_length_refusals_survive_shared_der_reader() {
+        let chain =
+            parse_pem_certificates(include_bytes!("../tools/https-demo/server-chain.pem")).unwrap();
+        let leaf = &chain[0];
+        assert!(parse_certificate(leaf).is_ok());
+        assert_eq!(leaf[0], 0x30);
+        assert_eq!(leaf[1], 0x82);
+        let body = &leaf[4..];
+
+        let cases: [(&str, Vec<u8>); 5] = [
+            ("truncated length", vec![0x30, 0x82, leaf[2]]),
+            ("redundant leading zero", [vec![0x30, 0x83, 0, leaf[2], leaf[3]], body.to_vec()].concat()),
+            ("long form below 128", [vec![0x30, 0x81, 0x7f], body.to_vec()].concat()),
+            ("oversized length width", [vec![0x30, 0x84, 0xff, 0xff, 0xff, 0xff], body.to_vec()].concat()),
+            ("declared length exceeds input", [vec![0x30, 0x83, 0xff, 0xff, 0xff], body.to_vec()].concat()),
+        ];
+        for (name, malformed) in cases {
+            assert!(parse_certificate(&malformed).is_err(), "{name}");
+        }
+        // With at most three length octets, usize overflow is unreachable;
+        // oversized declarations and excessive width must still be refused.
+    }
 
     #[test]
     fn der_rejects_noncanonical_lengths_integers_bits_and_sets() {
