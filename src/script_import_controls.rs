@@ -124,6 +124,7 @@ impl Bridge<'_> {
             styles_missing_imports: Vec::new(),
             native_focus: crate::html::NativeNode::default(),
             native_hover: crate::html::NativeNode::default(),
+            user_action: Default::default(),
             fragment_target: crate::html::NativeNode::default(),
             fragment_focus_start: crate::html::NativeNode::default(),
         };

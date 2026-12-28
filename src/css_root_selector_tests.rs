@@ -48,7 +48,7 @@ fn css_root_specificity_groups_negation_and_combinators_share_the_real_cascade()
         "<html id=root class=theme><head><style>",
         ":root{color:#112233;background:#aabbcc}html{color:#445566}.theme{background:#334455}",
         ":root,[data-bs-theme=light]{--ink:#123456}",
-        ":root,:active{color:red;--ink:red}",
+        ":root,:active(){color:red;--ink:red}",
         ":root > body > .target:not(:root){color:var(--ink)}",
         "</style></head><body id=body><div id=target class=target>Original</div></body></html>"
     ));
@@ -60,7 +60,7 @@ fn css_root_specificity_groups_negation_and_combinators_share_the_real_cascade()
     for source in [":root,:hover", ":not(:root,:hover)", ":root", "html:root", ":root,[data-bs-theme=light]", ":not(:root)", ":not(:not(:root))"] {
         assert!(valid_query_selector(source), "{source}");
     }
-    for source in [":root()", "::root", ":root,:active", ":not(:root,:active)", ":root >"] {
+    for source in [":root()", "::root", ":root,:active()", ":not(:root,:active())", ":root >"] {
         assert!(!valid_query_selector(source), "{source}");
     }
     assert_eq!(query(&doc, ":root,:hover", &[root,id(&doc,"body"),id(&doc,"target")]),vec![root]);

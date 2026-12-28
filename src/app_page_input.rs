@@ -1,5 +1,6 @@
 //! Native content input follows the document that produced the displayed hit.
 use super::page_document::PageDocument;
+use crate::html::user_action::By;
 use super::page_worker::{Command, PageKey, Refusal, Ticket};
 use super::{App, Drag, Focus, PlatformAction, View};
 use crate::forms::Kind;
@@ -410,6 +411,8 @@ impl std::fmt::Debug for AcceptedForm {
 
 pub(crate) enum PageInput {
     Hover { generation: Option<u64>, node: Option<usize> },
+    /// A press ends without a release that the page hears of.
+    Lift,
     ContextLink{generation:Option<u64>,node:usize,href:String},
     Clipboard(clipboard::Acknowledgement),
     Key(KeyboardInput, Option<TabOrder>, Option<Box<FormContext>>),
@@ -522,7 +525,8 @@ pub(crate) struct InputState {
     press: Option<(InputId, Target)>,
     pressed: Option<Pressed>,
     anchor: Option<(u8, String, Option<String>)>,
-    summary_space: Option<usize>,
+    /// The control or summary that the space key holds down.
+    space: Option<usize>,
     summary_press: Option<usize>,
     label_focus: bool,
     text: VecDeque<(InputId, VecDeque<char>, bool)>,
@@ -569,7 +573,7 @@ mod bytes {
     wire!(struct AnchorMouseInput { button, ctrl, shift, alt, meta, client_x, client_y, screen_x, screen_y });
     wire!(struct NativeMouseEvent { input, detail });
     wire!(enum PageInput {
-        Hover { generation, node }, ContextLink { generation, node, href }, Clipboard(answer), Key(input, order, form), Text { key, ch },
+        Hover { generation, node }, Lift, ContextLink { generation, node, href }, Clipboard(answer), Key(input, order, form), Text { key, ch },
         Press { generation, target, rect, x, y, shift, button, pointer }, Release { generation, press, target, form, image_point, pointer },
         Anchor { generation, press, node, input, pointer }, DragField { generation, press, node, rect, x, y },
         PickerKey { input, node }, Choose { node, index, option, generation },
@@ -801,7 +805,7 @@ fn submit(
                     page.focus_transition(&mut doc.document, &mut doc.forms, previous, Some(node)),
                 );
             } else {
-                doc.document.native_focus.set(Some(node));
+                crate::focusable::place(&doc.document, &doc.forms, Some(node));
             }
             let message = match &doc.scripting {
                 Some(page) => {
@@ -883,7 +887,27 @@ fn submit(
     *effect = result.unwrap_or_else(|err| Some(Effect::Message(err)));
 }
 
+/// Whether the space key clicks a control. It opens a list at once instead.
+fn takes_space(doc: &PageDocument, node: usize) -> bool {
+    doc.forms.controls.get(&node).is_some_and(|control| !control.disabled
+        && matches!(control.kind, Kind::Submit | Kind::Image | Kind::Reset | Kind::Button | Kind::Checkbox | Kind::Radio))
+}
+
+/// A key shows where the focus is, unless it belongs to a shortcut or only
+/// changes what other keys mean.
+fn note_key(doc: &mut PageDocument, input: &KeyboardInput) {
+    let modifier = matches!(input.key_code, 0x10..=0x12 | 0x14 | 0x5b | 0x5c | 0x90 | 0x91 | 0xa0..=0xa5);
+    if !input.down || input.ctrl || input.alt || input.meta || modifier { return; }
+    doc.document.user_action.note_pointing(false);
+    if doc.document.native_focus.get().is_some() && doc.document.user_action.show_focus(true) { doc.restyle(); }
+}
+
 impl InputState {
+    fn hold_space(&mut self, doc: &mut PageDocument, node: usize) {
+        self.space = Some(node);
+        doc.press(Some(node), By::Key);
+    }
+
     pub(super) fn run(
         &mut self,
         doc: &mut PageDocument,
@@ -892,6 +916,11 @@ impl InputState {
     ) -> InputResult {
         if request.id.page_key != ticket.page_key || request.pending_control.is_some() {
             return InputResult::default();
+        }
+        // The end of a press counts even if the page cannot use the release.
+        if matches!(request.action, PageInput::Press { .. } | PageInput::Release { .. } | PageInput::Anchor { .. } | PageInput::Lift) {
+            self.space = None;
+            doc.press(None, By::Pointer);
         }
         if request
             .view
@@ -922,7 +951,7 @@ impl InputState {
             self.pressed = None;
             self.anchor = None;
             self.text.clear();
-            self.summary_space = None;
+            self.space = None;
             self.summary_press = None;
         }
         let mut result = InputResult {
@@ -938,6 +967,13 @@ impl InputState {
                 if current(doc, generation) && node.is_none_or(|n| doc.document.nodes.get(n).is_some()) {
                     doc.document.native_hover.set(node);
                 }
+            }
+            PageInput::Lift => {
+                self.press = None;
+                self.pressed = None;
+                self.anchor = None;
+                self.summary_press = None;
+                self.label_focus = false;
             }
             PageInput::ContextLink{generation,node,href}=>{
                 if current(doc,generation) && !doc.scripting.as_ref().is_some_and(|p|p.has_navigation_request())
@@ -970,6 +1006,7 @@ impl InputState {
                     input.shift,
                     input.alt,
                 );
+                note_key(doc, &input);
                 if let Some(page) = &mut doc.scripting {
                     page.begin_job();
                     result.outcome = page.keyboard(&mut doc.document, &mut doc.forms, input);
@@ -981,11 +1018,8 @@ impl InputState {
                     self.text
                         .push_back((ticket, text, result.outcome.prevented || summary.is_some() && summary_key));
                 }
-                let held_summary = if key == 0x20 && (!down || !repeat) {
-                    self.summary_space.take()
-                } else {
-                    None
-                };
+                let held = if key == 0x20 && (!down || !repeat) { self.space.take() } else { None };
+                if held.is_some() { doc.press(None, By::Key); }
                 if let Some(summary) = summary.filter(|_| summary_key) {
                     if !result.outcome.prevented && doc.document.native_focus.get() == Some(summary) {
                         let mouse = NativeMouseEvent {
@@ -994,14 +1028,20 @@ impl InputState {
                         };
                         match (key, down) {
                             (0x0d, true) => merge(&mut result.outcome, activate_summary(doc, summary, mouse)),
-                            (0x20, true) if !repeat => self.summary_space = Some(summary),
-                            (0x20, false) if held_summary == Some(summary) => {
+                            (0x20, true) if !repeat => self.hold_space(doc, summary),
+                            (0x20, false) if held == Some(summary) => {
                                 merge(&mut result.outcome, activate_summary(doc, summary, mouse));
                             }
                             _ => {}
                         }
                     }
                     return result;
+                }
+                if !down && !result.outcome.prevented {
+                    // The space key clicks a control when it comes up.
+                    if let Some(node) = held.filter(|&node| doc.document.native_focus.get() == Some(node) && takes_space(doc, node)) {
+                        merge(&mut result.outcome, activate(doc, node, form.as_deref(), None, None, &mut result.effect));
+                    }
                 }
                 if !down || result.outcome.prevented || alt {
                     return result;
@@ -1035,11 +1075,10 @@ impl InputState {
                             page.focus_transition(&mut doc.document, &mut doc.forms, focused, node),
                         );
                     } else {
-                        doc.document.native_focus.set(node);
+                        crate::focusable::place(&doc.document, &doc.forms, node);
                     }
-                    doc.keyboard_focus = true;
                     if focused != doc.document.native_focus.get() {
-                        self.summary_space = None;
+                        self.space = None;
                     }
                     result.effect = match next {
                         None => Some(Effect::Address),
@@ -1144,6 +1183,8 @@ impl InputState {
                                     choose(doc, node, index, &mut result.outcome);
                                 }
                             }
+                        } else if !ctrl && key == 0x20 && takes_space(doc, node) {
+                            if !repeat { self.hold_space(doc, node); }
                         } else if !ctrl && matches!(key, 0x0d | 0x20) {
                             merge(
                                 &mut result.outcome,
@@ -1183,6 +1224,7 @@ impl InputState {
                 }
                 input.target = Some(node);
                 let (key, shift) = (input.key_code, input.shift);
+                note_key(doc, &input);
                 if let Some(page) = &mut doc.scripting {
                     page.begin_job();
                     result.outcome = page.keyboard(&mut doc.document, &mut doc.forms, input);
@@ -1291,7 +1333,6 @@ impl InputState {
                         Some(node)
                     }
                     Target::Label { node, control } => {
-                        self.summary_space = None;
                         if button == 0 && label_source(&doc.document, node, control).is_some() {
                             self.press = Some((ticket, target));
                             self.label_focus = rect.is_some_and(|r| r.node == control);
@@ -1309,19 +1350,17 @@ impl InputState {
                     self.summary_press = doc.document.disclosure_activation_target(node, || Ok(()))
                         .ok().flatten().map(|(summary, _)| summary);
                 }
-                self.summary_space = None;
                 if prevented {
                     result.effect = Some(Effect::KeepSelection);
                     return result;
                 }
-                doc.keyboard_focus = false;
                 if let Some(page) = &mut doc.scripting {
                     page.begin_job();
                     page.notify_user_activation();
                     merge(&mut result.outcome,
                         page.focus_transition(&mut doc.document, &mut doc.forms, previous, next));
                 } else {
-                    doc.document.native_focus.set(next);
+                    crate::focusable::place(&doc.document, &doc.forms, next);
                 }
             }
             PageInput::Release {
@@ -1369,7 +1408,7 @@ impl InputState {
                         if label_focus {
                             if let Some(page) = &mut doc.scripting {
                                 merge(&mut result.outcome, page.focus_transition(&mut doc.document, &mut doc.forms, previous, Some(control)));
-                            } else { doc.document.native_focus.set(Some(control)); }
+                            } else { crate::focusable::place(&doc.document, &doc.forms, Some(control)); }
                         }
                         if doc.scripting.as_ref().is_some_and(|page| page.has_navigation_request())
                             || label_source(&doc.document, node, control) != Some(label) { return result; }
@@ -1758,7 +1797,7 @@ impl App {
         } else {
             None
         };
-        let form = if down && matches!(input.key_code, 0x0d | 0x20) {
+        let form = if down && input.key_code == 0x0d || input.key_code == 0x20 {
             self.native_form_context()
         } else {
             None
@@ -2000,6 +2039,18 @@ impl App {
         let Some((press, start_x, start_y, _, revision, button)) = self.native_input.press.take() else {
             return false;
         };
+        if !self.send_native_release(press, (start_x, start_y), revision, button, x, y, mouse, moved) {
+            self.enqueue_input(press.page_key, PageInput::Lift);
+        }
+        true
+    }
+
+    /// False means that the page cannot hear of the release.
+    #[allow(clippy::too_many_arguments)]
+    fn send_native_release(
+        &mut self, press: InputId, (start_x, start_y): (i32, i32), revision: u64, button: u8,
+        x: i32, y: i32, mouse: Option<AnchorMouseInput>, moved: bool,
+    ) -> bool {
         let held = self.native_input.pending_control_press.take().filter(|(id, _)| *id == press);
         let moved = moved || x.abs_diff(start_x) > 4 || y.abs_diff(start_y) > 4;
         let inside = y >= self.content_top() && y < self.content_bottom();
@@ -2009,7 +2060,7 @@ impl App {
             .and_then(|input| self.release_pointer(node, x, y, input, moved));
         self.drag = Drag::None;
         if self.native_page_key() != Some(press.page_key) || self.view != View::Page {
-            return true;
+            return false;
         }
         if let Some((_, mut hit)) = held {
             let same_control = self.native_page_frame().is_some_and(|frame| {
@@ -2025,13 +2076,13 @@ impl App {
                 };
                 self.enqueue_input_with_hit(press.page_key, release, Some(hit), None);
             }
-            return true;
+            return same_control;
         }
         if self
             .native_input_frame()
             .is_none_or(|frame| frame.revision != revision)
         {
-            return true;
+            return false;
         }
         if let Some((generation, target, page_y)) = self.displayed_input_target(x, y) {
             let form = if matches!(target, Target::Control(_) | Target::Label { .. }) {
@@ -2067,24 +2118,37 @@ impl App {
                 image_point,
                 pointer,
             };
-            self.enqueue_input_at(press.page_key, release, (x, page_y));
-        } else if pointer.is_some() {
+            return self.enqueue_input_at(press.page_key, release, (x, page_y)).is_some();
+        }
+        if pointer.is_some() {
             // The window holds the mouse, so a release outside of the page
             // still ends the press. The root element receives it.
             let generation = self.native_input_frame().and_then(|frame| frame.dom_generation);
             let release = PageInput::Release {
                 generation, press, target: Target::Background, form: None, image_point: None, pointer,
             };
-            self.enqueue_input_at(press.page_key, release, pointer::OUTSIDE);
+            return self.enqueue_input_at(press.page_key, release, pointer::OUTSIDE).is_some();
         }
-        true
+        false
     }
 
+    /// Another part of the window took the release, as the bookmarks do with a
+    /// link that is dragged to them.
+    pub(super) fn end_unreleased_press(&mut self) {
+        if let Some((press, ..)) = self.native_input.press.take() { self.enqueue_input(press.page_key, PageInput::Lift); }
+    }
+
+    /// A press ends without a release, as when the window loses the mouse. A
+    /// held space key ends in the same way.
     pub(super) fn clear_native_press(&mut self) {
-        self.native_input.press = None;
+        let pressed = self.native_input.press.take().map(|(press, ..)| press.page_key)
+            .or_else(|| self.native_input.keys_down.get(&0x20).copied());
         self.native_input.pending_control_press = None;
         if let Some(id) = self.native_input.pending.iter().find(|request| request.pending_control.is_some()).map(|request| request.id) {
             self.native_input.pending.retain(|request| request.id.page_key != id.page_key || request.id.sequence < id.sequence);
+        }
+        if let Some(page_key) = pressed.filter(|&page_key| self.native_page_key() == Some(page_key)) {
+            self.enqueue_input(page_key, PageInput::Lift);
         }
     }
 
@@ -2181,7 +2245,7 @@ impl App {
         x: i32,
         y: i32,
         moved: bool,
-        mut input: AnchorMouseInput,
+        input: AnchorMouseInput,
     ) -> bool {
         let Some((press, start_x, start_y, Target::Link(node), revision, button)) =
             self.native_input.press
@@ -2190,6 +2254,18 @@ impl App {
         };
         self.native_input.press = None;
         self.drag = Drag::None;
+        if !self.send_native_anchor(press, node, moved, (start_x, start_y), revision, button, (x, y), input) {
+            self.enqueue_input(press.page_key, PageInput::Lift);
+        }
+        true
+    }
+
+    /// False means that the page cannot hear of the release.
+    #[allow(clippy::too_many_arguments)]
+    fn send_native_anchor(
+        &mut self, press: InputId, node: usize, moved: bool, (start_x, start_y): (i32, i32), revision: u64, button: u8,
+        (x, y): (i32, i32), mut input: AnchorMouseInput,
+    ) -> bool {
         if moved
             || x.abs_diff(start_x) > 4
             || y.abs_diff(start_y) > 4
@@ -2201,13 +2277,13 @@ impl App {
                 .native_input_frame()
                 .is_none_or(|f| f.revision != revision)
         {
-            return true;
+            return false;
         }
         let Some((generation, Target::Link(current), page_y)) = self.displayed_input_target(x, y) else {
-            return true;
+            return false;
         };
         if current != node {
-            return true;
+            return false;
         }
         input.client_x = f64::from(x) / f64::from(self.zoom);
         input.client_y = f64::from(y - self.content_top()) / f64::from(self.zoom);
@@ -2219,14 +2295,13 @@ impl App {
             input,
             pointer: self.release_pointer(hit, x, y, input, false),
         };
-        if let Some(ticket) = self.enqueue_input_at(press.page_key, command, (x, page_y)) {
-            self.native_input.anchor_result = Some(PendingAnchor {
-                ticket,
-                scope: self.platform_request_scope.clone(),
-                source: self.location.clone(),
-                ready: None,
-            });
-        }
+        let Some(ticket) = self.enqueue_input_at(press.page_key, command, (x, page_y)) else { return false };
+        self.native_input.anchor_result = Some(PendingAnchor {
+            ticket,
+            scope: self.platform_request_scope.clone(),
+            source: self.location.clone(),
+            ready: None,
+        });
         true
     }
     pub(super) fn native_anchor_ticket(&self) -> Option<InputId> {

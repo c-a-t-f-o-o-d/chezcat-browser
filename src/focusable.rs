@@ -40,6 +40,25 @@ pub(crate) fn has_target(document: &Document, fragment: Option<&str>) -> bool {
         || fragment.is_some_and(|fragment| matches!(indicated_part(document, fragment, || Ok(())), Ok(IndicatedPart::Element(_))))
 }
 
+/// Decide whether the place of a new focus is to be shown. A field that takes
+/// text always shows it. Another element does after a key, and does not when
+/// the user points. A script that moves the focus along leaves it as it was.
+/// https://www.w3.org/TR/selectors-4/#the-focus-visible-pseudo
+pub(crate) fn show(document: &Document, forms: &Forms, node: usize, moved_along: bool) -> bool {
+    use crate::forms::Kind;
+    let action = &document.user_action;
+    let text = forms.controls.get(&node).is_some_and(|control| matches!(control.kind, Kind::Text | Kind::TextArea));
+    action.show_focus(text || if moved_along { action.focus_shown() } else { !action.points() })
+}
+
+/// Give the focus to an element for the user, or take it away. No event tells
+/// of it.
+pub(crate) fn place(document: &Document, forms: &Forms, next: Option<usize>) {
+    if document.native_focus.get() != next { document.release_key(); }
+    if let Some(node) = next { show(document, forms, node, false); }
+    document.native_focus.set(next);
+}
+
 /// The element that a press on a node gives the focus to.
 pub(crate) fn nearest(document: &Document, forms: &Forms, node: usize) -> Option<usize> {
     if !document.nodes.connected(node) { return None; }

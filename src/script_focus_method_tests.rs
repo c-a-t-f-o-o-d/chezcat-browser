@@ -96,11 +96,10 @@ fn options_are_read_in_order_and_control_scrolling_and_showing() {
         $('held').focus();var inner=$('held').getBoundingClientRect(),panel=$('panel').getBoundingClientRect();same($('panel').scrollTop>0&&inner.top>=panel.top&&inner.bottom<=panel.bottom,true,'panel');
         [1,'x',true,Symbol()].forEach(function(value){try{$('top').focus(value)}catch(error){same(error.name,'TypeError');return}throw 'accepted'});same(active(),'held');
         var mark={};try{$('top').focus({get preventScroll(){throw mark}})}catch(error){same(error,mark)}same(active(),'held');$('top').focus(null);$('top').focus(undefined);same(active(),'top')");
-    assert_eq!(page.page.take_focus_shown(), None);
     page.run("$('low').focus({focusVisible:true})");
-    assert_eq!(page.page.take_focus_shown(), Some(true));
+    assert!(page.doc.user_action.focus_shown());
     page.run("$('low').focus({focusVisible:false});$('low').focus({})");
-    assert_eq!(page.page.take_focus_shown(), Some(false));
+    assert!(!page.doc.user_action.focus_shown());
 }
 
 #[test]
