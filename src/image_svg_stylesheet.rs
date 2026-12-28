@@ -47,12 +47,16 @@ pub(super) fn declarations(text: &str) -> ImageResult<Vec<SvgDeclaration>> {
 struct Rule {
     selector: Selector,
     block: Block,
+    layer: usize,
+    /// The important declarations, if layers put them into an order of their own.
+    important: Option<Block>,
 }
 
 /// All usable rules from the lowest to the highest precedence.
 #[derive(Default)]
 struct Sheet {
     rules: Vec<Rule>,
+    layers: crate::css::Layers,
 }
 
 /// The offset of the first wanted character outside strings and brackets.
@@ -63,14 +67,22 @@ pub(super) fn find(text: &str, wanted: &[char]) -> Option<usize> {
 
 impl Sheet {
     /// Read the rules of one block. `text` has no comments.
-    fn read(&mut self, text: &str, names: &Namespaces, environment: crate::css::MediaEnvironment, depth: usize, work: &mut Work<'_>) -> ImageResult<()> {
+    fn read(&mut self, text: &str, names: &Namespaces, environment: crate::css::MediaEnvironment, (depth, layer): (usize, usize), work: &mut Work<'_>) -> ImageResult<()> {
         let mut at = 0;
         while let Some(rule) = syntax::rule(text, at, depth != 0) {
             let (start, open) = match rule {
                 // Imports and character sets have no block, and namespaces are read before.
-                syntax::Rule::Close(behind) | syntax::Rule::Statement(_, _, behind) => {
+                syntax::Rule::Close(behind) => {
                     work.tick(behind - at + 1)?;
                     at = behind;
+                    continue;
+                }
+                syntax::Rule::Statement(start, end, behind) => {
+                    work.tick(behind - at + 1)?;
+                    at = behind;
+                    for path in crate::css::layer_names(&text[start..end], true).unwrap_or_default() {
+                        self.layers.register(layer, &path);
+                    }
                     continue;
                 }
                 syntax::Rule::Block(start, open, _) => (start, open),
@@ -98,10 +110,20 @@ impl Sheet {
                             supports::holds(query, names)
                         };
                         if applies {
-                            self.read(body, names, environment, depth + 1, work)?;
+                            self.read(body, names, environment, (depth + 1, layer), work)?;
                         }
                     }
-                    name @ ("layer" | "container" | "scope" | "starting-style") => {
+                    "layer" => {
+                        if depth >= MAX_BLOCKS {
+                            return Err("SVG style sheet nesting limit reached.".into());
+                        }
+                        // One with an invalid name is dropped as a whole.
+                        if let Some(paths) = crate::css::layer_names(&text[start..open], false) {
+                            let layer = self.layers.register(layer, &paths[0]);
+                            self.read(body, names, environment, (depth + 1, layer), work)?;
+                        }
+                    }
+                    name @ ("container" | "scope" | "starting-style") => {
                         return Err(format!("SVG style sheet rule @{name} is not implemented."));
                     }
                     // Fonts, animations and unknown rules do not style elements.
@@ -122,10 +144,26 @@ impl Sheet {
                 if self.rules.len() >= MAX_RULES {
                     return Err("SVG stylesheet rule limit reached (4096).".into());
                 }
-                self.rules.push(Rule { selector, block: block.clone() });
+                self.rules.push(Rule { selector, block: block.clone(), layer, important: None });
             }
         }
         Ok(())
+    }
+
+    /// Bring the rules into the order of their layers. Normal declarations of
+    /// later layers win, and important ones of earlier layers.
+    /// https://www.w3.org/TR/css-cascade-5/#layer-ordering
+    fn order(&mut self) {
+        let ranks = std::mem::take(&mut self.layers).ranks();
+        if !ranks.is_empty() {
+            for rule in &mut self.rules {
+                rule.layer = ranks[rule.layer];
+                if !rule.block.iter().any(|declaration| declaration.important) { continue; }
+                let (important, normal): (Vec<_>, Vec<_>) = rule.block.iter().cloned().partition(|declaration| declaration.important);
+                (rule.block, rule.important) = (normal.into(), Some(important.into()));
+            }
+        }
+        self.rules.sort_by_key(|rule| (rule.layer, rule.selector.specificity));
     }
 }
 
@@ -145,13 +183,13 @@ pub(super) fn matched(nodes: &[Node], environment: crate::css::MediaEnvironment,
     for index in sheets(nodes, environment) {
         let text = crate::css::without_comments(&syntax::prepared(nodes[index].text.as_str().into()));
         work.tick(text.len() / 16)?;
-        sheet.read(&text, &Namespaces::of(&text), environment, 0, work)?;
+        sheet.read(&text, &Namespaces::of(&text), environment, (0, 0), work)?;
     }
     let mut out = vec![Vec::new(); nodes.len()];
     if sheet.rules.is_empty() {
         return Ok(out);
     }
-    sheet.rules.sort_by_key(|rule| rule.selector.specificity);
+    sheet.order();
     let mut names = HashMap::<(u8, &str), Vec<usize>>::new();
     let mut general = Vec::new();
     for (at, rule) in sheet.rules.iter().enumerate() {
@@ -184,12 +222,16 @@ pub(super) fn matched(nodes: &[Node], environment: crate::css::MediaEnvironment,
         candidates.sort_unstable();
         // A repeated class name must not repeat its rules.
         candidates.dedup();
+        let mut important = Vec::new();
         for &at in &candidates {
             let rule = &sheet.rules[at];
             if rule.selector.matches(nodes, &places, index, work)? {
                 out[index].push(rule.block.clone());
+                important.extend(rule.important.as_ref().map(|block| (std::cmp::Reverse(rule.layer), at, block)));
             }
         }
+        important.sort_by_key(|&(layer, at, _)| (layer, at));
+        out[index].extend(important.into_iter().map(|(_, _, block)| block.clone()));
     }
     Ok(out)
 }
@@ -219,7 +261,12 @@ impl Scope<'_> {
         active.push(name.to_owned());
         let value = self.expand(text, active, 0);
         active.pop();
-        value
+        // A keyword that comes from var() has its usual meaning too.
+        match value.as_deref().map(str::trim).filter(|word| word.len() <= 12).map(str::to_ascii_lowercase).as_deref() {
+            Some("initial") => None,
+            Some("inherit" | "unset" | "revert" | "revert-layer") => self.parent.get(name).cloned(),
+            _ => value,
+        }
     }
 
     /// Replace var() references. None is invalid at computed-value time.
@@ -296,3 +343,7 @@ pub(super) fn substituted<'a>(value: &'a str, variables: &Variables) -> std::bor
     let mut scope = Scope { own: HashMap::new(), parent: variables, left: MAX_VARIABLE_TEXT };
     scope.expand(value, &mut Vec::new(), 0).map_or("unset".into(), |value| value.trim().to_owned().into())
 }
+
+#[cfg(test)]
+#[path = "image_svg_layer_tests.rs"]
+mod layer_tests;

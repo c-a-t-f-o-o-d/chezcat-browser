@@ -151,7 +151,7 @@ pub(super) fn parse(text: &str, css: bool, units: Units) -> ImageResult<Option<L
     let numeric = text.strip_suffix('%').unwrap_or_else(|| text.trim_end_matches(|c: char| c.is_ascii_alphabetic()));
     let unit = text[numeric.len()..].to_ascii_lowercase();
     // The shared number reader skips separators that are invalid here.
-    if numeric.starts_with(',') || css && numeric.ends_with(char::is_whitespace) {
+    if numeric.starts_with(',') || numeric.ends_with(char::is_whitespace) {
         return Ok(None);
     }
     let mut reader = Numbers::new(numeric);

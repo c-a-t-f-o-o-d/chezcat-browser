@@ -85,6 +85,9 @@ pub(crate) const PROPERTIES: &[&str] = &[
     "font-weight",
     "font-width",
     "gap",
+    "grid-column",
+    "grid-column-end",
+    "grid-column-start",
     "grid-template-columns",
     "height",
     "hyphens",
@@ -103,6 +106,9 @@ pub(crate) const PROPERTIES: &[&str] = &[
     "margin-left",
     "margin-right",
     "margin-top",
+    "math-depth",
+    "math-shift",
+    "math-style",
     "max-height",
     "max-width",
     "min-height",
@@ -160,6 +166,17 @@ pub(crate) const PROPERTIES: &[&str] = &[
     "word-spacing",
     "word-wrap",
     "z-index",
+];
+
+/// The properties that only the shapes and texts of drawings have. Others
+/// that drawings follow and the boxes of a page do not, such as `clip-path`,
+/// `filter` and `mask`, are not here, since a page would leave out its
+/// replacement for them.
+const DRAWING: &[&str] = &[
+    "clip-rule", "color-interpolation", "color-interpolation-filters", "cx", "cy", "d", "dominant-baseline", "fill-opacity", "fill-rule", "flood-color",
+    "flood-opacity", "lighting-color", "marker", "marker-end", "marker-mid", "marker-start", "paint-order", "r", "rx", "ry", "stop-color", "stop-opacity",
+    "stroke-dasharray", "stroke-dashoffset", "stroke-linecap", "stroke-linejoin", "stroke-miterlimit", "stroke-opacity", "stroke-width", "text-anchor",
+    "vector-effect", "x", "y",
 ];
 
 /// A condition, or the part of one between two brackets.
@@ -292,6 +309,9 @@ pub(crate) fn declaration(name: &str, value: &str) -> bool {
     let name = name.to_ascii_lowercase();
     // Of this shorthand, styles read the kind of the marker only.
     let name = if name == "list-style" { "list-style-type" } else { name.as_str() };
+    if DRAWING.binary_search(&name).is_ok() {
+        return if syntax::function(value, 0, "var").is_some() { super::inline_custom_value(value) } else { crate::image::svg_follows(name, value) };
+    }
     // A style keeps these two as text, and nothing on the page follows them.
     if PROPERTIES.binary_search(&name).is_err() || matches!(name, "vertical-align" | "animation-timing-function") { return false; }
     // What a value with a use of a custom property means is only known when it

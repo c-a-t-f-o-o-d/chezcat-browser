@@ -158,6 +158,14 @@ fn background_clip_css_variables_invalid_computed_values_and_rollback() {
             "background:var(--v)"
         )
         .background_clip,
+        Some(BorderBox)
+    );
+    assert_eq!(
+        style(
+            "#parent{background-clip:content-box}",
+            "background:var(--missing,inherit)"
+        )
+        .background_clip,
         Some(ContentBox)
     );
     assert_eq!(

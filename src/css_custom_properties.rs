@@ -146,7 +146,12 @@ impl Variables {
         self.lookup(name, None).map_err(|_| ComputedStyleUnavailable)
     }
     pub(super) fn cascade<'a>(parent: &Self, declarations: impl Iterator<Item=&'a Declaration>, budget: &mut Budget) -> Self {
-        let blocked = || Self { blocked:true,..Self::default() };
+        Self::cascade_back(parent, declarations, budget).0
+    }
+    /// The same, with the names whose value became `revert` or `revert-layer`.
+    /// Those that depend on another one of these are left out.
+    pub(super) fn cascade_back<'a>(parent: &Self, declarations: impl Iterator<Item=&'a Declaration>, budget: &mut Budget) -> (Self, Vec<(String, String)>) {
+        let blocked = || (Self { blocked:true,..Self::default() }, Vec::new());
         if budget.work.min(budget.copies) < ELEMENT {
             return Self::prepare(parent,declarations,budget).unwrap_or_else(|_|blocked());
         }
@@ -157,7 +162,7 @@ impl Variables {
         budget.copies -= copies; budget.used_copies += copies;
         result.unwrap_or_else(|_|blocked())
     }
-    fn prepare<'a>(parent: &Self, declarations: impl Iterator<Item=&'a Declaration>, budget: &mut Budget) -> Result<Self,()> {
+    fn prepare<'a>(parent: &Self, declarations: impl Iterator<Item=&'a Declaration>, budget: &mut Budget) -> Result<(Self, Vec<(String, String)>),()> {
         if parent.blocked { return Err(()); }
         let mut local = BTreeMap::new();
         for declaration in declarations {
@@ -169,7 +174,7 @@ impl Variables {
                 local.insert(name, declaration.value.as_str());
             }
         }
-        if local.is_empty() { return Ok(parent.clone()); }
+        if local.is_empty() { return Ok((parent.clone(), Vec::new())); }
 
         // Reserve the ordered entries, graph, memo and retained map against
         // the shared job before allocating. Names and string payloads debit
@@ -203,8 +208,10 @@ impl Variables {
         let (order, cyclic) = cycles(&edges, budget)?;
         // What a value uses comes before it in this order.
         let mut computed: Vec<Option<String>> = vec![None;entries.len()];
+        let (mut back, mut open) = (Vec::new(), vec![false;entries.len()]);
         for index in order {
             if cyclic[index] { continue; }
+            open[index] = edges[index].iter().any(|&target| open[target]);
             let value = match entries[index].1 {
                 Raw::Ready(value) => value.map(|v|budget.text(v)).transpose()?,
                 Raw::Tokens(text) => expand(text,budget,&mut |name,budget| {
@@ -215,7 +222,16 @@ impl Variables {
                     }
                 })?,
             };
-            computed[index] = value;
+            // A keyword that comes from `var()` has its usual meaning too.
+            let word = value.as_deref().map(syntax::trim).filter(|word| word.len() <= 12 && matches!(entries[index].1, Raw::Tokens(_)));
+            computed[index] = match word.map(str::to_ascii_lowercase).as_deref() {
+                Some("initial") => None,
+                Some(word @ ("inherit" | "unset" | "revert" | "revert-layer")) => {
+                    if word.starts_with("revert") && !std::mem::replace(&mut open[index], true) { back.push((budget.text(entries[index].0)?, word.to_owned())); }
+                    parent.lookup(entries[index].0, Some(budget))?.map(|value| budget.text(value)).transpose()?
+                }
+                _ => value,
+            };
         }
         let mut values = BTreeMap::new();
         for ((name,_),value) in entries.iter().zip(computed) { values.insert(budget.text(name)?,value); }
@@ -238,7 +254,7 @@ impl Variables {
             depth = 1;
             None
         };
-        Ok(Self {layer:Some(Arc::new(Layer { values, inherited, depth })), blocked:false})
+        Ok((Self {layer:Some(Arc::new(Layer { values, inherited, depth })), blocked:false}, back))
     }
     pub(super) fn substitute(&self,text:&str,budget:&mut Budget)->Result<Option<String>,()> {
         if self.blocked { return Err(()); }

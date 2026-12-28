@@ -132,6 +132,28 @@ fn elements_are_reset_with_all_and_revert() {
     });
 }
 
+/// Layers of all kinds of sheets have one order, also after a script has
+/// added a sheet, and scripts read the color that is painted.
+/// https://www.w3.org/TR/css-cascade-5/#layer-ordering
+#[test]
+fn layers_of_all_sheets_of_a_page_have_one_order() {
+    let page = "<html><head><style>@layer default,theme\\.one,top;</style><link rel=stylesheet href=/s.css>\
+        <style>@layer default{#a,#b{width:20px!important;color:red}#c{width:90px}}#c{color:rgb(4,5,6)}</style></head><body>\
+        <div id=a>a</div><div id=b style='width:70px'>b</div><div id=c>c</div><script>window.onload=function(){\
+        function of(id) { var e = document.getElementById(id); return e.offsetWidth + ' ' + getComputedStyle(e).color; }\
+        var out = ['widths', of('a'), of('b'), of('c')];\
+        var sheet = document.createElement('style'); sheet.textContent = '@layer top{#c{width:50px;color:lime}}@layer late{#a{color:rgb(7,8,9)}}';\
+        document.head.appendChild(sheet); out.push(of('a'), of('c')); sheet.remove(); out.push(of('a'), of('c'));\
+        out.push(CSS.supports('grid-column', '1 / span 2'), CSS.supports('stroke-width: 2px'), CSS.supports('filter', 'none'));\
+        document.title = out.join('|')}</script></body></html>";
+    const SHEET: &str = r"@layer top{#c{width:40px}}@layer theme\.one{#a{color:rgb(1,2,3);width:60px}#b{color:rgb(1,2,3)}}@layer inherit{#a{color:lime!important}}";
+    in_both(|app| {
+        let server = Server::new(move |path, port| match path { "/page" => html("", page), "/s.css" => css(SHEET), _ => small(path, port) });
+        assert_eq!(title(app, |app| app.navigate_location(at(&server, "/page"), true)),
+            "widths|20 rgb(1, 2, 3)|20 rgb(1, 2, 3)|40 rgb(4, 5, 6)|20 rgb(7, 8, 9)|50 rgb(4, 5, 6)|20 rgb(1, 2, 3)|40 rgb(4, 5, 6)|true|true|false", "{:?}", app.events);
+    });
+}
+
 /// Content below any number of elements is there for the pointer and for
 /// scripts, not only in the picture.
 #[test]

@@ -175,6 +175,9 @@ fn placement(name: &str, value: &str, mut lines: [GridLine; 2]) -> Option<[GridL
     Some(lines)
 }
 
+/// Whether a declaration of `grid-column` or one of its parts is valid.
+pub(super) fn valid_place(name: &str, value: &str) -> bool { placement(name, value.trim(), [GridLine::Auto; 2]).is_some() }
+
 fn apply_placement(
     style: &mut Style, parent: &Style, name: &str, value: &str, variable: bool,
 ) {

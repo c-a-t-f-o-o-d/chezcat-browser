@@ -36,7 +36,7 @@ mod selector_groups;
 #[path = "css_selector_names.rs"]
 pub(crate) mod selector_names;
 pub use media::{Hover, MediaEnvironment};
-pub(crate) use media::media_can_match;
+pub(crate) use media::{layer_names, media_can_match, Layers};
 
 pub(crate) fn serialize_media_query_list(source: &str) -> String {
     media::serialize_list(source)
@@ -871,7 +871,7 @@ impl Default for Style {
             grid_columns: GridColumns::default(),
             grid_column: [grid_tracks::GridLine::Auto; 2],
             grid_auto_stretch: true,
-            border_spacing: [Length::Px(2.0); 2],
+            border_spacing: [Length::Px(0.0); 2],
             caption_bottom: false,
         }
     }
@@ -1757,7 +1757,7 @@ fn compute_cascade(
             (p.0, p.1, rank, p.2, p.3, p.4)
         });
         let cascade = |budget: &mut custom_properties::Budget| if resets {
-            custom_properties::Variables::cascade(&inherited_variables, defaulting::custom(rules, &applicable).into_iter(), budget)
+            defaulting::variables(rules, &applicable, &inherited_variables, budget)
         } else {
             custom_properties::Variables::cascade(&inherited_variables, applicable.iter().map(|(_, declaration)| *declaration), budget)
         };
@@ -1784,7 +1784,7 @@ fn compute_cascade(
         if node.namespace == crate::html::Namespace::Html {
             if let Some(rtl) = text_direction::attribute(doc, index, tag) { style.spacing_rtl = rtl; }
         }
-        let directions = if resets { defaulting::left(rules, &applicable, "direction") }
+        let directions = if resets { defaulting::left(rules, &applicable, "direction", &[]) }
             else if has_direction { applicable.iter().filter(|(_, d)| d.name == "direction").copied().collect() } else { Vec::new() };
         if has_direction {
             if let Some(meter) = meter.as_deref_mut() {
@@ -2414,7 +2414,10 @@ fn user_agent(style: &mut Style, tag: &str, link: bool) {
             style.legacy_align = Some(Align::Center);
             style.align_end = None;
         }
-        "table" => style.display = Display::Table,
+        "table" => {
+            style.display = Display::Table;
+            style.border_spacing = [Length::Px(2.0); 2];
+        }
         "caption" => {style.display=Display::Block;style.display_alias=Some("table-caption");},
         "thead" | "tbody" | "tfoot" => {style.display=Display::TableRowGroup;style.display_alias=match tag{"thead"=>Some("table-header-group"),"tfoot"=>Some("table-footer-group"),_=>None};},
         "tr" => style.display = Display::TableRow,
@@ -4155,6 +4158,7 @@ pub(crate) fn text_reset_keyword(name: &str) -> Option<&'static str> {
 }
 
 fn finite_inline_value(name: &str, lower: &str, raw: &str) -> bool {
+    if name == "text-transform" && lower == "math-auto" { return true; }
     if let Some(initial) = text_reset_keyword(name) { return lower == initial; }
     match name{
                 "background"|"font"|"text-decoration"|"text-decoration-line"=>shorthand_names::valid(name,raw),
@@ -4175,6 +4179,8 @@ fn finite_inline_value(name: &str, lower: &str, raw: &str) -> bool {
                 "border-width"=>border_width_values(lower).is_some(),
                 name if border_width_property(name)=>border_length(lower).is_some(),
                 "border-spacing"=>border_spacing_value(lower).is_some(),
+                "grid-column"|"grid-column-start"|"grid-column-end"=>grid_tracks::valid_place(name,lower),
+                name if mathml::property(name)=>mathml::takes(name,lower),
                 "caption-side"=>matches!(lower,"top"|"bottom"),
                 "list-style-type"=>list_style_type_value(lower).is_some(),
                 "text-indent"=>text_indent::parse(lower).is_some(),
@@ -6477,3 +6483,7 @@ mod word_spacing_tests;
 #[cfg(test)]
 #[path="css_letter_spacing_tests.rs"]
 mod letter_spacing_tests;
+
+#[cfg(test)]
+#[path="css_cascade_order_tests.rs"]
+mod cascade_order_tests;

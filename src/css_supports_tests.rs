@@ -76,3 +76,58 @@ fn an_opaque_color_replaces_an_earlier_one() {
     }
     assert!((8..18).contains(&count), "{count}");
 }
+
+#[test]
+fn what_changes_a_page_is_supported_and_what_does_not_is_not() {
+    use super::super::{compute_with_environment_and_properties, property_table, HashMap, Style};
+    let look = |sheet: &str| {
+        let document = crate::html::parse(&format!("<!doctype html><style>{sheet}</style><div id=t>a</div>"));
+        let node = (0..document.nodes.len()).find(|&node| document.attr(node, "id") == Some("t")).unwrap();
+        let cascade = compute_with_environment_and_properties(&document, &HashMap::new(), None, None);
+        let mut style = Style::clone(&cascade.styles[node]);
+        style.sized = [false; 2];
+        format!("{:?} {:?} {style:?}", cascade.computed_properties.read_touch_action(node), cascade.computed_properties.read_opacity(node))
+    };
+    let values = ["none", "auto", "normal", "0", "1", "5", "-3", "0.5", "1px", "-1px", "7%", "2em", "1px 2px", "1px 2px 3px 4px", "1px 2px 3px 4px 5px", "#123456", "red", "currentcolor",
+        "transparent", "#12345678", "url(a.png)", "url(a.png) red", "a.png", "solid", "dashed", "2px solid red", "center", "start", "end", "flex-end", "space-between", "hidden", "visible",
+        "scroll", "clip", "block", "flex", "grid", "table", "contents", "relative", "fixed", "sticky", "border-box", "content-box", "padding-box", "contain", "cover", "left", "right top",
+        "repeat-x", "row", "column wrap", "wrap", "nowrap", "bold", "700", "1200", "italic", "oblique 20deg", "small-caps", "Arial", "italic 20px Arial", "\"smcp\"", "square", "disc", "underline",
+        "underline dotted", "pre", "break-all", "anywhere", "strict", "compact", "math-auto", "add(1)", "auto-add", "translateX(5px)", "rotate(20deg)", "scale(2)", "pan-x", "pixelated", "isolate",
+        "2 / 3", "span 2", "10px 20px", "repeat(2,1fr)", "fit-content", "min-content", "calc(1px + 2px)", "calc(1px + 2)", "thin", "1px 2px 3px", "bogus", "1px bogus", "", ")", "a b c"];
+    let mut wrong = Vec::new();
+    let plain = look("");
+    let names = PROPERTIES.iter().copied().chain(property_table::LONGHANDS.iter().filter(|longhand| longhand.take.is_some()).map(|longhand| longhand.name)).collect::<std::collections::BTreeSet<_>>();
+    for name in names {
+        let start = look(&format!("#t{{{name}:initial}}"));
+        for value in values {
+            let (ours, above) = (look(&format!("#t{{{name}:{value}}}")), look(&format!("#t{{{name}:initial;{name}:{value}}}")));
+            let follows = ours != plain || above != start;
+            // A value that leaves the look as it is says nothing.
+            // Of a line only its place is drawn, and the reader of opacity
+            // does not tell a calculation of another kind from a long one.
+            let known = matches!((name, value), ("text-decoration", "underline dotted") | ("opacity", "calc(1px + 2px)" | "calc(1px + 2)"));
+            if follows && !known && !declaration(name, value) { wrong.push(format!("{name}: {value} works")); }
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong\n{}", wrong.len(), wrong.join("\n"));
+}
+
+#[test]
+fn properties_of_drawings_grids_and_formulas_have_their_values() {
+    for (name, right, wrong) in [
+        ("stroke-width", "2px", "2 px"), ("stroke-dasharray", "1 2, 3", "a"), ("stroke-linecap", "round", "circle"), ("stroke-linejoin", "bevel", "1"), ("fill-opacity", "50%", "2px"),
+        ("fill-rule", "EvenOdd", "odd"), ("clip-rule", "nonzero", "0"), ("cx", "10%", "a"), ("r", "5px", "-5px"), ("rx", "auto", "round"), ("text-anchor", "middle", "center"),
+        ("stop-color", "red", "reddish"), ("paint-order", "stroke fill", "fill fill"), ("vector-effect", "non-scaling-stroke", "none none"), ("marker-end", "url(#a)", "a"),
+        ("marker", "none", "5"), ("grid-column", "1 / span 2", "1 / 2 / 3"), ("grid-column-start", "-1", "0"), ("grid-column-end", "auto", "1px"), ("math-depth", "add(2)", "2.5"),
+        ("math-style", "compact", "small"), ("math-shift", "normal", "none"), ("text-transform", "math-auto", "math"),
+    ] {
+        for (value, wanted) in [(right, true), (wrong, false), ("", false), ("var(--a)", true), ("inherit", true)] {
+            assert_eq!(rule(&format!("({name}:{value})")), wanted, "{name}: {value}");
+        }
+    }
+    // A page has to show its replacement for what only drawings follow.
+    for text in ["filter:none", "clip-path:none", "mask:none", "mix-blend-mode:multiply", "writing-mode:vertical-rl", "transform-origin:0 0"] {
+        assert!(!rule(&format!("({text})")), "{text}");
+    }
+    assert!(DRAWING.is_sorted() && PROPERTIES.is_sorted());
+}
