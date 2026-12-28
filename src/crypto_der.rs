@@ -297,6 +297,42 @@ pub fn encode_choice(alternatives: &[ChoiceAlternative], index: usize, value: &[
     Ok(output)
 }
 
+/// The governing ASN.1 schema selects an actual type before an open value is
+/// read. Its validator must check that type's complete canonical DER value.
+/// The tag alone does not identify an open type: distinct schema selections
+/// may have the same tag and different content constraints.
+#[derive(Clone, Copy)]
+pub struct OpenValueSchema {
+    pub tag: Tag,
+    pub validate: for<'a> fn(Tlv<'a>) -> Result<(), String>,
+}
+
+/// Read one complete open value as the selected actual type, with no invented
+/// universal wrapper. The caller chooses the schema from its governing table.
+pub fn decode_open_value<'a>(input: &'a [u8], selected: OpenValueSchema)
+    -> Result<Tlv<'a>, String>
+{
+    valid_tag(selected.tag)?;
+    let actual = decode_exact(input)?;
+    if actual.tag != selected.tag {
+        return Err("Wrong selected DER open-value type or form.".into());
+    }
+    (selected.validate)(actual)?;
+    Ok(actual)
+}
+
+/// Validate and copy the complete encoding of the selected actual type.
+/// Encoding preserves its identifier, length and content octets exactly.
+pub fn encode_open_value(selected: OpenValueSchema, value: &[u8])
+    -> Result<Vec<u8>, String>
+{
+    decode_open_value(value, selected)?;
+    let mut output = Vec::new();
+    output.try_reserve_exact(value.len()).map_err(|_| "DER open-value allocation failed.")?;
+    output.extend_from_slice(value);
+    Ok(output)
+}
+
 const INTEGER_TAG: Tag = Tag { class: TagClass::Universal, constructed: false, number: 2 };
 
 /// Validate canonical signed two's-complement contents without applying a key schema.
@@ -1599,6 +1635,92 @@ mod tests {
             assert!(decode_choice(invalid, &[integer]).is_err(), "accepted {invalid:?}");
             assert!(encode_choice(&[integer], 0, invalid).is_err(), "encoded {invalid:?}");
         }
+    }
+
+    fn selected_open_octets_abc(value: Tlv<'_>) -> Result<(), String> {
+        if octet_string_value(value)? == b"abc" { Ok(()) }
+        else { Err("Wrong selected octet value.".into()) }
+    }
+
+    fn selected_open_octets_xyz(value: Tlv<'_>) -> Result<(), String> {
+        if octet_string_value(value)? == b"xyz" { Ok(()) }
+        else { Err("Wrong selected octet value.".into()) }
+    }
+
+    fn selected_open_private(value: Tlv<'_>) -> Result<(), String> {
+        if value.value == b"cat" { Ok(()) }
+        else { Err("Wrong selected private value.".into()) }
+    }
+
+    #[test]
+    fn open_value_preserves_complete_selected_integer_oid_and_high_tag_encoding() {
+        let integer = OpenValueSchema { tag: INTEGER_TAG, validate: integer_component };
+        let signed = encode_integer_i128(-129).unwrap();
+        assert_eq!(encode_open_value(integer, &signed).unwrap(), signed);
+        assert_eq!(decode_open_value(&signed, integer).unwrap().full, signed);
+
+        let oid = OpenValueSchema { tag: OID_TAG, validate: oid_component };
+        let named = [0x06, 0x03, 0x2a, 0x03, 0x04];
+        assert_eq!(encode_open_value(oid, &named).unwrap(), named);
+        assert_eq!(decode_open_value(&named, oid).unwrap().full, named);
+
+        let sequence = OpenValueSchema { tag: SEQUENCE_TAG, validate: other_prime_info };
+        let prime_info = [0x30, 0x09, 0x02, 0x01, 0x03, 0x02, 0x01, 0x05,
+                          0x02, 0x01, 0x07];
+        assert_eq!(encode_open_value(sequence, &prime_info).unwrap(), prime_info);
+        assert_eq!(decode_open_value(&prime_info, sequence).unwrap().full, prime_info);
+        assert!(decode_open_value(&prime_info[..prime_info.len() - 1], sequence).is_err());
+
+        let private = OpenValueSchema {
+            tag: Tag { class: TagClass::Private, constructed: false, number: 129 },
+            validate: selected_open_private,
+        };
+        let high_tag = [0xdf, 0x81, 0x01, 0x03, b'c', b'a', b't'];
+        assert_eq!(encode_open_value(private, &high_tag).unwrap(), high_tag);
+        assert_eq!(decode_open_value(&high_tag, private).unwrap().full, high_tag);
+    }
+
+    #[test]
+    fn open_value_governing_schema_distinguishes_values_with_the_same_tag() {
+        let abc = OpenValueSchema { tag: OCTET_STRING_TAG, validate: selected_open_octets_abc };
+        let xyz = OpenValueSchema { tag: OCTET_STRING_TAG, validate: selected_open_octets_xyz };
+        let a = [0x04, 0x03, b'a', b'b', b'c'];
+        let x = [0x04, 0x03, b'x', b'y', b'z'];
+        assert_eq!(decode_open_value(&a, abc).unwrap().full, a);
+        assert_eq!(encode_open_value(xyz, &x).unwrap(), x);
+        assert!(decode_open_value(&a, xyz).is_err());
+        assert!(encode_open_value(abc, &x).is_err());
+    }
+
+    #[test]
+    fn open_value_refuses_wrong_type_form_noncanonical_truncation_and_trailing_data() {
+        let integer = OpenValueSchema { tag: INTEGER_TAG, validate: integer_component };
+        for bad in [
+            &[0x06, 0x01, 0x2a][..],
+            &[0x22, 0x01, 0x01],
+            &[0x02, 0x02, 0x00, 0x01],
+            &[0x02, 0x81, 0x01, 0x01],
+            &[0x02, 0x02, 0x01],
+            &[0x02, 0x01, 0x01, 0x00],
+        ] {
+            assert!(decode_open_value(bad, integer).is_err(), "{bad:?}");
+            assert!(encode_open_value(integer, bad).is_err(), "{bad:?}");
+        }
+        let eoc = OpenValueSchema {
+            tag: Tag { class: TagClass::Universal, constructed: false, number: 0 },
+            validate: integer_component,
+        };
+        assert!(decode_open_value(&[0x00, 0x00], eoc).is_err());
+    }
+
+    #[test]
+    fn open_value_enforces_shared_finite_value_limit() {
+        let octets = OpenValueSchema { tag: OCTET_STRING_TAG, validate: selected_open_octets_abc };
+        let too_large = encode(OCTET_STRING_TAG, &vec![0; MAX_VALUE_BYTES + 1]);
+        assert!(too_large.is_err());
+        let mut frame = vec![0x04, 0x83, 0x10, 0x00, 0x01];
+        frame.resize(frame.len() + MAX_VALUE_BYTES + 1, 0);
+        assert!(decode_open_value(&frame, octets).is_err());
     }
 
     #[test]
