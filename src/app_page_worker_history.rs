@@ -130,6 +130,24 @@ impl WorkerHistory {
         Ok(stack.traversal_target(selected, controls)?.map(|target| (target, controls, changed)))
     }
 
+    /// Whether the page may move to this address itself. The window saw the
+    /// history as it is now.
+    pub(super) fn admits_move(&self, page_key: PageKey, observed: TraversalView, location: &Location) -> bool {
+        let stack = self.0.shared.borrow();
+        let admitted = self.controls(&stack, page_key) == observed && stack.current().is_some_and(|entry| entry.document == page_key.document
+            && entry.location.url == location.url && entry.location.path == location.path && entry.location.root == location.root);
+        if admitted { self.0.pending.set(None); }
+        admitted
+    }
+
+    /// The entry that the page has just made.
+    pub(super) fn entered(&self, page_key: PageKey) -> Result<Option<(TraversalTarget, TraversalView)>, String> {
+        let stack = self.0.shared.borrow();
+        let controls = self.controls(&stack, page_key);
+        let Some(selected) = controls.select(0) else { return Ok(None) };
+        Ok(stack.traversal_target(selected, controls)?.map(|target| (target, controls)))
+    }
+
     pub(super) fn begin(&self, page_key: PageKey, request: u64, action: Navigation) -> Result<(PendingNavigation, TraversalView), String> {
         if request <= self.0.last_request.get() { return Err("The navigation request is stale.".into()); }
         let stack = self.0.shared.borrow();

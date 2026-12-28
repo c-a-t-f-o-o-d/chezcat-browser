@@ -16,6 +16,16 @@ pub(crate) enum FragmentStep {
 }
 
 impl Runtime {
+    fn show_element(&mut self, element: u32, host: &mut dyn Host) -> Result<(), Fault> {
+        self.call_host(element, "removeAttribute", &[Value::String("hidden".into())], host).map(|_| ())
+    }
+
+    /// Take `hidden` from an element that hides the target of the user, as a
+    /// change that observers see.
+    pub(crate) fn show_hidden_element(&mut self, element: u32, host: &mut dyn Host) -> Result<(), String> {
+        self.show_element(element, host).map_err(|error| self.display_fault(error))
+    }
+
     /// Make the move that a member of `location` has begun, if there is one.
     pub(in super::super) fn finish_fragment_move(&mut self, host: &mut dyn Host) -> Result<(), Fault> {
         let Some(token) = host.begun_fragment_move() else { return Ok(()) };
@@ -28,7 +38,7 @@ impl Runtime {
             match host.next_fragment_step(token).map_err(Fault::new)? {
                 FragmentStep::Dispatch(event) => { self.dispatch_native_event(event, host)?; }
                 FragmentStep::Open(details) => self.host_set_native(details, "open", Value::Bool(true), host)?,
-                FragmentStep::Show(element) => { self.call_host(element, "removeAttribute", &[Value::String("hidden".into())], host)?; }
+                FragmentStep::Show(element) => self.show_element(element, host)?,
                 FragmentStep::Focus(element, gain) => self.move_focus(element, gain, host)?,
                 FragmentStep::Done => return Ok(()),
             }

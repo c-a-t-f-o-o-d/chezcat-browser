@@ -2017,6 +2017,7 @@ impl App {
         self.last_failed_navigation = None;
         if self.route_native_fragment(&location, replace) { return; }
         self.save_scroll();
+        if self.page_moves(Some((&location, replace))) { return; }
         let same = self.location == location;
         if !same {
             let Some(local) = self.history.local() else { return; };
@@ -2052,7 +2053,8 @@ impl App {
         self.apply_history_replacement();
     }
 
-    fn show_fragment(&mut self, fragment: Option<String>, layout_changed: bool, part: Result<Option<IndicatedPart>, String>) {
+    /// The user has gone somewhere in this document, so the window shows it.
+    fn show_moved_page(&mut self, layout_changed: bool, to_page: bool) {
         self.address.set(&self.location.display());
         if self.view != View::Page {
             self.view = View::Page;
@@ -2060,10 +2062,7 @@ impl App {
             self.reflow();
         }
         if layout_changed { self.reflow(); }
-        if fragment.as_deref() == Some("") {
-            self.set_scroll(0);
-        }
-        if self.native_page_active() || fragment.is_none() || !matches!(self.focus, Focus::Control(_)) {
+        if to_page || !matches!(self.focus, Focus::Control(_)) {
             self.focus = Focus::Page;
         }
         self.selection = None;
@@ -2072,6 +2071,11 @@ impl App {
         self.menu = false;
         self.status.clear();
         self.failed = false;
+    }
+
+    fn show_fragment(&mut self, fragment: Option<String>, layout_changed: bool, part: Result<Option<IndicatedPart>, String>) {
+        self.show_moved_page(layout_changed, self.native_page_active() || fragment.is_none());
+        if fragment.as_deref() == Some("") { self.set_scroll(0); }
         self.document.fragment_focus_start.set(None);
         let Some(fragment) = fragment else {
             if !self.native_page_active() && self.page_document_turn().set_fragment_target(None) {
@@ -2382,7 +2386,7 @@ impl App {
     }
     fn jump_fragment(&mut self, focus: bool) {
         let Some(fragment) = self.location.fragment.clone() else { return; };
-        if self.defer_native_scroll(&LoadingScroll::Fragment) { return; }
+        if self.defer_native_scroll(&LoadingScroll::Fragment) || self.page_moves(None) { return; }
         self.jump_to_fragment(&fragment, None, focus);
     }
 
@@ -2424,7 +2428,7 @@ impl App {
     fn apply_fragment_scroll(&mut self, fragment: &str, target: layout::FragmentScroll) {
         match target {
             layout::FragmentScroll::Top => self.set_scroll(0),
-            layout::FragmentScroll::Position(y) => self.set_scroll(y.saturating_sub(12)),
+            layout::FragmentScroll::Position(y) => self.set_scroll(y),
             layout::FragmentScroll::Stay => {}
             layout::FragmentScroll::Missing => self.status = format!("No anchor named {}", fragment),
         }

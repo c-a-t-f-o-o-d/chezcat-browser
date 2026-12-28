@@ -227,6 +227,8 @@ pub(crate) struct HistoryCommit {
     pub(crate) controls: TraversalView,
     pub(crate) updated: Option<HistoryPresentation>,
     pub(crate) fragment_target: Result<Option<IndicatedPart>, String>,
+    /// The page has scrolled and placed the focus itself.
+    pub(crate) moved: bool,
 }
 
 #[derive(Debug)]
@@ -234,6 +236,8 @@ pub(crate) struct InitialFragmentCommit {
     pub(crate) target: Result<IndicatedPart, String>,
     pub(crate) history: HistoryPresentation,
     pub(crate) selection_entry_revision: u64,
+    /// The page has scrolled and placed the focus itself.
+    pub(crate) moved: bool,
 }
 
 #[derive(Debug)]
@@ -1189,7 +1193,7 @@ fn commit_history_location(
     // even when the separate viewport projection fails.
     let updated = history.presentation(page_key)
         .filter(|view| view.controls.revision() > controls.revision());
-    HistoryCommit { target, controls, updated, fragment_target }
+    HistoryCommit { target, controls, updated, fragment_target, moved: false }
 }
 
 fn reveal_fragment(doc: &mut PageDocument, fragment: Option<&str>, signal: &ExecutionInterrupt) -> Result<IndicatedPart, String> {
@@ -1379,6 +1383,17 @@ fn run<C>(
         }
         Command::Fragment(_, observed, location, replace, scroll) => {
             let history = history.ok_or("This page worker has no session history authority.")?;
+            if let Some(page) = doc.scripting.as_mut().filter(|page| page.makes_moves(&doc.document)) {
+                if !history.admits_move(page_key, observed, &location) { return Ok(Completion::HistoryFragment(None)); }
+                page.begin_user_move(&mut doc.document, &mut doc.forms, &location, replace, scroll)?;
+                // The listeners of the page can make further entries.
+                let entered = history.entered(page_key)?;
+                let (_, part) = page.finish_user_move(&mut doc.document, &mut doc.forms);
+                return Ok(Completion::HistoryFragment(entered.map(|(target, controls)| {
+                    let updated = history.presentation(page_key).filter(|view| view.controls.revision() > controls.revision());
+                    HistoryCommit { target, controls, updated, fragment_target: Ok(part), moved: true }
+                })));
+            }
             let target = history.fragment(page_key, observed, location, replace, scroll)?;
             Ok(Completion::HistoryFragment(target.map(|(target, controls, changed)| {
                 commit_history_location(doc, history, page_key, target, controls, changed, true, signal)
@@ -1421,8 +1436,16 @@ fn run<C>(
             let Some(selection_entry_revision) = history.active_entry_revision(page_key, &location) else {
                 return Ok(Completion::InitialFragment(None));
             };
-            let target = reveal_fragment(doc, Some(fragment), signal);
-            let commit = history.presentation(page_key).map(|history| InitialFragmentCommit { target, history, selection_entry_revision });
+            let page = doc.scripting.as_mut().filter(|page| page.makes_moves(&doc.document));
+            let moved = page.is_some();
+            let target = if let Some(page) = page {
+                page.begin_first_move(&doc.document)?;
+                let (_, part) = page.finish_user_move(&mut doc.document, &mut doc.forms);
+                part.ok_or_else(|| "Document fragment targeting cancelled.".into())
+            } else {
+                reveal_fragment(doc, Some(fragment), signal)
+            };
+            let commit = history.presentation(page_key).map(|history| InitialFragmentCommit { target, history, selection_entry_revision, moved });
             Ok(Completion::InitialFragment(commit))
         }
         Command::BeginNavigation(_, request, action) => {

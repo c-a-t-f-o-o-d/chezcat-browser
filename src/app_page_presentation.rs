@@ -1219,7 +1219,7 @@ impl ViewportRequest {
             }
             None => self.fonts.open(Some(&page.fonts)),
         };
-        let (layout, mut selected_style) = layout::build_worker_viewport_with_style(
+        let (mut layout, mut selected_style) = layout::build_worker_viewport_with_style(
             document,
             raster.width - 12,
             height,
@@ -1240,6 +1240,13 @@ impl ViewportRequest {
             page.stylesheet_cache.as_ref().filter(|_| alternate.is_none()),
             shared_cascade,
         )?;
+        if let Some(realm) = page.scripting.as_mut().filter(|_| alternate.is_none()) {
+            // A new layout starts with every box at its beginning.
+            for (node, offset) in realm.nested_scrolls() { let _ = layout.set_nested_scroll(document, node, offset); }
+            for (node, offset) in realm.nested_scrolls_x() { let _ = layout.set_nested_scroll_x(document, node, offset); }
+            realm.take_nested_scroll_requests();
+            realm.take_nested_scroll_x_requests();
+        }
         let shown = |node: usize| layout.focus_areas.contains(&node) || layout.controls.iter().any(|rect| rect.node == node);
         if let Some(node) = document.native_focus.get().filter(|_| alternate.is_none() && !self.password_verification) {
             // An element that can no longer hold the focus loses it without

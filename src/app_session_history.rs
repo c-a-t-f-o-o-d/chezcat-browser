@@ -43,6 +43,8 @@ enum InitialFragment {
     Waiting(Location),
     Submitted { ticket: Ticket, location: Location },
     Selected(String, IndicatedPart),
+    /// The page has gone to this fragment itself.
+    Shown(String),
     Retired,
 }
 
@@ -291,7 +293,7 @@ impl App {
 
     fn accept_history_commit(&mut self, page_key: PageKey, commit: HistoryCommit) -> Option<(TraversalTarget, Result<Option<IndicatedPart>, String>)> {
         let HistorySlot::Worker(remote) = &self.history else { return None };
-        let HistoryCommit { target, controls, updated, fragment_target } = commit;
+        let HistoryCommit { target, controls, updated, fragment_target, .. } = commit;
         if remote.page_key != Some(page_key) || self.script_epoch != page_key.document
             || !target.is_same_document(page_key.document, &self.location)
         {
@@ -312,7 +314,15 @@ impl App {
 
     pub(crate) fn accept_native_fragment(&mut self, page_key: PageKey, commit: HistoryCommit) {
         let entry_revision = commit.controls.active_entry_revision();
+        let moved = commit.moved;
         if let Some((target, part)) = self.accept_history_commit(page_key, commit) {
+            if moved {
+                self.show_moved_page(false, true);
+                // A listener can have given the entry another address.
+                if let (Some(fragment), Ok(Some(part))) = (self.location.fragment.clone(), part) { self.follow_page_to(fragment, part); }
+                self.request_native_presentation();
+                return;
+            }
             if let (Some(fragment), Ok(Some(selected))) = (&target.location.fragment, &part) {
                 if let Some(pending) = self.pending.as_mut().filter(|pending| pending.committed
                     && pending.location == target.location && matches!(pending.scroll_target, Some(LoadingScroll::Fragment)))
@@ -339,6 +349,11 @@ impl App {
             }
             LoadingScroll::Fragment => match &remote.initial_fragment {
                 None | Some(InitialFragment::Selected(_, IndicatedPart::Missing)) => {
+                    remote.initial_fragment = Some(InitialFragment::Waiting(self.location.clone()));
+                    return true;
+                }
+                // Its place may be another one now. The page knows it.
+                Some(InitialFragment::Shown(name)) if self.location.fragment.as_ref() == Some(name) => {
                     remote.initial_fragment = Some(InitialFragment::Waiting(self.location.clone()));
                     return true;
                 }
@@ -414,10 +429,14 @@ impl App {
         let Some(InitialFragment::Submitted { location, .. }) = remote.initial_fragment.replace(InitialFragment::Retired) else {
             return;
         };
-        let Some(InitialFragmentCommit { target, history, selection_entry_revision }) = result else { return; };
+        let Some(InitialFragmentCommit { target, history, selection_entry_revision, moved }) = result else { return; };
         let Some(name) = location.fragment.clone() else { return; };
         if !self.observe_worker_history(ticket.page_key, history) { return; }
         match target {
+            Ok(part) if moved => {
+                self.follow_page_to(name, part);
+                self.request_native_presentation();
+            }
             Ok(part) => {
                 if let HistorySlot::Worker(remote) = &mut self.history {
                     remote.initial_fragment = Some(InitialFragment::Selected(name.clone(), part));
@@ -431,6 +450,35 @@ impl App {
             }
             Err(error) => self.error(error),
         }
+    }
+
+    /// The page went to a fragment for the user. Ask it again when loading can
+    /// have changed the place or brought the target.
+    fn follow_page_to(&mut self, name: String, part: IndicatedPart) {
+        if part == IndicatedPart::Missing && self.view == View::Page { self.status = format!("No anchor named {name}"); }
+        if let HistorySlot::Worker(remote) = &mut self.history {
+            remote.initial_fragment = Some(if part == IndicatedPart::Missing { InitialFragment::Selected(name, part) } else { InitialFragment::Shown(name) });
+        }
+    }
+
+    /// Where the window owns the page, the page makes the moves of the user
+    /// too: to the fragment of a link, or to the one it opens with.
+    pub(super) fn page_moves(&mut self, link: Option<(&Location, bool)>) -> bool {
+        self.update_script_geometry();
+        let scroll = self.scroll;
+        let Some(page) = self.scripting.as_mut().filter(|page| page.makes_moves(&self.document)) else { return false };
+        let begun = match link {
+            Some((target, replace)) => page.begin_user_move(&mut self.document, &mut self.forms, target, replace, scroll),
+            None => page.begin_first_move(&self.document),
+        };
+        if let Err(error) = begun { self.error(error); return true; }
+        let (outcome, part) = self.scripting.as_mut().unwrap().finish_user_move(&mut self.document, &mut self.forms);
+        self.apply_history_replacement();
+        if link.is_some() { self.show_moved_page(outcome.layout_changed, false); } else if outcome.layout_changed { self.reflow(); }
+        self.apply_script_scroll();
+        self.follow_page_focus();
+        if let (Some(IndicatedPart::Missing), Some(name)) = (part, &self.location.fragment) { self.status = format!("No anchor named {name}"); }
+        true
     }
 
     fn arm_native_fragment_focus(&mut self, page_key: PageKey, location: &Location, entry_revision: u64, node: usize) {
@@ -900,7 +948,7 @@ mod native_history_tests {
         loaded.location = location.clone();
         loaded.base = location.clone();
         loaded.base_is_document_url = true;
-        let raw = "<title>History</title><div style='height:1800px'>Long page</div><p id='tail'>Tail</p>";
+        let raw = "<title>History</title><div style='height:1800px'>Long page</div><p id='tail'>Tail</p><p id='renamed'>Renamed</p>";
         loaded.document = html::parse_loaded_document_with_scripting(raw, true, &|| Ok(())).unwrap();
         loaded.raw = raw.into();
         loaded.scripts = vec![loader::Script { node: 0, label: "offline navigation".into(),
@@ -929,6 +977,8 @@ mod native_history_tests {
         settle(&mut app, &wake, |app| app.location.fragment.as_deref() == Some("renamed") && app.scroll > 0);
         assert_eq!(app.history_index, app.history_controls().index());
         assert!(app.address.text().ends_with("#renamed"));
+        // The target follows the address that the listener has written.
+        assert_eq!(app.test_page_read(|doc, _, _| doc.fragment_target.get().and_then(|node| doc.attr(node, "id").map(str::to_owned))).as_deref(), Some("renamed"));
         let deadline = Instant::now() + Duration::from_secs(12);
         while !app.document.title.ends_with("#two>https://history.test/page#tail") {
             let polled = app.poll_native_page() | app.poll_script_timer();
