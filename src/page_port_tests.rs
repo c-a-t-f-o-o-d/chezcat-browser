@@ -84,7 +84,7 @@ fn page_site() -> Site {
 fn thread_name() -> String { std::thread::current().name().unwrap_or("").to_owned() }
 
 /// Load a page and note what arrives, and on which threads.
-fn load(location: &Location, complete: bool, cancel: &AtomicBool, mut each: impl FnMut(Delivery) + Send) -> (Result<LoadEnd, String>, Vec<String>, Vec<String>) {
+fn load(location: &Location, complete: bool, cancel: &Arc<AtomicBool>, mut each: impl FnMut(Delivery) + Send) -> (Result<LoadEnd, String>, Vec<String>, Vec<String>) {
     let (progress, delivered) = (Mutex::new(Vec::new()), Mutex::new(Vec::new()));
     let end = load_request_progressively(location, &http::Request::Get, cancel, &|_| progress.lock().unwrap().push(thread_name()),
         &trust::Store::unconfigured(), http::FetchMode::Normal, LoadOptions::default(), crate::network_trace::Trace::default(),
@@ -101,7 +101,7 @@ fn a_page_is_opened_and_decoded_off_the_network_thread() {
     let site = page_site();
     let network = std::thread::Builder::new().name("network-side".into()).spawn(move || {
         let (mut document, mut pictures, mut trace) = (None, 0, None);
-        let (end, progress, delivered) = load(&site.at("/"), false, &AtomicBool::new(false), |delivery| match delivery {
+        let (end, progress, delivered) = load(&site.at("/"), false, &Arc::new(AtomicBool::new(false)), |delivery| match delivery {
             Delivery::Document(loaded) => {
                 // The style sheet and the script are here, no picture is.
                 assert_eq!((loaded.styles.len(), loaded.scripts.len(), loaded.images.len()), (1, 1, 0));
@@ -126,7 +126,7 @@ fn a_page_is_opened_and_decoded_off_the_network_thread() {
 fn a_complete_load_delivers_one_document_with_its_pictures() {
     let site = page_site();
     let mut parts = Vec::new();
-    let (end, _, delivered) = load(&site.at("/"), true, &AtomicBool::new(false), |delivery| parts.push(delivery));
+    let (end, _, delivered) = load(&site.at("/"), true, &Arc::new(AtomicBool::new(false)), |delivery| parts.push(delivery));
     let end = end.unwrap();
     assert_eq!(delivered, [thread_name()]);
     let Some(Delivery::Document(loaded)) = parts.pop() else { panic!("no document") };
@@ -137,10 +137,10 @@ fn a_complete_load_delivers_one_document_with_its_pictures() {
 
 /// Ask the network side of a document directly, as a page side that skips its own checks.
 fn ask<T: Send>(document: Location, policy: Option<&str>, questions: impl FnOnce(&Port) -> T + Send) -> T {
-    ask_until(document, policy, &AtomicBool::new(false), questions)
+    ask_until(document, policy, &Arc::new(AtomicBool::new(false)), questions)
 }
 
-fn ask_until<T: Send>(document: Location, policy: Option<&str>, cancel: &AtomicBool, questions: impl FnOnce(&Port) -> T + Send) -> T {
+fn ask_until<T: Send>(document: Location, policy: Option<&str>, cancel: &Arc<AtomicBool>, questions: impl FnOnce(&Port) -> T + Send) -> T {
     let trust = trust::Store::unconfigured();
     let pool = http::Pool::new(cancel, &trust);
     let mut policies = csp::PolicySet::new(&document);
@@ -229,7 +229,7 @@ fn a_stop_during_a_request_ends_both_sides_without_a_document() {
         "/" => typed("text/html", "<link rel=stylesheet href=/never.css><p>x"),
         _ => None,
     });
-    let cancel = AtomicBool::new(false);
+    let cancel = Arc::new(AtomicBool::new(false));
     std::thread::scope(|scope| {
         let running = scope.spawn(|| load(&site.at("/"), false, &cancel, |_| panic!("a stopped load delivers nothing")));
         while site.seen().len() < 2 { std::thread::sleep(Duration::from_millis(2)); }
@@ -241,7 +241,7 @@ fn a_stop_during_a_request_ends_both_sides_without_a_document() {
 
 #[test]
 fn a_stop_reaches_a_page_side_that_only_computes() {
-    let (cancel, started) = (AtomicBool::new(false), AtomicBool::new(false));
+    let (cancel, started) = (Arc::new(AtomicBool::new(false)), AtomicBool::new(false));
     let web = navigation::address("http://127.0.0.1:1/", &Location::home()).unwrap();
     std::thread::scope(|scope| {
         scope.spawn(|| {
@@ -269,7 +269,7 @@ fn pictures() -> ImageUpdate {
 fn a_document_that_the_loader_refuses_ends_the_load_and_is_not_kept() {
     let site = page_site();
     let mut number = None;
-    let end = load_request_progressively(&site.at("/"), &http::Request::Get, &AtomicBool::new(false), &|_| {}, &trust::Store::unconfigured(),
+    let end = load_request_progressively(&site.at("/"), &http::Request::Get, &Arc::new(AtomicBool::new(false)), &|_| {}, &trust::Store::unconfigured(),
         http::FetchMode::Normal, LoadOptions { side: Side::TEST, ..LoadOptions::default() }, crate::network_trace::Trace::default(), Arc::default(), false,
         &mut |delivery| {
             let Delivery::Document(loaded) = delivery else { panic!("the load goes on") };
@@ -335,7 +335,7 @@ fn entries_of_the_network_view_are_there_when_a_part_arrives() {
     });
     let options = LoadOptions { images: false, ..LoadOptions::default() };
     let mut rows = None;
-    load_request_progressively(&site.at("/"), &http::Request::Get, &AtomicBool::new(false), &|_| {}, &trust::Store::unconfigured(),
+    load_request_progressively(&site.at("/"), &http::Request::Get, &Arc::new(AtomicBool::new(false)), &|_| {}, &trust::Store::unconfigured(),
         http::FetchMode::Normal, options, crate::network_trace::Trace::default(), Arc::new(crate::cookies::Session::default()), false,
         &mut |delivery| {
             if let Delivery::Document(loaded) = delivery { rows = Some(loaded.network.as_ref().unwrap().snapshot().rows.len()); }
@@ -348,7 +348,7 @@ fn entries_of_the_network_view_are_there_when_a_part_arrives() {
 fn the_scan_needs_no_connection_for_an_inert_page() {
     let mut loaded = local(&Location::home()).unwrap();
     loaded.document = html::parse("<template><link rel=stylesheet href=/a.css><script src=/a.js></script></template><script type=text/plain src=/b.js></script><p>x");
-    let (cancel, options) = (AtomicBool::new(false), LoadOptions::default());
+    let (cancel, options) = (Arc::new(AtomicBool::new(false)), LoadOptions::default());
     let mut stats = LoadStats::new(Instant::now());
     let (asks, inbox) = mpsc::channel();
     let (_, answers) = mpsc::channel();

@@ -1029,7 +1029,7 @@ pub fn local_with_scripts(location: &Location, scripts_enabled: bool) -> Result<
 /// Opens a local page for the window. Its document stays on the page side.
 pub(crate) fn open_local(location: &Location, options: LoadOptions) -> Result<Loaded<WaitingDocument>, String> {
     let mut opened = None;
-    load_request_progressively(location, &http::Request::Get, &AtomicBool::new(false), &|_| {},
+    load_request_progressively(location, &http::Request::Get, &Arc::new(AtomicBool::new(false)), &|_| {},
         &trust::Store::unconfigured(), http::FetchMode::Normal, options, crate::network_trace::Trace::default(),
         Arc::new(crate::cookies::Session::default()), true, &mut |delivery| match delivery {
             Delivery::Document(loaded) => { opened = Some(*loaded); Ok(()) }
@@ -1041,7 +1041,7 @@ pub(crate) fn open_local(location: &Location, options: LoadOptions) -> Result<Lo
 pub fn local_with_options(location: &Location, options: LoadOptions) -> Result<Loaded, String> {
     load_with_options(
         location,
-        &AtomicBool::new(false),
+        &Arc::new(AtomicBool::new(false)),
         &|_| {},
         &trust::Store::unconfigured(),
         http::FetchMode::Normal,
@@ -1052,7 +1052,7 @@ pub fn local_with_options(location: &Location, options: LoadOptions) -> Result<L
 #[allow(dead_code)] // Existing independent transport probes use the bool-only API.
 pub fn load(
     initial: &Location,
-    cancel: &AtomicBool,
+    cancel: &Arc<AtomicBool>,
     progress: &dyn Fn(String),
     trust: &trust::Store,
     mode: http::FetchMode,
@@ -1071,7 +1071,7 @@ pub fn load(
 
 pub fn load_with_options(
     initial: &Location,
-    cancel: &AtomicBool,
+    cancel: &Arc<AtomicBool>,
     progress: &dyn Fn(String),
     trust: &trust::Store,
     mode: http::FetchMode,
@@ -1092,7 +1092,7 @@ pub fn load_with_options(
 pub fn load_request(
     initial: &Location,
     request: &http::Request,
-    cancel: &AtomicBool,
+    cancel: &Arc<AtomicBool>,
     progress: &dyn Fn(String),
     trust: &trust::Store,
     mode: http::FetchMode,
@@ -1115,7 +1115,7 @@ pub fn load_request(
 pub fn load_request_with_options(
     initial: &Location,
     request: &http::Request,
-    cancel: &AtomicBool,
+    cancel: &Arc<AtomicBool>,
     progress: &dyn Fn(String),
     trust: &trust::Store,
     mode: http::FetchMode,
@@ -1161,7 +1161,7 @@ fn document_attachment(disposition: Option<&str>, cross_origin_location: bool) -
 fn load_request_progressively(
     initial: &Location,
     request: &http::Request,
-    cancel: &AtomicBool,
+    cancel: &Arc<AtomicBool>,
     progress: &dyn Fn(String),
     trust: &trust::Store,
     mode: http::FetchMode,
@@ -1179,7 +1179,7 @@ fn load_request_progressively(
 fn load_request_prepared(
     initial: &Location,
     request: &http::Request,
-    cancel: &AtomicBool,
+    cancel: &Arc<AtomicBool>,
     progress: &dyn Fn(String),
     trust: &trust::Store,
     mode: http::FetchMode,
@@ -2471,7 +2471,7 @@ throw new Error('hidden detail');
             let location = navigation::resolve(path, &self.location).unwrap();
             load(
                 &location,
-                &AtomicBool::new(false),
+                &Arc::new(AtomicBool::new(false)),
                 &|_| {},
                 &trust::Store::unconfigured(),
                 mode,
@@ -2655,7 +2655,7 @@ throw new Error('hidden detail');
             let mut capacity = crate::javascript::limits::REGRESSION_CAPACITIES;
             capacity.source_bytes = 32;
             capacity.retained_source = retained_source;
-            let loaded = load_with_options(&location, &AtomicBool::new(false), &|_| {},
+            let loaded = load_with_options(&location, &Arc::new(AtomicBool::new(false)), &|_| {},
                 &trust::Store::unconfigured(), http::FetchMode::Normal, LoadOptions {
                     script_capacity: capacity, ..LoadOptions::default()
                 }).unwrap();
@@ -2694,7 +2694,7 @@ throw new Error('hidden detail');
         // Select the real HTTP subresource path over the parsed original page.
         // Precharge the normal page budget instead of allocating 256MiB in a test.
         loaded.location=own.location.clone();loaded.base=own.location.clone();loaded.events.clear();
-        let cancel=AtomicBool::new(false);let trust=trust::Store::unconfigured();let pool=http::Pool::new(&cancel,&trust);
+        let cancel=Arc::new(AtomicBool::new(false));let trust=trust::Store::unconfigured();let pool=http::Pool::new(&cancel,&trust);
         let mut stats=LoadStats::new(Instant::now());let normal_budget=stats.remaining_bytes();stats.network_bytes=normal_budget-120;
         let options=LoadOptions::default();
         page_port::Network::new(numbered::Side::TEST,&pool,http::FetchMode::Normal,own.location.clone(),&|_|{},&cancel).serve(&mut |_|Ok(()),|port|{
@@ -3111,7 +3111,7 @@ throw new Error('hidden detail');
         let load_path = |reference: &str, options| {
             load_with_options(
                 &navigation::resolve(reference, &site.location).unwrap(),
-                &AtomicBool::new(false),
+                &Arc::new(AtomicBool::new(false)),
                 &|_| {},
                 &trust::Store::unconfigured(),
                 http::FetchMode::Normal,
@@ -3176,7 +3176,7 @@ throw new Error('hidden detail');
         let load_path = |path: &str, options| {
             load_with_options(
                 &navigation::resolve(path, &site.location).unwrap(),
-                &AtomicBool::new(false),
+                &Arc::new(AtomicBool::new(false)),
                 &|_| {},
                 &trust::Store::unconfigured(),
                 http::FetchMode::Normal,
@@ -3246,7 +3246,7 @@ throw new Error('hidden detail');
                 site.requests.lock().unwrap().clear();
                 let loaded = load_with_options(
                     &location,
-                    &AtomicBool::new(false),
+                    &Arc::new(AtomicBool::new(false)),
                     &|_| {},
                     &trust::Store::unconfigured(),
                     http::FetchMode::FullReload,
@@ -3420,7 +3420,7 @@ throw new Error('hidden detail');
         let initial = navigation::resolve("/empty-fragment-start#original", &site.location).unwrap();
         let loaded = load(
             &initial,
-            &AtomicBool::new(false),
+            &Arc::new(AtomicBool::new(false)),
             &|_| {},
             &trust::Store::unconfigured(),
             http::FetchMode::FullReload,
@@ -3457,7 +3457,7 @@ throw new Error('hidden detail');
             ..LoadOptions::default()
         };
         let loaded = load_request_with_options(
-            &target, &request, &AtomicBool::new(false), &|_| {},
+            &target, &request, &Arc::new(AtomicBool::new(false)), &|_| {},
             &trust::Store::unconfigured(), http::FetchMode::Normal,
             options(),
         );
@@ -3471,7 +3471,7 @@ throw new Error('hidden detail');
         site.requests.lock().unwrap().clear();
         let refused = navigation::resolve("/post-result", &site.location).unwrap();
         let error = load_request_with_options(
-            &refused, &request, &AtomicBool::new(false), &|_| {},
+            &refused, &request, &Arc::new(AtomicBool::new(false)), &|_| {},
             &trust::Store::unconfigured(), http::FetchMode::Normal, options(),
         ).err().expect("initial form path must be refused");
         assert!(error.contains("form-action"), "{error}");
@@ -3479,7 +3479,7 @@ throw new Error('hidden detail');
 
         let cross = navigation::resolve("/post-csp-cross", &site.location).unwrap();
         let error = load_request_with_options(
-            &cross, &request, &AtomicBool::new(false), &|_| {},
+            &cross, &request, &Arc::new(AtomicBool::new(false)), &|_| {},
             &trust::Store::unconfigured(), http::FetchMode::Normal, options(),
         ).err().expect("redirected authority must be refused");
         assert!(error.contains("Cross-origin") || error.contains("form-action"), "{error}");
@@ -3506,7 +3506,7 @@ throw new Error('hidden detail');
             let loaded = load_request(
                 &navigation::resolve(path, &site.location).unwrap(),
                 &request,
-                &AtomicBool::new(false),
+                &Arc::new(AtomicBool::new(false)),
                 &|_| {},
                 &trust::Store::unconfigured(),
                 http::FetchMode::FullReload,
@@ -3577,7 +3577,7 @@ throw new Error('hidden detail');
             let error = load_request(
                 location,
                 &request,
-                &AtomicBool::new(false),
+                &Arc::new(AtomicBool::new(false)),
                 &|_| {},
                 &trust::Store::unconfigured(),
                 http::FetchMode::Normal,

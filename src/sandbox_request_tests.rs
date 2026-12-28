@@ -103,7 +103,7 @@ fn local_networks_learn_the_origin_that_the_sandbox_left() {
         let network = crate::network_trace::Trace::default();
         network.set_local_network_owner(Arc::new(http::LocalNetworkAccess::default())).unwrap();
         let location = navigation::address(&format!("{}/page", host.origin), &Location::home()).unwrap();
-        load_request_progressively(&location, &http::Request::Get, &AtomicBool::new(false), &|_| {}, &crate::trust::Store::unconfigured(),
+        load_request_progressively(&location, &http::Request::Get, &Arc::new(AtomicBool::new(false)), &|_| {}, &crate::trust::Store::unconfigured(),
             http::FetchMode::Normal, LoadOptions::default(), network.clone(), Arc::default(), true, &mut |_| Ok(())).unwrap();
         let origin = network.document_access(false).unwrap().unwrap().origin;
         assert_eq!(origin.is_opaque(), opaque, "{policy}");

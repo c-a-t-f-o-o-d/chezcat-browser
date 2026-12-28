@@ -22,7 +22,7 @@ impl Drop for Files {
 }
 
 fn receive_local(location: Location) -> Result<ReceivedDocument, String> {
-    let (cancel, trust) = (AtomicBool::new(false), trust::Store::unconfigured());
+    let (cancel, trust) = (Arc::new(AtomicBool::new(false)), trust::Store::unconfigured());
     let received = receive(location, &http::Request::Get, &cancel, &|_| {}, &http::Pool::new(&cancel, &trust),
         http::FetchMode::Normal, &LoadOptions::default(), false, false, &crate::network_trace::Trace::default(),
         &mut |_| panic!("a local file delivers nothing early"))?;

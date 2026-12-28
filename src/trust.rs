@@ -12,6 +12,8 @@ pub struct Store {
     report_description: String,
     failure: Option<String>,
     hsts: Arc<crate::http::hsts::Store>,
+    /// Tells this store from every other one.
+    identity: Arc<()>,
 }
 
 impl Store {
@@ -22,6 +24,7 @@ impl Store {
             report_description: "No usable trust file".into(),
             failure: Some(message),
             hsts: Arc::new(crate::http::hsts::Store::memory()),
+            identity: Arc::default(),
         }
     }
 
@@ -93,6 +96,7 @@ impl Store {
             certificates,
             failure: None,
             hsts: Arc::new(crate::http::hsts::Store::memory()),
+            identity: Arc::default(),
         })
     }
 
@@ -102,6 +106,9 @@ impl Store {
         self.hsts = store;
         self
     }
+
+    /// A connection that one store accepted serves no request of another.
+    pub(crate) fn identity(&self) -> &Arc<()> { &self.identity }
 
     pub(crate) fn hsts_store(&self) -> Arc<crate::http::hsts::Store> {
         self.hsts.clone()

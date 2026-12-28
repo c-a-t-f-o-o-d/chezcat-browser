@@ -237,8 +237,8 @@ impl Plan {
         Ok(self)
     }
     #[cfg(test)]
-    fn load(&self, cancel: &AtomicBool) -> Result<Asset, String> { self.load_at(Side::new(), cancel) }
-    fn load_at(&self, side: Side, cancel: &AtomicBool) -> Result<Asset, String> {
+    fn load(&self, cancel: &Arc<AtomicBool>) -> Result<Asset, String> { self.load_at(Side::new(), cancel) }
+    fn load_at(&self, side: Side, cancel: &Arc<AtomicBool>) -> Result<Asset, String> {
         let check = || {
             if cancel.load(Ordering::Relaxed) || self.retired.load(Ordering::Relaxed) {
                 Err("Embedded video source cancelled.".into())
@@ -715,7 +715,7 @@ mod tests {
         for raw in ["clip", "/endpoint?container=ivf", "https://media.example.test:443/clip"] {
             let selected = plan(raw, &location, &policy).unwrap();
             assert!(selected.network.is_none());
-            assert!(selected.load(&AtomicBool::new(false)).err().unwrap()
+            assert!(selected.load(&Arc::new(AtomicBool::new(false))).err().unwrap()
                 .contains("no owning resource context"));
         }
         for raw in [
@@ -785,7 +785,7 @@ mod tests {
             assert_eq!(plan.cors_mode, Some(expected), "{attribute}");
             assert!(plan.document_origin.as_ref().unwrap().owns(location.url.as_ref().unwrap()));
             assert!(plan.network.is_none());
-            assert!(plan.load(&AtomicBool::new(false)).err().unwrap().contains("no owning resource context"));
+            assert!(plan.load(&Arc::new(AtomicBool::new(false))).err().unwrap().contains("no owning resource context"));
             assert!(selected(attribute, "http://foreign.example.test/clip", &policy)
                 .err().unwrap().contains("unencrypted"));
             assert!(selected(attribute, "file:///C:/not-opened.ivf", &policy).is_err());
@@ -846,7 +846,7 @@ mod tests {
             .unwrap(),
         );
         assert!(plan
-            .load(&AtomicBool::new(true))
+            .load(&Arc::new(AtomicBool::new(true)))
             .err()
             .unwrap()
             .contains("cancelled"));
@@ -898,7 +898,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(small.load(&AtomicBool::new(false)).is_err());
-        assert!(plan.load(&AtomicBool::new(false)).is_ok());
+        assert!(small.load(&Arc::new(AtomicBool::new(false))).is_err());
+        assert!(plan.load(&Arc::new(AtomicBool::new(false))).is_ok());
     }
 }

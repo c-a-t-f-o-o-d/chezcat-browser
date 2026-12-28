@@ -3615,7 +3615,7 @@ mod local_network_ui_tests {
         let trace = crate::network_trace::Trace::default();
         trace.set_local_network_owner(app.local_network_access.clone()).unwrap();
         trace.bind_document_address(origin.origin(), crate::http::AddressSpace::Public).unwrap();
-        let cancel = AtomicBool::new(false);
+        let cancel = std::sync::Arc::new(AtomicBool::new(false));
         let trust = crate::trust::Store::unconfigured();
         let pool = crate::http::Pool::new(&cancel, &trust).with_network_trace(trace);
         let take = |app: &App| {

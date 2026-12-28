@@ -2,9 +2,8 @@
 //! Message framing follows RFC 9110 / RFC 9112. HTTPS uses our TLS implementation.
 //! Gzip/zlib content decoding follows framing and precedes document/image parsing.
 //! No proxy, HTTP credentials or response cache. Browser loads can attach a
-//! bounded memory-only cookie session. A document load can
-//! share at most three authenticated connections, each with one exchange at a
-//! time. Only complete, unambiguous HTTP/1.1 messages permit another request.
+//! bounded memory-only cookie session, whose requests share their open
+//! connections, each with one exchange at a time. Only complete, unambiguous HTTP/1.1 messages permit another request.
 
 use std::collections::HashSet;
 use std::io::{self, Read, Write};
@@ -34,6 +33,11 @@ mod capacity_tests;
 #[cfg(test)]
 #[path = "http_field_capacity_tests.rs"]
 mod field_capacity_tests;
+
+#[path = "http_pool.rs"]
+mod pool;
+pub use pool::Connections;
+use pool::{Key, Party, Wanted};
 
 #[path = "http_connect.rs"]
 mod connection;
@@ -296,7 +300,6 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const OVERALL_TIMEOUT: Duration = Duration::from_secs(20 * (MAX_REDIRECTS as u64 + 1));
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 const POLL_TIMEOUT: Duration = Duration::from_millis(200);
-const MAX_CONNECTIONS: usize = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FetchMode {
@@ -429,7 +432,7 @@ pub fn fetch(
     url: &HttpUrl,
     limit: usize,
     same_origin: Option<&Origin>,
-    cancel: &AtomicBool,
+    cancel: &Arc<AtomicBool>,
     trust: &trust::Store,
     mode: FetchMode,
 ) -> Result<Response, String> {
@@ -441,7 +444,7 @@ pub fn fetch_request(
     initial: &Request,
     limit: usize,
     same_origin: Option<&Origin>,
-    cancel: &AtomicBool,
+    cancel: &Arc<AtomicBool>,
     trust: &trust::Store,
     mode: FetchMode,
 ) -> Result<Response, String> {
@@ -841,8 +844,12 @@ fn fetch_in_pool_upgraded(
                 }
             };
             let hsts_clear_generation = pool.hsts.as_ref().map(|store| store.clear_generation());
+            let party = if document { Party::Visit } else {
+                Party::Document { origin: resource_document, credentials: resource_credentials_allowed }
+            };
             let (message, protocol) = pool.exchange(
                 &current,
+                party,
                 &outgoing,
                 &request,
                 response_limits,
@@ -1526,14 +1533,15 @@ impl DocumentAccess {
     }
 }
 
-/// Connections belong to one document load and one immutable trust store.
-/// Cancellation applies to that entire load; request deadlines are renewed on
-/// checkout. No connection or response survives navigation/reload.
+/// The way of one load to the network: its rules, its permission and its time.
+/// Cancellation applies to that entire load; request deadlines are renewed for
+/// each exchange. The connections belong to the session of the browser and
+/// serve other loads as well. No response survives navigation/reload.
 pub struct Pool<'a> {
-    cancel: &'a AtomicBool,
+    cancel: &'a Arc<AtomicBool>,
     trust: &'a trust::Store,
-    state: Mutex<PoolState<'a>>,
-    available: Condvar,
+    /// For a load without a session.
+    own: Connections,
     resource_filter: Option<&'a ResourceFilter<'a>>,
     network: network_trace::Trace,
     hsts: Option<Arc<hsts::Store>>,
@@ -1555,37 +1563,20 @@ pub struct Pool<'a> {
 
 type ResourceFilter<'a> = dyn Fn(&HttpUrl) -> Result<(), String> + Sync + 'a;
 
-struct PoolState<'a> {
-    idle: Vec<Connection<'a>>,
-    // Includes idle, leased, and currently connecting streams.
-    total: usize,
-}
-
-struct Connection<'a> {
-    origin: HttpUrl,
+struct Connection {
+    key: Key,
     public_address_checked: bool,
-    stream: NetworkStream<'a>,
-    deadline: Arc<Mutex<Deadline<'a>>>,
+    stream: NetworkStream,
+    clock: Arc<Clock>,
     io: Arc<ExchangeIo>,
 }
 
-struct Lease<'p, 'a> {
-    pool: &'p Pool<'a>,
-    connection: Option<Connection<'a>>,
-    reused: bool,
-    counted: bool,
-}
-
 impl<'a> Pool<'a> {
-    pub fn new(cancel: &'a AtomicBool, trust: &'a trust::Store) -> Self {
+    pub fn new(cancel: &'a Arc<AtomicBool>, trust: &'a trust::Store) -> Self {
         Self {
             cancel,
             trust,
-            state: Mutex::new(PoolState {
-                idle: Vec::new(),
-                total: 0,
-            }),
-            available: Condvar::new(),
+            own: Connections::default(),
             resource_filter: None,
             network: network_trace::Trace::default(),
             hsts: Some(trust.hsts_store()),
@@ -1978,125 +1969,15 @@ impl<'a> Pool<'a> {
         )
     }
 
-    fn acquire(
-        &self,
-        url: &HttpUrl,
-        deadline: Deadline<'a>,
-        allow_reuse: bool,
-        public_only: bool,
-        document: bool,
-        events: &mut Vec<String>,
-        trace: &network_trace::Ticket,
-    ) -> Result<Lease<'_, 'a>, String> {
-        trace.phase(PhaseKind::Queue);
-        loop {
-            check(self.cancel, deadline)?;
-            let mut state = self
-                .state
-                .lock()
-                .map_err(|_| "HTTP connection pool failed.")?;
-            // Public-only navigations still open a fresh connection. A batch
-            // of images can share a socket screened by the same address filter.
-            if allow_reuse && !(document && public_only) {
-                if let Some(index) = state
-                    .idle
-                    .iter()
-                    .position(|entry| (!public_only || entry.public_address_checked)
-                        && entry.origin.same_origin(url))
-                {
-                    let connection = state.idle.swap_remove(index);
-                    drop(state);
-                    let lease = Lease {
-                        pool: self,
-                        connection: Some(connection),
-                        reused: true,
-                        counted: true,
-                    };
-                    let connection = lease.connection.as_ref().unwrap();
-                    // Bytes already waiting cannot belong to a request that has
-                    // not been sent. Also reject closed sockets before sending.
-                    // TLS control records may conservatively cost a reconnect.
-                    if !connection.stream.idle_usable() {
-                        events.push("HTTP pool discarded an idle connection with pending data or a closed transport.".into());
-                        drop(lease);
-                        continue;
-                    }
-                    *connection
-                        .deadline
-                        .lock()
-                        .map_err(|_| "HTTP deadline state failed.")? = deadline;
-                    connection.io.reset();
-                    events.push(format!(
-                        "HTTP pool reused {} connection.",
-                        connection.stream.protocol().unwrap_or("TCP")
-                    ));
-                    trace.end_phase();
-                    return Ok(lease);
-                }
-            }
-            if state.total < MAX_CONNECTIONS || !state.idle.is_empty() {
-                // Evict a different origin (or an explicitly bypassed stale
-                // entry) rather than exceeding the total connection bound.
-                let evicted = if state.total == MAX_CONNECTIONS {
-                    state.idle.pop()
-                } else {
-                    None
-                };
-                if evicted.is_none() {
-                    state.total += 1;
-                }
-                drop(state);
-                if let Some(mut evicted) = evicted {
-                    retire_idle(&mut evicted, self.cancel);
-                }
-                let mut lease = Lease {
-                    pool: self,
-                    connection: None,
-                    reused: false,
-                    counted: true,
-                };
-                let clock = Arc::new(Mutex::new(deadline));
-                let io = Arc::new(ExchangeIo::default());
-                trace.end_phase();
-                let stream = open(
-                    url,
-                    self.trust,
-                    self.cancel,
-                    deadline,
-                    clock.clone(),
-                    io.clone(),
-                    events,
-                    trace,
-                    public_only,
-                    self.network.document_access(document)?.as_ref(),
-                )?;
-                io.reset(); // Handshake bytes are not HTTP response bytes.
-                lease.connection = Some(Connection {
-                    origin: url.clone(),
-                    public_address_checked: public_only,
-                    stream,
-                    deadline: clock,
-                    io,
-                });
-                return Ok(lease);
-            }
-            let remaining = deadline.hard.saturating_duration_since(Instant::now());
-            let (state, _) = self
-                .available
-                .wait_timeout(state, POLL_TIMEOUT.min(remaining))
-                .map_err(|_| "HTTP connection pool failed.")?;
-            drop(state);
-        }
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn exchange(
         &self,
         url: &HttpUrl,
+        party: Party<'_>,
         outgoing: &Request,
         request: &str,
         limits: BodyLimits,
-        deadline: Deadline<'a>,
+        deadline: Deadline<'_>,
         retain: bool,
         events: &mut Vec<String>,
         kind: &'static str,
@@ -2113,10 +1994,21 @@ impl<'a> Pool<'a> {
         // hops. A public-looking hostname alone cannot authorize a socket.
         let public_only = (document && self.public_document)
             || public_image_origin.is_some_and(|(origin, _)| url.secure && !origin.came_from(url));
+        // Sending one of these again has no other effect than sending it once.
+        let repeatable = matches!(outgoing.method(), "GET" | "HEAD" | "OPTIONS") && outgoing.body().is_empty();
+        let mut wanted = Wanted {
+            key: Key::new(party, url, self.trust),
+            // Public-only navigations still open a fresh connection. A batch
+            // of images can share a socket screened by the same address filter.
+            reuse: retain && !(document && public_only),
+            repeatable,
+            public_only,
+            visit: document,
+        };
         for attempt in 0..2 {
             let trace = self.network.begin(outgoing.trace_method(), &url.display(), kind);
             let mut lease =
-                match self.acquire(url, deadline, attempt == 0 && retain, public_only, document, events, &trace) {
+                match self.acquire(url, &wanted, deadline, events, &trace) {
                     Ok(lease) => lease,
                     Err(error) => {
                         trace.fail(&error);
@@ -2206,7 +2098,7 @@ impl<'a> Pool<'a> {
                         let connection = lease.connection.as_mut().unwrap();
                         if retain && !discard_response_body && message.reusable && connection.stream.reusable() {
                             check(self.cancel, deadline)?;
-                            lease.retain()?;
+                            lease.retain();
                         } else {
                             // Completed framed data remains valid if the peer has
                             // already closed before our closing alert is delivered.
@@ -2226,13 +2118,14 @@ impl<'a> Pool<'a> {
                     let stale = error.http_bytes == 0
                         && (connection.io.closed_without_bytes()
                             || connection.stream.peer_closed());
-                    if attempt == 0 && reused && outgoing.method()=="GET" && outgoing.body().is_empty() && stale {
+                    if attempt == 0 && reused && repeatable && stale {
                         trace.fail(&format!(
-                            "{}\nStale connection: retrying GET once on a fresh connection.",
-                            error.text
+                            "{}\nStale connection: retrying {} once on a fresh connection.",
+                            error.text, outgoing.method()
                         ));
                         check(self.cancel, deadline)?;
-                        events.push("HTTP pool stale GET: no HTTP response bytes; retrying once on a fresh connection.".into());
+                        events.push(format!("HTTP pool stale {}: no HTTP response bytes; retrying once on a fresh connection.", outgoing.method()));
+                        wanted.reuse = false;
                         // Drop the failed lease before acquiring its replacement.
                         drop(lease);
                         continue;
@@ -2246,52 +2139,6 @@ impl<'a> Pool<'a> {
     }
 }
 
-// A completed pooled connection has no active HTTP exchange. Give its TLS
-// sending direction one short, independent close budget before retirement.
-fn retire_idle(connection: &mut Connection<'_>, cancel: &AtomicBool) {
-    if cancel.load(Ordering::Acquire) { return; }
-    if let Ok(mut deadline) = connection.deadline.lock() {
-        // The request deadline (or script budget) may have expired after the
-        // complete response. Keep the socket's existing write timeout.
-        *deadline = Deadline {
-            hard: Instant::now() + Duration::from_secs(1),
-            script: None,
-        };
-        drop(deadline);
-        if connection.stream.close().is_ok()
-            && connection.stream.protocol().is_some()
-            && !connection.stream.peer_closed()
-        {
-            // The peer may already have sent close_notify after the framed
-            // response. Consume it before retiring the socket so Windows does
-            // not reset a connection with unread authenticated alert bytes.
-            // Give an unresponsive peer only one socket poll after our alert.
-            // Failure here cannot invalidate a complete HTTP response or
-            // retain the connection.
-            if let Ok(mut deadline) = connection.deadline.lock() {
-                deadline.hard = Instant::now() + POLL_TIMEOUT;
-            }
-            let mut unused = [0];
-            let _ = connection.stream.read(&mut unused);
-        }
-    }
-}
-
-// A document load owns the pool and its completed, reusable connections.
-// Dropping a TLS stream alone intentionally performs no network I/O.
-impl Drop for Pool<'_> {
-    fn drop(&mut self) {
-        let state = self.state.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let idle = std::mem::take(&mut state.idle);
-        // Never hold the pool lock during network I/O. A replaced load may
-        // discard its sockets immediately without trying to send an alert.
-        for mut connection in idle {
-            retire_idle(&mut connection, self.cancel);
-            if self.cancel.load(Ordering::Acquire) { break; }
-        }
-    }
-}
-
 /// Preserve known stylesheet body accounting before the existing post-read
 /// handoff. Other resources run that same handoff without a stylesheet observer.
 fn complete_response(
@@ -2301,39 +2148,6 @@ fn complete_response(
 ) -> Result<(), String> {
     if let Some(stylesheet) = stylesheet { stylesheet.received(bytes)?; }
     handoff()
-}
-
-impl Lease<'_, '_> {
-    fn retain(mut self) -> Result<(), String> {
-        let mut state = self
-            .pool
-            .state
-            .lock()
-            .map_err(|_| "HTTP connection pool failed.")?;
-        // Cancellation may race the successful response; do not publish it for
-        // a subsequent request once the document load has been replaced.
-        if !self.pool.cancel.load(Ordering::Acquire) {
-            state.idle.push(self.connection.take().unwrap());
-            self.counted = false;
-        }
-        drop(state);
-        self.pool.available.notify_one();
-        Ok(())
-    }
-}
-
-impl Drop for Lease<'_, '_> {
-    fn drop(&mut self) {
-        if self.counted {
-            // Drop performs no network I/O. Failed/cancelled leases are never
-            // recovered by another request, even if the pool mutex was poisoned.
-            self.connection.take();
-            if let Ok(mut state) = self.pool.state.lock() {
-                state.total -= 1;
-            }
-            self.pool.available.notify_one();
-        }
-    }
 }
 
 #[derive(Default)]
@@ -2396,14 +2210,37 @@ impl Write for Socket {
     }
 }
 
-type DeadlineCheck<'a> = Box<dyn Fn() -> Result<(), String> + Send + 'a>;
+/// What ends the exchange that a connection is at work for. The next exchange
+/// on it brings its own.
+#[derive(Default)]
+struct Clock(Mutex<Option<Limits>>);
 
-enum NetworkStream<'a> {
-    Plain(Socket),
-    Encrypted(tls::TlsStream<Socket, DeadlineCheck<'a>>),
+struct Limits { hard: Instant, script: Option<ScriptTimeout>, cancel: Arc<AtomicBool> }
+
+impl Clock {
+    fn set(&self, deadline: Deadline<'_>, cancel: &Arc<AtomicBool>) {
+        *self.lock() = Some(Limits { hard: deadline.hard, script: deadline.script.cloned(), cancel: cancel.clone() });
+    }
+    fn rest(&self) { *self.lock() = None; }
+    fn check(&self) -> Result<(), String> {
+        match &*self.lock() {
+            Some(limits) => check(&limits.cancel, Deadline { hard: limits.hard, script: limits.script.as_ref() }),
+            None => Err("HTTP connection has no request.".into()),
+        }
+    }
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<Limits>> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 }
 
-impl Read for NetworkStream<'_> {
+type DeadlineCheck = Box<dyn Fn() -> Result<(), String> + Send>;
+
+enum NetworkStream {
+    Plain(Socket),
+    Encrypted(tls::TlsStream<Socket, DeadlineCheck>),
+}
+
+impl Read for NetworkStream {
     fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
         match self {
             Self::Plain(stream) => stream.read(bytes),
@@ -2412,7 +2249,7 @@ impl Read for NetworkStream<'_> {
     }
 }
 
-impl Write for NetworkStream<'_> {
+impl Write for NetworkStream {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         match self {
             Self::Plain(stream) => stream.write(bytes),
@@ -2427,7 +2264,7 @@ impl Write for NetworkStream<'_> {
     }
 }
 
-impl NetworkStream<'_> {
+impl NetworkStream {
     fn peer_ip(&self) -> Result<IpAddr, String> {
         let socket = match self {
             Self::Plain(socket) => socket,
@@ -2485,18 +2322,18 @@ impl NetworkStream<'_> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn open<'a>(
+fn open(
     url: &HttpUrl,
     trust: &trust::Store,
-    cancel: &'a AtomicBool,
-    deadline: Deadline<'a>,
-    clock: Arc<Mutex<Deadline<'a>>>,
+    cancel: &AtomicBool,
+    deadline: Deadline<'_>,
+    clock: Arc<Clock>,
     io: Arc<ExchangeIo>,
     events: &mut Vec<String>,
     trace: &network_trace::Ticket,
     public_only: bool,
     access: Option<&DocumentAccess>,
-) -> Result<NetworkStream<'a>, String> {
+) -> Result<NetworkStream, String> {
     if !url.secure {
         return Ok(NetworkStream::Plain(Socket {
             stream: connect(url, cancel, deadline, events, trace, public_only, access)?,
@@ -2512,10 +2349,7 @@ fn open<'a>(
         stream: connect(url, cancel, deadline, events, trace, public_only, access)?,
         io,
     };
-    let deadline_check: DeadlineCheck<'a> = Box::new(move || {
-        let deadline = *clock.lock().map_err(|_| "HTTP deadline state failed.")?;
-        check(cancel, deadline)
-    });
+    let deadline_check: DeadlineCheck = Box::new(move || clock.check());
     let started = Instant::now();
     trace.phase(PhaseKind::Tls);
     let secure = tls::TlsStream::connect(
@@ -2538,9 +2372,11 @@ fn open<'a>(
     Ok(NetworkStream::Encrypted(secure))
 }
 
+/// Copies share one time.
+#[derive(Clone)]
 pub(crate) struct ScriptTimeout {
-    started: std::sync::OnceLock<Instant>,
-    millis: std::sync::atomic::AtomicU64,
+    started: Arc<std::sync::OnceLock<Instant>>,
+    millis: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl ScriptTimeout {
@@ -2548,8 +2384,8 @@ impl ScriptTimeout {
 
     pub(crate) fn new(millis: u32) -> Self {
         Self {
-            started: std::sync::OnceLock::new(),
-            millis: std::sync::atomic::AtomicU64::new(u64::from(millis)),
+            started: Arc::default(),
+            millis: Arc::new(u64::from(millis).into()),
         }
     }
 
@@ -2559,7 +2395,7 @@ impl ScriptTimeout {
     }
 
     pub(crate) fn with_setting(setting: u64) -> Self {
-        Self { started: std::sync::OnceLock::new(), millis: std::sync::atomic::AtomicU64::new(setting) }
+        Self { started: Arc::default(), millis: Arc::new(setting.into()) }
     }
 
     pub(crate) fn start(&self) {
@@ -3620,7 +3456,7 @@ mod tests {
         ] {
             assert!(check_classic_script_origin(&origin.origin(), &url(target)).is_err());
         }
-        let cancel = AtomicBool::new(false);
+        let cancel = Arc::new(AtomicBool::new(false));
         let trust = trust::Store::unconfigured();
         let pool = Pool::new(&cancel, &trust);
         // This is rejected before DNS/TLS; generic resources keep exact origin.
@@ -3667,7 +3503,7 @@ mod tests {
             let bad = format!("HTTP/1.1 200 OK\r\nContent-Type: {invalid}\r\nContent-Length: 4\r\n\r\n");
             let failure = read_response_observed(
                 Side::TEST,
-                bad.as_bytes(), BodyLimits::uniform(128), &AtomicBool::new(false),
+                bad.as_bytes(), BodyLimits::uniform(128), &Arc::new(AtomicBool::new(false)),
                 Instant::now() + Duration::from_secs(1), RedirectBody::Read,
                 None, false, false, None, None, Some(kind),
             ).unwrap_err();
@@ -3675,7 +3511,7 @@ mod tests {
             let good = format!("HTTP/1.1 200 OK\r\nContent-Type: {valid}\r\nContent-Length: 4\r\n\r\nbody");
             let response = read_response_observed(
                 Side::TEST,
-                good.as_bytes(), BodyLimits::uniform(128), &AtomicBool::new(false),
+                good.as_bytes(), BodyLimits::uniform(128), &Arc::new(AtomicBool::new(false)),
                 Instant::now() + Duration::from_secs(1), RedirectBody::Read,
                 None, false, false, None, None, Some(kind),
             ).unwrap();
@@ -3691,7 +3527,7 @@ mod tests {
             let wire = format!("HTTP/1.1 {status} Test\r\n{fields}Content-Length: 3\r\n\r\nabc");
             read_response_observed(
                 Side::TEST,
-                wire.as_bytes(), BodyLimits::uniform(8192), &AtomicBool::new(false),
+                wire.as_bytes(), BodyLimits::uniform(8192), &Arc::new(AtomicBool::new(false)),
                 Instant::now() + Duration::from_secs(2), RedirectBody::SkipWithLocation,
                 None, false, false, None, Some((&origin.origin(), &target, require_corp)), None,
             )
@@ -3793,7 +3629,7 @@ mod tests {
                 size: 3,
             },
             BodyLimits { wire, decoded },
-            &AtomicBool::new(false),
+            &Arc::new(AtomicBool::new(false)),
             Instant::now() + Duration::from_secs(2),
             false,
             None,
@@ -3814,7 +3650,7 @@ mod tests {
             let mut wire = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n{fields}\r\n", body.len()).into_bytes();
             wire.extend_from_slice(&body);
             let response = read_response_traced(
-                wire.as_slice(), BodyLimits::uniform(MAX_BODY_BYTES), &AtomicBool::new(false),
+                wire.as_slice(), BodyLimits::uniform(MAX_BODY_BYTES), &Arc::new(AtomicBool::new(false)),
                 Instant::now() + Duration::from_secs(3), false, None, true, false,
             );
             assert_eq!(response.is_ok(), accepted, "{fields:?}");
@@ -3830,7 +3666,7 @@ mod tests {
             read_response(
                 Cursor::new(wire),
                 1024,
-                &AtomicBool::new(false),
+                &Arc::new(AtomicBool::new(false)),
                 Instant::now() + Duration::from_secs(2),
                 skip_redirect,
             )
@@ -3865,7 +3701,7 @@ mod tests {
             let error = read_response_detailed(
                 Cursor::new(wire),
                 1024,
-                &AtomicBool::new(false),
+                &Arc::new(AtomicBool::new(false)),
                 Instant::now() + Duration::from_secs(2),
                 true,
             )
@@ -3902,7 +3738,7 @@ mod tests {
     fn bodyless_head_accepts_large_representation_length() {
         let wire = b"HTTP/1.1 200 OK\r\nContent-Length: 999999999999999999999999999999999999999\r\n\r\n";
         let response = read_response_traced(
-            Cursor::new(wire.as_slice()), BodyLimits::uniform(1024), &AtomicBool::new(false),
+            Cursor::new(wire.as_slice()), BodyLimits::uniform(1024), &Arc::new(AtomicBool::new(false)),
             Instant::now() + Duration::from_secs(2), false, None, false, true,
         );
         assert_eq!(response.unwrap().status, 200);
@@ -3922,7 +3758,7 @@ mod tests {
         let head = |field: &str| {
             let wire = format!("HTTP/1.1 200 OK\r\n{field}\r\n\r\n");
             read_response_traced(
-                Cursor::new(wire.into_bytes()), BodyLimits::uniform(1024), &AtomicBool::new(false),
+                Cursor::new(wire.into_bytes()), BodyLimits::uniform(1024), &Arc::new(AtomicBool::new(false)),
                 Instant::now() + Duration::from_secs(2), false, None, false, true,
             )
         };
@@ -3994,7 +3830,7 @@ mod tests {
             read_response(
                 Abrupt(Cursor::new(wire)),
                 1024,
-                &AtomicBool::new(false),
+                &Arc::new(AtomicBool::new(false)),
                 Instant::now() + Duration::from_secs(2),
                 false,
             )
@@ -4182,7 +4018,7 @@ mod tests {
         assert_eq!(parse(repeated.as_bytes(), 0).unwrap().status, 204);
         let redirect = read_response(
             Cursor::new(b"HTTP/1.1 302 Found\r\nLocation: /next\r\nContent-Length: 99999999\r\nContent-Encoding: gzip\r\n\r\n"),
-            1, &AtomicBool::new(false), Instant::now() + Duration::from_secs(2), true,
+            1, &Arc::new(AtomicBool::new(false)), Instant::now() + Duration::from_secs(2), true,
         ).unwrap();
         assert_eq!(redirect.status, 302);
         assert!(redirect.body.is_empty());
@@ -4357,7 +4193,7 @@ mod tests {
                 Side::TEST,
                 wire.as_slice(),
                 BodyLimits::uniform(128),
-                &AtomicBool::new(false),
+                &Arc::new(AtomicBool::new(false)),
                 Instant::now() + Duration::from_secs(1),
                 RedirectBody::SkipWithLocation, None, false, false, Some(&mut observe), None, None,
             ).unwrap();
@@ -4451,7 +4287,7 @@ mod tests {
         assert!(read_response(
             Cursor::new(b""),
             0,
-            &AtomicBool::new(false),
+            &Arc::new(AtomicBool::new(false)),
             Instant::now(),
             false
         )
@@ -4479,7 +4315,7 @@ mod tests {
             &invalid,
             0,
             None,
-            &AtomicBool::new(false),
+            &Arc::new(AtomicBool::new(false)),
             &trust,
             FetchMode::Normal
         )
@@ -4491,7 +4327,7 @@ mod tests {
             &normal,
             0,
             Some(&invalid.origin()),
-            &AtomicBool::new(false),
+            &Arc::new(AtomicBool::new(false)),
             &trust,
             FetchMode::Normal
         )
@@ -4501,7 +4337,7 @@ mod tests {
             &normal,
             MAX_BODY_BYTES + 1,
             None,
-            &AtomicBool::new(false),
+            &Arc::new(AtomicBool::new(false)),
             &trust,
             FetchMode::Normal
         )
@@ -4618,7 +4454,7 @@ mod tests {
                 },
                 1024,
                 None,
-                &AtomicBool::new(false),
+                &Arc::new(AtomicBool::new(false)),
                 &trust::Store::unconfigured(),
                 mode,
             )
@@ -4645,7 +4481,7 @@ mod tests {
     #[test]
     fn document_policy_guards_redirects_without_restricting_later_resources() {
         let site = PostSite::new();
-        let cancel = AtomicBool::new(false);
+        let cancel = Arc::new(AtomicBool::new(false));
         let trust = trust::Store::unconfigured();
         let filter = |target: &HttpUrl| {
             if target.path == "/done" {
@@ -4702,7 +4538,7 @@ mod tests {
     #[test]
     fn document_cookie_context_survives_redirects_and_ui_reload() {
         let site = PostSite::new();
-        let cancelled = AtomicBool::new(false);
+        let cancelled = Arc::new(AtomicBool::new(false));
         let trust = trust::Store::unconfigured();
         let cookies = Arc::new(crate::cookies::Session::default());
         cookies
@@ -4862,7 +4698,7 @@ mod tests {
             &url,
             1024,
             None,
-            &AtomicBool::new(false),
+            &Arc::new(AtomicBool::new(false)),
             &trust,
             FetchMode::Normal,
         )
@@ -4938,7 +4774,7 @@ mod tests {
             &too_large,
             1,
             None,
-            &AtomicBool::new(false),
+            &Arc::new(AtomicBool::new(false)),
             &trust::Store::unconfigured(),
             FetchMode::Normal
         )
@@ -5063,7 +4899,7 @@ mod tests {
             &request,
             1,
             None,
-            &AtomicBool::new(true),
+            &Arc::new(AtomicBool::new(true)),
             &trust::Store::unconfigured(),
             FetchMode::Normal
         )
@@ -5076,7 +4912,7 @@ mod tests {
             &request,
             1,
             None,
-            &AtomicBool::new(false),
+            &Arc::new(AtomicBool::new(false)),
             &trust::Store::unconfigured(),
             FetchMode::Normal
         )

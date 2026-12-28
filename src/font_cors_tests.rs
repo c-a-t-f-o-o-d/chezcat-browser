@@ -55,7 +55,7 @@ impl Host {
     pub(super) fn open(&self, fields: &str, source: &str) -> Loaded {
         self.text("/page", "text/html", fields, source);
         let location = navigation::address(&format!("{}/page", self.origin), &Location::home()).unwrap();
-        super::super::load(&location, &AtomicBool::new(false), &|_| {}, &crate::trust::Store::unconfigured(), http::FetchMode::Normal, true).unwrap()
+        super::super::load(&location, &Arc::new(AtomicBool::new(false)), &|_| {}, &crate::trust::Store::unconfigured(), http::FetchMode::Normal, true).unwrap()
     }
 }
 impl Drop for Host { fn drop(&mut self) { self.stop.store(true, Ordering::Relaxed); self.thread.take().unwrap().join().unwrap(); } }
@@ -191,7 +191,7 @@ fn a_secure_page_requests_no_font_without_encryption() {
     let other = Host::new("127.0.0.1");
     other.font("/font", ANY);
     let url = |text: &str| crate::url::parse(text).unwrap().0;
-    let (cancel, trust) = (AtomicBool::new(false), crate::trust::Store::unconfigured());
+    let (cancel, trust) = (Arc::new(AtomicBool::new(false)), crate::trust::Store::unconfigured());
     let pool = http::Pool::new(&cancel, &trust);
     let fetch = |origin: &str, limit| pool.fetch_font(&url(&format!("{}/font", other.origin)), limit, &url(origin).origin(), http::FetchMode::Normal, "font", &|_| Ok(()), false);
     assert!(fetch("https://secure.test/", 1 << 20).unwrap_err().contains("unencrypted"));

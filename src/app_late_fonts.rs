@@ -71,7 +71,7 @@ impl Worker {
     fn new(wake: loader::Wake, trust: Arc<crate::trust::Store>, cookies: Arc<crate::cookies::Session>, used: usize, decoded: usize) -> Self {
         let (jobs, queue) = mpsc::channel::<Job>();
         let (finished, done) = mpsc::channel();
-        let loader = Loader { cancel: AtomicBool::new(false), trust, cookies, known: Mutex::default(), used: AtomicUsize::new(used), decoded: AtomicUsize::new(decoded) };
+        let loader = Loader { cancel: Arc::new(AtomicBool::new(false)), trust, cookies, known: Mutex::default(), used: AtomicUsize::new(used), decoded: AtomicUsize::new(decoded) };
         Self { jobs, queue: Arc::new(Mutex::new(queue)), finished, done, loader: Arc::new(loader), threads: 0, wake: Arc::new(Mutex::new(wake)) }
     }
 
@@ -102,7 +102,7 @@ impl Worker {
 type Outcome = Result<Arc<crate::font::Sealed>, String>;
 
 struct Loader {
-    cancel: AtomicBool,
+    cancel: Arc<AtomicBool>,
     trust: Arc<crate::trust::Store>,
     cookies: Arc<crate::cookies::Session>,
     /// Faces can share a file, also at the same time. A failure is not tried

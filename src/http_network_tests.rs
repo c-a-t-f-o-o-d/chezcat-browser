@@ -155,7 +155,7 @@ fn cookie_clear_does_not_restore_an_in_flight_response() {
         fresh.write_all(b"HTTP/1.1 200 OK\r\nSet-Cookie: fresh=two; Path=/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
     });
     let cookies = Arc::new(crate::cookies::Session::default());
-    let cancel = AtomicBool::new(false);
+    let cancel = Arc::new(AtomicBool::new(false));
     let trust = trust::Store::unconfigured();
     std::thread::scope(|scope| {
         let first = scope.spawn(|| {
@@ -206,7 +206,7 @@ fn hsts_policy_upgrades_direct_and_redirect_targets_before_plain_http_bytes() {
         SystemTime::now(), Instant::now()).unwrap();
     let trust = trust::Store::from_file(&std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tools/https-demo/demo-roots.pem")).unwrap().with_hsts_store(store);
-    let cancel = AtomicBool::new(false);
+    let cancel = Arc::new(AtomicBool::new(false));
     let direct = crate::url::parse(&format!("http://localhost:{direct_port}/direct")).unwrap().0;
     assert!(fetch(&direct, 1024, None, &cancel, &trust, FetchMode::Normal).is_err());
     direct_peer.join().unwrap();
@@ -238,7 +238,7 @@ fn successful_redirect_activity_omits_path_and_query_secrets() {
         second.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").unwrap();
     });
     let url = crate::url::parse(&format!("http://127.0.0.1:{port}/start")).unwrap().0;
-    let cancel = AtomicBool::new(false);
+    let cancel = Arc::new(AtomicBool::new(false));
     let trust = trust::Store::unconfigured();
     let pool = Pool::new(&cancel, &trust);
     let response = pool.fetch_document(&url, &Request::Get, FetchMode::Normal).unwrap();
@@ -262,7 +262,7 @@ fn navigation_timing_uses_final_redirect_request_first_byte_and_last_byte_before
         while !observed.snapshot().rows.iter().any(|r|r.url.ends_with("/final")&&r.status==Some(200)&&r.http_bytes>0) {assert!(Instant::now()<until);std::thread::sleep(Duration::from_millis(1));}
         std::thread::sleep(Duration::from_millis(25));stream.write_all(b"abc").unwrap();
     });
-    let url=crate::url::parse(&format!("http://127.0.0.1:{port}/redirect")).unwrap().0;let cancel=AtomicBool::new(false);let trust=trust::Store::unconfigured();let pool=Pool::new(&cancel,&trust).with_network_trace(trace.clone());
+    let url=crate::url::parse(&format!("http://127.0.0.1:{port}/redirect")).unwrap().0;let cancel=Arc::new(AtomicBool::new(false));let trust=trust::Store::unconfigured();let pool=Pool::new(&cancel,&trust).with_network_trace(trace.clone());
     let response=pool.fetch_document(&url,&Request::Get,FetchMode::Normal).unwrap();peer.join().unwrap();assert_eq!(response.body,b"abc");assert!(response.url.display().ends_with("/final"));assert!(response.redirected);
     let t=response.document_timing.unwrap();let start=t.value("navigationStart").unwrap();let request=t.value("requestStart").unwrap();let first=t.value("responseStart").unwrap();let last=t.value("responseEnd").unwrap();
     assert!(request>=start+15,"final request must follow the real delayed redirect");assert!(first>=request);assert!(last>=first+15,"first byte must precede the withheld body");
@@ -277,8 +277,8 @@ fn navigation_timing_stale_get_retry_returns_only_the_successful_fresh_attempt()
         assert!(request_head(&mut old).starts_with("GET /document "));std::thread::sleep(Duration::from_millis(25));drop(old);
         let(mut fresh,_)=listener.accept().unwrap();assert!(request_head(&mut fresh).starts_with("GET /document "));fresh.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\nConnection: close\r\n\r\ny").unwrap();
     });
-    let cancel=AtomicBool::new(false);let trust=trust::Store::unconfigured();let pool=Pool::new(&cancel,&trust).with_network_trace(trace.clone());let base=crate::url::parse(&format!("http://127.0.0.1:{port}/warm")).unwrap().0;
-    let warm=pool.fetch_kind(&base,100,None,FetchMode::Normal,"image").unwrap();assert!(warm.document_timing.is_none());
+    let cancel=Arc::new(AtomicBool::new(false));let trust=trust::Store::unconfigured();let pool=Pool::new(&cancel,&trust).with_network_trace(trace.clone());let base=crate::url::parse(&format!("http://127.0.0.1:{port}/warm")).unwrap().0;
+    let warm=pool.fetch_kind(&base,100,Some(&base.origin()),FetchMode::Normal,"image").unwrap();assert!(warm.document_timing.is_none());
     let document=crate::url::parse(&format!("http://127.0.0.1:{port}/document")).unwrap().0;let response=pool.fetch_document(&document,&Request::Get,FetchMode::Normal).unwrap();peer.join().unwrap();assert_eq!(response.body,b"y");
     let rows=trace.snapshot().rows;assert_eq!(rows.len(),3);assert_eq!(rows[1].outcome,Outcome::Failed);assert!(rows[1].reused_connection);assert_eq!(rows[2].outcome,Outcome::Complete);assert!(!rows[2].reused_connection);
     let t=response.document_timing.unwrap();assert!(t.value("requestStart").unwrap()-t.value("navigationStart").unwrap()>=rows[2].start.as_millis() as u64);assert!(response.events.iter().any(|e|e.contains("retrying once")));
@@ -306,7 +306,7 @@ fn network_trace_measures_real_wait_receive_and_connection_reuse() {
     let url = crate::url::parse(&format!("http://127.0.0.1:{port}/delayed"))
         .unwrap()
         .0;
-    let cancel = AtomicBool::new(false);
+    let cancel = Arc::new(AtomicBool::new(false));
     let trust = trust::Store::unconfigured();
     let trace = Trace::default();
     let pool = Pool::new(&cancel, &trust).with_network_trace(trace.clone());
@@ -379,7 +379,7 @@ fn network_trace_records_redirect_each_attempt_and_partial_failure() {
     let url = crate::url::parse(&format!("http://127.0.0.1:{port}/redirect"))
         .unwrap()
         .0;
-    let cancel = AtomicBool::new(false);
+    let cancel = Arc::new(AtomicBool::new(false));
     let trust = trust::Store::unconfigured();
     let trace = Trace::default();
     let pool = Pool::new(&cancel, &trust).with_network_trace(trace.clone());
@@ -425,7 +425,7 @@ fn network_trace_measures_overlapping_actual_parallel_requests() {
             peer.join().unwrap();
         }
     });
-    let cancel = AtomicBool::new(false);
+    let cancel = Arc::new(AtomicBool::new(false));
     let trust = trust::Store::unconfigured();
     let trace = Trace::default();
     let pool = Pool::new(&cancel, &trust).with_network_trace(trace.clone());
@@ -490,7 +490,7 @@ fn document_download_limit_is_selected_from_real_headers_without_replay() {
 
 #[test]
 fn network_trace_records_block_before_dns_without_a_connection() {
-    let cancel = AtomicBool::new(false);
+    let cancel = Arc::new(AtomicBool::new(false));
     let trust = trust::Store::unconfigured();
     let trace = Trace::default();
     let filter = |_url: &HttpUrl| Err("Test resource policy".to_owned());
@@ -530,7 +530,7 @@ fn document_fetch_metadata_wire_tracks_foreign_redirect() {
     });
     let origin = crate::url::parse(&format!("http://127.0.0.1:{port}/source")).unwrap().0;
     let target = crate::url::parse(&format!("http://127.0.0.1:{port}/start")).unwrap().0;
-    let cancel = AtomicBool::new(false);
+    let cancel = Arc::new(AtomicBool::new(false));
     let trust = trust::Store::unconfigured();
     let pool = Pool::new(&cancel, &trust)
         .with_cookie_session(Arc::new(crate::cookies::Session::default()), Some(origin.origin()))
@@ -651,7 +651,7 @@ fn classic_script_fetch_metadata_matched_wire() {
         }
         wires
     });
-    let cancel = AtomicBool::new(false);
+    let cancel = Arc::new(AtomicBool::new(false));
     let trust = trust::Store::unconfigured();
     let pool = Pool::new(&cancel, &trust);
     for mode in [CorsSettingsMode::NoCors, CorsSettingsMode::Anonymous] {
@@ -705,7 +705,7 @@ fn bad_http_ports_block_direct_and_redirect_before_service_bytes() {
         }
     });
     let bad_url = crate::url::parse(&format!("http://127.0.0.1:{port}/touch")).unwrap().0;
-    let cancel = AtomicBool::new(false);
+    let cancel = Arc::new(AtomicBool::new(false));
     let trust = trust::Store::unconfigured();
     let direct = fetch_request(&bad_url, &Request::Get, 128, None, &cancel, &trust, FetchMode::Normal).unwrap_err();
     assert!(direct.contains("blocked service port"), "{direct}");

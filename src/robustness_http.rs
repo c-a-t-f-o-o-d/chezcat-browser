@@ -91,7 +91,7 @@ struct Site {
     /// How many connections the listener has taken.
     taken: Arc<AtomicUsize>,
     stop: Arc<AtomicBool>,
-    cancel: AtomicBool,
+    cancel: Arc<AtomicBool>,
     trust: trust::Store,
 }
 
@@ -123,7 +123,7 @@ impl Site {
                 }
             })
             .expect("a thread for the listener");
-        Self { address, url, answer, taken, stop, cancel: AtomicBool::new(false), trust: trust::Store::unconfigured() }
+        Self { address, url, answer, taken, stop, cancel: Arc::new(AtomicBool::new(false)), trust: trust::Store::unconfigured() }
     }
 
     fn fetch(&self, answer: &[u8]) -> Result<Response, String> {

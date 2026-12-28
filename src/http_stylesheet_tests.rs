@@ -110,7 +110,7 @@ fn stylesheet_native_foreign_get_includes_same_site_cookies_and_retains_hops() {
     first.jump("/jump", &second.url("/assets/final.css"), "");
     let cookies = Arc::new(crate::cookies::Session::default());
     cookies.set_http(&second.origin, "fixture=kept; Path=/; SameSite=Strict").unwrap();
-    let cancel = AtomicBool::new(false);
+    let cancel = Arc::new(AtomicBool::new(false));
     let trust = trust::Store::unconfigured();
     let pool = Pool::new(&cancel, &trust).with_cookie_session(cookies, Some(first.origin.origin()));
     let result = pool.fetch_stylesheet(&first.url("/jump"), 4096, &first.origin.origin(), FetchMode::Normal, StylesheetMode::NoCors, &allow).unwrap();
@@ -147,7 +147,7 @@ fn image_csp_bare_host_checks_redirect_before_contact() {
     };
     let mut policy = crate::csp::PolicySet::new(&location);
     policy.add_header(&format!("default-src 'none'; img-src 'self' localhost:{}", assets.origin.port));
-    let cancel = AtomicBool::new(false);
+    let cancel = Arc::new(AtomicBool::new(false));
     let trust = trust::Store::unconfigured();
     let cookies = Arc::new(crate::cookies::Session::default());
     cookies.set_http(&assets.origin, "original=1; Path=/").unwrap();
@@ -215,7 +215,7 @@ fn stylesheet_csp_bare_host_fetches_only_the_authorized_port_across_redirects() 
     let mut policy = crate::csp::PolicySet::new(&location(&first.origin));
     policy.add_header(&format!("default-src 'none'; style-src 'self' localhost:{}", assets.origin.port));
     let guard = |target: &HttpUrl| policy.allows_external_style(1, None, &location(target));
-    let cancel = AtomicBool::new(false);
+    let cancel = Arc::new(AtomicBool::new(false));
     let trust = trust::Store::unconfigured();
     let pool = Pool::new(&cancel, &trust);
     let fetch = |url: &HttpUrl| pool.fetch_stylesheet(
@@ -240,7 +240,7 @@ fn stylesheet_native_filter_element_guard_mixed_content_and_marked_mode_precede_
     let mut forbidden = Site::new("localhost");
     forbidden.put("/sheet.css", 200, "Content-Type: text/css\r\n", CSS);
     first.jump("/jump", &forbidden.url("/sheet.css"), "");
-    let cancel = AtomicBool::new(false);
+    let cancel = Arc::new(AtomicBool::new(false));
     let trust = trust::Store::unconfigured();
     let deny = |target: &HttpUrl| if target.host == "localhost" { Err("original stylesheet policy refusal".into()) } else { Ok(()) };
     let trace = network_trace::Trace::default();
@@ -266,7 +266,7 @@ fn stylesheet_cors_applies_response_and_cookie_rules_to_the_selected_mode() {
     second.put("/include", 200, &format!("Content-Type: text/css\r\nAccess-Control-Allow-Origin: {origin}\r\nAccess-Control-Allow-Credentials: true\r\nSet-Cookie: admitted=1; Path=/\r\n"), CSS);
     let cookies = Arc::new(crate::cookies::Session::default());
     cookies.set_http(&first.origin, "original=1; Path=/; SameSite=Strict").unwrap();
-    let cancel = AtomicBool::new(false);
+    let cancel = Arc::new(AtomicBool::new(false));
     let trust = trust::Store::unconfigured();
     let pool = Pool::new(&cancel, &trust).with_cookie_session(cookies.clone(), Some(first.origin.origin()));
     let anonymous = pool.fetch_stylesheet(&second.url("/anonymous"), 4096, &first.origin.origin(), FetchMode::Normal, StylesheetMode::Anonymous, &allow).unwrap();
@@ -294,7 +294,7 @@ fn stylesheet_cors_requires_the_foreign_hop_and_null_origin_return_to_authorize(
     second.jump("/foreign", &first.url("/back"), &format!("Access-Control-Allow-Origin: {origin}\r\n"));
     second.jump("/unauthorized", &first.url("/must-not-contact"), "");
     first.put("/back", 200, "Content-Type: text/css\r\nAccess-Control-Allow-Origin: null\r\n", CSS);
-    let cancel = AtomicBool::new(false);
+    let cancel = Arc::new(AtomicBool::new(false));
     let trust = trust::Store::unconfigured();
     let pool = Pool::new(&cancel, &trust);
     let response = pool.fetch_stylesheet(&first.url("/start"), 4096, &first.origin.origin(), FetchMode::Normal, StylesheetMode::Anonymous, &allow).unwrap();
@@ -317,7 +317,7 @@ fn stylesheet_native_foreign_mime_is_unambiguous_and_taint_survives_return_home(
     second.put("/mixedcase.css", 200, "Content-Type: TeXt/CsS; charset=utf-8\r\n", CSS);
     first.jump("/out", &second.url("/back"), "");
     second.jump("/back", &first.url("/missing.css"), "");
-    let cancel = AtomicBool::new(false); let trust = trust::Store::unconfigured(); let pool = Pool::new(&cancel, &trust);
+    let cancel = Arc::new(AtomicBool::new(false)); let trust = trust::Store::unconfigured(); let pool = Pool::new(&cancel, &trust);
     assert!(!pool.fetch_stylesheet(&first.url("/missing.css"), 4096, &first.origin.origin(), FetchMode::Normal, StylesheetMode::NoCors, &allow).unwrap().cross_origin);
     for path in ["/missing.css", "/wrong.css", "/duplicate.css"] {
         let error = pool.fetch_stylesheet(&second.url(path), 4096, &first.origin.origin(), FetchMode::Normal, StylesheetMode::NoCors, &allow).unwrap_err();
@@ -337,7 +337,7 @@ fn stylesheet_native_nosniff_requires_css_type_without_breaking_legacy_missing_t
     site.put("/valid.css", 200,
         "X-Content-Type-Options: NoSnIfF, future\r\nContent-Type: text/css; charset=utf-8\r\n", CSS);
     site.put("/ignored.css", 200, "X-Content-Type-Options: future, nosniff\r\n", CSS);
-    let cancel = AtomicBool::new(false);
+    let cancel = Arc::new(AtomicBool::new(false));
     let trust = trust::Store::unconfigured();
     let pool = Pool::new(&cancel, &trust);
     let fetch = |path: &str| pool.fetch_stylesheet(&site.url(path), 4096, &site.origin.origin(),
@@ -360,7 +360,7 @@ fn stylesheet_native_corp_cookie_effects_precede_refusal_and_redirect_following(
     second.put("/duplicate.css", 200, "Content-Type: text/css\r\nCross-Origin-Resource-Policy: same-origin\r\nCross-Origin-Resource-Policy: same-site\r\n", CSS);
     second.jump("/blocked-jump", &untouched.url("/never.css"), "Cross-Origin-Resource-Policy: same-origin\r\n");
     let cookies = Arc::new(crate::cookies::Session::default());
-    let cancel = AtomicBool::new(false); let trust = trust::Store::unconfigured();
+    let cancel = Arc::new(AtomicBool::new(false)); let trust = trust::Store::unconfigured();
     let pool = Pool::new(&cancel, &trust).with_cookie_session(cookies.clone(), Some(first.origin.origin()));
     assert!(pool.fetch_stylesheet(&second.url("/blocked.css"), 4096, &first.origin.origin(), FetchMode::Normal, StylesheetMode::NoCors, &allow).unwrap_err().message.contains("same-origin blocked"));
     assert!(cookies.request_header(&second.origin, true, false).contains("accepted=kept"));
@@ -382,7 +382,7 @@ fn stylesheet_native_cross_site_cookies_and_redirect_history_remain_restricted()
     let cookies = Arc::new(crate::cookies::Session::default());
     cookies.set_http(&first.origin, "home=held; SameSite=Strict; Path=/").unwrap();
     cookies.set_http(&second.origin, "old=held; SameSite=Strict; Path=/").unwrap();
-    let cancel = AtomicBool::new(false); let trust = trust::Store::unconfigured();
+    let cancel = Arc::new(AtomicBool::new(false)); let trust = trust::Store::unconfigured();
     let pool = Pool::new(&cancel, &trust).with_cookie_session(cookies.clone(), Some(first.origin.origin()));
     let result = pool.fetch_stylesheet(&first.url("/out"), 4096, &first.origin.origin(), FetchMode::Normal, StylesheetMode::NoCors, &allow).unwrap();
     assert!(result.cross_origin);
@@ -451,7 +451,7 @@ fn stylesheet_native_complete_framing_encoding_status_and_small_limit_refuse_pub
     site.put("/range.css", 200, "Content-Type: text/css\r\nContent-Range: bytes 0-2/100\r\n", CSS);
     site.put("/missing.css", 404, "Content-Type: text/css\r\n", CSS);
     site.wire("/truncated.css", b"HTTP/1.1 200 Original\r\nContent-Type: text/css\r\nContent-Length: 100\r\nConnection: close\r\n\r\nshort".to_vec());
-    let cancel = AtomicBool::new(false); let trust = trust::Store::unconfigured(); let pool = Pool::new(&cancel, &trust);
+    let cancel = Arc::new(AtomicBool::new(false)); let trust = trust::Store::unconfigured(); let pool = Pool::new(&cancel, &trust);
     assert_eq!(pool.fetch_stylesheet(&site.url("/gzip.css"), 4096, &origin.origin.origin(), FetchMode::Normal, StylesheetMode::NoCors, &allow).unwrap().response.body, CSS);
     assert!(pool.fetch_stylesheet(&site.url("/gzip.css"), CSS.len() - 1, &origin.origin.origin(), FetchMode::Normal, StylesheetMode::NoCors, &allow).is_err());
     for path in ["/partial.css", "/range.css", "/missing.css", "/truncated.css"] {
@@ -465,7 +465,7 @@ fn stylesheet_native_cancellation_before_redirect_contact_recovers_without_retry
     let mut second = Site::new("localhost");
     second.put("/sheet.css", 200, "Content-Type: text/css\r\n", CSS);
     first.jump("/jump", &second.url("/sheet.css"), "");
-    let cancel = AtomicBool::new(false); let trust = trust::Store::unconfigured();
+    let cancel = Arc::new(AtomicBool::new(false)); let trust = trust::Store::unconfigured();
     let cancel_next = |target: &HttpUrl| {
         if target.host == "localhost" { cancel.store(true, Ordering::Release); }
         Ok(())
@@ -484,7 +484,7 @@ fn stylesheet_native_provenance_stays_within_existing_http_redirect_bound() {
     let site = Site::new("127.0.0.1");
     for index in 0..MAX_REDIRECTS { site.jump(&format!("/{index}"), &site.url(&format!("/{}", index + 1)), ""); }
     site.put(&format!("/{MAX_REDIRECTS}"), 200, "Content-Type: text/css\r\n", CSS);
-    let cancel = AtomicBool::new(false); let trust = trust::Store::unconfigured(); let pool = Pool::new(&cancel, &trust);
+    let cancel = Arc::new(AtomicBool::new(false)); let trust = trust::Store::unconfigured(); let pool = Pool::new(&cancel, &trust);
     let result = pool.fetch_stylesheet(&site.url("/0"), 4096, &site.origin.origin(), FetchMode::Normal, StylesheetMode::NoCors, &allow).unwrap();
     assert_eq!(result.hops.len(), MAX_REDIRECTS + 1);
     for (index, hop) in result.hops.iter().enumerate() { assert_eq!(*hop, site.url(&format!("/{index}"))); }
@@ -499,7 +499,7 @@ fn stylesheet_native_rejected_complete_bodies_retain_exact_page_budget_charges()
     server.put("/corp.css", 200, "Content-Type: text/css\r\nCross-Origin-Resource-Policy: same-origin\r\n", CSS);
     server.put("/status.css", 404, "Content-Type: text/css\r\n", CSS);
     server.put("/later.css", 200, "Content-Type: text/css\r\n", CSS);
-    let cancel = AtomicBool::new(false); let trust = trust::Store::unconfigured();
+    let cancel = Arc::new(AtomicBool::new(false)); let trust = trust::Store::unconfigured();
     let pool = Pool::new(&cancel, &trust);
     let budget = CSS.len() * 3;
     let mut charged = 0usize;
@@ -528,7 +528,7 @@ fn stylesheet_native_redirect_body_skip_and_final_failure_accounting_are_truthfu
     page.put("/good-jump", 302, &format!("Location: {}\r\n", server.url("/good.css").display()), &redirect_body);
     page.put("/bad-jump", 302, &format!("Location: {}\r\n", server.url("/bad.css").display()), &redirect_body);
     page.put("/corp-jump", 302, &format!("Location: {}\r\nCross-Origin-Resource-Policy: same-origin\r\n", server.url("/good.css").display()), &redirect_body);
-    let cancel = AtomicBool::new(false); let trust = trust::Store::unconfigured();
+    let cancel = Arc::new(AtomicBool::new(false)); let trust = trust::Store::unconfigured();
     let pool = Pool::new(&cancel, &trust);
     let result = pool.fetch_stylesheet(&page.url("/good-jump"), CSS.len(), &page.origin.origin(), FetchMode::Normal, StylesheetMode::NoCors, &allow).unwrap();
     assert_eq!(result.received_bytes, CSS.len());
@@ -613,7 +613,7 @@ fn resource_fetch_metadata_image_and_stylesheet_wire() {
     };
     let mut policy = crate::csp::PolicySet::new(&location);
     policy.add_header(&format!("img-src 'self' localhost:{}; style-src *", foreign.origin.port));
-    let cancel = AtomicBool::new(false);
+    let cancel = Arc::new(AtomicBool::new(false));
     let trust = trust::Store::unconfigured();
     let pool = Pool::new(&cancel, &trust);
     assert_eq!(pool.fetch_image(&owner.url("/own.ppm"), 4096, &owner.origin.origin(),
@@ -649,7 +649,7 @@ fn resource_fetch_metadata_stylesheet_redirect_return_stays_cross_site() {
     owner.jump("/start.css", &foreign.url("/middle.css"), "");
     foreign.jump("/middle.css", &owner.url("/end.css"), "");
     owner.put("/end.css", 200, "Content-Type: text/css\r\n", CSS);
-    let cancel = AtomicBool::new(false);
+    let cancel = Arc::new(AtomicBool::new(false));
     let trust = trust::Store::unconfigured();
     let pool = Pool::new(&cancel, &trust);
     let reply = pool.fetch_stylesheet(&owner.url("/start.css"), 4096,

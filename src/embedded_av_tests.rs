@@ -14,7 +14,7 @@ fn plan(source: &str, attributes: &str, limits: media::Limits) -> Result<Plan, S
 #[test]
 fn authored_local_matroska_payload_contains_actual_original_video_and_pcm_tracks() {
     let asset = plan("scene-inter-av.mkv", "controls", media::Limits::default()).unwrap()
-        .with_audio_limits(crate::audio::Limits::default()).load(&AtomicBool::new(false)).unwrap();
+        .with_audio_limits(crate::audio::Limits::default()).load(&Arc::new(AtomicBool::new(false))).unwrap();
     assert_eq!(crate::loader::page_decode::tests::seen(), ["Film on page-decode"]);
     assert_eq!((asset.video.clip.width, asset.video.clip.height, asset.video.clip.frame_count()), (64, 48, 24));
     assert_eq!(asset.video.clip.duration, Duration::from_secs(3));
@@ -31,7 +31,7 @@ fn authored_local_matroska_payload_contains_actual_original_video_and_pcm_tracks
 
 #[test]
 fn authored_muxed_load_requires_captured_host_audio_limits_and_recovers_from_small_profiles() {
-    assert!(plan("scene-inter-av.mkv", "", media::Limits::default()).unwrap().load(&AtomicBool::new(false))
+    assert!(plan("scene-inter-av.mkv", "", media::Limits::default()).unwrap().load(&Arc::new(AtomicBool::new(false)))
         .err().unwrap().contains("owning App audio limits"));
     for limits in [
         crate::audio::Limits { input_bytes: 1, ..crate::audio::Limits::default() },
@@ -40,12 +40,12 @@ fn authored_muxed_load_requires_captured_host_audio_limits_and_recovers_from_sma
         crate::audio::Limits { duration: Duration::from_millis(100), ..crate::audio::Limits::default() },
     ] {
         assert!(plan("scene-inter-av.mkv", "", media::Limits::default()).unwrap().with_audio_limits(limits)
-            .load(&AtomicBool::new(false)).is_err());
+            .load(&Arc::new(AtomicBool::new(false))).is_err());
     }
     assert!(plan("scene-inter-av.mkv", "", media::Limits { frames: 1, ..media::Limits::default() }).unwrap()
-        .with_audio_limits(crate::audio::Limits::default()).load(&AtomicBool::new(false)).is_err());
+        .with_audio_limits(crate::audio::Limits::default()).load(&Arc::new(AtomicBool::new(false))).is_err());
     assert!(plan("scene-inter-av.mkv", "", media::Limits::default()).unwrap()
-        .with_audio_limits(crate::audio::Limits::default()).load(&AtomicBool::new(false)).is_ok());
+        .with_audio_limits(crate::audio::Limits::default()).load(&Arc::new(AtomicBool::new(false))).is_ok());
 }
 
 #[test]
@@ -67,9 +67,9 @@ fn authored_muxed_policy_muting_and_unsupported_attributes_refuse_before_loading
 fn authored_muxed_cancellation_and_retired_source_never_return_a_payload() {
     let selected = plan("scene-inter-av.mkv", "", media::Limits::default()).unwrap()
         .with_audio_limits(crate::audio::Limits::default());
-    assert!(selected.load(&AtomicBool::new(true)).err().unwrap().contains("cancelled"));
+    assert!(selected.load(&Arc::new(AtomicBool::new(true))).err().unwrap().contains("cancelled"));
     selected.retired.store(true, Ordering::Relaxed);
-    assert!(selected.load(&AtomicBool::new(false)).err().unwrap().contains("cancelled"));
+    assert!(selected.load(&Arc::new(AtomicBool::new(false))).err().unwrap().contains("cancelled"));
 }
 
 #[test]
@@ -80,7 +80,7 @@ fn authored_network_spelling_does_not_select_container_and_ivf_payload_has_no_au
         &crate::csp::PolicySet::new(&location), media::Limits::default()).unwrap()
         .with_audio_limits(crate::audio::Limits::default());
     assert_eq!(selected.kind, SourceKind::Network);
-    assert!(selected.load(&AtomicBool::new(false)).err().unwrap().contains("no owning resource context"));
-    let plain = plan("scene-inter.ivf", "", media::Limits::default()).unwrap().load(&AtomicBool::new(false)).unwrap();
+    assert!(selected.load(&Arc::new(AtomicBool::new(false))).err().unwrap().contains("no owning resource context"));
+    let plain = plan("scene-inter.ivf", "", media::Limits::default()).unwrap().load(&Arc::new(AtomicBool::new(false))).unwrap();
     assert!(plain.audio.is_none()); assert_eq!(plain.video.clip.frame_count(), 24);
 }

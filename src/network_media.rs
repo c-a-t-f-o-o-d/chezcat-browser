@@ -29,7 +29,7 @@ pub(crate) struct Context {
 
 impl Context {
     /// Existing video-only callers retain their exact IVF-only admission.
-    pub(crate) fn load(&self, source: &HttpUrl, limit: usize, cancel: &AtomicBool) -> Result<Vec<u8>, String> {
+    pub(crate) fn load(&self, source: &HttpUrl, limit: usize, cancel: &Arc<AtomicBool>) -> Result<Vec<u8>, String> {
         let resource = self.load_resource(source, limit, cancel)?;
         if resource.format != Format::Ivf {
             return Err("Video-only network loading requires video/x-ivf; Matroska needs captured audio policy.".into());
@@ -37,7 +37,7 @@ impl Context {
         Ok(resource.bytes)
     }
     /// MIME chooses exactly one known decoder after the same bounded full fetch.
-    pub(crate) fn load_resource(&self, source: &HttpUrl, limit: usize, cancel: &AtomicBool) -> Result<Resource, String> {
+    pub(crate) fn load_resource(&self, source: &HttpUrl, limit: usize, cancel: &Arc<AtomicBool>) -> Result<Resource, String> {
         let source = self.policy.upgrade_resource(self.policy_scope, &Location {
             url: Some(source.clone()), path: None, root: None, fragment: None,
         })?;
@@ -197,7 +197,7 @@ mod tests {
     fn network_media_complete_original_ivf_uses_normal_cookies_trace_and_real_decoder() {
         let server=Server::new(vec![("/movie.ivf?original=1",response(200,"Content-Type: VIDEO/X-IVF; profile=original; note=\"two; words\"\r\nSet-Cookie: media_response=1; Path=/; HttpOnly\r\n",IVF))]);
         let context=server.context();context.cookies.set_document(&home(&context),"fixture=sent; Path=/; SameSite=Strict").unwrap();
-        let bytes=context.load(&server.url("/movie.ivf?original=1"),IVF.len(),&AtomicBool::new(false)).unwrap();assert_eq!(bytes,IVF);
+        let bytes=context.load(&server.url("/movie.ivf?original=1"),IVF.len(),&Arc::new(AtomicBool::new(false))).unwrap();assert_eq!(bytes,IVF);
         let asset=crate::media::Clip::load(bytes,crate::media::Limits::default(),&||Ok(())).unwrap();assert!(asset.clip.duration>Duration::ZERO);assert_eq!((asset.first.width,asset.first.height),(64,48));
         let requests=server.requests();assert_eq!(requests.len(),1);let request=&requests[0];assert!(request.starts_with("GET /movie.ivf?original=1 HTTP/1.1\r\n"));
         assert!(request.contains("Cookie: fixture=sent\r\n"));assert!(!request.contains("Range:")&&!request.contains("If-Range:")&&!request.contains("Cache-Control:"));
@@ -208,7 +208,7 @@ mod tests {
     #[test]
     fn network_media_same_origin_redirect_keeps_cookie_context_and_full_body() {
         let server=Server::new(vec![("/redirect",response(302,"Location: /final.ivf\r\nSet-Cookie: redirect_fixture=1; Path=/; SameSite=Strict\r\n",b"")),("/final.ivf",response(200,"Content-Type: video/x-ivf\r\n",IVF))]);
-        let context=server.context();let bytes=context.load(&server.url("/redirect"),IVF.len(),&AtomicBool::new(false)).unwrap();assert_eq!(bytes,IVF);
+        let context=server.context();let bytes=context.load(&server.url("/redirect"),IVF.len(),&Arc::new(AtomicBool::new(false))).unwrap();assert_eq!(bytes,IVF);
         let requests=server.requests();assert_eq!(requests.len(),2);assert!(requests[0].starts_with("GET /redirect "));assert!(requests[1].starts_with("GET /final.ivf "));assert!(requests[1].contains("Cookie: redirect_fixture=1\r\n"));
     }
 
@@ -224,13 +224,13 @@ mod tests {
                 context.policy.add_header("sandbox");
                 context.origin=context.policy.document_origin(&Location {url:Some(own.clone()),path:None,root:None,fragment:None}).unwrap();
             }
-            assert_eq!(context.load(&server.url("/redirect"),IVF.len(),&AtomicBool::new(false)).unwrap(),IVF);
+            assert_eq!(context.load(&server.url("/redirect"),IVF.len(),&Arc::new(AtomicBool::new(false))).unwrap(),IVF);
             let requests=server.requests();assert_eq!(requests.len(),2);
             for request in &requests {assert_eq!(request.contains("Cookie: visit=1\r\n"),!sandbox,"{request}");}
             assert_eq!(context.cookies.document(&own).contains("media_response"),!sandbox);
             // The limit to one server stays.
             let mut other=server.url("/movie.ivf");other.host="localhost".into();
-            assert!(context.load(&other,IVF.len(),&AtomicBool::new(false)).unwrap_err().contains("Cross-origin"));
+            assert!(context.load(&other,IVF.len(),&Arc::new(AtomicBool::new(false))).unwrap_err().contains("Cross-origin"));
         }
     }
 
@@ -247,7 +247,7 @@ mod tests {
         context.policy.add_header(&format!("media-src http://localhost:{}/assets/entry.ivf",own.port));
         let mut entry=server.url("/assets/entry.ivf");
         entry.host="localhost".into();
-        let result=context.load(&entry,IVF.len(),&AtomicBool::new(false));
+        let result=context.load(&entry,IVF.len(),&Arc::new(AtomicBool::new(false)));
         let requests=server.requests();
         assert_eq!(requests.len(),2,"requests={requests:?}; result={result:?}");
         let bytes=result.unwrap();
@@ -260,8 +260,8 @@ mod tests {
     fn network_media_redirect_guards_and_initial_csp_block_before_destination_request() {
         let server=Server::new(vec![("/redirect",response(302,"Location: /blocked/final.ivf\r\n",b""))]);
         let mut context=server.context();context.blocking=Arc::new(blocking::Policy::new(&blocking::Config {enabled:true,builtins:false,rules:vec!["path:/blocked".into()]}));
-        assert!(context.load(&server.url("/redirect"),IVF.len(),&AtomicBool::new(false)).is_err());assert_eq!(server.requests().len(),1);
-        context.policy.add_header("media-src 'none'");assert!(context.load(&server.url("/initial.ivf"),IVF.len(),&AtomicBool::new(false)).unwrap_err().contains("Content Security Policy"));assert_eq!(server.requests().len(),1);
+        assert!(context.load(&server.url("/redirect"),IVF.len(),&Arc::new(AtomicBool::new(false))).is_err());assert_eq!(server.requests().len(),1);
+        context.policy.add_header("media-src 'none'");assert!(context.load(&server.url("/initial.ivf"),IVF.len(),&Arc::new(AtomicBool::new(false))).unwrap_err().contains("Content Security Policy"));assert_eq!(server.requests().len(),1);
         assert!(context.network.snapshot().rows.iter().any(|row|row.outcome==network_trace::Outcome::Blocked));
     }
 
@@ -269,9 +269,9 @@ mod tests {
     fn network_media_cross_origin_and_https_downgrade_do_not_send_requests() {
         let server=Server::new(Vec::new());let context=server.context();
         let mut other=server.url("/movie.ivf");other.host="localhost".into();
-        assert!(context.load(&other,IVF.len(),&AtomicBool::new(false)).unwrap_err().contains("Cross-origin"));
+        assert!(context.load(&other,IVF.len(),&Arc::new(AtomicBool::new(false))).unwrap_err().contains("Cross-origin"));
         let mut secure=context.clone();let mut own=server.url("/");own.secure=true;secure.origin=own.origin();
-        assert!(secure.load(&server.url("/movie.ivf"),IVF.len(),&AtomicBool::new(false)).unwrap_err().contains("unencrypted"));
+        assert!(secure.load(&server.url("/movie.ivf"),IVF.len(),&Arc::new(AtomicBool::new(false))).unwrap_err().contains("unencrypted"));
         assert!(server.requests().is_empty());
     }
 
@@ -280,7 +280,7 @@ mod tests {
         let other=Server::new(Vec::new());
         let server=Server::new(vec![("/redirect",response(302,&format!("Location: {}\r\n",other.url("/movie.ivf").display()),b""))]);
         let context=server.context();
-        assert!(context.load(&server.url("/redirect"),IVF.len(),&AtomicBool::new(false)).unwrap_err().contains("Cross-origin"));
+        assert!(context.load(&server.url("/redirect"),IVF.len(),&Arc::new(AtomicBool::new(false))).unwrap_err().contains("Cross-origin"));
         assert_eq!(server.requests().len(),1);assert!(other.requests().is_empty());
     }
 
@@ -290,7 +290,7 @@ mod tests {
             (200,""),(200,"Content-Type: text/html\r\n"),(200,"Content-Type: video/x-ivf\r\nContent-Type: video/x-ivf\r\n"),(200,"Content-Type: video/x-ivf; broken\r\n"),(200,"Content-Type: video/x-ivf; note=\"unterminated\r\n")];
         for (status,headers) in cases {
             let server=Server::new(vec![("/movie.ivf",response(status,headers,IVF))]);let context=server.context();
-            assert!(context.load(&server.url("/movie.ivf"),IVF.len(),&AtomicBool::new(false)).is_err(),"status={status} headers={headers:?}");assert_eq!(server.requests().len(),1);
+            assert!(context.load(&server.url("/movie.ivf"),IVF.len(),&Arc::new(AtomicBool::new(false))).is_err(),"status={status} headers={headers:?}");assert_eq!(server.requests().len(),1);
         }
     }
 
@@ -299,7 +299,7 @@ mod tests {
         let mut chunked=b"HTTP/1.1 200 OK\r\nContent-Type: video/x-ivf\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n".to_vec();
         for chunk in IVF.chunks(1024) {chunked.extend_from_slice(format!("{:x}\r\n",chunk.len()).as_bytes());chunked.extend_from_slice(chunk);chunked.extend_from_slice(b"\r\n");}chunked.extend_from_slice(b"0\r\n\r\n");
         let server=Server::new(vec![("/chunked.ivf",chunked),("/gzip.ivf",response(200,"Content-Type: video/x-ivf\r\nContent-Encoding: gzip\r\n",&gzip(IVF)))]);let context=server.context();
-        for path in ["/chunked.ivf","/gzip.ivf"] {let bytes=context.load(&server.url(path),512*1024*1024,&AtomicBool::new(false)).unwrap();assert_eq!(bytes,IVF);crate::media::Clip::load(bytes,crate::media::Limits::default(),&||Ok(())).unwrap();}
+        for path in ["/chunked.ivf","/gzip.ivf"] {let bytes=context.load(&server.url(path),512*1024*1024,&Arc::new(AtomicBool::new(false))).unwrap();assert_eq!(bytes,IVF);crate::media::Clip::load(bytes,crate::media::Limits::default(),&||Ok(())).unwrap();}
         assert_eq!(server.requests().len(),2);
     }
 
@@ -310,19 +310,19 @@ mod tests {
         // This negative resource never reaches the media decoder.
         let expanding=b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x02\x03\xab\xa8\x18\xd9\x00\x00\x10\x1a\xee\x73\x00\x01\x00\x00";
         let compressed=gzip(IVF);let server=Server::new(vec![("/truncated.ivf",truncated),("/too-large.ivf",response(200,"Content-Type: video/x-ivf\r\n",IVF)),("/encoded.ivf",response(200,"Content-Type: video/x-ivf\r\nContent-Encoding: gzip\r\n",&compressed)),("/decoded.ivf",response(200,"Content-Type: video/x-ivf\r\nContent-Encoding: gzip\r\n",expanding))]);let context=server.context();
-        assert!(context.load(&server.url("/truncated.ivf"),IVF.len()+1,&AtomicBool::new(false)).is_err());
-        assert!(context.load(&server.url("/too-large.ivf"),IVF.len()-1,&AtomicBool::new(false)).is_err());
-        assert!(context.load(&server.url("/encoded.ivf"),compressed.len()-1,&AtomicBool::new(false)).is_err());
-        assert!(context.load(&server.url("/decoded.ivf"),64,&AtomicBool::new(false)).unwrap_err().contains("output limit"));
+        assert!(context.load(&server.url("/truncated.ivf"),IVF.len()+1,&Arc::new(AtomicBool::new(false))).is_err());
+        assert!(context.load(&server.url("/too-large.ivf"),IVF.len()-1,&Arc::new(AtomicBool::new(false))).is_err());
+        assert!(context.load(&server.url("/encoded.ivf"),compressed.len()-1,&Arc::new(AtomicBool::new(false))).is_err());
+        assert!(context.load(&server.url("/decoded.ivf"),64,&Arc::new(AtomicBool::new(false))).unwrap_err().contains("output limit"));
         assert_eq!(server.requests().len(),4);
     }
 
     #[test]
     fn network_media_retirement_and_cancel_before_admission_are_request_free() {
         let server=Server::new(Vec::new());let context=server.context();context.retired.store(true,Ordering::Release);
-        assert!(context.load(&server.url("/movie.ivf"),IVF.len(),&AtomicBool::new(false)).unwrap_err().contains("cancelled"));
+        assert!(context.load(&server.url("/movie.ivf"),IVF.len(),&Arc::new(AtomicBool::new(false))).unwrap_err().contains("cancelled"));
         context.retired.store(false,Ordering::Release);
-        assert!(context.load(&server.url("/movie.ivf"),IVF.len(),&AtomicBool::new(true)).unwrap_err().contains("cancelled"));assert!(server.requests().is_empty());
+        assert!(context.load(&server.url("/movie.ivf"),IVF.len(),&Arc::new(AtomicBool::new(true))).unwrap_err().contains("cancelled"));assert!(server.requests().is_empty());
     }
 
     #[test]
@@ -332,7 +332,7 @@ mod tests {
             let wire=if redirect {response(302,"Location: /must-not-request.ivf\r\n",b"")}else{response(200,"Content-Type: video/x-ivf\r\n",IVF)};
             let server=Server::with_retirement(vec![("/retire.ivf",wire)],Some(retired.clone()));
             let mut context=server.context();context.retired=retired;
-            assert!(context.load(&server.url("/retire.ivf"),IVF.len(),&AtomicBool::new(false)).unwrap_err().contains("cancelled"));
+            assert!(context.load(&server.url("/retire.ivf"),IVF.len(),&Arc::new(AtomicBool::new(false))).unwrap_err().contains("cancelled"));
             assert_eq!(server.requests().len(),1);
         }
     }

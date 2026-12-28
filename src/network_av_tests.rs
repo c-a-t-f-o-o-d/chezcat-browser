@@ -61,7 +61,7 @@ fn network_wrong_container_mime_never_guesses_or_falls_back_to_another_decoder()
         assert!(decode(server.context(),&server.url(path),false,Some(crate::audio::Limits::default())).is_err());
     }
     // Existing callers without captured audio policy retain strict IVF-only IO.
-    assert!(server.context().load(&server.url("/legacy"),MKV.len(),&AtomicBool::new(false)).unwrap_err().contains("captured audio policy"));
+    assert!(server.context().load(&server.url("/legacy"),MKV.len(),&Arc::new(AtomicBool::new(false))).unwrap_err().contains("captured audio policy"));
     assert_eq!(server.requests().len(),3);
 }
 
@@ -91,13 +91,13 @@ fn network_muxed_mime_status_partial_truncation_and_requested_limit_refusals_sta
         (200,"Content-Type: application/octet-stream\r\n"),
     ] {
         let server=Server::new(vec![("/clip.mkv",response(status,headers,MKV))]);
-        assert!(server.context().load_resource(&server.url("/clip.mkv"),MKV.len(),&AtomicBool::new(false)).is_err(),"{headers}");
+        assert!(server.context().load_resource(&server.url("/clip.mkv"),MKV.len(),&Arc::new(AtomicBool::new(false))).is_err(),"{headers}");
         assert_eq!(server.requests().len(),1);
     }
     let mut truncated=format!("HTTP/1.1 200 OK\r\nContent-Type: video/x-matroska\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",MKV.len()+1).into_bytes();truncated.extend_from_slice(MKV);
     let server=Server::new(vec![("/truncated",truncated),("/limit",response(200,"Content-Type: video/x-matroska\r\n",MKV))]);
-    assert!(server.context().load_resource(&server.url("/truncated"),MKV.len()+1,&AtomicBool::new(false)).is_err());
-    assert!(server.context().load_resource(&server.url("/limit"),MKV.len()-1,&AtomicBool::new(false)).is_err());
+    assert!(server.context().load_resource(&server.url("/truncated"),MKV.len()+1,&Arc::new(AtomicBool::new(false))).is_err());
+    assert!(server.context().load_resource(&server.url("/limit"),MKV.len()-1,&Arc::new(AtomicBool::new(false))).is_err());
     assert_eq!(server.requests().len(),2);
 }
 
@@ -109,14 +109,14 @@ fn network_muxed_redirect_and_gzip_preserve_type_full_bytes_cookie_context_and_p
         ("/gzip",response(200,"Content-Type: video/x-matroska\r\nContent-Encoding: gzip\r\n",&gzip(MKV))),
     ]);
     let context=server.context();
-    let resource=context.load_resource(&server.url("/redirect"),MKV.len(),&AtomicBool::new(false)).unwrap();
+    let resource=context.load_resource(&server.url("/redirect"),MKV.len(),&Arc::new(AtomicBool::new(false))).unwrap();
     assert_eq!(resource.format,Format::MatroskaPcm16);assert_eq!(resource.bytes,MKV);
     assert!(server.requests()[1].contains("Cookie: redirect_av=1\r\n"));
-    let resource=context.load_resource(&server.url("/gzip"),512*1024*1024,&AtomicBool::new(false)).unwrap();
+    let resource=context.load_resource(&server.url("/gzip"),512*1024*1024,&Arc::new(AtomicBool::new(false))).unwrap();
     assert_eq!(resource.format,Format::MatroskaPcm16);assert_eq!(resource.bytes,MKV);
     assert_eq!(server.requests().len(),3);
     let mut denied=server.context();denied.policy.add_header("media-src 'none'");
-    assert!(denied.load_resource(&server.url("/never"),MKV.len(),&AtomicBool::new(false)).is_err());
+    assert!(denied.load_resource(&server.url("/never"),MKV.len(),&Arc::new(AtomicBool::new(false))).is_err());
     assert_eq!(server.requests().len(),3,"CSP denial must precede media contact");
 }
 
@@ -133,10 +133,10 @@ fn network_muxed_cors_credentials_and_denial_preserve_existing_cookie_ordering()
         context.policy.add_header("media-src *");
         context.cookies.set_document(&home(&context),"av_seed=sent; Path=/; SameSite=Strict").unwrap();
         // Missing crossorigin still refuses before contacting the foreign port.
-        assert!(context.load_resource(&media.url("/clip"),MKV.len(),&AtomicBool::new(false)).is_err());
+        assert!(context.load_resource(&media.url("/clip"),MKV.len(),&Arc::new(AtomicBool::new(false))).is_err());
         assert!(media.requests().is_empty());
         context.credentials=Some(if credentialed {http::MediaCredentials::Include}else{http::MediaCredentials::SameOrigin});
-        let result=context.load_resource(&media.url("/clip"),MKV.len(),&AtomicBool::new(false));
+        let result=context.load_resource(&media.url("/clip"),MKV.len(),&Arc::new(AtomicBool::new(false)));
         assert_eq!(result.is_err(),denied);
         if let Ok(resource)=result {assert_eq!(resource.format,Format::MatroskaPcm16);assert_eq!(resource.bytes,MKV);}
         let requests=media.requests();assert_eq!(requests.len(),1);assert!(requests[0].contains(&format!("Origin: {origin}\r\n")));
@@ -154,7 +154,7 @@ fn network_muxed_retirement_fences_redirects_and_typed_body_publication() {
         let wire=if redirect {response(302,"Location: /must-not-contact\r\n",b"")}else{response(200,"Content-Type: video/x-matroska\r\n",MKV)};
         let server=Server::with_retirement(vec![("/retire",wire)],Some(retired.clone()));
         let mut context=server.context();context.retired=retired;
-        assert!(context.load_resource(&server.url("/retire"),MKV.len(),&AtomicBool::new(false)).unwrap_err().contains("cancelled"));
+        assert!(context.load_resource(&server.url("/retire"),MKV.len(),&Arc::new(AtomicBool::new(false))).unwrap_err().contains("cancelled"));
         assert_eq!(server.requests().len(),1);
     }
 }

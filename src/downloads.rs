@@ -454,7 +454,7 @@ fn perform(
     task: Task,
     folder: &Path,
     folder_guard: Option<&File>,
-    cancel: &AtomicBool,
+    cancel: &Arc<AtomicBool>,
     trust: &trust::Store,
     send: &mpsc::SyncSender<Update>,
     wake: &Wake,

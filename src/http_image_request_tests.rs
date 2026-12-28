@@ -19,7 +19,7 @@ fn policies(page: &Site, assets: &[&Site]) -> crate::csp::PolicySet {
 
 /// Ask for an image of a page of `page`, with a cookie for the server of both.
 fn ask(page: &Site, policy: &crate::csp::PolicySet, url: &HttpUrl, marks: ImageMarks) -> Result<Vec<u8>, String> {
-    let (cancel, trust, cookies) = (AtomicBool::new(false), trust::Store::unconfigured(), Arc::new(crate::cookies::Session::default()));
+    let (cancel, trust, cookies) = (Arc::new(AtomicBool::new(false)), trust::Store::unconfigured(), Arc::new(crate::cookies::Session::default()));
     cookies.set_http(&page.origin, "kept=1; Path=/; SameSite=Strict").unwrap();
     let pool = Pool::new(&cancel, &trust).with_cookie_session(cookies, Some(page.origin.origin()));
     pool.fetch_image(url, 4096, &page.origin.origin(), FetchMode::Normal, "image", policy, 1, marks, Some(&page.origin)).map(|response| response.body)
@@ -116,7 +116,7 @@ fn an_image_follows_redirects_to_servers_that_its_page_allows() {
     second.put("/private", 200, "", PIXEL);
     first.jump("/own-pages", &second.url("/own-pages"), open);
     second.put("/own-pages", 200, "Access-Control-Allow-Origin: *\r\nCross-Origin-Resource-Policy: same-origin\r\n", PIXEL);
-    let (cancel, trust, cookies) = (AtomicBool::new(false), trust::Store::unconfigured(), Arc::new(crate::cookies::Session::default()));
+    let (cancel, trust, cookies) = (Arc::new(AtomicBool::new(false)), trust::Store::unconfigured(), Arc::new(crate::cookies::Session::default()));
     cookies.set_http(&page.origin, "kept=1; Path=/; SameSite=Strict").unwrap();
     cookies.set_http(&first.origin, "theirs=1; Path=/").unwrap();
     let asked: Vec<_> = std::thread::scope(|scope| {
@@ -197,7 +197,7 @@ fn the_referrer_follows_the_policy_at_every_address() {
     sandboxed.add_header("sandbox allow-scripts");
     let location = crate::navigation::Location { url: Some(page.origin.clone()), path: None, root: None, fragment: None };
     let opaque = sandboxed.document_origin(&location).unwrap();
-    let (cancel, trust) = (AtomicBool::new(false), trust::Store::unconfigured());
+    let (cancel, trust) = (Arc::new(AtomicBool::new(false)), trust::Store::unconfigured());
     let _ = Pool::new(&cancel, &trust).fetch_image(&page.url("/own"), 4096, &opaque, FetchMode::Normal, "image", &sandboxed, 1,
         marks(None, Policy::UnsafeUrl), Some(&page.origin));
     let requests = page.take();

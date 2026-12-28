@@ -128,6 +128,9 @@ mod theme_home;
 #[path = "theme_tests.rs"]
 mod theme_tests;
 #[cfg(test)]
+#[path = "app_connections_tests.rs"]
+mod connections_tests;
+#[cfg(test)]
 #[path = "app_home_search_tests.rs"]
 mod home_search_tests;
 #[cfg(test)]

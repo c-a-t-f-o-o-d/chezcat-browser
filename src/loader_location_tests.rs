@@ -122,7 +122,7 @@ fn eligible_location_is_still_blocked_by_request_rules_before_dns() {
     }));
     let error = load_with_options(
         &location(TARGET),
-        &AtomicBool::new(false),
+        &Arc::new(AtomicBool::new(false)),
         &|_| {},
         &trust::Store::unconfigured(),
         http::FetchMode::Normal,
@@ -140,7 +140,7 @@ fn location_pool_refuses_redirect_hops_outside_the_selected_origin() {
         .script_document_pin(&location(TARGET), &get)
         .unwrap();
     let trust = trust::Store::unconfigured();
-    let cancel = AtomicBool::new(false);
+    let cancel = Arc::new(AtomicBool::new(false));
     // Submit each candidate to the pool's per-hop guard directly. If a hop
     // passes the guard, cancel before connection checkout can perform DNS.
     let stop = |_: &crate::url::HttpUrl| {

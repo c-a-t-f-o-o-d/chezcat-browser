@@ -56,7 +56,7 @@ pub(super) enum Received {
 pub(super) fn receive(
     initial: Location,
     request: &http::Request,
-    cancel: &AtomicBool,
+    cancel: &Arc<AtomicBool>,
     progress: &dyn Fn(String),
     pool: &http::Pool<'_>,
     mode: http::FetchMode,

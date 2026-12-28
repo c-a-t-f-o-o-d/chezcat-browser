@@ -122,7 +122,9 @@ pub fn write_report(
                 .map_err(|_| "Diagnostic request guard state failed.")? = Some(next.display());
             allowed.check(next)
         };
-        let cancel = AtomicBool::new(false);
+        let cancel = std::sync::Arc::new(AtomicBool::new(false));
+        // The report shows what a first visit does, so it takes no connection
+        // of another one. Without a session the pool has its own.
         let pool = http::Pool::new(&cancel, trust)
             .with_document_filter(&guard)
             .with_network_trace(trace.clone());
