@@ -45,7 +45,7 @@ pub(super) struct EmbeddedBar {
     state: ControlState,
     /// The fonts of the browser, without those of the page, and the choice of
     /// the user among them.
-    fonts: crate::fonts::Book,
+    fonts: crate::fonts::SentBook,
     choice: crate::profile::UiFont,
 }
 
@@ -64,7 +64,7 @@ mod bytes {
         let node = (0..document.nodes.len()).find(|&node| document.attr(node, "controls").is_some()).unwrap();
         let fonts = crate::fonts::Book::system();
         let state = ControlState { playing: true, ended: false, position: Duration::from_secs(1), duration: Duration::from_secs(4), error: false, pending: false };
-        let bar = |choice| EmbeddedBar { node, state: state.clone(), fonts: fonts.clone(), choice };
+        let bar = |choice| EmbeddedBar { node, state: state.clone(), fonts: fonts.sent(), choice };
         let rect = crate::paint::ClipRect::new(0, 0, 400, 80);
         let drawn = |bar: &EmbeddedBar| {
             let mut canvas = Canvas::new(400, 80);
@@ -90,7 +90,7 @@ impl EmbeddedBar {
         let clip = canvas.clip();
         canvas.set_clip(Some(clip.intersect(rect)));
         paint_media_bar(canvas, crate::paint::ClipRect::new(rect.left, rect.bottom - 44, width, 44),
-            &self.state, crate::ui_text::font(&self.fonts, self.choice, 2), (rect.left + 170, (width - 194).max(1)));
+            &self.state, crate::ui_text::font(&self.fonts.open(None), self.choice, 2), (rect.left + 170, (width - 194).max(1)));
         canvas.set_clip(Some(clip));
     }
 }
@@ -1144,7 +1144,7 @@ impl App {
         if self.embedded_video_retired() || !self.media_surface_visible() { return None; }
         Some(EmbeddedBar {
             node: player.node, state: self.media_control_state()?,
-            fonts: self.base_fonts.clone(), choice: self.profile.data().settings.ui_font,
+            fonts: self.base_fonts.sent(), choice: self.profile.data().settings.ui_font,
         })
     }
     pub(super) fn embedded_film(&self) -> Option<Film> {

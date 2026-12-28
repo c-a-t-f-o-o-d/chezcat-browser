@@ -4,7 +4,7 @@
 use super::programs::{Definitions, Device, Machine, Phase, State, Zone};
 use super::raster::Dropouts;
 use super::*;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 /// Prepared sizes that a font keeps.
 const MAX_SIZES: usize = 8;
@@ -19,7 +19,7 @@ pub(super) struct Programs {
     control: std::ops::Range<usize>,
     /// The control values in font units, with the changes of an instance.
     /// Damaged ones leave the outlines as they are.
-    values: Option<Vec<f64>>,
+    values: Option<Arc<Vec<f64>>>,
     storage: usize,
     twilight: usize,
     prepared: Mutex<Prepared>,
@@ -60,7 +60,7 @@ impl Programs {
         Ok(Some(Self {
             font,
             control,
-            values: (rest.is_empty() && words.len() <= MAX_VALUES).then(|| words.iter().map(|word| i16::from_be_bytes(*word).into()).collect()),
+            values: (rest.is_empty() && words.len() <= MAX_VALUES).then(|| Arc::new(words.iter().map(|word| i16::from_be_bytes(*word).into()).collect())),
             storage: u16_at(maxp, 18)?.into(),
             // A font that says it has one zone has no twilight zone.
             twilight: if u16_at(maxp, 14)? < 2 { 0 } else { u16_at(maxp, 16)?.into() },
@@ -68,11 +68,16 @@ impl Programs {
         }))
     }
 
+    /// The same programs, without what has been prepared with them.
+    pub(super) fn apart(&self) -> Self {
+        Self { font: self.font.clone(), control: self.control.clone(), values: self.values.clone(), storage: self.storage, twilight: self.twilight, prepared: Mutex::default() }
+    }
+
     /// The same programs for another instance of the font.
     pub(super) fn varied(&self, changes: Option<&[u8]>, place: &[i16]) -> Self {
         let mut values = self.values.clone();
         if let (Some(list), Some(table)) = (&mut values, changes) {
-            if variations::control_values(table, place, list).is_err() { values = None; }
+            if variations::control_values(table, place, &mut Arc::make_mut(list)[..]).is_err() { values = None; }
         }
         Self { font: self.font.clone(), control: self.control.clone(), values, storage: self.storage, twilight: self.twilight, prepared: Mutex::default() }
     }

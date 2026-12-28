@@ -752,7 +752,7 @@ pub(crate) struct ViewportRequest {
     style_bases: HashMap<usize, Location>,
     base: Location,
     natural_sizes: HashMap<usize, (usize, usize)>,
-    fonts: crate::fonts::Book,
+    fonts: crate::fonts::SentBook,
     zoom: f32,
     link_preferences: Option<LinkPreferences>,
     /// The window that the pictures are to follow.
@@ -1058,9 +1058,9 @@ impl App {
                 &self.animations,
             ),
             fonts: if self.view == View::Page {
-                self.fonts.apart()
+                self.fonts.sent()
             } else {
-                self.base_fonts.clone()
+                self.base_fonts.sent()
             },
             zoom: self.zoom,
             link_preferences,
@@ -1201,13 +1201,10 @@ impl ViewportRequest {
         let mut fonts = match page.scripting.as_mut().filter(|_| alternate.is_none()) {
             Some(realm) => {
                 realm.set_font_bases(&self.style_bases);
-                realm.update_fonts(&self.fonts)
+                let fonts = self.fonts.open(Some(&realm.page_fonts()));
+                realm.update_fonts(&fonts)
             }
-            None => {
-                let mut fonts = self.fonts.clone();
-                fonts.page_fonts.link(&page.fonts);
-                fonts
-            }
+            None => self.fonts.open(Some(&page.fonts)),
         };
         let (layout, mut selected_style) = layout::build_worker_viewport_with_style(
             document,
