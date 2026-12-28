@@ -364,6 +364,20 @@ impl App {
         true
     }
 
+    /// A script moved the page to a fragment. The address, the scroll position
+    /// and the focus arrive as those of other scripts do.
+    pub(super) fn follow_fragment_move(&mut self, moved: crate::scripting::FragmentMoved) {
+        self.apply_history_replacement();
+        // The window may still be on its way to an earlier target.
+        self.user_changed_loading_position();
+        if moved == crate::scripting::FragmentMoved::Done { return; }
+        if let HistorySlot::Worker(remote) = &mut self.history { remote.initial_fragment = None; }
+        if self.document_readiness().is_some_and(|ready| ready != Some("complete")) {
+            self.opening_scroll = Some((LoadingScroll::Fragment, Some("loading")));
+        }
+        self.apply_loading_scroll(Some(LoadingScroll::Fragment));
+    }
+
     pub(super) fn initial_fragment_pending(&self) -> bool {
         self.view == View::Page && matches!(&self.history, HistorySlot::Worker(RemoteHistory {
             initial_fragment: Some(InitialFragment::Waiting(_) | InitialFragment::Submitted { .. }), ..

@@ -240,7 +240,10 @@ mod tests {
                 };
                 let evaluate = app.try_native_page_command(Command::Inspector(owner, InspectorCommand::Evaluate(script.into())))
                     .map_err(|(reason, _)| reason).unwrap();
-                assert!(matches!(receive(app, evaluate).completion, Completion::Inspector { evaluated: true, available: true }));
+                let event = receive(app, evaluate);
+                assert!(matches!(event.completion, Completion::Inspector { evaluated: true, available: true }));
+                // The App would take the next deadline of the page from this event.
+                if let Some(Some(deadline)) = event.timer_update { app.native_page.next_timer = Some((owner, deadline)); }
                 let unpublished = app.native_page.worker.as_ref().unwrap().take_presentation().unwrap();
                 assert_eq!(unpublished.ticket, evaluate);
                 assert_eq!(app.location, base);
@@ -255,7 +258,14 @@ mod tests {
                     assert_eq!(app.location, target);
                     assert_eq!(app.address.text(), target.display());
                     assert_eq!(app.history_controls().index(), initial_controls.index() + 1);
-                    assert_eq!(app.test_page_read(|document, _, _| document.title.clone()), "Hash changed");
+                    // The event is a task of its own.
+                    let deadline = Instant::now() + Duration::from_secs(12);
+                    while app.test_page_read(|document, _, _| document.title.clone()) != "Hash changed" {
+                        app.poll_load();
+                        app.poll_page_timer();
+                        assert!(Instant::now() < deadline, "The event did not arrive");
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
                 } else {
                     let deadline = Instant::now() + Duration::from_secs(12);
                     while app.pending.is_none() {

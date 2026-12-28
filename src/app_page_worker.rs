@@ -1441,7 +1441,7 @@ fn run<C>(
             let requests = doc.scripting.as_mut().map(Page::take_worker_browser_requests);
             // Author navigation can follow a synchronous history mutation even
             // when the viewport cannot publish a new frame.
-            let committed = requests.as_ref().filter(|batch| batch.navigation.is_some())
+            let committed = requests.as_ref().filter(|batch| batch.navigation.is_some() || batch.fragment.is_some())
                 .and_then(|_| history.and_then(|owner| owner.presentation(page_key)));
             Ok(Completion::Requests(requests, committed))
         }

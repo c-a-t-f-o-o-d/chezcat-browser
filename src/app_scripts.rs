@@ -763,7 +763,7 @@ impl App {
 
     pub(super) fn apply_browser_requests(&mut self, batch: crate::scripting::BrowserRequests) -> bool {
         let crate::scripting::BrowserRequests {
-            stopped, validation: validation_report, navigation, history_delta, more_history,
+            stopped, validation: validation_report, navigation, fragment, history_delta, more_history,
             scripts: requests, recollect_document_work, native, more_native, fetch_body_read, stylesheets, images, fonts,
         } = batch;
         let mut changed = self.follow_page_focus() || validation_report.is_some() || navigation.is_some() || !requests.is_empty() || native.is_some() || stopped;
@@ -771,6 +771,10 @@ impl App {
         if more_history { self.collect_native_page_effects(); }
         if recollect_document_work && self.native_page_active() { self.collect_native_page_effects(); }
         if let Some(report)=validation_report{self.apply_validation_report(report);}
+        if let Some(moved) = fragment {
+            self.follow_fragment_move(moved);
+            changed = true;
+        }
         if let Some(request) = navigation {
             if self.admit_script_navigation() {
                 let fragment_only = !request.reload

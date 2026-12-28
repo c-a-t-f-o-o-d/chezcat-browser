@@ -1980,6 +1980,7 @@ impl Runtime {
         }
         self.finish_host_microtask(host,ticket)?;
         if result.is_ok() { self.run_dynamic_script_candidates(script_candidates, host)?; }
+        if result.is_ok() && matches!(name, "hash" | "href" | "location") { self.finish_fragment_move(host)?; }
         result
     }
 

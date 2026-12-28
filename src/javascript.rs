@@ -616,7 +616,7 @@ mod rect_list_api;
 pub(crate) use rect_api::Shape;
 #[path = "element_attribute_operations.rs"]
 mod element_attribute_operations;
-pub(crate) use element_attribute_operations::{FocusOptions, ScriptedOperation, BOX_OPTIONS, FOCUS_OPTIONS};
+pub(crate) use element_attribute_operations::{FocusOptions, FragmentStep, ScriptedOperation, BOX_OPTIONS, FOCUS_OPTIONS};
 #[path = "response_api.rs"]
 mod response_api;
 #[path = "fetch_body.rs"]
@@ -1376,6 +1376,10 @@ pub trait Host {
     fn next_focus_event(&mut self, _token: usize) -> Result<Option<usize>, String> { Err("The focus is unavailable.".into()) }
     fn finish_focus_change(&mut self, _token: usize) {}
     fn show_focus(&mut self, _object: u32, _options: FocusOptions) -> Result<(), String> { Ok(()) }
+    /// The move to a fragment that the last member of `location` began.
+    fn begun_fragment_move(&mut self) -> Option<usize> { None }
+    fn next_fragment_step(&mut self, _token: usize) -> Result<FragmentStep, String> { Err("Moves to a fragment are unavailable.".into()) }
+    fn end_fragment_move(&mut self, _token: usize) {}
     /// The control that a validation report gives the focus to.
     fn take_invalid_control(&mut self) -> Option<u32> { None }
     fn begin_form_reset(&mut self,_object:u32)->Result<Option<usize>,String>{Err("Form reset is not authorized by this host.".into())}
@@ -12915,6 +12919,7 @@ impl Runtime {
         }
         self.finish_host_microtask(host,ticket)?;
         if result.is_ok() { self.run_dynamic_script_candidates(script_candidates, host)?; }
+        if result.is_ok() && matches!(method, "assign" | "replace") { self.finish_fragment_move(host)?; }
         if result.is_ok() && matches!(method, DOCUMENT_WRITE | DOCUMENT_WRITELN) { self.run_written_markup(host)?; }
         if result.is_ok() && matches!(method, DOCUMENT_OPEN | DOCUMENT_CLOSE | DOCUMENT_WRITE | DOCUMENT_WRITELN | "stop") { self.settle_document(host)?; }
         result

@@ -92,7 +92,7 @@ impl State {
     }
 
     /// An element is hidden only if the page has a layout that says so.
-    fn shows(&mut self, doc: &Document, forms: &Forms, node: usize) -> bool {
+    pub(super) fn shows(&mut self, doc: &Document, forms: &Forms, node: usize) -> bool {
         let Some(geometry) = self.geometry.as_mut() else { return true };
         geometry.shown(doc, forms, node, &mut self.host_work, &mut self.copy_work).unwrap_or(true)
     }
@@ -235,12 +235,17 @@ impl Bridge<'_> {
             Some(related) => self.construct_focus_event(WINDOW, &name, Some(&[bubbles, ("composed", Value::Bool(true)),
                 ("view", Value::Host(WINDOW)), ("relatedTarget", related.map_or(Value::Null, |node| Value::Host(node_handle(node))))]))?,
         };
+        self.begin_trusted_dispatch(fired.target, event).map(Some)
+    }
+
+    /// Send a new event of the browser itself to an element.
+    pub(super) fn begin_trusted_dispatch(&mut self, target: usize, event: Value) -> Result<usize, String> {
         let Value::Host(event) = event else { unreachable!() };
-        match self.begin_synthetic_dispatch(node_handle(fired.target), &[Value::Host(event)]) {
+        match self.begin_synthetic_dispatch(node_handle(target), &[Value::Host(event)]) {
             Ok(dispatch) => {
                 let index = self.created_event_index(event).unwrap();
                 self.state.created_events[index].trusted = true;
-                Ok(Some(dispatch))
+                Ok(dispatch)
             }
             Err(error) => { self.rollback_base_event(event)?; Err(error) }
         }

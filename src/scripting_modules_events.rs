@@ -6,6 +6,9 @@ mod script_created_events;
 mod script_anchor_mouse;
 #[path = "script_focus_events.rs"]
 mod script_focus_events;
+#[path = "script_fragment_moves.rs"]
+mod script_fragment_moves;
+pub(crate) use script_fragment_moves::FragmentMoved;
 #[path = "script_content_handlers.rs"]
 mod script_content_handlers;
 #[path = "script_dispatch.rs"]

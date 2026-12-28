@@ -11,6 +11,9 @@ mod client_rects;
 #[path = "focus_operations.rs"]
 mod focus;
 pub(crate) use focus::{FocusOptions, FOCUS_OPTIONS};
+#[path = "fragment_operations.rs"]
+mod fragment;
+pub(crate) use fragment::FragmentStep;
 
 /// An operation of a described interface that the engine runs.
 #[derive(Clone, Copy)]
