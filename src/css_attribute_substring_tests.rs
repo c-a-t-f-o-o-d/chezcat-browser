@@ -74,7 +74,7 @@ fn attribute_substring_invalid_members_and_existing_escape_boundary_refuse_whole
         "[data-key^ =prefix]", "[data-key$==suffix]", "[data-key**=fix]",
         "[data-key| =prefix]", "[data-key*=]", "[data-key*=1]",
         "[data-key*='prefix' q]", "[data-key*='prefix' i s]",
-        "[ns|data-key*=prefix]", "[*|data-key*=prefix]",
+        "[ns|data-key*=prefix]", "[*data-key*=prefix]",
         "[data-key*='pre\nfix']",
     ] {
         let source = format!("#target,{invalid}");
@@ -87,8 +87,9 @@ fn attribute_substring_invalid_members_and_existing_escape_boundary_refuse_whole
         assert_eq!(budget, 100_000, "invalid list must fail before partial matching");
     }
     // An escape stands for its character, and the end of a query closes what is
-    // open. In a style sheet the block is a part of the string instead.
-    for valid in ["[data-key*='pre\\66 ix']", "[data-key*='prefix'"] {
+    // open. In a style sheet the block is a part of the string instead. The
+    // name of an attribute can be one of every namespace.
+    for valid in ["[*|data-key*=prefix]", "[data-key*='pre\\66 ix']", "[data-key*='prefix'"] {
         assert_eq!(query_all(&doc, valid, &[target(&doc)], None, &mut 100_000), Ok(vec![target(&doc)]), "{valid}");
     }
     let mut rules = Vec::new();

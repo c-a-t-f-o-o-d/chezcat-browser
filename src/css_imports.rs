@@ -2,7 +2,7 @@
 //! takes the place of its rule, inside of its layer and its conditions, so the
 //! cascade needs to know nothing about files.
 //! https://www.w3.org/TR/css-cascade-5/#at-import
-use super::*;
+use super::{selector_names::Namespaces, *};
 use crate::navigation::{self, Location};
 use crate::text_codec::Encoding;
 
@@ -29,6 +29,7 @@ struct Part {
     base: Location,
     address: String,
     imports: Vec<(Import, Option<usize>)>,
+    names: Namespaces,
 }
 
 /// Imports lead back to a sheet by its address without a fragment.
@@ -71,7 +72,7 @@ pub(crate) fn whole(main: Sheet, limit: usize, fetch: &mut dyn FnMut(&[Wanted], 
                 });
                 (import, Some(found))
             }).collect();
-            parts[place] = Some(Part { source, address: address(&sheet.base), base: sheet.base, imports });
+            parts[place] = Some(Part { names: Namespaces::of(&source), source, address: address(&sheet.base), base: sheet.base, imports });
         }
         if wanted.is_empty() { break; }
         if depth == MAX_DEPTH { events.push(format!("IMPORTED STYLESHEET: more than {MAX_DEPTH} sheets import each other in a row. The last ones are left out.")); break; }
@@ -95,18 +96,22 @@ pub(crate) fn whole(main: Sheet, limit: usize, fetch: &mut dyn FnMut(&[Wanted], 
 /// The text of the last file of the chain with its imports in their places.
 fn joined(parts: &[Option<Part>], chain: &mut Vec<usize>, room: &mut Room) -> Result<String, String> {
     let Some(part) = chain.last().and_then(|&place| parts[place].as_ref()) else { return Ok(String::new()) };
+    // Each sheet has its own namespaces, so one with any needs a mark at all.
+    let named = parts.iter().flatten().any(|part| !part.names.is_empty());
     // Addresses of the outermost sheet can stay as they are.
     let nested = chain.len() > 1;
     let absolute = |address: &str| navigation::selection_url(address, &part.base).ok();
     let imports: Vec<_> = part.imports.iter().map(|(import, _)| import).collect();
     inserted(&part.source, &imports, |at, room| {
-        let Some((place, next)) = part.imports[at].1.and_then(|place| Some((place, parts.get(place)?.as_ref()?))) else { return Ok(None) };
+        let scope = |names: &Namespaces| if named { names.scope() } else { String::new() };
+        let nothing = Ok((scope(&Namespaces::default()), None));
+        let Some((place, next)) = part.imports[at].1.and_then(|place| Some((place, parts.get(place)?.as_ref()?))) else { return nothing };
         // A sheet inside of itself would have no end.
-        if chain.len() > MAX_DEPTH || chain.iter().any(|&place| parts[place].as_ref().is_some_and(|outer| outer.address == next.address)) { return Ok(None); }
+        if chain.len() > MAX_DEPTH || chain.iter().any(|&place| parts[place].as_ref().is_some_and(|outer| outer.address == next.address)) { return nothing; }
         chain.push(place);
         let text = joined(parts, chain, room);
         chain.pop();
-        Ok(Some(enclosed(&text?).into_owned()))
+        Ok((scope(&next.names), Some(enclosed(&text?).into_owned())))
     }, nested.then_some(&absolute), room)
 }
 
@@ -151,13 +156,22 @@ fn imports(source: &str) -> Vec<Import> {
                 found.push(Import { start, end: behind, address, layer, media });
             },
             ("layer", false) if found.is_empty() => {}
-            ("layer" | "namespace", false) | ("layer" | "media" | "supports" | "container" | "scope" | "starting-style" | "font-face" | "font-feature-values"
-                | "font-palette-values" | "keyframes" | "-webkit-keyframes" | "page" | "property" | "counter-style" | "view-transition" | "position-try", true) => break,
+            ("namespace", false) => break,
+            (name, block) if ends_the_head(name, block) => break,
             _ => {}
         }
     }
     found
 }
+
+/// Whether imports and namespaces cannot stand behind this valid at-rule.
+pub(super) fn ends_the_head(name: &str, block: bool) -> bool {
+    if !block { return name == "layer"; }
+    matches!(name, "layer" | "media" | "supports" | "container" | "scope" | "starting-style" | "font-face" | "font-feature-values"
+        | "font-palette-values" | "keyframes" | "-webkit-keyframes" | "page" | "property" | "counter-style" | "view-transition" | "position-try")
+}
+/// Whether the text behind the name of an import makes one.
+pub(super) fn valid(prelude: &str) -> bool { parts(prelude).is_some() }
 
 /// Whether a sheet names others to import, also when none of them can apply.
 pub(crate) fn any(source: &str) -> bool { source.contains('@') && !imports(&syntax::prepared(source.into())).is_empty() }
@@ -217,9 +231,10 @@ impl Room {
 }
 
 /// The sheet with the text of its imports in their places. A missing sheet
-/// leaves the name of its layer. `resolve` gives the absolute address of one
-/// that is written in this sheet, or nothing if it can stay as it is.
-fn inserted(source: &str, imports: &[&Import], mut sheets: impl FnMut(usize, &mut Room) -> Result<Option<String>, String>,
+/// leaves the name of its layer. `sheets` gives the start of the block for the
+/// namespaces of a sheet too, if one is needed. `resolve` gives the absolute
+/// address of one that is written in this sheet, or nothing if it can stay.
+fn inserted(source: &str, imports: &[&Import], mut sheets: impl FnMut(usize, &mut Room) -> Result<(String, Option<String>), String>,
     resolve: Option<&dyn Fn(&str) -> Option<String>>, room: &mut Room) -> Result<String, String> {
     let mut out = String::new();
     let mut at = 0;
@@ -229,18 +244,17 @@ fn inserted(source: &str, imports: &[&Import], mut sheets: impl FnMut(usize, &mu
         // Rules count even where nothing comes of them, so that sheets which
         // import each other many times come to an end.
         room.left = room.left.checked_sub(import.end - import.start).ok_or(Room::FULL)?;
-        let sheet = sheets(place, room)?;
+        let (scope, sheet) = sheets(place, room)?;
         if sheet.is_none() && import.layer.is_none() { continue; }
         let media = if import.media.is_empty() { String::new() } else { format!("@media {}{{", import.media) };
         let layer = import.layer.as_ref().map_or(String::new(), |name| format!("@layer {name}{{"));
-        room.push(&mut out, &media)?;
-        room.push(&mut out, &layer)?;
+        for start in [&scope, &media, &layer] { room.push(&mut out, start)?; }
         // The text of the sheet has its place already.
         if let Some(sheet) = sheet {
             out.try_reserve(sheet.len()).map_err(|_| "Imported stylesheet allocation failed.")?;
             out.push_str(&sheet);
         }
-        for opened in [&layer, &media] { if !opened.is_empty() { room.push(&mut out, "}")?; } }
+        for opened in [&layer, &media, &scope] { if !opened.is_empty() { room.push(&mut out, "}")?; } }
     }
     absolute(&source[at..], resolve, &mut out, room)?;
     Ok(out)
@@ -284,6 +298,19 @@ fn enclosed(source: &str) -> std::borrow::Cow<'_, str> {
     syntax::closed(&text).into_owned().into()
 }
 
+/// Write a string as a style sheet has it.
+pub(super) fn write_string(text: &str, out: &mut String) {
+    out.push('"');
+    for character in text.chars() {
+        match character {
+            '"' | '\\' => { out.push('\\'); out.push(character); }
+            character if character.is_control() => out.push_str(&format!("\\{:x} ", u32::from(character))),
+            character => out.push(character),
+        }
+    }
+    out.push('"');
+}
+
 /// Write the text with absolute addresses.
 fn absolute(text: &str, resolve: Option<&dyn Fn(&str) -> Option<String>>, out: &mut String, room: &mut Room) -> Result<(), String> {
     let Some(resolve) = resolve else { return room.push(out, text) };
@@ -296,17 +323,11 @@ fn absolute(text: &str, resolve: Option<&dyn Fn(&str) -> Option<String>>, out: &
         if address.is_empty() || address.starts_with('#') || crate::image_data::is_data(&address) { continue; }
         let Some(address) = resolve(&address) else { continue };
         room.push(out, &text[start..name])?;
-        room.push(out, "url(\"")?;
-        let mut written = String::with_capacity(address.len());
-        for character in address.chars() {
-            match character {
-                '"' | '\\' => { written.push('\\'); written.push(character); }
-                character if character.is_control() => written.push_str(&format!("\\{:x} ", u32::from(character))),
-                character => written.push(character),
-            }
-        }
+        room.push(out, "url(")?;
+        let mut written = String::with_capacity(address.len() + 2);
+        write_string(&address, &mut written);
         room.push(out, &written)?;
-        room.push(out, "\")")?;
+        room.push(out, ")")?;
         start = behind;
     }
     room.push(out, &text[start..])

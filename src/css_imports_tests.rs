@@ -7,7 +7,7 @@ fn list(source: &str) -> Vec<(String, Option<String>, String)> {
 /// The sheet with the text of each address from a list, as for files in a folder.
 fn filled(source: &str, files: &[(&str, &str)]) -> String {
     let found = imports(source);
-    inserted(source, &found.iter().collect::<Vec<_>>(), |at, _| Ok(files.iter().find(|(name, _)| *name == found[at].address).map(|(_, text)| enclosed(text).into_owned())), None, &mut Room { left: 1 << 20 }).unwrap()
+    inserted(source, &found.iter().collect::<Vec<_>>(), |at, _| Ok((String::new(), files.iter().find(|(name, _)| *name == found[at].address).map(|(_, text)| enclosed(text).into_owned()))), None, &mut Room { left: 1 << 20 }).unwrap()
 }
 
 /// The color of the only paragraph.
@@ -80,13 +80,13 @@ fn a_sheet_in_a_block_means_the_same_as_alone() {
 #[test]
 fn addresses_follow_the_sheet_that_has_them() {
     let resolve = |address: &str| (!address.starts_with("https:")).then(|| format!("https://a.test/css/{address}"));
-    let text = |source: &str| inserted(source, &[], |_, _| Ok(None), Some(&resolve), &mut Room { left: 1000 }).unwrap();
+    let text = |source: &str| inserted(source, &[], |_, _| Ok((String::new(), None)), Some(&resolve), &mut Room { left: 1000 }).unwrap();
     for (source, expected) in [("a{b:url(x.png)}", "a{b:url(\"https://a.test/css/x.png\")}"), ("a{b:URL( 'x y' ) c}", "a{b:url(\"https://a.test/css/x y\") c}"), (r#"a{b:url(x\"y)}"#, r#"a{b:url("https://a.test/css/x\"y")}"#),
         ("url(a),url(b)", "url(\"https://a.test/css/a\"),url(\"https://a.test/css/b\")"), ("@font-face{src:url(f.woff2) format('woff2')}", "@font-face{src:url(\"https://a.test/css/f.woff2\") format('woff2')}")] {
         assert_eq!(text(source), expected, "{source}");
     }
     for source in ["a{b:url(#p)}", "a{b:url()}", "a{b:url(data:,x)}", "a{b:url(https://b.test/x)}", "a{b:'url(x)'}", "/*url(x)*/", "a{b:curl(x)}", "a{b:url(x y)}", "a{b:url"] { assert_eq!(text(source), source); }
-    assert!(inserted("0123456789", &[], |_, _| Ok(None), None, &mut Room { left: 9 }).is_err());
+    assert!(inserted("0123456789", &[], |_, _| Ok((String::new(), None)), None, &mut Room { left: 9 }).is_err());
 }
 
 /// The sheet of `main.css` with its imports from a list of files, and the
@@ -121,6 +121,27 @@ fn a_graph_of_imports_ends_and_asks_once() {
     assert_eq!(result.unwrap().unwrap(), "p{}");
     assert_eq!(asked, ["/gone.css"]);
     assert!(events.len() == 1 && events[0].contains("HTTP 404") && !events[0].contains("secret"), "{events:?}");
+}
+
+/// Each sheet gives its elements another width, with the same prefix for
+/// another namespace.
+#[test]
+fn a_sheet_keeps_its_namespaces_to_itself() {
+    let rules = "a|p{width:1px}b|p{width:2px}[c|t]{width:3px}p{height:4px}@supports selector(b|p){i{width:5px}}@supports not selector(b|p){i{width:6px}}";
+    let main = format!("@layer x;@import 'one.css';@import 'gone.css' layer(x);@import 'two.css' layer(x) all;@namespace a 'urn:main';@namespace c 'urn:main';{rules}");
+    let one = format!("@import 'two.css';@namespace 'urn:one';@namespace a 'urn:one';@namespace b url(one);{rules}");
+    let two = "a|p{width:7px}p{height:8px}".to_string();
+    let text = loaded(&[("/main.css", &main), ("/one.css", &one), ("/two.css", &two)], 1 << 20).0.unwrap().unwrap();
+    let mut rules = Vec::new();
+    parse_sheet(&text, &mut rules);
+    let read: Vec<_> = rules.iter().map(|rule| {
+        let part = &rule.selectors[0].parts[0];
+        format!("{}{}{} {}", part.namespace.as_deref().unwrap_or("*"), if part.tag.is_some() { "|" } else { "" }, part.tag.as_deref().unwrap_or(""), rule.declarations[0].value)
+    }).collect();
+    // The address of a namespace is a name. It does not follow the sheet.
+    assert_eq!(read, ["*|p 8px", "urn:one|p 1px", "one|p 2px", "urn:one|p 4px", "urn:one|i 5px", "*|p 8px", "urn:main|p 1px", "* 3px", "*|p 4px", "*|i 6px"], "{text}");
+    // Sheets without namespaces need no mark.
+    assert_eq!(loaded(&[("/main.css", "@import 'a.css';p{}"), ("/a.css", "a{}")], 1 << 20).0.unwrap().unwrap(), "a{}p{}");
 }
 
 #[test]

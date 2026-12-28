@@ -3,12 +3,17 @@ use super::{selector_comments, AttributeSelector, Compound, Relation, Selector, 
     MAX_SELECTOR_BYTES, MAX_SELECTOR_NESTING};
 
 #[derive(Default)]
-pub(super) struct ParseState {
+pub(super) struct ParseState<'a> {
     pub(super) refused: bool,
     pub(super) in_has: bool,
+    /// The namespaces of the sheet. Scripts have none.
+    pub(super) names: Option<&'a super::selector_names::Namespaces>,
+    /// Whether the next selector is an argument of `:is()`, `:not()` or
+    /// `:where()`, whose subject can be in every namespace.
+    pub(super) free_subject: bool,
 }
 
-impl ParseState {
+impl ParseState<'_> {
     pub(super) fn admit(&mut self, allowed: bool) -> bool {
         self.refused |= !allowed;
         allowed
@@ -35,7 +40,7 @@ struct Boundaries {
 }
 
 impl Boundaries {
-    fn push(&mut self, end: usize, state: &mut ParseState) -> Option<()> {
+    fn push(&mut self, end: usize, state: &mut ParseState<'_>) -> Option<()> {
         if let Some(slot) = self.ends.get_mut(self.count) {
             *slot = end;
         } else {
@@ -72,7 +77,7 @@ fn escape(bytes: &[u8], position: &mut usize) {
 // unmatched closer or bad string cannot be repaired by forgiving a member.
 // Complete tokenization and EOF block recovery remain outside this grammar.
 fn boundaries(source: &str, start: usize, function: bool, depth: usize,
-    state: &mut ParseState) -> Option<Boundaries> {
+    state: &mut ParseState<'_>) -> Option<Boundaries> {
     let bytes = source.as_bytes();
     let mut bounds = Boundaries::default();
     // An accepted member has at most MAX_SELECTOR_BYTES effective bytes, so
@@ -133,7 +138,7 @@ fn boundaries(source: &str, start: usize, function: bool, depth: usize,
 }
 
 fn members(source: &str, mut start: usize, bounds: &Boundaries, pseudo_targets: bool,
-    depth: usize, forgiving: bool, relative: bool, state: &mut ParseState) -> Option<Vec<Selector>> {
+    depth: usize, forgiving: bool, relative: bool, state: &mut ParseState<'_>) -> Option<Vec<Selector>> {
     let mut selectors = Vec::new();
     if selectors.try_reserve_exact(bounds.count).is_err() {
         state.refused = true;
@@ -153,6 +158,7 @@ fn members(source: &str, mut start: usize, bounds: &Boundaries, pseudo_targets: 
             if matches!(source.as_bytes().get(member_start),Some(b'>'|b'+'|b'~')) { member_start += 1; }
             Some(relation)
         } else { None };
+        state.free_subject = depth != 0 && !relative;
         let selector = super::parse_selector_at_depth(&source[member_start.min(end)..end], depth, state)
             .map(|mut selector| { selector.relative = relation; selector });
         if state.refused { return None; }
@@ -166,14 +172,14 @@ fn members(source: &str, mut start: usize, bounds: &Boundaries, pseudo_targets: 
     Some(selectors)
 }
 
-pub(super) fn list(source: &str, pseudo_targets: bool, state: &mut ParseState) -> Option<Vec<Selector>> {
+pub(super) fn list(source: &str, pseudo_targets: bool, state: &mut ParseState<'_>) -> Option<Vec<Selector>> {
     if !state.admit(selector_comments::within_limit(source, MAX_SELECTOR_BYTES * 16, false)) { return None; }
     let bounds = boundaries(source, 0, false, 0, state)?;
     members(source, 0, &bounds, pseudo_targets, 0, false, false, state)
 }
 
 pub(super) fn arguments(source: &str, position: &mut usize, depth: usize,
-    forgiving: bool, state: &mut ParseState) -> Option<Vec<Selector>> {
+    forgiving: bool, state: &mut ParseState<'_>) -> Option<Vec<Selector>> {
     if source.as_bytes().get(*position) != Some(&b'(') { return None; }
     if !state.admit(depth < MAX_SELECTOR_NESTING) { return None; }
     let start = *position + 1;
@@ -186,7 +192,7 @@ pub(super) fn arguments(source: &str, position: &mut usize, depth: usize,
 /// A strict relative list. Contextual invalidity can still be discarded by a
 /// nested :is/:where; an invalid direct member invalidates the complete :has.
 pub(super) fn relative_arguments(source: &str, position: &mut usize, depth: usize,
-    state: &mut ParseState) -> Option<Vec<Selector>> {
+    state: &mut ParseState<'_>) -> Option<Vec<Selector>> {
     if source.as_bytes().get(*position) != Some(&b'(') { return None; }
     if !state.admit(depth < MAX_SELECTOR_NESTING) { return None; }
     let start = *position + 1;

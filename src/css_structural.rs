@@ -354,7 +354,7 @@ impl Predicate {
                     ) {
                         return false;
                     }
-                    if candidate.namespace != context.doc.nodes[node].namespace || other != tag {
+                    if !selector_names::same_type(candidate, &context.doc.nodes[node]) {
                         continue;
                     }
                 }

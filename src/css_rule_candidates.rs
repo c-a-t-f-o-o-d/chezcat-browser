@@ -21,14 +21,11 @@ fn selector_key(selector: &Selector) -> Option<(Kind, &str)> {
 }
 
 fn key_hash(kind: Kind, name: &str) -> u32 {
-    // Fold tag and attribute names even where matching is case-sensitive.
+    // Fold names even where matching is case-sensitive. Classes and IDs fold
+    // in quirks mode, and a sheet does not know the mode of its document.
     // Collisions can only add candidates. The full matcher checks each one.
     let hash = name.bytes().fold(0x811c9dc5u32 ^ kind as u32, |hash, byte| {
-        let byte = match kind {
-            Kind::Tag | Kind::Attribute => byte.to_ascii_lowercase(),
-            _ => byte,
-        };
-        (hash ^ u32::from(byte)).wrapping_mul(0x01000193)
+        (hash ^ u32::from(byte.to_ascii_lowercase())).wrapping_mul(0x01000193)
     });
     hash ^ (hash >> 16)
 }
@@ -200,6 +197,8 @@ impl RuleCandidates {
                 if name.len() > MAX_KEY_BYTES { return all(); }
                 if let Some(meter) = meter.as_deref_mut() { meter.work(1 + name.len())?; }
                 include(Kind::Attribute, name);
+                // A selector with a namespace names the part behind the prefix.
+                if attr.name.prefix().is_some() { include(Kind::Attribute, attr.name.local()); }
             }
         }
         for (kind, name) in [(Kind::Class, "class"), (Kind::Id, "id")] {

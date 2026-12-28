@@ -45,7 +45,7 @@ pub(crate) fn faces_of<'a>(
                 if !every_layer { continue; }
             }
             if limits.accept(source, StylesheetUsage::default()).is_err() { continue; }
-            let _ = media::walk_layered(source, limits.rules, environment, Some(&mut layers), |prelude, body, active, layer| {
+            let _ = media::walk_layered(source, limits.rules, environment, Some(&mut layers), |prelude, body, active, layer, _| {
                 if active && is_font_face(prelude) {
                     if faces.len() < MAX_FACES { faces.push((owner, layer, font_face(body))); }
                 } else if active {
