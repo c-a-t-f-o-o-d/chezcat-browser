@@ -62,6 +62,13 @@ impl AskedScripts {
         self.last
     }
 
+    /// Forget the requests of this element and tell how many there were.
+    pub(super) fn give_up(&mut self, node: usize) -> usize {
+        let before = self.waiting.len();
+        self.waiting.retain(|_, request| request.node != node);
+        before - self.waiting.len()
+    }
+
     pub(super) fn forget(&mut self) {
         self.waiting.clear();
     }

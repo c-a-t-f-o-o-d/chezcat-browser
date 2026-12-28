@@ -315,7 +315,7 @@ impl Bridge<'_> {
                 if item.namespace != crate::html::Namespace::Html && !foreign && !style
                     || forms::kind(&staged, local).is_some() && name != "select" && name != "button" && !forms::fragment_text_input(&staged, local) && !forms::fragment_checkbox_input(&staged, local) && forms::textarea_content(&staged, local).is_none()
                     || name == "link" && !script_stylesheets::bare_fragment_link(&staged, local)
-                    || matches!(name.as_str(), "base" | "meta" | "template" | "iframe" | "audio" | "video") {
+                    || matches!(name.as_str(), "meta" | "template" | "iframe" | "audio" | "video") {
                     return Err("HTML fragment replacement of native controls/forms or unsupported resources is not implemented.".into());
                 }
                 if style {

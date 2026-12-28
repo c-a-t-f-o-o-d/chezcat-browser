@@ -142,6 +142,8 @@ pub(super) struct DynamicState {
     ordered_storage: Option<Lease>,
     next_order: usize,
     pub(super) ordered_retry: Option<Instant>,
+    /// Scripts with `async` that the parser has reached after they arrived.
+    pub(super) reached: VecDeque<(DynamicScript, OrderedResult)>,
     started:Vec<u64>,
     started_storage:Option<Lease>,
     shared_policy:Option<(Arc<crate::csp::PolicySet>,Arc<Lease>)>,
@@ -153,12 +155,21 @@ pub(super) struct DynamicState {
 }
 
 impl DynamicState {
+    /// Forget the requests for the script of this element and tell how many
+    /// there were. An answer that comes later finds none.
+    pub(super) fn give_up(&mut self, node: usize) -> usize {
+        let before = self.pending.entries.len();
+        self.pending.entries.retain(|request| request.node != node);
+        before - self.pending.entries.len() + self.asked.give_up(node)
+    }
+
     /// Forget the scripts on their way.
     pub(super) fn stop(&mut self) {
         self.pending.clear();
         self.asked.forget();
         self.ordered = VecDeque::new();
         self.ordered_storage = None;
+        self.reached.clear();
         self.in_flight = 0;
     }
 }
@@ -328,6 +339,13 @@ impl Page {
             if self.state.writing.owns(request.node) {
                 return self.complete_written_script(doc, forms, request.node, result);
             }
+            if let Some(files) = self.state.writing.rest.as_mut().and_then(|rest| rest.files.as_mut())
+                .filter(|files| request.parser_network.is_some() && files.awaits(doc, request.node))
+            {
+                let bytes = result.as_ref().map_or_else(String::capacity, Script::payload_bytes);
+                files.keep(request, OrderedResult::new(result, bytes, &self.state.dynamic.answers, &self.state.limits));
+                return Outcome::default();
+            }
             return self.run_dynamic_completion(doc, forms, request, result);
         };
         let ordered = &mut self.state.dynamic.ordered;
@@ -374,6 +392,16 @@ impl Page {
             outcome.layout_changed |= next.layout_changed;
             outcome.errors = outcome.errors.saturating_add(next.errors);
         }
+        while let Some((request, answer)) = self.state.dynamic.reached.pop_front() {
+            if self.execution_interrupted() {
+                self.state.dynamic.reached.push_front((request, answer));
+                self.state.dynamic.ordered_retry = Some(Instant::now());
+                return outcome;
+            }
+            let next = self.run_dynamic_completion(doc, forms, &request, answer.take());
+            outcome.layout_changed |= next.layout_changed;
+            outcome.errors = outcome.errors.saturating_add(next.errors);
+        }
         outcome
     }
 
@@ -398,16 +426,8 @@ impl Page {
     /// Ask for a script of the markup that has its turn when the parser
     /// reaches it.
     pub(super) fn expect_script(&mut self, doc: &mut Document, forms: &mut Forms, entry: loader::ParserAsyncScript, network: loader::ParserNetwork) {
-        let node = entry.node;
-        let mut bridge = Bridge { doc, forms, state: &mut self.state };
-        let asked = bridge.queue_parser_async_script(entry, network);
-        let started = bridge.dynamic_script_started(node);
-        self.state.writing.expect(node);
-        // Without a request no answer comes, and the parser must not wait.
-        if let Some(error) = asked.err().or_else(|| (!started).then(|| "The script was not asked for.".to_owned())) {
-            let answer = OrderedResult::new(Err(error), 0, &self.state.dynamic.answers, &self.state.limits);
-            self.state.writing.answers.insert(node, answer);
-        }
+        self.state.writing.expect(entry.node);
+        Bridge { doc, forms, state: &mut self.state }.await_script(entry, network);
     }
 
     /// Refuse a source that the document has no room for.
@@ -663,6 +683,30 @@ impl Bridge<'_> {
         Ok((source, storage))
     }
 
+    /// Ask for a script that the parser waits for. Without a request no answer
+    /// comes, and the parser must not wait.
+    fn await_script(&mut self, entry: loader::ParserAsyncScript, network: loader::ParserNetwork) {
+        let node = entry.node;
+        let before = self.state.dynamic.in_flight;
+        let asked = self.queue_parser_async_script(entry, network);
+        if let Some(error) = asked.err().or_else(|| (self.state.dynamic.in_flight == before).then(|| "The script was not asked for.".to_owned())) {
+            let answer = OrderedResult::new(Err(error), 0, &self.state.dynamic.answers, &self.state.limits);
+            self.state.writing.answers.insert(node, answer);
+        }
+    }
+
+    /// The parser has reached a script whose file has another address than the
+    /// one that was asked for. Its old answer counts no more.
+    pub(super) fn ask_for_moved_script(&mut self, node: usize, network: loader::ParserNetwork) {
+        let dynamic = &mut self.state.dynamic;
+        let given_up = dynamic.give_up(node);
+        dynamic.in_flight = dynamic.in_flight.saturating_sub(given_up);
+        self.state.writing.answers.remove(&node);
+        let entry = loader::ParserAsyncScript { node, policy_refused: false, turn: None };
+        if self.state.writing.owns(node) { return self.await_script(entry, network); }
+        if let Err(error) = self.queue_parser_async_script(entry, network) { self.state.error("Parser async script", &error); }
+    }
+
     pub(super) fn queue_parser_async_script(&mut self, entry: loader::ParserAsyncScript, network: loader::ParserNetwork) -> Result<(), String> {
         self.queue_external_script(entry.node, crate::loader::ScriptKind::Classic, false, Some(network), entry.policy_refused)
     }
@@ -719,7 +763,9 @@ impl Bridge<'_> {
                 return Err("Dynamic script src is empty.".into());
             }
             let base = self.state.dynamic.base.as_ref().unwrap_or(&origin);
-            let base = if parser_network.is_some() { crate::css::links::base(self.doc, node, &origin, base) } else { base };
+            // Before the first script the whole markup is in its place.
+            let ahead = parser_network.is_some() && self.state.writing.rest.is_none();
+            let base = if ahead { crate::css::links::base(self.doc, node, &origin, base) } else { base };
             let target = self.state.dynamic.policy.upgrade_resource(policy_node,
                 &crate::navigation::resolve(reference, base)?)?;
             let url = target

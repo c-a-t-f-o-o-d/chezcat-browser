@@ -601,6 +601,7 @@ impl State {
     fn restart_parsing(&mut self, parser: Box<crate::html::LiveParser>, unparsed: Vec<usize>) {
         // Opening the document also ends a navigation that has not begun.
         let aborted = self.navigation.take().is_some() && self.startup.is_some();
+        self.end_markup();
         self.writing.restart(parser, unparsed, aborted);
         let budget = StartupBudget::new(&self.limits);
         self.startup = Some(Box::new(Startup {
@@ -2201,7 +2202,9 @@ impl Page {
             self.state.error("Initial details toggle", &error);
         }
         let mut turns = Vec::new();
+        let mut asked = (Vec::new(), None);
         if let Some(scripts) = doc.parser_async_scripts.take() {
+            asked = (scripts.sheets.iter().map(|&(node, _)| node).chain(scripts.entries.iter().map(|entry| entry.node)).collect(), Some(scripts.network.clone()));
             for (node, holds_drawing) in scripts.sheets { self.expect_sheet(doc, forms, node, holds_drawing, &scripts.network); }
             for entry in scripts.entries {
                 if let Some(turn) = entry.turn {
@@ -2265,15 +2268,20 @@ impl Page {
         let first = sequence.iter().map_while(|step| step.parser_node(sources)).next();
         if let Some(first) = first.filter(|&node| doc.nodes.logs_script(node)) {
             let base = doc.first_base();
+            let files = self.state.location.as_ref().map(|location| {
+                let base = self.state.dynamic.base.as_ref().unwrap_or(&location.source);
+                script_document_base::AskedFiles::new(doc, &location.source, base, asked.0, asked.1)
+            });
             doc.nodes.rewind_to_script(first);
             forms.rewind(doc, first);
             self.state.dom_committed();
             self.state.dirty = true;
             self.state.layout_changed();
             let mut rest = script_document_write::Unparsed::default();
+            rest.files = files.map(|files| files.rewound(doc));
             if matches!(self.state.title_element(doc), Ok(None)) { rest.title = Some(std::mem::take(&mut doc.title)); }
+            rest.bases = doc.unreached_bases();
             if let Some(base) = base.filter(|&base| !doc.nodes.connected(base)) {
-                rest.bases = doc.unreached_bases();
                 Bridge { doc, forms, state: &mut self.state }.follow_parsed_base(None, base);
             }
             rest.sheet_sets = sets.extract_if(.., |node| !doc.nodes.connected(*node)).collect();
@@ -2372,6 +2380,7 @@ impl Page {
                     let part = self.uninterrupted(|page| {
                         let part = Bridge { doc: &mut *doc, forms: &mut *forms, state: &mut page.state }.parse_source(observed);
                         page.install_added_handlers(doc);
+                        page.follow_parsed_files(doc, forms);
                         page.choose_images(doc, forms);
                         part
                     });
@@ -2384,7 +2393,7 @@ impl Page {
                     let parsing = startup.steps.iter().position(|step| matches!(step, StartupStep::Interactive)).unwrap_or(startup.steps.len());
                     let Some(node) = part.script else {
                         // The other scripts are not part of the document.
-                        self.state.writing.rest = None;
+                        self.state.end_markup();
                         startup.steps.drain(..parsing);
                         self.place_deferred_scripts(&mut startup);
                         let Some(step) = startup.steps.pop_front() else { break 'steps };
@@ -2404,7 +2413,7 @@ impl Page {
             } else if self.state.writing.rest.is_some() {
                 let script = step.parser_node(&startup.sources).filter(|_| self.state.ready == "loading");
                 let records = self.uninterrupted(|page| page.continue_document(doc, forms, script));
-                if script.is_none() { self.state.writing.rest = None; }
+                if script.is_none() { self.state.end_markup(); }
                 if !self.deliver_parser_records(doc, forms, records, &mut startup.budget, &mut host_copy, &mut host_work) || self.replaced() { break; }
             }
             if self.execution_interrupted() {
@@ -2614,11 +2623,12 @@ impl Page {
                 Bridge { doc, forms, state: &mut self.state }.never_start(script);
             }
             self.install_added_handlers(doc);
+            self.follow_parsed_files(doc, forms);
             self.choose_images(doc, forms);
         } else {
             records = self.continue_document(doc, forms, None);
         }
-        self.state.writing.rest = None;
+        self.state.end_markup();
         // The next job calls the observers.
         let queued = self.runtime.queue_parser_changes(records.into_iter(), &mut Bridge { doc, forms, state: &mut self.state });
         if let Err(error) = queued { self.state.error("Parser mutation records", &error); }
@@ -2741,6 +2751,7 @@ impl Page {
         bridge.follow_parsed_bases();
         bridge.follow_parsed_controls();
         self.install_added_handlers(doc);
+        self.follow_parsed_files(doc, forms);
         script_document_write::parser_records(doc, moves)
     }
 

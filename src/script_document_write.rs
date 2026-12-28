@@ -76,6 +76,11 @@ pub(super) struct Unparsed {
     pub(super) bases: Vec<usize>,
     /// The same for what names a set of style sheets.
     pub(super) sheet_sets: Vec<usize>,
+    /// What the page has asked for ahead of the parser.
+    pub(super) files: Option<script_document_base::AskedFiles>,
+    /// The base element that took over since the last script, and the address
+    /// that counted before it.
+    pub(super) new_base: Option<(usize, crate::navigation::Location)>,
     /// Elements whose handler attributes are not compiled yet, or only the
     /// attribute of this name.
     added: Vec<(usize, Option<String>)>,

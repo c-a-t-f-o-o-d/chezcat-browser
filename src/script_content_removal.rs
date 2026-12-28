@@ -48,7 +48,12 @@ impl Bridge<'_> {
     pub(super) fn prepare_followers(&mut self, change: &forms::ContentChange) -> Result<Followers, String> {
         let (nodes, parent) = (change.nodes, change.parent);
         self.state.work(nodes.len())?;
-        let base = if nodes.iter().any(|&node| self.doc.base_address(node).is_some()) { Some(self.prepare_base_change()?) } else { None };
+        let staged = change.staged.map_or(0, |staged| (0..staged.nodes.len()).filter_map(|node| staged.base_address(node)).map(str::len).max().unwrap_or(0));
+        self.state.work(change.staged.map_or(0, |staged| staged.nodes.len()).saturating_add(staged.saturating_mul(20)))?;
+        self.state.copies(staged.saturating_mul(20))?;
+        let changes = nodes.iter().any(|&node| self.doc.base_address(node).is_some())
+            || change.staged.is_some_and(|staged| (0..staged.nodes.len()).any(|node| staged.base_address(node).is_some()));
+        let base = if changes { Some(self.prepare_base_change()?) } else { None };
         let title = nodes.iter().any(|&node| self.names_page(node)) || self.renames_page(change);
         if title { self.admit_titles(change)?; }
         let video = self.state.embedded_video.as_ref().is_some_and(|video| self.doc.nodes.connected(video.node) && nodes.contains(&video.node));

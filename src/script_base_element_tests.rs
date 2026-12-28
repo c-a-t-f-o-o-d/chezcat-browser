@@ -75,6 +75,18 @@ fn a_policy_refuses_a_base_and_not_its_href() {
 }
 
 #[test]
+fn markup_of_a_script_can_bring_a_base_element() {
+    run(r#"
+by('one').href='one/'; // The loader names the first base, which this page did not have.
+var link=by('link'),box=document.createElement('div');box.innerHTML='<base href=/apart/ target=t>';is(box.firstChild.href+box.firstChild.target,'https://site.test/apart/t','apart');is(link.href,'https://site.test/dir/one/x.html','not in the page');
+document.body.innerHTML='<base href=/late/><a id=link href=x.html>x</a>';is(by('link').href,'https://site.test/dir/one/x.html','not the first one');
+document.head.innerHTML='<title>t</title><base target=x><base href=/new/><base href=/never/>';is(by('link').href,'https://site.test/new/x.html','head');is(document.head.innerHTML,'<title>t</title><base target="x"><base href="/new/"><base href="/never/">','markup');
+document.head.innerHTML='';is(by('link').href,'https://site.test/late/x.html','the one of the body');
+document.body.innerHTML='<base href="data:text/html,x"><a id=link href=x.html>x</a>';is(by('link').href,'https://site.test/dir/x.html','refused');
+"#);
+}
+
+#[test]
 fn every_way_of_making_a_base_element_gives_both_members() {
     run(r#"
 var html='http://www.w3.org/1999/xhtml',made=[document.createElement('BASE'),document.createElementNS(html,'x:base'),by('two').cloneNode(),document.importNode(new DOMParser().parseFromString('<base href=q>','text/html').head.firstChild,true)];
