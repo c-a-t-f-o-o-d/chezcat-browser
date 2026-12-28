@@ -326,6 +326,54 @@ impl Aes {
     }
 }
 
+fn check_cbc_blocks(input: &[u8]) -> Result<(), String> {
+    if input.is_empty() || !input.len().is_multiple_of(16) {
+        return Err("AES-CBC requires one or more complete 16-byte blocks.".into());
+    }
+    if input.len() > MAX_INPUT_BYTES {
+        return Err("AES-CBC input is limited to 1 MiB.".into());
+    }
+    Ok(())
+}
+
+/// Encrypt complete blocks using the supplied IV exactly as SP 800-38A 6.2.
+/// The caller supplies an unpredictable IV and handles padding and integrity.
+pub(crate) fn cbc_encrypt_aligned(key: &[u8], iv: &[u8; 16], plaintext: &[u8]) -> Result<Vec<u8>, String> {
+    check_cbc_blocks(plaintext)?;
+    let aes = Aes::new(key)?;
+    let mut output = Vec::new();
+    output.try_reserve_exact(plaintext.len()).map_err(|_| "Cannot allocate AES-CBC output.")?;
+    let mut previous = *iv;
+    for block in plaintext.as_chunks::<16>().0 {
+        let mut chained = *block;
+        for (byte, prior) in chained.iter_mut().zip(previous) {
+            *byte ^= prior;
+        }
+        previous = aes.encrypt(&chained);
+        output.extend_from_slice(&previous);
+    }
+    Ok(output)
+}
+
+/// Decrypt complete blocks without interpreting padding or authenticating data.
+/// A caller must verify integrity before exposing any returned plaintext.
+pub(crate) fn cbc_decrypt_aligned(key: &[u8], iv: &[u8; 16], ciphertext: &[u8]) -> Result<Vec<u8>, String> {
+    check_cbc_blocks(ciphertext)?;
+    let aes = Aes::new(key)?;
+    let mut output = Vec::new();
+    output.try_reserve_exact(ciphertext.len()).map_err(|_| "Cannot allocate AES-CBC output.")?;
+    let mut previous = *iv;
+    for block in ciphertext.as_chunks::<16>().0 {
+        let mut decoded = aes.decrypt(block);
+        for (byte, prior) in decoded.iter_mut().zip(previous) {
+            *byte ^= prior;
+        }
+        output.extend_from_slice(&decoded);
+        previous = *block;
+    }
+    Ok(output)
+}
+
 fn counter_xor(aes: &Aes, initial: &[u8; 16], bytes: &mut [u8]) {
     debug_assert!(bytes.len() <= MAX_INPUT_BYTES);
     let mut counter = *initial;
@@ -685,6 +733,63 @@ mod tests {
         let final_state = shift_rows(sub_bytes(state)) ^ expanded.round_keys[14];
         assert_eq!(final_state.to_le_bytes().as_slice(), hex("8ea2b7ca516745bfeafc49904b496089"));
         assert_eq!(expanded.decrypt(&final_state.to_le_bytes()), plaintext);
+    }
+
+    // NIST SP 800-38A (2001), section 6.2 and Appendix F.2. Each prefix
+    // checks the first block's IV and every subsequent ciphertext dependency.
+    #[test]
+    fn sp800_38a_cbc_all_key_widths_and_block_boundaries() {
+        let iv: [u8; 16] = hex("000102030405060708090a0b0c0d0e0f").try_into().unwrap();
+        let plaintext = hex(concat!(
+            "6bc1bee22e409f96e93d7e117393172a",
+            "ae2d8a571e03ac9c9eb76fac45af8e51",
+            "30c81c46a35ce411e5fbc1191a0a52ef",
+            "f69f2445df4f9b17ad2b417be66c3710",
+        ));
+        for (key, published) in [
+            ("2b7e151628aed2a6abf7158809cf4f3c", concat!(
+                "7649abac8119b246cee98e9b12e9197d",
+                "5086cb9b507219ee95db113a917678b2",
+                "73bed6b8e3c1743b7116e69e22229516",
+                "3ff1caa1681fac09120eca307586e1a7")),
+            ("8e73b0f7da0e6452c810f32b809079e562f8ead2522c6b7b", concat!(
+                "4f021db243bc633d7178183a9fa071e8",
+                "b4d9ada9ad7dedf4e5e738763f69145a",
+                "571b242012fb7ae07fa9baac3df102e0",
+                "08b0e27988598881d920a9e64f5615cd")),
+            ("603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4", concat!(
+                "f58c4c04d6e5f1ba779eabfb5f7bfbd6",
+                "9cfc4e967edb808d679f777bc6702c7d",
+                "39f23369a9d9bacfa530e26304231461",
+                "b2eb05e2c39be9fcda6c19078c6a9d1b")),
+        ] {
+            let key = hex(key);
+            let ciphertext = hex(published);
+            for blocks in 1..=4 {
+                let bytes = blocks * 16;
+                assert_eq!(cbc_encrypt_aligned(&key, &iv, &plaintext[..bytes]).unwrap(), ciphertext[..bytes]);
+                assert_eq!(cbc_decrypt_aligned(&key, &iv, &ciphertext[..bytes]).unwrap(), plaintext[..bytes]);
+            }
+        }
+    }
+
+    #[test]
+    fn cbc_refuses_incomplete_oversize_and_wrong_keys() {
+        let iv = [0u8; 16];
+        let key = [0u8; 16];
+        for length in [0, 1, 15, 17, MAX_INPUT_BYTES + 16] {
+            let input = vec![0u8; length];
+            assert!(cbc_encrypt_aligned(&key, &iv, &input).is_err(), "encrypt length {length}");
+            assert!(cbc_decrypt_aligned(&key, &iv, &input).is_err(), "decrypt length {length}");
+        }
+        for length in [0, 15, 17, 23, 25, 31, 33] {
+            let key = vec![0u8; length];
+            assert!(cbc_encrypt_aligned(&key, &iv, &[0; 16]).is_err(), "encrypt key {length}");
+            assert!(cbc_decrypt_aligned(&key, &iv, &[0; 16]).is_err(), "decrypt key {length}");
+        }
+        let changed_iv = [1u8; 16];
+        assert_ne!(cbc_encrypt_aligned(&key, &iv, &[0; 16]).unwrap(),
+                   cbc_encrypt_aligned(&key, &changed_iv, &[0; 16]).unwrap());
     }
 
     // NIST's AES_GCM.pdf, AES-128 and AES-256 examples 1–5 (128-bit tags).
