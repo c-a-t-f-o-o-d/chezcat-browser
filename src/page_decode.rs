@@ -147,9 +147,25 @@ impl Order for Picture<'_> {
 /// A file whose elements a page draws with `use`.
 pub(crate) struct SvgFile<'a>(pub(crate) Cow<'a, [u8]>);
 
+/// Such a file that can be read. The window keeps it for the page, and only the
+/// page looks into it.
+pub(crate) struct SvgElements { file: Vec<u8>, bytes: usize, read: OnceLock<Option<Arc<image::SvgSprite>>> }
+
+impl SvgElements {
+    pub(crate) fn read(file: Vec<u8>, check: Check<'_>) -> Result<Self, String> {
+        let sprite = image::SvgSprite::parse(&file, check)?;
+        Ok(Self { file, bytes: sprite.bytes(), read: OnceLock::from(Some(Arc::new(sprite))) })
+    }
+    pub(crate) fn bytes(&self) -> usize { self.bytes }
+    /// Its elements. In one process they come along.
+    pub(crate) fn elements(&self) -> Option<&Arc<image::SvgSprite>> {
+        self.read.get_or_init(|| image::SvgSprite::parse(&self.file, &|| Ok(())).ok().map(Arc::new)).as_ref()
+    }
+}
+
 impl Order for SvgFile<'_> {
-    type Result = Arc<image::SvgSprite>;
-    fn run(self, check: Check<'_>) -> Result<Self::Result, String> { image::SvgSprite::parse(&self.0, &check).map(Arc::new) }
+    type Result = Arc<SvgElements>;
+    fn run(self, check: Check<'_>) -> Result<Self::Result, String> { SvgElements::read(self.0.into_owned(), check).map(Arc::new) }
 }
 
 /// A picture inside a drawing.
@@ -167,8 +183,8 @@ pub(crate) struct Font<'a> {
 }
 
 impl Order for Font<'_> {
-    type Result = Arc<font::Font>;
-    fn run(self, _: Check<'_>) -> Result<Self::Result, String> { font::Font::parse_named(&self.bytes, self.part.as_deref()).map(Arc::new) }
+    type Result = Arc<font::Sealed>;
+    fn run(self, _: Check<'_>) -> Result<Self::Result, String> { font::Font::parse_named(&self.bytes, self.part.as_deref()).map(|font| font.sealed()) }
 }
 
 pub(crate) struct Script<'a> {

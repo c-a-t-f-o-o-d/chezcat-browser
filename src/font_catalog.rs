@@ -104,6 +104,9 @@ impl Drop for Object {
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Key { reference: Box<[u8]>, size: u64, written: u64, index: u32 }
 
+#[cfg(test)]
+crate::wire::wire!(struct Key { reference, size, written, index });
+
 impl std::fmt::Debug for Key {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { out.write_str("Key") }
 }

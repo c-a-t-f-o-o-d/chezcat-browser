@@ -17,7 +17,7 @@ use crate::script_request_core::{Consumer, Failure, TargetScope, TransferNews};
 use crate::scripting::{DynamicImage, Navigation as PageNavigation};
 use crate::session_history::ScrollRestoration;
 use crate::url::HttpUrl;
-use crate::wire::{by_number, once, read_whole, wire, Broken, Input, Output, Pick, Wire};
+use crate::wire::{once, read_whole, wire, Broken, Input, Output, Pick, Wire};
 
 wire!(struct PageKey { tab, document, generation });
 wire!(struct Ticket { page_key, sequence });
@@ -69,7 +69,34 @@ impl Bitmap {
         Self { width, height, pixels: (0..width * height).map(|_| Wire::any(pick)).collect() }
     }
 }
-by_number!(Animation, Animation { frames: Vec::new(), plays: None, film: None });
+// Whoever shows an animation starts with its first frame.
+use crate::image::ImageFrame;
+wire!(struct ImageFrame { bitmap, delay_ms });
+/// The source of an SVG file that draws its own frames has no bytes yet. One
+/// that has several frames crosses like a picture.
+impl Wire for Animation {
+    fn write(&self, out: &mut Output) {
+        let Self { frames, plays, film } = self;
+        assert!(film.is_none());
+        frames.write(out);
+        plays.write(out);
+    }
+    fn read(input: &mut Input<'_>) -> Result<Self, Broken> {
+        let (frames, plays) = Wire::read(input)?;
+        let read = Self { frames, plays, film: None };
+        if read.frames.is_empty() { Err(Broken::Value) } else { Ok(read) }
+    }
+    fn any(pick: &mut Pick) -> Self {
+        Self { frames: (0..1 + pick.below(3)).map(|_| Wire::any(pick)).collect(), plays: Wire::any(pick), film: None }
+    }
+    fn write_shared(value: &Arc<Self>, out: &mut Output) {
+        value.film.is_some().write(out);
+        if value.film.is_some() { crate::wire::write_number(value, out); } else { crate::wire::write_once(value, out); }
+    }
+    fn read_shared(input: &mut Input<'_>) -> Result<Arc<Self>, Broken> {
+        if bool::read(input)? { crate::wire::read_number(input) } else { crate::wire::read_once(input) }
+    }
+}
 wire!(enum Layer { Image, Background });
 wire!(struct MediaEnvironment { width, height, hover });
 wire!(enum Hover { Unknown, None, Hover });
@@ -118,10 +145,10 @@ impl<C: Wire> Command<C> {
 impl<P: Wire> Presentation<P> {
     /// What the window gets of a finished frame. All of it is on the screen or
     /// for the window, so nothing has to be erased here.
-    pub(super) fn across(self) -> Self {
-        let mut bytes = Output::new();
+    pub(super) fn across(self, side: Side) -> Self {
+        let mut bytes = Output::of(side);
         self.write(&mut bytes);
-        let mut input = crate::wire::Input::new(&bytes);
+        let mut input = Input::of(side, &bytes);
         let view = Self::read(&mut input).expect("a frame can be read");
         input.end().expect("a frame is read whole");
         view

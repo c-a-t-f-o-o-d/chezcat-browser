@@ -63,6 +63,11 @@ pub(super) struct Sleeping {
     pub(super) face: OnceLock<Option<Arc<Face>>>,
 }
 
+impl Sleeping {
+    /// A font of which only the place is known.
+    pub(super) fn at(origin: Option<Origin>) -> Self { Self { origin, ..Self::default() } }
+}
+
 /// The fonts of the list, in its order.
 #[derive(Clone, Debug, Default)]
 pub(super) struct OnUse(pub(super) Vec<Sleeping>);
@@ -74,7 +79,7 @@ impl OnUse {
         Self(FONTS.iter().enumerate().map(|(at, own)| {
             let origin = search.origin(own.family, own.style, own.file);
             let known = before.and_then(|before| before.0.get(at)).filter(|known| known.origin == origin);
-            known.cloned().unwrap_or_else(|| Sleeping { origin, ..Sleeping::default() })
+            known.cloned().unwrap_or_else(|| Sleeping::at(origin))
         }).collect())
     }
 
@@ -84,7 +89,7 @@ impl OnUse {
     pub(super) fn opened(&self, before: Option<&Self>) -> Self {
         Self(self.0.iter().enumerate().map(|(at, font)| {
             let known = before.and_then(|before| before.0.get(at)).filter(|known| known.origin == font.origin);
-            known.cloned().unwrap_or_else(|| Sleeping { origin: font.origin.clone(), ..Sleeping::default() })
+            known.cloned().unwrap_or_else(|| Sleeping::at(font.origin.clone()))
         }).collect())
     }
 

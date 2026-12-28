@@ -2,6 +2,7 @@
 //! send, and the other side can only take. A new message meets one that still
 //! waits in the inbox of the receiver, so the sender never sees it again and
 //! nobody waits for a slow receiver.
+use crate::loader::numbered::Side;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 pub(crate) trait Message: Sized {
@@ -9,9 +10,9 @@ pub(crate) trait Message: Sized {
     /// and what nobody will read.
     fn meet(self, waiting: Self) -> (Self, Option<Self>) { (self, Some(waiting)) }
 
-    /// What the other side gets of it.
+    /// What the other side gets of it on a line of this page side.
     #[cfg(test)]
-    fn across(self) -> Self;
+    fn across(self, side: Side) -> Self;
 }
 
 type Slot<T> = Arc<Mutex<Option<T>>>;
@@ -21,19 +22,19 @@ fn open<T>(slot: &Slot<T>) -> MutexGuard<'_, Option<T>> {
     slot.lock().unwrap_or_else(|failed| failed.into_inner())
 }
 
-pub(crate) struct Sender<T>(Slot<T>);
+pub(crate) struct Sender<T> { slot: Slot<T>, #[cfg_attr(not(test), allow(dead_code))] side: Side }
 pub(crate) struct Inbox<T>(Slot<T>);
 
-pub(crate) fn line<T: Message>() -> (Sender<T>, Inbox<T>) {
+pub(crate) fn line<T: Message>(side: Side) -> (Sender<T>, Inbox<T>) {
     let slot = Slot::default();
-    (Sender(slot.clone()), Inbox(slot))
+    (Sender { slot: slot.clone(), side }, Inbox(slot))
 }
 
 impl<T: Message> Sender<T> {
     pub(crate) fn send(&self, message: T) {
         #[cfg(test)]
-        let message = message.across();
-        let mut slot = open(&self.0);
+        let message = message.across(self.side);
+        let mut slot = open(&self.slot);
         let (message, old) = match slot.take() {
             Some(waiting) => message.meet(waiting),
             None => (message, None),

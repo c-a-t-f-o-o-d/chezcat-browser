@@ -178,6 +178,8 @@ struct Instance {
 #[derive(Clone, Debug)]
 pub struct Font {
     bytes: Arc<[u8]>,
+    /// Where the font begins in its file, which can have several.
+    directory: usize,
     outlines: Arc<Outlines>,
     advances: Arc<[u16]>,
     /// Units of the file for the font size, and the same for text whose
@@ -205,10 +207,90 @@ pub struct Font {
     twin: Twin,
 }
 
-/// The same font as another thread gets it. Nobody draws with that one. A font
+/// The same font as another side gets it. Nobody draws with that one. A font
 /// that is made from this one is another font and has another twin.
 #[derive(Debug, Default)]
-struct Twin(OnceLock<Arc<Font>>);
+struct Twin(OnceLock<Arc<Sealed>>);
+
+/// A font on its way to another side: its file, and what differs from the font
+/// there. Only who draws with it reads the file.
+#[derive(Debug)]
+pub(crate) struct Sealed {
+    file: Arc<[u8]>,
+    directory: usize,
+    units: f64,
+    lines: [Option<f64>; 3],
+    /// The place of an instance on the axes, and nothing for other fonts.
+    place: Vec<i16>,
+    /// Without colors, for signs that a text wants in their text form.
+    uncolored: bool,
+    /// What was read from the file. In one process it comes along.
+    read: OnceLock<Option<Font>>,
+}
+
+impl Sealed {
+    pub(crate) fn size(&self) -> usize { self.file.len() }
+
+    /// Where drawing with it would leave something behind.
+    #[cfg(test)]
+    pub(crate) fn test_caches(&self) -> Vec<usize> { self.read.get().into_iter().flatten().flat_map(Font::test_caches).collect() }
+
+    fn font(&self) -> Option<Font> {
+        let mut font = Font::parse_face(&self.file, self.directory).ok()?;
+        font.bytes = self.file.clone();
+        if self.uncolored { font = font.without_colors(); }
+        if !self.place.is_empty() {
+            if font.variable.as_ref()?.axes.len() != self.place.len() { return None; }
+            font = font.placed(self.place.clone()).ok()?;
+        }
+        (font.units, font.lines) = (self.units, self.lines);
+        Some(font)
+    }
+
+    /// This font for this thread. Faces of one font share it here too. There is
+    /// none if the file is damaged.
+    pub(crate) fn opened(self: &Arc<Self>) -> Option<Arc<Font>> {
+        thread_local! { static OPEN: RefCell<HashMap<usize, Weak<Font>>> = RefCell::default(); }
+        OPEN.with_borrow_mut(|open| {
+            // An open font keeps its twin, so the address stands for one only.
+            let at = Arc::as_ptr(self) as usize;
+            if let Some(known) = open.get(&at).and_then(Weak::upgrade) { return Some(known); }
+            let font = self.read.get_or_init(|| self.font()).as_ref()?.apart();
+            open.retain(|_, font| font.strong_count() > 0);
+            let font = Arc::new(Font { twin: Twin(self.clone().into()), ..font });
+            open.insert(at, Arc::downgrade(&font));
+            Some(font)
+        })
+    }
+}
+
+#[cfg(test)]
+mod bytes {
+    use super::*;
+    use crate::wire::{once, Broken, Input, Output, Pick, Wire};
+
+    /// The file, without what was read from it.
+    impl Wire for Sealed {
+        fn write(&self, out: &mut Output) {
+            let Self { file, directory, units, lines, place, uncolored, read: _ } = self;
+            file.len().write(out);
+            out.extend_from_slice(file);
+            (*directory, *units, *uncolored).write(out);
+            lines.write(out);
+            place.write(out);
+        }
+        fn read(input: &mut Input<'_>) -> std::result::Result<Self, Broken> {
+            let file: Vec<u8> = Wire::read(input)?;
+            let (directory, units, uncolored) = Wire::read(input)?;
+            Ok(Self { file: file.into(), directory, units, uncolored, lines: Wire::read(input)?, place: Wire::read(input)?, read: OnceLock::new() })
+        }
+        fn any(pick: &mut Pick) -> Self {
+            let font = Font::parse(&if pick.below(2) == 0 { tests::fixture_font() } else { tests::variable_fixture() }).unwrap();
+            Self { file: font.bytes, directory: Wire::any(pick), units: Wire::any(pick), lines: Wire::any(pick), place: Wire::any(pick), uncolored: Wire::any(pick), read: OnceLock::new() }
+        }
+        once!(@shared);
+    }
+}
 
 impl Clone for Twin { fn clone(&self) -> Self { Self::default() } }
 
@@ -468,21 +550,13 @@ impl Font {
         [Some(Arc::as_ptr(&self.edges) as usize), programs, documents].into_iter().flatten().collect()
     }
 
-    /// What another thread gets of this font, always the same one.
-    pub(crate) fn sealed(&self) -> Arc<Self> { self.twin.0.get_or_init(|| Arc::new(self.apart())).clone() }
-
-    /// This sealed font for this thread. Faces of one font share it here too.
-    pub(crate) fn opened(self: &Arc<Self>) -> Arc<Self> {
-        thread_local! { static OPEN: RefCell<HashMap<usize, Weak<Font>>> = RefCell::default(); }
-        OPEN.with_borrow_mut(|open| {
-            // An open font keeps its twin, so the address stands for one only.
-            let at = Arc::as_ptr(self) as usize;
-            if let Some(known) = open.get(&at).and_then(Weak::upgrade) { return known; }
-            open.retain(|_, font| font.strong_count() > 0);
-            let font = Arc::new(Self { twin: Twin(self.clone().into()), ..self.apart() });
-            open.insert(at, Arc::downgrade(&font));
-            font
-        })
+    /// What another side gets of this font, always the same one.
+    pub(crate) fn sealed(&self) -> Arc<Sealed> {
+        self.twin.0.get_or_init(|| Arc::new(Sealed {
+            file: self.bytes.clone(), directory: self.directory, units: self.units, lines: self.lines, place: self.place().to_vec(),
+            uncolored: self.colors.is_none() && self.pictures.is_none() && self.documents.is_none(),
+            read: OnceLock::from(Some(self.apart())),
+        })).clone()
     }
 
     pub fn parse(source: &[u8]) -> Result<Self> {
@@ -644,6 +718,7 @@ impl Font {
         let programs = if version == CFF || bare { None } else { fitting::Programs::read(source, &tables, maxp)? };
         Ok(Self {
             bytes: Arc::from(source),
+            directory,
             outlines: Arc::new(outlines),
             advances: advances.into(),
             file_units: units,
@@ -702,13 +777,17 @@ impl Font {
     /// The font with these values. Axes without one have their default, and
     /// values outside of an axis are those of its end.
     pub(crate) fn instance(&self, values: &[([u8; 4], f64)]) -> Result<Self> {
+        let axes = self.variable.iter().flat_map(|variable| &variable.axes);
+        self.placed(axes.map(|axis| values.iter().rfind(|value| value.0 == axis.tag).map_or(0, |value| axis.normalized(value.1))).collect())
+    }
+
+    /// The font at a place on its axes.
+    fn placed(&self, place: Vec<i16>) -> Result<Self> {
         let mut font = Self { instance: None, ..self.clone() };
         // This can be an instance already.
         if let Some(instance) = &self.instance { [font.ascent, font.descent, font.line_gap] = instance.lines; }
         let lines = [font.ascent, font.descent, font.line_gap];
         let Some(variable) = &self.variable else { return Ok(font) };
-        let place: Vec<i16> = variable.axes.iter()
-            .map(|axis| values.iter().rfind(|value| value.0 == axis.tag).map_or(0, |value| axis.normalized(value.1))).collect();
         if place.iter().all(|at| *at == 0) { return Ok(font); }
         let table = |index: usize| variable.tables[index].as_ref().map(|table| self.table(table));
         let count = self.advances.len();
@@ -808,8 +887,10 @@ impl Font {
     pub(crate) fn uncolored(&self, character: char) -> Option<Self> {
         if !self.has_colors() { return None; }
         self.outline_bounds(self.glyph_index(character))?;
-        Some(Self { colors: None, pictures: None, documents: None, edges: Default::default(), ..self.clone() })
+        Some(self.without_colors())
     }
+
+    fn without_colors(&self) -> Self { Self { colors: None, pictures: None, documents: None, edges: Default::default(), ..self.clone() } }
 
     fn outline_bounds(&self, glyph: u16) -> Option<[f64; 4]> {
         // The file has the edges of default TrueType outlines.

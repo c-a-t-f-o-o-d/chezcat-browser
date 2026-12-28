@@ -100,7 +100,8 @@ impl std::ops::DerefMut for Output { fn deref_mut(&mut self) -> &mut Vec<u8> { &
 /// Large values that never change, such as decoded pictures and sounds, cross
 /// once. Their bytes come with a number of the line, and the other side makes a
 /// copy of its own. While both sides have theirs, the number is enough, and
-/// each side always gets the same value back.
+/// each side always gets the same value back. The bytes come again as long as
+/// nobody has read them: whoever reads them then finds the copy that is there.
 ///
 /// Two processes each have their half of a pair. Here one table has both, and
 /// a side forgets its half by dropping the value.
@@ -117,10 +118,11 @@ static PAIRS: Mutex<Pairs> = Mutex::new(Pairs { last: 0, open: BTreeMap::new(), 
 fn address(value: &Weak<dyn Any + Send + Sync>) -> usize { value.as_ptr() as *const () as usize }
 
 impl Pairs {
-    /// Pairs of which one side has gone name nothing any more.
+    /// A pair ends with the value that was sent. While that is there, a message
+    /// that names it can be on its way.
     fn clean(&mut self) {
         if self.open.len() < self.room { return; }
-        self.open.retain(|_, pair| pair.sent.strong_count() > 0 && pair.copy.as_ref().is_none_or(|copy| copy.strong_count() > 0));
+        self.open.retain(|_, pair| pair.sent.strong_count() > 0);
         let open = &self.open;
         self.places.retain(|_, number| open.contains_key(number));
         self.room = (self.open.len() * 2).max(64);
@@ -150,12 +152,15 @@ pub(crate) fn write_once<T: Wire + Any + Send + Sync>(value: &Arc<T>, out: &mut 
                 (if mine { MINE } else { YOURS }, known).write(out);
                 return;
             }
+            if mine { number = known; }
         }
-        pairs.clean();
-        pairs.last += 1;
-        number = pairs.last;
-        pairs.open.insert(number, Pair { side, kind, sent: own, copy: None });
-        pairs.places.insert(place, number);
+        if number == 0 {
+            pairs.clean();
+            pairs.last += 1;
+            number = pairs.last;
+            pairs.open.insert(number, Pair { side, kind, sent: own, copy: None });
+            pairs.places.insert(place, number);
+        }
         drop(pairs);
         out.brought.insert(number);
         out.kept.push(value.clone());
@@ -175,9 +180,10 @@ pub(crate) fn read_once<T: Wire + Any + Send + Sync>(input: &mut Input<'_>) -> R
             let own: Weak<dyn Any + Send + Sync> = Arc::downgrade(&(value.clone() as Arc<dyn Any + Send + Sync>));
             let place = (side, kind, address(&own));
             let mut pairs = PAIRS.lock().unwrap();
-            // Nobody brings two values with one number.
-            let pair = pairs.open.get_mut(&number).filter(|pair| pair.side == side && pair.kind == kind && pair.copy.is_none()).ok_or(Broken::Value)?;
-            pair.copy = Some(own);
+            let pair = pairs.open.get_mut(&number).filter(|pair| pair.side == side && pair.kind == kind).ok_or(Broken::Value)?;
+            if let Some(known) = pair.copy.as_ref().and_then(Weak::upgrade) { return known.downcast().map_err(|_| Broken::Value); }
+            // The address of a copy that has gone can be used again.
+            if let Some(gone) = pair.copy.replace(own) { pairs.places.remove(&(side, kind, address(&gone))); }
             pairs.places.insert(place, number);
         }
         return Ok(value);
@@ -189,29 +195,30 @@ pub(crate) fn read_once<T: Wire + Any + Send + Sync>(input: &mut Input<'_>) -> R
 }
 
 /// A type whose shared values cross once, with its fields. The reader refuses
-/// a value for which the condition after `if` is not true.
+/// a value for which the condition after `if` is not true. The fields after
+/// `apart` stay with their side.
 macro_rules! once {
-    ($type:ident { $($field:ident),* $(,)? } $(if |$value:ident| $holds:expr)?) => {
+    ($type:ident { $($field:ident),* $(,)? } $(apart { $($apart:ident),* })? $(if |$value:ident| $holds:expr)?) => {
         impl $crate::wire::Wire for $type {
-            fn write(&self, out: &mut $crate::wire::Output) { $crate::wire::wire!(@write self, out, Self { $($field),* }); }
-            fn read(input: &mut $crate::wire::Input<'_>) -> Result<Self, $crate::wire::Broken> {
-                let read = $crate::wire::wire!(@make ($crate::wire::Wire::read(input)?), Self { $($field),* });
+            fn write(&self, out: &mut $crate::wire::Output) { let Self { $($field),* $($(, $apart: _)*)? } = self; $($crate::wire::Wire::write($field, out);)* }
+            fn read(input: &mut $crate::wire::Input<'_>) -> std::result::Result<Self, $crate::wire::Broken> {
+                let read = Self { $($field: $crate::wire::Wire::read(input)?,)* $($($apart: Default::default(),)*)? };
                 $(let $value = &read; if !$holds { return Err($crate::wire::Broken::Value); })?
                 Ok(read)
             }
-            $crate::wire::once!(@any [$($field),*] $($value)?);
+            $crate::wire::once!(@any [$($field),*] [$($($apart),*)?] $($value)?);
             $crate::wire::once!(@shared);
         }
     };
     (@shared) => {
         fn write_shared(value: &std::sync::Arc<Self>, out: &mut $crate::wire::Output) { $crate::wire::write_once(value, out); }
-        fn read_shared(input: &mut $crate::wire::Input<'_>) -> Result<std::sync::Arc<Self>, $crate::wire::Broken> { $crate::wire::read_once(input) }
+        fn read_shared(input: &mut $crate::wire::Input<'_>) -> std::result::Result<std::sync::Arc<Self>, $crate::wire::Broken> { $crate::wire::read_once(input) }
     };
-    (@any [$($field:ident),*]) => {
-        fn any(pick: &mut $crate::wire::Pick) -> Self { $crate::wire::wire!(@make ($crate::wire::Wire::any(pick)), Self { $($field),* }) }
+    (@any [$($field:ident),*] [$($apart:ident),*]) => {
+        fn any(pick: &mut $crate::wire::Pick) -> Self { Self { $($field: $crate::wire::Wire::any(pick),)* $($apart: Default::default(),)* } }
     };
     // Any fields together would seldom hold.
-    (@any [$($field:ident),*] $value:ident) => { fn any(pick: &mut $crate::wire::Pick) -> Self { Self::sample(pick) } };
+    (@any [$($field:ident),*] [$($apart:ident),*] $value:ident) => { fn any(pick: &mut $crate::wire::Pick) -> Self { Self::sample(pick) } };
 }
 pub(crate) use once;
 
@@ -522,6 +529,23 @@ impl Wire for usize {
     fn any(pick: &mut Pick) -> Self { u64::any(pick) as usize }
 }
 
+/// Times of the clock before 1970 are possible too.
+impl Wire for std::time::SystemTime {
+    fn write(&self, out: &mut Output) {
+        match self.duration_since(Self::UNIX_EPOCH) { Ok(after) => (false, after).write(out), Err(before) => (true, before.duration()).write(out) }
+    }
+    fn read(input: &mut Input<'_>) -> Result<Self, Broken> {
+        let (before, distance): (bool, Duration) = Wire::read(input)?;
+        // One time has one form.
+        if before && distance.is_zero() { return Err(Broken::Value); }
+        if before { Self::UNIX_EPOCH.checked_sub(distance) } else { Self::UNIX_EPOCH.checked_add(distance) }.ok_or(Broken::Value)
+    }
+    fn any(pick: &mut Pick) -> Self {
+        let distance = Duration::from_nanos(100 * (1 + pick.number() % 1_000_000_000_000_000));
+        if pick.below(2) == 0 { Self::UNIX_EPOCH + distance } else { Self::UNIX_EPOCH - distance }
+    }
+}
+
 impl Wire for () {
     fn write(&self, _: &mut Output) {}
     fn read(_: &mut Input<'_>) -> Result<Self, Broken> { Ok(()) }
@@ -713,6 +737,12 @@ impl Wire for std::ops::Range<usize> {
         if start <= end { Ok(start..end) } else { Err(Broken::Value) }
     }
     fn any(pick: &mut Pick) -> Self { let start = pick.below(5); start..start + pick.below(5) }
+}
+
+impl Wire for Box<[u8]> {
+    fn write(&self, out: &mut Output) { self.len().write(out); out.extend_from_slice(self); }
+    fn read(input: &mut Input<'_>) -> Result<Self, Broken> { Vec::read(input).map(Into::into) }
+    fn any(pick: &mut Pick) -> Self { Vec::any(pick).into() }
 }
 
 /// A value that one side keeps for itself crosses with what it is now.
@@ -984,7 +1014,7 @@ mod tests {
         let [first, second] = [(); 2].map(|()| { let mut out = Output::of(side); one.write(&mut out); out });
         assert_eq!(first.len(), second.len());
         let second = read_whole(second, <Arc<Heavy> as Wire>::read);
-        assert_eq!(second, read_whole(first, <Arc<Heavy> as Wire>::read));
+        assert!(second == one && Arc::ptr_eq(&second, &read_whole(first, <Arc<Heavy> as Wire>::read)));
     }
 
     #[test]
@@ -1000,7 +1030,7 @@ mod tests {
         assert_eq!(read(Side::new(), &whole).err(), Some(Broken::Value));
         assert_eq!(<Arc<Heavy> as Wire>::read(&mut Input::new(&whole)).err(), Some(Broken::Value));
         let copy = read(side, &whole).unwrap();
-        assert_eq!(read(side, &whole).err(), Some(Broken::Value), "one number for two values");
+        assert!(read(side, &whole).is_ok_and(|same| Arc::ptr_eq(&same, &copy)), "two copies of one value");
         let mut named = Output::of(side);
         value.write(&mut named);
         assert!(read(side, &named).is_ok_and(|same| Arc::ptr_eq(&same, &copy)));
@@ -1024,8 +1054,11 @@ mod tests {
     fn pairs_go_with_their_values() {
         let side = Side::new();
         for rows in 0..200 { sent(side, &Arc::new(Heavy::of(rows))); }
-        let pairs = PAIRS.lock().unwrap();
-        assert!(pairs.open.values().filter(|pair| pair.side == side).count() < 200);
+        let mut pairs = PAIRS.lock().unwrap();
+        // Other tests make room for more.
+        pairs.room = 0;
+        pairs.clean();
+        assert_eq!(pairs.open.values().filter(|pair| pair.side == side).count(), 0);
         assert_eq!(pairs.places.values().filter(|number| !pairs.open.contains_key(number)).count(), 0);
     }
 

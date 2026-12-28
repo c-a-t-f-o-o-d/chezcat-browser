@@ -357,7 +357,7 @@ impl App {
             return Err("The displayed document does not own the current session entry.".into());
         }
         drop(state);
-        let (views, incoming) = ViewLane::new();
+        let (views, incoming) = ViewLane::new(self.page_side);
         #[cfg(test)]
         let pause = views.pause.clone();
         let mut view = None;

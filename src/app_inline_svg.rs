@@ -392,7 +392,7 @@ impl Writer<'_> {
                 self.wanted.push(fragment.to_owned());
                 return Ok(Some(fragment.to_owned()));
             }
-            Some(Resource::File(sprite)) => sprite.clone(),
+            Some(Resource::File(file)) => match file.elements() { Some(sprite) => sprite.clone(), None => return Ok(None) },
             _ => return Ok(None),
         };
         let Some(element) = sprite.find(fragment) else { return Ok(None) };

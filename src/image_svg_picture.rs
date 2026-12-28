@@ -54,6 +54,14 @@ impl Source {
     }
 }
 
+#[cfg(test)]
+mod bytes {
+    use super::*;
+    use crate::wire::{once, wire};
+    wire!(enum Source { Pixels(bitmap), Frames(animation), Document(data, size) });
+    once!(LoadedPicture { source, bytes });
+}
+
 /// Whether a file that is not a document can have several frames.
 fn lively(data: &[u8]) -> bool {
     let has = |mark: &[u8]| data.windows(mark.len()).any(|part| part == mark);

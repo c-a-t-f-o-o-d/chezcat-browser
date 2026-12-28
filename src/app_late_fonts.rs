@@ -99,7 +99,7 @@ impl Worker {
     }
 }
 
-type Outcome = Result<Arc<crate::font::Font>, String>;
+type Outcome = Result<Arc<crate::font::Sealed>, String>;
 
 struct Loader {
     cancel: AtomicBool,
@@ -124,7 +124,7 @@ impl Loader {
         for source in &job.order.face.sources {
             let font = match source {
                 crate::css::FontSource::Local(name) => crate::fonts::Book::system().local(name, &job.order.face.wanted())
-                    .map(|face| face.font.clone()).ok_or_else(|| format!("local({name}) is not in the available named font set")),
+                    .map(|face| face.font.sealed()).ok_or_else(|| format!("local({name}) is not in the available named font set")),
                 crate::css::FontSource::Url { unsupported_technology: true, .. } => Err("src tech() requirements are not implemented".into()),
                 crate::css::FontSource::Url { format: Some(format), .. } if !crate::font::known_format(format) =>
                     Err(format!("src format({format}) is not implemented")),
@@ -307,7 +307,7 @@ impl App {
             let result = match result {
                 Ok(_) if !in_time => { self.fonts.page_fonts.late(order.id); Ok("arrived too late for its font-display") }
                 // The worker can have the font of a `local()` source itself.
-                Ok(font) => self.fonts.settle(&order, Arc::new(font.apart())).map(|()| "loaded after the page was shown"),
+                Ok(font) => font.opened().ok_or_else(|| "The font cannot be read.".to_owned()).and_then(|font| self.fonts.settle(&order, font)).map(|()| "loaded after the page was shown"),
                 Err(error) => { self.fonts.page_fonts.failed(order.id); Err(error) }
             };
             self.events.push(format!("FONT {}: {}", label(&order), result.map_or_else(|error| error, str::to_owned)));

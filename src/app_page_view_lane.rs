@@ -3,6 +3,7 @@
 //! scrolling changes, however often the user turns the wheel.
 use super::super::page_presentation::{Scroll, ViewPlace, ViewportRequest};
 use super::super::page_worker::page_inbox::{line, Inbox, Message, Sender};
+use crate::loader::numbered::Side;
 use crate::app::App;
 use std::cell::RefCell;
 
@@ -27,7 +28,7 @@ impl Message for Ask {
     }
 
     #[cfg(test)]
-    fn across(self) -> Self { crate::wire::across(self) }
+    fn across(self, side: Side) -> Self { crate::wire::across_line(side, self) }
 }
 
 /// For the page.
@@ -75,8 +76,8 @@ impl Pause {
 }
 
 impl ViewLane {
-    pub(super) fn new() -> (Self, Inbox<Ask>) {
-        let (page, inbox) = line();
+    pub(super) fn new(side: Side) -> (Self, Inbox<Ask>) {
+        let (page, inbox) = line(side);
         (Self { page, asked: RefCell::default(), #[cfg(test)] pause: Pause::default() }, inbox)
     }
 
@@ -120,7 +121,7 @@ mod tests {
     fn the_page_takes_a_copy_of_the_newest_view_once() {
         let mut app = App::new();
         app.styles.insert(3, "p{color:red}".into());
-        let (window, page) = ViewLane::new();
+        let (window, page) = ViewLane::new(Side::TEST);
         let mut view = None;
         assert!(!look(&page, &mut view) && !window.scroll(&app, 1));
         window.ask(app.capture_viewport_request(4, None).unwrap());
@@ -148,7 +149,7 @@ mod tests {
     #[test]
     fn a_scroll_also_moves_a_view_that_the_page_has_taken() {
         let mut app = App::new();
-        let (window, page) = ViewLane::new();
+        let (window, page) = ViewLane::new(Side::TEST);
         let mut view = None;
         window.ask(app.capture_viewport_request(4, None).unwrap());
         assert!(look(&page, &mut view));
@@ -169,7 +170,7 @@ mod tests {
 
     #[test]
     fn a_window_that_changed_more_asks_for_a_whole_view() {
-        let (window, page) = ViewLane::new();
+        let (window, page) = ViewLane::new(Side::TEST);
         let changes: [fn(&mut App); 4] = [
             |app| app.width += 1, |app| app.zoom *= 2.0, |app| app.script_epoch += 1, |app| app.view = crate::app::View::Source,
         ];

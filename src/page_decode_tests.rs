@@ -308,15 +308,21 @@ fn a_script_is_compared_before_it_is_read() {
 mod bytes {
     use super::*;
     use crate::css::imports::Wanted;
-    use crate::font::Font as Program;
     use crate::image::DecodedImage;
-    use crate::wire::{by_number, wire};
+    use crate::wire::{once, wire, Pick, Wire};
     wire!(enum DataAddress<'_> { Picture(address), Font(address) });
     wire!(struct Picture<'_>(bytes));
     wire!(struct Stop { order, reason });
     wire!(struct Packed { body, codings, decoded, packed });
     wire!(struct SvgFile<'_>(bytes));
     wire!(struct SvgPicture<'_>(bytes));
+    once!(SvgElements { file, bytes } apart { read } if |read| read.bytes == read.file.len());
+    impl SvgElements {
+        fn sample(pick: &mut Pick) -> Self {
+            let file: Vec<u8> = Wire::any(pick);
+            Self { bytes: file.len(), file, read: OnceLock::new() }
+        }
+    }
     wire!(struct Font<'_> { bytes, part });
     wire!(struct Script<'_> { bytes, content_type, fallback, limit, integrity, comparable });
     wire!(struct SheetFile { bytes, content_type, base, incomplete });
@@ -328,7 +334,6 @@ mod bytes {
     wire!(struct Frame { clip, index });
     wire!(struct Sound { clip, from, count });
     wire!(struct DecodedImage { bitmap, animation, notice });
-    by_number!(Program, Program::parse(&crate::font::tests::fixture_font()).unwrap());
 }
 
 /// The files that fetch for a page, without their tests.
