@@ -1302,13 +1302,10 @@ impl ViewportRequest {
         if alternate.is_none() { page.stylesheet_cache = cache; }
         let fragment_scroll = self.scroll_fragment.as_ref().filter(|_| alternate.is_none())
             .map(|(fragment, part)| {
-                let result = if let Some(part) = part {
-                    viewport.scroll_to_indicated_part(*part)
-                } else {
-                    viewport.fragment_scroll(document, fragment, || {
-                        if interrupt.is_cancelled() { Err("Document fragment selection cancelled.".into()) } else { Ok(()) }
-                    })?
-                };
+                let indicated = part.map_or_else(|| crate::navigation::indicated_part(document, fragment, || {
+                    if interrupt.is_cancelled() { Err("Document fragment selection cancelled.".into()) } else { Ok(()) }
+                }), Ok)?;
+                let result = super::fragment_place::of(&viewport, document, indicated, height, self.zoom);
                 Ok::<_, String>((fragment.clone(), *part, result))
             }).transpose()?;
         let mut eligible_backgrounds = self.background_bindings.eligible(&viewport, &raster.backgrounds);

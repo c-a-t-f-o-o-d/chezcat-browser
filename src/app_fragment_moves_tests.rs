@@ -190,16 +190,31 @@ fn a_listener_that_moves_on_wins_over_a_link() {
 
 #[test]
 fn a_page_without_scripts_goes_to_the_same_place() {
-    both(|app| {
-        app.scripts_enabled = false;
-        app.resize(640, 480);
-        let page = format!("{PAGE}{LINKS}");
-        let site = Site::new(&[("/page", &page)]);
-        app.navigate_location(crate::navigation::address(&format!("http://{}/page#one", site.address), &Location::home()).unwrap(), true);
-        wait(app, "the first target", |app| !app.is_loading() && app.scroll == 1040);
-        app.navigate_location(Location { fragment: Some("two".into()), ..app.location.clone() }, true);
-        wait(app, "the second target", |app| app.scroll == 1080);
-    });
+    for (style, zoom, one, two) in [("", 1.0, 1040, 1080), ("#one{scroll-margin-top:30px}", 1.0, 1010, 1080), ("html{scroll-padding-top:25px}", 1.0, 1015, 1055), ("#two{scroll-margin:10px 0 0}html{scroll-padding:5px}", 2.0, 2070, 2130)] {
+        both(|app| {
+            app.scripts_enabled = false;
+            app.resize(640, 480);
+            app.set_zoom(zoom);
+            let page = format!("{PAGE}{LINKS}").replace("</style>", &format!("{style}</style>"));
+            let site = Site::new(&[("/page", &page), ("/start", "<title>Start</title>")]);
+            let open = |app: &mut App, path: &str| app.navigate_location(crate::navigation::address(&format!("http://{}{path}", site.address), &Location::home()).unwrap(), true);
+            open(app, "/start");
+            wait(app, "the page before", |app| !app.is_loading() && app.document.title == "Start");
+            open(app, "/page#one");
+            wait(app, &format!("the first target with {style}"), |app| !app.is_loading() && app.scroll == one);
+            for _ in 0..2 {
+                // The same address again makes no other entry.
+                app.navigate_location(Location { fragment: Some("two".into()), ..app.location.clone() }, true);
+                wait(app, &format!("the second target with {style}"), |app| !app.is_loading() && app.scroll == two);
+                app.set_scroll(0);
+                wait(app, "the scrolled window", |app| !app.is_loading() && app.scroll == 0);
+            }
+            app.key(0x25, false, false, true);
+            wait(app, "the entry before", |app| !app.is_loading() && app.location.fragment.as_deref() == Some("one"));
+            app.key(0x25, false, false, true);
+            wait(app, "the page before", |app| !app.is_loading() && app.document.title == "Start");
+        });
+    }
 }
 
 #[test]
@@ -213,4 +228,33 @@ fn a_scrolled_box_stays_at_its_place_in_the_next_frames() {
         wait(app, "the place of the box", |app| app.document.title == "200 30 later");
         assert!(app.draw().pixels.iter().filter(|&&pixel| pixel == 0x123456).count() > 10_000, "the box shows its second part");
     });
+}
+
+#[test]
+fn the_tab_key_goes_on_from_the_last_target() {
+    for scripts in [true, false] {
+        both(|app| {
+            app.scripts_enabled = scripts;
+            app.resize(640, 480);
+            let site = Site::new(&[("/page", &format!("{PAGE}{LINKS}"))]);
+            app.navigate_location(crate::navigation::address(&format!("http://{}/page", site.address), &Location::home()).unwrap(), true);
+            wait(app, "the page", |app| !app.is_loading() && app.document.title.contains(if scripts { " |" } else { "Waiting" }));
+            for (name, place) in [("one", 1040), ("none", 1040)] {
+                app.navigate_location(Location { fragment: Some(name.into()), ..app.location.clone() }, true);
+                wait(app, name, |app| !app.is_loading() && app.scroll == place && app.location.fragment.as_deref() == Some(name));
+            }
+            let start = app.test_page_read(|doc, _, _| doc.fragment_focus_start.get().and_then(|node| doc.attr(node, "id").map(str::to_owned)));
+            assert_eq!(start.as_deref(), Some("one"), "with scripts {scripts}");
+            // Only a page with its own thread gives the focus to such elements.
+            if app.native_page_key().is_none() { return; }
+            app.key(9, false, false, false);
+            let deadline = Instant::now() + Duration::from_secs(40);
+            loop {
+                let id = app.test_page_read(|doc, _, _| doc.native_focus.get().and_then(|node| doc.attr(node, "id").map(str::to_owned)));
+                if id.is_some() { assert_eq!(id.as_deref(), Some("two"), "with scripts {scripts}"); break; }
+                assert!(Instant::now() < deadline, "nothing got the focus with scripts {scripts}");
+                turn(app);
+            }
+        });
+    }
 }

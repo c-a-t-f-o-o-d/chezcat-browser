@@ -143,6 +143,8 @@ pub(crate) mod page_worker_history;
 pub(crate) mod page_resource_events;
 #[path = "app_page_document.rs"]
 pub(crate) mod page_document;
+#[path = "app_fragment_place.rs"]
+mod fragment_place;
 #[path = "app_page_startup.rs"]
 pub(crate) mod page_startup;
 #[path = "app_page_worker.rs"]
@@ -2076,8 +2078,8 @@ impl App {
     fn show_fragment(&mut self, fragment: Option<String>, layout_changed: bool, part: Result<Option<IndicatedPart>, String>) {
         self.show_moved_page(layout_changed, self.native_page_active() || fragment.is_none());
         if fragment.as_deref() == Some("") { self.set_scroll(0); }
-        self.document.fragment_focus_start.set(None);
         let Some(fragment) = fragment else {
+            self.document.fragment_focus_start.set(None);
             if !self.native_page_active() && self.page_document_turn().set_fragment_target(None) {
                 self.reflow();
             }
@@ -2392,14 +2394,14 @@ impl App {
 
     fn jump_to_fragment(&mut self, fragment: &str, part: Option<IndicatedPart>, focus: bool) {
         if let Some(part) = part {
-            let result = self.page.scroll_to_indicated_part(part);
+            let result = fragment_place::of(&self.page, &self.document, part, self.viewport_height(), self.zoom);
             self.apply_fragment_scroll(fragment, result);
             if focus { self.focus_standalone_fragment(part); }
         } else if !self.native_page_active() {
             match self.page_document_turn().reveal_fragment(Some(fragment), || Ok(())) {
                 Ok((part, changed)) => {
                     if changed { self.reflow(); }
-                    let result = self.page.scroll_to_indicated_part(part);
+                    let result = fragment_place::of(&self.page, &self.document, part, self.viewport_height(), self.zoom);
                     self.apply_fragment_scroll(fragment, result);
                     if focus { self.focus_standalone_fragment(part); }
                 }

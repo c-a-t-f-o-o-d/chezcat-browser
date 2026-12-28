@@ -1178,7 +1178,8 @@ fn commit_history_location(
             if let Some(scroll) = target.restored_scroll { page.set_geometry_scroll(scroll); }
         }
     }
-    doc.document.fragment_focus_start.set(None);
+    // The Tab key goes on from the target. A fragment without one leaves it.
+    if !fragment_navigation { doc.document.fragment_focus_start.set(None); }
     let fragment = target.location.fragment.as_deref();
     let fragment_target = if fragment_navigation {
         reveal_fragment(doc, fragment, signal).map(Some)
