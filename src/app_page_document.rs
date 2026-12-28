@@ -3,7 +3,7 @@
 use super::App;
 use crate::csp::PolicySet;
 use crate::forms::Forms;
-use crate::html::Document;
+use crate::html::{user_action::By, Document};
 use crate::loader::Script;
 use crate::navigation::{self, IndicatedPart};
 use crate::scripting::{Outcome, Page};
@@ -25,8 +25,6 @@ pub(crate) struct PageDocument {
     /// Why the scripts of this page could not start.
     pub(super) start_failure: Option<String>,
     pub(super) motion: super::page_motion::PageMotion,
-    /// The keyboard moved the focus last, so its place is shown.
-    pub(super) keyboard_focus: bool,
     /// Elements with `autofocus` still wait for the first frame. A page with
     /// scripts sees to them itself.
     pub(super) autofocus: bool,
@@ -55,7 +53,17 @@ impl PageDocument {
     }
 
     pub(super) fn with_forms(document: Document, forms: Forms) -> Self {
-        Self { document, forms, scripting: None, frames: 0, unseen_scroll: None, pictures: Default::default(), stylesheet_cache: None, viewport_cascade: None, svg: Default::default(), fonts: Default::default(), script_report: None, layout: None, start_failure: None, motion: Default::default(), autofocus: false, keyboard_focus: false }
+        Self { document, forms, scripting: None, frames: 0, unseen_scroll: None, pictures: Default::default(), stylesheet_cache: None, viewport_cascade: None, svg: Default::default(), fonts: Default::default(), script_report: None, layout: None, start_failure: None, motion: Default::default(), autofocus: false }
+    }
+
+    /// The user presses an element, or lets go.
+    pub(super) fn press(&mut self, node: Option<usize>, by: By) {
+        if self.document.press(node, by) { self.restyle(); }
+    }
+
+    /// Scripts see the new styles when they ask.
+    pub(super) fn restyle(&mut self) {
+        if let Some(page) = &mut self.scripting { page.invalidate_geometry(); }
     }
 
     /// The runtime for the scripts of this document. Without one the page

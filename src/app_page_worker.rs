@@ -1407,7 +1407,7 @@ fn run<C>(
                 page.begin_job();
                 page.focus_transition(&mut doc.document, &mut doc.forms, previous, next);
             } else {
-                doc.document.native_focus.set(next);
+                crate::focusable::place(&doc.document, &doc.forms, next);
             }
             doc.document.fragment_focus_start.set(Some(request.node));
             Ok(Completion::FocusedFragment(true))

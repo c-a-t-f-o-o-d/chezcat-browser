@@ -59,6 +59,16 @@ fn receiver(document: &crate::html::Document, hit: Option<usize>) -> Option<usiz
     target.filter(|&node| is_element(document, node))
 }
 
+/// The element that a press activates. A disabled control takes no part, and
+/// what holds it does.
+fn activated(doc: &PageDocument, hit: usize) -> Option<usize> {
+    let mut target = Some(hit);
+    for node in doc.document.nodes.ancestors(hit) {
+        if doc.forms.controls.get(&node).is_some_and(|control| control.disabled) { target = doc.document.nodes.parent(node); }
+    }
+    target
+}
+
 /// A click belongs to the innermost element that holds the press and the
 /// release.
 fn click_target(document: &crate::html::Document, press: usize, release: usize) -> Option<usize> {
@@ -98,6 +108,11 @@ impl InputState {
     ) -> Option<bool> {
         self.pressed = None;
         let Some(pointer) = pointer else { return Some(false); };
+        doc.document.user_action.note_pointing(true);
+        if pointer.mouse.input.button == 0 {
+            let node = receiver(&doc.document, pointer.node).and_then(|node| activated(doc, node));
+            doc.press(node, By::Pointer);
+        }
         if let Target::Control(node) = *target {
             // A disabled control takes no part in the mouse.
             if doc.forms.controls.get(&node).is_some_and(|control| control.disabled) { return None; }
@@ -310,6 +325,10 @@ mod tests;
 #[cfg(test)]
 #[path = "app_focusable_tests.rs"]
 mod focusable_tests;
+
+#[cfg(test)]
+#[path = "app_pressed_state_tests.rs"]
+mod pressed_state_tests;
 
 #[cfg(test)]
 #[path = "app_autofocus_tests.rs"]

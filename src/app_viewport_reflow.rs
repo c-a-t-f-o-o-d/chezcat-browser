@@ -45,6 +45,8 @@ struct Key {
     zoom: f32,
     focus: Option<usize>,
     hover: Option<usize>,
+    pressed: Option<usize>,
+    focus_shown: bool,
     fragment_target: Option<usize>,
 }
 impl Key {
@@ -55,6 +57,7 @@ impl Key {
             dom: match &app.scripting { Some(page) => Some(page.dom_commit_generation()?), None => None },
             width: app.width - 12, height: app.viewport_height(), zoom: app.zoom,
             focus: app.document.native_focus.get(), hover: app.document.native_hover.get(),
+            pressed: app.document.user_action.pressed(), focus_shown: app.document.user_action.focus_shown(),
             fragment_target: app.document.fragment_target.get(),
         })
     }
@@ -98,6 +101,7 @@ impl Capture {
         let document = html::Document {
             kind: src.kind, mode: src.mode, stylesheet_limits: src.stylesheet_limits,
             media_environment: src.media_environment, native_focus: Default::default(), native_hover: Default::default(),
+            user_action: src.user_action.copy(),
             fragment_target: Default::default(),
             fragment_focus_start: Default::default(),
             title: copy_string(&src.title, &mut storage)?, content_type: copy_string(&src.content_type, &mut storage)?,

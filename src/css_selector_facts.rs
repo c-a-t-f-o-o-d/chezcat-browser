@@ -20,6 +20,9 @@ pub(super) enum Fact {
     Writable(bool),
     Default,
     Open,
+    /// `:active`: the user presses the element, something in it or its label.
+    Active,
+    FocusVisible,
     /// What only the live control tells.
     State(control_states::State),
 }
@@ -45,6 +48,8 @@ pub(super) fn parse(name: &str, source: &str, position: &mut usize) -> Result<Op
         else if is("read-only") { Fact::Writable(false) }
         else if is("default") { Fact::Default }
         else if is("open") { Fact::Open }
+        else if is("active") { Fact::Active }
+        else if is("focus-visible") { Fact::FocusVisible }
         else if is("indeterminate") { Fact::State(control_states::State::Indeterminate) }
         else if is("unchecked") { Fact::State(control_states::State::Unchecked) }
         else if is("placeholder-shown") { Fact::State(control_states::State::Placeholder) }
@@ -108,6 +113,8 @@ pub(super) struct Known {
     directions: std::cell::RefCell<HashMap<usize, Option<bool>>>,
     /// The first button that sends each form.
     submitters: std::cell::OnceCell<std::collections::HashSet<usize>>,
+    /// The controls whose label the user presses.
+    labeled: std::cell::OnceCell<Vec<usize>>,
 }
 
 /// https://html.spec.whatwg.org/multipage/semantics.html#attr-meta-http-equiv-content-language
@@ -172,8 +179,39 @@ impl MatchContext<'_> {
                     _ => false,
                 }
             }
+            Fact::Active => {
+                let pressed = self.doc.user_action.ask_pressed();
+                pressed.is_some() && (self.interaction_matches(pressed, node, true, budget)
+                    || matches!(tag, "button" | "input" | "select" | "textarea") && self.pressed_by_label(node, budget))
+            }
+            Fact::FocusVisible => self.focus_matches(node, false, budget) && self.doc.user_action.ask_shown(),
             Fact::Open => matches!(tag, "details" | "dialog") && self.attribute(node, "open", budget).is_some(),
         }
+    }
+
+    /// Whether the user presses the label of a control.
+    fn pressed_by_label(&self, node: usize, budget: &mut usize) -> bool {
+        let labels = |budget: &mut usize| -> Option<Vec<usize>> {
+            let (mut found, mut next) = (Vec::new(), self.doc.user_action.pressed());
+            while let Some(at) = next {
+                if !pay(budget, 1) { return None; }
+                if self.doc.nodes[at].namespace == Namespace::Html
+                    && matches!(&self.doc.nodes[at].kind, NodeKind::Element { tag, .. } if tag == "label") { found.push(at); }
+                next = self.parents.get(at).copied().flatten();
+            }
+            if found.is_empty() { return Some(found); }
+            if !pay(budget, self.doc.nodes.len()) { return None; }
+            let controls = crate::forms::label_targets(self.doc);
+            Some(found.iter().filter_map(|label| controls.get(label).copied()).collect())
+        };
+        let Some(known) = self.positions.map(|known| &known.facts.labeled) else {
+            return labels(budget).is_some_and(|controls| controls.contains(&node));
+        };
+        if known.get().is_none() {
+            let Some(found) = labels(budget) else { return false };
+            let _ = known.set(found);
+        }
+        known.get().is_some_and(|controls| controls.contains(&node))
     }
 
     /// The parent, where the content of a template has none.
