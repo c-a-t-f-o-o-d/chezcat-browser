@@ -1,4 +1,4 @@
-//! Original AES-128/AES-192/AES-256 GCM with bounded IVs and 96-128-bit tags.
+//! Original AES-128/AES-192/AES-256 GCM with bounded IVs and selected tags.
 //!
 //! AES follows FIPS 197 (2023 update), sections 4–5. GCM follows NIST
 //! SP 800-38D, sections 6–7. No external implementation or crate is used.
@@ -23,15 +23,17 @@ pub fn seal(key: &[u8], nonce: &[u8; 12], aad: &[u8], plaintext: &[u8]) -> Resul
     seal_with_tag(key, nonce, aad, plaintext, TAG_BYTES)
 }
 
-/// Seal with a standards-recommended tag length, in bytes (12 through 16).
+/// Seal with a selected 4-, 8- or 12-through-16-byte tag. Short tags require
+/// caller-enforced key lifetime and verification-attempt limits.
 pub fn seal_with_tag(key: &[u8], nonce: &[u8; 12], aad: &[u8], plaintext: &[u8], tag_bytes: usize) -> Result<Vec<u8>, String> {
     seal_with_iv(key, nonce, aad, plaintext, tag_bytes)
 }
 
-/// Seal with a bounded 64-, 96- or 128-bit IV. Non-96 IVs require full tags.
+/// Seal with a bounded 1-through-64-byte IV, including the 96-bit fast path.
 pub fn seal_with_iv(key: &[u8], iv: &[u8], aad: &[u8], plaintext: &[u8], tag_bytes: usize) -> Result<Vec<u8>, String> {
     check_iv_tag(iv, tag_bytes)?;
     check_lengths(aad.len(), plaintext.len())?;
+    check_short_tag_packet(tag_bytes, aad.len(), plaintext.len())?;
     let aes = Aes::new(key)?;
     let initial = initial_counter(&aes, iv);
     let capacity = plaintext
@@ -73,6 +75,7 @@ pub fn open_with_iv(key: &[u8], iv: &[u8], aad: &[u8], ciphertext_with_tag: &[u8
         .checked_sub(tag_bytes)
         .ok_or("AES-GCM input is missing its authentication tag.")?;
     check_lengths(aad.len(), length)?;
+    check_short_tag_packet(tag_bytes, aad.len(), length)?;
     let aes = Aes::new(key)?;
     let initial = initial_counter(&aes, iv);
     let (ciphertext, received) = ciphertext_with_tag.split_at(length);
@@ -90,18 +93,26 @@ pub fn open_with_iv(key: &[u8], iv: &[u8], aad: &[u8], ciphertext_with_tag: &[u8
 }
 
 fn check_tag_bytes(tag_bytes: usize) -> Result<(), String> {
-    if !(12..=TAG_BYTES).contains(&tag_bytes) { return Err("AES-GCM tag must be 96-128 bits.".into()); }
+    if !matches!(tag_bytes, 4 | 8 | 12..=TAG_BYTES) {
+        return Err("AES-GCM tag must be 32, 64 or 96-128 bits.".into());
+    }
     Ok(())
 }
 
 fn check_iv_tag(iv: &[u8], tag_bytes: usize) -> Result<(), String> {
     check_tag_bytes(tag_bytes)?;
-    if !(8..=64).contains(&iv.len()) {
-        return Err("AES-GCM IV must be between 64 and 512 bits.".into());
+    if !(1..=64).contains(&iv.len()) {
+        return Err("AES-GCM IV must be between 8 and 512 bits.".into());
     }
-    if iv.len() != 12 && tag_bytes != TAG_BYTES {
-        return Err("Non-96-bit AES-GCM IVs require a full tag.".into());
+    Ok(())
+}
+
+fn check_short_tag_packet(tag_bytes: usize, aad_length: usize, text_length: usize) -> Result<(), String> {
+    if tag_bytes == 4 && aad_length.checked_add(text_length).is_none_or(|length| length > 1024) {
+        return Err("AES-GCM 32-bit tag requires at most 1024 combined AAD and text bytes.".into());
     }
+    // The existing 1 MiB bounds for each input keep 64-bit-tag packets within
+    // the 2^21-byte row of SP 800-38D Appendix C, Table 2.
     Ok(())
 }
 
@@ -116,7 +127,7 @@ fn check_lengths(aad_length: usize, text_length: usize) -> Result<(), String> {
 
 #[inline(never)]
 fn tags_equal(expected: &[u8; TAG_BYTES], received: &[u8]) -> bool {
-    debug_assert!((12..=TAG_BYTES).contains(&received.len()));
+    debug_assert!(matches!(received.len(), 4 | 8 | 12..=TAG_BYTES));
     let mut difference = 0u8;
     for index in 0..received.len() {
         difference |= expected[index] ^ received[index];
@@ -1043,14 +1054,14 @@ mod tests {
         .is_err());
     }
     #[test]
-    fn recommended_tag_prefixes_authenticate_before_plaintext() {
+    fn selected_tag_prefixes_authenticate_before_plaintext() {
         let nonce = [0x41; 12];
         let aad = b"header";
         let plaintext = b"private note";
         for key_length in [16, 24, 32] {
             let key = vec![0x51; key_length];
             let complete = seal(&key, &nonce, aad, plaintext).unwrap();
-            for tag_bytes in 12..=16 {
+            for tag_bytes in [4, 8, 12, 13, 14, 15, 16] {
                 let sealed = seal_with_tag(&key, &nonce, aad, plaintext, tag_bytes).unwrap();
                 assert_eq!(sealed.len(), plaintext.len() + tag_bytes);
                 assert_eq!(&sealed[..plaintext.len()], &complete[..plaintext.len()]);
@@ -1065,9 +1076,40 @@ mod tests {
                 assert!(open_with_tag(&key, &nonce, aad, &sealed[..tag_bytes - 1], tag_bytes).is_err());
             }
         }
-        for short in [0, 4, 8, 11, 17] {
+        for short in [0, 1, 3, 5, 7, 9, 11, 17] {
             assert!(seal_with_tag(&[0; 16], &nonce, b"", b"", short).is_err());
             assert!(open_with_tag(&[0; 16], &nonce, b"", &[0; 16], short).is_err());
+        }
+    }
+
+    #[test]
+    fn short_tag_packet_limit_and_general_iv_authentication() {
+        let aad = vec![0x61; 1000];
+        let plaintext = [0x42; 24];
+        for key_length in [16, 24, 32] {
+            let key = vec![0x51; key_length];
+            for iv_length in [1, 8, 12, 16, 60, 64] {
+                let iv = vec![0x31; iv_length];
+                let complete = seal_with_iv(&key, &iv, &aad, &plaintext, 16).unwrap();
+                for tag_bytes in [4, 8] {
+                    let sealed = seal_with_iv(&key, &iv, &aad, &plaintext, tag_bytes).unwrap();
+                    assert_eq!(&sealed[..plaintext.len()], &complete[..plaintext.len()]);
+                    assert_eq!(&sealed[plaintext.len()..],
+                               &complete[plaintext.len()..plaintext.len() + tag_bytes]);
+                    assert_eq!(open_with_iv(&key, &iv, &aad, &sealed, tag_bytes).unwrap(), plaintext);
+                    let mut changed = sealed.clone();
+                    changed[0] ^= 1;
+                    assert!(open_with_iv(&key, &iv, &aad, &changed, tag_bytes).is_err());
+                    let mut changed = sealed.clone();
+                    *changed.last_mut().unwrap() ^= 1;
+                    assert!(open_with_iv(&key, &iv, &aad, &changed, tag_bytes).is_err());
+                    assert!(open_with_iv(&key, &iv, b"wrong", &sealed, tag_bytes).is_err());
+                }
+                assert!(seal_with_iv(&key, &iv, &aad, &[0; 25], 4).is_err());
+                let mut oversized = seal_with_iv(&key, &iv, &aad, &[0; 25], 8).unwrap();
+                oversized.truncate(25 + 4);
+                assert!(open_with_iv(&key, &iv, &aad, &oversized, 4).is_err());
+            }
         }
     }
 
@@ -1100,8 +1142,12 @@ mod tests {
             changed[index] ^= 1;
             assert!(open_with_iv(&key, &iv, &aad, &changed, 16).is_err());
         }
-        assert!(seal_with_iv(&key, &iv, &aad, &plaintext, 12).is_err());
-        assert!(open_with_iv(&key, &iv, &aad, &expected, 12).is_err());
+        for tag_bytes in [8, 12, 16] {
+            let short = seal_with_iv(&key, &iv, &aad, &plaintext, tag_bytes).unwrap();
+            assert_eq!(&short[..plaintext.len()], &expected[..plaintext.len()]);
+            assert_eq!(&short[plaintext.len()..], &expected[plaintext.len()..plaintext.len() + tag_bytes]);
+            assert_eq!(open_with_iv(&key, &iv, &aad, &short, tag_bytes).unwrap(), plaintext);
+        }
     }
 
     #[test]
@@ -1113,10 +1159,15 @@ mod tests {
         let mut changed = sealed.clone();
         changed[sealed.len() - 1] ^= 1;
         assert!(open_with_iv(&key, &iv, b"header", &changed, 16).is_err());
-        for iv_length in [0, 1, 7, 65] {
+        for iv_length in [0, 65] {
             assert!(seal_with_iv(&key, &vec![0; iv_length], b"", b"", 16).is_err());
         }
-        assert!(seal_with_iv(&key, &iv, b"", b"", 12).is_err());
+        for iv_length in [1, 7] {
+            let iv = vec![0x39; iv_length];
+            let sealed = seal_with_iv(&key, &iv, b"header", b"private note", 12).unwrap();
+            assert_eq!(open_with_iv(&key, &iv, b"header", &sealed, 12).unwrap(), b"private note");
+        }
+        assert_eq!(open_with_iv(&key, &iv, b"", &seal_with_iv(&key, &iv, b"", b"", 12).unwrap(), 12).unwrap(), b"");
     }
 
     // NIST proposed GCM specification, Appendix B, Test Case 12 (480-bit IV).
@@ -1150,7 +1201,10 @@ mod tests {
         assert_eq!(open_with_iv(&key, &iv, &aad, &expected, 16).unwrap(), plaintext);
         let mut altered = expected.clone(); altered[0] ^= 1;
         assert!(open_with_iv(&key, &iv, &aad, &altered, 16).is_err());
-        assert!(seal_with_iv(&key, &iv, &aad, &plaintext, 12).is_err());
+        let short = seal_with_iv(&key, &iv, &aad, &plaintext, 12).unwrap();
+        assert_eq!(&short[..plaintext.len()], &expected[..plaintext.len()]);
+        assert_eq!(&short[plaintext.len()..], &expected[plaintext.len()..plaintext.len() + 12]);
+        assert_eq!(open_with_iv(&key, &iv, &aad, &short, 12).unwrap(), plaintext);
         let edge = [0x5a; 64];
         let sealed = seal_with_iv(&key, &edge, &aad, &plaintext, 16).unwrap();
         assert_eq!(open_with_iv(&key, &edge, &aad, &sealed, 16).unwrap(), plaintext);
