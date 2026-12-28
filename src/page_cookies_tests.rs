@@ -1,4 +1,5 @@
 use crate::cookies::Session;
+use crate::loader::numbered::Side;
 use crate::html::Document;
 use crate::forms::Forms;
 use crate::loader::Script;
@@ -48,7 +49,7 @@ fn a_door_opens_the_cookies_of_its_own_origin_only() {
     let session = Arc::new(Session::default());
     session.set_document(&url("https://other.test/"), "theirs=1").unwrap();
     session.set_document(&url("https://example.test/"), "ours=1").unwrap();
-    let door = session.door(Some(&url("https://example.test/start")));
+    let door = session.door(Side::TEST, Some(&url("https://example.test/start")));
     assert_eq!(door.read(&url("https://example.test/start")), "ours=1");
     // The path changes with `history.pushState()`.
     door.write(&url("https://example.test/deep/page"), "deep=1; Path=/deep").unwrap();
@@ -60,7 +61,7 @@ fn a_door_opens_the_cookies_of_its_own_origin_only() {
     }
     assert_eq!(session.document(&url("https://other.test/")), "theirs=1");
 
-    let local = session.door(None);
+    let local = session.door(Side::TEST, None);
     assert_eq!(local.read(&url("https://example.test/")), "");
     assert!(local.write(&url("https://example.test/"), "in=1").is_err());
 }
@@ -71,7 +72,7 @@ fn a_door_that_was_sent_opens_until_its_last_owner_goes() {
     let address = url("https://example.test/");
     session.set_document(&address, "ours=1").unwrap();
     // The first owner goes on the way.
-    let sent = crate::wire::across(session.door(Some(&address)));
+    let sent = crate::wire::across_line(Side::TEST, session.door(Side::TEST, Some(&address)));
     assert_eq!((sent.read(&address), Arc::strong_count(&session)), ("ours=1".into(), 2));
     sent.write(&address, "more=1").unwrap();
     assert_eq!(session.document(&address), "ours=1; more=1");
@@ -94,7 +95,7 @@ fn a_door_closes_with_its_page_and_lets_the_session_go() {
     drop(second);
     assert_eq!(Arc::strong_count(&session), 1);
 
-    let door = session.door(Some(&url(address)));
+    let door = session.door(Side::TEST, Some(&url(address)));
     let left = Arc::downgrade(&session);
     drop(session);
     assert_eq!(door.read(&url(address)), "first=1; second=1");
@@ -125,10 +126,10 @@ fn the_window_answers_only_open_doors_and_their_own_addresses() {
     let session = Arc::new(Session::default());
     let address = url("https://example.test/");
     session.set_document(&address, "ours=1").unwrap();
-    let door = session.door(Some(&address));
+    let door = session.door(Side::TEST, Some(&address));
     let number = door.0.number();
-    let read = |door, address: &str| super::answer(super::Question { door, url: url(address), write: None });
-    let write = |door, address: &str| super::answer(super::Question { door, url: url(address), write: Some("in=1".into()) });
+    let read = |door, address: &str| super::answer(Side::TEST, super::Question { door, url: url(address), write: None });
+    let write = |door, address: &str| super::answer(Side::TEST, super::Question { door, url: url(address), write: Some("in=1".into()) });
     assert_eq!(read(number, "https://example.test/deep").unwrap(), "ours=1");
     assert!(read(number, "https://other.test/").is_err() && write(number, "https://other.test/").is_err());
     assert!(read(u64::MAX, "https://example.test/").is_err());
@@ -145,4 +146,23 @@ fn every_question_and_answer_about_cookies_crosses_as_bytes() {
         check(&super::Question::any(&mut pick), super::Question::write, super::Question::read);
         check(&super::Answer::any(&mut pick), super::Answer::write, super::Answer::read);
     }
+}
+
+#[test]
+fn a_door_opens_for_its_own_page_side_only() {
+    let session = Arc::new(Session::default());
+    let address = url("https://example.test/");
+    session.set_document(&address, "ours=1").unwrap();
+    let sides = [Side::new(), Side::new()];
+    let doors = sides.map(|side| session.door(side, Some(&address)));
+    let ask = |side, door: &super::Door, write: Option<&str>|
+        super::answer(side, super::Question { door: door.0.number(), url: address.clone(), write: write.map(Into::into) });
+    for (own, other) in [(0, 1), (1, 0)] {
+        assert_eq!(doors[own].side(), sides[own]);
+        assert!(ask(sides[own], &doors[own], None).unwrap().contains("ours=1"));
+        // Both pages have the same address. The number still belongs to one.
+        assert!(ask(sides[other], &doors[own], None).is_err());
+        assert!(ask(sides[other], &doors[own], Some("in=1")).is_err());
+    }
+    assert_eq!(session.document(&address), "ours=1");
 }

@@ -56,15 +56,15 @@ const PICTURE: &str = "data:image/x-portable-pixmap,P3%201%201%20255%20255%200%2
 #[test]
 fn an_order_gives_the_result_of_its_decoder() {
     let go = || Ok(());
-    let bytes = decode(DataAddress::Picture(PICTURE.into()), &go);
+    let bytes = decode(Side::TEST, DataAddress::Picture(PICTURE.into()), &go);
     let direct = crate::image_data::prepare(PICTURE).and_then(|data| data.bytes(&go));
     assert_eq!(bytes, direct);
     let ppm = b"P3 1 1 255 255 0 0".as_slice();
-    assert_eq!(decode(Picture(ppm.into()), &go).unwrap().bitmap.pixels, image::decode_asset_checked(ppm, &go).unwrap().bitmap.pixels);
-    assert_eq!(decode(Picture(b"none".as_slice().into()), &go).err(), image::decode_asset_checked(b"none", &go).err());
-    assert_eq!(decode(Font { bytes: b"none".as_slice().into(), part: None }, &go).err(), font::Font::parse_named(b"none", None).err());
+    assert_eq!(decode(Side::TEST, Picture(ppm.into()), &go).unwrap().bitmap.pixels, image::decode_asset_checked(ppm, &go).unwrap().bitmap.pixels);
+    assert_eq!(decode(Side::TEST, Picture(b"none".as_slice().into()), &go).err(), image::decode_asset_checked(b"none", &go).err());
+    assert_eq!(decode(Side::TEST, Font { bytes: b"none".as_slice().into(), part: None }, &go).err(), font::Font::parse_named(b"none", None).err());
     let film = Film { bytes: b"none".to_vec(), limits: media::Limits::default(), audio: None };
-    assert_eq!(decode(film, &go).err(), media::Clip::load(b"none".to_vec(), media::Limits::default(), &go).err());
+    assert_eq!(decode(Side::TEST, film, &go).err(), media::Clip::load(b"none".to_vec(), media::Limits::default(), &go).err());
     assert_eq!(seen(), ["DataAddress on page-decode", "Picture on page-decode", "Picture on page-decode", "Font on page-decode", "Film on page-decode"]);
 }
 
@@ -77,19 +77,19 @@ fn sound() -> Arc<audio::Clip> { Arc::new(audio::Clip::parse(TONE.to_vec(), audi
 fn a_film_that_plays_gets_its_frames_and_samples_from_the_page_side() {
     let go = || Ok(());
     let film = Film { bytes: SCENE.to_vec(), limits: media::Limits::default(), audio: None };
-    let (asset, _) = decode(film, &go).unwrap();
+    let (asset, _) = decode(Side::TEST, film, &go).unwrap();
     let clip = asset.clip;
     assert!(clip.frame_count() > 1);
     for index in 0..clip.frame_count() {
-        let shown = decode(Frame { clip: clip.clone(), index }, &go).unwrap();
+        let shown = decode(Side::TEST, Frame { clip: clip.clone(), index }, &go).unwrap();
         assert_eq!(shown.pixels, clip.decode(index, &go).unwrap().pixels);
     }
     let past = clip.frame_count();
-    let error = decode(Frame { clip: clip.clone(), index: past }, &go).err();
+    let error = decode(Side::TEST, Frame { clip: clip.clone(), index: past }, &go).err();
     assert!(error.is_some() && error == clip.decode(past, &go).err());
     let sound = sound();
     for (from, count) in [(0, 4096), (sound.frames - 7, 4096), (sound.frames, 1), (sound.frames + 1, 1), (0, usize::MAX)] {
-        assert_eq!(decode(Sound { clip: sound.clone(), from, count }, &go), sound.decode(from, count, &go));
+        assert_eq!(decode(Side::TEST, Sound { clip: sound.clone(), from, count }, &go), sound.decode(from, count, &go));
     }
     let seen = seen();
     assert_eq!(seen.iter().filter(|kind| *kind == "Frame on page-decode").count(), past + 1);
@@ -100,16 +100,16 @@ fn a_film_that_plays_gets_its_frames_and_samples_from_the_page_side() {
 fn a_stop_ends_a_frame_and_samples_while_they_are_decoded() {
     let go = || Ok(());
     let film = Film { bytes: SCENE.to_vec(), limits: media::Limits::default(), audio: None };
-    let clip = decode(film, &go).unwrap().0.clip;
+    let clip = decode(Side::TEST, film, &go).unwrap().0.clip;
     // The page side looks first before any work, and the last time inside of the codec.
     for at in [0, 1, 3] {
         let hold = Hold::next_at(at);
-        let error = decode(Frame { clip: clip.clone(), index: 1 }, &|| hold.stop()).err().unwrap();
+        let error = decode(Side::TEST, Frame { clip: clip.clone(), index: 1 }, &|| hold.stop()).err().unwrap();
         assert_eq!(error, if at < 3 { "stopped" } else { "Video frame 1: stopped" });
         assert_eq!(hold.looks(), at + 1, "the work goes on after the stop");
     }
     let hold = Hold::next_at(0);
-    assert_eq!(decode(Sound { clip: sound(), from: 0, count: 4096 }, &|| hold.stop()).err().as_deref(), Some("stopped"));
+    assert_eq!(decode(Side::TEST, Sound { clip: sound(), from: 0, count: 4096 }, &|| hold.stop()).err().as_deref(), Some("stopped"));
 }
 
 #[test]
@@ -121,11 +121,11 @@ fn only_the_side_that_waits_calls_its_own_check() {
         calls.fetch_add(1, Ordering::Relaxed);
         Ok(())
     };
-    let film = decode(Film { bytes: SCENE.to_vec(), limits: media::Limits::default(), audio: None }, &check).unwrap().0;
-    decode(Frame { clip: film.clip, index: 1 }, &check).unwrap();
-    decode(DataAddress::Picture(PICTURE.into()), &check).unwrap();
+    let film = decode(Side::TEST, Film { bytes: SCENE.to_vec(), limits: media::Limits::default(), audio: None }, &check).unwrap().0;
+    decode(Side::TEST, Frame { clip: film.clip, index: 1 }, &check).unwrap();
+    decode(Side::TEST, DataAddress::Picture(PICTURE.into()), &check).unwrap();
     let main = css("@import 'one.css';", "main.css");
-    sheet(&main, 1000).whole(&mut |_| Ok(vec![Ok(css("a{left:0}", "one.css"))]), &check).unwrap();
+    sheet(&main, 1000).whole(Side::TEST, &mut |_| Ok(vec![Ok(css("a{left:0}", "one.css"))]), &check).unwrap();
     assert!(calls.load(Ordering::Relaxed) >= 5);
 }
 
@@ -133,7 +133,7 @@ fn only_the_side_that_waits_calls_its_own_check() {
 fn a_sheet_that_waits_for_its_imports_can_be_stopped() {
     // Its first look comes before it reads the file, the later ones after the answer.
     let main = css("@import 'one.css';a{left:0}", "main.css");
-    let whole = |fetch: &mut dyn FnMut(&Imports) -> Files, check: Check<'_>| sheet(&main, 1000).whole(fetch, check);
+    let whole = |fetch: &mut dyn FnMut(&Imports) -> Files, check: Check<'_>| sheet(&main, 1000).whole(Side::TEST, fetch, check);
     let mut answer = |_: &Imports| -> Files { Ok(vec![Ok(css("b{left:1px}", "one.css"))]) };
     let count = Hold::next_at(usize::MAX);
     assert_eq!(whole(&mut answer, &|| Ok(())).unwrap().text, Ok(Some("b{left:1px}a{left:0}".into())));
@@ -161,7 +161,7 @@ fn the_codings_of_a_body_are_taken_off_on_the_page_side() {
         [&[0x78, 0x01, 1][..], &size.to_le_bytes(), &(!size).to_le_bytes(), data, &(b << 16 | a).to_be_bytes()].concat()
     };
     let _ = seen();
-    let open = |body: &[u8], codings: &[ContentCoding], decoded, packed| decode(Packed { body: body.to_vec(), codings: codings.to_vec(), decoded, packed }, &go);
+    let open = |body: &[u8], codings: &[ContentCoding], decoded, packed| decode(Side::TEST, Packed { body: body.to_vec(), codings: codings.to_vec(), decoded, packed }, &go);
     assert_eq!(open(deflate, &[Deflate], 5, 0).unwrap(), text);
     let twice = stored(deflate);
     assert_eq!(open(&twice, &[Identity, Deflate, Identity, Deflate], 5, deflate.len()).unwrap(), text);
@@ -175,7 +175,7 @@ fn the_codings_of_a_body_are_taken_off_on_the_page_side() {
     for (at, message) in [(0, "stopped"), (1, "HTTP deflate content decoding failed: stopped")] {
         let hold = Hold::next_at(at);
         let packed = Packed { body: deflate.to_vec(), codings: vec![Deflate], decoded: 5, packed: 5 };
-        assert_eq!(decode(packed, &|| hold.stop()).unwrap_err(), message);
+        assert_eq!(decode(Side::TEST, packed, &|| hold.stop()).unwrap_err(), message);
         assert_eq!(hold.looks(), at + 1);
     }
 }
@@ -183,21 +183,21 @@ fn the_codings_of_a_body_are_taken_off_on_the_page_side() {
 #[test]
 fn an_order_that_nobody_wants_does_not_start() {
     let _ = seen();
-    assert_eq!(decode(DataAddress::Picture(PICTURE.into()), &|| Err("too late".into())), Err("too late".into()));
+    assert_eq!(decode(Side::TEST, DataAddress::Picture(PICTURE.into()), &|| Err("too late".into())), Err("too late".into()));
     assert!(seen().is_empty());
 }
 
 #[test]
 fn a_stop_names_one_order_and_comes_as_bytes() {
     crate::wire::check(&Stop { order: 7, reason: "stopped".into() }, crate::wire::Wire::write, crate::wire::Wire::read);
-    let orders = [Number::keep(Halt::default()), Number::keep(Halt::default())];
+    let orders = [Number::keep(Side::TEST, Halt::default()), Number::keep(Side::TEST, Halt::default())];
     let reason = |order: &Number<Halt>| order.with(|halt| halt.0.get().cloned());
-    for text in ["first", "second"] { Stop { order: orders[0].number(), reason: text.into() }.send(); }
+    for text in ["first", "second"] { Stop { order: orders[0].number(), reason: text.into() }.send(Side::TEST); }
     assert_eq!((reason(&orders[0]).as_deref(), reason(&orders[1])), (Some("first"), None));
     // One that has ended is not there any more.
     let ended = orders[0].number();
     drop(orders);
-    Stop { order: ended, reason: "late".into() }.send();
+    Stop { order: ended, reason: "late".into() }.send(Side::TEST);
     assert!(!Number::<Halt>::is_open(ended));
 }
 
@@ -216,7 +216,7 @@ fn the_page_side_asks_for_the_sheets_that_a_sheet_imports() {
     let own = std::thread::current().id();
     let mut asked = Vec::new();
     let _ = seen();
-    let whole = sheet(&main, 1000).whole(&mut |question| {
+    let whole = sheet(&main, 1000).whole(Side::TEST, &mut |question| {
         assert_eq!(std::thread::current().id(), own);
         asked.push(question.limit);
         Ok(question.wanted.iter().map(|wanted| {
@@ -237,7 +237,7 @@ fn a_sheet_without_imports_asks_nothing() {
     for (text, limit) in [("a{left:0}", 100), ("@media print{a{left:0}}", 100), ("@import 'one.css';", 5)] {
         // The last one is too large. The page reports that when it uses the file.
         let file = css(text, "main.css");
-        let whole = sheet(&file, limit).whole(none, &|| Ok(())).unwrap();
+        let whole = sheet(&file, limit).whole(Side::TEST, none, &|| Ok(())).unwrap();
         assert_eq!((whole.text, whole.events), (Ok(None), Vec::new()));
     }
 }
@@ -246,14 +246,14 @@ fn a_sheet_without_imports_asks_nothing() {
 fn a_sheet_ends_with_the_reason_of_its_refusal() {
     let main = css("@import 'one.css';@import 'two.css';", "main.css");
     let go = || Ok(());
-    let text = |fetch: &mut dyn FnMut(&Imports) -> Files| sheet(&main, 60).whole(fetch, &go).unwrap().text;
+    let text = |fetch: &mut dyn FnMut(&Imports) -> Files| sheet(&main, 60).whole(Side::TEST, fetch, &go).unwrap().text;
     assert_eq!(text(&mut |_| Err("stopped".into())), Err("stopped".into()));
     // Fewer or more answers than questions belong to no sheet.
     for count in [0, 1, 3] { assert!(text(&mut |_| Ok((0..count).map(|_| Ok(css("", "a.css"))).collect())).is_err()); }
     // One import fits alone, but not with the other.
     assert!(text(&mut |_| Ok(vec![Ok(css("a{left:0px}  ", "one.css")), Ok(css("b{left:0px}  ", "two.css"))])).unwrap_err().contains("byte allowance"));
     let wrong = Some("sha256-uogvv/RFI15ohqKqAI3Kc6QQwAcaTfMTKzJBSdQwNRM=".into());
-    let error = Sheet { integrity: wrong, ..sheet(&main, 60) }.whole(&mut |_| panic!("the bytes are wrong"), &go).err().unwrap();
+    let error = Sheet { integrity: wrong, ..sheet(&main, 60) }.whole(Side::TEST, &mut |_| panic!("the bytes are wrong"), &go).err().unwrap();
     assert!(error.contains("did not match"), "{error}");
 }
 
@@ -291,13 +291,13 @@ fn every_order_and_its_result_survive_as_bytes() {
 #[test]
 fn a_stop_ends_an_order_with_its_reason() {
     let stop = || Err("stopped".to_owned());
-    assert_eq!(decode(Picture(b"P3 1 1 255 255 0 0".as_slice().into()), &stop).err().as_deref(), Some("stopped"));
-    assert_eq!(decode(DataAddress::Picture(PICTURE.into()), &stop).err().as_deref(), Some("stopped"));
+    assert_eq!(decode(Side::TEST, Picture(b"P3 1 1 255 255 0 0".as_slice().into()), &stop).err().as_deref(), Some("stopped"));
+    assert_eq!(decode(Side::TEST, DataAddress::Picture(PICTURE.into()), &stop).err().as_deref(), Some("stopped"));
 }
 
 #[test]
 fn a_script_is_compared_before_it_is_read() {
-    let script = |integrity: Option<&str>, limit| decode(Script { bytes: b"var a;".as_slice().into(), content_type: "text/javascript".into(),
+    let script = |integrity: Option<&str>, limit| decode(Side::TEST, Script { bytes: b"var a;".as_slice().into(), content_type: "text/javascript".into(),
         fallback: Encoding::UTF8, limit, integrity: integrity.map(Into::into), comparable: true }, &|| Ok(()));
     assert_eq!(script(None, 6).unwrap(), "var a;");
     assert!(script(None, 5).unwrap_err().contains("Decoded text exceeds"));
@@ -360,9 +360,9 @@ fn shipped(source: &str) -> String {
 fn a_file_that_plays_calls_no_decoder() {
     let media = shipped(include_str!("media.rs"));
     let media = media.split_once("\nstruct Job {").unwrap().1.to_owned();
-    assert!(media.contains("decode(Shown {"));
+    assert!(media.contains("decode(self.side, Shown {"));
     let device = shipped(include_str!("audio_output.rs"));
-    assert!(device.contains("decode(Sound {"));
+    assert!(device.contains("decode(self.side, Sound {"));
     let others = [include_str!("app_media.rs"), include_str!("app_audio.rs"), include_str!("app_embedded_video.rs"),
         include_str!("app_page_media.rs"), include_str!("embedded_video.rs")].map(shipped);
     for source in [media, device].iter().chain(&others) {
@@ -382,4 +382,15 @@ fn a_file_that_fetches_calls_no_decoder() {
         let shipped = shipped.split("pub(super) fn decode_for_current_document(").next().unwrap();
         for decoder in decoders { assert!(!shipped.contains(decoder), "{name} calls {decoder}"); }
     }
+}
+
+#[test]
+fn a_stop_reaches_the_orders_of_its_own_page_only() {
+    let (own, other) = (Side::new(), Side::new());
+    let order = Number::keep(own, Halt::default());
+    let reason = || order.with(|halt| halt.0.get().cloned());
+    Stop { order: order.number(), reason: "other".into() }.send(other);
+    assert_eq!(reason(), None);
+    Stop { order: order.number(), reason: "own".into() }.send(own);
+    assert_eq!(reason().as_deref(), Some("own"));
 }

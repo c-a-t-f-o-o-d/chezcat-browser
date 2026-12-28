@@ -2,6 +2,7 @@
 //! Owned snapshots cross the worker boundary; JS callbacks stay on the App thread.
 use crate::{http, script_storage::Lease, url::HttpUrl};
 use crate::http::script_request::ScriptResponseKind;
+use crate::loader::numbered::Side;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -248,6 +249,7 @@ struct Job {
     request: Arc<Request>,
     blocking: Arc<crate::blocking::Policy>,
     network: crate::network_trace::Trace,
+    side: Side,
     _storage: Lease,
 }
 struct Shared {
@@ -278,6 +280,7 @@ impl Shared {
 }
 pub(crate) struct Worker {
     state: Arc<(Mutex<Shared>, Condvar)>,
+    side: Side,
 }
 /// Metadata shared by the header task and the terminal response. The
 /// charge stays with the allocation, including while either task is queued.
@@ -557,6 +560,9 @@ fn prepare_queue<T>(
     Ok(Some((next, Lease::new(used, bytes, limit)?)))
 }
 impl Worker {
+    /// The same worker for the pages of one tab.
+    pub(crate) fn of(mut self, side: Side) -> Self { self.side = side; self }
+
     pub(crate) fn new(
         wake: crate::loader::Wake,
         trust: Arc<crate::trust::Store>,
@@ -625,6 +631,7 @@ impl Worker {
                         job.blocking.check(url)
                     };
                     let pool = http::Pool::new(&request.cancel, &trust)
+                        .for_page(job.side)
                         .with_script_timeout(&request.timeout)
                         .with_script_preflight_cache(&preflight_cache)
                         .with_cookie_session(cookies.clone(), Some(request.origin.clone()))
@@ -738,7 +745,7 @@ impl Worker {
                 wake();
             })
             .map_err(|error| format!("Cannot start native script request worker: {error}"))?;
-        Ok(Self { state })
+        Ok(Self { state, side: Side::new() })
     }
     pub(crate) fn submit(
         &self,
@@ -784,6 +791,7 @@ impl Worker {
             request,
             blocking,
             network,
+            side: self.side,
             _storage: storage,
         });
         state.reserved_deliveries = reserved;

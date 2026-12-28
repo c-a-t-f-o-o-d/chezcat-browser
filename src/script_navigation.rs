@@ -19,7 +19,7 @@ enum LocationOperation {
 
 /// A page that no window gave cookies has a session of its own.
 fn cookies_of<'a>(cookies: &'a mut Option<crate::cookies::Door>, url: &crate::url::HttpUrl) -> &'a crate::cookies::Door {
-    cookies.get_or_insert_with(|| Arc::new(crate::cookies::Session::default()).door(Some(url)))
+    cookies.get_or_insert_with(|| Arc::new(crate::cookies::Session::default()).door(crate::loader::numbered::Side::new(), Some(url)))
 }
 
 #[derive(Clone, Debug)]
@@ -40,7 +40,7 @@ impl Page {
     #[cfg(test)]
     pub fn set_cookie_session(&mut self, cookies: Arc<crate::cookies::Session>) {
         let url = self.state.location.as_ref().and_then(|location| location.source.url.as_ref());
-        self.state.cookies = Some(cookies.door(url));
+        self.state.cookies = Some(cookies.door(crate::loader::numbered::Side::new(), url));
     }
 
     /// Observe a queued author navigation without consuming its authority.

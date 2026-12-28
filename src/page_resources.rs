@@ -546,7 +546,7 @@ pub(super) fn load_critical_resources(
             }
         })();
         if sheet_scheduled {
-            if let Err(error) = retain_parser_sheet(&mut loaded.document, node, mode, stats.started) { result = Err(error); }
+            if let Err(error) = retain_parser_sheet(port.side(), &mut loaded.document, node, mode, stats.started) { result = Err(error); }
         }
         let meta_referrer_policy = referrer_policies.get(node).copied().flatten();
         if let Some(source) = loaded.scripts.get_mut(before_source) {
@@ -558,7 +558,7 @@ pub(super) fn load_critical_resources(
                 before_source: loaded.scripts.len(), before_failure: loaded.document.parser_script_failures.len(), meta_referrer_policy,
             });
             let entry = ParserAsyncScript { node, policy_refused, turn };
-            if let Err(error) = retain_parser_async_script(loaded, entry, script_payload, capacity.script_storage_bytes, mode, stats.started) {
+            if let Err(error) = retain_parser_async_script(port.side(), loaded, entry, script_payload, capacity.script_storage_bytes, mode, stats.started) {
                 match &mut result {
                     Ok(_) => {
                         if handed_over {
@@ -640,7 +640,7 @@ fn load_style_block(
     }
     if !css::imports::any(&source) { return Ok(()); }
     if let Some(mode) = later {
-        if let Err(error) = retain_parser_sheet(&mut loaded.document, node, mode, stats.started) { loaded.events.push(format!("CSS node {node}: {error}")); }
+        if let Err(error) = retain_parser_sheet(port.side(), &mut loaded.document, node, mode, stats.started) { loaded.events.push(format!("CSS node {node}: {error}")); }
         return Ok(());
     }
     let limit = limits.sheet_bytes.min(limits.document_bytes.saturating_sub(before.bytes));

@@ -80,6 +80,7 @@ fn the_thread_that_fetches_a_font_does_not_parse_it() {
     let load = |source: &str, bytes: Option<Vec<u8>>| {
         let face = crate::css::font_faces(&format!("@font-face{{font-family:Own;src:url('{source}')}}")).remove(0);
         let job = Job {
+            side: app.page_side,
             order: Order { id: 1, since: Instant::now(), face: Arc::new(face), base: None, bytes: bytes.map(Arc::new) },
             base: origin.clone(), origin: origin.clone(), policy: Arc::new(crate::csp::PolicySet::new(&origin)),
             blocking: Arc::new(crate::blocking::Policy::default()), network: crate::network_trace::Trace::default(),

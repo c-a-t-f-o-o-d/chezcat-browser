@@ -13,6 +13,7 @@ struct Job {
     blocking: Arc<crate::blocking::Policy>,
     network: crate::network_trace::Trace,
     cancel: Arc<AtomicBool>,
+    side: loader::numbered::Side,
 }
 
 impl Job {
@@ -329,7 +330,7 @@ fn fetch(
         file: std::borrow::Cow::Borrowed(&fetched), environment: request.environment, limit: request.sheet_bytes,
         integrity: request.integrity.as_deref().map(Into::into), comparable, inline: request.inline.is_some(),
     };
-    let whole = sheet.whole(&mut load, &check)?;
+    let whole = sheet.whole(job.side, &mut load, &check)?;
     let incomplete = !whole.events.is_empty();
     events.extend(whole.events);
     let text = whole.text?;
@@ -386,6 +387,7 @@ fn fetch_file(
         )
     };
     let pool = crate::http::Pool::new(&job.cancel, trust)
+        .for_page(job.side)
         .with_cookie_session(cookies, Some(origin.clone()))
         .with_network_trace(job.network.clone())
         .with_resource_filter(&filter);
@@ -504,6 +506,7 @@ impl App {
                     &self.profile.data().settings.blocking,
                 )),
                 network: self.resource_network.clone(),
+                side: self.page_side,
             };
             match self.dynamic_stylesheets.as_ref().unwrap().submit(job) {
                 Ok(()) => self.pending_stylesheets += 1,
@@ -1012,7 +1015,7 @@ document.head.appendChild(sheet);
             page.console_eval(&mut app.document, &mut app.forms, &format!("sheet.onload=null;sheet.href='{path}';"));
             let mut request = page.take_sheet_orders().pop_front().unwrap();
             request.integrity = integrity.map(Into::into);
-            let job = Job { epoch: app.script_epoch, request,
+            let job = Job { side: app.page_side, epoch: app.script_epoch, request,
                 blocking: Arc::new(crate::blocking::Policy::new(&app.profile.data().settings.blocking)),
                 network: app.network.clone(), cancel: Arc::default() };
             let _ = loader::page_decode::tests::seen();
@@ -1040,7 +1043,7 @@ document.head.appendChild(sheet);
             assert_eq!(requests.len(), 1);
             let mut request = requests.pop_front().unwrap();
             request.storage_limit = 16 * 1024;
-            worker.submit(Job { epoch: app.script_epoch, request,
+            worker.submit(Job { side: app.page_side, epoch: app.script_epoch, request,
                 blocking: Arc::new(crate::blocking::Policy::new(&app.profile.data().settings.blocking)),
                 network: app.network.clone(), cancel: Arc::default() }).unwrap();
             let deadline = Instant::now() + Duration::from_secs(6);

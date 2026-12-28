@@ -2,6 +2,7 @@
 //! decodes (page_decode.rs). Only the App thread commits
 //! resources and emits events, after checking document and request identities.
 use super::*;
+use crate::loader::numbered::Side;
 use crate::loader::page_decode::{decode, DataAddress, Picture, SvgFile, SvgPicture};
 use crate::scripting::DynamicImage;
 use std::collections::VecDeque;
@@ -50,6 +51,7 @@ struct Job {
     network: crate::network_trace::Trace,
     cancel: Arc<AtomicBool>,
     enabled: bool,
+    side: Side,
 }
 
 struct Completion {
@@ -302,7 +304,7 @@ fn fetch(job: &Job, trust: &crate::trust::Store, cookies: Arc<crate::cookies::Se
     let bytes = if crate::image_data::is_data(&job.request.source) {
         if file { return Err("A use element cannot draw a data address.".into()); }
         job.request.policy.allows_embedded_image(usize::MAX)?;
-        decode(DataAddress::Picture(job.request.source.as_str().into()), &check)?
+        decode(job.side, DataAddress::Picture(job.request.source.as_str().into()), &check)?
     } else {
         let target = job.request.policy.upgrade_resource(usize::MAX,
             &navigation::resolve(&job.request.source, &job.request.base)?)?;
@@ -313,7 +315,7 @@ fn fetch(job: &Job, trust: &crate::trust::Store, cookies: Arc<crate::cookies::Se
                 check()?;
                 job.blocking.check(url)
             };
-            let pool = crate::http::Pool::new(&job.cancel, trust).with_cookie_session(cookies, Some(origin.clone())).with_network_trace(job.network.clone()).with_resource_filter(&filter);
+            let pool = crate::http::Pool::new(&job.cancel, trust).for_page(job.side).with_cookie_session(cookies, Some(origin.clone())).with_network_trace(job.network.clone()).with_resource_filter(&filter);
             let kind = match job.slot { Slot::Background => "BACKGROUND IMAGE", Slot::SvgFile => "SVG FILE", Slot::SvgPicture => "SVG PICTURE", _ => "IMAGE" };
             let response = pool.fetch_image(url, 8 * 1024 * 1024, &origin, crate::http::FetchMode::Normal,
                 kind, &job.request.policy, usize::MAX, job.request.marks, job.request.origin.url.as_ref())?;
@@ -334,16 +336,16 @@ fn fetch(job: &Job, trust: &crate::trust::Store, cookies: Arc<crate::cookies::Se
     };
     check()?;
     if file {
-        let sprite = decode(SvgFile(bytes.into()), &check)?;
+        let sprite = decode(job.side, SvgFile(bytes.into()), &check)?;
         events.push(format!("SVG FILE {}: {} bytes", job.request.source, sprite.bytes()));
         return Ok(Loaded::Svg(svg_sprites::Resource::File(sprite)));
     }
     if job.slot == Slot::SvgPicture {
-        let picture = decode(SvgPicture(bytes.into()), &check).map_err(|error| refused.take().unwrap_or(error))?;
+        let picture = decode(job.side, SvgPicture(bytes.into()), &check).map_err(|error| refused.take().unwrap_or(error))?;
         events.push(format!("SVG PICTURE {}: {picture:?}", job.request.source.chars().take(160).collect::<String>()));
         return Ok(Loaded::Svg(svg_sprites::Resource::Picture(picture)));
     }
-    let mut asset = decode(Picture(bytes.into()), &check).map_err(|error| refused.take().unwrap_or(error))?;
+    let mut asset = decode(job.side, Picture(bytes.into()), &check).map_err(|error| refused.take().unwrap_or(error))?;
     loader::fit_image_budget(&mut asset, 0)?;
     let label = match job.slot { Slot::Background => "BACKGROUND", Slot::ScriptImage => "DYNAMIC", _ => "RESPONSIVE" };
     events.push(format!("{label} IMAGE node {}: decoded {} x {} pixels", job.request.node, asset.bitmap.width, asset.bitmap.height));
@@ -366,7 +368,7 @@ impl App {
     }
 
     fn image_job(&self, slot: Slot, request: DynamicImage) -> Job {
-        Job { epoch: self.script_epoch, slot, request, blocking: Arc::new(crate::blocking::Policy::new(&self.profile.data().settings.blocking)), network: self.resource_network.clone(), cancel: Arc::new(AtomicBool::new(false)), enabled: self.images_enabled }
+        Job { side: self.page_side, epoch: self.script_epoch, slot, request, blocking: Arc::new(crate::blocking::Policy::new(&self.profile.data().settings.blocking)), network: self.resource_network.clone(), cancel: Arc::new(AtomicBool::new(false)), enabled: self.images_enabled }
     }
 
     fn image_worker(&mut self) -> Result<&Worker, String> {

@@ -103,9 +103,9 @@ wire!(some of Completion {
 
 impl<C: Wire> Command<C> {
     /// What the other side gets of this command.
-    pub(super) fn across(self) -> Self {
+    pub(super) fn across(self, side: Side) -> Self {
         let mut bytes = Vec::new();
-        if self.write_some(&mut bytes) { read_whole(bytes, Self::read_some) } else { self }
+        if self.write_some(&mut bytes) { read_whole(Some(side), bytes, Self::read_some) } else { self }
     }
 }
 
@@ -124,8 +124,8 @@ impl<P: Wire> Presentation<P> {
 
 impl Completion {
     /// What the other side gets of this result.
-    pub(super) fn across(self) -> Self {
+    pub(super) fn across(self, side: Side) -> Self {
         let mut bytes = Vec::new();
-        if self.write_some(&mut bytes) { read_whole(bytes, Self::read_some) } else { self }
+        if self.write_some(&mut bytes) { read_whole(Some(side), bytes, Self::read_some) } else { self }
     }
 }

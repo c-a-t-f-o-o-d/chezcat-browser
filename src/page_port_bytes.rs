@@ -9,7 +9,7 @@ use crate::http::AddressSpace;
 use crate::image_selection::Environment;
 use crate::javascript::limits::Capacities;
 use crate::media::{Asset, Limits as MediaLimits};
-use crate::wire::{across, check, wire, Pick, Wire};
+use crate::wire::{across_line, check, wire, Pick, Wire};
 
 wire!(enum ResourceKind { Script, Stylesheet, Font, Image });
 wire!(struct WantedText { url, node, nonce, cors, limit, direct });
@@ -57,12 +57,12 @@ wire!(struct Capacities {
 /// What the network side gets of a question. A window that lays its pages out
 /// itself has no page side of its own. The layout that was made for it stays
 /// as it is.
-pub(super) fn asked(mut question: Ask) -> Ask {
+pub(super) fn asked(side: Side, mut question: Ask) -> Ask {
     let kept = match &mut question {
         Ask::Deliver(Part::Document(loaded)) => (loaded.stylesheet_cache.take(), loaded.initial_viewport.take()),
         _ => (None, None),
     };
-    let mut question = across(question);
+    let mut question = across_line(side, question);
     if let Ask::Deliver(Part::Document(loaded)) = &mut question { (loaded.stylesheet_cache, loaded.initial_viewport) = kept; }
     question
 }

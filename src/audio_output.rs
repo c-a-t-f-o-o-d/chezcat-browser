@@ -1,6 +1,7 @@
 //! Low-level PCM device presentation. The page side decodes the samples.
 //! Headers and PCM storage stay at stable addresses until unprepared by the OS.
 use crate::audio::Clip;
+use crate::loader::numbered::Side;
 use crate::loader::page_decode::{decode, Check, Sound};
 use std::cell::UnsafeCell;
 use std::collections::VecDeque;
@@ -255,6 +256,7 @@ impl Counter {
 }
 
 struct Output<A: Api> {
+    side: Side,
     api: A,
     handle: Handle,
     queue: VecDeque<Buffer>,
@@ -274,12 +276,12 @@ struct Output<A: Api> {
 impl<A: Api> Output<A> {
     #[cfg(test)]
     fn open(api: A, clip: Arc<Clip>, frame: u64) -> Result<Self, String> {
-        Self::open_for_source(api, clip, frame, None).map_err(|fault| match fault {
+        Self::open_for_source(Side::new(), api, clip, frame, None).map_err(|fault| match fault {
             OutputFault::Cancelled => "PCM source retired before device open.".into(),
             OutputFault::Failure(error) => error,
         })
     }
-    fn open_for_source(mut api: A, clip: Arc<Clip>, frame: u64, source_retired: Option<Arc<AtomicBool>>) -> Result<Self, OutputFault> {
+    fn open_for_source(side: Side, mut api: A, clip: Arc<Clip>, frame: u64, source_retired: Option<Arc<AtomicBool>>) -> Result<Self, OutputFault> {
         if source_is_retired(source_retired.as_ref()) {return Err(OutputFault::Cancelled);}
         let align = clip
             .channels
@@ -300,6 +302,7 @@ impl<A: Api> Output<A> {
         };
         let handle = api.open(&format)?;
         let output = Self {
+            side,
             api,
             handle,
             queue: VecDeque::new(),
@@ -350,7 +353,7 @@ impl<A: Api> Output<A> {
         while self.queue.len() < HEADERS && self.next < self.clip.frames {
             check().map_err(|_| OutputFault::Cancelled)?;
             let count = BLOCK.min(self.clip.decode_block_frames());
-            let samples = decode(Sound { clip: self.clip.clone(), from: self.next, count }, check)
+            let samples = decode(self.side, Sound { clip: self.clip.clone(), from: self.next, count }, check)
                 .map_err(|error| {
                     if check().is_err() {
                         OutputFault::Cancelled
@@ -532,6 +535,7 @@ impl Snapshot {
     }
 }
 struct Request {
+    side: Side,
     clip: Option<Arc<Clip>>,
     generation: u64,
     action: Action,
@@ -551,8 +555,11 @@ struct Shared {
 }
 pub struct Worker {
     shared: Arc<(std::sync::Mutex<Shared>, std::sync::Condvar)>,
+    side: Side,
 }
 impl Worker {
+    /// The same worker for the pages of one tab.
+    pub(crate) fn of(mut self, side: Side) -> Self { self.side = side; self }
     pub fn new(wake: crate::loader::Wake) -> Result<Self, String> {
         #[cfg(windows)]
         {
@@ -655,7 +662,7 @@ impl Worker {
                                 );
                                 if output.is_none() && needs_device {
                                     check().map_err(|_|OutputFault::Cancelled)?;
-                                    output = Some(Output::open_for_source(factory(), clip.clone(), frame, source.clone())?);
+                                    output = Some(Output::open_for_source(request.side, factory(), clip.clone(), frame, source.clone())?);
                                 }
                                 check().map_err(|_|OutputFault::Cancelled)?;
                                 if let Some(output) = &mut output {
@@ -781,7 +788,7 @@ impl Worker {
                 // thread. Its Drop retains any buffers a failed driver still owns.
             })
             .map_err(|error| format!("Could not start the PCM device worker: {error}"))?;
-        Ok(Self { shared })
+        Ok(Self { shared, side: Side::new() })
     }
     fn submit_request(&self, clip: Option<Arc<Clip>>, generation: u64, action: Action, source_retired: Option<Arc<AtomicBool>>) {
         use std::sync::atomic::{AtomicBool, Ordering};
@@ -795,6 +802,7 @@ impl Worker {
         state.snapshot = None;
         state.busy = true;
         state.request = Some(Request {
+            side: self.side,
             clip,
             generation,
             action,

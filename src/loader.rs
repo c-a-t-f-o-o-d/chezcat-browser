@@ -43,7 +43,7 @@ pub(crate) use initial_viewport::{FirstView, InitialViewport, PreparedViewport, 
 pub(crate) mod page_decode;
 #[path = "page_store.rs"]
 mod page_store;
-pub(crate) use page_store::{DocumentNumber, WaitingDocument};
+pub(crate) use page_store::{DocumentNumber, WaitingDocument, Waits};
 
 pub(crate) fn read_local_media(path: &std::path::Path, limit: usize, cancel: &AtomicBool) -> Result<Vec<u8>, String> {
     read_local_media_checked(path,limit,&||check_cancel(cancel))
@@ -83,6 +83,8 @@ fn read_local_media_open(mut file: std::fs::File, limit: usize, check: &dyn Fn()
 /// User-controlled capabilities captured once for each document load.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LoadOptions {
+    /// Where the document opens and stays.
+    pub(crate) side: numbered::Side,
     pub media_limits: crate::media::Limits,
     pub audio_limits: crate::audio::Limits,
     /// Host-selected script policy; page content cannot change it.
@@ -138,6 +140,7 @@ impl LoadOptions {
 impl Default for LoadOptions {
     fn default() -> Self {
         Self {
+            side: numbered::Side::new(),
             media_limits: crate::media::Limits::default(),
             audio_limits: crate::audio::Limits::default(),
             stylesheet_limits: css::StylesheetLimits::default(),
@@ -393,11 +396,11 @@ fn script_storage_after_parser_records(doc: &Document, limit: usize) -> usize {
         .saturating_sub(parser_async_slot_bytes(doc))
 }
 
-fn resources_of_page(doc: &mut Document, mode: http::FetchMode, started: Instant) -> &mut ParserAsyncScripts {
+fn resources_of_page(side: numbered::Side, doc: &mut Document, mode: http::FetchMode, started: Instant) -> &mut ParserAsyncScripts {
     doc.parser_async_scripts.get_or_insert_with(|| ParserAsyncScripts {
         entries: Vec::new(),
         sheets: Vec::new(),
-        network: ParserNetwork::keep(ParserAsyncNetwork { mode, started, allowance: Arc::new(NetworkAllowance::default()) }),
+        network: ParserNetwork::keep(side, ParserAsyncNetwork { mode, started, allowance: Arc::new(NetworkAllowance::default()) }),
     })
 }
 
@@ -406,19 +409,19 @@ pub(crate) fn in_body(doc: &Document, node: usize) -> bool {
 }
 
 /// Leave a style sheet of the markup to the page.
-fn retain_parser_sheet(doc: &mut Document, node: usize, mode: http::FetchMode, started: Instant) -> Result<(), String> {
+fn retain_parser_sheet(side: numbered::Side, doc: &mut Document, node: usize, mode: http::FetchMode, started: Instant) -> Result<(), String> {
     let holds_drawing = !in_body(doc, node);
-    let sheets = &mut resources_of_page(doc, mode, started).sheets;
+    let sheets = &mut resources_of_page(side, doc, mode, started).sheets;
     sheets.try_reserve(1).map_err(|_| "Could not reserve the style sheets of the page.")?;
     sheets.push((node, holds_drawing));
     Ok(())
 }
 
-fn retain_parser_async_script(loaded: &mut Loaded, entry: ParserAsyncScript, script_payload: usize, limit: usize, mode: http::FetchMode, started: Instant) -> Result<(), String> {
+fn retain_parser_async_script(side: numbered::Side, loaded: &mut Loaded, entry: ParserAsyncScript, script_payload: usize, limit: usize, mode: http::FetchMode, started: Instant) -> Result<(), String> {
     let used = limit - script_storage_after_parser_records(&loaded.document, limit);
     let used = used.saturating_add(script_payload)
         .saturating_add(loaded.scripts.capacity().saturating_mul(std::mem::size_of::<Script>()));
-    let scripts = resources_of_page(&mut loaded.document, mode, started);
+    let scripts = resources_of_page(side, &mut loaded.document, mode, started);
     if scripts.entries.len() == scripts.entries.capacity() {
         let available = limit.saturating_sub(used);
         let before = scripts.entries.capacity();
@@ -1221,6 +1224,7 @@ fn load_request_prepared(
         network.bind_document_address(origin.clone(), *space)?;
     }
     let pool = http::Pool::new(cancel, trust)
+        .for_page(options.side)
         .with_resource_filter(&resource_filter)
         .with_network_trace(network.clone())
         .with_cookie_session(cookies, options.cookie_origin.clone())
@@ -1236,13 +1240,13 @@ fn load_request_prepared(
     };
     received.waited = started.elapsed();
     let page = page_load::PageOptions { complete, ..page_load::PageOptions::new(&options, mode) };
-    let network = page_port::Network::new(&pool, mode, received.location.clone(), progress, cancel);
+    let network = page_port::Network::new(options.side, &pool, mode, received.location.clone(), progress, cancel);
     let start = (received, page, first_view.clone());
     #[cfg(test)]
-    let start = crate::wire::across(start);
+    let start = crate::wire::across_line(options.side, start);
     let end = network.serve(deliver, |port| page_load::load(start.0, &start.1, &start.2, port))?;
     #[cfg(test)]
-    let end = crate::wire::across(end);
+    let end = crate::wire::across_line(options.side, end);
     end
 }
 
@@ -2014,7 +2018,7 @@ mod tests {
         let allowance = Arc::new(NetworkAllowance::default());
         allowance.state.lock().unwrap().unspent = 20;
         let started = Instant::now();
-        let network = ParserNetwork::keep(ParserAsyncNetwork {
+        let network = ParserNetwork::keep(numbered::Side::TEST, ParserAsyncNetwork {
             mode: http::FetchMode::FullReload, started, allowance: allowance.clone(),
         });
         let cancel = AtomicBool::new(false);
@@ -2033,7 +2037,7 @@ mod tests {
             assert_eq!(observed.recv_timeout(Duration::from_secs(2)).unwrap(), 16);
         });
         assert_eq!(allowance.state.lock().unwrap().unspent, 13);
-        let expired = ParserNetwork::keep(ParserAsyncNetwork {
+        let expired = ParserNetwork::keep(numbered::Side::TEST, ParserAsyncNetwork {
             mode: network.mode(), started: Instant::now() - Duration::from_secs(46), allowance,
         });
         assert!(expired.reserve(1, &cancel).is_err());
@@ -2693,7 +2697,7 @@ throw new Error('hidden detail');
         let cancel=AtomicBool::new(false);let trust=trust::Store::unconfigured();let pool=http::Pool::new(&cancel,&trust);
         let mut stats=LoadStats::new(Instant::now());let normal_budget=stats.remaining_bytes();stats.network_bytes=normal_budget-120;
         let options=LoadOptions::default();
-        page_port::Network::new(&pool,http::FetchMode::Normal,own.location.clone(),&|_|{},&cancel).serve(&mut |_|Ok(()),|port|{
+        page_port::Network::new(numbered::Side::TEST,&pool,http::FetchMode::Normal,own.location.clone(),&|_|{},&cancel).serve(&mut |_|Ok(()),|port|{
             port.policies(&loaded.csp);
             load_critical_resources(&mut loaded,&mut stats,&cancel,port,http::FetchMode::Normal,options.script_capacity,options.stylesheet_limits,options.parser_async_scripts)
         }).unwrap().unwrap();
@@ -3655,7 +3659,7 @@ throw new Error('hidden detail');
         assert_eq!(document.document.title, "Staged page");
         assert_eq!(document.styles.len(), 1);
         let prepared = document.stylesheet_cache.take().expect("worker prepared the staged stylesheet").into_cache();
-        let tree = document.document.number().take().unwrap();
+        let tree = document.document.number().take(document.document.side()).unwrap();
         let cascade = css::compute_with_environment_and_properties_cached(
             &tree, &document.styles, None, tree.media_environment, Some(&prepared),
         );

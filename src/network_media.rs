@@ -24,6 +24,7 @@ pub(crate) struct Context {
     pub(crate) policy_scope: usize,
     pub(crate) network: network_trace::Trace,
     pub(crate) retired: Arc<AtomicBool>,
+    pub(crate) side: crate::loader::numbered::Side,
 }
 
 impl Context {
@@ -65,6 +66,7 @@ impl Context {
             check(target, redirected)
         };
         let pool = http::Pool::new(cancel, &self.trust)
+            .for_page(self.side)
             .with_cookie_session(self.cookies.clone(), Some(self.origin.clone()))
             .with_network_trace(self.network.clone());
         let response = if let Some(credentials) = self.credentials {
@@ -167,7 +169,7 @@ mod tests {
         fn context(&self)->Context {
             let location=Location {url:Some(self.origin.clone()),path:None,root:None,fragment:None};
             let mut policy=csp::PolicySet::new(&location);policy.add_header("media-src 'self'");
-            Context {origin:self.origin.origin(),credentials:None,trust:Arc::new(trust::Store::unconfigured()),cookies:Arc::new(cookies::Session::default()),
+            Context {side:crate::loader::numbered::Side::TEST,origin:self.origin.origin(),credentials:None,trust:Arc::new(trust::Store::unconfigured()),cookies:Arc::new(cookies::Session::default()),
                 blocking:Arc::new(blocking::Policy::default()),policy,policy_scope:usize::MAX,network:network_trace::Trace::default(),retired:Arc::new(AtomicBool::new(false))}
         }
         fn requests(&self)->Vec<String> {self.requests.lock().unwrap().clone()}
