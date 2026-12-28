@@ -190,6 +190,8 @@ fn scripts_send_forms_and_change_controls() {
         ("b.type='password'", "ab/"),
         ("b.type='checkbox';b.required=true", "a/b"),
         ("b.type='text';b.required=false", "ab/"),
+        ("b.type='hidden';b.name='n';b.value='x'", "a/"),
+        ("b.type='text'", "ab/"),
         ("a.disabled=true", "b/"),
         ("a.disabled=false;f.onreset=function(){return false};f.reset()", "ab/"),
         ("f.onreset=null;f.reset()", "/"),
@@ -198,5 +200,73 @@ fn scripts_send_forms_and_change_controls() {
             document.title=[':user-valid',':user-invalid'].map(function(s){{return Array.prototype.map.call(document.querySelectorAll(s),function(e){{return e.id}}).join('')}}).join('/')");
         let outcome = page.console_eval(&mut doc, &mut forms, &source);
         assert_eq!((outcome.errors, doc.title.as_str()), (0, wanted), "{source}\n{}", page.report());
+    }
+}
+
+#[test]
+fn copies_of_controls_keep_their_state_and_not_the_marks_of_the_user() {
+    let markup = "<!DOCTYPE html><title>t</title><body><form id=f novalidate><input id=text value=d><input id=pass type=password value=d><input id=box type=checkbox><input id=radio type=radio name=r><textarea id=area>d</textarea><select id=list><option>1<option id=two>2</select><input id=hidden type=hidden value=d></form><div id=place></div>";
+    // The last script changes the default. Only state that nobody has changed follows it.
+    for (id, change, reads, was, there, default, after) in [
+        ("text", "e.value='x'", "[e.value,e.defaultValue]", "x,d", "x,d", "c.defaultValue='new'", "x,new"),
+        ("pass", "e.value='x'", "[e.value,e.defaultValue]", "x,d", "x,d", "c.defaultValue='new'", "x,new"),
+        ("area", "e.value='x'", "[e.value,e.defaultValue]", "x,d", "x,d", "c.defaultValue='new'", "x,new"),
+        ("text", "", "[e.value,e.defaultValue]", "d,d", "d,d", "c.defaultValue='new'", "new,new"),
+        ("box", "e.checked=true;e.indeterminate=true", "[e.checked,e.defaultChecked,e.indeterminate,e.matches(':indeterminate')]", "true,false,true,true", "true,false,true,true", "c.defaultChecked=true;c.defaultChecked=false", "true,false,true,true"),
+        ("box", "e.indeterminate=true", "[e.checked,e.defaultChecked,e.indeterminate]", "false,false,true", "false,false,true", "c.defaultChecked=true", "true,true,true"),
+        ("radio", "e.checked=true;e.indeterminate=true", "[e.checked,e.defaultChecked,e.indeterminate]", "true,false,true", "true,false,true", "c.defaultChecked=true;c.defaultChecked=false", "true,false,true"),
+        // An input of another type has these states too.
+        ("text", "e.checked=true;e.indeterminate=true", "[e.checked,e.defaultChecked,e.indeterminate]", "true,false,true", "true,false,true", "c.type='checkbox'", "true,false,true"),
+        // A list has no steps of its own, so its options follow their attributes.
+        ("list", "e.selectedIndex=1", "[e.selectedIndex,e.value]", "1,2", "0,1", "", "0,1"),
+        ("hidden", "e.value='x'", "[e.value,e.defaultValue]", "x,x", "x,x", "c.defaultValue='new'", "new,new"),
+    ] {
+        for copy in ["e.cloneNode(true)", "e.cloneNode(false)", "document.importNode(e,true)", "f.cloneNode(true).querySelector('#'+e.id)",
+            "document.importNode(document.cloneNode(true).getElementById(e.id),true)"] {
+            // The default of these two is their content, which such a copy does not have.
+            if matches!(id, "list" | "area") && copy.contains("false") { continue; }
+            // These two cannot come from another document yet.
+            if matches!(id, "radio" | "hidden") && copy.contains("getElementById") { continue; }
+            let mut page = crate::scripting::Page::new();
+            let mut doc = crate::html::parse(markup);
+            doc.scripting_enabled = true;
+            let mut forms = crate::forms::Forms::new(&doc);
+            page.start(&mut doc, &mut forms, &[]);
+            let source = format!("var f=document.getElementById('f'),e=document.getElementById('{id}');function read(e){{return {reads}.join()}}function marks(e){{return e.matches(':user-valid')||e.matches(':user-invalid')}}
+                {change};f.onsubmit=function(){{return false}};f.requestSubmit();var was=read(e),own=marks(e),c={copy},there=read(c),mark=marks(c);document.getElementById('place').appendChild(c);
+                mark=mark||marks(c);var placed=read(c);{default};document.title=[was,own,there,placed,mark,read(c),read(e)].join(' ')");
+            let outcome = page.console_eval(&mut doc, &mut forms, &source);
+            assert_eq!((outcome.errors, doc.title.clone()), (0, format!("{was} {} {there} {there} false {after} {was}", id != "hidden")), "{id} {change} {copy}\n{}", page.report());
+        }
+    }
+}
+
+#[test]
+fn a_reset_sees_the_changes_that_its_listeners_make() {
+    let markup = "<!DOCTYPE html><title>t</title><body><form id=f novalidate><input id=a value=d><input id=b type=checkbox checked><select id=s><option>1<option id=o selected>2</select><textarea id=t>d</textarea><output id=u>d</output></form><form id=g><input id=z value=d></form><input id=out value=d>";
+    for (listener, script, wanted) in [
+        // What a listener writes is reset too, and a new default counts.
+        ("a.value='late';b.checked=false;s.selectedIndex=0;t.value='late';u.value='late'", "f.reset()", "d true 1 d d | x x | 1"),
+        ("a.defaultValue='new';b.defaultChecked=false;t.defaultValue='new';u.defaultValue='new'", "f.reset()", "new false 1 new new | x x | 1"),
+        // The form of a control is the one it has after the event.
+        ("a.setAttribute('form','g');out.setAttribute('form','f')", "f.reset()", "x true 1 d d | x d | 1"),
+        ("a.remove()", "f.reset()", "x true 1 d d | x x | 1"),
+        // A reset inside of itself does nothing, and one of another form is complete at once.
+        ("f.reset();log+=a.value", "f.reset()", "d true 1 d d | x x | 1x"),
+        ("g.reset();log+=z.value+a.value", "f.reset()", "d true 1 d d | d x | 1dx"),
+        // The next one runs after a canceled one.
+        ("if(n===1)e.preventDefault()", "f.reset();log+=a.value;f.reset()", "d true 1 d d | x x | 1x2"),
+    ] {
+        let mut page = crate::scripting::Page::new();
+        let mut doc = crate::html::parse(markup);
+        doc.scripting_enabled = true;
+        let mut forms = crate::forms::Forms::new(&doc);
+        page.start(&mut doc, &mut forms, &[]);
+        let source = format!("function by(id){{return document.getElementById(id)}}var f=by('f'),g=by('g'),a=by('a'),b=by('b'),s=by('s'),t=by('t'),u=by('u'),z=by('z'),out=by('out'),log='',n=0;
+            a.value=z.value=out.value=t.value=u.value='x';b.checked=false;s.selectedIndex=0;
+            f.onreset=function(e){{n++;log+=n;{listener}}};{script};
+            document.title=[a.value,b.checked,s.selectedIndex,t.value,u.value].join(' ')+' | '+[z.value,out.value].join(' ')+' | '+log");
+        let outcome = page.console_eval(&mut doc, &mut forms, &source);
+        assert_eq!((outcome.errors, doc.title.as_str()), (0, wanted), "{listener}\n{}", page.report());
     }
 }

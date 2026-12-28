@@ -12,6 +12,15 @@ pub(crate) struct UserMarks {
     pub(crate) filled: bool,
 }
 
+impl Control {
+    /// A copy of an `input` keeps the state of a checkbox, whatever its type is
+    /// now. The marks of the user stay behind.
+    /// https://html.spec.whatwg.org/multipage/input.html#the-input-element:concept-node-clone-ext
+    pub(super) fn copy_checkedness(&mut self, original: &Control) {
+        (self.checked, self.dirty_checked, self.indeterminate) = (original.checked, original.dirty_checked, original.indeterminate);
+    }
+}
+
 impl Forms {
     /// The user edited a control. It had this text before, and a script or
     /// the user had written it.
