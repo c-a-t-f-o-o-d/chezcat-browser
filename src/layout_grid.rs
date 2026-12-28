@@ -80,6 +80,12 @@ impl GridBudget {
     }
 }
 
+/// An item of a grid and the part of the grid that it gets.
+struct GridPlace { child: usize, element: bool, left: i32, top: i32, width: i32, item_width: i32, offset: i32, row: usize }
+
+/// What comes back when an item is laid out.
+struct OpenGridItem { prior: Box<Flow>, start: Mark, original_width: Length }
+
 impl Engine<'_> {
     pub(super) fn withhold_incomplete_grid_geometry(
         &mut self,
@@ -473,17 +479,7 @@ impl Engine<'_> {
             group.complete = false; return group;
         }
         let Some(entries) = self.grid_entries(node) else { group.complete = false; return group; };
-        let columns = if style.grid_columns.tracks().is_some() {
-            let Some(columns) = self.explicit_grid_columns(node, style, &entries, width, depth) else {
-                group.complete = false; return group;
-            }; columns
-        } else {
-            let Some(width) = self.grid_column_width(node, width, depth) else { group.complete = false; return group; };
-            if !self.grid_budget.charge(0, std::mem::size_of::<super::grid_tracks::Column>()) { group.complete = false; return group; }
-            let mut columns = Vec::new();
-            if columns.try_reserve_exact(1).is_err() { group.complete = false; return group; }
-            columns.push(super::grid_tracks::Column { left: 0, width }); columns
-        };
+        let Some(columns) = self.used_grid_columns(node, style, &entries, width, depth) else { group.complete = false; return group; };
         let capacity = entries.len().min(limits::budget().entries);
         if !self.grid_budget.charge(0, capacity.saturating_mul(std::mem::size_of::<GridRow>() + std::mem::size_of::<i32>()))
             || group.rows.try_reserve_exact(capacity).is_err()
@@ -522,51 +518,10 @@ impl Engine<'_> {
                     Err(()) => { group.complete = false; width }
                 }
             };
-            let minimum_line_height = if entry.element
-                && !self.styles[child].skip_contents
-                && (self.replaced_image(child) || forms::kind(self.doc, child).is_some())
-            {
-                // A direct replaced item has no inline root of its own.
-                (0, 0)
-            } else {
-                self.line_metrics(style)
-            };
-            let mut flow = Flow::new(item_left, item_left.saturating_add(item_width.max(1)), item_top, style.align, style.white_space, minimum_line_height);
-            if !entry.element {
-                // Percentage indentation belongs to this anonymous item's actual
-                // inner width, including a fixed track or non-stretched item.
-                let indent = self.length(style.text_indent.length.clone(), item_width, style).unwrap_or(0);
-                flow = flow.with_indent(indent, style.text_indent.hanging, style.text_indent.each_line);
-            }
-            let prior = std::mem::replace(&mut self.flow, flow);
-            self.separate("\n");
-            let start = self.mark();
-            let original_width = self.styles[child].width.clone();
-            if entry.element {
-                match self.grid_item_width(child, style, width, depth) {
-                    Ok(Some(value)) => std::sync::Arc::make_mut(&mut self.styles[child]).width = value,
-                    Ok(None) => {}
-                    Err(()) => group.complete = false,
-                }
-            }
+            let place = GridPlace { child, element: entry.element, left: item_left, top: item_top, width, item_width, offset, row };
+            let open = self.open_grid_item(&place, style, depth, &mut group);
             for &child in &children[entry.nodes.clone()] { self.walk(child, link, depth + 1); }
-            std::sync::Arc::make_mut(&mut self.styles[child]).width = original_width;
-            self.finish_line(false, 0);
-            let natural_height = self.flow.y.saturating_sub(item_top).max(0);
-            let span = Span { start, end: self.mark() };
-            if entry.element && !self.grid_item_inline_position(child, style, item_left, width, span) { group.complete = false; }
-            else if !entry.element && item_width != width {
-                let spare = width.saturating_sub(item_width);
-                let dx = style.justify_items.offset(spare, style.spacing_rtl, style.spacing_rtl);
-                if dx != 0 {
-                    if self.grid_work(Self::grid_span_work(span)) { self.move_span(span, dx, 0); }
-                    else { group.complete = false; }
-                }
-            }
-            if entry.element && self.boxes.get(child).is_some_and(|record| !record.grid_complete()) { group.complete = false; }
-            self.flow = prior;
-            group.rows.push(GridRow { node: entry.element.then_some(child), span, natural_height, offset, row });
-            group.row_heights[row] = group.row_heights[row].max(natural_height);
+            let natural_height = self.close_grid_item(&place, style, open, &mut group);
             if self.finished() || item_top.saturating_add(natural_height) >= MAX_HEIGHT { group.complete = false; break; }
         }
         group.natural_height = group.natural_height.saturating_add(group.row_heights.last().copied().unwrap_or(0)).min(MAX_HEIGHT);
@@ -575,6 +530,75 @@ impl Engine<'_> {
         self.flow.x = left;
         self.flow.space_pending = false;
         group
+    }
+
+    #[inline(never)]
+    fn used_grid_columns(&mut self, node: usize, style: &Style, entries: &[GridEntry], width: i32, depth: usize) -> Option<Vec<super::grid_tracks::Column>> {
+        if style.grid_columns.tracks().is_some() { return self.explicit_grid_columns(node, style, entries, width, depth); }
+        let width = self.grid_column_width(node, width, depth)?;
+        if !self.grid_budget.charge(0, std::mem::size_of::<super::grid_tracks::Column>()) { return None; }
+        let mut columns = Vec::new();
+        columns.try_reserve_exact(1).ok()?;
+        columns.push(super::grid_tracks::Column { left: 0, width });
+        Some(columns)
+    }
+
+    /// Start the flow of an item with its used width.
+    #[inline(never)]
+    fn open_grid_item(&mut self, place: &GridPlace, style: &Style, depth: usize, group: &mut GridGroup) -> OpenGridItem {
+        let GridPlace { child, element, left, top, width, item_width, .. } = *place;
+        let minimum_line_height = if element
+            && !self.styles[child].skip_contents
+            && (self.replaced_image(child) || forms::kind(self.doc, child).is_some())
+        {
+            // A direct replaced item has no inline root of its own.
+            (0, 0)
+        } else {
+            self.line_metrics(style)
+        };
+        let mut flow = Flow::new(left, left.saturating_add(item_width.max(1)), top, style.align, style.white_space, minimum_line_height);
+        if !element {
+            // Percentage indentation belongs to this anonymous item's actual
+            // inner width, including a fixed track or non-stretched item.
+            let indent = self.length(style.text_indent.length.clone(), item_width, style).unwrap_or(0);
+            flow = flow.with_indent(indent, style.text_indent.hanging, style.text_indent.each_line);
+        }
+        let prior = Box::new(std::mem::replace(&mut self.flow, flow));
+        self.separate("\n");
+        let start = self.mark();
+        let original_width = self.styles[child].width.clone();
+        if element {
+            match self.grid_item_width(child, style, width, depth) {
+                Ok(Some(value)) => std::sync::Arc::make_mut(&mut self.styles[child]).width = value,
+                Ok(None) => {}
+                Err(()) => group.complete = false,
+            }
+        }
+        OpenGridItem { prior, start, original_width }
+    }
+
+    /// Put the item at its place in the column and return its height.
+    #[inline(never)]
+    fn close_grid_item(&mut self, place: &GridPlace, style: &Style, open: OpenGridItem, group: &mut GridGroup) -> i32 {
+        let GridPlace { child, element, left, top, width, item_width, offset, row } = *place;
+        std::sync::Arc::make_mut(&mut self.styles[child]).width = open.original_width;
+        self.finish_line(false, 0);
+        let natural_height = self.flow.y.saturating_sub(top).max(0);
+        let span = Span { start: open.start, end: self.mark() };
+        if element && !self.grid_item_inline_position(child, style, left, width, span) { group.complete = false; }
+        else if !element && item_width != width {
+            let spare = width.saturating_sub(item_width);
+            let dx = style.justify_items.offset(spare, style.spacing_rtl, style.spacing_rtl);
+            if dx != 0 {
+                if self.grid_work(Self::grid_span_work(span)) { self.move_span(span, dx, 0); }
+                else { group.complete = false; }
+            }
+        }
+        if element && self.boxes.get(child).is_some_and(|record| !record.grid_complete()) { group.complete = false; }
+        self.flow = *open.prior;
+        group.rows.push(GridRow { node: element.then_some(child), span, natural_height, offset, row });
+        group.row_heights[row] = group.row_heights[row].max(natural_height);
+        natural_height
     }
 
     pub(super) fn position_grid(

@@ -178,6 +178,13 @@ impl Engine<'_> {
             }
             return Vec::new();
         }
+        self.table_with_rows(index, style, link, depth, width, rows)
+    }
+
+    /// The rows are laid out apart from the way through elements without rows,
+    /// which nest without the stack that rows take.
+    #[inline(never)]
+    fn table_with_rows(&mut self, index: usize, style: &Style, link: Option<usize>, depth: usize, width: i32, rows: Vec<TableRow>) -> Vec<(usize, ClientBox)> {
         let columns = self.table_columns(&rows, depth);
         let gaps = style
             .border_spacing.clone()
