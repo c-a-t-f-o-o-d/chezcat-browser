@@ -17,7 +17,7 @@ mod length;
 mod presentation;
 #[path="image_svg_xml.rs"]
 mod xml;
-use xml::{parse_xml, read_xml};
+use xml::{parse_xml, read_xml, SVG_NAMESPACE, XLINK_NAMESPACE};
 pub(super) use xml::looks_like;
 #[path="image_svg_selector.rs"]
 mod selector;
@@ -3114,6 +3114,8 @@ fn prepare<'a>(
     };
     let context = geometry.as_ref().and_then(|values| values[0]);
     let rules = stylesheet::matched(&nodes, surroundings(root, used, context)?, &mut work)?;
+    selector::drop_foreign(&mut nodes);
+    let root = &nodes[0];
     let root_style = computed(root, &target.initial(fallback), &rules[0], fallback, true, context, None)?;
     if let Some(own) = target.own { own.set(own_size(root, &root_style)?); }
     let (width, height) = match target.glyph {
@@ -3688,6 +3690,9 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+#[path="image_svg_names_tests.rs"]
+mod names_tests;
 #[cfg(test)]
 #[path="image_svg_geometry_tests.rs"]
 mod geometry_tests;

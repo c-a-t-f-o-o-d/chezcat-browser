@@ -2,7 +2,7 @@
 //! Invalid rules are dropped as https://www.w3.org/TR/css-syntax-3/ defines,
 //! and nothing that a sheet names is fetched.
 use super::*;
-use crate::css::syntax;
+use crate::css::{selector_names::Namespaces, syntax};
 use super::selector::{Key, Place, Selector, Stop};
 
 const MAX_RULES: usize = 4096;
@@ -63,11 +63,11 @@ pub(super) fn find(text: &str, wanted: &[char]) -> Option<usize> {
 
 impl Sheet {
     /// Read the rules of one block. `text` has no comments.
-    fn read(&mut self, text: &str, environment: crate::css::MediaEnvironment, depth: usize, work: &mut Work<'_>) -> ImageResult<()> {
+    fn read(&mut self, text: &str, names: &Namespaces, environment: crate::css::MediaEnvironment, depth: usize, work: &mut Work<'_>) -> ImageResult<()> {
         let mut at = 0;
         while let Some(rule) = syntax::rule(text, at, depth != 0) {
             let (start, open) = match rule {
-                // Imports, character sets and namespaces have no block.
+                // Imports and character sets have no block, and namespaces are read before.
                 syntax::Rule::Close(behind) | syntax::Rule::Statement(_, _, behind) => {
                     work.tick(behind - at + 1)?;
                     at = behind;
@@ -95,10 +95,10 @@ impl Sheet {
                             crate::css::media_query_list_matches(query, Some(environment))
                         } else {
                             work.tick(query.len() * 4)?;
-                            supports::holds(query)
+                            supports::holds(query, names)
                         };
                         if applies {
-                            self.read(body, environment, depth + 1, work)?;
+                            self.read(body, names, environment, depth + 1, work)?;
                         }
                     }
                     name @ ("layer" | "container" | "scope" | "starting-style") => {
@@ -109,7 +109,7 @@ impl Sheet {
                 }
                 continue;
             }
-            let selectors = match selector::parse(prelude) {
+            let selectors = match selector::parse(prelude, names) {
                 Ok(selectors) => selectors,
                 Err(Stop::Invalid) => continue,
                 Err(Stop::Unsupported(message)) => return Err(message.into()),
@@ -144,7 +144,8 @@ pub(super) fn matched(nodes: &[Node], environment: crate::css::MediaEnvironment,
     let mut sheet = Sheet::default();
     for index in sheets(nodes, environment) {
         let text = crate::css::without_comments(&syntax::prepared(nodes[index].text.as_str().into()));
-        sheet.read(&text, environment, 0, work)?;
+        work.tick(text.len() / 16)?;
+        sheet.read(&text, &Namespaces::of(&text), environment, 0, work)?;
     }
     let mut out = vec![Vec::new(); nodes.len()];
     if sheet.rules.is_empty() {
@@ -173,7 +174,7 @@ pub(super) fn matched(nodes: &[Node], environment: crate::css::MediaEnvironment,
         candidates.extend_from_slice(&general);
         let classes = node.attr("class").unwrap_or("").split_ascii_whitespace().map(|name| (b'.', name));
         let id = node.attr("id").map(|name| (b'#', name));
-        for key in classes.chain(id).chain([(b' ', node.name.as_str())]) {
+        for key in classes.chain(id).chain([(b' ', node.name.rsplit_once('|').map_or(node.name.as_str(), |(_, local)| local))]) {
             work.tick(1)?;
             if let Some(rules) = names.get(&key) {
                 work.tick(rules.len())?;

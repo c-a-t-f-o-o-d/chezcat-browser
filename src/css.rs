@@ -29,7 +29,7 @@ mod selector_comments;
 #[path="css_selector_groups.rs"]
 mod selector_groups;
 #[path = "css_selector_names.rs"]
-mod selector_names;
+pub(crate) mod selector_names;
 pub use media::{Hover, MediaEnvironment};
 pub(crate) use media::media_can_match;
 
