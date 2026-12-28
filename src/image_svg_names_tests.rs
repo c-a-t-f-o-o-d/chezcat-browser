@@ -118,3 +118,14 @@ fn svg_selectors_can_be_long_and_go_back() {
         assert_eq!(red("", &selector, "", &body), expected, "{}", &selector[..selector.len().min(30)]);
     }
 }
+
+#[test]
+fn svg_selectors_know_languages_and_directions() {
+    for (selector, found) in [
+        ("rect:lang(en)", true), ("rect:lang('*-GB', de)", true), (":lang(de)", false), (":lang('')", false), ("rect:dir(ltr)", true),
+        ("rect:dir(rtl)", false), ("rect:dir(x)", false), ("rect:not(:dir(rtl)):not(:visited):not(:read-only)", true), ("rect:lang(en,)", false), ("rect:lang(1)", false),
+    ] {
+        assert_eq!(red("", selector, "xml:lang='en-Latn-GB'", "<g><rect id='box' width='4' height='4'/></g>"), found, "{selector}");
+    }
+    assert!(red("", ":lang('')", "xml:lang='en'", "<g lang=''><rect id='box' width='4' height='4'/></g>"));
+}
