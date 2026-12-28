@@ -255,7 +255,10 @@ struct Job {
 struct Shared {
     queue: VecDeque<Job>,
     completed: VecDeque<Completion>,
-    active: Option<Active>,
+    active: Vec<Active>,
+    /// Threads that send requests, and how many of them have no request.
+    threads: usize,
+    resting: usize,
     reserved_deliveries: usize,
     stopping: bool,
     used: Arc<AtomicUsize>,
@@ -274,12 +277,32 @@ impl Active {
     }
 }
 impl Shared {
-    fn release_active(&mut self) {
-        self.reserved_deliveries -= self.active.take().unwrap().reserved_deliveries();
+    fn active(&mut self, request: &Request) -> Option<&mut Active> {
+        self.active.iter_mut().find(|active| Arc::ptr_eq(&active.cancel, &request.cancel))
     }
+    fn release_active(&mut self, request: &Request) {
+        let at = self.active.iter().position(|active| Arc::ptr_eq(&active.cancel, &request.cancel)).unwrap();
+        self.reserved_deliveries -= self.active.swap_remove(at).reserved_deliveries();
+        self.resting += 1;
+    }
+}
+/// Requests of one document that are on their way at the same time. The set of
+/// connections decides how many of them one server gets, so a server that
+/// answers late does not hold up the requests to another one.
+const PARALLEL: usize = 32;
+
+/// What a thread needs to send requests.
+struct Sender {
+    state: Arc<(Mutex<Shared>, Condvar)>,
+    trust: Arc<crate::trust::Store>,
+    cookies: Arc<crate::cookies::Session>,
+    /// This cache is retired with its document. A replacement worker never
+    /// inherits the previous document's grants.
+    preflights: http::script_request::PreflightCache,
 }
 pub(crate) struct Worker {
     state: Arc<(Mutex<Shared>, Condvar)>,
+    sender: Arc<Sender>,
     side: Side,
 }
 /// Metadata shared by the header task and the terminal response. The
@@ -407,9 +430,7 @@ fn publish_headers(
         // Live Fetch owns a header slot from admission. Other consumers
         // publish optional previews only when they cannot displace a reservation.
         let spare = state.completed.capacity() - state.completed.len();
-        let headers_reserved = state.active.as_ref().is_some_and(|active| {
-            active.headers_pending && Arc::ptr_eq(&active.cancel, &request.cancel)
-        });
+        let headers_reserved = state.active(request).is_some_and(|active| active.headers_pending);
         if state.stopping || request.cancel.load(Ordering::Acquire) || request.timeout.expired()
             || (!headers_reserved && spare <= state.reserved_deliveries) {
             return None;
@@ -417,7 +438,7 @@ fn publish_headers(
         let head = ResponseHead::retain(response, kind, state.used.clone(), state.limit).ok()?;
         let storage = Lease::empty(state.used.clone());
         if headers_reserved {
-            state.active.as_mut().unwrap().headers_pending = false;
+            state.active(request).unwrap().headers_pending = false;
             state.reserved_deliveries -= 1;
         }
         state.completed.push_back(Completion {
@@ -440,7 +461,7 @@ fn publish_upload(shared: &(Mutex<Shared>, Condvar), epoch: u64, request: &Arc<R
         if state.stopping || request.cancel.load(Ordering::Acquire) || request.timeout.expired() {
             return;
         }
-        let active = state.active.as_mut().unwrap();
+        let active = state.active(request).unwrap();
         if !active.upload_pending {
             return;
         }
@@ -579,7 +600,9 @@ impl Worker {
             Mutex::new(Shared {
                 queue: VecDeque::new(),
                 completed: VecDeque::new(),
-                active: None,
+                active: Vec::new(),
+                threads: 0,
+                resting: 0,
                 reserved_deliveries: 0,
                 stopping: false,
                 used,
@@ -589,164 +612,24 @@ impl Worker {
             }),
             Condvar::new(),
         ));
-        let shared = state.clone();
-        // This worker is retired with its document. A replacement worker
-        // never inherits the previous document's grants.
-        let preflight_cache = http::script_request::PreflightCache::default();
+        let sender = Arc::new(Sender { state: state.clone(), trust, cookies, preflights: Default::default() });
+        let worker = Self { state, sender, side: Side::new() };
+        worker.start(&mut worker.state.0.lock().unwrap())?;
+        Ok(worker)
+    }
+
+    /// One more thread for the requests that wait.
+    fn start(&self, state: &mut Shared) -> Result<(), String> {
+        let sender = self.sender.clone();
         std::thread::Builder::new()
             .name("script-requests".into())
-            .spawn(move || loop {
-                let (job, available) = {
-                    let mut state = shared.0.lock().unwrap();
-                    while state.queue.is_empty() && !state.stopping {
-                        state = shared.1.wait(state).unwrap();
-                    }
-                    if state.stopping {
-                        return;
-                    }
-                    let job = state.queue.pop_front().unwrap();
-                    state.active = Some(Active {
-                        cancel: job.request.cancel.clone(),
-                        upload_pending: job.request.observe_upload,
-                        headers_pending: job.request.reserves_header_delivery(),
-                    });
-                    let available = state
-                        .limit
-                        .saturating_sub(state.used.load(Ordering::Acquire));
-                    (job, available)
-                };
-                if job.request.cancel.load(Ordering::Acquire) {
-                    shared.0.lock().unwrap().release_active();
-                    continue;
-                }
-                let request = &job.request;
-                let mut preview = None;
-                let mut terminal = None;
-                let mut result = if request.timeout.expired() {
-                    Err(Failure::Timeout)
-                } else {
-                    // Apply the origin boundary before every send, including redirects.
-                    let filter = |url: &HttpUrl| {
-                        request.authorize_target(url)?;
-                        job.blocking.check(url)
-                    };
-                    let pool = http::Pool::new(&request.cancel, &trust)
-                        .for_page(job.side)
-                        .with_script_timeout(&request.timeout)
-                        .with_script_preflight_cache(&preflight_cache)
-                        .with_cookie_session(cookies.clone(), Some(request.origin.clone()))
-                        .with_network_trace(job.network)
-                        .with_resource_filter(&filter);
-                    let response_limit = request.response_limit.min(available);
-                    let mut last_progress: Option<Instant> = None;
-                    let mut observe = |kind, update: http::script_request::ResponseUpdate<'_>| {
-                        match update {
-                            http::script_request::ResponseUpdate::Headers(response) => {
-                                preview = publish_headers(&shared, job.epoch, request, response, kind);
-                            }
-                            http::script_request::ResponseUpdate::Body(prefix, terminal_bytes) => {
-                                let Some(head) = preview.as_ref() else { return; };
-                                if last_progress.is_some_and(|last| last.elapsed() < Duration::from_millis(50))
-                                    || head.header("content-length")
-                                        .and_then(|length| length.parse::<usize>().ok()) == Some(prefix.len())
-                                {
-                                    return;
-                                }
-                                last_progress = Some(Instant::now());
-                                publish_body(&shared, job.epoch, request, head, prefix, terminal_bytes, &mut terminal);
-                            }
-                        }
-                    };
-                    let mut body_sent = || publish_upload(&shared, job.epoch, request);
-                    // Start the same overall HTTP budget before the transport
-                    // so digest work after download cannot extend that budget.
-                    let integrity_deadline = (!request.integrity.is_empty())
-                        .then(|| pool.new_overall_deadline());
-                    pool.fetch_script_request_observed(
-                        &request.target,
-                        &request.outgoing,
-                        response_limit,
-                        &request.origin,
-                        request.credentials,
-                        &request.policy,
-                        &filter,
-                        request.force_preflight,
-                        match request.target_scope {
-                            TargetScope::Cors => http::ScriptFetchMode::Cors,
-                            TargetScope::NoCors => http::ScriptFetchMode::NoCors,
-                            TargetScope::SameOrigin => http::ScriptFetchMode::SameOrigin,
-                        },
-                        request.cache_mode,
-                        request.redirect,
-                        request.origin_header,
-                        request.referrer.as_ref().map(|(spec, document)| (spec, document)),
-                        request.integrity.is_empty().then_some(
-                            &mut observe as &mut dyn FnMut(ScriptResponseKind, http::script_request::ResponseUpdate<'_>),
-                        ),
-                        request.observe_upload.then_some(&mut body_sent as &mut dyn FnMut()),
-                    )
-                    .map_err(Failure::Network)
-                    .and_then(|(response, kind)| {
-                        // Integrity handover is terminal. No response header or
-                        // decoded prefix has been queued for script yet.
-                        if let Some(deadline) = integrity_deadline {
-                            let deadline = deadline.map_err(Failure::Network)?;
-                            let (used, limit) = {
-                                let state = shared.0.lock().unwrap();
-                                (state.used.clone(), state.limit)
-                            };
-                            terminal = Some(request.verify_fetch_integrity(&response, kind, deadline, used, limit)?);
-                        }
-                        Ok((response, kind))
-                    })
-                };
-                if request.timeout.expired() {
-                    result = Err(Failure::Timeout);
-                }
-                let wake = {
-                    let mut state = shared.0.lock().unwrap();
-                    state.release_active();
-                    if state.stopping {
-                        return;
-                    }
-                    if request.cancel.load(Ordering::Acquire) {
-                        continue;
-                    }
-                    let (result, storage) = match result {
-                        Ok((response, kind)) => match Reply::finish(response, kind, preview, terminal, state.used.clone(), state.limit) {
-                            Ok((reply, storage)) => (Ok(reply), Some(storage)),
-                            Err(error) => (Err(error), None),
-                        },
-                        Err(error) => {
-                            // The queued or delivered preview retains its own head.
-                            drop(preview);
-                            drop(terminal);
-                            let bytes = match &error {
-                                Failure::Network(message) => message.capacity(),
-                                _ => 0,
-                            };
-                            match Lease::new(state.used.clone(), bytes, state.limit) {
-                                Ok(storage) => (Err(error), Some(storage)),
-                                Err(_) => (Err(Failure::Storage), None),
-                            }
-                        }
-                    };
-                    assert!(
-                        state.completed.len() < state.completed.capacity(),
-                        "Admitted request requires a reserved completion slot"
-                    );
-                    state.completed.push_back(Completion {
-                        epoch: job.epoch,
-                        request: job.request,
-                        delivery: Delivery::Finished(result, storage),
-                    });
-                    state.wake.clone()
-                };
-                wake();
-            })
+            .spawn(move || sender.run())
             .map_err(|error| format!("Cannot start native script request worker: {error}"))?;
-        Ok(Self { state, side: Side::new() })
+        state.threads += 1;
+        state.resting += 1;
+        Ok(())
     }
+
     pub(crate) fn submit(
         &self,
         epoch: u64,
@@ -795,6 +678,8 @@ impl Worker {
             _storage: storage,
         });
         state.reserved_deliveries = reserved;
+        // The threads that run take the request when no other one can start.
+        if state.resting < state.queue.len() && state.threads < PARALLEL { let _ = self.start(&mut state); }
         self.state.1.notify_one();
         Ok(())
     }
@@ -817,7 +702,7 @@ impl Worker {
     }
     pub(crate) fn cancel(&self) {
         let mut state = self.state.0.lock().unwrap();
-        if let Some(active) = &state.active {
+        for active in &state.active {
             active.cancel.store(true, Ordering::Release);
         }
         for job in &state.queue {
@@ -825,14 +710,169 @@ impl Worker {
         }
         state.queue.clear();
         state.completed.clear();
-        state.reserved_deliveries = state.active.as_ref().map_or(0, Active::reserved_deliveries);
+        state.reserved_deliveries = state.active.iter().map(Active::reserved_deliveries).sum();
+    }
+}
+impl Sender {
+    fn run(&self) {
+        let Self { state: shared, trust, cookies, preflights } = self;
+        loop {
+        let (job, available) = {
+            let mut state = shared.0.lock().unwrap();
+            while state.queue.is_empty() && !state.stopping {
+                    state = shared.1.wait(state).unwrap();
+            }
+            if state.stopping {
+                return;
+            }
+            let job = state.queue.pop_front().unwrap();
+            state.resting -= 1;
+            state.active.push(Active {
+                cancel: job.request.cancel.clone(),
+                upload_pending: job.request.observe_upload,
+                headers_pending: job.request.reserves_header_delivery(),
+            });
+            let available = state
+                .limit
+                .saturating_sub(state.used.load(Ordering::Acquire));
+            (job, available)
+        };
+        if job.request.cancel.load(Ordering::Acquire) {
+            shared.0.lock().unwrap().release_active(&job.request);
+            continue;
+        }
+        let request = &job.request;
+        let mut preview = None;
+        let mut terminal = None;
+        let mut result = if request.timeout.expired() {
+            Err(Failure::Timeout)
+        } else {
+            // Apply the origin boundary before every send, including redirects.
+            let filter = |url: &HttpUrl| {
+                request.authorize_target(url)?;
+                job.blocking.check(url)
+            };
+            let pool = http::Pool::new(&request.cancel, trust)
+                .for_page(job.side)
+                .with_script_timeout(&request.timeout)
+                .with_script_preflight_cache(preflights)
+                .with_cookie_session(cookies.clone(), Some(request.origin.clone()))
+                .with_network_trace(job.network)
+                .with_resource_filter(&filter);
+            let response_limit = request.response_limit.min(available);
+            let mut last_progress: Option<Instant> = None;
+            let mut observe = |kind, update: http::script_request::ResponseUpdate<'_>| {
+                match update {
+                    http::script_request::ResponseUpdate::Headers(response) => {
+                        preview = publish_headers(&shared, job.epoch, request, response, kind);
+                    }
+                    http::script_request::ResponseUpdate::Body(prefix, terminal_bytes) => {
+                        let Some(head) = preview.as_ref() else { return; };
+                        if last_progress.is_some_and(|last| last.elapsed() < Duration::from_millis(50))
+                            || head.header("content-length")
+                                .and_then(|length| length.parse::<usize>().ok()) == Some(prefix.len())
+                        {
+                            return;
+                        }
+                        last_progress = Some(Instant::now());
+                        publish_body(&shared, job.epoch, request, head, prefix, terminal_bytes, &mut terminal);
+                    }
+                }
+            };
+            let mut body_sent = || publish_upload(&shared, job.epoch, request);
+            // Start the same overall HTTP budget before the transport
+            // so digest work after download cannot extend that budget.
+            let integrity_deadline = (!request.integrity.is_empty())
+                .then(|| pool.new_overall_deadline());
+            pool.fetch_script_request_observed(
+                &request.target,
+                &request.outgoing,
+                response_limit,
+                &request.origin,
+                request.credentials,
+                &request.policy,
+                &filter,
+                request.force_preflight,
+                match request.target_scope {
+                    TargetScope::Cors => http::ScriptFetchMode::Cors,
+                    TargetScope::NoCors => http::ScriptFetchMode::NoCors,
+                    TargetScope::SameOrigin => http::ScriptFetchMode::SameOrigin,
+                },
+                request.cache_mode,
+                request.redirect,
+                request.origin_header,
+                request.referrer.as_ref().map(|(spec, document)| (spec, document)),
+                request.integrity.is_empty().then_some(
+                    &mut observe as &mut dyn FnMut(ScriptResponseKind, http::script_request::ResponseUpdate<'_>),
+                ),
+                request.observe_upload.then_some(&mut body_sent as &mut dyn FnMut()),
+            )
+            .map_err(Failure::Network)
+            .and_then(|(response, kind)| {
+                // Integrity handover is terminal. No response header or
+                // decoded prefix has been queued for script yet.
+                if let Some(deadline) = integrity_deadline {
+                    let deadline = deadline.map_err(Failure::Network)?;
+                    let (used, limit) = {
+                        let state = shared.0.lock().unwrap();
+                        (state.used.clone(), state.limit)
+                    };
+                    terminal = Some(request.verify_fetch_integrity(&response, kind, deadline, used, limit)?);
+                }
+                Ok((response, kind))
+            })
+        };
+        if request.timeout.expired() {
+            result = Err(Failure::Timeout);
+        }
+        let wake = {
+            let mut state = shared.0.lock().unwrap();
+            state.release_active(&job.request);
+            if state.stopping {
+                return;
+            }
+            if request.cancel.load(Ordering::Acquire) {
+                continue;
+            }
+            let (result, storage) = match result {
+                Ok((response, kind)) => match Reply::finish(response, kind, preview, terminal, state.used.clone(), state.limit) {
+                    Ok((reply, storage)) => (Ok(reply), Some(storage)),
+                    Err(error) => (Err(error), None),
+                },
+                Err(error) => {
+                    // The queued or delivered preview retains its own head.
+                    drop(preview);
+                    drop(terminal);
+                    let bytes = match &error {
+                        Failure::Network(message) => message.capacity(),
+                        _ => 0,
+                    };
+                    match Lease::new(state.used.clone(), bytes, state.limit) {
+                        Ok(storage) => (Err(error), Some(storage)),
+                        Err(_) => (Err(Failure::Storage), None),
+                    }
+                }
+            };
+            assert!(
+                state.completed.len() < state.completed.capacity(),
+                "Admitted request requires a reserved completion slot"
+            );
+            state.completed.push_back(Completion {
+                epoch: job.epoch,
+                request: job.request,
+                delivery: Delivery::Finished(result, storage),
+            });
+            state.wake.clone()
+        };
+        wake();
+        }
     }
 }
 impl Drop for Worker {
     fn drop(&mut self) {
         self.cancel();
         self.state.0.lock().unwrap().stopping = true;
-        self.state.1.notify_one();
+        self.state.1.notify_all();
     }
 }
 
@@ -892,6 +932,32 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1));
         }
     }
+    #[test]
+    fn leaving_a_page_ends_all_of_its_requests() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = crate::url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap().0;
+        let (used, trace) = (Arc::new(AtomicUsize::new(0)), crate::network_trace::Trace::default());
+        let worker = worker(used.clone());
+        for id in 0..4 {
+            worker.submit(1, spec(used.clone(), &url, id, 0), Arc::default(), trace.clone()).unwrap();
+        }
+        let _open: Vec<_> = (0..4).map(|_| listener.accept().unwrap()).collect();
+        let active = worker.state.0.lock().unwrap().active.len();
+        assert_eq!(active, 4);
+        worker.cancel();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !worker.state.0.lock().unwrap().active.is_empty() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // The threads take the next requests, and none of the old ones ends.
+        assert!(worker.poll().is_none());
+        let count = |state: &Shared| (state.reserved_deliveries, state.threads, state.resting);
+        let counted = count(&worker.state.0.lock().unwrap());
+        assert_eq!(counted, (0, 4, 4));
+        retire(worker, &used);
+    }
+
     fn retire(worker: Worker, used: &Arc<AtomicUsize>) {
         let weak = Arc::downgrade(&worker.state);
         drop(worker);
@@ -1093,7 +1159,9 @@ mod tests {
             Mutex::new(Shared {
                 queue: VecDeque::new(),
                 completed: VecDeque::with_capacity(2),
-                active: Some(Active {
+                threads: 0,
+                resting: 0,
+                active: vec!(Active {
                     cancel: request.cancel.clone(),
                     upload_pending: false,
                     headers_pending: true,
@@ -1131,7 +1199,7 @@ mod tests {
         let queued = state.completed.front().unwrap();
         assert!(matches!(queued.delivery, Delivery::Headers(..)));
         assert!(Arc::ptr_eq(&queued.request, &request));
-        state.release_active();
+        state.release_active(&request);
         assert_eq!(state.reserved_deliveries, 0);
         drop(state);
         drop(shared);
@@ -1173,7 +1241,9 @@ mod tests {
             Mutex::new(Shared {
                 queue: VecDeque::new(),
                 completed: VecDeque::with_capacity(2),
-                active: None,
+                active: Vec::new(),
+                threads: 0,
+                resting: 0,
                 reserved_deliveries: 1,
                 stopping: false,
                 used: used.clone(),

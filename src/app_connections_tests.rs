@@ -23,6 +23,8 @@ fn server(answer: fn(&str) -> (&'static str, &'static str)) -> (String, Seen) {
             }
             let path = String::from_utf8(head).unwrap().split(' ').nth(1).unwrap().to_owned();
             notes.lock().unwrap().push((number, path.clone()));
+            // News comes after the last question.
+            while path == "/news" && !notes.lock().unwrap().iter().any(|(_, path)| path == "/last") { std::thread::sleep(Duration::from_millis(1)); }
             let (kind, body) = answer(&path);
             if write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\r\n{body}", body.len()).is_err() { return; }
         });
@@ -79,5 +81,20 @@ fn everything_that_pages_ask_a_server_for_comes_over_one_connection() {
         assert_eq!(seen.iter().map(|(_, path)| path.as_str()).collect::<Vec<_>>(),
             ["/first", "/a.js", "/a.css", "/a.ppm", "/one", "/two", "/three", "/second", "/b.js"]);
         assert!(seen.iter().all(|(connection, _)| *connection == 0), "{seen:?}");
+    });
+}
+
+#[test]
+fn a_request_without_an_answer_holds_up_no_other_one() {
+    both(|app| {
+        let (address, seen) = server(|path| match path {
+            "/page" => ("text/html", "<!doctype html><title>-</title><script>
+                var log=[],options={referrerPolicy:'no-referrer'},ask=function(path,then){fetch(path,options).then(function(){log.push(path);if(then)then();if(log.length==5)document.title=log.slice(0,2).join(' ')})};
+                ask('/news');ask('/news');
+                var request=new XMLHttpRequest;request.open('GET','/xhr');request.onload=function(){log.push('/xhr');ask('/next',function(){ask('/last')})};request.send()</script>"),
+            _ => ("text/plain", "ok"),
+        });
+        go(app, &format!("{address}/page"), "/xhr /next");
+        assert_eq!(seen.lock().unwrap().len(), 6);
     });
 }

@@ -106,6 +106,8 @@ struct State {
     idle: Vec<Idle>,
     /// How many connections of each kind are at work.
     busy: Vec<(Key, usize)>,
+    /// Requests that wait for a place.
+    queued: usize,
     /// Connections that still say goodbye.
     leaving: Vec<Connection>,
     /// Counts how often the user has cleared the traces of the visits.
@@ -193,6 +195,9 @@ impl Connections {
 
     #[cfg(test)]
     pub(super) fn waiting(&self) -> usize { self.0.lock().idle.len() }
+
+    #[cfg(test)]
+    pub(super) fn queued(&self) -> usize { self.0.lock().queued }
 
     /// As if this time had passed since the last request.
     #[cfg(test)]
@@ -288,8 +293,9 @@ impl Drop for Lease<'_> {
         // No network I/O here. A failed or cancelled exchange leaves nothing
         // that another request could use.
         self.connection.take();
-        self.connections.0.lock().end(&self.key);
-        self.connections.0.changed.notify_all();
+        let mut state = self.connections.0.lock();
+        state.end(&self.key);
+        if state.queued > 0 { self.connections.0.changed.notify_all(); }
     }
 }
 
@@ -373,8 +379,10 @@ impl Pool<'_> {
                 events.push(format!("All {PER_SERVER} connections to this server are in use; the request waits."));
             }
             let rest = deadline.hard.saturating_duration_since(Instant::now());
+            state.queued += 1;
             state = connections.0.changed.wait_timeout(state, POLL_TIMEOUT.min(rest))
                 .unwrap_or_else(std::sync::PoisonError::into_inner).0;
+            state.queued -= 1;
         }
     }
 }

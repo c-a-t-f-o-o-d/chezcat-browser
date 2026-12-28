@@ -184,6 +184,7 @@ fn a_server_gets_a_few_connections_and_a_visit_waits_for_none() {
         let held: Vec<_> = (0..PER_SERVER).map(|_| scope.spawn(|| browser.file(&server.at("/held")))).collect();
         server.wait_for(PER_SERVER);
         let next = scope.spawn(|| browser.file(&server.at("/next")));
+        until(|| browser.session.connections().queued() == 1);
         // The user can leave a page whose requests never end.
         browser.visit(&server.at("/visit"));
         browser.font(&server.at("/elsewhere"), &Origin::opaque());
@@ -207,7 +208,7 @@ fn a_request_that_waits_can_be_stopped() {
         let (server, browser) = (&server, &browser);
         let next = scope.spawn(move || Pool::new(&stop, &browser.trust).with_cookie_session(browser.session.clone(), None)
             .fetch_kind(&server.at("/next"), 100, Some(&server.url.origin()), FetchMode::Normal, "image"));
-        std::thread::sleep(Duration::from_millis(20));
+        until(|| browser.session.connections().queued() == 1);
         cancel.store(true, Ordering::Release);
         assert!(next.join().unwrap().unwrap_err().contains("cancelled"));
         server.open(PER_SERVER);
