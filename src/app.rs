@@ -503,6 +503,11 @@ pub struct App {
     next_confirmation: u64,
 }
 
+/// The state of the controls as selectors see it.
+fn live_controls<'a>(document: &'a Document, forms: &'a Forms, scripting: Option<&'a crate::scripting::Page>) -> crate::css::control_states::Live<'a, impl Fn() -> std::collections::HashSet<usize> + 'a> {
+    crate::css::control_states::Live::new(document, forms, move || scripting.map_or_else(Default::default, |page| page.controls_with_messages()))
+}
+
 impl App {
     pub fn new() -> Self {
         let location = Location::home();
@@ -2463,13 +2468,7 @@ impl App {
             layout::Layout::from_parts(viewport, self.stylesheet_cache.clone())
         } else {
             let sizes = inline_svg::page_sizes(&self.images,&self.image_densities,&self.inline_svg_sources,&self.animations);
-            let checked = |node| {
-                self.forms
-                    .controls
-                    .get(&node)
-                    .filter(|control| matches!(control.kind, Kind::Checkbox | Kind::Radio))
-                    .map(|control| control.checked)
-            };
+            let checked = self.live_controls();
             layout::build_viewport_with_fonts_cached(
                 &self.document,
                 self.width - 12,
@@ -3398,6 +3397,7 @@ impl App {
             self.invalidate_script_geometry();
             self.script_event(node, "input", false);
             self.script_event(node, "change", false);
+            self.follow_control_states();
             self.sync_editors();
         }
     }
@@ -3448,6 +3448,17 @@ impl App {
             );
         }
     }
+    pub(super) fn live_controls(&self) -> crate::css::control_states::Live<'_, impl Fn() -> std::collections::HashSet<usize> + '_> {
+        live_controls(&self.document, &self.forms, self.scripting.as_ref())
+    }
+    /// Lays the page out again when its styles have asked for a state of a
+    /// control that is different now.
+    pub(super) fn follow_control_states(&mut self) {
+        if self.alternate.is_some() || self.native_page_active() { return; }
+        let Some(before) = self.page.control_states else { return };
+        let messages = self.scripting.as_ref().map_or_else(Default::default, |page| page.controls_with_messages());
+        if crate::css::control_states::print(&self.forms, &messages) != before { self.reflow_preserving_drag(); }
+    }
     fn invalidate_script_geometry(&mut self) {
         if let Some(page) = &mut self.scripting {
             page.invalidate_geometry();
@@ -3492,6 +3503,7 @@ impl App {
                 self.script_begin_job();
                 self.invalidate_script_geometry();
                 self.script_event(node, "input", false);
+                self.follow_control_states();
             }
         }
     }

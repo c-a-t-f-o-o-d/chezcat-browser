@@ -2561,9 +2561,7 @@ fn build_snapshot(app: &App) -> Snapshot {
         Tab::Elements => {
             element_rows(&mut snapshot, &app.document, |node| inspector.is_collapsed(node), !inspector.filter.chars.is_empty());
             snapshot.details = selected_details(&app.document, &app.page, app.view, inspector.selected, |index| {
-                let checked = |node| app.forms.controls.get(&node)
-                    .filter(|control| matches!(control.kind, Kind::Checkbox | Kind::Radio)).map(|control| control.checked);
-                crate::css::compute_with_state(&app.document, &app.styles, Some(&checked)).get(index).cloned()
+                crate::css::compute_with_state(&app.document, &app.styles, Some(&app.live_controls())).get(index).cloned()
             });
         }
         Tab::Sources => {

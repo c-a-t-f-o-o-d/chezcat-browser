@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use crate::fonts::Book;
-use crate::forms::{Forms, Kind};
+use crate::forms::Forms;
 use crate::html::Document;
 use crate::layout::{self, ClientBox, Layout, NodeGeometry};
 
@@ -24,12 +24,6 @@ mod stylesheet_cache_tests;
 #[cfg(test)]
 #[path = "script_geometry_reuse_tests.rs"]
 mod reuse_tests;
-
-fn live_checked(forms: &Forms, node: usize) -> Option<bool> {
-    forms.controls.get(&node)
-        .filter(|control| matches!(control.kind, Kind::Checkbox | Kind::Radio))
-        .map(|control| control.checked)
-}
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct Limits {pub layouts_per_job:usize}
@@ -54,6 +48,10 @@ pub struct Geometry {
     /// The element under the pointer that the retained styles were computed
     /// for, if they depend on it.
     hover: Option<Option<usize>>,
+    /// Whether the retained styles ask for states of controls.
+    control_states: bool,
+    /// Controls with a message of `setCustomValidity()`.
+    messages: std::collections::HashSet<usize>,
     computed_properties: Option<crate::css::ComputedProperties>,
     drawing: svg::Measured,
     /// The painted text, once a script has asked for the place of a character.
@@ -133,6 +131,8 @@ impl Geometry {
             nodes: Arc::default(),
             measured: false,
             hover: None,
+            control_states: false,
+            messages: Default::default(),
             computed_properties: None,
             drawing: svg::Measured::default(),
             texts: None,
@@ -314,6 +314,7 @@ impl Geometry {
         self.drawing = svg::Measured::default();
         self.texts = self.wants_texts.then(|| text::TextPlaces::of(layout));
         self.hover = layout.has_hover_styles.then_some(layout.hover_node);
+        self.control_states = layout.control_states.is_some();
         self.computed_properties = Some(layout.computed_properties.clone());
         self.stylesheet_cache = layout.stylesheet_cache.clone();
         self.scene_items = layout.items.len();
@@ -329,6 +330,13 @@ impl Geometry {
     /// The padding box of a node, if there is a current layout and it has one.
     fn client(&self, node: usize) -> Option<ClientBox> {
         self.nodes.client_boxes.get(node).copied().flatten().filter(|_| self.measured)
+    }
+
+    /// A script gives a control a message or takes it away. Tells whether the
+    /// styles can depend on that.
+    pub(crate) fn set_message(&mut self, node: usize, present: bool) -> bool {
+        if present { self.messages.insert(node) } else { self.messages.remove(&node) };
+        self.control_states
     }
 
     /// The pointer moves without telling scripts. Discard what depends on it.
@@ -352,7 +360,7 @@ impl Geometry {
                 .with_interrupt(self.execution_interrupt.clone());
             budget.work(layout::offset_parent_work(doc))?;
             budget.copies(layout::offset_parent_storage(doc.nodes.len()))?;
-            let checked = |node| live_checked(forms, node);
+            let checked = crate::css::control_states::Live::new(doc, forms, || self.messages.clone());
             let layout = layout::build_viewport_with_fonts_budgeted_cached(
                 doc,
                 self.width,
@@ -410,7 +418,7 @@ impl Geometry {
             }
             self.remaining -= 1;
             let environment = layout::viewport_style_environment(doc, self.width, self.height, self.zoom);
-            let checked = |node| live_checked(forms, node);
+            let checked = crate::css::control_states::Live::new(doc, forms, || self.messages.clone());
             let mut budget = crate::css::CssBudget::new(host_work, copy_work)
                 .with_deadline(self.execution_deadline)
                 .with_interrupt(self.execution_interrupt.clone());
@@ -418,6 +426,7 @@ impl Geometry {
                 doc, &self.styles, Some(&checked), Some(environment), &mut budget, self.stylesheet_cache.as_ref(),
             )?;
             self.hover = cascade.has_hover.then(|| doc.native_hover.get());
+            self.control_states = crate::css::control_states::Controls::followed(&checked).is_some();
             self.computed_properties = Some(cascade.computed_properties);
             self.stylesheet_cache = cascade.stylesheet_cache;
         }

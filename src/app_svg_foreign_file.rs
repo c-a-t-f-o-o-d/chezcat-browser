@@ -37,7 +37,7 @@ pub(crate) fn file_insets(document: &Document, places: &[Place], size: (usize, u
     let started = Instant::now();
     let refused = || String::from(if interrupt.is_cancelled() { "Navigation canceled." } else { "SVG foreign content exceeds its work or memory limit." });
     let forms = Forms::new(document);
-    let checked = |node| forms.controls.get(&node).filter(|control| matches!(control.kind, Kind::Checkbox | Kind::Radio)).map(|control| control.checked);
+    let checked = css::control_states::Live::new(document, &forms, css::control_states::no_messages);
     let (mut work, mut copies) = (usize::MAX, usize::MAX);
     let mut budget = css::CssBudget::new(&mut work, &mut copies).with_deadline(Some(started + TIME)).with_interrupt(Some(interrupt.clone()));
     let outside = HashMap::new();
@@ -57,7 +57,7 @@ pub(crate) fn file_insets(document: &Document, places: &[Place], size: (usize, u
     }
     let (mut sources, mut files, mut status, mut cache) = (HashMap::new(), Files::default(), String::new(), None);
     let mut slot = Some(cascade);
-    if !refresh_sources_in(roots, document, &forms, &outside, &mut cache, &mut images, &mut sources, &mut files, &mut status, started, Some(interrupt), Some(&mut slot)) {
+    if !refresh_sources_in(roots, document, &checked, &outside, &mut cache, &mut images, &mut sources, &mut files, &mut status, started, Some(interrupt), Some(&mut slot)) {
         return Err(if status.is_empty() { refused() } else { status });
     }
     let cascade = slot.ok_or_else(refused)?;

@@ -382,13 +382,8 @@ impl Bridge<'_> {
             }
             _ => self.query_candidates_with_storage(root,available)?,
         };
-        let checked = |node| {
-            self.forms
-                .controls
-                .get(&node)
-                .filter(|control| matches!(control.kind, Kind::Checkbox | Kind::Radio))
-                .map(|control| control.checked)
-        };
+        let messages = &self.state.output_custom_errors;
+        let checked = crate::css::control_states::Live::new(self.doc, self.forms, || script_control_custom_validity::with_messages(messages));
         let nodes=crate::css::query_scoped_with_topology(self.doc,source,candidates,Some(&checked),&mut self.state.host_work,self.doc.nodes.parents(),self.doc.nodes.positions(),method!="querySelectorAll",&mut self.state.copy_work,Some(root))?;
         if method=="querySelectorAll" {
             let nodes=self.compact_query_snapshot(nodes,available)?;

@@ -4,7 +4,12 @@ pub(super) fn snapshot_work(state:&State,controls:usize)->Result<usize,String>{
     if state.output_custom_errors.len()==0{return Ok(0);}
     controls.checked_mul(state.output_custom_errors.lookup_work()).ok_or("Custom validation lookup work overflow.".into())
 }
+/// The controls of the page with a message of their own.
+pub(super) fn with_messages(messages:&identity_map::IdentityMap<u32,DomString>)->std::collections::HashSet<usize>{
+    messages.keys().filter_map(|&object|node_index(object)).collect()
+}
 impl Page{
+    pub(crate) fn controls_with_messages(&self)->std::collections::HashSet<usize>{with_messages(&self.state.output_custom_errors)}
     pub(crate) fn control_validation_report_message(&self,doc:&Document,forms:&Forms,node:usize)->Result<String,String>{
         self.state.output_custom_errors.get(&node_handle(node)).map_or_else(||forms.validation_message(doc,node),|message|Ok(message.render_projection().to_owned()))
     }

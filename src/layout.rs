@@ -671,6 +671,8 @@ pub struct ViewportLayout {
     pub(crate) zoom: f32,
     pub(crate) unpainted_backgrounds:Vec<(usize,css::BackgroundImage)>,
     pub(crate) has_hover_styles:bool,
+    /// The print of the control states that the styles have asked for.
+    pub(crate) control_states: Option<u64>,
     /// The element under the pointer when this layout was made.
     pub(crate) hover_node: Option<usize>,
     pub(crate) root_hit_node:Option<usize>,
@@ -1679,7 +1681,7 @@ pub fn build_viewport_with_state(
     zoom: f32,
     external_styles: &HashMap<usize, String>,
     image_sizes: &HashMap<usize, (usize, usize)>,
-    checked: Option<&dyn Fn(usize) -> Option<bool>>,
+    checked: Option<&dyn css::control_states::Controls>,
 ) -> Layout {
     build_viewport_with_fonts(
         doc,
@@ -1701,7 +1703,7 @@ pub fn build_viewport_with_fonts(
     zoom: f32,
     external_styles: &HashMap<usize, String>,
     image_sizes: &HashMap<usize, (usize, usize)>,
-    checked: Option<&dyn Fn(usize) -> Option<bool>>,
+    checked: Option<&dyn css::control_states::Controls>,
     fonts: &Book,
 ) -> Layout {
     build_viewport_with_fonts_inner(doc, width, height, zoom, external_styles, image_sizes, checked, fonts, None, None)
@@ -1712,7 +1714,7 @@ pub fn build_viewport_with_fonts(
 pub(crate) fn build_viewport_with_fonts_budgeted(
     doc: &Document, width: i32, height: i32, zoom: f32,
     external_styles: &HashMap<usize, String>, image_sizes: &HashMap<usize, (usize, usize)>,
-    checked: Option<&dyn Fn(usize) -> Option<bool>>, fonts: &Book, budget: &mut css::CssBudget<'_>,
+    checked: Option<&dyn css::control_states::Controls>, fonts: &Book, budget: &mut css::CssBudget<'_>,
 ) -> Result<Layout, String> {
     build_viewport_with_fonts_inner(doc, width, height, zoom, external_styles, image_sizes, checked, fonts, Some(budget), None)
 }
@@ -1720,7 +1722,7 @@ pub(crate) fn build_viewport_with_fonts_budgeted(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_viewport_with_fonts_cached(
     doc:&Document,width:i32,height:i32,zoom:f32,external_styles:&HashMap<usize,String>,
-    image_sizes:&HashMap<usize,(usize,usize)>,checked:Option<&dyn Fn(usize)->Option<bool>>,
+    image_sizes:&HashMap<usize,(usize,usize)>,checked:Option<&dyn css::control_states::Controls>,
     fonts:&Book,cache:Option<&css::StylesheetCache>,
 ) -> Layout {
     build_viewport_with_fonts_inner(doc,width,height,zoom,external_styles,image_sizes,checked,fonts,None,cache)
@@ -1730,7 +1732,7 @@ pub(crate) fn build_viewport_with_fonts_cached(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_viewport_with_fonts_budgeted_cached(
     doc:&Document,width:i32,height:i32,zoom:f32,external_styles:&HashMap<usize,String>,
-    image_sizes:&HashMap<usize,(usize,usize)>,checked:Option<&dyn Fn(usize)->Option<bool>>,
+    image_sizes:&HashMap<usize,(usize,usize)>,checked:Option<&dyn css::control_states::Controls>,
     fonts:&Book,budget:&mut css::CssBudget<'_>,cache:Option<&css::StylesheetCache>,
 ) -> Result<Layout,String> {
     build_viewport_with_fonts_inner(doc,width,height,zoom,external_styles,image_sizes,checked,fonts,Some(budget),cache)
@@ -1740,13 +1742,15 @@ pub(crate) fn build_viewport_with_fonts_budgeted_cached(
 fn build_viewport_with_fonts_inner(
     doc: &Document, width: i32, height: i32, zoom: f32,
     external_styles: &HashMap<usize, String>, image_sizes: &HashMap<usize, (usize, usize)>,
-    checked: Option<&dyn Fn(usize) -> Option<bool>>, fonts: &Book, budget: Option<&mut css::CssBudget<'_>>,
+    checked: Option<&dyn css::control_states::Controls>, fonts: &Book, budget: Option<&mut css::CssBudget<'_>>,
     stylesheet_cache: Option<&css::StylesheetCache>,
 ) -> Result<Layout, String> {
     let prepared = prepare_viewport_cascade(
         doc, width, height, zoom, external_styles, checked, budget, stylesheet_cache,
     )?;
-    build_cascaded_viewport(prepared, image_sizes, fonts)
+    let mut page = build_cascaded_viewport(prepared, image_sizes, fonts)?;
+    page.control_states = checked.and_then(|controls| controls.followed());
+    Ok(page)
 }
 
 /// The cascade owns the computed styles for this viewport. Keep its document
@@ -1765,7 +1769,7 @@ pub(crate) struct CascadedViewport<'a, 'counters> {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn prepare_viewport_cascade<'a, 'counters>(
     doc: &'a Document, width: i32, height: i32, zoom: f32,
-    external_styles: &HashMap<usize, String>, checked: Option<&dyn Fn(usize) -> Option<bool>>,
+    external_styles: &HashMap<usize, String>, checked: Option<&dyn css::control_states::Controls>,
     mut budget: Option<&'a mut css::CssBudget<'counters>>, stylesheet_cache: Option<&css::StylesheetCache>,
 ) -> Result<CascadedViewport<'a, 'counters>, String> {
     let width = width.clamp(1, 16_384);
@@ -1802,7 +1806,7 @@ pub(crate) fn build_cascaded_viewport(
 /// Charging the interruptible meter here does not consume an author script job.
 pub(crate) fn build_worker_viewport(
     doc: &Document, width: i32, height: i32, zoom: f32, styles: &HashMap<usize, String>,
-    image_sizes: &HashMap<usize, (usize, usize)>, checked: &dyn Fn(usize) -> Option<bool>, fonts: &Book,
+    image_sizes: &HashMap<usize, (usize, usize)>, checked: &dyn css::control_states::Controls, fonts: &Book,
     interrupt: &crate::javascript::ExecutionInterrupt,
 ) -> Result<Layout, String> {
     build_worker_viewport_with_style(doc, width, height, zoom, styles, image_sizes, checked, fonts,
@@ -1811,7 +1815,7 @@ pub(crate) fn build_worker_viewport(
 
 pub(crate) fn build_worker_viewport_with_style(
     doc: &Document, width: i32, height: i32, zoom: f32, styles: &HashMap<usize, String>,
-    image_sizes: &HashMap<usize, (usize, usize)>, checked: &dyn Fn(usize) -> Option<bool>, fonts: &Book,
+    image_sizes: &HashMap<usize, (usize, usize)>, checked: &dyn css::control_states::Controls, fonts: &Book,
     interrupt: &crate::javascript::ExecutionInterrupt, inspected_node: Option<usize>,
     cache: Option<&css::StylesheetCache>, current_cascade: Option<css::CascadeOutput>,
 ) -> Result<(Layout, Option<css::Style>), String> {
@@ -1830,7 +1834,9 @@ pub(crate) fn build_worker_viewport_with_style(
     };
     let inspected = inspected_node.and_then(|node| cascade.styles.get(node)).map(|style| Style::clone(style));
     let prepared = CascadedViewport { doc, width, height, zoom, cascade, budget: None };
-    format_viewport(prepared, image_sizes, fonts, Some(interrupt)).map(|layout| (layout, inspected))
+    let mut page = format_viewport(prepared, image_sizes, fonts, Some(interrupt))?;
+    page.control_states = checked.followed();
+    Ok((page, inspected))
 }
 
 #[cfg(test)]
@@ -1873,6 +1879,7 @@ fn format_from(
         zoom,
         unpainted_backgrounds:Vec::new(),
         has_hover_styles:has_hover,
+        control_states: None,
         hover_node: doc.native_hover.get(),
         root_hit_node,
         computed_properties,

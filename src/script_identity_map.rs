@@ -15,6 +15,7 @@ impl<K:Ord+Copy,V> IdentityMap<K,V> {
             .ok_or("Native identity index capacity overflow.".into())
     }
     pub(super) fn lookup_work(&self)->usize{(usize::BITS-self.entries.len().leading_zeros()) as usize+1}
+    pub(super) fn keys(&self)->impl Iterator<Item=&K>{self.entries.iter().map(|entry|&entry.0)}
     pub(super) fn get(&self,key:&K)->Option<&V>{self.entries.binary_search_by_key(key,|entry|entry.0).ok().map(|index|&self.entries[index].1)}
     pub(super) fn get_mut(&mut self,key:&K)->Option<&mut V>{
         let index=self.entries.binary_search_by_key(key,|entry|entry.0).ok()?;

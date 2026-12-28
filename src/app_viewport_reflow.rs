@@ -206,7 +206,7 @@ impl App {
 
     pub(super) fn schedule_viewport_reflow(&mut self) -> bool {
         if !self.viewport_reflow.enabled || !self.inline_svg_sources.is_empty()
-            || self.select_popup.is_some() || !matches!(self.drag, Drag::None) { return false; }
+            || self.select_popup.is_some() || self.page.control_states.is_some() || !matches!(self.drag, Drag::None) { return false; }
         self.sync_native_focus_css();
         let Some(key) = Key::current(self) else { return false };
         self.viewport_reflow.retire();
@@ -241,8 +241,9 @@ impl App {
         let (tx, rx) = mpsc::sync_channel(1);
         std::thread::Builder::new().name("page-viewport".into()).spawn(move || {
             capture.document.nodes = std::mem::take(&mut capture.nodes).into();
+            let checked = css::control_states::Copied::new(checked);
             let result = layout::build_worker_viewport(&capture.document, key.width, key.height, key.zoom,
-                &styles, &sizes, &|n| checked.get(&n).copied(), &fonts, &signal);
+                &styles, &sizes, &checked, &fonts, &signal);
             let result = result.ok().map(|page| {
                 let (viewport, cache) = page.into_parts();
                 (viewport, cache.and_then(css::StylesheetCache::into_prepared))
@@ -276,6 +277,7 @@ impl App {
                     self.finish_viewport_reflow(Instant::now(), true, false);
                     if runs == self.page.runs.as_ptr() { self.selection = selection; }
                     self.sync_editors();
+                    self.follow_control_states();
                 } else { self.reflow(); }
                 return true;
             }

@@ -635,6 +635,8 @@ pub(super) struct CachedViewportCascade {
     changed_style_attributes: HashSet<usize>,
     sheet_choice: crate::css::links::Choice,
     cascade: crate::css::CascadeOutput,
+    /// The print of the control states that the styles have asked for.
+    states: Option<u64>,
 }
 
 impl CachedViewportCascade {
@@ -655,6 +657,7 @@ impl CachedViewportCascade {
         key: CascadeDocumentKey,
         document: &Document,
         source: &crate::css::CascadeOutput,
+        states: Option<u64>,
     ) -> Option<Self> {
         if !source.computed_properties.is_complete() || source.stylesheet_cache.is_none() {
             return None;
@@ -692,6 +695,7 @@ impl CachedViewportCascade {
             changed_style_attributes: document.mutated_style_attributes.clone(),
             sheet_choice: document.sheet_choice.clone(),
             cascade: Self::copy_cascade(source)?,
+            states,
         })
     }
 
@@ -1179,28 +1183,27 @@ impl ViewportRequest {
         let cascade_key = if cache_allowed && page.viewport_cascade.is_some() {
             CascadeDocumentKey::read(page)
         } else { None };
-        let reusable_cascade = cascade_key.as_ref().and_then(|key| {
+        let messages = page.scripting.as_ref().map_or_else(Default::default, |realm| realm.controls_with_messages());
+        let changed = page.viewport_cascade.as_ref().and_then(|cached| cached.states)
+            .is_some_and(|before| before != crate::css::control_states::print(&page.forms, &messages));
+        let controls = crate::css::control_states::Live::new(&page.document, &page.forms, move || messages.clone());
+        let reusable_cascade = cascade_key.as_ref().filter(|_| !changed).and_then(|key| {
             page.viewport_cascade.as_ref()?.reuse(self.cascade_request, key, document)
         });
         let reused_cascade = reusable_cascade.is_some();
+        if reused_cascade { controls.asked_before(page.viewport_cascade.as_ref().and_then(|cached| cached.states)); }
         page.svg.supply(&self.svg_files);
         let mut svg = if alternate.is_none() {
-            page.svg.prepare(document, &page.forms, &self.styles, &mut page.stylesheet_cache,
+            page.svg.prepare(document, &controls, &self.styles, &mut page.stylesheet_cache,
                 &raster.images, &self.natural_sizes, &self.previous_svg, reusable_cascade, reused_cascade, interrupt)
         } else { None };
-        let document_checked = |node| {
-            page.forms
-                .controls
-                .get(&node)
-                .filter(|control| matches!(control.kind, Kind::Checkbox | Kind::Radio))
-                .map(|control| control.checked)
-        };
-        let checked = |node| if alternate.is_some() { None } else { document_checked(node) };
+        let none = |_: usize| None::<bool>;
+        let checked: &dyn crate::css::control_states::Controls = if alternate.is_some() { &none } else { &controls };
         let shared_cascade = svg.as_mut().and_then(|turn| turn.cascade.take());
         if cache_allowed && !reused_cascade {
             page.viewport_cascade = shared_cascade.as_ref().and_then(|cascade| {
                 let key = cascade_key.or_else(|| CascadeDocumentKey::read(page))?;
-                CachedViewportCascade::capture(self.cascade_request, key, document, cascade)
+                CachedViewportCascade::capture(self.cascade_request, key, document, cascade, crate::css::control_states::Controls::followed(&controls))
             });
         }
         let mut fonts = match page.scripting.as_mut().filter(|_| alternate.is_none()) {
@@ -1222,7 +1225,7 @@ impl ViewportRequest {
                 &self.styles
             },
             if alternate.is_some() { &no_sizes } else { svg.as_ref().map_or(&self.natural_sizes, |turn| &turn.sizes) },
-            &checked,
+            checked,
             &fonts,
             interrupt,
             self.inspection
@@ -1259,7 +1262,7 @@ impl ViewportRequest {
             let mut copies = usize::MAX;
             let mut budget = crate::css::CssBudget::new(&mut work, &mut copies).with_interrupt(Some(interrupt.clone()));
             selected_style = crate::css::compute_with_environment_and_properties_budgeted_cached(
-                &page.document, &self.styles, Some(&document_checked), Some(self.environment), &mut budget, page.stylesheet_cache.as_ref(),
+                &page.document, &self.styles, Some(&controls), Some(self.environment), &mut budget, page.stylesheet_cache.as_ref(),
             )?.styles.get(node).map(|style| crate::css::Style::clone(style));
         }
         let svg_files = page.svg.wanted_files();
