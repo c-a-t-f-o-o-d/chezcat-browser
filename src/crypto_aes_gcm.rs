@@ -480,6 +480,76 @@ mod tests {
         }
     }
 
+    // FIPS 197 (2001), Appendix A.1 and C.1. These are published values at
+    // distinct stages, so a matching final ciphertext alone cannot hide a
+    // swapped state byte or a round-key error canceled by another transform.
+    #[test]
+    fn fips197_aes128_round_keys_and_state_steps() {
+        let expanded = Aes::new(&hex("000102030405060708090a0b0c0d0e0f")).unwrap();
+        assert_eq!(expanded.rounds, 10);
+        for (round, expected) in [
+            "000102030405060708090a0b0c0d0e0f",
+            "d6aa74fdd2af72fadaa678f1d6ab76fe",
+            "b692cf0b643dbdf1be9bc5006830b3fe",
+            "b6ff744ed2c2c9bf6c590cbf0469bf41",
+            "47f7f7bc95353e03f96c32bcfd058dfd",
+            "3caaa3e8a99f9deb50f3af57adf622aa",
+            "5e390f7df7a69296a7553dc10aa31f6b",
+            "14f9701ae35fe28c440adf4d4ea9c026",
+            "47438735a41c65b9e016baf4aebf7ad2",
+            "549932d1f08557681093ed9cbe2c974e",
+            "13111d7fe3944a17f307a78b4d2b30c5",
+        ]
+        .iter()
+        .enumerate()
+        {
+            assert_eq!(expanded.round_keys[round].to_le_bytes().as_slice(), hex(expected),
+                       "round key {round}");
+        }
+
+        let appendix_key = Aes::new(&hex("2b7e151628aed2a6abf7158809cf4f3c")).unwrap();
+        for (round, expected) in [
+            (1, "a0fafe1788542cb123a339392a6c7605"),
+            (2, "f2c295f27a96b9435935807a7359f67f"),
+            (3, "3d80477d4716fe3e1e237e446d7a883b"),
+            (10, "d014f9a8c9ee2589e13f0cc8b6630ca6"),
+        ] {
+            assert_eq!(appendix_key.round_keys[round].to_le_bytes().as_slice(), hex(expected),
+                       "Appendix A.1 round key {round}");
+        }
+
+        let plaintext: [u8; 16] = hex("00112233445566778899aabbccddeeff").try_into().unwrap();
+        let mut state = u128::from_le_bytes(plaintext) ^ expanded.round_keys[0];
+        assert_eq!(state.to_le_bytes().as_slice(), hex("00102030405060708090a0b0c0d0e0f0"));
+        let mut next_round = 1;
+        for (round, sbox, shifted, mixed, next) in [
+            (1, "63cab7040953d051cd60e0e7ba70e18c", "6353e08c0960e104cd70b751bacad0e7",
+             "5f72641557f5bc92f7be3b291db9f91a", "89d810e8855ace682d1843d8cb128fe4"),
+            (5, "36400926f9336d2d9fb59d23c42c3950", "36339d50f9b539269f2c092dc4406d23",
+             "f4bcd45432e554d075f1d6c51dd03b3c", "c81677bc9b7ac93b25027992b0261996"),
+            (9, "5411f4b56bd9700e96a0902fa1bb9aa1", "54d990a16ba09ab596bbf40ea111702f",
+             "e9f74eec023020f61bf2ccf2353c21c7", "bd6e7c3df2b5779e0b61216e8b10b689"),
+        ] {
+            // Advance the rounds between the selected published checkpoints.
+            while next_round < round {
+                state = mix_columns(shift_rows(sub_bytes(state))) ^ expanded.round_keys[next_round];
+                next_round += 1;
+            }
+            let after_sub = sub_bytes(state);
+            assert_eq!(after_sub.to_le_bytes().as_slice(), hex(sbox), "SubBytes round {round}");
+            let after_shift = shift_rows(after_sub);
+            assert_eq!(after_shift.to_le_bytes().as_slice(), hex(shifted), "ShiftRows round {round}");
+            let after_mix = mix_columns(after_shift);
+            assert_eq!(after_mix.to_le_bytes().as_slice(), hex(mixed), "MixColumns round {round}");
+            state = after_mix ^ expanded.round_keys[round];
+            assert_eq!(state.to_le_bytes().as_slice(), hex(next), "round {round} start of next");
+            next_round = round + 1;
+        }
+        let final_state = shift_rows(sub_bytes(state)) ^ expanded.round_keys[10];
+        assert_eq!(final_state.to_le_bytes().as_slice(), hex("69c4e0d86a7b0430d8cdb78070b4c55a"));
+        assert_eq!(expanded.decrypt(&final_state.to_le_bytes()), plaintext);
+    }
+
     // NIST's AES_GCM.pdf, AES-128 and AES-256 examples 1–5 (128-bit tags).
     // https://csrc.nist.gov/CSRC/media/Projects/Cryptographic-Standards-and-Guidelines/documents/examples/AES_GCM.pdf
     #[test]
