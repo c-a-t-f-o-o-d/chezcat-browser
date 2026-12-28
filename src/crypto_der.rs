@@ -277,6 +277,24 @@ pub fn encode_octet_string(value: &[u8]) -> Result<Vec<u8>, String> {
     encode(OCTET_STRING_TAG, value)
 }
 
+const NULL_TAG: Tag = Tag { class: TagClass::Universal, constructed: false, number: 5 };
+
+/// A present NULL has exactly zero content octets. Schema policy decides whether it is present.
+pub fn null_value(tlv: Tlv<'_>) -> Result<(), String> {
+    if tlv.tag != NULL_TAG || !tlv.value.is_empty() {
+        return Err("Expected empty primitive universal DER NULL.".into());
+    }
+    Ok(())
+}
+
+pub fn decode_null(input: &[u8]) -> Result<(), String> {
+    null_value(decode_exact(input)?)
+}
+
+pub fn encode_null() -> Result<Vec<u8>, String> {
+    encode(NULL_TAG, &[])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -437,5 +455,24 @@ mod tests {
         assert!(encode_octet_string(&vec![0; MAX_VALUE_BYTES + 1]).is_err());
         let nested = [4, 2, 2, 1];
         assert_eq!(decode_octet_string(&nested).unwrap(), &[2, 1]);
+    }
+
+    #[test]
+    fn null_is_present_primitive_and_empty() {
+        assert_eq!(encode_null().unwrap(), [5, 0]);
+        assert_eq!(decode_null(&[5, 0]), Ok(()));
+        assert_eq!(null_value(decode_prefix(&[5, 0, 2, 1, 0]).unwrap()), Ok(()));
+        assert!(decode_null(&[]).is_err());
+    }
+
+    #[test]
+    fn null_rejects_nonempty_constructed_and_noncanonical_frames() {
+        for frame in [
+            &[][..], &[5], &[5, 1], &[5, 1, 0], &[0x25, 0],
+            &[0x85, 0], &[4, 0], &[5, 0x81, 0], &[5, 0, 5, 0],
+        ] {
+            assert!(decode_null(frame).is_err(), "accepted {frame:?}");
+        }
+        assert!(null_value(decode_prefix(&[5, 1, 0]).unwrap()).is_err());
     }
 }
