@@ -150,6 +150,28 @@ pub fn encode(tag: Tag, value: &[u8]) -> Result<Vec<u8>, String> {
     Ok(output)
 }
 
+const BOOLEAN_TAG: Tag = Tag { class: TagClass::Universal, constructed: false, number: 1 };
+
+/// Read a canonical DER BOOLEAN after the enclosing schema has selected this field.
+pub fn boolean_value(tlv: Tlv<'_>) -> Result<bool, String> {
+    if tlv.tag != BOOLEAN_TAG {
+        return Err("Expected primitive universal DER BOOLEAN.".into());
+    }
+    match tlv.value {
+        [0] => Ok(false),
+        [0xff] => Ok(true),
+        _ => Err("Invalid canonical DER BOOLEAN contents.".into()),
+    }
+}
+
+pub fn decode_boolean(input: &[u8]) -> Result<bool, String> {
+    boolean_value(decode_exact(input)?)
+}
+
+pub fn encode_boolean(value: bool) -> Result<Vec<u8>, String> {
+    encode(BOOLEAN_TAG, &[if value { 0xff } else { 0 }])
+}
+
 const INTEGER_TAG: Tag = Tag { class: TagClass::Universal, constructed: false, number: 2 };
 
 /// Validate canonical signed two's-complement contents without applying a key schema.
@@ -558,6 +580,29 @@ pub fn encode_sequence_fields(fields: &[SequenceField<'_>], values: &[Option<&[u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn boolean_codec_preserves_typed_value_and_canonical_bytes() {
+        for (value, bytes) in [(false, &[1, 1, 0][..]), (true, &[1, 1, 0xff][..])] {
+            assert_eq!(encode_boolean(value).unwrap(), bytes);
+            assert_eq!(decode_boolean(bytes).unwrap(), value);
+            assert_eq!(boolean_value(decode_prefix(&[bytes, &[2, 1, 1]].concat()).unwrap()).unwrap(), value);
+        }
+    }
+
+    #[test]
+    fn boolean_rejects_ber_true_wrong_type_form_length_and_trailing_data() {
+        for bytes in [
+            &[1, 1, 1][..], &[1, 1, 0x7f], &[1, 1, 0x80], &[1, 0],
+            &[1, 2, 0, 0], &[0x21, 1, 0xff], &[0x81, 1, 0xff],
+            &[2, 1, 0xff], &[0x0c, 1, b'1'], &[1, 0x81, 1, 0xff],
+            &[1, 1], &[1, 2, 0xff], &[1, 1, 0, 1, 1, 0xff],
+        ] {
+            assert!(decode_boolean(bytes).is_err(), "accepted {bytes:?}");
+        }
+        let integer = decode_exact(&[2, 1, 1]).unwrap();
+        assert!(boolean_value(integer).is_err());
+    }
 
     #[test]
     fn round_trip_classes_tags_forms_and_lengths() {
