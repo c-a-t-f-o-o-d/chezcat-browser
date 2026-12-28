@@ -143,3 +143,45 @@ fn text_without_a_language_has_that_of_the_document() {
     assert_eq!(of(meta, "<p id=t lang=ko>x</p>"), Some(*b"KOR "));
     assert_eq!(of(meta, "<div lang=''><p id=t>x</p></div>"), None);
 }
+
+#[test]
+fn a_press_activates_an_element_with_all_that_hold_it_and_the_control_of_its_label() {
+    use crate::html::user_action::By;
+    let doc = page("<div id=a><button id=b><i id=c>x</i></button><b id=d>x</b></div><label id=e for=g><b id=f>x</b></label><p id=h><input id=g></p>\
+        <label id=i><b id=j>x</b><input id=k type=hidden><select id=l></select><input id=m></label><label id=n for=a><b id=o>x</b></label><a id=p href=x>x</a>");
+    let id = |name: &str| (0..doc.nodes.len()).find(|&node| doc.attr(node, "id") == Some(name)).unwrap();
+    assert_eq!(ids(&doc, ":active"), "");
+    for (pressed, found) in [("c", "a b c"), ("b", "a b"), ("d", "a d"), ("f", "e f g"), ("j", "i j l"), ("m", "i l m"), ("o", "n o"), ("p", "p"), ("g", "h g")] {
+        doc.press(Some(id(pressed)), By::Pointer);
+        assert_eq!(ids(&doc, "[id]:ACTIVE"), found, "{pressed}");
+        assert_eq!(ids(&doc, "[id]:not(:active)").split(' ').count() + found.split(' ').count(), 16, "{pressed}");
+    }
+    doc.press(Some(id("c")), By::Pointer);
+    assert_eq!(ids(&doc, "button:active > i, div:has(:active), html:active #d"), "a c d");
+    doc.press(None, By::Pointer);
+    assert_eq!(ids(&doc, ":active"), "");
+}
+
+#[test]
+fn a_shown_focus_belongs_to_the_focused_element_alone() {
+    let doc = page("<div id=a><button id=b>x</button></div><input id=c>");
+    let id = |name: &str| (0..doc.nodes.len()).find(|&node| doc.attr(node, "id") == Some(name)).unwrap();
+    doc.user_action.show_focus(true);
+    assert_eq!(ids(&doc, ":focus-visible"), "");
+    doc.native_focus.set(Some(id("b")));
+    for (selector, found) in [(":focus-visible", "b"), (":FOCUS-visible", "b"), (":focus:not(:focus-visible)", ""), ("div:has(:focus-visible)", "a")] {
+        assert_eq!(ids(&doc, selector), found, "{selector}");
+    }
+    doc.user_action.show_focus(false);
+    for (selector, found) in [(":focus-visible", ""), (":focus:not(:focus-visible)", "b"), (":is(:focus-visible, #c)", "c")] {
+        assert_eq!(ids(&doc, selector), found, "{selector}");
+    }
+}
+
+#[test]
+fn the_new_states_count_as_classes_and_take_no_arguments() {
+    for name in [":active", ":focus-visible"] {
+        assert_eq!(parse_selector(name).unwrap().specificity, (0, 1, 0), "{name}");
+        assert!(parse_selector(&format!("{name}(a)")).is_none() && parse_selector(&format!("{name}()")).is_none(), "{name}");
+    }
+}

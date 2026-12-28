@@ -2903,7 +2903,7 @@ impl App {
             else{held.filter(|node|self.focus==Focus::Page && self.page.focus_areas.contains(node) && !self.forms.controls.contains_key(node))}
         }else{None};
         if held==next{return false;}
-        self.document.native_focus.set(next);self.invalidate_script_geometry();true
+        crate::focusable::place(&self.document,&self.forms,next);self.invalidate_script_geometry();true
     }
     fn apply_native_focus_css(&mut self){
         if !self.sync_native_focus_css(){return;}
@@ -4351,6 +4351,14 @@ impl App {
         self.pointer_up_mode(x, y, false, None, false)
     }
     fn pointer_up_mode(
+        &mut self, x: i32, y: i32, allow_link_default: bool,
+        mouse: Option<crate::scripting::AnchorMouseInput>, moved: bool,
+    ) -> PlatformAction {
+        let action = self.pointer_up_part(x, y, allow_link_default, mouse, moved);
+        self.end_unreleased_press();
+        action
+    }
+    fn pointer_up_part(
         &mut self, x: i32, y: i32, allow_link_default: bool,
         mouse: Option<crate::scripting::AnchorMouseInput>, moved: bool,
     ) -> PlatformAction {

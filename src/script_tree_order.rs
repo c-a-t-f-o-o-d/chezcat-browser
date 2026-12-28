@@ -124,6 +124,7 @@ impl State {
         self.ensure_node_sets(doc.nodes.len())?;
         if !std::mem::take(&mut self.dirty) { return Ok(()); }
         if doc.native_hover.get().is_some_and(|node| !doc.nodes.connected(node)) { doc.native_hover.set(None); self.layout_changed(); }
+        if doc.follow_pressed() { self.layout_changed(); }
         if doc.native_focus.get().is_some_and(|node| !doc.nodes.connected(node)) {
             self.drop_focus(doc);
             self.layout_changed();

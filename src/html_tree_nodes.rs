@@ -273,6 +273,7 @@ pub(in crate::html) fn empty_document(root: &str, mode: DocumentMode) -> Result<
         styles_missing_imports: Vec::new(),
         native_focus: NativeNode::default(),
         native_hover: NativeNode::default(),
+        user_action: Default::default(),
         fragment_target: NativeNode::default(),
         fragment_focus_start: NativeNode::default(),
         nodes: NodeStore::from(vec![Node {

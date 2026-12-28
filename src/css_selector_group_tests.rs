@@ -199,7 +199,7 @@ fn selector_groups_ignore_empty_comma_members() {
 #[test]
 fn selector_groups_discard_unsupported_pseudo_classes() {
     for function in FUNCTIONS {
-        for invalid in [":has(:unknown)", ":lang(1)", ":dir(ltr rtl)", ":nth-child(2 of .safe)", ":active", "missing|p"] {
+        for invalid in [":has(:unknown)", ":lang(1)", ":dir(ltr rtl)", ":nth-child(2 of .safe)", ":active()", "missing|p"] {
             assert_matches(&format!(":{function}({invalid},.safe)"),
                 "<p id=a class=safe>A</p><p id=b>B</p>", &["a", "b"], &["a"]);
         }

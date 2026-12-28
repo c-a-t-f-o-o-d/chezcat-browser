@@ -579,7 +579,7 @@ impl<'a> PopupSurface<'a> {
 // admitting larger documents that would otherwise recompute CSS every frame.
 const MAX_VIEWPORT_CASCADE_BYTES: usize = 16 * 1024 * 1024;
 
-#[derive(PartialEq, Eq)]
+#[derive(PartialEq)]
 struct CascadeDocumentKey {
     generation: u64,
     nodes: usize,
@@ -589,6 +589,7 @@ struct CascadeDocumentKey {
     limits: crate::css::StylesheetLimits,
     focus: Option<usize>,
     hover: Option<usize>,
+    action: crate::html::user_action::Followed,
     fragment: Option<usize>,
     checked: Vec<(usize, bool)>,
 }
@@ -618,6 +619,7 @@ impl CascadeDocumentKey {
             limits: document.stylesheet_limits,
             focus: document.native_focus.get(),
             hover: document.native_hover.get(),
+            action: document.user_action.followed(),
             fragment: document.fragment_target.get(),
             checked,
         })
@@ -1202,7 +1204,9 @@ impl ViewportRequest {
         let shared_cascade = svg.as_mut().and_then(|turn| turn.cascade.take());
         if cache_allowed && !reused_cascade {
             page.viewport_cascade = shared_cascade.as_ref().and_then(|cascade| {
-                let key = cascade_key.or_else(|| CascadeDocumentKey::read(page))?;
+                let mut key = cascade_key.or_else(|| CascadeDocumentKey::read(page))?;
+                // These styles can be the first that ask.
+                key.action = document.user_action.followed();
                 CachedViewportCascade::capture(self.cascade_request, key, document, cascade, crate::css::control_states::Controls::followed(&controls))
             });
         }
@@ -1253,7 +1257,7 @@ impl ViewportRequest {
             let first = layout.controls.iter().map(|rect| rect.node).chain(layout.focus_areas.iter().copied())
                 .filter(|&node| document.attr(node, "autofocus").is_some() && crate::focusable::holds(document, &page.forms, node)).min();
             // The styles of the page can depend on the focus.
-            if first.is_some() { document.native_focus.set(first); return self.render(page, interrupt); }
+            if first.is_some() { crate::focusable::place(document, &page.forms, first); return self.render(page, interrupt); }
         }
         if let Some(node) = self.inspection.as_ref().filter(|_| alternate.is_some()).and_then(|query| query.selected()) {
             // The alternate view has its own layout. The selected element still
@@ -1269,7 +1273,6 @@ impl ViewportRequest {
         let mut scroll_request = None;
         let mut scroll_x_request = None;
         if let Some(realm) = page.scripting.as_mut() {
-            if let Some(shown) = realm.take_focus_shown() { page.keyboard_focus = shown; }
             let sizes = svg.as_ref().map_or(&self.natural_sizes, |turn| &turn.sizes).clone();
             if alternate.is_none() {
                 realm.sync_geometry(raster.width - 12, height, self.zoom, sizes, &layout);
@@ -1368,7 +1371,7 @@ impl ViewportRequest {
             })
             .unwrap_or_default();
         let focus_ring = document.native_focus.get()
-            .filter(|node| page.keyboard_focus && alternate.is_none() && !page.forms.controls.contains_key(node));
+            .filter(|node| document.user_action.focus_shown() && alternate.is_none() && !page.forms.controls.contains_key(node));
         let paint = raster
             .paint(
                 document,

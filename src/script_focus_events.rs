@@ -8,8 +8,6 @@ use crate::javascript::FocusOptions;
 pub(super) struct FocusState {
     /// The page moved the focus itself, and the window has yet to follow.
     moved: bool,
-    /// Whether a script wants the place of the focus to be shown.
-    shown: Option<bool>,
     changes: Vec<Change>,
     /// The control that gets the focus from a validation report.
     pub(super) invalid: Option<usize>,
@@ -23,7 +21,7 @@ pub(super) struct FocusState {
 }
 
 /// A move of the focus between two elements, and the number of its next step.
-struct Change { previous: Option<usize>, next: Option<usize>, step: u8 }
+struct Change { previous: Option<usize>, next: Option<usize>, step: u8, by_script: bool }
 
 /// An event of a move. A focus event names the other element, if there is one.
 struct Fired { target: usize, name: &'static str, related: Option<Option<usize>> }
@@ -38,12 +36,14 @@ impl State {
 
     /// The element left the document, which has no events.
     pub(super) fn drop_focus(&mut self, doc: &Document) {
+        doc.release_key();
         doc.native_focus.set(None);
         self.dom.focus.moved = true;
     }
 
     fn set_focus(&mut self, doc: &Document, node: Option<usize>) {
         if doc.native_focus.get() == node { return; }
+        doc.release_key();
         doc.native_focus.set(node);
         self.dom.focus.moved = true;
         self.layout_changed();
@@ -71,6 +71,7 @@ impl State {
                 3 => {
                     let next = change.next.filter(|&node| now.is_none() && doc.active(node) && crate::focusable::holds(doc, forms, node));
                     let Some(node) = next else { return Ok(None) };
+                    crate::focusable::show(doc, forms, node, change.by_script && change.previous.is_some());
                     self.set_focus(doc, next);
                     Some(Fired::focus(node, "focus", change.previous))
                 }
@@ -119,9 +120,6 @@ impl Page {
     /// Whether the page moved the focus itself since the last call.
     pub(crate) fn take_focus_move(&mut self) -> bool { std::mem::take(&mut self.state.dom.focus.moved) }
 
-    /// Whether a script asked to show or to hide the place of the focus.
-    pub(crate) fn take_focus_shown(&mut self) -> Option<bool> { self.state.dom.focus.shown.take() }
-
     /// Whether an element that can hold the focus is shown.
     pub(crate) fn shows(&mut self, doc: &Document, forms: &Forms, node: usize) -> bool { self.state.shows(doc, forms, node) }
 
@@ -142,13 +140,15 @@ impl Page {
         let before = self.state.errors;
         doc.fragment_focus_start.set(None);
         if previous == next || !self.state.enabled || !doc.scripting_enabled {
-            if doc.native_focus.get() != next { doc.native_focus.set(next); self.state.layout_changed(); }
+            let before = (doc.native_focus.get(), doc.user_action.followed());
+            crate::focusable::place(doc, forms, next);
+            if before != (next, doc.user_action.followed()) { self.state.layout_changed(); }
             self.state.dom.focus.moved = false;
             return Outcome::default();
         }
         // The window can have drawn the new focus already.
         doc.native_focus.set(previous);
-        let mut change = Change { previous, next, step: 0 };
+        let mut change = Change { previous, next, step: 0, by_script: false };
         loop {
             let fired = match self.state.next_focus_event(doc, forms, &mut change) {
                 Ok(Some(fired)) => fired,
@@ -161,7 +161,10 @@ impl Page {
             if !complete { break; }
         }
         // A listener that never ends does not keep the user from moving on.
-        if change.step <= 3 && doc.native_focus.get().is_none_or(|node| Some(node) == previous) { self.state.set_focus(doc, next); }
+        if change.step <= 3 && doc.native_focus.get().is_none_or(|node| Some(node) == previous) {
+            if let Some(node) = next { crate::focusable::show(doc, forms, node, false); }
+            self.state.set_focus(doc, next);
+        }
         self.state.dom.focus.moved = doc.native_focus.get() != next;
         Outcome {
             layout_changed: std::mem::take(&mut self.state.changed),
@@ -217,14 +220,14 @@ impl Bridge<'_> {
             else { held && !crate::focusable::is_inert(self.doc, node) };
         if !moves { return Ok(None); }
         let changes = &mut self.state.dom.focus.changes;
-        changes.push(Change { previous, next: gain.then_some(node), step: 0 });
+        changes.push(Change { previous, next: gain.then_some(node), step: 0, by_script: true });
         Ok(Some(changes.len() - 1))
     }
 
     /// The next event of a move, ready to be dispatched.
     pub(super) fn next_native_focus_event(&mut self, token: usize) -> Result<Option<usize>, String> {
         let change = self.state.dom.focus.changes.get_mut(token).ok_or("The focus change has ended.")?;
-        let mut change = std::mem::replace(change, Change { previous: None, next: None, step: u8::MAX });
+        let mut change = std::mem::replace(change, Change { previous: None, next: None, step: u8::MAX, by_script: true });
         let fired = self.state.next_focus_event(self.doc, self.forms, &mut change);
         self.state.dom.focus.changes[token] = change;
         let Some(fired) = fired? else { return Ok(None) };
@@ -256,8 +259,8 @@ impl Bridge<'_> {
     /// The end of `focus()`: show the element that has the focus.
     pub(super) fn show_native_focus(&mut self, object: u32, options: FocusOptions) -> Result<(), String> {
         let Some(node) = self.focus_node(object).filter(|&node| self.doc.native_focus.get() == Some(node)) else { return Ok(()) };
-        if options.visible.is_some() {
-            self.state.dom.focus.shown = options.visible;
+        if let Some(shown) = options.visible {
+            self.doc.user_action.show_focus(shown);
             self.state.layout_changed();
         }
         if options.prevent_scroll || self.state.geometry.is_none() { return Ok(()); }

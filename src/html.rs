@@ -25,6 +25,8 @@ pub(crate) use node_store::{Backing, Charge, NodeStore};
 #[path = "html_construction_log.rs"]
 mod construction_log;
 pub(crate) use construction_log::Played;
+#[path = "html_user_action.rs"]
+pub(crate) mod user_action;
 
 #[cfg(test)]
 #[path = "html_script_data_tests.rs"]
@@ -196,6 +198,7 @@ pub struct Document {
     /// Host control focus; disconnected targets can be retired by native topology rebuilds.
     pub(crate) native_focus: NativeNode,
     pub(crate) native_hover: NativeNode,
+    pub(crate) user_action: user_action::UserAction,
     /// The element selected by fragment navigation for this document.
     pub(crate) fragment_target: NativeNode,
     /// One keyboard-navigation starting point established by fragment scrolling.
