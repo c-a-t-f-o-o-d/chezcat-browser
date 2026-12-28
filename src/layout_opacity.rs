@@ -8,16 +8,15 @@ pub(super) struct Context {
 }
 
 /// Enough for each page that fits the other limits: every node and edge once,
-/// and every item in all of the boxes around it and in two sorted scenes.
+/// and every item in 128 boxes around it and in two sorted scenes.
 const MAX_WORK: usize = 44 * crate::html::MAX_LOADED_DOCUMENT_NODES
-    + MAX_ITEMS * (MAX_DEPTH + 2 * (16 + 4 * (MAX_ITEMS.ilog2() as usize + 2)));
+    + MAX_ITEMS * (128 + 2 * (16 + 4 * (MAX_ITEMS.ilog2() as usize + 2)));
 
 struct Frame {
     node: usize,
     context: usize,
     layer: usize,
     opacity: usize,
-    depth: usize,
 }
 
 impl Engine<'_> {
@@ -94,7 +93,6 @@ impl Engine<'_> {
                 context: 0,
                 layer: 0,
                 opacity: 0,
-                depth: 0,
             });
             seen[0] = true;
         }
@@ -103,7 +101,6 @@ impl Engine<'_> {
             mut context,
             mut layer,
             mut opacity,
-            depth,
         }) = stack.pop()
         {
             order.push(node);
@@ -152,18 +149,15 @@ impl Engine<'_> {
                 layer = node;
             }
             groups[node] = layer;
-            if depth < MAX_DEPTH {
-                for &child in self.visual_children(node).iter().rev() {
-                    if child < count && !seen[child] && self.parents[child] == Some(node) {
-                        seen[child] = true;
-                        stack.push(Frame {
-                            node: child,
-                            context,
-                            layer,
-                            opacity,
-                            depth: depth + 1,
-                        });
-                    }
+            for &child in self.visual_children(node).iter().rev() {
+                if child < count && !seen[child] && self.parents[child] == Some(node) {
+                    seen[child] = true;
+                    stack.push(Frame {
+                        node: child,
+                        context,
+                        layer,
+                        opacity,
+                    });
                 }
             }
         }

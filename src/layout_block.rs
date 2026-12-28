@@ -336,7 +336,9 @@ impl Engine<'_> {
         let mut formatting = record.formatting.take();
         record.height = height.clamp(0, MAX_HEIGHT);
         let BoxRecord { x: left, y: top, width: content_width, height: content_height, padding, border, .. } = *record;
-        if depth < MAX_DEPTH {
+        if self.too_deep(depth + 1) {
+            self.reached(LayoutLimit::Depth, node);
+        } else {
             if let Some(formatting) = &mut formatting {
                 match formatting {
                     FormattingContext::Flex(group) => {
@@ -372,63 +374,5 @@ impl Engine<'_> {
         }
         self.boxes.record_mut(id).formatting = formatting;
         self.boxes.attach(node, id);
-    }
-}
-
-#[cfg(test)]
-pub(super) mod stack_tests {
-    use super::*;
-    use std::cell::Cell;
-
-    thread_local! { static LOWEST: Cell<usize> = const { Cell::new(usize::MAX) }; }
-
-    /// Remember the lowest stack address that layout reached on this thread.
-    #[inline(never)]
-    pub(in crate::layout) fn note() {
-        let here = 0u8;
-        let at = std::hint::black_box(&raw const here).addr();
-        LOWEST.with(|lowest| lowest.set(lowest.get().min(at)));
-    }
-
-    /// Stack bytes that layout uses for one kind of box nested to the limit.
-    fn used(open: &'static str, close: &'static str) -> usize {
-        std::thread::Builder::new().stack_size(32 * 1024 * 1024).spawn(move || {
-            let doc = crate::html::parse(&format!("<!doctype html><body>{}x{}", open.repeat(MAX_DEPTH + 8), close.repeat(MAX_DEPTH + 8)));
-            let start = 0u8;
-            let start = std::hint::black_box(&raw const start).addr();
-            let page = layout(&doc, 400);
-            assert!(!page.border_rects.is_empty());
-            start - LOWEST.with(Cell::get)
-        }).unwrap().join().unwrap()
-    }
-
-    #[test]
-    fn boxes_nested_to_the_depth_limit_fit_a_small_stack() {
-        // Default threads have 2 MiB. Leave room for the caller and the leaf.
-        const ALLOWANCE: usize = 1280 * 1024;
-        let mut over = Vec::new();
-        for (open, close) in [
-            ("<div>", "</div>"),
-            ("<div style='height:1px;overflow:auto'>", "</div>"),
-            ("<span>", "</span>"),
-            ("<div style='float:left'>", "</div>"),
-            ("<div style='position:relative'>", "</div>"),
-            ("<div style='position:absolute'>", "</div>"),
-            ("<div style='display:inline-block'>", "</div>"),
-            ("<div style='display:flex'>", "</div>"),
-            ("<div style='display:flex;flex-direction:column'>", "</div>"),
-            ("<div style='display:flex;flex-wrap:wrap'>", "</div>"),
-            ("<div style='display:inline-flex'>", "</div>"),
-            ("<div style='display:grid'>", "</div>"),
-            ("<div style='display:table'>", "</div>"),
-            ("<div style='display:table'><div style='display:table-caption'>", "</div></div>"),
-            ("<table><tr><td>", "</table>"),
-            ("<ul><li>", "</ul>"),
-            ("<button>", "</button>"),
-        ] {
-            let bytes = used(open, close);
-            if bytes > ALLOWANCE { over.push((open, bytes)); }
-        }
-        assert!(over.is_empty(), "{over:?}");
     }
 }

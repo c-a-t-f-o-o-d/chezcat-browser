@@ -146,9 +146,12 @@ impl Engine<'_> {
 
     pub(super) fn decoration_layer(&self, node: usize) -> (usize, bool) {
         if let Some(&rank) = self.translated_ranks.get(node) { return (rank, self.viewport_fixed(node)); }
+        if let Some(around) = self.around.get(node).filter(|_| !self.layout.computed_properties.has_transform_geometry()) {
+            return (around.layer, around.fixed);
+        }
         let mut parent = Some(node);
         let (mut layer, mut fixed) = (0, false);
-        for _ in 0..MAX_DEPTH {
+        for _ in 0..self.parents.len() {
             let Some(index) = parent else {
                 break;
             };
@@ -175,7 +178,7 @@ impl Engine<'_> {
                 break;
             }
             let (layer, fixed) = self.decoration_layer(self.decorations[index].node);
-            let clip = self.ancestor_clip(self.decorations[index].node);
+            let clip = self.clips[self.decorations[index].node];
             let opacity = self.opacity_nodes.get(self.decorations[index].node).copied().unwrap_or(0);
             let decoration = &self.decorations[index];
             let mut items = decoration.items();

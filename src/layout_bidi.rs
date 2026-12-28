@@ -108,7 +108,7 @@ impl<'a> Engine<'a> {
     /// The block whose lines hold a node.
     pub(super) fn line_container(&self, node: usize) -> usize {
         let mut container = self.parents[node].unwrap_or(node);
-        for _ in 0..MAX_DEPTH {
+        for _ in 0..self.parents.len() {
             if !self.in_line(container) { break; }
             let Some(parent) = self.parents[container] else { break };
             container = parent;

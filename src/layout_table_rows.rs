@@ -60,7 +60,7 @@ impl Engine<'_> {
                 Display::TableRow | Display::TableCell => {}
                 Display::Block if row_parent == root
                     && self.styles[node].display_alias == Some("table-caption") => {}
-                Display::TableRowGroup if row_parent == root && pending.len() < MAX_DEPTH => {
+                Display::TableRowGroup if row_parent == root => {
                     pending.push((node, 0));
                 }
                 _ => return false,
@@ -103,9 +103,7 @@ impl Engine<'_> {
                 }
                 Display::TableRowGroup => {
                     flush(&mut rows, &mut pending[index]);
-                    if pending.len() < MAX_DEPTH {
-                        pending.push(Frame { parent: node, next: 0, cells: Vec::new() });
-                    }
+                    pending.push(Frame { parent: node, next: 0, cells: Vec::new() });
                 }
                 Display::Block if parent == root
                     && self.styles[node].display_alias == Some("table-caption") => {
@@ -158,7 +156,7 @@ impl Engine<'_> {
         // Nested tables are laid out separately; never reorder document nodes.
         rows.sort_by_cached_key(|row| {
             let mut ancestor = Some(row.parent);
-            for _ in 0..MAX_DEPTH {
+            for _ in 0..self.parents.len() {
                 let Some(node) = ancestor else { break };
                 if node == root { break; }
                 if self.parents[node] == Some(root) {

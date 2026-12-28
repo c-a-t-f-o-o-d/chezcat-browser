@@ -469,7 +469,7 @@ impl Engine<'_> {
         width: i32, height: Option<i32>,
     ) -> GridGroup {
         let mut group = GridGroup { rows: Vec::new(), row_heights: Vec::new(), natural_height: 0, track_end: 0, complete: true };
-        if depth >= MAX_DEPTH && !self.layout_children(node).is_empty() {
+        if self.too_deep(depth + 1) && !self.layout_children(node).is_empty() {
             group.complete = false; return group;
         }
         let Some(entries) = self.grid_entries(node) else { group.complete = false; return group; };
@@ -587,7 +587,7 @@ impl Engine<'_> {
         if group.rows.is_empty() || !group.complete {
             return;
         }
-        if depth > MAX_DEPTH || !self.grid_work(group.rows.len()) {
+        if self.too_deep(depth) || !self.grid_work(group.rows.len()) {
             group.complete = false;
             return;
         }

@@ -1,5 +1,7 @@
 //! Original containing-block line-height minimum witnesses.
 use super::*;
+// The levels that these tests let layout place.
+const LEVELS:usize=128;
 fn page(content:&str,extra:&str,zoom:f32)->Layout {let d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font-size:16px;line-height:40px}}span{{font-size:8px;line-height:10px}}{extra}</style><body>{content}</body>"));build_viewport(&d,600,480,zoom,&HashMap::new(),&HashMap::new())}
 fn steps(p:&Layout)->Vec<i32>{p.runs.windows(2).map(|r|r[1].y-r[0].y).collect()}
 #[test]
@@ -146,18 +148,18 @@ fn empty_subtree_strut_refused_descendant_cannot_reuse_completed_sibling(){
  // nesting guard does not consume the trailing witness. The parent reaches
  // the last admitted layout depth, with its inline child refused.
  for refused in [false,true] {for child in ["<i></i>","<!--refused-->",""] {
- let mut d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:20px}}span,em,i{{line-height:10px}}#leaf{{line-height:80px}}</style><body><em></em>{}<span id=leaf>{child}</span>a</body>","<span></span>".repeat(MAX_DEPTH)));
+ let mut d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:20px}}span,em,i{{line-height:10px}}#leaf{{line-height:80px}}</style><body><em></em>{}<span id=leaf>{child}</span>a</body>","<span></span>".repeat(LEVELS)));
  let body=(0..d.nodes.len()).find(|&n|matches!(&d.nodes[n].kind,NodeKind::Element{tag,..}if tag=="body")).unwrap();let children=d.nodes[body].children.clone();
  let mut stack=vec![(0,0)];let mut body_depth=None;
  while let Some((n,depth))=stack.pop(){if n==body{body_depth=Some(depth);break;}for &c in &d.nodes[n].children{stack.push((c,depth+1));}}
- let count=MAX_DEPTH-body_depth.unwrap()-if refused{1}else{2};
- let wrappers=&children[1..1+count];let leaf=children[1+MAX_DEPTH];
+ let count=LEVELS-body_depth.unwrap()-if refused{1}else{2};
+ let wrappers=&children[1..1+count];let leaf=children[1+LEVELS];
  assert_eq!(d.attr(leaf,"id"),Some("leaf"));
  if child.is_empty(){let n=d.nodes.len();d.nodes.push(crate::html::Node{kind:NodeKind::Text("".into()),namespace:crate::html::Namespace::None,children:Vec::new()});d.nodes[leaf].children.push(n);}
  for pair in wrappers.windows(2){d.nodes[pair[0]].children=vec![pair[1]];}
  d.nodes[*wrappers.last().unwrap()].children=vec![leaf];
  d.nodes[body].children=vec![children[0],wrappers[0],*children.last().unwrap()];
- let p=build_viewport(&d,600,480,1.0,&HashMap::new(),&HashMap::new());assert_eq!(p.runs.len(),1);assert_eq!(p.runs[0].text,"a");assert_eq!(p.runs[0].y,if refused{1}else{31},"{refused}/{child}");
+ let p=depth::tests::with_levels(LEVELS,||build_viewport(&d,600,480,1.0,&HashMap::new(),&HashMap::new()));assert_eq!(p.runs.len(),1);assert_eq!(p.runs[0].text,"a");assert_eq!(p.runs[0].y,if refused{1}else{31},"{refused}/{child}");
  }}}
 
 #[test]
@@ -195,14 +197,14 @@ fn collapsed_inline_strut_preserved_forced_real_and_suppressed_controls(){
 #[test]
 fn collapsed_inline_strut_refused_whitespace_cannot_reuse_sibling(){
  for refused in [false,true] {
- let mut d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:20px}}span,em,i{{line-height:10px}}#leaf{{line-height:80px}}</style><body><em> </em>{}<span id=leaf> </span>a</body>","<span></span>".repeat(MAX_DEPTH)));
+ let mut d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:20px}}span,em,i{{line-height:10px}}#leaf{{line-height:80px}}</style><body><em> </em>{}<span id=leaf> </span>a</body>","<span></span>".repeat(LEVELS)));
  let body=(0..d.nodes.len()).find(|&n|matches!(&d.nodes[n].kind,NodeKind::Element{tag,..}if tag=="body")).unwrap();let children=d.nodes[body].children.clone();
  let mut stack=vec![(0,0)];let mut body_depth=None;
  while let Some((n,depth))=stack.pop(){if n==body{body_depth=Some(depth);break;}for &c in &d.nodes[n].children{stack.push((c,depth+1));}}
- let count=MAX_DEPTH-body_depth.unwrap()-if refused{1}else{2};let wrappers=&children[1..1+count];let leaf=children[1+MAX_DEPTH];assert_eq!(d.attr(leaf,"id"),Some("leaf"));
+ let count=LEVELS-body_depth.unwrap()-if refused{1}else{2};let wrappers=&children[1..1+count];let leaf=children[1+LEVELS];assert_eq!(d.attr(leaf,"id"),Some("leaf"));
  for pair in wrappers.windows(2){d.nodes[pair[0]].children=vec![pair[1]];}
  d.nodes[*wrappers.last().unwrap()].children=vec![leaf];d.nodes[body].children=vec![children[0],wrappers[0],*children.last().unwrap()];
- let p=build_viewport(&d,600,480,1.0,&HashMap::new(),&HashMap::new());assert_eq!(p.runs.len(),1);assert_eq!(p.runs[0].text,"a");assert_eq!(p.runs[0].y,if refused{1}else{31},"{refused}");
+ let p=depth::tests::with_levels(LEVELS,||build_viewport(&d,600,480,1.0,&HashMap::new(),&HashMap::new()));assert_eq!(p.runs.len(),1);assert_eq!(p.runs[0].text,"a");assert_eq!(p.runs[0].y,if refused{1}else{31},"{refused}");
  }
 }
 
@@ -273,13 +275,13 @@ fn zero_minimum_inline_strut_preserved_hidden_and_wrapped_boundaries(){
 #[test]
 fn zero_minimum_inline_strut_refused_text_cannot_reuse_completed_sibling(){
  for refused in [false,true] {
- let mut d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:0}}span,em,i{{line-height:10px}}#leaf{{line-height:80px}}</style><body><em style='line-height:0'> </em>{}<span id=leaf>q</span>a</body>","<span></span>".repeat(MAX_DEPTH)));
+ let mut d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:0}}span,em,i{{line-height:10px}}#leaf{{line-height:80px}}</style><body><em style='line-height:0'> </em>{}<span id=leaf>q</span>a</body>","<span></span>".repeat(LEVELS)));
  let body=(0..d.nodes.len()).find(|&n|matches!(&d.nodes[n].kind,NodeKind::Element{tag,..}if tag=="body")).unwrap();let children=d.nodes[body].children.clone();let mut stack=vec![(0,0)];let mut body_depth=None;
  while let Some((n,depth))=stack.pop(){if n==body{body_depth=Some(depth);break;}for &c in &d.nodes[n].children{stack.push((c,depth+1));}}
- let count=MAX_DEPTH-body_depth.unwrap()-if refused{1}else{2};let wrappers=&children[1..1+count];let leaf=children[1+MAX_DEPTH];assert_eq!(d.attr(leaf,"id"),Some("leaf"));
+ let count=LEVELS-body_depth.unwrap()-if refused{1}else{2};let wrappers=&children[1..1+count];let leaf=children[1+LEVELS];assert_eq!(d.attr(leaf,"id"),Some("leaf"));
  for pair in wrappers.windows(2){d.nodes[pair[0]].children=vec![pair[1]];}
  d.nodes[*wrappers.last().unwrap()].children=vec![leaf];d.nodes[body].children=vec![children[0],wrappers[0],*children.last().unwrap()];
- let p=build_viewport(&d,600,480,1.0,&HashMap::new(),&HashMap::new());assert_eq!(p.runs.len(),if refused{1}else{2});assert_eq!(p.runs.last().unwrap().text,"a");assert_eq!(p.runs.last().unwrap().y,if refused{-9}else{31},"{refused}");
+ let p=depth::tests::with_levels(LEVELS,||build_viewport(&d,600,480,1.0,&HashMap::new(),&HashMap::new()));assert_eq!(p.runs.len(),if refused{1}else{2});assert_eq!(p.runs.last().unwrap().text,"a");assert_eq!(p.runs.last().unwrap().y,if refused{-9}else{31},"{refused}");
  }
 }
 
@@ -320,13 +322,13 @@ fn preserved_zero_inline_strut_wrapped_hidden_and_zero_tab_controls(){
 #[test]
 fn preserved_zero_inline_strut_refused_text_cannot_reuse_completed_sibling(){
  for refused in [false,true] {
- let mut d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:0}}span,em,i{{line-height:10px}}#leaf{{line-height:80px}}</style><body><em style='line-height:0'> </em>{}<span id=leaf><i style='white-space:pre;line-height:10px'>q</i></span>a</body>","<span></span>".repeat(MAX_DEPTH)));
+ let mut d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:0}}span,em,i{{line-height:10px}}#leaf{{line-height:80px}}</style><body><em style='line-height:0'> </em>{}<span id=leaf><i style='white-space:pre;line-height:10px'>q</i></span>a</body>","<span></span>".repeat(LEVELS)));
  let body=(0..d.nodes.len()).find(|&n|matches!(&d.nodes[n].kind,NodeKind::Element{tag,..}if tag=="body")).unwrap();let children=d.nodes[body].children.clone();let mut stack=vec![(0,0)];let mut body_depth=None;
  while let Some((n,depth))=stack.pop(){if n==body{body_depth=Some(depth);break;}for &c in &d.nodes[n].children{stack.push((c,depth+1));}}
- let count=MAX_DEPTH-body_depth.unwrap()-if refused{2}else{3};let wrappers=&children[1..1+count];let leaf=children[1+MAX_DEPTH];assert_eq!(d.attr(leaf,"id"),Some("leaf"));
+ let count=LEVELS-body_depth.unwrap()-if refused{2}else{3};let wrappers=&children[1..1+count];let leaf=children[1+LEVELS];assert_eq!(d.attr(leaf,"id"),Some("leaf"));
  for pair in wrappers.windows(2){d.nodes[pair[0]].children=vec![pair[1]];}
  d.nodes[*wrappers.last().unwrap()].children=vec![leaf];d.nodes[body].children=vec![children[0],wrappers[0],*children.last().unwrap()];
- let p=build_viewport(&d,600,480,1.0,&HashMap::new(),&HashMap::new());assert_eq!(p.runs.len(),if refused{1}else{2});assert_eq!(p.runs.last().unwrap().text,"a");assert_eq!(p.runs.last().unwrap().y,if refused{-9}else{31},"{refused}");
+ let p=depth::tests::with_levels(LEVELS,||build_viewport(&d,600,480,1.0,&HashMap::new(),&HashMap::new()));assert_eq!(p.runs.len(),if refused{1}else{2});assert_eq!(p.runs.last().unwrap().text,"a");assert_eq!(p.runs.last().unwrap().y,if refused{-9}else{31},"{refused}");
  }
 }
 
@@ -363,13 +365,13 @@ fn atomic_zero_inline_strut_wrapped_and_forced_boundaries(){
 #[test]
 fn atomic_zero_inline_strut_refused_box_cannot_reuse_sibling(){
  for refused in [false,true] {
-  let mut d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:0}}span,em,i{{line-height:10px}}#leaf{{line-height:80px}}</style><body><em style='line-height:0'> </em>{}<span id=leaf><i style='display:inline-block;width:10px;height:10px;line-height:10px'></i></span>a</body>","<span></span>".repeat(MAX_DEPTH)));
+  let mut d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:0}}span,em,i{{line-height:10px}}#leaf{{line-height:80px}}</style><body><em style='line-height:0'> </em>{}<span id=leaf><i style='display:inline-block;width:10px;height:10px;line-height:10px'></i></span>a</body>","<span></span>".repeat(LEVELS)));
   let body=(0..d.nodes.len()).find(|&n|matches!(&d.nodes[n].kind,NodeKind::Element{tag,..}if tag=="body")).unwrap();let children=d.nodes[body].children.clone();let mut stack=vec![(0,0)];let mut body_depth=None;
   while let Some((n,depth))=stack.pop(){if n==body{body_depth=Some(depth);break;}for &c in &d.nodes[n].children{stack.push((c,depth+1));}}
-  let count=MAX_DEPTH-body_depth.unwrap()-if refused{1}else{2};let wrappers=&children[1..1+count];let leaf=children[1+MAX_DEPTH];assert_eq!(d.attr(leaf,"id"),Some("leaf"));
+  let count=LEVELS-body_depth.unwrap()-if refused{1}else{2};let wrappers=&children[1..1+count];let leaf=children[1+LEVELS];assert_eq!(d.attr(leaf,"id"),Some("leaf"));
   for pair in wrappers.windows(2){d.nodes[pair[0]].children=vec![pair[1]];}
   d.nodes[*wrappers.last().unwrap()].children=vec![leaf];d.nodes[body].children=vec![children[0],wrappers[0],*children.last().unwrap()];
-  let p=build_viewport(&d,600,480,1.0,&HashMap::new(),&HashMap::new());assert_eq!(p.runs.len(),1);assert_eq!(p.runs[0].text,"a");if refused{assert_eq!(p.runs[0].y,-9);}else{assert!(p.runs[0].y>0);}
+  let p=depth::tests::with_levels(LEVELS,||build_viewport(&d,600,480,1.0,&HashMap::new(),&HashMap::new()));assert_eq!(p.runs.len(),1);assert_eq!(p.runs[0].text,"a");if refused{assert_eq!(p.runs[0].y,-9);}else{assert!(p.runs[0].y>0);}
  }
 }
 
@@ -407,13 +409,13 @@ fn image_zero_inline_strut_wrapped_and_forced_boundaries(){
 #[test]
 fn image_zero_inline_strut_refused_image_cannot_reuse_sibling(){
  for refused in [false,true] {
-  let mut d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:0}}span,em{{line-height:10px}}#leaf{{line-height:80px}}</style><body><em style='line-height:0'> </em>{}<span id=leaf><img width=10 height=10></span>a</body>","<span></span>".repeat(MAX_DEPTH)));
+  let mut d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:0}}span,em{{line-height:10px}}#leaf{{line-height:80px}}</style><body><em style='line-height:0'> </em>{}<span id=leaf><img width=10 height=10></span>a</body>","<span></span>".repeat(LEVELS)));
   let body=(0..d.nodes.len()).find(|&n|matches!(&d.nodes[n].kind,NodeKind::Element{tag,..}if tag=="body")).unwrap();let children=d.nodes[body].children.clone();let mut stack=vec![(0,0)];let mut body_depth=None;
   while let Some((n,depth))=stack.pop(){if n==body{body_depth=Some(depth);break;}for &c in &d.nodes[n].children{stack.push((c,depth+1));}}
-  let count=MAX_DEPTH-body_depth.unwrap()-if refused{1}else{2};let wrappers=&children[1..1+count];let leaf=children[1+MAX_DEPTH];assert_eq!(d.attr(leaf,"id"),Some("leaf"));
+  let count=LEVELS-body_depth.unwrap()-if refused{1}else{2};let wrappers=&children[1..1+count];let leaf=children[1+LEVELS];assert_eq!(d.attr(leaf,"id"),Some("leaf"));
   for pair in wrappers.windows(2){d.nodes[pair[0]].children=vec![pair[1]];}
   d.nodes[*wrappers.last().unwrap()].children=vec![leaf];d.nodes[body].children=vec![children[0],wrappers[0],*children.last().unwrap()];
-  let p=build_viewport(&d,600,480,1.0,&HashMap::new(),&HashMap::new());assert_eq!(p.runs.len(),1);assert_eq!(p.runs[0].text,"a");if refused{assert_eq!(p.runs[0].y,-9);}else{assert!(p.runs[0].y>0);}
+  let p=depth::tests::with_levels(LEVELS,||build_viewport(&d,600,480,1.0,&HashMap::new(),&HashMap::new()));assert_eq!(p.runs.len(),1);assert_eq!(p.runs[0].text,"a");if refused{assert_eq!(p.runs[0].y,-9);}else{assert!(p.runs[0].y>0);}
  }
 }
 
@@ -453,13 +455,13 @@ fn control_zero_inline_strut_wrapped_and_forced_boundaries(){
 #[test]
 fn control_zero_inline_strut_refused_control_cannot_reuse_sibling(){
  for refused in [false,true] {
-  let mut d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:0}}span,em{{line-height:10px}}#leaf{{line-height:80px}}</style><body><em style='line-height:0'> </em>{}<span id=leaf><input style='width:10px;height:10px;margin:0'></span>a</body>","<span></span>".repeat(MAX_DEPTH)));
+  let mut d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:0}}span,em{{line-height:10px}}#leaf{{line-height:80px}}</style><body><em style='line-height:0'> </em>{}<span id=leaf><input style='width:10px;height:10px;margin:0'></span>a</body>","<span></span>".repeat(LEVELS)));
   let body=(0..d.nodes.len()).find(|&n|matches!(&d.nodes[n].kind,NodeKind::Element{tag,..}if tag=="body")).unwrap();let children=d.nodes[body].children.clone();let mut stack=vec![(0,0)];let mut body_depth=None;
   while let Some((n,depth))=stack.pop(){if n==body{body_depth=Some(depth);break;}for &c in &d.nodes[n].children{stack.push((c,depth+1));}}
-  let count=MAX_DEPTH-body_depth.unwrap()-if refused{1}else{2};let wrappers=&children[1..1+count];let leaf=children[1+MAX_DEPTH];assert_eq!(d.attr(leaf,"id"),Some("leaf"));
+  let count=LEVELS-body_depth.unwrap()-if refused{1}else{2};let wrappers=&children[1..1+count];let leaf=children[1+LEVELS];assert_eq!(d.attr(leaf,"id"),Some("leaf"));
   for pair in wrappers.windows(2){d.nodes[pair[0]].children=vec![pair[1]];}
   d.nodes[*wrappers.last().unwrap()].children=vec![leaf];d.nodes[body].children=vec![children[0],wrappers[0],*children.last().unwrap()];
-  let p=build_viewport(&d,600,480,1.0,&HashMap::new(),&HashMap::new());assert_eq!(p.runs.len(),1);assert_eq!(p.runs[0].text,"a");if refused{assert_eq!(p.runs[0].y,-9);}else{assert!(p.runs[0].y>0);}
+  let p=depth::tests::with_levels(LEVELS,||build_viewport(&d,600,480,1.0,&HashMap::new(),&HashMap::new()));assert_eq!(p.runs.len(),1);assert_eq!(p.runs[0].text,"a");if refused{assert_eq!(p.runs[0].y,-9);}else{assert!(p.runs[0].y>0);}
  }
 }
 
@@ -500,13 +502,13 @@ fn loaded_image_zero_inline_strut_wrapped_and_forced_boundaries(){
 #[test]
 fn loaded_image_zero_inline_strut_refused_control_cannot_reuse_sibling(){
  for refused in [false,true] {
-  let mut d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:0}}span,em{{line-height:10px}}#leaf{{line-height:80px}}input{{width:10px;height:10px;margin:0;padding:0;border:0}}</style><body><em style='line-height:0'> </em>{}<span id=leaf><input type=image></span>a</body>","<span></span>".repeat(MAX_DEPTH)));
+  let mut d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:0}}span,em{{line-height:10px}}#leaf{{line-height:80px}}input{{width:10px;height:10px;margin:0;padding:0;border:0}}</style><body><em style='line-height:0'> </em>{}<span id=leaf><input type=image></span>a</body>","<span></span>".repeat(LEVELS)));
   let body=(0..d.nodes.len()).find(|&n|matches!(&d.nodes[n].kind,NodeKind::Element{tag,..}if tag=="body")).unwrap();let children=d.nodes[body].children.clone();let mut stack=vec![(0,0)];let mut body_depth=None;
   while let Some((n,depth))=stack.pop(){if n==body{body_depth=Some(depth);break;}for &c in &d.nodes[n].children{stack.push((c,depth+1));}}
-  let count=MAX_DEPTH-body_depth.unwrap()-if refused{1}else{2};let wrappers=&children[1..1+count];let leaf=children[1+MAX_DEPTH];assert_eq!(d.attr(leaf,"id"),Some("leaf"));
+  let count=LEVELS-body_depth.unwrap()-if refused{1}else{2};let wrappers=&children[1..1+count];let leaf=children[1+LEVELS];assert_eq!(d.attr(leaf,"id"),Some("leaf"));
   for pair in wrappers.windows(2){d.nodes[pair[0]].children=vec![pair[1]];}
   d.nodes[*wrappers.last().unwrap()].children=vec![leaf];d.nodes[body].children=vec![children[0],wrappers[0],*children.last().unwrap()];
-  let node=(0..d.nodes.len()).find(|&n|forms::kind(&d,n)==Some(Kind::Image)).unwrap();let images=HashMap::from([(node,(10,10))]);let p=build_viewport(&d,600,480,1.0,&HashMap::new(),&images);assert_eq!(p.runs.len(),1);assert_eq!(p.runs[0].text,"a");assert_eq!(p.controls.len(),if refused{0}else{1});if refused{assert_eq!(p.runs[0].y,-9);}else{assert!(p.runs[0].y>0);}
+  let node=(0..d.nodes.len()).find(|&n|forms::kind(&d,n)==Some(Kind::Image)).unwrap();let images=HashMap::from([(node,(10,10))]);let p=depth::tests::with_levels(LEVELS,||build_viewport(&d,600,480,1.0,&HashMap::new(),&images));assert_eq!(p.runs.len(),1);assert_eq!(p.runs[0].text,"a");assert_eq!(p.controls.len(),if refused{0}else{1});if refused{assert_eq!(p.runs[0].y,-9);}else{assert!(p.runs[0].y>0);}
  }
 }
 
@@ -558,13 +560,13 @@ fn media_box_zero_inline_strut_wrapped_and_forced_boundaries(){
 #[test]
 fn media_box_zero_inline_strut_refused_box_cannot_reuse_sibling(){
  for tag in ["canvas","video"] {for refused in [false,true] {
-  let mut d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:0}}span,em{{line-height:10px}}#leaf{{line-height:80px}}</style><body><em style='line-height:0'> </em>{}<span id=leaf><{tag} width=10 height=10></{tag}></span>a</body>","<span></span>".repeat(MAX_DEPTH)));
+  let mut d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:0}}span,em{{line-height:10px}}#leaf{{line-height:80px}}</style><body><em style='line-height:0'> </em>{}<span id=leaf><{tag} width=10 height=10></{tag}></span>a</body>","<span></span>".repeat(LEVELS)));
   let body=(0..d.nodes.len()).find(|&n|matches!(&d.nodes[n].kind,NodeKind::Element{tag,..}if tag=="body")).unwrap();let children=d.nodes[body].children.clone();let mut stack=vec![(0,0)];let mut body_depth=None;
   while let Some((n,depth))=stack.pop(){if n==body{body_depth=Some(depth);break;}for &c in &d.nodes[n].children{stack.push((c,depth+1));}}
-  let count=MAX_DEPTH-body_depth.unwrap()-if refused{1}else{2};let wrappers=&children[1..1+count];let leaf=children[1+MAX_DEPTH];assert_eq!(d.attr(leaf,"id"),Some("leaf"));
+  let count=LEVELS-body_depth.unwrap()-if refused{1}else{2};let wrappers=&children[1..1+count];let leaf=children[1+LEVELS];assert_eq!(d.attr(leaf,"id"),Some("leaf"));
   for pair in wrappers.windows(2){d.nodes[pair[0]].children=vec![pair[1]];}
   d.nodes[*wrappers.last().unwrap()].children=vec![leaf];d.nodes[body].children=vec![children[0],wrappers[0],*children.last().unwrap()];
-  d.scripting_enabled=true;let p=build_viewport(&d,600,480,1.0,&HashMap::new(),&HashMap::new());assert_eq!(p.runs.len(),1);assert_eq!(p.runs[0].text,"a");if refused{assert_eq!(p.runs[0].y,-9);}else{assert!(p.runs[0].y>0);}
+  d.scripting_enabled=true;let p=depth::tests::with_levels(LEVELS,||build_viewport(&d,600,480,1.0,&HashMap::new(),&HashMap::new()));assert_eq!(p.runs.len(),1);assert_eq!(p.runs[0].text,"a");if refused{assert_eq!(p.runs[0].y,-9);}else{assert!(p.runs[0].y>0);}
  }}
 }
 
@@ -608,13 +610,13 @@ fn atomless_atomic_inline_strut_wrapped_and_forced_boundaries(){
 #[test]
 fn atomless_atomic_inline_strut_refused_box_cannot_reuse_sibling(){
  for refused in [false,true] {
-  let mut d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:0}}span,em,i{{line-height:10px}}#leaf{{line-height:80px}}</style><body><em style='line-height:0'> </em>{}<span id=leaf><i style='display:inline-block;width:10px;height:10px;line-height:10px'><!--inner--></i></span>a</body>","<span></span>".repeat(MAX_DEPTH)));
+  let mut d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:0}}span,em,i{{line-height:10px}}#leaf{{line-height:80px}}</style><body><em style='line-height:0'> </em>{}<span id=leaf><i style='display:inline-block;width:10px;height:10px;line-height:10px'><!--inner--></i></span>a</body>","<span></span>".repeat(LEVELS)));
   let body=(0..d.nodes.len()).find(|&n|matches!(&d.nodes[n].kind,NodeKind::Element{tag,..}if tag=="body")).unwrap();let children=d.nodes[body].children.clone();let mut stack=vec![(0,0)];let mut body_depth=None;
   while let Some((n,depth))=stack.pop(){if n==body{body_depth=Some(depth);break;}for &c in &d.nodes[n].children{stack.push((c,depth+1));}}
-  let count=MAX_DEPTH-body_depth.unwrap()-if refused{1}else{2};let wrappers=&children[1..1+count];let leaf=children[1+MAX_DEPTH];assert_eq!(d.attr(leaf,"id"),Some("leaf"));
+  let count=LEVELS-body_depth.unwrap()-if refused{1}else{2};let wrappers=&children[1..1+count];let leaf=children[1+LEVELS];assert_eq!(d.attr(leaf,"id"),Some("leaf"));
   for pair in wrappers.windows(2){d.nodes[pair[0]].children=vec![pair[1]];}
   d.nodes[*wrappers.last().unwrap()].children=vec![leaf];d.nodes[body].children=vec![children[0],wrappers[0],*children.last().unwrap()];
-  let p=build_viewport(&d,600,480,1.0,&HashMap::new(),&HashMap::new());assert_eq!(p.runs.len(),1);assert_eq!(p.runs[0].text,"a");if refused{assert_eq!(p.runs[0].y,-9);}else{assert!(p.runs[0].y>0);}
+  let p=depth::tests::with_levels(LEVELS,||build_viewport(&d,600,480,1.0,&HashMap::new(),&HashMap::new()));assert_eq!(p.runs.len(),1);assert_eq!(p.runs[0].text,"a");if refused{assert_eq!(p.runs[0].y,-9);}else{assert!(p.runs[0].y>0);}
  }
 }
 
@@ -661,13 +663,13 @@ fn occupied_atomic_outer_strut_wrapped_and_forced_boundaries(){
 #[test]
 fn occupied_atomic_outer_strut_refused_box_cannot_reuse_sibling(){
  for refused in [false,true] {
-  let mut d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:0}}span,em,i{{line-height:10px}}#leaf{{line-height:80px}}</style><body><em style='line-height:0'> </em>{}<span id=leaf><i style='display:inline-block;width:10px;height:10px;line-height:10px'>q</i></span>a</body>","<span></span>".repeat(MAX_DEPTH)));
+  let mut d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:0}}span,em,i{{line-height:10px}}#leaf{{line-height:80px}}</style><body><em style='line-height:0'> </em>{}<span id=leaf><i style='display:inline-block;width:10px;height:10px;line-height:10px'>q</i></span>a</body>","<span></span>".repeat(LEVELS)));
   let body=(0..d.nodes.len()).find(|&n|matches!(&d.nodes[n].kind,NodeKind::Element{tag,..}if tag=="body")).unwrap();let children=d.nodes[body].children.clone();let mut stack=vec![(0,0)];let mut body_depth=None;
   while let Some((n,depth))=stack.pop(){if n==body{body_depth=Some(depth);break;}for &c in &d.nodes[n].children{stack.push((c,depth+1));}}
-  let count=MAX_DEPTH-body_depth.unwrap()-if refused{1}else{2};let wrappers=&children[1..1+count];let leaf=children[1+MAX_DEPTH];assert_eq!(d.attr(leaf,"id"),Some("leaf"));
+  let count=LEVELS-body_depth.unwrap()-if refused{1}else{2};let wrappers=&children[1..1+count];let leaf=children[1+LEVELS];assert_eq!(d.attr(leaf,"id"),Some("leaf"));
   for pair in wrappers.windows(2){d.nodes[pair[0]].children=vec![pair[1]];}
   d.nodes[*wrappers.last().unwrap()].children=vec![leaf];d.nodes[body].children=vec![children[0],wrappers[0],*children.last().unwrap()];
-  let p=build_viewport(&d,600,480,1.0,&HashMap::new(),&HashMap::new());assert_eq!(p.runs.len(),1);assert_eq!(p.runs[0].text,"a");if refused{assert_eq!(p.runs[0].y,-9);}else{assert!(p.runs[0].y>0);}
+  let p=depth::tests::with_levels(LEVELS,||build_viewport(&d,600,480,1.0,&HashMap::new(),&HashMap::new()));assert_eq!(p.runs.len(),1);assert_eq!(p.runs[0].text,"a");if refused{assert_eq!(p.runs[0].y,-9);}else{assert!(p.runs[0].y>0);}
  }
 }
 

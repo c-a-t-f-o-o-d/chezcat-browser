@@ -147,7 +147,7 @@ impl Engine<'_> {
     /// The padding box of a part of a formula, for the positioned boxes in it.
     pub(super) fn formula_part_box(&self, node: usize) -> Option<ContainingBlock> {
         crate::mathml::element(self.doc, node)?;
-        let root = std::iter::successors(Some(node), |&node| self.parents[node]).take(MAX_DEPTH).find(|&node| self.math(node))?;
+        let root = std::iter::successors(Some(node), |&node| self.parents[node]).find(|&node| self.math(node))?;
         if root == node { return None; }
         let formula = self.formulas.borrow().get(&root)?.clone();
         let part = formula.parts.iter().find(|part| part.node == node)?;

@@ -92,7 +92,7 @@ impl<'a> OpacityPainter<'a> {
             while stack.last().is_some_and(|&(end, _, _)| end <= group.start) {
                 simultaneous -= stack.pop()?.2;
             }
-            if stack.len() == 128 || stack.last().is_some_and(|&(end, _, _)| group.end > end) {
+            if stack.last().is_some_and(|&(end, _, _)| group.end > end) {
                 return None;
             }
             let hidden = group.opacity == 0.0 || stack.last().is_some_and(|&(_, hidden, _)| hidden);

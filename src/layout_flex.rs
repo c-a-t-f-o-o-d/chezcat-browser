@@ -341,39 +341,62 @@ impl Engine<'_> {
     /// The content height of `node` and its minimum and maximum, as far as they
     /// are known before layout. Percentages follow the containing blocks up to
     /// the first height that does not depend on another.
-    pub(super) fn known_height(&self, node: usize, depth: usize) -> (Option<i32>, [i32; 2]) {
+    pub(super) fn known_height(&self, node: usize) -> (Option<i32>, [i32; 2]) {
+        let mut open = vec![node];
+        let mut basis = loop {
+            match self.height_basis(open[open.len() - 1]) {
+                Ok(basis) => break basis,
+                Err(parent) => open.push(parent),
+            }
+        };
+        let mut known = (None, [0, MAX_HEIGHT]);
+        while let Some(node) = open.pop() {
+            known = self.height_on(node, basis);
+            basis = known.0;
+        }
+        known
+    }
+
+    /// Whether a single-line row stretches this item to its own definite height.
+    fn stretched_height(&self, node: usize) -> bool {
+        let style = &self.styles[node];
+        !matches!(style.position, Position::Absolute | Position::Fixed) && self.containing_parent(node).is_some_and(|parent| {
+            let container = &self.styles[parent];
+            container.display.flex_container() && !container.flex_wrap
+                && matches!(container.flex_direction, FlexDirection::Row | FlexDirection::RowReverse)
+                && Self::stretches_height(style, container)
+        })
+    }
+
+    /// The height that percentages of `node` refer to, or the ancestor whose
+    /// known height it is.
+    fn height_basis(&self, node: usize) -> Result<Option<i32>, usize> {
+        let style = &self.styles[node];
+        if matches!(style.position, Position::Absolute | Position::Fixed) {
+            return Ok(Some(self.containing_block(node, true).height));
+        }
+        let percentages = style.height.has_percentage() || style.min_height.has_percentage()
+            || style.max_height.is_some_and(Length::has_percentage);
+        if !percentages && !self.stretched_height(node) { return Ok(None); }
+        match self.containing_parent(node) {
+            Some(parent) if self.parents[parent].is_some() => Err(parent),
+            // The root element refers to the initial containing block.
+            _ => Ok(Some(self.viewport.height)),
+        }
+    }
+
+    fn height_on(&self, node: usize, basis: Option<i32>) -> (Option<i32>, [i32; 2]) {
         let style = &self.styles[node];
         let border = self.border(style, 0);
         let padding = self.edges(style.padding, 0, style, false);
         let vertical = padding[0] + padding[2] + border[0] + border[2];
         let margin = self.edges(style.margin, 0, style, true);
         let positioned = matches!(style.position, Position::Absolute | Position::Fixed);
-        let parent = self.containing_parent(node);
-        let percentages = style.height.has_percentage() || style.min_height.has_percentage()
-            || style.max_height.is_some_and(Length::has_percentage);
-        // A single-line row stretches its items to its own definite height.
-        let stretched = !positioned && parent.is_some_and(|parent| {
-            let container = &self.styles[parent];
-            container.display.flex_container() && !container.flex_wrap
-                && matches!(container.flex_direction, FlexDirection::Row | FlexDirection::RowReverse)
-                && Self::stretches_height(style, container)
-        });
-        let basis = if positioned {
-            Some(self.containing_block(node, true).height)
-        } else if depth >= MAX_DEPTH || !(percentages || stretched) {
-            None
-        } else {
-            match parent {
-                Some(parent) if self.parents[parent].is_some() => self.known_height(parent, depth + 1).0,
-                // The root element refers to the initial containing block.
-                _ => Some(self.viewport.height),
-            }
-        };
         let limits = [0, MAX_HEIGHT].map(|height| self.constrained(
             height, style.min_height, style.max_height, basis, style, vertical));
         let height = self.dimension(style.height, basis, style, vertical).or_else(|| {
             let outer = margin[0] + margin[2] + vertical;
-            if stretched {
+            if self.stretched_height(node) {
                 basis.map(|basis| (basis - outer).max(0))
             } else if positioned && style.height == Length::Auto {
                 let inset = |side: usize| self.length(style.inset[side], basis.unwrap_or(0), style);
@@ -388,7 +411,6 @@ impl Engine<'_> {
     /// The nearest ancestor that is not an inline box.
     pub(super) fn containing_parent(&self, node: usize) -> Option<usize> {
         std::iter::successors(self.parents[node], |&parent| self.parents[parent])
-            .take(MAX_DEPTH)
             .find(|&parent| self.styles[parent].display != Display::Inline || self.parents[parent].is_none())
     }
 
@@ -400,7 +422,7 @@ impl Engine<'_> {
         if self.boxes.get(node).is_some() || self.grid_budget.measuring || self.finished() {
             return None;
         }
-        let (height, limits) = self.known_height(node, 0);
+        let (height, limits) = self.known_height(node);
         if height.is_none() && limits[1] == MAX_HEIGHT {
             return None;
         }
@@ -1155,36 +1177,38 @@ impl Engine<'_> {
     }
 
     pub(super) fn flex_item_first_baseline(&self, item: &FlexItem, context: Option<usize>, origin: i32) -> i32 {
-        self.flex_item_first_baseline_at_depth(item, context, origin, 0)
-    }
-
-    pub(super) fn flex_item_first_baseline_at_depth(&self, item: &FlexItem, context: Option<usize>, origin: i32, depth: usize) -> i32 {
-        let export = |baseline: i32| {
+        let (mut item, mut context, mut origin) = (item, context, origin);
+        // A box that scrolls keeps the baseline of its content inside of itself.
+        let mut scrolling = Vec::new();
+        let mut baseline = loop {
             if item.style.overflow.y.scrollable() && !item.anonymous {
                 if let Some(b) = item.nodes.first().and_then(|&node| self.boxes.get(node)) {
                     let height = b.height + b.padding[0] + b.padding[2] + b.border[0] + b.border[2];
-                    return baseline.clamp(b.y, b.y.saturating_add(height));
+                    scrolling.push((b.y, b.y.saturating_add(height)));
                 }
             }
-            baseline
+            if !item.replaced && !item.anonymous {
+                if let Some(&node) = item.nodes.first() {
+                    if self.boxes.get(node).is_some_and(|b| matches!(b.formatting, Some(FormattingContext::Flex(_)))) {
+                        let Some(inner) = self.first_baseline_item(node) else { break origin.saturating_add(item.height) };
+                        (item, context, origin) = inner;
+                        continue;
+                    }
+                }
+                if let Some(baseline) = item.nodes.first().and_then(|&node| self.boxes.get(node))
+                    .and_then(|b| b.first_empty_baseline.map(|offset| b.y + offset)) { break baseline; }
+            }
+            if let Some(span) = item.span {
+                if let Some(atom) = self.atoms[span.start.atoms..span.end.atoms].iter().filter(|a| a.context == context && (
+                    matches!(a.kind, AtomKind::Text(_) | AtomKind::Control(_) | AtomKind::InlineBlock(_))
+                    || !item.replaced && matches!(a.kind, AtomKind::Image{node,..} if self.doc.nodes[node].namespace == crate::html::Namespace::Html
+                        && matches!(&self.doc.nodes[node].kind,NodeKind::Element{tag,..} if tag=="img") && !self.styles[node].display.block_level())
+                )).min_by_key(|a| a.line) { break atom.y + atom.ascent; }
+            }
+            break origin.saturating_add(item.height);
         };
-        if !item.replaced && !item.anonymous {
-            if let Some(&node) = item.nodes.first() {
-                if self.boxes.get(node).is_some_and(|b| matches!(b.formatting, Some(FormattingContext::Flex(_)))) {
-                    return export(self.flex_container_first_baseline(node, origin.saturating_add(item.height), depth + 1));
-                }
-            }
-            if let Some(baseline) = item.nodes.first().and_then(|&node| self.boxes.get(node))
-                .and_then(|b| b.first_empty_baseline.map(|offset| b.y + offset)) { return export(baseline); }
-        }
-        if let Some(span) = item.span {
-            if let Some(atom) = self.atoms[span.start.atoms..span.end.atoms].iter().filter(|a| a.context == context && (
-                matches!(a.kind, AtomKind::Text(_) | AtomKind::Control(_) | AtomKind::InlineBlock(_))
-                || !item.replaced && matches!(a.kind, AtomKind::Image{node,..} if self.doc.nodes[node].namespace == crate::html::Namespace::Html
-                    && matches!(&self.doc.nodes[node].kind,NodeKind::Element{tag,..} if tag=="img") && !self.styles[node].display.block_level())
-            )).min_by_key(|a| a.line) { return export(atom.y + atom.ascent); }
-        }
-        origin.saturating_add(item.height)
+        while let Some((top, bottom)) = scrolling.pop() { baseline = baseline.clamp(top, bottom); }
+        baseline
     }
 
     pub(super) fn flex_baseline_participant(item: &FlexItem, style: &Style) -> bool {
@@ -1193,19 +1217,18 @@ impl Engine<'_> {
     }
 
     pub(super) fn inline_flex_baseline(&self,index:usize,fallback:i32)->i32{
-        self.flex_container_first_baseline(index, fallback, 0)
+        self.first_baseline_item(index).map_or(fallback, |(item, context, origin)| self.flex_item_first_baseline(item, context, origin))
     }
 
-    pub(super) fn flex_container_first_baseline(&self, index: usize, fallback: i32, depth: usize) -> i32 {
-        if depth >= MAX_DEPTH { return fallback; }
-        let Some(record)=self.boxes.get(index)else{return fallback;};
-        let Some(FormattingContext::Flex(group))=record.formatting.as_ref()else{return fallback;};
-        let Some(line)=group.lines.first()else{return fallback;};
-        let items=&group.items[line.clone()];
+    /// The item that gives a flex container its first baseline, with the inline
+    /// context and the place of the item.
+    fn first_baseline_item(&self, index: usize) -> Option<(&FlexItem, Option<usize>, i32)> {
+        let record = self.boxes.get(index)?;
+        let Some(FormattingContext::Flex(group)) = record.formatting.as_ref() else { return None };
+        let items = &group.items[group.lines.first()?.clone()];
         let shared = matches!(group.style.flex_direction, FlexDirection::Row | FlexDirection::RowReverse)
             .then(|| items.iter().find(|item| Self::flex_baseline_participant(item, &group.style))).flatten();
-        shared.or_else(|| items.first()).map_or(fallback, |item| {
-            self.flex_item_first_baseline_at_depth(item, group.context, record.y + record.border[0] + record.padding[0] + item.y, depth)
-        })
+        let item = shared.or_else(|| items.first())?;
+        Some((item, group.context, record.y + record.border[0] + record.padding[0] + item.y))
     }
 }

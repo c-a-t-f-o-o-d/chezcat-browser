@@ -303,7 +303,7 @@ impl Engine<'_> {
                     columns.push((cell.record.x, cell.record.width + edges));
                 }
                 let mut parent = row.node.or_else(|| row.children.first().and_then(|&id| self.boxes.at(id).node)).and_then(|node| self.parents[node]);
-                for _ in 0..MAX_DEPTH {
+                for _ in 0..self.parents.len() {
                     let Some(group) = parent.filter(|&node| node != root) else { break };
                     if self.styles[group].display == Display::TableRowGroup {
                         groups.entry(group).and_modify(|known| *known = united(&[*known, bounds]).unwrap_or(*known)).or_insert(bounds);
@@ -385,7 +385,7 @@ impl Engine<'_> {
         let places = self.boxes.all().iter().filter(|item| item.kind == BoxKind::Place);
         for (node, record) in places.filter_map(|item| Some((item.node?, &item.record))) {
             if self.geometry.incomplete_grid_nodes.get(node) == Some(&true) { continue; }
-            if let Some(meter) = budget.as_deref_mut() { meter.work(MAX_DEPTH)?; }
+            if let Some(meter) = budget.as_deref_mut() { meter.work(self.room.steps())?; }
             let fixed = self.viewport_fixed(node);
             rects.entry(node).or_insert(BorderRect { x: record.x, y: record.y, width: record.width, height: record.height, fixed });
         }
@@ -428,25 +428,17 @@ impl Engine<'_> {
         }
         // Confirm only genuine no-box cases. Unmeasured inline fragments or
         // truncated/unsupported layout retain an explicit unavailable result.
+        let hidden = depth::from_ancestors(self.parents.len(), |node| self.parents[node], |node, parent: Option<(usize, bool)>| {
+            self.styles[node].display == Display::None
+                || parent.is_some_and(|(parent, hidden)| hidden
+                    || self.styles[parent].skip_contents
+                    || self.closed_details.contains_key(&parent) && self.layout_children(parent).first().copied() != Some(node)
+                    || forms::kind(self.doc, parent) == Some(Kind::Select))
+                || forms::kind(self.doc, node) == Some(Kind::Hidden)
+        });
         let own = self.start.map_or(0..self.doc.nodes.len(), |start| 0..start.inside().len());
         for node in own.map(|at| self.start.map_or(at, |start| start.inside()[at])) {
-            if self.geometry.client_boxes[node].is_some() { continue; }
-            let mut current=Some(node);
-            let mut child=None;
-            for _ in 0..MAX_DEPTH {
-                let Some(parent)=current else {break;};
-                if self.styles[parent].display == Display::None
-                    || forms::kind(self.doc, parent) == Some(Kind::Hidden)
-                    || child.is_some() && (self.styles[parent].skip_contents || forms::kind(self.doc, parent) == Some(Kind::Select)
-                        || self.closed_details.contains_key(&parent)
-                            && self.layout_children(parent).first().copied() != child)
-                {
-                    self.geometry.offset_unavailable[node] = false;
-                    break;
-                }
-                child=Some(parent);
-                current=self.parents[parent];
-            }
+            if self.geometry.client_boxes[node].is_none() && hidden[node] { self.geometry.offset_unavailable[node] = false; }
         }
     }
 }

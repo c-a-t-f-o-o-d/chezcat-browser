@@ -128,7 +128,7 @@ impl Engine<'_> {
         // comes from the nearest block container. Reuse the bounded native
         // ancestry once per text consumer, never once per tab.
         let mut ancestor = Some(node);
-        for _ in 0..MAX_DEPTH {
+        for _ in 0..self.parents.len() {
             let Some(index) = ancestor else { break; };
             let Some(owner) = self.styles.get(index) else { break; };
             let item = self.parents[index].and_then(|parent| self.styles.get(parent))
@@ -238,18 +238,11 @@ impl Engine<'_> {
         mut remaining: usize) -> Option<i32> {
         if self.next_siblings.is_empty() { return None; }
         let mut node = self.current_node;
-        let mut depth = 0usize;
-        let mut ancestor = node;
-        while let Some(parent) = self.parents[ancestor] {
-            depth += 1;
-            if depth > MAX_DEPTH { return None; }
-            ancestor = parent;
-        }
         let mut enter = false;
         // Reuse the traversal and shaping ceilings. A refused/cancelled preview
         // never fabricates a completed suffix or changes the normal fallback.
         for _ in self.visits..limits::budget().visits {
-            if self.finished() || depth > MAX_DEPTH { return None; }
+            if self.finished() { return None; }
             if enter {
                 let next_style = &self.styles[node];
                 match &self.doc.nodes[node].kind {
@@ -280,7 +273,6 @@ impl Engine<'_> {
                             if !self.word_preview_inline(node) { return None; }
                             if let Some(&child) = self.layout_children(node).first() {
                                 node = child;
-                                depth += 1;
                                 continue;
                             }
                         }
@@ -299,7 +291,6 @@ impl Engine<'_> {
                 }
                 if !self.word_preview_inline(parent) { return None; }
                 node = parent;
-                depth = depth.saturating_sub(1);
                 enter = false;
             }
         }

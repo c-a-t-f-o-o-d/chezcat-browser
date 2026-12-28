@@ -72,6 +72,9 @@ pub(super) mod probe {
         (value, PROBE.take())
     }
 
+    /// For a layout that runs on a thread of its own.
+    pub(crate) fn swap(probe: Probe) -> Probe { PROBE.replace(probe) }
+
     pub(crate) fn poll() -> bool {
         PROBE.with_borrow_mut(|probe| {
             probe.polls += 1;
@@ -1045,8 +1048,8 @@ fn overflowing_columns_are_clipped_and_scrollable() {
 
 #[test]
 fn deeply_nested_wrapping_columns_stay_bounded() {
-    // The application lays pages out on an 8 MiB stack; cover the whole range
-    // up to and beyond the depth limit there.
+    // The application lays pages out on an 8 MiB stack, and pages with more
+    // levels on one of their own.
     std::thread::Builder::new().stack_size(8 * 1024 * 1024).spawn(|| {
         for (css, attributes) in [
             (".w{display:flex;flex-flow:column wrap;max-height:300px;align-content:flex-start}", ["", ""]),
@@ -1060,12 +1063,7 @@ fn deeply_nested_wrapping_columns_stay_bounded() {
                     format!("<div class=w{}>{body}<i>x</i></div>", attributes[level % 2]));
                 let p = page(css, &body);
                 let count = |text: &str| p.text().iter().filter(|&&run| run == text).count();
-                if levels <= 120 {
-                    assert_eq!((count("leaf"), count("x")), (1, levels), "{css} {levels}");
-                } else {
-                    // Content past the depth limit is dropped, never repeated.
-                    assert!(count("leaf") == 0 && count("x") <= levels, "{css} {levels}");
-                }
+                assert_eq!((count("leaf"), count("x")), (1, levels), "{css} {levels}");
             }
         }
     }).unwrap().join().unwrap();

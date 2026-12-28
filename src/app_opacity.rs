@@ -67,9 +67,6 @@ impl super::document_paint::DocumentPainter<'_> {
                 }
             }
             while next < groups.len() && groups[next].start == index {
-                if stack.len() == 128 {
-                    return None;
-                }
                 let hidden =
                     groups[next].opacity == 0.0 || stack.last().is_some_and(|&(_, hidden)| hidden);
                 stack.push((next, hidden));
