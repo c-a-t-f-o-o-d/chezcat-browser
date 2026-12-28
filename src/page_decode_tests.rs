@@ -203,7 +203,7 @@ fn a_stop_names_one_order_and_comes_as_bytes() {
 
 fn css(text: &str, name: &str) -> SheetFile {
     let base = crate::navigation::address(&format!("https://sheets.test/{name}"), &Location::home()).unwrap();
-    SheetFile { bytes: text.as_bytes().to_vec(), content_type: "text/css".into(), base }
+    SheetFile { bytes: text.as_bytes().to_vec(), content_type: "text/css".into(), base, incomplete: false }
 }
 
 fn sheet(file: &SheetFile, limit: usize) -> Sheet<'_> {
@@ -319,7 +319,7 @@ mod bytes {
     wire!(struct SvgPicture<'_>(bytes));
     wire!(struct Font<'_> { bytes, part });
     wire!(struct Script<'_> { bytes, content_type, fallback, limit, integrity, comparable });
-    wire!(struct SheetFile { bytes, content_type, base });
+    wire!(struct SheetFile { bytes, content_type, base, incomplete });
     wire!(struct Sheet<'_> { file, environment, limit, integrity, comparable, inline });
     wire!(struct Wanted { target, environment });
     wire!(struct Imports { wanted, limit });

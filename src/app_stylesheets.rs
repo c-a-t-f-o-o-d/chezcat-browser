@@ -34,7 +34,7 @@ use crate::loader::page_decode::{Imports, Sheet};
 #[cfg(test)]
 impl FetchedStylesheet {
     pub(super) fn from_test_response(bytes: &[u8], base: Location) -> Self {
-        Self { bytes: bytes.to_vec(), content_type: "text/css; charset=utf-8".into(), base }
+        Self { bytes: bytes.to_vec(), content_type: "text/css; charset=utf-8".into(), base, incomplete: false }
     }
 }
 
@@ -292,7 +292,7 @@ fn fetch(
     }
     let request = &job.request;
     let (fetched, comparable) = if let Some(text) = &request.inline {
-        (FetchedStylesheet { bytes: text.as_bytes().to_vec(), content_type: "text/css;charset=utf-8".into(), base: request.target.clone() }, false)
+        (FetchedStylesheet { bytes: text.as_bytes().to_vec(), content_type: "text/css;charset=utf-8".into(), base: request.target.clone(), incomplete: false }, false)
     } else {
         let main = Asked { target: &request.target, nonce: request.nonce.as_deref(), mode: request.mode, limit: request.sheet_bytes };
         fetch_file(job, &main, trust, cookies.clone(), events)?
@@ -330,12 +330,13 @@ fn fetch(
         integrity: request.integrity.as_deref().map(Into::into), comparable, inline: request.inline.is_some(),
     };
     let whole = sheet.whole(&mut load, &check)?;
+    let incomplete = !whole.events.is_empty();
     events.extend(whole.events);
     let text = whole.text?;
     events.extend(told);
     Ok(match text {
-        Some(text) => FetchedStylesheet { bytes: text.into_bytes(), content_type: "text/css;charset=utf-8".into(), base: fetched.base },
-        None => fetched,
+        Some(text) => FetchedStylesheet { bytes: text.into_bytes(), content_type: "text/css;charset=utf-8".into(), base: fetched.base, incomplete },
+        None => FetchedStylesheet { incomplete, ..fetched },
     })
 }
 
@@ -427,7 +428,7 @@ fn fetch_file(
         crate::http::redacted_activity_url(&response.url)
             .unwrap_or_else(|_| "[address omitted]".to_owned())
     ));
-    Ok((FetchedStylesheet { bytes: response.body, content_type, base: Location {
+    Ok((FetchedStylesheet { incomplete: false, bytes: response.body, content_type, base: Location {
         url: Some(response.url), path: None, root: None, fragment: None,
     }}, fetched.integrity_eligible))
 }
@@ -594,7 +595,7 @@ impl App {
 }
 
 pub(super) fn decode_for_current_document(
-    page: &crate::scripting::Page, document: &Document, request: &DynamicStylesheet,
+    page: &mut crate::scripting::Page, document: &Document, request: &DynamicStylesheet,
     result: Result<FetchedStylesheet, String>, interrupted: impl Fn() -> bool,
 ) -> (Result<String, String>, Option<Location>) {
     match result {
@@ -603,7 +604,10 @@ pub(super) fn decode_for_current_document(
             let environment = loader::stylesheet_environment(document, request.node);
             let check = || if request.cancel.load(Ordering::Acquire) || interrupted() { Err("Dynamic stylesheet canceled.".into()) } else { Ok(()) };
             match loader::decode_stylesheet(&response.bytes, &response.content_type, Some(environment), limit, &check) {
-                Ok(source) => (Ok(source), Some(response.base)),
+                Ok(source) => {
+                    if response.incomplete { page.sheet_misses_imports(request); }
+                    (Ok(source), Some(response.base))
+                }
                 Err(error) => (Err(error), None),
             }
         }

@@ -328,6 +328,7 @@ impl Bridge<'_> {
             parser_script_failures: Vec::new(),
             parser_async_scripts: None,
             initial_details_closed: Vec::new(),
+            styles_missing_imports: Vec::new(),
             native_focus: crate::html::NativeNode::default(),
             native_hover: crate::html::NativeNode::default(),
             fragment_target: crate::html::NativeNode::default(),

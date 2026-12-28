@@ -270,6 +270,7 @@ pub(in crate::html) fn empty_document(root: &str, mode: DocumentMode) -> Result<
         parser_script_failures: Vec::new(),
         parser_async_scripts: None,
         initial_details_closed: Vec::new(),
+        styles_missing_imports: Vec::new(),
         native_focus: NativeNode::default(),
         native_hover: NativeNode::default(),
         fragment_target: NativeNode::default(),

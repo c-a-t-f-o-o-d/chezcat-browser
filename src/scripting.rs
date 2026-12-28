@@ -537,6 +537,7 @@ struct State {
     message_channels: script_message_channel::State,
     history_events: script_history::HistoryEvents,
     details_toggles: script_details_toggle::ToggleTasks,
+    style_events: script_style_events::StyleEvents,
     svg_timelines: script_svg_time::Timelines,
     control_selects: script_control_select::SelectTasks,
     xhr:script_xhr::State,
@@ -698,6 +699,7 @@ impl State {
             message_channels: script_message_channel::State::default(),
             history_events: script_history::HistoryEvents::default(),
             details_toggles: script_details_toggle::ToggleTasks::default(),
+            style_events: Default::default(),
             svg_timelines: Default::default(),
             control_selects: script_control_select::SelectTasks::default(),
             xhr:script_xhr::State::default(),
@@ -1658,6 +1660,7 @@ impl Page {
             .chain(self.state.abort_timeout_deadline)
             .chain(self.state.history_events.deadline())
             .chain(self.state.details_toggles.deadline())
+            .chain(self.state.style_events.deadline())
             .chain(self.state.svg_timelines.deadline())
             .chain(self.state.fonts.deadline())
             .chain(self.state.images.decodes.deadline())
@@ -1739,6 +1742,11 @@ impl Page {
             due <= now && self.next_queued_timer_deadline() == Some(due)
         }) {
             return self.poll_details_toggle(doc, forms);
+        }
+        if self.state.style_events.deadline().is_some_and(|due| {
+            due <= now && self.next_queued_timer_deadline() == Some(due)
+        }) {
+            return self.poll_style_event(doc, forms);
         }
         if self.state.autofocus_due().is_some_and(|due| {
             due <= now && self.next_queued_timer_deadline() == Some(due)
@@ -1893,6 +1901,7 @@ impl Page {
         self.clear_message_tasks();
         self.clear_history_tasks();
         self.clear_details_toggles();
+        self.clear_style_events();
         self.state.svg_timelines.clear();
         self.clear_control_selects();
         self.clear_history_traversals();
@@ -2138,6 +2147,7 @@ impl Page {
         if doc.style_policy != *policy { doc.style_policy = policy.clone(); }
         self.state.dynamic.policy = policy.clone();
         self.begin_lazy_images(doc);
+        self.begin_style_events(doc);
         self.state.dynamic.script_count = sources.len();
         self.state.dynamic.source_bytes = sources.iter().map(|script| script.source.len()).sum();
         self.begin_job();
@@ -2396,6 +2406,23 @@ impl Page {
             }
             // A script sees the rules of every style sheet before it, and runs
             // after their events.
+            if matches!(step, StartupStep::Source { .. } | StartupStep::Arriving { .. }) && self.parsed_style_due(doc) {
+                if self.sheet_event_due(doc) {
+                    self.reach_parsed_styles(doc);
+                } else {
+                    let script = step.parser_node(&startup.sources);
+                    self.report_parsed_styles(doc, forms, script);
+                    if self.replaced() { break; }
+                    self.charge_startup_job(&mut startup.budget, host_copy, host_work);
+                    if self.execution_interrupted() {
+                        startup.reached = script;
+                        startup.steps.push_front(step);
+                        break;
+                    }
+                    let Some(next) = self.begin_startup_job(&startup.budget) else { break };
+                    (host_copy, host_work) = next;
+                }
+            }
             if matches!(step, StartupStep::Source { .. } | StartupStep::Arriving { .. }) && (self.sheet_holds_scripts(doc) || self.sheet_event_due(doc)) {
                 self.charge_startup_job(&mut startup.budget, host_copy, host_work);
                 startup.reached = step.parser_node(&startup.sources);
@@ -2512,6 +2539,7 @@ impl Page {
         // The images choose also when no script has run.
         if self.state.images.lazy.reaching() { self.choose_parsed_images(doc, forms); }
         self.report_reached_images(doc, forms, true);
+        self.reach_parsed_styles(doc);
         self.report_reached_sheets(doc, forms, true);
         if self.replaced() { return self.leave_startup(&startup); }
         let Startup { ref mut preparation_errors, .. } = startup;
@@ -2618,6 +2646,7 @@ impl Page {
     fn pause_startup(&mut self, doc: &mut Document, forms: &mut Forms, startup: Startup<'_>) -> Outcome {
         self.state.startup = Some(Box::new(startup.kept()));
         self.report_reached_images(doc, forms, false);
+        self.reach_parsed_styles(doc);
         self.report_reached_sheets(doc, forms, false);
         Outcome { prevented: false, layout_changed: std::mem::take(&mut self.state.changed), errors: self.state.errors }
     }
@@ -2884,6 +2913,7 @@ impl Page {
         }
         self.report_reached_images(doc, forms, true);
         self.report_reached_sheets(doc, forms, true);
+        self.report_style_events(doc, forms);
         if self.state.pending_load_event.is_none() {
             if self.state.ready != "interactive" {
                 return Outcome::default();
@@ -3303,6 +3333,7 @@ impl Page {
                 tag(doc, target) == "img" && self.state.images.entries.contains_key(&target)
                     || tag(doc, target) == "script" && self.state.dom.created.contains(&target)
                     || tag(doc, target) == "link" && doc.nodes[target].namespace == crate::html::Namespace::Html
+                    || doc.nodes.get(target).is_some_and(|node| crate::html::resource_name(node) == "style")
             }
             _ => false,
         };
@@ -3420,7 +3451,10 @@ impl Page {
             self.cancel_media_selection();
             return (false, false);
         }
-        let result = if matches!(event, "invalid" | "select"){self.event_path_with_detached(doc,target,true)}else{self.event_path(doc, target)};
+        // The event of a style element is a task, and the element can leave the
+        // document before it.
+        let left = matches!(event, "load" | "error") && node_index(target).is_some_and(|node| doc.nodes.get(node).is_some_and(|node| crate::html::resource_name(node) == "style"));
+        let result = if left || matches!(event, "invalid" | "select"){self.event_path_with_detached(doc,target,true)}else{self.event_path(doc, target)};
         let path = match result {
             Ok(path) => path,
             Err(error) => {
@@ -4362,6 +4396,7 @@ impl Bridge<'_> {
             tag(self.doc, node) == "img"
                 || html_script_element(self.doc, node)
                 || self.dom_stylesheet(node)
+                || self.style_block(node)
         })
     }
 
@@ -11768,6 +11803,7 @@ fn copied_payload_extra(kind: &NodeKind) -> usize {
 fn document_bytes(doc: &Document) -> usize {
     doc.nodes.capacity()*size_of::<Node>() + doc.nodes.fact_bytes() + doc.title.capacity()
         + doc.initial_details_closed.capacity() * size_of::<usize>()
+        + doc.styles_missing_imports.capacity() * size_of::<usize>()
         + doc.style_policy.owned_bytes()
         + crate::css::pending_scroll::store_bytes(&doc.pending_scroll_styles)
         + (doc.cssom_style_authorized.capacity() + doc.mutated_style_attributes.capacity()) * size_of::<usize>()

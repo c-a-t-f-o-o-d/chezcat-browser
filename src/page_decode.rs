@@ -200,6 +200,8 @@ pub(crate) struct SheetFile {
     pub(crate) content_type: String,
     /// The address behind all redirects.
     pub(crate) base: Location,
+    /// Whether a sheet that it imports could not be had.
+    pub(crate) incomplete: bool,
 }
 
 impl SheetFile {

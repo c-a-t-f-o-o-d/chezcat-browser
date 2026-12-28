@@ -654,6 +654,7 @@ fn load_style_block(
         }
         Ok(sheets)
     }, &mut told);
+    let complete = told.is_empty();
     loaded.events.extend(events);
     loaded.events.extend(told);
     check_cancel(cancel)?;
@@ -663,6 +664,7 @@ fn load_style_block(
         let next = if applies { limits.accept(&whole, before)? } else { *usage };
         Ok((whole, next))
     });
+    if loaded.document.scripting_enabled && !(complete && admitted.is_ok()) { loaded.document.styles_missing_imports.push(node); }
     match admitted {
         Ok((whole, next)) => { *usage = next; loaded.styles.insert(node, whole); }
         Err(error) => loaded.events.push(format!("CSS node {node}: {error}")),
