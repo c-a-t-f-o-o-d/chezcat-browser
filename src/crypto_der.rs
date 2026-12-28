@@ -577,6 +577,63 @@ pub fn encode_sequence_fields(fields: &[SequenceField<'_>], values: &[Option<&[u
     encode(SEQUENCE_TAG, &content)
 }
 
+pub const MAX_SEQUENCE_OF_ELEMENTS: usize = 8192;
+
+/// Decode complete SEQUENCE OF members in their original order. The selected
+/// element validator applies its own schema and any nonempty key constraint.
+pub fn decode_sequence_of<'a>(input: &'a [u8], element_tag: Tag,
+    validate: for<'b> fn(Tlv<'b>) -> Result<(), String>) -> Result<Vec<Tlv<'a>>, String>
+{
+    valid_tag(element_tag)?;
+    let outer = decode_exact(input)?;
+    if outer.tag != SEQUENCE_TAG {
+        return Err("Expected constructed universal DER SEQUENCE OF.".into());
+    }
+    let mut cursor = outer.value;
+    let mut values = Vec::new();
+    while !cursor.is_empty() {
+        if values.len() >= MAX_SEQUENCE_OF_ELEMENTS {
+            return Err("DER SEQUENCE OF has too many elements.".into());
+        }
+        let child = decode_prefix(cursor)?;
+        if child.tag != element_tag {
+            return Err("Wrong DER SEQUENCE OF element type.".into());
+        }
+        validate(child)?;
+        values.try_reserve(1).map_err(|_| "DER SEQUENCE OF allocation failed.")?;
+        values.push(child);
+        cursor = &cursor[child.full.len()..];
+    }
+    Ok(values)
+}
+
+/// Encode already typed, complete children without sorting them. The generic
+/// grammar permits zero members; a key schema can require one or more.
+pub fn encode_sequence_of(element_tag: Tag,
+    validate: for<'b> fn(Tlv<'b>) -> Result<(), String>, values: &[&[u8]])
+    -> Result<Vec<u8>, String>
+{
+    valid_tag(element_tag)?;
+    if values.len() > MAX_SEQUENCE_OF_ELEMENTS {
+        return Err("DER SEQUENCE OF has too many elements.".into());
+    }
+    let mut content = Vec::new();
+    for value in values {
+        let child = decode_exact(value)?;
+        if child.tag != element_tag {
+            return Err("Wrong DER SEQUENCE OF element type.".into());
+        }
+        validate(child)?;
+        let size = content.len().checked_add(value.len()).ok_or("DER SEQUENCE OF size overflow.")?;
+        if size > MAX_VALUE_BYTES {
+            return Err("DER SEQUENCE OF exceeds the finite size limit.".into());
+        }
+        content.try_reserve(value.len()).map_err(|_| "DER SEQUENCE OF allocation failed.")?;
+        content.extend_from_slice(value);
+    }
+    encode(SEQUENCE_TAG, &content)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -982,5 +1039,63 @@ mod tests {
         assert!(decode_sequence_fields(&[0x30, 0], &[optional, required]).is_err());
         assert!(encode_sequence_fields(&[optional, required], &[None, Some(&[2, 1, 1])]).is_err());
         assert!(decode_sequence_fields(&[0x30, 0], &vec![required; MAX_SEQUENCE_FIELDS + 1]).is_err());
+    }
+
+    fn other_prime_info(value: Tlv<'_>) -> Result<(), String> {
+        let field = SequenceField {
+            tag: INTEGER_TAG, presence: SequencePresence::Required, validate: integer_component,
+        };
+        decode_sequence_fields(value.full, &[field; 3]).map(|_| ())
+    }
+
+    #[test]
+    fn sequence_of_keeps_selected_other_prime_info_order_and_empty_grammar() {
+        // RFC 8017 A.1.2: OtherPrimeInfos is a SEQUENCE OF three-INTEGER
+        // OtherPrimeInfo values. Its SIZE(1..MAX) is a separate key rule.
+        let first = [0x30, 9, 2, 1, 7, 2, 1, 3, 2, 1, 4];
+        let second = [0x30, 9, 2, 1, 11, 2, 1, 5, 2, 1, 6];
+        assert_eq!(encode_sequence_of(SEQUENCE_TAG, other_prime_info, &[]).unwrap(), [0x30, 0]);
+        assert!(decode_sequence_of(&[0x30, 0], SEQUENCE_TAG, other_prime_info).unwrap().is_empty());
+        let encoded = encode_sequence_of(SEQUENCE_TAG, other_prime_info, &[&second, &first]).unwrap();
+        let decoded = decode_sequence_of(&encoded, SEQUENCE_TAG, other_prime_info).unwrap();
+        assert_eq!(decoded.len(), 2);
+        assert_eq!(decoded[0].full, second);
+        assert_eq!(decoded[1].full, first);
+        assert_eq!(encode_sequence_of(SEQUENCE_TAG, other_prime_info, &[decoded[0].full, decoded[1].full]).unwrap(), encoded);
+        assert_ne!(encoded, encode_sequence_of(SEQUENCE_TAG, other_prime_info, &[&first, &second]).unwrap());
+        // The selected key consumer applies its nonempty constraint after the
+        // generic DER grammar has decoded the value.
+        assert!(decode_sequence_of(&[0x30, 0], SEQUENCE_TAG, other_prime_info).unwrap().is_empty());
+    }
+
+    #[test]
+    fn sequence_of_rejects_wrong_type_truncation_and_invalid_members() {
+        let valid = [0x30, 9, 2, 1, 7, 2, 1, 3, 2, 1, 4];
+        assert!(encode_sequence_of(SEQUENCE_TAG, other_prime_info, &[&valid, &[2, 1, 1]]).is_err());
+        assert!(encode_sequence_of(SEQUENCE_TAG, other_prime_info, &[&valid, &[0x30, 3, 2, 1, 1]]).is_err());
+        for invalid in [
+            &[0x10, 0][..], &[0x31, 0], &[0x30, 3, 2, 1, 1],
+            &[0x30, 4, 0x30, 3, 2, 1],
+            &[0x30, 8, 0x30, 6, 2, 1, 7, 2, 1, 3],
+            &[0x30, 0, 0],
+        ] {
+            assert!(decode_sequence_of(invalid, SEQUENCE_TAG, other_prime_info).is_err(), "accepted {invalid:?}");
+        }
+        let mut wrong = vec![2, 1, 1];
+        wrong.extend_from_slice(&valid);
+        let wrong_outer = encode(SEQUENCE_TAG, &wrong).unwrap();
+        assert!(decode_sequence_of(&wrong_outer, SEQUENCE_TAG, other_prime_info).is_err());
+    }
+
+    #[test]
+    fn sequence_of_has_finite_member_and_storage_bounds() {
+        let item = [2, 1, 1];
+        let too_many = vec![&item[..]; MAX_SEQUENCE_OF_ELEMENTS + 1];
+        assert!(encode_sequence_of(INTEGER_TAG, integer_component, &too_many).is_err());
+        let encoded = encode(SEQUENCE_TAG, &item.repeat(MAX_SEQUENCE_OF_ELEMENTS + 1)).unwrap();
+        assert!(decode_sequence_of(&encoded, INTEGER_TAG, integer_component).is_err());
+        let large = encode_octet_string(&vec![7; MAX_VALUE_BYTES / 2]).unwrap();
+        assert!(encode_sequence_of(OCTET_STRING_TAG,
+            |value| octet_string_value(value).map(|_| ()), &[&large, &large]).is_err());
     }
 }
