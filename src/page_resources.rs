@@ -139,21 +139,18 @@ pub(super) fn load_critical_resources(
             load_style_block(loaded, node, stylesheet_limits, &mut css_usage, later.then_some(mode), stats, cancel, port)?;
             continue;
         }
-        let kind = if tag == "link"
-            && loaded.document.attr(node, "rel").is_some_and(|value| {
-                value
-                    .split_ascii_whitespace()
-                    .any(|rel| rel.eq_ignore_ascii_case("stylesheet"))
-            }) {
+        let sheet = css::links::link(&loaded.document, node);
+        let kind = if sheet.is_some() {
             "CSS"
         } else if tag == "script" && !script_inert[node] && loaded.document.nodes.cut_script() != Some(node) {
             "SCRIPT"
         } else {
             continue;
         };
+        let page_base = if sheet.is_some() { css::links::base(&loaded.document, node, &loaded.location, &loaded.base) } else { &loaded.base };
         let resource = if kind == "CSS" { ResourceKind::Stylesheet } else { ResourceKind::Script };
         let foreign_script = item.namespace == html::Namespace::Svg;
-        let reference = if kind == "CSS" { loaded.document.attr(node, "href") } else { script_address(&loaded.document, node) };
+        let reference = if let Some(sheet) = &sheet { Some(sheet.href.as_ref()) } else { script_address(&loaded.document, node) };
         if reference.is_none() && (kind == "CSS" || !has_script_text(&loaded.document, node)) {
             continue;
         }
@@ -170,7 +167,7 @@ pub(super) fn load_critical_resources(
         let module = kind == "SCRIPT" && script_kind(&loaded.document, node) == ScriptKind::Module;
         // The scripts of a drawing run in order, whatever this attribute says.
         let parser_async = kind == "SCRIPT" && !module && !foreign_script && reference.is_some() && loaded.document.attr(node, "async").is_some();
-        let allow_async = allow_parser_async && item.namespace == html::Namespace::Html && loaded.location.url.is_some();
+        let allow_async = allow_parser_async && (item.namespace == html::Namespace::Html || sheet.is_some()) && loaded.location.url.is_some();
         // The page asks for these itself and waits for each at its place, so
         // it can show the markup before them.
         let handed_over = kind == "SCRIPT" && !module && reference.is_some() && !parser_async && allow_async;
@@ -189,7 +186,7 @@ pub(super) fn load_critical_resources(
         let mut policy_refused = false;
         let mut sheet_scheduled = false;
         let trace_address = reference
-            .and_then(|target| navigation::resolve(target, &loaded.base).ok())
+            .and_then(|target| navigation::resolve(target, page_base).ok())
             .and_then(|location| location.url)
             .map(|url| url.display());
         let mut trace_attempted = false;
@@ -253,15 +250,8 @@ pub(super) fn load_critical_resources(
                 // The page also loads the sheets for other media. A script can
                 // make them apply. One for another size of the window is loaded
                 // here too, because the size can change.
-                if !later_sheet && !css::media_can_match(loaded.document.attr(node, "media").unwrap_or("")) {
+                if !later_sheet && !sheet.as_ref().is_some_and(|sheet| css::media_can_match(&sheet.media)) {
                     return Err("Stylesheet media is inactive or unsupported.".to_owned());
-                }
-                if loaded.document.attr(node, "rel").is_some_and(|value| {
-                    value
-                        .split_ascii_whitespace()
-                        .any(|rel| rel.eq_ignore_ascii_case("alternate"))
-                }) {
-                    return Err("Alternate stylesheets are not enabled.".to_owned());
                 }
                 if integrity.is_some() && loaded.location.url.is_none() {
                     return Err(crate::subresource_integrity::INELIGIBLE.to_owned());
@@ -276,7 +266,7 @@ pub(super) fn load_critical_resources(
                     return Err("Stylesheet document byte allowance is full.".to_owned());
                 }
             }
-            let resolved = match navigation::resolve(target, &loaded.base) {
+            let resolved = match navigation::resolve(target, page_base) {
                 Ok(resolved) => resolved,
                 Err(error) => {
                     // A network base uses URL parsing only. The local resolver
@@ -654,7 +644,7 @@ fn load_style_block(
         return Ok(());
     }
     let limit = limits.sheet_bytes.min(limits.document_bytes.saturating_sub(before.bytes));
-    let main = css::imports::Sheet { source, base: loaded.base.clone(), encoding: loaded.document.encoding };
+    let main = css::imports::Sheet { source, base: css::links::base(&loaded.document, node, &loaded.location, &loaded.base).clone(), encoding: loaded.document.encoding };
     let (mut events, mut told) = (Vec::new(), Vec::new());
     let whole = css::imports::whole(main, limit, &mut |wanted, limit| {
         let mut sheets = Vec::new();
@@ -1105,14 +1095,7 @@ pub(super) fn image_plan(
         }
         referrer_policy = declared_referrer_policy(doc, node).or(referrer_policy);
         let tag = html::html_name(item);
-        if tag == "script"
-            || tag == "link"
-                && doc.attr(node, "rel").is_some_and(|value| {
-                    value
-                        .split_ascii_whitespace()
-                        .any(|rel| rel.eq_ignore_ascii_case("stylesheet"))
-                })
-        {
+        if tag == "script" || css::links::link(doc, node).is_some() {
             group += 1;
         }
         if tag == "img"

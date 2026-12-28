@@ -22,6 +22,8 @@ mod media;
 pub(crate) mod supports;
 #[path="css_imports.rs"]
 pub(crate) mod imports;
+#[path = "css_links.rs"]
+pub(crate) mod links;
 #[path="css_selector_comments.rs"]
 mod selector_comments;
 #[path="css_selector_groups.rs"]
@@ -252,7 +254,7 @@ fn stylesheet_sources_with<'a>(doc:&'a Document,external:&'a HashMap<usize,Strin
     if let Some(meter)=meter.as_deref_mut() {
         meter.copies(doc.nodes.len().saturating_mul(std::mem::size_of::<bool>()+2*std::mem::size_of::<usize>()+2*std::mem::size_of::<SheetCandidate<'_>>()))?;
     }
-    let mut sources=Vec::new();
+    let mut sources=Vec::new();let mut sets=links::Sets::default();
     let mut seen=vec![false;doc.nodes.len()];let mut stack=if doc.nodes.is_empty(){Vec::new()}else{vec![0]};
     while let Some(node)=stack.pop() {
         if let Some(meter)=meter.as_deref_mut() {meter.work(3)?;}
@@ -262,21 +264,25 @@ fn stylesheet_sources_with<'a>(doc:&'a Document,external:&'a HashMap<usize,Strin
         if matches!(tag,"template"|"iframe"|"object")&&!doc.ordinary_templates.contains(&node) || tag=="noscript"&&doc.scripting_enabled {continue;}
         if let Some(meter)=meter.as_deref_mut() {meter.work(entry.children.len())?;}
         stack.extend(entry.children.iter().rev().copied().filter(|&child|child!=0));
-        if !matches!(tag,"style"|"link") {continue;}
+        if tag=="meta" {sets.meta(doc,node);continue;}
+        if !matches!(tag,"style"|"link") && !matches!(entry.kind,NodeKind::ProcessingInstruction{..}) {continue;}
         if tag == "style" && doc.withheld_inline_styles.contains(&node) {continue;}
         if let Some(meter)=meter.as_deref_mut() {
+            if let NodeKind::ProcessingInstruction{data,..}=&entry.kind {meter.work(data.used_bytes())?;meter.copies(data.used_bytes())?;}
             if let NodeKind::Element{attrs,..}=&entry.kind {
-                meter.work(attrs.len().saturating_mul(2))?;
+                meter.work(attrs.len().saturating_mul(if tag=="link" {12} else {4}))?;
                 for attr in attrs {
                     meter.work(attr.name.bytes().max(1).div_ceil(64))?;
                     if attr.name.html_is("media") {meter.work(attr.value.len().max(1).div_ceil(64).saturating_mul(4))?;}
                 }
             }
         }
-        if !media::matches(doc.attr(node,"media").unwrap_or(""),environment) {continue;}
+        let Some(owner)=links::owner(doc,node) else {continue;};
+        sets.sheet(&owner);
+        if !media::matches(&owner.media,environment) {continue;}
         // A style element has one too, once the sheets that it imports are there.
         let loaded=replacement.filter(|(owner,_)|*owner==node).map(|(_,source)|source).or_else(||external.get(&node).map(String::as_str));
-        let source=if let Some(source)=loaded {std::borrow::Cow::Borrowed(source)} else if tag=="link" {continue;} else {
+        let source=if let Some(source)=loaded {std::borrow::Cow::Borrowed(source)} else if tag!="style" {continue;} else {
             if let Some(meter)=meter.as_deref_mut() {meter.work(entry.children.len().saturating_mul(2))?;}
             let mut length=Some(0usize);
             for &child in &entry.children {if let Some(crate::html::Node{kind:NodeKind::Text(text) | NodeKind::Cdata(text),..})=doc.nodes.get(child) {length=length.and_then(|n|n.checked_add(text.len()));}}
@@ -290,8 +296,10 @@ fn stylesheet_sources_with<'a>(doc:&'a Document,external:&'a HashMap<usize,Strin
         let length=source.len();
         let source=syntax::prepared(source);
         if let (std::borrow::Cow::Owned(_),true,Some(meter))=(&source,loaded.is_some(),meter.as_deref_mut()) {meter.copies(length)?;}
+        sets.member(owner,sources.len());
         sources.push(SheetCandidate::Source(node,source));
     }
+    sets.choose(&mut sources);
     Ok(sources)
 }
 
@@ -317,6 +325,8 @@ pub fn check_stylesheet_candidate(doc:&Document,external:&HashMap<usize,String>,
     let (accepted,errors,usage)=accepted_stylesheets_with(doc,external,Some((node,source)));
     if accepted.iter().any(|(owner,_)|*owner==node) {return Ok(usage);}
     let prefix=format!("CSS node {node}:");
+    // The sheet is there, and waits until its set is chosen.
+    if links::in_a_set(doc,node) && !errors.iter().any(|error|error.starts_with(&prefix)) {return Ok(usage);}
     Err(errors.into_iter().find(|error|error.starts_with(&prefix)).unwrap_or_else(||"Stylesheet is not active in the current connected document.".into()))
 }
 pub(crate) fn document_order(doc:&Document)->Vec<usize> {
