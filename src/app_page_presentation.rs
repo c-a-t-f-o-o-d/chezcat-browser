@@ -633,6 +633,7 @@ pub(super) struct CachedViewportCascade {
     withheld_styles: HashSet<usize>,
     style_authorizations: HashSet<usize>,
     changed_style_attributes: HashSet<usize>,
+    sheet_choice: crate::css::links::Choice,
     cascade: crate::css::CascadeOutput,
 }
 
@@ -661,8 +662,10 @@ impl CachedViewportCascade {
         let explicit_inputs = document.withheld_inline_styles.capacity()
             .saturating_add(document.cssom_style_authorized.capacity())
             .saturating_add(document.mutated_style_attributes.capacity())
+            .saturating_add(document.sheet_choice.enabled.capacity())
             .saturating_mul(4 * std::mem::size_of::<usize>())
             .saturating_add(document.style_policy.clone_work_bytes())
+            .saturating_add(document.sheet_choice.preferred.len())
             .saturating_add(key.checked.capacity().saturating_mul(std::mem::size_of::<(usize, bool)>()));
         // A style that several elements share is held once.
         let mut counted = HashSet::new();
@@ -687,6 +690,7 @@ impl CachedViewportCascade {
             withheld_styles: document.withheld_inline_styles.clone(),
             style_authorizations: document.cssom_style_authorized.clone(),
             changed_style_attributes: document.mutated_style_attributes.clone(),
+            sheet_choice: document.sheet_choice.clone(),
             cascade: Self::copy_cascade(source)?,
         })
     }
@@ -702,6 +706,7 @@ impl CachedViewportCascade {
             || self.withheld_styles != document.withheld_inline_styles
             || self.style_authorizations != document.cssom_style_authorized
             || self.changed_style_attributes != document.mutated_style_attributes
+            || self.sheet_choice != document.sheet_choice
         {
             return None;
         }

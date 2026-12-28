@@ -781,6 +781,7 @@ impl Bridge<'_> {
             .in_flight
             .saturating_sub(before - self.state.stylesheets.pending.len());
         let Some(key) = key else { return Ok(()) };
+        self.doc.name_sheet_set(node);
         let in_flight = self.state.stylesheets.in_flight.checked_add(1)
             .ok_or("Dynamic stylesheet in-flight counter overflow.")?;
         self.state.stylesheets.pending.try_reserve(1)
@@ -792,6 +793,17 @@ impl Bridge<'_> {
         self.state.stylesheets.in_flight = in_flight;
         if let Some(entry) = self.state.stylesheets.entries.get_mut(&node) { entry.asked = true; }
         Ok(())
+    }
+}
+
+impl Document {
+    /// This node has come into the document, or its sheet has. It may name the
+    /// preferred set of sheets.
+    pub(super) fn name_sheet_set(&mut self, node: usize) {
+        if !self.nodes.connected(node) || !self.active(node) { return; }
+        let name = crate::css::links::named(self, node)
+            .filter(|(_, late)| *late || self.sheet_choice.preferred.is_empty()).map(|(name, _)| name.into_owned());
+        if let Some(name) = name { self.sheet_choice.preferred = name; }
     }
 }
 

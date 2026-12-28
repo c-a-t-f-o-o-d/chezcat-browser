@@ -19,6 +19,35 @@ impl Document {
         }
         None
     }
+
+    /// Base elements of the markup that are not in the document yet.
+    pub(super) fn unreached_bases(&self) -> Vec<usize> {
+        (0..self.nodes.len()).filter(|&node| self.base_address(node).is_some() && !self.nodes.connected(node)).collect()
+    }
+}
+
+/// The addresses that the pictures of the markup start from. An image settles
+/// its address before the next script runs. A `base` element that comes later
+/// has no effect on it.
+/// https://html.spec.whatwg.org/multipage/images.html#update-the-image-data
+pub(crate) struct PictureBases {
+    page: crate::navigation::Location,
+    base: crate::navigation::Location,
+    /// The last script before the base element. Images before it start from
+    /// the address of the page.
+    script: Option<usize>,
+}
+
+impl PictureBases {
+    pub(crate) fn new(doc: &Document, page: &crate::navigation::Location, base: &crate::navigation::Location) -> Self {
+        let first = doc.first_base().filter(|_| page.url.is_some() || page.path.is_some());
+        let script = first.and_then(|first| (0..first).rev().find(|&node| crate::html::html_name(&doc.nodes[node]) == "script"));
+        Self { page: page.clone(), base: base.clone(), script }
+    }
+
+    pub(crate) fn of(&self, image: usize) -> &crate::navigation::Location {
+        if self.script.is_some_and(|script| image < script) { &self.page } else { &self.base }
+    }
 }
 
 impl Bridge<'_> {
@@ -39,13 +68,33 @@ impl Bridge<'_> {
         if new != old || new.is_some_and(|node| changed.contains(&node)) { self.follow_base(new); }
     }
 
+    /// The parser has gone on. A base element that it reached counts from here.
+    pub(super) fn follow_parsed_bases(&mut self) {
+        let Some(rest) = &mut self.state.writing.rest else { return };
+        let doc = &*self.doc;
+        let reached: Vec<_> = rest.bases.extract_if(.., |node| doc.nodes.connected(*node)).collect();
+        if reached.is_empty() { return; }
+        if let Some(first) = self.doc.first_base().filter(|first| reached.contains(first)) { self.follow_parsed_base(Some(first), first); }
+    }
+
+    /// The same for a base element of the markup. Only the policies before
+    /// `node` count for it.
+    pub(super) fn follow_parsed_base(&mut self, base: Option<usize>, node: usize) {
+        // A document without an address of its own keeps the one that it got.
+        if self.state.location.as_ref().is_some_and(|location| location.source.url.is_some() || location.source.path.is_some()) {
+            self.take_base(base, node);
+        }
+    }
+
     /// Takes the address of this base element, or the page's own without one.
-    pub(super) fn follow_base(&mut self, base: Option<usize>) {
+    pub(super) fn follow_base(&mut self, base: Option<usize>) { self.take_base(base, usize::MAX); }
+
+    fn take_base(&mut self, base: Option<usize>, policy_node: usize) {
         let Some(own) = self.state.location.as_ref().map(|location| location.source.clone()) else { return };
         let named = base.and_then(|node| {
             let address = self.doc.base_address(node)?;
             let target = crate::navigation::resolve(address, &own)
-                .and_then(|target| self.state.dynamic.policy.allows_base(usize::MAX, &target).map(|()| target));
+                .and_then(|target| self.state.dynamic.policy.allows_base(policy_node, &target).map(|()| target));
             match target {
                 Ok(target) => Some(target),
                 Err(error) => { self.state.log(&format!("BASE skipped: {error}")); None }

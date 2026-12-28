@@ -37,6 +37,8 @@ pub(super) struct ReceivedDocument {
     pub policies: Vec<String>,
     pub embedder_policies: Vec<String>,
     pub referrer_policy: Option<http::script_referrer::Policy>,
+    /// The set of style sheets that the response prefers, or nothing.
+    pub default_style: String,
     pub notice: String,
     pub events: Vec<String>,
     /// The time since the document was requested.
@@ -119,6 +121,9 @@ fn receive_response(
         .collect::<Vec<_>>();
     let policies = fields("content-security-policy");
     let embedder_policies = fields("cross-origin-embedder-policy");
+    // Each field changes the name, so the last one counts.
+    // https://www.w3.org/TR/cssom-1/#the-default-style-header
+    let default_style = fields("default-style").pop().unwrap_or_default();
     if response
         .headers
         .iter()
@@ -188,6 +193,7 @@ fn receive_response(
         policies,
         embedder_policies,
         referrer_policy,
+        default_style,
         notice,
         events,
         waited: Duration::ZERO,
@@ -230,6 +236,7 @@ fn read_file(location: Location, options: &LoadOptions, cancel: &AtomicBool, eve
         policies: Vec::new(),
         embedder_policies: Vec::new(),
         referrer_policy: None,
+        default_style: String::new(),
         notice: String::new(),
         events,
         waited: Duration::ZERO,

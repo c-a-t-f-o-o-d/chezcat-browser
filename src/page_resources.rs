@@ -147,7 +147,7 @@ pub(super) fn load_critical_resources(
         } else {
             continue;
         };
-        let page_base = if sheet.is_some() { css::links::base(&loaded.document, node, &loaded.location, &loaded.base) } else { &loaded.base };
+        let page_base = css::links::base(&loaded.document, node, &loaded.location, &loaded.base);
         let resource = if kind == "CSS" { ResourceKind::Stylesheet } else { ResourceKind::Script };
         let foreign_script = item.namespace == html::Namespace::Svg;
         let reference = if let Some(sheet) = &sheet { Some(sheet.href.as_ref()) } else { script_address(&loaded.document, node) };
@@ -271,7 +271,7 @@ pub(super) fn load_critical_resources(
                 Err(error) => {
                     // A network base uses URL parsing only. The local resolver
                     // also checks filesystem authority and existence.
-                    if kind == "SCRIPT" && loaded.base.url.is_some() {
+                    if kind == "SCRIPT" && page_base.url.is_some() {
                         parser_script_failure = Some(html::ParserScriptFailureDelivery::PreparationTask);
                     }
                     return Err(error);
@@ -1136,7 +1136,7 @@ pub(super) fn image_plan(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn load_images(
     plan: &[ImageReference],
-    base: &Location,
+    bases: &crate::scripting::PictureBases,
     origin: Option<&crate::url::Origin>,
     policy: &crate::csp::PolicySet,
     stats: &mut LoadStats,
@@ -1161,6 +1161,7 @@ pub(super) fn load_images(
         let mut attempted_key = None;
         let mut was_reused = false;
         let mut attempted = false;
+        let base = bases.of(image.node);
         let trace_address = navigation::resolve(&image.target, base)
             .ok()
             .and_then(|location| location.url)
@@ -1266,7 +1267,7 @@ pub(super) fn load_images(
                     let wanted = image_batch(
                         plan,
                         index,
-                        base,
+                        bases,
                         origin,
                         url,
                         slots,
@@ -1434,7 +1435,7 @@ pub(super) fn animation_description(animation: &Animation) -> String {
 fn image_batch(
     plan: &[ImageReference],
     current_index: usize,
-    base: &Location,
+    bases: &crate::scripting::PictureBases,
     origin: &crate::url::Origin,
     current: &crate::url::HttpUrl,
     slots: usize,
@@ -1455,7 +1456,7 @@ fn image_batch(
         if image.target.trim().is_empty() {
             continue;
         }
-        let Ok(location) = navigation::resolve(&image.target, base)
+        let Ok(location) = navigation::resolve(&image.target, bases.of(image.node))
             .and_then(|target| policy.upgrade_resource(image.node, &target)) else {
             continue;
         };

@@ -72,6 +72,10 @@ pub(super) struct Unparsed {
     /// The parsed title, until its element is in the document.
     pub(super) title: Option<String>,
     placed: HashSet<usize>,
+    /// Base elements that the parser has not reached yet.
+    pub(super) bases: Vec<usize>,
+    /// The same for what names a set of style sheets.
+    pub(super) sheet_sets: Vec<usize>,
     /// Elements whose handler attributes are not compiled yet, or only the
     /// attribute of this name.
     added: Vec<(usize, Option<String>)>,
@@ -602,7 +606,7 @@ impl Bridge<'_> {
                     self.state.parsed_style(node);
                 }),
                 "link" => { let queued = self.queue_dynamic_stylesheet(node); self.state.parsed_link(self.doc, node); queued }
-                "meta" => { self.connect_written_meta(node); Ok(()) }
+                "meta" => { self.connect_written_meta(node); self.doc.name_sheet_set(node); Ok(()) }
                 "base" => {
                     if self.doc.first_base() == Some(node) { self.follow_base(Some(node)); }
                     Ok(())

@@ -34,6 +34,7 @@ mod script_form_content;
 mod script_resource_text;
 #[path = "script_document_base.rs"]
 mod script_document_base;
+pub(crate) use script_document_base::PictureBases;
 #[path = "script_document_write.rs"]
 mod script_document_write;
 
@@ -2260,8 +2261,10 @@ impl Page {
         // Each script before the end of parsing sees only the elements that
         // come before it. The loader needed the whole tree, and so did the
         // preparation above.
+        let mut sets = doc.sheet_set_names();
         let first = sequence.iter().map_while(|step| step.parser_node(sources)).next();
         if let Some(first) = first.filter(|&node| doc.nodes.logs_script(node)) {
+            let base = doc.first_base();
             doc.nodes.rewind_to_script(first);
             forms.rewind(doc, first);
             self.state.dom_committed();
@@ -2269,8 +2272,14 @@ impl Page {
             self.state.layout_changed();
             let mut rest = script_document_write::Unparsed::default();
             if matches!(self.state.title_element(doc), Ok(None)) { rest.title = Some(std::mem::take(&mut doc.title)); }
+            if let Some(base) = base.filter(|&base| !doc.nodes.connected(base)) {
+                rest.bases = doc.unreached_bases();
+                Bridge { doc, forms, state: &mut self.state }.follow_parsed_base(None, base);
+            }
+            rest.sheet_sets = sets.extract_if(.., |node| !doc.nodes.connected(*node)).collect();
             self.state.writing.rest = Some(Box::new(rest));
         }
+        for node in sets { doc.name_sheet_set(node); }
         // From here on scripts change what the loader has chosen for images.
         doc.nodes.note_pictures(Some(Vec::new()));
         let mut next = Some(0);
@@ -2724,7 +2733,13 @@ impl Page {
             _ => state.take_parsed_title().filter(|_| doc.title.is_empty()),
         };
         if let Some(title) = title { doc.title = title; }
-        Bridge { doc: &mut *doc, forms, state: &mut self.state }.follow_parsed_controls();
+        if let Some(rest) = &mut state.writing.rest {
+            let sets: Vec<_> = rest.sheet_sets.extract_if(.., |node| doc.nodes.connected(*node)).collect();
+            for node in sets { doc.name_sheet_set(node); }
+        }
+        let mut bridge = Bridge { doc: &mut *doc, forms, state: &mut self.state };
+        bridge.follow_parsed_bases();
+        bridge.follow_parsed_controls();
         self.install_added_handlers(doc);
         script_document_write::parser_records(doc, moves)
     }
@@ -4128,6 +4143,7 @@ impl Bridge<'_> {
             self.state.dirty = true;
         }
         let disabled = name.html_is("disabled");
+        let enables_sheet = disabled && slot.is_some() && value.is_none() && self.dom_stylesheet(node);
         let tab_index=name.html_is("tabindex");
         let control = if self.forms.controls.contains_key(&node) { ["name", "value", "alt", "readonly", "required", "multiple", "size"].into_iter().find(|key| name.html_is(key)) } else { None };
         if slot.is_some() || value.is_some() { self.handler_attribute_changed(node, &name, value.as_ref())?; }
@@ -4154,6 +4170,7 @@ impl Bridge<'_> {
         if let Some(plan) = toggle { self.state.commit_details_toggle(plan); }
         if disabled {
             self.forms.refresh_disabled(self.doc);
+            if enables_sheet { self.doc.sheet_choice.enabled.insert(node); }
         }
         if let Some(plan) = input { plan.commit(self.forms); }
         if let Some(plan) = button { plan.commit(self.forms); }
@@ -11801,12 +11818,12 @@ fn copied_payload_extra(kind: &NodeKind) -> usize {
     }
 }
 fn document_bytes(doc: &Document) -> usize {
-    doc.nodes.capacity()*size_of::<Node>() + doc.nodes.fact_bytes() + doc.title.capacity()
+    doc.nodes.capacity()*size_of::<Node>() + doc.nodes.fact_bytes() + doc.title.capacity() + doc.sheet_choice.preferred.capacity()
         + doc.initial_details_closed.capacity() * size_of::<usize>()
         + doc.styles_missing_imports.capacity() * size_of::<usize>()
         + doc.style_policy.owned_bytes()
         + crate::css::pending_scroll::store_bytes(&doc.pending_scroll_styles)
-        + (doc.cssom_style_authorized.capacity() + doc.mutated_style_attributes.capacity()) * size_of::<usize>()
+        + (doc.cssom_style_authorized.capacity() + doc.mutated_style_attributes.capacity() + doc.sheet_choice.enabled.capacity()) * size_of::<usize>()
         + doc.nodes.iter().map(|node| node_bytes(node) + child_link_bytes(&node.children)).sum::<usize>()
 }
 fn child_link_bytes(children: &Vec<usize>) -> usize {
