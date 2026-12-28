@@ -150,6 +150,52 @@ pub fn encode(tag: Tag, value: &[u8]) -> Result<Vec<u8>, String> {
     Ok(output)
 }
 
+const INTEGER_TAG: Tag = Tag { class: TagClass::Universal, constructed: false, number: 2 };
+
+/// Validate canonical signed two's-complement contents without applying a key schema.
+pub fn validate_integer_contents(value: &[u8]) -> Result<(), String> {
+    if value.is_empty()
+        || value.len() > MAX_VALUE_BYTES
+        || value.len() > 1
+            && (value[0] == 0 && value[1] & 0x80 == 0
+                || value[0] == 0xff && value[1] & 0x80 != 0)
+    {
+        return Err("Empty or non-minimal DER integer.".into());
+    }
+    Ok(())
+}
+
+/// Decode an admitted INTEGER frame; the returned bytes retain the signed form.
+pub fn integer_value(tlv: Tlv<'_>) -> Result<&[u8], String> {
+    if tlv.tag != INTEGER_TAG {
+        return Err("Expected primitive universal DER INTEGER.".into());
+    }
+    validate_integer_contents(tlv.value)?;
+    Ok(tlv.value)
+}
+
+pub fn decode_integer(input: &[u8]) -> Result<&[u8], String> {
+    integer_value(decode_exact(input)?)
+}
+
+/// The caller supplies canonical signed contents, never an unsigned key magnitude.
+pub fn encode_integer(value: &[u8]) -> Result<Vec<u8>, String> {
+    validate_integer_contents(value)?;
+    encode(INTEGER_TAG, value)
+}
+
+pub fn encode_integer_i128(value: i128) -> Result<Vec<u8>, String> {
+    let bytes = value.to_be_bytes();
+    let mut start = 0;
+    while start + 1 < bytes.len()
+        && (bytes[start] == 0 && bytes[start + 1] & 0x80 == 0
+            || bytes[start] == 0xff && bytes[start + 1] & 0x80 != 0)
+    {
+        start += 1;
+    }
+    encode_integer(&bytes[start..])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -200,5 +246,47 @@ mod tests {
         assert!(decode_exact(&outer).is_err());
         let malformed = decode_prefix(&[0x30, 2, 0x02, 1, 9]).unwrap();
         assert!(decode_prefix(malformed.value).is_err());
+    }
+
+    #[test]
+    fn integer_signed_zero_and_sign_bit_boundaries() {
+        for (number, bytes) in [
+            (0, &[2, 1, 0][..]), (1, &[2, 1, 1]), (127, &[2, 1, 0x7f]),
+            (128, &[2, 2, 0, 0x80]), (255, &[2, 2, 0, 0xff]),
+            (256, &[2, 2, 1, 0]), (-1, &[2, 1, 0xff]),
+            (-128, &[2, 1, 0x80]), (-129, &[2, 2, 0xff, 0x7f]),
+            (-256, &[2, 2, 0xff, 0]),
+        ] {
+            assert_eq!(encode_integer_i128(number).unwrap(), bytes);
+            assert_eq!(decode_integer(bytes).unwrap(), &bytes[2..]);
+        }
+        for number in [i128::MIN, i128::MIN + 1, -65537, 65536, i128::MAX] {
+            let encoded = encode_integer_i128(number).unwrap();
+            let value = decode_integer(&encoded).unwrap();
+            assert_eq!(encode_integer(value).unwrap(), encoded);
+            assert_eq!(value[0] & 0x80 != 0, number < 0);
+        }
+    }
+
+    #[test]
+    fn integer_rejects_nonminimal_constructed_and_wrong_tags() {
+        for value in [&[][..], &[0, 0], &[0, 0x7f], &[0xff, 0xff], &[0xff, 0x80]] {
+            assert!(validate_integer_contents(value).is_err());
+            assert!(encode_integer(value).is_err());
+        }
+        for bytes in [
+            &[2, 0][..], &[2, 2, 0, 1], &[2, 2, 0xff, 0xff],
+            &[0x22, 1, 0], &[0x82, 1, 0], &[3, 1, 0],
+            &[2, 0x81, 1, 0], &[2, 2, 0], &[2, 1],
+        ] {
+            assert!(decode_integer(bytes).is_err(), "accepted {bytes:?}");
+        }
+        assert!(decode_integer(&[2, 1, 0, 2, 1, 1]).is_err());
+        assert_eq!(integer_value(decode_prefix(&[2, 1, 0, 2, 1, 1]).unwrap()).unwrap(), &[0]);
+        let wide = vec![1; 128];
+        let frame = encode_integer(&wide).unwrap();
+        assert_eq!(&frame[..3], &[2, 0x81, 0x80]);
+        assert_eq!(decode_integer(&frame).unwrap(), wide);
+        assert!(validate_integer_contents(&vec![1; MAX_VALUE_BYTES + 1]).is_err());
     }
 }

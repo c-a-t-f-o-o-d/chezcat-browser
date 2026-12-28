@@ -1558,14 +1558,7 @@ fn integer_u32(input: &[u8]) -> Result<u32, String> {
 }
 
 fn validate_integer(input: &[u8]) -> Result<(), String> {
-    if input.is_empty()
-        || input.len() > 1
-            && (input[0] == 0 && input[1] & 0x80 == 0 || input[0] == 0xff && input[1] & 0x80 != 0)
-    {
-        Err("Empty or non-minimal DER integer.".into())
-    } else {
-        Ok(())
-    }
+    crypto_der::validate_integer_contents(input)
 }
 
 fn bit_string(input: &[u8]) -> Result<(&[u8], u8), String> {
