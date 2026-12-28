@@ -138,7 +138,7 @@ fn boundaries(source: &str, start: usize, function: bool, depth: usize,
 }
 
 fn members(source: &str, mut start: usize, bounds: &Boundaries, pseudo_targets: bool,
-    depth: usize, forgiving: bool, relative: bool, state: &mut ParseState<'_>) -> Option<Vec<Selector>> {
+    depth: usize, forgiving: bool, relative: bool, free: bool, state: &mut ParseState<'_>) -> Option<Vec<Selector>> {
     let mut selectors = Vec::new();
     if selectors.try_reserve_exact(bounds.count).is_err() {
         state.refused = true;
@@ -158,7 +158,7 @@ fn members(source: &str, mut start: usize, bounds: &Boundaries, pseudo_targets: 
             if matches!(source.as_bytes().get(member_start),Some(b'>'|b'+'|b'~')) { member_start += 1; }
             Some(relation)
         } else { None };
-        state.free_subject = depth != 0 && !relative;
+        state.free_subject = free;
         let selector = super::parse_selector_at_depth(&source[member_start.min(end)..end], depth, state)
             .map(|mut selector| { selector.relative = relation; selector });
         if state.refused { return None; }
@@ -175,7 +175,7 @@ fn members(source: &str, mut start: usize, bounds: &Boundaries, pseudo_targets: 
 pub(super) fn list(source: &str, pseudo_targets: bool, state: &mut ParseState<'_>) -> Option<Vec<Selector>> {
     if !state.admit(selector_comments::within_limit(source, MAX_SELECTOR_BYTES * 16, false)) { return None; }
     let bounds = boundaries(source, 0, false, 0, state)?;
-    members(source, 0, &bounds, pseudo_targets, 0, false, false, state)
+    members(source, 0, &bounds, pseudo_targets, 0, false, false, false, state)
 }
 
 pub(super) fn arguments(source: &str, position: &mut usize, depth: usize,
@@ -184,9 +184,19 @@ pub(super) fn arguments(source: &str, position: &mut usize, depth: usize,
     if !state.admit(depth < MAX_SELECTOR_NESTING) { return None; }
     let start = *position + 1;
     let bounds = boundaries(source, start, true, depth + 1, state)?;
-    let arguments = members(source, start, &bounds, false, depth + 1, forgiving, false, state)?;
+    let arguments = members(source, start, &bounds, false, depth + 1, forgiving, false, true, state)?;
     *position = bounds.ends[bounds.count - 1] + 1;
     Some(arguments)
+}
+
+/// The strict list behind the `of` of `:nth-child()`. The default namespace
+/// also limits its subjects.
+pub(super) fn counted(source: &str, position: &mut usize, depth: usize, state: &mut ParseState<'_>) -> Option<Vec<Selector>> {
+    if !state.admit(depth < MAX_SELECTOR_NESTING) { return None; }
+    let bounds = boundaries(source, *position, true, depth + 1, state)?;
+    let list = members(source, *position, &bounds, false, depth + 1, false, false, false, state)?;
+    *position = bounds.ends[bounds.count - 1] + 1;
+    Some(list)
 }
 
 /// A strict relative list. Contextual invalidity can still be discarded by a
@@ -199,7 +209,7 @@ pub(super) fn relative_arguments(source: &str, position: &mut usize, depth: usiz
     let bounds = boundaries(source, start, true, depth + 1, state)?;
     let was_in_has = state.in_has;
     state.in_has = true;
-    let arguments = members(source, start, &bounds, false, depth + 1, false, true, state);
+    let arguments = members(source, start, &bounds, false, depth + 1, false, true, false, state);
     state.in_has = was_in_has;
     *position = bounds.ends[bounds.count - 1] + 1;
     arguments
@@ -236,6 +246,11 @@ pub(super) fn query_cost(source: &str) -> (usize, usize) {
             selector_comments::skip(bytes, &mut name);
             if [b"is(".as_slice(), b"where(".as_slice(), b"has(".as_slice(), b"not(".as_slice()].iter().any(|wanted|
                 bytes.get(name..name + wanted.len()).is_some_and(|part| part.eq_ignore_ascii_case(wanted))) {
+                return group_cost(source);
+            }
+            if [b"nth-child(".as_slice(), b"nth-last-child(".as_slice()].iter().any(|wanted|
+                bytes.get(name..name + wanted.len()).is_some_and(|part| part.eq_ignore_ascii_case(wanted)))
+                && bytes[name..].windows(2).any(|part| part.eq_ignore_ascii_case(b"of")) {
                 return group_cost(source);
             }
         }

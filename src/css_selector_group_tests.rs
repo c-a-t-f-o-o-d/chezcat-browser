@@ -622,7 +622,7 @@ fn selector_groups_never_invert_work_exhaustion_into_a_match() {
     let parents = vec![None; doc.nodes.len()];
     let previous = vec![None; doc.nodes.len()];
     let context = MatchContext { doc: &doc, parents: &parents, previous_elements: &previous,
-        sibling_slots: None, checked: None, charge_text: false, scope: None, relative_anchor: None };
+        sibling_slots: None, checked: None, charge_text: false, scope: None, relative_anchor: None, positions: None };
     for source in [":not(:is(.target,.missing))", ":not(:where(.target))", ":is(:not(.target),.missing)"] {
         let selector = parse_selector(source).unwrap();
         let mut work = 1;

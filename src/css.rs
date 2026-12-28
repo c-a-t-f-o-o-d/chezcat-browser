@@ -998,7 +998,7 @@ struct Selector {
     relative: Option<Relation>,
 }
 
-impl Selector{fn depends_on_hover(&self)->bool{self.target==SelectorTarget::Element&&self.parts.iter().any(|p|p.hover||p.negations.iter().chain(&p.groups).chain(&p.relational).flatten().any(Selector::depends_on_hover))}}
+impl Selector{fn depends_on_hover(&self)->bool{self.target==SelectorTarget::Element&&self.parts.iter().any(|p|p.hover||p.negations.iter().chain(&p.groups).chain(&p.relational).flatten().chain(p.structural.iter().flat_map(structural::Predicate::listed)).any(Selector::depends_on_hover))}}
 
 struct Rule {
     layer: usize,
@@ -1082,7 +1082,8 @@ pub fn query_scoped_with_topology(
     // Detached leaves and parked inert slots can extend the document arena
     // without participating in the checked connected topology. Per-node
     // lookups treat their missing parent/sibling metadata as absent ancestry.
-    let context=MatchContext{doc,parents,previous_elements:&[],sibling_slots:Some(sibling_slots),checked,charge_text:true,scope:relational::scope_root(doc,scope),relative_anchor:None};
+    let positions=structural::Positions::default();
+    let context=MatchContext{doc,parents,previous_elements:&[],sibling_slots:Some(sibling_slots),checked,charge_text:true,scope:relational::scope_root(doc,scope),relative_anchor:None,positions:Some(&positions)};
     let mut kept=0;
     for position in 0..candidates.len() {
         let node=candidates[position];
@@ -1144,6 +1145,7 @@ fn query_matches(
             }
         }
     }
+    let positions = structural::Positions::default();
     let context = MatchContext {
         doc,
         parents: &parents,
@@ -1153,6 +1155,7 @@ fn query_matches(
         charge_text: true,
         scope: relational::scope_root(doc,None),
         relative_anchor: None,
+        positions: Some(&positions),
     };
     let mut matched = Vec::new();
     for &node in candidates {
@@ -1304,6 +1307,7 @@ fn compute_cascade(
             }
         }
     }
+    let positions = structural::Positions::default();
     let match_context = MatchContext {
         doc,
         parents: &parents,
@@ -1313,6 +1317,7 @@ fn compute_cascade(
         charge_text: meter.is_some(),
         scope: relational::scope_root(doc,None),
         relative_anchor: None,
+        positions: Some(&positions),
     };
     // Script moves preserve arena identity, so a parent can have a later arena
     // index than its child. Visit the connected physical tree in preorder for
@@ -3320,7 +3325,12 @@ fn parse_selector_at_depth(source: &str, depth: usize, state: &mut selector_grou
                     } else if name.eq_ignore_ascii_case("scope") {
                         part.scope=true;specificity.1+=1;
                     } else if structural::name(name) {
-                        part.structural.push(structural::parse(name,source,&mut position,&mut state.refused)?);specificity.1+=1;
+                        let predicate = structural::parse(name, source, &mut position, depth, state)?;
+                        let maximum = predicate.listed().iter().map(|selector| selector.specificity).max().unwrap_or((0, 0, 0));
+                        specificity.0 = specificity.0.checked_add(maximum.0).or_else(|| { state.refused = true; None })?;
+                        specificity.1 = specificity.1.checked_add(maximum.1).and_then(|sum| sum.checked_add(1)).or_else(|| { state.refused = true; None })?;
+                        specificity.2 = specificity.2.checked_add(maximum.2).or_else(|| { state.refused = true; None })?;
+                        part.structural.push(predicate);
                     } else if name.eq_ignore_ascii_case("root") {
                         part.root=true;specificity.1+=1;
                     } else if name.eq_ignore_ascii_case("target") {
@@ -3548,6 +3558,8 @@ struct MatchContext<'a> {
     charge_text: bool,
     scope: Option<usize>,
     relative_anchor: Option<usize>,
+    // Places among many siblings, counted once for as long as the document stays.
+    positions: Option<&'a structural::Positions>,
 }
 
 impl<'a> MatchContext<'a> {
@@ -6340,9 +6352,13 @@ mod viewport_sizing_tests;
 #[cfg(test)]
 #[path="css_structural_tests.rs"]
 mod structural_tests;
+#[cfg(test)]
+#[path="css_selector_cases_tests.rs"]
+mod selector_cases_tests;
 
 #[path="css_structural.rs"]
 mod structural;
+pub(crate) use structural::formula_end;
 
 #[path="css_interaction_style.rs"]
 mod interaction_style;

@@ -85,3 +85,23 @@ fn text_around_an_element_of_another_namespace_stays_one() {
     let names: Vec<_> = nodes[1].children.iter().map(|&at| (nodes[at].name.as_str(), nodes[at].text.as_str())).collect();
     assert_eq!(names, [("#text", "a b"), ("tspan", ""), ("#text", "d")]);
 }
+
+#[test]
+fn svg_lists_choose_the_siblings_that_count() {
+    let body = "<g><rect class='k'/><rect/><g class='k'/><rect id='box' class='k last' width='4' height='4'/><o:x class='k'/><rect class='k'/></g>";
+    for (selector, expected) in [
+        ("rect:nth-child(3 of .k)", true), ("rect:nth-child(4)", true), ("rect:nth-child(4 of .k)", false), (":nth-child(2 of rect.k)", true), ("rect:nth-last-child(3 of .k)", true), ("rect:nth-last-child(2 of s|*.k)", true),
+        ("rect:nth-child(odd of .k)", true), ("rect:nth-child(even of :not(.none))", true), ("rect:nth-child(1 of .last, .none)", true), ("rect:nth-child(1 of g + rect)", true), ("rect:nth-child(1 of .none)", false), ("rect:nth-child(3/**/of.k)", true),
+        ("rect:nth-child(3of .k)", false), ("rect:nth-child(3 of)", false), ("rect:nth-child(3 of .k,)", false), ("rect:nth-child(3 of u|*)", false), ("rect:nth-of-type(2 of .k)", false), ("rect:nth-child(of .k)", false),
+    ] {
+        assert_eq!(red(NAMES, selector, "xmlns:o='urn:o'", body), expected, "{selector}");
+    }
+}
+
+#[test]
+fn svg_elements_with_white_space_only_are_empty() {
+    let box_ = "<rect id='box' width='4' height='4'/>";
+    for (first, expected) in [("<g/>", true), ("<g> \n\t</g>", true), ("<g><!--c--> </g>", true), ("<g>x</g>", false), ("<g>&#160;</g>", false), ("<g>&#13;</g>", false), ("<g><g/></g>", false), ("<g><o:a/></g>", false), ("<text> </text>", true), ("<text> x</text>", false), ("<o:g> </o:g>", true), ("<o:g>x</o:g>", false), ("<o:g><o:a/></o:g>", false)] {
+        assert_eq!(red(NAMES, "*|*:empty + rect", "xmlns:o='urn:o'", &format!("{first}{box_}")), expected, "{first}");
+    }
+}

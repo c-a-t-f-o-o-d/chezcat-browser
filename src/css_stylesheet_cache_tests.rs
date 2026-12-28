@@ -529,7 +529,7 @@ fn compound_class_candidates_skip_unrelated_variants_and_keep_live_cascade_order
     let cache = first.stylesheet_cache.as_ref().unwrap();
     let context = MatchContext {
         doc: &doc, parents: &[], previous_elements: &[], sibling_slots: None,
-        checked: None, charge_text: false, scope: None, relative_anchor: None,
+        checked: None, charge_text: false, scope: None, relative_anchor: None, positions: None,
     };
     let orders = cache.0.candidates.for_element(&context, probe, cache.0.rules.len(), None)
         .unwrap().collect::<Vec<_>>();
@@ -585,7 +585,7 @@ fn font_discovery_and_refused_siblings_keep_large_sheets_indexed_without_publica
     let mut external = HashMap::from([(id(&doc, "a"), sheet)]);
     let context = MatchContext {
         doc: &doc, parents: &[], previous_elements: &[], sibling_slots: None,
-        checked: None, charge_text: false, scope: None, relative_anchor: None,
+        checked: None, charge_text: false, scope: None, relative_anchor: None, positions: None,
     };
     for retain in [false, true] {
         if retain {

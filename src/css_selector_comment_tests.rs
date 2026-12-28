@@ -178,6 +178,7 @@ fn selector_comments_structural_formulas_preserve_tokens_and_closing_parentheses
         ("li:nth-child(2n/*) , []*/+1)", vec!["a", "c"]),
         ("li:nth-child(/**/odd/**/)", vec!["a", "c"]),
         ("li:nth-child(+/**/n)", vec!["a", "b", "c", "d"]),
+        ("li:nth-child(2n of/**/#a,#c,#d)", vec!["c"]),
         ("li:nth-child(+/**/n-/**/1)", vec!["a", "b", "c", "d"]),
     ] {
         assert_matches(selector, body, &["a", "b", "c", "d"], &wanted);
@@ -189,7 +190,7 @@ fn selector_comments_structural_token_fusion_remains_invalid() {
     for selector in [
         "li:nth-child(2/**/n+1)", "li:nth-child(o/**/dd)", "li:nth-child(-/**/n)",
         "li:nth-child(1/**/2)", "li:nth-child(+ /**/n)", "li:nth-child(+/**/ n)",
-        "li:nth-child(2n of/**/.x)",
+        "li:nth-child(2n o/**/f .x)", "li:nth-child(2n/**/off .x)",
     ] {
         assert!(!valid_query_selector(selector), "{selector}");
     }
