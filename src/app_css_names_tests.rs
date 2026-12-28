@@ -178,6 +178,43 @@ fn boxes_follow_calculations_and_the_window() {
     });
 }
 
+/// A page for phones reads the covered edges of the window, which has none.
+/// https://www.w3.org/TR/css-env-1/#env-function
+#[test]
+fn a_page_uses_the_variables_of_the_window() {
+    let page = "<html><head><style>body{margin:0}div{height:10px;width:0}#a{padding-left:max(12px,env(safe-area-inset-left))}#b{padding-left:calc(8px + env(safe-area-inset-bottom,50px))}\
+        #c{--bar:env(tab-bar,30px)}#d{padding-left:var(--bar)}@supports (padding:env(safe-area-inset-top)){#e{padding-left:40px}}#f{padding-left:5px;padding-left:env()}</style></head><body>\
+        <div id=a></div><div id=b></div><div id=c><div id=d></div></div><div id=e></div><div id=f></div><script>window.onload=function(){\
+        function all(){return 'abdef'.split('').map(function(id){return document.getElementById(id).offsetWidth}).join(' ')}\
+        var f=document.getElementById('f'),out=[all()];f.style.setProperty('padding-left','env(other, 60px)');out.push(f.offsetWidth);\
+        f.style.setProperty('padding-left','env(1px)');out.push(f.offsetWidth);document.getElementById('c').style.setProperty('--bar','env(safe-area-inset-top)');out.push(all());\
+        out.push(CSS.supports('padding','env(safe-area-inset-top)'),CSS.supports('padding','env()'));document.title='widths '+out.join()}</script></body></html>";
+    in_both(|app| {
+        let server = Server::new(move |path, port| match path { "/page" => html("", page), _ => small(path, port) });
+        assert_eq!(title(app, |app| app.navigate_location(at(&server, "/page"), true)), "widths 12 8 30 40 5,60,60,12 8 0 40 60,true,false", "{:?}", app.events);
+    });
+}
+
+/// An address in a custom property is asked for where a property uses it,
+/// from the place of that sheet and under the policy of the page.
+/// https://www.w3.org/TR/css-variables-1/#variables-in-shorthands
+#[test]
+fn addresses_of_custom_properties_are_asked_for_by_their_users() {
+    in_both(|app| {
+        let server = Server::new(|path, port| match path {
+            "/page" => html("\r\nContent-Security-Policy: img-src 'self'", "<html><head><link rel=stylesheet href=/a/theme.css><link rel=stylesheet href=/b/page.css></head><body>\
+                <div id=one>x</div><div id=two>x</div><div id=three>x</div><script>window.onload=function(){document.title='widths '+(getComputedStyle(document.getElementById('one')).getPropertyValue('--picture'))}</script></body></html>"),
+            "/a/theme.css" => css(&format!(":root{{--picture:url(icon.ppm);--unused:url(unused.ppm);--far:url(http://localhost:{port}/far.ppm)}}")),
+            "/b/page.css" => css("div{height:10px}#one{background:var(--picture)}#two{background-image:var(--far)}#three{background-image:var(--none,url(rest.ppm))}"),
+            "/b/icon.ppm" | "/b/rest.ppm" | "/far.ppm" => Some(("200 OK\r\nContent-Type: image/x-portable-pixmap".into(), b"P6\n1 1\n255\n\x64\0\0".to_vec())),
+            _ => small(path, port),
+        });
+        assert_eq!(title(app, |app| app.navigate_location(at(&server, "/page"), true)), "widths url(icon.ppm)", "{:?}", app.events);
+        wait(app, |_| server.count("/b/icon.ppm") + server.count("/b/rest.ppm") == 2);
+        for path in ["/a/icon.ppm", "/icon.ppm", "/a/unused.ppm", "/b/unused.ppm", "/unused.ppm", "/far.ppm"] { assert_eq!(server.count(path), 0, "{path}"); }
+    });
+}
+
 /// Content below any number of elements is there for the pointer and for
 /// scripts, not only in the picture.
 #[test]

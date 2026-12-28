@@ -138,10 +138,10 @@ fn css_opacity_unknown_winners_are_local_and_overrides_restore_certainty() {
     let (doc,out)=cascade(&format!("#parent{{{many}opacity:var(--large)}}#overridden{{{many}opacity:var(--large);opacity:.75}}"),concat!(
         "<div id=parent><div id=inherit style='opacity:inherit'></div><div id=normal></div></div>",
         "<div id=sibling style='opacity:.5'></div><div id=overridden></div>",
-        "<div id=math style='opacity:.25;opacity:calc(env(a) * .5)'></div>",
-        "<div id=restored style='opacity:calc(env(a) * .5);opacity:1'></div>"
+        "<div id=math style='opacity:.25;opacity:min(.5,.75)'></div>",
+        "<div id=restored style='opacity:min(.25,.5);opacity:1'></div>"
     ));
-    for id in ["parent", "inherit", "math"] {
+    for id in ["parent", "inherit"] {
         assert_eq!(
             out.computed_properties.read_opacity(node(&doc, id)),
             Err(ComputedStyleUnavailable),
@@ -155,7 +155,7 @@ fn css_opacity_unknown_winners_are_local_and_overrides_restore_certainty() {
             ("normal", 1.0),
             ("sibling", 0.5),
             ("overridden", 0.75),
-            ("restored", 1.0),
+            ("math", 0.5), ("restored", 1.0),
         ],
     );
 }

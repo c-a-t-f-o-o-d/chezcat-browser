@@ -267,7 +267,7 @@ fn a_calculation_with_the_wrong_type_makes_the_value_invalid() {
 /// Lengths of every kind count in the places where no picture is drawn yet.
 #[test]
 fn a_calculation_that_is_a_length_stays_valid() {
-    for length in ["calc(1px + 2%)", "min(1px, 2vw)", "max(1em, 1rch)", "clamp(none, 1cqw, 2dvmin)", "round(1px, 2q)", "calc(1px * sign(2s))", "calc(env(a) + 1px)", "CALC(1PX + 1EM)"] {
+    for length in ["calc(1px + 2%)", "min(1px, 2vw)", "max(1em, 1rch)", "clamp(none, 1cqw, 2dvmin)", "round(1px, 2q)", "calc(1px * sign(2s))", "CALC(1PX + 1EM)"] {
         for value in [format!("{length} 0 blue"), format!("url(a) 0 {length} / {length}, red")] { assert!(shorthand_names::valid("background", &value), "{value}"); }
         for value in [format!("1px {length}"), format!("1px / {length} 2px")] { assert!(radius::valid("border-radius", &value), "{value}"); }
     }
@@ -275,7 +275,7 @@ fn a_calculation_that_is_a_length_stays_valid() {
         refused("transform", "translate(1px)", wrong);
     }
     // Lengths can be parts of an angle and of a number.
-    for right in ["rotate(atan2(1px, 0px))", "rotate(calc(1deg * sign(2em)))", "scale(calc(sign(-1px) * 2))", "scale(max(10%, 20%))", "rotate(calc(env(a) + 1deg))"] {
+    for right in ["rotate(atan2(1px, 0px))", "rotate(calc(1deg * sign(2em)))", "scale(calc(sign(-1px) * 2))", "scale(max(10%, 20%))"] {
         assert_ne!(style(&format!("transform:translate(1px);transform:{right}")), style("transform:translate(1px)"), "{right}");
     }
 }

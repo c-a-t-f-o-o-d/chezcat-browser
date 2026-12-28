@@ -281,6 +281,17 @@ impl Scope<'_> {
             out.push_str(&rest[..at]);
             let inner = &rest[at + 4..];
             let end = find(inner, &[')'])?;
+            if rest.as_bytes()[at].eq_ignore_ascii_case(&b'e') {
+                let used = crate::css::environment(&inner[..end])?;
+                let value = match used {
+                    (Some(value), _) => value.to_owned(),
+                    (None, fallback) => self.expand(fallback?.trim(), active, depth + 1)?,
+                };
+                self.left = self.left.checked_sub(value.len())?;
+                out.push_str(&value);
+                rest = &inner[end + 1..];
+                continue;
+            }
             let (name, fallback) = match find(&inner[..end], &[',']) {
                 Some(comma) => (&inner[..comma], Some(inner[comma + 1..end].trim())),
                 None => (&inner[..end], None),
@@ -302,11 +313,11 @@ impl Scope<'_> {
     }
 }
 
-/// The offset of the next var() function.
+/// The offset of the next var() or env() function.
 fn reference(text: &str) -> Option<usize> {
     let bytes = text.as_bytes();
     (0..bytes.len().saturating_sub(3)).find(|&at| {
-        bytes[at..at + 4].eq_ignore_ascii_case(b"var(")
+        (bytes[at..at + 4].eq_ignore_ascii_case(b"var(") || bytes[at..at + 4].eq_ignore_ascii_case(b"env("))
             && (at == 0 || !(bytes[at - 1].is_ascii_alphanumeric() || matches!(bytes[at - 1], b'-' | b'_')))
     })
 }

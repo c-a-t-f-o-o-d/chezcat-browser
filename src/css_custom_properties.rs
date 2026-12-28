@@ -75,15 +75,16 @@ struct Layer {
 }
 #[derive(Clone, Copy)]
 enum Raw<'a> { Ready(Option<&'a str>), Tokens(&'a str) }
-enum Part<'a> { Text(&'a str), Var(Cow<'a, str>, Option<&'a str>) }
+enum Part<'a> { Text(&'a str), Var(Cow<'a, str>, Option<&'a str>), Env(env::Use<'a>) }
 
 /// Whether a name, without escapes, is that of a custom property.
 pub(super) fn custom_name(name: &str) -> bool { name.len() > 2 && name.starts_with("--") }
 
-/// Whether a value can use another property at all. Most have no bracket.
+/// Whether a value can use another property, or a variable of the window, at
+/// all. Most have no bracket.
 fn may_use(text: &str) -> bool {
     let bytes = text.as_bytes();
-    text.contains('\\') || text.match_indices('(').any(|(at, _)| at >= 3 && bytes[at - 3..at].eq_ignore_ascii_case(b"var"))
+    text.contains('\\') || text.match_indices('(').any(|(at, _)| at >= 3 && [b"var", b"env"].iter().any(|name| bytes[at - 3..at].eq_ignore_ascii_case(*name)))
 }
 
 /// The text of a value and the uses of other properties in it. The words of
@@ -94,9 +95,18 @@ fn parts<'a>(text: &'a str, budget: &mut Budget) -> Result<Vec<Part<'a>>, ()> {
     if !may_use(text) { budget.work(32)?; return Ok(vec![Part::Text(text)]); }
     if !syntax::whole(text) { return Err(()); }
     let (mut result, mut start) = (Vec::new(), 0);
-    while let Some((begin, open)) = syntax::function(text, start, "var") {
+    // One in the fallback of another one is a part of that.
+    while let Some((which, begin, open)) = syntax::one_function(text, start, &syntax::SUBSTITUTED) {
         let (end, behind) = syntax::block(text, open);
         let inner = &text[open + 1..end];
+        if syntax::SUBSTITUTED[which] == "env" {
+            let used = env::read(inner).ok_or(())?;
+            budget.work(64)?;
+            result.push(Part::Text(&text[start..begin]));
+            result.push(Part::Env(used));
+            start = behind;
+            continue;
+        }
         let comma = syntax::find(inner, 0, |byte| byte == b',');
         let name = syntax::only_name(&inner[..comma]).filter(|name| custom_name(name)).ok_or(())?;
         let fallback = inner.get(comma + 1..);
@@ -113,19 +123,26 @@ fn parts<'a>(text: &'a str, budget: &mut Budget) -> Result<Vec<Part<'a>>, ()> {
 fn references<'a>(text: &'a str, out: &mut Vec<Cow<'a, str>>, depth: usize, budget: &mut Budget) -> Result<(), ()> {
     if depth > MAX_DEPTH { return Err(()); }
     for part in parts(text, budget)? {
-        if let Part::Var(name, fallback) = part {
-            budget.work(size_of::<Cow<'_, str>>())?;
-            out.push(name);
-            if let Some(fallback) = fallback { references(fallback, out, depth + 1, budget)?; }
-        }
+        let fallback = match part {
+            Part::Text(_) => None,
+            Part::Env(used) => used.fallback,
+            Part::Var(name, fallback) => {
+                budget.work(size_of::<Cow<'_, str>>())?;
+                out.push(name);
+                fallback
+            }
+        };
+        if let Some(fallback) = fallback { references(fallback, out, depth + 1, budget)?; }
     }
     Ok(())
 }
 pub(super) fn valid_syntax(text: &str) -> bool {
     (may_use(text) || text.len() <= MAX_OUTPUT && syntax::whole(text)) && references(text,&mut Vec::new(),0,&mut Budget::default()).is_ok()
 }
+/// Whether a value has a use of a custom property or of a variable of the
+/// window, so that its meaning is only known when it is computed.
 pub(super) fn has_var(text: &str) -> bool {
-    may_use(text) && parts(text,&mut Budget::default()).is_ok_and(|parts|parts.iter().any(|p|matches!(p,Part::Var(..))))
+    may_use(text) && parts(text,&mut Budget::default()).is_ok_and(|parts|parts.iter().any(|p|!matches!(p,Part::Text(_))))
 }
 
 impl Variables {
@@ -320,16 +337,15 @@ fn join<'v>(text: &str, depth: usize, out: &mut String, last: &mut syntax::Piece
     lookup: &mut dyn FnMut(&str, &mut Budget) -> Result<Option<&'v str>, ()>) -> Result<bool, ()> {
     if depth > MAX_DEPTH { return Ok(false); }
     for part in parts(text, budget)? {
-        let text = match part {
-            Part::Text(text) => text,
-            Part::Var(name, fallback) => match (lookup(&name, budget)?, fallback) {
-                (Some(value), _) => value,
-                (None, Some(fallback)) => {
-                    if !join(syntax::trim(fallback), depth + 1, out, last, budget, lookup)? { return Ok(false); }
-                    continue;
-                }
-                (None, None) => return Ok(false),
-            },
+        let (value, fallback) = match part {
+            Part::Text(text) => (Some(text), None),
+            Part::Env(used) => (used.value, used.fallback),
+            Part::Var(name, fallback) => (lookup(&name, budget)?, fallback),
+        };
+        let Some(text) = value else {
+            let Some(fallback) = fallback else { return Ok(false) };
+            if !join(syntax::trim(fallback), depth + 1, out, last, budget, lookup)? { return Ok(false); }
+            continue;
         };
         if text.is_empty() { continue; }
         let Some((first, end)) = syntax::pieces(text) else { continue };

@@ -28,9 +28,7 @@ fn value(source: &str) -> Option<Value> {
     }
     if source.contains('(') {
         translate::math_value(source).ok()?;
-        // The value of env() is not known here, so its result is not known.
-        return sizing_math::opacity(source).map(|(number, percentage)| Value::Calculated(number, percentage))
-            .or_else(|| (source.to_ascii_lowercase().contains("env(") && custom_properties::valid_syntax(source)).then_some(Value::Unsupported));
+        return sizing_math::opacity(source).map(|(number, percentage)| Value::Calculated(number, percentage));
     }
     let (mut number, unit) = syntax::number(source)?;
     let percentage = unit == "%";

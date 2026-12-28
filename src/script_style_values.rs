@@ -15,7 +15,7 @@ pub(super) fn takes(name: &str, value: &str, state: &mut State) -> Result<bool, 
             let value = crate::css::without_comments(value);
             let value = syntax::plain(syntax::trim(&value));
             if wide(&value) { return Ok(true); }
-            if syntax::function(&value, 0, "var").is_some() { return Ok(crate::css::inline_custom_value(&value)); }
+            if syntax::substituted(&value) { return Ok(crate::css::inline_custom_value(&value)); }
             if name != "vertical-align" { return Ok(paint(&value)); }
             // CSS 2, section 10.8.1: a word, a length or a percentage.
             let words = ["baseline", "sub", "super", "text-top", "text-bottom", "middle", "top", "bottom"];

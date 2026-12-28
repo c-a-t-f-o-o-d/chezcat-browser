@@ -115,6 +115,9 @@ pub(crate) use custom_properties::overflowing_map;
 pub(crate) fn custom_property_name(name: &str) -> bool { custom_properties::custom_name(name) }
 /// Whether a style sheet can have the name of a custom property as it is.
 pub(crate) fn computed_custom_property_name(name: &str) -> bool { custom_property_name(name) && syntax::written_name(name) == name }
+/// The value of an environment variable for the text between the brackets of
+/// `env()`, and its fallback. Nothing if the text is not valid.
+pub(crate) fn environment(text: &str) -> Option<(Option<&'static str>, Option<&str>)> { env::read(text).map(|used| (used.value, used.fallback)) }
 pub(crate) fn inline_custom_value(value: &str) -> bool { value.len() <= custom_properties::MAX_OUTPUT && custom_properties::valid_syntax(value) }
 #[path="css_overflow.rs"]
 mod overflow;
@@ -3997,7 +4000,7 @@ fn inline_declaration_priorities(source: &str, supported: &[&str], query: Option
             }
         }
         let value = decl.value.to_ascii_lowercase();
-        let variable = if alignment || font || text { custom_properties::has_var(&decl.value) } else { value.contains("var(") };
+        let variable = if alignment || font || text { custom_properties::has_var(&decl.value) } else { syntax::substituted(&value) };
         let wide = matches!(value.as_str(), "inherit" | "initial" | "unset" | "revert" | "revert-layer");
         if name == "animation-timing-function" {
             if let Some(meter) = meter.as_deref_mut() { meter.work(easing_source_cost(value.len()).0)?; }
@@ -4227,7 +4230,7 @@ pub(crate) fn inline_text_declarations(source:&str,supported:&[&str],meter:&mut 
         if names.is_empty(){continue;}
         let lower=decl.value.to_ascii_lowercase();
         let wide=matches!(lower.as_str(),"inherit"|"initial"|"unset"|"revert"|"revert-layer");
-        let variable=if custom_properties::flex_alignment_property(&decl.name) || font_values::property(&decl.name) || text_values::property(&decl.name) {custom_properties::has_var(&decl.value)} else {lower.contains("var(")};
+        let variable=if custom_properties::flex_alignment_property(&decl.name) || font_values::property(&decl.name) || text_values::property(&decl.name) {custom_properties::has_var(&decl.value)} else {syntax::substituted(&lower)};
         if !wide&&!variable {
             let valid=finite_inline_value(&decl.name,&lower,&decl.value);
             if !valid{continue;}
@@ -4273,7 +4276,7 @@ pub(crate) fn specified_interaction_value(name:&str,value:&str)->Option<String>{
 pub(crate) fn inline_color_value(value: &str) -> bool {
     let value = value.trim().to_ascii_lowercase();
     matches!(value.as_str(), "inherit" | "initial" | "unset" | "revert" | "revert-layer")
-        || value.contains("var(") && custom_properties::valid_syntax(&value)
+        || syntax::substituted(&value) && custom_properties::valid_syntax(&value)
         || parse_solid_color(&value).is_some()
 }
 
@@ -4327,7 +4330,7 @@ fn parse_declarations_inner(source:&str,maximum:usize,validate_values:bool,
                 && (name != "position" || position::valid_declaration(value))
                 && (name != "all" || defaulting::valid_all(value))
                 && (name != "touch-action" || touch_action::specified(value).is_some())
-                && (!(custom || value.to_ascii_lowercase().contains("var(")) || custom_properties::valid_syntax(&value)) {
+                && (!(custom || syntax::substituted(&value)) || custom_properties::valid_syntax(&value)) {
                 if matches!(name.as_str(), "transform" | "translate") && validate_values {
                     if let Some(meter) = transform_meter.as_deref_mut() {
                         translate::preflight(meter, name.len().saturating_add(value.len()))?;
@@ -6483,3 +6486,9 @@ mod cascade_order_tests;
 #[cfg(test)]
 #[path="css_lengths_tests.rs"]
 mod lengths_tests;
+
+#[path="css_env.rs"]
+mod env;
+#[cfg(test)]
+#[path="css_env_tests.rs"]
+mod env_tests;

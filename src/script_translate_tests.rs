@@ -395,7 +395,7 @@ fn calculated_translate_atomic_refusal_prepaid_budgets_and_job_recovery() {
     let target=id(&doc,"target");let raw=doc.attr(target,"style").unwrap().to_owned();
     for source in [
         "target.style.translate='1px 2px calc(0px)'",
-        "target.style.transform='translate(calc(env(a) + 2px))'",
+        "target.style.transform='translate(calc(1cqw + 2px))'",
     ] {
         let commits=page.dom_commit_generation();
         let result=page.console_eval(&mut doc,&mut forms,source);

@@ -456,7 +456,12 @@ fn written_out(source: &str, hash: bool) -> Option<String> {
 
 /// The next use of a function with this name, also inside of other functions,
 /// and its opening bracket.
-pub(crate) fn function(text: &str, mut at: usize, wanted: &str) -> Option<(usize, usize)> {
+pub(crate) fn function(text: &str, at: usize, wanted: &str) -> Option<(usize, usize)> {
+    one_function(text, at, &[wanted]).map(|(_, begin, open)| (begin, open))
+}
+/// The first use of one of several functions: its place in the list, its
+/// begin and its bracket.
+pub(crate) fn one_function(text: &str, mut at: usize, wanted: &[&str]) -> Option<(usize, usize, usize)> {
     let bytes = text.as_bytes();
     while at < bytes.len() {
         if name_width(text, at) == 0 && !escape(bytes, at) {
@@ -465,13 +470,20 @@ pub(crate) fn function(text: &str, mut at: usize, wanted: &str) -> Option<(usize
         }
         let end = name_end(text, at);
         let source = &text[at..end];
-        if bytes.get(end) == Some(&b'(') && (at == 0 || !matches!(bytes[at - 1], b'#' | b'@'))
-            && (source.eq_ignore_ascii_case(wanted) || source.contains('\\') && name(source).eq_ignore_ascii_case(wanted)) {
-            return Some((at, end));
+        if bytes.get(end) == Some(&b'(') && (at == 0 || !matches!(bytes[at - 1], b'#' | b'@')) {
+            let is = |wanted: &&str| source.eq_ignore_ascii_case(wanted) || source.contains('\\') && name(source).eq_ignore_ascii_case(wanted);
+            if let Some(which) = wanted.iter().position(is) { return Some((which, at, end)); }
         }
         at = end;
     }
     None
+}
+/// The functions that another text takes the place of.
+pub(crate) const SUBSTITUTED: [&str; 2] = ["var", "env"];
+/// Whether another text comes into this one before it has a meaning.
+/// https://www.w3.org/TR/css-values-5/#substitution
+pub(crate) fn substituted(text: &str) -> bool {
+    text.contains('(') && one_function(text, 0, &SUBSTITUTED).is_some()
 }
 /// The one name in a text, if there is nothing else but space around it.
 pub(crate) fn only_name(text: &str) -> Option<Cow<'_, str>> {

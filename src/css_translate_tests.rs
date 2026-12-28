@@ -142,7 +142,7 @@ fn css_translate_invalid_literals_do_not_win_and_unsupported_values_never_become
         "scale(2)",
         "matrix(2,0,0,1,2,3)",
         "translate(1cqw)",
-        "translate(calc(env(a) + 2px))",
+        "translate(calc(1cqw + 2px))",
         "translate(10001px)",
     ] {
         assert_eq!(
@@ -565,7 +565,7 @@ fn individual_translate_grammar_cascade_snapshot_and_funded_failure() {
     for source in ["1px,2px","1px 2px 0%","1px 2px 0px 4px","1px calc(1px + 2px) potato","potato","translateX(3px)"] {
         assert_eq!(normalize_individual_translate(source), Err(TransformSyntax::Invalid), "{source}");
     }
-    for source in ["1px 2px 1px","1px 2px 1e-999px","10001px","1px calc(env(a) + 2px)"] {
+    for source in ["1px 2px 1px","1px 2px 1e-999px","10001px","1px calc(1cqw + 2px)"] {
         assert_eq!(normalize_individual_translate(source), Err(TransformSyntax::Unsupported), "{source}");
     }
     let (doc,out)=cascade("#parent{font-size:20px;translate:2em 25%}#inherited{font-size:10px;translate:inherit}","<div id=parent><div id=inherited></div><div id=normal></div></div><div id=variable style='--move:3px 5%;translate:var(--move)'></div><div id=bad style='translate:7px;translate:1px,2px'></div><div id=unknown style='translate:1px 2px 1px'></div>");
@@ -597,7 +597,7 @@ fn css_translate_calculated_units_types_bounds_and_computed_inheritance() {
     ] { assert_eq!(normalize_transform(source), Ok(expected.to_owned()), "{source}"); }
     for source in [
         "translate(calc(10001px))", "translate(calc(1e999px))",
-        "translate(calc(env(a) + 2px))", "translate(min(1px,env(a)))",
+        "translate(calc(1cqw + 2px))", "translate(min(1px,1cqh))",
         "translate3d(1px,2px,calc(0px))",
     ] { assert_eq!(normalize_transform(source), Err(TransformSyntax::Unsupported), "{source}"); }
     // These are no calculations of a length.
