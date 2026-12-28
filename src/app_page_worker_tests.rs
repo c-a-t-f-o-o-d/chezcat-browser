@@ -1349,7 +1349,7 @@ fn initial_fragment_withdrawal_prevents_queued_author_work() {
     assert_eq!(worker.take_presentation().unwrap().value.page, "ready");
     replace(&mut worker, "target");
     submit(&mut worker, Command::InitialFragment(installed.page_key, start.clone()));
-    let Completion::InitialFragment(Some(InitialFragmentCommit { target: Ok(IndicatedPart::Element(node)), history, selection_entry_revision: revision })) =
+    let Completion::InitialFragment(Some(InitialFragmentCommit { target: Ok(IndicatedPart::Element(node)), history, selection_entry_revision: revision, moved: true })) =
         next(&mut worker, &wake).completion else { panic!("Expected selected fragment") };
     assert_eq!(worker.take_presentation().unwrap().value.page, "ready revealed");
     assert!(history.controls.revision() > revision);

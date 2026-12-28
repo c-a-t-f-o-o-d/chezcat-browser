@@ -31,6 +31,8 @@ pub(crate) struct PageDocument {
     /// How many frames were drawn.
     pub(super) frames: u64,
     pub(super) unseen_scroll: Option<UnseenScroll>,
+    /// Where the boxes of a page without scripts have scrolled to.
+    pub(super) boxes: super::fragment_place::Boxes,
     /// What the pictures of a page without scripts show.
     pub(super) pictures: crate::image_selection::choices::Choices,
 }
@@ -53,7 +55,7 @@ impl PageDocument {
     }
 
     pub(super) fn with_forms(document: Document, forms: Forms) -> Self {
-        Self { document, forms, scripting: None, frames: 0, unseen_scroll: None, pictures: Default::default(), stylesheet_cache: None, viewport_cascade: None, svg: Default::default(), fonts: Default::default(), script_report: None, layout: None, start_failure: None, motion: Default::default(), autofocus: false }
+        Self { document, forms, scripting: None, frames: 0, unseen_scroll: None, boxes: Default::default(), pictures: Default::default(), stylesheet_cache: None, viewport_cascade: None, svg: Default::default(), fonts: Default::default(), script_report: None, layout: None, start_failure: None, motion: Default::default(), autofocus: false }
     }
 
     /// The user presses an element, or lets go.

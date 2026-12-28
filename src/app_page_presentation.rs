@@ -1219,7 +1219,7 @@ impl ViewportRequest {
             }
             None => self.fonts.open(Some(&page.fonts)),
         };
-        let (layout, mut selected_style) = layout::build_worker_viewport_with_style(
+        let (mut layout, mut selected_style) = layout::build_worker_viewport_with_style(
             document,
             raster.width - 12,
             height,
@@ -1240,6 +1240,15 @@ impl ViewportRequest {
             page.stylesheet_cache.as_ref().filter(|_| alternate.is_none()),
             shared_cascade,
         )?;
+        if let Some(realm) = page.scripting.as_mut().filter(|_| alternate.is_none()) {
+            // A new layout starts with every box at its beginning.
+            for (node, offset) in realm.nested_scrolls() { let _ = layout.set_nested_scroll(document, node, offset); }
+            for (node, offset) in realm.nested_scrolls_x() { let _ = layout.set_nested_scroll_x(document, node, offset); }
+            realm.take_nested_scroll_requests();
+            realm.take_nested_scroll_x_requests();
+        } else if alternate.is_none() {
+            page.boxes.restore(&mut layout, document);
+        }
         let shown = |node: usize| layout.focus_areas.contains(&node) || layout.controls.iter().any(|rect| rect.node == node);
         if let Some(node) = document.native_focus.get().filter(|_| alternate.is_none() && !self.password_verification) {
             // An element that can no longer hold the focus loses it without
@@ -1295,13 +1304,12 @@ impl ViewportRequest {
         if alternate.is_none() { page.stylesheet_cache = cache; }
         let fragment_scroll = self.scroll_fragment.as_ref().filter(|_| alternate.is_none())
             .map(|(fragment, part)| {
-                let result = if let Some(part) = part {
-                    viewport.scroll_to_indicated_part(*part)
-                } else {
-                    viewport.fragment_scroll(document, fragment, || {
-                        if interrupt.is_cancelled() { Err("Document fragment selection cancelled.".into()) } else { Ok(()) }
-                    })?
-                };
+                let indicated = part.map_or_else(|| crate::navigation::indicated_part(document, fragment, || {
+                    if interrupt.is_cancelled() { Err("Document fragment selection cancelled.".into()) } else { Ok(()) }
+                }), Ok)?;
+                let result = super::fragment_place::show(&mut viewport, document, indicated, height, self.zoom);
+                let boxes = super::fragment_place::Boxes::of(&viewport);
+                match page.scripting.as_mut() { Some(realm) => boxes.tell(realm, document), None => page.boxes = boxes }
                 Ok::<_, String>((fragment.clone(), *part, result))
             }).transpose()?;
         let mut eligible_backgrounds = self.background_bindings.eligible(&viewport, &raster.backgrounds);
