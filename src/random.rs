@@ -28,6 +28,9 @@ pub mod hkdf_sha384;
 #[path = "crypto_hmac_sha512.rs"]
 pub mod hmac_sha512;
 
+#[path = "crypto_pbkdf2_sha512.rs"]
+pub mod pbkdf2_sha512;
+
 #[path = "crypto_hkdf_sha512.rs"]
 pub mod hkdf_sha512;
 
