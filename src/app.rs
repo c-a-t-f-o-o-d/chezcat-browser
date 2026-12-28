@@ -2392,16 +2392,23 @@ impl App {
         self.jump_to_fragment(&fragment, None, focus);
     }
 
+    fn show_indicated_part(&mut self, part: IndicatedPart) -> layout::FragmentScroll {
+        let height = self.viewport_height();
+        self.anchor_geometry_scope = std::rc::Rc::new(());
+        self.hover = None;
+        fragment_place::show(&mut self.page, &self.document, part, height, self.zoom)
+    }
+
     fn jump_to_fragment(&mut self, fragment: &str, part: Option<IndicatedPart>, focus: bool) {
         if let Some(part) = part {
-            let result = fragment_place::of(&self.page, &self.document, part, self.viewport_height(), self.zoom);
+            let result = self.show_indicated_part(part);
             self.apply_fragment_scroll(fragment, result);
             if focus { self.focus_standalone_fragment(part); }
         } else if !self.native_page_active() {
             match self.page_document_turn().reveal_fragment(Some(fragment), || Ok(())) {
                 Ok((part, changed)) => {
                     if changed { self.reflow(); }
-                    let result = fragment_place::of(&self.page, &self.document, part, self.viewport_height(), self.zoom);
+                    let result = self.show_indicated_part(part);
                     self.apply_fragment_scroll(fragment, result);
                     if focus { self.focus_standalone_fragment(part); }
                 }

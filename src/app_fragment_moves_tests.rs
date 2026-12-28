@@ -217,6 +217,52 @@ fn a_page_without_scripts_goes_to_the_same_place() {
     }
 }
 
+/// A box in a box, both with more than they show.
+const BOXES: &str = "<!doctype html><title>Boxes</title><style>body{margin:0}p{margin:0;height:900px}.box{overflow:auto;border:3px solid;height:200px;width:300px}.box .box{height:120px;width:150px;margin:250px 0 600px 400px}\
+    .in{height:300px;width:900px}i{display:block;width:50px;height:20px;margin-left:200px;background:#123456}#two{background:#654321}</style><p></p><div class=box id=outer><div class=box id=inner><div class=in></div><i id=one>1</i><div class=in></div><i id=two>2</i><div class=in></div></div></div><p></p><p></p>";
+
+#[test]
+fn boxes_that_scroll_show_a_target_with_and_without_scripts() {
+    for (style, zoom) in [("", 1.0), ("i{scroll-margin:7px 11px 13px 17px}", 1.0), (".box{scroll-padding:10% 9px 8px 5px}html{scroll-padding:12px}", 1.0), ("#one{width:400px;scroll-margin:9px}", 2.0)] {
+        let places = std::cell::RefCell::new(Vec::new());
+        for scripts in [true, false] {
+            both(|app| {
+                app.scripts_enabled = scripts;
+                app.resize(640, 480);
+                app.set_zoom(zoom);
+                let page = BOXES.replace("</style>", &format!("{style}</style>"));
+                let site = Site::new(&[("/page", &page)]);
+                app.navigate_location(crate::navigation::address(&format!("http://{}/page#one", site.address), &Location::home()).unwrap(), true);
+                // The place of the page, and where the target can be seen: left, top, width and height.
+                let at = |app: &App, name: &str| {
+                    let image = app.draw();
+                    let color = if name == "one" { 0x123456 } else { 0x654321 };
+                    let spots: Vec<_> = image.pixels.iter().enumerate().filter(|(_, pixel)| **pixel == color).map(|(at, _)| (at % 640, at / 640)).collect();
+                    let around = |list: Vec<usize>| list.iter().min().map(|&least| (least, list.iter().max().unwrap() + 1 - least));
+                    (app.scroll, around(spots.iter().map(|spot| spot.0).collect()), around(spots.iter().map(|spot| spot.1).collect()))
+                };
+                let mut seen = Vec::new();
+                for (name, step) in [("one", 0), ("two", 1), ("one", 2)] {
+                    if step > 0 { app.navigate_location(Location { fragment: Some(name.into()), ..app.location.clone() }, true); }
+                    wait(app, name, |app| !app.is_loading() && app.scroll > 0 && at(app, name).1.is_some());
+                    // Another frame keeps the boxes where they are.
+                    let place = at(app, name);
+                    app.reflow();
+                    let deadline = Instant::now() + Duration::from_millis(60);
+                    while Instant::now() < deadline { turn(app); }
+                    assert_eq!(at(app, name), place, "{name} with {style}, scripts {scripts}");
+                    seen.push(place);
+                }
+                assert_eq!(seen[0], seen[2], "{style}, scripts {scripts}");
+                places.borrow_mut().push(seen);
+            });
+        }
+        let places = places.into_inner();
+        assert_eq!(places.len(), 4);
+        assert!(places.iter().all(|place| *place == places[0]), "{style}: {places:?}");
+    }
+}
+
 #[test]
 fn a_scrolled_box_stays_at_its_place_in_the_next_frames() {
     both(|app| {

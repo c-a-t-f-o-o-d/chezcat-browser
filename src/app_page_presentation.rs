@@ -1246,6 +1246,8 @@ impl ViewportRequest {
             for (node, offset) in realm.nested_scrolls_x() { let _ = layout.set_nested_scroll_x(document, node, offset); }
             realm.take_nested_scroll_requests();
             realm.take_nested_scroll_x_requests();
+        } else if alternate.is_none() {
+            page.boxes.restore(&mut layout, document);
         }
         let shown = |node: usize| layout.focus_areas.contains(&node) || layout.controls.iter().any(|rect| rect.node == node);
         if let Some(node) = document.native_focus.get().filter(|_| alternate.is_none() && !self.password_verification) {
@@ -1305,7 +1307,9 @@ impl ViewportRequest {
                 let indicated = part.map_or_else(|| crate::navigation::indicated_part(document, fragment, || {
                     if interrupt.is_cancelled() { Err("Document fragment selection cancelled.".into()) } else { Ok(()) }
                 }), Ok)?;
-                let result = super::fragment_place::of(&viewport, document, indicated, height, self.zoom);
+                let result = super::fragment_place::show(&mut viewport, document, indicated, height, self.zoom);
+                let boxes = super::fragment_place::Boxes::of(&viewport);
+                match page.scripting.as_mut() { Some(realm) => boxes.tell(realm, document), None => page.boxes = boxes }
                 Ok::<_, String>((fragment.clone(), *part, result))
             }).transpose()?;
         let mut eligible_backgrounds = self.background_bindings.eligible(&viewport, &raster.backgrounds);
