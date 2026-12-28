@@ -59,20 +59,20 @@ mod sha384_vectors;
 mod sha512_vectors;
 
 #[cfg(target_os = "windows")]
-pub fn fill(bytes: &mut [u8]) -> Result<(), String> {
-    use std::ffi::c_void;
-    #[link(name = "bcrypt")]
-    extern "system" {
-        fn BCryptGenRandom(algorithm: *mut c_void, buffer: *mut u8, length: u32, flags: u32)
-            -> i32;
-    }
-    let length = u32::try_from(bytes.len()).map_err(|_| "Random-byte request is too large.")?;
+fn windows_length(length: usize) -> Result<u32, String> {
+    u32::try_from(length).map_err(|_| "Random-byte request is too large.".into())
+}
+
+#[cfg(target_os = "windows")]
+fn fill_windows_with(
+    bytes: &mut [u8],
+    provider: impl FnOnce(*mut std::ffi::c_void, &mut [u8], u32, u32) -> i32,
+) -> Result<(), String> {
+    let length = windows_length(bytes.len())?;
     if bytes.is_empty() {
         return Ok(());
     }
-    // BCRYPT_USE_SYSTEM_PREFERRED_RNG with a null algorithm handle.
-    // The supplied slice owns length writable bytes for the entire native call.
-    let status = unsafe { BCryptGenRandom(std::ptr::null_mut(), bytes.as_mut_ptr(), length, 2) };
+    let status = provider(std::ptr::null_mut(), bytes, length, 2);
     if status < 0 {
         bytes.fill(0);
         return Err(format!(
@@ -80,6 +80,21 @@ pub fn fill(bytes: &mut [u8]) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+#[cfg(target_os = "windows")]
+pub fn fill(bytes: &mut [u8]) -> Result<(), String> {
+    use std::ffi::c_void;
+    #[link(name = "bcrypt")]
+    extern "system" {
+        fn BCryptGenRandom(algorithm: *mut c_void, buffer: *mut u8, length: u32, flags: u32)
+            -> i32;
+    }
+    // BCRYPT_USE_SYSTEM_PREFERRED_RNG with a null algorithm handle.
+    // The supplied slice owns length writable bytes for the entire native call.
+    fill_windows_with(bytes, |algorithm, buffer, length, flags| unsafe {
+        BCryptGenRandom(algorithm, buffer.as_mut_ptr(), length, flags)
+    })
 }
 
 #[cfg(unix)]
@@ -102,6 +117,10 @@ pub fn fill(bytes: &mut [u8]) -> Result<(), String> {
 pub fn fill(_: &mut [u8]) -> Result<(), String> {
     Err("No secure random source is implemented for this platform.".into())
 }
+
+#[cfg(all(test, target_os = "windows"))]
+#[path = "crypto_rng_tests.rs"]
+mod rng_tests;
 
 #[cfg(test)]
 mod tests {
