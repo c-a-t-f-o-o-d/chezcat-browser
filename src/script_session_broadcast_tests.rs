@@ -243,7 +243,9 @@ fn a_page_with_many_channels_gets_a_message_once() {
     let (_, _mail, route) = tabs.listener();
     for channel in 2..=500 { open(&route, channel, NAME); }
     post(&sender, 1, "a").unwrap();
+    // So many reports can take more than one look.
     tabs.registry.pass_on();
+    while tabs.registry.has_more() { tabs.registry.pass_on(); }
     assert_eq!((tabs.registry.members.len(), tabs.registry.handed.len()), (2, 1));
     // One that opens after the message was sent does not hear it.
     open(&route, 501, NAME);
