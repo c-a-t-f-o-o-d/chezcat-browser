@@ -110,6 +110,29 @@ fn internet_zone_verification_rejects_truncated_or_extra_stream_data() {
     assert!(verify_internet_zone(&path).is_ok());
 }
 
+#[cfg(windows)]
+#[test]
+fn default_lookup_neither_creates_directories_nor_probes_redirected_shares() {
+    let mut requests = Vec::new();
+    let mut resolve = |path: &str| {
+        windows_default_folder(
+            |flags| {
+                requests.push(flags);
+                Some(PathBuf::from(path))
+            },
+            || Some(r"C:\Users\Local".into()),
+        )
+    };
+    let local = r"D:\Saved";
+    assert_eq!(resolve(local).unwrap(), Path::new(local));
+    let error = resolve(r"\\server\share\Downloads").unwrap_err();
+    assert_eq!(
+        error,
+        "Choose a local drive folder, not a network or device namespace."
+    );
+    assert_eq!(requests, [0x4000, 0x4000]);
+}
+
 #[test]
 fn default_folder_prefers_relocation_and_keeps_path_validation() {
     let root = std::env::temp_dir();

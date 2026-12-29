@@ -1218,14 +1218,21 @@ fn is_link(metadata: &fs::Metadata) -> bool {
 
 pub fn default_folder() -> Result<PathBuf, String> {
     #[cfg(windows)]
-    let known = windows_downloads_folder();
+    let result = windows_default_folder(windows_downloads_folder, || std::env::var_os("USERPROFILE"));
     #[cfg(not(windows))]
-    let known = None;
-    #[cfg(windows)]
-    let user = std::env::var_os("USERPROFILE");
-    #[cfg(not(windows))]
-    let user = std::env::var_os("HOME");
-    choose_default_folder(known, user)
+    let result = choose_default_folder(None, std::env::var_os("HOME"));
+    result
+}
+
+#[cfg(windows)]
+fn windows_default_folder(
+    query: impl FnOnce(u32) -> Option<PathBuf>,
+    profile: impl FnOnce() -> Option<std::ffi::OsString>,
+) -> Result<PathBuf, String> {
+    // No CREATE flag. DONT_VERIFY avoids probing a redirected network
+    // destination before local-directory validation rejects it.
+    const KF_FLAG_DONT_VERIFY: u32 = 0x4000;
+    choose_default_folder(query(KF_FLAG_DONT_VERIFY), profile())
 }
 
 fn choose_default_folder(
@@ -1242,7 +1249,7 @@ fn choose_default_folder(
 }
 
 #[cfg(windows)]
-fn windows_downloads_folder() -> Option<PathBuf> {
+fn windows_downloads_folder(flags: u32) -> Option<PathBuf> {
     use std::ffi::{c_void, OsString};
     use std::os::windows::ffi::OsStringExt;
 
@@ -1263,7 +1270,6 @@ fn windows_downloads_folder() -> Option<PathBuf> {
     };
     const COINIT_APARTMENTTHREADED: u32 = 2;
     const RPC_E_CHANGED_MODE: i32 = 0x80010106u32 as i32;
-    const KF_FLAG_DONT_VERIFY: u32 = 0x4000;
 
     #[link(name = "shell32")]
     extern "system" {
@@ -1305,17 +1311,8 @@ fn windows_downloads_folder() -> Option<PathBuf> {
     // RPC_E_CHANGED_MODE means the caller already initialized another apartment.
     let _com = ComInitialization(initialized >= 0);
     let mut path = ShellPath(std::ptr::null_mut());
-    // No CREATE flag: resolving a default must not create folders. DONT_VERIFY
-    // also avoids probing a redirected network destination before our own
-    // local-directory validation rejects it.
-    let result = unsafe {
-        SHGetKnownFolderPath(
-            &DOWNLOADS,
-            KF_FLAG_DONT_VERIFY,
-            std::ptr::null_mut(),
-            &mut path.0,
-        )
-    };
+    let result =
+        unsafe { SHGetKnownFolderPath(&DOWNLOADS, flags, std::ptr::null_mut(), &mut path.0) };
     if result < 0 || path.0.is_null() {
         return None;
     }
