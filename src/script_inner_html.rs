@@ -292,6 +292,18 @@ impl Bridge<'_> {
         let mut images = Vec::new();
         let mut undecided = Vec::new();
         let mut styles = Vec::new();
+        let mut parked = Vec::new();
+        if !connected && (1..staged.nodes.len()).any(|at| staged.parked_template(at)) {
+            parked.try_reserve_exact(count).map_err(|_| "Cannot reserve template membership.")?;
+            for local in 1..staged.nodes.len() {
+                let mut inside = false;
+                for at in staged.nodes.ancestors(local).skip(1) {
+                    self.state.work(1)?;
+                    if staged.parked_template(at) { inside = true; break; }
+                }
+                parked.push(inside);
+            }
+        }
         for local in 0..staged.nodes.len() {
             self.state.work(1 + staged.nodes[local].children.len())?;
             if local == 0 { continue; }
@@ -307,8 +319,14 @@ impl Bridge<'_> {
                 if item.namespace != crate::html::Namespace::Html && !foreign && !style
                     || forms::kind(&staged, local).is_some() && name != "select" && name != "button" && !forms::fragment_text_input(&staged, local) && !forms::fragment_checkbox_input(&staged, local) && forms::textarea_content(&staged, local).is_none()
                     || name == "link" && !script_stylesheets::bare_fragment_link(&staged, local)
-                    || matches!(name.as_str(), "meta" | "template" | "iframe" | "audio" | "video") {
+                    || name == "template" && (connected || self.doc.kind != crate::html::DocumentKind::Html
+                        || staged.nodes.ancestors(local).any(|at| crate::html::html_name(&staged.nodes[at]) == "form"))
+                    || matches!(name.as_str(), "meta" | "iframe" | "audio" | "video") {
                     return Err("HTML fragment replacement of native controls/forms or unsupported resources is not implemented.".into());
+                }
+                if (style || matches!(name.as_str(), "script" | "img" | "input" | "button" | "select" | "textarea" | "link"))
+                    && parked.get(local - 1) == Some(&true) {
+                    return Err("Active resources and controls in template fragments are not supported.".into());
                 }
                 if style {
                     if styles.is_empty() { self.validate_style_destination(node)?; }
@@ -384,6 +402,7 @@ impl Bridge<'_> {
             let id = base + offset;
             for child in &mut item.children { *child += base - 1; }
             self.doc.nodes.swap_record(id, &mut item);
+            if parked.get(offset) == Some(&true) { continue; }
             self.state.dom.created.insert(id);
             if !connected { self.state.detached_nodes.insert(id); } else { self.state.note_autofocus(self.doc, id); }
         }
