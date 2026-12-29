@@ -112,6 +112,25 @@ pub(super) struct Turns {
     styles: HashMap<usize, Arc<Style>>,
     /// The length of the lines that a trial found.
     lengths: HashMap<usize, i32>,
+    /// The boxes whose content is laid out for a height that their container
+    /// gives them later, and those that got one in this layout.
+    stretched: Stretches,
+    found: HashMap<usize, Stretch>,
+}
+
+/// The height of the content of a box without its container, and with it.
+#[derive(Clone, Copy, PartialEq)]
+struct Stretch { natural: i32, height: i32 }
+
+/// What a layout found out for the next one. Text that crosses the lines around
+/// its box runs along the height, so it needs the final height of the box.
+#[derive(Default)]
+pub(super) struct Stretches { sizes: HashMap<usize, Stretch>, repeats: usize }
+
+impl Stretches {
+    /// How often a page is laid out again. Each time settles the boxes inside
+    /// of those that the time before has settled.
+    const MOST: usize = 3;
 }
 
 impl Turns {
@@ -122,11 +141,30 @@ impl Turns {
     /// Whether the lines of the box cross those around it.
     pub(super) fn crosses(&self, node: usize) -> bool { !self.roots.is_empty() && self.roots.get(&node).is_some_and(|root| root.turn.across) }
 
+    pub(super) fn needed(styles: &[Arc<Style>]) -> bool { styles.iter().any(|style| style.writing.mode.vertical()) }
+
+    pub(super) fn with_stretches(mut self, stretched: Stretches) -> Self {
+        self.stretched = stretched;
+        self
+    }
+
+    /// The container gives the box this height.
+    pub(super) fn stretch(&mut self, node: usize, natural: i32, height: i32) {
+        if self.roots.get(&node).is_none_or(|root| root.whole) { return; }
+        if natural == height { self.found.remove(&node); } else { self.found.insert(node, Stretch { natural, height }); }
+    }
+
+    /// The heights for another layout, when this one was made with others.
+    pub(super) fn again(&mut self) -> Option<Stretches> {
+        if self.found == self.stretched.sizes || self.stretched.repeats == Stretches::MOST { return None; }
+        Some(Stretches { sizes: std::mem::take(&mut self.found), repeats: self.stretched.repeats + 1 })
+    }
+
     /// Find the boxes whose lines run another way than those around them.
     /// `sized` tells whether an element is a picture or a control, which
     /// never lies.
     pub(super) fn prepare(doc: &Document, styles: &mut [Arc<Style>], parents: &[Option<usize>], sized: impl Fn(usize, &Style) -> bool) -> Self {
-        if !styles.iter().any(|style| style.writing.mode.vertical()) { return Self::default(); }
+        if !Self::needed(styles) { return Self::default(); }
         if let [Some(root), Some(body)] = scrolling::page_elements(doc, styles) {
             // The body decides for the whole page.
             // https://www.w3.org/TR/css-writing-modes-4/#principal-flow
@@ -230,6 +268,11 @@ impl Engine<'_> {
         placed.min_width = width(style.min_width.clone());
         placed.max_width = style.max_width.clone().map(width).filter(|limit| *limit != Length::Auto);
         (placed.height, placed.min_height, placed.max_height) = self.used_heights(style, self.flow.definite_height, edges[1]);
+        let stretch = whole.and_then(|_| {
+            self.turns.found.remove(&index);
+            self.turns.stretched.sizes.get(&index).copied()
+        });
+        if let Some(stretch) = stretch { (placed.height, placed.min_height, placed.max_height) = (px(stretch.height), Length::Auto, None); }
         placed.border_box = false;
         placed.margin = [const { Length::Px(0.0) }; 4];
         placed.padding = padding.map(px);
@@ -320,7 +363,16 @@ impl Engine<'_> {
             let record = self.boxes.record_mut(id);
             if record.grid_complete() && !matches!(record.formatting, Some(FormattingContext::Table(_))) { record.formatting = None; }
         }
-        Laid { span, size: root.turn.size(size), padding, border }
+        let mut size = root.turn.size(size);
+        if let Some(Stretch { natural, height }) = stretch {
+            // The container finds the height as if nothing was known.
+            size[1] = size[1].saturating_sub(height - natural).max(0);
+            if let Some(id) = self.boxes.principal(index) {
+                let record = self.boxes.record_mut(id);
+                (record.height, record.natural_height) = (natural, natural);
+            }
+        }
+        Laid { span, size, padding, border }
     }
 
     /// Move all that was laid out in a space of this size into the one around.

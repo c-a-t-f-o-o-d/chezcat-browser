@@ -1996,7 +1996,13 @@ fn format_from(
     // The cache stays on the thread of the caller.
     let css::CascadeOutput { styles, computed_properties, stylesheet_cache, has_hover } = cascade;
     let viewport = depth::with_room(doc, (styles, computed_properties, budget), |(styles, computed_properties, budget), room| {
-        let mut page = format_in(room, (doc, width, height, zoom), styles, computed_properties, budget, start, image_sizes, fonts, interrupt)?;
+        let mut again = None;
+        let kept = turn::Turns::needed(&styles).then(|| styles.clone());
+        let mut budget = budget;
+        let mut page = format_in(room, (doc, width, height, zoom), styles, computed_properties, budget.as_deref_mut(), start, image_sizes, fonts, interrupt, &mut again)?;
+        while let (true, Some(styles)) = (again.is_some(), &kept) {
+            page = format_in(room, (doc, width, height, zoom), styles.clone(), page.computed_properties, budget.as_deref_mut(), start, image_sizes, fonts, interrupt, &mut again)?;
+        }
         page.has_hover_styles = has_hover;
         Ok::<_, String>(page)
     })?;
@@ -2008,6 +2014,8 @@ fn format_in(
     room: depth::Room, (doc, width, height, zoom): (&Document, i32, i32, f32), mut styles: Vec<std::sync::Arc<Style>>,
     computed_properties: css::ComputedProperties, mut budget: Option<&mut css::CssBudget<'_>>, start: Option<&foreign::Start>, image_sizes: &HashMap<usize, (usize, usize)>, fonts: &Book,
     interrupt: Option<&crate::javascript::ExecutionInterrupt>,
+    // The heights that the layout before found, and those for another one.
+    stretches: &mut Option<turn::Stretches>,
 ) -> Result<ViewportLayout, String> {
     let check = || {
         if interrupt.is_some_and(crate::javascript::ExecutionInterrupt::is_cancelled) {
@@ -2196,7 +2204,7 @@ fn format_in(
         !style.skip_contents && (html && matches!(tag.as_str(), "img" | "video") || canvas_sizes.contains_key(&node) || forms::kind(doc, node).is_some()
             || doc.nodes[node].namespace == crate::html::Namespace::Svg && tag == "svg")
             || crate::mathml::is_root(doc, node) || formula_starts.contains(&node)
-    });
+    }).with_stretches(stretches.take().unwrap_or_default());
     let levels = Levels::new(doc, &styles);
     let page_rtl = scrolling::page_is_rtl(doc, &styles);
     let mut engine = Engine {
@@ -2297,6 +2305,8 @@ fn format_in(
     engine.close_fragments();
     engine.apply_relative();
     engine.place_positioned();
+    *stretches = engine.turns.again();
+    if stretches.is_some() { return Ok(engine.layout); }
     engine.turn_styles_back();
     #[cfg(test)]
     limits::VISITED.set([engine.visits, engine.measure_visits]);

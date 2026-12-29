@@ -1241,7 +1241,7 @@ impl Engine<'_> {
                     matches!(a.kind, AtomKind::Text(_) | AtomKind::Control(_) | AtomKind::InlineBlock(_))
                     || !item.replaced && matches!(a.kind, AtomKind::Image{node,..} if self.doc.nodes[node].namespace == crate::html::Namespace::Html
                         && matches!(&self.doc.nodes[node].kind,NodeKind::Element{tag,..} if tag=="img") && !self.styles[node].display.block_level())
-                )).min_by_key(|a| a.line) { break atom.baseline(); }
+                )).min_by_key(|a| a.line) { break self.finished_baseline(atom); }
             }
             break origin.saturating_add(item.height);
         };
