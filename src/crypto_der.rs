@@ -1380,6 +1380,68 @@ pub fn encode_universal_string_candidate(positions: &[u32]) -> Result<Vec<u8>, S
     encode(UNIVERSAL_STRING_TAG, &bytes)
 }
 
+const BMP_STRING_TAG: Tag = Tag {
+    class: TagClass::Universal, constructed: false, number: 30,
+};
+
+/// The fixed two-octet UCS-2 transfer of a BMPString value. This is only a
+/// structural candidate. The selected ISO 10646 edition, subset, level,
+/// controls and schema must admit each position before it is a character.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BmpStringCandidate {
+    pub positions: Vec<u16>,
+}
+
+fn bmp_string_candidate_position(position: u16) -> Result<(), String> {
+    if (0xd800..=0xdfff).contains(&position)
+        || (0xfdd0..=0xfdef).contains(&position)
+        || position >= 0xfffe
+    {
+        return Err("BMPString position is outside the candidate character domain.".into());
+    }
+    Ok(())
+}
+
+pub fn bmp_string_candidate_contents(bytes: &[u8]) -> Result<BmpStringCandidate, String> {
+    if bytes.len() > MAX_VALUE_BYTES || bytes.len() % 2 != 0 {
+        return Err("BMPString candidate must have bounded two-octet units.".into());
+    }
+    let mut positions = Vec::new();
+    positions.try_reserve_exact(bytes.len() / 2)
+        .map_err(|_| "BMPString candidate allocation refused.".to_string())?;
+    for unit in bytes.chunks_exact(2) {
+        let position = u16::from_be_bytes([unit[0], unit[1]]);
+        bmp_string_candidate_position(position)?;
+        positions.push(position);
+    }
+    Ok(BmpStringCandidate { positions })
+}
+
+pub fn bmp_string_candidate_value(tlv: Tlv<'_>) -> Result<BmpStringCandidate, String> {
+    if tlv.tag != BMP_STRING_TAG {
+        return Err("Expected primitive DER BMPString candidate.".into());
+    }
+    bmp_string_candidate_contents(tlv.value)
+}
+
+pub fn decode_bmp_string_candidate(input: &[u8]) -> Result<BmpStringCandidate, String> {
+    bmp_string_candidate_value(decode_exact(input)?)
+}
+
+pub fn encode_bmp_string_candidate(positions: &[u16]) -> Result<Vec<u8>, String> {
+    let size = positions.len().checked_mul(2)
+        .filter(|&size| size <= MAX_VALUE_BYTES)
+        .ok_or_else(|| "BMPString candidate size limit exceeded.".to_string())?;
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(size)
+        .map_err(|_| "BMPString candidate allocation refused.".to_string())?;
+    for &position in positions {
+        bmp_string_candidate_position(position)?;
+        bytes.extend_from_slice(&position.to_be_bytes());
+    }
+    encode(BMP_STRING_TAG, &bytes)
+}
+
 const SEQUENCE_TAG: Tag = Tag { class: TagClass::Universal, constructed: true, number: 16 };
 const SET_TAG: Tag = Tag { class: TagClass::Universal, constructed: true, number: 17 };
 pub const MAX_SEQUENCE_FIELDS: usize = 256;
@@ -2572,6 +2634,44 @@ mod tests {
                       &[0x1c, 0x81, 4, 0, 0, 0, 0x41][..],
                       &[0x1c, 0x80, 0, 0][..], &[0x1c, 0, 0x1c, 0][..]] {
             assert!(decode_universal_string_candidate(frame).is_err(),
+                    "accepted frame {frame:?}");
+        }
+    }
+
+    #[test]
+    fn bmp_string_candidate_preserves_fixed_two_octet_order() {
+        assert_eq!(encode_bmp_string_candidate(&[]).unwrap(), [0x1e, 0]);
+        assert_eq!(encode_bmp_string_candidate(&[0x41]).unwrap(), [0x1e, 2, 0, 0x41]);
+        let positions = [0x41, 0x20ac, 0xfeff];
+        let frame = encode_bmp_string_candidate(&positions).unwrap();
+        assert_eq!(frame, [0x1e, 6, 0, 0x41, 0x20, 0xac, 0xfe, 0xff]);
+        assert_eq!(decode_bmp_string_candidate(&frame).unwrap().positions, positions);
+        assert_eq!(bmp_string_candidate_value(decode_exact(&frame).unwrap())
+                   .unwrap().positions, positions);
+        let boundary = vec![0x41; 64];
+        assert_eq!(&encode_bmp_string_candidate(&boundary).unwrap()[..3],
+                   &[0x1e, 0x81, 0x80]);
+        assert!(encode_bmp_string_candidate(&vec![0x41; MAX_VALUE_BYTES / 2 + 1]).is_err());
+    }
+
+    #[test]
+    fn bmp_string_candidate_refuses_surrogates_reservations_and_bad_frames() {
+        for position in [0xd800u16, 0xdbff, 0xdc00, 0xdfff, 0xfdd0, 0xfdef,
+                         0xfffe, 0xffff] {
+            assert!(encode_bmp_string_candidate(&[position]).is_err(),
+                    "accepted position {position:x}");
+            let mut frame = vec![0x1e, 2];
+            frame.extend_from_slice(&position.to_be_bytes());
+            assert!(decode_bmp_string_candidate(&frame).is_err(),
+                    "accepted position {position:x}");
+        }
+        // A UTF-16 surrogate pair is not one UCS-2 BMP character.
+        assert!(decode_bmp_string_candidate(&[0x1e, 4, 0xd8, 0x34, 0xdd, 0x1e]).is_err());
+        for frame in [&[][..], &[0x1e][..], &[0x3e, 0][..], &[0x1c, 0][..],
+                      &[0x1e, 1, 0][..], &[0x1e, 2, 0][..],
+                      &[0x1e, 0x81, 2, 0, 0x41][..],
+                      &[0x1e, 0x80, 0, 0][..], &[0x1e, 0, 0x1e, 0][..]] {
+            assert!(decode_bmp_string_candidate(frame).is_err(),
                     "accepted frame {frame:?}");
         }
     }
