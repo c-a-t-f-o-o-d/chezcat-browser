@@ -711,6 +711,68 @@ pub fn encode_embedded_pdv(identification: &EmbeddedIdentification, data_value: 
     encode(EMBEDDED_PDV_TAG, &contents).map_err(embedded_error)
 }
 
+const CHARACTER_STRING_TAG: Tag = Tag { class: TagClass::Universal, constructed: true, number: 29 };
+
+/// These are CHARACTER STRING identification modes, not EMBEDDED PDV values.
+/// The modes share X.680's tagged field grammar; their character semantics
+/// require a separately admitted character syntax and transfer syntax.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CharacterStringIdentificationKind {
+    Syntaxes, Syntax, PresentationContextId, ContextNegotiation, TransferSyntax, Fixed,
+}
+
+/// A checked DER envelope is not an admitted character value. The exact
+/// identification bytes and payload remain borrowed for a future syntax
+/// binding; no UTF-8, normalization or character count is inferred here.
+#[derive(Debug, Eq, PartialEq)]
+pub struct CharacterStringCandidate<'a> {
+    pub identification_kind: CharacterStringIdentificationKind,
+    pub identification_der: &'a [u8],
+    pub string_value: &'a [u8],
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub enum CharacterStringError { Malformed(String), Resource(String) }
+
+fn character_string_error(message: String) -> CharacterStringError {
+    if message.contains("limit") || message.contains("allocation") || message.contains("overflow") {
+        CharacterStringError::Resource(message)
+    } else {
+        CharacterStringError::Malformed(message)
+    }
+}
+
+pub fn decode_character_string_candidate(input: &[u8])
+    -> Result<CharacterStringCandidate<'_>, CharacterStringError>
+{
+    let outer = decode_exact(input).map_err(character_string_error)?;
+    if outer.tag != CHARACTER_STRING_TAG {
+        return Err(CharacterStringError::Malformed("Expected constructed universal CHARACTER STRING.".into()));
+    }
+    let wrapped = decode_prefix(outer.value).map_err(character_string_error)?;
+    if wrapped.tag != EMBEDDED_IDENTIFICATION_TAG {
+        return Err(CharacterStringError::Malformed("CHARACTER STRING requires explicit identification.".into()));
+    }
+    let identified = decode_embedded_identification(wrapped.value).map_err(character_string_error)?;
+    let kind = match identified {
+        EmbeddedIdentification::Syntaxes { .. } => CharacterStringIdentificationKind::Syntaxes,
+        EmbeddedIdentification::Syntax(_) => CharacterStringIdentificationKind::Syntax,
+        EmbeddedIdentification::PresentationContextId(_) => CharacterStringIdentificationKind::PresentationContextId,
+        EmbeddedIdentification::ContextNegotiation { .. } => CharacterStringIdentificationKind::ContextNegotiation,
+        EmbeddedIdentification::TransferSyntax(_) => CharacterStringIdentificationKind::TransferSyntax,
+        EmbeddedIdentification::Fixed => CharacterStringIdentificationKind::Fixed,
+    };
+    // The descriptor slot is constrained ABSENT. Its absence does not
+    // renumber string-value: the latter remains primitive context tag 2.
+    let value = decode_exact(&outer.value[wrapped.full.len()..]).map_err(character_string_error)?;
+    if value.tag != EMBEDDED_DATA_TAG {
+        return Err(CharacterStringError::Malformed("CHARACTER STRING requires primitive context 2 string-value.".into()));
+    }
+    Ok(CharacterStringCandidate {
+        identification_kind: kind, identification_der: wrapped.value, string_value: value.value,
+    })
+}
+
 const EXTERNAL_TAG: Tag = Tag { class: TagClass::Universal, constructed: true, number: 8 };
 const EXTERNAL_SINGLE_TAG: Tag = Tag { class: TagClass::ContextSpecific, constructed: true, number: 0 };
 const EXTERNAL_OCTETS_TAG: Tag = Tag { class: TagClass::ContextSpecific, constructed: false, number: 1 };
@@ -4906,5 +4968,52 @@ mod tests {
             Err(OidIriError::UnicodeEditionUnresolved('😀'))));
         assert!(matches!(encode_relative_oid_iri_candidate(&"A".repeat(MAX_OID_IRI_LABEL_BYTES + 1)),
             Err(OidIriError::Resource(_))));
+    }
+
+    #[test]
+    fn character_string_candidate_preserves_six_identification_modes_and_exact_bytes() {
+        let oid = vec![vec![1], vec![2], vec![3]];
+        let choices = [
+            (EmbeddedIdentification::Syntaxes { abstract_oid: oid.clone(), transfer_oid: oid.clone() }, CharacterStringIdentificationKind::Syntaxes),
+            (EmbeddedIdentification::Syntax(oid.clone()), CharacterStringIdentificationKind::Syntax),
+            (EmbeddedIdentification::PresentationContextId(vec![7]), CharacterStringIdentificationKind::PresentationContextId),
+            (EmbeddedIdentification::ContextNegotiation { context_id: vec![7], transfer_oid: oid.clone() }, CharacterStringIdentificationKind::ContextNegotiation),
+            (EmbeddedIdentification::TransferSyntax(oid), CharacterStringIdentificationKind::TransferSyntax),
+            (EmbeddedIdentification::Fixed, CharacterStringIdentificationKind::Fixed),
+        ];
+        for (identification, kind) in choices {
+            let selected = encode_embedded_identification(&identification).unwrap();
+            let wrapped = encode(EMBEDDED_IDENTIFICATION_TAG, &selected).unwrap();
+            let value = encode(EMBEDDED_DATA_TAG, &[0, 0xff, b'\n']).unwrap();
+            let outer = encode(CHARACTER_STRING_TAG, &[wrapped, value].concat()).unwrap();
+            assert_eq!(outer[0], 0x3d);
+            let candidate = decode_character_string_candidate(&outer).unwrap();
+            assert_eq!(candidate.identification_kind, kind);
+            assert_eq!(candidate.identification_der, selected);
+            assert_eq!(candidate.string_value, [0, 0xff, b'\n']);
+        }
+    }
+
+    #[test]
+    fn character_string_candidate_refuses_wrong_envelope_and_descriptor() {
+        let wrapped = encode(EMBEDDED_IDENTIFICATION_TAG,
+            &encode_embedded_identification(&EmbeddedIdentification::Fixed).unwrap()).unwrap();
+        assert_eq!(wrapped, [0xa0, 0x02, 0x85, 0x00]);
+        let value = encode(EMBEDDED_DATA_TAG, &[0]).unwrap();
+        let good = encode(CHARACTER_STRING_TAG, &[wrapped.clone(), value.clone()].concat()).unwrap();
+        assert!(decode_character_string_candidate(&good).is_ok());
+        for bad in [
+            encode(EMBEDDED_PDV_TAG, &[wrapped.clone(), value.clone()].concat()).unwrap(),
+            encode(CHARACTER_STRING_TAG, &wrapped).unwrap(),
+            encode(CHARACTER_STRING_TAG, &[value.clone(), wrapped.clone()].concat()).unwrap(),
+            encode(CHARACTER_STRING_TAG, &[wrapped.clone(), encode(embedded_tag(1, false), &[0]).unwrap(), value.clone()].concat()).unwrap(),
+            encode(CHARACTER_STRING_TAG, &[wrapped.clone(), encode(embedded_tag(1, false), &[0]).unwrap()].concat()).unwrap(),
+            encode(CHARACTER_STRING_TAG, &[wrapped.clone(), encode(embedded_tag(2, true), &[0]).unwrap()].concat()).unwrap(),
+            encode(CHARACTER_STRING_TAG, &[wrapped.clone(), value.clone(), value.clone()].concat()).unwrap(),
+            [good.as_slice(), &[0]].concat(),
+        ] {
+            assert!(decode_character_string_candidate(&bad).is_err(), "accepted {bad:?}");
+        }
+        assert!(decode_character_string_candidate(&[0x3d, 0x81, 0x00]).is_err());
     }
 }
