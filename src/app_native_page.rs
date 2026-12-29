@@ -1,11 +1,14 @@
 //! Native session adapter for the one live document owned by a tab worker.
 //! The Windows message thread only admits commands and consumes completed work.
 use super::page_presentation::NativePageFrame;
-use super::page_input::HitView;
+use super::page_document::PageDocument;
+use super::page_input::{HitView, InputState};
 use super::page_startup::{DocumentStart, PageStartup};
+use super::page_worker::page_inbox::Inbox;
 use super::page_worker::{Command, Completion, HistoryReturn, PageKey, PageWorkers, Refusal, ScriptHistoryResult, TabPageWorker, Ticket, Turns};
 use super::session::TabId;
 use super::App;
+use crate::javascript::ExecutionInterrupt;
 use crate::loader::Script;
 use std::sync::{Arc, Mutex};
 
@@ -26,6 +29,9 @@ mod recovery;
 #[cfg(test)]
 #[path = "app_native_page_test_support.rs"]
 mod test_support;
+#[cfg(test)]
+#[path = "page_process_page_tests.rs"]
+mod process_tests;
 
 #[derive(PartialEq, Eq)]
 enum ScriptHistoryWork {
@@ -115,6 +121,41 @@ impl NativePage {
         let current = self.worker.as_ref()?.active_page_key()?;
         self.next_timer.filter(|(owner, _)| *owner == current && !self.stopped).map(|(_, due)| due)
     }
+}
+
+/// Draws the view that the window asks for, and finds what an input meets in
+/// the last one.
+fn painter(incoming: Inbox<view_lane::Ask>, #[cfg(test)] pause: view_lane::Pause) -> (
+    impl FnMut(&mut PageDocument, &ExecutionInterrupt) -> Result<NativePageFrame, String> + Send + 'static,
+    impl Fn(&mut super::page_input::Request, &mut InputState, Option<u64>) + Send + 'static,
+) {
+    let mut view = None;
+    let shown = Arc::new(Mutex::new(None::<HitView>));
+    let last = shown.clone();
+    (move |doc, signal| {
+        if let Some(ask) = incoming.take() { ask.apply(&mut view); }
+        #[cfg(test)]
+        pause.pass();
+        let frame = view.as_ref().ok_or("Missing initial page viewport.")?.render(doc, signal)?;
+        *shown.lock().map_err(|_| "The displayed page view is unavailable.")? = Some(HitView::of(&frame, doc.layout.clone()));
+        Ok(frame)
+    }, move |input, state, generation| {
+        if let Some(view) = last.lock().ok().as_deref().and_then(Option::as_ref) {
+            if let Some(generation) = generation { input.refresh_background_hit(view, generation, state); }
+            state.look(input, view);
+        }
+    })
+}
+
+/// The painter of a page in this page process, whose window asks on this line.
+#[cfg(test)]
+pub(super) fn painter_there(link: &crate::loader::page_process::lines::Link, line: u64) -> (
+    impl FnMut(&mut PageDocument, &ExecutionInterrupt) -> Result<NativePageFrame, String> + Send + 'static,
+    impl Fn(&mut super::page_input::Request, &mut InputState, Option<u64>) + Send + 'static,
+) {
+    let (asks, incoming) = super::page_worker::page_inbox::line(link.side());
+    link.hear(line, move |input| { asks.send(crate::wire::Wire::read(input)?); Ok(()) });
+    painter(incoming, Default::default())
 }
 
 impl App {
@@ -365,25 +406,15 @@ impl App {
             return Err("The displayed document does not own the current session entry.".into());
         }
         drop(state);
-        let (views, incoming) = ViewLane::new(self.page_side);
         #[cfg(test)]
-        let pause = views.pause.clone();
-        let mut view = None;
-        let shown = Arc::new(Mutex::new(None::<HitView>));
-        let last = shown.clone();
-        let (mut worker, handoff) = pool.reserve_with_pointer_view(*tab, 16, self.wake.clone(), move |doc, signal| {
-            if let Some(ask) = incoming.take() { ask.apply(&mut view); }
-            #[cfg(test)]
-            pause.pass();
-            let frame = view.as_ref().ok_or("Missing initial page viewport.")?.render(doc, signal)?;
-            *shown.lock().map_err(|_| "The displayed page view is unavailable.")? = Some(HitView::of(&frame, doc.layout.clone()));
-            Ok(frame)
-        }, move |input, state, generation| {
-            if let Some(view) = last.lock().ok().as_deref().and_then(Option::as_ref) {
-                if let Some(generation) = generation { input.refresh_background_hit(view, generation, state); }
-                state.look(input, view);
-            }
-        })
+        if let Some(link) = crate::loader::page_process::lines::start(self.page_side) {
+            let (mut worker, handoff, views) = pool.reserve_there(*tab, 16, self.wake.clone(), &link?).map_err(|error| error.to_string())?;
+            worker.reserve_initial_generation().map_err(|reason| format!("Cannot reserve document identity: {reason:?}"))?;
+            return Ok(Some(InitialPageWorker { worker, handoff, views: ViewLane::there(views, self.page_side) }));
+        }
+        let (views, incoming) = ViewLane::new(self.page_side);
+        let (present, look) = painter(incoming, #[cfg(test)] views.pause.clone());
+        let (mut worker, handoff) = pool.reserve_with_pointer_view(*tab, 16, self.wake.clone(), present, look)
             .map_err(|error| error.to_string())?;
         worker.reserve_initial_generation().map_err(|reason| format!("Cannot reserve document identity: {reason:?}"))?;
         Ok(Some(InitialPageWorker { worker, handoff, views }))

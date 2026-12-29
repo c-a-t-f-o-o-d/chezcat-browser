@@ -81,6 +81,12 @@ impl ViewLane {
         (Self { page, asked: RefCell::default(), #[cfg(test)] pause: Pause::default() }, inbox)
     }
 
+    /// The end of a window whose page is in another process.
+    #[cfg(test)]
+    pub(super) fn there(page: crate::loader::page_process::lines::Speaker, side: Side) -> Self {
+        Self { page: Sender::there(side, move |ask| { page.say(&ask); }), asked: RefCell::default(), pause: Pause::default() }
+    }
+
     /// Ask for this view in place of every one before it.
     pub(super) fn ask(&self, view: ViewportRequest) {
         *self.asked.borrow_mut() = Some((view.place(), view.number()));

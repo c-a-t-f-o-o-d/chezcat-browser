@@ -9,6 +9,8 @@ use super::Session;
 use crate::loader::numbered::{reach, Numbered, Owned, Records, Side};
 use crate::url::{HttpUrl, Origin};
 use std::sync::{Arc, Mutex};
+#[cfg(test)]
+use crate::loader::page_process::lines::{self, Link};
 
 struct Behind {
     session: Arc<Session>,
@@ -24,6 +26,8 @@ impl Numbered for Arc<Behind> {
         static DOORS: Mutex<Records<Arc<Behind>>> = Mutex::new(Records::new());
         &DOORS
     }
+    #[cfg(test)]
+    fn elsewhere(_: Side) -> Option<Option<Link>> { lines::to_window().map(Some) }
     #[cfg(test)]
     fn sample() -> Self { Self::new(Behind { session: Arc::default(), origin: None, generation: 0 }) }
 }
@@ -75,11 +79,59 @@ fn answer(side: Side, question: Question) -> Answer {
 /// The page side.
 fn ask(side: Side, question: Question) -> Answer {
     #[cfg(test)]
+    if let Some(window) = lines::to_window() { return there::ask(&window, &question); }
+    #[cfg(test)]
     let question = crate::wire::across(question);
     let answer = answer(side, question);
     #[cfg(test)]
     let answer = crate::wire::across(answer);
     answer
+}
+
+/// The questions of a page in its page process.
+#[cfg(test)]
+pub(super) mod there {
+    use super::*;
+    use crate::wire::Wire;
+    use std::collections::BTreeMap;
+    use std::sync::{atomic::{AtomicU64, Ordering}, mpsc, PoisonError};
+
+    /// Who waits for the answer with a number.
+    static WAITING: Mutex<BTreeMap<u64, mpsc::Sender<Answer>>> = Mutex::new(BTreeMap::new());
+
+    pub(super) fn ask(window: &Link, question: &Question) -> Answer {
+        static LAST: AtomicU64 = AtomicU64::new(0);
+        let number = LAST.fetch_add(1, Ordering::Relaxed);
+        let (answer, answered) = mpsc::channel();
+        WAITING.lock().unwrap_or_else(PoisonError::into_inner).insert(number, answer);
+        window.post(lines::COOKIES, |out| { number.write(out); question.write(out); });
+        // Without its window this process ends.
+        answered.recv().unwrap_or_else(|_| Err("The window has gone.".into()))
+    }
+
+    /// Hears the questions in the window, and the answers in a page process.
+    pub(crate) fn hear(link: &Link) {
+        let (way, side) = (link.clone(), link.side());
+        if lines::to_window().is_none() {
+            link.hear(lines::COOKIES, move |input| {
+                let (number, question) = (u64::read(input)?, Question::read(input)?);
+                let answer = answer(side, question);
+                way.post(lines::COOKIES, |out| { number.write(out); answer.write(out); });
+                Ok(())
+            });
+        } else {
+            link.hear(lines::COOKIES, |input| {
+                let (number, answer) = (u64::read(input)?, Answer::read(input)?);
+                if let Some(waits) = WAITING.lock().unwrap_or_else(PoisonError::into_inner).remove(&number) { let _ = waits.send(answer); }
+                Ok(())
+            });
+        }
+    }
+
+    pub(crate) fn doors(side: Side) -> usize { crate::loader::numbered::count::<Arc<Behind>>(side) }
+
+    /// No document has this door any more.
+    pub(crate) fn let_go(side: Side, door: u64) { crate::loader::numbered::let_go::<Arc<Behind>>(side, door); }
 }
 
 impl Door {

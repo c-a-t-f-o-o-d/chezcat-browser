@@ -126,25 +126,38 @@ fn held<T>(slot: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// The end of the window, which can only send.
 #[derive(Clone)]
-pub(super) struct StopSender(Arc<Stops>);
+pub(super) struct StopSender {
+    page: Arc<Stops>,
+    /// The way to a page in another process. What `page` shows is empty then.
+    #[cfg(test)]
+    there: Option<Arc<crate::loader::page_process::lines::Speaker>>,
+}
 
 impl StopSender {
     pub(super) fn send(&self, stop: Stop) {
         #[cfg(test)]
+        if let Some(there) = &self.there {
+            there.say(&stop);
+            return;
+        }
+        #[cfg(test)]
         let stop = crate::wire::across(stop);
-        self.0.arrive(stop);
+        self.page.arrive(stop);
     }
 
     /// The page side, for tests that look at it or prepare it.
     #[cfg(test)]
-    pub(super) fn page(&self) -> &Stops { &self.0 }
+    pub(super) fn page(&self) -> &Stops { &self.page }
+
+    #[cfg(test)]
+    pub(super) fn there(page: crate::loader::page_process::lines::Speaker) -> Self { Self { page: Arc::default(), there: Some(Arc::new(page)) } }
 }
 
 /// For the page thread.
 impl Stops {
     pub(super) fn line() -> (StopSender, Arc<Self>) {
         let page = Arc::new(Self::default());
-        (StopSender(page.clone()), page)
+        (StopSender { page: page.clone(), #[cfg(test)] there: None }, page)
     }
 
     fn arrive(&self, stop: Stop) {

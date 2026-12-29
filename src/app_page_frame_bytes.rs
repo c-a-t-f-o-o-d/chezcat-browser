@@ -80,6 +80,8 @@ impl Wire for ViewportLayout {
     fn read(_: &mut Input<'_>) -> Result<Self, Broken> { Err(Broken::Value) }
     fn any(_: &mut Pick) -> Self { layout::build(&html::parse("<p>Text"), 100, 1.0, &HashMap::new(), &HashMap::new()).into_parts().0 }
     fn write_shared(value: &Arc<Self>, out: &mut crate::wire::Output) {
+        // It stays in its process.
+        if crate::loader::page_process::lines::to_window().is_some() { return 0usize.write(out); }
         let mut layouts = LAYOUTS.lock().unwrap();
         layouts.retain(|layout| layout.strong_count() > 0);
         layouts.push(Arc::downgrade(value));
@@ -87,6 +89,7 @@ impl Wire for ViewportLayout {
     }
     fn read_shared(input: &mut Input<'_>) -> Result<Arc<Self>, Broken> {
         let place = usize::read(input)?;
+        if place == 0 { return Ok(Arc::new(layout::build(&html::parse(""), 1, 1.0, &HashMap::new(), &HashMap::new()).into_parts().0)); }
         LAYOUTS.lock().unwrap().iter().filter(|layout| layout.as_ptr() as usize == place).find_map(std::sync::Weak::upgrade).ok_or(Broken::Value)
     }
     fn any_shared(pick: &mut Pick) -> Arc<Self> {

@@ -104,6 +104,18 @@ fn wrong_message(what: &str, task: &Task) -> Output {
         "wrong pixels" => answer(picture(2, 2, 3)),
         "no pixels" => answer(picture(0, 5, 0)),
         "too large" => answer(picture(image::MAX_DIMENSION + 1, 1, image::MAX_DIMENSION + 1)),
+        // On the lines of a page: one that never was, a player that cannot be
+        // read, more than a player, and an end of nothing.
+        "line of nobody" => framed(|out| { (1u64 << 40, Said::Line).write(out); 1u64.write(out); }),
+        "player" => framed(|out| { (lines::PLAYERS, Said::Line).write(out); (1u64, 7u8).write(out); }),
+        "record and more" => framed(|out| { (lines::RECORDS, Said::Line).write(out); (1u64, 1u64, 1u8).write(out); }),
+        "end of nobody" => framed(|out| (1u64 << 40, Said::Shut).write(out)),
+        "line without number" => framed(|out| (lines::RECORDS, Said::Line).write(out)),
+        // What this process knows, as the text of an error.
+        "time" => answer(Err(crate::wire::Clock::now().elapsed().as_micros().to_string())),
+        "loads" => answer(Err(crate::loader::page_port::RUNNING.load(std::sync::atomic::Ordering::Relaxed).to_string())),
+        "documents" => answer(Err(crate::loader::DocumentNumber::count(lines::to_window().unwrap().side()).to_string())),
+        "next number" => answer(Err(crate::loader::numbered::next(&std::sync::atomic::AtomicU64::new(0)).to_string())),
         "twice" => { let mut whole = answer(picture(1, 1, 1)); let again = whole.to_vec(); whole.extend_from_slice(&again); whole }
         other => panic!("unknown: {other}"),
     }
@@ -244,7 +256,7 @@ fn a_page_process_goes_with_its_owner_and_without_one_after_its_order() {
 
 #[test]
 fn a_process_that_does_not_listen_is_ended_too() {
-    let start = |work: &str| Process::start(&mut command_for(work).unwrap()).unwrap();
+    let start = |work: &str| Process::start(Side::new(), &mut command_for(work).unwrap()).unwrap();
     // It sends a result that nobody has ordered.
     let babbles = start("babble");
     until(|| babbles.ended() == Some(BROKEN));
@@ -274,7 +286,7 @@ fn many_orders_share_one_process() {
 
 #[test]
 fn only_the_same_program_is_a_page_process() {
-    let listened = |bytes: &[&[u8]]| listen(&mut bytes.concat().as_slice(), &Mutex::default(), &Half::window());
+    let listened = |bytes: &[&[u8]]| listen(&mut bytes.concat().as_slice(), &Mutex::default(), &Half::window(), &lines::Lines::default());
     assert_eq!(listened(&[b"noise", START, GREETING.as_bytes()]), ENDED);
     let other = GREETING.replace(env!("CARGO_PKG_VERSION"), &"9".repeat(env!("CARGO_PKG_VERSION").len()));
     assert!(listened(&[START, other.as_bytes()]).contains("another version"));
@@ -311,6 +323,7 @@ fn orders_and_stops_survive_as_bytes() {
     for _ in 0..80 {
         crate::wire::check(&Ask::any(&mut pick), Ask::write, Ask::read);
         crate::wire::check(&Said::any(&mut pick), Said::write, Said::read);
+        crate::wire::check(&lines::Setup::any(&mut pick), lines::Setup::write, lines::Setup::read);
     }
     assert_eq!(pick.unseen(), [""; 0]);
 }
@@ -435,13 +448,13 @@ fn a_page_process_lets_go_what_its_window_has_no_more() {
     assert_eq!((page.keeps(), process.large.count()), (0, 0));
     // Nobody waits for this one from the start.
     held(&process.waiting).open.insert(900, None);
-    process.send(&framed(|out| { Ask::Order { number: 900, kind: Kind::Film }.write(out); film(SCENE, None).write(out); })).unwrap();
+    process.send(&mut framed(|out| { Ask::Order { number: 900, kind: Kind::Film }.write(out); film(SCENE, None).write(out); }), false).unwrap();
     until(|| held(&process.waiting).open.is_empty());
     until(|| page.keeps() == 0);
     // One that has come, but that nobody reads.
     let (line, result) = mpsc::channel();
     held(&process.waiting).open.insert(901, Some(line));
-    process.send(&framed(|out| { Ask::Order { number: 901, kind: Kind::Film }.write(out); film(SCENE, None).write(out); })).unwrap();
+    process.send(&mut framed(|out| { Ask::Order { number: 901, kind: Kind::Film }.write(out); film(SCENE, None).write(out); }), false).unwrap();
     result.recv_timeout(Duration::from_secs(20)).unwrap();
     assert_eq!(page.keeps(), 2);
     process.leave(901, "late");
@@ -505,7 +518,7 @@ fn a_stop_reaches_a_sheet_that_waits_for_its_imports() {
     // The question comes, and instead of an answer the process hears of the stop.
     let (line, inbox) = mpsc::channel();
     held(&process.waiting).open.insert(900, Some(line));
-    process.send(&framed(|out| { Ask::Order { number: 900, kind: Kind::Sheet }.write(out); sheet(&main).write(out); })).unwrap();
+    process.send(&mut framed(|out| { Ask::Order { number: 900, kind: Kind::Sheet }.write(out); sheet(&main).write(out); }), false).unwrap();
     assert_eq!(<(u64, Said)>::read(&mut Input::new(&inbox.recv_timeout(Duration::from_secs(20)).unwrap())), Ok((900, Said::Question)));
     process.leave(900, "stopped");
     until(|| held(&process.waiting).open.is_empty());
@@ -579,3 +592,84 @@ fn fonts_and_pictures_have_only_numbers_that_belong_to_them() {
     let wrong = Arc::new(changed(&picture, |length| length - 16, &f64::NAN.to_le_bytes()));
     assert!(!SvgPicture::fits(&drawing.len(), &wrong) && !SvgPicture::fits(&(drawing.len() - 1), &Arc::new(picture)));
 }
+
+/// What the page process of a side tells about itself.
+pub(crate) fn told(side: Side, what: &str) -> u64 { decode(side, wrong(what), &|| Ok(())).err().unwrap().parse().unwrap() }
+
+/// Tells when the process of a page side, which runs now, has no owner any more.
+pub(crate) fn watch(side: Side) -> impl Fn() -> bool {
+    let process = held(&PROCESSES)[&side].running.clone();
+    assert!(process.strong_count() > 0);
+    move || process.strong_count() == 0
+}
+
+/// A page side whose pages are in its process.
+fn with_pages() -> Page {
+    let page = Page::new();
+    lines::move_pages(page.side);
+    page
+}
+
+#[test]
+fn a_line_without_meaning_ends_the_process_that_speaks_there() {
+    let (page, other) = (with_pages(), with_pages());
+    let number = other.answers();
+    for what in ["line of nobody", "player", "record and more", "end of nobody", "line without number"] {
+        let before = page.answers();
+        assert_eq!(page.picture(wrong(what)).err().as_deref(), Some(BROKEN), "{what}");
+        assert!(matches!(lines::to_page(page.side), Some(None)), "{what}");
+        assert_ne!(page.answers(), before, "{what}");
+        assert_eq!(other.answers(), number, "{what}");
+    }
+}
+
+#[test]
+fn both_sides_have_one_time_and_numbers_of_their_own() {
+    // The window has had its time for a while.
+    let first = crate::wire::Clock::now().elapsed();
+    std::thread::sleep(Duration::from_millis(400));
+    let pages = [with_pages(), with_pages()];
+    for page in &pages {
+        let before = crate::wire::Clock::now().elapsed();
+        assert!(before >= first + Duration::from_millis(400));
+        let there = Duration::from_micros(told(page.side, "time"));
+        let after = crate::wire::Clock::now().elapsed();
+        let near = Duration::from_millis(30);
+        assert!(there + near >= before && there <= after + near, "{before:?} {there:?} {after:?}");
+    }
+    let [one, two] = pages.each_ref().map(|page| told(page.side, "next number"));
+    assert!(one != two && one % (1 << 32) == 1 && two % (1 << 32) == 1 && one > 1 << 32 && two > 1 << 32, "{one} {two}");
+    assert_eq!(crate::loader::numbered::next(&std::sync::atomic::AtomicU64::new(0)), 1);
+}
+
+#[test]
+fn a_line_is_heard_until_its_speaker_ends_it() {
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let lines = lines::Lines::default();
+    let (own, owner) = (heard.clone(), Arc::new(()));
+    let line = lines.number(2);
+    assert_eq!((line, lines.number(1)), (16, 18));
+    let kept = owner.clone();
+    lines.hear(line, Box::new(move |input| { let _ = &kept; held(&own).push(u8::read(input)?); Ok(()) }));
+    let say = |line, bytes: &[u8]| lines.arrive(line, Input::new(bytes));
+    assert_eq!((say(line, &[1]), say(line, &[2])), (Ok(true), Ok(true)));
+    assert_eq!((say(line, &[]), Arc::strong_count(&owner)), (Err(Broken::Short), 1), "a line ends with its first mistake");
+    // A message can still be on its way to a line that has ended.
+    assert_eq!((say(line + 1, &[3]), say(19, &[3])), (Ok(false), Err(Broken::Value)));
+    let kept = owner.clone();
+    lines.hear(17, Box::new(move |input| { let _ = &kept; u8::read(input).map(drop) }));
+    assert_eq!(say(17, &[1, 2]), Err(Broken::Long));
+    let kept = owner.clone();
+    lines.hear(18, Box::new(move |_| { let _ = &kept; Ok(()) }));
+    assert_eq!((lines.shut(18), Arc::strong_count(&owner)), (Ok(()), 1));
+    assert_eq!((lines.shut(18), lines.shut(19)), (Ok(()), Err(Broken::Value)));
+    let (now, later) = (owner.clone(), owner.clone());
+    lines.hear(17, Box::new(move |_| { let _ = &now; Ok(()) }));
+    lines.end();
+    lines.hear(18, Box::new(move |_| { let _ = &later; Ok(()) }));
+    assert_eq!(Arc::strong_count(&owner), 1, "nobody hears a side that has gone");
+    assert_eq!(*held(&heard), [1, 2]);
+}
+
+/// Ends the process of a page side, as a defect in it would.
+pub(crate) fn kill(side: Side) { if let Some(process) = held(&PROCESSES).get(&side).and_then(|entry| entry.running.upgrade()) { process.kill(); } }

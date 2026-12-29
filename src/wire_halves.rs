@@ -11,6 +11,8 @@ use super::{Broken, Wire};
 use std::any::{Any, TypeId};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+#[cfg(test)]
+use crate::loader::numbered::Side;
 
 pub(crate) type Large = Arc<dyn Any + Send + Sync>;
 
@@ -40,13 +42,22 @@ fn place(value: &Large) -> Place { ((**value).type_id(), Arc::as_ptr(value) as *
 #[derive(Default)]
 struct Table { known: BTreeMap<Name, Known>, places: HashMap<Place, Name>, unread: BTreeSet<u64> }
 
-pub(crate) struct Half { window: bool, table: Mutex<Table> }
+pub(crate) struct Half {
+    window: bool,
+    table: Mutex<Table>,
+    /// The page side whose records the numbers of its messages name.
+    #[cfg(test)]
+    side: std::sync::OnceLock<Side>,
+}
 
 impl Half {
-    pub(crate) fn window() -> Arc<Self> { Arc::new(Self { window: true, table: Mutex::default() }) }
-    pub(crate) fn page() -> Arc<Self> { Arc::new(Self { window: false, table: Mutex::default() }) }
+    pub(crate) fn window() -> Arc<Self> { Arc::new(Self { window: true, table: Mutex::default(), #[cfg(test)] side: Default::default() }) }
+    pub(crate) fn page() -> Arc<Self> { Arc::new(Self { window: false, table: Mutex::default(), #[cfg(test)] side: Default::default() }) }
 
     fn table(&self) -> MutexGuard<'_, Table> { self.table.lock().unwrap_or_else(PoisonError::into_inner) }
+
+    #[cfg(test)]
+    pub(crate) fn belongs_to(&self, side: Side) { let _ = self.side.set(side); }
 
     /// The name under which the other end has this value.
     fn name(&self, value: &Large) -> Option<Name> { if self.window { self.table().places.get(&place(value)).copied() } else { None } }
@@ -99,6 +110,9 @@ impl On {
     /// An order. The files that its page asked for come without a line.
     pub(crate) fn order(half: &Arc<Half>, message: u64) -> Self { Self { half: half.clone(), message, result: false } }
     pub(crate) fn result(half: &Arc<Half>, message: u64) -> Self { Self { half: half.clone(), message, result: true } }
+
+    #[cfg(test)]
+    pub(super) fn side(&self) -> Option<Side> { self.half.side.get().copied() }
 
     fn at(&self, place: usize) -> Name { Name { result: self.result, message: self.message, place: place as u64 } }
 

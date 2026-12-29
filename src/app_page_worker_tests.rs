@@ -1807,3 +1807,41 @@ fn the_end_of_an_old_view_does_not_reach_the_views_of_the_next_page_thread() {
     state.leave_views(new.stops.page().views_left());
     assert!(!state.shows(shown));
 }
+
+#[test]
+fn a_timer_that_is_due_when_a_navigation_begins_does_not_hold_it_up() {
+    let (_session, tab, _) = session_tabs();
+    let pool = workers(1);
+    let (notify, wake) = channel();
+    let mut worker = pool.spawn(tab, 2, Arc::new(move || { let _ = notify.send(()); }),
+        |(), _, _| Ok(()), |doc, _| Ok(doc.document.title.clone())).unwrap();
+    let page = submit(&mut worker, install(1, "Before", Some("setTimeout(function(){for(;;){}},80);"))).page_key;
+    next(&mut worker, &wake);
+    submit(&mut worker, Command::FinishLoading(page));
+    next(&mut worker, &wake);
+    while own_turn(&mut worker, &wake, page, Turns::Start).startup_task_pending {}
+    // Nothing runs yet that the window could stop.
+    worker.allow_turn(page, Turns::All);
+    worker.interrupt_for_navigation();
+    std::thread::sleep(Duration::from_millis(160));
+    let check = submit(&mut worker, Command::BeforeUnload(page));
+    let event = next(&mut worker, &wake);
+    assert_eq!(event.ticket, check);
+    assert!(matches!(event.completion, Completion::BeforeUnload(..)));
+}
+
+#[test]
+fn a_turn_that_was_chosen_before_the_window_stopped_it_does_not_begin() {
+    let (window, stops) = Stops::line();
+    let page_key = PageKey { tab: TabId::any(&mut Default::default()), document: 1, generation: 3 };
+    let leave = |generation, turns| window.send(Stop::Leave(Leave { generation, turns, last_turn: 9, last_batch: 0 }));
+    let may = |start| OwnWork::may_begin(page_key, start, &stops);
+    leave(3, Turns::All);
+    assert!(may(true) && may(false));
+    leave(3, Turns::Start);
+    assert!(may(true) && !may(false));
+    leave(3, Turns::None);
+    assert!(!may(true) && !may(false));
+    leave(4, Turns::All);
+    assert!(!may(true) && !may(false));
+}

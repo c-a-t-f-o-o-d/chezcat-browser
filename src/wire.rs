@@ -241,9 +241,11 @@ impl<'a> Input<'a> {
     /// The page side whose records a number can name.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn side(&self) -> Option<Side> {
-        match self.end {
+        match &self.end {
             #[cfg(test)]
-            End::Side(side) => Some(side),
+            End::Side(side) => Some(*side),
+            #[cfg(test)]
+            End::Line(on) => on.side(),
             _ => None,
         }
     }
@@ -597,8 +599,8 @@ impl Wire for PathBuf {
 }
 
 /// Times count from one moment that both sides know.
+static EPOCH: OnceLock<Instant> = OnceLock::new();
 fn epoch() -> Instant {
-    static EPOCH: OnceLock<Instant> = OnceLock::new();
     *EPOCH.get_or_init(Instant::now)
 }
 
@@ -613,6 +615,31 @@ impl Wire for Duration {
     }
     #[cfg(test)]
     fn any(pick: &mut Pick) -> Self { Self::new(pick.below(1000) as u64, pick.below(1_000_000_000) as u32) }
+}
+
+/// The time of one process, for another one that has just started. The time of
+/// the system stands between them. It says when this was written.
+#[cfg(test)]
+pub(crate) struct Clock { system: Duration, after: Duration }
+#[cfg(test)]
+wire!(struct Clock { system, after });
+#[cfg(test)]
+impl Clock {
+    pub(crate) fn now() -> Self {
+        let epoch = epoch();
+        Self { system: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default(), after: epoch.elapsed() }
+    }
+
+    /// The time since a moment that both processes know.
+    pub(crate) fn elapsed(&self) -> Duration { self.after }
+
+    /// Takes the time over, before this process has written or read any.
+    pub(crate) fn set(self) -> Result<(), Broken> {
+        let written = std::time::UNIX_EPOCH.checked_add(self.system).ok_or(Broken::Value)?;
+        let on_its_way = std::time::SystemTime::now().duration_since(written).unwrap_or_default();
+        let epoch = Instant::now().checked_sub(on_its_way).and_then(|now| now.checked_sub(self.after)).ok_or(Broken::Value)?;
+        EPOCH.set(epoch).map_err(|_| Broken::Value)
+    }
 }
 
 impl Wire for Instant {

@@ -16,6 +16,11 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
+/// Pages themselves still run on threads of the window. Tests run them there.
+#[cfg(test)]
+#[path = "page_process_lines.rs"]
+pub(crate) mod lines;
+
 /// The only argument of a page process.
 pub(crate) const ARGUMENT: &str = "--page-process";
 /// What a page process says first. The bytes of messages have no version, so
@@ -173,13 +178,32 @@ impl Away for Sound {
 }
 
 /// What the window sends. The bytes of an order or an answer come behind it.
-enum Ask { Order { number: u64, kind: Kind }, Stop { number: u64, reason: String }, Answer { number: u64 }, Gone(Gone) }
+enum Ask {
+    Order { number: u64, kind: Kind }, Stop { number: u64, reason: String }, Answer { number: u64 }, Gone(Gone),
+    /// Something is said on a line, or the last thing was.
+    #[cfg(test)]
+    Line { line: u64, number: u64 },
+    #[cfg(test)]
+    Shut { line: u64 },
+}
+#[cfg(not(test))]
 crate::wire::wire!(enum Ask { Order { number, kind }, Stop { number, reason }, Answer { number }, Gone(gone) });
+#[cfg(test)]
+crate::wire::wire!(enum Ask { Order { number, kind }, Stop { number, reason }, Answer { number }, Gone(gone), Line { line, number }, Shut { line } });
 
-/// What a page process sends behind the number of the order.
+/// What a page process sends behind the number of the order, or of the line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Said { Result, Question }
+enum Said {
+    Result, Question,
+    #[cfg(test)]
+    Line,
+    #[cfg(test)]
+    Shut,
+}
+#[cfg(not(test))]
 crate::wire::wire!(enum Said { Result, Question });
+#[cfg(test)]
+crate::wire::wire!(enum Said { Result, Question, Line, Shut });
 
 fn held<T>(slot: &Mutex<T>) -> MutexGuard<'_, T> {
     // Every change is complete before its lock ends.
@@ -223,24 +247,50 @@ fn whole<T: Wire>(mut input: Input<'_>) -> Result<T, Broken> {
 #[derive(Default)]
 struct Waiting { ended: Option<&'static str>, last: u64, open: BTreeMap<u64, Option<mpsc::Sender<Vec<u8>>>> }
 
-struct Process { child: Mutex<Child>, orders: Mutex<Box<dyn Write + Send>>, waiting: Arc<Mutex<Waiting>>, large: Arc<Half> }
+/// Bytes for the page process, and whether nothing may be left of them here.
+type Message = (Vec<u8>, bool);
+
+struct Process {
+    child: Mutex<Child>,
+    /// Whoever sends something does not wait until the process reads it.
+    orders: mpsc::Sender<Message>,
+    waiting: Arc<Mutex<Waiting>>,
+    large: Arc<Half>,
+    #[cfg(test)]
+    lines: Arc<lines::Lines>,
+}
 
 impl Process {
-    fn start(command: &mut Command) -> Result<Arc<Self>, String> {
+    fn start(#[cfg_attr(not(test), allow(unused_variables))] side: Side, command: &mut Command) -> Result<Arc<Self>, String> {
         let failed = |error: io::Error| format!("Cannot start the page process: {error}");
         let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(failed)?;
         let (orders, results) = (child.stdin.take(), child.stdout.take());
         let (waiting, large) = (Arc::<Mutex<Waiting>>::default(), Half::window());
-        let process = Arc::new(Self { child: Mutex::new(child), orders: Mutex::new(Box::new(orders.ok_or(ENDED)?)), waiting: waiting.clone(), large: large.clone() });
+        let (sender, messages) = mpsc::channel::<Message>();
+        #[cfg(test)]
+        let lines = Arc::<lines::Lines>::default();
+        let process = Arc::new(Self { child: Mutex::new(child), orders: sender, waiting: waiting.clone(), large: large.clone(), #[cfg(test)] lines: lines.clone() });
+        let mut pipe = orders.ok_or(ENDED)?;
+        let owner = Arc::downgrade(&process);
+        std::thread::Builder::new().name("page-orders".into()).spawn(move || while let Ok((mut message, secret)) = messages.recv() {
+            let sent = pipe.write_all(&message).and_then(|()| pipe.flush());
+            if secret { crate::password_store::erase_vec(&mut message); }
+            if sent.is_err() {
+                if let Some(process) = owner.upgrade() { process.end(ENDED); }
+                return;
+            }
+        }).map_err(failed)?;
         let mut results = results.ok_or(ENDED)?;
         let owner = Arc::downgrade(&process);
         std::thread::Builder::new().name("page-results".into()).spawn(move || {
-            let reason = listen(&mut results, &waiting, &large);
+            let reason = listen(&mut results, &waiting, &large, #[cfg(test)] &lines);
             let mut waiting = held(&waiting);
             // Whoever ended it has said why.
             waiting.ended.get_or_insert(reason);
             waiting.open.clear();
             drop(waiting);
+            #[cfg(test)]
+            lines::ended(side, &lines);
             if let Some(process) = owner.upgrade() { process.kill(); }
         }).map_err(failed)?;
         Ok(process)
@@ -255,11 +305,10 @@ impl Process {
 
     fn ended(&self) -> Option<&'static str> { held(&self.waiting).ended }
 
-    fn send(&self, message: &Output) -> Result<(), String> {
+    /// Takes the bytes of a message. They go in this order.
+    fn send(&self, message: &mut Output, secret: bool) -> Result<(), String> {
         if message.len() > MAX_MESSAGE { return Err(TOO_LARGE.into()); }
-        let mut pipe = held(&self.orders);
-        if pipe.write_all(message).and_then(|()| pipe.flush()).is_ok() { return Ok(()); }
-        drop(pipe);
+        if self.orders.send((std::mem::take(&mut **message), secret)).is_ok() { return Ok(()); }
         self.end(ENDED);
         Err(self.ended().unwrap_or(ENDED).into())
     }
@@ -271,7 +320,7 @@ impl Process {
             // The result has come meanwhile, and nobody reads it.
             None => self.large.unread(number),
         }
-        let _ = self.send(&framed(|out| Ask::Stop { number, reason: reason.to_owned() }.write(out)));
+        let _ = self.send(&mut framed(|out| Ask::Stop { number, reason: reason.to_owned() }.write(out)), false);
     }
 
     /// This thread answers the questions of the order.
@@ -286,10 +335,10 @@ impl Process {
             waiting.open.insert(number, Some(line));
             number
         };
-        if let Some(gone) = self.large.gone() { self.send(&framed(|out| Ask::Gone(gone).write(out)))?; }
-        let message = framed_in(Output::on(On::order(&self.large, number)), |out| { Ask::Order { number, kind: O::KIND }.write(out); order.write(out); });
+        if let Some(gone) = self.large.gone() { self.send(&mut framed(|out| Ask::Gone(gone).write(out)), false)?; }
+        let mut message = framed_in(Output::on(On::order(&self.large, number)), |out| { Ask::Order { number, kind: O::KIND }.write(out); order.write(out); });
         drop(order);
-        if let Err(error) = self.send(&message) {
+        if let Err(error) = self.send(&mut message, false) {
             held(&self.waiting).open.remove(&number);
             return Err(error);
         }
@@ -308,15 +357,16 @@ impl Process {
                         Ok(Said::Question) => match whole::<O::Question>(input) {
                             Ok(question) if O::may_ask(&expected, &question) => {
                                 let answer = answer(question);
-                                let message = framed(|out| { Ask::Answer { number }.write(out); answer.write(out); });
-                                if let Err(error) = self.send(&message) {
+                                let mut message = framed(|out| { Ask::Answer { number }.write(out); answer.write(out); });
+                                if let Err(error) = self.send(&mut message, false) {
                                     self.leave(number, &error);
                                     return Err(error);
                                 }
                             }
                             _ => break,
                         },
-                        Err(_) => break,
+                        // The one who listens has taken everything else.
+                        _ => break,
                     }
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -339,7 +389,7 @@ impl Drop for Process {
 
 /// Hands each result and each question to the thread that waits for it. Returns
 /// why there are no more.
-fn listen(results: &mut impl Read, waiting: &Mutex<Waiting>, large: &Half) -> &'static str {
+fn listen(results: &mut impl Read, waiting: &Mutex<Waiting>, large: &Arc<Half>, #[cfg(test)] lines: &lines::Lines) -> &'static str {
     match greeted(results) { Ok(true) => {} Ok(false) => return "The page process belongs to another version of the browser. Start the browser again.", Err(_) => return ENDED }
     loop {
         let message = match receive(results) {
@@ -347,11 +397,27 @@ fn listen(results: &mut impl Read, waiting: &Mutex<Waiting>, large: &Half) -> &'
             Err(error) if error.kind() == io::ErrorKind::InvalidData => return BROKEN,
             _ => return ENDED,
         };
-        let Ok((number, said)) = <(u64, Said)>::read(&mut Input::new(&message)) else { return BROKEN };
+        let mut input = Input::new(&message);
+        let Ok((number, said)) = <(u64, Said)>::read(&mut input) else { return BROKEN };
         // An order has one result, and there is nothing without an order.
         let line = match said {
             Said::Result => held(waiting).open.remove(&number),
             Said::Question => held(waiting).open.get(&number).cloned(),
+            #[cfg(test)]
+            Said::Line => {
+                let Ok(value) = u64::read(&mut input) else { return BROKEN };
+                match lines.arrive(number, Input::on(On::result(large, value), &message[message.len() - input.left()..])) {
+                    Ok(true) => {}
+                    Ok(false) => large.unread(value),
+                    Err(_) => return BROKEN,
+                }
+                continue;
+            }
+            #[cfg(test)]
+            Said::Shut => {
+                if input.end().and_then(|()| lines.shut(number)).is_err() { return BROKEN; }
+                continue;
+            }
         };
         let Some(line) = line else { return BROKEN };
         let read = line.is_some_and(|line| line.send(message).is_ok());
@@ -398,7 +464,9 @@ fn process(side: Side) -> Result<Arc<Process>, String> {
     let mut processes = held(&PROCESSES);
     processes.retain(|other, entry| entry.owned || *other == side || entry.running.strong_count() > 0);
     if let Some(process) = processes.get(&side).and_then(|entry| entry.running.upgrade()).filter(|process| process.ended().is_none()) { return Ok(process); }
-    let process = Process::start(&mut command()?)?;
+    let process = Process::start(side, &mut command()?)?;
+    #[cfg(test)]
+    lines::prepare(side, &process);
     let entry = processes.entry(side).or_insert(Entry { owned: false, kept: None, running: Weak::new() });
     entry.running = Arc::downgrade(&process);
     let old = if entry.owned { entry.kept.replace(process.clone()) } else { None };
@@ -421,6 +489,12 @@ use tests::command;
 pub(crate) fn run<O: Away>(side: Side, order: O, answer: &mut dyn FnMut(O::Question) -> O::Answer, check: Check<'_>) -> Result<O::Gives, String> {
     // Nothing starts for a page that is stopped already.
     check()?;
+    // The page that asks can be in its page process already.
+    #[cfg(test)]
+    if lines::to_window().is_some() {
+        let answer = std::cell::RefCell::new(answer);
+        return order.work(&|question| Ok((answer.borrow_mut())(question)), check);
+    }
     #[cfg(test)]
     super::page_decode::tests::sent::<O>();
     process(side)?.run(order, answer, check)
@@ -434,7 +508,7 @@ struct Running { halt: Arc<OnceLock<String>>, answers: mpsc::Sender<(Vec<u8>, us
 
 /// What the threads of all orders share.
 #[derive(Clone)]
-struct Shared { results: Arc<Mutex<Box<dyn Write + Send>>>, running: Arc<Mutex<BTreeMap<u64, Running>>>, large: Arc<Half> }
+struct Shared { results: Arc<Mutex<Box<dyn Write + Send>>>, running: Arc<Mutex<BTreeMap<u64, Running>>>, large: Arc<Half>, #[cfg(test)] lines: Arc<lines::Lines> }
 
 impl Shared {
     /// Without its window this process has no more use.
@@ -540,7 +614,9 @@ fn quiet() {
 
 /// Takes orders until the window closes the pipe. Each one has a thread.
 fn work(orders: &mut impl Read, results: impl Write + Send + 'static) -> io::Result<()> {
-    let shared = Shared { results: Arc::new(Mutex::new(Box::new(results))), running: Arc::default(), large: Half::page() };
+    let shared = Shared { results: Arc::new(Mutex::new(Box::new(results))), running: Arc::default(), large: Half::page(), #[cfg(test)] lines: Arc::default() };
+    #[cfg(test)]
+    lines::listen_for_window(&shared);
     let meaningless = |_: Broken| io::Error::from(io::ErrorKind::InvalidData);
     while let Some(message) = receive(orders)? {
         let mut input = Input::new(&message);
@@ -561,6 +637,16 @@ fn work(orders: &mut impl Read, results: impl Write + Send + 'static) -> io::Res
             Ask::Gone(gone) => {
                 input.end().map_err(meaningless)?;
                 shared.large.let_go(&gone);
+                continue;
+            }
+            #[cfg(test)]
+            Ask::Line { line, number } => {
+                shared.lines.arrive(line, Input::on(On::order(&shared.large, number), &message[start..])).map_err(meaningless)?;
+                continue;
+            }
+            #[cfg(test)]
+            Ask::Shut { line } => {
+                input.end().and_then(|()| shared.lines.shut(line)).map_err(meaningless)?;
                 continue;
             }
         };
