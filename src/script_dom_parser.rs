@@ -116,6 +116,9 @@ impl Bridge<'_> {
         self.state.copies(markup.len())?;
         let available = self.inert_remaining_entries();
         if available < 5 {
+            if self.state.retained >= self.state.retained_limit {
+                return Err("Inert DOM retained storage exhausted.".into());
+            }
             return Err("Inert DOM identity limit reached.".into());
         }
         let deadline = self.state.execution_deadline;

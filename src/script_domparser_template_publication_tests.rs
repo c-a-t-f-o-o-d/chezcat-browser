@@ -108,3 +108,29 @@ for(var content of [outer,inner]){
 }
 "#);
 }
+
+#[test]
+fn parser_publication_refusal_preserves_author_conversion_effects() {
+    let (mut d, mut f, mut p) = fixture();
+    run(&mut d, &mut f, &mut p, r#"
+var parser=new DOMParser(),count=0,result=null,mount=document.getElementById('mount');
+var markup={toString:function(){count++;return '<body><template><b>item</b></template></body>';}};
+"#);
+    let before = (p.state.retained, p.state.inert_documents.entries.len(), p.state.inert_documents.generated.len(),
+        p.state.inert_documents.template_contents.len(), p.state.inert_documents.template_documents.len(), d.nodes.len(), p.state.dom_commits);
+    let limit = p.state.retained_limit;
+    p.begin_job();
+    p.state.retained_limit = p.state.retained;
+    let error = p.runtime.execute("result=parser.parseFromString(markup,'text/html');",
+        &mut Bridge { doc: &mut d, forms: &mut f, state: &mut p.state }).unwrap_err();
+    assert!(error.contains("retained storage exhausted"), "{error}");
+    assert_eq!((p.state.retained, p.state.inert_documents.entries.len(), p.state.inert_documents.generated.len(),
+        p.state.inert_documents.template_contents.len(), p.state.inert_documents.template_documents.len(), d.nodes.len(), p.state.dom_commits), before);
+    p.state.retained_limit = limit;
+    run(&mut d, &mut f, &mut p, r#"
+if(count!==1||result!==null||document.getElementById('mount')!==mount)throw 'conversion or publication';
+result=parser.parseFromString(markup,'text/html');
+if(count!==2||result.body.firstChild.content.firstChild.textContent!=='item')throw 'retry';
+"#);
+    inactive(&mut p);
+}
