@@ -393,23 +393,18 @@ fn fetch_file(
         .with_resource_filter(&filter);
     let network = job.request.parser_network.as_ref();
     let mut reservation = network.map(|network| network.reserve(asked.limit, &job.cancel)).transpose()?;
-    let fetched = pool.fetch_stylesheet_upgraded(
-        url,
-        reservation.as_ref().map_or(asked.limit, loader::NetworkReservation::limit),
-        &origin,
-        network.map_or(crate::http::FetchMode::Normal, loader::ParserNetwork::mode),
-        asked.mode,
-        &filter,
-        job.request.policy.upgrades_insecure_requests(job.request.policy_node)?,
-        job.request.policy.requires_corp_cross_origin_resources(),
-        job.request.policy.uses_credentialless_resources(),
-    );
+    let limit = reservation.as_ref().map_or(asked.limit, loader::NetworkReservation::limit);
+    let fetched = pool.fetch(crate::http::Fetch {
+        cache: network.map_or(crate::http::FetchMode::Normal, loader::ParserNetwork::mode),
+        upgrade_insecure: job.request.policy.upgrades_insecure_requests(job.request.policy_node)?,
+        ..crate::http::Fetch::style(url, &origin, asked.mode, limit, crate::http::Embedder::of(&job.request.policy), &filter)
+    });
     if let Some(reservation) = &mut reservation {
-        reservation.charge(fetched.as_ref().map_or_else(|failure| failure.received_bytes, |fetched| fetched.received_bytes));
+        reservation.charge(fetched.as_ref().map_or_else(|failure| failure.received_bytes, |response| response.body.len()));
     }
     drop(reservation);
-    let fetched = fetched.map_err(|failure| failure.message)?;
-    let response = fetched.response;
+    let response = fetched?;
+    let eligible = response.kind != crate::http::ResponseKind::Opaque;
     let content_type = crate::http::response_content_type(&response.headers).unwrap_or("").to_owned();
     events.extend(response.events);
     if !(200..300).contains(&response.status) {
@@ -432,7 +427,7 @@ fn fetch_file(
     ));
     Ok((FetchedStylesheet { incomplete: false, bytes: response.body, content_type, base: Location {
         url: Some(response.url), path: None, root: None, fragment: None,
-    }}, fetched.integrity_eligible))
+    }}, eligible))
 }
 
 impl App {

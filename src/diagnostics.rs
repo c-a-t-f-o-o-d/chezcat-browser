@@ -128,12 +128,11 @@ pub fn write_report(
         let pool = http::Pool::new(&cancel, trust)
             .with_document_filter(&guard)
             .with_network_trace(trace.clone());
-        match pool.fetch_document_limited(
-            &target,
-            &http::Request::Get,
-            http::FetchMode::FullReload,
-            BODY_LIMIT,
-        ) {
+        match pool.fetch(http::Fetch {
+            cache: http::FetchMode::FullReload,
+            limit: BODY_LIMIT,
+            ..http::Fetch::document(&target, &http::Request::Get)
+        }) {
             Ok(response) => {
                 writeln!(report, "RESULT: document received\nHTTP status: {}\nDecoded body: {} bytes\nPage usability: not tested", response.status, response.body.len())
                     .map_err(|error| error.to_string())?;
@@ -208,7 +207,7 @@ pub fn write_report(
                     row.and_then(|row| row.phases.last())
                         .map_or("not recorded", |phase| phase.kind.label()),
                 )?;
-                field(&mut report, "ERROR", &redacted_trust_text(&error, trust))?;
+                field(&mut report, "ERROR", &redacted_trust_text(&error.message, trust))?;
             }
         }
         write_trace(&mut report, &trace.snapshot())?;

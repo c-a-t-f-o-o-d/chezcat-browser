@@ -594,21 +594,21 @@ fn script_fetch_metadata_only_asserts_trustworthy_target_and_tracks_site() {
     let mut worst = FetchSite::SameOrigin;
     let mut wire = "GET / HTTP/1.1\r\n\r\n".to_owned();
     let plain = wire.clone();
-    append_script_fetch_metadata(&mut wire, &ordinary_http, &owner.origin(),
-        ScriptFetchMode::Cors, &mut worst).unwrap();
+    append_resource_fetch_metadata(&mut wire, &ordinary_http, &owner.origin(),
+        "cors", "empty", &mut worst).unwrap();
     assert_eq!(wire, plain);
     worst = FetchSite::SameOrigin;
     wire = plain.clone();
-    append_script_fetch_metadata(&mut wire, &sibling, &owner.origin(),
-        ScriptFetchMode::Cors, &mut worst).unwrap();
+    append_resource_fetch_metadata(&mut wire, &sibling, &owner.origin(),
+        "cors", "empty", &mut worst).unwrap();
     assert!(wire.contains("Sec-Fetch-Site: same-site\r\n"));
     wire = plain.clone();
-    append_script_fetch_metadata(&mut wire, &foreign, &owner.origin(),
-        ScriptFetchMode::Cors, &mut worst).unwrap();
+    append_resource_fetch_metadata(&mut wire, &foreign, &owner.origin(),
+        "cors", "empty", &mut worst).unwrap();
     assert!(wire.contains("Sec-Fetch-Site: cross-site\r\n"));
     wire = plain;
-    append_script_fetch_metadata(&mut wire, &owner, &owner.origin(),
-        ScriptFetchMode::Cors, &mut worst).unwrap();
+    append_resource_fetch_metadata(&mut wire, &owner, &owner.origin(),
+        "cors", "empty", &mut worst).unwrap();
     assert!(wire.contains("Sec-Fetch-Site: cross-site\r\n"));
 }
 
@@ -655,10 +655,10 @@ fn classic_script_fetch_metadata_matched_wire() {
     let trust = trust::Store::unconfigured();
     let pool = Pool::new(&cancel, &trust);
     for mode in [CorsSettingsMode::NoCors, CorsSettingsMode::Anonymous] {
-        let reply = pool.fetch_classic_script(&url, 4096, 4096, &url.origin(),
-            FetchMode::Normal, mode, &|_| Ok(())).unwrap_or_else(|failure| panic!("{}", failure.message));
-        assert_eq!(reply.response.body, b"ok()");
-        assert!(!reply.muted_errors);
+        let reply = pool.fetch(Fetch::file(&url, &url.origin(), Destination::Script, "SCRIPT", mode, 4096, &|_| Ok(())))
+            .unwrap_or_else(|failure| panic!("{failure}"));
+        assert_eq!(reply.body, b"ok()");
+        assert_eq!(reply.kind, ResponseKind::Basic);
     }
     let wires = peer.join().unwrap();
     assert_eq!(wires.len(), 2);

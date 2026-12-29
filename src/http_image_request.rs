@@ -71,15 +71,6 @@ impl ImageKey {
     }
 }
 
-/// Why a page may show the file of another origin.
-#[derive(Clone, Copy)]
-pub(super) enum Embedding {
-    /// Without CORS, by the rules for files that a page only displays.
-    Display { require_corp: bool },
-    /// The response has to pass the CORS check.
-    Cors,
-}
-
 impl Pool<'_> {
     /// Fetch the file of an image. The policy of the page is asked for every
     /// address. Without `crossorigin` cookies are for the server of the page
@@ -96,16 +87,12 @@ impl Pool<'_> {
             let redirected = seen_first_hop.swap(true, Ordering::Relaxed);
             policy.check_network_image_redirected(node, origin, target, redirected)
         };
-        let upgrade = policy.upgrades_insecure_requests(node)?;
         // A document with an opaque origin has no referrer.
         let referrer = Spec::from_secure_document(marks.referrer);
         let referrer = document.filter(|document| origin.owns(document)).map(|document| referrer.hops(document));
-        let resource = match marks.cors.cors_config(origin) {
-            Some(config) => ResourceFetch::CorsImage(config, referrer),
-            None => ResourceFetch::DisplayImage(origin, policy.requires_corp_cross_origin_images(), referrer),
-        };
-        fetch_in_pool_upgraded(self, url, &Request::Get, BodyLimits::uniform(limit), None, mode,
-            true, kind, false, None, Some(&guard), Some(resource), upgrade)
+        let embedder = Embedder { require_corp: policy.requires_corp_cross_origin_images(), credentialless: false };
+        Ok(self.fetch(Fetch { cache: mode, referrer, embedder, upgrade_insecure: policy.upgrades_insecure_requests(node)?,
+            ..Fetch::file(url, origin, Destination::Image, kind, marks.cors, limit, &guard) })?)
     }
 }
 

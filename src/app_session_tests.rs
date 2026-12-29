@@ -76,7 +76,7 @@ fn edit(app:&mut App,text:&str){
 }
 fn tap(app:&mut App,name:&'static str){let(x,y)=point(app,name);app.pointer_down(x,y,false);app.pointer_up(x,y);app.test_wait_for_native_page();}
 fn until(session:&mut Session,mut ready:impl FnMut(&mut Session)->bool){let deadline=Instant::now()+Duration::from_secs(15);while !ready(session){session.poll(4).unwrap();assert!(Instant::now()<deadline,"Real session ownership fixture timed out.");thread::sleep(Duration::from_millis(2));}}
-fn received()->crate::http::Response{crate::http::Response{document_timing:None,redirected:false,url:crate::url::parse("https://download.invalid/session.bin").unwrap().0,fragment:None,status:200,status_text:"OK".into(),encoded_body_bytes:b"browser download".len(),protocol:Some("TLS 1.3"),request_is_post:true,cookie_same_site:false,headers:vec![("content-disposition".into(),"attachment; filename=session.bin".into())],body:b"browser download".to_vec(),events:Vec::new()}}
+fn received()->crate::http::Response{crate::http::Response{document_timing:None, kind: crate::http::ResponseKind::Basic, hops: Vec::new(),redirected:false,url:crate::url::parse("https://download.invalid/session.bin").unwrap().0,fragment:None,status:200,status_text:"OK".into(),encoded_body_bytes:b"browser download".len(),protocol:Some("TLS 1.3"),request_is_post:true,cookie_same_site:false,headers:vec![("content-disposition".into(),"attachment; filename=session.bin".into())],body:b"browser download".to_vec(),events:Vec::new()}}
 
 #[test]
 fn session_core_document_visibility_routes_ordered_tasks_to_inline_and_native_owners() {

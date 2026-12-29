@@ -94,7 +94,7 @@ fn receive_response(
 ) -> Result<Received, String> {
     let url = location.url.clone().ok_or("The document has no web address.")?;
     progress(format!("Loading {}", url.display()));
-    let response = pool.fetch_document_upgraded(&url, request, mode, upgrade_form_redirects)?;
+    let response = pool.fetch(http::Fetch { cache: mode, upgrade_insecure: upgrade_form_redirects, ..http::Fetch::document(&url, request) })?;
     let address_space = pool.document_address_space()?;
     network.bind_document_address(response.url.origin(), address_space)?;
     if document_attachment(crate::downloads::unambiguous_disposition(&response.headers), cross_origin)? {

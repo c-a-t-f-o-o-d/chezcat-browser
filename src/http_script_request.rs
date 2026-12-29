@@ -7,18 +7,7 @@ mod preflight_cache;
 pub(crate) use preflight_cache::PreflightCache;
 use preflight_cache::{Key as PreflightKey, header_granted, max_age, method_granted};
 
-pub(crate) enum ResponseUpdate<'a> {
-    Headers(Response),
-    Body(&'a [u8], usize),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ScriptResponseKind {
-    Basic,
-    Cors,
-    Opaque,
-    OpaqueRedirect,
-}
+pub(crate) use super::{ResponseKind as ScriptResponseKind, ResponseUpdate};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ScriptCredentials {
@@ -448,20 +437,20 @@ impl<'a> Pool<'a> {
         target: &HttpUrl,
         actual: &ScriptRequest,
         origin: &Origin,
-        cors: &media_cors::State<'_>,
+        route: &Route<'_>,
         force: bool,
         deadline: Deadline<'_>,
         events: &mut Vec<String>,
         worst_site: &mut FetchSite,
     ) -> Result<(), String> {
-        let Some(serialized_origin) = cors.request_origin() else {
+        let Some(serialized_origin) = route.request_origin() else {
             return Ok(());
         };
         let unsafe_names = actual.cors_unsafe_header_names()?;
         if !force && actual.method.cors_safelisted() && unsafe_names.is_empty() {
             return Ok(());
         }
-        let wildcard = cors.permits_wildcard();
+        let wildcard = route.permits_wildcard();
         let generation = self.cookies.as_ref()
             .map(|store| store.cache_generation(target)).transpose()?.unwrap_or(0);
         // Redirect-tainted requests have opaque wire authority. They always
@@ -481,7 +470,7 @@ impl<'a> Pool<'a> {
             origin_header: ScriptOriginHeader::Owner,
         };
         let mut wire = request(target, &options, FetchMode::Normal)?;
-        append_script_fetch_metadata(&mut wire, target, origin, ScriptFetchMode::Cors, worst_site)?;
+        append_resource_fetch_metadata(&mut wire, target, origin, "cors", "empty", worst_site)?;
         append_request_field(&mut wire, "Connection", "close")?;
         append_request_field(&mut wire, "Origin", serialized_origin)?;
         append_request_field(&mut wire, "Access-Control-Request-Method", actual.method.name())?;
@@ -500,12 +489,13 @@ impl<'a> Pool<'a> {
 
         // This exchange bypasses redirect following, cookie processing and
         // response publication. Its socket closes after the final headers.
-        let (message, _) = self.exchange(
-            target, Party::Document { origin: Some(origin), credentials: false }, &options, &wire, BodyLimits::uniform(0), deadline, false,
-            events, "script-cors-preflight", false, None, None, None, None, true,
-            ScriptRedirect::Follow, None,
-        )?;
-        cors.check_response(&message.headers)?;
+        let (message, _) = self.exchange(Exchange {
+            url: target, party: Party::Document { origin: Some(origin), credentials: false },
+            outgoing: &options, head: &wire, limits: BodyLimits::uniform(0), deadline, keep_connection: false,
+            kind: "script-cors-preflight", document: false, image: None, opaque_mime: None,
+            head_only: true, redirect: ScriptRedirect::Follow, route: None,
+        }, events, None, None)?;
+        route.check_cors(&message.headers)?;
         if !(200..=299).contains(&message.status) {
             return Err("CORS preflight response status was not successful.".into());
         }
@@ -533,50 +523,20 @@ impl<'a> Pool<'a> {
         Ok(())
     }
 
-    #[cfg(test)]
-    pub(crate) fn fetch_script_request(
-        &self,
-        url: &HttpUrl,
-        request: &ScriptRequest,
-        limit: usize,
-        origin: &Origin,
-        credentials: ScriptCredentials,
-        policy: &crate::csp::PolicySet,
-        guard: &ResourceFilter<'_>,
-    ) -> Result<Response, String> {
-        self.fetch_script_request_observed(
-            url, request, limit, origin, credentials, policy, guard, false, false, FetchMode::Normal,
-            ScriptRedirect::Follow, ScriptOriginHeader::Owner, None, None, None,
-        ).map(|(response, _)| response)
-    }
-
-    pub(crate) fn fetch_script_request_observed(
-        &self,
-        url: &HttpUrl,
-        request: &ScriptRequest,
-        limit: usize,
-        origin: &Origin,
-        credentials: ScriptCredentials,
-        policy: &crate::csp::PolicySet,
-        guard: &ResourceFilter<'_>,
-        force_preflight: bool,
-        script_mode: impl Into<ScriptFetchMode>,
-        cache_mode: FetchMode,
-        redirect: ScriptRedirect,
-        origin_header: ScriptOriginHeader,
-        // With the address of the document that `about:client` stands for.
-        referrer: Option<(&super::script_referrer::Spec, &HttpUrl)>,
-        mut on_response: Option<&mut dyn FnMut(ScriptResponseKind, ResponseUpdate<'_>)>,
-        body_sent: Option<&mut dyn FnMut()>,
-    ) -> Result<(Response, ScriptResponseKind), String> {
-        let script_mode = script_mode.into();
-        let no_cors = script_mode == ScriptFetchMode::NoCors;
+    /// The request of a script. It sees the answer only as far as the mode
+    /// of its request allows.
+    pub(crate) fn fetch_for_script(&self, fetch: Fetch<'_>, policy: &crate::csp::PolicySet) -> Result<Response, String> {
+        let Fetch { url, payload, mode, credentials, redirect, mut on_response, body_sent, guard, .. } = fetch;
+        let Request::Script { request, origin, origin_header } = payload else {
+            return Err("Only a script asks this way.".into());
+        };
+        let no_cors = mode == Mode::NoCors;
         // Admission validates even fields not needed by the selected CORS path.
         request.wire_headers()?;
         if no_cors && !request.method.cors_safelisted() {
             return Err("The native no-cors request method is outside the safelist.".into());
         }
-        if no_cors && request.method == ScriptMethod::Post && origin_header != ScriptOriginHeader::Null {
+        if no_cors && request.method == ScriptMethod::Post && *origin_header != ScriptOriginHeader::Null {
             return Err("A no-cors POST requires a suppressed Origin.".into());
         }
         // Direct transport callers and worker snapshots share this initial
@@ -586,10 +546,9 @@ impl<'a> Pool<'a> {
         })?;
         let url = source.url.as_ref().ok_or("Script request lost HTTP(S) authority.")?;
         let upgrade = policy.upgrades_insecure_requests(usize::MAX)?;
-        let crossed = std::sync::atomic::AtomicBool::new(false);
         let seen_first_hop = std::sync::atomic::AtomicBool::new(false);
         let filter = |target: &HttpUrl| {
-            guard(target)?;
+            if let Some(guard) = guard { guard(target)?; }
             let redirected = seen_first_hop.swap(true, Ordering::Relaxed);
             let location = crate::navigation::Location {
                 url: Some(target.clone()),
@@ -609,104 +568,56 @@ impl<'a> Pool<'a> {
                 if no_cors && !request.cors_unsafe_header_names()?.is_empty() {
                     return Err("The foreign no-cors request headers are outside the safelist.".into());
                 }
-                if !no_cors && origin_header == ScriptOriginHeader::Null {
+                if !no_cors && *origin_header == ScriptOriginHeader::Null {
                     return Err("This script Origin policy requires a same-origin target.".into());
                 }
-                crossed.store(true, Ordering::Release);
             }
             Ok(())
         };
-        let outgoing = Request::Script {
-            request: request.try_copy()?,
-            origin: origin.clone(),
-            origin_header,
-        };
-        let config = media_cors::Config {
-            origin,
-            credentials: if credentials == ScriptCredentials::Include {
-                MediaCredentials::Include
-            } else {
-                MediaCredentials::SameOrigin
-            },
-            omit: credentials == ScriptCredentials::Omit,
-        };
         let observe = on_response.is_some();
-        let response_kind = || {
-            if !crossed.load(Ordering::Acquire) {
-                ScriptResponseKind::Basic
-            } else if no_cors {
-                ScriptResponseKind::Opaque
-            } else {
-                ScriptResponseKind::Cors
-            }
-        };
         let mut publish = |mut update: ResponseUpdate<'_>| {
-            let kind = response_kind();
-            match &mut update {
-                ResponseUpdate::Headers(response) if kind != ScriptResponseKind::Opaque => {
-                    filter_response_headers(&mut response.headers, kind == ScriptResponseKind::Cors, credentials);
+            // The bytes of an opaque answer are never published.
+            if let ResponseUpdate::Headers(response) = &mut update {
+                if response.kind != ResponseKind::Opaque {
+                    filter_response_headers(&mut response.headers, response.kind == ResponseKind::Cors, credentials);
                 }
-                ResponseUpdate::Body(..) if kind == ScriptResponseKind::Opaque => return,
-                _ => {}
             }
             if let Some(on_response) = on_response.as_deref_mut() {
-                on_response(kind, update);
+                on_response(update);
             }
         };
-        let resource = ResourceFetch::Script {
-            config,
-            force_preflight,
-            no_cors,
-            script_mode,
-            redirect,
-            referrer: referrer.map(|(spec, document)| spec.hops(document)),
-            response: observe.then_some(&mut publish as &mut dyn FnMut(ResponseUpdate<'_>)),
-            body_sent,
-        };
-        let mut response = fetch_in_pool_upgraded(
-            self,
-            url,
-            &outgoing,
-            BodyLimits::uniform(limit),
-            None,
-            cache_mode,
-            true,
-            "script-request",
-            false,
-            None,
-            Some(&filter),
-            Some(resource),
-            upgrade,
-        ).inspect_err(|_| {
+        let mut response = self.fetch(Fetch {
+            url, payload, destination: Destination::Request, kind: "script-request", origin: Some(origin),
+            mode, credentials, redirect, cache: fetch.cache, limit: fetch.limit, upgrade_insecure: upgrade,
+            embedder: Embedder::default(), guard: Some(&filter), referrer: fetch.referrer,
+            force_preflight: fetch.force_preflight, keep_connection: true,
+            on_response: observe.then_some(&mut publish as &mut dyn FnMut(ResponseUpdate<'_>)),
+            body_sent: body_sent.map(|sent| sent as &mut dyn FnMut()),
+        }).inspect_err(|_| {
             if let Some(cache) = self.script_preflight_cache.filter(|_| !no_cors) {
                 // Conservatively evict the document's grants on exchange
                 // failure, including a refusal after reusing a cached grant.
                 cache.clear();
             }
         })?;
-        let kind = if redirect == ScriptRedirect::Manual && is_redirect(response.status) {
-            ScriptResponseKind::OpaqueRedirect
-        } else {
-            response_kind()
-        };
-        if matches!(kind, ScriptResponseKind::Opaque | ScriptResponseKind::OpaqueRedirect) {
+        if matches!(response.kind, ResponseKind::Opaque | ResponseKind::OpaqueRedirect) {
             response.status = OPAQUE_STATUS;
             response.status_text = String::new();
             response.headers = Vec::new();
             response.body = Vec::new();
             response.encoded_body_bytes = 0;
-            if kind == ScriptResponseKind::Opaque {
+            if response.kind == ResponseKind::Opaque {
                 response.redirected = false;
                 response.fragment = None;
             }
         } else {
             filter_response_headers(
                 &mut response.headers,
-                kind == ScriptResponseKind::Cors,
+                response.kind == ResponseKind::Cors,
                 credentials,
             );
         }
-        Ok((response, kind))
+        Ok(response)
     }
 }
 #[cfg(test)]

@@ -53,7 +53,7 @@ fn complete(manager: &mut Manager) {
 }
 fn response(body: &[u8], disposition: &str) -> http::Response {
     http::Response {
-        document_timing:None,
+        document_timing:None, kind: crate::http::ResponseKind::Basic, hops: Vec::new(),
         redirected: false,
         url: crate::url::parse("https://download.invalid/payload")
             .unwrap()

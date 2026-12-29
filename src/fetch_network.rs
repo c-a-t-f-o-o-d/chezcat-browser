@@ -891,7 +891,7 @@ mod tests {
         let used = Arc::new(AtomicUsize::new(0));
         let download = Download::new(Lease::empty(Arc::clone(&used)));
         let response = crate::http::Response {
-            document_timing: None,
+            document_timing: None, kind: crate::http::ResponseKind::Basic, hops: Vec::new(),
             url: crate::url::parse("http://fetch.test/").unwrap().0,
             redirected: false,
             fragment: None,
@@ -906,7 +906,7 @@ mod tests {
             events: Vec::new(),
         };
         let (reply, charge) = crate::script_request_core::Reply::finish(
-            response, crate::http::script_request::ScriptResponseKind::Basic,
+            response,
             None, None, Arc::clone(&used), usize::MAX,
         ).unwrap();
         assert!(download.receive(reply.into_body_snapshot(charge, usize::MAX).unwrap(), true));

@@ -1,0 +1,85 @@
+script - own: [script no-cors same-origin - own=1] 5 open, cookie
+script - near:  Cross-origin classic scripts require an HTTPS document and HTTPS destination; HTTP origin changes and mixed content are blocked.
+script - kept:  Cross-origin classic scripts require an HTTPS document and HTTPS destination; HTTP origin changes and mixed content are blocked.
+script - back:  Cross-origin classic scripts require an HTTPS document and HTTPS destination; HTTP origin changes and mixed content are blocked.
+script - on:  Cross-origin classic scripts require an HTTPS document and HTTPS destination; HTTP origin changes and mixed content are blocked.
+script corp own: [script no-cors same-origin - own=1] 5 open, cookie
+script corp near:  Cross-origin classic scripts require an HTTPS document and HTTPS destination; HTTP origin changes and mixed content are blocked.
+script corp kept:  Cross-origin classic scripts require an HTTPS document and HTTPS destination; HTTP origin changes and mixed content are blocked.
+script corp back:  Cross-origin classic scripts require an HTTPS document and HTTPS destination; HTTP origin changes and mixed content are blocked.
+script corp on:  Cross-origin classic scripts require an HTTPS document and HTTPS destination; HTTP origin changes and mixed content are blocked.
+script bare own: [script no-cors same-origin - own=1] 5 open, cookie
+script bare near:  Cross-origin classic scripts require an HTTPS document and HTTPS destination; HTTP origin changes and mixed content are blocked.
+script bare kept:  Cross-origin classic scripts require an HTTPS document and HTTPS destination; HTTP origin changes and mixed content are blocked.
+script bare back:  Cross-origin classic scripts require an HTTPS document and HTTPS destination; HTTP origin changes and mixed content are blocked.
+script bare on:  Cross-origin classic scripts require an HTTPS document and HTTPS destination; HTTP origin changes and mixed content are blocked.
+script cors own: [script cors same-origin - own=1] 5 open, cookie
+script cors near:  Cross-origin classic scripts require an HTTPS document and HTTPS destination; HTTP origin changes and mixed content are blocked.
+script cors kept:  Cross-origin classic scripts require an HTTPS document and HTTPS destination; HTTP origin changes and mixed content are blocked.
+script cors back:  Cross-origin classic scripts require an HTTPS document and HTTPS destination; HTTP origin changes and mixed content are blocked.
+script cors on:  Cross-origin classic scripts require an HTTPS document and HTTPS destination; HTTP origin changes and mixed content are blocked.
+script credentials own: [script cors same-origin - own=1] 5 open, cookie
+script credentials near:  Cross-origin classic scripts require an HTTPS document and HTTPS destination; HTTP origin changes and mixed content are blocked.
+script credentials kept:  Cross-origin classic scripts require an HTTPS document and HTTPS destination; HTTP origin changes and mixed content are blocked.
+script credentials back:  Cross-origin classic scripts require an HTTPS document and HTTPS destination; HTTP origin changes and mixed content are blocked.
+script credentials on:  Cross-origin classic scripts require an HTTPS document and HTTPS destination; HTTP origin changes and mixed content are blocked.
+style - own: [style no-cors same-origin - own=1] 5 open, cookie
+style - near: [style no-cors same-site - own=1] 5 opaque, cookie
+style - kept: [style no-cors same-site - own=1] Cross-Origin-Resource-Policy same-origin blocked this resource response., cookie
+style - back: [style no-cors same-site - own=1][style no-cors same-site - own=1] 5 opaque, cookie
+style - on: [style no-cors same-site - own=1][style no-cors cross-site - -] 5 opaque
+style corp own: [style no-cors same-origin - own=1] 5 open, cookie
+style corp near: [style no-cors same-site - own=1] Cross-Origin-Embedder-Policy require-corp needs an explicit response grant., cookie
+style corp kept: [style no-cors same-site - own=1] Cross-Origin-Resource-Policy same-origin blocked this resource response., cookie
+style corp back: [style no-cors same-site - own=1] Cross-Origin-Embedder-Policy require-corp needs an explicit response grant.
+style corp on: [style no-cors same-site - own=1] Cross-Origin-Embedder-Policy require-corp needs an explicit response grant.
+style bare own: [style no-cors same-origin - own=1] 5 open, cookie
+style bare near: [style no-cors same-site - -] 5 opaque
+style bare kept: [style no-cors same-site - -] Cross-Origin-Resource-Policy same-origin blocked this resource response.
+style bare back: [style no-cors same-site - -][style no-cors same-site - -] 5 opaque
+style bare on: [style no-cors same-site - -][style no-cors cross-site - -] 5 opaque
+style cors own: [style cors same-origin - own=1] 5 open, cookie
+style cors near: [style cors same-site page -] 5 open
+style cors kept: [style cors same-site page -] 5 open
+style cors back: [style cors same-site page -][style cors same-site null -] 5 open
+style cors on: [style cors same-site page -][style cors cross-site null -] 5 open
+style credentials own: [style cors same-origin - own=1] 5 open, cookie
+style credentials near: [style cors same-site page own=1] 5 open, cookie
+style credentials kept: [style cors same-site page own=1] 5 open, cookie
+style credentials back: [style cors same-site page own=1][style cors same-site null own=1] 5 open, cookie
+style credentials on: [style cors same-site page own=1][style cors cross-site null -] 5 open
+image - own: [image no-cors same-origin - own=1] 14 open, cookie
+image - near: [image no-cors same-site - -] Cross-origin image requires a public wildcard response.
+image - kept: [image no-cors same-site - -] Cross-Origin-Resource-Policy same-origin blocked this resource response.
+image - back: [image no-cors same-site - -] Cross-origin image requires a public wildcard response.
+image - on: [image no-cors same-site - -] Cross-origin image requires a public wildcard response.
+image cors own: [image cors same-origin - own=1] 14 open, cookie
+image cors near: [image cors same-site page -] 14 open
+image cors kept: [image cors same-site page -] 14 open
+image cors back: [image cors same-site page -][image cors same-site null -] 14 open
+image cors on: [image cors same-site page -][image cors cross-site null -] 14 open
+image credentials own: [image cors same-origin - own=1] 14 open, cookie
+image credentials near: [image cors same-site page own=1] 14 open, cookie
+image credentials kept: [image cors same-site page own=1] 14 open, cookie
+image credentials back: [image cors same-site page own=1][image cors same-site null own=1] 14 open, cookie
+image credentials on: [image cors same-site page own=1][image cors cross-site null -] 14 open
+font cors own: [font cors same-origin - own=1] 5 open, cookie
+font cors near: [font cors same-site page -] 5 open
+font cors kept: [font cors same-site page -] 5 open
+font cors back: [font cors same-site page -][font cors same-site null -] 5 open
+font cors on: [font cors same-site page -][font cors cross-site null -] 5 open
+media - own: [- - - - own=1] 5 open, cookie
+media - near:  Cross-origin resource navigation or redirect was blocked.
+media - kept:  Cross-origin resource navigation or redirect was blocked.
+media - back:  Cross-origin resource navigation or redirect was blocked.
+media - on:  Cross-origin resource navigation or redirect was blocked.
+media cors own: [- - - - own=1] 5 open, cookie
+media cors near: [- - - page -] 5 open
+media cors kept: [- - - page -] 5 open
+media cors back: [- - - page -][- - - null -] 5 open
+media cors on: [- - - page -][- - - null -] 5 open
+media credentials own: [- - - - own=1] 5 open, cookie
+media credentials near: [- - - page own=1] 5 open, cookie
+media credentials kept: [- - - page own=1] 5 open, cookie
+media credentials back: [- - - page own=1][- - - null own=1] 5 open, cookie
+media credentials on: [- - - page own=1][- - - null -] 5 open

@@ -555,26 +555,20 @@ fn fetch(
     let mut reservation = job.request.parser_network.as_ref().map(|network| network.reserve(document_limit, &job.cancel)).transpose()?;
     let wire_limit = reservation.as_ref().map_or(document_limit, loader::NetworkReservation::limit);
     let mode = job.request.parser_network.as_ref().map_or(crate::http::FetchMode::Normal, loader::ParserNetwork::mode);
-    let fetched = pool.fetch_classic_script_upgraded(
-        url,
-        wire_limit,
-        wire_limit,
-        &origin,
-        mode,
-        job.request.cors_mode,
-        &filter,
-        job.request.policy.upgrades_insecure_requests(job.request.policy_node)?,
-        job.request.policy.requires_corp_cross_origin_resources(),
-        job.request.policy.uses_credentialless_resources(),
-    );
+    let fetched = pool.fetch(crate::http::Fetch {
+        cache: mode,
+        upgrade_insecure: job.request.policy.upgrades_insecure_requests(job.request.policy_node)?,
+        embedder: crate::http::Embedder::of(&job.request.policy),
+        ..crate::http::Fetch::file(url, &origin, crate::http::Destination::Script, "SCRIPT", job.request.cors_mode, wire_limit, &filter)
+    });
     if let Some(reservation) = &mut reservation {
         let received = fetched.as_ref()
-            .map_or_else(|failure| failure.received_bytes, |fetched| fetched.received_bytes);
+            .map_or_else(|failure| failure.received_bytes, |response| response.body.len());
         reservation.charge(received);
     }
     drop(reservation);
-    let fetched = fetched.map_err(|failure| failure.message)?;
-    let response = fetched.response;
+    let response = fetched?;
+    let muted_errors = response.kind == crate::http::ResponseKind::Opaque;
     let content_type = crate::http::response_content_type(&response.headers).unwrap_or("").to_owned();
     events.extend(response.events);
     if !(200..300).contains(&response.status) {
@@ -585,7 +579,7 @@ fn fetch(
     }
     if job.request.parser_network.is_some() {
         loader::check_script_type(&response.headers, job.request.cors_mode == crate::http::CorsSettingsMode::NoCors
-            && job.request.policy.uses_credentialless_resources() && fetched.muted_errors)?;
+            && job.request.policy.uses_credentialless_resources() && muted_errors)?;
     } else if !loader::javascript_mime(&loader::media_type(&content_type)) {
         return Err("Dynamic external scripts require a JavaScript Content-Type.".into());
     }
@@ -594,7 +588,7 @@ fn fetch(
     };
     let source = loader::page_decode::decode(job.side, loader::page_decode::Script {
         bytes: response.body.as_slice().into(), content_type: content_type.as_str().into(), fallback: job.request.fallback_encoding, limit: source_limit,
-        integrity: job.request.integrity.as_deref().map(Into::into), comparable: !fetched.muted_errors,
+        integrity: job.request.integrity.as_deref().map(Into::into), comparable: !muted_errors,
     }, &check)?;
     events.push(format!(
         "DYNAMIC SCRIPT node {}: loaded {} bytes from {}",
@@ -606,7 +600,7 @@ fn fetch(
     Ok(loader::Script {
         node: job.request.node,
         source,
-        label: loader::ScriptLabel::network(&response.url, fetched.muted_errors),
+        label: loader::ScriptLabel::network(&response.url, muted_errors),
     })
 }
 
