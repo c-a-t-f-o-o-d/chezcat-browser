@@ -870,5 +870,7 @@ mod decoding {
     }
 }
 
+#[path = "wasm_exec.rs"]
+pub mod exec;
 #[path = "wasm_validate.rs"]
 pub mod validate;
