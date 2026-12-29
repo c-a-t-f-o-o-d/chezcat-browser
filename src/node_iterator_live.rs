@@ -70,6 +70,7 @@ mod tests {
   host.deny_child=false;assert!(matches!(runtime.node_iterator_builtin(Op::Next,&[],Value::Object(id),&mut host).unwrap(),Value::Host(2)));
   assert_eq!(runtime.binding_value(runtime.global_environment,"calls").unwrap().to_number(),3.0);
  }
+ include!("node_iterator_live_tests.rs");
 }
 impl Runtime {
  fn iterator_link(&mut self,node:u32,key:&str,host:&mut dyn Host)->Result<Option<u32>,Fault>{
