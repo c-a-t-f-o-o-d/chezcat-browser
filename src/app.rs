@@ -2003,7 +2003,8 @@ impl App {
         let same_document = location.url == self.location.url
             && location.path == self.location.path
             && location.root == self.location.root
-            && (!self.current_request.is_post() || fragment_navigation);
+            && (!self.current_request.is_post() || fragment_navigation)
+            && !self.page_has_gone();
         if !same_document && (self.native_page.enabled() || location.url.is_some() || crate::media::is_local_media(&location)) {
             self.start_network_request_with_link_origin(
                 location,
@@ -2134,7 +2135,7 @@ impl App {
                 return;
             }
         };
-        let same_document = target.is_same_document(self.script_epoch, &self.location);
+        let same_document = target.is_same_document(self.script_epoch, &self.location) && !self.page_has_gone();
         let index = target.index;
         if same_document {
             self.cancel_provisional_navigation();

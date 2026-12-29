@@ -321,7 +321,114 @@ fn a_page_process_that_ends_takes_only_its_own_page_with_it() {
     let side = session.with_tab(tabs[0], |app| app.page_side).unwrap();
     crate::loader::page_process::tests::kill(side);
     all(&mut session, "the end of the page", |session| session.with_tab(tabs[0], |app| !app.native_page_active()).unwrap());
-    // Everybody else goes on. The tab can read its next page, but its history
-    // was in the process, so it does not show one yet.
+    // Everybody else goes on, and the tab with a new process too.
     for tab in &tabs[1..] { runs(&mut session, *tab); }
+    session.with_tab(tabs[0], |app| {
+        assert!(app.failed && app.status.contains("ended unexpectedly. Reload"), "{}", app.status);
+        assert_eq!(app.location, site.at("/"));
+        app.reload();
+    }).unwrap();
+    for tab in tabs { runs(&mut session, tab); }
+}
+
+/// The first tab, with its page in its process.
+fn there(run: impl FnOnce(&mut App)) {
+    let (mut session, tabs) = tabs();
+    session.with_tab(tabs[0], |app| { app.resize(640, 480); run(app) }).unwrap();
+}
+
+/// Ends the process of a page, and waits until its tab has heard of it.
+fn end(app: &mut App) {
+    crate::loader::page_process::tests::kill(app.page_side);
+    until(app, "the end of the page", |app| !app.native_page_active() && app.history.local().is_some());
+}
+
+const ENTRIES: &[u8] = b"<!doctype html><title>first</title><script>var s=history.state;document.title=location.pathname+location.search+' '+(s&&s.n)+' '+history.length;\
+    onpopstate=function(e){document.title='pop '+(e.state&&e.state.n)+' '+location.search}</script>";
+
+#[test]
+fn a_tab_keeps_its_history_when_its_page_process_ends() {
+    let site = Site::new(&[("/", "text/html", ENTRIES), ("/b", "text/html", ENTRIES), ("/push", "text/html",
+        b"<!doctype html><title>push</title><script>onload=function(){setTimeout(function(){history.replaceState({n:1},'','?one');history.pushState({n:2},'','?two');document.title='pushed'},0)}</script>")]);
+    there(|app| {
+        app.navigate_location(site.at("/"), true);
+        title(app, "/ null 2");
+        app.navigate_location(site.at("/push"), true);
+        title(app, "pushed");
+        // Nothing came from the page since its last turn.
+        end(app);
+        assert_eq!(app.location.url.as_ref().and_then(|url| url.query.as_deref()), Some("two"));
+        assert_eq!(app.address.text(), app.location.display());
+        // Another page after it, and back over the entries that the page made.
+        app.navigate_location(site.at("/b"), true);
+        title(app, "/b null 5");
+        end(app);
+        app.reload();
+        title(app, "/b null 5");
+        app.key(0x25, false, false, true);
+        title(app, "pushed");
+        assert_eq!(app.location.url.as_ref().and_then(|url| url.query.as_deref()), Some("two"));
+    });
+}
+
+#[test]
+fn a_tab_opens_its_pages_after_its_process_ended_at_any_moment() {
+    let site = Site::new(&[("/", "text/html", b"<title>markup</title><p>Text<script src=/a.js></script><script>document.title='shown'</script>"),
+        ("/a.js", "text/javascript", b"var a=1"), ("/ok", "text/html", b"<title>fine</title><script>document.title='ok'</script>")]);
+    there(|app| for wait in [0, 1, 2, 3, 5, 8, 12, 20, 40] {
+        app.navigate_location(site.at("/"), true);
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(wait) { app.poll_load(); app.poll_page_timer(); }
+        crate::loader::page_process::tests::kill(app.page_side);
+        // It either shows the page or says why not.
+        until(app, &format!("an end after {wait} ms"), |app| !app.is_loading() && (app.document.title == "shown" || app.failed));
+        app.navigate_location(site.at("/ok"), true);
+        // The window can hear of the end only now. The new load was in that
+        // process too, so the tab says it and the next try works.
+        until(app, "the next page", |app| app.document.title == "ok" || app.failed);
+        if app.failed {
+            assert!(app.status.contains("ended"), "{}", app.status);
+            app.navigate_location(site.at("/ok"), true);
+        }
+        title(app, "ok");
+    });
+}
+
+#[test]
+fn a_tab_whose_page_has_ended_loads_what_would_be_a_move_inside_of_it() {
+    let site = Site::new(&[("/", "text/html", ENTRIES), ("/push", "text/html",
+        b"<!doctype html><title>push</title><p id=x>x<script>onhashchange=function(){document.title='moved to '+location.hash};onload=function(){setTimeout(function(){if(!location.search)history.pushState({n:1},'','?one');document.title=location.search+location.hash+' '+history.length},0)}</script>")]);
+    there(|app| {
+        app.navigate_location(site.at("/push"), true);
+        title(app, "?one 3");
+        // Back to an entry of the same document.
+        end(app);
+        app.key(0x25, false, false, true);
+        title(app, "?one 3");
+        // The same address again adds no entry.
+        end(app);
+        app.navigate_location(site.at("/push?one"), true);
+        title(app, "?one 3");
+        // A fragment of the page that has ended.
+        end(app);
+        let next = crate::navigation::resolve("#x", &app.location).unwrap();
+        app.navigate_location(next, true);
+        until(app, "the fragment", |app| app.document.title == "?one#x 4");
+        // The new page moves in itself again. It is not loaded anew.
+        let next = crate::navigation::resolve("#y", &app.location).unwrap();
+        app.navigate_location(next, true);
+        title(app, "moved to #y");
+    });
+}
+
+#[test]
+fn a_tab_keeps_the_entry_that_the_last_frame_of_its_page_belongs_to() {
+    let site = Site::new(&[("/", "text/html", b"<title>x</title><p>Text<script>onload=function(){setTimeout(function(){\
+        history.pushState({n:1},'','?shown');document.title='ends after this frame'},0)}</script>")]);
+    there(|app| {
+        app.navigate_location(site.at("/"), true);
+        until(app, "the end of the page", |app| app.failed && app.history.local().is_some());
+        assert_eq!(app.location.url.as_ref().and_then(|url| url.query.as_deref()), Some("shown"));
+        assert_eq!(app.history.local().unwrap().borrow().len(), 3);
+    });
 }

@@ -419,12 +419,16 @@ mod tests {
             release.send(()).unwrap();
             // This read runs after every hover receipt has been sent.
             assert_eq!(app.test_page_read(|doc, _, _| doc.native_hover.get()), None);
+            // The receipt of that read follows its value. It is there once the
+            // page has begun another command.
+            app.test_page_read(|_, _, _| ());
             let outstanding = |app: &App| app.native_page.worker.as_ref().unwrap().outstanding();
-            assert_eq!(outstanding(app), 14);
+            assert_eq!(outstanding(app), 15);
             assert!(app.poll_native_page());
-            assert_eq!(outstanding(app), 13, "the first observation is a separate turn");
+            assert_eq!(outstanding(app), 14, "the first observation is a separate turn");
             assert!(app.poll_native_page());
-            assert_eq!(outstanding(app), 0, "the final observation is the turn after all receipts");
+            assert_eq!(outstanding(app), 1, "the first read is the turn after all receipts");
+            drive(app, |app| app.native_page.worker.as_ref().unwrap().outstanding() == 0);
             assert!(!app.poll_native_page());
             app.test_wait_for_native_page();
         }).unwrap();
@@ -1264,7 +1268,7 @@ mod tests {
             assert!(app.native_input_pending());
             release.send(()).unwrap();
             drive(app, |a| !a.native_page_active() && a.history.local().is_some());
-            assert!(app.status.contains("worker stopped unexpectedly"));
+            assert!(app.status.contains("ended unexpectedly. Reload"));
             assert!(app.pending.is_none() && !app.native_page_busy());
             assert_eq!(app.history_controls(), history);
             assert_eq!(app.script_epoch, source.document);

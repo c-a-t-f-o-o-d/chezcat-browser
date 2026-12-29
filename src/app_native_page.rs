@@ -79,6 +79,8 @@ pub(super) struct NativePage {
     /// frame comes before the result of its turn.
     readiness_from: Option<Ticket>,
     stopped: bool,
+    /// The page has ended, and the tab has no document until it loads one.
+    gone: bool,
     // Input can resume this worker without resuming an abandoned document load.
     load_cancelled: bool,
     pub(super) background: super::backgrounds::NativeBackground,
@@ -420,6 +422,9 @@ impl App {
         Ok(Some(InitialPageWorker { worker, handoff, views }))
     }
 
+    /// Nothing can move inside of a document that has gone.
+    pub(super) fn page_has_gone(&self) -> bool { self.native_page.gone }
+
     pub(super) fn waiting_for_native_history(&self) -> bool {
         self.native_page.worker.is_none() && self.native_page.history_return.is_some()
     }
@@ -442,6 +447,7 @@ impl App {
             owner: self.native_page.owner.take(),
             history_return: self.native_page.history_return.take(),
             revision: self.native_page.revision,
+            gone: true,
             ..NativePage::default()
         };
         self.committed_request = None;
@@ -508,6 +514,7 @@ impl App {
         sources: Vec<Script>, policy: crate::csp::PolicySet, images_pending: bool, initial: Option<InitialPageWorker>,
     ) -> Result<(),String> {
         self.native_page.document = Some(waiting);
+        self.native_page.gone = false;
         self.retire_native_resources();
         self.native_page.paused_requests = None;
         self.native_page.script_history = None;
@@ -763,7 +770,7 @@ impl App {
         match event {
             Err(_) => {
                 self.cancel_beforeunload();
-                self.retire_failed_native_page("The document worker stopped unexpectedly.".into());
+                self.retire_failed_native_page("This page has ended unexpectedly. Reload it to open it again.".into());
                 return true;
             }
             Ok(Some(event)) => {
