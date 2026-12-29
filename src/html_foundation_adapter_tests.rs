@@ -252,3 +252,5 @@ fn native_parser_data_adapter() -> Result<(), String> {
         encode("adapter_request: Malformed native parser request.")));
     Ok(())
 }
+
+include!("html_foundation_adapter_extra_tests.rs");
