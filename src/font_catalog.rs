@@ -102,10 +102,21 @@ impl Drop for Object {
 /// What tells the file of a font from others: the reference of Windows, the
 /// size, the time of the last change and the place in the file.
 #[derive(Clone, PartialEq, Eq)]
-pub(super) struct Key { reference: Box<[u8]>, size: u64, written: u64, index: u32 }
+struct FileKey { reference: Box<[u8]>, size: u64, written: u64, index: u32 }
 
 #[cfg(test)]
-crate::wire::wire!(struct Key { reference, size, written, index });
+crate::wire::wire!(struct FileKey { reference, size, written, index });
+
+impl std::fmt::Debug for FileKey {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { out.write_str("Key") }
+}
+
+/// The face and the contents of the file from which it was read.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct Key { file: FileKey, digest: [u8; 32] }
+
+#[cfg(test)]
+crate::wire::wire!(struct Key { file, digest });
 
 impl std::fmt::Debug for Key {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { out.write_str("Key") }
@@ -115,7 +126,7 @@ impl std::fmt::Debug for Key {
 pub(super) struct Catalog { collection: Object, folder: Vec<u16> }
 
 /// A font of the catalog that may be read.
-pub(super) struct Listed { stream: Object, pub(super) key: Key }
+pub(super) struct Listed { stream: Object, key: FileKey }
 
 impl Catalog {
     /// The present catalog. `fresh` looks for fonts that came or went since the
@@ -201,7 +212,7 @@ unsafe fn admitted(font: &Object, weight: u16, italic: bool, folder: &[u16]) -> 
         let mut value = 0;
         (own(stream.raw(), &mut value) >= 0).then_some(value)
     };
-    let key = Key { reference, size: number(method::STREAM_SIZE)?, written: number(method::STREAM_WRITTEN)?, index: face.number(method::FACE_INDEX) };
+    let key = FileKey { reference, size: number(method::STREAM_SIZE)?, written: number(method::STREAM_WRITTEN)?, index: face.number(method::FACE_INDEX) };
     Some(Listed { stream, key })
 }
 
@@ -226,6 +237,13 @@ impl Listed {
     pub(super) fn part(&self, at: u64, size: usize) -> Option<Vec<u8>> {
         if size == 0 || at.checked_add(size as u64)? > self.key.size { return None; }
         unsafe { Fragment::new(&self.stream, at, size as u64) }.map(|part| part.bytes().to_vec())
+    }
+
+    /// Use the same bytes for the cache key and the font reader.
+    pub(super) fn read_keyed(self) -> Option<(Key, Vec<u8>)> {
+        let bytes = self.read()?;
+        let key = Key { file: self.key, digest: crate::crypto_hash::sha256(&bytes) };
+        Some((key, bytes))
     }
 
     /// The whole file, as long as it has the size that it had in the catalog.
