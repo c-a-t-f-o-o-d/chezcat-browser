@@ -2,7 +2,7 @@
 use super::*;
 
 fn page(content:&str, value:&str, rules:&str, zoom:f32, fonts:&Book)->(Document,Layout) {
-    let d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{padding-top:40px;font:16px Geometry;line-height:{value}}}{rules}</style><body>{content}</body>"));
+    let d=crate::html::parse(&format!("<!doctype html><style>html,body{{margin:0;padding:0}}body{{padding-top:40px;font:16px Geometry;line-height:{value}}}{rules}</style><body>{content}</body>"));
     let p=build_viewport_with_fonts(&d,600,480,zoom,&HashMap::new(),&HashMap::new(),None,fonts);
     (d,p)
 }

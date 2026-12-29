@@ -172,7 +172,7 @@ fn reset(style: &mut Style, parent: Option<&Style>, name: &str) {
             if let Some(space) = wrap(style.white_space, inherited) { style.white_space = space; }
         }
         "tab-size" => {style.tab_size = parent.map_or(TabSize::Spaces(8.0), |parent| parent.tab_size.clone());style.tab_size_known=parent.is_none_or(|parent|parent.tab_size_known);},
-        name if vertical_align::property(name) => vertical_align::reset(style, None, name),
+        name if vertical_align::property(name) => vertical_align::reset(style, parent.filter(|_| name == "dominant-baseline"), name),
         _ => {}
     }
 }

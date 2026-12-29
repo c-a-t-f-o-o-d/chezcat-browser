@@ -251,7 +251,7 @@ impl Engine<'_> {
                 let border = self.border(&original, width);
                 let vertical = padding[0] + padding[2] + border[0] + border[2];
                 let used = self.table_cell_style(&original, padding, border, widths[column]);
-                let minimum_line_height = self.line_metrics(&used);
+                let minimum_line_height = self.root_strut(&used);
                 let prior = std::mem::replace(
                     &mut self.flow,
                     Flow::new(
