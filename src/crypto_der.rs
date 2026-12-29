@@ -1020,6 +1020,134 @@ pub fn encode_utc_time(value: &UtcTime, context: UtcTimeAdmission)
     encode(UTC_TIME_TAG, &content).map_err(UtcTimeCodecError::Invalid)
 }
 
+const OBJECT_DESCRIPTOR_TAG: Tag = Tag {
+    class: TagClass::Universal, constructed: false, number: 7,
+};
+
+/// A supported registered graphic occurrence retains its entry association.
+/// This narrow profile does not turn a visual likeness into character identity.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DescriptorGraphic {
+    Space,
+    Ir6(u8),
+    Ir100(u8),
+    UnsupportedAssociation(u16, u8),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ObjectDescriptor {
+    pub graphics: Vec<DescriptorGraphic>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ObjectDescriptorError {
+    Invalid(String),
+    UnsupportedAssociation,
+}
+
+/// The selected eight-bit profile starts with ISO-IR 6 in G0/GL. ISO-IR 100
+/// is a 96-position G1/GR set and requires both designation and invocation.
+/// Other registrations need their own source-bound descriptors before use.
+fn descriptor_contents(value: &ObjectDescriptor) -> Result<Vec<u8>, ObjectDescriptorError> {
+    if value.graphics.len() > MAX_VALUE_BYTES {
+        return Err(ObjectDescriptorError::Invalid("ObjectDescriptor character limit exceeded.".into()));
+    }
+    let mut out = Vec::new();
+    let mut ir100_in_gr = false;
+    for graphic in &value.graphics {
+        let needed = if matches!(graphic, DescriptorGraphic::Ir100(_)) && !ir100_in_gr { 6 } else { 1 };
+        if out.len().checked_add(needed).filter(|&size| size <= MAX_VALUE_BYTES).is_none() {
+            return Err(ObjectDescriptorError::Invalid("ObjectDescriptor size limit exceeded.".into()));
+        }
+        out.try_reserve(needed).map_err(|_| ObjectDescriptorError::Invalid(
+            "ObjectDescriptor allocation failed.".into()))?;
+        match *graphic {
+            DescriptorGraphic::Space => out.push(b' '),
+            DescriptorGraphic::Ir6(position) if (0x21..=0x7e).contains(&position) => out.push(position),
+            DescriptorGraphic::Ir100(position) if (0xa0..=0xff).contains(&position) => {
+                if !ir100_in_gr {
+                    out.extend_from_slice(&[0x1b, 0x2d, 0x41, 0x1b, 0x7e]);
+                    ir100_in_gr = true;
+                }
+                out.push(position);
+            },
+            DescriptorGraphic::UnsupportedAssociation(_, _) =>
+                return Err(ObjectDescriptorError::UnsupportedAssociation),
+            _ => return Err(ObjectDescriptorError::Invalid("Invalid registered graphic position.".into())),
+        }
+    }
+    Ok(out)
+}
+
+pub fn encode_object_descriptor(value: &ObjectDescriptor)
+    -> Result<Vec<u8>, ObjectDescriptorError>
+{
+    let contents = descriptor_contents(value)?;
+    encode(OBJECT_DESCRIPTOR_TAG, &contents).map_err(ObjectDescriptorError::Invalid)
+}
+
+/// Decode the canonical IR6/IR100 transfer profile. No control function is
+/// treated as an abstract character; every value starts from the initial state.
+pub fn object_descriptor_value(tlv: Tlv<'_>) -> Result<ObjectDescriptor, ObjectDescriptorError> {
+    if tlv.tag != OBJECT_DESCRIPTOR_TAG {
+        return Err(ObjectDescriptorError::Invalid("Expected primitive DER ObjectDescriptor.".into()));
+    }
+    let bytes = tlv.value;
+    let mut graphics = Vec::new();
+    let mut g1_ir100 = false;
+    let mut gr_ir100 = false;
+    let mut cursor = 0;
+    while cursor < bytes.len() {
+        if bytes[cursor] == 0x1b {
+            if bytes[cursor..].starts_with(&[0x1b, 0x2d, 0x41]) {
+                if g1_ir100 {
+                    return Err(ObjectDescriptorError::Invalid("Redundant IR100 designation.".into()));
+                }
+                g1_ir100 = true;
+                cursor += 3;
+                continue;
+            }
+            if bytes[cursor..].starts_with(&[0x1b, 0x7e]) {
+                if !g1_ir100 || gr_ir100 {
+                    return Err(ObjectDescriptorError::Invalid("Inapplicable IR100 invocation.".into()));
+                }
+                gr_ir100 = true;
+                cursor += 2;
+                continue;
+            }
+            if bytes[cursor..].starts_with(&[0x1b, 0x28, 0x42]) {
+                return Err(ObjectDescriptorError::Invalid("Redundant initial IR6 designation.".into()));
+            }
+            if bytes.len() - cursor < 2 || bytes[cursor + 1] == 0x2d && bytes.len() - cursor < 3 {
+                return Err(ObjectDescriptorError::Invalid("Truncated ObjectDescriptor escape.".into()));
+            }
+            return Err(ObjectDescriptorError::UnsupportedAssociation);
+        }
+        let graphic = match bytes[cursor] {
+            b' ' => DescriptorGraphic::Space,
+            0x21..=0x7e => DescriptorGraphic::Ir6(bytes[cursor]),
+            0xa0..=0xff if gr_ir100 => DescriptorGraphic::Ir100(bytes[cursor]),
+            0xa0..=0xff => return Err(ObjectDescriptorError::UnsupportedAssociation),
+            _ => return Err(ObjectDescriptorError::Invalid("ObjectDescriptor control or DELETE byte.".into())),
+        };
+        graphics.try_reserve(1).map_err(|_| ObjectDescriptorError::Invalid(
+            "ObjectDescriptor allocation failed.".into()))?;
+        graphics.push(graphic);
+        cursor += 1;
+    }
+    let value = ObjectDescriptor { graphics };
+    if descriptor_contents(&value).map_err(|_| ObjectDescriptorError::Invalid(
+        "Invalid ObjectDescriptor contents.".into()))? != bytes
+    {
+        return Err(ObjectDescriptorError::Invalid("Noncanonical ObjectDescriptor transfer.".into()));
+    }
+    Ok(value)
+}
+
+pub fn decode_object_descriptor(input: &[u8]) -> Result<ObjectDescriptor, ObjectDescriptorError> {
+    object_descriptor_value(decode_exact(input).map_err(ObjectDescriptorError::Invalid)?)
+}
+
 const SEQUENCE_TAG: Tag = Tag { class: TagClass::Universal, constructed: true, number: 16 };
 const SET_TAG: Tag = Tag { class: TagClass::Universal, constructed: true, number: 17 };
 pub const MAX_SEQUENCE_FIELDS: usize = 256;
@@ -1924,6 +2052,72 @@ mod tests {
         let invalid = UtcTime { year_digits: 100, ..utc_time_example() };
         assert_eq!(admit_utc_time(&invalid, utc_time_context(Some(2000))),
                    Err(TimeAdmissionError::InapplicableOccurrence));
+    }
+
+    #[test]
+    fn object_descriptor_ir6_empty_and_basic_graphics_have_own_tag() {
+        let empty = ObjectDescriptor { graphics: Vec::new() };
+        assert_eq!(encode_object_descriptor(&empty).unwrap(), [7, 0]);
+        assert_eq!(decode_object_descriptor(&[7, 0]).unwrap(), empty);
+        let a = ObjectDescriptor { graphics: vec![DescriptorGraphic::Ir6(b'A')] };
+        assert_eq!(encode_object_descriptor(&a).unwrap(), [7, 1, b'A']);
+        assert_eq!(decode_object_descriptor(&[7, 1, b'A']).unwrap(), a);
+        assert!(decode_object_descriptor(&[0x19, 1, b'A']).is_err());
+        assert!(decode_object_descriptor(&[7, 3, 0x19, 1, b'A']).is_err());
+    }
+
+    #[test]
+    fn object_descriptor_ir100_designates_invokes_once_and_resets_per_value() {
+        let value = ObjectDescriptor { graphics: vec![
+            DescriptorGraphic::Ir6(b'A'), DescriptorGraphic::Ir100(0xe9),
+            DescriptorGraphic::Ir6(b'B'), DescriptorGraphic::Ir100(0xa0),
+            DescriptorGraphic::Ir100(0xff),
+        ] };
+        let frame = [7, 10, b'A', 0x1b, 0x2d, 0x41, 0x1b, 0x7e,
+                     0xe9, b'B', 0xa0, 0xff];
+        assert_eq!(encode_object_descriptor(&value).unwrap(), frame);
+        assert_eq!(decode_object_descriptor(&frame).unwrap(), value);
+        assert_eq!(decode_object_descriptor(&[7, 1, b'B']).unwrap().graphics,
+                   vec![DescriptorGraphic::Ir6(b'B')]);
+        assert_eq!(decode_object_descriptor(&[7, 1, 0xe9]),
+                   Err(ObjectDescriptorError::UnsupportedAssociation));
+    }
+
+    #[test]
+    fn object_descriptor_rejects_redundant_or_unknown_transfer_state() {
+        for contents in [
+            &[0x1b, 0x28, 0x42, b'A'][..],
+            &[0x1b, 0x2d, 0x41, b'A'][..],
+            &[0x1b, 0x7e, 0xe9][..],
+            &[0x1b, 0x2d, 0x41, 0x1b, 0x7e][..],
+            &[0x1b, 0x2d, 0x41, 0x1b, 0x7e, 0xe9, 0x1b, 0x7e, 0xe9][..],
+            &[0x1b, 0x2d, 0x41, 0x1b, 0x2d, 0x41, 0x1b, 0x7e, 0xe9][..],
+            &[0x1b][..], &[0x1b, 0x2d][..], &[0x1b, 0x24, 0x42][..],
+        ] {
+            assert!(decode_object_descriptor(&encode(OBJECT_DESCRIPTOR_TAG, contents).unwrap()).is_err(),
+                    "accepted {contents:?}");
+        }
+    }
+
+    #[test]
+    fn object_descriptor_rejects_controls_wrong_forms_unknown_entries_and_bounds() {
+        for contents in [&[0x00][..], &[0x09][..], &[0x1f][..], &[0x7f][..],
+                         &[0x80][..], &[0x9f][..], &[0xff][..]] {
+            assert!(decode_object_descriptor(&encode(OBJECT_DESCRIPTOR_TAG, contents).unwrap()).is_err());
+        }
+        for frame in [&[][..], &[7][..], &[0x27, 0][..], &[0x87, 0][..],
+                      &[7, 0x81, 1, b'A'][..], &[7, 0, 7, 0][..]] {
+            assert!(decode_object_descriptor(frame).is_err());
+        }
+        for graphic in [DescriptorGraphic::Ir6(0x20), DescriptorGraphic::Ir6(0x7f),
+                        DescriptorGraphic::Ir100(0x9f)] {
+            assert!(encode_object_descriptor(&ObjectDescriptor { graphics: vec![graphic] }).is_err());
+        }
+        assert_eq!(encode_object_descriptor(&ObjectDescriptor {
+            graphics: vec![DescriptorGraphic::UnsupportedAssociation(102, 0x21)] }),
+            Err(ObjectDescriptorError::UnsupportedAssociation));
+        assert!(encode_object_descriptor(&ObjectDescriptor {
+            graphics: vec![DescriptorGraphic::Space; MAX_VALUE_BYTES + 1] }).is_err());
     }
 
     fn integer_component(value: Tlv<'_>) -> Result<(), String> {
