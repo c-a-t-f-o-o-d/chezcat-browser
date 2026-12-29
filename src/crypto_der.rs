@@ -1810,6 +1810,118 @@ pub fn encode_utf8_string_candidate(text: &str) -> Result<Vec<u8>, String> {
     encode(UTF8_STRING_TAG, text.as_bytes())
 }
 
+const OID_IRI_TAG: Tag = Tag { class: TagClass::Universal, constructed: false, number: 35 };
+pub const MAX_OID_IRI_LABELS: usize = 128;
+pub const MAX_OID_IRI_LABEL_BYTES: usize = 4096;
+
+/// A lexical candidate is not a resolved OID-tree node. In particular it
+/// cannot be used as an admitted algorithm or key identifier without the
+/// actual authority assignments and consuming schema.
+#[derive(Debug, Eq, PartialEq)]
+pub struct OidIriCandidate<'a> {
+    pub text: &'a str,
+    pub labels: Vec<&'a str>,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub enum OidIriError {
+    Invalid(String),
+    Resource(String),
+    /// The scalar is inside X.660's printed range but lacks exact selected
+    /// ISO 10646:2003 position evidence in this bounded candidate.
+    UnicodeEditionUnresolved(char),
+}
+
+fn oid_iri_label(label: &str) -> Result<(), OidIriError> {
+    if label.is_empty() {
+        return Err(OidIriError::Invalid("Empty OID-IRI label.".into()));
+    }
+    if label.len() > MAX_OID_IRI_LABEL_BYTES {
+        return Err(OidIriError::Resource("OID-IRI label limit exceeded.".into()));
+    }
+    if label.bytes().all(|byte| byte.is_ascii_digit()) {
+        if label.len() > 1 && label.as_bytes()[0] == b'0' {
+            return Err(OidIriError::Invalid("Noncanonical integer OID-IRI label.".into()));
+        }
+        return Ok(());
+    }
+    for scalar in label.chars() {
+        let code = scalar as u32;
+        if scalar.is_ascii_alphanumeric() || matches!(scalar, '-' | '.' | '_' | '~') {
+            continue;
+        }
+        // These selected 2003-era scalar positions are source-checked; other
+        // in-range positions wait for the complete exact edition table.
+        if matches!(code, 0x00e9 | 0xfeff | 0x1d11e) {
+            continue;
+        }
+        if code == 0x00a0 || matches!(code, 0xe000..=0xf8ff | 0xfdd0..=0xfdef)
+            || code > 0xefffd || code & 0xffff >= 0xfffe
+            || !(matches!(code, 0x00a0..=0xdffe | 0xf900..=0xfdcf | 0xfdf0..=0xffef)
+                || (0x10000..=0xefffd).contains(&code))
+        {
+            return Err(OidIriError::Invalid("Forbidden OID-IRI label scalar.".into()));
+        }
+        return Err(OidIriError::UnicodeEditionUnresolved(scalar));
+    }
+    Ok(())
+}
+
+fn oid_iri_candidate_value(tlv: Tlv<'_>) -> Result<OidIriCandidate<'_>, OidIriError> {
+    if tlv.tag != OID_IRI_TAG {
+        return Err(OidIriError::Invalid("Expected primitive DER OID-IRI.".into()));
+    }
+    let text = std::str::from_utf8(tlv.value)
+        .map_err(|_| OidIriError::Invalid("Malformed or non-shortest OID-IRI UTF-8.".into()))?;
+    if !text.starts_with('/') || text.len() == 1 {
+        return Err(OidIriError::Invalid("OID-IRI needs an absolute nonempty path.".into()));
+    }
+    let mut labels = Vec::new();
+    for label in text[1..].split('/') {
+        if labels.len() == MAX_OID_IRI_LABELS {
+            return Err(OidIriError::Resource("OID-IRI label count limit exceeded.".into()));
+        }
+        oid_iri_label(label)?;
+        labels.try_reserve_exact(1)
+            .map_err(|_| OidIriError::Resource("OID-IRI label allocation failed.".into()))?;
+        labels.push(label);
+    }
+    if labels[0].bytes().all(|byte| byte.is_ascii_digit())
+        && !matches!(labels[0], "0" | "1" | "2")
+    {
+        return Err(OidIriError::Invalid("OID-IRI root integer is outside 0..2.".into()));
+    }
+    let root = match labels[0] { "0" | "ITU-T" => Some(0), "1" | "ISO" => Some(1),
+        "2" | "Joint-ISO-ITU-T" => Some(2), _ => None };
+    if matches!(root, Some(0 | 1)) && labels.len() > 1
+        && labels[1].bytes().all(|byte| byte.is_ascii_digit())
+    {
+        let second = labels[1].parse::<u8>()
+            .map_err(|_| OidIriError::Invalid("OID-IRI second root arc exceeds 39.".into()))?;
+        if second > 39 {
+            return Err(OidIriError::Invalid("OID-IRI second root arc exceeds 39.".into()));
+        }
+    }
+    Ok(OidIriCandidate { text, labels })
+}
+
+/// Decode only the source-confirmed lexical subset. Unresolved edition
+/// positions and unknown assignments never become accepted resources.
+pub fn decode_oid_iri_candidate(input: &[u8]) -> Result<OidIriCandidate<'_>, OidIriError> {
+    let tlv = decode_exact(input).map_err(OidIriError::Invalid)?;
+    oid_iri_candidate_value(tlv)
+}
+
+pub fn encode_oid_iri_candidate(text: &str) -> Result<Vec<u8>, OidIriError> {
+    if text.len() > MAX_VALUE_BYTES {
+        return Err(OidIriError::Resource("OID-IRI value limit exceeded.".into()));
+    }
+    let candidate = OidIriCandidate { text, labels: Vec::new() };
+    let frame = encode(OID_IRI_TAG, candidate.text.as_bytes()).map_err(OidIriError::Invalid)?;
+    decode_oid_iri_candidate(&frame)?;
+    Ok(frame)
+}
+
 const NUMERIC_STRING_TAG: Tag = Tag {
     class: TagClass::Universal, constructed: false, number: 18,
 };
@@ -4693,5 +4805,56 @@ mod tests {
             form: ExternalForm::SingleAsn1, payload: &vec![0; MAX_VALUE_BYTES + 1], unused_bits: 0,
             payload_status: ExternalPayloadStatus::Valid };
         assert!(matches!(encode_external(&huge, &schema), Err(ExternalError::Resource(_))));
+    }
+
+    #[test]
+    fn oid_iri_selected_absolute_lexical_bytes_are_exact() {
+        let root = encode_oid_iri_candidate("/ISO").unwrap();
+        assert_eq!(root, [0x1f, 0x23, 4, b'/', b'I', b'S', b'O']);
+        assert_eq!(decode_oid_iri_candidate(&root).unwrap().labels, ["ISO"]);
+        let accented = encode_oid_iri_candidate("/ISO/é").unwrap();
+        assert_eq!(accented, [0x1f, 0x23, 7, b'/', b'I', b'S', b'O', b'/', 0xc3, 0xa9]);
+        assert_eq!(decode_oid_iri_candidate(&accented).unwrap().text, "/ISO/é");
+        let marker = encode_oid_iri_candidate("/ISO/\u{feff}A").unwrap();
+        assert_eq!(marker, [0x1f, 0x23, 9, b'/', b'I', b'S', b'O', b'/', 0xef, 0xbb, 0xbf, b'A']);
+        assert_eq!(decode_oid_iri_candidate(&marker).unwrap().labels[1], "\u{feff}A");
+        assert_eq!(decode_oid_iri_candidate(&encode_oid_iri_candidate("/2/40/./..").unwrap()).unwrap().labels,
+            ["2", "40", ".", ".."]);
+        assert_eq!(encode_oid_iri_candidate("/ISO/1D11E-𝄞").unwrap()[0..2], [0x1f, 0x23]);
+    }
+
+    #[test]
+    fn oid_iri_refuses_noncanonical_paths_and_outer_der() {
+        for bad in ["", "/", "ISO", "/ISO/", "/ISO//1", "/00", "/012", "/3", "/ISO/40",
+            "/0/40", "/ITU-T/40", "/ISO/+1", "/ISO/a b", "/ISO/a\tb", "/ISO/a\u{a0}b",
+            "/ISO/a%b", "/ISO/a:b", "/ISO/a\\b", "oid:/ISO", "/ISO/\u{e000}"] {
+            assert!(encode_oid_iri_candidate(bad).is_err(), "accepted {bad:?}");
+        }
+        for bad in [
+            &[0x23, 4, b'/', b'I', b'S', b'O'][..],
+            &[0x3f, 0x23, 4, b'/', b'I', b'S', b'O'],
+            &[0x1f, 0x80, 0x23, 4, b'/', b'I', b'S', b'O'],
+            &[0x1f, 0x23, 0x81, 4, b'/', b'I', b'S', b'O'],
+            &[0x1f, 0x23, 5, b'/', b'I', b'S', b'O'],
+            &[0x1f, 0x23, 4, b'/', b'I', b'S', b'O', 0],
+            &[0x1f, 0x23, 2, 0xc0, 0xaf],
+            &[0x1f, 0x23, 2, b'/', 0xff],
+        ] {
+            assert!(decode_oid_iri_candidate(bad).is_err(), "accepted {bad:?}");
+        }
+    }
+
+    #[test]
+    fn oid_iri_unresolved_edition_and_resource_limits_stay_explicit() {
+        assert!(matches!(encode_oid_iri_candidate("/ISO/😀"),
+            Err(OidIriError::UnicodeEditionUnresolved('😀'))));
+        assert!(matches!(encode_oid_iri_candidate("/ISO/e\u{301}"),
+            Err(OidIriError::UnicodeEditionUnresolved('\u{301}'))));
+        assert!(matches!(encode_oid_iri_candidate(&format!("/ISO/{}", "A".repeat(MAX_OID_IRI_LABEL_BYTES + 1))),
+            Err(OidIriError::Resource(_))));
+        let many = format!("/ISO{}", "/1".repeat(MAX_OID_IRI_LABELS));
+        assert!(matches!(encode_oid_iri_candidate(&many), Err(OidIriError::Resource(_))));
+        assert!(matches!(encode_oid_iri_candidate(&format!("/ISO/{}", "A".repeat(MAX_VALUE_BYTES))),
+            Err(OidIriError::Resource(_))));
     }
 }
