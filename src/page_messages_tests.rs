@@ -193,9 +193,9 @@ fn messages_with_numbers_belong_to_the_page_of_their_line() {
         assert!(message.write_some(&mut bytes));
         if refused(&bytes, &|input| Completion::read_some(input).err()) { completions.insert(completion(&message).0); }
     }
-    // The cookies of a document that starts, and the line of a player.
-    assert_eq!(commands.into_iter().collect::<Vec<_>>(), ["Install", "InstallNavigation", "Media", "StartAdmitted"]);
-    // The line of a player that a script has made. What a page asks for names
-    // no record.
-    assert_eq!(completions.into_iter().collect::<Vec<_>>(), ["Media"]);
+    // The cookies of a document that starts. The line of a player is a name
+    // that means nothing on another line.
+    assert_eq!(commands.into_iter().collect::<Vec<_>>(), ["Install", "InstallNavigation", "StartAdmitted"]);
+    // What a page tells names no record.
+    assert_eq!(completions.into_iter().collect::<Vec<_>>(), [""; 0]);
 }

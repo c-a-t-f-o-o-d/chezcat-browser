@@ -10,7 +10,7 @@ fn fixture()->(Document,Forms,Page,usize) {
     let location=crate::navigation::Location {url:Some(crate::url::parse("https://example.test/media/page").unwrap().0),path:None,root:None,fragment:None};
     page.set_location(&location);page.set_resource_base(&location);
     page.set_embedded_video(Some(crate::embedded_video::Snapshot {
-        tasks:crate::media_tasks::Tasks::new(limits.host.media_tasks),node,
+        line:crate::media_tasks::Line::new(),node,
         film:crate::media_tasks::Film::new(),current_src:"https://example.test/media/Original.ivf".into(),
         width:64,height:48,duration:Some(Duration::from_secs(3)),position:Duration::from_millis(750),
         observed:Instant::now(),clock:crate::embedded_video::ClockKind::WallTime,

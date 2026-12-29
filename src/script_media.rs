@@ -104,9 +104,9 @@ mod tests {
         p.set_location(&base);
         p.set_resource_base(&base);
         p.set_embedded_video(Some(crate::embedded_video::Snapshot {
-            tasks: crate::media_tasks::Tasks::new(limits.host.media_tasks),
+            line: crate::media_tasks::Line::new(),
             node,
-            film:crate::media_tasks::Film::new(),
+            film:crate::media_tasks::Film::of_page(),
             current_src: "previous".into(),
             width: 64,
             height: 48,
@@ -274,8 +274,8 @@ impl Page {
         self.state.embedded_video.as_ref().and(self.state.player_tasks.clone())
     }
     /// The line of the player, by which the window finds its end.
-    pub(crate) fn media_line(&self) -> Option<crate::media_tasks::Tasks> {
-        self.state.embedded_video.as_ref().map(|snapshot|snapshot.tasks.clone())
+    pub(crate) fn media_line(&self) -> Option<crate::media_tasks::Line> {
+        self.state.embedded_video.as_ref().map(|snapshot|snapshot.line)
     }
     /// Whether this document has ended the film. The window can still name it
     /// for a while.
@@ -342,7 +342,10 @@ impl Page {
             self.state.media_play.reset_source(&crate::media_tasks::Scope {node:old.node,film:old.film});
             self.state.media_play_notify=false;
         }
-        if let Some(snapshot)=&snapshot {self.state.open_player_tasks(&snapshot.tasks);}
+        if let Some(snapshot)=&snapshot {
+            snapshot.film.heard_by_page();
+            self.state.open_player_tasks(snapshot.line);
+        }
         self.state.embedded_video=snapshot;
         let (Some(snapshot),Some(tasks))=(self.state.embedded_video.as_ref(),self.state.player_tasks.as_ref()) else {return;};
         let scope=crate::media_tasks::Scope {node:snapshot.node,film:snapshot.film};
@@ -474,9 +477,9 @@ impl State {
         if let (Some(video), Some(tasks)) = (&self.embedded_video, &self.player_tasks) { tasks.retire(video.film); }
     }
 
-    fn open_player_tasks(&mut self, line: &crate::media_tasks::Tasks) {
+    fn open_player_tasks(&mut self, line: crate::media_tasks::Line) {
         if self.player_tasks.as_ref().is_some_and(|tasks| tasks.is_of(line)) { return; }
-        self.player_tasks = Some(PageTasks::open(line.clone(), self.limits.host.media_tasks, self.player_tasks.as_ref()));
+        self.player_tasks = Some(PageTasks::open(line, self.limits.host.media_tasks, self.player_tasks.as_ref()));
     }
 }
 impl Bridge<'_> {
@@ -567,7 +570,7 @@ impl Bridge<'_> {
         self.state.media_changes.next = ticket;
         self.state.media_changes.prepared = Some(Prepared {
             ticket,
-            film:crate::media_tasks::Film::new(),
+            film:crate::media_tasks::Film::of_page(),
         });
         Ok(Some(ticket))
     }
@@ -599,11 +602,11 @@ impl Bridge<'_> {
         let node = nodes.iter().copied().find(|&node| tag(self.doc, node) == "video" && self.state.dom.created.contains(&node))?;
         if crate::embedded_video::authored_node(self.doc).is_some() { return None; }
         let side = self.state.cookies.as_ref().map_or_else(crate::loader::numbered::Side::new, crate::cookies::Door::side);
-        let tasks = crate::media_tasks::Tasks::of_page(side, self.state.limits.host.media_tasks);
-        self.state.open_player_tasks(&tasks);
+        let line = crate::media_tasks::Line::of_page(side);
+        self.state.open_player_tasks(line);
         Some(crate::embedded_video::Snapshot {
-            tasks,
-            film:crate::media_tasks::Film::new(),
+            line,
+            film:crate::media_tasks::Film::of_page(),
             node, current_src: String::new(), width: 0, height: 0, duration: None,
             position: Duration::ZERO, observed: Instant::now(),
             clock: crate::embedded_video::ClockKind::WallTime,

@@ -1,26 +1,50 @@
 //! Bounded control and event order for the one supported authored media player.
-//! The page alone keeps the queue. A line with an inbox for each side carries
-//! pause, play and seek to the window at once, and the events of the window
-//! and the controls that it has applied to the page. The page empties its
-//! inbox before it looks at the queue, so an event of the window comes before
-//! everything that the page does later.
-use crate::loader::numbered::{Number, Numbered, Records, Side};
+//! The page alone keeps the queue. A line carries pause, play and seek to the
+//! window at once, and the events of the window and the controls that it has
+//! applied to the page. Each side has its own end of the line, which only
+//! messages of the other side reach. The page empties its inbox before it
+//! looks at the queue, so an event of the window comes before everything that
+//! the page does later.
+use crate::loader::numbered::Side;
 use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
+use std::marker::PhantomData;
 use std::rc::Rc;
-use std::sync::{atomic::{AtomicBool, AtomicU64, Ordering}, Arc, Mutex};
+use std::sync::{atomic::{AtomicBool, AtomicU64, Ordering}, Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-/// The number of one source of a player. The next source has a higher one, so
-/// each side keeps the last film that has ended, and the older ones ended too.
+/// Who has opened a line or named a film.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct Film(u64);
+enum By { Window, Page }
+
+/// The name of one source of a player. The next source of a line comes later
+/// in this order, whichever side names it, so each side keeps the last film
+/// that has ended, and the older ones ended too.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Film { turn: u64, number: u64, by: By }
+
+/// The last turn that the page has given or heard of.
+static PAGE_TURN: AtomicU64 = AtomicU64::new(0);
 
 impl Film {
-    pub(crate) fn new() -> Self {
-        static LAST: AtomicU64 = AtomicU64::new(0);
-        Self(LAST.fetch_add(1, Ordering::Relaxed) + 1)
+    /// The next film that a page names. The page is bound to the film of the
+    /// window before it can choose another one.
+    pub(crate) fn of_page() -> Self {
+        let turn = PAGE_TURN.fetch_add(1, Ordering::Relaxed) + 1;
+        Self { turn, number: turn, by: By::Page }
     }
+    #[cfg(test)]
+    pub(crate) fn new() -> Self { Self::of_page() }
+
+    /// The next film that the window names, after all that its line knows. A
+    /// page can name any turn, and changes only its own line with it.
+    fn of_window(last: u64) -> Self {
+        static LAST: AtomicU64 = AtomicU64::new(0);
+        Self { turn: last.saturating_add(1), number: LAST.fetch_add(1, Ordering::Relaxed) + 1, by: By::Window }
+    }
+
+    /// The films that the page names from now on come later than this one.
+    pub(crate) fn heard_by_page(self) { PAGE_TURN.fetch_max(self.turn, Ordering::Relaxed); }
 }
 
 /// A film as the window has it. The threads of the window that load, decode
@@ -84,19 +108,159 @@ enum Note {
 mod bytes {
     use super::*;
     use crate::wire::wire;
-    wire!(struct Film(number));
+    wire!(enum By { Window, Page });
+    wire!(struct Film { turn, number, by });
     wire!(struct Scope { node, film });
     wire!(enum Control { Pause { issued, position }, Seek { seconds }, Play { issued, notify_queued } });
     wire!(struct Holds { read, entries, tasks, limit });
     wire!(enum Order { Control(id, scope, control), Cancel(film), End(film), Holds(state) });
     wire!(enum Note { Event(scope, name), Applied(film, id), Cancel(film), End(film) });
+
+    /// A line belongs to the page side of the messages that name it. So a page
+    /// cannot name the line of another tab.
+    impl crate::wire::Wire for Line {
+        fn write(&self, out: &mut crate::wire::Output) { (self.by, self.number).write(out); }
+        fn read(input: &mut crate::wire::Input<'_>) -> Result<Self, crate::wire::Broken> {
+            let (by, number) = <(By, u64)>::read(input)?;
+            Ok(Self { side: input.side().ok_or(crate::wire::Broken::Value)?, by, number })
+        }
+        fn any(pick: &mut crate::wire::Pick) -> Self { Self { side: Side::TEST, by: By::any(pick), number: u64::any(pick) } }
+    }
+
+    impl<T: crate::wire::Wire> crate::wire::Wire for Word<T> {
+        fn write(&self, out: &mut crate::wire::Output) {
+            match self { Self::Open => 0u8.write(out), Self::Say(said) => { 1u8.write(out); said.write(out); } Self::Close => 2u8.write(out) }
+        }
+        fn read(input: &mut crate::wire::Input<'_>) -> Result<Self, crate::wire::Broken> {
+            Ok(match u8::read(input)? { 0 => Self::Open, 1 => Self::Say(T::read(input)?), 2 => Self::Close, _ => return Err(crate::wire::Broken::Value) })
+        }
+        fn any(pick: &mut crate::wire::Pick) -> Self { match pick.below(3) { 0 => Self::Open, 1 => Self::Say(T::any(pick)), _ => Self::Close } }
+    }
 }
 
-/// The two ends of a line. The page writes only what a message to the window
-/// brings, and the window only what a message to the page brings.
-pub(crate) struct Ends {
-    window: WindowEnd,
-    page: PageEnd,
+/// The name of a line, which both sides know. It keeps no end open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Line { side: Side, by: By, number: u64 }
+
+impl Line {
+    /// Each side counts the lines that it opens itself.
+    fn next(side: Side, by: By) -> Self {
+        static WINDOW: AtomicU64 = AtomicU64::new(0);
+        static PAGE: AtomicU64 = AtomicU64::new(0);
+        let last = match by { By::Window => &WINDOW, By::Page => &PAGE };
+        Self { side, by, number: last.fetch_add(1, Ordering::Relaxed) + 1 }
+    }
+    pub(crate) fn of_page(side: Side) -> Self { Self::next(side, By::Page) }
+    #[cfg(test)]
+    pub(crate) fn new() -> Self { Self::next(Side::TEST, By::Window) }
+}
+
+/// What one side tells the other on a line.
+#[derive(Clone, Debug, PartialEq)]
+enum Word<T> {
+    /// This side has an owner for its end now.
+    Open,
+    Say(T),
+    /// The last owner on this side has gone. It can come back.
+    Close,
+}
+
+/// A message on a line. Tests take each one across as bytes.
+#[cfg(test)]
+trait Message: crate::wire::Wire {}
+#[cfg(not(test))]
+trait Message {}
+impl Message for Order {}
+impl Message for Note {}
+
+/// One side of all lines.
+trait Half: Default + Send + 'static {
+    type Heard: Message;
+    type Other: Half<Other = Self>;
+    fn ends() -> &'static Mutex<Ends<Self>>;
+    fn arrive(&mut self, heard: Self::Heard);
+}
+
+type Ends<E> = BTreeMap<Line, Kept<E>>;
+
+/// An end stays while either side has an owner, as far as this side has heard.
+struct Kept<E> { end: E, owners: usize, other: bool }
+
+fn ends<E: Half>() -> MutexGuard<'static, Ends<E>> { E::ends().lock().unwrap_or_else(PoisonError::into_inner) }
+
+/// Tell the end `E` something. No lock of the side that speaks is held.
+fn say<E: Half>(line: Line, word: Word<E::Heard>) {
+    #[cfg(test)]
+    let (line, word) = crate::wire::across_line(line.side, (line, word));
+    #[cfg(test)]
+    let Some((line, word)) = tests::late(line, word, hear::<E>) else { return };
+    hear::<E>(line, word);
+}
+
+fn hear<E: Half>(line: Line, word: Word<E::Heard>) {
+    let mut ends = ends::<E>();
+    match word {
+        Word::Open => ends.entry(line).or_insert_with(|| Kept { end: E::default(), owners: 0, other: true }).other = true,
+        // Without an end nobody can ask for it any more.
+        Word::Say(heard) => if let Some(kept) = ends.get_mut(&line) { kept.end.arrive(heard); },
+        Word::Close => {
+            let Some(kept) = ends.get_mut(&line) else { return };
+            kept.other = false;
+            if kept.owners > 0 { return; }
+            ends.remove(&line);
+            drop(ends);
+            // The other side can have kept its end for an owner here.
+            say::<E::Other>(line, Word::Close);
+        }
+    }
+}
+
+/// An owner of the end that its side has of a line.
+struct End<E: Half> { line: Line, kind: PhantomData<fn() -> E> }
+
+impl<E: Half> End<E> {
+    fn of(line: Line) -> Self {
+        let first = {
+            let mut ends = ends::<E>();
+            let kept = ends.entry(line).or_insert_with(|| Kept { end: E::default(), owners: 0, other: true });
+            kept.owners += 1;
+            kept.owners == 1
+        };
+        if first { say::<E::Other>(line, Word::Open); }
+        Self { line, kind: PhantomData }
+    }
+
+    /// One that the other side never hears of.
+    fn alone(line: Line) -> Self {
+        ends::<E>().insert(line, Kept { end: E::default(), owners: 1, other: false });
+        Self { line, kind: PhantomData }
+    }
+
+    /// The other lines of this side wait meanwhile, so the work has to be short.
+    fn with<R>(&self, work: impl FnOnce(&mut E) -> R) -> R {
+        work(&mut ends::<E>().get_mut(&self.line).expect("an end stays while it has an owner").end)
+    }
+
+    fn tell(&self, heard: <E::Other as Half>::Heard) { say::<E::Other>(self.line, Word::Say(heard)); }
+}
+
+impl<E: Half> Clone for End<E> {
+    fn clone(&self) -> Self {
+        ends::<E>().get_mut(&self.line).expect("an end stays while it has an owner").owners += 1;
+        Self { line: self.line, kind: PhantomData }
+    }
+}
+
+impl<E: Half> Drop for End<E> {
+    fn drop(&mut self) {
+        let mut ends = ends::<E>();
+        let Some(kept) = ends.get_mut(&self.line) else { return };
+        kept.owners -= 1;
+        if kept.owners > 0 { return; }
+        if !kept.other { ends.remove(&self.line); }
+        drop(ends);
+        say::<E::Other>(self.line, Word::Close);
+    }
 }
 
 #[derive(Default)]
@@ -106,12 +270,23 @@ struct PageEnd {
     read: u64,
 }
 
-#[derive(Default)]
+impl Half for PageEnd {
+    type Heard = Note;
+    type Other = WindowEnd;
+    fn ends() -> &'static Mutex<Ends<Self>> {
+        static ENDS: Mutex<Ends<PageEnd>> = Mutex::new(BTreeMap::new());
+        &ENDS
+    }
+    fn arrive(&mut self, note: Note) { self.notes.push_back(note); }
+}
+
 struct WindowEnd {
     controls: VecDeque<(u64, Scope, Control)>,
     /// The last film that has ended.
     ended: Option<Film>,
     films: Vec<Source>,
+    /// The latest turn that this line knows.
+    turn: u64,
     holds: Holds,
     /// How many notes were sent, and which of the unread ones are events.
     sent: u64,
@@ -120,7 +295,24 @@ struct WindowEnd {
     cancelled: u64,
 }
 
-impl WindowEnd {
+impl Default for WindowEnd {
+    /// The page tells its limit as soon as it has its end.
+    fn default() -> Self {
+        let limit = crate::javascript::limits::BROWSER.host.media_tasks;
+        Self {
+            controls: VecDeque::new(), ended: None, films: Vec::new(), turn: 0, holds: Holds { limit, ..Holds::default() },
+            sent: 0, events: VecDeque::new(), cancelled: 0,
+        }
+    }
+}
+
+impl Half for WindowEnd {
+    type Heard = Order;
+    type Other = PageEnd;
+    fn ends() -> &'static Mutex<Ends<Self>> {
+        static ENDS: Mutex<Ends<WindowEnd>> = Mutex::new(BTreeMap::new());
+        &ENDS
+    }
     fn arrive(&mut self, order: Order) {
         match order {
             Order::Control(id, scope, control) => self.controls.push_back((id, scope, control)),
@@ -132,8 +324,11 @@ impl WindowEnd {
             }
         }
     }
+}
 
+impl WindowEnd {
     fn end(&mut self, film: Film) {
+        self.turn = self.turn.max(film.turn);
         self.ended = self.ended.max(Some(film));
         self.controls.retain(|(_, scope, _)| scope.film > film);
         self.films.retain(|source| {
@@ -143,103 +338,79 @@ impl WindowEnd {
         });
     }
 
+    fn source(&mut self, film: Film) -> Source {
+        self.turn = self.turn.max(film.turn);
+        if let Some(source) = self.films.iter().find(|source| source.film == film) { return source.clone(); }
+        let source = Source { film, ended: Arc::new(AtomicBool::new(self.ended(film))) };
+        if !source.retired() { self.films.push(source.clone()); }
+        source
+    }
+
     fn ended(&self, film: Film) -> bool { self.ended >= Some(film) }
     fn entries(&self) -> usize { self.events.len() + if self.holds.read < self.cancelled { 0 } else { self.holds.entries } }
     fn tasks(&self) -> usize { self.events.len() + if self.holds.read < self.cancelled { 0 } else { self.holds.tasks } }
 }
 
-impl Ends {
-    fn new(limit: usize) -> Self {
-        Self { window: WindowEnd { holds: Holds { limit, ..Holds::default() }, ..WindowEnd::default() }, page: PageEnd::default() }
-    }
-
-    fn order(&mut self, order: Order) {
-        #[cfg(test)]
-        let order = crate::wire::across(order);
-        self.window.arrive(order);
-    }
-
-    fn note(&mut self, note: Note) {
-        #[cfg(test)]
-        let note = crate::wire::across(note);
-        self.window.sent += 1;
-        self.page.notes.push_back(note);
-    }
-}
-
-impl Numbered for Ends {
-    fn records() -> &'static Mutex<Records<Self>> {
-        static LINES: Mutex<Records<Ends>> = Mutex::new(Records::new());
-        &LINES
-    }
-    #[cfg(test)]
-    fn sample() -> Self { Self::new(1) }
-}
-
-/// The number of a line, by which the other side finds its end.
-pub(crate) type Tasks = Number<Ends>;
-
-impl Number<Ends> {
-    #[cfg(test)]
-    pub(crate) fn new(limit: usize) -> Self { Self::of_page(Side::TEST, limit) }
-    pub(crate) fn of_page(side: Side, limit: usize) -> Self { Self::keep(side, Ends::new(limit)) }
-}
-
-/// The end of the window.
-#[derive(Clone, PartialEq, Eq)]
-pub(crate) struct WindowTasks(Tasks, Page);
+/// The end of the window. Two of them are equal if they are of one line.
+#[derive(Clone)]
+pub(crate) struct WindowTasks(End<WindowEnd>, Page);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Page { Listens, HasNoScripts }
 
+impl PartialEq for WindowTasks {
+    fn eq(&self, other: &Self) -> bool { self.0.line == other.0.line }
+}
+
 impl WindowTasks {
-    pub(crate) fn of(line: Tasks) -> Self { Self(line, Page::Listens) }
+    /// A line that the window opens for the page of this side.
+    pub(crate) fn open(side: Side) -> Self { Self::of(Line::next(side, By::Window)) }
+    pub(crate) fn of(line: Line) -> Self { Self(End::of(line), Page::Listens) }
     /// For a page without scripts. Nobody would ever take its events.
-    pub(crate) fn without_page(side: Side) -> Self { Self(Tasks::of_page(side, 0), Page::HasNoScripts) }
-    pub(crate) fn line(&self) -> &Tasks { &self.0 }
+    pub(crate) fn without_page(side: Side) -> Self { Self(End::alone(Line::next(side, By::Window)), Page::HasNoScripts) }
+    pub(crate) fn line(&self) -> Line { self.0.line }
+
+    fn note(&self, note: Note) {
+        if self.1 == Page::HasNoScripts { return; }
+        self.0.with(|window| window.sent += 1);
+        self.0.tell(note);
+    }
 
     /// The record that the window keeps of a film.
-    pub(crate) fn source(&self, film: Film) -> Source {
-        self.0.with(|ends| {
-            let window = &mut ends.window;
-            if let Some(source) = window.films.iter().find(|source| source.film == film) { return source.clone(); }
-            let source = Source { film, ended: Arc::new(AtomicBool::new(window.ended(film))) };
-            if !source.retired() { window.films.push(source.clone()); }
-            source
-        })
+    pub(crate) fn source(&self, film: Film) -> Source { self.0.with(|window| window.source(film)) }
+    /// A film that the window names itself.
+    pub(crate) fn next_source(&self) -> Source {
+        self.0.with(|window| { let film = Film::of_window(window.turn); window.source(film) })
     }
 
     pub(crate) fn enqueue(&self, scope: Scope, event: &'static str) -> Result<(), String> {
-        self.0.with(|ends| {
-            let window = &mut ends.window;
-            if window.ended(scope.film) { return Err("Media source is retired.".into()); }
+        self.0.with(|window| {
+            if window.ended(scope.film) { return Err("Media source is retired."); }
             if self.1 == Page::HasNoScripts { return Ok(()); }
-            if window.entries() >= window.holds.limit { return Err("Media task allowance reached.".into()); }
+            if window.entries() >= window.holds.limit { return Err("Media task allowance reached."); }
             window.events.push_back(window.sent + 1);
-            ends.note(Note::Event(scope, event));
             Ok(())
-        })
+        })?;
+        self.note(Note::Event(scope, event));
+        Ok(())
     }
 
     /// The next control to do now. The page hears that it is done.
     pub(crate) fn take_control(&self) -> Option<(u64, Scope, Control)> {
-        self.0.with(|ends| {
-            let (id, scope, control) = ends.window.controls.pop_front()?;
-            ends.note(Note::Applied(scope.film, id));
-            Some((id, scope, control))
-        })
+        let (id, scope, control) = self.0.with(|window| window.controls.pop_front())?;
+        self.note(Note::Applied(scope.film, id));
+        Some((id, scope, control))
     }
 
-    pub(crate) fn has_pending(&self) -> bool { self.0.with(|ends| ends.window.entries() > 0) }
-    pub(crate) fn count_tasks(&self) -> usize { self.0.with(|ends| ends.window.tasks()) }
+    pub(crate) fn has_pending(&self) -> bool { self.0.with(|window| window.entries() > 0) }
+    pub(crate) fn count_tasks(&self) -> usize { self.0.with(|window| window.tasks()) }
     /// Whether the page has not read everything.
-    pub(crate) fn unread(&self) -> bool { self.0.with(|ends| ends.window.holds.read < ends.window.sent) }
+    pub(crate) fn unread(&self) -> bool { self.0.with(|window| window.holds.read < window.sent) }
 
     /// The player of this film has failed.
     pub(crate) fn cancel_source(&self, film: Film) {
-        self.0.with(|ends| {
-            ends.note(Note::Cancel(film));
-            let window = &mut ends.window;
+        self.note(Note::Cancel(film));
+        self.0.with(|window| {
             window.controls.retain(|(_, scope, _)| scope.film != film);
             window.events.clear();
             window.cancelled = window.sent;
@@ -247,10 +418,8 @@ impl WindowTasks {
     }
 
     pub(crate) fn retire(&self, film: Film) {
-        self.0.with(|ends| {
-            ends.window.end(film);
-            ends.note(Note::End(film));
-        });
+        self.0.with(|window| window.end(film));
+        self.note(Note::End(film));
     }
 }
 
@@ -263,7 +432,7 @@ struct Entry {
     task: Option<Task>,
 }
 struct Queue {
-    line: Tasks,
+    line: End<PageEnd>,
     limit: usize,
     next: u64,
     entries: VecDeque<Entry>,
@@ -281,13 +450,15 @@ pub(crate) struct PageTasks(Rc<RefCell<Queue>>);
 impl PageTasks {
     /// The page takes its end of a line. What has ended on an older line of
     /// the document stays so.
-    pub(crate) fn open(line: Tasks, limit: usize, older: Option<&Self>) -> Self {
+    pub(crate) fn open(line: Line, limit: usize, older: Option<&Self>) -> Self {
         let ended = older.and_then(|older| older.0.borrow().ended);
-        Self(Rc::new(RefCell::new(Queue { line, limit, next: 0, entries: VecDeque::new(), tasks: 0, ended, told: None })))
+        let mut queue = Queue { line: End::of(line), limit, next: 0, entries: VecDeque::new(), tasks: 0, ended, told: None };
+        queue.tell();
+        Self(Rc::new(RefCell::new(queue)))
     }
 
     /// For a page whose engine did not start: nobody else reads the inbox.
-    pub(crate) fn discard(line: Tasks) {
+    pub(crate) fn discard(line: Line) {
         let tasks = Self::open(line, crate::javascript::limits::BROWSER.host.media_tasks, None);
         while tasks.take_task().is_some() {}
     }
@@ -301,7 +472,7 @@ impl PageTasks {
         result
     }
 
-    pub(crate) fn is_of(&self, line: &Tasks) -> bool { self.0.borrow().line == *line }
+    pub(crate) fn is_of(&self, line: Line) -> bool { self.0.borrow().line.line == line }
     pub(crate) fn enqueue(&self, scope: Scope, control: Option<Control>, task: Option<Task>) -> Result<u64, String> {
         self.work(|queue| queue.enqueue(scope, control, task))
     }
@@ -319,7 +490,7 @@ impl PageTasks {
     pub(crate) fn set_limit(&self, limit: usize) { self.work(|queue| queue.limit = limit); }
     pub(crate) fn cancel_source(&self, film: Film) -> usize {
         self.work(|queue| {
-            queue.line.with(|ends| ends.order(Order::Cancel(film)));
+            queue.line.tell(Order::Cancel(film));
             queue.cancel_source(film)
         })
     }
@@ -327,21 +498,21 @@ impl PageTasks {
     pub(crate) fn retire(&self, film: Film) {
         self.work(|queue| {
             queue.ended = queue.ended.max(Some(film));
-            queue.line.with(|ends| ends.order(Order::End(film)));
+            queue.line.tell(Order::End(film));
         });
     }
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize { self.work(|queue| queue.entries.len()) }
     /// What the window would do.
     #[cfg(test)]
-    pub(crate) fn take_control(&self) -> Option<(u64, Scope, Control)> { WindowTasks::of(self.0.borrow().line.clone()).take_control() }
+    pub(crate) fn take_control(&self) -> Option<(u64, Scope, Control)> { let line = self.0.borrow().line.line; WindowTasks::of(line).take_control() }
 }
 
 impl Queue {
     fn hear(&mut self) {
-        let notes = self.line.with(|ends| {
-            ends.page.read += ends.page.notes.len() as u64;
-            std::mem::take(&mut ends.page.notes)
+        let notes = self.line.with(|page| {
+            page.read += page.notes.len() as u64;
+            std::mem::take(&mut page.notes)
         });
         for note in notes {
             match note {
@@ -364,12 +535,8 @@ impl Queue {
         self.prune_empty_front();
         // Without another number the queue takes nothing more.
         let entries = if self.next == u64::MAX { self.entries.len().max(self.limit) } else { self.entries.len() };
-        let (tasks, limit, told) = (self.tasks, self.limit, self.told);
-        self.told = self.line.with(|ends| {
-            let holds = Holds { read: ends.page.read, entries, tasks, limit };
-            if told != Some(holds) { ends.order(Order::Holds(holds)); }
-            Some(holds)
-        });
+        let holds = Holds { read: self.line.with(|page| page.read), entries, tasks: self.tasks, limit: self.limit };
+        if self.told.replace(holds) != Some(holds) { self.line.tell(Order::Holds(holds)); }
     }
 
     fn push(&mut self, scope: Scope, control: Option<Control>, task: Option<Task>) -> Result<u64, String> {
@@ -378,7 +545,7 @@ impl Queue {
         self.entries.push_back(Entry { id, scope, #[cfg(test)] control, control_applied: control.is_none(), task });
         self.tasks += usize::from(task.is_some());
         self.next = id;
-        if let Some(control) = control { self.line.with(|ends| ends.order(Order::Control(id, scope, control))); }
+        if let Some(control) = control { self.line.tell(Order::Control(id, scope, control)); }
         Ok(id)
     }
 

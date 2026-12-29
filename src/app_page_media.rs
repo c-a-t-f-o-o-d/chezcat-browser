@@ -4,7 +4,7 @@ use super::*;
 use crate::app::page_document::PageDocument;
 use crate::app::page_worker::{Command, PageKey, Ticket};
 use crate::embedded_video::{Completion as Decoded, Selection, Snapshot, VideoElement};
-use crate::media_tasks::{Film, Tasks};
+use crate::media_tasks::{Film, Line};
 
 pub(crate) struct PageMediaCommand {
     /// The film that has loaded, its element, and whether it can play.
@@ -20,7 +20,7 @@ pub(crate) struct PageMediaResult {
     decoded: Option<(Film, bool, Option<f64>)>,
     source: Option<Film>,
     selection: Option<(Selection, Result<VideoElement,String>)>,
-    tasks: Option<Tasks>,
+    line: Option<Line>,
     pending_plays: usize,
     fault: Option<String>,
 }
@@ -30,7 +30,7 @@ mod bytes {
     use super::*;
     use crate::wire::wire;
     wire!(struct PageMediaCommand { decoded, snapshot, ready, native_pause, cancel });
-    wire!(struct PageMediaResult { decoded, source, selection, tasks, pending_plays, fault });
+    wire!(struct PageMediaResult { decoded, source, selection, line, pending_plays, fault });
 }
 
 impl std::fmt::Debug for PageMediaResult {
@@ -51,7 +51,7 @@ pub(crate) fn run_page_media(doc: &mut PageDocument, command: PageMediaCommand) 
             .as_ref()
             .map(|snapshot| snapshot.film),
         selection: None,
-        tasks: None,
+        line: None,
         pending_plays: 0,
         fault: None,
     };
@@ -64,7 +64,7 @@ pub(crate) fn run_page_media(doc: &mut PageDocument, command: PageMediaCommand) 
         result.decoded = Some((film, eligible, start));
     }
     let Some(page) = doc.scripting.as_mut() else {
-        if let Some(snapshot) = command.snapshot { crate::media_tasks::PageTasks::discard(snapshot.tasks); }
+        if let Some(snapshot) = command.snapshot { crate::media_tasks::PageTasks::discard(snapshot.line); }
         return result;
     };
     if command.cancel {
@@ -108,7 +108,7 @@ pub(crate) fn run_page_media(doc: &mut PageDocument, command: PageMediaCommand) 
     if let Some(problem) = page.take_media_play_fault() {
         result.fault = Some(problem);
     }
-    result.tasks = page.media_line();
+    result.line = page.media_line();
     result.selection = page.take_media_selection().map(|selection| {
         let element = VideoElement::capture(&doc.document,selection.node);
         (selection,element)
@@ -261,7 +261,7 @@ impl App {
         }
         self.native_page.media.inflight = None;
         if let Some((selection, element)) = result.selection {
-            self.apply_media_selection(selection, result.tasks, element);
+            self.apply_media_selection(selection, result.line, element);
         }
         if let Some((film, eligible, start)) = result.decoded {
             if let Some((_, done)) = self.native_page.media.decoded.take_if(|(held, _)| *held == film) {
@@ -538,7 +538,7 @@ mod tests {
 
     #[test]
     fn the_players_of_two_tabs_belong_to_the_page_of_their_tab() {
-        use crate::wire::{Broken, Input, Wire};
+        use crate::wire::{Input, Wire};
         let folder = std::env::temp_dir().join(format!("chezcat-players-of-two-tabs-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let file = |name: &str, markup: &str| { let path = folder.join(name); std::fs::write(&path, markup).unwrap(); path };
@@ -560,14 +560,16 @@ mod tests {
                     assert!(Instant::now() < deadline, "{}: {}", page.display(), app.media_report());
                     if !app.poll_load() { std::thread::sleep(Duration::from_millis(1)); }
                 }
-                (app.page_side, app.embedded_video.as_ref().unwrap().tasks.line().clone())
+                (app.page_side, app.embedded_video.as_ref().unwrap().tasks.line())
             }).unwrap());
         }
         for (own, other) in [(0, 1), (1, 0)] {
             let mut bytes = crate::wire::Output::new();
             lines[own].1.write(&mut bytes);
-            assert_eq!(MediaTasks::read(&mut Input::of(lines[own].0, &bytes)).unwrap().number(), lines[own].1.number());
-            assert_eq!(MediaTasks::read(&mut Input::of(lines[other].0, &bytes)).err(), Some(Broken::Value));
+            assert_eq!(Line::read(&mut Input::of(lines[own].0, &bytes)).unwrap(), lines[own].1);
+            // On the line of another tab the same bytes name neither player.
+            let elsewhere = Line::read(&mut Input::of(lines[other].0, &bytes)).unwrap();
+            assert!(lines.iter().all(|(_, line)| *line != elsewhere));
         }
         std::fs::remove_dir_all(&folder).unwrap();
     }
