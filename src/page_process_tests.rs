@@ -1,8 +1,13 @@
 //! Page processes that really run. This test program is started again and runs
 //! one test, which serves.
 use super::*;
+use crate::css::imports;
 use crate::http::ContentCoding;
 use crate::image;
+use crate::loader::page_decode::{decode, SheetFile};
+use crate::navigation::Location;
+use crate::text_codec::Encoding;
+use crate::url::HttpUrl;
 use std::borrow::Cow;
 use std::time::Instant;
 
@@ -26,7 +31,7 @@ fn a_page_process_serves() {
     if work == "orders" { serve() }
     // This one never looks at its orders, and does not end with their pipe.
     results.write_all(GREETING.as_bytes()).unwrap();
-    if work == "babble" { results.write_all(&framed(|out| 1u64.write(out))).unwrap(); }
+    if work == "babble" { results.write_all(&framed(|out| (1u64, Said::Result).write(out))).unwrap(); }
     std::thread::sleep(Duration::from_secs(60));
 }
 
@@ -38,10 +43,6 @@ pub(super) fn skip_the_harness(results: &mut impl Read) -> io::Result<()> {
     }
     Ok(())
 }
-
-/// Tests use page processes as the program does. Only this page side stays on
-/// threads, for tests that hold a decoder at one of its looks for a stop.
-pub(crate) fn has_process(side: Side) -> bool { side != Side::TEST }
 
 /// The number of the process of a page side while it runs.
 pub(crate) fn running(side: Side) -> Option<u32> {
@@ -57,14 +58,27 @@ pub(crate) const ENDS: &[u8] = b"test of a page process: end";
 
 fn wrong(what: &str) -> Picture<'static> { Picture(Cow::Owned([WRONG, what.as_bytes()].concat())) }
 
-/// What a page process sends for such an order in the place of its result.
-pub(super) fn instead(number: u64, bytes: &[u8], check: Check<'_>) -> Option<Output> {
+/// What a page process does for such an order in the place of its work.
+pub(super) fn instead(bytes: &[u8]) -> Option<Work> {
     let at = bytes.windows(WRONG.len()).position(|part| part == WRONG)?;
+    // A sheet has more fields behind its text.
+    let what: String = bytes[at + WRONG.len()..].iter().take_while(|byte| byte.is_ascii_lowercase() || **byte == b' ').map(|byte| char::from(*byte)).collect();
+    Some(Box::new(move |task| {
+        let message = wrong_message(&what, task);
+        held(&task.shared.running).remove(&task.number);
+        task.shared.send(&message);
+    }))
+}
+
+fn wrong_message(what: &str, task: &Task) -> Output {
+    let (number, check) = (task.number, || task.check());
     let picture = |width: usize, height: usize, pixels: usize| Ok::<_, String>(image::DecodedImage {
         bitmap: Arc::new(image::Bitmap { width, height, pixels: vec![0; pixels] }), animation: None, notice: None });
-    let answer = |result: Result<image::DecodedImage, String>| framed(|out| { number.write(out); result.write(out); });
+    let answer = |result: Result<image::DecodedImage, String>| framed(|out| { (number, Said::Result).write(out); result.write(out); });
+    let asks = |imports: Imports| framed(|out| { (number, Said::Question).write(out); imports.write(out); });
+    let wanted = |path: &str| imports::Wanted { target: Location { url: Some(HttpUrl { secure: true, host: "sheets.test".into(), port: 443, path: path.into(), query: None }), ..Location::home() }, environment: Encoding::UTF8 };
     let raw = |bytes: &[u8]| { let mut out = Output::new(); out.extend_from_slice(bytes); out };
-    Some(match std::str::from_utf8(&bytes[at + WRONG.len()..]).unwrap() {
+    match what {
         "end" => std::process::abort(),
         "exit" => std::process::exit(0),
         "wait" => loop {
@@ -72,19 +86,27 @@ pub(super) fn instead(number: u64, bytes: &[u8], check: Check<'_>) -> Option<Out
             std::thread::sleep(Duration::from_millis(1));
         },
         "never" => loop { std::thread::sleep(Duration::from_secs(1)); },
-        "another number" => framed(|out| { (number + 1000).write(out); picture(1, 1, 1).write(out); }),
+        // How many large values this process keeps, as the width of a picture.
+        "count" => { let count = 1 + task.shared.large.count(); answer(picture(count, 1, count)) }
+        "another number" => framed(|out| { (number + 1000, Said::Result).write(out); picture(1, 1, 1).write(out); }),
         "no number" => framed(|out| out.extend_from_slice(&[1, 2, 3])),
         "nothing" => framed(|_| {}),
         "too long" => raw(&u64::MAX.to_le_bytes()),
         "cut" => { let whole = answer(picture(1, 1, 1)); framed(|out| out.extend_from_slice(&whole[8..whole.len() - 1])) }
         "more" => { let whole = answer(picture(1, 1, 1)); framed(|out| { out.extend_from_slice(&whole[8..]); out.push(0); }) }
-        "wrong choice" => framed(|out| { number.write(out); out.push(7); }),
+        "wrong choice" => framed(|out| { (number, Said::Result).write(out); out.push(7); }),
+        "neither" => framed(|out| { number.write(out); out.extend_from_slice(&[7, 0]); }),
+        "question" => framed(|out| { (number, Said::Question).write(out); }),
+        "question of nobody" => framed(|out| { (number + 1000, Said::Question).write(out); }),
+        "more room" => asks(Imports { wanted: vec![wanted("/a.css")], limit: 1001 }),
+        "line break" => asks(Imports { wanted: vec![wanted("/a.css"), wanted("/a HTTP/1.1\r\nX: y")], limit: 1 }),
+        "no question" => framed(|out| { (number, Said::Question).write(out); out.push(1); }),
         "wrong pixels" => answer(picture(2, 2, 3)),
         "no pixels" => answer(picture(0, 5, 0)),
         "too large" => answer(picture(image::MAX_DIMENSION + 1, 1, image::MAX_DIMENSION + 1)),
         "twice" => { let mut whole = answer(picture(1, 1, 1)); let again = whole.to_vec(); whole.extend_from_slice(&again); whole }
         other => panic!("unknown: {other}"),
-    })
+    }
 }
 
 /// A page side with a process for as long as this lives.
@@ -95,7 +117,7 @@ impl Page {
         let side = Side::new();
         Self { side, _owner: Owner::new(side) }
     }
-    fn picture(&self, picture: Picture<'_>) -> Result<image::DecodedImage, String> { run(self.side, picture, &|| Ok(())) }
+    fn picture(&self, picture: Picture<'_>) -> Result<image::DecodedImage, String> { decode(self.side, picture, &|| Ok(())) }
     /// Shows that this page side answers, and says in which process.
     fn answers(&self) -> u32 {
         assert_eq!(self.picture(Picture(PPM.into())).unwrap().bitmap.pixels, [0xffff_0000]);
@@ -120,16 +142,16 @@ fn a_page_process_gives_the_results_of_the_decoders() {
     let number = page.answers();
     assert_ne!(number, std::process::id());
     let address = "data:image/x-portable-pixmap,P3%201%201%20255%20255%200%200";
-    assert_eq!(run(page.side, DataAddress::Picture(address.into()), &go).unwrap(), PPM);
+    assert_eq!(decode(page.side, DataAddress::Picture(address.into()), &go).unwrap(), PPM);
     assert_eq!(page.picture(Picture(b"none".as_slice().into())).err(), image::decode_asset_checked(b"none", &go).err());
     let deflate = b"\x78\x9c\xcbH\xcd\xc9\xc9\x07\x00\x06\x2c\x02\x15";
     let packed = |decoded| Packed { body: deflate.to_vec(), codings: vec![ContentCoding::Deflate], decoded, packed: 0 };
-    assert_eq!(run(page.side, packed(5), &go).unwrap(), b"hello");
-    assert!(run(page.side, packed(4), &go).unwrap_err().starts_with("HTTP deflate content decoding failed: "));
+    assert_eq!(decode(page.side, packed(5), &go).unwrap(), b"hello");
+    assert!(decode(page.side, packed(4), &go).unwrap_err().starts_with("HTTP deflate content decoding failed: "));
     let plain = Packed { body: b"plain".to_vec(), codings: vec![ContentCoding::Identity], decoded: 0, packed: 0 };
-    assert_eq!(run(page.side, plain, &go).unwrap(), b"plain");
-    let script = |limit| run(page.side, Script { bytes: b"var a;".as_slice().into(), content_type: "text/javascript".into(),
-        fallback: crate::text_codec::Encoding::UTF8, limit, integrity: None, comparable: true }, &go);
+    assert_eq!(decode(page.side, plain, &go).unwrap(), b"plain");
+    let script = |limit| decode(page.side, Script { bytes: b"var a;".as_slice().into(), content_type: "text/javascript".into(),
+        fallback: Encoding::UTF8, limit, integrity: None, comparable: true }, &go);
     assert_eq!(script(6).unwrap(), "var a;");
     assert!(script(5).unwrap_err().contains("Decoded text exceeds"));
     // A drawing brings its source with its first frame.
@@ -161,7 +183,7 @@ fn a_page_process_that_ends_takes_only_its_own_orders_with_it() {
 fn a_message_without_meaning_ends_the_process_that_sent_it() {
     let (page, other) = (Page::new(), Page::new());
     let number = other.answers();
-    for what in ["another number", "no number", "nothing", "too long", "cut", "more", "wrong choice", "wrong pixels", "no pixels", "too large"] {
+    for what in ["another number", "no number", "nothing", "too long", "cut", "more", "wrong choice", "neither", "question", "question of nobody", "wrong pixels", "no pixels", "too large"] {
         let before = page.answers();
         assert_eq!(page.picture(wrong(what)).err().as_deref(), Some(BROKEN), "{what}");
         assert_eq!(running(page.side), None, "{what}");
@@ -193,7 +215,7 @@ fn a_stop_ends_one_order_and_nobody_waits_for_its_work() {
     for what in ["wait", "never"] {
         let start = Instant::now();
         let stop = || if held(&process.waiting).open.is_empty() || start.elapsed() < Duration::from_millis(30) { Ok(()) } else { Err("stopped".to_owned()) };
-        assert_eq!(run(page.side, wrong(what), &stop).err().as_deref(), Some("stopped"), "{what}");
+        assert_eq!(decode(page.side, wrong(what), &stop).err().as_deref(), Some("stopped"), "{what}");
         assert_eq!(page.answers(), number);
         // The page side has heard of the stop, if it looks for one.
         if what == "wait" { until(|| held(&process.waiting).open.is_empty()); }
@@ -201,7 +223,7 @@ fn a_stop_ends_one_order_and_nobody_waits_for_its_work() {
     assert_eq!(held(&process.waiting).open.len(), 1);
     // An order that nobody wants starts no process.
     let side = Side::new();
-    assert_eq!(run(side, Picture(PPM.into()), &|| Err("too late".into())).err().as_deref(), Some("too late"));
+    assert_eq!(decode(side, Picture(PPM.into()), &|| Err("too late".into())).err().as_deref(), Some("too late"));
     assert!(!held(&PROCESSES).contains_key(&side));
 }
 
@@ -216,7 +238,7 @@ fn a_page_process_goes_with_its_owner_and_without_one_after_its_order() {
     until(|| held(&waiting).ended == Some(ENDED));
     assert!(!held(&PROCESSES).contains_key(&side));
     let side = Side::new();
-    assert_eq!(run(side, Picture(PPM.into()), &|| Ok(())).unwrap().bitmap.pixels, [0xffff_0000]);
+    assert_eq!(decode(side, Picture(PPM.into()), &|| Ok(())).unwrap().bitmap.pixels, [0xffff_0000]);
     assert_eq!(running(side), None);
 }
 
@@ -252,7 +274,7 @@ fn many_orders_share_one_process() {
 
 #[test]
 fn only_the_same_program_is_a_page_process() {
-    let listened = |bytes: &[&[u8]]| listen(&mut bytes.concat().as_slice(), &Mutex::default());
+    let listened = |bytes: &[&[u8]]| listen(&mut bytes.concat().as_slice(), &Mutex::default(), &Half::window());
     assert_eq!(listened(&[b"noise", START, GREETING.as_bytes()]), ENDED);
     let other = GREETING.replace(env!("CARGO_PKG_VERSION"), &"9".repeat(env!("CARGO_PKG_VERSION").len()));
     assert!(listened(&[START, other.as_bytes()]).contains("another version"));
@@ -272,14 +294,288 @@ fn a_page_process_ends_at_an_order_without_meaning() {
     assert_eq!(served(&more), Err(io::ErrorKind::InvalidData));
     assert_eq!(served(&framed(|out| out.push(9))), Err(io::ErrorKind::InvalidData));
     assert_eq!(served(&u64::MAX.to_le_bytes()), Err(io::ErrorKind::InvalidData));
-    let go = || Ok(());
-    assert!(result(Kind::Picture, 1, &[0xff; 9], &go).is_none());
-    assert!(result(Kind::Script, 1, &[], &go).is_none());
+    let large = Half::page();
+    assert!(begin(Kind::Picture, 1, &[0xff; 9], &large).is_err());
+    assert!(begin(Kind::Script, 1, &[], &large).is_err());
+    // It keeps no film with this name.
+    let frame = framed(|out| { Ask::Order { number: 1, kind: Kind::Frame }.write(out); out.push(3); [0u8; 25].write(out); });
+    assert_eq!(served(&frame), Err(io::ErrorKind::InvalidData));
+    // An answer or a stop can come after the end of its order.
+    assert_eq!(served(&framed(|out| Ask::Answer { number: 4 }.write(out))), Ok(()));
+    assert_eq!(served(&framed(|out| Ask::Gone(Gone::default()).write(out))), Ok(()));
 }
 
 #[test]
 fn orders_and_stops_survive_as_bytes() {
     let mut pick = crate::wire::Pick::default();
-    for _ in 0..20 { crate::wire::check(&Ask::any(&mut pick), Ask::write, Ask::read); }
+    for _ in 0..80 {
+        crate::wire::check(&Ask::any(&mut pick), Ask::write, Ask::read);
+        crate::wire::check(&Said::any(&mut pick), Said::write, Said::read);
+    }
     assert_eq!(pick.unseen(), [""; 0]);
+}
+
+const SCENE: &[u8] = include_bytes!("../tools/fixtures/scene-intra.ivf");
+const TONE: &[u8] = include_bytes!("../tools/fixtures/original-tone.wav");
+const MUXED: &[u8] = include_bytes!("../tools/fixtures/scene-inter-av.mkv");
+
+fn go() -> Result<(), String> { Ok(()) }
+fn film(bytes: &[u8], audio: Option<audio::Limits>) -> Film { Film { bytes: bytes.to_vec(), limits: media::Limits::default(), audio } }
+
+impl Page {
+    fn process(&self) -> Arc<Process> { held(&PROCESSES)[&self.side].running.upgrade().unwrap() }
+    fn keeps(&self) -> usize { self.picture(wrong("count")).unwrap().bitmap.width - 1 }
+    fn film(&self) -> Arc<media::Clip> { decode(self.side, film(SCENE, None), &go).unwrap().0.clip }
+}
+
+#[test]
+fn fonts_and_drawings_of_a_page_are_read_in_its_process() {
+    let page = Page::new();
+    let number = page.answers();
+    let file = crate::font::tests::fixture_font();
+    let font = decode(page.side, Font { bytes: file.as_slice().into(), part: None }, &go).unwrap();
+    let direct = crate::font::Font::parse(&file).unwrap();
+    assert_eq!((font.size(), font.opened().unwrap().glyph_index('A')), (file.len(), direct.glyph_index('A')));
+    assert_eq!(decode(page.side, Font { bytes: b"none".as_slice().into(), part: None }, &go).err(), crate::font::Font::parse(b"none").err());
+    let drawing = b"<svg xmlns='http://www.w3.org/2000/svg' width='3' height='2'><rect id='a' width='3' height='2'/></svg>".as_slice();
+    let elements = decode(page.side, SvgFile(drawing.into()), &go).unwrap();
+    assert!(elements.bytes() == drawing.len() && elements.elements().unwrap().find("a").is_some());
+    let picture = |bytes: &'static [u8]| decode(page.side, SvgPicture(bytes.into()), &go).unwrap();
+    assert_eq!(format!("{:?} {:?}", picture(PPM), picture(drawing)), "picture of 1 by 1 picture of 3 by 2");
+    assert_eq!((picture(PPM).bytes(), picture(drawing).bytes()), (4, drawing.len()));
+    assert_eq!(page.answers(), number);
+    // Nobody names them later, so the page process keeps none.
+    assert_eq!(page.process().large.count(), 0);
+}
+
+#[test]
+fn a_film_crosses_once_and_its_frames_come_from_the_page_process() {
+    let page = Page::new();
+    let (picture, sound) = decode(page.side, film(MUXED, Some(audio::Limits::default())), &go).unwrap();
+    let (clip, sound) = (picture.clip, sound.unwrap());
+    let direct = crate::matroska::load(MUXED.to_vec(), media::Limits::default(), audio::Limits::default(), &go).unwrap();
+    assert_eq!(picture.first.pixels, direct.video.first.pixels);
+    for index in [0, 5, 23] {
+        let shown = decode(page.side, Frame { clip: clip.clone(), index }, &go).unwrap();
+        assert_eq!(shown.pixels, direct.video.clip.decode(index, &go).unwrap().pixels);
+    }
+    assert_eq!(decode(page.side, Frame { clip: clip.clone(), index: 24 }, &go).err(), direct.video.clip.decode(24, &go).err());
+    for (from, count) in [(0, 4096), (sound.frames - 7, 4096), (sound.frames, 1), (0, usize::MAX)] {
+        assert_eq!(decode(page.side, Sound { clip: sound.clone(), from, count }, &go), direct.audio.decode(from, count, &go));
+    }
+    // The process knows them, so an order has their names only.
+    let process = page.process();
+    let bytes = |clip: &Arc<media::Clip>| { let mut out = Output::on(On::order(&process.large, 1000)); Frame { clip: clip.clone(), index: 0 }.write(&mut out); out.len() };
+    assert!(bytes(&clip) < 40);
+    // A film that the window has read itself comes along with its first order.
+    let own = media::Clip::load(SCENE.to_vec(), media::Limits::default(), &go).unwrap().clip;
+    assert!(bytes(&own) > SCENE.len() / 2);
+    let shown = decode(page.side, Frame { clip: own.clone(), index: 1 }, &go).unwrap();
+    assert_eq!(shown.pixels, own.decode(1, &go).unwrap().pixels);
+    assert!(bytes(&own) < 40);
+    let own = Arc::new(audio::Clip::parse(TONE.to_vec(), audio::Limits::default(), &go).unwrap());
+    assert_eq!(decode(page.side, Sound { clip: own.clone(), from: 3, count: 50 }, &go), own.decode(3, 50, &go));
+}
+
+/// One file of each kind ends the process that reads it.
+#[test]
+fn every_kind_of_file_ends_its_own_process_only() {
+    let (page, other) = (Page::new(), Page::new());
+    let number = other.answers();
+    fn ends<O: Order + Away<Question = Never, Gives = <O as Order>::Result>>(page: &Page, order: O) {
+        let before = page.answers();
+        assert_eq!(decode(page.side, order, &go).err().as_deref(), Some(ENDED), "{:?}", O::KIND);
+        assert_ne!(page.answers(), before, "{:?}", O::KIND);
+    }
+    let text = std::str::from_utf8(ENDS).unwrap();
+    ends(&page, DataAddress::Font(text.into()));
+    ends(&page, Packed { body: ENDS.to_vec(), codings: vec![ContentCoding::Gzip], decoded: 9, packed: 9 });
+    ends(&page, Picture(ENDS.into()));
+    ends(&page, Script { bytes: ENDS.into(), content_type: "text/javascript".into(), fallback: Encoding::UTF8, limit: 99, integrity: None, comparable: true });
+    ends(&page, SvgFile(ENDS.into()));
+    ends(&page, SvgPicture(ENDS.into()));
+    ends(&page, Font { bytes: ENDS.into(), part: None });
+    ends(&page, film(ENDS, None));
+    // A film and a sound that are read can still break their decoder.
+    let clip = |bytes: &[u8]| { let mut bytes = bytes.to_vec(); let end = bytes.len() - ENDS.len(); bytes[end..].copy_from_slice(ENDS); bytes };
+    ends(&page, Frame { clip: Arc::new(media::Clip::parse(clip(SCENE), media::Limits::default(), &go).unwrap()), index: 0 });
+    ends(&page, Sound { clip: Arc::new(audio::Clip::parse(clip(TONE), audio::Limits::default(), &go).unwrap()), from: 0, count: 1 });
+    let whole = sheet(&css(text, "main.css")).whole(page.side, &mut |_| panic!("nothing is imported"), &go);
+    assert_eq!(whole.err().as_deref(), Some(ENDED));
+    assert_eq!(other.answers(), number);
+}
+
+#[test]
+fn a_new_process_gets_a_film_again() {
+    let page = Page::new();
+    let clip = page.film();
+    let before = running(page.side);
+    assert_eq!(page.picture(wrong("end")).err().as_deref(), Some(ENDED));
+    let shown = decode(page.side, Frame { clip: clip.clone(), index: 1 }, &go).unwrap();
+    assert_eq!(shown.pixels, clip.decode(1, &go).unwrap().pixels);
+    assert_ne!(running(page.side), before);
+}
+
+#[test]
+fn a_page_process_lets_go_what_its_window_has_no_more() {
+    let page = Page::new();
+    let clip = page.film();
+    let process = page.process();
+    // The film and its first frame, which is gone already.
+    assert_eq!(process.large.count(), 2);
+    assert_eq!((page.keeps(), process.large.count()), (1, 1));
+    decode(page.side, Frame { clip: clip.clone(), index: 0 }, &go).unwrap();
+    drop(clip);
+    assert_eq!((page.keeps(), process.large.count()), (0, 0));
+    // A result that comes too late is let go as well.
+    let start = Instant::now();
+    let late = || if start.elapsed() < Duration::from_millis(15) { Ok(()) } else { Err("late".to_owned()) };
+    let _ = decode(page.side, film(SCENE, None), &late);
+    until(|| held(&process.waiting).open.is_empty());
+    assert_eq!((page.keeps(), process.large.count()), (0, 0));
+    // Nobody waits for this one from the start.
+    held(&process.waiting).open.insert(900, None);
+    process.send(&framed(|out| { Ask::Order { number: 900, kind: Kind::Film }.write(out); film(SCENE, None).write(out); })).unwrap();
+    until(|| held(&process.waiting).open.is_empty());
+    until(|| page.keeps() == 0);
+    // One that has come, but that nobody reads.
+    let (line, result) = mpsc::channel();
+    held(&process.waiting).open.insert(901, Some(line));
+    process.send(&framed(|out| { Ask::Order { number: 901, kind: Kind::Film }.write(out); film(SCENE, None).write(out); })).unwrap();
+    result.recv_timeout(Duration::from_secs(20)).unwrap();
+    assert_eq!(page.keeps(), 2);
+    process.leave(901, "late");
+    assert_eq!(page.keeps(), 0);
+}
+
+fn css(text: &str, name: &str) -> SheetFile {
+    let base = crate::navigation::address(&format!("https://sheets.test/{name}"), &Location::home()).unwrap();
+    SheetFile { bytes: text.as_bytes().to_vec(), content_type: "text/css".into(), base, incomplete: false }
+}
+
+fn sheet(file: &SheetFile) -> Sheet<'_> {
+    Sheet { file: Cow::Borrowed(file), environment: Encoding::UTF8, limit: 1000, integrity: None, comparable: true, inline: false }
+}
+
+#[test]
+fn a_page_process_asks_its_window_for_imported_sheets() {
+    let page = Page::new();
+    let own = std::thread::current().id();
+    let mut asked = Vec::new();
+    let main = css("@import 'one.css';@import 'none.css';a{left:0}", "main.css");
+    let whole = sheet(&main).whole(page.side, &mut |question| {
+        assert_eq!(std::thread::current().id(), own);
+        Ok(question.wanted.iter().map(|wanted| {
+            let name = wanted.target.url.as_ref().unwrap().path.trim_start_matches('/').to_owned();
+            asked.push(name.clone());
+            match &*name { "one.css" => Ok(css("@import 'two.css?a=%20b#c';b{left:1px}", &name)), "two.css" => Ok(css("i{left:2px}", &name)), _ => Err("no file".into()) }
+        }).collect())
+    }, &go).unwrap();
+    assert_eq!(whole.text.unwrap().unwrap(), "i{left:2px}b{left:1px}a{left:0}");
+    assert_eq!((asked, whole.events), (vec!["one.css".into(), "none.css".into(), "two.css".to_owned()], vec!["IMPORTED STYLESHEET https://sheets.test/[path omitted]: no file".to_owned()]));
+    // An error of the window ends the sheet and not the process.
+    let number = running(page.side);
+    assert_eq!(sheet(&main).whole(page.side, &mut |_| Err("stopped".into()), &go).unwrap().text, Err("stopped".into()));
+    assert_eq!(sheet(&css("a{left:0}", "a.css")).whole(page.side, &mut |_| panic!("nothing is imported"), &go).unwrap().text, Ok(None));
+    assert!(number.is_some() && running(page.side) == number);
+}
+
+#[test]
+fn a_question_that_the_order_cannot_have_ends_the_process() {
+    let (page, other) = (Page::new(), Page::new());
+    let number = other.answers();
+    for what in ["more room", "line break", "no question", "wrong choice"] {
+        page.answers();
+        let main = css(&format!("{}{what}", std::str::from_utf8(WRONG).unwrap()), "main.css");
+        let whole = sheet(&main).whole(page.side, &mut |_| panic!("the window fetches for {what}"), &go);
+        assert_eq!(whole.err().as_deref(), Some(BROKEN), "{what}");
+        assert_eq!(running(page.side), None, "{what}");
+    }
+    assert_eq!(other.answers(), number);
+}
+
+#[test]
+fn a_stop_reaches_a_sheet_that_waits_for_its_imports() {
+    let page = Page::new();
+    page.answers();
+    let process = page.process();
+    let main = css("@import 'one.css';", "main.css");
+    let stopped = std::cell::Cell::new(false);
+    let check = || if stopped.get() { Err("stopped".to_owned()) } else { Ok(()) };
+    // The question comes, and instead of an answer the process hears of the stop.
+    let (line, inbox) = mpsc::channel();
+    held(&process.waiting).open.insert(900, Some(line));
+    process.send(&framed(|out| { Ask::Order { number: 900, kind: Kind::Sheet }.write(out); sheet(&main).write(out); })).unwrap();
+    assert_eq!(<(u64, Said)>::read(&mut Input::new(&inbox.recv_timeout(Duration::from_secs(20)).unwrap())), Ok((900, Said::Question)));
+    process.leave(900, "stopped");
+    until(|| held(&process.waiting).open.is_empty());
+    // One that is stopped while the window fetches gives the reason too.
+    let whole = sheet(&main).whole(page.side, &mut |_| { stopped.set(true); std::thread::sleep(Duration::from_millis(1)); Ok(vec![Ok(css("@import 'two.css';", "one.css"))]) }, &check);
+    assert!(whole.is_err_and(|error| error == "stopped"));
+    page.answers();
+}
+
+#[test]
+fn a_file_has_only_results_that_belong_to_it() {
+    let clip = |bytes: &[u8]| media::Clip::load(bytes.to_vec(), media::Limits::default(), &go).unwrap();
+    let limits = media::Limits::default();
+    let fits = |asset: media::Asset, sound, limits, audio| Film::fits(&(limits, audio), &(asset, sound));
+    assert!(fits(clip(SCENE), None, limits, None));
+    assert!(!fits(clip(SCENE), None, media::Limits { pixels: limits.pixels - 1, ..limits }, None));
+    assert!(!fits(clip(SCENE), None, limits, Some(audio::Limits::default())), "the sound is missing");
+    let tone = || Arc::new(audio::Clip::parse(TONE.to_vec(), audio::Limits::default(), &go).unwrap());
+    assert!(!fits(clip(SCENE), Some(tone()), limits, None), "nobody asked for sound");
+    assert!(fits(clip(SCENE), Some(tone()), limits, Some(audio::Limits::default())));
+    let other = audio::Limits { block_frames: 5, ..audio::Limits::default() };
+    assert!(!fits(clip(SCENE), Some(tone()), limits, Some(other)), "the sound has other limits");
+    let mut other = clip(SCENE);
+    other.initial_index = other.clip.frame_count();
+    assert!(!fits(other, None, limits, None));
+    let mut other = clip(SCENE);
+    other.first = Arc::new(image::Bitmap { width: 1, height: 1, pixels: vec![0] });
+    assert!(!fits(other, None, limits, None));
+    let bitmap = |width, height| Arc::new(image::Bitmap { width, height, pixels: vec![0; width * height] });
+    assert!(Frame::fits(&(2, 3), &bitmap(2, 3)) && !Frame::fits(&(2, 3), &bitmap(3, 2)));
+    let sound = tone();
+    let channels = usize::from(sound.channels);
+    let expected = Sound { clip: sound, from: 0, count: 4 }.expected();
+    assert_eq!(expected, (4 * channels, channels));
+    assert!(Sound::fits(&(4, 2), &vec![0; 4]) && !Sound::fits(&(4, 2), &vec![0; 6]) && !Sound::fits(&(4, 2), &vec![0; 3]));
+    let whole = |text: Option<&str>| Whole { text: Ok(text.map(Into::into)), events: Vec::new() };
+    assert!(Sheet::fits(&2, &whole(Some("ab"))) && Sheet::fits(&2, &whole(None)) && !Sheet::fits(&2, &whole(Some("abc"))));
+    let drawing = decode(Side::TEST, SvgFile(b"<svg xmlns='http://www.w3.org/2000/svg'/>".as_slice().into()), &go).unwrap();
+    assert!(SvgFile::fits(&41, &drawing) && !SvgFile::fits(&40, &drawing));
+}
+
+/// The value with other bytes at one place, as a page process could send it.
+fn changed<T: Wire>(value: &T, at: impl Fn(usize) -> usize, new: &[u8]) -> T {
+    let mut bytes = Output::new();
+    value.write(&mut bytes);
+    let at = at(bytes.len());
+    bytes[at..at + new.len()].copy_from_slice(new);
+    whole(Input::new(&bytes)).unwrap()
+}
+
+#[test]
+fn fonts_and_pictures_have_only_numbers_that_belong_to_them() {
+    let file = crate::font::tests::fixture_font();
+    let font = crate::font::Font::parse(&file).unwrap().sealed();
+    assert!(Font::fits(&(), &font));
+    // The length and the file stand before the start of the font and its units.
+    let start = 8 + file.len();
+    let with = |at: usize, new: [u8; 8]| Arc::new(changed(&*font, |_| start + at, &new));
+    assert!(Font::fits(&(), &with(0, 0u64.to_le_bytes())));
+    assert!(!Font::fits(&(), &with(0, (file.len() as u64).to_le_bytes())));
+    for units in [0.0, -1.0, f64::NAN, f64::INFINITY] { assert!(!Font::fits(&(), &with(8, units.to_le_bytes())), "{units}"); }
+    let drawing = b"<svg xmlns='http://www.w3.org/2000/svg' width='3' height='2'/>".as_slice();
+    for file in [PPM, drawing] {
+        let picture = image::SvgPicture::decode(file, &go).unwrap();
+        // Its size in memory comes last.
+        let wrong = Arc::new(changed(&picture, |length| length - 8, &9u64.to_le_bytes()));
+        assert!(SvgPicture::fits(&file.len(), &Arc::new(picture)) && !SvgPicture::fits(&file.len(), &wrong));
+    }
+    let picture = image::SvgPicture::decode(drawing, &go).unwrap();
+    // The size of a drawing stands before that.
+    let wrong = Arc::new(changed(&picture, |length| length - 16, &f64::NAN.to_le_bytes()));
+    assert!(!SvgPicture::fits(&drawing.len(), &wrong) && !SvgPicture::fits(&(drawing.len() - 1), &Arc::new(picture)));
 }

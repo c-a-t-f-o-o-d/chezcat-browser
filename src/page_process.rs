@@ -6,9 +6,9 @@
 //! The window trusts nothing that comes back. A message that no page process
 //! writes, or a result that its order cannot have, ends the process.
 use super::numbered::Side;
-use super::page_decode::{Check, DataAddress, Order, Packed, Picture, Script};
-use crate::{http::ContentCoding, image::DecodedImage};
-use crate::wire::{Broken, Input, Output, Wire};
+use super::page_decode::{Check, DataAddress, Files, Film, Font, Frame, Imports, Order, Packed, Picture, Script, Sheet, Sound, SvgFile, SvgPicture, Whole};
+use crate::{audio, http::ContentCoding, media};
+use crate::wire::{halves::{Gone, Half, On}, Broken, Input, Output, Wire};
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -21,38 +21,72 @@ pub(crate) const ARGUMENT: &str = "--page-process";
 /// What a page process says first. The bytes of messages have no version, so
 /// both sides have to be the same program.
 const GREETING: &str = concat!("chezcat page process ", env!("CARGO_PKG_VERSION"), "\n");
-/// More than any result or order has: pictures end at 64 MiB of pixels.
-const MAX_MESSAGE: usize = 256 * 1024 * 1024;
+/// More than any result or order has: a film and its sound come from a file of
+/// at most 512 MiB, and pictures end at 64 MiB of pixels.
+const MAX_MESSAGE: usize = 1280 * 1024 * 1024;
 /// How often the side that waits looks for a stop.
 const STOP_CHECK: Duration = Duration::from_millis(10);
 
 const ENDED: &str = "The page process has ended.";
 const BROKEN: &str = "The page process sent a message that has no meaning. It was ended.";
+const TOO_LARGE: &str = "The file is too large for the page process.";
 
 /// An order that a page process can run.
-pub(crate) trait Away: Order + Wire where Self::Result: Wire {
+pub(crate) trait Away: Wire + Send {
     const KIND: Kind;
+    /// Whether later orders name large values of the result, so that the page
+    /// process keeps them for as long as the window does.
+    const KEEPS: bool = false;
+    type Gives: Wire;
+    /// What the page side can ask while it works, and what it hears then.
+    type Question: Wire;
+    type Answer: Wire;
     /// What the window keeps of the order to check its result.
     type Expected;
     fn expected(&self) -> Self::Expected;
     /// Whether the order can have this result.
-    fn fits(expected: &Self::Expected, result: &Self::Result) -> bool;
+    fn fits(expected: &Self::Expected, result: &Self::Gives) -> bool;
+    /// Whether the order can ask this.
+    fn may_ask(expected: &Self::Expected, question: &Self::Question) -> bool;
+    fn work(self, ask: &dyn Fn(Self::Question) -> Result<Self::Answer, String>, check: Check<'_>) -> Result<Self::Gives, String>;
+}
+
+/// The question of an order that asks nothing. No bytes mean it.
+pub(crate) enum Never {}
+
+impl Wire for Never {
+    fn write(&self, _: &mut Output) { match *self {} }
+    fn read(_: &mut Input<'_>) -> Result<Self, Broken> { Err(Broken::Value) }
+    #[cfg(test)]
+    fn any(_: &mut crate::wire::Pick) -> Self { unreachable!("there is no such question") }
+}
+
+/// The part that is the same for all orders without questions.
+macro_rules! simple {
+    ($kind:ident) => {
+        const KIND: Kind = Kind::$kind;
+        type Gives = <Self as Order>::Result;
+        type Question = Never;
+        type Answer = ();
+        fn may_ask(_: &Self::Expected, question: &Never) -> bool { match *question {} }
+        fn work(self, _: &dyn Fn(Never) -> Result<(), String>, check: Check<'_>) -> Result<Self::Gives, String> { self.run(check) }
+    };
 }
 
 /// Which order the bytes of a message are.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Kind { DataAddress, Packed, Picture, Script }
-crate::wire::wire!(enum Kind { DataAddress, Packed, Picture, Script });
+pub(crate) enum Kind { DataAddress, Packed, Picture, Script, SvgFile, SvgPicture, Font, Sheet, Film, Frame, Sound }
+crate::wire::wire!(enum Kind { DataAddress, Packed, Picture, Script, SvgFile, SvgPicture, Font, Sheet, Film, Frame, Sound });
 
 impl Away for DataAddress<'_> {
-    const KIND: Kind = Kind::DataAddress;
+    simple!(DataAddress);
     type Expected = usize;
     fn expected(&self) -> usize { let (Self::Picture(address) | Self::Font(address)) = self; address.len() }
     fn fits(address: &usize, bytes: &Vec<u8>) -> bool { bytes.len() <= *address }
 }
 
 impl Away for Packed {
-    const KIND: Kind = Kind::Packed;
+    simple!(Packed);
     type Expected = usize;
     fn expected(&self) -> usize {
         if self.codings.iter().all(|coding| *coding == ContentCoding::Identity) { self.body.len() } else { self.decoded }
@@ -61,22 +95,91 @@ impl Away for Packed {
 }
 
 impl Away for Picture<'_> {
-    const KIND: Kind = Kind::Picture;
+    simple!(Picture);
     type Expected = ();
     fn expected(&self) {}
-    fn fits((): &(), picture: &DecodedImage) -> bool { picture.retained_bytes().is_ok() }
+    fn fits((): &(), picture: &Self::Gives) -> bool { picture.retained_bytes().is_ok() }
 }
 
 impl Away for Script<'_> {
-    const KIND: Kind = Kind::Script;
+    simple!(Script);
     type Expected = usize;
     fn expected(&self) -> usize { self.limit }
     fn fits(limit: &usize, text: &String) -> bool { text.len() <= *limit }
 }
 
-/// What the window sends beside the bytes of an order.
-enum Ask { Order { number: u64, kind: Kind }, Stop { number: u64, reason: String } }
-crate::wire::wire!(enum Ask { Order { number, kind }, Stop { number, reason } });
+impl Away for SvgFile<'_> {
+    simple!(SvgFile);
+    type Expected = usize;
+    fn expected(&self) -> usize { self.0.len() }
+    fn fits(file: &usize, elements: &Self::Gives) -> bool { elements.bytes() == *file }
+}
+
+impl Away for SvgPicture<'_> {
+    simple!(SvgPicture);
+    type Expected = usize;
+    fn expected(&self) -> usize { self.0.len() }
+    fn fits(file: &usize, picture: &Self::Gives) -> bool { picture.is_of(*file) }
+}
+
+impl Away for Font<'_> {
+    simple!(Font);
+    type Expected = ();
+    fn expected(&self) {}
+    fn fits((): &(), font: &Self::Gives) -> bool { font.is_new() }
+}
+
+impl Away for Sheet<'_> {
+    const KIND: Kind = Kind::Sheet;
+    type Gives = Whole;
+    type Question = Imports;
+    type Answer = Files;
+    type Expected = usize;
+    fn expected(&self) -> usize { self.limit }
+    fn fits(limit: &usize, whole: &Whole) -> bool { !matches!(&whole.text, Ok(Some(text)) if text.len() > *limit) }
+    /// Which files a page may have is the matter of whoever fetches them.
+    fn may_ask(limit: &usize, question: &Imports) -> bool {
+        question.limit <= *limit && question.wanted.iter().all(|wanted| wanted.target.url.as_ref().is_none_or(crate::url::HttpUrl::is_canonical))
+    }
+    fn work(self, ask: &dyn Fn(Imports) -> Result<Files, String>, check: Check<'_>) -> Result<Whole, String> { self.read(ask, check) }
+}
+
+impl Away for Film {
+    simple!(Film);
+    const KEEPS: bool = true;
+    type Expected = (media::Limits, Option<audio::Limits>);
+    fn expected(&self) -> Self::Expected { (self.limits, self.audio) }
+    fn fits((limits, audio): &Self::Expected, (film, sound): &Self::Gives) -> bool {
+        film.is_within(limits) && match (audio, sound) { (Some(limits), Some(sound)) => sound.is_within(limits), (None, None) => true, _ => false }
+    }
+}
+
+impl Away for Frame {
+    simple!(Frame);
+    type Expected = (usize, usize);
+    fn expected(&self) -> (usize, usize) { (self.clip.width, self.clip.height) }
+    fn fits(size: &(usize, usize), frame: &Self::Gives) -> bool { (frame.width, frame.height) == *size }
+}
+
+impl Away for Sound {
+    simple!(Sound);
+    /// The largest number of samples, and how many belong together.
+    type Expected = (usize, usize);
+    fn expected(&self) -> (usize, usize) {
+        let channels = usize::from(self.clip.channels);
+        (self.count.saturating_mul(channels), channels)
+    }
+    fn fits((most, channels): &(usize, usize), samples: &Vec<i16>) -> bool { samples.len() <= *most && samples.len().is_multiple_of(*channels) }
+}
+
+/// What the window sends. The bytes of an order or an answer come behind it.
+enum Ask { Order { number: u64, kind: Kind }, Stop { number: u64, reason: String }, Answer { number: u64 }, Gone(Gone) }
+crate::wire::wire!(enum Ask { Order { number, kind }, Stop { number, reason }, Answer { number }, Gone(gone) });
+
+/// What a page process sends behind the number of the order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Said { Result, Question }
+crate::wire::wire!(enum Said { Result, Question });
 
 fn held<T>(slot: &Mutex<T>) -> MutexGuard<'_, T> {
     // Every change is complete before its lock ends.
@@ -84,8 +187,9 @@ fn held<T>(slot: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// A message with its length before it.
-fn framed(write: impl FnOnce(&mut Output)) -> Output {
-    let mut bytes = Output::new();
+fn framed(write: impl FnOnce(&mut Output)) -> Output { framed_in(Output::new(), write) }
+
+fn framed_in(mut bytes: Output, write: impl FnOnce(&mut Output)) -> Output {
     0u64.write(&mut bytes);
     write(&mut bytes);
     let length = (bytes.len() - size_of::<u64>()) as u64;
@@ -119,19 +223,19 @@ fn whole<T: Wire>(mut input: Input<'_>) -> Result<T, Broken> {
 #[derive(Default)]
 struct Waiting { ended: Option<&'static str>, last: u64, open: BTreeMap<u64, Option<mpsc::Sender<Vec<u8>>>> }
 
-struct Process { child: Mutex<Child>, orders: Mutex<Box<dyn Write + Send>>, waiting: Arc<Mutex<Waiting>> }
+struct Process { child: Mutex<Child>, orders: Mutex<Box<dyn Write + Send>>, waiting: Arc<Mutex<Waiting>>, large: Arc<Half> }
 
 impl Process {
     fn start(command: &mut Command) -> Result<Arc<Self>, String> {
         let failed = |error: io::Error| format!("Cannot start the page process: {error}");
         let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(failed)?;
         let (orders, results) = (child.stdin.take(), child.stdout.take());
-        let waiting = Arc::<Mutex<Waiting>>::default();
-        let process = Arc::new(Self { child: Mutex::new(child), orders: Mutex::new(Box::new(orders.ok_or(ENDED)?)), waiting: waiting.clone() });
+        let (waiting, large) = (Arc::<Mutex<Waiting>>::default(), Half::window());
+        let process = Arc::new(Self { child: Mutex::new(child), orders: Mutex::new(Box::new(orders.ok_or(ENDED)?)), waiting: waiting.clone(), large: large.clone() });
         let mut results = results.ok_or(ENDED)?;
         let owner = Arc::downgrade(&process);
         std::thread::Builder::new().name("page-results".into()).spawn(move || {
-            let reason = listen(&mut results, &waiting);
+            let reason = listen(&mut results, &waiting, &large);
             let mut waiting = held(&waiting);
             // Whoever ended it has said why.
             waiting.ended.get_or_insert(reason);
@@ -152,6 +256,7 @@ impl Process {
     fn ended(&self) -> Option<&'static str> { held(&self.waiting).ended }
 
     fn send(&self, message: &Output) -> Result<(), String> {
+        if message.len() > MAX_MESSAGE { return Err(TOO_LARGE.into()); }
         let mut pipe = held(&self.orders);
         if pipe.write_all(message).and_then(|()| pipe.flush()).is_ok() { return Ok(()); }
         drop(pipe);
@@ -159,7 +264,18 @@ impl Process {
         Err(self.ended().unwrap_or(ENDED).into())
     }
 
-    fn run<O: Away>(&self, order: O, check: Check<'_>) -> Result<O::Result, String> where O::Result: Wire {
+    /// Nobody waits any more for the order with this number.
+    fn leave(&self, number: u64, reason: &str) {
+        match held(&self.waiting).open.get_mut(&number) {
+            Some(line) => *line = None,
+            // The result has come meanwhile, and nobody reads it.
+            None => self.large.unread(number),
+        }
+        let _ = self.send(&framed(|out| Ask::Stop { number, reason: reason.to_owned() }.write(out)));
+    }
+
+    /// This thread answers the questions of the order.
+    fn run<O: Away>(&self, order: O, answer: &mut dyn FnMut(O::Question) -> O::Answer, check: Check<'_>) -> Result<O::Gives, String> {
         let expected = order.expected();
         let (line, result) = mpsc::channel();
         let number = {
@@ -170,31 +286,46 @@ impl Process {
             waiting.open.insert(number, Some(line));
             number
         };
-        let message = framed(|out| { Ask::Order { number, kind: O::KIND }.write(out); order.write(out); });
+        if let Some(gone) = self.large.gone() { self.send(&framed(|out| Ask::Gone(gone).write(out)))?; }
+        let message = framed_in(Output::on(On::order(&self.large, number)), |out| { Ask::Order { number, kind: O::KIND }.write(out); order.write(out); });
         drop(order);
-        if message.len() > MAX_MESSAGE {
+        if let Err(error) = self.send(&message) {
             held(&self.waiting).open.remove(&number);
-            return Err("The file is too large for the page process.".into());
+            return Err(error);
         }
-        self.send(&message)?;
+        message.settle();
         drop(message);
-        let bytes = loop {
+        loop {
             match result.recv_timeout(STOP_CHECK) {
-                Ok(bytes) => break bytes,
+                Ok(bytes) => {
+                    let mut input = Input::on(On::result(&self.large, number), &bytes[size_of::<u64>()..]);
+                    match Said::read(&mut input) {
+                        Ok(Said::Result) => match whole::<Result<O::Gives, String>>(input) {
+                            Ok(Ok(value)) if !O::fits(&expected, &value) => break,
+                            Ok(result) => return result,
+                            Err(_) => break,
+                        },
+                        Ok(Said::Question) => match whole::<O::Question>(input) {
+                            Ok(question) if O::may_ask(&expected, &question) => {
+                                let answer = answer(question);
+                                let message = framed(|out| { Ask::Answer { number }.write(out); answer.write(out); });
+                                if let Err(error) = self.send(&message) {
+                                    self.leave(number, &error);
+                                    return Err(error);
+                                }
+                            }
+                            _ => break,
+                        },
+                        Err(_) => break,
+                    }
+                }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => return Err(self.ended().unwrap_or(ENDED).into()),
             }
             if let Err(reason) = check() {
-                // Nobody waits for the work to end.
-                if let Some(line) = held(&self.waiting).open.get_mut(&number) { *line = None; }
-                let _ = self.send(&framed(|out| Ask::Stop { number, reason: reason.clone() }.write(out)));
+                self.leave(number, &reason);
                 return Err(reason);
             }
-        };
-        match whole::<Result<O::Result, String>>(Input::new(&bytes[size_of::<u64>()..])) {
-            Ok(Ok(value)) if !O::fits(&expected, &value) => {}
-            Ok(result) => return result,
-            Err(_) => {}
         }
         self.end(BROKEN);
         Err(BROKEN.into())
@@ -206,9 +337,9 @@ impl Drop for Process {
     fn drop(&mut self) { self.kill(); }
 }
 
-/// Hands each result to the thread that waits for it. Returns why there are
-/// no more.
-fn listen(results: &mut impl Read, waiting: &Mutex<Waiting>) -> &'static str {
+/// Hands each result and each question to the thread that waits for it. Returns
+/// why there are no more.
+fn listen(results: &mut impl Read, waiting: &Mutex<Waiting>, large: &Half) -> &'static str {
     match greeted(results) { Ok(true) => {} Ok(false) => return "The page process belongs to another version of the browser. Start the browser again.", Err(_) => return ENDED }
     loop {
         let message = match receive(results) {
@@ -216,10 +347,15 @@ fn listen(results: &mut impl Read, waiting: &Mutex<Waiting>) -> &'static str {
             Err(error) if error.kind() == io::ErrorKind::InvalidData => return BROKEN,
             _ => return ENDED,
         };
-        let Ok(number) = u64::read(&mut Input::new(&message)) else { return BROKEN };
-        // An order has one result, and there is none without an order.
-        let Some(line) = held(waiting).open.remove(&number) else { return BROKEN };
-        if let Some(line) = line { let _ = line.send(message); }
+        let Ok((number, said)) = <(u64, Said)>::read(&mut Input::new(&message)) else { return BROKEN };
+        // An order has one result, and there is nothing without an order.
+        let line = match said {
+            Said::Result => held(waiting).open.remove(&number),
+            Said::Question => held(waiting).open.get(&number).cloned(),
+        };
+        let Some(line) = line else { return BROKEN };
+        let read = line.is_some_and(|line| line.send(message).is_ok());
+        if !read && said == Said::Result { large.unread(number); }
     }
 }
 
@@ -281,19 +417,88 @@ fn command() -> Result<Command, String> {
 use tests::command;
 
 /// Runs an order in the process of this page side. This thread waits for it,
-/// and looks whether it is still wanted.
-pub(crate) fn run<O: Away>(side: Side, order: O, check: Check<'_>) -> Result<O::Result, String> where O::Result: Wire {
+/// answers its questions, and looks whether it is still wanted.
+pub(crate) fn run<O: Away>(side: Side, order: O, answer: &mut dyn FnMut(O::Question) -> O::Answer, check: Check<'_>) -> Result<O::Gives, String> {
     // Nothing starts for a page that is stopped already.
     check()?;
     #[cfg(test)]
     super::page_decode::tests::sent::<O>();
-    process(side)?.run(order, check)
+    process(side)?.run(order, answer, check)
 }
 
 // The side of the page.
 
-/// The reasons to stop the orders that run here.
-type Halts = Mutex<BTreeMap<u64, Arc<OnceLock<String>>>>;
+/// An order that runs here: the reason to stop, once there is one, and the way
+/// for its answers. Each is a whole message, with the place where it starts.
+struct Running { halt: Arc<OnceLock<String>>, answers: mpsc::Sender<(Vec<u8>, usize)> }
+
+/// What the threads of all orders share.
+#[derive(Clone)]
+struct Shared { results: Arc<Mutex<Box<dyn Write + Send>>>, running: Arc<Mutex<BTreeMap<u64, Running>>>, large: Arc<Half> }
+
+impl Shared {
+    /// Without its window this process has no more use.
+    fn send(&self, message: &Output) { if held(&self.results).write_all(message).is_err() { std::process::exit(1) } }
+}
+
+/// One order on its thread.
+struct Task { shared: Shared, number: u64, halt: Arc<OnceLock<String>>, answers: mpsc::Receiver<(Vec<u8>, usize)> }
+
+impl Task {
+    fn check(&self) -> Result<(), String> { self.halt.get().map_or(Ok(()), |reason| Err(reason.clone())) }
+
+    /// Asks the window, and waits for its answer or a stop.
+    fn ask<Q: Wire, A: Wire>(&self, question: &Q) -> Result<A, String> {
+        self.check()?;
+        self.shared.send(&framed(|out| { (self.number, Said::Question).write(out); question.write(out); }));
+        loop {
+            match self.answers.recv_timeout(STOP_CHECK) {
+                // The window writes nothing else.
+                Ok((message, start)) => return Ok(whole(Input::new(&message[start..])).unwrap_or_else(|_| std::process::exit(1))),
+                Err(mpsc::RecvTimeoutError::Timeout) => self.check()?,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Err(ENDED.into()),
+            }
+        }
+    }
+
+    fn end<T: Wire>(&self, keeps: bool, result: &Result<T, String>) {
+        let bytes = if keeps { Output::on(On::result(&self.shared.large, self.number)) } else { Output::new() };
+        let mut message = framed_in(bytes, |out| { (self.number, Said::Result).write(out); result.write(out); });
+        if message.len() > MAX_MESSAGE {
+            message = framed(|out| { (self.number, Said::Result).write(out); Result::<T, String>::Err(TOO_LARGE.into()).write(out); });
+        }
+        message.settle();
+        held(&self.shared.running).remove(&self.number);
+        self.shared.send(&message);
+    }
+}
+
+type Work = Box<dyn FnOnce(&Task) + Send>;
+
+/// Reads an order, on the thread that gets all messages: an order can name a
+/// value that the message before it has brought.
+fn begin(kind: Kind, number: u64, bytes: &[u8], large: &Arc<Half>) -> Result<Work, Broken> {
+    fn of<O: Away + 'static>(input: Input<'_>) -> Result<Work, Broken> {
+        let order = whole::<O>(input)?;
+        Ok(Box::new(move |task| task.end(O::KEEPS, &order.work(&|question| task.ask(&question), &|| task.check()))))
+    }
+    #[cfg(test)]
+    if let Some(wrong) = tests::instead(bytes) { return Ok(wrong); }
+    let input = Input::on(On::order(large, number), bytes);
+    match kind {
+        Kind::DataAddress => of::<DataAddress<'static>>(input),
+        Kind::Packed => of::<Packed>(input),
+        Kind::Picture => of::<Picture<'static>>(input),
+        Kind::Script => of::<Script<'static>>(input),
+        Kind::SvgFile => of::<SvgFile<'static>>(input),
+        Kind::SvgPicture => of::<SvgPicture<'static>>(input),
+        Kind::Font => of::<Font<'static>>(input),
+        Kind::Sheet => of::<Sheet<'static>>(input),
+        Kind::Film => of::<Film>(input),
+        Kind::Frame => of::<Frame>(input),
+        Kind::Sound => of::<Sound>(input),
+    }
+}
 
 /// The whole work of a page process. It ends with its window: the pipe of the
 /// orders closes then, whatever still runs.
@@ -335,54 +540,43 @@ fn quiet() {
 
 /// Takes orders until the window closes the pipe. Each one has a thread.
 fn work(orders: &mut impl Read, results: impl Write + Send + 'static) -> io::Result<()> {
-    let (results, halts) = (Arc::new(Mutex::new(results)), Arc::new(Halts::default()));
+    let shared = Shared { results: Arc::new(Mutex::new(Box::new(results))), running: Arc::default(), large: Half::page() };
     let meaningless = |_: Broken| io::Error::from(io::ErrorKind::InvalidData);
     while let Some(message) = receive(orders)? {
         let mut input = Input::new(&message);
-        let (number, kind) = match Ask::read(&mut input).map_err(meaningless)? {
+        let ask = Ask::read(&mut input).map_err(meaningless)?;
+        let start = message.len() - input.left();
+        let (number, kind) = match ask {
             Ask::Order { number, kind } => (number, kind),
+            // The order of a stop or an answer can have ended meanwhile.
             Ask::Stop { number, reason } => {
                 input.end().map_err(meaningless)?;
-                // The order can have ended meanwhile.
-                if let Some(halt) = held(&halts).get(&number) { let _ = halt.set(reason); }
+                if let Some(order) = held(&shared.running).get(&number) { let _ = order.halt.set(reason); }
+                continue;
+            }
+            Ask::Answer { number } => {
+                if let Some(order) = held(&shared.running).get(&number) { let _ = order.answers.send((message, start)); }
+                continue;
+            }
+            Ask::Gone(gone) => {
+                input.end().map_err(meaningless)?;
+                shared.large.let_go(&gone);
                 continue;
             }
         };
-        let start = message.len() - input.left();
-        let halt = Arc::<OnceLock<String>>::default();
-        held(&halts).insert(number, halt.clone());
-        let (line, open) = (results.clone(), halts.clone());
-        let started = std::thread::Builder::new().name("page-decode".into()).spawn(move || {
-            let result = result(kind, number, &message[start..], &|| halt.get().map_or(Ok(()), |reason| Err(reason.clone())));
-            held(&open).remove(&number);
-            // No result and no window: this process has no more use.
-            let Some(result) = result else { std::process::exit(1) };
-            if held(&line).write_all(&result).is_err() { std::process::exit(1) }
-        });
-        if let Err(error) = started {
-            held(&halts).remove(&number);
+        let work = begin(kind, number, &message[start..], &shared.large).map_err(meaningless)?;
+        drop(message);
+        let (halt, (sender, answers)) = (Arc::<OnceLock<String>>::default(), mpsc::channel());
+        held(&shared.running).insert(number, Running { halt: halt.clone(), answers: sender });
+        let task = Task { shared: shared.clone(), number, halt, answers };
+        if let Err(error) = std::thread::Builder::new().name("page-decode".into()).spawn(move || work(&task)) {
+            held(&shared.running).remove(&number);
             // The form of a failure is the same for every order.
             let failed = Result::<(), String>::Err(format!("Cannot start the decoder of the page: {error}"));
-            held(&results).write_all(&framed(|out| { number.write(out); failed.write(out); }))?;
+            shared.send(&framed(|out| { (number, Said::Result).write(out); failed.write(out); }));
         }
     }
     Ok(())
-}
-
-/// The message with the result of an order, or None if it is no order.
-fn result(kind: Kind, number: u64, bytes: &[u8], check: Check<'_>) -> Option<Output> {
-    fn of<O: Away>(number: u64, bytes: &[u8], check: Check<'_>) -> Option<Output> where O::Result: Wire {
-        let result = whole::<O>(Input::new(bytes)).ok()?.run(check);
-        Some(framed(|out| { number.write(out); result.write(out); }))
-    }
-    #[cfg(test)]
-    if let Some(wrong) = tests::instead(number, bytes, check) { return Some(wrong); }
-    match kind {
-        Kind::DataAddress => of::<DataAddress<'_>>(number, bytes, check),
-        Kind::Packed => of::<Packed>(number, bytes, check),
-        Kind::Picture => of::<Picture<'_>>(number, bytes, check),
-        Kind::Script => of::<Script<'_>>(number, bytes, check),
-    }
 }
 
 #[cfg(test)]

@@ -246,6 +246,13 @@ pub(crate) struct Sealed {
 impl Sealed {
     pub(crate) fn size(&self) -> usize { self.file.len() }
 
+    /// Whether this can be the font of a file that was just read. Whoever draws
+    /// with it reads the file again and finds everything else.
+    pub(crate) fn is_new(&self) -> bool {
+        self.file.len() <= MAX_FONT_BYTES && self.directory < self.file.len() && self.units.is_finite() && self.units > 0.0
+            && self.place.is_empty() && self.lines == [None; 3]
+    }
+
     /// Where drawing with it would leave something behind.
     #[cfg(test)]
     pub(crate) fn test_caches(&self) -> Vec<usize> { self.read.get().into_iter().flatten().flat_map(Font::test_caches).collect() }
@@ -279,10 +286,11 @@ impl Sealed {
     }
 }
 
-#[cfg(test)]
 mod bytes {
     use super::*;
-    use crate::wire::{once, Broken, Input, Output, Pick, Wire};
+    #[cfg(test)]
+    use crate::wire::Pick;
+    use crate::wire::{once, Broken, Input, Output, Wire};
 
     /// The file, without what was read from it.
     impl Wire for Sealed {
@@ -299,6 +307,7 @@ mod bytes {
             let (directory, units, uncolored) = Wire::read(input)?;
             Ok(Self { file: file.into(), directory, units, uncolored, lines: Wire::read(input)?, place: Wire::read(input)?, read: OnceLock::new() })
         }
+        #[cfg(test)]
         fn any(pick: &mut Pick) -> Self {
             let font = Font::parse(&if pick.below(2) == 0 { tests::fixture_font() } else { tests::variable_fixture() }).unwrap();
             Self { file: font.bytes, directory: Wire::any(pick), units: Wire::any(pick), lines: Wire::any(pick), place: Wire::any(pick), uncolored: Wire::any(pick), read: OnceLock::new() }

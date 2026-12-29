@@ -9,14 +9,21 @@
 //!
 //! The reader trusts nothing. Bytes that no writer makes give an error.
 
+#[path = "wire_halves.rs"]
+pub(crate) mod halves;
+#[cfg(test)]
+#[path = "wire_pairs.rs"]
+mod pairs;
+
 use crate::loader::numbered::Side;
-use std::any::{Any, TypeId};
+use halves::{Large, Name, On};
+use std::any::Any;
 use std::borrow::Cow;
 use std::cell::Cell;
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::Hash;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 /// Why bytes are not a message.
@@ -75,7 +82,7 @@ pub(crate) fn across_line<T: Wire>(side: Side, value: T) -> T {
 /// Read a message that this program has written.
 #[cfg(test)]
 pub(crate) fn read_whole<T>(mut bytes: Output, from: impl FnOnce(&mut Input<'_>) -> Result<T, Broken>) -> T {
-    let mut input = Input { side: bytes.side, ..Input::new(&bytes) };
+    let mut input = Input { end: bytes.end.clone(), ..Input::new(&bytes) };
     let message = from(&mut input).expect("a page message can be read");
     input.end().expect("a page message is read whole");
     // It can hold a password.
@@ -86,119 +93,97 @@ pub(crate) fn read_whole<T>(mut bytes: Output, from: impl FnOnce(&mut Input<'_>)
 /// The bytes of a message that is being written.
 pub(crate) struct Output {
     bytes: Vec<u8>,
-    /// The page side of the line, for the values that stay known on it.
-    side: Option<Side>,
-    /// What this message names or brings, so that it is there when it is read.
-    kept: Vec<Arc<dyn Any + Send + Sync>>,
+    end: End,
+    /// What this message names, so that it is there when it is read.
+    kept: Vec<Large>,
+    /// The large values that it brings on a line of a page process.
+    large: Vec<Large>,
+    #[cfg(test)]
     brought: HashSet<u64>,
 }
 
+/// Where a message goes, or comes from. Large values stay known there.
+#[derive(Clone)]
+enum End {
+    None,
+    Line(On),
+    /// A thread of this process for this page side.
+    #[cfg(test)]
+    Side(Side),
+}
+
 impl Output {
-    pub(crate) fn new() -> Self { Self { bytes: Vec::new(), side: None, kept: Vec::new(), brought: HashSet::new() } }
-    /// A message on a line of this page side.
-    // Only messages of a line need it, and those cross in tests only so far.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn of(side: Side) -> Self { Self { side: Some(side), ..Self::new() } }
+    pub(crate) fn new() -> Self { Self { bytes: Vec::new(), end: End::None, kept: Vec::new(), large: Vec::new(), #[cfg(test)] brought: HashSet::new() } }
+    /// A message between a page process and its window.
+    pub(crate) fn on(line: On) -> Self { Self { end: End::Line(line), ..Self::new() } }
+    /// A message between threads for this page side.
+    #[cfg(test)]
+    pub(crate) fn of(side: Side) -> Self { Self { end: End::Side(side), ..Self::new() } }
+    /// From now on the large values of this message are known on its line. The
+    /// window says so behind the message, because one that never went brings
+    /// nothing. A page process says it before, because its window can name them
+    /// at once.
+    pub(crate) fn settle(&self) { if let End::Line(on) = &self.end { on.brought(&self.large); } }
 }
 
 impl std::ops::Deref for Output { type Target = Vec<u8>; fn deref(&self) -> &Vec<u8> { &self.bytes } }
 impl std::ops::DerefMut for Output { fn deref_mut(&mut self) -> &mut Vec<u8> { &mut self.bytes } }
 
-/// Large values that never change, such as decoded pictures and sounds, cross
-/// once. Their bytes come with a number of the line, and the other side makes a
-/// copy of its own. While both sides have theirs, the number is enough, and
-/// each side always gets the same value back. The bytes come again as long as
-/// nobody has read them: whoever reads them then finds the copy that is there.
-///
-/// Two processes each have their half of a pair. Here one table has both, and
-/// a side forgets its half by dropping the value.
-struct Pair { side: Side, kind: TypeId, sent: Weak<dyn Any + Send + Sync>, copy: Option<Weak<dyn Any + Send + Sync>> }
-
-/// Where a value is, on which line. The weak owner in its pair keeps the
-/// address, so it stands for one value only.
-type Place = (Side, TypeId, usize);
-
-struct Pairs { last: u64, open: BTreeMap<u64, Pair>, places: BTreeMap<Place, u64>, room: usize }
-
-static PAIRS: Mutex<Pairs> = Mutex::new(Pairs { last: 0, open: BTreeMap::new(), places: BTreeMap::new(), room: 64 });
-
-fn address(value: &Weak<dyn Any + Send + Sync>) -> usize { value.as_ptr() as *const () as usize }
-
-impl Pairs {
-    /// A pair ends with the value that was sent. While that is there, a message
-    /// that names it can be on its way.
-    fn clean(&mut self) {
-        if self.open.len() < self.room { return; }
-        self.open.retain(|_, pair| pair.sent.strong_count() > 0);
-        let open = &self.open;
-        self.places.retain(|_, number| open.contains_key(number));
-        self.room = (self.open.len() * 2).max(64);
-    }
-}
-
+/// The bytes of a large value follow, with its place in the message.
 const BROUGHT: u8 = 0;
-const YOURS: u8 = 1;
-const MINE: u8 = 2;
+/// Its name follows, because the page process has it.
+const NAMED: u8 = 3;
 
-/// Writes the bytes of a value, or its number if the other side has it.
+/// Writes the bytes of a value, or its name if the other side has it. Large
+/// values that never change, such as films, cross once that way.
 pub(crate) fn write_once<T: Wire + Any + Send + Sync>(value: &Arc<T>, out: &mut Output) {
-    let kind = TypeId::of::<T>();
-    let mut number = 0;
-    if let Some(side) = out.side {
-        let own: Weak<dyn Any + Send + Sync> = Arc::downgrade(&(value.clone() as Arc<dyn Any + Send + Sync>));
-        let place = (side, kind, address(&own));
-        let mut pairs = PAIRS.lock().unwrap();
-        if let Some(&known) = pairs.places.get(&place) {
-            let pair = &pairs.open[&known];
-            let mine = address(&pair.sent) == place.2;
-            let other = if mine { pair.copy.as_ref().and_then(Weak::upgrade) } else { pair.sent.upgrade() };
-            // The bytes can stand further ahead in this message.
-            if other.is_some() || mine && out.brought.contains(&known) {
-                drop(pairs);
-                out.kept.extend(other);
-                (if mine { MINE } else { YOURS }, known).write(out);
+    let number = match &out.end {
+        End::None => 0,
+        End::Line(on) => {
+            let large: Large = value.clone();
+            if let Some(name) = on.name(&large, &out.large) {
+                // It stays until the message is on its way, so its name does too.
+                out.kept.push(large);
+                NAMED.write(out);
+                name.write(out);
                 return;
             }
-            if mine { number = known; }
+            out.large.push(large);
+            out.large.len() as u64
         }
-        if number == 0 {
-            pairs.clean();
-            pairs.last += 1;
-            number = pairs.last;
-            pairs.open.insert(number, Pair { side, kind, sent: own, copy: None });
-            pairs.places.insert(place, number);
-        }
-        drop(pairs);
-        out.brought.insert(number);
-        out.kept.push(value.clone());
-    }
+        #[cfg(test)]
+        End::Side(side) => match pairs::name(*side, value, out) { Some(number) => number, None => return },
+    };
     (BROUGHT, number).write(out);
     value.as_ref().write(out);
 }
 
-/// Reads what `write_once` has written. A number has to belong to this line.
+/// Reads what `write_once` has written.
 pub(crate) fn read_once<T: Wire + Any + Send + Sync>(input: &mut Input<'_>) -> Result<Arc<T>, Broken> {
-    let (way, number) = <(u8, u64)>::read(input)?;
-    let kind = TypeId::of::<T>();
-    if way == BROUGHT {
-        let value = Arc::new(T::read(input)?);
-        if number != 0 {
-            let side = input.side.ok_or(Broken::Value)?;
-            let own: Weak<dyn Any + Send + Sync> = Arc::downgrade(&(value.clone() as Arc<dyn Any + Send + Sync>));
-            let place = (side, kind, address(&own));
-            let mut pairs = PAIRS.lock().unwrap();
-            let pair = pairs.open.get_mut(&number).filter(|pair| pair.side == side && pair.kind == kind).ok_or(Broken::Value)?;
-            if let Some(known) = pair.copy.as_ref().and_then(Weak::upgrade) { return known.downcast().map_err(|_| Broken::Value); }
-            // The address of a copy that has gone can be used again.
-            if let Some(gone) = pair.copy.replace(own) { pairs.places.remove(&(side, kind, address(&gone))); }
-            pairs.places.insert(place, number);
-        }
-        return Ok(value);
+    let way = u8::read(input)?;
+    if way == NAMED {
+        let End::Line(on) = input.end.clone() else { return Err(Broken::Value) };
+        return on.named(Name::read(input)?);
     }
-    let pairs = PAIRS.lock().unwrap();
-    let pair = pairs.open.get(&number).filter(|pair| Some(pair.side) == input.side && pair.kind == kind).ok_or(Broken::Value)?;
-    let known = match way { YOURS => pair.sent.upgrade(), MINE => pair.copy.as_ref().and_then(Weak::upgrade), _ => None };
-    known.and_then(|value| value.downcast().ok()).ok_or(Broken::Value)
+    let number = u64::read(input)?;
+    if way == BROUGHT {
+        // Values inside of this one have their places behind it.
+        if number != 0 && matches!(input.end, End::Line(_)) {
+            input.large += 1;
+            if number != input.large { return Err(Broken::Value); }
+        }
+        let value = Arc::new(T::read(input)?);
+        if number == 0 { return Ok(value); }
+        return match &input.end {
+            End::None => Err(Broken::Value),
+            End::Line(on) => { on.arrived(number, &value); Ok(value) }
+            #[cfg(test)]
+            End::Side(_) => pairs::arrived(input, number, value),
+        };
+    }
+    #[cfg(test)]
+    if matches!(input.end, End::Side(_)) { return pairs::named(input, way, number); }
+    Err(Broken::Value)
 }
 
 /// A type whose shared values cross once, with its fields. The reader refuses
@@ -233,8 +218,9 @@ pub(crate) use once;
 /// Bytes that are not read yet.
 pub(crate) struct Input<'a> {
     rest: &'a [u8],
-    /// The page side of the line. A number names a record of this side only.
-    side: Option<Side>,
+    end: End,
+    /// How many large values were read.
+    large: u64,
     /// How many values of a type that can hold itself are around the next one.
     #[cfg_attr(not(test), allow(dead_code))]
     nested: usize,
@@ -246,12 +232,21 @@ pub(crate) struct Input<'a> {
 const MAX_NESTED: usize = 16;
 
 impl<'a> Input<'a> {
-    pub(crate) fn new(bytes: &'a [u8]) -> Self { Self { rest: bytes, side: None, nested: 0 } }
+    pub(crate) fn new(bytes: &'a [u8]) -> Self { Self { rest: bytes, end: End::None, large: 0, nested: 0 } }
+    /// Bytes that came on the line of a page process.
+    pub(crate) fn on(line: On, bytes: &'a [u8]) -> Self { Self { end: End::Line(line), ..Self::new(bytes) } }
     /// Bytes that come from this page side, or go to it.
+    #[cfg(test)]
+    pub(crate) fn of(side: Side, bytes: &'a [u8]) -> Self { Self { end: End::Side(side), ..Self::new(bytes) } }
+    /// The page side whose records a number can name.
     #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn of(side: Side, bytes: &'a [u8]) -> Self { Self { side: Some(side), ..Self::new(bytes) } }
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn side(&self) -> Option<Side> { self.side }
+    pub(crate) fn side(&self) -> Option<Side> {
+        match self.end {
+            #[cfg(test)]
+            End::Side(side) => Some(side),
+            _ => None,
+        }
+    }
     /// How many bytes nobody has read.
     pub(crate) fn left(&self) -> usize { self.rest.len() }
 
@@ -1020,7 +1015,7 @@ mod tests {
     fn pairs_go_with_their_values() {
         let side = Side::new();
         for rows in 0..200 { sent(side, &Arc::new(Heavy::of(rows))); }
-        let mut pairs = PAIRS.lock().unwrap();
+        let mut pairs = pairs::PAIRS.lock().unwrap();
         // Other tests make room for more.
         pairs.room = 0;
         pairs.clean();

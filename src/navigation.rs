@@ -30,6 +30,7 @@ pub struct Location {
     pub fragment: Option<String>,
     pub root: Option<PathBuf>,
 }
+crate::wire::wire!(struct Location { path, url, fragment, root });
 
 impl Location {
     pub(crate) fn payload_bytes(&self) -> usize {
