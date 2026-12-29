@@ -1779,6 +1779,88 @@ pub fn admit_time_of_day(value: &DerTimeOfDay, context: TimeOfDayAdmission<'_>)
     }
 }
 
+const DATE_TIME_TAG: Tag = Tag { class: TagClass::Universal, constructed: false, number: 33 };
+
+/// A complete local Gregorian date and HMS clock mark. The date of end
+/// midnight is retained rather than advanced to the next day.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DerDateTime {
+    pub date: DerDate,
+    pub time: DerTimeOfDay,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DateTimeAdmission<'a> {
+    pub year_1582_agreement: Option<bool>,
+    pub local_scale: Option<&'a str>,
+    pub leap_coverage: Option<LocalLeapCoverage<'a>>,
+}
+
+pub fn date_time_value(tlv: Tlv<'_>) -> Result<DerDateTime, String> {
+    let bytes = tlv.value;
+    if tlv.tag != DATE_TIME_TAG || bytes.len() != 14
+        || !bytes.iter().all(u8::is_ascii_digit)
+    {
+        return Err("Expected canonical primitive DER DATE-TIME YYYYMMDDhhmmss.".into());
+    }
+    let value = DerDateTime {
+        date: DerDate {
+            year: generalized_time_field(&bytes[..4]),
+            month: generalized_time_field(&bytes[4..6]) as u8,
+            day: generalized_time_field(&bytes[6..8]) as u8,
+        },
+        time: DerTimeOfDay {
+            hour: generalized_time_field(&bytes[8..10]) as u8,
+            minute: generalized_time_field(&bytes[10..12]) as u8,
+            second: generalized_time_field(&bytes[12..14]) as u8,
+        },
+    };
+    if !der_date_fields(&value.date) || !time_of_day_fields(&value.time) {
+        return Err("Invalid DER DATE-TIME Gregorian or clock fields.".into());
+    }
+    Ok(value)
+}
+
+pub fn decode_date_time(input: &[u8]) -> Result<DerDateTime, String> {
+    date_time_value(decode_exact(input)?)
+}
+
+pub fn encode_date_time(value: &DerDateTime) -> Result<Vec<u8>, String> {
+    if !der_date_fields(&value.date) || !time_of_day_fields(&value.time) {
+        return Err("Invalid DATE-TIME Gregorian or clock fields.".into());
+    }
+    let mut bytes = [b'0'; 14];
+    bytes[0] += (value.date.year / 1000) as u8;
+    bytes[1] += ((value.date.year / 100) % 10) as u8;
+    bytes[2] += ((value.date.year / 10) % 10) as u8;
+    bytes[3] += (value.date.year % 10) as u8;
+    bytes[4] += value.date.month / 10;
+    bytes[5] += value.date.month % 10;
+    bytes[6] += value.date.day / 10;
+    bytes[7] += value.date.day % 10;
+    bytes[8] += value.time.hour / 10;
+    bytes[9] += value.time.hour % 10;
+    bytes[10] += value.time.minute / 10;
+    bytes[11] += value.time.minute % 10;
+    bytes[12] += value.time.second / 10;
+    bytes[13] += value.time.second % 10;
+    encode(DATE_TIME_TAG, &bytes)
+}
+
+/// The encoded local date supplies the leap label's date. A consumer must
+/// supply the actual scale and evidence; no UTC date or zone is inferred.
+pub fn admit_date_time(value: &DerDateTime, context: DateTimeAdmission<'_>)
+    -> Result<(), TimeAdmissionError>
+{
+    admit_date(&value.date, DateAdmission {
+        year_1582_agreement: context.year_1582_agreement,
+    })?;
+    admit_time_of_day(&value.time, TimeOfDayAdmission {
+        date: Some(value.date), local_scale: context.local_scale,
+        leap_coverage: context.leap_coverage,
+    })
+}
+
 const TIME_TAG: Tag = Tag { class: TagClass::Universal, constructed: false, number: 14 };
 
 /// A bounded canonical TIME transfer candidate for the complete Basic-date,
@@ -5455,5 +5537,91 @@ mod tests {
         assert_eq!(admit_time_of_day(&value, context), Err(TimeAdmissionError::ContextUnavailable));
         context.date = Some(DerDate { year: 2020, month: 2, day: 30 });
         assert_eq!(admit_time_of_day(&value, context), Err(TimeAdmissionError::InapplicableOccurrence));
+    }
+
+    #[test]
+    fn date_time_preserves_exact_local_fields_and_dated_midnights() {
+        let date = DerDate { year: 2000, month: 2, day: 29 };
+        let ordinary = DerDateTime {
+            date, time: DerTimeOfDay { hour: 17, minute: 23, second: 45 },
+        };
+        assert_eq!(encode_date_time(&ordinary).unwrap(), b"\x1f\x21\x0e20000229172345");
+        for value in [
+            ordinary,
+            DerDateTime { date, time: DerTimeOfDay { hour: 24, minute: 0, second: 0 } },
+            DerDateTime { date: DerDate { year: 9999, month: 12, day: 31 },
+                          time: DerTimeOfDay { hour: 24, minute: 0, second: 0 } },
+            DerDateTime { date: DerDate { year: 1582, month: 10, day: 4 },
+                          time: DerTimeOfDay { hour: 0, minute: 0, second: 0 } },
+        ] {
+            let frame = encode_date_time(&value).unwrap();
+            assert_eq!(&frame[..3], &[0x1f, 0x21, 14]);
+            assert_eq!(decode_date_time(&frame).unwrap(), value);
+        }
+        let end = DerDateTime { date, time: DerTimeOfDay { hour: 24, minute: 0, second: 0 } };
+        let next = DerDateTime {
+            date: DerDate { year: 2000, month: 3, day: 1 },
+            time: DerTimeOfDay { hour: 0, minute: 0, second: 0 },
+        };
+        assert_ne!(end, next);
+        assert_ne!(encode_date_time(&end).unwrap(), encode_date_time(&next).unwrap());
+    }
+
+    #[test]
+    fn date_time_refuses_invalid_fields_and_wire_forms() {
+        let date = DerDate { year: 2000, month: 2, day: 29 };
+        for value in [
+            DerDateTime { date: DerDate { year: 1900, month: 2, day: 29 },
+                          time: DerTimeOfDay { hour: 17, minute: 23, second: 45 } },
+            DerDateTime { date, time: DerTimeOfDay { hour: 24, minute: 0, second: 1 } },
+            DerDateTime { date, time: DerTimeOfDay { hour: 25, minute: 0, second: 0 } },
+        ] {
+            assert!(encode_date_time(&value).is_err());
+        }
+        for content in [b"19000229172345".as_slice(), b"20000229240001",
+                        b"20000229250000", b"2000022917234", b"200002291723450",
+                        b"2000-02-29T17:23:45", b"20000229172345Z"] {
+            assert!(decode_date_time(&encode(DATE_TIME_TAG, content).unwrap()).is_err());
+        }
+        let good = b"\x1f\x21\x0e20000229172345";
+        for frame in [
+            [good.as_slice(), &[0]].concat(),
+            b"\x3f\x21\x0e20000229172345".to_vec(),
+            b"\x1f\x80\x21\x0e20000229172345".to_vec(),
+            b"\x1f\x21\x81\x0e20000229172345".to_vec(),
+            b"\x1f\x21\x8020000229172345".to_vec(),
+        ] {
+            assert!(decode_date_time(&frame).is_err());
+        }
+    }
+
+    #[test]
+    fn date_time_admission_keeps_year_agreement_and_local_leap_separate() {
+        let value = DerDateTime {
+            date: DerDate { year: 1582, month: 10, day: 4 },
+            time: DerTimeOfDay { hour: 5, minute: 29, second: 60 },
+        };
+        let coverage = LocalLeapCoverage {
+            date: value.date, local_scale: "selected-local-scale",
+            hour: 5, minute: 29, positive: true,
+        };
+        let mut context = DateTimeAdmission {
+            year_1582_agreement: None, local_scale: Some("selected-local-scale"),
+            leap_coverage: Some(coverage),
+        };
+        assert_eq!(admit_date_time(&value, context), Err(TimeAdmissionError::ContextUnavailable));
+        context.year_1582_agreement = Some(false);
+        assert_eq!(admit_date_time(&value, context), Err(TimeAdmissionError::InapplicableOccurrence));
+        context.year_1582_agreement = Some(true);
+        context.leap_coverage = None;
+        assert_eq!(admit_date_time(&value, context), Err(TimeAdmissionError::ContextUnavailable));
+        context.leap_coverage = Some(LocalLeapCoverage {
+            date: DerDate { year: 1582, month: 10, day: 5 }, ..coverage
+        });
+        assert_eq!(admit_date_time(&value, context), Err(TimeAdmissionError::ContextUnavailable));
+        context.leap_coverage = Some(LocalLeapCoverage { positive: false, ..coverage });
+        assert_eq!(admit_date_time(&value, context), Err(TimeAdmissionError::InapplicableOccurrence));
+        context.leap_coverage = Some(coverage);
+        assert_eq!(admit_date_time(&value, context), Ok(()));
     }
 }
