@@ -206,6 +206,8 @@ impl<'a> Engine<'a> {
                     let Some((node, at)) = *from else { continue };
                     let known = found.entry(node).or_default();
                     debug_assert_eq!(known.len(), at);
+                    // A form feed always ends the line, so apply L1 before grouping runs.
+                    let level = if paragraph.text[at_all] == '\u{c}' { u8::from(base) } else { level };
                     known.push(([level, u8::from(base)], Some(place).filter(|_| !matches!(paragraph.text[at_all], '\n' | '\r' | '\t'))));
                 }
             }
