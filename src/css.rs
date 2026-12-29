@@ -85,6 +85,9 @@ mod mathml;
 pub(crate) use mathml::{attribute_length as math_attribute_length, MathStyle};
 #[path="css_text_values.rs"]
 mod text_values;
+#[path = "css_writing_mode.rs"]
+pub(crate) mod writing_mode;
+pub(crate) use writing_mode::{TextOrientation, Writing, WritingMode};
 #[path = "css_text_direction.rs"]
 mod text_direction;
 pub(crate) use text_direction::{field_direction, DirectionScope};
@@ -776,6 +779,7 @@ pub struct Style {
     pub(crate) letter_spacing: Length,
     pub(crate) letter_spacing_known: bool,
     pub(crate) spacing_rtl: bool,
+    pub(crate) writing: Writing,
     /// The name that fonts have for the language of the text.
     pub(crate) language: Option<crate::text_language::Tag>,
     pub margin: [Length; 4],
@@ -890,6 +894,7 @@ impl Default for Style {
             letter_spacing: Length::Px(0.0),
             letter_spacing_known: true,
             spacing_rtl: false,
+            writing: Writing::default(),
             language: None,
             margin: [const { Length::Px(0.0) }; 4],
             scroll_margin: [const { Length::Px(0.0) }; 4],
@@ -979,6 +984,7 @@ impl Style {
             border_spacing: parent.border_spacing.clone(),
             caption_bottom: parent.caption_bottom,
             spacing_rtl: parent.spacing_rtl,
+            writing: parent.writing,
             language: parent.language,
             ..Self::default()
         }
@@ -1750,7 +1756,7 @@ fn compute_cascade(
         let mut before_applicable = Vec::new();
         let mut after_applicable = Vec::new();
         let mut has_transform = false;
-        let mut has_direction = false;
+        let (mut has_direction, mut has_writing) = (false, false);
         for &(order, specificity, [before_specificity, after_specificity]) in &matched {
             let rule = &rules[order];
             if let Some(specificity) = specificity {
@@ -1761,6 +1767,7 @@ fn compute_cascade(
                 for (declaration_order, declaration) in rule.declarations.iter().enumerate() {
                     has_transform |= matches!(declaration.name.as_str(), "transform" | "translate");
                     has_direction |= declaration.name == "direction";
+                    has_writing |= writing_mode::property(&declaration.name);
                     applicable.push((
                         (
                             declaration.important,
@@ -1817,6 +1824,7 @@ fn compute_cascade(
         } else { Vec::new() };
         for (order, declaration) in inline.iter().enumerate() {
             has_direction |= declaration.name == "direction";
+            has_writing |= writing_mode::property(&declaration.name);
             if matches!(declaration.name.as_str(), "transform" | "translate") {
                 has_transform = true;
                 if transform_meter.is_some() {
@@ -1899,7 +1907,23 @@ fn compute_cascade(
                 }
             }
         }
-        if style.spacing_rtl && node.namespace == crate::html::Namespace::Html && matches!(tag.as_str(), "ul" | "ol" | "dd") {
+        if has_writing || resets && parent.writing != Writing::default() {
+            let resolve = |budget: &mut custom_properties::Budget| Writing::cascade(parent.writing, rules, &applicable, resets, &variables[index], budget);
+            style.writing = if let Some(meter) = meter.as_deref_mut() {
+                meter.work(applicable.len().saturating_mul(2))?;
+                meter.variables(&mut variable_budget, resolve)?
+            } else if let Some(meter) = transform_meter.as_deref_mut() {
+                meter.work(applicable.len().saturating_mul(2))?;
+                meter.variables(&mut variable_budget, resolve)?
+            } else { resolve(&mut variable_budget) };
+            if let Some(own_look) = &mut own_look { own_look.writing = style.writing; }
+        }
+        if style.writing.mode.vertical() {
+            // The attributes of pictures name physical sides.
+            if node.namespace == crate::html::Namespace::Html && !matches!(tag.as_str(), "img" | "input" | "video" | "canvas") {
+                for style in std::iter::once(&mut style).chain(&mut own_look) { style.turn_own_room(); }
+            }
+        } else if style.spacing_rtl && node.namespace == crate::html::Namespace::Html && matches!(tag.as_str(), "ul" | "ol" | "dd") {
             // The room of the browser's own style sheet is at the start side.
             for style in std::iter::once(&mut style).chain(&mut own_look) {
                 style.padding.swap(1, 3);
@@ -1910,7 +1934,7 @@ fn compute_cascade(
         // declarations back.
         let settled = if resets {
             let count = applicable.len();
-            let settle = |budget: &mut custom_properties::Budget| defaulting::settle(rules, &applicable, style.spacing_rtl, &variables[index], budget);
+            let settle = |budget: &mut custom_properties::Budget| defaulting::settle(rules, &applicable, style.axes(), &variables[index], budget);
             has_transform |= !transform_known.is_empty();
             let settled = if let Some(meter) = meter.as_deref_mut() { meter.variables(&mut variable_budget, settle)? }
                 else if let Some(meter) = transform_meter.as_deref_mut() { meter.variables(&mut variable_budget, settle)? }
@@ -1989,7 +2013,7 @@ fn compute_cascade(
             if matches!(declaration.name.as_str(), "transform" | "translate") {
                 continue;
             }
-            if matches!(declaration.name.as_str(), "position" | "direction") { continue; }
+            if matches!(declaration.name.as_str(), "position" | "direction") || writing_mode::property(&declaration.name) { continue; }
             if let Some(own_look) = &own_look {
                 if defaulting::revert(priority, declaration, (&mut style, &mut status), (own_look, parent_font_known)) { continue; }
             }
@@ -2298,7 +2322,7 @@ fn compute_cascade(
         if has_radius {
             if let Some(meter) = meter.as_deref_mut() { meter.work(applicable.len())?; }
             let resolve_radius = |budget: &mut custom_properties::Budget| {
-                settled.corners(|list| radius::cascade((parent.border_radius.clone(), parent.spacing_rtl), style.spacing_rtl, style.font_size, style.root_font_size, units,
+                settled.corners(|list| radius::cascade((parent.border_radius.clone(), parent.axes()), style.axes(), style.font_size, style.root_font_size, units,
                     list.iter().rev().map(|(priority, declaration)| (*declaration, priority.1)),
                     &variables[index], budget))
             };
@@ -2447,7 +2471,7 @@ fn compute_cascade(
         presentation.try_reserve_exact(presented.len()).map_err(|_|"Computed presentation snapshot reservation failed.")?;
         let extra=presentation.capacity().checked_sub(presented.len()).and_then(|n|n.checked_mul(std::mem::size_of::<computed_style::ComputedPresentation>())).ok_or("Computed presentation extra backing overflow.")?;
         if extra!=0{if let Some(meter)=meter.as_deref_mut(){meter.copies(extra)?;}}
-        presentation.extend(presented.iter().map(|&index|(index,&computed[index])).map(|(index,style)|computed_style::ComputedPresentation{font_choice:style.font_choice,font_settings:style.font_settings.clone(),italic:style.italic,rtl:style.spacing_rtl,scope:style.direction_scope,align:style.align,align_end:style.align_end,font_weight:style.font_weight,image_rendering:style.image_rendering,text_indent:computed_style::text_indent_value(style,environment),line_height:computed_style::line_height_value(style,font_sizes.get(&index).is_none_or(Option::is_some)),object_fit:style.object_fit,object_position:style.object_position.clone().map(computed_style::object_position_value),display:computed_style::style_display(style),color:style.color,visible:style.visible,skip_contents:style.skip_contents,pointer_events:style.pointer_events,float:style.float,clear:style.clear,z_index:style.z_index.clone(),order:style.order.clone(),white_space:style.white_space,white_space_trim:style.white_space_trim,baseline:(style.baseline_source,style.alignment_baseline,style.baseline_shift.clone(),style.dominant_baseline),overflow_wrap:style.overflow_wrap,word_break:style.word_break,line_break:style.line_break,hyphens:style.hyphens,tab_size:style.tab_size_known.then_some(style.tab_size.clone()),word_spacing:computed_style::spacing_value(&style.word_spacing,style.word_spacing_known,style,environment),letter_spacing:computed_style::spacing_value(&style.letter_spacing,style.letter_spacing_known,style,environment),justify_items:style.justify_items,justify_self:style.justify_self,scroll_margin:style.scroll_margin.clone().map(|value|value.resolve(0.0,style.font_size,style.root_font_size)),scroll_padding:style.scroll_padding.clone().map(|value|scroll_padding::computed(value,style.font_size,style.root_font_size))}));
+        presentation.extend(presented.iter().map(|&index|(index,&computed[index])).map(|(index,style)|computed_style::ComputedPresentation{font_choice:style.font_choice,font_settings:style.font_settings.clone(),italic:style.italic,rtl:style.spacing_rtl,writing:style.writing,scope:style.direction_scope,align:style.align,align_end:style.align_end,font_weight:style.font_weight,image_rendering:style.image_rendering,text_indent:computed_style::text_indent_value(style,environment),line_height:computed_style::line_height_value(style,font_sizes.get(&index).is_none_or(Option::is_some)),object_fit:style.object_fit,object_position:style.object_position.clone().map(computed_style::object_position_value),display:computed_style::style_display(style),color:style.color,visible:style.visible,skip_contents:style.skip_contents,pointer_events:style.pointer_events,float:style.float,clear:style.clear,z_index:style.z_index.clone(),order:style.order.clone(),white_space:style.white_space,white_space_trim:style.white_space_trim,baseline:(style.baseline_source,style.alignment_baseline,style.baseline_shift.clone(),style.dominant_baseline),overflow_wrap:style.overflow_wrap,word_break:style.word_break,line_break:style.line_break,hyphens:style.hyphens,tab_size:style.tab_size_known.then_some(style.tab_size.clone()),word_spacing:computed_style::spacing_value(&style.word_spacing,style.word_spacing_known,style,environment),letter_spacing:computed_style::spacing_value(&style.letter_spacing,style.letter_spacing_known,style,environment),justify_items:style.justify_items,justify_self:style.justify_self,scroll_margin:style.scroll_margin.clone().map(|value|value.resolve(0.0,style.font_size,style.root_font_size)),scroll_padding:style.scroll_padding.clone().map(|value|scroll_padding::computed(value,style.font_size,style.root_font_size))}));
     }
     Ok(CascadeOutput { has_hover:prepared.has_hover,styles: computed, computed_properties: ComputedProperties::new(variables, eligible, complete, overflows, positions, transforms, has_transform_geometry, canvas_foregrounds, opacities, touch_actions, font_sizes, presentation, slots, svg_geometry).with_individual_translates(individual_translates).with_sizes_of_fonts(fonts.asked()), stylesheet_cache:prepared.cache })
 }
@@ -4153,6 +4177,7 @@ fn finite_inline_value(name: &str, lower: &str, raw: &str) -> bool {
                 name if text_values::property(name)=>text_values::valid(name,raw),
                 name if font_choice::property(name)=>font_choice::valid(name,lower),
                 "direction"=>matches!(lower,"ltr"|"rtl"),
+                name if writing_mode::property(name)=>writing_mode::valid(name,lower.trim()),
                 "font-size"=>font_size_length(lower).is_some(),
                 "line-height"=>line_height::literal(lower,LineHeight::Normal).is_some(),
                 name if image_placement::property(name)=>image_placement::valid(name,lower),

@@ -190,7 +190,14 @@ impl Engine<'_> {
 
     /// The border boxes of an inline element: one for each line that it
     /// reaches, and those of the blocks that interrupt it.
-    fn inline_fragments(&self, node: usize, span: Span, [top, right, bottom, left]: [i32; 4], own: line_boxes::Own, rtl: bool) -> Vec<[i32; 4]> {
+    fn inline_fragments(&self, node: usize, span: Span, edges: [i32; 4], own: line_boxes::Own, rtl: bool) -> Vec<[i32; 4]> {
+        // Lines that run down are read as if they were turned back.
+        let reading = self.turns.reading(node);
+        let level = |place: [i32; 4]| reading.map_or(place, |reading| reading.there.place(place, [0; 2]));
+        let [top, right, bottom, left] = reading.map_or(edges, |reading| reading.sides.sides(&edges));
+        let turned: Vec<Atom> = reading.map_or_else(Vec::new, |reading| self.atoms[span.start.atoms..span.end.atoms].iter()
+            .map(|atom| atom.turned(reading.there, [0; 2])).collect());
+        let read = |index: usize| if reading.is_some() { &turned[index - span.start.atoms] } else { &self.atoms[index] };
         // What an inline block or a formula holds stands before its own atom.
         let mut line_atoms = Vec::new();
         let mut covered = Vec::new();
@@ -213,8 +220,8 @@ impl Engine<'_> {
             if inner || item.kind == BoxKind::Place || covered.peek().is_some_and(|range| range.contains(&index)) { continue; }
             let Some(within) = item.node.and_then(|node| self.spans[node]) else { continue };
             let record = &item.record;
-            blocks.push((within, [record.x, record.y,
-                record.width + record.padding[1] + record.padding[3] + record.border[1] + record.border[3], record.outer_height()]));
+            blocks.push((within, level([record.x, record.y,
+                record.width + record.padding[1] + record.padding[3] + record.border[1] + record.border[3], record.outer_height()])));
         }
         // Inline decoration and hit testing use these same final line
         // positions. Horizontal edges belong to the first and last line.
@@ -224,14 +231,14 @@ impl Engine<'_> {
         // The fragments of the first and of the last line.
         let (mut first, mut last) = (None, None);
         let mut reordered: Vec<&Atom> = Vec::new();
-        let sides = own.lines(line_atoms.iter().map(|&index| &self.atoms[index]));
+        let sides = own.lines(line_atoms.iter().map(|&index| read(index)));
         for (at, &index) in line_atoms.iter().enumerate() {
             while let Some((_, bounds)) = blocks.next_if(|(within, _)| within.end.atoms <= index) {
                 fragments.push(bounds);
                 line = None;
             }
             if blocks.peek().is_some_and(|(within, _)| within.start.atoms <= index) { continue; }
-            let atom = &self.atoms[index];
+            let atom = read(index);
             let beside = inline_edges::Beside { parents: &self.parents, inline: &self.inline_boxes, edges: &self.inner_edges };
         let area = |atom: &Atom| { let [over, under] = own.edges(atom, &sides); let [before, after] = beside.reach(node, atom); [atom.x - before, over - top, before + atom.width + after, top + (under - over) + bottom] };
             let bounds = area(atom);
@@ -260,6 +267,7 @@ impl Engine<'_> {
         let [left_side, right_side] = if rtl { [last, first] } else { [first, last] };
         if let Some([part, _]) = left_side { fragments[part][0] -= left; fragments[part][2] += left; }
         if let Some([_, part]) = right_side { fragments[part][2] += right; }
+        if let Some(reading) = reading { for fragment in &mut fragments { *fragment = reading.back.place(*fragment, [0; 2]); } }
         fragments
     }
 

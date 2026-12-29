@@ -8,7 +8,9 @@ use crate::text_joining::Place;
 impl Engine<'_> {
     pub(super) fn inline_block(&mut self, index: usize, style: &Style, link: Option<usize>, depth: usize) {
         let available = (self.flow.right - self.flow.left).max(1);
-        let margin = self.edges(style.margin.clone(), available, style, true);
+        let own = self.edges(style.margin.clone(), available, style, true);
+        // The line is upside down until it is complete.
+        let margin = if self.mirrored { [own[2], own[1], own[0], own[3]] } else { own };
         let padding = self.edges(style.padding.clone(), available, style, false);
         let border = self.border(style, available);
         let horizontal = padding[1] + padding[3] + border[1] + border[3];
@@ -51,24 +53,27 @@ impl Engine<'_> {
             end: self.mark(),
         };
         // Clamp the selected scroll-container baseline to its border box.
-        let baseline = if style.display==Display::InlineFlex {
-            let synthesized=height.saturating_add(margin[2]);
+        // Where a box without a baseline meets the line.
+        let edge = if Self::meets_in_the_middle(&self.styles[self.around_box(index)]) { (height + margin[2] - margin[0]) / 2 } else { height.saturating_add(margin[2]) };
+        let baseline = if self.turns.holds(index) { edge }
+            else if style.display==Display::InlineFlex {
+            let synthesized=edge;
             let selected=if Self::first_line_counts(style) {self.inline_flex_baseline(index,synthesized)}
                 else {self.last_row_baseline(index,start.atoms..span.end.atoms,synthesized)};
             if style.overflow.y.scrollable(){selected.clamp(0,height)}else{selected}
         }
             else if matches!(style.display, Display::InlineGrid | Display::InlineTable) {
-                let fallback = height.saturating_add(margin[2]);
+                let fallback = edge;
                 let baseline = if Self::first_line_counts(style) { self.first_row_baseline(index, start.atoms..span.end.atoms, fallback) }
                     else { self.last_row_baseline(index, start.atoms..span.end.atoms, fallback) };
                 if style.overflow.y.scrollable() { baseline.clamp(0, height) } else { baseline }
             }
-            else if style.overflow.y.scrollable() {height.saturating_add(margin[2]).clamp(0,height)}
+            else if style.overflow.y.scrollable() {edge.clamp(0,height)}
             else if let Some(baseline)=self.boxes.get(index).and_then(|b|if Self::first_line_counts(style){b.first_empty_baseline}else{b.last_empty_baseline}.map(|offset|b.y+offset)) {baseline}
             else {
                 let mut lines = self.atoms[start.atoms..span.end.atoms].iter().filter(|atom| atom.context == Some(index));
                 let line = if Self::first_line_counts(style) { lines.min_by_key(|atom| atom.line) } else { lines.max_by_key(|atom| atom.line) };
-                line.map_or(height.saturating_add(margin[2]), Atom::baseline)
+                line.map_or(edge, Atom::baseline)
             };
         if let Some(first) = self.leaves.runs.get_mut(start.leaves.runs) {
             first.separator_before = if start.leaves.runs == 0 { "" } else { separator };
@@ -87,7 +92,7 @@ impl Engine<'_> {
         }
         let (x, y) = (self.flow.x + margin[3], self.flow.y + margin[0]);
         self.move_span(span, x, y);
-        self.used_margins.insert(index,margin);
+        self.used_margins.insert(index,own);
         let order = self.box_order(index, [margin[3], margin[1]]);
         self.atoms.push(Atom {
             hanging_barrier_after: false,
@@ -259,6 +264,7 @@ impl Engine<'_> {
                 fragments: Vec::new(),
                 own: Some(own),
                 count: 0,
+                closed: false,
                 context: self.inline_context,
                 link,
                 control: self.active_label.filter(|_| link.is_none()),
@@ -850,6 +856,7 @@ impl Engine<'_> {
             link,
             pixel_width,
             shaped,
+            quarters: 0,
         }))
     }
 
@@ -879,7 +886,7 @@ impl Engine<'_> {
         if width > 0 { self.deepen_for(style); self.make_room(x.saturating_sub(before).saturating_add(width)); }
         self.flow.x = x.saturating_add(self.flow.x.saturating_sub(before));
         self.flow.letter_after_space = None;
-        let ascent = self.leaves.runs[run].ascent();
+        let ascent = self.leaves.runs[run].ascent() - self.central(style);
         let text_height = self.leaves.runs[run].height();
         let order = self.text_order();
         self.atoms.push(Atom {
@@ -975,9 +982,10 @@ impl Engine<'_> {
         }
         if self.flow.atoms.is_empty() {
             if self.boxes.has_open_places() {
+                let mirror = self.mirrored.then(|| self.here().saturating_mul(2).saturating_add(self.flow.line_height));
                 let spare = self.flow.line_end().saturating_sub(self.flow.x).max(0);
                 let shift = match self.flow.align { Align::Left => 0, Align::Center => spare / 2, Align::Right => spare };
-                self.boxes.close_places(self.inline_context, self.here().saturating_add(self.flow.ascent), shift, self.flow.x, None, &self.flow.sides);
+                self.boxes.close_places(self.inline_context, self.here().saturating_add(self.flow.ascent), shift, self.flow.x, None, mirror, &self.flow.sides);
             }
             if force {
                 self.flow.y = self.flow.y.saturating_add(minimum.max(self.flow.line_height).max(self.flow.ascent.saturating_add(self.flow.descent)).max(0)).min(MAX_HEIGHT);
@@ -1008,8 +1016,14 @@ impl Engine<'_> {
                 if room < 0 { room - hanging } else { shift - hanging }
             } else { shift };
             let shift = shift.saturating_add(self.flow.pushed);
+            let height = self
+                .flow
+                .line_height
+                .max(self.flow.ascent + self.flow.descent)
+                .max(minimum);
+            let mirror = self.mirrored.then(|| self.flow.y.saturating_mul(2).saturating_add(height));
             let sides = from_right.then(|| self.flow.line_left().saturating_add(self.flow.x));
-            self.boxes.close_places(self.inline_context, self.flow.y.saturating_add(self.flow.ascent), shift, self.flow.x, sides, &self.flow.sides);
+            self.boxes.close_places(self.inline_context, self.flow.y.saturating_add(self.flow.ascent), shift, self.flow.x, sides, mirror, &self.flow.sides);
             for (at, index) in line_atoms.into_iter().enumerate() {
                 let atom = &mut self.atoms[index];
                 let old_x = atom.x;
@@ -1017,6 +1031,7 @@ impl Engine<'_> {
                 atom.x = ordered.as_ref().map_or(atom.x, |ordered| ordered.0[at]).saturating_add(shift);
                 atom.above = Self::above(&self.flow.sides, atom.stand.apart);
                 atom.y = self.flow.y.saturating_add(self.flow.ascent - atom.ascent - atom.stand.raise - atom.above);
+                if let Some(sum) = mirror { atom.y = sum.saturating_sub(atom.y).saturating_sub(atom.height); }
                 atom.line = self.line_number;
                 match atom.kind {
                     AtomKind::Text(run) => {
@@ -1039,11 +1054,6 @@ impl Engine<'_> {
                     }
                 }
             }
-            let height = self
-                .flow
-                .line_height
-                .max(self.flow.ascent + self.flow.descent)
-                .max(minimum);
             self.flow.y = self.flow.y.saturating_add(height).min(MAX_HEIGHT);
             self.line_number += 1;
         }

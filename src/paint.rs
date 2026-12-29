@@ -89,6 +89,41 @@ impl ClipRect {
     }
 }
 
+/// The place of something that is turned to the right by quarters. It is drawn
+/// as if it stood upright, with its upper left corner at the same point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Quarters { pub(crate) area: ClipRect, pub(crate) count: u8 }
+
+impl Quarters {
+    pub(crate) fn new(area: ClipRect, count: u8) -> Self { Self { area, count: count % 4 } }
+
+    /// Where a rectangle of the upright drawing is on the screen.
+    pub(crate) fn out(self, rect: ClipRect) -> ClipRect { self.place(rect, self.count) }
+
+    /// The way back.
+    pub(crate) fn back(self, rect: ClipRect) -> ClipRect { self.place(rect, (4 - self.count) % 4) }
+
+    fn place(self, rect: ClipRect, count: u8) -> ClipRect {
+        let area = self.area;
+        let (left, right) = (rect.left.saturating_sub(area.left), rect.right.saturating_sub(area.left));
+        let (top, bottom) = (rect.top.saturating_sub(area.top), rect.bottom.saturating_sub(area.top));
+        // The way back starts from the area on the screen, and the way there
+        // ends in it. The sides that count are those that `from` had.
+        let screen = (area.right.saturating_sub(area.left), area.bottom.saturating_sub(area.top));
+        let (width, height) = if count == self.count { screen } else if count % 2 == 1 { (screen.1, screen.0) } else { screen };
+        let [left, top, right, bottom] = match count {
+            0 => return rect,
+            1 => [width.saturating_sub(bottom), left, width.saturating_sub(top), right],
+            2 => [width.saturating_sub(right), height.saturating_sub(bottom), width.saturating_sub(left), height.saturating_sub(top)],
+            _ => [top, height.saturating_sub(right), bottom, height.saturating_sub(left)],
+        };
+        ClipRect {
+            left: area.left.saturating_add(left), top: area.top.saturating_add(top),
+            right: area.left.saturating_add(right), bottom: area.top.saturating_add(bottom),
+        }
+    }
+}
+
 pub struct Canvas {
     pub width: usize,
     pub height: usize,
@@ -97,6 +132,8 @@ pub struct Canvas {
     // Set only while painting browser-owned surfaces; page styled_text and
     // document FontSpecs keep their independent font selection.
     ui_font: Option<crate::text::FontSpec>,
+    /// What is drawn now is turned.
+    turned: Option<Quarters>,
 }
 
 /// Preserve the existing top/right/bottom/left side precedence. Translucent
@@ -143,7 +180,7 @@ impl Canvas {
         }
         pixels.extend_from_slice(&self.pixels);
         Self { width: self.width, height: self.height, pixels,
-            clip: ClipRect::new(0, 0, self.width as i32, self.height as i32), ui_font: None }
+            clip: ClipRect::new(0, 0, self.width as i32, self.height as i32), ui_font: None, turned: None }
     }
 
     /// Move a completed body down in its own buffer. When the body was
@@ -180,6 +217,7 @@ impl Canvas {
             pixels: Vec::new(),
             clip: ClipRect::new(0, 0, 0, 0),
             ui_font: None,
+            turned: None,
         };
         let Some(count) = width.checked_mul(height) else {
             return empty();
@@ -199,16 +237,34 @@ impl Canvas {
             pixels,
             clip: ClipRect::new(0, 0, width as i32, height as i32),
             ui_font: None,
+            turned: None,
         }
     }
 
     pub fn set_clip(&mut self, clip: Option<ClipRect>) {
         let surface = ClipRect::new(0, 0, self.width as i32, self.height as i32);
-        self.clip = clip.map_or(surface, |clip| surface.intersect(clip));
+        self.clip = clip.map_or(surface, |clip| surface.intersect(self.turned.map_or(clip, |turned| turned.out(clip))));
     }
 
     pub fn clip(&self) -> ClipRect {
-        self.clip
+        self.turned.map_or(self.clip, |turned| turned.back(self.clip))
+    }
+
+    /// Draw something upright inside of a turned drawing. The painter gets the
+    /// place of a point of that drawing on the screen.
+    pub(crate) fn level(&mut self, (x, y): (i32, i32), draw: impl FnOnce(&mut Self, (i32, i32))) {
+        let before = self.turned.take();
+        let place = before.map_or((x, y), |turned| { let place = turned.out(ClipRect::new(x, y, 0, 0)); (place.left, place.top) });
+        draw(self, place);
+        self.turned = before;
+    }
+
+    /// Draw something that is turned. Its painter works as if it were not.
+    /// Only text and plain rectangles can be drawn so.
+    pub(crate) fn turned(&mut self, quarters: Quarters, draw: impl FnOnce(&mut Self)) {
+        let before = std::mem::replace(&mut self.turned, Some(quarters).filter(|quarters| quarters.count != 0));
+        draw(self);
+        self.turned = before;
     }
 
     pub fn fill_rect(&mut self, x: i32, y: i32, w: i32, h: i32, color: u32) {
@@ -230,6 +286,10 @@ impl Canvas {
             self.fill_rect(x, y, w, h, color);
             return;
         }
+        let (x, y, w, h) = self.turned.map_or((x, y, w, h), |turned| {
+            let place = turned.out(ClipRect::new(x, y, w, h));
+            (place.left, place.top, place.right - place.left, place.bottom - place.top)
+        });
         let left = i64::from(x).max(0).max(i64::from(self.clip.left));
         let top = i64::from(y).max(0).max(i64::from(self.clip.top));
         let right = (i64::from(x) + i64::from(w)).min(self.width as i64).min(i64::from(self.clip.right));
@@ -255,6 +315,7 @@ impl Canvas {
     /// Blend one RGB pixel with an eight-bit coverage value. Like the other
     /// painting operations, this observes both the surface bounds and clip.
     pub fn blend_pixel(&mut self, x: i32, y: i32, color: u32, coverage: u8) {
+        let (x, y) = self.turned.map_or((x, y), |turned| { let place = turned.out(ClipRect::new(x, y, 1, 1)); (place.left, place.top) });
         if coverage == 0 || !self.clip.contains(x, y) || x < 0 || y < 0 {
             return;
         }
@@ -288,6 +349,11 @@ impl Canvas {
         if w <= 0 || h <= 0 || self.pixels.is_empty() {
             return;
         }
+        let (x, y, w, h) = self.turned.map_or((x, y, w, h), |turned| {
+            let near = |value: i64| value.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+            let place = turned.out(ClipRect { left: near(x), top: near(y), right: near(x.saturating_add(w)), bottom: near(y.saturating_add(h)) });
+            (i64::from(place.left), i64::from(place.top), i64::from(place.right) - i64::from(place.left), i64::from(place.bottom) - i64::from(place.top))
+        });
         let width = self.width.min(i64::MAX as usize) as i64;
         let height = self.height.min(i64::MAX as usize) as i64;
         let left = x.clamp(0, width).max(i64::from(self.clip.left));
@@ -385,8 +451,8 @@ impl Canvas {
         let glyph_width = i64::from(GLYPH_WIDTH) * scale;
         let glyph_height = i64::from(GLYPH_HEIGHT) * scale;
         let line_height = i64::from(GLYPH_HEIGHT + 2) * scale;
-        let width = self.width.min(i64::MAX as usize) as i64;
-        let height = self.height.min(i64::MAX as usize) as i64;
+        let surface = ClipRect::new(0, 0, self.width as i32, self.height as i32);
+        let surface = self.turned.map_or(surface, |turned| turned.back(surface));
         let origin_x = i64::from(x);
         let mut pen_x = origin_x;
         let mut pen_y = i64::from(y);
@@ -406,10 +472,10 @@ impl Canvas {
                 _ => {}
             }
 
-            if pen_x < width
-                && pen_y < height
-                && pen_x.saturating_add(glyph_width) > 0
-                && pen_y.saturating_add(glyph_height) > 0
+            if pen_x < i64::from(surface.right)
+                && pen_y < i64::from(surface.bottom)
+                && pen_x.saturating_add(glyph_width) > i64::from(surface.left)
+                && pen_y.saturating_add(glyph_height) > i64::from(surface.top)
             {
                 let rows = glyph(character);
                 for (row, bits) in rows.iter().enumerate() {
@@ -1597,7 +1663,38 @@ fn accented_glyph(character: char) -> Option<[u8; 7]> {
 
 #[cfg(test)]
 mod tests {
-    use super::{glyph, Canvas, GLYPH_ADVANCE, GLYPH_HEIGHT, GLYPH_WIDTH, MISSING_GLYPH};
+    use super::{glyph, Canvas, ClipRect, Quarters, GLYPH_ADVANCE, GLYPH_HEIGHT, GLYPH_WIDTH, MISSING_GLYPH};
+
+    #[test]
+    fn turned_drawings_are_the_same_picture_turned() {
+        let draw = |canvas: &mut Canvas| {
+            canvas.fill_rect(3, 5, 4, 2, 0x112233);
+            canvas.fill_rect_alpha(4, 6, 5, 2, 0xff0000, 100);
+            canvas.styled_text(2, 5, "aF", 1, 0x00ff00, true);
+            canvas.blend_pixel(16, 10, 0x0000ff, 200);
+            assert_eq!(canvas.clip(), ClipRect { left: 3, top: 5, right: 15, bottom: 11 });
+        };
+        // The drawing has its corner at 2, 5 and is 16 wide and 7 high.
+        let (width, height) = (16, 7);
+        let mut upright = Canvas::new(40, 40);
+        upright.set_clip(Some(ClipRect { left: 3, top: 5, right: 15, bottom: 11 }));
+        draw(&mut upright);
+        for count in 0..4u8 {
+            let size = if count % 2 == 1 { (height, width) } else { (width, height) };
+            let quarters = Quarters::new(ClipRect::new(2, 5, size.0, size.1), count);
+            let clip = ClipRect { left: 3, top: 5, right: 15, bottom: 11 };
+            assert_eq!(quarters.back(quarters.out(clip)), clip);
+            let mut canvas = Canvas::new(40, 40);
+            canvas.set_clip(Some(quarters.out(clip)));
+            canvas.turned(quarters, draw);
+            for y in 0..height { for x in 0..width {
+                let (across, down) = match count { 0 => (x, y), 1 => (height - 1 - y, x), 2 => (width - 1 - x, height - 1 - y), _ => (y, width - 1 - x) };
+                assert_eq!(canvas.pixels[((5 + down) * 40 + 2 + across) as usize], upright.pixels[((5 + y) * 40 + 2 + x) as usize], "{count}: {x} {y}");
+            } }
+            assert_eq!(canvas.pixels.iter().filter(|pixel| **pixel != 0).count(), upright.pixels.iter().filter(|pixel| **pixel != 0).count());
+            assert_eq!(canvas.clip(), quarters.out(clip));
+        }
+    }
 
     #[test]
     fn uniform_bitmap_preserves_wide_clip_rect_geometry() {

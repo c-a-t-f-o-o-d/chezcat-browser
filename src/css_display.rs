@@ -159,6 +159,9 @@ pub(super) fn settle(style: &mut Style, doc: &Document, node: usize, parent: &St
         else if display != style.display || matches!(style.display_alias, Some("table-caption" | "inline-table")) { style.display_alias = None; }
         style.display = display;
     }
+    // https://www.w3.org/TR/css-writing-modes-4/#block-flow
+    if style.display == Display::Inline && style.display_alias.is_none() && style.writing.mode != parent.writing.mode
+        && doc.nodes[node].namespace == Namespace::Html && !unusual(doc, node) { style.display = Display::InlineBlock; }
     style.box_around = if style.display == Display::Contents { around } else { style.display };
 }
 

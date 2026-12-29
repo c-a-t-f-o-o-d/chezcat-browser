@@ -15,8 +15,8 @@ pub(super) fn valid(name: &str, source: &str) -> bool {
 }
 
 /// The place of a corner. The logical ones follow the direction of the text.
-pub(super) fn corner(name: &str, rtl: bool) -> Option<usize> {
-    match logical_names::physical(name, rtl).map_or(name, |names| names[0]) {
+pub(super) fn corner(name: &str, axes: impl Into<writing_mode::Axes>) -> Option<usize> {
+    match logical_names::physical(name, axes).map_or(name, |names| names[0]) {
         "border-top-left-radius" => Some(0),
         "border-top-right-radius" => Some(1),
         "border-bottom-right-radius" => Some(2),
@@ -100,8 +100,8 @@ fn radii(source: &str, single_corner: bool) -> Option<[RadiusAxes; 4]> {
 }
 
 pub(super) fn cascade<'u, 'a>(
-    parent: ([Option<Length>; 4], bool),
-    rtl: bool,
+    parent: ([Option<Length>; 4], impl Into<writing_mode::Axes>),
+    axes: impl Into<writing_mode::Axes>,
     font: f32,
     root_font: f32,
     units: impl Into<glyph_units::Units<'u>>,
@@ -109,7 +109,7 @@ pub(super) fn cascade<'u, 'a>(
     variables: &custom_properties::Variables,
     budget: &mut custom_properties::Budget,
 ) -> [Option<Length>; 4] {
-    let units = units.into();
+    let (units, parent, axes) = (units.into(), (parent.0, parent.1.into()), axes.into());
     let mut result = [const { Some(Length::Px(0.0)) }; 4];
     let mut done = [false; 4];
     let mut skip_inline = [false; 4];
@@ -118,7 +118,7 @@ pub(super) fn cascade<'u, 'a>(
         if !property(&declaration.name) { continue; }
         let affected: [bool; 4] = std::array::from_fn(|index| {
             !done[index] && !(skip_inline[index] && is_inline)
-                && corner(&declaration.name, rtl).is_none_or(|corner| corner == index)
+                && corner(&declaration.name, axes).is_none_or(|corner| corner == index)
         });
         if !affected.iter().any(|value| *value) { continue; }
         let substituted = custom_properties::has_var(&declaration.value);
@@ -147,7 +147,7 @@ pub(super) fn cascade<'u, 'a>(
                 (radius.clone(), radius)
             })),
             "initial" | "unset" | "revert" | "revert-layer" => Some(initial.clone()),
-            _ => radii(&text, corner(&declaration.name, rtl).is_some()),
+            _ => radii(&text, corner(&declaration.name, axes).is_some()),
         };
         let Some(value) = value.or_else(|| substituted.then_some(initial.clone())) else { continue; };
         for index in 0..4 {

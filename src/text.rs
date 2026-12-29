@@ -13,6 +13,8 @@ use std::sync::Arc;
 
 #[path = "text_places.rs"]
 mod places;
+#[path = "text_vertical.rs"]
+mod vertical;
 
 pub(crate) const MAX_SHAPED_CHARACTERS: usize = 1_000_000;
 
@@ -62,6 +64,10 @@ pub struct FontSpec {
     split: bool,
     /// How the letters stand in their line.
     stance: Stance,
+    /// The same font for the upright letters of a line that runs down, if it
+    /// has such letters, and whether all are.
+    upright: Option<Arc<FontSpec>>,
+    all_upright: bool,
     /// The language that chooses among the forms of the font.
     language: Option<crate::text_language::Tag>,
     /// The features and axes that the text asks for itself.
@@ -95,6 +101,8 @@ struct Glyph {
     mirrored: bool,
     /// Its size, as a part of the size of the text.
     scale: f32,
+    /// Where its picture is if it stands upright in a line that runs down.
+    upright: Option<vertical::Upright>,
 }
 
 /// A character and its part of the line.
@@ -110,6 +118,8 @@ pub struct Shape {
     scale: i32,
     pub ascent: i32,
     pub descent: i32,
+    /// How far above the baseline this text meets others in its line.
+    pub(crate) central: i32,
     non_monotonic: bool,
     /// The text starts at the right side. All places count from the start.
     rtl: bool,
@@ -152,7 +162,7 @@ impl Pen {
 
 /// Characters of one face and script. The word has the glyphs of a font with
 /// rules, and other characters stand for themselves.
-pub(crate) struct Run { pub(crate) face: Option<Arc<Face>>, pub(crate) script: Option<[u8; 4]>, pub(crate) first: usize, pub(crate) end: usize, pub(crate) word: Option<Arc<Word>>, pub(crate) made: Made }
+pub(crate) struct Run { pub(crate) face: Option<Arc<Face>>, pub(crate) script: Option<[u8; 4]>, pub(crate) first: usize, pub(crate) end: usize, pub(crate) word: Option<Arc<Word>>, pub(crate) made: Made, pub(crate) upright: bool }
 
 /// The size of made letters, as a part of the size of the text, and how far
 /// they stand above the line, in em.
@@ -206,6 +216,8 @@ impl FontSpec {
             rtl: false,
             split: false,
             stance: Stance::Level,
+            upright: None,
+            all_upright: false,
             language: None,
             settings: None,
             made: [true; 2],
@@ -261,7 +273,8 @@ impl FontSpec {
 
     /// Shape text from right to left. The caller has split it by direction.
     pub(crate) fn with_right_to_left(mut self, rtl: bool) -> Self {
-        (self.rtl, self.split) = (rtl, true);
+        // Upright letters go from top to bottom in every script.
+        (self.rtl, self.split) = (rtl && !self.all_upright, true);
         self
     }
 
@@ -321,6 +334,7 @@ impl FontSpec {
             16.0
         };
         font.scale = (font.size / 8.0).round().clamp(1.0, 16.0) as i32;
+        font.upright = font.upright.map(|upright| Arc::new(upright.resized(size)));
         font
     }
 
@@ -366,6 +380,7 @@ impl FontSpec {
     /// Whether the font has rules for a character that begins a word. Letters
     /// from right to left need a caller that knows the direction.
     fn ruled(&self, character: char) -> bool {
+        if self.may_stand(character) { return true; }
         if character.is_ascii() && self.formed() {
             return !character.is_ascii_whitespace();
         } else if character.is_ascii() && !self.math_auto {
@@ -449,12 +464,16 @@ impl FontSpec {
     /// The parts of a word, each with one face and one script.
     /// `joined` tells whether letters outside join to it, before and after.
     pub(crate) fn runs(&self, word: &[char], joined: [bool; 2]) -> Vec<Run> {
+        match &self.upright { Some(upright) => self.runs_down(word, joined, upright), None => self.runs_along(word, joined) }
+    }
+
+    fn runs_along(&self, word: &[char], joined: [bool; 2]) -> Vec<Run> {
         if !self.math_auto && !self.formed() {
             let [has, _] = self.ascii();
             if word.iter().all(|character| character.is_ascii() && has & 1 << *character as u32 != 0) {
                 let script = word.iter().find_map(|&character| script(character));
                 let shaped = self.primary.shaper.word(&self.primary.font, script, word, self.manner(joined));
-                return vec![Run { face: Some(self.primary.clone()), script, first: 0, end: word.len(), word: shaped, made: Made::NOT }];
+                return vec![Run { face: Some(self.primary.clone()), script, first: 0, end: word.len(), word: shaped, made: Made::NOT, upright: false }];
             }
         }
         let mut runs: Vec<Run> = Vec::new();
@@ -488,7 +507,7 @@ impl FontSpec {
                     run.end = end;
                     run.script = together(run.script, own).flatten();
                 }
-                _ => runs.push(Run { face, script: own, first: at, end, word: None, made: Made::NOT }),
+                _ => runs.push(Run { face, script: own, first: at, end, word: None, made: Made::NOT, upright: false }),
             }
             at = end;
         }
@@ -553,7 +572,7 @@ impl FontSpec {
                 at = end;
             }
             for (first, end, lowered) in parts {
-                let part = Run { face: Some(face.clone()), script: run.script, first, end, word: None, made };
+                let part = Run { face: Some(face.clone()), script: run.script, first, end, word: None, made, upright: false };
                 if !lowered { out.push(Run { word: own(first, end, &shown[first..end], choice), ..part }); continue; }
                 let (letters, at): (Vec<char>, Vec<usize>) = of(first, end).iter().map(|&(letter, at)| (letter, at - first)).unzip();
                 let word = own(first, end, &letters, choice).map(|word| Arc::new(word.of(&at, end - first)));
@@ -573,6 +592,7 @@ impl FontSpec {
     /// `place_word`, so that both round to the same pixel.
     fn word_end(&self, word: &[char], start: f32, joined: [bool; 2]) -> f32 {
         self.runs(word, joined).iter().fold(start, |x, run| match &run.word {
+            _ if run.upright => x + self.column(run, word).edges.last().copied().unwrap_or(0.0),
             Some(word) => x + word.width() * self.size * run.made.scale,
             None => (run.first..run.end).fold(x, |x, at| x + self.plain_advance(&run.face, word[at], word.get(at + 1).copied())),
         }).min(1_000_000.0)
@@ -711,7 +731,7 @@ impl FontSpec {
         let (ascent, descent) = self.metrics();
         let mut shape = Shape {
             glyphs: Vec::new(), units: Vec::new(), positions: vec![0], size: self.size, scale: self.scale,
-            ascent, descent, non_monotonic: false, rtl: self.rtl, waits, places: Default::default(),
+            ascent, descent, central: self.central(), non_monotonic: false, rtl: self.rtl, waits, places: Default::default(),
         };
         let mut word = Vec::new();
         let mut x = 0.0f32;
@@ -765,7 +785,7 @@ impl FontSpec {
         let bold = face.as_ref().map_or_else(|| self.wanted.embolden(400), |face| face.embolden(&self.wanted));
         let shear = face.as_ref().map_or_else(|| self.wanted.shear(Slant::UPRIGHT), |face| face.shear(&self.wanted));
         let mirrored = face.as_ref().is_some_and(|face| self.mirrors(face, character));
-        Glyph { face: face.clone(), id, character, first, count: 1, x, y: 0.0, bold, shear, mirrored, scale: 1.0 }
+        Glyph { face: face.clone(), id, character, first, count: 1, x, y: 0.0, bold, shear, mirrored, scale: 1.0, upright: None }
     }
 
     /// Add a word that the font shapes, and give the place after it.
@@ -775,6 +795,21 @@ impl FontSpec {
             self.cover(shape, &run.face);
             let first = shape.units.len();
             match &run.word {
+                _ if run.upright => {
+                    let column = self.column(&run, word);
+                    for (id, at, count, along, place) in column.glyphs {
+                        let own = &word[run.first + at..][..count];
+                        let character = own.iter().copied().find(|&character| !unseen(character)).unwrap_or(own[0]);
+                        shape.glyphs.push(Glyph { count, scale: run.made.scale, upright: Some(place), ..self.glyph(&run.face, id, character, first + at, x + along) });
+                    }
+                    let mut before = 0.0;
+                    for (at, &edge) in column.edges.iter().enumerate() {
+                        shape.units.push(Unit { character: word[run.first + at], x: x + before, advance: edge - before });
+                        before = edge;
+                        shape.positions.push((x + before).min(1_000_000.0).round() as i32);
+                    }
+                    x += before;
+                }
                 Some(shaped) => {
                     let size = self.size * run.made.scale;
                     for placed in &shaped.glyphs {
@@ -965,13 +1000,13 @@ impl Shape {
         let mut x = 0.0f32;
         for character in text.chars().take(MAX_SHAPED_CHARACTERS) {
             let advance = if character == SOFT_HYPHEN { 0.0 } else { advance };
-            glyphs.push(Glyph { face: None, id: 0, character, first: units.len(), count: 1, x, y: 0.0, bold, shear: if italic { 0.2 } else { 0.0 }, mirrored: false, scale: 1.0 });
+            glyphs.push(Glyph { face: None, id: 0, character, first: units.len(), count: 1, x, y: 0.0, bold, shear: if italic { 0.2 } else { 0.0 }, mirrored: false, scale: 1.0, upright: None });
             units.push(Unit { character, x, advance });
             x = (x + advance).min(1_000_000.0);
             positions.push(x.round() as i32);
         }
         Self { glyphs, units, positions, size: (8 * scale) as f32, scale,
-            ascent: GLYPH_HEIGHT * scale, descent: 2 * scale, non_monotonic: false, rtl: false, waits: Default::default(), places: Default::default() }.with_word_spacing(spacing)
+            ascent: GLYPH_HEIGHT * scale, descent: 2 * scale, central: 0, non_monotonic: false, rtl: false, waits: Default::default(), places: Default::default() }.with_word_spacing(spacing)
     }
 
     /// Conservative actual ink, including synthetic bold/italic and the
@@ -989,6 +1024,17 @@ impl Shape {
             }
         };
         for (&origin, glyph) in self.places().iter().zip(&self.glyphs).filter(|(_, glyph)| !unseen(glyph.character)) {
+            if let Some([right, down]) = glyph.upright {
+                // The picture turns with the line, and what is on its right
+                // side is above the line then.
+                let Some(bitmap) = glyph.face.as_ref().and_then(|face| face.glyph(glyph.id, self.size * glyph.scale).ok()) else { continue };
+                let slant = (bitmap.height as f32 * glyph.shear).ceil() as i32 + (bitmap.top as f32 * glyph.shear).abs().ceil() as i32 + 1;
+                let left = (right.round() as i32).saturating_add(bitmap.left).saturating_sub(slant);
+                let width = (bitmap.width as i32).saturating_add(2 * slant).saturating_add(i32::from(glyph.bold));
+                include(ClipRect::new(origin.saturating_add(down.round() as i32).saturating_add(bitmap.top),
+                    (self.ascent - self.central).saturating_sub(left).saturating_sub(width), bitmap.height as i32, width));
+                continue;
+            }
             let up = glyph.y.round() as i32;
             if let Some(face) = &glyph.face {
                 if let Ok(bitmap) = face.glyph(glyph.id, self.size * glyph.scale) {
@@ -1013,7 +1059,7 @@ impl Shape {
     /// Caret positions for text that a picture draws. There is nothing to paint.
     pub(crate) fn placed(positions: Vec<i32>, rtl: bool, ascent: i32, descent: i32) -> Self {
         let non_monotonic = positions.windows(2).any(|pair| pair[1] < pair[0]);
-        Self { glyphs: Vec::new(), units: Vec::new(), positions, size: 1.0, scale: 1, ascent, descent, non_monotonic, rtl, waits: Default::default(), places: Default::default() }
+        Self { glyphs: Vec::new(), units: Vec::new(), positions, size: 1.0, scale: 1, ascent, descent, central: 0, non_monotonic, rtl, waits: Default::default(), places: Default::default() }
     }
 
     pub fn width(&self) -> i32 {
@@ -1049,7 +1095,7 @@ impl Shape {
             let mut all: Vec<(usize, places::Ink)> = self.glyphs.iter().enumerate().map(|(at, glyph)| {
                 let mut ink = places::Ink { pen: self.pen(glyph), ideal: None, drawn: [0.0; 2], column: false };
                 // Pictures with colors have no program that changes them.
-                let Some(face) = glyph.face.as_ref().filter(|face| !unseen(glyph.character) && !face.font.has_colors()) else { return (at, ink) };
+                let Some(face) = glyph.face.as_ref().filter(|face| glyph.upright.is_none() && !unseen(glyph.character) && !face.font.has_colors()) else { return (at, ink) };
                 let Some([ideal, drawn]) = face.glyph(glyph.id, self.size * glyph.scale).ok().and_then(|bitmap| bitmap.ink) else { return (at, ink) };
                 let advance = face.font.advance(glyph.id, self.size * glyph.scale);
                 let mirror = |[left, right]: [f32; 2], advance: f32| if glyph.mirrored { [advance - right, advance - left] } else { [left, right] };
@@ -1133,6 +1179,15 @@ impl Shape {
     }
 
     fn draw_glyph(&self, canvas: &mut Canvas, glyph: &Glyph, origin: i32, y: i32, color: u32, clip: crate::paint::ClipRect) {
+        let Some([right, down]) = glyph.upright else { return self.paint_glyph(canvas, glyph, origin, y, color, clip) };
+        canvas.level((origin, y.saturating_add(self.ascent - self.central)), |canvas, (x, y)| {
+            let (left, top) = (x.saturating_add(right.round() as i32), y.saturating_add(down.round() as i32).saturating_sub(self.ascent));
+            let clip = canvas.clip();
+            self.paint_glyph(canvas, glyph, left, top, color, clip);
+        });
+    }
+
+    fn paint_glyph(&self, canvas: &mut Canvas, glyph: &Glyph, origin: i32, y: i32, color: u32, clip: crate::paint::ClipRect) {
         let y = y.saturating_sub(glyph.y.round() as i32);
         if let Some(face) = &glyph.face {
             // Colors have no bold or slanted form that a painter could make.

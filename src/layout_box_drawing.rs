@@ -40,6 +40,8 @@ struct RowDrawing {
     layers: Vec<(usize, u32)>,
     /// Left edge from the row's own, and width.
     cells: Vec<(i32, i32)>,
+    /// The cells stand below each other.
+    down: bool,
 }
 
 enum Content {
@@ -93,14 +95,38 @@ impl BlockDrawing {
     }
 }
 
+impl Drawing {
+    /// The box is turned. Before that it had this size.
+    pub(super) fn turn(&mut self, turn: turn::Turn, size: [i32; 2]) {
+        match &mut self.content {
+            Content::Block(block) => {
+                (block.borders, block.border_alpha) = (turn.sides(&block.borders), turn.sides(&block.border_alpha));
+                if let Some((Material::Shaped { insets, .. }, ..)) = &mut block.background { *insets = turn.sides(insets); }
+                if let Some(image) = &mut block.image {
+                    (image.clip_insets, image.origin_insets) = (turn.sides(&image.clip_insets), turn.sides(&image.origin_insets));
+                }
+            }
+            Content::Row(row) => {
+                // The place on the axis along the cells says where they are.
+                for (offset, own) in &mut row.cells {
+                    let along = if row.down { [0, *offset, 0, *own] } else { [*offset, 0, *own, 0] };
+                    let [x, y, _, _] = turn.place(along, size);
+                    *offset = if turn.crosses(row.down) { y } else { x };
+                }
+                row.down = turn.crosses(row.down);
+            }
+        }
+    }
+}
+
 impl RowDrawing {
     fn items(&self, record: &BoxRecord, push: &mut dyn FnMut(PaintItem)) {
         for &(node, color) in &self.layers {
             for &(offset, width) in &self.cells {
-                push(PaintItem::Rect {
-                    node, x: record.x.saturating_add(offset).clamp(-MAX_HEIGHT, MAX_HEIGHT), y: record.y,
-                    width: width.max(0), height: record.height.max(0), color, alpha: 255,
-                });
+                let along = |start: i32| start.saturating_add(offset).clamp(-MAX_HEIGHT, MAX_HEIGHT);
+                let ([x, y], [width, height]) = if self.down { ([record.x, along(record.y)], [record.width, width]) }
+                    else { ([along(record.x), record.y], [width, record.height]) };
+                push(PaintItem::Rect { node, x, y, width: width.max(0), height: height.max(0), color, alpha: 255 });
             }
         }
     }
@@ -116,7 +142,7 @@ impl Engine<'_> {
     }
 
     pub(super) fn row_drawing(&mut self, layers: Vec<(usize, u32)>, cells: Vec<(i32, i32)>) -> Drawing {
-        self.reserve(layers.len() * cells.len(), Content::Row(RowDrawing { layers, cells }))
+        self.reserve(layers.len() * cells.len(), Content::Row(RowDrawing { layers, cells, down: false }))
     }
 
     /// Settle what a box draws below its content.

@@ -473,6 +473,7 @@ impl Engine<'_> {
         if let Some(value) = self.intrinsics[node] {
             return value;
         }
+        if self.turns.crosses(node) { return self.turned_intrinsic(node, depth); }
         if self.grid_budget.measuring && (!self.grid_budget.measurement_complete || !self.grid_intrinsic_cost(node)) {
             self.grid_budget.measurement_complete = false;
             return Intrinsic::default();

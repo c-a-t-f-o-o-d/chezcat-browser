@@ -31,7 +31,7 @@ impl Engine<'_> {
     /// Whether the margins of this box do not meet those of its children. A
     /// flow that no block opened holds one box, which has a flow of its own.
     pub(super) fn own_flow(&self, index: usize, style: &Style) -> bool {
-        self.flow.fresh || self.parents[index] == Some(0) || Self::holds_floats(style)
+        self.flow.fresh || self.parents[index] == Some(0) || self.turns.holds(index) || Self::holds_floats(style)
     }
 
     /// Whether the style alone gives a block a flow of its own.

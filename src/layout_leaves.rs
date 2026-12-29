@@ -79,6 +79,7 @@ impl<T> Placed<T> {
 pub(super) struct Anchor {
     node: usize,
     id: String,
+    pub(super) x: i32,
     pub(super) y: i32,
 }
 
@@ -130,7 +131,7 @@ impl Leaves {
         for run in &mut self.runs[start.runs..end.runs] { shift(&mut run.x, &mut run.y); }
         for control in &mut self.controls[start.controls..end.controls] { shift(&mut control.x, &mut control.y); }
         for image in &mut self.images[start.images..end.images] { shift(&mut image.x, &mut image.y); }
-        for anchor in &mut self.anchors[start.anchors..end.anchors] { shift(&mut 0, &mut anchor.y); }
+        for anchor in &mut self.anchors[start.anchors..end.anchors] { shift(&mut anchor.x, &mut anchor.y); }
     }
 }
 
@@ -169,7 +170,7 @@ impl Engine<'_> {
     }
 
     pub(super) fn anchor(&mut self, node: usize, id: &str, y: i32) {
-        self.leaves.anchors.push(Anchor { node, id: id.to_owned(), y });
+        self.leaves.anchors.push(Anchor { node, id: id.to_owned(), x: self.flow.x, y });
         self.wait(margins::Waiting::Anchor(self.leaves.anchors.len() - 1));
     }
 
@@ -184,7 +185,7 @@ impl Engine<'_> {
         let Leaves { runs, controls, images, anchors, links, dimension_sources: _ } = std::mem::take(&mut self.leaves);
         self.layout.runs = runs.leaves;
         self.layout.controls = controls.leaves;
-        for Anchor { node, id, y } in anchors {
+        for Anchor { node, id, y, .. } in anchors {
             self.layout.anchors.push((id, y));
             self.layout.anchor_nodes.push(node);
         }

@@ -37,15 +37,41 @@ struct OpenBlock {
 
 impl Engine<'_> {
     pub(super) fn block(&mut self, index: usize, style: &Style, link: Option<usize>, depth: usize) {
-        let (geometry, beside) = self.measure_block(index, style, depth);
-        self.block_at(index, style, link, depth, geometry);
-        if let Some(beside) = beside { self.block_beside(index, style, link, depth, beside); }
+        if self.turns.holds(index) {
+            self.turned_block(index, style, link, depth);
+        } else {
+            let (geometry, beside) = self.measure_block(index, style, depth);
+            self.block_at(index, style, link, depth, geometry);
+            if let Some(beside) = beside { self.block_beside(index, style, link, depth, beside); }
+        }
         if self.flow.fresh { self.settle(); }
         // Following anonymous inline content is not the first child line.
         self.flow.indent_first = false;
         self.flow.x = self.flow.line_start();
         self.flow.space_pending = false;
         self.separate("\n");
+    }
+
+    /// Find the place of a block with a flow of its own whose content is laid
+    /// out already, at 0. The style has numbers for the width and the edges.
+    #[inline(never)]
+    pub(super) fn place_block(&mut self, index: usize, style: &Style, span: Span, height: i32, depth: usize) {
+        let available = (self.flow.right - self.flow.left).max(1);
+        let margin = self.edges(style.margin.clone(), available, style, true);
+        let cleared = self.clearance(style.clear, margin[0]);
+        if !cleared { self.flow.strut = self.flow.strut.with(margin[0]); }
+        self.settle();
+        let edges = if self.has_floats() {
+            let padding = self.edges(style.padding.clone(), available, style, false);
+            let border = self.border(style, available);
+            let width = self.dimension(style.width.clone(), None, style, 0).unwrap_or(0);
+            self.beside(margin, width + padding[1] + padding[3] + border[1] + border[3], height)
+        } else { [self.flow.left, self.flow.right] };
+        let BlockGeometry { margin, x, y, .. } = self.block_geometry(index, style, depth, edges, cleared);
+        self.move_span(span, x, y);
+        self.used_margins.insert(index, margin);
+        self.flow.y = y.saturating_add(height).clamp(-MAX_HEIGHT, MAX_HEIGHT);
+        self.flow.strut = margins::Strut::default().with(margin[2]);
     }
 
     /// Lay the block out again while floats leave it less room for its height.
@@ -274,7 +300,7 @@ impl Engine<'_> {
             && matches!(&self.doc.nodes[index].kind, NodeKind::Element { tag, .. } if tag == "html")
             && matches!(&self.doc.nodes[0].kind, NodeKind::Element { tag, .. } if tag == "#document")
         {
-            Some(self.viewport.height)
+            Some(if self.turns.mode(index).vertical() { self.viewport.width } else { self.viewport.height })
         } else {
             previous.definite_height
         };

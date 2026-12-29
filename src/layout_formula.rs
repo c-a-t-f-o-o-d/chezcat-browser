@@ -121,7 +121,7 @@ impl Engine<'_> {
                 node: word.node, x: x + word.x, y: y + word.y, text: word.text.clone(), scale: 1, color: style.color,
                 bold: false, italic: false, underline: false,
                 separator_before: "",
-                link, pixel_width: shape.width(), shaped: Some(shape),
+                link, pixel_width: shape.width(), quarters: 0, shaped: Some(shape),
             }, place);
         }
         self.formula_placed(root, [x, y], link, depth);
@@ -164,6 +164,7 @@ impl Engine<'_> {
             width: edge((part.width - left - right).max(0.0)), height: edge((part.height - top - bottom).max(0.0)),
             definite_height: true,
             rtl: self.styles[node].spacing_rtl,
+            up: false,
         })
     }
 

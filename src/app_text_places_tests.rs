@@ -100,6 +100,55 @@ fn page_agrees_at(markup: &str, zoom: f32, fonts: bool, scroll: [i32; 2]) {
     assert!(count > 1, "{markup}");
 }
 
+/// Text that runs down is the picture of ordinary text, turned, with its
+/// lines, marks and places.
+#[test]
+fn vertical_text_is_drawn_marked_and_measured_like_its_twin() {
+    const LENGTH: i32 = 330;
+    const DEPTH: i32 = 200;
+    let content = "o<u>fio</u> A<b>V</b> <span style='background:#fed;padding-block:2px;padding-inline:5px'>AV</span> <i>io</i> <span style='opacity:.5'>of AV</span> שלום fio";
+    for fonts in [true, false] {
+        let page = |mode: &str| {
+            let mut app = app(&format!("<div style='position:absolute;left:0;top:0;inline-size:{LENGTH}px;block-size:{DEPTH}px;line-height:50px;text-orientation:sideways;writing-mode:{mode}'>{content}</div>"), fonts);
+            app.resize(900, 700);
+            app.reflow();
+            assert!(app.viewport_height() > LENGTH);
+            app.selection = Some(Selection { start: TextPoint { run: 0, offset: 0 }, end: TextPoint { run: 2, offset: 1 } });
+            app.find.set("fio");
+            app.find_open = true;
+            app.update_find(false);
+            assert!(!app.matches.is_empty());
+            app
+        };
+        let level = page("horizontal-tb");
+        let picture = level.draw();
+        let mut own = Geometry::new(level.width - 12, level.viewport_height(), 1., &HashMap::new(), HashMap::new(), &level.fonts);
+        for (mode, quarters) in [("vertical-rl", 1), ("sideways-rl", 1), ("sideways-lr", 3)] {
+            let app = page(mode);
+            assert_eq!(app.page.runs.iter().map(|run| (run.text.as_str(), run.quarters)).collect::<Vec<_>>(), level.page.runs.iter().map(|run| (run.text.as_str(), quarters)).collect::<Vec<_>>());
+            let turned = app.draw();
+            let place = |x: i32, y: i32| if quarters == 1 { (DEPTH - 1 - y, x) } else { (y, LENGTH - 1 - x) };
+            let (top, mut ink) = (app.content_top(), 0);
+            for y in 0..DEPTH { for x in 0..LENGTH {
+                let (across, down) = place(x, y);
+                let expected = picture.pixels[((top + y) * picture.width as i32 + x) as usize];
+                assert_eq!(turned.pixels[((top + down) * turned.width as i32 + across) as usize], expected, "{mode} {fonts}: {x} {y}");
+                ink += usize::from(expected != 0xffffff);
+            } }
+            assert!(ink > 1000);
+            let mut geometry = Geometry::new(app.width - 12, app.viewport_height(), 1., &HashMap::new(), HashMap::new(), &app.fonts);
+            for (node, text) in texts(&app) {
+                for (units, letter) in letters(&text) {
+                    let mut rects = |geometry: &mut Geometry, app: &App| geometry.text_rects(&app.document, &app.forms, node, units, &mut 1_000_000, &mut 1_000_000).unwrap();
+                    let expected: Vec<[f64; 4]> = rects(&mut own, &level).into_iter().map(|[x, y, width, height]|
+                        if quarters == 1 { [f64::from(DEPTH) - y - height, x, height, width] } else { [y, f64::from(LENGTH) - x - width, height, width] }).collect();
+                    assert_eq!(rects(&mut geometry, &app), expected, "{mode} {letter:?} {units:?}");
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn page_text_ranges_pointer_paint_and_copies_agree() {
     for zoom in [1., 1.5, 2.] {

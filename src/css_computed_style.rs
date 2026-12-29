@@ -82,6 +82,7 @@ impl ComputedPresentation {
     pub(crate) fn text(&self,name:&str)->Option<String> {
         Some(match name {
             "direction"=>if self.rtl{"rtl"}else{"ltr"},
+            name if writing_mode::property(name)=>self.writing.text(name),
             "unicode-bidi"=>self.scope.text(),
             "white-space"=>return Some(text_values::whitespace_text(self.white_space,self.white_space_trim)),
             "white-space-trim"=>return Some(self.white_space_trim.text()),
@@ -103,7 +104,7 @@ impl ComputedPresentation {
 pub(crate) struct ComputedStyleUnavailable;
 
 #[derive(Clone)]
-pub(crate) struct ComputedPresentation {pub(super) font_choice:FontChoice,pub(super) font_settings:Option<Arc<FontSettings>>,pub(super) italic:bool,pub rtl:bool,pub(super) scope:DirectionScope,pub(super) align:Align,pub(super) align_end:Option<bool>,pub font_weight:u16,pub image_rendering:ImageRendering,pub text_indent:Option<TextIndent>,pub line_height:Option<LineHeight>,pub object_fit:ObjectFit,pub object_position:[Option<(f32,f32)>;2],pub display:&'static str,pub color:u32,pub visible:bool,pub skip_contents:bool,pub pointer_events:PointerEvents,pub float:FloatSide,pub clear:FloatSide,pub z_index:Option<Arc<z_index::Value>>,pub order:order::Value,pub white_space:WhiteSpace,pub(super) white_space_trim:SpaceTrim,pub(super) baseline:(vertical_align::BaselineSource,vertical_align::AlignmentBaseline,vertical_align::BaselineShift,vertical_align::AlignmentBaseline),pub overflow_wrap:OverflowWrap,pub word_break:WordBreak,pub line_break:LineBreak,pub hyphens:Hyphens,pub tab_size:Option<TabSize>,pub word_spacing:Option<f32>,pub letter_spacing:Option<f32>,pub justify_items:Justify,pub justify_self:Justify,pub scroll_margin:[Option<f32>;4],pub scroll_padding:[Option<(f32,f32)>;4]}
+pub(crate) struct ComputedPresentation {pub(super) font_choice:FontChoice,pub(super) font_settings:Option<Arc<FontSettings>>,pub(super) italic:bool,pub rtl:bool,pub(super) writing:Writing,pub(super) scope:DirectionScope,pub(super) align:Align,pub(super) align_end:Option<bool>,pub font_weight:u16,pub image_rendering:ImageRendering,pub text_indent:Option<TextIndent>,pub line_height:Option<LineHeight>,pub object_fit:ObjectFit,pub object_position:[Option<(f32,f32)>;2],pub display:&'static str,pub color:u32,pub visible:bool,pub skip_contents:bool,pub pointer_events:PointerEvents,pub float:FloatSide,pub clear:FloatSide,pub z_index:Option<Arc<z_index::Value>>,pub order:order::Value,pub white_space:WhiteSpace,pub(super) white_space_trim:SpaceTrim,pub(super) baseline:(vertical_align::BaselineSource,vertical_align::AlignmentBaseline,vertical_align::BaselineShift,vertical_align::AlignmentBaseline),pub overflow_wrap:OverflowWrap,pub word_break:WordBreak,pub line_break:LineBreak,pub hyphens:Hyphens,pub tab_size:Option<TabSize>,pub word_spacing:Option<f32>,pub letter_spacing:Option<f32>,pub justify_items:Justify,pub justify_self:Justify,pub scroll_margin:[Option<f32>;4],pub scroll_padding:[Option<(f32,f32)>;4]}
 pub(super) fn style_display(style: &Style) -> &'static str {
     match (style.display, style.display_alias) {
         (Display::Block | Display::Inline | Display::Table | Display::TableRowGroup, Some(alias)) if alias != "table-caption" => alias,

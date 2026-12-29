@@ -148,7 +148,7 @@ pub(super) struct Settled<'a> {
 
 /// Entries are in ascending priority. Those with the keywords, in shorthands
 /// too, become one for each longhand.
-pub(super) fn settle<'a>(rules: &[Rule], entries: &[Entry<'a>], rtl: bool, variables: &custom_properties::Variables,
+pub(super) fn settle<'a>(rules: &[Rule], entries: &[Entry<'a>], axes: writing_mode::Axes, variables: &custom_properties::Variables,
     budget: &mut custom_properties::Budget) -> Settled<'a> {
     let mut list: Vec<(Entry<'a>, Vec<usize>)> = Vec::new();
     for &(priority, declaration) in entries {
@@ -164,7 +164,7 @@ pub(super) fn settle<'a>(rules: &[Rule], entries: &[Entry<'a>], rtl: bool, varia
                 if !all && wide.is_some_and(|wide| wide < REVERT) { wide = None; }
             }
         }
-        let own = places(&declaration.name, rtl);
+        let own = places(&declaration.name, axes);
         match wide {
             Some(wide) => for longhand in own {
                 let place = MADE + wide * LONGHANDS.len() + longhand;

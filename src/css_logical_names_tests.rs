@@ -191,9 +191,9 @@ fn supports_knows_every_logical_name() {
 #[test]
 fn names_meet_when_both_can_set_one_side() {
     for (one, other, expected) in [
-        ("margin-left", "margin-inline-start", true), ("margin-left", "margin-inline-end", true), ("margin-left", "margin-block", false),
+        ("margin-left", "margin-inline-start", true), ("margin-left", "margin-inline-end", true), ("margin-left", "margin-block", true),
         ("margin-inline-start", "margin-inline-end", false), ("margin-inline", "margin-inline-end", true), ("width", "inline-size", true),
-        ("width", "block-size", false), ("border-left", "border-inline-color", true), ("border-left-width", "border-inline-color", false),
+        ("width", "block-size", true), ("border-left", "border-inline-color", true), ("border-left-width", "border-inline-color", false),
         ("margin-left", "margin", false), ("inset", "inset-block-end", true), ("width", "width", false), ("--x", "inline-size", false),
         ("border-top-left-radius", "border-start-end-radius", true), ("border-radius", "border-end-end-radius", true),
     ] {

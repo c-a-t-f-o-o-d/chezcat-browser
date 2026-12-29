@@ -267,12 +267,13 @@ pub(super) fn place(name: &str) -> Option<usize> { LONGHANDS.iter().position(|lo
 
 /// The longhands that a property sets, by their places. The logical sides of a
 /// box depend on the direction of its text. Nothing for unknown names.
-pub(super) fn places(name: &str, rtl: bool) -> Vec<usize> {
+pub(super) fn places(name: &str, axes: impl Into<writing_mode::Axes>) -> Vec<usize> {
+    let axes = axes.into();
     if name == "all" {
         return (0..LONGHANDS.len()).filter(|&at| !matches!(LONGHANDS[at].name, "direction" | "unicode-bidi")).collect();
     }
-    if let Some(names) = logical_names::physical(name, rtl) {
-        return names.iter().flat_map(|name| places(name, rtl)).collect();
+    if let Some(names) = logical_names::physical(name, axes) {
+        return names.iter().flat_map(|name| places(name, axes)).collect();
     }
     match SHORTHANDS.iter().find(|(own, _)| *own == name) {
         Some((_, parts)) => parts.iter().filter_map(|part| place(part)).collect(),

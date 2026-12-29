@@ -106,7 +106,7 @@ impl FindRequest {
                 .get(index)
                 .filter(|found| !viewport.run_is_fixed(found.start.run))
                 .and_then(|found| viewport.runs.get(found.start.run))
-                .map_or(scroll, |run| run.y - height / 3)
+                .map_or(scroll, |run| if run.lies() { run.area(matches[index].start.offset, matches[index].start.offset + 1).top } else { run.y } - height / 3)
         } else {
             scroll
         }

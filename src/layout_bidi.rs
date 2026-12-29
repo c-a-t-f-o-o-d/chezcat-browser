@@ -161,6 +161,8 @@ impl<'a> Engine<'a> {
                     for (at, character) in text.chars().enumerate() {
                         let ends = matches!(character, '\n' | '\r') && lines || matches!(character, '\u{85}' | '\u{2029}');
                         // Other separators of paragraphs do not end a line.
+                        // Upright letters all go down, whatever their script.
+                        let character = if style.writing.upright() && !ends && !character.is_whitespace() && !bidi::ignorable(character) { 'a' } else { character };
                         paragraph.text.push(if !ends && matches!(character, '\n' | '\r' | '\u{1c}'..='\u{1e}') { ' ' } else { character });
                         paragraph.from.push(Some((node, at)));
                         if ends { finish(&mut paragraph, &open, &mut found); }

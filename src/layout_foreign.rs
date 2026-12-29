@@ -318,8 +318,8 @@ impl ViewportLayout {
                 PaintItem::Text(run) => {
                     let run = &self.runs[*run];
                     // Slanted and wide glyphs reach beyond their advance.
-                    let reach = run.height() / 2;
-                    ClipRect::new(run.x - reach, run.y, run.width() + 2 * reach, run.height())
+                    let reach = run.thickness() / 2;
+                    run.quarters_at(run.y).out(ClipRect::new(run.x - reach, run.y, run.length() + 2 * reach, run.thickness()))
                 }
                 PaintItem::Control(control) => {
                     let control = &self.controls[*control];
