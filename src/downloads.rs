@@ -142,7 +142,7 @@ impl Manager {
             name,
             source,
             retry,
-            folder,
+            || select_folder(folder),
             trust,
             wake,
         )
@@ -175,7 +175,7 @@ impl Manager {
             name,
             source,
             retry,
-            folder,
+            || select_folder(folder),
             trust,
             wake,
         )
@@ -188,7 +188,7 @@ impl Manager {
         name: String,
         source: String,
         retry: Option<Retry>,
-        folder: &Path,
+        select: impl FnOnce() -> Result<(PathBuf, Option<File>), String>,
         trust: Arc<trust::Store>,
         wake: Wake,
     ) -> Result<u64, String> {
@@ -196,11 +196,7 @@ impl Manager {
         if self.workers.len() >= MAX_ACTIVE {
             return Err(format!("At most {MAX_ACTIVE} downloads can run at once. Cancel one or wait for it to finish."));
         }
-        let folder = prepare_folder(folder)?;
-        #[cfg(windows)]
-        let folder_guard = Some(guard_folder(&folder)?);
-        #[cfg(not(windows))]
-        let folder_guard: Option<File> = None;
+        let (folder, folder_guard) = select()?;
         let id = self
             .next_id
             .checked_add(1)
@@ -1118,6 +1114,15 @@ pub fn validate_folder(path: &Path) -> Result<(), String> {
 pub fn prepare_folder(path: &Path) -> Result<PathBuf, String> {
     check_folder(path, true)?;
     fs::canonicalize(path).map_err(|e| format!("Cannot resolve the download folder: {e}"))
+}
+
+fn select_folder(path: &Path) -> Result<(PathBuf, Option<File>), String> {
+    let folder = prepare_folder(path)?;
+    #[cfg(windows)]
+    let guard = Some(guard_folder(&folder)?);
+    #[cfg(not(windows))]
+    let guard = None;
+    Ok((folder, guard))
 }
 
 #[cfg(windows)]
