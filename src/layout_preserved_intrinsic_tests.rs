@@ -19,7 +19,7 @@ fn preserved_intrinsic_retains_boundary_spaces_and_fragment_local_tabs() {
 }
 #[test]
 fn preserved_intrinsic_raw_crlf_carries_one_boundary_without_rewriting_dom() {
- let a=advance();for mode in ["pre","pre-wrap","break-spaces"] {let mut d=document("<span>MARK</span>b",mode);let n=d.nodes.iter().position(|n|matches!(&n.kind,NodeKind::Text(s) if s=="MARK")).unwrap();d.nodes[n].kind=NodeKind::Text("aaaa\r\nc".into());let p=render(&d);assert_eq!(width(&d,&p),4*a);assert!(matches!(&d.nodes[n].kind,NodeKind::Text(s) if s=="aaaa\r\nc"));}
+ let a=advance();for mode in ["pre","pre-wrap","break-spaces"] {let mut d=document("<span>MARK</span>b",mode);let n=d.nodes.iter().position(|n|matches!(&n.kind,NodeKind::Text(s) if s=="MARK")).unwrap();d.nodes[n].kind=NodeKind::Text("aaaa\r\nc".into());let p=render(&d);assert_eq!(width(&d,&p),5*a,"a carriage return is a preserved space");assert!(matches!(&d.nodes[n].kind,NodeKind::Text(s) if s=="aaaa\r\nc"));}
 }
 #[test]
 fn preserved_intrinsic_inline_edges_affect_only_first_and_last_fragments() {

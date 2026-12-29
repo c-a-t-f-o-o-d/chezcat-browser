@@ -167,7 +167,7 @@ impl Engine<'_> {
         let mut text = String::new();
         text.try_reserve_exact(bytes).ok()?;
         for &node in nodes {
-            if let NodeKind::Text(value) | NodeKind::Cdata(value) = &self.doc.nodes[node].kind { text.push_str(value); }
+            if let Some(value) = self.laid_text(node) { text.push_str(&value); }
         }
         Some(self.collapsed_text_intrinsic(&text, style))
     }

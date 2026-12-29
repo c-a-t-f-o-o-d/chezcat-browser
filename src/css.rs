@@ -114,6 +114,12 @@ mod text_value_tests;
 #[cfg(test)]
 #[path="css_white_space_collapse_tests.rs"]
 mod white_space_collapse_tests;
+#[path = "css_white_space_trim.rs"]
+mod white_space_trim;
+pub(crate) use white_space_trim::SpaceTrim;
+#[cfg(test)]
+#[path = "css_white_space_trim_tests.rs"]
+mod white_space_trim_tests;
 #[cfg(test)]
 #[path="css_text_wrap_mode_tests.rs"]
 mod text_wrap_mode_tests;
@@ -745,6 +751,8 @@ pub struct Style {
     // Availability of inherited computed lengths, before their font provenance is lost.
     pub line_height_known: bool,
     pub white_space: WhiteSpace,
+    /// Not inherited.
+    pub(crate) white_space_trim: SpaceTrim,
     pub overflow_wrap: OverflowWrap,
     pub word_break: WordBreak,
     pub line_break: LineBreak,
@@ -854,6 +862,7 @@ impl Default for Style {
             line_height: LineHeight::Normal,
             line_height_known: true,
             white_space: WhiteSpace::Normal,
+            white_space_trim: SpaceTrim::NONE,
             overflow_wrap: OverflowWrap::Normal,
             word_break: WordBreak::Normal,
             line_break: LineBreak::Auto,
@@ -936,6 +945,7 @@ impl Style {
             line_height: parent.line_height.clone(),
             line_height_known: parent.line_height_known,
             white_space: parent.white_space,
+            white_space_trim: SpaceTrim::NONE,
             overflow_wrap: parent.overflow_wrap,
             word_break: parent.word_break,
             line_break: parent.line_break,
@@ -2417,7 +2427,7 @@ fn compute_cascade(
         presentation.try_reserve_exact(presented.len()).map_err(|_|"Computed presentation snapshot reservation failed.")?;
         let extra=presentation.capacity().checked_sub(presented.len()).and_then(|n|n.checked_mul(std::mem::size_of::<computed_style::ComputedPresentation>())).ok_or("Computed presentation extra backing overflow.")?;
         if extra!=0{if let Some(meter)=meter.as_deref_mut(){meter.copies(extra)?;}}
-        presentation.extend(presented.iter().map(|&index|(index,&computed[index])).map(|(index,style)|computed_style::ComputedPresentation{font_choice:style.font_choice,font_settings:style.font_settings.clone(),italic:style.italic,rtl:style.spacing_rtl,scope:style.direction_scope,align:style.align,align_end:style.align_end,font_weight:style.font_weight,image_rendering:style.image_rendering,text_indent:computed_style::text_indent_value(style,environment),line_height:computed_style::line_height_value(style,font_sizes.get(&index).is_none_or(Option::is_some)),object_fit:style.object_fit,object_position:style.object_position.clone().map(computed_style::object_position_value),display:computed_style::style_display(style),color:style.color,visible:style.visible,skip_contents:style.skip_contents,pointer_events:style.pointer_events,float:style.float,clear:style.clear,z_index:style.z_index.clone(),order:style.order.clone(),white_space:style.white_space,overflow_wrap:style.overflow_wrap,word_break:style.word_break,line_break:style.line_break,hyphens:style.hyphens,tab_size:style.tab_size_known.then_some(style.tab_size.clone()),word_spacing:computed_style::spacing_value(&style.word_spacing,style.word_spacing_known,style,environment),letter_spacing:computed_style::spacing_value(&style.letter_spacing,style.letter_spacing_known,style,environment),justify_items:style.justify_items,justify_self:style.justify_self,scroll_margin:style.scroll_margin.clone().map(|value|value.resolve(0.0,style.font_size,style.root_font_size)),scroll_padding:style.scroll_padding.clone().map(|value|scroll_padding::computed(value,style.font_size,style.root_font_size))}));
+        presentation.extend(presented.iter().map(|&index|(index,&computed[index])).map(|(index,style)|computed_style::ComputedPresentation{font_choice:style.font_choice,font_settings:style.font_settings.clone(),italic:style.italic,rtl:style.spacing_rtl,scope:style.direction_scope,align:style.align,align_end:style.align_end,font_weight:style.font_weight,image_rendering:style.image_rendering,text_indent:computed_style::text_indent_value(style,environment),line_height:computed_style::line_height_value(style,font_sizes.get(&index).is_none_or(Option::is_some)),object_fit:style.object_fit,object_position:style.object_position.clone().map(computed_style::object_position_value),display:computed_style::style_display(style),color:style.color,visible:style.visible,skip_contents:style.skip_contents,pointer_events:style.pointer_events,float:style.float,clear:style.clear,z_index:style.z_index.clone(),order:style.order.clone(),white_space:style.white_space,white_space_trim:style.white_space_trim,overflow_wrap:style.overflow_wrap,word_break:style.word_break,line_break:style.line_break,hyphens:style.hyphens,tab_size:style.tab_size_known.then_some(style.tab_size.clone()),word_spacing:computed_style::spacing_value(&style.word_spacing,style.word_spacing_known,style,environment),letter_spacing:computed_style::spacing_value(&style.letter_spacing,style.letter_spacing_known,style,environment),justify_items:style.justify_items,justify_self:style.justify_self,scroll_margin:style.scroll_margin.clone().map(|value|value.resolve(0.0,style.font_size,style.root_font_size)),scroll_padding:style.scroll_padding.clone().map(|value|scroll_padding::computed(value,style.font_size,style.root_font_size))}));
     }
     Ok(CascadeOutput { has_hover:prepared.has_hover,styles: computed, computed_properties: ComputedProperties::new(variables, eligible, complete, overflows, positions, transforms, has_transform_geometry, canvas_foregrounds, opacities, touch_actions, font_sizes, presentation, slots, svg_geometry).with_individual_translates(individual_translates).with_sizes_of_fonts(fonts.asked()), stylesheet_cache:prepared.cache })
 }
@@ -3813,6 +3823,7 @@ fn priority_components(name: &str) -> Option<&'static [&'static str]> {
         "flex-flow" => &["flex-direction", "flex-wrap"],
         "gap" => &["row-gap", "column-gap"],
         "overflow" => &["overflow-x", "overflow-y"],
+        "white-space" => &["white-space-collapse", "text-wrap-mode", "white-space-trim"],
         "place-items" => &["align-items", "justify-items"],
         "font-synthesis" => &font_choice::SYNTHESIS_NAMES,
         font_variants::WHOLE => &font_variants::LONGHANDS,
@@ -3828,14 +3839,9 @@ fn priority_related(name: &str, query: &str) -> bool {
         || priority_components(name).zip(priority_components(query)).is_some_and(|(left, right)| left.iter().any(|part| right.contains(part)))
         || border_reset_components(name, query).is_some()
         || name == "overflow" && matches!(query, "overflow-x" | "overflow-y")
-        || name == "white-space" && matches!(query, "white-space-collapse" | "text-wrap-mode")
 }
 /// Specified priority flags, independent of whether shorthand values serialize.
-/// The parts of `white-space` that nothing here reads remain unavailable.
 pub(crate) fn inline_declaration_priority(source: &str, supported: &[&str], query: &str, meter: Option<&mut CssBudget<'_>>) -> Result<bool, String> {
-    if query == "white-space" {
-        return Err(format!("Priority readback does not support the full {query} shorthand inventory."));
-    }
     let entries = inline_declaration_priorities(source, supported, Some(query), meter, true)?;
     let important = |name: &str| entries.iter().any(|(key, priority)| key == name && *priority);
     Ok(priority_components(query).map_or_else(|| important(query), |parts| parts.iter().all(|part| important(part))))
@@ -3860,7 +3866,6 @@ fn inline_declaration_priorities(source: &str, supported: &[&str], query: Option
             return Err("Border priority readback cannot represent authored border-image declarations.".into());
         }
         if query.is_some_and(|query| !priority_related(name, query)) { continue; }
-        if query.is_some() && name == "white-space" { return Err("Priority readback does not support the full white-space shorthand inventory.".into()); }
         let border_reset = query.and_then(|query| border_reset_components(name, query));
         let overflow_priority = query.is_some_and(overflow::property) && overflow::property(name);
         if !name.starts_with("--") && supported.binary_search(&name).is_err() && !overflow_priority && border_reset.is_none() { continue; }
@@ -3975,6 +3980,11 @@ fn inline_declaration_priorities(source: &str, supported: &[&str], query: Option
             "flex-flow" => {
                 if !variable && !wide && flex_flow_value(&value).is_none() { continue; }
                 &["flex-direction", "flex-wrap"]
+            }
+            // The list of names shows this one as it was written.
+            "white-space" if query.is_some() => {
+                if !variable && !wide && !text_values::valid(name, &decl.value) { continue; }
+                &["white-space-collapse", "text-wrap-mode", "white-space-trim"]
             }
             "place-self" => {
                 if !variable && !wide && !place_self::valid(&value) { continue; }
@@ -4151,7 +4161,7 @@ pub(crate) fn inline_text_declarations(source:&str,supported:&[&str],meter:&mut 
 
 pub(crate) fn interaction_property(name: &str) -> bool { interaction_style::property(name) }
 pub(crate) fn whitespace_component_property(name: &str) -> bool {
-    matches!(name, "white-space" | "white-space-collapse" | "text-wrap-mode" | "tab-size")
+    matches!(name, "white-space" | "white-space-collapse" | "white-space-trim" | "text-wrap-mode" | "tab-size")
 }
 pub(crate) fn whitespace_component_source_cost(name: &str, source: &str) -> (usize, usize) {
     let basic = source.len().saturating_mul(2);
@@ -4168,6 +4178,9 @@ pub(crate) fn specified_whitespace_component(name: &str, source: &str) -> Option
     }
     if !text_values::valid(name, source) { return None; }
     let value = source.to_ascii_lowercase();
+    if name == "white-space-trim" {
+        if let Some(trim) = SpaceTrim::read(value.split_ascii_whitespace()) { return Some(trim.text()); }
+    }
     if name == "tab-size" {
         if let Some((number, unit)) = syntax::number(&value) {
             return Some(format!("{}{unit}", if number == 0.0 { 0.0 } else { number }));
@@ -4703,7 +4716,7 @@ fn apply_font_with_availability(style: &mut Style,parent:&Style,declaration:&Dec
 }
 
 fn apply(style: &mut Style, parent: &Style, declaration: &Declaration, has_element_parent: bool) {
-    let source = if matches!(declaration.name.as_str(), "white-space" | "white-space-collapse" | "text-wrap-mode" | "tab-size") { easing_trim(&declaration.value) } else { declaration.value.trim() };
+    let source = if matches!(declaration.name.as_str(), "white-space" | "white-space-collapse" | "white-space-trim" | "text-wrap-mode" | "tab-size") { easing_trim(&declaration.value) } else { declaration.value.trim() };
     let value = source.to_ascii_lowercase();
     if scroll_padding::property(&declaration.name) {
         scroll_padding::apply(style, parent, &declaration.name, &value);
@@ -4842,7 +4855,7 @@ fn apply(style: &mut Style, parent: &Style, declaration: &Declaration, has_eleme
                 style.underline = underline || parent.underline;
             },
         }
-        "text-align" | "unicode-bidi" | "white-space" | "white-space-collapse" | "text-wrap-mode" | "tab-size" => {
+        "text-align" | "unicode-bidi" | "white-space" | "white-space-collapse" | "white-space-trim" | "text-wrap-mode" | "tab-size" => {
             text_values::literal(style, has_element_parent.then_some(parent), &declaration.name, &value);
         }
         "line-height" => {

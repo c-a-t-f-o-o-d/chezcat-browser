@@ -140,11 +140,17 @@ impl Engine<'_> {
             if matches!(self.doc.nodes[index].kind, NodeKind::Element { .. })
                 && !owner.display.boxless()
                 && (owner.display != Display::Inline || blockified) {
-                return self.space_width(owner);
+                return self.stop_width(owner);
             }
             ancestor = self.parents[index];
         }
-        self.space_width(style)
+        self.stop_width(style)
+    }
+
+    /// A space with the room that its block asks for between words and letters.
+    fn stop_width(&self, owner: &Style) -> i32 {
+        let word = if owner.word_spacing == Length::Px(0.0) { 0 } else { self.length(owner.word_spacing.clone(), 0, owner).unwrap_or(0) };
+        self.space_width(owner).saturating_add(self.letter_spacing(owner)).saturating_add(word).max(0)
     }
 
     pub(super) fn tab_interval(&self, style: &Style, tab_space: i32) -> i32 {

@@ -228,6 +228,7 @@ pub(crate) const PROPERTIES: &[&str] = &[
     "visibility",
     "white-space",
     "white-space-collapse",
+    "white-space-trim",
     "width",
     "word-break",
     "word-spacing",

@@ -1,6 +1,7 @@
 //! Inline layout: words, spaces and inline boxes are placed on lines.
 use super::bidi_order::{joined, Level};
 use super::*;
+use super::white_space::hangs;
 use crate::text_breaks::{self, SEPARATORS};
 use crate::text_joining::Place;
 
@@ -893,9 +894,11 @@ impl Engine<'_> {
         }
     }
 
-    pub(super) fn trailing_pre_wrap_advance(&self) -> i32 {
+    /// How much white space hangs at the end of the line: always, and only if
+    /// it does not fit in front of a forced end.
+    pub(super) fn hanging_advance(&self) -> [i32; 2] {
         let mut edge = self.flow.x;
-        let mut hanging = 0i32;
+        let mut hanging = [0i32; 2];
         for &index in self.flow.atoms.iter().rev() {
             let atom = &self.atoms[index];
             if atom.hanging_barrier_after { break; }
@@ -904,11 +907,12 @@ impl Engine<'_> {
             if atom.x.saturating_add(atom.width) != edge { break; }
             let AtomKind::Text(index) = atom.kind else { break; };
             let run = &self.leaves.runs[index];
-            if self.styles.get(run.node).is_none_or(|style| style.white_space != WhiteSpace::PreWrap) { break; }
-            let prefix = run.text.trim_end_matches([' ', '\t']);
+            let Some(mode) = self.styles.get(run.node).map(|style| style.white_space) else { break };
+            let prefix = run.text.trim_end_matches(|character| hangs(mode, character).is_some());
             if prefix.len() == run.text.len() { break; }
             let prefix_width = run.advance_to(prefix.chars().count());
-            hanging = hanging.saturating_add(atom.width.saturating_sub(prefix_width).max(0)).min(MAX_HEIGHT);
+            let part = &mut hanging[usize::from(mode == WhiteSpace::PreWrap)];
+            *part = part.saturating_add(atom.width.saturating_sub(prefix_width).max(0)).min(MAX_HEIGHT);
             if !prefix.is_empty() { break; }
             edge = atom.x;
         }
@@ -916,6 +920,7 @@ impl Engine<'_> {
     }
 
     pub(super) fn finish_line(&mut self, force: bool, minimum: i32) {
+        if !self.flow.atoms.is_empty() { self.drop_marks(); }
         if force || !self.flow.atoms.is_empty() { self.settle(); }
         self.measure_line();
         if force { self.retain_inline_strut(); }
@@ -943,10 +948,10 @@ impl Engine<'_> {
                 self.flow.y = self.flow.y.saturating_add(minimum.max(self.flow.line_height).max(self.flow.ascent.saturating_add(self.flow.descent)).max(0)).min(MAX_HEIGHT);
             }
         } else {
-            let trailing = self.trailing_pre_wrap_advance();
-            // Before a forced break, only the overflowing part hangs. At
-            // other line endings pre-wrap whitespace hangs unconditionally.
-            let hanging = if force { trailing.min((self.flow.x - self.flow.line_end()).max(0)) } else { trailing };
+            let [always, trailing] = self.hanging_advance();
+            // Before a forced break, only the overflowing part of preserved
+            // white space hangs. At other line endings all of it does.
+            let hanging = always.saturating_add(if force { trailing.min((self.flow.x - always - self.flow.line_end()).max(0)) } else { trailing });
             let spare = self.flow.line_end().saturating_sub(self.flow.x.saturating_sub(hanging)).max(0);
             let align = match self.flow.own_direction {
                 Some(end) => if end == (self.atoms[self.flow.atoms[0]].order.base == 1) { Align::Left } else { Align::Right },

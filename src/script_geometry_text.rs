@@ -75,7 +75,8 @@ fn painted(character: char, rest: &[Painted]) -> Option<usize> {
         let mut count = 0;
         changed.all(|expected| { count += 1; rest.get(count - 1).is_some_and(|painted| painted.character == expected) }).then_some(count)
     };
-    if first == character || character.is_whitespace() && first == ' ' { return Some(1); }
+    // The end of a line in the source is never painted as a space.
+    if first == character || character.is_whitespace() && character != '\n' && first == ' ' { return Some(1); }
     if let Some(count) = begins(Box::new(character.to_uppercase())).or_else(|| begins(Box::new(character.to_lowercase()))) { return Some(count); }
     let letter = matches!(first as u32, 0x1D400..=0x1D7FF | 0x2100..=0x214F | 0x2212);
     (letter && !character.is_whitespace()).then_some(1)

@@ -93,6 +93,11 @@ mod replaced;
 mod size_hints;
 #[path = "layout_intrinsic.rs"]
 mod intrinsic;
+#[path = "layout_white_space.rs"]
+mod white_space;
+#[cfg(test)]
+#[path = "layout_white_space_tests.rs"]
+mod white_space_tests;
 #[path = "layout_fragments.rs"]
 mod fragments;
 use fragments::Decoration;
@@ -1626,6 +1631,7 @@ struct Engine<'a> {
     atoms: Vec<Atom>,
     levels: Levels,
     breaks: line_breaks::LineBreaks,
+    spaces: white_space::Spaces,
     /// Where the lines of the text that is being placed can end, and how many
     /// of its characters have their place.
     text_breaks: Option<line_breaks::Known>,
@@ -2136,6 +2142,7 @@ fn format_in(
         clips: Vec::new(),
         levels,
         breaks: line_breaks::LineBreaks::new(doc, &styles),
+        spaces: white_space::Spaces::new(doc, &styles),
         text_breaks: None,
         text_at: 0,
         text_level: None,
@@ -2211,6 +2218,7 @@ fn format_in(
         opacity_contexts: Vec::new(),
     };
     engine.find_surroundings();
+    engine.find_spaces();
     if !doc.nodes.is_empty() {
         engine.walk(0, None, 0);
     }
@@ -3348,8 +3356,9 @@ impl<'a> Engine<'a> {
         if self.flow.atoms.is_empty() && !(style.display.block_level() && matches!(node.kind, NodeKind::Element { .. })) { self.narrow(); }
         match &node.kind {
             NodeKind::Comment(_) | NodeKind::ProcessingInstruction { .. } | NodeKind::DocumentFragment | NodeKind::DocumentType(_) => {},
-            NodeKind::Text(text) | NodeKind::Cdata(text) => {
-                self.last_inline_unforced = self.text(text, &style, link).map(|strut_only| (index, strut_only));
+            NodeKind::Text(_) | NodeKind::Cdata(_) => {
+                let Some(text) = self.laid_text(index) else { return };
+                self.last_inline_unforced = self.text(&text, &style, link).map(|strut_only| (index, strut_only));
             },
             NodeKind::Element { tag, .. } => {
                 if style.display == Display::None

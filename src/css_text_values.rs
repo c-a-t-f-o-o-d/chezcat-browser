@@ -3,7 +3,7 @@ use super::*;
 use custom_properties::{Budget, Variables};
 
 pub(super) fn property(name: &str) -> bool {
-    matches!(name, "text-align" | "unicode-bidi" | "white-space" | "white-space-collapse" | "text-wrap-mode" | "tab-size")
+    matches!(name, "text-align" | "unicode-bidi" | "white-space" | "white-space-collapse" | "white-space-trim" | "text-wrap-mode" | "tab-size")
 }
 
 fn alignment(value: &str) -> Option<Align> {
@@ -15,42 +15,53 @@ fn alignment(value: &str) -> Option<Align> {
     }
 }
 
-fn whitespace(value: &str) -> Option<WhiteSpace> {
-    let mut modes = [""; 2];
-    let mut count = 0;
-    let mut no_trim = false;
-    for (index, part) in value.split_ascii_whitespace().enumerate() {
-        if index >= 3 { return None; }
-        if part == "none" {
-            if no_trim { return None; }
-            no_trim = true;
+/// The parts of a value of `white-space`. Those that are missing have their
+/// initial value.
+fn whitespace(value: &str) -> Option<(WhiteSpace, SpaceTrim)> {
+    let mode = match value {
+        "normal" => Some(WhiteSpace::Normal),
+        "pre" => Some(WhiteSpace::Pre),
+        "pre-line" => Some(WhiteSpace::PreLine),
+        "pre-wrap" => Some(WhiteSpace::PreWrap),
+        _ => None,
+    };
+    if let Some(mode) = mode { return Some((mode, SpaceTrim::NONE)); }
+    let (mut spaces, mut wrapping, mut trim) = (None, None, None);
+    let mut words = value.split_ascii_whitespace().peekable();
+    while let Some(word) = words.next() {
+        if SpaceTrim::keyword(word) {
+            if trim.is_some() { return None; }
+            let mut names = vec![word];
+            while let Some(word) = words.next_if(|word| SpaceTrim::keyword(word)) {
+                if names.len() == 3 { return None; }
+                names.push(word);
+            }
+            trim = Some(SpaceTrim::read(names.into_iter())?);
+        } else if let Some(mode) = collapse(WhiteSpace::Normal, word) {
+            if spaces.replace(mode).is_some() { return None; }
         } else {
-            if count == modes.len() { return None; }
-            modes[count] = part;
-            count += 1;
+            if wrapping.is_some() { return None; }
+            wrapping = Some(wrap(WhiteSpace::Normal, word)?);
         }
     }
-    if count == 0 { return no_trim.then_some(WhiteSpace::Normal); }
-    let first = modes[0];
-    let second = (count == 2).then_some(modes[1]);
-    if no_trim && matches!(first, "normal" | "pre" | "pre-wrap" | "pre-line") { return None; }
-    match (first, second) {
-        ("normal" | "collapse" | "wrap", None) => Some(WhiteSpace::Normal),
-        ("nowrap", None) => Some(WhiteSpace::NoWrap),
-        ("pre", None) => Some(WhiteSpace::Pre),
-        ("pre-line" | "preserve-breaks", None) => Some(WhiteSpace::PreLine),
-        ("pre-wrap" | "preserve", None) => Some(WhiteSpace::PreWrap),
-        ("break-spaces", None) => Some(WhiteSpace::BreakSpaces),
-        ("collapse", Some("wrap")) | ("wrap", Some("collapse")) => Some(WhiteSpace::Normal),
-        ("collapse", Some("nowrap")) | ("nowrap", Some("collapse")) => Some(WhiteSpace::NoWrap),
-        ("preserve", Some("wrap")) | ("wrap", Some("preserve")) => Some(WhiteSpace::PreWrap),
-        ("preserve", Some("nowrap")) | ("nowrap", Some("preserve")) => Some(WhiteSpace::Pre),
-        ("preserve-breaks", Some("wrap")) | ("wrap", Some("preserve-breaks")) => Some(WhiteSpace::PreLine),
-        ("preserve-breaks", Some("nowrap")) | ("nowrap", Some("preserve-breaks")) => Some(WhiteSpace::PreLineNoWrap),
-        ("break-spaces", Some("wrap")) | ("wrap", Some("break-spaces")) => Some(WhiteSpace::BreakSpaces),
-        ("break-spaces", Some("nowrap")) | ("nowrap", Some("break-spaces")) => Some(WhiteSpace::BreakSpacesNoWrap),
-        _ => None,
-    }
+    if spaces.is_none() && wrapping.is_none() && trim.is_none() { return None; }
+    Some((joined(spaces.unwrap_or(WhiteSpace::Normal), wrapping.unwrap_or(WhiteSpace::Normal)), trim.unwrap_or(SpaceTrim::NONE)))
+}
+
+/// The shortest value of `white-space` for its parts.
+pub(super) fn whitespace_text(space: WhiteSpace, trim: SpaceTrim) -> String {
+    use WhiteSpace::*;
+    let name = match space {
+        Normal => "normal", NoWrap => "nowrap", Pre => "pre", PreWrap => "pre-wrap",
+        PreLine => "pre-line", PreLineNoWrap => "preserve-breaks nowrap",
+        BreakSpaces => "break-spaces", BreakSpacesNoWrap => "break-spaces nowrap",
+    };
+    if trim == SpaceTrim::NONE { return name.into(); }
+    let parts = [(collapse_name(space), "collapse"), (wrap_name(space), "wrap")];
+    let mut words: Vec<&str> = parts.iter().filter(|(name, initial)| name != initial).map(|(name, _)| *name).collect();
+    let trim = trim.text();
+    words.push(&trim);
+    words.join(" ")
 }
 
 // The represented combined states retain the independent wrapping component.
@@ -123,7 +134,7 @@ fn tab_size(value: &str) -> Option<TabSize> {
 }
 
 pub(super) fn valid(name: &str, source: &str) -> bool {
-    let source = if matches!(name, "white-space" | "white-space-collapse" | "text-wrap-mode" | "tab-size") { easing_trim(source) } else { source.trim() };
+    let source = if matches!(name, "white-space" | "white-space-collapse" | "white-space-trim" | "text-wrap-mode" | "tab-size") { easing_trim(source) } else { source.trim() };
     let value = source.to_ascii_lowercase();
     if matches!(value.as_str(), "inherit" | "initial" | "unset") { return true; }
     match name {
@@ -131,6 +142,7 @@ pub(super) fn valid(name: &str, source: &str) -> bool {
         "unicode-bidi" => DirectionScope::named(&value).is_some(),
         "white-space" => whitespace(&value).is_some(),
         "white-space-collapse" => collapse(WhiteSpace::Normal, &value).is_some(),
+        "white-space-trim" => SpaceTrim::read(value.split_ascii_whitespace()).is_some(),
         "text-wrap-mode" => wrap(WhiteSpace::Normal, &value).is_some(),
         "tab-size" => tab_size(&value).is_some(),
         _ => false,
@@ -145,7 +157,11 @@ fn reset(style: &mut Style, parent: Option<&Style>, name: &str) {
             style.align_end = parent.map_or(Some(false), |parent| parent.align_end);
         }
         "unicode-bidi" => style.direction_scope = DirectionScope::Normal,
-        "white-space" => style.white_space = parent.map_or(WhiteSpace::Normal, |parent| parent.white_space),
+        "white-space" => {
+            style.white_space = parent.map_or(WhiteSpace::Normal, |parent| parent.white_space);
+            style.white_space_trim = SpaceTrim::NONE;
+        }
+        "white-space-trim" => style.white_space_trim = SpaceTrim::NONE,
         "white-space-collapse" => {
             let inherited = parent.map_or("collapse", |parent| collapse_name(parent.white_space));
             if let Some(space) = collapse(style.white_space, inherited) { style.white_space = space; }
@@ -166,6 +182,9 @@ pub(super) fn literal(style: &mut Style, parent: Option<&Style>, name: &str, val
     }
     if matches!(value, "inherit" | "initial" | "unset") {
         reset(style, if value == "initial" { None } else { parent }, name);
+        if value == "inherit" && matches!(name, "white-space" | "white-space-trim") {
+            style.white_space_trim = parent.map_or(SpaceTrim::NONE, |parent| parent.white_space_trim);
+        }
         return true;
     }
     match name {
@@ -188,8 +207,12 @@ pub(super) fn literal(style: &mut Style, parent: Option<&Style>, name: &str, val
             style.white_space = space;
             true
         }),
-        "white-space" => whitespace(value).is_some_and(|space| {
-            style.white_space = space;
+        "white-space-trim" => SpaceTrim::read(value.split_ascii_whitespace()).is_some_and(|trim| {
+            style.white_space_trim = trim;
+            true
+        }),
+        "white-space" => whitespace(value).is_some_and(|(space, trim)| {
+            (style.white_space, style.white_space_trim) = (space, trim);
             true
         }),
         _ => false,
@@ -227,7 +250,7 @@ pub(super) fn apply(style: &mut Style, parent: &Style, declaration: &Declaration
         parser_storage(&substituted, budget)?;
         substituted.as_str()
     } else { declaration.value.as_str() };
-    let source = if matches!(name, "white-space" | "white-space-collapse" | "text-wrap-mode" | "tab-size") { easing_trim(source) } else { source.trim() };
+    let source = if matches!(name, "white-space" | "white-space-collapse" | "white-space-trim" | "text-wrap-mode" | "tab-size") { easing_trim(source) } else { source.trim() };
     let value = source.to_ascii_lowercase();
     if name == "tab-size" && math::starts(&value) {
         let (work, copies) = sizing_math::cost(&value);

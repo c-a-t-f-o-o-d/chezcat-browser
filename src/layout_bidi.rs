@@ -151,7 +151,8 @@ impl<'a> Engine<'a> {
             };
             let Some(style) = self.styles.get(node).cloned() else { continue };
             match &self.doc.nodes[node].kind {
-                NodeKind::Text(text) | NodeKind::Cdata(text) => {
+                NodeKind::Text(_) | NodeKind::Cdata(_) => {
+                    let Some(text) = self.laid_text(node) else { continue };
                     let lines = matches!(style.white_space, WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::BreakSpaces
                         | WhiteSpace::BreakSpacesNoWrap | WhiteSpace::PreLine | WhiteSpace::PreLineNoWrap);
                     for (at, character) in text.chars().enumerate() {

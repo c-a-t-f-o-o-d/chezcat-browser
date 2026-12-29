@@ -35,7 +35,7 @@ fn preserve_breaks_nowrap_crlf_is_one_break_and_dom_text_is_preserved() {
     doc.nodes[node].kind = NodeKind::Text(text.into());
     for zoom in [1.0, 2.0] {
         let actual = build_viewport(&doc, 80, 480, zoom, &HashMap::new(), &HashMap::new());
-        let (_, control) = page("alpha beta<br>gamma delta<br>epsilon zeta<br>eta theta", "nowrap", 80, zoom);
+        let (_, control) = page("alpha beta<br>gamma delta epsilon zeta<br>eta theta", "nowrap", 80, zoom);
         assert_eq!(geometry(&actual), geometry(&control));
     }
     assert!(matches!(&doc.nodes[node].kind, NodeKind::Text(s) if s == text));
