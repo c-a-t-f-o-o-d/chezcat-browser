@@ -726,6 +726,184 @@ pub fn encode_relative_oid(value: &RelativeOid) -> Result<Vec<u8>, String> {
     encode(RELATIVE_OID_TAG, &contents)
 }
 
+const GENERALIZED_TIME_TAG: Tag = Tag { class: TagClass::Universal, constructed: false, number: 24 };
+
+/// Exact UTC components of a classic GeneralizedTime value. Fraction digits
+/// are decimal digits of the second, so no binary floating-point rounding occurs.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GeneralizedTime {
+    pub year: u16,
+    pub month: u8,
+    pub day: u8,
+    pub hour: u8,
+    pub minute: u8,
+    pub second: u8,
+    pub fraction: Vec<u8>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TimeAdmissionError {
+    ContextUnavailable,
+    InapplicableOccurrence,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LeapChange {
+    Positive,
+    Negative,
+}
+
+/// Evidence covers exactly the named UTC day; `None` means covered with no
+/// insertion or deletion. Other days remain uncovered.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LeapCoverage {
+    pub year: u16,
+    pub month: u8,
+    pub day: u8,
+    pub change: Option<LeapChange>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct GeneralizedTimeAdmission {
+    pub early_year_agreement: Option<bool>,
+    pub leap_coverage: Option<LeapCoverage>,
+    pub validate_last_second_occurrence: bool,
+}
+
+fn generalized_time_date(value: &GeneralizedTime) -> bool {
+    if value.year > 9999 || !(1..=12).contains(&value.month) {
+        return false;
+    }
+    let leap = value.year % 4 == 0 && (value.year % 100 != 0 || value.year % 400 == 0);
+    let days = match value.month {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    (1..=days).contains(&value.day)
+        && value.hour <= 23 && value.minute <= 59 && value.second <= 60
+}
+
+fn generalized_time_digits(input: &[u8]) -> bool {
+    input.iter().all(u8::is_ascii_digit)
+}
+
+fn generalized_time_field(input: &[u8]) -> u16 {
+    input.iter().fold(0u16, |value, digit| value * 10 + u16::from(digit - b'0'))
+}
+
+/// Decode only canonical DER bytes. Admission of early dates, leap occurrences
+/// and a consumer's narrower profile is a separate explicit decision.
+pub fn generalized_time_value(tlv: Tlv<'_>) -> Result<GeneralizedTime, String> {
+    let bytes = tlv.value;
+    if tlv.tag != GENERALIZED_TIME_TAG || bytes.len() < 15 || bytes.last() != Some(&b'Z')
+        || !generalized_time_digits(&bytes[..14])
+    {
+        return Err("Expected canonical primitive DER GeneralizedTime.".into());
+    }
+    let fraction = if bytes.len() == 15 {
+        Vec::new()
+    } else {
+        if bytes[14] != b'.' || bytes.len() < 17
+            || !generalized_time_digits(&bytes[15..bytes.len() - 1])
+            || bytes[bytes.len() - 2] == b'0'
+        {
+            return Err("Noncanonical DER GeneralizedTime fraction.".into());
+        }
+        bytes[15..bytes.len() - 1].to_vec()
+    };
+    let value = GeneralizedTime {
+        year: generalized_time_field(&bytes[..4]),
+        month: generalized_time_field(&bytes[4..6]) as u8,
+        day: generalized_time_field(&bytes[6..8]) as u8,
+        hour: generalized_time_field(&bytes[8..10]) as u8,
+        minute: generalized_time_field(&bytes[10..12]) as u8,
+        second: generalized_time_field(&bytes[12..14]) as u8,
+        fraction,
+    };
+    if !generalized_time_date(&value) {
+        return Err("Invalid DER GeneralizedTime calendar or clock fields.".into());
+    }
+    Ok(value)
+}
+
+pub fn decode_generalized_time(input: &[u8]) -> Result<GeneralizedTime, String> {
+    generalized_time_value(decode_exact(input)?)
+}
+
+/// Encode exact UTC components. A zero fraction is omitted and a nonzero
+/// fraction is shortened only by removing its trailing decimal zeros.
+pub fn encode_generalized_time(value: &GeneralizedTime) -> Result<Vec<u8>, String> {
+    if !generalized_time_date(value) || !generalized_time_digits(&value.fraction) {
+        return Err("Invalid GeneralizedTime calendar, clock or fraction.".into());
+    }
+    let mut fraction_end = value.fraction.len();
+    while fraction_end > 0 && value.fraction[fraction_end - 1] == b'0' {
+        fraction_end -= 1;
+    }
+    let size = 15usize.checked_add(fraction_end + usize::from(fraction_end != 0))
+        .ok_or("GeneralizedTime size overflow.")?;
+    if size > MAX_VALUE_BYTES {
+        return Err("GeneralizedTime exceeds the finite size limit.".into());
+    }
+    let mut content = Vec::new();
+    content.try_reserve_exact(size).map_err(|_| "GeneralizedTime allocation failed.")?;
+    use std::fmt::Write as _;
+    let mut fixed = String::with_capacity(14);
+    write!(&mut fixed, "{:04}{:02}{:02}{:02}{:02}{:02}", value.year, value.month,
+           value.day, value.hour, value.minute, value.second)
+        .map_err(|_| "GeneralizedTime formatting failed.")?;
+    content.extend_from_slice(fixed.as_bytes());
+    if fraction_end != 0 {
+        content.push(b'.');
+        content.extend_from_slice(&value.fraction[..fraction_end]);
+    }
+    content.push(b'Z');
+    encode(GENERALIZED_TIME_TAG, &content)
+}
+
+/// Apply only evidence supplied by the calling schema or application. This
+/// does not consult system time zones or an implicit historical leap table.
+pub fn admit_generalized_time(value: &GeneralizedTime, context: GeneralizedTimeAdmission)
+    -> Result<(), TimeAdmissionError>
+{
+    if !generalized_time_date(value) {
+        return Err(TimeAdmissionError::InapplicableOccurrence);
+    }
+    if value.year <= 1582 {
+        match context.early_year_agreement {
+            Some(true) => (),
+            Some(false) => return Err(TimeAdmissionError::InapplicableOccurrence),
+            None => return Err(TimeAdmissionError::ContextUnavailable),
+        }
+    }
+    let covered = context.leap_coverage.filter(|coverage|
+        (coverage.year, coverage.month, coverage.day) ==
+        (value.year, value.month, value.day));
+    if value.second == 60 {
+        if value.hour != 23 || value.minute != 59 {
+            return Err(TimeAdmissionError::InapplicableOccurrence);
+        }
+        return match covered {
+            Some(LeapCoverage { change: Some(LeapChange::Positive), .. }) => Ok(()),
+            Some(_) => Err(TimeAdmissionError::InapplicableOccurrence),
+            None => Err(TimeAdmissionError::ContextUnavailable),
+        };
+    }
+    if context.validate_last_second_occurrence && value.hour == 23
+        && value.minute == 59 && value.second == 59
+    {
+        return match covered {
+            Some(LeapCoverage { change: Some(LeapChange::Negative), .. }) =>
+                Err(TimeAdmissionError::InapplicableOccurrence),
+            Some(_) => Ok(()),
+            None => Err(TimeAdmissionError::ContextUnavailable),
+        };
+    }
+    Ok(())
+}
+
 const SEQUENCE_TAG: Tag = Tag { class: TagClass::Universal, constructed: true, number: 16 };
 const SET_TAG: Tag = Tag { class: TagClass::Universal, constructed: true, number: 17 };
 pub const MAX_SEQUENCE_FIELDS: usize = 256;
@@ -1434,6 +1612,124 @@ mod tests {
         *huge_arc.last_mut().unwrap() = 1;
         let huge_frame = encode(RELATIVE_OID_TAG, &huge_arc).unwrap();
         assert!(decode_relative_oid(&huge_frame, &base).is_err());
+    }
+
+    fn generalized_time_example() -> GeneralizedTime {
+        GeneralizedTime {
+            year: 2000, month: 2, day: 29, hour: 17, minute: 23,
+            second: 45, fraction: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn generalized_time_round_trips_canonical_utc_and_exact_fraction() {
+        let mut value = generalized_time_example();
+        assert_eq!(encode_generalized_time(&value).unwrap(), b"\x18\x0f20000229172345Z");
+        assert_eq!(decode_generalized_time(b"\x18\x0f20000229172345Z").unwrap(), value);
+        value.fraction = b"0012300".to_vec();
+        let canonical = encode_generalized_time(&value).unwrap();
+        assert_eq!(canonical, encode(GENERALIZED_TIME_TAG, b"20000229172345.00123Z").unwrap());
+        value.fraction = b"00123".to_vec();
+        assert_eq!(decode_generalized_time(&canonical).unwrap(), value);
+        value.fraction = b"000".to_vec();
+        assert_eq!(encode_generalized_time(&value).unwrap(), b"\x18\x0f20000229172345Z");
+        value.fraction = [vec![b'0'; 120], vec![b'7']].concat();
+        assert_eq!(decode_generalized_time(&encode_generalized_time(&value).unwrap()).unwrap(), value);
+    }
+
+    #[test]
+    fn generalized_time_calendar_keeps_year_zero_and_gregorian_boundaries() {
+        let mut value = generalized_time_example();
+        value.year = 0;
+        assert_eq!(encode_generalized_time(&value).unwrap(), b"\x18\x0f00000229172345Z");
+        value.year = 1900;
+        assert!(encode_generalized_time(&value).is_err());
+        value.year = 2100;
+        assert!(encode_generalized_time(&value).is_err());
+        value.year = 2000;
+        value.hour = 24;
+        assert!(encode_generalized_time(&value).is_err());
+        value.hour = 0;
+        value.minute = 0;
+        value.second = 0;
+        value.year = 9999;
+        value.month = 12;
+        value.day = 31;
+        assert_eq!(encode_generalized_time(&value).unwrap(), b"\x18\x0f99991231000000Z");
+        value.year = 10000;
+        assert!(encode_generalized_time(&value).is_err());
+    }
+
+    #[test]
+    fn generalized_time_admission_requires_early_year_and_leap_evidence() {
+        let mut value = generalized_time_example();
+        let mut context = GeneralizedTimeAdmission {
+            early_year_agreement: None, leap_coverage: None,
+            validate_last_second_occurrence: false,
+        };
+        value.year = 0;
+        assert_eq!(admit_generalized_time(&value, context), Err(TimeAdmissionError::ContextUnavailable));
+        context.early_year_agreement = Some(false);
+        assert_eq!(admit_generalized_time(&value, context), Err(TimeAdmissionError::InapplicableOccurrence));
+        context.early_year_agreement = Some(true);
+        assert_eq!(admit_generalized_time(&value, context), Ok(()));
+        value.year = 2000;
+        value.hour = 23;
+        value.minute = 59;
+        value.second = 60;
+        assert_eq!(admit_generalized_time(&value, context), Err(TimeAdmissionError::ContextUnavailable));
+        context.leap_coverage = Some(LeapCoverage { year: 2000, month: 2, day: 29, change: None });
+        assert_eq!(admit_generalized_time(&value, context), Err(TimeAdmissionError::InapplicableOccurrence));
+        context.leap_coverage.as_mut().unwrap().change = Some(LeapChange::Positive);
+        assert_eq!(admit_generalized_time(&value, context), Ok(()));
+        value.minute = 58;
+        assert_eq!(admit_generalized_time(&value, context), Err(TimeAdmissionError::InapplicableOccurrence));
+        value.minute = 59;
+        context.leap_coverage.as_mut().unwrap().day = 28;
+        assert_eq!(admit_generalized_time(&value, context), Err(TimeAdmissionError::ContextUnavailable));
+    }
+
+    #[test]
+    fn generalized_time_negative_leap_context_is_explicit_and_synthetic() {
+        let mut value = generalized_time_example();
+        value.hour = 23;
+        value.minute = 59;
+        value.second = 59;
+        let mut context = GeneralizedTimeAdmission {
+            early_year_agreement: None, leap_coverage: None,
+            validate_last_second_occurrence: true,
+        };
+        assert_eq!(admit_generalized_time(&value, context), Err(TimeAdmissionError::ContextUnavailable));
+        context.leap_coverage = Some(LeapCoverage { year: 2000, month: 2, day: 29,
+                                                   change: Some(LeapChange::Negative) });
+        assert_eq!(admit_generalized_time(&value, context), Err(TimeAdmissionError::InapplicableOccurrence));
+        context.leap_coverage.as_mut().unwrap().change = None;
+        assert_eq!(admit_generalized_time(&value, context), Ok(()));
+        context.validate_last_second_occurrence = false;
+        context.leap_coverage = None;
+        assert_eq!(admit_generalized_time(&value, context), Ok(()));
+    }
+
+    #[test]
+    fn generalized_time_refuses_noncanonical_and_malformed_wire_values() {
+        for bytes in [
+            b"20000229172345.0Z".as_slice(), b"20000229172345.0012300Z",
+            b"20000229172345.Z", b"20000229172345,1Z", b"200002291723Z",
+            b"20000229242345Z", b"20000229252345Z", b"19000229172345Z",
+            b"21000229172345Z", b"20000229172345+0000", b"20000229172345 Z",
+            b"20000229172345.\xffZ",
+        ] {
+            assert!(decode_generalized_time(&encode(GENERALIZED_TIME_TAG, bytes).unwrap()).is_err(),
+                    "accepted {bytes:?}");
+        }
+        for frame in [&[][..], &[0x18][..], &[0x18, 0][..],
+                      &[0x38, 0][..], &[0x17, 0][..],
+                      &[0x18, 0x81, 15][..], &[0x18, 1, 0][..]] {
+            assert!(decode_generalized_time(frame).is_err());
+        }
+        let mut too_large = generalized_time_example();
+        too_large.fraction = vec![b'1'; MAX_VALUE_BYTES];
+        assert!(encode_generalized_time(&too_large).is_err());
     }
 
     fn integer_component(value: Tlv<'_>) -> Result<(), String> {
