@@ -87,7 +87,7 @@ pub(crate) use mathml::{attribute_length as math_attribute_length, MathStyle};
 mod text_values;
 #[path = "css_writing_mode.rs"]
 pub(crate) mod writing_mode;
-pub(crate) use writing_mode::{TextOrientation, Writing, WritingMode};
+pub(crate) use writing_mode::{Combine, TextOrientation, Writing, WritingMode};
 #[path = "css_text_direction.rs"]
 mod text_direction;
 pub(crate) use text_direction::{field_direction, DirectionScope};

@@ -18,9 +18,9 @@ impl std::ops::Deref for LaidText<'_> {
 pub(super) struct Spaces {
     /// Whether any text can lose white space other than next to a space.
     needed: bool,
-    nodes: HashMap<usize, Rc<str>>,
+    pub(super) nodes: HashMap<usize, Rc<str>>,
     /// Texts whose last characters hang, because no more text follows them.
-    hanging: std::collections::HashSet<usize>,
+    pub(super) hanging: std::collections::HashSet<usize>,
 }
 
 /// The characters that Unicode calls spaces, other than the two that every page

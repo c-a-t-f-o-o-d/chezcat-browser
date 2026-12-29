@@ -187,6 +187,54 @@ fn raised_text_ranges_pointer_paint_and_copies_agree() {
     }
 }
 
+/// Scripts read the property as it counts.
+#[test]
+fn scripts_read_which_letters_share_a_room() {
+    let path = std::env::temp_dir().join(format!("chezcat-combined-{}.html", std::process::id()));
+    std::fs::write(&path, "<!doctype html><html><head><title>-</title></head><body style='writing-mode:vertical-rl;text-combine-upright:DIGITS'><p id=p>12</p><script>
+        var p=document.getElementById('p'),out=[],look=function(){out.push(getComputedStyle(p).textCombineUpright,getComputedStyle(p).getPropertyValue('text-combine-upright'))};
+        look();p.style.textCombineUpright='digits   4';look();p.style.textCombineUpright='digits 1';look();p.style.textCombineUpright='all';look();p.style.textCombineUpright='';look();
+        document.title=out.join()</script></body></html>").unwrap();
+    let mut app = App::new();
+    app.resize(840, 400);
+    app.set_javascript_enabled(true);
+    app.open(&path);
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(app.document.title, "digits 2,digits 2,digits 4,digits 4,digits 4,digits 4,all,all,digits 2,digits 2", "{}", app.status);
+}
+
+/// Digits that share the room of a letter are the picture of level ones, in the
+/// middle of the room, and scripts get the room for them.
+#[test]
+fn combined_digits_are_drawn_level_in_their_room() {
+    for zoom in [1., 1.5] {
+        let page = |mode: &str| {
+            let mut app = app(&format!("<div style='position:absolute;left:50px;top:20px;inline-size:200px;line-height:60px;writing-mode:{mode};text-combine-upright:digits 2;font-size:60px'><span>12</span></div>"), true);
+            app.resize(900, 700);
+            app.set_zoom(zoom);
+            app
+        };
+        let ink = |app: &App| {
+            let (canvas, top) = (app.draw(), app.content_top());
+            let found: Vec<(i32, i32)> = (top..top + 400).flat_map(|y| (0..600).map(move |x| (x, y))).filter(|(x, y)| canvas.pixels[*y as usize * canvas.width + *x as usize] != 0xffffff).collect();
+            [found.iter().map(|at| at.0).min().unwrap(), found.iter().map(|at| at.1).min().unwrap() - top, found.iter().map(|at| at.0).max().unwrap() + 1, found.iter().map(|at| at.1).max().unwrap() + 1 - top]
+        };
+        let (level, app) = (ink(&page("horizontal-tb")), page("vertical-rl"));
+        let own = ink(&app);
+        let mut geometry = Geometry::new(app.width - 12, app.viewport_height(), zoom, &HashMap::new(), HashMap::new(), &app.fonts);
+        let node = app.page.runs.iter().find(|run| run.text == "12").unwrap().node;
+        let mut rect = |units| geometry.text_rects(&app.document, &app.forms, node, units, &mut 1_000_000, &mut 1_000_000).unwrap()[0].map(|value| value * f64::from(zoom));
+        let (whole, first) = (rect([0, 2]), rect([0, 1]));
+        assert_eq!((whole, whole[3].round()), (first, f64::from(60. * zoom)));
+        // Letters that are wider than the room become narrow, no lower.
+        assert!((own[3] - own[1] - (level[3] - level[1])).abs() <= 1 && own[2] - own[0] <= (60. * zoom) as i32 + 1, "{own:?} {level:?}");
+        assert!(own[2] - own[0] <= level[2] - level[0] + 1, "{own:?} {level:?}");
+        assert!(f64::from(own[1]) >= whole[1] - 1. && f64::from(own[3]) <= whole[1] + whole[3] + 1., "{own:?} {whole:?}");
+        let middle = f64::from(own[0] + own[2]) / 2.;
+        assert!((middle - whole[0] - whole[2] / 2.).abs() <= 6. * f64::from(zoom), "{own:?} {whole:?}");
+    }
+}
+
 /// The column of the caret: the only thing that focus changes in these rows.
 /// It has the color of the letters, so that not each row shows it.
 fn caret(app: &mut App, [left, _, right, _]: [i32; 4], [top, bottom]: [i32; 2]) -> Option<i32> {

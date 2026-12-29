@@ -11,7 +11,15 @@ use std::rc::Rc;
 enum Piece { Text(usize), Enter(usize), Leave(usize), Box }
 
 /// The characters of a block with the places where lines can end before them.
-struct Lines { text: Vec<char>, manners: Vec<(usize, Manner)>, breaks: Vec<Break>, pieces: Vec<(usize, Piece)> }
+struct Lines {
+    text: Vec<char>,
+    manners: Vec<(usize, Manner)>,
+    breaks: Vec<Break>,
+    pieces: Vec<(usize, Piece)>,
+    /// Whether some text can combine, and the parts that do.
+    combining: bool,
+    combined: Vec<std::ops::Range<usize>>,
+}
 
 /// The place of a text among the characters of its block.
 #[derive(Clone)]
@@ -20,7 +28,7 @@ pub(super) struct Known { lines: Rc<Lines>, start: usize }
 #[derive(Default)]
 pub(super) struct LineBreaks {
     /// Whether any text has places other than those after its spaces.
-    needed: bool,
+    pub(super) needed: bool,
     nodes: HashMap<usize, Option<Known>>,
 }
 
@@ -45,6 +53,14 @@ impl LineBreaks {
 }
 
 impl Lines {
+    fn combine(&mut self, text: &[char], style: &Style) {
+        let combine = style.writing.combining();
+        if combine == css::Combine::None { return; }
+        self.combining = true;
+        let start = self.text.len();
+        self.combined.extend(combine.parts(text).into_iter().map(|part| part.start + start..part.end + start));
+    }
+
     /// From here on the text has this manner.
     fn follow(&mut self, manner: Manner) {
         if self.manners.last().map_or(Manner::default(), |last| last.1) != manner { self.manners.push((self.text.len(), manner)); }
@@ -56,7 +72,7 @@ impl Lines {
 
     /// Whether lines end only after spaces.
     fn plain(&self) -> bool {
-        self.text.iter().all(|&character| plain(character) || character == '\u{fffc}') && !self.manners.iter().any(|change| change.1.divides())
+        !self.combining && self.text.iter().all(|&character| plain(character) || character == '\u{fffc}') && !self.manners.iter().any(|change| change.1.divides())
     }
 
     /// Find the places once all characters are there.
@@ -66,6 +82,7 @@ impl Lines {
             // The start of a line that ended here is a place like others.
             if at.checked_sub(1).is_none_or(|before| matches!(self.text[before], '\n' | '\r') || SEPARATORS.contains(&self.text[before])) && self.text[at] != '\n' { self.breaks[at] = Break::Allowed; }
         }
+        for part in &self.combined { self.breaks[part.start + 1..part.end].fill(Break::Never); }
         // Lines can end on both sides of a box, whatever stands there.
         for &(at, piece) in &self.pieces {
             if !matches!(piece, Piece::Box) { continue; }
@@ -82,8 +99,12 @@ fn wraps(mode: WhiteSpace) -> bool { matches!(mode, WhiteSpace::Normal | WhiteSp
 
 /// The places of a text on its own.
 pub(super) fn own_breaks(text: &str, style: &Style) -> Option<Vec<Break>> {
-    let manner = manner(style);
-    (manner.divides() || !text.chars().all(plain)).then(|| text_breaks::breaks(&text.chars().collect::<Vec<_>>(), &[(0, manner)]))
+    let (manner, combine) = (manner(style), style.writing.combining());
+    if !manner.divides() && combine == css::Combine::None && text.chars().all(plain) { return None; }
+    let characters: Vec<char> = text.chars().collect();
+    let mut breaks = text_breaks::breaks(&characters, &[(0, manner)]);
+    for part in combine.parts(&characters) { breaks[part.start + 1..part.end].fill(Break::Never); }
+    Some(breaks)
 }
 
 impl Engine<'_> {
@@ -111,7 +132,7 @@ impl Engine<'_> {
     }
 
     fn find_breaks(&mut self, container: usize) {
-        let mut lines = Lines { text: Vec::new(), manners: Vec::new(), breaks: Vec::new(), pieces: Vec::new() };
+        let mut lines = Lines { text: Vec::new(), manners: Vec::new(), breaks: Vec::new(), pieces: Vec::new(), combining: false, combined: Vec::new() };
         let mut starts = Vec::new();
         // The elements around the next character.
         let mut around = vec![container];
@@ -131,6 +152,7 @@ impl Engine<'_> {
                     lines.pieces.push((at, Piece::Text(node)));
                     let mode = style.white_space;
                     lines.follow(manner(style));
+                    if style.writing.combining() != css::Combine::None { lines.combine(&text.chars().collect::<Vec<_>>(), style); }
                     lines.text.extend(text.chars().map(|character| match character {
                         '\n' | '\r' if keeps_lines(mode) => character,
                         ' ' | '\t' | '\n' | '\r' if !keeps_spaces(mode) => ' ',
@@ -352,13 +374,14 @@ impl Engine<'_> {
                     // No line divides a character of the reader.
                     let whole = crate::text_graphemes::floor(characters, (start + room.max(1)).min(count));
                     let whole = if whole > start { whole } else { crate::text_graphemes::after(characters, start) }.min(last);
+                    let whole = combine::after(characters, whole, style);
                     // A letter more in the next line leaves room for the hyphen.
                     let fewer = if characters[last - 1] == SOFT_HYPHEN { crate::text_graphemes::floor(characters, last.saturating_sub(2)) } else { start };
                     if whole == last && fewer > start && !fits(start, last, available) { fewer } else { whole }
                 }
                 None => end(start),
             };
-            let line = if next - start == count { text.to_owned() } else { characters[start..next].iter().collect() };
+            let line = if next - start == count { text.to_owned() } else { combine::part(characters, start..next, style) };
             if keeps_spaces(style.white_space) {
                 for chunk in word_storage_chunks(&line) { self.place_text(chunk.to_owned(), style, link); }
             } else { self.place_text(line, style, link); }
@@ -376,16 +399,20 @@ impl Engine<'_> {
         let measure = |part: &str| self.shape_from(part, style, self.preserved_word_spacing(part, style), false, [false; 2])
             .map_or_else(|| self.text_width(part, style), |shape| shape.width());
         let hyphen = if breaks.contains(&Break::Hyphen) { self.hyphen_width(style) } else { 0 };
-        for (character, &at) in word.chars().zip(breaks) {
-            let ends = if emergency { at == Break::Hyphen || character != SOFT_HYPHEN && !crate::text_graphemes::goes_on(&part, character) } else { at != Break::Never };
+        let characters: Vec<char> = word.chars().collect();
+        let mut start = 0;
+        for (index, (&character, &at)) in characters.iter().zip(breaks).enumerate() {
+            let ends = if emergency { at == Break::Hyphen || character != SOFT_HYPHEN && !crate::text_graphemes::goes_on(&part, character) && combine::after(&characters, index, style) == index } else { at != Break::Never };
             if !part.is_empty() && ends {
-                let shown = part.trim_end_matches(|character| white_space::other_space(character) && white_space::hangs(style.white_space, character).is_some());
+                let marked = combine::part(&characters, start..index, style);
+                let shown = marked.trim_end_matches(|character| white_space::other_space(character) && white_space::hangs(style.white_space, character).is_some());
                 widths.push(measure(shown).saturating_add(if at == Break::Hyphen { hyphen } else { 0 }));
                 part.clear();
+                start = index;
             }
             part.push(character);
         }
-        if !part.is_empty() { widths.push(measure(&part)); }
+        if !part.is_empty() { widths.push(measure(&combine::part(&characters, start..characters.len(), style))); }
         widths
     }
 }
@@ -461,7 +488,10 @@ impl RowRules {
 }
 
 fn own_lines(text: &str, style: &Style) -> Option<Known> {
-    let mut lines = Lines { text: text.chars().collect(), manners: vec![(0, manner(style))], breaks: Vec::new(), pieces: Vec::new() };
+    let mut lines = Lines { text: Vec::new(), manners: vec![(0, manner(style))], breaks: Vec::new(), pieces: Vec::new(), combining: false, combined: Vec::new() };
+    let characters: Vec<char> = text.chars().collect();
+    lines.combine(&characters, style);
+    lines.text = characters;
     if lines.plain() { return None; }
     lines.find();
     Some(Known { lines: Rc::new(lines), start: 0 })

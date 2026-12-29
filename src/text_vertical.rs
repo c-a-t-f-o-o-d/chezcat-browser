@@ -3,7 +3,7 @@
 //! direction, so an upright letter takes its height there.
 //! https://www.w3.org/TR/css-writing-modes-4/#text-orientation
 use super::*;
-use crate::css::TextOrientation;
+use crate::css::{Combine, TextOrientation};
 use crate::font::vertical::{orientation, Orientation};
 
 /// How far an upright picture is to the right of the middle of the line, and
@@ -20,11 +20,13 @@ pub(super) struct Column {
 
 impl FontSpec {
     /// Shape text for lines that run down.
-    pub(crate) fn with_orientation(self, orientation: TextOrientation) -> Self {
+    pub(crate) fn with_orientation(self, orientation: TextOrientation, combine: Combine) -> Self {
+        let level = (combine != Combine::None).then(|| Arc::new(self.clone()));
         let mut own = self.with_stance(Stance::Sideways);
         own.split = true;
         own.upright = (orientation != TextOrientation::Sideways).then(|| Arc::new(own.clone().with_stance(Stance::Upright)));
         own.all_upright = orientation == TextOrientation::Upright;
+        (own.combine, own.level) = (combine, level);
         own
     }
 
@@ -58,8 +60,25 @@ impl FontSpec {
         out
     }
 
-    /// The parts of a word that lie or stand, each with its runs.
-    pub(super) fn runs_down(&self, word: &[char], joined: [bool; 2], sister: &FontSpec) -> Vec<Run> {
+    /// The parts of a word that lie, stand or share the room of a letter, each
+    /// with its runs.
+    pub(super) fn runs_down(&self, word: &[char], joined: [bool; 2]) -> Vec<Run> {
+        let combined = self.combine.parts(word);
+        if combined.is_empty() { return self.runs_apart(word, joined); }
+        let (mut runs, mut first) = (Vec::new(), 0);
+        for part in combined.into_iter().chain([word.len()..word.len()]) {
+            if first < part.start {
+                let own = self.runs_apart(&word[first..part.start], [joined[0] && first == 0, joined[1] && part.start == word.len()]);
+                runs.extend(own.into_iter().map(|run| Run { first: run.first + first, end: run.end + first, ..run }));
+            }
+            if !part.is_empty() { runs.push(Run { face: None, script: None, first: part.start, end: part.end, word: None, made: Made::NOT, upright: true, combined: true }); }
+            first = part.end;
+        }
+        runs
+    }
+
+    fn runs_apart(&self, word: &[char], joined: [bool; 2]) -> Vec<Run> {
+        let Some(sister) = &self.upright else { return self.runs_along(word, joined) };
         if !self.all_upright && word.iter().all(char::is_ascii) { return self.runs_along(word, joined); }
         let stands = self.upright_ones(word, sister);
         let mut runs = Vec::new();

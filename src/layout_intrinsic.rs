@@ -194,9 +194,12 @@ impl Engine<'_> {
         let mut line_content = false;
         let mut middle = 0;
         let hyphen = if breaks.as_ref().is_some_and(|breaks| breaks.contains(&Break::Hyphen)) { self.hyphen_width(style) } else { 0 };
+        let combining = style.writing.combining() != css::Combine::None;
+        let letters_of = if combining { text.chars().collect::<Vec<_>>() } else { Vec::new() };
         for (i, character) in text.chars().enumerate() {
             let hidden = character == SOFT_HYPHEN;
             let letter_pair = letters.room(character, letter);
+            let letter_pair = if combining && combine::after(&letters_of, i, style) != i { 0 } else { letter_pair };
             let advance = if hidden { 0 } else { advance };
             if character == '\t' { tabs = (tabs + 1).min(2); }
             // A line can end before this character, as after a space.
@@ -309,8 +312,9 @@ impl Engine<'_> {
                 if emergency && !hidden && (breaks.is_some() || collapsed_word_character(character)) {
                     longest = longest.max(word);
                     let mut buffer = [0; 4];
-                    word = font.as_ref().map_or_else(|| advance.saturating_add(if crate::text::is_word_separator(character) { spacing } else { 0 }), |font| font.measure_word_spaced(character.encode_utf8(&mut buffer), spacing));
-                } else { word = word.saturating_add(if bounded_wrap { metric_width.unwrap_or(width) } else { width }).saturating_add(if minimum_letter { letter_pair } else { 0 }); }
+                    // Digits that share a room are one unit.
+                    word = if combining { combine::unit(&letters_of, i, style).map_or(0, |unit| self.shape_from(&unit, style, spacing, false, [false; 2]).map_or(advance, |shape| shape.width())) } else { font.as_ref().map_or_else(|| advance.saturating_add(if crate::text::is_word_separator(character) { spacing } else { 0 }), |font| font.measure_word_spaced(character.encode_utf8(&mut buffer), spacing)) };
+                } else { word = word.saturating_add(if bounded_wrap && !combining { metric_width.unwrap_or(width) } else { width }).saturating_add(if minimum_letter { letter_pair } else { 0 }); }
                 let fragment_width = placed_width.saturating_sub(if minimum_letter { 0 } else { letter_pair });
                 if !hidden { minimum_letter = true; }
                 if pre_wrap_ascii || break_spaces_ascii {
