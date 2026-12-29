@@ -129,6 +129,22 @@ fn preserved_spaces_hang_at_the_end_of_the_line() {
 }
 
 #[test]
+fn trailing_form_feed_stands_at_the_left_edge_of_a_right_to_left_line() {
+    let (_, layout) = page("p{margin:0;white-space:pre}", "<p dir=rtl>ab\u{c}cd</p>", 600);
+    let place = |letter| layout.runs.iter().find_map(|run| {
+        let at = run.text.chars().position(|c| c == letter)?;
+        let (x, width) = run.part(at, at + 1);
+        Some((run.y, x, width))
+    }).unwrap();
+    let (y, x, width) = place('\u{c}');
+    let (ay, ax, _) = place('a');
+    let (by, bx, _) = place('b');
+    assert_eq!((ay, by), (y, y));
+    assert!(width > 0 && x + width <= ax && ax < bx, "form feed at {x} with width {width}, a at {ax}, b at {bx}");
+    assert!(place('c').0 > y);
+}
+
+#[test]
 fn edges_of_inline_elements_stay_with_their_text() {
     let style = "b{padding:0 12px 0 6px;background:#0000ff}";
     let boxes = |body: &str| {
