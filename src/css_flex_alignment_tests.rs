@@ -12,7 +12,7 @@ const PACK_VALUES: [(&str, FlexPack); 10] = [
     ("stretch", FlexPack::Stretch), ("normal", FlexPack::Start),
 ];
 const ITEM_VALUES: [(&str, FlexAlign); 10] = [
-    ("normal", FlexAlign::Stretch), ("stretch", FlexAlign::Stretch),
+    ("normal", FlexAlign::Normal), ("stretch", FlexAlign::Stretch),
     ("start", FlexAlign::LogicalStart), ("flex-start", FlexAlign::Start),
     ("end", FlexAlign::LogicalEnd), ("flex-end", FlexAlign::End),
     ("center", FlexAlign::Center), ("baseline", FlexAlign::Baseline),
@@ -34,7 +34,7 @@ fn alignment(style: &Style) -> Alignment {
 
 fn initial() -> Alignment {
     Alignment { justify: FlexPack::Start, content: FlexPack::Stretch,
-        items: FlexAlign::Stretch, self_align: None }
+        items: FlexAlign::Normal, self_align: None }
 }
 
 fn parent_values() -> Alignment {
@@ -161,7 +161,7 @@ fn flex_alignment_initial_and_normal_values_retain_their_distinct_meanings() {
         "<div id=ordinary></div><div id=normal></div>");
     let styles = compute(&doc, &HashMap::new());
     assert_eq!(alignment(at(&doc, &styles, "ordinary")), initial());
-    let mut normal = initial(); normal.self_align = Some(FlexAlign::Stretch);
+    let mut normal = initial(); normal.self_align = Some(FlexAlign::Normal);
     assert_eq!(alignment(at(&doc, &styles, "normal")), normal);
 }
 
@@ -675,7 +675,7 @@ fn flex_safe_alignment_css_wide_preserves_explicit_modes_without_inheriting_ordi
  for property in ["align-items","align-self"] {for mode in ["safe","unsafe"] {for keyword in ["inherit","initial","unset"] {for variable in [false,true] {
   let value=format!("{mode} center");let declaration=if variable{format!("{property}:var(--missing,{keyword})")}else{format!("{property}:{keyword}")};
   let d=document(&format!("#parent{{{property}:{value}}}#target{{{property}:flex-end;{declaration}}}"),"<div id=parent><div id=target></div><div id=ordinary></div></div>");let styles=compute(&d,&HashMap::new());let t=at(&d,&styles,"target");let ordinary=at(&d,&styles,"ordinary");
-  let expected=if keyword=="inherit"{Some(flex_align(&value).unwrap())}else if property=="align-items"{Some(FlexAlign::Stretch)}else{None};assert_eq!(if property=="align-items"{Some(t.align_items)}else{t.align_self},expected);assert_eq!((ordinary.align_items,ordinary.align_self),(FlexAlign::Stretch,None));
+  let expected=if keyword=="inherit"{Some(flex_align(&value).unwrap())}else if property=="align-items"{Some(FlexAlign::Normal)}else{None};assert_eq!(if property=="align-items"{Some(t.align_items)}else{t.align_self},expected);assert_eq!((ordinary.align_items,ordinary.align_self),(FlexAlign::Normal,None));
  }}}}
 }
 
@@ -731,7 +731,7 @@ fn flex_first_baseline_value_literal_variable_native_spellings() {
 #[test]
 fn flex_first_baseline_value_css_wide_and_dynamic_style() {
  for property in ["align-items","align-self"] {for value in ["first baseline","baseline first"] {for keyword in ["inherit","initial","unset"] {for variable in [false,true] {
-  let declaration=if variable{format!("{property}:var(--missing,{keyword})")}else{format!("{property}:{keyword}")};let d=document(&format!("#parent{{{property}:{value}}}#target{{{property}:flex-end;{declaration}}}"),"<div id=parent><div id=target></div><div id=ordinary></div></div>");let styles=compute(&d,&HashMap::new());let t=at(&d,&styles,"target");let expected=if keyword=="inherit"{Some(FlexAlign::Baseline)}else if property=="align-items"{Some(FlexAlign::Stretch)}else{None};assert_eq!(if property=="align-items"{Some(t.align_items)}else{t.align_self},expected);let o=at(&d,&styles,"ordinary");assert_eq!((o.align_items,o.align_self),(FlexAlign::Stretch,None));
+  let declaration=if variable{format!("{property}:var(--missing,{keyword})")}else{format!("{property}:{keyword}")};let d=document(&format!("#parent{{{property}:{value}}}#target{{{property}:flex-end;{declaration}}}"),"<div id=parent><div id=target></div><div id=ordinary></div></div>");let styles=compute(&d,&HashMap::new());let t=at(&d,&styles,"target");let expected=if keyword=="inherit"{Some(FlexAlign::Baseline)}else if property=="align-items"{Some(FlexAlign::Normal)}else{None};assert_eq!(if property=="align-items"{Some(t.align_items)}else{t.align_self},expected);let o=at(&d,&styles,"ordinary");assert_eq!((o.align_items,o.align_self),(FlexAlign::Normal,None));
  }}}}
  let mut d=document("","<div id=target style='align-items:flex-end;align-self:center'></div>");let n=id(&d,"target");for value in ["first baseline","baseline first","baseline"]{set_style(&mut d,n,&format!("align-items:{value};align-self:{value}"));let s=compute(&d,&HashMap::new());assert_eq!((s[n].align_items,s[n].align_self),(FlexAlign::Baseline,Some(FlexAlign::Baseline)));}
 }

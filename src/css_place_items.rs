@@ -41,7 +41,7 @@ pub(super) fn apply(
         text.as_deref().unwrap_or("unset")
     } else { declaration.value.as_str() };
     let value = source.trim().to_ascii_lowercase();
-    let initial = (FlexAlign::Stretch, Justify::Normal);
+    let initial = (FlexAlign::Normal, Justify::Normal);
     let pair = match value.as_str() {
         "inherit" if has_element_parent => Some((parent.align_items, parent.justify_items)),
         "inherit" | "initial" | "unset" | "revert" | "revert-layer" => Some(initial),
@@ -68,7 +68,7 @@ mod tests {
  const PROPERTIES:[&str;3]=["align-items","justify-items","place-items"];
  fn document(sheet:&str,body:&str)->Document{crate::html::parse(&format!("<!doctype html><html><head><style>{sheet}</style></head><body>{body}</body></html>"))}
  fn node(d:&Document,id:&str)->usize{(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some(id)).unwrap()}
- fn target(decl:&str,inline:&str)->Style{let d=document(&format!("#parent{{align-items:end;justify-items:right}}#target{{{decl}}}"),&format!("<div id=parent><div id=target style='{inline}'></div><div id=ordinary></div></div>"));let s=compute(&d,&HashMap::new());assert_eq!((s[node(&d,"ordinary")].align_items,s[node(&d,"ordinary")].justify_items),(FlexAlign::Stretch,Justify::Normal));s[node(&d,"target")].clone()}
+ fn target(decl:&str,inline:&str)->Style{let d=document(&format!("#parent{{align-items:end;justify-items:right}}#target{{{decl}}}"),&format!("<div id=parent><div id=target style='{inline}'></div><div id=ordinary></div></div>"));let s=compute(&d,&HashMap::new());assert_eq!((s[node(&d,"ordinary")].align_items,s[node(&d,"ordinary")].justify_items),(FlexAlign::Normal,Justify::Normal));s[node(&d,"target")].clone()}
  #[test]
  fn place_items_one_two_multiword_components_and_baseline_copy(){
   for(value,first,second)in[("center","center","center"),("normal","normal","normal"),("stretch","stretch","stretch"),("end right","end","right"),("safe center unsafe self-end","safe center","unsafe self-end"),("unsafe flex-start safe flex-end","unsafe flex-start","safe flex-end"),("safe   center    right","safe   center","right"),("first baseline","first baseline","first baseline"),("baseline first","baseline first","baseline first"),("center legacy right","center","legacy right")]{for variable in [false,true]{let decl=if variable{format!("--items:{};place-items:var(--items)",value.to_ascii_uppercase())}else{format!("place-items:{value}")};let s=target(&decl,"");assert_eq!(s.align_items,flex_align(first).unwrap(),"{value}");assert_eq!(s.justify_items,grid_alignment::items_value(second).unwrap(),"{value}");}}
@@ -78,7 +78,7 @@ mod tests {
  }
  #[test]
  fn place_items_css_wide_copies_and_resets_both_independently(){
-  for word in ["inherit","initial","unset","revert"]{for variable in [false,true]{let value=if variable{format!("var(--missing,{word})")}else{word.into()};let s=target(&format!("place-items:center;place-items:{value}"),"");assert_eq!((s.align_items,s.justify_items),if word=="inherit"{(FlexAlign::LogicalEnd,Justify::Right)}else{(FlexAlign::Stretch,Justify::Normal)});}}
+  for word in ["inherit","initial","unset","revert"]{for variable in [false,true]{let value=if variable{format!("var(--missing,{word})")}else{word.into()};let s=target(&format!("place-items:center;place-items:{value}"),"");assert_eq!((s.align_items,s.justify_items),if word=="inherit"{(FlexAlign::LogicalEnd,Justify::Right)}else{(FlexAlign::Normal,Justify::Normal)});}}
   let s=target("place-items:end right","place-items:center;place-items:revert-layer");assert_eq!((s.align_items,s.justify_items),(FlexAlign::LogicalEnd,Justify::Right));
   let s=target("place-items:center;align-items:end;justify-items:unsafe self-end","place-items:start;place-items:var(--missing,revert-layer)");assert_eq!((s.align_items,s.justify_items),(FlexAlign::LogicalEnd,Justify::Unsafe(grid_alignment::JustifyPosition::SelfEnd)));
  }
@@ -90,7 +90,7 @@ mod tests {
  #[test]
  fn place_items_malformed_transaction_and_invalid_variable_reset(){
   for value in ["left","right center","auto","center auto","safe normal","unsafe stretch","safe baseline","center safe","center inherit","center right extra","safe safe center"]{let s=target(&format!("place-items:end right;place-items:{value}"),"");assert_eq!((s.align_items,s.justify_items),(FlexAlign::LogicalEnd,Justify::Right),"{value}");assert!(!valid(value));}
-  for value in ["var(--missing)","var(--bad)","var(--cycle)"]{let s=target(&format!("--bad:left;--cycle:var(--cycle);place-items:end right;place-items:{value}"),"");assert_eq!((s.align_items,s.justify_items),(FlexAlign::Stretch,Justify::Normal),"{value}");}
+  for value in ["var(--missing)","var(--bad)","var(--cycle)"]{let s=target(&format!("--bad:left;--cycle:var(--cycle);place-items:end right;place-items:{value}"),"");assert_eq!((s.align_items,s.justify_items),(FlexAlign::Normal,Justify::Normal),"{value}");}
  }
  #[test]
  fn place_items_substitution_refusal_is_atomic_and_recovers(){

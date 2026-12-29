@@ -491,6 +491,8 @@ impl FlexPack {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FlexAlign {
     Baseline,
+    /// As `stretch`, but a picture in a grid keeps its size.
+    Normal,
     Stretch,
     Start,
     End,
@@ -513,18 +515,24 @@ impl FlexPosition {
             Self::Start => FlexAlign::LogicalStart, Self::End => FlexAlign::LogicalEnd,
             Self::SelfStart => FlexAlign::SelfStart, Self::SelfEnd => FlexAlign::SelfEnd,
             Self::FlexStart => FlexAlign::Start, Self::FlexEnd => FlexAlign::End,
-            Self::Center => FlexAlign::Center, Self::Normal => FlexAlign::Stretch,
+            Self::Center => FlexAlign::Center, Self::Normal => FlexAlign::Normal,
         }
     }
 }
 
 impl FlexAlign {
+    /// The place, where `normal` is `stretch`, and whether it is a safe one.
     pub(crate) fn unpack(self) -> (Self, bool) {
-        match self {
+        let (place, safe) = match self {
             Self::Safe(position) => (position.alignment(), true),
             Self::Unsafe(position) => (position.alignment(), false),
             other => (other, false),
-        }
+        };
+        (if place == Self::Normal { Self::Stretch } else { place }, safe)
+    }
+
+    pub(crate) fn normal(self) -> bool {
+        matches!(self, Self::Normal | Self::Safe(FlexPosition::Normal) | Self::Unsafe(FlexPosition::Normal))
     }
 }
 
@@ -871,7 +879,7 @@ impl Default for Style {
             flex_wrap_reverse: false,
             justify_content: FlexPack::Start,
             align_content: FlexPack::Stretch,
-            align_items: FlexAlign::Stretch,
+            align_items: FlexAlign::Normal,
             align_self: None,
             justify_items: Justify::Normal,
             justify_self: Justify::Auto,
@@ -4615,7 +4623,8 @@ fn item_alignment(value: &str, self_property: bool) -> Option<FlexAlign> {
     }
     match value {
         "baseline" => Some(FlexAlign::Baseline),
-        "normal" | "stretch" => Some(FlexAlign::Stretch),
+        "normal" => Some(FlexAlign::Normal),
+        "stretch" => Some(FlexAlign::Stretch),
         "flex-start" => Some(FlexAlign::Start),
         "start" => Some(FlexAlign::LogicalStart),
         "self-start" => Some(FlexAlign::SelfStart),

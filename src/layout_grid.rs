@@ -601,6 +601,43 @@ impl Engine<'_> {
         natural_height
     }
 
+    /// Height of the content of a picture or control, the same without its
+    /// row, and the edges above and below it.
+    fn grid_leaf(&self, node: usize, span: Span) -> Option<(i32, i32, i32)> {
+        self.atoms[span.start.atoms..span.end.atoms].iter().find_map(|atom| match atom.kind {
+            AtomKind::Image { image, node: own, .. } if own == node => {
+                let image = &self.leaves.images[image];
+                Some((image.height, image.height, image.padding[0] + image.padding[2] + image.border[0] + image.border[2]))
+            }
+            AtomKind::Control(index) if self.leaves.controls[index].node == node => {
+                let control = &self.leaves.controls[index];
+                let height = control.image.as_ref().map_or(control.height, |image| image.height);
+                Some((height, height, control.height - height))
+            }
+            _ => None,
+        })
+    }
+
+    /// Give a picture this height, and the width that belongs to it unless it
+    /// has one of its own. Its place in the column follows.
+    #[inline(never)]
+    fn resize_grid_picture(&mut self, node: usize, style: &Style, parent: &Style, span: Span, height: i32) {
+        let align = self.grid_item_justify(node, parent);
+        let (left, right) = (style.margin[3] == Length::Auto, style.margin[1] == Length::Auto);
+        let old = self.atoms[span.start.atoms..span.end.atoms].iter().find_map(|atom| match atom.kind {
+            AtomKind::Image { node: own, .. } if own == node => Some(atom.width),
+            AtomKind::Control(index) if self.leaves.controls[index].node == node => self.leaves.controls[index].image.as_ref().map(|image| image.width),
+            _ => None,
+        });
+        let width = old.filter(|_| style.width == Length::Auto && (left || right || align.base() != css::Justify::Stretch))
+            .map(|_| self.picture_width(node, style, 0, height));
+        self.resize_picture(node, span, width, Some(height));
+        let wider = width.zip(old).map_or(0, |(new, old)| new - old);
+        let shift = if left && right { -wider / 2 } else if left { -wider } else if right { 0 }
+            else { align.offset(-wider, parent.spacing_rtl, style.spacing_rtl) };
+        if shift != 0 { self.move_span(span, shift, 0); }
+    }
+
     pub(super) fn position_grid(
         &mut self,
         group: &mut GridGroup,
@@ -671,17 +708,21 @@ impl Engine<'_> {
             prior_height = track_height;
             let mut alignment_offset = 0;
             if let Some(child) = row.node {
-                if let Some(record) = self.boxes.get(child) {
-                    let (record_height, content) = (record.height, record.natural_height);
-                    let vertical =
-                        record.padding[0] + record.padding[2] + record.border[0] + record.border[2];
+                let record = self.boxes.get(child).map(|record| (record.height, record.natural_height,
+                    record.padding[0] + record.padding[2] + record.border[0] + record.border[2]));
+                // Pictures and controls keep no record of a box.
+                let leaf = if record.is_none() { self.grid_leaf(child, row.span) } else { None };
+                if let Some((record_height, content, vertical)) = record.or(leaf) {
                     let margin = self.used_margins.get(&child).copied().unwrap_or([0; 4]);
                     let room = Some((track_height - margin[0] - margin[2] - vertical).max(0));
                     let child_style = self.styles[child].clone();
                     let child_style = self.settled(child, &child_style, 0, [None, room], [0, vertical], depth + 1).unwrap_or(child_style);
                     let auto_top = child_style.margin[0] == Length::Auto;
                     let auto_bottom = child_style.margin[2] == Length::Auto;
-                    let (align, safe) = child_style.align_self.unwrap_or(style.align_items).unpack();
+                    let value = child_style.align_self.unwrap_or(style.align_items);
+                    let (align, safe) = value.unpack();
+                    // https://www.w3.org/TR/css-grid-1/#grid-item-sizing
+                    let stretches = align == FlexAlign::Stretch && !(leaf.is_some() && value.normal());
                     let natural = (row.natural_height - margin[0] - margin[2] - vertical).max(0);
                     let specified = self.dimension(
                         child_style.height.clone(),
@@ -690,15 +731,17 @@ impl Engine<'_> {
                         vertical,
                     );
                     let desired = specified.unwrap_or_else(|| {
-                        if align == FlexAlign::Stretch && !auto_top && !auto_bottom && !child_style.height.by_content() {
+                        if stretches && !auto_top && !auto_bottom && !child_style.height.by_content() {
                             (track_height - margin[0] - margin[2] - vertical).max(0)
                         } else {
                             natural
                         }
                     });
                     let desired = self.constrained_height(desired, content, &child_style, Some(track_height), vertical);
+                    let desired = if leaf.is_some() && (!self.replaced_image(child) || self.math(child)) { record_height } else { desired };
                     if desired != record_height {
-                        self.resize_box(child, desired, depth + 1);
+                        if leaf.is_some() { self.resize_grid_picture(child, &child_style, &style, row.span, desired); }
+                        else { self.resize_box(child, desired, depth + 1); }
                     }
                     let spare = track_height - desired - vertical - margin[0] - margin[2];
                     alignment_offset = if auto_top || auto_bottom {

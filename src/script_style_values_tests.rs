@@ -27,6 +27,12 @@ const VALUES: &str = r##"var list=[
 ['text-decoration-line','underline',['none','overline','underline line-through','revert'],['nonsense','red','none underline','underline underline','underline wavy']],
 ['white-space','pre',['nowrap','revert','REVERT-LAYER'],['nonsense','revert revert']],
 ['tab-size','4',['8','2px','revert'],['nonsense','1 2']],
+['grid-column','1 / 3',['2','span 2','auto / span 3','inherit','var(--a)'],['nonsense 7','1px 2px 3px','%%','1 / 2 / 3','0']],
+['grid-column-start','2',['auto','span 3','-1','unset'],['1px','2 / 3','%%']],
+['math-depth','1',['auto-add','add(2)','-3','inherit','var(--a)'],['1px','add(x)','%%','auto-add 2']],
+['math-style','compact',['normal','initial'],['1','%%','normal compact']],
+['math-shift','compact',['normal','revert'],['auto','%%']],
+['font','15px Arial',['italic 700 20px/2 Arial, serif','inherit','var(--a) Arial'],['nonsense','15px','%%']],
 ['opacity','0.5',['1','calc(0.5)','revert'],['calc(1px + 1%)','calc(1px)','calc(1px + 1s)','1px']],
 ['background-image','none',['url("a.png")','revert','revert-layer'],['red','revert url(a.png)']]];"##;
 
@@ -74,4 +80,19 @@ style.verticalAlign='/**/mid\\64le/**/';is(style.verticalAlign,'middle','escape'
 style.fill=' red ';is(style.fill,'red','spaces');style.fill='';is(style.fill,'','removed');is(style.length,1,'the other one stays');
 p.setAttribute('style','fill:r\\65 d;vertical-align:/**/top');is(style.length,2,'both are read');
 "#);
+}
+
+/// No property has these values. Only names of fonts are free text.
+#[test]
+fn no_property_takes_a_value_that_none_has() {
+    let names: Vec<String> = script_inline_style::PROPERTIES.iter().map(|name| format!("'{name}'")).collect();
+    run("<body><p id=p>", &format!("var names=[{}],taken=[];", names.join(",")).chars().chain(r#"
+names.forEach(function(name){['%%','1px 2px 3px 4px 5px 6px','nonsense 7','1px,,2px'].forEach(function(value){
+    // Six lengths are six columns.
+    if(name==='grid-template-columns'&&value[0]==='1'&&value[3]===' ')return;
+    p.removeAttribute('style');style.setProperty(name,value);
+    if(style.length||p.getAttribute('style'))taken.push(name+': '+value);
+    p.setAttribute('style',name+':'+value);if(style.length||style.getPropertyValue(name))taken.push('attribute '+name+': '+value);
+})});
+if(taken.length)throw taken.length+' taken: '+taken.join('; ');"#.chars()).collect::<String>());
 }

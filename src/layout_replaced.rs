@@ -279,6 +279,41 @@ impl Engine<'_> {
         self.image_dimensions_in(node, style, available, room, height_reference)
     }
 
+    /// The width of the content that a picture has beside this height of it.
+    pub(super) fn picture_width(&self, node: usize, style: &Style, available: i32, height: i32) -> i32 {
+        let edges = if style.border_box { self.content_edges(node, style, available)[1] } else { 0 };
+        let mut used = style.clone();
+        used.width = Length::Auto;
+        used.height = Length::Px(height.saturating_add(edges) as f32 / self.zoom);
+        self.image_dimensions(node, &used, available, None).0
+    }
+
+    /// Give the picture in this span another size.
+    pub(super) fn resize_picture(&mut self, node: usize, span: Span, width: Option<i32>, height: Option<i32>) {
+        for atom in &mut self.atoms[span.start.atoms..span.end.atoms] {
+            match atom.kind {
+                AtomKind::Image { image, node: own, .. } if own == node => {
+                    let image = &mut self.leaves.images[image];
+                    if let Some(width) = width { (image.width, atom.width) = (width, width); }
+                    if let Some(height) = height { (image.height, atom.height, atom.ascent) = (height, height, height); }
+                }
+                AtomKind::Control(index) if self.leaves.controls[index].node == node => {
+                    let control = &mut self.leaves.controls[index];
+                    let Some(image) = &mut control.image else { continue };
+                    if let Some(width) = width {
+                        control.width += width - image.width;
+                        (image.width, atom.width) = (width, control.width);
+                    }
+                    if let Some(height) = height {
+                        control.height += height - image.height;
+                        (image.height, atom.height, atom.ascent) = (height, control.height, control.height);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// As above, where a picture with a shape and no size fills this room.
     /// https://www.w3.org/TR/css-sizing-3/#intrinsic-sizes
     pub(super) fn image_dimensions_in(&self, node: usize, style: &Style, available: i32, room: i32, height_reference: Option<i32>) -> (i32, i32) {

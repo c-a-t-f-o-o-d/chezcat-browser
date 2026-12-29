@@ -8,7 +8,7 @@ use crate::css::syntax;
 /// that are checked elsewhere.
 pub(super) fn takes(name: &str, value: &str, state: &mut State) -> Result<bool, String> {
     match name {
-        "background" | "text-decoration" | "text-decoration-line" => script_inline_style::finite_value_valid(name, value, state),
+        "font" | "background" | "text-decoration" | "text-decoration-line" => script_inline_style::finite_value_valid(name, value, state),
         "all" | "fill" | "stroke" | "vertical-align" => {
             state.work(value.len().saturating_mul(4))?;
             state.copies(value.len().saturating_mul(3))?;

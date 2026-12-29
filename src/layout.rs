@@ -3732,12 +3732,12 @@ mod tests {
         let stretched = image_control_page("<body style='margin:0'><div style='display:flex;width:200px;height:100px'><input type=image src=go.gif style='padding:4px;border:1px solid red'></div></body>", 300, 200, 1.0, Some((120, 60)));
         let control = &stretched.controls[0];
         let image = control.image.as_ref().unwrap();
-        assert_eq!((control.width, control.height), (130, 100));
+        assert_eq!((control.width, control.height), (190, 100));
         assert_eq!(
             (image.x, image.y, image.width, image.height),
-            (5, 5, 120, 90)
+            (5, 5, 180, 90)
         );
-        assert_eq!(stretched.control_at(129, 99), Some(control.node));
+        assert_eq!(stretched.control_at(189, 99), Some(control.node));
         let column = image_control_page("<body style='margin:0'><div style='display:flex;flex-direction:column;width:200px;height:100px'><input type=image src=go.gif style='flex:1 1 0px;min-height:0;padding:4px;border:1px solid red'></div></body>", 300, 200, 1.0, Some((120, 60)));
         let control = &column.controls[0];
         let image = control.image.as_ref().unwrap();
