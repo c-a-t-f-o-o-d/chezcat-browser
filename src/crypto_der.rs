@@ -1811,6 +1811,7 @@ pub fn encode_utf8_string_candidate(text: &str) -> Result<Vec<u8>, String> {
 }
 
 const OID_IRI_TAG: Tag = Tag { class: TagClass::Universal, constructed: false, number: 35 };
+const RELATIVE_OID_IRI_TAG: Tag = Tag { class: TagClass::Universal, constructed: false, number: 36 };
 pub const MAX_OID_IRI_LABELS: usize = 128;
 pub const MAX_OID_IRI_LABEL_BYTES: usize = 4096;
 
@@ -1867,17 +1868,17 @@ fn oid_iri_label(label: &str) -> Result<(), OidIriError> {
     Ok(())
 }
 
-fn oid_iri_candidate_value(tlv: Tlv<'_>) -> Result<OidIriCandidate<'_>, OidIriError> {
-    if tlv.tag != OID_IRI_TAG {
-        return Err(OidIriError::Invalid("Expected primitive DER OID-IRI.".into()));
+fn oid_iri_candidate_value(tlv: Tlv<'_>, relative: bool) -> Result<OidIriCandidate<'_>, OidIriError> {
+    if tlv.tag != (if relative { RELATIVE_OID_IRI_TAG } else { OID_IRI_TAG }) {
+        return Err(OidIriError::Invalid("Expected primitive DER OID-IRI family tag.".into()));
     }
     let text = std::str::from_utf8(tlv.value)
         .map_err(|_| OidIriError::Invalid("Malformed or non-shortest OID-IRI UTF-8.".into()))?;
-    if !text.starts_with('/') || text.len() == 1 {
-        return Err(OidIriError::Invalid("OID-IRI needs an absolute nonempty path.".into()));
+    if text.is_empty() || text.starts_with('/') == relative || (!relative && text.len() == 1) {
+        return Err(OidIriError::Invalid("OID-IRI path form is invalid for its tag.".into()));
     }
     let mut labels = Vec::new();
-    for label in text[1..].split('/') {
+    for label in (if relative { text } else { &text[1..] }).split('/') {
         if labels.len() == MAX_OID_IRI_LABELS {
             return Err(OidIriError::Resource("OID-IRI label count limit exceeded.".into()));
         }
@@ -1886,14 +1887,14 @@ fn oid_iri_candidate_value(tlv: Tlv<'_>) -> Result<OidIriCandidate<'_>, OidIriEr
             .map_err(|_| OidIriError::Resource("OID-IRI label allocation failed.".into()))?;
         labels.push(label);
     }
-    if labels[0].bytes().all(|byte| byte.is_ascii_digit())
+    if !relative && labels[0].bytes().all(|byte| byte.is_ascii_digit())
         && !matches!(labels[0], "0" | "1" | "2")
     {
         return Err(OidIriError::Invalid("OID-IRI root integer is outside 0..2.".into()));
     }
     let root = match labels[0] { "0" | "ITU-T" => Some(0), "1" | "ISO" => Some(1),
         "2" | "Joint-ISO-ITU-T" => Some(2), _ => None };
-    if matches!(root, Some(0 | 1)) && labels.len() > 1
+    if !relative && matches!(root, Some(0 | 1)) && labels.len() > 1
         && labels[1].bytes().all(|byte| byte.is_ascii_digit())
     {
         let second = labels[1].parse::<u8>()
@@ -1909,7 +1910,7 @@ fn oid_iri_candidate_value(tlv: Tlv<'_>) -> Result<OidIriCandidate<'_>, OidIriEr
 /// positions and unknown assignments never become accepted resources.
 pub fn decode_oid_iri_candidate(input: &[u8]) -> Result<OidIriCandidate<'_>, OidIriError> {
     let tlv = decode_exact(input).map_err(OidIriError::Invalid)?;
-    oid_iri_candidate_value(tlv)
+    oid_iri_candidate_value(tlv, false)
 }
 
 pub fn encode_oid_iri_candidate(text: &str) -> Result<Vec<u8>, OidIriError> {
@@ -1919,6 +1920,23 @@ pub fn encode_oid_iri_candidate(text: &str) -> Result<Vec<u8>, OidIriError> {
     let candidate = OidIriCandidate { text, labels: Vec::new() };
     let frame = encode(OID_IRI_TAG, candidate.text.as_bytes()).map_err(OidIriError::Invalid)?;
     decode_oid_iri_candidate(&frame)?;
+    Ok(frame)
+}
+
+/// A relative lexical path has no implied starting node. Consumers require
+/// an admitted base, authority assignments and schema before using it as an
+/// object identifier; this candidate never claims a resolved resource.
+pub fn decode_relative_oid_iri_candidate(input: &[u8]) -> Result<OidIriCandidate<'_>, OidIriError> {
+    let tlv = decode_exact(input).map_err(OidIriError::Invalid)?;
+    oid_iri_candidate_value(tlv, true)
+}
+
+pub fn encode_relative_oid_iri_candidate(text: &str) -> Result<Vec<u8>, OidIriError> {
+    if text.len() > MAX_VALUE_BYTES {
+        return Err(OidIriError::Resource("Relative OID-IRI value limit exceeded.".into()));
+    }
+    let frame = encode(RELATIVE_OID_IRI_TAG, text.as_bytes()).map_err(OidIriError::Invalid)?;
+    decode_relative_oid_iri_candidate(&frame)?;
     Ok(frame)
 }
 
@@ -4855,6 +4873,38 @@ mod tests {
         let many = format!("/ISO{}", "/1".repeat(MAX_OID_IRI_LABELS));
         assert!(matches!(encode_oid_iri_candidate(&many), Err(OidIriError::Resource(_))));
         assert!(matches!(encode_oid_iri_candidate(&format!("/ISO/{}", "A".repeat(MAX_VALUE_BYTES))),
+            Err(OidIriError::Resource(_))));
+    }
+
+    #[test]
+    fn relative_oid_iri_has_exact_primitive_tag_and_no_implicit_base() {
+        assert_eq!(encode_relative_oid_iri_candidate("1").unwrap(), [0x1f, 0x24, 0x01, b'1']);
+        let path = decode_relative_oid_iri_candidate(&[0x1f, 0x24, 0x03, b'1', b'/', b'2']).unwrap();
+        assert_eq!(path.labels, ["1", "2"]);
+        assert_eq!(path.text, "1/2");
+        assert_eq!(encode_relative_oid_iri_candidate("\u{feff}A").unwrap(),
+            [0x1f, 0x24, 0x04, 0xef, 0xbb, 0xbf, b'A']);
+        assert_eq!(encode_relative_oid_iri_candidate("é").unwrap(),
+            [0x1f, 0x24, 0x02, 0xc3, 0xa9]);
+        assert!(decode_oid_iri_candidate(&[0x1f, 0x24, 0x01, b'1']).is_err());
+        assert!(decode_relative_oid_iri_candidate(&[0x1f, 0x23, 0x02, b'/', b'1']).is_err());
+    }
+
+    #[test]
+    fn relative_oid_iri_refuses_wrong_path_and_noncanonical_transfer() {
+        for bad in ["", "/1", "1/", "1//2", "00", "012", "+1", "1 2", "1\t2", "1\u{a0}2", "1%2", "1:2", "1\\2", "oid:/ISO"] {
+            assert!(encode_relative_oid_iri_candidate(bad).is_err(), "accepted {bad:?}");
+        }
+        for bad in [
+            &[0x1f, 0x24, 0x00][..], &[0x3f, 0x24, 0x01, b'1'],
+            &[0x1f, 0x80, 0x24, 0x01, b'1'], &[0x1f, 0x24, 0x81, 0x01, b'1'],
+            &[0x1f, 0x24, 0x01, 0xc0], &[0x1f, 0x24, 0x01, b'1', 0],
+        ] {
+            assert!(decode_relative_oid_iri_candidate(bad).is_err(), "accepted {bad:?}");
+        }
+        assert!(matches!(encode_relative_oid_iri_candidate("😀"),
+            Err(OidIriError::UnicodeEditionUnresolved('😀'))));
+        assert!(matches!(encode_relative_oid_iri_candidate(&"A".repeat(MAX_OID_IRI_LABEL_BYTES + 1)),
             Err(OidIriError::Resource(_))));
     }
 }
