@@ -176,3 +176,10 @@ fn a_document_that_is_not_shown_any_more_goes_nowhere() {
     shown.eval("location.hash='one';is(location.hash,'','address');is(document.querySelector(':target'),null,'target');");
     assert!(shown.page.state.fragments.take().is_none() && !shown.page.has_navigation_request());
 }
+
+#[test]
+fn decoded_fragment_prefers_an_id_over_an_earlier_named_anchor() {
+    let mut shown = Shown::open("<a name='a b'>first</a><p></p><button id='a b'>second</button><p></p>");
+    shown.eval("location.hash='a%20b';is(document.querySelector(':target'),by('a b'),'id');is(document.activeElement,by('a b'),'focus');is(history.length,2,'one move');is(told(),'','queued');");
+    assert!(!shown.page.has_navigation_request());
+}

@@ -462,3 +462,57 @@ fn token_text_holds_no_extra_storage() {
         }
     }
 }
+
+#[test]
+fn data_resumes_after_references_and_keeps_null_and_unfinished_markup_errors_in_order() {
+    witness(State::Data, "A&#66;\0&lt;<", "\"AB\\0<<\"",
+        "unexpected-null-character@6 eof-before-tag-name@12");
+}
+
+#[test]
+fn instruction_data_keeps_literal_references_and_null_through_chunk_boundaries() {
+    witness(State::Data, "<?x &amp;\0>tail", "instruction \"x\" \"&amp;\\0\" | \"tail\"", "");
+}
+
+#[test]
+fn instruction_question_reconsumes_data_and_only_drops_the_closing_question_mark() {
+    witness(State::Data, "<?x a??b???>z", "instruction \"x\" \"a??b??\" | \"z\"", "");
+}
+
+#[test]
+fn suspending_at_each_delimiter_preserves_a_mixed_foreign_token_stream() {
+    let input = "<!doctype html><!--ok--><g a='&amp;'><!--x--><![CDATA[<t>]]><?go now?></g>";
+    let pauses: Vec<_> = (1..input.len()).collect();
+    let whole = read(input, State::Data, "", true, &[], true).unwrap();
+    assert_eq!(show(&whole.0), r#"doctype "html" missing missing | comment "ok" | <g a="&"> | comment "x" | "<t>" | instruction "go" "now" | </g>"#);
+    assert!(whole.1.is_empty());
+    assert_eq!(read(input, State::Data, "", true, &pauses, true).unwrap(), whole);
+}
+
+#[test]
+fn refused_token_text_growth_preserves_the_prefix_and_allows_a_fresh_token() {
+    let mut text = String::from("kept");
+    let capacity = text.capacity();
+    assert_eq!(reserve(&mut text, usize::MAX).unwrap_err(), "Cannot reserve HTML token text.");
+    assert_eq!(text, "kept");
+    assert_eq!(text.capacity(), capacity);
+    reserve(&mut text, 2).unwrap();
+    text.push_str("ok");
+    assert_eq!(text, "keptok");
+    witness(State::Data, "<p title='next'>", r#"<p title="next">"#, "");
+}
+
+#[test]
+fn long_numeric_reference_cancellation_stops_the_document_and_fresh_attributes_are_clean() {
+    let source = format!("<p id=first>before</p><b title='&#{}65;'>after</b>", "0".repeat(128 * 1024));
+    let polls = std::cell::Cell::new(0);
+    let cancel = || {
+        polls.set(polls.get() + 1);
+        if polls.get() == 12 { Err("stop reference".to_owned()) } else { Ok(()) }
+    };
+    assert_eq!(crate::html::parse_loaded_document(&source, &cancel).unwrap_err(), "stop reference");
+    let fresh = crate::html::parse_loaded_document("<i title='&#66;'>clean</i>", &|| Ok(())).unwrap();
+    assert_eq!((0..fresh.nodes.len()).filter_map(|i| fresh.attr(i, "title")).collect::<Vec<_>>(), ["B"]);
+    let complete = crate::html::parse_loaded_document(&source, &|| Ok(())).unwrap();
+    assert_eq!((0..complete.nodes.len()).filter_map(|i| complete.attr(i, "title")).collect::<Vec<_>>(), ["A"]);
+}
