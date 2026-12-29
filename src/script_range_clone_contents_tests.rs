@@ -74,3 +74,34 @@ if(caught!==4)throw 'range hierarchy and concrete receiver';
 r.selectNode(middle);if(r.cloneContents().firstChild.textContent!=='MI')throw 'fresh recovery';
 "#);
 }
+
+#[test]
+fn range_clone_uses_only_the_selected_processing_instruction_attributes() {
+    let (mut d, mut f, mut p) = fixture();
+    run(&mut d, &mut f, &mut p, r#"
+var pi=document.createProcessingInstruction('go','a="1" b="2"'),range=document.createRange();
+if(pi.getAttributeNames().join(',')!=='a,b')throw 'initial';
+range.setStart(pi,6);range.setEnd(pi,11);
+var copy=range.cloneContents().firstChild;
+if(copy===pi||copy.nodeType!==7||copy.target!=='go'||copy.data!=='b="2"')throw 'slice';
+if(copy.getAttributeNames().join(',')!=='b'||copy.getAttribute('b')!=='2'||copy.getAttribute('a')!==null)throw 'map';
+if(pi.getAttributeNames().join(',')!=='a,b'||pi.getAttribute('b')!=='2')throw 'source';
+"#);
+}
+
+#[test]
+fn range_clone_with_one_boundary_on_the_common_ancestor_keeps_direct_edges() {
+    let (mut d, mut f, mut p) = fixture();
+    run(&mut d, &mut f, &mut p, r#"
+for(var left of [true,false]){
+    var box=document.createElement('div');box.innerHTML='abc<b>M</b>xyz';
+    var range=document.createRange(),middle=box.childNodes[1];
+    if(left){range.setStart(box.firstChild,1);range.setEnd(box,2);}
+    else{range.setStart(box,1);range.setEnd(box.lastChild,2);}
+    var part=range.cloneContents(),edge=left?part.firstChild:part.lastChild,whole=left?part.lastChild:part.firstChild;
+    if(part.childNodes.length!==2||edge.nodeType!==3||edge.data!==(left?'bc':'xy'))throw 'edge';
+    if(whole.nodeName!=='B'||whole.textContent!=='M'||whole===middle)throw 'middle';
+    if(box.textContent!=='abcMxyz')throw 'source';
+}
+"#);
+}

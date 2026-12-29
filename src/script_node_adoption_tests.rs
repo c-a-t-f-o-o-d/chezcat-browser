@@ -59,3 +59,18 @@ var originSource=document.implementation.createDocument(null,''),target=document
  assert_eq!(page.console_eval(&mut doc,&mut forms,"saved.call(target,pending);").errors,1,"{}",page.report());assert!(page.report().contains("same-origin")||page.report().contains("Security"),"{}",page.report());assert_eq!((doc.nodes.len(),page.state.dom_commits),before);
  run(&mut doc,&mut forms,&mut page,"if(pending.ownerDocument!==originSource||pending.parentNode!==null||first.ownerDocument!==target)throw 'denied adoption has no owner prefix';");
 }
+
+#[test]
+fn adopting_an_attached_attribute_never_removes_a_child() {
+    let (mut d, mut f, mut p) = fixture();
+    run(&mut d, &mut f, &mut p, r#"
+var el=document.getElementById('source'),attr=el.getAttributeNode('data-note'),target=new Document();
+var observer=new MutationObserver(function(){});
+observer.observe(el,{childList:true});
+if(attr.parentNode!==null||attr.ownerElement!==el)throw 'initial';
+if(target.adoptNode(attr)!==attr||attr.ownerDocument!==target||attr.parentNode!==null)throw 'owner';
+if(observer.takeRecords().length!==0)throw 'child removal';
+el.removeChild(el.firstChild);
+if(observer.takeRecords().length!==1)throw 'observer control';
+"#);
+}

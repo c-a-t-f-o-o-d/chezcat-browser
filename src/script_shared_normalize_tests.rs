@@ -30,3 +30,20 @@ fn shared_normalize_captured_child_method_origin_precedes_native_walk(){
 fn shared_normalize_native_refusal_keeps_buffers_links_ranges_observers_and_recovers(){
  let(mut doc,mut forms,mut page)=fixture();run(&mut doc,&mut forms,&mut page,"var p=document.createElement('span'),a=document.createTextNode('left'),b=document.createTextNode('right');p.appendChild(a);p.appendChild(b);var list=p.childNodes,range=document.createRange();range.setStart(b,1);range.setEnd(b,4);var delivered=0,watch=new MutationObserver(function(){delivered++;});watch.observe(p,{subtree:true,childList:true,characterData:true,characterDataOldValue:true});");let before=(doc.nodes.len(),page.state.retained,page.state.dom_commits);let limit=page.state.retained_limit;page.state.retained_limit=0;assert_eq!(page.console_eval(&mut doc,&mut forms,"p.normalize();").errors,1);assert_eq!((doc.nodes.len(),page.state.retained,page.state.dom_commits),before);assert!(page.state.normalize_plan.is_none());page.state.retained_limit=limit;run(&mut doc,&mut forms,&mut page,"if(a.data!=='left'||b.data!=='right'||p.childNodes!==list||list.length!==2||b.parentNode!==p||range.startContainer!==b||range.endContainer!==b||range.startOffset!==1||range.endOffset!==4||watch.takeRecords().length||delivered)throw 'failed proposal no data/link/Range/observation prefix';p.normalize();var r=watch.takeRecords();if(a.data!=='leftright'||b.data!=='right'||p.firstChild!==a||list.length!==1||b.parentNode!==null||range.startContainer!==a||range.endContainer!==a||range.startOffset!==5||range.endOffset!==8||r.length!==2||r[0].type!=='characterData'||r[0].target!==a||r[0].oldValue!=='left'||r[1].removedNodes[0]!==b||delivered)throw 'fresh shared normalization recovery';");
 }
+
+#[test]
+fn normalize_relocates_range_ends_on_each_side_of_a_cdata_barrier() {
+    let (mut d, mut f, mut p) = fixture();
+    run(&mut d, &mut f, &mut p, r#"
+var xml=document.implementation.createDocument(null,'r',null),el=xml.documentElement;
+var a=xml.createTextNode('ab'),b=xml.createTextNode('cd'),barrier=xml.createCDATASection('X');
+var c=xml.createTextNode('e'),d=xml.createTextNode('fg');
+el.appendChild(a);el.appendChild(b);el.appendChild(barrier);el.appendChild(c);el.appendChild(d);
+var range=xml.createRange(),inside=xml.createRange();
+range.setStart(b,1);range.setEnd(d,1);inside.setStart(barrier,0);inside.setEnd(barrier,1);
+el.normalize();
+if(el.childNodes.length!==3||a.data!=='abcd'||c.data!=='efg'||a.nextSibling!==barrier)throw 'barrier';
+if(range.startContainer!==a||range.startOffset!==3||range.endContainer!==c||range.endOffset!==2)throw 'relocate';
+if(inside.startContainer!==barrier||inside.endContainer!==barrier||inside.startOffset!==0||inside.endOffset!==1)throw 'inside';
+"#);
+}

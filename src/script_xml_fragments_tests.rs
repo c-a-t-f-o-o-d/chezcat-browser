@@ -253,3 +253,67 @@ fn limits_change_nothing_and_are_no_syntax_errors() {
     bridge.set_inert_html(element, DomStringRef::Scalar("<b/><c/>")).unwrap();
     assert_eq!(bridge.inert_children(element).unwrap().len(), 2);
 }
+
+#[test]
+fn dom_exception_call_requires_new_before_string_conversion_in_html_and_xhtml() {
+    let source = r#"
+var log='';
+function arg(k){log+=k;return {toString:function(){log+='converted';return k;}};}
+thrown(function(){DOMException(arg('m'),arg('n'));},'TypeError','ordinary call');
+is(log,'mn','evaluation without conversion');
+"#;
+    run(source);
+    run_xhtml(source);
+}
+
+#[test]
+fn dom_exception_constants_have_the_same_fixed_descriptors_in_html_and_xhtml() {
+    let source = r#"
+var keys=['INDEX_SIZE','DOMSTRING_SIZE','HIERARCHY_REQUEST','WRONG_DOCUMENT','INVALID_CHARACTER',
+    'NO_DATA_ALLOWED','NO_MODIFICATION_ALLOWED','NOT_FOUND','NOT_SUPPORTED','INUSE_ATTRIBUTE',
+    'INVALID_STATE','SYNTAX','INVALID_MODIFICATION','NAMESPACE','INVALID_ACCESS','VALIDATION',
+    'TYPE_MISMATCH','SECURITY','NETWORK','ABORT','URL_MISMATCH','QUOTA_EXCEEDED','TIMEOUT',
+    'INVALID_NODE_TYPE','DATA_CLONE'];
+for(var obj of [DOMException,DOMException.prototype]){
+    for(var i=0;i<keys.length;i++){
+        var key=keys[i]+'_ERR',d=Object.getOwnPropertyDescriptor(obj,key);
+        is(d.value,i+1,key);is(d.writable,false,key);is(d.enumerable,true,key);is(d.configurable,false,key);
+    }
+}
+"#;
+    run(source);
+    run_xhtml(source);
+}
+
+#[test]
+fn dom_exception_evaluates_extra_arguments_without_converting_them_in_html_and_xhtml() {
+    let source = r#"
+var log='';
+function arg(k){log+=k;return {toString:function(){log+=':'+k;return k;}};}
+var ex=new DOMException(arg('m'),arg('n'),arg('x'),arg('y'));
+is(log,'mnxy:m:n','order');is(ex.message,'m','message');is(ex.name,'n','name');
+"#;
+    run(source);
+    run_xhtml(source);
+}
+
+#[test]
+fn dom_exception_codes_use_exact_stored_names_in_html_and_xhtml() {
+    let source = r#"
+var names=['IndexSize','DOMStringSize','HierarchyRequest','WrongDocument','InvalidCharacter',
+    'NoDataAllowed','NoModificationAllowed','NotFound','NotSupported','InUseAttribute',
+    'InvalidState','Syntax','InvalidModification','Namespace','InvalidAccess','Validation',
+    'TypeMismatch','Security','Network','Abort','URLMismatch','QuotaExceeded','Timeout',
+    'InvalidNodeType','DataClone'];
+for(var i=0;i<names.length;i++){
+    var name=names[i]+'Error',expected=i===1||i===5||i===15?0:i+1,ex=new DOMException('',name);
+    is(ex.code,expected,name);
+    Object.defineProperty(ex,'name',{value:'Other'});
+    is(ex.code,expected,'stored name');is(new DOMException('',name.toLowerCase()).code,0,'case');
+}
+for(var other of ['Encoding','NotReadable','Unknown','Constraint','Data','TransactionInactive','ReadOnly',
+    'Version','Operation','NotAllowed','OptOut','Unlisted'])is(new DOMException('',other+'Error').code,0,other);
+"#;
+    run(source);
+    run_xhtml(source);
+}

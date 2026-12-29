@@ -68,3 +68,19 @@ fn range_delete_ignores_unselected_resource_subtrees_and_preserves_native_owners
  let mut d=crate::html::parse_loaded_document("<!doctype html><html><body><div id=root><section id=before><style>#before{color:red}</style></section><b id=start>Start</b><i id=middle>Middle</i><em id=end>Finish</em><section id=after><style>#after{color:blue}</style></section></div></body></html>",&||Ok(())).unwrap();d.scripting_enabled=true;let mut f=Forms::new(&d);let mut p=Page::new();assert_eq!(p.start(&mut d,&mut f,&[]).errors,0);
  run(&mut d,&mut f,&mut p,"var root=document.getElementById('root'),before=document.getElementById('before'),after=document.getElementById('after'),first=document.getElementById('start').firstChild,last=document.getElementById('end').firstChild,middle=document.getElementById('middle'),r=document.createRange();r.setStart(first,1);r.setEnd(last,2);r.deleteContents();if(first.data!=='S'||last.data!=='nish'||middle.parentNode!==null||root.firstChild!==before||root.lastChild!==after||before.ownerDocument!==document||after.ownerDocument!==document||!r.collapsed||r.startContainer!==root||r.startOffset!==2)throw 'unselected resource branches preserved';");
 }
+
+#[test]
+fn range_deletion_preserves_character_kinds_and_refreshes_instruction_attributes() {
+    let (mut d, mut f, mut p) = fixture();
+    run(&mut d, &mut f, &mut p, r#"
+var xml=document.implementation.createDocument(null,'r',null),range=xml.createRange();
+var pi=xml.createProcessingInstruction('go','a="1" b="2"');
+if(pi.getAttribute('b')!=='2')throw 'initial';
+for(var node of [xml.createComment('abcdef'),xml.createCDATASection('abcdef'),pi]){
+    var kind=node.nodeType;
+    range.setStart(node,node===pi?5:2);range.setEnd(node,node===pi?11:4);range.deleteContents();
+    if(node.nodeType!==kind||node.data!==(node===pi?'a="1"':'abef'))throw 'kind or slice';
+}
+if(pi.nodeType!==7||pi.target!=='go'||pi.getAttributeNames().join(',')!=='a'||pi.getAttribute('a')!=='1'||pi.getAttribute('b')!==null)throw 'map';
+"#);
+}

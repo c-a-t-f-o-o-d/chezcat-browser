@@ -18,3 +18,16 @@ var parser=new DOMParser(),owner=parser.parseFromString('<!doctype html><html><h
 if(owner.defaultView!==null||typeof window.parserEscaped!=='undefined'||script.ownerDocument!==owner||image.ownerDocument!==owner||safe.ownerDocument!==owner)throw 'parser sources remain inert';try{mount.appendChild(script);}catch(e){caught=e instanceof DOMException&&e.name==='NotSupportedError';}if(!caught||script.parentNode!==owner.head||script.ownerDocument!==owner||typeof window.parserEscaped!=='undefined'||mount.childNodes.length)throw 'script cannot gain native capability through projection';caught=false;try{mount.appendChild(image);}catch(e){caught=e instanceof DOMException&&e.name==='NotSupportedError';}if(!caught||image.parentNode!==owner.body||image.ownerDocument!==owner||mount.childNodes.length)throw 'resource lifecycle remains guarded';if(mount.appendChild(safe)!==safe||safe.ownerDocument!==document||owner.body.childNodes.length!==1||owner.body.firstChild!==image||safe.textContent!=='safe')throw 'only actual safe source promoted';
 "#);run(&mut doc,&mut forms,&mut page,"var templateDocument=parser.parseFromString('<template><span>guarded</span></template>','text/html'),template=templateDocument.querySelector('template'),content=template.content;if(template.ownerDocument!==templateDocument||template.childNodes.length||content.firstChild.textContent!=='guarded'||content.ownerDocument===templateDocument||content.ownerDocument===document||content.isConnected||content.parentNode!==null)throw 'separate inert parsed template';");assert!(!page.has_navigation_request());assert!(page.take_dynamic_scripts().is_empty()&&page.take_dynamic_stylesheets().is_empty());let(a,b,c)=page.take_image_changes();assert!(a.is_empty()&&b.is_empty()&&c.is_empty());
 }
+
+#[test]
+fn encoder_and_url_replace_lone_surrogates_without_changing_the_stored_text() {
+    let (mut d, mut f, mut p) = fixture();
+    run(&mut d, &mut f, &mut p, r#"
+var input='a\uD800b\uD83D\uDE00c\uDC00',node=document.createTextNode(input);
+var bytes=new TextEncoder().encode(node.data);
+if(bytes.join(',')!=='97,239,191,189,98,240,159,152,128,99,239,191,189')throw 'encoding';
+if(node.data!==input)throw 'encoded source';
+var url=new URL('https://example.test/'+node.data);
+if(url.pathname!=='/a%EF%BF%BDb%F0%9F%98%80c%EF%BF%BD'||node.data!==input)throw 'url';
+"#);
+}

@@ -179,3 +179,171 @@ if(walker.nextSibling()!==null||walker.currentNode!==last)throw 'second stop at 
 walker.currentNode=root;if(walker.nextSibling()!==null||walker.currentNode!==root)throw 'the root has no sibling for the walker';
 "#);
 }
+
+#[test]
+fn tree_walker_constructor_is_illegal() {
+    let (mut d, mut f, mut p) = fixture();
+    run(&mut d, &mut f, &mut p, r#"
+var caught=false;
+try{new TreeWalker();}catch(e){caught=e instanceof TypeError;}
+if(!caught)throw 'constructor';
+"#);
+}
+
+#[test]
+fn tree_walker_reentry_fails_before_the_mask_can_skip_text() {
+    let (mut d, mut f, mut p) = fixture();
+    run(&mut d, &mut f, &mut p, r#"
+var root=document.getElementById('root'),first=root.firstChild,middle=first.nextSibling,last=root.lastChild;
+var calls=0,blocked=false;
+var walk=document.createTreeWalker(root,1,function(n){
+    calls++;walk.currentNode=first.firstChild;
+    try{walk.firstChild();}catch(e){blocked=e.name==='InvalidStateError';}
+    return 1;
+});
+if(walk.firstChild()!==first||!blocked||calls!==1||walk.currentNode!==first)throw 'active';
+"#);
+}
+
+#[test]
+fn tree_walker_resolves_late_filter_methods_and_refuses_noncallable_values() {
+    let (mut d, mut f, mut p) = fixture();
+    run(&mut d, &mut f, &mut p, r#"
+var root=document.getElementById('root'),first=root.firstChild,middle=first.nextSibling,last=root.lastChild;
+var filter={},calls=0,walk=document.createTreeWalker(root,1,filter);
+filter.acceptNode=4;
+try{walk.firstChild();throw 'accepted';}catch(e){if(!(e instanceof TypeError))throw e;}
+if(walk.currentNode!==root)throw 'cursor';
+filter.acceptNode=function(n){if(this!==filter||n!==first)throw 'receiver';calls++;return 1;};
+if(walk.firstChild()!==first||calls!==1)throw 'late filter';
+"#);
+}
+
+#[test]
+fn tree_walker_converts_filter_codes_to_unsigned_short_before_descending() {
+    let (mut d, mut f, mut p) = fixture();
+    run(&mut d, &mut f, &mut p, r#"
+var root=document.getElementById('root'),first=root.firstChild,middle=first.nextSibling,last=root.lastChild;
+function select(code){
+    return document.createTreeWalker(root,1,function(n){return n===first?code:1;}).firstChild();
+}
+if(select(65538)!==middle||select(65539)!==first.firstChild||select(NaN)!==middle)throw 'conversion';
+"#);
+}
+
+#[test]
+fn tree_walker_filter_can_run_a_second_walker_and_exhaust_a_nested_search() {
+    let (mut d, mut f, mut p) = fixture();
+    run(&mut d, &mut f, &mut p, r#"
+var root=document.getElementById('root'),first=root.firstChild,middle=first.nextSibling,last=root.lastChild;
+var other=document.createTreeWalker(root,1),calls=0;
+var walk=document.createTreeWalker(root,1,function(n){
+    calls++;
+    if(walk.parentNode()!==null||walk.previousSibling()!==null)throw 'root';
+    if(other.lastChild()!==last)throw 'other';
+    return 1;
+});
+if(walk.nextNode()!==first||other.currentNode!==last||calls!==1)throw 'nested';
+"#);
+}
+
+#[test]
+fn tree_walker_current_node_validates_without_filtering() {
+    let (mut d, mut f, mut p) = fixture();
+    run(&mut d, &mut f, &mut p, r#"
+var root=document.getElementById('root'),first=root.firstChild,middle=first.nextSibling,last=root.lastChild;
+var calls=0,walk=document.createTreeWalker(root,1,function(){calls++;return 1;});
+var outside=document.getElementById('neighbor');
+walk.currentNode=outside;
+for(var invalid of [{},7,'node',false,null]){
+    try{walk.currentNode=invalid;throw 'accepted';}catch(e){if(!(e instanceof TypeError))throw e;}
+    if(walk.currentNode!==outside)throw 'cursor';
+}
+if(calls)throw 'filtered';
+"#);
+}
+
+#[test]
+fn tree_walker_parent_climbs_rejected_ancestors_and_preserves_writes_on_exhaustion() {
+    let (mut d, mut f, mut p) = fixture();
+    run(&mut d, &mut f, &mut p, r#"
+var root=document.getElementById('root'),first=root.firstChild,middle=first.nextSibling,last=root.lastChild;
+var mode=0,walk=document.createTreeWalker(root,1,function(n){
+    if(mode===2)walk.currentNode=last;
+    return n===first?2:mode===0?1:3;
+});
+var child=first.firstChild;
+walk.currentNode=child;if(walk.parentNode()!==root)throw 'rejected ancestor';
+mode=1;walk.currentNode=child;
+if(walk.parentNode()!==null||walk.currentNode!==child)throw 'exhausted';
+mode=2;if(walk.parentNode()!==null||walk.currentNode!==last)throw 'author';
+"#);
+}
+
+#[test]
+fn tree_walker_first_child_unwinds_empty_skips_within_the_current_subtree() {
+    let (mut d, mut f, mut p) = fixture();
+    run(&mut d, &mut f, &mut p, r#"
+var root=document.getElementById('root'),first=root.firstChild,middle=first.nextSibling,last=root.lastChild;
+var walk=document.createTreeWalker(root,1,function(n){
+    return n===first?3:n===first.firstChild?2:n===middle?1:3;
+});
+if(walk.firstChild()!==middle)throw 'continuation';
+walk.currentNode=first;
+if(walk.firstChild()!==null||walk.currentNode!==first)throw 'subtree';
+var empty=document.createTreeWalker(root,1,function(){empty.currentNode=last;return 3;});
+if(empty.firstChild()!==null||empty.currentNode!==last)throw 'author';
+"#);
+}
+
+#[test]
+fn tree_walker_last_child_continues_backwards_through_skips_and_stops_at_boundaries() {
+    let (mut d, mut f, mut p) = fixture();
+    run(&mut d, &mut f, &mut p, r#"
+var root=document.getElementById('root'),first=root.firstChild,middle=first.nextSibling,last=root.lastChild;
+last.innerHTML='<b></b>';
+function select(code){
+    return document.createTreeWalker(root,1,function(n){return n===last?code:1;}).lastChild();
+}
+if(select(3)!==last.lastChild||select(2)!==middle||select(7)!==middle)throw 'decision';
+var walk=document.createTreeWalker(root,1,function(n){return n===last?3:n===last.lastChild?2:1;});
+if(walk.lastChild()!==middle)throw 'unwind';
+walk.currentNode=last;
+if(walk.lastChild()!==null||walk.currentNode!==last)throw 'subtree';
+var empty=document.createTreeWalker(root,1,function(){empty.currentNode=first;return 3;});
+if(empty.lastChild()!==null||empty.currentNode!==first)throw 'author';
+"#);
+}
+
+#[test]
+fn tree_walker_previous_sibling_cannot_leave_an_accepted_parent_or_root() {
+    let (mut d, mut f, mut p) = fixture();
+    run(&mut d, &mut f, &mut p, r#"
+var root=document.getElementById('root'),first=root.firstChild,middle=first.nextSibling,last=root.lastChild;
+var walk=document.createTreeWalker(root,1);
+walk.currentNode=middle.firstChild;
+if(walk.previousSibling()!==null||walk.currentNode!==middle.firstChild)throw 'parent';
+var inner=document.createTreeWalker(middle,1);
+if(inner.previousSibling()!==null||inner.currentNode!==middle)throw 'root';
+inner.currentNode=middle.firstChild;
+if(inner.previousSibling()!==null||inner.currentNode!==middle.firstChild)throw 'inner boundary';
+"#);
+}
+
+#[test]
+fn tree_walker_previous_node_observes_live_removal_and_preserves_cursor_writes() {
+    let (mut d, mut f, mut p) = fixture();
+    run(&mut d, &mut f, &mut p, r#"
+var root=document.getElementById('root'),first=root.firstChild,middle=first.nextSibling,last=root.lastChild;
+var mode=0,walk=document.createTreeWalker(root,1,function(n){
+    if(mode===1)walk.currentNode=first;
+    return mode===2?1:n===first?2:3;
+});
+walk.currentNode=last;
+if(walk.previousNode()!==null||walk.currentNode!==last)throw 'exhaustion';
+mode=1;
+if(walk.previousNode()!==null||walk.currentNode!==first)throw 'author';
+mode=2;walk.currentNode=last;middle.remove();
+if(walk.previousNode()!==first.firstChild||walk.currentNode!==first.firstChild)throw 'live';
+"#);
+}

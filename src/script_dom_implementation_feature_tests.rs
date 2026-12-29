@@ -83,3 +83,12 @@ var made=P.createHTMLDocument.call(other.implementation,'saved HTML'),kind=P.cre
 if(made.title!=='saved HTML'||made===other||xml.documentElement.localName!=='root'||xml.doctype!==kind||kind.ownerDocument!==xml||other.title!=='inert')throw 'actual native factory ownership';
 "#);
 }
+
+#[test]
+fn has_feature_evaluates_argument_expressions_without_converting_the_results() {
+    check(r#"
+var log='';
+function arg(k){log+=k;return {toString:function(){throw 'converted';}};}
+if(document.implementation.hasFeature(arg('a'),arg('b'),arg('c'))!==true||log!=='abc')throw 'arguments';
+"#);
+}
