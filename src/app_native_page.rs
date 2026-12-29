@@ -3,12 +3,11 @@
 use super::page_presentation::NativePageFrame;
 use super::page_input::HitView;
 use super::page_startup::{DocumentStart, PageStartup};
-use super::page_worker::{Command, Completion, HistoryReturn, PageKey, PageWorkers, Refusal, ScriptHistoryResult, TabPageWorker, Ticket};
+use super::page_worker::{Command, Completion, HistoryReturn, PageKey, PageWorkers, Refusal, ScriptHistoryResult, TabPageWorker, Ticket, Turns};
 use super::session::TabId;
 use super::App;
 use crate::loader::Script;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
 
 #[path = "app_page_view_lane.rs"]
 mod view_lane;
@@ -53,8 +52,13 @@ pub(super) struct NativePage {
     pub(super) find_reveal: bool,
     display_area: Option<(super::View, i32, i32)>,
     pub(super) media: super::media_ui::NativeMedia,
-    next_timer: Option<(PageKey, Instant)>,
     startup_task: Option<PageKey>,
+    /// The next task that the page has told about.
+    #[cfg(test)]
+    next_timer: Option<(PageKey, std::time::Instant)>,
+    /// The page may finish its start, but runs no timer.
+    #[cfg(test)]
+    test_hold: bool,
     finish: bool,
     requests: bool,
     present: bool,
@@ -63,18 +67,21 @@ pub(super) struct NativePage {
     paint_in_flight: Option<Ticket>,
     /// The view was scrolled while that paint could already have taken it.
     scrolled: bool,
+    /// The result that the window took last.
+    last_result: Option<Ticket>,
+    /// The turn that changed the readiness, until its result is here too. A
+    /// frame comes before the result of its turn.
+    readiness_from: Option<Ticket>,
     stopped: bool,
     // Input can resume this worker without resuming an abandoned document load.
     load_cancelled: bool,
     pub(super) background: super::backgrounds::NativeBackground,
     scripts: Option<std::vec::IntoIter<crate::scripting::ScriptOrder>>,
-    collection: Option<Ticket>,
     script_history: Option<ScriptHistoryWork>,
     paused_requests: Option<(PageKey, crate::scripting::BrowserRequests)>,
     pending_command: Option<PageCommand>,
     navigation: Option<navigation::Replacement>,
     loader_tail: Option<crate::loader::Poll>,
-    timer: Option<Ticket>,
     fragment_commit: Option<Ticket>,
     fragment_projection: Option<(Ticket, u64)>,
     fragment_scroll_sync: Option<PageKey>,
@@ -101,6 +108,13 @@ impl NativePage {
     pub(super) fn resources_may_dispatch(&self) -> bool { !self.stopped && !self.resuming }
     pub(super) fn stopped_for_input(&self) -> bool { self.stopped && !self.resuming }
     pub(super) fn enabled(&self) -> bool { self.owner.is_some() }
+
+    /// The next task of the page, if the window lets the page do its work.
+    #[cfg(test)]
+    pub(super) fn test_deadline(&self) -> Option<std::time::Instant> {
+        let current = self.worker.as_ref()?.active_page_key()?;
+        self.next_timer.filter(|(owner, _)| *owner == current && !self.stopped).map(|(_, due)| due)
+    }
 }
 
 impl App {
@@ -180,6 +194,15 @@ impl App {
             false
         };
         let Some(worker) = &mut self.native_page.worker else { return Err((Refusal::Closed, command)) };
+        // No timer may run between such a command and what follows from it.
+        match &command {
+            Command::BeforeUnload(_) | Command::ValidateBeforeUnloadHistory(..) | Command::SelectHistory(..)
+            | Command::BeginNavigation(..) | Command::AdmitNavigation { .. } | Command::InstallNavigation(_)
+            | Command::ResumeForNavigation(_) => worker.withdraw_leave(),
+            Command::Fragment(..) | Command::TraverseSameDocument(..) | Command::InitialFragment(..)
+            | Command::FocusFragment(..) => worker.hold_timers(),
+            _ => {}
+        }
         let ticket = worker.try_submit(command)?;
         if fragment { self.native_page.fragment_commit = Some(ticket); }
         Ok(ticket)
@@ -188,8 +211,8 @@ impl App {
     pub(super) fn native_page_busy(&self) -> bool {
         self.native_page.worker.as_ref().is_some_and(|worker| worker.busy_besides(usize::from(self.native_page.motion.in_flight())))
             || self.waiting_for_native_history()
-            || self.native_page.pending_command.is_some() || self.native_page.requests
-            || self.native_page.finish && !self.script_jobs_paused()
+            || self.native_page.pending_command.is_some()
+            || (self.native_page.requests || self.native_page.finish) && !self.script_jobs_paused()
             || self.pending_native_background_acknowledgement().is_some()
             || self.native_page.script_history.is_some() || self.native_page.scripts.is_some()
             || self.native_resources_block_loader() || self.native_input_pending()
@@ -207,6 +230,10 @@ impl App {
         (ticket.page_key == owner && frame.document_epoch == self.script_epoch).then_some(frame.ready)
     }
 
+    /// Whether the page has shown a readiness and what led to it, for example a
+    /// style sheet, is still on its way.
+    pub(super) fn native_readiness_is_early(&self) -> bool { self.native_page.readiness_from.is_some() }
+
     pub(super) fn native_page_navigation_loading(&self) -> bool {
         if self.native_page.stopped || self.native_page.load_cancelled { return false; }
         let Some(owner) = self.native_page_key() else { return false; };
@@ -223,51 +250,34 @@ impl App {
         !self.failed
     }
 
-    pub(super) fn native_timer_deadline(&self) -> Option<Instant> {
-        if self.native_page.stopped || self.native_page.timer.is_some() || self.script_jobs_paused()
-            || self.native_navigation_pending() {
-            return None;
+    /// The page thread keeps the time of its document. The window only says
+    /// whether it may start its tasks now, and whether the window can work on
+    /// what its scripts want. This has to follow every change of the reasons.
+    pub(super) fn settle_page_leave(&self) {
+        let (Some(worker), Some(owner)) = (&self.native_page.worker, self.native_page_key()) else { return };
+        if let Some((tab, pool)) = &self.native_page.owner {
+            // The page has the message. It only has to look.
+            if pool.broadcast_waits(*tab).is_some() {
+                worker.look();
+                pool.page_looks(*tab);
+            }
         }
-        let owner = self.native_page_key()?;
-        let known_deadline = self.native_page.next_timer
-            .filter(|(scheduled, _)| *scheduled == owner).map(|(_, deadline)| deadline);
-        let broadcast_deadline = self.native_page.owner.as_ref()
-            .and_then(|(_, pool)| pool.broadcast_waits(owner.tab));
-        let deadline = known_deadline.into_iter().chain(broadcast_deadline).min()?;
+        let page = &self.native_page;
+        let runs = owner.document == self.script_epoch && !page.stopped && !self.script_jobs_paused();
         // Hashchange shares the author timer queue. A fragment command may
         // already have queued it before App receives the history commitment.
         // Wait through target selection and installation of any new scroll.
-        if self.native_page.startup_task != Some(owner)
-            && (self.native_page.fragment_commit.is_some_and(|ticket| ticket.page_key == owner)
-                || self.native_scroll_fragment().is_some()
-                || self.initial_fragment_pending()
-                || self.native_fragment_focus_pending()
-                || self.native_page.fragment_scroll_sync == Some(owner))
-        {
-            return None;
-        }
-        // A resumed document keeps its realm but takes a new generation.
-        // Its scheduler must publish a fresh wake before Chrome can use it.
-        (owner.document == self.script_epoch && self.native_page_key() == Some(owner))
-            .then_some(deadline)
-    }
-
-    pub(super) fn dispatch_native_timer(&mut self) -> bool {
-        let Some(page_key) = self.native_page_key() else { return false };
-        if self.native_timer_deadline().is_none_or(|time| time > Instant::now()) { return false }
-        // A queued completion can clear the startup work before this ticket
-        // runs. Such a wake must not fall through to an author timer.
-        let command = if self.native_page.startup_task == Some(page_key) {
-            Command::Startup(page_key)
-        } else {
-            Command::Timer(page_key)
-        };
-        let looks = matches!(command, Command::Timer(_));
-        let Ok(ticket) = self.try_native_page_command(command) else { return false };
-        if let (true, Some((tab, pool))) = (looks, &self.native_page.owner) { pool.page_looks(*tab); }
-        self.native_page.timer = Some(ticket);
-        self.native_page.next_timer = None;
-        true
+        let moving = page.fragment_commit.is_some_and(|ticket| ticket.page_key == owner)
+            || self.native_scroll_fragment().is_some()
+            || self.initial_fragment_pending()
+            || self.native_fragment_focus_pending()
+            || page.fragment_scroll_sync == Some(owner);
+        let turns = if !runs { Turns::None } else if moving { Turns::Start } else { Turns::All };
+        #[cfg(test)]
+        let turns = if page.test_hold { turns.min(Turns::Start) } else { turns };
+        let requests = runs && page.script_history.is_none() && page.scripts.is_none()
+            && page.paused_requests.is_none() && page.pending_command.is_none();
+        worker.give_leave(owner, turns, requests, self.native_page_ready() == Some(Some("complete")));
     }
 
     pub(super) fn stop_native_page(&mut self) -> bool {
@@ -282,12 +292,9 @@ impl App {
         self.native_page.script_history = None;
         self.native_page.resuming = false;
         self.native_page.scripts = None;
-        self.native_page.collection = None;
         self.retire_native_resources();
-        self.native_page.next_timer = None;
         self.native_page.startup_task = None;
         self.native_page.finish = false;
-        self.native_page.timer = None;
         self.native_page.fragment_commit = None;
         self.native_page.fragment_projection = None;
         self.native_page.fragment_scroll_sync = None;
@@ -298,6 +305,7 @@ impl App {
         self.native_page.present = false;
         self.native_page.paint_in_flight = None;
         self.native_page.scrolled = false;
+        self.native_page.readiness_from = None;
         if !matches!(&self.native_page.pending_command, Some(Command::StartAdmitted { .. })) {
             self.native_page.pending_command = None;
         }
@@ -473,7 +481,6 @@ impl App {
         self.native_page.script_history = None;
         self.native_page.background = Default::default();
         self.native_page.scripts = None;
-        self.native_page.collection = None;
         let tab = self.native_page.owner.as_ref().ok_or("Missing native page owner.")?.0;
         let revision = self.native_page.revision.checked_add(1).ok_or("Page viewport revision exhausted.")?;
         let view = self.capture_viewport_request(revision, None).ok_or("Missing initial page viewport.")?;
@@ -487,9 +494,7 @@ impl App {
             self.native_page.scrolled = false;
             self.native_page.load_cancelled = self.native_page.stopped;
             self.native_page.revision = revision;
-            self.native_page.next_timer = None;
             self.native_page.startup_task = None;
-            self.native_page.timer = None;
             self.native_page.finish = !images_pending;
             let command = Command::StartAdmitted { page_key, document, sources, policy, context };
             self.set_history_worker_key(page_key);
@@ -513,7 +518,6 @@ impl App {
         self.native_page.revision = revision;
         self.native_page.stopped = false;
         self.native_page.load_cancelled = false;
-        self.native_page.next_timer = None;
         self.native_page.startup_task = None;
         self.native_page.finish = !images_pending;
         let command = Command::Install { document_epoch: self.script_epoch, document, sources, policy, context };
@@ -556,10 +560,6 @@ impl App {
 
     pub(super) fn finish_native_page(&mut self) {
         if !self.native_page.stopped { self.native_page.finish = true; }
-    }
-
-    pub(super) fn collect_native_page_effects(&mut self) {
-        if !self.native_page.stopped { self.native_page.requests = true; }
     }
 
     pub(super) fn queue_native_completion(&mut self, command: PageCommand) -> bool {
@@ -633,7 +633,7 @@ impl App {
         if failed { self.status = super::SCRIPTS_NOT_STARTED.into(); }
     }
 
-    fn poll_native_presentation(&mut self) -> bool {
+    pub(super) fn poll_native_presentation(&mut self) -> bool {
         let mut changed = false;
         let view = self.native_page.worker.as_ref().and_then(|worker| worker.take_presentation());
         if let Some(view) = view {
@@ -647,6 +647,9 @@ impl App {
                 self.native_page.motion.follow(view.value.page.motion_due, view.ticket.page_key, continued);
                 if !view.value.page.held { self.native_page.kept = None; }
                 self.native_page.shown_origin = self.location.url.as_ref().map(|url| url.origin());
+                if !continued || self.native_page.frame.as_ref().is_some_and(|(_, frame)| frame.ready != view.value.page.ready) {
+                    self.native_page.readiness_from = Some(view.ticket).filter(|ticket| self.native_page.last_result != Some(*ticket));
+                }
                 self.native_page.frame = Some((view.ticket, view.value.page));
                 if let Some(views) = &self.native_page.views { views.arrived(); }
                 if !continued { self.show_start_failure(); }
@@ -687,6 +690,12 @@ impl App {
     pub(super) fn page_result_waits(&self) -> bool { self.native_page.worker.as_ref().is_some_and(|worker| worker.result_waits()) }
 
     pub(super) fn poll_native_page(&mut self) -> bool {
+        let changed = self.poll_page_results();
+        self.settle_page_leave();
+        changed
+    }
+
+    fn poll_page_results(&mut self) -> bool {
         if self.native_page.worker.is_none() {
             if let (Some((tab,_)), Some(returned)) = (self.native_page.owner.clone(), self.native_page.history_return.take()) {
                 match self.poll_history_return(tab, &returned) {
@@ -702,11 +711,10 @@ impl App {
         let mut event = worker.try_event();
         // Tab wakes coalesce. Retire only redundant hover acknowledgements
         // already available, bounded by the credits outstanding on entry.
-        // A real frame carries a timer observation, even for an empty queue.
         let mut drained = false;
         for _ in 0..worker.outstanding() {
             let Ok(Some(ack)) = &event else { break };
-            if !matches!(ack.completion, Completion::Hover) || ack.timer_update.is_some()
+            if !matches!(ack.completion, Completion::Hover)
                 || ack.presentation_error.is_some() || ack.ticket.page_key.document != self.script_epoch
                 || ack.startup_task_pending.then_some(ack.ticket.page_key) != self.native_page.startup_task
             {
@@ -717,9 +725,7 @@ impl App {
         }
         if drained {
             // The final frame may have arrived while returning the credits.
-            if matches!(&event, Ok(Some(e)) if matches!(e.completion, Completion::Hover)) {
-                self.poll_native_presentation();
-            }
+            self.poll_native_presentation();
             changed = true;
         }
         match event {
@@ -730,6 +736,8 @@ impl App {
             }
             Ok(Some(event)) => {
                 changed = true;
+                self.native_page.last_result = Some(event.ticket);
+                if self.native_page.readiness_from == Some(event.ticket) { self.native_page.readiness_from = None; }
                 if self.native_page.paint_in_flight == Some(event.ticket) {
                     self.native_page.paint_in_flight = None;
                     if std::mem::take(&mut self.native_page.scrolled) {
@@ -740,10 +748,7 @@ impl App {
                     }
                 }
                 self.retire_native_motion(event.ticket);
-                let collected = self.native_page.collection == Some(event.ticket);
-                if collected { self.native_page.collection = None; }
-                if self.native_page.timer == Some(event.ticket) { self.native_page.timer = None; }
-                let fragment_focus = self.complete_native_fragment_focus(event.ticket);
+                self.complete_native_fragment_focus(event.ticket);
                 let fragment_commit = self.native_page.fragment_commit == Some(event.ticket);
                 if fragment_commit { self.native_page.fragment_commit = None; }
                 if let Some((ticket, revision)) = self.native_page.fragment_projection.filter(|(ticket, _)| *ticket == event.ticket) {
@@ -768,45 +773,33 @@ impl App {
                 if started && !start_failed { self.native_page.document = None; }
                 if owner.document == self.script_epoch && self.native_page_key() == Some(owner) {
                     self.native_page.startup_task = event.startup_task_pending.then_some(owner);
-                    if let Some(deadline) = event.timer_update {
-                        self.native_page.next_timer = deadline.map(|deadline| (owner, deadline));
-                    }
+                    self.native_page.requests = event.requests_wait && !self.native_page.stopped;
+                    #[cfg(test)]
+                    if let Some(due) = event.timer_update { self.native_page.next_timer = due.map(|due| (owner, due)); }
                 }
                 if let Some(error) = event.presentation_error { self.error(error); }
                 match event.completion {
-                    Completion::Media(result) => {
-                        self.native_page.requests = true;
-                        self.accept_native_media(event.ticket, result);
-                    }
+                    Completion::Media(result) => self.accept_native_media(event.ticket, result),
                     Completion::Resource(result) => self.accept_native_resource(event.ticket, result),
                     Completion::Moved(moved) => self.accept_native_motion(event.ticket, moved),
-                    Completion::PasswordFilled(result) => {
-                        self.native_page.requests = true;
-                        self.accept_native_password_fill(event.ticket,result);
-                    }
-                    Completion::Installed(_) | Completion::Finished(_) | Completion::Timer(_) |
-                    Completion::Visibility | Completion::Keyboard(_) |
-                    Completion::DynamicScript(_) | Completion::NetworkResult(_) => self.native_page.requests = true,
+                    Completion::PasswordFilled(result) => self.accept_native_password_fill(event.ticket,result),
                     Completion::BeforeUnload(result, history) => {
                         if let Some(view) = history { self.observe_worker_history(owner, view); }
                         // Repaint handler changes only if the document is
                         // retained. The pending replacement parks this work.
                         self.native_page.present = true;
-                        self.native_page.requests = true;
                         self.complete_beforeunload(event.ticket, Some(result));
                     }
                     Completion::BeforeUnloadHistory(target) => {
                         self.complete_beforeunload_history(event.ticket, target);
                     }
                     Completion::NativeInput(result) => {
-                        self.native_page.requests = true;
                         self.apply_native_input_result(event.ticket, result);
                     }
                     Completion::Inspector { evaluated, available } => {
                         self.inspector_command_finished(evaluated, available);
-                        if evaluated && available { self.native_page.requests = true; }
                     }
-                    Completion::Requests(Some(requests), history) if collected && owner.document == self.script_epoch
+                    Completion::Requests(requests, history) if owner.document == self.script_epoch
                         && self.native_page_key() == Some(owner) && !self.native_page.stopped => {
                         if let Some(history) = history { self.observe_worker_history(owner, history); }
                         if self.script_jobs_paused() || self.native_navigation_pending() {
@@ -832,7 +825,6 @@ impl App {
                                 }
                             }
                             ScriptHistoryResult::SameDocument(commit) => {
-                                self.native_page.requests = true;
                                 self.accept_native_history_traversal(owner, commit);
                             }
                             ScriptHistoryResult::CrossDocument(target, controls) => {
@@ -844,19 +836,13 @@ impl App {
                     }
                     Completion::HistorySelection(target) => self.complete_native_history_selection(event.ticket, target),
                     Completion::HistoryTraversed(Some(commit)) => {
-                        self.native_page.requests = true;
                         self.accept_native_history_traversal(event.ticket.page_key, commit);
                     }
                     Completion::HistoryFragment(Some(commit)) if fragment_commit => {
-                        self.native_page.requests = true;
                         self.accept_native_fragment(event.ticket.page_key, commit);
-                    }
-                    Completion::FocusedFragment(applied) if fragment_focus && self.native_page_key() == Some(owner) => {
-                        self.native_page.requests |= applied;
                     }
                     Completion::InitialFragment(result) if self.native_page_key() == Some(owner)
                         && owner.document == self.script_epoch && !self.native_page.stopped => {
-                        self.native_page.requests |= result.is_some();
                         self.complete_native_initial_fragment(event.ticket, result);
                     }
                     Completion::Failed(error) if start_failed => self.fail_native_install(error),
@@ -875,7 +861,6 @@ impl App {
                             // and carry history for a generation not accepted until now.
                             // Refresh it after the exact transition, including idle pages.
                             self.native_page.present = true;
-                            self.native_page.requests = true;
                         }
                     }
                     Completion::Retired => {
@@ -926,10 +911,9 @@ impl App {
             return changed;
         }
         let Some(page_key) = self.native_page_key().filter(|o| o.document == self.script_epoch) else { return changed };
-        if self.native_page.startup_task == Some(page_key) {
-            changed |= self.dispatch_native_timer();
-        }
-        if self.native_page.startup_task != Some(page_key) && self.resubmission.is_none()
+        // The page measures the place of a fragment. A new style sheet or size
+        // reaches it with the next paint, so that one goes first.
+        if !self.native_page.present && self.native_page.startup_task != Some(page_key) && self.resubmission.is_none()
             && self.pending.as_ref().is_none_or(|pending| pending.committed)
         {
             changed |= self.pump_native_initial_fragment(page_key);
@@ -963,13 +947,6 @@ impl App {
             }
         }
         self.pump_native_script_history(page_key);
-        if self.native_page.requests && self.native_page.collection.is_none() && self.native_page.script_history.is_none()
-            && self.native_page.scripts.is_none() && self.native_page.paused_requests.is_none() && !self.script_jobs_paused() {
-            if let Ok(ticket) = self.try_native_page_command(Command::CollectRequests(page_key)) {
-                self.native_page.collection = Some(ticket);
-                self.native_page.requests = false;
-            }
-        }
         if self.native_page.visibility.is_none()
             && self.native_page.pending_command.is_none() && !self.script_jobs_paused()
         {

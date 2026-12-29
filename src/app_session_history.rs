@@ -41,7 +41,9 @@ enum FocusStage {
 
 enum InitialFragment {
     Waiting(Location),
-    Submitted { ticket: Ticket, location: Location },
+    /// `again` when loading went on meanwhile, so that the answer can be for
+    /// an older layout.
+    Submitted { ticket: Ticket, location: Location, again: bool },
     Selected(String, IndicatedPart),
     /// The page has gone to this fragment itself.
     Shown(String),
@@ -347,7 +349,11 @@ impl App {
                 Self::retire_initial_fragment(remote, &self.native_page);
                 return true;
             }
-            LoadingScroll::Fragment => match &remote.initial_fragment {
+            LoadingScroll::Fragment => match &mut remote.initial_fragment {
+                Some(InitialFragment::Submitted { location, again, .. }) if self.location == *location => {
+                    *again = true;
+                    return true;
+                }
                 None | Some(InitialFragment::Selected(_, IndicatedPart::Missing)) => {
                     remote.initial_fragment = Some(InitialFragment::Waiting(self.location.clone()));
                     return true;
@@ -414,7 +420,7 @@ impl App {
             return false;
         };
         if let HistorySlot::Worker(remote) = &mut self.history {
-            remote.initial_fragment = Some(InitialFragment::Submitted { ticket, location });
+            remote.initial_fragment = Some(InitialFragment::Submitted { ticket, location, again: false });
         }
         true
     }
@@ -426,7 +432,7 @@ impl App {
         {
             return;
         }
-        let Some(InitialFragment::Submitted { location, .. }) = remote.initial_fragment.replace(InitialFragment::Retired) else {
+        let Some(InitialFragment::Submitted { location, again, .. }) = remote.initial_fragment.replace(InitialFragment::Retired) else {
             return;
         };
         let Some(InitialFragmentCommit { target, history, selection_entry_revision, moved }) = result else { return; };
@@ -449,6 +455,12 @@ impl App {
                 }
             }
             Err(error) => self.error(error),
+        }
+        // Someone asked for the place while this answer was on its way.
+        if let HistorySlot::Worker(remote) = &mut self.history {
+            if again && matches!(&remote.initial_fragment, Some(InitialFragment::Shown(_) | InitialFragment::Selected(_, IndicatedPart::Missing))) {
+                remote.initial_fragment = Some(InitialFragment::Waiting(location));
+            }
         }
     }
 
@@ -1076,6 +1088,76 @@ document.addEventListener('beforematch',function(e){
             assert_eq!(app.document.title, title);
             assert_eq!(app.scroll > 1200, !withdraw);
         }
+    }
+
+    #[test]
+    fn a_first_fragment_is_asked_for_again_when_loading_goes_on_before_its_answer() {
+        for withdraw in [false, true] {
+            let (tab, _) = tabs();
+            let mut app = App::new();
+            app.scripts_enabled = true;
+            let (send, wake) = channel();
+            app.set_load_wake(Arc::new(move || { let _ = send.send(()); }));
+            app.attach_native_page_owner(tab, page_worker::PageWorkers::new(1).unwrap());
+            let base = navigation::address("https://history.test/again#target", &Location::home()).unwrap();
+            let raw = "<!doctype html><title>Page</title><div id=space style='height:600px'></div><p id=target>target</p><div style='height:3000px'></div>";
+            let mut loaded = loader::local_with_options(&Location::home(), app.load_options()).unwrap();
+            loaded.location = base.clone();
+            loaded.base = base.clone();
+            loaded.base_is_document_url = true;
+            loaded.document = html::parse_loaded_document_with_scripting(raw, true, &|| Ok(())).unwrap();
+            loaded.raw = raw.into();
+            loaded.initial_viewport = None;
+            assert!(app.finish_navigation(NavigationKind::New, loaded, false));
+            settle(&mut app, &wake, |app| !app.initial_fragment_pending() && app.scroll > 500);
+            app.test_wait_for_native_page();
+            assert!(app.scroll < 800, "{}", app.scroll);
+            let page_key = app.native_page_key().unwrap();
+
+            // The page answers for the old layout, and has a new one before
+            // the window takes the answer.
+            let HistorySlot::Worker(remote) = &mut app.history else { panic!("the page thread owns the history") };
+            remote.initial_fragment = Some(InitialFragment::Waiting(base));
+            assert!(app.pump_native_initial_fragment(page_key));
+            app.try_native_page_command(Command::Inspector(page_key, page_worker::InspectorCommand::Evaluate(
+                "document.getElementById('space').style.height='1600px'".into()))).map_err(|(reason, _)| reason).unwrap();
+            app.apply_loading_scroll(Some(LoadingScroll::Fragment));
+            if withdraw { app.set_scroll(50); app.discard_deferred_native_scroll(); }
+            settle(&mut app, &wake, |app| !app.initial_fragment_pending());
+            app.test_wait_for_native_page();
+            assert_eq!(app.scroll > 1500, !withdraw, "withdraw={withdraw}: {}", app.scroll);
+            assert!(app.scroll < 1800, "{}", app.scroll);
+        }
+    }
+
+    #[test]
+    fn a_first_fragment_is_measured_in_the_newest_view() {
+        let (tab, _) = tabs();
+        let mut app = App::new();
+        app.scripts_enabled = true;
+        let (send, wake) = channel();
+        app.set_load_wake(Arc::new(move || { let _ = send.send(()); }));
+        app.attach_native_page_owner(tab, page_worker::PageWorkers::new(1).unwrap());
+        let base = navigation::address("https://history.test/view#target", &Location::home()).unwrap();
+        let raw = "<!doctype html><title>Page</title><style>#space{height:600px}@media(max-width:500px){#space{height:1600px}}</style>\
+            <div id=space></div><p id=target>target</p><div style='height:3000px'></div>";
+        let mut loaded = loader::local_with_options(&Location::home(), app.load_options()).unwrap();
+        loaded.location = base.clone();
+        loaded.base = base;
+        loaded.base_is_document_url = true;
+        loaded.document = html::parse_loaded_document_with_scripting(raw, true, &|| Ok(())).unwrap();
+        loaded.raw = raw.into();
+        loaded.initial_viewport = None;
+        assert!(app.finish_navigation(NavigationKind::New, loaded, false));
+        settle(&mut app, &wake, |app| !app.initial_fragment_pending() && app.scroll > 500);
+        app.test_wait_for_native_page();
+        assert!(app.scroll < 800, "{}", app.scroll);
+        // The page does not know the new size yet when the window asks.
+        app.resize(400, 480);
+        app.apply_loading_scroll(Some(LoadingScroll::Fragment));
+        settle(&mut app, &wake, |app| !app.initial_fragment_pending());
+        app.test_wait_for_native_page();
+        assert!(app.scroll > 1500 && app.scroll < 1800, "{}", app.scroll);
     }
 
     #[test]

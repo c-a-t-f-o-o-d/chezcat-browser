@@ -1682,6 +1682,12 @@ impl Page {
             .min()
     }
 
+    /// When a message of another tab came that waits for its task.
+    pub(crate) fn mail_deadline(&self) -> Option<Instant> {
+        if !self.state.enabled || self.state.retiring { return None; }
+        self.state.message_channels.session_deadline()
+    }
+
     pub(crate) fn interrupted_task_deadline(&self) -> Option<Instant> {
         if self.state.retiring {
             return None;

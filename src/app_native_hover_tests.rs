@@ -64,7 +64,6 @@ fn native_hover_and_scroll_share_diagnostics_until_script_or_timer_execution() {
         app.try_native_page_command(Command::Inspector(page_key, InspectorCommand::Evaluate(
             "console.log('direct'+' output');setTimeout(function(){console.log('timer'+' output');},0);".into()
         ))).map_err(|(reason, _)| reason).unwrap();
-        app.try_native_page_command(Command::Timer(page_key)).map_err(|(reason, _)| reason).unwrap();
         app.test_wait_for_native_page();
         assert!(report(app).is_none_or(|kept| !Arc::ptr_eq(&first, &kept)));
         let changed = shown(app);

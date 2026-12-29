@@ -16,6 +16,7 @@ use page_script_orders::AskedScripts;
 
 pub type DynamicScript=Arc<ScriptRequest>;
 
+#[derive(Default)]
 pub(crate) struct BrowserRequests {
     /// The page stopped everything that it asked for before.
     pub(crate) stopped: bool,
@@ -34,6 +35,27 @@ pub(crate) struct BrowserRequests {
     pub(crate) recollect_document_work: bool,
     /// The font faces of the page, if some of them are wanted.
     pub(crate) fonts: Option<crate::fonts::PageFonts>,
+}
+
+impl BrowserRequests {
+    /// Whether the window has nothing to do for it.
+    pub(crate) fn is_empty(&self) -> bool {
+        !self.stopped && self.validation.is_none() && !self.moves_the_page() && self.scripts.is_empty()
+            && self.native.is_none() && self.fetch_body_read.is_none() && self.fonts.is_none()
+            && self.stylesheets.as_ref().is_none_or(|(removed, orders)| removed.is_empty() && orders.is_empty())
+            && self.images.as_ref().is_none_or(|(changed, removed, orders)| changed.is_empty() && removed.is_empty() && orders.is_empty())
+    }
+
+    /// Whether something stays with the page until the window can take more.
+    /// The window may refuse to read on now, so that request comes again.
+    pub(crate) fn more(&self) -> bool {
+        self.more_native || self.more_history || self.recollect_document_work || self.fetch_body_read.is_some()
+    }
+
+    /// Whether another document or another place can follow.
+    pub(crate) fn moves_the_page(&self) -> bool {
+        self.navigation.is_some() || self.fragment.is_some() || self.history_delta.is_some()
+    }
 }
 
 #[cfg(test)]

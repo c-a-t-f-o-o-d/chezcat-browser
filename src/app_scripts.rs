@@ -763,13 +763,11 @@ impl App {
 
     pub(super) fn apply_browser_requests(&mut self, batch: crate::scripting::BrowserRequests) -> bool {
         let crate::scripting::BrowserRequests {
-            stopped, validation: validation_report, navigation, fragment, history_delta, more_history,
-            scripts: requests, recollect_document_work, native, more_native, fetch_body_read, stylesheets, images, fonts,
+            stopped, validation: validation_report, navigation, fragment, history_delta,
+            scripts: requests, native, fetch_body_read, stylesheets, images, fonts, ..
         } = batch;
         let mut changed = self.follow_page_focus() || validation_report.is_some() || navigation.is_some() || !requests.is_empty() || native.is_some() || stopped;
         if stopped { self.stop_page_requests(); }
-        if more_history { self.collect_native_page_effects(); }
-        if recollect_document_work && self.native_page_active() { self.collect_native_page_effects(); }
         if let Some(report)=validation_report{self.apply_validation_report(report);}
         if let Some(moved) = fragment {
             self.follow_fragment_move(moved);
@@ -831,15 +829,11 @@ impl App {
         if let Some(order) = native { self.submit_page_network_request(order); }
         if let Some((removed, requests)) = stylesheets { self.admit_stylesheet_requests(removed, requests); }
         if let Some((changed, removed, requests)) = images { self.admit_image_requests(changed, removed, requests); }
-        if more_native { self.collect_native_page_effects(); }
         if let Some(generation) = fetch_body_read {
-            if history_delta.is_some() || self.script_jobs_paused() {
-                self.collect_native_page_effects();
-            } else if let Some(page_key) = self.native_page_key() {
-                if self.queue_native_completion(super::page_worker::Command::FetchBodyReadResult(page_key, generation)) {
-                    changed = true;
-                } else {
-                    self.collect_native_page_effects();
+            // The page asks again when the window does not get to it now.
+            if history_delta.is_none() && !self.script_jobs_paused() {
+                if let Some(page_key) = self.native_page_key() {
+                    changed |= self.queue_native_completion(super::page_worker::Command::FetchBodyReadResult(page_key, generation));
                 }
             }
         }

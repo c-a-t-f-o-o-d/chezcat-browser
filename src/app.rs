@@ -1243,6 +1243,7 @@ impl App {
             self.opening_scroll = loading.or_else(|| self.opening_scroll.take().map(|(target, _)| target)).map(|target| (target, ready));
             return false;
         }
+        if self.native_readiness_is_early() { return false; }
         let Some((target, before)) = self.opening_scroll.take() else { return false };
         if ready == Some("interactive") {
             self.opening_scroll = Some((target.clone(), ready));
@@ -1587,6 +1588,10 @@ impl App {
     }
 
     pub fn next_script_timer(&self) -> Option<std::time::Instant> {
+        if self.native_page_active() {
+            self.settle_page_leave();
+            return None;
+        }
         if self
             .pending
             .as_ref()
@@ -1597,12 +1602,10 @@ impl App {
         {
             return None;
         }
-        if self.native_page_active() { self.native_timer_deadline() }
-        else { self.scripting.as_ref()?.next_timer_deadline() }
+        self.scripting.as_ref()?.next_timer_deadline()
     }
 
     pub fn poll_script_timer(&mut self) -> bool {
-        if self.native_page_active() { return self.dispatch_native_timer(); }
         self.inspector.page_activity();
         if self.process_script_requests() {
             return true;

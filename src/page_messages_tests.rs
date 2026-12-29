@@ -30,8 +30,6 @@ macro_rules! messages {
 messages!(COMMANDS, command, Command<PageStartup<'static>>,
     Command::Install { .. } => "Install" [],
     Command::FinishLoading(_) => "FinishLoading" [],
-    Command::Timer(_) => "Timer" [],
-    Command::Startup(_) => "Startup" [],
     Command::Visibility(..) => "Visibility" [],
     Command::BeforeUnload(..) => "BeforeUnload" [],
     Command::ValidateBeforeUnloadHistory(..) => "ValidateBeforeUnloadHistory" [],
@@ -49,7 +47,6 @@ messages!(COMMANDS, command, Command<PageStartup<'static>>,
     Command::AdmitNavigation { .. } => "AdmitNavigation" [],
     Command::StartAdmitted { .. } => "StartAdmitted" [],
     Command::InstallNavigation(_) => "InstallNavigation" [],
-    Command::CollectRequests(_) => "CollectRequests" [],
     Command::Background(..) => "Background" [],
     Command::Media(..) => "Media" [],
     Command::Resource(..) => "Resource" [],
@@ -124,7 +121,7 @@ fn messages_that_are_not_plain_data_are_known() {
     assert_eq!(command(&Command::BeforeUnload(page_key)), ("BeforeUnload", &[][..]));
     assert_eq!(command(&Command::ObserveDocument(page_key, Box::new(|_| {}))), ("ObserveDocument", &[Closure][..]));
     assert_eq!(completion(&Completion::Retired), ("Retired", &[][..]));
-    assert_eq!((COMMANDS.len(), COMPLETIONS.len()), (36, 31));
+    assert_eq!((COMMANDS.len(), COMPLETIONS.len()), (33, 31));
     for list in [COMMANDS, COMPLETIONS] {
         let names: std::collections::BTreeSet<_> = list.iter().map(|(name, _)| name).collect();
         assert_eq!(names.len(), list.len(), "a message is listed twice");
