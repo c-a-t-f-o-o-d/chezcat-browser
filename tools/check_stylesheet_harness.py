@@ -19,9 +19,9 @@ def main():
                 body=encoded;mime='text/css; charset=utf-8'
             else:
                 dynamic=self.path=='/dynamic'
-                markup='<head>'+('' if dynamic else '<link rel=stylesheet href=/large.css><link rel=stylesheet href=/large.css>')+'</head><body><div id=target>Complete tail marker</div><script>'
+                markup='<head>'+('' if dynamic else '<link rel=stylesheet href=/large.css onload="window.sheetLoads=(window.sheetLoads||0)+1">'*2)+'</head><body><div id=target>Complete tail marker</div><script>'
                 verify="function verifyTail(){var target=document.getElementById('target');if(target.clientWidth!==173||target.clientHeight!==29)throw 'CSS tail geometry';document.title='Complete CSS applied';}"
-                script="var sheet=document.createElement('link');sheet.rel='stylesheet';sheet.href='/large.css';sheet.onload=verifyTail;sheet.onerror=function(){throw 'CSS request';};document.head.appendChild(sheet);" if dynamic else 'window.onload=verifyTail;'
+                script="var sheet=document.createElement('link');sheet.rel='stylesheet';sheet.href='/large.css';sheet.onload=verifyTail;sheet.onerror=function(){throw 'CSS request';};document.head.appendChild(sheet);" if dynamic else "window.onload=function(){verifyTail();document.title='Complete CSS applied to '+(window.sheetLoads||0)+' links';};"
                 body=('<!doctype html><meta charset=utf-8><title>Waiting</title>'+markup+verify+script+'</script></body>').encode('utf-8');mime='text/html; charset=utf-8'
             self.send_response(200);self.send_header('Content-Type',mime)
             if self.path=='/large.css':self.send_header('Content-Encoding','gzip')
@@ -43,7 +43,7 @@ def main():
             checks[route+'_real_tail_text']= 'text="Complete"' in layout and 'text="tail"' in layout
             checks[route+'_real_tail_pixels']=any(pixels[index:index+3]==b'\x12\x34\x56' for index in range(0,len(pixels),3))
             checks[route+'_one_gzip_fetch']=seen[start:].count('/large.css')==1
-            if route=='initial':checks['initial_cached_complete_reuse']='reused stylesheet from this document load' in activity
+            if route=='initial':checks['initial_cached_complete_reuse']='Page title: Complete CSS applied to 2 links' in activity and seen[start:].count('/large.css')==1
     finally:server.shutdown();server.server_close();worker.join(timeout=3)
     checks['source_unchanged']=before==capture_tests.source_identity(ROOT);record.update(checks=checks,requests=seen,source_after=capture_tests.source_identity(ROOT));capture_tests.write_json(folder/'manifest.json',record)
     print(json.dumps(checks,indent=2));print('Evidence: '+str(folder));return 0 if all(checks.values()) else 1
