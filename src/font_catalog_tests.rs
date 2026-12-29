@@ -205,6 +205,17 @@ fn a_key_tells_files_apart_and_says_nothing_about_them() {
 }
 
 #[test]
+fn same_file_metadata_and_face_index_still_distinguish_different_bytes() {
+    let key = |data| with(Facts { data, ..Facts::default() }, (400, false), |listed, _| listed.unwrap().read_keyed().unwrap().0);
+    let original = key(vec![7; 10]);
+    assert_eq!(original, key(vec![7; 10]));
+    let mut changed = vec![7; 10];
+    changed[9] = 8;
+    assert_ne!(original, key(changed));
+    assert_eq!(format!("{original:?}"), "Key");
+}
+
+#[test]
 fn the_catalog_of_this_system_names_its_own_files() {
     let catalog = Catalog::open(false).unwrap();
     let folder = String::from_utf16(&folder().unwrap()).unwrap();

@@ -1243,7 +1243,7 @@ fn system_fonts() -> Option<PathBuf> { Some("/usr/share/fonts/truetype/dejavu".i
 enum Origin {
     #[cfg(windows)]
     Listed(catalog::Key),
-    Named(u64, Option<std::time::SystemTime>),
+    Named(u64, Option<(Option<std::time::SystemTime>, [u8; 32])>),
 }
 
 /// The most threads that read the installed fonts.
@@ -1272,15 +1272,22 @@ impl Search {
         move || Self { #[cfg(windows)] catalog: if listed { catalog::Catalog::open(false) } else { None } }
     }
 
-    /// Where a font is, by its family, weight and slant, or by its file. Nothing
-    /// of it is read.
+    fn named(about: &std::fs::Metadata, bytes: &[u8]) -> Origin {
+        Origin::Named(about.len(), Some((about.modified().ok(), crate::crypto_hash::sha256(bytes))))
+    }
+
+    /// The identity of a font before its metrics are needed.
     fn origin(&self, family: &str, style: (u16, bool), file: &str) -> Option<Origin> {
         #[cfg(windows)]
-        if let Some(listed) = self.catalog.as_ref().and_then(|catalog| catalog.find(family, style.0, style.1)) { return Some(Origin::Listed(listed.key.clone())); }
+        if let Some(listed) = self.catalog.as_ref().and_then(|catalog| catalog.find(family, style.0, style.1)) {
+            return listed.read_keyed().map(|(key, _)| Origin::Listed(key));
+        }
         #[cfg(not(windows))]
         let _ = (family, style);
-        let about = std::fs::metadata(system_fonts()?.join(file)).ok()?;
-        Some(Origin::Named(about.len(), about.modified().ok()))
+        let path = system_fonts()?.join(file);
+        let about = std::fs::metadata(&path).ok()?;
+        let bytes = crate::navigation::read_limited(&path, crate::font::MAX_INSTALLED_BYTES).ok()?;
+        Some(Self::named(&about, &bytes))
     }
 
     /// The character map of a font, without the rest of its file.
@@ -1303,26 +1310,29 @@ impl Search {
 
     /// A font by its family, weight and slant, or by its file. `read` gets the
     /// bytes and the place in them. A font that has the same origin as `known`
-    /// is not read again.
+    /// is not parsed again.
     fn font<T: Clone>(&self, family: &str, style: (u16, bool), file: &str, known: Option<&(Origin, T)>, read: impl Fn(&[u8], usize) -> Option<T>) -> Option<(Origin, T)> {
         // A font that is there but cannot be read now, such as one that is
         // being replaced, leaves the known one.
         let mut kept = None;
         #[cfg(windows)]
         if let Some(listed) = self.catalog.as_ref().and_then(|catalog| catalog.find(family, style.0, style.1)) {
-            let origin = Origin::Listed(listed.key.clone());
-            if let Some(known) = known.filter(|known| known.0 == origin) { return Some(known.clone()); }
-            if let Some(font) = listed.read().and_then(|bytes| read(&bytes, listed.index())) { return Some((origin, font)); }
+            let index = listed.index();
+            if let Some((key, bytes)) = listed.read_keyed() {
+                let origin = Origin::Listed(key);
+                if let Some(known) = known.filter(|known| known.0 == origin) { return Some(known.clone()); }
+                if let Some(font) = read(&bytes, index) { return Some((origin, font)); }
+            }
             kept = known.cloned();
         }
         #[cfg(not(windows))]
         let _ = (family, style);
         let Some(path) = system_fonts().map(|folder| folder.join(file)) else { return kept };
         let Ok(about) = std::fs::metadata(&path) else { return kept };
-        let origin = Origin::Named(about.len(), about.modified().ok());
+        let Ok(bytes) = crate::navigation::read_limited(&path, crate::font::MAX_INSTALLED_BYTES) else { return known.cloned() };
+        let origin = Self::named(&about, &bytes);
         if let Some(known) = known.filter(|known| known.0 == origin) { return Some(known.clone()); }
-        let font = crate::navigation::read_limited(&path, crate::font::MAX_INSTALLED_BYTES).ok().and_then(|bytes| read(&bytes, 0));
-        font.map(|font| (origin, font)).or_else(|| known.cloned())
+        read(&bytes, 0).map(|font| (origin, font)).or_else(|| known.cloned())
     }
 }
 
