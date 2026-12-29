@@ -816,7 +816,13 @@ where
                 match present(doc, &turn, ticket.page_key) {
                     Ok(value) if !turn.is_cancelled() => {
                         timer_update = Some(doc.scripting.as_ref().and_then(Page::next_queued_timer_deadline));
+                        // The window shows the entry that this frame belongs
+                        // to, so it has to have the entry first.
+                        #[cfg(test)]
+                        if let (Some(window), Some(history)) = (&window, &history) { history.tell(window); }
                         finished.send(Presentation { ticket, value });
+                        #[cfg(test)]
+                        if window.is_some() && doc.document.title == "ends after this frame" { std::process::exit(9); }
                         last_frame = Some(ticket);
                     }
                     Err(error) if !turn.is_cancelled() => {
@@ -860,6 +866,7 @@ where
             }
         }
         stops.rest();
+        // A turn without a frame can change the history too.
         #[cfg(test)]
         if let (Some(window), Some(history)) = (&window, &history) { history.tell(window); }
         match &completion {

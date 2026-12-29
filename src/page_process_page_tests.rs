@@ -420,3 +420,15 @@ fn a_tab_whose_page_has_ended_loads_what_would_be_a_move_inside_of_it() {
         title(app, "moved to #y");
     });
 }
+
+#[test]
+fn a_tab_keeps_the_entry_that_the_last_frame_of_its_page_belongs_to() {
+    let site = Site::new(&[("/", "text/html", b"<title>x</title><p>Text<script>onload=function(){setTimeout(function(){\
+        history.pushState({n:1},'','?shown');document.title='ends after this frame'},0)}</script>")]);
+    there(|app| {
+        app.navigate_location(site.at("/"), true);
+        until(app, "the end of the page", |app| app.failed && app.history.local().is_some());
+        assert_eq!(app.location.url.as_ref().and_then(|url| url.query.as_deref()), Some("shown"));
+        assert_eq!(app.history.local().unwrap().borrow().len(), 3);
+    });
+}
