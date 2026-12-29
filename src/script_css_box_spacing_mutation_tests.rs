@@ -411,19 +411,17 @@ for(var family of ['scroll-margin','scroll-padding'])for(var side of ['top','rig
     for family in ["scroll-margin","scroll-padding"] {for logical_after in [false,true] {
         let parent=format!("{family}:var(--Gap);");let logical=format!("{family}-inline-start:45px;");
         let raw=format!("--Gap:1px 2px 3px 4px;{}{}opacity:0.5",if logical_after{&parent}else{&logical},if logical_after{&logical}else{&parent});
-        // Attribute setters reject unsupported logical properties. The parser
-        // retains authored unknown declarations; exercise that existing path.
         let mut d=crate::html::parse(&format!("<!doctype html><html><body><div id=target style='{raw}'></div></body></html>"));d.scripting_enabled=true;
         let mut f=Forms::new(&d);let mut p=Page::with_limits(crate::javascript::limits::BROWSER);
         p.set_geometry(crate::script_geometry::Geometry::new(640,480,1.0,&HashMap::new(),HashMap::new(),&crate::fonts::Book::empty()));assert_eq!(p.start(&mut d,&mut f,&[]).errors,0);
         let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("target")).unwrap();
         run(&mut d,&mut f,&mut p,&format!("document.getElementById('target').style.setProperty('{family}-right','9px');"));
-        // Logical computed mapping remains open; preserve its authored position.
+        // The later one of a logical and a physical name counts, so the place matters.
         let edited=d.attr(n,"style").unwrap();assert_eq!(edited.find(&format!("{family}-inline-start:")).unwrap()>edited.find(&format!("{family}-left:")).unwrap(),logical_after);
         for values in [[1,2,3,4],[8,12,16,20]] {
             run(&mut d,&mut f,&mut p,&format!("document.getElementById('target').style.setProperty('--Gap','{}px {}px {}px {}px');",values[0],values[1],values[2],values[3]));
             let styles=crate::css::compute(&d,&HashMap::new());let actual=if family=="scroll-margin"{styles[n].scroll_margin.clone()}else{styles[n].scroll_padding.clone()};
-            assert_eq!(actual,[crate::css::Length::Px(values[0]as f32),crate::css::Length::Px(9.0),crate::css::Length::Px(values[2]as f32),crate::css::Length::Px(values[3]as f32)],"pending physical computation {family}/{logical_after}");
+            assert_eq!(actual,[crate::css::Length::Px(values[0]as f32),crate::css::Length::Px(9.0),crate::css::Length::Px(values[2]as f32),crate::css::Length::Px(if logical_after{45.0}else{values[3]as f32})],"pending physical computation {family}/{logical_after}");
         }
     }}
 }

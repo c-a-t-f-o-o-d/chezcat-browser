@@ -1,40 +1,10 @@
-//! Physical and logical margin and padding share typed sizing arithmetic.
+//! Margin and padding share typed sizing arithmetic.
 use super::{border_parts, four, parse_length, Length};
 
 pub(super) fn property(name: &str) -> bool {
     matches!(name,
         "margin" | "margin-top" | "margin-right" | "margin-bottom" | "margin-left" |
-        "padding" | "padding-top" | "padding-right" | "padding-bottom" | "padding-left") || logical_sides(name, false).is_some()
-}
-
-// Physical indices in start-to-end order for horizontal writing.
-pub(super) fn logical_sides(name: &str, rtl: bool) -> Option<&'static [usize]> {
-    let suffix = name.strip_prefix("margin-").or_else(|| name.strip_prefix("padding-"))?;
-    Some(match suffix {
-        "block" => &[0, 2],
-        "block-start" => &[0],
-        "block-end" => &[2],
-        "inline" if rtl => &[1, 3],
-        "inline" => &[3, 1],
-        "inline-start" if rtl => &[1],
-        "inline-start" => &[3],
-        "inline-end" if rtl => &[3],
-        "inline-end" => &[1],
-        _ => return None,
-    })
-}
-
-pub(super) fn logical_values(value: &str, margin: bool, count: usize) -> Option<[Length; 2]> {
-    let parts = border_parts(value)?;
-    if parts.len() > count {
-        return None;
-    }
-    let first = length(parts.first()?, margin)?;
-    let last = match parts.get(1) {
-        Some(part) => length(part, margin)?,
-        None => first.clone(),
-    };
-    Some([first, last])
+        "padding" | "padding-top" | "padding-right" | "padding-bottom" | "padding-left")
 }
 
 pub(super) fn direction(

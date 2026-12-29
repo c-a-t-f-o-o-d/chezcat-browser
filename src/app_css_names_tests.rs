@@ -7,6 +7,8 @@ mod floats;
 mod displays;
 #[path = "app_sizing_keywords_tests.rs"]
 mod sizes;
+#[path = "app_logical_names_tests.rs"]
+mod logical;
 
 const PAGE: &str = "<html xmlns='http://www.w3.org/1999/xhtml' xmlns:x='urn:x' xmlns:y='urn:y'><head><title>-</title><link rel='stylesheet' href='main.css'/>
     <style>@namespace y 'urn:x';y|b+div{width:40px!important}</style></head><body><x:b/><div id='a' class='m'>x</div><b/><div id='b' class='m'>x</div><div id='c' x:t='1' y:t='2'>x</div>

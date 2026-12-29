@@ -6,16 +6,17 @@
 use super::*;
 
 pub(super) fn property(name: &str) -> bool {
-    corner(name).is_some() || name == "border-radius"
+    corner(name, false).is_some() || name == "border-radius"
 }
 
 /// Declaration admission shares the exact authored cascade grammar.
 pub(super) fn valid(name: &str, source: &str) -> bool {
-    property(name) && radii(source, corner(name).is_some()).is_some()
+    property(name) && radii(source, corner(name, false).is_some()).is_some()
 }
 
-pub(super) fn corner(name: &str) -> Option<usize> {
-    match name {
+/// The place of a corner. The logical ones follow the direction of the text.
+pub(super) fn corner(name: &str, rtl: bool) -> Option<usize> {
+    match logical_names::physical(name, rtl).map_or(name, |names| names[0]) {
         "border-top-left-radius" => Some(0),
         "border-top-right-radius" => Some(1),
         "border-bottom-right-radius" => Some(2),
@@ -99,7 +100,8 @@ fn radii(source: &str, single_corner: bool) -> Option<[RadiusAxes; 4]> {
 }
 
 pub(super) fn cascade<'a>(
-    parent: [Option<Length>; 4],
+    parent: ([Option<Length>; 4], bool),
+    rtl: bool,
     font: f32,
     root_font: f32,
     environment: Option<MediaEnvironment>,
@@ -115,7 +117,7 @@ pub(super) fn cascade<'a>(
         if !property(&declaration.name) { continue; }
         let affected: [bool; 4] = std::array::from_fn(|index| {
             !done[index] && !(skip_inline[index] && is_inline)
-                && corner(&declaration.name).is_none_or(|corner| corner == index)
+                && corner(&declaration.name, rtl).is_none_or(|corner| corner == index)
         });
         if !affected.iter().any(|value| *value) { continue; }
         let substituted = custom_properties::has_var(&declaration.value);
@@ -138,9 +140,13 @@ pub(super) fn cascade<'a>(
             continue;
         }
         let value = match text.as_str() {
-            "inherit" => Some(parent.clone().map(|radius| (radius.clone(), radius))),
+            // A logical corner inherits the same logical corner of the parent.
+            "inherit" => Some(std::array::from_fn(|index| {
+                let radius = parent.0[corner(&declaration.name, parent.1).unwrap_or(index)].clone();
+                (radius.clone(), radius)
+            })),
             "initial" | "unset" | "revert" | "revert-layer" => Some(initial.clone()),
-            _ => radii(&text, corner(&declaration.name).is_some()),
+            _ => radii(&text, corner(&declaration.name, rtl).is_some()),
         };
         let Some(value) = value.or_else(|| substituted.then_some(initial.clone())) else { continue; };
         for index in 0..4 {
