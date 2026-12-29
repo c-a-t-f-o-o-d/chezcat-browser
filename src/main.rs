@@ -85,6 +85,7 @@ mod private_file_system;
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 mod profile;
 mod public_suffix;
+mod quic;
 mod random;
 mod script_geometry;
 mod scripting;
