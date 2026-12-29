@@ -7,13 +7,13 @@ use std::sync::Arc;
 
 fn fixture() -> App {
     let mut app = App::new();
-    app.base_fonts.add(
-        "system-ui".into(), 400, false,
+    app.base_fonts.add_installed(
+        crate::css::font_families::Generic::SystemUi,
         Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap()),
-    ).unwrap();
+    );
     app.fonts = app.base_fonts.clone();
     app.document = html::parse(
-        "<!doctype html><title>Browser font fixture</title><style>body{margin:12px;font:28px system-ui}p{margin:0}</style><p>A. AV oé A.</p>",
+        "<!doctype html><title>Browser font fixture</title><style>body{margin:12px;font:28px 'system-ui',system-ui}p{margin:0}</style><p>A. AV oé A.</p>",
     );
     app.forms = Forms::new(&app.document);
     app.resize(800, 520);
@@ -104,7 +104,7 @@ fn browser_font_settings_change_chrome_but_leave_page_fonts_and_pixels_independe
         Arc::new(crate::font::Font::parse(&crate::font::tests::positive_boundary_fixture()).unwrap()),
     ).unwrap();
     app.reflow();
-    let page_font = crate::text::FontSpec::new(&app.fonts, &["system-ui".into()], 400, false, 16.0).unwrap();
+    let page_font = crate::text::FontSpec::new(&app.fonts, &[crate::css::FontFamily::Named("system-ui".into())], 400, false, 16.0).unwrap();
     assert_ne!(page_font.measure("A."), browser_width);
     assert_eq!(app.ui_font_spec(2).unwrap().measure("A."), browser_width);
     let system = app.draw();

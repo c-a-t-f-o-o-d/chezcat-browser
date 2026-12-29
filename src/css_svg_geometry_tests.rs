@@ -174,12 +174,12 @@ fn svg_font_attributes_inherit_and_yield_to_every_rule() {
     let out = compute_with_environment_and_properties(&doc, &HashMap::new(), None, None);
     let face = |name: &str| {
         let style = &out.styles[id(&doc, name)];
-        (style.font_families.join("|"), style.italic, style.font_weight)
+        (style.font_families.iter().map(ToString::to_string).collect::<Vec<_>>().join("|"), style.italic, style.font_weight)
     };
-    let drawn = ("Drawn|serif".to_owned(), true, 700);
+    let drawn = ("\"Drawn\"|serif".to_owned(), true, 700);
     assert_eq!(["group", "text", "wrong"].map(face), [drawn.clone(), drawn.clone(), drawn]);
-    assert_eq!(face("ruled"), ("Ruled".into(), true, 400));
-    assert_eq!(face("inner"), ("Ruled".into(), true, 700));
-    assert_eq!(face("named"), ("Shared".into(), true, 700));
-    assert_ne!(face("html").0, "Drawn");
+    assert_eq!(face("ruled"), ("\"Ruled\"".into(), true, 400));
+    assert_eq!(face("inner"), ("\"Ruled\"".into(), true, 700));
+    assert_eq!(face("named"), ("\"Shared\"".into(), true, 700));
+    assert_ne!(face("html").0, "\"Drawn\"");
 }

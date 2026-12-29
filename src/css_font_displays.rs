@@ -24,13 +24,13 @@ pub(super) fn read(prelude: &str, body: &str, layer: usize, found: &mut Vec<Fami
     let Some(display) = parse_declarations(body).into_iter()
         .filter(|declaration| declaration.name == "font-display" && !declaration.important)
         .filter_map(|declaration| Display::named(declaration.value.trim())).next_back() else { return };
-    found.extend(font_families(families).into_iter().flatten().map(|family| FamilyDisplay { family, display, layer }));
+    found.extend(font_families::names(families).into_iter().flatten().map(|family| FamilyDisplay { family, display, layer }));
 }
 
 /// Give the faces without a value the one of their family that wins.
 pub(super) fn apply<'f>(faces: impl Iterator<Item = &'f mut FontFace>, displays: &[FamilyDisplay]) {
     for face in faces.filter(|face| face.family_display.is_none()) {
-        face.family_display = displays.iter().filter(|rule| rule.family.eq_ignore_ascii_case(&face.family))
+        face.family_display = displays.iter().filter(|rule| crate::font::same_name(&rule.family, &face.family))
             .max_by_key(|rule| rule.layer).map(|rule| rule.display);
     }
 }

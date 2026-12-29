@@ -47,10 +47,10 @@ pub(crate) fn element(doc: &Document, node: usize) -> Option<&str> {
 
 /// Script sizes of the system math font, when it is the first of these
 /// families. The usual sizes apply to every other font.
-pub(crate) fn script_scales(families: &[String]) -> Option<[f32; 2]> {
+pub(crate) fn script_scales(families: &[crate::css::FontFamily]) -> Option<[f32; 2]> {
     static SCALES: std::sync::OnceLock<Option<[f32; 2]>> = std::sync::OnceLock::new();
     let first = families.first()?;
-    if !["math", "Cambria Math"].iter().any(|name| name.eq_ignore_ascii_case(first)) { return None; }
+    if !crate::fonts::is_math(first.asked()) { return None; }
     *SCALES.get_or_init(|| MathFont::new(&Book::system().math()?.font).script_scales())
 }
 

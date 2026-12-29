@@ -679,7 +679,7 @@ impl CachedViewportCascade {
             let total = total.saturating_add(std::mem::size_of::<Arc<crate::css::Style>>());
             if !counted.insert(Arc::as_ptr(style)) { return total; }
             let family_bytes = style.font_families.iter().fold(0usize, |total, family| {
-                total.saturating_add(std::mem::size_of::<String>()).saturating_add(family.len())
+                total.saturating_add(family.bytes())
             });
             total.saturating_add(std::mem::size_of::<crate::css::Style>())
                 .saturating_add(family_bytes)

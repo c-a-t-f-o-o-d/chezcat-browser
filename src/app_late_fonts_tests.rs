@@ -874,3 +874,34 @@ fn local_sources_name_one_installed_font() {
         assert_eq!((site.count("/open.ttf"), site.count("/missing.ttf")), (1, 0));
     });
 }
+
+#[test]
+#[cfg(windows)]
+fn keywords_and_quoted_names_lead_to_different_fonts() {
+    let faces = "@font-face{font-family:'serif';src:url(/open.ttf)}@font-face{font-family:'Stra\\df e';src:url(/near.ttf)}@font-face{font-family:sans-serif;src:url(/missing.ttf)}";
+    // Those with a file of the page, then those with an installed font.
+    let lists = [("a", "\"serif\""), ("b", "STRASSE"), ("c", "generic(fangsong),\"serif\",serif"), ("d", "ui-rounded,\"Serif\""), ("e", "\"serif\";font-family:menu"), ("f", "Arial;font:40px \"serif\"")];
+    let others = [("u", "serif"), ("v", "generic(kai),serif,\"serif\""), ("w", "Serif;font-family:generic(serif)")];
+    let body: String = lists.iter().chain(&others).map(|(id, list)| late(id, list)).collect();
+    let drawing = |id: &str, list: &str| format!("<svg width=400 height=50><text id={id} y=40 font-size=40 font-family='{list}'>AVAVAV</text></svg>");
+    let likes = "<p><span id=times style='font-family:Times New Roman'>AVAVAV</span></p><p><span id=comic style='font-family:Comic Sans MS'>AVAVAV</span></p>
+        <p><span id=fantasy style='font-family:fantasy'>AVAVAV</span></p>";
+    let script = "<script>
+        function width(id) { return document.getElementById(id).offsetWidth; }
+        function drawn(id) { return Math.round(document.getElementById(id).getComputedTextLength()); }
+        var before = show;
+        show = function() {
+            before();
+            var same = width('u') === width('times') && width('v') === width('times') && width('w') === width('times') && width('times') !== width('known');
+            document.title += (same ? ' installed' : '') + (width('fantasy') === width('comic') ? ' fantasy' : '') + (Math.abs(drawn('x') - width('known')) <= 1 && Math.abs(drawn('y') - width('times')) <= 1 ? ' drawn' : '');
+        }; setInterval(function() { show(); }, 10);</script>";
+    let source = format!("{}{likes}{}{}{script}", page(faces, &body).replace("setInterval(show, 10);", ""), drawing("x", "generic(kai), \"serif\""), drawing("y", "serif"));
+    both(|app| {
+        let site = Site::new(&[("/page", "", &source)]);
+        app.use_system_fonts();
+        site.open(app, "/page");
+        // One of the addresses leads to the other.
+        wait(app, "the fonts", |app| app.document.title == "[abcdef] loaded installed fantasy drawn" && app.test_page_loaded());
+        assert_eq!((site.count("/open.ttf"), site.count("/near.ttf"), site.count("/missing.ttf")), (2, 1, 0));
+    });
+}

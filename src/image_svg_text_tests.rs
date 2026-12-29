@@ -22,7 +22,7 @@ pub(super) fn with_font_file<T>(file: &[u8], run: impl FnOnce() -> T) -> T {
     let font = Arc::new(crate::font::Font::parse(file).unwrap());
     let mut book = crate::fonts::Book::empty();
     book.add("Fixture".into(), 400, false, font.clone()).unwrap();
-    book.add("serif".into(), 400, false, font).unwrap();
+    book.add_installed(crate::css::font_families::Generic::Serif, font);
     BOOK.with(|slot| *slot.borrow_mut() = Some(book));
     let result = run();
     BOOK.with(|slot| *slot.borrow_mut() = None);

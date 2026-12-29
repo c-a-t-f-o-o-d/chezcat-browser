@@ -143,7 +143,7 @@ impl Formula<'_> {
             }
         }
         // The rules for one letter are those of the mathematical font.
-        let families: Vec<String> = style.font_families.iter().cloned().chain(["math".into()]).collect();
+        let families: Vec<crate::css::FontFamily> = style.font_families.iter().cloned().chain([crate::css::font_families::Generic::Math.into()]).collect();
         let formed = settings.as_ref().is_some_and(|settings| settings.variants().caps != Default::default() || settings.variants().shift != Default::default());
         let font = (count > 1 || formed).then(|| FontSpec::matching(self.fonts, &families, style.wanted_font(), 1.0)).flatten()
             .map(|font| font.with_language(style.language).with_settings(settings.clone())

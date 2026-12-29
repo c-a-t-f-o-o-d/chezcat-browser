@@ -39,6 +39,7 @@ mod kern;
 pub(crate) mod layout;
 #[path = "font_names.rs"]
 mod names;
+pub(crate) use names::{folded_name, same_name};
 #[path = "font_pictures.rs"]
 mod pictures;
 #[path = "font_programs.rs"]

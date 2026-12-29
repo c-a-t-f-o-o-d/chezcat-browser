@@ -11,7 +11,7 @@ enum Leading { Normal, Factor(f32), Pixels(f32) }
 
 #[derive(Clone, Debug, PartialEq)]
 struct Font {
-    families: Vec<String>,
+    families: Vec<FontFamily>,
     size: f32,
     weight: u16,
     bold: bool,

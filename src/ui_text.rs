@@ -26,7 +26,7 @@ pub(crate) fn font(book: &Book, choice: UiFont, scale: i32) -> Option<FontSpec> 
     if choice == UiFont::Original {
         return None;
     }
-    let families: Vec<String> = families(choice).iter().map(|family| (*family).into()).collect();
+    let families: Vec<crate::css::FontFamily> = families(choice).iter().map(|family| (*family).into()).collect();
     FontSpec::new(book, &families, 400, false, size(scale))
 }
 
@@ -163,12 +163,7 @@ mod tests {
 
     fn fixture() -> FontSpec {
         let mut book = Book::empty();
-        book.add(
-            "system-ui".into(),
-            400,
-            false,
-            Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap()),
-        ).unwrap();
+        book.add_installed(crate::css::font_families::Generic::SystemUi, Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap()));
         font(&book, UiFont::System, 2).unwrap()
     }
 

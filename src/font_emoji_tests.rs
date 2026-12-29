@@ -110,7 +110,7 @@ mod windows {
     const EMOJI: &str = "Segoe UI Emoji";
 
     fn spec(book: &Book, families: &[&str]) -> FontSpec {
-        FontSpec::new(book, &families.iter().map(|family| (*family).to_owned()).collect::<Vec<_>>(), 400, false, 20.0).unwrap()
+        FontSpec::new(book, &families.iter().map(|family| (*family).into()).collect::<Vec<_>>(), 400, false, 20.0).unwrap()
     }
     fn family(font: &FontSpec, character: char) -> Option<String> { font.face(character).map(|face| face.family.clone()) }
 

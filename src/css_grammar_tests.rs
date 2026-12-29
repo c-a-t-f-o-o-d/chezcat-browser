@@ -171,7 +171,7 @@ fn parts_are_repeated_as_often_as_the_grammar_says() {
     // https://www.w3.org/TR/css-values-4/#component-multipliers
     for count in [1, 2, 17, 20, 40] {
         let names: Vec<_> = (0..count).map(|index| format!("n{index}")).collect();
-        for value in [names.join(","), names.join(" , "), names.iter().map(|name| format!("'{name}'")).collect::<Vec<_>>().join(",")] { assert_eq!(font_families(&value).as_ref(), Some(&names)); }
+        for value in [names.join(","), names.join(" , "), names.iter().map(|name| format!("'{name}'")).collect::<Vec<_>>().join(",")] { assert_eq!(font_families(&value).unwrap(), names); }
         assert_ne!(style(&format!("grid-template-columns:{}", vec!["1fr"; count].join(" "))), style(""), "{count} columns");
         assert_ne!(style(&format!("transform:{}", vec!["translateX(1px)"; count.min(20)].join(" "))), style(""), "{count} functions");
     }
@@ -185,7 +185,7 @@ fn parts_are_repeated_as_often_as_the_grammar_says() {
 #[test]
 fn commas_between_the_items_of_a_list_are_the_only_ones_that_count() {
     let names = |value: &str| font_families(value);
-    let list = |items: &[&str]| Some(items.iter().map(|item| item.to_string()).collect::<Vec<_>>());
+    let list = |items: &[&str]| Some(items.iter().map(|item| FontFamily::from(*item)).collect::<Vec<_>>());
     assert_eq!(names("'a, b',c"), list(&["a, b", "c"]));
     assert_eq!(names(r"a\, b, c"), list(&["a, b", "c"]));
     assert_eq!(names("\"it's, \\\"so\\\"\" , d"), list(&["it's, \"so\"", "d"]));
@@ -224,7 +224,7 @@ fn names_of_fonts_are_made_of_whole_words() {
     let names = |value: &str| font_families(value);
     for (value, expected) in [("Times  New\tRoman", "Times New Roman"), ("-apple-system", "-apple-system"), ("a1 b2", "a1 b2"), (r"\31 a", "1a"), (r"a\20 b", "a b"), ("\u{ff2d}\u{ff33} \u{30b4}", "\u{ff2d}\u{ff33} \u{30b4}"),
         ("'inherit'", "inherit"), ("'1 a'", "1 a"), ("inherited", "inherited"), ("_a --b", "_a --b")] {
-        assert_eq!(names(value), Some(vec![expected.to_string()]), "{value}");
+        assert_eq!(names(value), Some(vec![FontFamily::from(expected)]), "{value}");
     }
     for value in ["a 1", "1a", "a 2b", "a #b", "a.b", "a+b", "a'b'", "'a' b", "'a' 'b'", "inherit", "a, inherit", "a initial", "UNSET b", "default", "a, revert-layer", r"inheri\74", "a\u{d7}b"] { assert_eq!(names(value), None, "{value}"); }
     // Four words stand before the size.

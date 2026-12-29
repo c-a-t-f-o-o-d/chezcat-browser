@@ -52,7 +52,7 @@ impl Own {
 /// The main name of a family that a page names.
 fn family(name: &str) -> &str {
     matching::SYSTEM.iter().find(|family| family.named(name)).map(|family| family.name)
-        .or_else(|| eastern::FAMILIES.iter().find(|family| family.own == name).map(|family| family.name)).unwrap_or(name)
+        .or_else(|| eastern::FAMILIES.iter().find(|family| crate::font::same_name(family.own, name)).map(|family| family.name)).unwrap_or(name)
 }
 
 /// A font and what is known about it. It has an origin when Windows has it.
@@ -115,7 +115,7 @@ impl OnUse {
     /// The fonts that a name leads to.
     fn named<'n>(&'n self, name: &'n str) -> impl Iterator<Item = usize> + 'n {
         let family = family(name);
-        (0..self.0.len()).filter(move |&at| [FONTS[at].family, FONTS[at].alone].iter().any(|own| own.eq_ignore_ascii_case(family) && !own.is_empty()))
+        (0..self.0.len()).filter(move |&at| [FONTS[at].family, FONTS[at].alone].iter().any(|own| !own.is_empty() && crate::font::same_name(own, family)))
     }
 
     /// The best font of a family for a text, or for one character of it, if it

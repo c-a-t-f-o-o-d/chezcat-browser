@@ -44,7 +44,7 @@ fn mathml_sizes_follow_the_script_level() {
 #[test]
 fn mathml_defaults_reset_text_and_keep_page_rules() {
     let math = of("<div style='font:italic bold 20px Arial;letter-spacing:3px;direction:rtl;line-height:3;color:#123456'><math id=t></math></div>");
-    assert_eq!((math.font_families, math.font_weight, math.italic, math.font_size), (vec!["math".to_string()], 400, false, 20.0));
+    assert_eq!((math.font_families, math.font_weight, math.italic, math.font_size), (vec!["math".into()], 400, false, 20.0));
     assert_eq!((math.letter_spacing, math.spacing_rtl, math.color), (Length::Px(0.0), false, 0x123456));
     assert!(matches!(math.line_height, LineHeight::Normal));
     assert_eq!((math.display, of("<math id=t display=BLOCK></math>").display), (Display::Inline, Display::Block));

@@ -35,16 +35,16 @@ type Key = (usize, usize, u16);
 enum Parsed {
     Inherit,
     Initial,
-    Family(Vec<String>),
+    Family(Vec<FontFamily>),
     Weight(u16),
     Slant(crate::fonts::Slant),
     Shorthand(FontShorthand),
     Invalid,
 }
 
-fn family_bytes(families: &[String]) -> usize {
+fn family_bytes(families: &[FontFamily]) -> usize {
     families.iter().fold(0usize, |bytes, family| {
-        bytes.saturating_add(family.len()).saturating_add(std::mem::size_of::<String>())
+        bytes.saturating_add(family.bytes())
     })
 }
 

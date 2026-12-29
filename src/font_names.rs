@@ -19,6 +19,21 @@ fn folded(text: impl Iterator<Item = char>) -> impl Iterator<Item = char> {
 /// Whether two names are the same apart from case.
 fn same(one: impl Iterator<Item = char>, other: &str) -> bool { folded(one).eq(folded(other.chars())) }
 
+/// A name without its case, to look it up.
+pub(crate) fn folded_name(name: &str) -> String {
+    if name.is_ascii() { name.to_ascii_lowercase() } else { folded(name.chars()).collect() }
+}
+
+/// Whether two names of families are the same. Most have ASCII letters alone.
+/// https://www.w3.org/TR/css-fonts-4/#localized-name-matching
+pub(crate) fn same_name(one: &str, other: &str) -> bool {
+    // Most pairs differ in their first letter already.
+    if let (Some(first), Some(second)) = (one.as_bytes().first(), other.as_bytes().first()) {
+        if first.is_ascii() && second.is_ascii() && !first.eq_ignore_ascii_case(second) { return false; }
+    }
+    one.eq_ignore_ascii_case(other) || !(one.is_ascii() && other.is_ascii()) && same(one.chars(), other)
+}
+
 /// Whether the bytes of a record are this name.
 fn is(platform: u16, encoding: u16, text: &[u8], name: &str) -> bool {
     // The codes of the old Macintosh scripts, and of Windows before Unicode.

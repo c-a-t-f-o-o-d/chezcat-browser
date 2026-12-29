@@ -122,5 +122,7 @@ fn every_system_font_is_in_the_register_once() {
         list.dedup();
         assert_eq!(list.len(), count);
     }
-    for generic in ["serif", "sans-serif", "monospace", "system-ui"] { assert!(names.iter().any(|name| name == generic), "{generic}"); }
+    // Every kind that must have a font has one. That for formulas is found apart.
+    for kind in [Generic::Serif, Generic::SansSerif, Generic::Monospace, Generic::SystemUi, Generic::Cursive, Generic::Fantasy] { assert!(generic(kind).is_some(), "{kind:?}"); }
+    for kind in [Generic::Math, Generic::UiRounded, Generic::Fangsong, Generic::Kai, Generic::KhmerMul, Generic::Nastaliq] { assert!(generic(kind).is_none(), "{kind:?}"); }
 }
