@@ -58,7 +58,6 @@ pub(super) struct AskedFiles {
     nodes: Vec<usize>,
     pictures: PictureBases,
     first: Option<usize>,
-    network: Option<crate::loader::ParserNetwork>,
     /// Scripts with `async` that arrived before the parser reached them.
     early: Vec<(DynamicScript, script_resources::OrderedResult)>,
 }
@@ -66,10 +65,10 @@ pub(super) struct AskedFiles {
 impl AskedFiles {
     /// The caller has the whole markup in its place.
     pub(super) fn new(doc: &Document, page: &crate::navigation::Location, base: &crate::navigation::Location,
-        mut nodes: Vec<usize>, network: Option<crate::loader::ParserNetwork>) -> Self
+        mut nodes: Vec<usize>) -> Self
     {
         nodes.extend((0..doc.nodes.len()).filter(|&node| crate::html::html_name(&doc.nodes[node]) == "img"));
-        Self { nodes, pictures: PictureBases::new(doc, page, base), first: doc.first_base(), network, early: Vec::new() }
+        Self { nodes, pictures: PictureBases::new(doc, page, base), first: doc.first_base(), early: Vec::new() }
     }
 
     /// The parser has gone back to its first script.
@@ -139,7 +138,6 @@ impl Bridge<'_> {
             let base = before(node, tag(doc, node) == "img").unwrap_or(&base);
             asked != base && names_another_file(doc, node, asked, base)
         }).collect();
-        let network = files.network.clone();
         let mut early = Vec::new();
         for (request, answer) in std::mem::take(&mut files.early) {
             if !doc.nodes.connected(request.node) { files.early.push((request, answer)); continue; }
@@ -150,15 +148,15 @@ impl Bridge<'_> {
         self.state.release_scripts(early);
         let mut images = Vec::new();
         for node in moved {
-            let Some(network) = network.as_ref().filter(|_| tag(self.doc, node) != "img") else { images.push(node); continue };
+            if tag(self.doc, node) == "img" { images.push(node); continue; }
             // The request starts from the base of its place.
             let now = self.state.dynamic.base.clone();
             if let Some(before) = before(node, false) { self.state.dynamic.base = Some(before.clone()); }
             let asked = if html_script_element(self.doc, node) || tag(self.doc, node) == "script" {
-                self.ask_for_moved_script(node, network.clone());
+                self.ask_for_moved_script(node);
                 Ok(())
             } else {
-                self.ask_for_moved_sheet(node, network)
+                self.ask_for_moved_sheet(node)
             };
             self.state.dynamic.base = now;
             if let Err(error) = asked { self.state.log(&format!("CSS node {node} did not load: {error}")); }

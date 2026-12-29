@@ -1,6 +1,6 @@
 //! The parsed documents that wait on the page side for their start. The window
 //! gets the number of a document and the facts it needs, and never the tree.
-use super::numbered::{reach, Number, Numbered, Records, Side};
+use super::numbered::{reach, Numbered, Owned, Records, Side};
 use super::Loaded;
 use crate::embedded_video::AuthoredVideo;
 use crate::html::Document;
@@ -36,10 +36,10 @@ impl DocumentNumber {
 }
 
 /// What the window knows about a document that waits. A document that nobody
-/// took goes away with the last of these.
+/// took goes away with this.
 #[derive(Debug)]
 pub(crate) struct WaitingDocument {
-    tree: Number<Tree>,
+    tree: Owned<Tree>,
     pub(crate) title: String,
     pub(crate) content_type: String,
     /// The first player in the markup.
@@ -54,7 +54,7 @@ impl WaitingDocument {
             title: document.title.clone(),
             content_type: document.content_type.clone(),
             video: AuthoredVideo::find(&document),
-            tree: Number::keep(side, Tree(Some(Box::new(document)))),
+            tree: Owned::keep(side, Tree(Some(Box::new(document)))),
         }
     }
 
@@ -73,6 +73,7 @@ impl<D> Loaded<D> {
             media_node: self.media_node,
             audio: self.audio,
             network: self.network,
+            allowance: self.allowance,
             location: self.location,
             request: self.request,
             cookie_same_site: self.cookie_same_site,

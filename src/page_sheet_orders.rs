@@ -24,7 +24,7 @@ pub(crate) struct SheetOrder {
     pub(crate) sheet_bytes: usize,
     pub(crate) storage_limit: usize,
     /// Set for a sheet of the markup. It shares the allowance of the load.
-    pub(crate) parser_network: Option<crate::loader::ParserNetwork>,
+    pub(crate) from_markup: bool,
     /// The parser made the element, so a script can wait for the sheet.
     pub(crate) awaited: bool,
     /// The text of a style element, for the sheets that it imports. The target
@@ -35,7 +35,7 @@ pub(crate) struct SheetOrder {
 }
 
 #[cfg(test)]
-crate::wire::wire!(struct SheetOrder { number, node, policy_node, mode, target, origin, nonce, integrity, policy, error, sheet_bytes, storage_limit, parser_network, awaited, inline, environment });
+crate::wire::wire!(struct SheetOrder { number, node, policy_node, mode, target, origin, nonce, integrity, policy, error, sheet_bytes, storage_limit, from_markup, awaited, inline, environment });
 
 impl SheetOrder {
     /// The bytes that this copy owns besides its slot. All sheets of a
@@ -89,7 +89,7 @@ impl Page {
                 error: request.error.clone(),
                 sheet_bytes: request.limits.sheet_bytes,
                 storage_limit: request.storage_limit,
-                parser_network: request.parser_network.clone(),
+                from_markup: request.from_markup,
                 awaited: sheets.parsed.contains(&request.node),
                 inline: request.inline.clone(),
                 environment: request.environment,

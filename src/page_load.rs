@@ -12,7 +12,6 @@ mod tests;
 /// What the user and the window set for the page.
 #[derive(Clone, Debug)]
 pub(super) struct PageOptions {
-    pub(super) mode: http::FetchMode,
     /// Whether the document waits for its pictures.
     pub(super) complete: bool,
     pub(super) javascript: bool,
@@ -27,9 +26,8 @@ pub(super) struct PageOptions {
 }
 
 impl PageOptions {
-    pub(super) fn new(options: &LoadOptions, mode: http::FetchMode) -> Self {
+    pub(super) fn new(options: &LoadOptions) -> Self {
         Self {
-            mode,
             complete: false,
             javascript: options.javascript,
             parser_async_scripts: options.parser_async_scripts,
@@ -160,6 +158,7 @@ pub(super) fn open(
         media_node,
         audio: opened.audio,
         network: None,
+        allowance: None,
         base: received.location.clone(),
         base_is_document_url: true,
         location: received.location,
@@ -299,7 +298,7 @@ pub(super) fn load(
         ));
         image_plan.clear();
     }
-    load_critical_resources(&mut loaded, &mut stats, cancel, port, options.mode, options.script_capacity, options.stylesheet_limits, options.parser_async_scripts)?;
+    load_critical_resources(&mut loaded, &mut stats, cancel, port, options.script_capacity, options.stylesheet_limits, options.parser_async_scripts)?;
     check_cancel(cancel)?;
     loaded.events.push(format!(
         "DISPLAY READY: {} ms after document request; style sheets, script files, fonts and images can load afterward.",
@@ -308,8 +307,8 @@ pub(super) fn load(
     let origin = loaded.csp.web_origin(&loaded.location);
     let image_policy = loaded.csp.clone();
     let notice = loaded.notice.clone();
-    if let Some(scripts) = loaded.document.parser_async_scripts.as_ref().filter(|scripts| !scripts.entries.is_empty() || !scripts.sheets.is_empty()) {
-        port.budget(scripts.network.clone(), stats.remaining_bytes());
+    if loaded.document.parser_async_scripts.as_ref().is_some_and(|scripts| !scripts.entries.is_empty() || !scripts.sheets.is_empty()) {
+        port.budget(stats.remaining_bytes());
         stats.shared_budget = true;
     }
     loaded.skipped = stats.skipped;

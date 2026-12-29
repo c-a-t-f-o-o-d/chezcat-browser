@@ -12,6 +12,8 @@ struct Job {
     request: SheetOrder,
     blocking: Arc<crate::blocking::Policy>,
     network: crate::network_trace::Trace,
+    /// Set for a file that the markup names.
+    load: Option<loader::LoadNetwork>,
     cancel: Arc<AtomicBool>,
     side: loader::numbered::Side,
 }
@@ -21,7 +23,7 @@ impl Job {
     /// of the markup only: a script that adds a link asks for its file anew.
     fn same_file(&self, other: &Self) -> bool {
         let (one, two) = (&self.request, &other.request);
-        self.epoch == other.epoch && one.parser_network.is_some() && one.parser_network == two.parser_network
+        self.epoch == other.epoch && one.from_markup && two.from_markup
             && one.policy == two.policy && one.policy.same_at(one.policy_node, two.policy_node)
             && (&one.target, &one.origin, one.mode, &one.nonce, &one.integrity, one.sheet_bytes)
                 == (&two.target, &two.origin, two.mode, &two.nonce, &two.integrity, two.sheet_bytes)
@@ -391,11 +393,11 @@ fn fetch_file(
         .with_cookie_session(cookies, Some(origin.clone()))
         .with_network_trace(job.network.clone())
         .with_resource_filter(&filter);
-    let network = job.request.parser_network.as_ref();
+    let network = job.load.as_ref();
     let mut reservation = network.map(|network| network.reserve(asked.limit, &job.cancel)).transpose()?;
     let limit = reservation.as_ref().map_or(asked.limit, loader::NetworkReservation::limit);
     let fetched = pool.fetch(crate::http::Fetch {
-        cache: network.map_or(crate::http::FetchMode::Normal, loader::ParserNetwork::mode),
+        cache: network.map_or(crate::http::FetchMode::Normal, loader::LoadNetwork::mode),
         upgrade_insecure: job.request.policy.upgrades_insecure_requests(job.request.policy_node)?,
         ..crate::http::Fetch::style(url, &origin, asked.mode, limit, crate::http::Embedder::of(&job.request.policy), &filter)
     });
@@ -496,6 +498,7 @@ impl App {
             let job = Job {
                 epoch: self.script_epoch,
                 cancel: transfers.stop_of(number),
+                load: self.load_network.clone().filter(|_| request.from_markup),
                 request,
                 blocking: Arc::new(crate::blocking::Policy::new(
                     &self.profile.data().settings.blocking,
@@ -1012,7 +1015,7 @@ document.head.appendChild(sheet);
             request.integrity = integrity.map(Into::into);
             let job = Job { side: app.page_side, epoch: app.script_epoch, request,
                 blocking: Arc::new(crate::blocking::Policy::new(&app.profile.data().settings.blocking)),
-                network: app.network.clone(), cancel: Arc::default() };
+                network: app.network.clone(), load: None, cancel: Arc::default() };
             let _ = loader::page_decode::tests::seen();
             let result = fetch(&job, &app.trust, app.cookies.clone(), &mut Vec::new());
             assert_eq!(loader::page_decode::tests::seen(), orders);
@@ -1040,7 +1043,7 @@ document.head.appendChild(sheet);
             request.storage_limit = 16 * 1024;
             worker.submit(Job { side: app.page_side, epoch: app.script_epoch, request,
                 blocking: Arc::new(crate::blocking::Policy::new(&app.profile.data().settings.blocking)),
-                network: app.network.clone(), cancel: Arc::default() }).unwrap();
+                network: app.network.clone(), load: None, cancel: Arc::default() }).unwrap();
             let deadline = Instant::now() + Duration::from_secs(6);
             let completion = loop {
                 if let Some(completion) = worker.poll() { break completion; }

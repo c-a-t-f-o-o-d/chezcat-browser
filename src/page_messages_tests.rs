@@ -195,6 +195,7 @@ fn messages_with_numbers_belong_to_the_page_of_their_line() {
     }
     // The cookies of a document that starts, and the line of a player.
     assert_eq!(commands.into_iter().collect::<Vec<_>>(), ["Install", "InstallNavigation", "Media", "StartAdmitted"]);
-    // The line of a player that a script has made.
-    assert_eq!(completions.into_iter().collect::<Vec<_>>(), ["Media", "Requests"]);
+    // The line of a player that a script has made. What a page asks for names
+    // no record.
+    assert_eq!(completions.into_iter().collect::<Vec<_>>(), ["Media"]);
 }
