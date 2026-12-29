@@ -780,7 +780,6 @@ impl Film {
 }
 
 /// The file crosses, and who draws a frame reads it.
-#[cfg(test)]
 mod bytes {
     use super::*;
     use crate::image::natural_size::Extent;

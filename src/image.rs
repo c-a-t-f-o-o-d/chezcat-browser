@@ -315,6 +315,32 @@ fn inflate_zlib(data: &[u8], expected: usize) -> ImageResult<Vec<u8>> {
     png::inflate(data, expected, &|| Ok(()))
 }
 
+/// Pictures are decoded on the page side, and nobody changes them later.
+mod bytes {
+    use super::{Animation, Bitmap, DecodedImage, ImageFrame};
+    use crate::wire::{once, wire};
+    #[cfg(test)]
+    use crate::wire::{Pick, Wire};
+    once!(Bitmap { width, height, pixels } if |read| read.width.checked_mul(read.height) == Some(read.pixels.len()));
+    #[cfg(test)]
+    impl Bitmap {
+        fn sample(pick: &mut Pick) -> Self {
+            let (width, height) = (pick.below(3), pick.below(3));
+            Self { width, height, pixels: (0..width * height).map(|_| Wire::any(pick)).collect() }
+        }
+    }
+    wire!(struct ImageFrame { bitmap, delay_ms });
+    // Whoever shows an animation starts with its first frame.
+    once!(Animation { frames, plays, film } if |read| !read.frames.is_empty());
+    #[cfg(test)]
+    impl Animation {
+        fn sample(pick: &mut Pick) -> Self {
+            Self { frames: (0..1 + pick.below(3)).map(|_| Wire::any(pick)).collect(), plays: Wire::any(pick), film: Wire::any(pick) }
+        }
+    }
+    wire!(struct DecodedImage { bitmap, animation, notice });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

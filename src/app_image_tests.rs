@@ -84,6 +84,7 @@ impl Site {
                         }
                         "/shape.svg" => { mime = "image/svg+xml"; br#"<svg xmlns="http://www.w3.org/2000/svg"><rect id="a" width="2" height="2"/></svg>"#.to_vec() }
                         "/motion.gif" => { mime = "image/gif"; include_bytes!("../pages/images/format-animated.gif").to_vec() }
+                        "/ends.ppm" => { mime = "image/x-portable-pixmap"; crate::loader::page_process::tests::ENDS.to_vec() }
                         "/bad.ppm" => { mime = "image/x-portable-pixmap"; b"not an image".to_vec() }
                         "/missing.ppm" => { status = "404 Not Found"; b"missing".to_vec() }
                         "/redirect.ppm" => {
@@ -982,6 +983,42 @@ fn node_base_uri_actual_app_admitted_csp_base_history_resources_editor_pixels_an
 
 // Worker-slot controls only: real loopback bytes and the normal decoder, with
 // no claim of background cascade/layout/paint or element-event acceptance.
+/// A picture ends the process of its tab. The tab says so and shows the next
+/// picture, and two other tabs do not notice it.
+#[test]
+fn a_picture_that_ends_its_decoder_leaves_the_window_and_the_other_tabs() {
+    use crate::loader::page_process::tests::running;
+    let site = Site::new();
+    let mut tabs: Vec<App> = (0..3).map(|_| {
+        let mut app = App::new();
+        app.resize(640, 480);
+        app.navigate_location(site.location("/fresh"), true);
+        wait(&mut app, |app| !app.is_loading() && app.title().contains("Fresh document"));
+        app
+    }).collect();
+    let show = |app: &mut App, path: &str, title: &str| {
+        eval(app, &format!("var picture = new Image(); picture.onload = function () {{ document.title = 'shown ' + picture.naturalHeight; }}; \
+            picture.onerror = function () {{ document.title = 'failed'; }}; document.body.appendChild(picture); picture.src = '{path}';"));
+        wait(app, |app| app.title().contains(title));
+        eval(app, "document.title = 'next';");
+    };
+    for app in &mut tabs { show(app, "/two.ppm", "shown 3"); }
+    let numbers: Vec<_> = tabs.iter().map(|app| running(app.page_side).unwrap()).collect();
+    assert_eq!(numbers.iter().collect::<std::collections::BTreeSet<_>>().len(), 3, "each tab has a process");
+    show(&mut tabs[1], "/ends.ppm", "failed");
+    assert!(tabs[1].events.iter().any(|event| event.ends_with(": The page process has ended.")), "{:?}", tabs[1].events);
+    for at in [0, 2] {
+        show(&mut tabs[at], "/one.ppm", "shown 1");
+        assert_eq!(running(tabs[at].page_side), Some(numbers[at]));
+    }
+    // The page has not loaded this one before.
+    show(&mut tabs[1], "/one.ppm", "shown 1");
+    assert!(running(tabs[1].page_side).is_some_and(|number| number != numbers[1]));
+    let side = tabs[0].page_side;
+    drop(tabs);
+    assert_eq!(running(side), None, "a tab that closes takes its process along");
+}
+
 fn image_slot_job(app: &App, site: &Site, background: bool, generation: u64, source: &str) -> Job {
     let origin = site.location("/start");
     Job {
