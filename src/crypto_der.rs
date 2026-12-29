@@ -1683,6 +1683,102 @@ pub fn admit_date(date: &DerDate, context: DateAdmission) -> Result<(), TimeAdmi
     Ok(())
 }
 
+const TIME_OF_DAY_TAG: Tag = Tag { class: TagClass::Universal, constructed: false, number: 32 };
+
+/// A local HMS clock mark. End midnight stays distinct from start midnight;
+/// neither value implies a date, a UTC offset, or an absolute instant.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DerTimeOfDay {
+    pub hour: u8,
+    pub minute: u8,
+    pub second: u8,
+}
+
+/// Evidence supplied by a consumer for one named local scale, date and label.
+/// `positive` is an admitted applicability fact, not a host-clock lookup.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LocalLeapCoverage<'a> {
+    pub date: DerDate,
+    pub local_scale: &'a str,
+    pub hour: u8,
+    pub minute: u8,
+    pub positive: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TimeOfDayAdmission<'a> {
+    pub date: Option<DerDate>,
+    pub local_scale: Option<&'a str>,
+    pub leap_coverage: Option<LocalLeapCoverage<'a>>,
+}
+
+fn time_of_day_fields(value: &DerTimeOfDay) -> bool {
+    value.hour <= 24 && value.minute <= 59 && value.second <= 60
+        && (value.hour != 24 || (value.minute == 0 && value.second == 0))
+}
+
+pub fn time_of_day_value(tlv: Tlv<'_>) -> Result<DerTimeOfDay, String> {
+    let bytes = tlv.value;
+    if tlv.tag != TIME_OF_DAY_TAG || bytes.len() != 6 || !bytes.iter().all(u8::is_ascii_digit) {
+        return Err("Expected canonical primitive DER TIME-OF-DAY hhmmss.".into());
+    }
+    let value = DerTimeOfDay {
+        hour: generalized_time_field(&bytes[..2]) as u8,
+        minute: generalized_time_field(&bytes[2..4]) as u8,
+        second: generalized_time_field(&bytes[4..6]) as u8,
+    };
+    if !time_of_day_fields(&value) {
+        return Err("Invalid DER TIME-OF-DAY clock fields.".into());
+    }
+    Ok(value)
+}
+
+pub fn decode_time_of_day(input: &[u8]) -> Result<DerTimeOfDay, String> {
+    time_of_day_value(decode_exact(input)?)
+}
+
+pub fn encode_time_of_day(value: &DerTimeOfDay) -> Result<Vec<u8>, String> {
+    if !time_of_day_fields(value) {
+        return Err("Invalid TIME-OF-DAY clock fields.".into());
+    }
+    let mut bytes = [b'0'; 6];
+    bytes[0] += value.hour / 10;
+    bytes[1] += value.hour % 10;
+    bytes[2] += value.minute / 10;
+    bytes[3] += value.minute % 10;
+    bytes[4] += value.second / 10;
+    bytes[5] += value.second % 10;
+    encode(TIME_OF_DAY_TAG, &bytes)
+}
+
+/// A second-60 label needs matching external local-scale and date evidence.
+/// Other labels remain abstract local clock marks without occurrence claims.
+pub fn admit_time_of_day(value: &DerTimeOfDay, context: TimeOfDayAdmission<'_>)
+    -> Result<(), TimeAdmissionError>
+{
+    if !time_of_day_fields(value) {
+        return Err(TimeAdmissionError::InapplicableOccurrence);
+    }
+    if value.second != 60 {
+        return Ok(());
+    }
+    let date = context.date.ok_or(TimeAdmissionError::ContextUnavailable)?;
+    if !der_date_fields(&date) {
+        return Err(TimeAdmissionError::InapplicableOccurrence);
+    }
+    let scale = context.local_scale.filter(|scale| !scale.is_empty())
+        .ok_or(TimeAdmissionError::ContextUnavailable)?;
+    let coverage = context.leap_coverage.filter(|coverage|
+        coverage.date == date && coverage.local_scale == scale
+            && coverage.hour == value.hour && coverage.minute == value.minute)
+        .ok_or(TimeAdmissionError::ContextUnavailable)?;
+    if coverage.positive {
+        Ok(())
+    } else {
+        Err(TimeAdmissionError::InapplicableOccurrence)
+    }
+}
+
 const TIME_TAG: Tag = Tag { class: TagClass::Universal, constructed: false, number: 14 };
 
 /// A bounded canonical TIME transfer candidate for the complete Basic-date,
@@ -5287,5 +5383,77 @@ mod tests {
         ] {
             assert!(decode_date(&frame).is_err(), "accepted {frame:?}");
         }
+    }
+
+    #[test]
+    fn time_of_day_preserves_local_hms_and_distinct_midnights() {
+        for value in [
+            DerTimeOfDay { hour: 0, minute: 0, second: 0 },
+            DerTimeOfDay { hour: 24, minute: 0, second: 0 },
+            DerTimeOfDay { hour: 17, minute: 23, second: 45 },
+            DerTimeOfDay { hour: 5, minute: 29, second: 60 },
+        ] {
+            let frame = encode_time_of_day(&value).unwrap();
+            assert_eq!(&frame[..3], &[0x1f, 0x20, 6]);
+            assert_eq!(decode_time_of_day(&frame).unwrap(), value);
+        }
+        assert_ne!(DerTimeOfDay { hour: 0, minute: 0, second: 0 },
+                   DerTimeOfDay { hour: 24, minute: 0, second: 0 });
+        assert_eq!(encode_time_of_day(&DerTimeOfDay { hour: 17, minute: 23, second: 45 }).unwrap(),
+                   b"\x1f\x20\x06172345");
+    }
+
+    #[test]
+    fn time_of_day_rejects_bad_fields_and_noncanonical_transfer() {
+        for value in [
+            DerTimeOfDay { hour: 24, minute: 0, second: 1 },
+            DerTimeOfDay { hour: 24, minute: 1, second: 0 },
+            DerTimeOfDay { hour: 25, minute: 0, second: 0 },
+            DerTimeOfDay { hour: 10, minute: 60, second: 0 },
+            DerTimeOfDay { hour: 10, minute: 0, second: 61 },
+        ] {
+            assert!(encode_time_of_day(&value).is_err());
+        }
+        for content in [b"240001".as_slice(), b"240100", b"250000", b"106000", b"100061",
+                        b"1723", b"172345Z", b"17:2345", b"172345."] {
+            assert!(decode_time_of_day(&encode(TIME_OF_DAY_TAG, content).unwrap()).is_err());
+        }
+        let good = b"\x1f\x20\x06172345";
+        for frame in [
+            [good.as_slice(), &[0]].concat(),
+            b"\x3f\x20\x06172345".to_vec(),
+            b"\x1f\x80\x20\x06172345".to_vec(),
+            b"\x1f\x20\x81\x06172345".to_vec(),
+            b"\x1f\x20\x80172345".to_vec(),
+        ] {
+            assert!(decode_time_of_day(&frame).is_err());
+        }
+    }
+
+    #[test]
+    fn time_of_day_leap_label_needs_matching_local_evidence() {
+        let value = DerTimeOfDay { hour: 5, minute: 29, second: 60 };
+        let ordinary = DerTimeOfDay { hour: 17, minute: 23, second: 45 };
+        let date = DerDate { year: 2020, month: 1, day: 2 };
+        let coverage = LocalLeapCoverage {
+            date, local_scale: "consumer-local-scale", hour: 5, minute: 29, positive: true,
+        };
+        let mut context = TimeOfDayAdmission {
+            date: None, local_scale: None, leap_coverage: None,
+        };
+        assert_eq!(admit_time_of_day(&ordinary, context), Ok(()));
+        assert_eq!(admit_time_of_day(&value, context), Err(TimeAdmissionError::ContextUnavailable));
+        context.date = Some(date);
+        context.local_scale = Some("consumer-local-scale");
+        context.leap_coverage = Some(coverage);
+        assert_eq!(admit_time_of_day(&value, context), Ok(()));
+        context.leap_coverage = Some(LocalLeapCoverage { positive: false, ..coverage });
+        assert_eq!(admit_time_of_day(&value, context), Err(TimeAdmissionError::InapplicableOccurrence));
+        context.leap_coverage = Some(LocalLeapCoverage { hour: 6, ..coverage });
+        assert_eq!(admit_time_of_day(&value, context), Err(TimeAdmissionError::ContextUnavailable));
+        context.leap_coverage = Some(LocalLeapCoverage { local_scale: "other", ..coverage });
+        assert_eq!(admit_time_of_day(&value, context), Err(TimeAdmissionError::ContextUnavailable));
+        context.date = Some(DerDate { year: 2020, month: 2, day: 30 });
+        assert_eq!(admit_time_of_day(&value, context), Err(TimeAdmissionError::InapplicableOccurrence));
     }
 }
