@@ -44,7 +44,6 @@ pub(in crate::app) struct AuthorizedFill {
     number: FillNumber,
 }
 
-#[cfg(test)]
 mod bytes {
     use super::*;
     use crate::wire::wire;

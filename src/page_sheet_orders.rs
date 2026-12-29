@@ -34,7 +34,6 @@ pub(crate) struct SheetOrder {
     pub(crate) environment: crate::text_codec::Encoding,
 }
 
-#[cfg(test)]
 crate::wire::wire!(struct SheetOrder { number, node, policy_node, mode, target, origin, nonce, integrity, policy, error, sheet_bytes, storage_limit, from_markup, awaited, inline, environment });
 
 impl SheetOrder {

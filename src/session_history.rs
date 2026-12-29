@@ -338,7 +338,6 @@ pub(crate) struct Stack {
     // Scroll updates still invalidate prepared operations through `revision`.
     active_entry_revision: u64,
     /// The entries that the copy of the window does not have like this yet.
-    #[cfg(test)]
     news: history_bytes::News,
 }
 
@@ -353,7 +352,6 @@ pub(crate) struct TraversalView {
     index: usize,
     len: usize,
 }
-#[cfg(test)]
 crate::wire::wire!(struct TraversalView { scroll_restoration, document, revision, active_entry_revision, pending, index, len });
 
 #[derive(Debug)]
@@ -363,7 +361,6 @@ pub(crate) struct HistoryPresentation {
     url: Option<crate::url::HttpUrl>,
     fragment: Option<String>,
 }
-#[cfg(test)]
 crate::wire::wire!(struct HistoryPresentation { address, controls, url, fragment });
 
 impl HistoryPresentation {
@@ -383,7 +380,6 @@ pub(crate) struct Traversal {
     observed: TraversalView,
     target: usize,
 }
-#[cfg(test)]
 crate::wire::wire!(struct Traversal { observed, target });
 
 /// Trusted navigation data for the owning tab. Script history.state stays in the stack.
@@ -396,7 +392,6 @@ pub(crate) struct TraversalTarget {
     scroll: i32,
     document: u64,
 }
-#[cfg(test)]
 crate::wire::wire!(struct TraversalTarget { selection, index, location, request, restored_scroll, scroll, document });
 
 impl std::fmt::Debug for TraversalTarget {
@@ -479,7 +474,6 @@ impl Stack {
             limit,
             revision: 0,
             active_entry_revision: 0,
-            #[cfg(test)]
             news: Default::default(),
         }
     }
@@ -667,7 +661,6 @@ impl Stack {
     }
     /// For the copy of the window, when the page is in another process.
     fn has_changed(&mut self, _index: usize) {
-        #[cfg(test)]
         self.news.add(_index);
     }
 
@@ -786,10 +779,8 @@ impl Stack {
     }
 }
 
-#[cfg(test)]
 #[path = "session_state_bytes.rs"]
 mod bytes;
-#[cfg(test)]
 #[path = "session_history_bytes.rs"]
 mod history_bytes;
 

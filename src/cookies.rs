@@ -38,8 +38,9 @@ pub struct Session {
 #[path = "page_cookies.rs"]
 mod page_cookies;
 pub(crate) use page_cookies::Door;
+pub(crate) use page_cookies::there::{hear, let_go};
 #[cfg(test)]
-pub(crate) use page_cookies::there::{doors, hear, let_go};
+pub(crate) use page_cookies::there::doors;
 
 #[derive(Default)]
 struct Store {

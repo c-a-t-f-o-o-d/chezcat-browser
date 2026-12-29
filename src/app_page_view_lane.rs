@@ -13,7 +13,6 @@ pub(super) enum Ask {
     Scroll(Scroll),
 }
 
-#[cfg(test)]
 crate::wire::wire!(enum Ask { View(view), Scroll(scroll) });
 
 impl Message for Ask {
@@ -82,9 +81,8 @@ impl ViewLane {
     }
 
     /// The end of a window whose page is in another process.
-    #[cfg(test)]
     pub(super) fn there(page: crate::loader::page_process::lines::Speaker, side: Side) -> Self {
-        Self { page: Sender::there(side, move |ask| { page.say(&ask); }), asked: RefCell::default(), pause: Pause::default() }
+        Self { page: Sender::there(side, move |ask| { page.say(&ask); }), asked: RefCell::default(), #[cfg(test)] pause: Pause::default() }
     }
 
     /// Ask for this view in place of every one before it.
@@ -143,7 +141,9 @@ mod tests {
 
     #[test]
     fn views_and_scrolls_survive_as_bytes() {
-        use crate::wire::{check, Pick, Wire};
+        use crate::wire::{check, Wire};
+        #[cfg(test)]
+        use crate::wire::Pick;
         let mut pick = Pick::default();
         for round in 0.. {
             if round >= 60 && pick.unseen().is_empty() { break; }

@@ -94,7 +94,6 @@ pub(super) fn populate(
 #[derive(Clone, Copy, Debug)]
 pub(super) struct HomeLook { theme: u16, artwork: bool }
 
-#[cfg(test)]
 crate::wire::wire!(struct HomeLook { theme, artwork });
 
 impl HomeLook {

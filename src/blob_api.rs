@@ -51,9 +51,7 @@ pub(crate) struct Data {
     file: Option<Box<FileMetadata>>,
 }
 
-#[cfg(test)]
 crate::wire::wire!(struct Data { bytes, media_type, file });
-#[cfg(test)]
 crate::wire::wire!(struct FileMetadata { name, last_modified });
 
 impl std::fmt::Debug for Data {

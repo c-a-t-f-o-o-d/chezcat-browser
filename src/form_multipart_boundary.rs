@@ -18,7 +18,6 @@ pub(crate) fn escaped_parameter_byte(byte: u8) -> Option<&'static [u8]> {
 pub(crate) struct MultipartBoundary([u8; BOUNDARY_LEN]);
 
 /// Only the digits cross. A boundary of another form cannot be read.
-#[cfg(test)]
 impl crate::wire::Wire for MultipartBoundary {
     fn write(&self, out: &mut crate::wire::Output) { out.extend_from_slice(&self.0[PREFIX.len()..]); }
     fn read(input: &mut crate::wire::Input<'_>) -> Result<Self, crate::wire::Broken> {
@@ -29,6 +28,7 @@ impl crate::wire::Wire for MultipartBoundary {
         boundary[PREFIX.len()..].copy_from_slice(digits);
         Ok(Self(boundary))
     }
+    #[cfg(test)]
     fn any(pick: &mut crate::wire::Pick) -> Self { Self::from_entropy(std::array::from_fn(|_| pick.number() as u8)) }
 }
 

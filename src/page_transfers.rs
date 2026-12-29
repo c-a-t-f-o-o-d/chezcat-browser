@@ -34,7 +34,6 @@ pub(crate) struct TransferOrder {
     pub(crate) storage_limit: usize,
 }
 
-#[cfg(test)]
 crate::wire::wire!(struct TransferOrder {
     number, target, consumer, origin, outgoing, credentials, redirect, origin_header, target_scope, cache_mode, policy, referrer,
     integrity, timeout, response_limit, force_preflight, observe_upload, storage_limit,
@@ -49,7 +48,6 @@ pub(crate) struct ReplyHead {
     status_text: String,
     headers: Vec<(String, String)>,
 }
-#[cfg(test)]
 crate::wire::wire!(struct ReplyHead { url, redirected, kind, status, status_text, headers });
 
 /// What the window tells about a request.
@@ -61,7 +59,6 @@ pub(crate) enum News {
     Finished { head: ReplyHead, bytes: Vec<u8>, encoded_body_bytes: usize, fragment: Option<String> },
     Failed(Failure),
 }
-#[cfg(test)]
 crate::wire::wire!(enum News { UploadSent, Headers(head), Body { bytes, whole }, Finished { head, bytes, encoded_body_bytes, fragment }, Failed(failure) });
 
 /// News for the request with this number.
@@ -79,7 +76,6 @@ pub(crate) enum Change {
     Stop,
 }
 
-#[cfg(test)]
 crate::wire::wire!(enum Change { Abort, Timeout(millis), Stop });
 
 #[cfg(test)]
@@ -108,7 +104,6 @@ pub(crate) struct Changes {
     last: Arc<AtomicU64>,
     window: Arc<Transfers>,
     /// The way to a window in another process.
-    #[cfg(test)]
     there: Option<Arc<crate::loader::page_process::lines::Speaker>>,
 }
 
@@ -153,9 +148,8 @@ impl Reached {
 }
 
 impl Changes {
-    pub(crate) fn to(window: &Arc<Transfers>) -> Self { Self { last: Arc::default(), window: window.clone(), #[cfg(test)] there: None } }
+    pub(crate) fn to(window: &Arc<Transfers>) -> Self { Self { last: Arc::default(), window: window.clone(), there: None } }
 
-    #[cfg(test)]
     pub(crate) fn there(window: crate::loader::page_process::lines::Speaker) -> Self { Self { there: Some(Arc::new(window)), ..Self::default() } }
 
     pub(crate) fn number(&self) -> u64 {
@@ -163,7 +157,6 @@ impl Changes {
     }
 
     pub(super) fn send(&self, number: u64, change: Change) {
-        #[cfg(test)]
         if let Some(there) = &self.there {
             there.say(&(number, change));
             return;
@@ -184,7 +177,6 @@ impl Changes {
 /// For the window.
 impl Transfers {
     /// A change that a page process has sent.
-    #[cfg(test)]
     pub(crate) fn hear(&self, input: &mut crate::wire::Input<'_>) -> Result<(), crate::wire::Broken> {
         let (number, change) = crate::wire::Wire::read(input)?;
         self.arrive(number, change);

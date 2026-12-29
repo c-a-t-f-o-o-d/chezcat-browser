@@ -85,7 +85,6 @@ pub(crate) struct Measure {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Admitted { Whole, WithoutMotion }
 
-#[cfg(test)]
 mod bytes {
     use super::*;
     use crate::wire::wire;

@@ -77,13 +77,13 @@ pub(super) fn same(one: &Available, two: &Available) -> bool {
     }))
 }
 
+crate::wire::wire!(enum Wanted { Elements { address, sheet }, Picture { address, cors } });
+crate::wire::wire!(enum Resource { Document, File(file), Picture(picture) });
+
 #[cfg(test)]
 mod bytes {
     use super::*;
-    use crate::wire::wire;
     const DRAWING: &[u8] = b"<svg xmlns='http://www.w3.org/2000/svg' width='2' height='2'><rect id='a' width='2' height='2'/></svg>";
-    wire!(enum Wanted { Elements { address, sheet }, Picture { address, cors } });
-    wire!(enum Resource { Document, File(file), Picture(picture) });
 
     #[test]
     fn a_copy_has_the_same_files_until_one_changes() {

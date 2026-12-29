@@ -163,12 +163,12 @@ impl DomString {
 impl From<String> for DomString {fn from(projection:String)->Self{Self {projection,units:None}}}
 impl From<&str> for DomString {fn from(text:&str)->Self{Self::from(text.to_owned())}}
 /// Its code units cross. The text for the screen follows from them.
-#[cfg(test)]
 impl crate::wire::Wire for DomString {
     fn write(&self, out: &mut crate::wire::Output) { self.code_units().collect::<Vec<u16>>().write(out); }
     fn read(input: &mut crate::wire::Input<'_>) -> Result<Self, crate::wire::Broken> {
         Self::from_units(&Vec::<u16>::read(input)?, usize::MAX).map_err(|_| crate::wire::Broken::Value)
     }
+    #[cfg(test)]
     fn any(pick: &mut crate::wire::Pick) -> Self {
         let units: &[u16] = [&[][..], &[0x61, 0xe4], &[0xd83d, 0xde00], &[0x61, 0xd800]][pick.below(4)];
         Self::from_units(units, usize::MAX).unwrap()

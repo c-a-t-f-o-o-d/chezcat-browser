@@ -45,7 +45,6 @@ pub(crate) enum ResourceResult {
     Retired,
 }
 
-#[cfg(test)]
 mod bytes {
     use super::*;
     use crate::wire::wire;

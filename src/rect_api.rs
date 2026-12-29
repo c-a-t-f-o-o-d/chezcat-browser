@@ -20,7 +20,6 @@ pub(super) struct Data { values: [f64; 4], mutable: bool, shape: Shape }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Shape { Rect, Point }
 
-#[cfg(test)]
 crate::wire::wire!(enum Shape { Rect, Point });
 
 impl Data {

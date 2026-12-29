@@ -216,15 +216,17 @@ impl SentBook {
     }
 }
 
-#[cfg(test)]
 mod bytes {
     use super::*;
-    use crate::wire::{across_line, once, wire, Broken, Input, Output, Pick, Wire};
+    use crate::wire::{once, wire, Broken, Input, Output, Wire};
+    #[cfg(test)]
+    use crate::wire::{across_line, Pick};
 
     /// A sealed value never changes, so it crosses once.
     impl<T: Wire> Wire for Sealed<T> {
         fn write(&self, out: &mut Output) { self.0.write(out); }
         fn read(input: &mut Input<'_>) -> Result<Self, Broken> { Wire::read(input).map(Self) }
+        #[cfg(test)]
         fn any(pick: &mut Pick) -> Self { Self(Wire::any(pick)) }
     }
 
@@ -256,6 +258,7 @@ mod bytes {
             let on_use = on_use::OnUse(on_use.into_iter().map(on_use::Sleeping::at).collect());
             Ok(Self { faces, math: late(math), emoji: late(emoji), on_use, ..Self::none() })
         }
+        #[cfg(test)]
         fn any(pick: &mut Pick) -> Self {
             let face = Face::of_page("A".into(), Extent::new(400, false), Arc::new(Font::parse(&crate::font::tests::fixture_font()).unwrap()), Vec::new(), FontSettings::default());
             let late = |origin| Late { origin, ..Late::default() };
@@ -271,6 +274,7 @@ mod bytes {
     impl Wire for Drawn {
         fn write(&self, out: &mut crate::wire::Output) { self.sealed.write(out); }
         fn read(input: &mut Input<'_>) -> Result<Self, Broken> { Ok(Self { sealed: Wire::read(input)?, own: Arc::default() }) }
+        #[cfg(test)]
         fn any(pick: &mut Pick) -> Self { Self { sealed: Wire::any(pick), own: Arc::default() } }
     }
 
@@ -278,9 +282,11 @@ mod bytes {
     impl Wire for Book {
         fn write(&self, out: &mut crate::wire::Output) { self.sent().write(out); }
         fn read(input: &mut Input<'_>) -> Result<Self, Broken> { Ok(SentBook::read(input)?.open(None)) }
+        #[cfg(test)]
         fn any(pick: &mut Pick) -> Self { SentBook::any(pick).open(None) }
     }
 
+    #[cfg(test)]
     pub(super) fn crossed(side: crate::loader::numbered::Side, book: &Book, here: Option<&PageFonts>) -> Book { across_line(side, book.sent()).open(here) }
 }
 

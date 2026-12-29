@@ -214,6 +214,7 @@ pub(in crate::app) static SIZES: std::sync::Mutex<std::collections::BTreeMap<cra
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(test)]
     use crate::wire::Pick;
 
     fn cross(page: &mut Pixels, window: &mut Pixels, now: Pixels) -> (usize, Canvas) {

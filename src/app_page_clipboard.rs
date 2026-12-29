@@ -19,7 +19,6 @@ pub(crate) struct Offer{node:Option<usize>,action:Option<Take>}
 impl std::fmt::Debug for Offer{
     fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{f.write_str("Clipboard offer")}
 }
-#[cfg(test)]
 mod bytes{
     use super::*;
     use crate::wire::wire;

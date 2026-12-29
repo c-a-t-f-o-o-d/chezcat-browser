@@ -25,7 +25,6 @@ pub(crate) struct PageMediaResult {
     fault: Option<String>,
 }
 
-#[cfg(test)]
 mod bytes {
     use super::*;
     use crate::wire::wire;

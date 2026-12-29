@@ -17,6 +17,14 @@ const START: &[u8] = b"\x01page process\x02";
 
 pub(super) fn command() -> Result<Command, String> { command_for("orders") }
 
+/// Page sides whose program cannot be found.
+pub(crate) static MISSING: Mutex<Vec<Side>> = Mutex::new(Vec::new());
+
+pub(super) fn may_start(side: Side) -> Result<(), String> {
+    if !held(&MISSING).contains(&side) { return Ok(()); }
+    Process::start(side, &mut Command::new("a program that is missing")).map(drop)
+}
+
 fn command_for(work: &str) -> Result<Command, String> {
     let mut command = Command::new(std::env::current_exe().map_err(|error| error.to_string())?);
     command.args(["loader::page_process::tests::a_page_process_serves", "--exact", "--nocapture", "--test-threads=1"]).env(SERVES, work);

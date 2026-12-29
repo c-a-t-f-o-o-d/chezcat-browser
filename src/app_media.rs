@@ -7,6 +7,7 @@ use crate::media::{self, Clock};
 use crate::media_tasks::{Film, Scope as MediaScope, Line, Source, WindowTasks};
 use std::collections::VecDeque;
 use std::sync::Arc;
+#[cfg(test)]
 use std::sync::atomic::{AtomicBool,Ordering};
 use std::time::{Duration, Instant};
 #[path="app_embedded_video.rs"]
@@ -49,7 +50,6 @@ pub(super) struct EmbeddedBar {
     choice: crate::profile::UiFont,
 }
 
-#[cfg(test)]
 mod bytes {
     use super::*;
     use crate::profile::UiFont;

@@ -18,7 +18,6 @@ pub struct Candidate {
 }
 
 /// The user typed it into the page. It crosses to the window once, to be saved.
-#[cfg(test)]
 impl crate::wire::Wire for Candidate {
     fn write(&self, out: &mut crate::wire::Output) {
         let Self { origin, username, secret } = self;
@@ -29,6 +28,7 @@ impl crate::wire::Wire for Candidate {
         let (origin, username) = (String::read(input)?, String::read(input)?);
         Ok(Self { origin, username, secret: String::read(input)?.into_bytes() })
     }
+    #[cfg(test)]
     fn any(pick: &mut crate::wire::Pick) -> Self {
         Self { origin: String::any(pick), username: String::any(pick), secret: String::any(pick).into_bytes() }
     }
@@ -69,7 +69,6 @@ pub struct FillTarget {
     pub username_before: String,
 }
 
-#[cfg(test)]
 mod bytes {
     use super::*;
     use crate::wire::wire;

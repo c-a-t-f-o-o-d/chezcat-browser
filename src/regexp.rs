@@ -1151,7 +1151,6 @@ pub struct Regex {
 
 /// The pattern and its flags cross. The reader compiles it again, so no bytes
 /// can make a program that the compiler would not make.
-#[cfg(test)]
 impl crate::wire::Wire for Regex {
     fn write(&self, out: &mut crate::wire::Output) {
         self.source_units.clone().unwrap_or_else(|| self.source.encode_utf16().collect()).write(out);
@@ -1164,6 +1163,7 @@ impl crate::wire::Wire for Regex {
         let (pattern, flags) = (Vec::<u16>::read(input)?, String::read(input)?);
         Self::compile_units(&pattern, &flags, &mut usize::MAX.clone()).map_err(|_| crate::wire::Broken::Value)
     }
+    #[cfg(test)]
     fn any(pick: &mut crate::wire::Pick) -> Self {
         let (pattern, flags): (&[u16], _) =
             [(&[][..], "dgimsy"), (&[0x61, 0x2b], "u"), (&[0x2f, 0x0a], "v"), (&[0xd800], "")][pick.below(4)];

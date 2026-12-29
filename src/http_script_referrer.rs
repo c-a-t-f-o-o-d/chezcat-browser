@@ -102,7 +102,6 @@ enum SourceAuthority {
     SecureSource,
 }
 
-#[cfg(test)]
 mod bytes {
     use super::*;
     use crate::wire::wire;

@@ -6,7 +6,6 @@ use std::collections::BTreeMap;
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
-#[cfg(test)]
 use super::page_process::lines::{Link, RECORDS};
 
 /// The page side of one tab: the threads that read, run and draw its pages.
@@ -24,14 +23,12 @@ impl Side {
     pub(crate) const TEST: Self = Self(0);
 }
 
-#[cfg(test)]
 crate::wire::wire!(struct Side(number));
 
 /// The next number of a row that both sides give. A page process begins its
 /// rows after all numbers of its window.
 pub(crate) fn next(row: &AtomicU64) -> u64 {
     let number = row.fetch_add(1, Ordering::Relaxed) + 1;
-    #[cfg(test)]
     let number = number + crate::loader::page_process::lines::before();
     number
 }
@@ -58,7 +55,6 @@ pub(crate) trait Numbered: Send + Sized + 'static {
     fn records() -> &'static Mutex<Records<Self>>;
     /// The way to the records of this page side, if they are in another
     /// process. There is none when that has gone.
-    #[cfg(test)]
     fn elsewhere(_side: Side) -> Option<Option<Link>> { None }
     /// A record for tests of the messages that name one of this kind.
     #[cfg(test)]
@@ -92,7 +88,6 @@ impl<T: Numbered> std::fmt::Debug for Owned<T> {
 impl<T: Numbered> Drop for Owned<T> {
     fn drop(&mut self) {
         if *self.given.get_mut() { return; }
-        #[cfg(test)]
         if let Some(way) = T::elsewhere(self.side) {
             if let Some(way) = way { way.post(RECORDS, |out| crate::wire::Wire::write(&self.number, out)); }
             return;
@@ -104,7 +99,6 @@ impl<T: Numbered> Drop for Owned<T> {
 }
 
 /// The owner of a record has gone on the other side.
-#[cfg(test)]
 pub(crate) fn let_go<T: Numbered>(side: Side, number: u64) {
     let mut records = open::<T>();
     let record = if records.open.get(&number).is_some_and(|record| record.side == side) { records.open.remove(&number) } else { None };
@@ -116,7 +110,6 @@ pub(crate) fn let_go<T: Numbered>(side: Side, number: u64) {
 #[cfg(test)]
 pub(crate) fn count<T: Numbered>(side: Side) -> usize { open::<T>().open.values().filter(|record| record.side == side).count() }
 
-#[cfg(test)]
 impl<T: Numbered> crate::wire::Wire for Owned<T> {
     fn write(&self, out: &mut crate::wire::Output) {
         self.given.store(true, Ordering::Relaxed);
@@ -130,6 +123,7 @@ impl<T: Numbered> crate::wire::Wire for Owned<T> {
         if open::<T>().open.get(&number).is_some_and(|record| record.side != side) { return Err(crate::wire::Broken::Value); }
         Ok(Self::of(side, number))
     }
+    #[cfg(test)]
     fn any(_: &mut crate::wire::Pick) -> Self { Self::keep(Side::TEST, T::sample()) }
 }
 

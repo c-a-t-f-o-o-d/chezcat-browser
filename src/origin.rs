@@ -28,11 +28,8 @@ enum Kind {
 #[derive(Clone, Debug)]
 struct Server { secure: bool, host: String, port: u16 }
 
-#[cfg(test)]
 crate::wire::wire!(struct Origin(kind));
-#[cfg(test)]
 crate::wire::wire!(enum Kind { Tuple(server), Opaque { maker, id, server } });
-#[cfg(test)]
 crate::wire::wire!(struct Server { secure, host, port });
 
 impl Server {

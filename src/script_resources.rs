@@ -58,7 +58,6 @@ impl BrowserRequests {
     }
 }
 
-#[cfg(test)]
 crate::wire::wire!(struct BrowserRequests {
     stopped, stylesheets, images, native, more_native, fetch_body_read, validation, navigation, fragment, history_delta, more_history, scripts,
     recollect_document_work, fonts,

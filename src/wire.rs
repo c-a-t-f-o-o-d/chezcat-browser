@@ -222,13 +222,11 @@ pub(crate) struct Input<'a> {
     /// How many large values were read.
     large: u64,
     /// How many values of a type that can hold itself are around the next one.
-    #[cfg_attr(not(test), allow(dead_code))]
     nested: usize,
 }
 
 /// More levels than the browser makes. Without a limit a few bytes for each
 /// level would fill the stack of the reader.
-#[cfg_attr(not(test), allow(dead_code))]
 const MAX_NESTED: usize = 16;
 
 impl<'a> Input<'a> {
@@ -239,12 +237,10 @@ impl<'a> Input<'a> {
     #[cfg(test)]
     pub(crate) fn of(side: Side, bytes: &'a [u8]) -> Self { Self { end: End::Side(side), ..Self::new(bytes) } }
     /// The page side whose records a number can name.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn side(&self) -> Option<Side> {
         match &self.end {
             #[cfg(test)]
             End::Side(side) => Some(*side),
-            #[cfg(test)]
             End::Line(on) => on.side(),
             _ => None,
         }
@@ -259,7 +255,6 @@ impl<'a> Input<'a> {
     }
 
     /// Reads a value that can hold others of its type.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn nested<T>(&mut self, read: impl FnOnce(&mut Self) -> Result<T, Broken>) -> Result<T, Broken> {
         if self.nested >= MAX_NESTED { return Err(Broken::Value); }
         self.nested += 1;
@@ -327,7 +322,8 @@ impl Pick {
 
 /// Writes a type field by field, and an enum with the number of its variant first.
 macro_rules! wire {
-    (struct $type:ident $(<$life:lifetime>)? { $($field:ident),* $(,)? }) => { $crate::wire::wire!(@struct [] $type$(<$life>)?, { $($field),* }); };
+    // A field with `#[cfg(test)]` before it is in the messages of tests only.
+    (struct $type:ident $(<$life:lifetime>)? { $($(#[$on:meta])* $field:ident),* $(,)? }) => { $crate::wire::wire!(@struct [] $type$(<$life>)?, { $($(#[$on])* $field),* }); };
     (struct $type:ident $(<$life:lifetime>)? ( $($field:ident),* $(,)? )) => { $crate::wire::wire!(@struct [] $type$(<$life>)?, ( $($field),* )); };
     (struct $type:ident <$context:ident> { $($field:ident),* $(,)? }) => {
         $crate::wire::wire!(@struct [<$context: $crate::wire::Wire>] $type<$context>, { $($field),* });
@@ -362,15 +358,15 @@ macro_rules! wire {
             }
         }
     };
-    (@write $value:expr, $out:ident, Self { $($field:ident),* }) => {
-        let Self { $($field),* } = $value;
-        $($crate::wire::Wire::write($field, $out);)*
+    (@write $value:expr, $out:ident, Self { $($(#[$on:meta])* $field:ident),* }) => {
+        let Self { $($(#[$on])* $field),* } = $value;
+        $($(#[$on])* $crate::wire::Wire::write($field, $out);)*
     };
     (@write $value:expr, $out:ident, Self ( $($field:ident),* )) => {
         let Self($($field),*) = $value;
         $($crate::wire::Wire::write($field, $out);)*
     };
-    (@make $source:tt, Self { $($field:ident),* }) => {{ $(let $field = $source;)* Self { $($field),* } }};
+    (@make $source:tt, Self { $($(#[$on:meta])* $field:ident),* }) => {{ $($(#[$on])* let $field = $source;)* Self { $($(#[$on])* $field),* } }};
     (@make $source:tt, Self ( $($field:ident),* )) => {{ $(let $field = $source;)* Self($($field),*) }};
     // All variants of an enum.
     (enum $type:ident $(<$life:lifetime>)? { $($variant:ident $(($($part:ident),*))? $({$($field:ident),*})?),* $(,)? }) => {
@@ -385,7 +381,7 @@ macro_rules! wire {
         // A variant that is not named above does not compile.
         const _: fn(&$type$(<$life>)?) = |value| match value { $($type::$variant { .. } => {})* };
     };
-    // The variants of a message that have a byte form so far.
+    // The variants of a message that have a byte form. Tests add others.
     (some of $type:ident <$context:ident> { $($variant:ident $(($($part:ident),*))? $({$($field:ident),*})?),* $(,)? }) => {
         impl<$context: $crate::wire::Wire> $type<$context> { $crate::wire::wire!(@some $($variant $(($($part),*))? $({$($field),*})?),*); }
     };
@@ -619,11 +615,8 @@ impl Wire for Duration {
 
 /// The time of one process, for another one that has just started. The time of
 /// the system stands between them. It says when this was written.
-#[cfg(test)]
 pub(crate) struct Clock { system: Duration, after: Duration }
-#[cfg(test)]
 wire!(struct Clock { system, after });
-#[cfg(test)]
 impl Clock {
     pub(crate) fn now() -> Self {
         let epoch = epoch();
@@ -631,6 +624,7 @@ impl Clock {
     }
 
     /// The time since a moment that both processes know.
+    #[cfg(test)]
     pub(crate) fn elapsed(&self) -> Duration { self.after }
 
     /// Takes the time over, before this process has written or read any.
@@ -956,6 +950,7 @@ mod tests {
     once!(Heavy { rows, cells } if |heavy| usize::from(heavy.rows) == heavy.cells.len());
     impl Heavy {
         fn of(rows: u8) -> Self { Self { rows, cells: (0..rows).collect() } }
+        #[cfg(test)]
         fn sample(pick: &mut Pick) -> Self { Self::of(pick.below(5) as u8) }
     }
     /// What one side writes for a value on its line, and what the other one reads.

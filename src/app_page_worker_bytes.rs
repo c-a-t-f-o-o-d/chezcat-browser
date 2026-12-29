@@ -1,6 +1,7 @@
-//! The byte form of the messages between the window and a page, in test builds.
-//! Each message that has one crosses as bytes there, so the tests of pages
-//! show that nothing in it depends on memory that both sides share.
+//! The byte form of the messages between the window and a page.
+//! A page in its page process gets and sends them as bytes. In tests a page on
+//! a thread of the window does too, so nothing in them can depend on memory
+//! that both sides share.
 use super::*;
 use crate::csp::ScriptInsertion;
 use crate::html::MetaReferrerPolicy;
@@ -17,7 +18,11 @@ use crate::scripting::{DynamicImage, Navigation as PageNavigation};
 use crate::session_history::ScrollRestoration;
 use crate::loader::page_process::lines::{Link, Speaker, PAGES};
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use crate::wire::{read_whole, wire, Broken, Input, Output, Pick, Wire};
+use crate::wire::{wire, Broken, Input, Output, Wire};
+#[cfg(test)]
+use crate::wire::read_whole;
+#[cfg(test)]
+use crate::wire::Pick;
 
 wire!(struct PageKey { tab, document, generation });
 wire!(struct Ticket { page_key, sequence });
@@ -97,16 +102,18 @@ wire!(some of Completion {
 });
 
 wire!(struct Envelope<C> { ticket, command, taken });
-wire!(struct Event { ticket, completion, presentation_error, startup_task_pending, requests_wait, timer_update, sent });
+wire!(struct Event { ticket, completion, presentation_error, startup_task_pending, requests_wait, #[cfg(test)] timer_update, #[cfg(test)] sent });
 
 impl<C: Wire> Wire for Command<C> {
     fn write(&self, out: &mut Output) { assert!(self.write_some(out), "a closure stays here"); }
     fn read(input: &mut Input<'_>) -> Result<Self, Broken> { Self::read_some(input) }
+    #[cfg(test)]
     fn any(pick: &mut Pick) -> Self { Self::any_some(pick) }
 }
 impl Wire for Completion {
     fn write(&self, out: &mut Output) { assert!(self.write_some(out)); }
     fn read(input: &mut Input<'_>) -> Result<Self, Broken> { Self::read_some(input) }
+    #[cfg(test)]
     fn any(pick: &mut Pick) -> Self { Self::any_some(pick) }
 }
 
@@ -252,6 +259,7 @@ pub(crate) fn begin_there(link: &Link, input: &mut Input<'_>) -> Result<(), Brok
     start_page(link.side(), lines, life, look, with_history(stack, move |mut stack| if stack.has_news() { last.write(|out| stack.write_news(out)); }, mail, present)).map_err(|_| Broken::Value)
 }
 
+#[cfg(test)]
 impl<C: Wire> Command<C> {
     /// What the other side gets of this command.
     pub(super) fn across(self, side: Side) -> Self {
@@ -260,6 +268,7 @@ impl<C: Wire> Command<C> {
     }
 }
 
+#[cfg(test)]
 impl<P: Wire> Presentation<P> {
     /// What the window gets of a finished frame. All of it is on the screen or
     /// for the window, so nothing has to be erased here.
@@ -273,6 +282,7 @@ impl<P: Wire> Presentation<P> {
     }
 }
 
+#[cfg(test)]
 impl Completion {
     /// What the other side gets of this result.
     pub(super) fn across(self, side: Side) -> Self {

@@ -137,12 +137,7 @@ pub(crate) struct FragmentFocusRequest {
 
 pub(crate) enum InspectorCommand { Evaluate(String), Clear }
 
-/// What starts a page has a byte form too. Only test builds have it so far.
-#[cfg(not(test))]
-pub(crate) trait Crosses {}
-#[cfg(not(test))]
-impl<T> Crosses for T {}
-#[cfg(test)]
+/// What starts a page has a byte form too.
 pub(crate) use crate::wire::Wire as Crosses;
 
 #[cfg(test)]
@@ -549,7 +544,7 @@ impl PageWorkers {
         let (stops, page_stops) = Stops::line();
         let transfers = Arc::new(Transfers::default());
         let page = PageLines {
-            incoming, completed: To::Here(completed), close_requested, finished, stops: page_stops, transfers: Changes::to(&transfers), #[cfg(test)] history: None, wake,
+            incoming, completed: To::Here(completed), close_requested, finished, stops: page_stops, transfers: Changes::to(&transfers), history: None, wake,
         };
         start_page(side, page, permit, look, initialize)?;
         Ok(self.hold(tab, queue_capacity, WindowLines { commands: To::Here(commands), events, close: To::Here(close), frames, stops, transfers }))
@@ -573,7 +568,6 @@ impl PageWorkers {
 /// page process of the tab.
 enum To<T> {
     Here(Sender<T>),
-    #[cfg(test)]
     There(Box<dyn Fn(T) -> Result<(), SendError<T>> + Send>),
 }
 
@@ -581,7 +575,6 @@ impl<T> To<T> {
     fn send(&self, message: T) -> Result<(), SendError<T>> {
         match self {
             Self::Here(line) => line.send(message),
-            #[cfg(test)]
             Self::There(send) => send(message),
         }
     }
@@ -609,7 +602,6 @@ struct PageLines<C, P> {
     stops: Arc<Stops>,
     transfers: Changes,
     /// Where the window hears of the history, if it is in another process.
-    #[cfg(test)]
     history: Option<Arc<crate::loader::page_process::lines::Speaker>>,
     /// Says that there is something new for the window.
     wake: Wake,
@@ -648,7 +640,7 @@ where
     F: FnMut(C, &mut Page, &Document, PageKey) -> Result<(), String>,
     G: FnMut(&mut PageDocument, &ExecutionInterrupt, PageKey) -> Result<P, String>,
 {
-    let PageLines { incoming, completed, close_requested, finished, stops, transfers: page_transfers, #[cfg(test)] history: window, wake } = lines;
+    let PageLines { incoming, completed, close_requested, finished, stops, transfers: page_transfers, history: window, wake } = lines;
     let Some((mut configure, mut present, history)) = initialize() else { return };
     let mut live: Option<(u64, PageDocument)> = None;
     let mut admitted = None;
@@ -818,7 +810,6 @@ where
                         timer_update = Some(doc.scripting.as_ref().and_then(Page::next_queued_timer_deadline));
                         // The window shows the entry that this frame belongs
                         // to, so it has to have the entry first.
-                        #[cfg(test)]
                         if let (Some(window), Some(history)) = (&window, &history) { history.tell(window); }
                         finished.send(Presentation { ticket, value });
                         #[cfg(test)]
@@ -867,7 +858,6 @@ where
         }
         stops.rest();
         // A turn without a frame can change the history too.
-        #[cfg(test)]
         if let (Some(window), Some(history)) = (&window, &history) { history.tell(window); }
         match &completion {
             Completion::Resource(ResourceResult::Stylesheet { .. } | ResourceResult::Images { .. } | ResourceResult::Outside(_)) =>
@@ -896,6 +886,8 @@ where
     }
     if let Some(request) = closing.or_else(|| close_requested.try_recv().ok()) {
         if let Some((_, mut doc)) = live.take().filter(|(epoch, _)| *epoch == request.document) {
+            #[cfg(test)]
+            if window.is_some() && doc.document.title == "never answers" { loop { thread::park(); } }
             if let Some(page) = &mut doc.scripting {
                 // Close consumes the old command generation. Its terminal
                 // job runs once on the owning thread with fresh bounded
@@ -1183,7 +1175,6 @@ struct StoppedPaint { ticket: Ticket, stopped: Cell<bool> }
 /// Names one permission to fill in a password.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct FillNumber(u64);
-#[cfg(test)]
 crate::wire::wire!(struct FillNumber(number));
 
 /// The permission as the window has it. The page can use it while this lives.
@@ -1953,10 +1944,8 @@ fn run<C>(
 #[path = "app_page_worker_tests.rs"]
 mod tests;
 
-#[cfg(test)]
 #[path = "app_page_worker_bytes.rs"]
 mod bytes;
-#[cfg(test)]
 pub(crate) use bytes::begin_there;
 #[cfg(test)]
 #[path = "page_messages_tests.rs"]

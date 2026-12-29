@@ -11,7 +11,6 @@ use super::{Broken, Wire};
 use std::any::{Any, TypeId};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
-#[cfg(test)]
 use crate::loader::numbered::Side;
 
 pub(crate) type Large = Arc<dyn Any + Send + Sync>;
@@ -46,17 +45,15 @@ pub(crate) struct Half {
     window: bool,
     table: Mutex<Table>,
     /// The page side whose records the numbers of its messages name.
-    #[cfg(test)]
     side: std::sync::OnceLock<Side>,
 }
 
 impl Half {
-    pub(crate) fn window() -> Arc<Self> { Arc::new(Self { window: true, table: Mutex::default(), #[cfg(test)] side: Default::default() }) }
-    pub(crate) fn page() -> Arc<Self> { Arc::new(Self { window: false, table: Mutex::default(), #[cfg(test)] side: Default::default() }) }
+    pub(crate) fn window() -> Arc<Self> { Arc::new(Self { window: true, table: Mutex::default(), side: Default::default() }) }
+    pub(crate) fn page() -> Arc<Self> { Arc::new(Self { window: false, table: Mutex::default(), side: Default::default() }) }
 
     fn table(&self) -> MutexGuard<'_, Table> { self.table.lock().unwrap_or_else(PoisonError::into_inner) }
 
-    #[cfg(test)]
     pub(crate) fn belongs_to(&self, side: Side) { let _ = self.side.set(side); }
 
     /// The name under which the other end has this value.
@@ -111,7 +108,6 @@ impl On {
     pub(crate) fn order(half: &Arc<Half>, message: u64) -> Self { Self { half: half.clone(), message, result: false } }
     pub(crate) fn result(half: &Arc<Half>, message: u64) -> Self { Self { half: half.clone(), message, result: true } }
 
-    #[cfg(test)]
     pub(super) fn side(&self) -> Option<Side> { self.half.side.get().copied() }
 
     fn at(&self, place: usize) -> Name { Name { result: self.result, message: self.message, place: place as u64 } }

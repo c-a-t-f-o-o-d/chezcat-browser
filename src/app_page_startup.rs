@@ -26,14 +26,16 @@ pub(crate) struct DocumentStart {
     pub(super) home: Option<HomeLook>,
 }
 
-#[cfg(test)]
 mod bytes {
     use super::*;
-    use crate::wire::{wire, Broken, Input, Pick, Wire};
+    use crate::wire::{wire, Broken, Input, Wire};
+    #[cfg(test)]
+    use crate::wire::Pick;
     type Startup = PageStartup<'static>;
     impl Wire for StartFonts<'static> {
         fn write(&self, out: &mut crate::wire::Output) { self.sent().write(out); }
         fn read(input: &mut Input<'_>) -> Result<Self, Broken> { SentBook::read(input).map(Self::Sent) }
+        #[cfg(test)]
         fn any(pick: &mut Pick) -> Self { Self::Sent(SentBook::any(pick)) }
     }
     wire!(struct DocumentStart { number, scripting, environment, home });

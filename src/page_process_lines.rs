@@ -120,6 +120,9 @@ impl Link {
     /// The process stays while the result does, also without its tab.
     pub(crate) fn hold(&self) -> impl Send + Sync + use<> { match &self.to { To::Page(process) => process.upgrade(), To::Window(_) => None } }
 
+    /// The window does not wait for this page process any longer.
+    pub(crate) fn give_up(&self) { if let To::Page(process) = &self.to { if let Some(process) = process.upgrade() { process.end(ENDED); } } }
+
     /// Why a page process has ended.
     pub(crate) fn reason(&self) -> &'static str {
         match &self.to { To::Page(process) => process.upgrade().and_then(|process| process.ended()).unwrap_or(ENDED), To::Window(_) => ENDED }
@@ -175,11 +178,18 @@ impl Shared {
 static THERE: Mutex<BTreeSet<Side>> = Mutex::new(BTreeSet::new());
 
 /// From now on the pages of this side run in its page process. That has to
-/// hear of it first, so there is none yet.
+/// hear of it first. A process that runs already ends after its orders, and
+/// whoever needs one next starts another.
 pub(crate) fn move_pages(side: Side) {
-    assert!(held(&PROCESSES).get(&side).is_none_or(|entry| entry.running.strong_count() == 0), "the page process runs already");
+    let mut processes = held(&PROCESSES);
     held(&THERE).insert(side);
+    let old = processes.get_mut(&side).and_then(|entry| { entry.running = Weak::new(); entry.kept.take() });
+    drop(processes);
+    drop(old);
 }
+
+/// The tab of this side has closed.
+pub(super) fn forget(side: Side) { held(&THERE).remove(&side); }
 
 /// For the window: the way to the pages of this side, if they are not here.
 /// There is none while they have no process.
