@@ -1488,6 +1488,8 @@ struct Flow {
     outer: Vec<line_boxes::Around>,
     /// How many of them count in the current line already.
     outer_counted: usize,
+    /// What is placed now has no height in its line.
+    weightless: bool,
     /// What follows the sides of the current line.
     sides: Vec<line_boxes::Side>,
     left: i32,
@@ -1574,6 +1576,7 @@ impl Flow {
             apart: None,
             outer: Vec::new(),
             outer_counted: 0,
+            weightless: false,
             sides: Vec::new(),
             left,
             right: right.max(left + 1),
@@ -3425,7 +3428,7 @@ impl<'a> Engine<'a> {
                     if let Some(id) = self.anchor_label(index) {
                         self.anchor(index, id, self.here());
                     }
-                    self.finish_line(true, self.line_height(&style));
+                    self.end_line(&style);
                     self.clear_line(style.clear);
                     self.separate("\n");
                     return;
@@ -4738,7 +4741,7 @@ mod tests {
 
     #[test]
     fn flex_controls_images_and_zoom_use_final_hit_regions() {
-        let doc = parse("<div style='display:flex;width:300px;height:100px;align-items:flex-end;gap:10px'><input style='width:80px;height:30px'><a href=picture><img id=pic width=60 height=40></a></div>");
+        let doc = parse("<!doctype html><body style='margin:0'><div style='display:flex;width:300px;height:100px;align-items:flex-end;gap:10px'><input style='width:80px;height:30px'><a href=picture><img id=pic width=60 height=40></a></div>");
         for zoom in [1.0, 1.5] {
             let page = build(&doc, 800, zoom, &HashMap::new(), &HashMap::new());
             let control = &page.controls[0];

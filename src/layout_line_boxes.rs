@@ -70,6 +70,29 @@ impl Atom {
 }
 
 impl Engine<'_> {
+    /// Whether lines have the height of their content only. The block has no
+    /// strut in them, and inline elements count with text or with edges at
+    /// their sides.
+    /// https://quirks.spec.whatwg.org/#the-line-height-calculation-quirk
+    /// https://quirks.spec.whatwg.org/#the-blocks-ignore-line-height-quirk
+    pub(super) fn without_struts(&self) -> bool {
+        self.doc.kind == crate::html::DocumentKind::Html && self.doc.mode != crate::html::DocumentMode::NoQuirks
+    }
+
+    /// The metrics of the block itself, which every line of it holds.
+    pub(super) fn root_strut(&self, style: &Style) -> (i32, i32) {
+        if self.without_struts() { (0, 0) } else { self.line_metrics(style) }
+    }
+
+    /// End a line where the text asks for it. An empty one is as high as text.
+    pub(super) fn end_line(&mut self, style: &Style) {
+        if self.without_struts() && self.flow.atoms.is_empty() {
+            let (ascent, descent) = self.line_metrics(style);
+            self.contribute(self.standing(), ascent, descent);
+        }
+        self.finish_line(true, self.line_height(style));
+    }
+
     /// Where text stands now.
     pub(super) fn standing(&self) -> Stand { Stand { apart: self.flow.apart, raise: self.flow.raise } }
 
@@ -84,6 +107,8 @@ impl Engine<'_> {
         let letters = || self.font_spec(style).map_or_else(|| [5.0 * self.scale(style) as f32; 2], |font| font.letter_heights());
         match line {
             Baseline | Alphabetic | MiddleOnBaseline => 0.0,
+            // The usual place of it in a font that does not tell.
+            Hanging => self.font_metrics(style).0 as f32 * 0.8,
             TextTop => self.font_metrics(style).0 as f32,
             TextBottom | Ideographic => -self.font_metrics(style).1 as f32,
             Central => { let (ascent, descent) = self.font_metrics(style); (ascent - descent) as f32 / 2.0 }
@@ -106,14 +131,14 @@ impl Engine<'_> {
     /// height above its own.
     fn place_in_line(&self, node: usize, style: &Style, own: impl FnOnce(&Self, AlignmentBaseline) -> f32) -> Stand {
         let around = self.standing();
-        if style.alignment_baseline == AlignmentBaseline::Baseline && style.baseline_shift == BaselineShift::NONE { return around; }
+        let parent = &self.styles[self.around_box(node)];
+        let line = if style.alignment_baseline == AlignmentBaseline::Baseline { parent.dominant_baseline } else { style.alignment_baseline };
+        if line == AlignmentBaseline::Baseline && style.baseline_shift == BaselineShift::NONE { return around; }
         let edge = match style.baseline_shift {
             BaselineShift::Top => Some(Edge::Top), BaselineShift::Center => Some(Edge::Center), BaselineShift::Bottom => Some(Edge::Bottom),
             _ => None,
         };
         if let Some(edge) = edge { return Stand { apart: Some((node, edge)), raise: 0 }; }
-        let parent = &self.styles[self.around_box(node)];
-        let line = style.alignment_baseline;
         let met = if line == AlignmentBaseline::Baseline { 0.0 } else { self.height_of(parent, line) - own(self, line) };
         let size = parent.font_size * self.zoom;
         let moved = match &style.baseline_shift {
@@ -139,6 +164,7 @@ impl Engine<'_> {
         self.place_in_line(node, style, |_, line| match line {
             Baseline | Alphabetic => 0.0,
             TextTop => ascent as f32,
+            Hanging => ascent as f32 * 0.8,
             TextBottom | Ideographic => -descent as f32,
             Middle | MiddleOnBaseline | Central | Mathematical => (ascent - descent) as f32 / 2.0,
         })
@@ -147,6 +173,7 @@ impl Engine<'_> {
     /// Something that reaches this far above and below its baseline belongs to
     /// the line.
     pub(super) fn contribute(&mut self, stand: Stand, ascent: i32, descent: i32) {
+        if self.flow.weightless { return; }
         let (ascent, descent) = (ascent.saturating_add(stand.raise), descent.saturating_sub(stand.raise));
         let Some((node, edge)) = stand.apart else {
             self.flow.ascent = self.flow.ascent.max(ascent);

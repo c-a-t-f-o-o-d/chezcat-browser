@@ -213,7 +213,7 @@ table! {
     "text-orientation" YES;
     "glyph-orientation-vertical" YES;
     "text-anchor" YES;
-    "dominant-baseline" YES;
+    "dominant-baseline" YES (dominant_baseline);
     "baseline-source" NO (baseline_source);
     "alignment-baseline" NO (alignment_baseline);
     "baseline-shift" NO (baseline_shift);

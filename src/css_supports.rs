@@ -87,6 +87,7 @@ pub(crate) const PROPERTIES: &[&str] = &[
     "content-visibility",
     "direction",
     "display",
+    "dominant-baseline",
     "fill",
     "flex",
     "flex-basis",
@@ -244,7 +245,7 @@ pub(crate) const PROPERTIES: &[&str] = &[
 /// `filter` and `mask`, are not here, since a page would leave out its
 /// replacement for them.
 const DRAWING: &[&str] = &[
-    "clip-rule", "color-interpolation", "color-interpolation-filters", "cx", "cy", "d", "dominant-baseline", "fill-opacity", "fill-rule", "flood-color",
+    "clip-rule", "color-interpolation", "color-interpolation-filters", "cx", "cy", "d", "fill-opacity", "fill-rule", "flood-color",
     "flood-opacity", "lighting-color", "marker", "marker-end", "marker-mid", "marker-start", "paint-order", "r", "rx", "ry", "stop-color", "stop-opacity",
     "stroke-dasharray", "stroke-dashoffset", "stroke-linecap", "stroke-linejoin", "stroke-miterlimit", "stroke-opacity", "stroke-width", "text-anchor",
     "vector-effect", "x", "y",

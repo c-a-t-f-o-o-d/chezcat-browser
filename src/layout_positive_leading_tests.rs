@@ -2,7 +2,7 @@
 use super::*;
 
 fn page(content: &str, rules: &str, zoom: f32, fonts: &Book) -> Layout {
-    let d = crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:40px}}{rules}</style><body>{content}</body>"));
+    let d = crate::html::parse(&format!("<!doctype html><style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:40px}}{rules}</style><body>{content}</body>"));
     build_viewport_with_fonts(&d, 600, 480, zoom, &HashMap::new(), &HashMap::new(), None, fonts)
 }
 
@@ -121,7 +121,7 @@ fn positive_leading_normal_missing_glyph_retains_admitted_metric_envelope() {
 #[test]
 fn positive_leading_standalone_block_image_excludes_strut_and_restores_text_floor() {
     for zoom in [1.0, 2.0] { for height in [2, 120] {
-        let d = crate::html::parse(&format!("<style>html,body,div,img{{margin:0;padding:0;border:0}}body{{font-size:16px;line-height:40px}}img{{display:block;width:2px;height:{height}px}}</style><body><div id=wrap><img src=original.ppm></div>a</body>"));
+        let d = crate::html::parse(&format!("<!doctype html><style>html,body,div,img{{margin:0;padding:0;border:0}}body{{font-size:16px;line-height:40px}}img{{display:block;width:2px;height:{height}px}}</style><body><div id=wrap><img src=original.ppm></div>a</body>"));
         let image = d.nodes.iter().position(|n| matches!(&n.kind, NodeKind::Element{tag,..} if tag=="img")).unwrap();
         let wrapper = (0..d.nodes.len()).find(|&n| d.attr(n,"id")==Some("wrap")).unwrap();
         let sizes = HashMap::from([(image,(2,2))]);

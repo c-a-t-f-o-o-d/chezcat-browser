@@ -732,7 +732,7 @@ impl Engine<'_> {
             }
             let start = self.mark();
             let minimum_line_height = if item.anonymous {
-                self.line_metrics(&item.style)
+                self.root_strut(&item.style)
             } else {
                 // A direct flex item is blockified below. Its synthetic outer
                 // flow must not add a font descent to a replaced/control box.

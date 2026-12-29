@@ -13,6 +13,8 @@ pub(crate) enum AlignmentBaseline {
     /// The middle of the box on the baseline, as the attribute `align=middle`
     /// of a picture asks. No value of the property gives it.
     MiddleOnBaseline,
+    /// Only `dominant-baseline` has this one.
+    Hanging,
 }
 
 /// How far a box stands above that place, or the side of the line that it
@@ -38,7 +40,12 @@ impl BaselineShift {
     }
 }
 
-const NAMES: [&str; 4] = ["vertical-align", "baseline-source", "alignment-baseline", "baseline-shift"];
+/// The baseline that boxes in a line share when they ask for none. `Baseline`
+/// stands for `auto`, which is the alphabetic one in horizontal lines.
+/// https://www.w3.org/TR/2024/WD-css-inline-3-20241218/#dominant-baseline-property
+const DOMINANT: &str = "dominant-baseline";
+
+const NAMES: [&str; 5] = [DOMINANT, "vertical-align", "baseline-source", "alignment-baseline", "baseline-shift"];
 
 pub(crate) const PARTS: &[&str] = &["baseline-source", "alignment-baseline", "baseline-shift"];
 
@@ -55,6 +62,16 @@ fn baseline(word: &str) -> Option<AlignmentBaseline> {
         "middle" => Middle, "central" => Central, "mathematical" => Mathematical, "text-top" => TextTop,
         _ => return None,
     })
+}
+
+/// Old drawings have the two names with `edge`.
+fn dominant(word: &str) -> Option<AlignmentBaseline> {
+    match word {
+        "auto" => Some(AlignmentBaseline::Baseline), "hanging" => Some(AlignmentBaseline::Hanging),
+        "text-before-edge" => Some(AlignmentBaseline::TextTop), "text-after-edge" => Some(AlignmentBaseline::TextBottom),
+        "baseline" => None,
+        _ => baseline(word),
+    }
 }
 
 type Parts = (BaselineSource, AlignmentBaseline, BaselineShift);
@@ -78,6 +95,7 @@ pub(super) fn valid(name: &str, value: &str) -> bool {
         "vertical-align" => whole(value).is_some(),
         "baseline-source" => source(value).is_some(),
         "alignment-baseline" => baseline(value).is_some(),
+        DOMINANT => dominant(value).is_some(),
         _ => BaselineShift::read(value).is_some(),
     }
 }
@@ -85,6 +103,7 @@ pub(super) fn valid(name: &str, value: &str) -> bool {
 /// Take the parts that a name sets from another style, or their first values.
 pub(super) fn reset(style: &mut Style, from: Option<&Style>, name: &str) {
     let all = name == "vertical-align";
+    if name == DOMINANT { style.dominant_baseline = from.map_or(AlignmentBaseline::Baseline, |from| from.dominant_baseline); }
     if all || name == "baseline-source" { style.baseline_source = from.map_or(BaselineSource::Auto, |from| from.baseline_source); }
     if all || name == "alignment-baseline" { style.alignment_baseline = from.map_or(AlignmentBaseline::Baseline, |from| from.alignment_baseline); }
     if all || name == "baseline-shift" { style.baseline_shift = from.map_or(BaselineShift::NONE, |from| from.baseline_shift.clone()); }
@@ -96,6 +115,7 @@ pub(super) fn literal(style: &mut Style, name: &str, value: &str) -> bool {
         "vertical-align" => whole(value).map(|parts| (style.baseline_source, style.alignment_baseline, style.baseline_shift) = parts),
         "baseline-source" => source(value).map(|value| style.baseline_source = value),
         "alignment-baseline" => baseline(value).map(|value| style.alignment_baseline = value),
+        DOMINANT => dominant(value).map(|value| style.dominant_baseline = value),
         _ => BaselineShift::read(value).map(|value| style.baseline_shift = value),
     }.is_some()
 }
@@ -116,14 +136,15 @@ impl AlignmentBaseline {
         use AlignmentBaseline::*;
         match self {
             Baseline => "baseline", TextBottom => "text-bottom", Alphabetic => "alphabetic", Ideographic => "ideographic",
-            Middle | MiddleOnBaseline => "middle", Central => "central", Mathematical => "mathematical", TextTop => "text-top",
+            Middle | MiddleOnBaseline => "middle", Central => "central", Mathematical => "mathematical", TextTop => "text-top", Hanging => "hanging",
         }
     }
 }
 
 /// The value that scripts read. The shorthand leaves out what is at its first
 /// value. Nothing, if a length is not known.
-pub(super) fn text(name: &str, (from, line, shift): (BaselineSource, AlignmentBaseline, &BaselineShift)) -> Option<String> {
+pub(super) fn text(name: &str, (from, line, shift, main): (BaselineSource, AlignmentBaseline, &BaselineShift, AlignmentBaseline)) -> Option<String> {
+    if name == DOMINANT { return Some(if main == AlignmentBaseline::Baseline { "auto" } else { main.text() }.into()); }
     let source = match from { BaselineSource::Auto => "auto", BaselineSource::First => "first", BaselineSource::Last => "last" };
     let moved = match shift {
         BaselineShift::Sub => "sub".into(), BaselineShift::Super => "super".into(), BaselineShift::Top => "top".into(),

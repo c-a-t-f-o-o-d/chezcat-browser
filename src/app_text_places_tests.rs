@@ -115,6 +115,17 @@ fn page_text_ranges_pointer_paint_and_copies_agree() {
     }
 }
 
+#[test]
+fn raised_text_ranges_pointer_paint_and_copies_agree() {
+    for zoom in [1., 1.25, 2.] {
+        for value in ["super", "sub", "30px", "-20%", "text-top", "middle", "top", "bottom", "center"] {
+            page_agrees(&format!("<p>of<span style='font-size:24px;vertical-align:{value}'>V<b>AV</b></span>io<i style='display:inline-block;width:9px;height:120px'></i>A"), zoom, true);
+        }
+        page_agrees("<p style='width:130px'>of <span style='vertical-align:12px'>AV AשV</span>", zoom, true);
+        page_agrees("<table><td style='height:150px;vertical-align:bottom'>AV<td>V</table>", zoom, true);
+    }
+}
+
 /// The column of the caret: the only thing that focus changes in these rows.
 /// It has the color of the letters, so that not each row shows it.
 fn caret(app: &mut App, [left, _, right, _]: [i32; 4], [top, bottom]: [i32; 2]) -> Option<i32> {

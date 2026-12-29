@@ -1,6 +1,6 @@
 //! Original preserved-space no-wrap witnesses.
 use super::*;
-fn page(body:&str,mode:&str,extra:&str,width:i32,zoom:f32)->(Document,Layout){let d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font-size:16px;line-height:24px;white-space:{mode};{extra}}}</style><body>{body}</body>"));let p=build_viewport(&d,width,480,zoom,&HashMap::new(),&HashMap::new());(d,p)}
+fn page(body:&str,mode:&str,extra:&str,width:i32,zoom:f32)->(Document,Layout){let d=crate::html::parse(&format!("<!doctype html><style>html,body{{margin:0;padding:0}}body{{font-size:16px;line-height:24px;white-space:{mode};{extra}}}</style><body>{body}</body>"));let p=build_viewport(&d,width,480,zoom,&HashMap::new(),&HashMap::new());(d,p)}
 fn geometry(p:&Layout)->Vec<(String,i32,i32,i32)>{p.runs.iter().map(|r|(r.text.clone(),r.x,r.y,r.width())).collect()}
 #[test]
 fn break_spaces_nowrap_preserves_spaces_tabs_forced_lines_and_overflow(){for zoom in[1.0,2.0]{for mode in["break-spaces nowrap","nowrap break-spaces","break-spaces none nowrap"]{let(_,p)=page("a  b\tc  \nd  ",mode,"",60,zoom);let(_,control)=page("a  b\tc  \nd  ","pre","",60,zoom);assert_eq!(geometry(&p),geometry(&control),"{mode}/{zoom}");let lines:std::collections::BTreeSet<_>=p.runs.iter().map(|r|r.y).collect();assert_eq!(lines.len(),2);assert!(p.runs.iter().any(|r|r.text.contains("  ")));assert!(p.runs.iter().any(|r|r.x+r.width()>60));let(_,wrapped)=page("a  b c  d","break-spaces","",60,zoom);assert!(wrapped.runs.last().unwrap().y>wrapped.runs[0].y);}}}

@@ -17,15 +17,38 @@ fn the_shorthand_has_three_parts_in_any_order() {
         ("25%", (From::Auto, Line::Baseline, Shift::Length(Length::Percent(25.0))), "25%"), ("mathematical bottom", (From::Auto, Line::Mathematical, Shift::Bottom), "mathematical bottom")] {
         let found = own(&format!("vertical-align:{value}"));
         assert_eq!(found, expected, "{value}");
-        assert_eq!(text("vertical-align", (found.0, found.1, &found.2)).as_deref(), Some(written), "{value}");
+        assert_eq!(text("vertical-align", (found.0, found.1, &found.2, Line::Baseline)).as_deref(), Some(written), "{value}");
         assert!(supports::declaration("vertical-align", value), "{value}");
     }
     let sum = own("vertical-align:calc(10% + 1em)");
-    assert_eq!(text("baseline-shift", (sum.0, sum.1, &sum.2)).as_deref(), Some("calc(10% + 20px)"));
+    assert_eq!(text("baseline-shift", (sum.0, sum.1, &sum.2, Line::Baseline)).as_deref(), Some("calc(10% + 20px)"));
     for value in ["auto", "hanging", "text-before-edge", "3", "1px 2px", "first last", "middle central", "top bottom", "baseline baseline", "", "1s", "none", "max-content", "first middle 1px top"] {
         assert_eq!(own(&format!("vertical-align:sub;vertical-align:{value}")).2, Shift::Sub, "{value}");
         assert!(!supports::declaration("vertical-align", value), "{value}");
     }
+}
+
+#[test]
+fn the_dominant_baseline_is_inherited() {
+    let of = |parent: &str, own: &str| {
+        let doc = crate::html::parse(&format!("<style>div{{{parent}}}#a{{{own}}}</style><div><p id=a>x</p></div>"));
+        let node = (0..doc.nodes.len()).find(|&node| doc.attr(node, "id") == Some("a")).unwrap();
+        compute(&doc, &HashMap::new())[node].dominant_baseline
+    };
+    // `Baseline` stands for the first value, auto.
+    for (value, line) in [("auto", Line::Baseline), ("text-bottom", Line::TextBottom), ("alphabetic", Line::Alphabetic), ("ideographic", Line::Ideographic), ("middle", Line::Middle), ("central", Line::Central),
+        ("mathematical", Line::Mathematical), ("HANGING", Line::Hanging), ("text-top", Line::TextTop), ("text-before-edge", Line::TextTop), ("text-after-edge", Line::TextBottom)] {
+        assert_eq!(of(&format!("dominant-baseline:{value}"), ""), line, "{value}");
+        assert!(supports::declaration("dominant-baseline", value), "{value}");
+    }
+    assert_eq!(text("dominant-baseline", (From::Auto, Line::Baseline, &Shift::NONE, Line::Hanging)).as_deref(), Some("hanging"));
+    assert_eq!(text("dominant-baseline", (From::Auto, Line::Middle, &Shift::NONE, Line::Baseline)).as_deref(), Some("auto"));
+    for (own, line) in [("initial", Line::Baseline), ("unset", Line::Middle), ("inherit", Line::Middle), ("revert", Line::Middle), ("baseline", Line::Middle), ("top", Line::Middle), ("3px", Line::Middle)] {
+        assert_eq!(of("dominant-baseline:middle", &format!("dominant-baseline:{own}")), line, "{own}");
+    }
+    // It is no part of the shorthand, and has no `baseline`.
+    assert_eq!(of("dominant-baseline:middle", "vertical-align:top"), Line::Middle);
+    for value in ["baseline", "sub", "", "middle top", "1px"] { assert!(!supports::declaration("dominant-baseline", value), "{value}"); }
 }
 
 #[test]

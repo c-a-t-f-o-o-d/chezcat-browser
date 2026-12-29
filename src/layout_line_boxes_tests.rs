@@ -261,6 +261,91 @@ fn zoom_scales_what_is_raised() {
 }
 
 #[test]
+fn boxes_share_the_dominant_baseline_of_their_parent() {
+    let raised = |value: &str, markup: &str| {
+        let page = page("big{font-size:32px}", &format!("<div style='dominant-baseline:{value}'>{markup}</div>"));
+        letters(&page.1, "a") + 14 - (letters(&page.1, "b") + 28)
+    };
+    for (value, height) in [("auto", 0), ("alphabetic", 0), ("text-top", 14 - 28), ("text-bottom", -4 + 8), ("ideographic", 4), ("middle", 5 - 10), ("central", 5 - 10), ("mathematical", 5 - 10), ("hanging", -11)] {
+        assert_eq!(raised(value, "a<big>b</big>"), height, "{value}");
+        // An element between them has the metrics of its parent.
+        assert_eq!(raised(value, "a<i><big>b</big></i>"), height, "{value} nested");
+        assert_eq!(raised(value, "a<big style='vertical-align:alphabetic'>b</big>"), 0, "{value} alphabetic");
+        assert_eq!(raised(value, "a<big style='vertical-align:3px'>b</big>"), height + 3, "{value} 3px");
+    }
+    assert_eq!(raised("middle", "a<big style='vertical-align:text-top'>b</big>"), 14 - 28);
+    assert_eq!(raised("text-top", "<i style='dominant-baseline:auto'>a<big>b</big></i>"), 0);
+    // A box without letters has its edges.
+    let page = page("", "<div style='dominant-baseline:text-top'>a<canvas id=c width=9 height=30></canvas></div>");
+    assert_eq!(rect(&page, "c")[1], letters(&page.1, "a"));
+}
+
+/// The height of the element d in the three modes of a document.
+fn heights(style: &str, body: &str) -> [i32; 3] {
+    ["", "<!doctype html public '-//W3C//DTD XHTML 1.0 Transitional//EN' 'x'>", "<!doctype html>"].map(|kind| {
+        let doc = crate::html::parse(&format!("{kind}<style>*{{margin:0;padding:0}}body{{font-size:16px}}table{{border-spacing:0}}{style}</style><body>{body}</body>"));
+        let page = layout(&doc, 400);
+        rect(&(doc, page), "d")[3]
+    })
+}
+
+#[test]
+fn lines_of_old_pages_have_no_strut() {
+    // A picture leaves no room below itself for letters that are not there.
+    let picture = "<img width=10 height=30>";
+    assert_eq!(heights("", &format!("<div id=d>{picture}</div>")), [30, 30, 35]);
+    assert_eq!(heights("", &format!("<table id=d><tr><td>{picture}</table>")), [30, 30, 35]);
+    assert_eq!(heights("", &format!("<div id=d><a href=x>{picture}</a> {picture}</div>")), [30, 30, 35]);
+    assert_eq!(heights("", &format!("<div style='display:flex'><div id=d>{picture}</div></div>")), [30, 30, 35]);
+    assert_eq!(heights("", &format!("<b id=d style='display:inline-block'>{picture}</b>")), [30, 30, 35]);
+    // The height of lines counts where text is.
+    assert_eq!(heights("#d{line-height:60px}i{line-height:20px}", "<div id=d><i>a</i></div>"), [20, 20, 60]);
+    assert_eq!(heights("#d{line-height:60px}i{line-height:20px}", "<div id=d><i>a</i>b</div>"), [60; 3]);
+    assert_eq!(heights("i{line-height:60px}b{line-height:20px}", "<div id=d><i><b>a</b></i></div>"), [20, 20, 60]);
+    assert_eq!(heights("i{line-height:60px}", "<div id=d>a<i></i></div>"), [20, 20, 60]);
+    // Edges at the sides of an element count as text does, others do not.
+    assert_eq!(heights("i{line-height:60px;padding-left:1px}", "<div id=d>a<i></i></div>"), [60; 3]);
+    assert_eq!(heights("i{line-height:60px;border-right:1px solid}", "<div id=d><i></i></div>"), [60; 3]);
+    assert_eq!(heights("i{line-height:60px;padding-top:1px;margin-left:3px}", "<div id=d>a<i></i></div>"), [20, 20, 60]);
+    assert_eq!(heights("i{line-height:60px;margin-left:3px}", "<div id=d><i></i></div>"), [0, 0, 60]);
+}
+
+#[test]
+fn text_and_forced_ends_have_their_line_in_old_pages() {
+    for (style, body, height) in [("", "<div id=d>a</div>", 20), ("", "<div id=d><br></div>", 20), ("", "<div id=d>a<br><br>b</div>", 60), ("#d{line-height:33px}", "<div id=d><br></div>", 33),
+        ("#d{white-space:pre}", "<div id=d>\n\na</div>", 60), ("#d{white-space:pre}", "<div id=d>\t</div>", 20), ("#d{white-space:pre}", "<div id=d> </div>", 20), ("", "<div id=d> </div>", 0),
+        ("", "<div id=d><i><br></i></div>", 20), ("", "<ul><li id=d>a</li></ul>", 20)] {
+        assert_eq!(heights(style, body), [height; 3], "{body:?}");
+    }
+}
+
+#[test]
+fn letters_of_another_font_count_when_the_height_is_normal() {
+    use std::sync::Arc;
+    let font = |more: &[(u32, u32)]| crate::font::Font::parse(&crate::font::tests::fixture_font_with(more, Vec::new())).unwrap();
+    // The second font reaches 32 pixels up and 16 down. Only it has an f.
+    let tall = Arc::new(font(&[(0x66, 2)])).measured(1.0, [Some(2.0), Some(1.0), Some(0.0)]);
+    let mut fonts = Book::empty();
+    fonts.add("First".into(), 400, false, Arc::new(font(&[]))).unwrap();
+    fonts.add("Tall".into(), 400, false, tall).unwrap();
+    let height = |kind: &str, style: &str, body: &str| {
+        let doc = crate::html::parse(&format!("{kind}<style>*{{margin:0;padding:0}}body{{font:16px First,Tall}}{style}</style><body><div id=d>{body}</div></body>"));
+        let page = build_viewport_with_fonts(&doc, 400, 300, 1.0, &HashMap::new(), &HashMap::new(), None, &fonts);
+        rect(&(doc, page), "d")[3]
+    };
+    for kind in ["<!doctype html>", ""] {
+        let plain = height(kind, "", "A");
+        assert!(plain < 48);
+        assert_eq!(height(kind, "", "Af"), 48);
+        assert_eq!(height(kind, "", "A<i>f</i>"), 48);
+        assert_eq!(height(kind, "", "A<i style='vertical-align:5px'>f</i>"), 48);
+        // Any other height belongs to the first font alone.
+        assert_eq!(height(kind, "#d{line-height:20px}", "Af"), 20);
+        assert_eq!(height(kind, "#d{line-height:1.5}", "A<i>f</i>"), 24);
+    }
+}
+
+#[test]
 fn many_elements_at_the_sides_are_quick() {
     let body = "<b style='vertical-align:top'>a<i style='vertical-align:bottom'>b</i></b>".repeat(4_900);
     let started = std::time::Instant::now();

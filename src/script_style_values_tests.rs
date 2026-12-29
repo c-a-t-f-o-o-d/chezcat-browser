@@ -20,6 +20,7 @@ fn run(markup: &str, source: &str) {
 /// A property, a value that is set first, values of its grammar and others.
 const VALUES: &str = r##"var list=[
 ['vertical-align','sub',['baseline','super','text-top','text-bottom','middle','top','bottom','3px','-20%','0','calc(1px + 2%)','inherit','revert','var(--a)','MIDDLE'],['3','red','auto','middle middle','1px 2px','1s','calc(1px + 1s)','none']],
+['dominant-baseline','middle',['auto','hanging','text-top','CENTRAL','text-before-edge','inherit','var(--a)'],['baseline','sub','3px','middle central','use-script']],
 ['fill','#010203',['red','none','currentcolor','rgb(0 0 0 / 50%)','url(#a)','url("#a")','url(#a) none','url(#a) rgb(1, 2, 3)','URL(#a) red','context-fill','context-stroke','unset','revert-layer','var(--a)'],['red blue','3','1px','auto','url(#a) 1','url(#a) red blue','url(a.svg#b)','url(https://example.test/#a)','url(#)','url("#a\\")','none none']],
 ['stroke','#010203',['blue','none','url(#a) blue'],['blue 1px','1px','solid']],
 ['background','red',['none','blue','rgb(0 0 0 / 50%)','url(a.png) no-repeat','url(a.png), url(b.png) blue','linear-gradient(red, blue)','center / cover url(a.png)','inherit','revert','var(--a) b'],['nonsense','red blue','red, url(a.png)','3','1px 2px 3px 4px 5px','cover','url(a b)','inherit inherit']],

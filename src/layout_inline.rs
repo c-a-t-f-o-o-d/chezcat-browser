@@ -35,7 +35,7 @@ impl Engine<'_> {
         let gap = self.enter_line(margin[3] + outer_width + margin[1], [0; 2]);
         let x = self.flow.x + margin[3];
         let y = self.flow.y + margin[0];
-        let minimum_line_height = self.line_metrics(style);
+        let minimum_line_height = self.root_strut(style);
         let previous = std::mem::replace(
             &mut self.flow,
             Flow::new(0, outer_width.max(1), 0, style.align, style.white_space, minimum_line_height),
@@ -130,17 +130,18 @@ impl Engine<'_> {
             self.flow.inline_strut = None;
         }
         (self.flow.apart, self.flow.raise) = (stand.apart, stand.raise);
-        if !style.skip_contents && !self.closed_details.contains_key(&index) {
+        let available = (self.flow.right - self.flow.left).max(1);
+        let padding = self.edges(style.padding.clone(), available, style, false);
+        let margin = self.edges(style.margin.clone(), available, style, true);
+        let border = self.border(style, available);
+        let counts = !self.without_struts() || [padding[1], padding[3], border[1], border[3]].iter().any(|edge| *edge != 0);
+        if counts && !style.skip_contents && !self.closed_details.contains_key(&index) {
             let (ascent, descent) = self.line_metrics(style);
             let (ascent, descent) = (ascent.saturating_add(stand.raise), descent.saturating_sub(stand.raise));
             self.flow.inline_strut = Some(self.flow.inline_strut.map_or((ascent, descent),
                 |(a, d)| (a.max(ascent), d.max(descent))));
         }
         self.flow.white_space = style.white_space;
-        let available = (self.flow.right - self.flow.left).max(1);
-        let padding = self.edges(style.padding.clone(), available, style, false);
-        let margin = self.edges(style.margin.clone(), available, style, true);
-        let border = self.border(style, available);
         let before = self.drawn;
         let start = self.atoms.len();
         let start_line = self.flow.completed_lines;
@@ -191,7 +192,7 @@ impl Engine<'_> {
         // otherwise empty line remains phantom.
         if (strut_only_subtree || occupied_line) && !self.finished() {
             let (ascent, descent) = self.line_metrics(style);
-            self.contribute(stand, ascent, descent);
+            if counts { self.contribute(stand, ascent, descent); }
             // Inline-axis edges prevent an empty line from being phantom.
             // An admitted zero-glyph atom gives decorations a real fragment
             // without adding DOM text, glyph ink or advance of its own.
@@ -204,7 +205,9 @@ impl Engine<'_> {
                             self.flow.empty_inline_predecessor,
                         _ => Some(index),
                     });
+                self.flow.weightless = !counts;
                 self.place_text(String::new(), style, link);
+                self.flow.weightless = false;
             }
         }
         self.end_edge(start, usize::from(end == 1), padding[end] + border[end] + margin[end]);
@@ -336,7 +339,7 @@ impl Engine<'_> {
                     at += 1;
                 } else if !word.is_empty() { place(self, &word, at - 1, false); }
                 word.clear();
-                self.finish_line(true, self.line_height(style));
+                self.end_line(style);
                 self.separate("\n");
                 if self.finished() { return None; }
                 continue;
@@ -360,7 +363,7 @@ impl Engine<'_> {
                     place(self, &word, at, false);
                     word.clear();
                     if self.finished() { return None; }
-                    self.finish_line(true, self.line_height(style));
+                    self.end_line(style);
                 }
             }
         }
@@ -526,7 +529,7 @@ impl Engine<'_> {
             if part.ends_with(SEPARATORS) && !self.finished() {
                 unforced = false;
                 self.flow.preserved_break_after = false;
-                self.finish_line(true, self.line_height(style));
+                self.end_line(style);
             }
         }
         unforced && !self.finished()
@@ -730,7 +733,7 @@ impl Engine<'_> {
                 flush(self, &mut chunk);
                 chunk_width = 0;
                 pen = crate::text::Pen::default();
-                self.finish_line(true, self.line_height(style));
+                self.end_line(style);
                 self.separate("\n");
                 continue;
             }
@@ -911,6 +914,10 @@ impl Engine<'_> {
             // fallback ink extends beyond them. Atoms retain actual ink metrics.
             (first_ascent, first_descent)
         };
+        if self.without_struts() {
+            // The first font counts for text that another one draws too.
+            self.contribute(self.standing(), first_ascent, first_descent);
+        }
         self.contribute(self.standing(), layout_ascent, layout_descent);
     }
 

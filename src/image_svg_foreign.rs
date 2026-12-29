@@ -112,7 +112,12 @@ pub(super) struct Tree {
 }
 
 impl Tree {
-    fn new() -> Self { Self { document: crate::html::parse(""), open: vec![0], drawn: Vec::new(), inside: 0 } }
+    fn new() -> Self {
+        let mut document = crate::html::parse("");
+        // A drawing is XML, which has no quirks.
+        document.mode = crate::html::DocumentMode::NoQuirks;
+        Self { document, open: vec![0], drawn: Vec::new(), inside: 0 }
+    }
 
     fn add(&mut self, kind: NodeKind, namespace: Namespace) -> ImageResult<usize> {
         if self.document.nodes.len() >= 2 * MAX_NODES { return Err("SVG element or nesting limit reached.".into()); }

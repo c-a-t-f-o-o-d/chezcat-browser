@@ -205,7 +205,7 @@ impl Engine<'_> {
             }
             _ => String::new(),
         };
-        let minimum_line_height = self.line_metrics(style);
+        let minimum_line_height = self.root_strut(style);
         let indent = self.length(style.text_indent.length.clone(),width,style).unwrap_or(0);
         let previous = std::mem::replace(
             &mut self.flow,

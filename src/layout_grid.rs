@@ -552,7 +552,7 @@ impl Engine<'_> {
             // A direct replaced item has no inline root of its own.
             (0, 0)
         } else {
-            self.line_metrics(style)
+            self.root_strut(style)
         };
         let mut flow = Flow::new(left, left.saturating_add(item_width.max(1)), top, style.align, style.white_space, minimum_line_height);
         if !element {

@@ -2,7 +2,7 @@
 use super::*;
 // The levels that these tests let layout place.
 const LEVELS:usize=128;
-fn page(content:&str,extra:&str,zoom:f32)->Layout {let d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font-size:16px;line-height:40px}}span{{font-size:8px;line-height:10px}}{extra}</style><body>{content}</body>"));build_viewport(&d,600,480,zoom,&HashMap::new(),&HashMap::new())}
+fn page(content:&str,extra:&str,zoom:f32)->Layout {let d=crate::html::parse(&format!("<!doctype html><style>html,body{{margin:0;padding:0}}body{{font-size:16px;line-height:40px}}span{{font-size:8px;line-height:10px}}{extra}</style><body>{content}</body>"));build_viewport(&d,600,480,zoom,&HashMap::new(),&HashMap::new())}
 fn steps(p:&Layout)->Vec<i32>{p.runs.windows(2).map(|r|r[1].y-r[0].y).collect()}
 #[test]
 fn line_height_floor_container_minimum_survives_repeated_descendant_breaks(){for zoom in[1.0,2.0]{let p=page("<span>a<br>b<br>c</span>","",zoom);assert_eq!(p.runs.len(),3);assert_eq!(steps(&p),vec![(40.0*zoom)as i32;2]);}}
@@ -20,7 +20,7 @@ fn line_height_floor_larger_descendants_still_expand_lines(){for zoom in[1.0,2.0
 
 
 fn empty_leaf_page(content:&str, rules:&str, zoom:f32, fonts:&Book)->(Document,Layout) {
- let d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:20px}}#leaf{{font-size:16px;line-height:80px}}{rules}</style><body>{content}</body>"));let p=build_viewport_with_fonts(&d,600,480,zoom,&HashMap::new(),&HashMap::new(),None,fonts);(d,p)
+ let d=crate::html::parse(&format!("<!doctype html><style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:20px}}#leaf{{font-size:16px;line-height:80px}}{rules}</style><body>{content}</body>"));let p=build_viewport_with_fonts(&d,600,480,zoom,&HashMap::new(),&HashMap::new(),None,fonts);(d,p)
 }
 fn empty_leaf_height(d:&Document,p:&Layout,id:&str)->i32 {let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some(id)).unwrap();p.border_rects[n].unwrap().height}
 #[test]
@@ -148,7 +148,7 @@ fn empty_subtree_strut_refused_descendant_cannot_reuse_completed_sibling(){
  // nesting guard does not consume the trailing witness. The parent reaches
  // the last admitted layout depth, with its inline child refused.
  for refused in [false,true] {for child in ["<i></i>","<!--refused-->",""] {
- let mut d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:20px}}span,em,i{{line-height:10px}}#leaf{{line-height:80px}}</style><body><em></em>{}<span id=leaf>{child}</span>a</body>","<span></span>".repeat(LEVELS)));
+ let mut d=crate::html::parse(&format!("<!doctype html><style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:20px}}span,em,i{{line-height:10px}}#leaf{{line-height:80px}}</style><body><em></em>{}<span id=leaf>{child}</span>a</body>","<span></span>".repeat(LEVELS)));
  let body=(0..d.nodes.len()).find(|&n|matches!(&d.nodes[n].kind,NodeKind::Element{tag,..}if tag=="body")).unwrap();let children=d.nodes[body].children.clone();
  let mut stack=vec![(0,0)];let mut body_depth=None;
  while let Some((n,depth))=stack.pop(){if n==body{body_depth=Some(depth);break;}for &c in &d.nodes[n].children{stack.push((c,depth+1));}}
@@ -197,7 +197,7 @@ fn collapsed_inline_strut_preserved_forced_real_and_suppressed_controls(){
 #[test]
 fn collapsed_inline_strut_refused_whitespace_cannot_reuse_sibling(){
  for refused in [false,true] {
- let mut d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:20px}}span,em,i{{line-height:10px}}#leaf{{line-height:80px}}</style><body><em> </em>{}<span id=leaf> </span>a</body>","<span></span>".repeat(LEVELS)));
+ let mut d=crate::html::parse(&format!("<!doctype html><style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:20px}}span,em,i{{line-height:10px}}#leaf{{line-height:80px}}</style><body><em> </em>{}<span id=leaf> </span>a</body>","<span></span>".repeat(LEVELS)));
  let body=(0..d.nodes.len()).find(|&n|matches!(&d.nodes[n].kind,NodeKind::Element{tag,..}if tag=="body")).unwrap();let children=d.nodes[body].children.clone();
  let mut stack=vec![(0,0)];let mut body_depth=None;
  while let Some((n,depth))=stack.pop(){if n==body{body_depth=Some(depth);break;}for &c in &d.nodes[n].children{stack.push((c,depth+1));}}
@@ -275,7 +275,7 @@ fn zero_minimum_inline_strut_preserved_hidden_and_wrapped_boundaries(){
 #[test]
 fn zero_minimum_inline_strut_refused_text_cannot_reuse_completed_sibling(){
  for refused in [false,true] {
- let mut d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:0}}span,em,i{{line-height:10px}}#leaf{{line-height:80px}}</style><body><em style='line-height:0'> </em>{}<span id=leaf>q</span>a</body>","<span></span>".repeat(LEVELS)));
+ let mut d=crate::html::parse(&format!("<!doctype html><style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:0}}span,em,i{{line-height:10px}}#leaf{{line-height:80px}}</style><body><em style='line-height:0'> </em>{}<span id=leaf>q</span>a</body>","<span></span>".repeat(LEVELS)));
  let body=(0..d.nodes.len()).find(|&n|matches!(&d.nodes[n].kind,NodeKind::Element{tag,..}if tag=="body")).unwrap();let children=d.nodes[body].children.clone();let mut stack=vec![(0,0)];let mut body_depth=None;
  while let Some((n,depth))=stack.pop(){if n==body{body_depth=Some(depth);break;}for &c in &d.nodes[n].children{stack.push((c,depth+1));}}
  let count=LEVELS-body_depth.unwrap()-if refused{1}else{2};let wrappers=&children[1..1+count];let leaf=children[1+LEVELS];assert_eq!(d.attr(leaf,"id"),Some("leaf"));
@@ -322,7 +322,7 @@ fn preserved_zero_inline_strut_wrapped_hidden_and_zero_tab_controls(){
 #[test]
 fn preserved_zero_inline_strut_refused_text_cannot_reuse_completed_sibling(){
  for refused in [false,true] {
- let mut d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:0}}span,em,i{{line-height:10px}}#leaf{{line-height:80px}}</style><body><em style='line-height:0'> </em>{}<span id=leaf><i style='white-space:pre;line-height:10px'>q</i></span>a</body>","<span></span>".repeat(LEVELS)));
+ let mut d=crate::html::parse(&format!("<!doctype html><style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:0}}span,em,i{{line-height:10px}}#leaf{{line-height:80px}}</style><body><em style='line-height:0'> </em>{}<span id=leaf><i style='white-space:pre;line-height:10px'>q</i></span>a</body>","<span></span>".repeat(LEVELS)));
  let body=(0..d.nodes.len()).find(|&n|matches!(&d.nodes[n].kind,NodeKind::Element{tag,..}if tag=="body")).unwrap();let children=d.nodes[body].children.clone();let mut stack=vec![(0,0)];let mut body_depth=None;
  while let Some((n,depth))=stack.pop(){if n==body{body_depth=Some(depth);break;}for &c in &d.nodes[n].children{stack.push((c,depth+1));}}
  let count=LEVELS-body_depth.unwrap()-if refused{2}else{3};let wrappers=&children[1..1+count];let leaf=children[1+LEVELS];assert_eq!(d.attr(leaf,"id"),Some("leaf"));
@@ -365,7 +365,7 @@ fn atomic_zero_inline_strut_wrapped_and_forced_boundaries(){
 #[test]
 fn atomic_zero_inline_strut_refused_box_cannot_reuse_sibling(){
  for refused in [false,true] {
-  let mut d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:0}}span,em,i{{line-height:10px}}#leaf{{line-height:80px}}</style><body><em style='line-height:0'> </em>{}<span id=leaf><i style='display:inline-block;width:10px;height:10px;line-height:10px'></i></span>a</body>","<span></span>".repeat(LEVELS)));
+  let mut d=crate::html::parse(&format!("<!doctype html><style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:0}}span,em,i{{line-height:10px}}#leaf{{line-height:80px}}</style><body><em style='line-height:0'> </em>{}<span id=leaf><i style='display:inline-block;width:10px;height:10px;line-height:10px'></i></span>a</body>","<span></span>".repeat(LEVELS)));
   let body=(0..d.nodes.len()).find(|&n|matches!(&d.nodes[n].kind,NodeKind::Element{tag,..}if tag=="body")).unwrap();let children=d.nodes[body].children.clone();let mut stack=vec![(0,0)];let mut body_depth=None;
   while let Some((n,depth))=stack.pop(){if n==body{body_depth=Some(depth);break;}for &c in &d.nodes[n].children{stack.push((c,depth+1));}}
   let count=LEVELS-body_depth.unwrap()-if refused{1}else{2};let wrappers=&children[1..1+count];let leaf=children[1+LEVELS];assert_eq!(d.attr(leaf,"id"),Some("leaf"));
@@ -409,7 +409,7 @@ fn image_zero_inline_strut_wrapped_and_forced_boundaries(){
 #[test]
 fn image_zero_inline_strut_refused_image_cannot_reuse_sibling(){
  for refused in [false,true] {
-  let mut d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:0}}span,em{{line-height:10px}}#leaf{{line-height:80px}}</style><body><em style='line-height:0'> </em>{}<span id=leaf><img width=10 height=10></span>a</body>","<span></span>".repeat(LEVELS)));
+  let mut d=crate::html::parse(&format!("<!doctype html><style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:0}}span,em{{line-height:10px}}#leaf{{line-height:80px}}</style><body><em style='line-height:0'> </em>{}<span id=leaf><img width=10 height=10></span>a</body>","<span></span>".repeat(LEVELS)));
   let body=(0..d.nodes.len()).find(|&n|matches!(&d.nodes[n].kind,NodeKind::Element{tag,..}if tag=="body")).unwrap();let children=d.nodes[body].children.clone();let mut stack=vec![(0,0)];let mut body_depth=None;
   while let Some((n,depth))=stack.pop(){if n==body{body_depth=Some(depth);break;}for &c in &d.nodes[n].children{stack.push((c,depth+1));}}
   let count=LEVELS-body_depth.unwrap()-if refused{1}else{2};let wrappers=&children[1..1+count];let leaf=children[1+LEVELS];assert_eq!(d.attr(leaf,"id"),Some("leaf"));
@@ -442,7 +442,7 @@ fn control_zero_inline_strut_unadmitted_block_and_loaded_image_boundaries(){
   let html=format!("<div id=box><span id=leaf>{child}</span></div>a");let(d,p)=empty_leaf_page(&html,"body{line-height:0}",1.0,&Book::empty());let(rd,rp)=empty_leaf_page(&html,"body{line-height:0}#leaf{line-height:10px}",1.0,&Book::empty());assert_eq!(empty_leaf_height(&d,&p,"box"),empty_leaf_height(&rd,&rp,"box"),"{child}");assert_eq!(p.runs.iter().map(|r|(r.x,r.y,r.text.as_str())).collect::<Vec<_>>(),rp.runs.iter().map(|r|(r.x,r.y,r.text.as_str())).collect::<Vec<_>>());
  }
  for line in [10,80] {
-  let d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:0}}#leaf{{line-height:{line}px}}input{{width:10px;height:10px;padding:0;border:0;margin:0}}</style><body><div id=box><span id=leaf><input type=image></span></div>a</body>"));let node=(0..d.nodes.len()).find(|&n|forms::kind(&d,n)==Some(Kind::Image)).unwrap();let images=HashMap::from([(node,(10,10))]);let p=build_viewport(&d,600,480,1.0,&HashMap::new(),&images);assert_eq!(p.controls.len(),1);assert!(p.controls[0].image.is_some());assert_eq!(empty_leaf_height(&d,&p,"box"),line);
+  let d=crate::html::parse(&format!("<!doctype html><style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:0}}#leaf{{line-height:{line}px}}input{{width:10px;height:10px;padding:0;border:0;margin:0}}</style><body><div id=box><span id=leaf><input type=image></span></div>a</body>"));let node=(0..d.nodes.len()).find(|&n|forms::kind(&d,n)==Some(Kind::Image)).unwrap();let images=HashMap::from([(node,(10,10))]);let p=build_viewport(&d,600,480,1.0,&HashMap::new(),&images);assert_eq!(p.controls.len(),1);assert!(p.controls[0].image.is_some());assert_eq!(empty_leaf_height(&d,&p,"box"),line);
  }
  let(d,p)=empty_leaf_page("<div id=box><span id=leaf><input style='width:10px;height:100px;margin:0'></span></div>","body{line-height:0}",1.0,&Book::empty());assert_eq!(empty_leaf_height(&d,&p,"box"),135);
 }
@@ -455,7 +455,7 @@ fn control_zero_inline_strut_wrapped_and_forced_boundaries(){
 #[test]
 fn control_zero_inline_strut_refused_control_cannot_reuse_sibling(){
  for refused in [false,true] {
-  let mut d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:0}}span,em{{line-height:10px}}#leaf{{line-height:80px}}</style><body><em style='line-height:0'> </em>{}<span id=leaf><input style='width:10px;height:10px;margin:0'></span>a</body>","<span></span>".repeat(LEVELS)));
+  let mut d=crate::html::parse(&format!("<!doctype html><style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:0}}span,em{{line-height:10px}}#leaf{{line-height:80px}}</style><body><em style='line-height:0'> </em>{}<span id=leaf><input style='width:10px;height:10px;margin:0'></span>a</body>","<span></span>".repeat(LEVELS)));
   let body=(0..d.nodes.len()).find(|&n|matches!(&d.nodes[n].kind,NodeKind::Element{tag,..}if tag=="body")).unwrap();let children=d.nodes[body].children.clone();let mut stack=vec![(0,0)];let mut body_depth=None;
   while let Some((n,depth))=stack.pop(){if n==body{body_depth=Some(depth);break;}for &c in &d.nodes[n].children{stack.push((c,depth+1));}}
   let count=LEVELS-body_depth.unwrap()-if refused{1}else{2};let wrappers=&children[1..1+count];let leaf=children[1+LEVELS];assert_eq!(d.attr(leaf,"id"),Some("leaf"));
@@ -466,7 +466,7 @@ fn control_zero_inline_strut_refused_control_cannot_reuse_sibling(){
 }
 
 fn loaded_image_strut_page(content:&str,rules:&str,zoom:f32,natural:Option<(usize,usize)>)->(Document,Layout){
- let d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:0}}#leaf{{font-size:16px;line-height:80px}}input{{width:10px;height:10px;padding:0;border:0;margin:0}}{rules}</style><body>{content}</body>"));let images=d.nodes.iter().enumerate().filter(|(n,_)|forms::kind(&d,*n)==Some(Kind::Image)).filter_map(|(n,_)|natural.map(|size|(n,size))).collect();let p=build_viewport(&d,600,480,zoom,&HashMap::new(),&images);(d,p)
+ let d=crate::html::parse(&format!("<!doctype html><style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:0}}#leaf{{font-size:16px;line-height:80px}}input{{width:10px;height:10px;padding:0;border:0;margin:0}}{rules}</style><body>{content}</body>"));let images=d.nodes.iter().enumerate().filter(|(n,_)|forms::kind(&d,*n)==Some(Kind::Image)).filter_map(|(n,_)|natural.map(|size|(n,size))).collect();let p=build_viewport(&d,600,480,zoom,&HashMap::new(),&images);(d,p)
 }
 #[test]
 fn loaded_image_zero_inline_strut_nested_content_and_zoom(){
@@ -502,7 +502,7 @@ fn loaded_image_zero_inline_strut_wrapped_and_forced_boundaries(){
 #[test]
 fn loaded_image_zero_inline_strut_refused_control_cannot_reuse_sibling(){
  for refused in [false,true] {
-  let mut d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:0}}span,em{{line-height:10px}}#leaf{{line-height:80px}}input{{width:10px;height:10px;margin:0;padding:0;border:0}}</style><body><em style='line-height:0'> </em>{}<span id=leaf><input type=image></span>a</body>","<span></span>".repeat(LEVELS)));
+  let mut d=crate::html::parse(&format!("<!doctype html><style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:0}}span,em{{line-height:10px}}#leaf{{line-height:80px}}input{{width:10px;height:10px;margin:0;padding:0;border:0}}</style><body><em style='line-height:0'> </em>{}<span id=leaf><input type=image></span>a</body>","<span></span>".repeat(LEVELS)));
   let body=(0..d.nodes.len()).find(|&n|matches!(&d.nodes[n].kind,NodeKind::Element{tag,..}if tag=="body")).unwrap();let children=d.nodes[body].children.clone();let mut stack=vec![(0,0)];let mut body_depth=None;
   while let Some((n,depth))=stack.pop(){if n==body{body_depth=Some(depth);break;}for &c in &d.nodes[n].children{stack.push((c,depth+1));}}
   let count=LEVELS-body_depth.unwrap()-if refused{1}else{2};let wrappers=&children[1..1+count];let leaf=children[1+LEVELS];assert_eq!(d.attr(leaf,"id"),Some("leaf"));
@@ -513,7 +513,7 @@ fn loaded_image_zero_inline_strut_refused_control_cannot_reuse_sibling(){
 }
 
 fn media_strut_page(content:&str,rules:&str,zoom:f32)->(Document,Layout){
- let mut d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:0}}#leaf{{font-size:16px;line-height:80px}}{rules}</style><body>{content}</body>"));d.scripting_enabled=true;let p=build_viewport(&d,600,480,zoom,&HashMap::new(),&HashMap::new());(d,p)
+ let mut d=crate::html::parse(&format!("<!doctype html><style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:0}}#leaf{{font-size:16px;line-height:80px}}{rules}</style><body>{content}</body>"));d.scripting_enabled=true;let p=build_viewport(&d,600,480,zoom,&HashMap::new(),&HashMap::new());(d,p)
 }
 #[test]
 fn media_box_zero_inline_strut_nested_dimensions_and_zoom(){
@@ -560,7 +560,7 @@ fn media_box_zero_inline_strut_wrapped_and_forced_boundaries(){
 #[test]
 fn media_box_zero_inline_strut_refused_box_cannot_reuse_sibling(){
  for tag in ["canvas","video"] {for refused in [false,true] {
-  let mut d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:0}}span,em{{line-height:10px}}#leaf{{line-height:80px}}</style><body><em style='line-height:0'> </em>{}<span id=leaf><{tag} width=10 height=10></{tag}></span>a</body>","<span></span>".repeat(LEVELS)));
+  let mut d=crate::html::parse(&format!("<!doctype html><style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:0}}span,em{{line-height:10px}}#leaf{{line-height:80px}}</style><body><em style='line-height:0'> </em>{}<span id=leaf><{tag} width=10 height=10></{tag}></span>a</body>","<span></span>".repeat(LEVELS)));
   let body=(0..d.nodes.len()).find(|&n|matches!(&d.nodes[n].kind,NodeKind::Element{tag,..}if tag=="body")).unwrap();let children=d.nodes[body].children.clone();let mut stack=vec![(0,0)];let mut body_depth=None;
   while let Some((n,depth))=stack.pop(){if n==body{body_depth=Some(depth);break;}for &c in &d.nodes[n].children{stack.push((c,depth+1));}}
   let count=LEVELS-body_depth.unwrap()-if refused{1}else{2};let wrappers=&children[1..1+count];let leaf=children[1+LEVELS];assert_eq!(d.attr(leaf,"id"),Some("leaf"));
@@ -610,7 +610,7 @@ fn atomless_atomic_inline_strut_wrapped_and_forced_boundaries(){
 #[test]
 fn atomless_atomic_inline_strut_refused_box_cannot_reuse_sibling(){
  for refused in [false,true] {
-  let mut d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:0}}span,em,i{{line-height:10px}}#leaf{{line-height:80px}}</style><body><em style='line-height:0'> </em>{}<span id=leaf><i style='display:inline-block;width:10px;height:10px;line-height:10px'><!--inner--></i></span>a</body>","<span></span>".repeat(LEVELS)));
+  let mut d=crate::html::parse(&format!("<!doctype html><style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:0}}span,em,i{{line-height:10px}}#leaf{{line-height:80px}}</style><body><em style='line-height:0'> </em>{}<span id=leaf><i style='display:inline-block;width:10px;height:10px;line-height:10px'><!--inner--></i></span>a</body>","<span></span>".repeat(LEVELS)));
   let body=(0..d.nodes.len()).find(|&n|matches!(&d.nodes[n].kind,NodeKind::Element{tag,..}if tag=="body")).unwrap();let children=d.nodes[body].children.clone();let mut stack=vec![(0,0)];let mut body_depth=None;
   while let Some((n,depth))=stack.pop(){if n==body{body_depth=Some(depth);break;}for &c in &d.nodes[n].children{stack.push((c,depth+1));}}
   let count=LEVELS-body_depth.unwrap()-if refused{1}else{2};let wrappers=&children[1..1+count];let leaf=children[1+LEVELS];assert_eq!(d.attr(leaf,"id"),Some("leaf"));
@@ -663,7 +663,7 @@ fn occupied_atomic_outer_strut_wrapped_and_forced_boundaries(){
 #[test]
 fn occupied_atomic_outer_strut_refused_box_cannot_reuse_sibling(){
  for refused in [false,true] {
-  let mut d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:0}}span,em,i{{line-height:10px}}#leaf{{line-height:80px}}</style><body><em style='line-height:0'> </em>{}<span id=leaf><i style='display:inline-block;width:10px;height:10px;line-height:10px'>q</i></span>a</body>","<span></span>".repeat(LEVELS)));
+  let mut d=crate::html::parse(&format!("<!doctype html><style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:0}}span,em,i{{line-height:10px}}#leaf{{line-height:80px}}</style><body><em style='line-height:0'> </em>{}<span id=leaf><i style='display:inline-block;width:10px;height:10px;line-height:10px'>q</i></span>a</body>","<span></span>".repeat(LEVELS)));
   let body=(0..d.nodes.len()).find(|&n|matches!(&d.nodes[n].kind,NodeKind::Element{tag,..}if tag=="body")).unwrap();let children=d.nodes[body].children.clone();let mut stack=vec![(0,0)];let mut body_depth=None;
   while let Some((n,depth))=stack.pop(){if n==body{body_depth=Some(depth);break;}for &c in &d.nodes[n].children{stack.push((c,depth+1));}}
   let count=LEVELS-body_depth.unwrap()-if refused{1}else{2};let wrappers=&children[1..1+count];let leaf=children[1+LEVELS];assert_eq!(d.attr(leaf,"id"),Some("leaf"));
@@ -716,7 +716,7 @@ fn multiline_admitted_inline_strut_zero_height_forced_lines_remain_real(){
 
 
 fn scroll_baseline_page(content:&str, rules:&str, zoom:f32, fonts:&Book)->(Document,Layout) {
- let d=crate::html::parse(&format!("<style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:20px}}#atomic{{display:inline-block;width:80px;height:50px}}{rules}</style><body><a id=atomic href=baseline-target>{content}</a>o</body>"));
+ let d=crate::html::parse(&format!("<!doctype html><style>html,body{{margin:0;padding:0}}body{{font:16px Geometry;line-height:20px}}#atomic{{display:inline-block;width:80px;height:50px}}{rules}</style><body><a id=atomic href=baseline-target>{content}</a>o</body>"));
  let p=build_viewport_with_fonts(&d,600,480,zoom,&HashMap::new(),&HashMap::new(),None,fonts);(d,p)
 }
 fn scroll_baseline_edge(d:&Document,p:&Layout,margin:i32) {
