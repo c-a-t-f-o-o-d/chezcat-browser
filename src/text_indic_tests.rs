@@ -207,3 +207,18 @@ fn a_vowel_with_a_sign_that_looks_like_another_one_has_a_circle() {
     let run = slots(b"deva", true, &HINDI, &['\u{25cc}'], "\u{905}\u{93e}");
     assert_eq!((written(&run).as_str(), run[0].cluster, run[1].cluster), ("\u{905}\u{93e}", 0, 1));
 }
+
+#[test]
+fn one_consonant_can_have_forms_both_in_front_and_below() {
+    let script = Script::new(Some(*b"mlym")).unwrap();
+    let pair = "\u{d4d}\u{d30}";
+    let data = rules(b"test", &[(b"pref", pair, PRE_RA), (b"blwf", pair, BELOW_RA)]);
+    let tables = Tables { substitution: Some(&data), ..Tables::default() };
+    let (stages, _) = script.stages(LIGATURES);
+    let plan = tables.plan(&[*b"test"], &[], &stages, &[], &[]);
+    let forms = Forms::of(&tables, &plan, true, 0xd30, 0xd4d);
+    assert!(forms.has(PRE) && forms.has(BELOW));
+    assert!(!forms.has(POST) && !forms.has(HALF));
+    let older = Forms::of(&tables, &plan, false, 0xd30, 0xd4d);
+    assert!(!older.has(PRE) && !older.has(BELOW));
+}

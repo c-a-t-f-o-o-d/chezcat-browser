@@ -105,3 +105,13 @@ fn a_relative_weight_chooses_a_face_by_its_number() {
         }
     }
 }
+
+#[test]
+fn unicode_ranges_bound_each_endpoint_and_keep_surrogates_inside_the_descriptor() {
+    let read = |value: &str| face(&format!("src:url(local.ttf);unicode-range:U+31;unicode-range:{value}")).ranges;
+    for invalid in ["U+0000041", "U+0??????", "U+00004??", "U+41-000005A", "U+E000-DFFF"] {
+        assert_eq!(read(invalid), [(0x31, 0x31)], "{invalid}");
+    }
+    assert_eq!(read("U+D7FF-E000, U+00D8??"), [(0xd7ff, 0xe000), (0xd800, 0xd8ff)]);
+    assert_eq!(read("U+0-10FFFF"), [(0, 0x10ffff)]);
+}

@@ -342,3 +342,10 @@ fn addresses_without_quotes_have_no_space_quotes_or_controls() {
     // One with quotes is a function around a string.
     assert_eq!([address("url('a')", 3), address("url( \"a\")", 3), address("url(a)", 3), address("URL( a)", 3), address("xurl(a)", 4), address("\u{d7}url(a)", 5), address("\u{e9}url(a)", 5)], [false, false, true, true, false, true, false]);
 }
+
+#[test]
+fn ordinary_values_keep_the_word_and_signed_number_of_unicode_range_text_separate() {
+    assert_eq!(piece("u+0041", 0), (Piece::Word, 1));
+    assert_eq!(piece("u+0041", 1), (Piece::Number, 6));
+    assert_eq!(pieces("U+4??"), Some((Piece::Word, Piece::Sign(b'?'))));
+}

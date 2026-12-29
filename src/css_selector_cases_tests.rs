@@ -316,3 +316,25 @@ fn groups_keep_their_own_rules_for_mistakes_and_weight() {
     let style = &compute(&d, &HashMap::new())[ids(&d)[0]];
     assert_eq!((style.width.clone(), style.height.clone()), (Length::Px(2.), Length::Px(1.)));
 }
+
+#[test]
+fn first_child_ignores_leading_processing_instructions_and_text_in_xml() {
+    let d = page("<r><?before x?>text<!--note--><p id='a'/><p id='b'/></r>");
+    assert_eq!(found(&d, "p:first-child"), "a");
+}
+
+#[test]
+fn last_child_ignores_trailing_processing_instructions_and_text_in_xml() {
+    let d = page("<r><p id='a'/><p id='b'/><!--note--><?after x?>text</r>");
+    assert_eq!(found(&d, "p:last-child"), "b");
+}
+
+#[test]
+fn only_child_ignores_instructions_and_has_the_specificity_of_one_pseudo_class() {
+    let d = page("<r><s><?p a?><i id='a'/><?p b?></s><s><i id='b'/><i id='c'/></s></r>");
+    assert_eq!(found(&d, "i:only-child"), "a");
+    assert_eq!(found(&d, "i:only-child"), found(&d, "i:first-child:last-child"));
+    let doc = html::parse("<!doctype html><style>i:only-child{width:7px}i.note{width:9px}</style><div><i id=a class=note></i></div>");
+    let styles = compute(&doc, &HashMap::new());
+    assert!(styles[ids(&doc)[0]].width == Length::Px(9.));
+}

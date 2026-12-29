@@ -251,3 +251,21 @@ fn computed_font_size_failed_copy_does_not_publish_style_and_recovers() {
     assert_eq!(doc.attr(node,"style"),Some(before.as_str()));assert_eq!(page.state.dom_commits,commits);
     run(&mut doc,&mut forms,&mut page,"if(c.fontSize!=='18px')throw 'recovered readback';");
 }
+
+#[test]
+fn computed_and_inline_declarations_share_property_spellings_without_idl_placeholders() {
+    let (mut doc, mut forms, mut page) = fixture();
+    run(&mut doc, &mut forms, &mut page, r#"
+var el=document.getElementById('target'),style=el.style;
+style.cssText='font-size:18px;float:right';
+var computed=getComputedStyle(el);
+for(var view of [style,computed]){
+    if(view.fontSize!=='18px'||view['font-size']!==view.fontSize||view.cssFloat!=='right')throw 'names';
+    for(var key of ['_camel_cased_attribute','_dashed_attribute','_webkit_cased_attribute','unknownProperty']){
+        if(key in view||view[key]!==undefined)throw key;
+    }
+}
+style.fontSize=null;
+if(style.getPropertyValue('font-size')!==''||style['font-size']!==''||style.cssFloat!=='right')throw 'remove';
+"#);
+}

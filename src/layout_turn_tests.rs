@@ -406,3 +406,35 @@ fn boxes_that_cross_each_other_often_are_laid_out_once_each() {
     let (_, layout) = page(&body);
     assert_eq!((layout.runs.len(), layout.reached_limit.get().map(|reached| reached.limit)), (1, None));
 }
+
+#[test]
+fn sideways_page_text_turns_once_in_the_direction_of_its_line() {
+    for (mode, quarters) in [("vertical-rl", 1), ("vertical-lr", 1), ("sideways-rl", 1), ("sideways-lr", 3)] {
+        let (_, layout) = page(&format!("<div style='writing-mode:{mode};text-orientation:sideways'>AB</div>"));
+        let run = &layout.runs[0];
+        assert_eq!((run.text.as_str(), run.quarters), ("AB", quarters), "{mode}");
+        let (a, b) = (run.area(0, 1), run.area(1, 2));
+        assert_eq!(a.left, b.left);
+        assert_eq!(a.top < b.top, quarters == 1, "{mode}");
+        assert_eq!(a.bottom.max(b.bottom) - a.top.min(b.top), run.height());
+    }
+}
+
+#[test]
+fn hiragana_in_columns_keeps_both_spellings_iteration_marks_and_the_digraph() {
+    let text = "\u{304c}\u{304b}\u{3099}\u{309d}\u{309e}\u{309f}";
+    for mode in ["horizontal-tb", "vertical-rl", "vertical-lr"] {
+        let (_, layout) = page(&format!("<div style='writing-mode:{mode};text-orientation:upright'>{text}</div>"));
+        let logical: String = layout.runs.iter().map(|run| run.text.as_str()).collect();
+        assert_eq!(logical, text, "{mode}");
+        for run in &layout.runs {
+            assert_eq!(run.lies(), mode != "horizontal-tb");
+            for (i, c) in run.text.chars().enumerate() {
+                if matches!(c, '\u{309d}' | '\u{309e}' | '\u{309f}') {
+                    let area = run.area(i, i + 1);
+                    assert!(area.right > area.left && area.bottom > area.top);
+                }
+            }
+        }
+    }
+}
