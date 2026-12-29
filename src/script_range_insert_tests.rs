@@ -56,3 +56,48 @@ fn range_insert_late_copy_refusal_preserves_split_and_detachment_prefixes(){
  }
  assert!(split_prefix&&detached_prefix,"late refusal witnesses: split={split_prefix} detached={detached_prefix}");
 }
+#[test]
+fn range_insert_fragment_children_each_shift_the_parent_offsets_after_the_insertion_index(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var first=document.createElement('span'),second=document.createElement('span'),third=document.createElement('span');other.appendChild(first);other.appendChild(second);other.appendChild(third);
+var wide=new Range(),before=new Range(),at=new Range(),after=new Range();wide.setStart(other,1);wide.setEnd(other,4);before.setStart(other,1);before.collapse(true);at.setStart(other,2);at.collapse(true);after.setStart(other,3);after.collapse(true);
+var fragment=document.createDocumentFragment(),x=document.createTextNode('X'),y=document.createElement('span'),z=document.createTextNode('Z');fragment.appendChild(x);fragment.appendChild(y);fragment.appendChild(z);
+other.insertBefore(fragment,second);
+if(other.childNodes.length!==7||other.childNodes[1]!==first||other.childNodes[2]!==x||other.childNodes[3]!==y||other.childNodes[4]!==z||other.childNodes[5]!==second||fragment.firstChild!==null)throw 'fragment children were not spliced in order';
+if(wide.startOffset!==1||wide.endOffset!==7||before.startOffset!==1||before.endOffset!==1||at.startOffset!==2||at.endOffset!==2||after.startContainer!==other||after.startOffset!==6||after.endOffset!==6)throw 'offsets after the index grow by the number of fragment children';
+var more=document.createDocumentFragment(),left=document.createElement('span'),right=document.createTextNode('R');more.appendChild(left);more.appendChild(right);other.appendChild(more);
+if(other.childNodes.length!==9||other.childNodes[7]!==left||other.lastChild!==right||more.firstChild!==null||wide.endOffset!==7||after.startOffset!==6||at.startOffset!==2)throw 'appended fragment children follow every existing offset';
+var lead=document.createDocumentFragment(),one=document.createElement('span'),two=document.createElement('span');lead.appendChild(one);lead.appendChild(two);other.insertBefore(lead,moved);
+if(other.childNodes.length!==11||other.firstChild!==one||other.childNodes[1]!==two||other.childNodes[2]!==moved||wide.startOffset!==3||wide.endOffset!==9||before.startOffset!==3||before.endOffset!==3||at.startOffset!==4||at.endOffset!==4||after.startOffset!==8||after.endOffset!==8)throw 'leading fragment children shift every later offset once each';
+"#);}
+#[test]
+fn range_insert_parent_node_methods_count_each_fragment_child_for_parent_offsets(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var first=document.createElement('span');other.appendChild(first);
+var wide=new Range(),inner=new Range();wide.setStart(other,0);wide.setEnd(other,2);inner.setStart(other,1);inner.collapse(true);
+var fragment=document.createDocumentFragment(),x=document.createElement('span'),y=document.createTextNode('Y');fragment.appendChild(x);fragment.appendChild(y);other.prepend(fragment);
+if(other.childNodes.length!==4||other.firstChild!==x||other.childNodes[1]!==y||other.childNodes[2]!==moved||other.lastChild!==first||fragment.firstChild!==null)throw 'prepended fragment children were not spliced in order';
+if(wide.startOffset!==0||wide.endOffset!==4||inner.startOffset!==3||inner.endOffset!==3)throw 'prepended fragment children each shift the later offsets';
+var more=document.createDocumentFragment(),left=document.createElement('span'),right=document.createTextNode('R');more.appendChild(left);more.appendChild(right);other.append(more);
+if(other.childNodes.length!==6||other.childNodes[4]!==left||other.lastChild!==right||more.firstChild!==null||wide.startOffset!==0||wide.endOffset!==4||inner.startOffset!==3)throw 'appended fragment children follow the existing offsets';
+"#);}
+#[test]
+fn range_insert_empty_fragment_leaves_parent_offsets_unchanged(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var first=document.createElement('span'),second=document.createElement('span');other.appendChild(first);other.appendChild(second);
+var wide=new Range(),mid=new Range();wide.setStart(other,0);wide.setEnd(other,3);mid.setStart(other,2);mid.collapse(true);
+var empty=document.createDocumentFragment();other.insertBefore(empty,moved);other.insertBefore(empty,first);other.insertBefore(empty,null);other.appendChild(empty);
+if(other.childNodes.length!==3||other.firstChild!==moved||other.childNodes[1]!==first||other.lastChild!==second||empty.firstChild!==null)throw 'an empty fragment changed the children';
+if(wide.startContainer!==other||wide.startOffset!==0||wide.endOffset!==3||mid.startContainer!==other||mid.startOffset!==2||mid.endOffset!==2)throw 'an empty fragment moved a boundary';
+empty.appendChild(document.createElement('span'));other.insertBefore(empty,first);
+if(other.childNodes.length!==4||empty.firstChild!==null||wide.startOffset!==0||wide.endOffset!==4||mid.startOffset!==3||mid.endOffset!==3)throw 'the same fragment counts its child once it has one';
+"#);}
+#[test]
+fn range_insert_parent_node_methods_with_an_empty_fragment_leave_parent_offsets_unchanged(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var first=document.createElement('span');other.appendChild(first);
+var wide=new Range(),mid=new Range();wide.setStart(other,0);wide.setEnd(other,2);mid.setStart(other,1);mid.collapse(true);
+var empty=document.createDocumentFragment();other.prepend(empty);other.append(empty);
+if(other.childNodes.length!==2||other.firstChild!==moved||other.lastChild!==first||empty.firstChild!==null)throw 'an empty fragment changed the children';
+if(wide.startContainer!==other||wide.startOffset!==0||wide.endOffset!==2||mid.startContainer!==other||mid.startOffset!==1||mid.endOffset!==1)throw 'an empty fragment moved a boundary';
+"#);}

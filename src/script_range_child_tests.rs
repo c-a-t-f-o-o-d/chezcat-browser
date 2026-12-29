@@ -31,3 +31,26 @@ var r=new mainCtor();r.selectNodeContents(html);var calls=0,beforeStart=r.startO
 fn range_child_native_record_backing_refusal_has_no_identity_or_dom_prefix_and_recovers(){
  for profile in 0..4{let(mut d,mut f,mut p)=fixture();p.begin_job();let Value::Host(window)=p.runtime.execute("w",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap()else{panic!("native Window")};let Value::Host(document)=p.runtime.execute("cd",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).unwrap()else{panic!("native Document")};let mut bridge=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};bridge.create_range(window,document).unwrap();while bridge.state.ranges.len()<bridge.state.ranges.capacity(){bridge.create_range(window,document).unwrap();}let before=(bridge.state.retained,bridge.state.ranges.len(),bridge.state.ranges.capacity(),bridge.doc.nodes.len(),bridge.state.dom_commits);let limit=bridge.state.retained_limit;match profile{0=>bridge.state.host_work=0,1=>bridge.state.copy_work=0,2=>bridge.state.retained_limit=bridge.state.retained,_=>{bridge.state.host_work=4096;bridge.state.execution_deadline=Some(Instant::now());}}assert!(bridge.create_range(window,document).is_err());assert_eq!((bridge.state.retained,bridge.state.ranges.len(),bridge.state.ranges.capacity(),bridge.doc.nodes.len(),bridge.state.dom_commits),before);bridge.state.retained_limit=limit;run(&mut d,&mut f,&mut p,"var recovered=childFactory.call(cd);if(!(recovered instanceof childCtor)||recovered.startContainer!==cd||recovered.startOffset||!recovered.collapsed)throw 'native child Range backing fresh recovery';");}
 }
+#[test]
+fn range_factory_on_child_and_inert_documents_mutates_no_tree(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var htmlOwner=document.implementation.createHTMLDocument('inert'),xmlOwner=document.implementation.createDocument(null,'root',null),owners=[cd,htmlOwner,xmlOwner],counts=[],roots=[],delivered=0,watchers=[];for(var owner of [htmlOwner,xmlOwner]){counts.push(owner.childNodes.length);roots.push(owner.documentElement);var watch=new MutationObserver(function(list){delivered+=list.length;});watch.observe(owner,{childList:true,subtree:true});watchers.push(watch);}var mainWatch=new MutationObserver(function(list){delivered+=list.length;});mainWatch.observe(document.body,{childList:true,subtree:true});watchers.push(mainWatch);var bodyCount=document.body.childNodes.length,markup=root.innerHTML;");
+ let before=(d.nodes.len(),p.state.dom_commits,p.state.ranges.len());
+ run(&mut d,&mut f,&mut p,r#"
+var made=[];for(var owner of owners){var first=owner.createRange(),second=mainFactory.call(owner);if(first===second||first.startContainer!==owner||first.endContainer!==owner||first.startOffset||first.endOffset||!first.collapsed||second.startContainer!==owner||second.endContainer!==owner||second.startOffset||second.endOffset||!second.collapsed)throw 'factory range starts and ends at its receiver document';made.push(first);made.push(second);}
+for(var watch of watchers){if(watch.takeRecords().length)throw 'range factory queued a mutation record';}
+if(htmlOwner.childNodes.length!==counts[0]||xmlOwner.childNodes.length!==counts[1]||htmlOwner.documentElement!==roots[0]||xmlOwner.documentElement!==roots[1])throw 'range factory changed an inert document tree';
+if(cd.documentElement!==html||cd.head!==head||cd.body!==body||body.firstChild!==null)throw 'range factory changed the child document tree';
+if(document.body.childNodes.length!==bodyCount||root.innerHTML!==markup)throw 'range factory changed the caller document tree';
+"#);
+ assert_eq!((d.nodes.len(),p.state.dom_commits,p.state.ranges.len()),(before.0,before.1,before.2+6));
+ run(&mut d,&mut f,&mut p,"if(delivered)throw 'range factory delivered a mutation record';");
+}
+#[test]
+fn range_boundary_in_detached_same_document_subtree_replaces_both_endpoints(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var r=new mainCtor(),same=r,detached=document.createElement('section'),inner=document.createElement('span'),text=document.createTextNode('apart');inner.appendChild(text);detached.appendChild(inner);if(detached.parentNode!==null||detached.ownerDocument!==document||text.ownerDocument!==document)throw 'detached subtree keeps the same owner document';
+r.selectNodeContents(root);r.setStart(text,2);if(r!==same||r.startContainer!==text||r.startOffset!==2||r.endContainer!==text||r.endOffset!==2||!r.collapsed||r.commonAncestorContainer!==text)throw 'setStart in a detached subtree replaces both endpoints';
+r.selectNodeContents(root);r.setEnd(detached,1);if(r!==same||r.startContainer!==detached||r.startOffset!==1||r.endContainer!==detached||r.endOffset!==1||!r.collapsed||r.commonAncestorContainer!==detached)throw 'setEnd in a detached subtree replaces both endpoints';
+r.setStart(inner,0);if(r.startContainer!==inner||r.startOffset!==0||r.endContainer!==detached||r.endOffset!==1||r.collapsed)throw 'boundary inside the same detached root changes one endpoint';
+r.setEnd(root,1);if(r!==same||r.startContainer!==root||r.startOffset!==1||r.endContainer!==root||r.endOffset!==1||!r.collapsed)throw 'return to the document tree replaces both endpoints';
+"#);}

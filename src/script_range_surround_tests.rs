@@ -47,3 +47,39 @@ fn range_surround_late_copy_refusal_preserves_extraction_clear_and_insertion_pre
  }
  assert!(seen.iter().all(|&v|v),"late surrounding prefixes: {seen:?}");
 }
+#[test]
+fn range_collapse_changes_no_tree_node_and_creates_no_other_range(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var watch=new MutationObserver(function(){});watch.observe(document.body,{subtree:true,childList:true,characterData:true,characterDataOldValue:true});var same=r;");
+ let before=(p.state.ranges.len(),d.nodes.len(),p.state.dom_commits);
+ run(&mut d,&mut f,&mut p,r#"
+if(r.collapse(true)!==undefined||!r.collapsed||r.startContainer!==root||r.startOffset!==1||r.endContainer!==root||r.endOffset!==1)throw 'collapse to the start';
+r.setEnd(root,3);if(r.collapse(false)!==undefined||!r.collapsed||r.startContainer!==root||r.startOffset!==3||r.endOffset!==3)throw 'collapse to the end';
+r.setStart(root,0);if(r.collapse()!==undefined||!r.collapsed||r.startContainer!==root||r.startOffset!==3||r.endOffset!==3)throw 'default collapse to the end';
+if(r!==same||!(r instanceof Range)||Object.getPrototypeOf(r)!==Range.prototype)throw 'collapse replaced the range';
+if(watch.takeRecords().length!==0||root.childNodes.length!==3||root.firstChild!==first||root.childNodes[1]!==middle||root.lastChild!==last||first.data!=='A😀B'||middle.firstChild.data!=='Middle'||last.data!=='End'||wrapper.parentNode!==other||wrapper.firstChild.data!=='Old')throw 'collapse edited the tree';
+"#);
+ assert_eq!((p.state.ranges.len(),d.nodes.len(),p.state.dom_commits),before);assert_eq!(p.state.ranges[0].start,p.state.ranges[0].end);
+}
+#[test]
+fn range_select_node_moves_only_the_boundaries_and_keeps_the_selected_node(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var state={},calls=0,s=new Range(),watch=new MutationObserver(function(){});middle.author=state;middle.addEventListener('check',function(){calls++;});watch.observe(document.body,{subtree:true,childList:true,characterData:true,characterDataOldValue:true});");
+ let before=(p.state.ranges.len(),d.nodes.len(),p.state.dom_commits);
+ run(&mut d,&mut f,&mut p,r#"
+if(s.selectNode(middle)!==undefined||s.startContainer!==root||s.startOffset!==1||s.endContainer!==root||s.endOffset!==2||s.collapsed)throw 'selected element boundaries';
+if(watch.takeRecords().length!==0||root.childNodes.length!==3||root.childNodes[1]!==middle||middle.parentNode!==root||middle.previousSibling!==first||middle.nextSibling!==last||middle.author!==state||middle.childNodes.length!==1||middle.firstChild.data!=='Middle')throw 'selection copied or moved the element';
+s.selectNode(first);if(s.startContainer!==root||s.startOffset!==0||s.endOffset!==1||root.firstChild!==first||first.data!=='A😀B'||first.nextSibling!==middle)throw 'selection copied or moved the text';
+if(watch.takeRecords().length!==0||r.startContainer!==root||r.startOffset!==1||r.endOffset!==2)throw 'selection changed the tree or another range';
+"#);
+ assert_eq!((p.state.ranges.len(),d.nodes.len(),p.state.dom_commits),before);
+ run(&mut d,&mut f,&mut p,"middle.dispatchEvent(new Event('check'));if(calls!==1||middle.author!==state)throw 'selected element kept its listener';");
+}
+#[test]
+fn range_select_node_keeps_the_selected_doctype_in_the_document(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var s=new Range(),type=document.doctype;");
+ let before=(p.state.ranges.len(),d.nodes.len(),p.state.dom_commits);
+ run(&mut d,&mut f,&mut p,r#"
+if(s.selectNode(type)!==undefined||s.startContainer!==document||s.startOffset!==0||s.endContainer!==document||s.endOffset!==1||s.collapsed)throw 'selected doctype boundaries';
+if(document.doctype!==type||type.parentNode!==document)throw 'selection copied or moved the doctype';
+"#);
+ assert_eq!((p.state.ranges.len(),d.nodes.len(),p.state.dom_commits),before);
+}

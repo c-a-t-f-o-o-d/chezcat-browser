@@ -22,3 +22,48 @@ var parsed=new DOMParser().parseFromString('<body><template id=t><section data-k
 fn range_native_cloning_inert_atomic_bundle_work_copy_storage_deadline_refusal_and_recovery(){
  for profile in 0..4{let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,"var parsed=new DOMParser().parseFromString('<body><template id=t><b>Before</b><span>Middle</span><i>After</i></template></body>','text/html'),content=parsed.getElementById('t').content,r=content.ownerDocument.createRange();r.setStart(content.firstChild.firstChild,1);r.setEnd(content.lastChild.firstChild,2);");p.begin_job();let record=p.state.ranges[0];let mut bridge=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};let before=(bridge.state.retained,bridge.state.inert_documents.backing_bytes(),bridge.inert_node_count(),bridge.doc.nodes.len(),bridge.state.dom_commits,bridge.state.ranges.len());let limit=bridge.state.retained_limit;match profile{0=>bridge.state.host_work=0,1=>bridge.state.copy_work=1,2=>bridge.state.retained_limit=bridge.state.retained+32,_=>{bridge.state.host_work=4096;bridge.state.execution_deadline=Some(Instant::now());}}assert!(bridge.clone_range_contents(record).is_err());assert_eq!((bridge.state.retained,bridge.state.inert_documents.backing_bytes(),bridge.inert_node_count(),bridge.doc.nodes.len(),bridge.state.dom_commits,bridge.state.ranges.len()),before);assert_eq!((bridge.state.ranges[0].start,bridge.state.ranges[0].end),(record.start,record.end));bridge.state.retained_limit=limit;run(&mut d,&mut f,&mut p,"var copy=r.cloneContents();if(copy.textContent!=='eforeMiddleAf'||copy.ownerDocument!==content.ownerDocument||content.textContent!=='BeforeMiddleAfter')throw 'fresh actual inert clone bundle recovery';");}
 }
+#[test]
+fn range_select_node_contents_of_a_comment_spans_all_of_its_data(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var comment=document.createComment('A😀B'),r=document.createRange();r.selectNodeContents(comment);if(r.startContainer!==comment||r.startOffset!==0||r.endContainer!==comment||r.endOffset!==4||r.collapsed||r.commonAncestorContainer!==comment)throw 'detached Comment contents';
+document.getElementById('root').appendChild(comment);r.collapse(true);r.selectNodeContents(comment);if(r.startContainer!==comment||r.startOffset!==0||r.endContainer!==comment||r.endOffset!==4||r.collapsed)throw 'attached Comment contents';
+var empty=document.createComment('');r.selectNodeContents(empty);if(r.startContainer!==empty||r.startOffset!==0||r.endContainer!==empty||r.endOffset!==0||!r.collapsed)throw 'empty Comment contents';
+var owner=new Document(),inert=owner.createComment('\uD800A\uDC00'),s=owner.createRange();s.selectNodeContents(inert);if(s.startContainer!==inert||s.startOffset!==0||s.endContainer!==inert||s.endOffset!==3||s.collapsed)throw 'inert Comment contents';
+if(comment.data!=='A😀B'||comment.parentNode!==document.getElementById('root')||inert.nodeValue.length!==3)throw 'selection changed the Comment';
+"#);}
+#[test]
+fn range_select_node_contents_of_a_processing_instruction_spans_all_of_its_data(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var pi=document.createProcessingInstruction('target','A😀B'),r=document.createRange();r.selectNodeContents(pi);if(r.startContainer!==pi||r.startOffset!==0||r.endContainer!==pi||r.endOffset!==4||r.collapsed||r.commonAncestorContainer!==pi)throw 'detached ProcessingInstruction contents';
+var empty=document.createProcessingInstruction('target','');r.selectNodeContents(empty);if(r.startContainer!==empty||r.startOffset!==0||r.endContainer!==empty||r.endOffset!==0||!r.collapsed)throw 'empty ProcessingInstruction contents';
+var owner=new Document(),inert=owner.createProcessingInstruction('target','\uD800A\uDC00'),s=owner.createRange();s.selectNodeContents(inert);if(s.startContainer!==inert||s.startOffset!==0||s.endContainer!==inert||s.endOffset!==3||s.collapsed)throw 'inert ProcessingInstruction contents';
+if(pi.data!=='A😀B'||inert.nodeValue.length!==3||inert.target!=='target')throw 'selection changed the ProcessingInstruction';
+"#);}
+#[test]
+fn range_point_queries_on_a_doctype_of_another_document_report_only_the_root_mismatch(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var text=document.getElementById('root').firstChild,r=document.createRange();r.setStart(text,1);r.setEnd(text,3);
+var doc=document.implementation.createHTMLDocument('Other'),type=doc.doctype,caught=0;
+if(type===null||r.isPointInRange(type,999)!==false||r.isPointInRange(type,0)!==false)throw 'a doctype of another document is only outside the range';
+try{r.comparePoint(type,999);}catch(e){if(e instanceof DOMException&&e.name==='WrongDocumentError')caught++;}
+var inner=doc.createRange();inner.selectNodeContents(doc.body);
+if(inner.isPointInRange(document.doctype,999)!==false)throw 'the main doctype is only outside a range of another document';
+try{inner.comparePoint(document.doctype,999);}catch(e){if(e instanceof DOMException&&e.name==='WrongDocumentError')caught++;}
+if(caught!==2||r.startContainer!==text||r.startOffset!==1||r.endOffset!==3||inner.startContainer!==doc.body)throw 'root mismatch must be reported for a doctype of another document';
+"#);}
+#[test]
+fn range_point_queries_refuse_a_doctype_of_the_same_inert_document_before_its_offset(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var doc=document.implementation.createHTMLDocument('Other'),inner=doc.createRange(),caught=0;inner.selectNodeContents(doc.body);
+try{inner.comparePoint(doc.doctype,999);}catch(e){if(e instanceof DOMException&&e.name==='InvalidNodeTypeError')caught++;}
+try{inner.isPointInRange(doc.doctype,999);}catch(e){if(e instanceof DOMException&&e.name==='InvalidNodeTypeError')caught++;}
+if(caught!==2||inner.startContainer!==doc.body||inner.startOffset!==0||inner.endOffset!==0)throw 'doctype kind must be reported before its length';
+"#);}
+#[test]
+fn static_range_refuses_an_inert_doctype_given_only_as_the_start_container(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var text=document.getElementById('root').firstChild,doc=document.implementation.createHTMLDocument('Other'),caught=0,seen=0,init={endContainer:text,endOffset:0,startContainer:doc.doctype,get startOffset(){seen++;return 0;}};
+try{new StaticRange(init);}catch(e){if(e instanceof DOMException&&e.name==='InvalidNodeTypeError')caught++;}
+if(caught!==1||seen!==1)throw 'an inert DocumentType start container alone must be refused after conversion';
+var valid=new StaticRange({endContainer:text,endOffset:0,startContainer:doc.body,startOffset:0});if(valid.startContainer!==doc.body||valid.endContainer!==text)throw 'the same dictionary with an Element start';
+"#);}
