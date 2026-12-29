@@ -95,14 +95,14 @@ fn decode_raw(data: &[u8], check: &dyn Fn() -> ImageResult<()>) -> ImageResult<(
             return Err("PNG chunk list is truncated.".into());
         }
         let length = be32(&data[position..]) as usize;
+        if length > 0x7fff_ffff {
+            return Err("Invalid PNG chunk length.".into());
+        }
         let end = position
             .checked_add(12)
             .and_then(|n| n.checked_add(length))
             .filter(|&n| n <= data.len())
             .ok_or("PNG chunk extends beyond the input.")?;
-        if length > 0x7fff_ffff {
-            return Err("Invalid PNG chunk length.".into());
-        }
         let kind = &data[position + 4..position + 8];
         if !kind.iter().all(u8::is_ascii_alphabetic) || !kind[2].is_ascii_uppercase() {
             return Err("Invalid PNG chunk type.".into());
@@ -1678,6 +1678,20 @@ mod animation_tests {
         ]);
         data[position..position + 4].copy_from_slice(&length.to_be_bytes());
         data
+    }
+
+    #[test]
+    fn invalid_chunk_lengths_are_reported_before_missing_chunk_bytes() {
+        for position in [8, 33, 48] {
+            for (length, expected) in [
+                (0x7fff_ffff, "PNG chunk extends beyond the input."),
+                (0x8000_0000, "Invalid PNG chunk length."),
+                (u32::MAX, "Invalid PNG chunk length."),
+            ] {
+                let data = with_declared_length(position, length);
+                assert_eq!(decode(&data, &|| Ok(())).err().as_deref(), Some(expected));
+            }
+        }
     }
 
     #[test]
