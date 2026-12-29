@@ -1442,6 +1442,254 @@ pub fn encode_bmp_string_candidate(positions: &[u16]) -> Result<Vec<u8>, String>
     encode(BMP_STRING_TAG, &bytes)
 }
 
+const REAL_TAG: Tag = Tag { class: TagClass::Universal, constructed: false, number: 9 };
+
+/// Exact finite values admitted by this bounded REAL transfer. The binary and
+/// decimal variants retain their ASN.1 base identity. Schema constraints and
+/// decimal value notation precision require a separately selected policy.
+#[derive(Clone, Debug)]
+pub enum RealCandidate {
+    PlusZero,
+    MinusZero,
+    PlusInfinity,
+    MinusInfinity,
+    NotANumber,
+    Binary { negative: bool, mantissa: u128, exponent: i64 },
+    Decimal { negative: bool, mantissa: u128, exponent: i64 },
+}
+
+fn real_identity(mut mantissa: u128, exponent: i64, base: u128) -> Option<(u128, i128)> {
+    if mantissa == 0 {
+        return None;
+    }
+    let mut exponent = i128::from(exponent);
+    while mantissa % base == 0 {
+        mantissa /= base;
+        exponent += 1;
+    }
+    Some((mantissa, exponent))
+}
+
+impl PartialEq for RealCandidate {
+    fn eq(&self, other: &Self) -> bool {
+        use RealCandidate::*;
+        match (self, other) {
+            (PlusZero, PlusZero) | (MinusZero, MinusZero)
+            | (PlusInfinity, PlusInfinity) | (MinusInfinity, MinusInfinity)
+            | (NotANumber, NotANumber) => true,
+            (Binary { negative: left_sign, mantissa: left, exponent: left_exp },
+             Binary { negative: right_sign, mantissa: right, exponent: right_exp }) =>
+                left_sign == right_sign
+                && real_identity(*left, *left_exp, 2) == real_identity(*right, *right_exp, 2),
+            (Decimal { negative: left_sign, mantissa: left, exponent: left_exp },
+             Decimal { negative: right_sign, mantissa: right, exponent: right_exp }) =>
+                left_sign == right_sign
+                && real_identity(*left, *left_exp, 10) == real_identity(*right, *right_exp, 10),
+            _ => false,
+        }
+    }
+}
+
+impl Eq for RealCandidate {}
+
+fn real_limit() -> String {
+    "REAL representation limit: finite component exceeds the bounded native type.".into()
+}
+
+fn real_normalize(mut mantissa: u128, mut exponent: i64, base: u128)
+    -> Result<(u128, i64), String>
+{
+    if mantissa == 0 {
+        return Err("Numeric REAL zero must use a selected zero variant.".into());
+    }
+    while mantissa % base == 0 {
+        mantissa /= base;
+        exponent = exponent.checked_add(1).ok_or_else(real_limit)?;
+    }
+    Ok((mantissa, exponent))
+}
+
+fn real_signed_exponent(exponent: i64) -> Vec<u8> {
+    let full = exponent.to_be_bytes();
+    let mut first = 0;
+    while first < 7 && ((full[first] == 0 && full[first + 1] & 0x80 == 0)
+        || (full[first] == 0xff && full[first + 1] & 0x80 != 0))
+    {
+        first += 1;
+    }
+    full[first..].to_vec()
+}
+
+fn real_parse_exponent(bytes: &[u8]) -> Result<i64, String> {
+    if bytes.is_empty() || bytes.len() > 1 &&
+        ((bytes[0] == 0 && bytes[1] & 0x80 == 0)
+          || (bytes[0] == 0xff && bytes[1] & 0x80 != 0))
+    {
+        return Err("Non-minimal DER REAL exponent.".into());
+    }
+    if bytes.len() > 8 {
+        return Err(real_limit());
+    }
+    let mut full = [if bytes[0] & 0x80 == 0 { 0 } else { 0xff }; 8];
+    full[8 - bytes.len()..].copy_from_slice(bytes);
+    Ok(i64::from_be_bytes(full))
+}
+
+fn real_binary_contents(negative: bool, mantissa: u128, exponent: i64)
+    -> Result<Vec<u8>, String>
+{
+    let (mantissa, exponent) = real_normalize(mantissa, exponent, 2)?;
+    let exp = real_signed_exponent(exponent);
+    let full = mantissa.to_be_bytes();
+    let first = full.iter().position(|&byte| byte != 0).unwrap();
+    let magnitude = &full[first..];
+    let mut out = Vec::with_capacity(2 + exp.len() + magnitude.len());
+    out.push(0x80 | if negative { 0x40 } else { 0 } |
+             if exp.len() <= 3 { (exp.len() - 1) as u8 } else { 3 });
+    if exp.len() > 3 {
+        out.push(exp.len() as u8);
+    }
+    out.extend_from_slice(&exp);
+    out.extend_from_slice(magnitude);
+    Ok(out)
+}
+
+fn real_parse_binary(bytes: &[u8]) -> Result<RealCandidate, String> {
+    let header = bytes[0];
+    if header & 0x3c != 0 {
+        return Err("DER REAL requires base two and zero binary scaling.".into());
+    }
+    let mut cursor = 1;
+    let width = if header & 3 == 3 {
+        let width = usize::from(*bytes.get(cursor).ok_or("Truncated DER REAL exponent width.")?);
+        cursor += 1;
+        if width < 4 {
+            return Err("Non-minimal DER REAL exponent format.".into());
+        }
+        width
+    } else {
+        usize::from(header & 3) + 1
+    };
+    let end = cursor.checked_add(width).ok_or_else(real_limit)?;
+    let exp = bytes.get(cursor..end).ok_or("Truncated DER REAL exponent.")?;
+    let magnitude = bytes.get(end..).ok_or("Truncated DER REAL magnitude.")?;
+    if magnitude.is_empty() || magnitude[0] == 0 || magnitude.last().unwrap() & 1 == 0 {
+        return Err("DER REAL magnitude must be positive, unsigned and odd.".into());
+    }
+    let exponent = real_parse_exponent(exp)?;
+    if magnitude.len() > 16 {
+        return Err(real_limit());
+    }
+    let mut mantissa = 0u128;
+    for &byte in magnitude {
+        mantissa = (mantissa << 8) | u128::from(byte);
+    }
+    Ok(RealCandidate::Binary { negative: header & 0x40 != 0, mantissa, exponent })
+}
+
+fn real_decimal_contents(negative: bool, mantissa: u128, exponent: i64)
+    -> Result<Vec<u8>, String>
+{
+    let (mantissa, exponent) = real_normalize(mantissa, exponent, 10)?;
+    let mut out = String::new();
+    if negative {
+        out.push('-');
+    }
+    out.push_str(&mantissa.to_string());
+    out.push_str(".E");
+    if exponent == 0 {
+        out.push_str("+0");
+    } else {
+        out.push_str(&exponent.to_string());
+    }
+    let mut bytes = Vec::with_capacity(1 + out.len());
+    bytes.push(0x03);
+    bytes.extend_from_slice(out.as_bytes());
+    Ok(bytes)
+}
+
+fn real_parse_decimal(bytes: &[u8]) -> Result<RealCandidate, String> {
+    let text = bytes.get(1..).ok_or("Missing DER REAL decimal text.")?;
+    let negative = text.first() == Some(&b'-');
+    let digits = if negative { &text[1..] } else { text };
+    let point = digits.iter().position(|&byte| byte == b'.')
+        .ok_or("DER REAL decimal mantissa has no point.")?;
+    let mantissa_digits = &digits[..point];
+    if mantissa_digits.is_empty() || mantissa_digits[0] == b'0'
+        || mantissa_digits.last() == Some(&b'0')
+        || !mantissa_digits.iter().all(u8::is_ascii_digit)
+        || digits.get(point..point + 2) != Some(&b".E"[..])
+    {
+        return Err("Non-canonical DER REAL decimal mantissa.".into());
+    }
+    let exp_text = &digits[point + 2..];
+    let exponent = if exp_text == b"+0" {
+        0
+    } else {
+        let negative_exp = exp_text.first() == Some(&b'-');
+        let exp_digits = if negative_exp { &exp_text[1..] } else { exp_text };
+        if exp_digits.is_empty() || exp_digits[0] == b'0'
+            || !exp_digits.iter().all(u8::is_ascii_digit)
+        {
+            return Err("Non-canonical DER REAL decimal exponent.".into());
+        }
+        let mut value = 0u64;
+        for &digit in exp_digits {
+            value = value.checked_mul(10)
+                .and_then(|number| number.checked_add(u64::from(digit - b'0')))
+                .ok_or_else(real_limit)?;
+        }
+        if negative_exp && value == i64::MAX as u64 + 1 {
+            i64::MIN
+        } else {
+            let positive = i64::try_from(value).map_err(|_| real_limit())?;
+            if negative_exp { -positive } else { positive }
+        }
+    };
+    let mut mantissa = 0u128;
+    for &digit in mantissa_digits {
+        mantissa = mantissa.checked_mul(10)
+            .and_then(|value| value.checked_add(u128::from(digit - b'0')))
+            .ok_or_else(real_limit)?;
+    }
+    Ok(RealCandidate::Decimal { negative, mantissa, exponent })
+}
+
+pub fn real_candidate_value(tlv: Tlv<'_>) -> Result<RealCandidate, String> {
+    if tlv.tag != REAL_TAG {
+        return Err("Expected primitive DER REAL candidate.".into());
+    }
+    match tlv.value {
+        [] => Ok(RealCandidate::PlusZero),
+        [0x40] => Ok(RealCandidate::PlusInfinity),
+        [0x41] => Ok(RealCandidate::MinusInfinity),
+        [0x42] => Ok(RealCandidate::NotANumber),
+        [0x43] => Ok(RealCandidate::MinusZero),
+        [0x03, ..] => real_parse_decimal(tlv.value),
+        [header, ..] if header & 0x80 != 0 => real_parse_binary(tlv.value),
+        _ => Err("Reserved or non-canonical DER REAL selector.".into()),
+    }
+}
+
+pub fn decode_real_candidate(input: &[u8]) -> Result<RealCandidate, String> {
+    real_candidate_value(decode_exact(input)?)
+}
+
+pub fn encode_real_candidate(value: &RealCandidate) -> Result<Vec<u8>, String> {
+    let bytes = match value {
+        RealCandidate::PlusZero => return encode(REAL_TAG, &[]),
+        RealCandidate::MinusZero => vec![0x43],
+        RealCandidate::PlusInfinity => vec![0x40],
+        RealCandidate::MinusInfinity => vec![0x41],
+        RealCandidate::NotANumber => vec![0x42],
+        RealCandidate::Binary { negative, mantissa, exponent } =>
+            real_binary_contents(*negative, *mantissa, *exponent)?,
+        RealCandidate::Decimal { negative, mantissa, exponent } =>
+            real_decimal_contents(*negative, *mantissa, *exponent)?,
+    };
+    encode(REAL_TAG, &bytes)
+}
+
 const SEQUENCE_TAG: Tag = Tag { class: TagClass::Universal, constructed: true, number: 16 };
 const SET_TAG: Tag = Tag { class: TagClass::Universal, constructed: true, number: 17 };
 pub const MAX_SEQUENCE_FIELDS: usize = 256;
@@ -2674,6 +2922,115 @@ mod tests {
             assert!(decode_bmp_string_candidate(frame).is_err(),
                     "accepted frame {frame:?}");
         }
+    }
+
+    #[test]
+    fn real_candidate_preserves_zero_and_special_identities() {
+        let cases = [
+            (RealCandidate::PlusZero, vec![0x09, 0]),
+            (RealCandidate::MinusZero, vec![0x09, 1, 0x43]),
+            (RealCandidate::PlusInfinity, vec![0x09, 1, 0x40]),
+            (RealCandidate::MinusInfinity, vec![0x09, 1, 0x41]),
+            (RealCandidate::NotANumber, vec![0x09, 1, 0x42]),
+        ];
+        for (value, frame) in cases {
+            assert_eq!(encode_real_candidate(&value).unwrap(), frame);
+            assert_eq!(decode_real_candidate(&frame).unwrap(), value);
+        }
+        for frame in [&[0x09, 1, 0x44][..], &[0x09, 2, 0x40, 0][..],
+                      &[0x29, 0][..], &[0x09, 0, 0x09, 0][..],
+                      &[0x09, 1, 1][..], &[0x09, 1, 2][..]] {
+            assert!(decode_real_candidate(frame).is_err(), "accepted {frame:?}");
+        }
+        assert!(encode_real_candidate(&RealCandidate::Binary {
+            negative: false, mantissa: 0, exponent: 0,
+        }).is_err());
+        assert!(encode_real_candidate(&RealCandidate::Decimal {
+            negative: false, mantissa: 0, exponent: 0,
+        }).is_err());
+    }
+
+    #[test]
+    fn real_candidate_binary_minimal_exponent_and_odd_magnitude() {
+        let one = RealCandidate::Binary { negative: false, mantissa: 1, exponent: 0 };
+        let minus_one = RealCandidate::Binary { negative: true, mantissa: 1, exponent: 0 };
+        assert_eq!(encode_real_candidate(&one).unwrap(), [0x09, 3, 0x80, 0, 1]);
+        assert_eq!(encode_real_candidate(&minus_one).unwrap(), [0x09, 3, 0xc0, 0, 1]);
+        assert_eq!(decode_real_candidate(&[0x09, 3, 0x80, 0xff, 3]).unwrap(),
+                   RealCandidate::Binary { negative: false, mantissa: 3, exponent: -1 });
+        assert_eq!(encode_real_candidate(&RealCandidate::Binary {
+            negative: false, mantissa: 6, exponent: -2,
+        }).unwrap(), [0x09, 3, 0x80, 0xff, 3]);
+        assert_eq!(RealCandidate::Binary { negative: false, mantissa: 6, exponent: -2 },
+                   RealCandidate::Binary { negative: false, mantissa: 3, exponent: -1 });
+        for (exponent, octets) in [
+            (127, vec![0x7f]), (128, vec![0, 0x80]),
+            (-128, vec![0x80]), (-129, vec![0xff, 0x7f]),
+            (32_768, vec![0, 0x80, 0]),
+        ] {
+            let frame = encode_real_candidate(&RealCandidate::Binary {
+                negative: false, mantissa: 1, exponent,
+            }).unwrap();
+            let content = &frame[2..];
+            assert_eq!(&content[1..1 + octets.len()], &octets);
+            assert_eq!(decode_real_candidate(&frame).unwrap(),
+                       RealCandidate::Binary { negative: false, mantissa: 1, exponent });
+        }
+        let wide = encode_real_candidate(&RealCandidate::Binary {
+            negative: false, mantissa: 1, exponent: 8_388_608,
+        }).unwrap();
+        assert_eq!(wide, [0x09, 7, 0x83, 4, 0, 0x80, 0, 0, 1]);
+        assert_eq!(decode_real_candidate(&wide).unwrap(),
+                   RealCandidate::Binary { negative: false, mantissa: 1, exponent: 8_388_608 });
+        let high = RealCandidate::Binary {
+            negative: true, mantissa: u128::MAX, exponent: i64::MAX,
+        };
+        assert_eq!(decode_real_candidate(&encode_real_candidate(&high).unwrap()).unwrap(), high);
+        assert!(encode_real_candidate(&RealCandidate::Binary {
+            negative: false, mantissa: 2, exponent: i64::MAX,
+        }).unwrap_err().contains("representation limit"));
+        for content in [&[0x80, 0, 0][..], &[0x80, 0, 2][..],
+                        &[0x80, 0, 0, 1][..], &[0x84, 0, 1][..],
+                        &[0x90, 0, 1][..], &[0x88, 0, 1][..],
+                        &[0x81, 0, 0, 1][..], &[0x83, 0, 0, 1][..],
+                        &[0x83, 4, 0, 0x80, 0, 0][..]] {
+            let mut frame = vec![0x09, content.len() as u8];
+            frame.extend_from_slice(content);
+            assert!(decode_real_candidate(&frame).is_err(), "accepted {frame:?}");
+        }
+        assert!(decode_real_candidate(&[0x09, 11, 0x83, 9, 1, 0, 0, 0, 0, 0, 0, 0, 0])
+                .unwrap_err().contains("magnitude"));
+        assert!(decode_real_candidate(&[0x09, 12, 0x83, 9, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1])
+                .unwrap_err().contains("representation limit"));
+    }
+
+    #[test]
+    fn real_candidate_decimal_nr3_keeps_base_and_refuses_ber_forms() {
+        let value = RealCandidate::Decimal { negative: false, mantissa: 12_300, exponent: -4 };
+        let frame = encode_real_candidate(&value).unwrap();
+        assert_eq!(frame, [0x09, 8, 0x03, b'1', b'2', b'3', b'.', b'E', b'-', b'2']);
+        assert_eq!(decode_real_candidate(&frame).unwrap(),
+                   RealCandidate::Decimal { negative: false, mantissa: 123, exponent: -2 });
+        assert_eq!(encode_real_candidate(&RealCandidate::Decimal {
+            negative: false, mantissa: 100, exponent: -2,
+        }).unwrap(), [0x09, 6, 3, b'1', b'.', b'E', b'+', b'0']);
+        assert_ne!(decode_real_candidate(&[0x09, 6, 3, b'1', b'.', b'E', b'+', b'0']).unwrap(),
+                   RealCandidate::Binary { negative: false, mantissa: 1, exponent: 0 });
+        let lowest_exponent = RealCandidate::Decimal {
+            negative: true, mantissa: 1, exponent: i64::MIN,
+        };
+        assert_eq!(decode_real_candidate(&encode_real_candidate(&lowest_exponent).unwrap())
+                   .unwrap(), lowest_exponent);
+        for text in ["+123.E-2", "0123.E-2", "1230.E-3", "123.E+2",
+                     "123.E02", "123.E-0", "123.E0", "123e-2", "123",
+                     "1.23E+0", "123.E-2 ", "123. E-2"] {
+            let mut content = vec![3];
+            content.extend_from_slice(text.as_bytes());
+            let mut frame = vec![0x09, content.len() as u8];
+            frame.extend_from_slice(&content);
+            assert!(decode_real_candidate(&frame).is_err(), "accepted {text}");
+        }
+        assert!(decode_real_candidate(&[0x09, 4, 3, b'0', b'.', b'E']).is_err());
     }
 
     fn integer_component(value: Tlv<'_>) -> Result<(), String> {
