@@ -869,3 +869,6 @@ mod decoding {
         )
     }
 }
+
+#[path = "wasm_validate.rs"]
+pub mod validate;
