@@ -1278,6 +1278,38 @@ pub fn encode_ia5_string(positions: &[u8]) -> Result<Vec<u8>, String> {
     encode(IA5_STRING_TAG, positions)
 }
 
+const VISIBLE_STRING_TAG: Tag = Tag {
+    class: TagClass::Universal, constructed: false, number: 26,
+};
+
+/// VisibleString (ISO646String) uses the IR6 SPACE and graphic positions
+/// 20..7E. A consuming schema applies any narrower size or alphabet rule.
+pub fn visible_string_contents(bytes: &[u8]) -> Result<&str, String> {
+    if bytes.len() > MAX_VALUE_BYTES {
+        return Err("VisibleString size limit exceeded.".into());
+    }
+    if !bytes.iter().all(|&byte| (0x20..=0x7e).contains(&byte)) {
+        return Err("VisibleString contains a position outside IR6 graphics.".into());
+    }
+    Ok(std::str::from_utf8(bytes).expect("validated VisibleString ASCII"))
+}
+
+pub fn visible_string_value(tlv: Tlv<'_>) -> Result<&str, String> {
+    if tlv.tag != VISIBLE_STRING_TAG {
+        return Err("Expected primitive DER VisibleString.".into());
+    }
+    visible_string_contents(tlv.value)
+}
+
+pub fn decode_visible_string(input: &[u8]) -> Result<&str, String> {
+    visible_string_value(decode_exact(input)?)
+}
+
+pub fn encode_visible_string(text: &str) -> Result<Vec<u8>, String> {
+    visible_string_contents(text.as_bytes())?;
+    encode(VISIBLE_STRING_TAG, text.as_bytes())
+}
+
 const SEQUENCE_TAG: Tag = Tag { class: TagClass::Universal, constructed: true, number: 16 };
 const SET_TAG: Tag = Tag { class: TagClass::Universal, constructed: true, number: 17 };
 pub const MAX_SEQUENCE_FIELDS: usize = 256;
@@ -2397,6 +2429,42 @@ mod tests {
                       &[22, 1][..], &[22, 0x81, 1, b'A'][..],
                       &[22, 0, 22, 0][..], &[22, 0x80, 0, 0][..]] {
             assert!(decode_ia5_string(frame).is_err(), "accepted {frame:?}");
+        }
+    }
+
+    #[test]
+    fn visible_string_preserves_ir6_graphics_and_minimal_lengths() {
+        assert_eq!(encode_visible_string(" @~").unwrap(), [0x1a, 3, 0x20, 0x40, 0x7e]);
+        let all: String = (0x20..=0x7e).map(char::from).collect();
+        for text in ["", " ", "A", " @~", "AA  ~", &all] {
+            let frame = encode_visible_string(text).unwrap();
+            assert_eq!(decode_visible_string(&frame).unwrap(), text);
+            assert_eq!(visible_string_value(decode_exact(&frame).unwrap()).unwrap(), text);
+        }
+        for size in [127, 128, 255, 256, MAX_VALUE_BYTES] {
+            let text = "~".repeat(size);
+            let frame = encode_visible_string(&text).unwrap();
+            if size == 127 {
+                assert_eq!(&frame[..2], &[0x1a, 127]);
+            } else if size == 128 {
+                assert_eq!(&frame[..3], &[0x1a, 0x81, 0x80]);
+            }
+            assert_eq!(decode_visible_string(&frame).unwrap(), text);
+        }
+        assert!(encode_visible_string(&"~".repeat(MAX_VALUE_BYTES + 1)).is_err());
+    }
+
+    #[test]
+    fn visible_string_rejects_every_other_octet_and_noncanonical_frames() {
+        for byte in 0..=255u8 {
+            let allowed = (0x20..=0x7e).contains(&byte);
+            assert_eq!(decode_visible_string(&[0x1a, 1, byte]).is_ok(), allowed,
+                       "octet {byte:02x}");
+        }
+        for frame in [&[][..], &[0x1a][..], &[0x3a, 0][..], &[0x16, 0][..],
+                      &[0x1a, 1][..], &[0x1a, 0x81, 1, b'A'][..],
+                      &[0x1a, 0, 0x1a, 0][..], &[0x1a, 0x80, 0, 0][..]] {
+            assert!(decode_visible_string(frame).is_err(), "accepted {frame:?}");
         }
     }
 
