@@ -190,7 +190,7 @@ impl Engine<'_> {
 
     /// The border boxes of an inline element: one for each line that it
     /// reaches, and those of the blocks that interrupt it.
-    fn inline_fragments(&self, span: Span, [top, right, bottom, left]: [i32; 4], own: line_boxes::Own, rtl: bool) -> Vec<[i32; 4]> {
+    fn inline_fragments(&self, node: usize, span: Span, [top, right, bottom, left]: [i32; 4], own: line_boxes::Own, rtl: bool) -> Vec<[i32; 4]> {
         // What an inline block or a formula holds stands before its own atom.
         let mut line_atoms = Vec::new();
         let mut covered = Vec::new();
@@ -232,7 +232,8 @@ impl Engine<'_> {
             }
             if blocks.peek().is_some_and(|(within, _)| within.start.atoms <= index) { continue; }
             let atom = &self.atoms[index];
-            let area = |atom: &Atom| { let [over, under] = own.edges(atom, &sides); [atom.x, over - top, atom.width, top + (under - over) + bottom] };
+            let beside = inline_edges::Beside { parents: &self.parents, inline: &self.inline_boxes, edges: &self.inner_edges };
+        let area = |atom: &Atom| { let [over, under] = own.edges(atom, &sides); let [before, after] = beside.reach(node, atom); [atom.x - before, over - top, before + atom.width + after, top + (under - over) + bottom] };
             let bounds = area(atom);
             if atom.order.place.is_some() {
                 // The parts on this line follow with its last box.
@@ -375,7 +376,7 @@ impl Engine<'_> {
             if let Some(meter) = budget.as_deref_mut() {
                 meter.work(span.end.atoms - span.start.atoms + span.end.boxes - span.start.boxes)?;
             }
-            let fragments = self.inline_fragments(span, edges, own, self.styles[node].spacing_rtl);
+            let fragments = self.inline_fragments(node, span, edges, own, self.begins_right(node));
             let Some([x, y, width, height]) = united(&fragments) else { continue };
             rects.insert(node, BorderRect { x, y, width, height, fixed: self.layout.fixed_hits[span.start.atoms] });
             if fragments.len() > 1 {

@@ -99,6 +99,7 @@ impl Engine<'_> {
     /// Form the fragments of the decorations whose lines are complete.
     pub(super) fn close_fragments(&mut self) {
         let mut remaining = limits::budget().items.saturating_sub(self.drawn + self.decoration_items);
+        let beside = inline_edges::Beside { parents: &self.parents, inline: &self.inline_boxes, edges: &self.inner_edges };
         for decoration in &mut self.decorations[self.decoration_cursor..] {
             if remaining == 0 {
                 break;
@@ -112,6 +113,7 @@ impl Engine<'_> {
             let padding = decoration.padding;
             let rtl = decoration.rtl;
             let own = decoration.own;
+            let node = decoration.node;
             let sides = own.map_or_else(Vec::new, |own| own.lines(lines.values().flatten().copied()));
             let sides = &sides;
             let parts = lines.into_iter().flat_map(|(line, atoms)| {
@@ -125,7 +127,8 @@ impl Engine<'_> {
                     let edges = if rtl { (left && ends, right && begins) } else { (left && begins, right && ends) };
                     let bounds = group.iter().fold((i32::MAX, i32::MAX, i32::MIN, i32::MIN), |bounds, atom| {
                         let [top, bottom] = own.map_or([atom.y, atom.y + atom.height], |own| own.edges(atom, sides));
-                        (bounds.0.min(atom.x), bounds.1.min(top), bounds.2.max(atom.x + atom.width), bounds.3.max(bottom))
+                        let [before, after] = own.map_or([0; 2], |_| beside.reach(node, atom));
+                        (bounds.0.min(atom.x - before), bounds.1.min(top), bounds.2.max(atom.x + atom.width + after), bounds.3.max(bottom))
                     });
                     (edges, bounds)
                 })

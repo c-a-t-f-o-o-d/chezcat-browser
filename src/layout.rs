@@ -86,6 +86,8 @@ mod line_breaks;
 pub(crate) use line_breaks::RowRules;
 #[path = "layout_bidi.rs"]
 mod bidi_order;
+#[path = "layout_inline_edges.rs"]
+mod inline_edges;
 use bidi_order::{Levels, Order, Places};
 #[path = "layout_replaced.rs"]
 mod replaced;
@@ -303,6 +305,7 @@ struct Checkpoint {
     links: usize,
     relatives: usize,
     inline_texts: usize,
+    inner_edges: usize,
     line_number: usize,
     line_completions: usize,
     visits: usize,
@@ -1533,8 +1536,10 @@ struct Flow {
     pending_space_letter: i32,
     // The level of that space, and what else belongs to the next word.
     gap_level: Option<u8>,
-    // Edges of inline elements that begin before the next box, by side.
-    lead: [i32; 2],
+    // Edges of inline elements that begin before the next box, and all
+    // edges on this line.
+    lead: i32,
+    rims: Vec<inline_edges::Rim>,
     ahead: i32,
     glued: bool,
     letter_after_space: Option<Edge>,
@@ -1604,7 +1609,8 @@ impl Flow {
             pending_space_width: 0,
             pending_space_letter: 0,
             gap_level: None,
-            lead: [0; 2],
+            lead: 0,
+            rims: Vec::new(),
             ahead: 0,
             glued: false,
             letter_after_space: None,
@@ -1693,6 +1699,8 @@ struct Engine<'a> {
     // Inline formatting establishes a box even when fragment dimensions are unavailable.
     inline_boxes: Vec<bool>,
     text_inline_boxes: Vec<TextInlineBox>,
+    /// Edges of inline elements in others, by the boxes that they stand beside.
+    inner_edges: Vec<inline_edges::Inner>,
     // Only the immediately completed unforced node may prove a subtree.
     // The boolean distinguishes strut-only output from ordinary glyphs.
     last_inline_unforced: Option<(usize, bool)>,
@@ -2209,6 +2217,7 @@ fn format_in(
         drawn: usize::from(root_background.is_some()),
         inline_boxes: vec![false; doc.nodes.len()],
         text_inline_boxes: Vec::new(),
+        inner_edges: Vec::new(),
         last_inline_unforced: None,
         used_margins:HashMap::new(),
         flex_work: limits::flex_work(),
@@ -3510,6 +3519,7 @@ impl<'a> Engine<'a> {
             links: self.leaves.links(),
             relatives: self.relatives.len(),
             inline_texts: self.text_inline_boxes.len(),
+            inner_edges: self.inner_edges.len(),
             line_number: self.line_number,
             line_completions: self.line_completions,
             visits: self.visits,

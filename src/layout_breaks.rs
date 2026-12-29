@@ -207,8 +207,8 @@ impl Engine<'_> {
                 flush(&mut part, node, &mut width, &mut letter);
                 match piece {
                     Piece::Text(next) => node = next,
-                    Piece::Enter(next) => opening = opening.saturating_add(self.edge_width(next, if self.styles[next].spacing_rtl { 1 } else { 3 })),
-                    Piece::Leave(next) => width = width.saturating_add(self.edge_width(next, if self.styles[next].spacing_rtl { 3 } else { 1 })),
+                    Piece::Enter(next) => opening = opening.saturating_add(self.edge_width(next, if self.begins_right(next) { 1 } else { 3 })),
+                    Piece::Leave(next) => width = width.saturating_add(self.edge_width(next, if self.begins_right(next) { 3 } else { 1 })),
                     Piece::Box if over && at == from => return MAX_WIDTH,
                     Piece::Box => return width.saturating_add(hyphen(at, last)),
                 }

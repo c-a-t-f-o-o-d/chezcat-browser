@@ -149,14 +149,15 @@ impl Engine<'_> {
         let mut strut_only_subtree = true;
         let mut unforced_subtree = true;
         // The edges at the begin and at the end of the element.
-        let [begin, end] = if style.spacing_rtl { [1, 3] } else { [3, 1] };
+        let from_right = self.begins_right(index);
+        let [begin, end] = if from_right { [1, 3] } else { [3, 1] };
         if padding[begin] != 0 || border[begin] != 0 { self.hanging_edge_barrier(); }
         self.flow.x = self
             .flow
             .x
             .saturating_add(padding[begin] + border[begin] + margin[begin])
             .clamp(-MAX_HEIGHT, MAX_HEIGHT);
-        self.flow.lead[usize::from(begin == 1)] += padding[begin] + border[begin] + margin[begin];
+        self.begin_edge(index, from_right, padding[begin] + border[begin] + margin[begin]);
         for &child in self.layout_children(index) {
             if self.finished() { break; }
             // Accept only this completed child, never a stale result from an
@@ -210,7 +211,7 @@ impl Engine<'_> {
                 self.flow.weightless = false;
             }
         }
-        self.end_edge(start, usize::from(end == 1), padding[end] + border[end] + margin[end]);
+        self.end_edge(index, start, !from_right, padding[end] + border[end] + margin[end]);
         if padding[end] != 0 || border[end] != 0 { self.hanging_edge_barrier(); }
         self.flow.x = self
             .flow
@@ -252,7 +253,7 @@ impl Engine<'_> {
                 background: style.background,
                 border,
                 padding,
-                rtl: style.spacing_rtl,
+                rtl: from_right,
                 colors: style.border_color.map(|color| color.unwrap_or(style.color)),
                 alpha: style.border_alpha,
                 fragments: Vec::new(),
@@ -407,7 +408,7 @@ impl Engine<'_> {
                 && (!self.flow.atoms.is_empty() || !chunk.is_empty())
             {
                 if !chunk.is_empty() { self.place_text(std::mem::take(&mut chunk), style, link); }
-                self.finish_line(false, 0);
+                self.wrap_line();
                 if self.finished() { break; }
                 trial = crate::text::Pen::default();
                 next = match &font {
@@ -467,7 +468,7 @@ impl Engine<'_> {
             && !self.flow.atoms.is_empty() && has_wrap_content && !continues_ascii_word
             && self.flow.x.saturating_add(gap).saturating_add(boundary).saturating_add(wrap_width) > self.flow.line_end()
         {
-            self.finish_line(false, 0);
+            self.wrap_line();
         } else {
             self.flow.x = self.flow.x.saturating_add(gap);
             self.flow.letter_after_space = space_letter;
@@ -508,7 +509,7 @@ impl Engine<'_> {
             self.place_text(text, style, link);
             offset += count;
             if offset < characters.len() {
-                self.finish_line(false, 0);
+                self.wrap_line();
             }
         }
     }
@@ -560,7 +561,7 @@ impl Engine<'_> {
                     bytes = 1;
                     let gap = self.tab_advance(self.flow.x + self.flow.pushed - self.flow.left, style, tab_space);
                     if style.white_space == WhiteSpace::BreakSpaces && self.flow.preserved_break_after && !self.flow.atoms.is_empty()
-                        && self.flow.x.saturating_add(gap) > self.flow.line_end() { self.finish_line(false, 0); }
+                        && self.flow.x.saturating_add(gap) > self.flow.line_end() { self.wrap_line(); }
                     self.unwrapped_pre_text("\t", style, link, tab_space);
                     self.text_at += 1;
                     self.flow.preserved_break_after = true;
@@ -630,7 +631,7 @@ impl Engine<'_> {
                     let gap = self.tab_advance(self.flow.x + self.flow.pushed - self.flow.left, style, tab_space);
                     if style.white_space == WhiteSpace::BreakSpaces && (boundary || style.dividing().enabled(style.white_space)) && !self.flow.atoms.is_empty()
                         && self.flow.x.saturating_add(gap) > self.flow.line_end()
-                    { self.finish_line(false, 0); }
+                    { self.wrap_line(); }
                     self.unwrapped_pre_text("\t", style, link, tab_space);
                     boundary = true;
                     offset += 1;
@@ -647,7 +648,7 @@ impl Engine<'_> {
                         && self.flow.x.saturating_add(edge).saturating_add(next) > self.flow.line_end()
                     {
                         flush(self, &mut chunk, &mut pen, &mut width);
-                        self.finish_line(false, 0);
+                        self.wrap_line();
                     }
                     append(self, " ", &mut chunk, &mut pen, &mut width);
                     boundary = true;
@@ -672,7 +673,7 @@ impl Engine<'_> {
                         let edge = self.letter_boundary(if chunk.is_empty() { word } else { &chunk }, style);
                         if self.flow.x.saturating_add(edge).saturating_add(next) > self.flow.line_end() {
                             flush(self, &mut chunk, &mut pen, &mut width);
-                            self.finish_line(false, 0);
+                            self.wrap_line();
                         }
                     }
                     if style.dividing().enabled(style.white_space) && word.chars().all(collapsed_word_character) {
@@ -797,7 +798,7 @@ impl Engine<'_> {
                     }
                 };
                 open = Some((first, 0));
-                self.finish_line(false, 0);
+                self.wrap_line();
             }
             chunk.push(character);
             chunk_width = next_width;
@@ -998,6 +999,7 @@ impl Engine<'_> {
             };
             let line_atoms = std::mem::take(&mut self.flow.atoms);
             let ordered = self.ordered_places(&line_atoms);
+            if ordered.is_none() { self.edge_room(&line_atoms, None); }
             let from_right = ordered.as_ref().is_some_and(|ordered| ordered.1);
             let shift = if from_right {
                 // What does not fit goes over the left side, and white space
@@ -1060,7 +1062,8 @@ impl Engine<'_> {
         self.flow.empty_inline_predecessor = None;
         self.flow.letter_after_space = None;
         self.flow.gap_level = None;
-        self.flow.lead = [0; 2];
+        self.flow.lead = 0;
+        self.flow.rims.clear();
         self.flow.space_pending = false;
         self.flow.preserved_break_after = false;
         self.flow.tall = 0;
