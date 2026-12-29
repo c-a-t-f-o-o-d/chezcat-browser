@@ -1177,6 +1177,39 @@ pub fn encode_utf8_string_candidate(text: &str) -> Result<Vec<u8>, String> {
     encode(UTF8_STRING_TAG, text.as_bytes())
 }
 
+const NUMERIC_STRING_TAG: Tag = Tag {
+    class: TagClass::Universal, constructed: false, number: 18,
+};
+
+/// NumericString contains only ISO-IR 6 SPACE and digits. A consuming ASN.1
+/// schema may impose additional size or alphabet constraints.
+pub fn numeric_string_contents(bytes: &[u8]) -> Result<&str, String> {
+    if bytes.len() > MAX_VALUE_BYTES {
+        return Err("NumericString size limit exceeded.".into());
+    }
+    if !bytes.iter().all(|&byte| byte == b' ' || byte.is_ascii_digit()) {
+        return Err("NumericString contains a character outside SPACE and digits.".into());
+    }
+    // Every admitted octet is ASCII, so this conversion cannot fail.
+    Ok(std::str::from_utf8(bytes).expect("validated NumericString ASCII"))
+}
+
+pub fn numeric_string_value(tlv: Tlv<'_>) -> Result<&str, String> {
+    if tlv.tag != NUMERIC_STRING_TAG {
+        return Err("Expected primitive DER NumericString.".into());
+    }
+    numeric_string_contents(tlv.value)
+}
+
+pub fn decode_numeric_string(input: &[u8]) -> Result<&str, String> {
+    numeric_string_value(decode_exact(input)?)
+}
+
+pub fn encode_numeric_string(text: &str) -> Result<Vec<u8>, String> {
+    numeric_string_contents(text.as_bytes())?;
+    encode(NUMERIC_STRING_TAG, text.as_bytes())
+}
+
 const SEQUENCE_TAG: Tag = Tag { class: TagClass::Universal, constructed: true, number: 16 };
 const SET_TAG: Tag = Tag { class: TagClass::Universal, constructed: true, number: 17 };
 pub const MAX_SEQUENCE_FIELDS: usize = 256;
@@ -2202,6 +2235,36 @@ mod tests {
         let mut frame = vec![0x0c, 0x83, 0x10, 0, 1];
         frame.extend_from_slice(&excessive);
         assert!(decode_utf8_string_candidate(&frame).is_err());
+    }
+
+    #[test]
+    fn numeric_string_preserves_empty_spaces_repeats_and_length_edges() {
+        for text in ["", " ", "0", "000  19 ", " 1234567890 "] {
+            let frame = encode_numeric_string(text).unwrap();
+            assert_eq!(frame[0], 18);
+            assert_eq!(decode_numeric_string(&frame).unwrap(), text);
+            assert_eq!(numeric_string_value(decode_exact(&frame).unwrap()).unwrap(), text);
+        }
+        for size in [127, 128, 255, 256, MAX_VALUE_BYTES] {
+            let text = "0".repeat(size);
+            assert_eq!(decode_numeric_string(&encode_numeric_string(&text).unwrap()).unwrap(), text);
+        }
+        assert!(encode_numeric_string(&"0".repeat(MAX_VALUE_BYTES + 1)).is_err());
+    }
+
+    #[test]
+    fn numeric_string_refuses_non_repertoire_and_noncanonical_frames() {
+        for text in ["+1", "-1", "1.0", "1e3", "A", "０", "\t", "\n", "\0", "é"] {
+            assert!(encode_numeric_string(text).is_err(), "accepted {text:?}");
+        }
+        for byte in [0, 0x1b, 0x2b, 0x2d, 0x2e, 0x2f, 0x3a, 0x7f, 0xa0, 0xb0, 0xff] {
+            assert!(decode_numeric_string(&[18, 1, byte]).is_err(), "accepted {byte:02x}");
+        }
+        for frame in [&[][..], &[18][..], &[0x32, 0][..], &[19, 0][..],
+                      &[18, 1][..], &[18, 0x81, 1, b'0'][..],
+                      &[18, 0, 18, 0][..], &[18, 0x80, 0, 0][..]] {
+            assert!(decode_numeric_string(frame).is_err(), "accepted {frame:?}");
+        }
     }
 
     fn integer_component(value: Tlv<'_>) -> Result<(), String> {
