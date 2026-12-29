@@ -1,5 +1,6 @@
 //! A layout as the content of a screen, and the copy of it for the window.
 use super::super::*;
+use std::sync::Arc;
 use crate::app::page_presentation::shown_page::{Aims, ControlPlace, Edges, Hit, Inset, Part, PartKind, Region, ShownContent, ShownPage, ShownText, Text};
 
 impl ShownText for TextRun {
@@ -44,11 +45,11 @@ impl ViewportLayout {
             part.right > part.left && part.bottom > part.top
         })).map(|hit| hit.node).collect();
         Aims {
-            regions: self.hits.iter().map(|hit| Region {
+            regions: Arc::new(self.hits.iter().map(|hit| Region {
                 node: hit.node, area: ClipRect::new(hit.x, hit.y, hit.width, hit.height),
                 link: hit.link, control: hit.control, drawing: hit.drawing, own: hit.own,
-            }).collect(),
-            links: self.target_nodes.iter().copied().zip(self.targets.iter().cloned()).collect(),
+            }).collect()),
+            links: Arc::new(self.target_nodes.iter().copied().zip(self.targets.iter().cloned()).collect()),
             drawings: seen.iter().filter_map(|node| Some((*node, self.drawings.get(node)?.targets()?))).collect(),
             formulas: self.formulas.iter().map(|(node, formula)| (*node, formula.targets().collect())).collect(),
             insets: self.foreign.iter().filter(|(root, _)| seen.contains(root)).map(|(root, contents)| (*root, contents.iter().map(|content| Inset {
@@ -62,8 +63,8 @@ impl ViewportLayout {
         ShownPage {
             height: self.height, scroll_width: self.viewport_scroll_width, from_right: self.viewport_from_right, fixed: self.has_fixed_paint(), root: self.root_hit_node,
             limit: ShownContent::reached_limit(self),
-            texts: self.runs.iter().enumerate().map(|(index, run)| run.shown(self.run_clip(index))).collect(),
-            parts: self.parts().collect(),
+            texts: Arc::new(self.runs.iter().enumerate().map(|(index, run)| run.shown(self.run_clip(index))).collect()),
+            parts: Arc::new(self.parts().collect()),
             controls: self.controls.iter().map(|control| self.place(control)).collect(),
             summaries: self.rendered_summaries.clone(),
             backgrounds: self.background_sources().map(|(node, image)| (node, image.clone())).collect(),

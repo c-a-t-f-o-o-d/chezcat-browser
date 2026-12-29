@@ -107,8 +107,8 @@ pub(crate) struct ShownPage {
     pub(crate) fixed: bool,
     pub(crate) root: Option<usize>,
     pub(crate) limit: Option<LayoutLimit>,
-    pub(crate) texts: Vec<Text>,
-    pub(crate) parts: Vec<Part>,
+    pub(crate) texts: Arc<Vec<Text>>,
+    pub(crate) parts: Arc<Vec<Part>>,
     pub(crate) controls: Vec<ControlPlace>,
     /// The summaries that are drawn.
     pub(crate) summaries: Vec<usize>,
@@ -116,6 +116,7 @@ pub(crate) struct ShownPage {
     pub(crate) aims: Aims,
 }
 
+#[cfg_attr(test, derive(Clone, PartialEq))]
 pub(crate) struct Text {
     pub(crate) x: i32,
     pub(crate) y: i32,
@@ -128,6 +129,7 @@ pub(crate) struct Text {
 }
 
 /// Where the characters of a text are.
+#[cfg_attr(test, derive(Clone, PartialEq))]
 pub(crate) enum Edges {
     /// Every character is as wide as this.
     Even(i32),
@@ -143,9 +145,9 @@ pub(crate) enum Edges {
 /// What can be hit. Later regions lie above earlier ones.
 #[derive(Default)]
 pub(crate) struct Aims {
-    pub(crate) regions: Vec<Region>,
+    pub(crate) regions: Arc<Vec<Region>>,
     /// Link elements with their addresses.
-    pub(crate) links: Vec<(usize, String)>,
+    pub(crate) links: Arc<Vec<(usize, String)>>,
     /// The targets of the drawings that the window shows.
     pub(crate) drawings: HashMap<usize, Arc<Targets>>,
     /// The elements of a formula with their boxes: left, top, width, height.
@@ -153,6 +155,7 @@ pub(crate) struct Aims {
     pub(crate) insets: HashMap<usize, Vec<Inset>>,
 }
 
+#[cfg_attr(test, derive(Clone, PartialEq))]
 pub(crate) struct Region {
     pub(crate) node: usize,
     pub(crate) area: ClipRect,
