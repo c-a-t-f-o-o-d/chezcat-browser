@@ -114,3 +114,112 @@ if(it.referenceNode!==deep||it.pointerBeforeReferenceNode)throw 'no following no
 if(it.previousNode()!==deep||it.previousNode()!==at('k2c'))throw 'previous nodes after the fallback';
 "#);
 }
+
+#[test]
+fn node_iterator_checks_the_root_before_converting_the_mask() {
+    let (mut d, mut f, mut p) = fixture();
+    run(&mut d, &mut f, &mut p, r#"
+var calls=0,mask={valueOf:function(){calls++;return 1;}};
+try{document.createNodeIterator({},mask);throw 'accepted';}catch(e){if(!(e instanceof TypeError))throw e;}
+if(calls!==0)throw 'converted';
+if(document.createNodeIterator(document,mask).whatToShow!==1||calls!==1)throw 'valid';
+"#);
+}
+
+#[test]
+fn iterator_keeps_the_reference_adjustment_when_a_removing_filter_throws() {
+    let (mut d, mut f, mut p) = fixture();
+    run(&mut d, &mut f, &mut p, r#"
+var root=document.getElementById('mount');root.innerHTML='<b></b><i></i>';
+var a=root.firstChild,b=root.lastChild;
+var marker={},once=true,it=document.createNodeIterator(root,1,function(n){
+    if(n===b&&once){once=false;a.remove();throw marker;}
+    return 1;
+});
+if(it.nextNode()!==root||it.nextNode()!==a)throw 'start';
+try{it.nextNode();throw 'accepted';}catch(e){if(e!==marker)throw e;}
+if(a.parentNode!==null||it.referenceNode!==root||it.pointerBeforeReferenceNode)throw 'adjustment';
+if(it.nextNode()!==b)throw 'recovery';
+"#);
+}
+
+#[test]
+fn iterator_exhaustion_does_not_commit_rejected_or_skipped_candidates() {
+    let (mut d, mut f, mut p) = fixture();
+    run(&mut d, &mut f, &mut p, r#"
+var root=document.getElementById('mount');root.innerHTML='<b></b><i></i>';
+var a=root.firstChild,b=root.lastChild;
+var log='',it=document.createNodeIterator(root,1,function(n){
+    if(n===root)return 1;
+    log+=n===a?'a':'b';return n===a?2:3;
+});
+if(it.nextNode()!==root||it.nextNode()!==null||log!=='ab')throw 'search';
+if(it.referenceNode!==root||it.pointerBeforeReferenceNode||it.previousNode()!==root)throw 'cursor';
+"#);
+}
+
+#[test]
+fn iterator_unknown_filter_results_skip_without_pruning_descendants() {
+    let (mut d, mut f, mut p) = fixture();
+    run(&mut d, &mut f, &mut p, r#"
+var root=document.getElementById('mount');root.innerHTML='<b></b><i></i>';
+var a=root.firstChild,b=root.lastChild;
+a.innerHTML='<em></em>';
+var it=document.createNodeIterator(root,1,function(n){return n===root?0:n===a?9:1;});
+if(it.nextNode()!==a.firstChild||it.nextNode()!==b||it.nextNode()!==null)throw 'unknown code';
+"#);
+}
+
+#[test]
+fn iterator_walks_both_ways_after_ancestor_and_root_detachment() {
+    let (mut d, mut f, mut p) = fixture();
+    run(&mut d, &mut f, &mut p, r#"
+var root=document.getElementById('mount');root.innerHTML='<b></b><i></i>';
+var a=root.firstChild,b=root.lastChild;
+var outer=document.createElement('div');
+root.parentNode.appendChild(outer);outer.appendChild(root);
+var it=document.createNodeIterator(root,1);
+if(it.nextNode()!==root||it.nextNode()!==a)throw 'start';
+outer.remove();
+if(it.referenceNode!==a||it.pointerBeforeReferenceNode||it.nextNode()!==b)throw 'ancestor';
+root.remove();
+if(it.previousNode()!==b||it.previousNode()!==a||it.nextNode()!==a||it.nextNode()!==b||it.nextNode()!==null)throw 'detached';
+"#);
+}
+
+#[test]
+fn iterator_adjusts_removed_first_child_and_overlapping_reference_and_candidate() {
+    let (mut d, mut f, mut p) = fixture();
+    run(&mut d, &mut f, &mut p, r#"
+var root=document.getElementById('mount');root.innerHTML='<b></b><i></i>';
+var a=root.firstChild,b=root.lastChild;
+a.innerHTML='<em></em>';
+var child=a.firstChild,mode=0;
+var it=document.createNodeIterator(root,1,function(n){
+    if(n===a&&mode===0)a.remove();
+    if(n===child&&mode===1)a.remove();
+    return 1;
+});
+if(it.nextNode()!==root||it.nextNode()!==a||it.referenceNode!==root||it.pointerBeforeReferenceNode)throw 'fallback';
+root.insertBefore(a,b);mode=1;
+if(it.nextNode()!==a||it.nextNode()!==child)throw 'removed descendant';
+if(it.referenceNode!==root||it.pointerBeforeReferenceNode||it.nextNode()!==b)throw 'overlap';
+"#);
+}
+
+#[test]
+fn iterator_reverse_removal_moves_the_before_pointer_to_the_following_node() {
+    let (mut d, mut f, mut p) = fixture();
+    run(&mut d, &mut f, &mut p, r#"
+var root=document.getElementById('mount');root.innerHTML='<b></b><i></i>';
+var a=root.firstChild,b=root.lastChild;
+var armed=false,it=document.createNodeIterator(root,1,function(n){
+    if(armed&&n===a)a.remove();
+    return 1;
+});
+if(it.nextNode()!==root||it.nextNode()!==a)throw 'start';
+armed=true;
+if(it.previousNode()!==a||it.referenceNode!==b||!it.pointerBeforeReferenceNode)throw 'before following';
+if(it.nextNode()!==b)throw 'resume';
+"#);
+}

@@ -83,3 +83,24 @@ if(document.doctype!==type||type.parentNode!==document)throw 'selection copied o
 "#);
  assert_eq!((p.state.ranges.len(),d.nodes.len(),p.state.dom_commits),before);
 }
+
+#[test]
+fn comment_wrapper_failure_keeps_the_inserted_comment_and_releases_temporary_storage() {
+    let retained = |operation: &str| {
+        let (mut d, mut f, mut p) = fixture();
+        run(&mut d, &mut f, &mut p, "var note=document.createComment('kept');");
+        let before = p.state.retained;
+        run(&mut d, &mut f, &mut p, operation);
+        run(&mut d, &mut f, &mut p, r#"
+if(note.parentNode!==root||note.previousSibling!==first||note.nextSibling!==last||note.data!=='kept')throw 'insertion';
+if(middle.parentNode===root||middle.parentNode.nodeType!==11||note.firstChild!==null)throw 'extraction';
+"#);
+        assert!(p.state.text_split_plan.is_none());
+        p.state.retained as i64 - before as i64
+    };
+    let prefix = retained("r.extractContents();r.insertNode(note);");
+    let failed = retained(r#"
+try{r.surroundContents(note);throw 'accepted';}catch(e){if(e.name!=='HierarchyRequestError')throw e;}
+"#);
+    assert_eq!(failed, prefix);
+}

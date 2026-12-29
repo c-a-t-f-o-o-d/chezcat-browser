@@ -72,3 +72,39 @@ fn domparser_template_publication_exact_owned_storage_includes_fragments_and_ass
  }
  assert_eq!(b.state.retained-before.0,payload+b.template_import_backing()-before.1);
 }
+
+#[test]
+fn parse_from_string_checks_arity_before_converting_markup() {
+    let (mut d, mut f, mut p) = fixture();
+    run(&mut d, &mut f, &mut p, r#"
+var calls=0,markup={toString:function(){calls++;return '<p>converted</p>';}};
+try{new DOMParser().parseFromString(markup);throw 'accepted';}catch(e){if(!(e instanceof TypeError))throw e;}
+if(calls!==0)throw 'converted';
+"#);
+}
+
+#[test]
+fn inert_html_keeps_script_sources_and_event_handler_text_without_running_them() {
+    let (mut d, mut f, mut p) = fixture();
+    run(&mut d, &mut f, &mut p, r#"
+var ran=0,parsed=new DOMParser().parseFromString('<body onload="ran = 1"><script src="./code.js?x=1">ran = 2</script><p onclick="ran += 3">p</p></body>','text/html');
+if(parsed.querySelector('script').getAttribute('src')!=='./code.js?x=1'||parsed.body.getAttribute('onload')!=='ran = 1')throw 'source';
+if(parsed.querySelector('p').getAttribute('onclick')!=='ran += 3'||ran!==0)throw 'handler';
+"#);
+    inactive(&mut p);
+}
+
+#[test]
+fn nested_template_comments_belong_to_the_template_contents_document() {
+    let (mut d, mut f, mut p) = fixture();
+    run(&mut d, &mut f, &mut p, r#"
+var doc=new DOMParser().parseFromString('<body><template><!--outer--><template><!--inner--></template></template></body>','text/html');
+var outer=doc.body.firstChild.content,inner=outer.lastChild.content;
+if(outer.ownerDocument===doc||inner.ownerDocument!==outer.ownerDocument)throw 'owner';
+for(var content of [outer,inner]){
+    var comment=content.firstChild;
+    if(comment.nodeType!==8||comment.data!==(content===outer?'outer':'inner'))throw 'comment';
+    if(comment.parentNode!==content||comment.ownerDocument!==outer.ownerDocument)throw 'identity';
+}
+"#);
+}
