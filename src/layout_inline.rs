@@ -53,21 +53,23 @@ impl Engine<'_> {
         // Clamp the selected scroll-container baseline to its border box.
         let baseline = if style.display==Display::InlineFlex {
             let synthesized=height.saturating_add(margin[2]);
-            let selected=self.inline_flex_baseline(index,synthesized);
+            let selected=if Self::first_line_counts(style) {self.inline_flex_baseline(index,synthesized)}
+                else {self.last_row_baseline(index,start.atoms..span.end.atoms,synthesized)};
             if style.overflow.y.scrollable(){selected.clamp(0,height)}else{selected}
         }
             else if matches!(style.display, Display::InlineGrid | Display::InlineTable) {
                 let fallback = height.saturating_add(margin[2]);
-                let baseline = self.first_row_baseline(index, start.atoms..span.end.atoms, fallback);
+                let baseline = if Self::first_line_counts(style) { self.first_row_baseline(index, start.atoms..span.end.atoms, fallback) }
+                    else { self.last_row_baseline(index, start.atoms..span.end.atoms, fallback) };
                 if style.overflow.y.scrollable() { baseline.clamp(0, height) } else { baseline }
             }
             else if style.overflow.y.scrollable() {height.saturating_add(margin[2]).clamp(0,height)}
-            else if let Some(baseline)=self.boxes.get(index).and_then(|b|b.last_empty_baseline.map(|offset|b.y+offset)) {baseline}
-            else {self.atoms[start.atoms..span.end.atoms]
-            .iter()
-            .filter(|atom| atom.context == Some(index))
-            .max_by_key(|atom| atom.line)
-            .map_or(height.saturating_add(margin[2]), |atom| atom.y + atom.ascent)};
+            else if let Some(baseline)=self.boxes.get(index).and_then(|b|if Self::first_line_counts(style){b.first_empty_baseline}else{b.last_empty_baseline}.map(|offset|b.y+offset)) {baseline}
+            else {
+                let mut lines = self.atoms[start.atoms..span.end.atoms].iter().filter(|atom| atom.context == Some(index));
+                let line = if Self::first_line_counts(style) { lines.min_by_key(|atom| atom.line) } else { lines.max_by_key(|atom| atom.line) };
+                line.map_or(height.saturating_add(margin[2]), Atom::baseline)
+            };
         if let Some(first) = self.leaves.runs.get_mut(start.leaves.runs) {
             first.separator_before = if start.leaves.runs == 0 { "" } else { separator };
             self.pending_separator = "";
@@ -76,10 +78,12 @@ impl Engine<'_> {
         }
         self.flow = previous;
         self.inline_context = previous_context;
+        let depths = [baseline + margin[0], height - baseline + margin[2]];
+        let stand = self.stand_of_box(index, style, depths);
         // Its height can reach floats that begin below the top of the line.
         if self.has_floats() {
             self.flow.x -= gap;
-            self.fit_line(gap, margin[3] + outer_width + margin[1], [baseline + margin[0], height - baseline + margin[2]]);
+            self.fit_line(gap, margin[3] + outer_width + margin[1], self.reach(stand, depths));
         }
         let (x, y) = (self.flow.x + margin[3], self.flow.y + margin[0]);
         self.move_span(span, x, y);
@@ -98,15 +102,15 @@ impl Engine<'_> {
             control: self.active_label.filter(|_| link.is_none()),
             context: self.inline_context,
             order,
+            stand,
+            above: 0,
         });
         self.flow.atoms.push(self.atoms.len() - 1);
         if !style.skip_contents && !self.closed_details.contains_key(&index) {
             self.retain_inline_strut();
         }
         self.flow.x = (x + outer_width + margin[1]).clamp(-MAX_HEIGHT, MAX_HEIGHT);
-        self.flow.ascent = self.flow.ascent.max(baseline + margin[0]);
-        self.flow.descent = self.flow.descent.max(height - baseline + margin[2]);
-        self.flow.line_height = self.flow.line_height.max(height + margin[0] + margin[2]);
+        self.contribute(stand, depths[0], depths[1]);
         self.flow.space_pending = false;
         // The completed outer atom is independent of its inner flow's lines.
         // This witnesses outer admission, not complete inner traversal.
@@ -118,9 +122,18 @@ impl Engine<'_> {
         self.inline_boxes[index] = true;
         let parent_white_space = self.flow.white_space;
         let parent_inline_strut = self.flow.inline_strut;
+        let around = self.standing();
+        let stand = self.stand_of_inline(index, style);
+        let follows = stand.apart != around.apart;
+        if follows {
+            self.flow.outer.push((around, parent_inline_strut));
+            self.flow.inline_strut = None;
+        }
+        (self.flow.apart, self.flow.raise) = (stand.apart, stand.raise);
         if !style.skip_contents && !self.closed_details.contains_key(&index) {
             let (ascent, descent) = self.line_metrics(style);
-            self.flow.inline_strut = Some(parent_inline_strut.map_or((ascent, descent),
+            let (ascent, descent) = (ascent.saturating_add(stand.raise), descent.saturating_sub(stand.raise));
+            self.flow.inline_strut = Some(self.flow.inline_strut.map_or((ascent, descent),
                 |(a, d)| (a.max(ascent), d.max(descent))));
         }
         self.flow.white_space = style.white_space;
@@ -178,9 +191,7 @@ impl Engine<'_> {
         // otherwise empty line remains phantom.
         if (strut_only_subtree || occupied_line) && !self.finished() {
             let (ascent, descent) = self.line_metrics(style);
-            self.flow.ascent = self.flow.ascent.max(ascent);
-            self.flow.descent = self.flow.descent.max(descent);
-            self.flow.line_height = self.flow.line_height.max(ascent.saturating_add(descent));
+            self.contribute(stand, ascent, descent);
             // Inline-axis edges prevent an empty line from being phantom.
             // An admitted zero-glyph atom gives decorations a real fragment
             // without adding DOM text, glyph ink or advance of its own.
@@ -209,20 +220,25 @@ impl Engine<'_> {
         // Final atom positions include descendants of a nested inline. Use
         // their union for the inline's bounding readback, including wrappers
         // that contain only child elements and no direct text node.
+        let decorated = self.decorations.len() < 8_192
+            && (style.background.is_some()
+                || border.iter().any(|width| *width > 0)
+                || ((link.is_some() || self.active_label.is_some())
+                    && padding.iter().any(|n| *n > 0)));
+        let own = if decorated || self.doc.scripting_enabled {
+            let (ascent, descent) = self.font_metrics(style);
+            line_boxes::Own { stand, ascent, descent }
+        } else { line_boxes::Own::default() };
         if self.doc.scripting_enabled && start < self.atoms.len() && !self.finished()
             && self.doc.nodes[index].namespace == crate::html::Namespace::Html
         {
             self.text_inline_boxes.push(TextInlineBox {
                 node: index,
                 edges: std::array::from_fn(|i| padding[i] + border[i]),
+                own,
             });
         }
-        if self.decorations.len() < 8_192
-            && (style.background.is_some()
-                || border.iter().any(|width| *width > 0)
-                || ((link.is_some() || self.active_label.is_some())
-                    && padding.iter().any(|n| *n > 0)))
-        {
+        if decorated {
             self.decorations.push(Decoration {
                 node: index,
                 radius: 0.0,
@@ -237,6 +253,7 @@ impl Engine<'_> {
                 colors: style.border_color.map(|color| color.unwrap_or(style.color)),
                 alpha: style.border_alpha,
                 fragments: Vec::new(),
+                own: Some(own),
                 count: 0,
                 context: self.inline_context,
                 link,
@@ -245,6 +262,11 @@ impl Engine<'_> {
         }
         self.flow.white_space = parent_white_space;
         self.flow.inline_strut = parent_inline_strut;
+        (self.flow.apart, self.flow.raise) = (around.apart, around.raise);
+        if follows {
+            self.flow.outer.pop();
+            self.flow.outer_counted = self.flow.outer_counted.min(self.flow.outer.len());
+        }
         // Suppressed/projected children are not a fully visited subtree proof.
         self.last_inline_unforced = (unforced_subtree && !style.skip_contents
             && !self.closed_details.contains_key(&index) && !self.finished())
@@ -258,8 +280,8 @@ impl Engine<'_> {
     /// Keep where an inline element without content stands, for scripts. The
     /// flow is behind the element.
     fn place_empty(&mut self, node: usize, style: &Style, edges: [i32; 4], margin: i32) {
-        let (ascent, descent) = self.font_spec(style).as_ref()
-            .map_or_else(|| (GLYPH_HEIGHT * self.scale(style), 2 * self.scale(style)), FontSpec::metrics);
+        let (ascent, descent) = self.font_metrics(style);
+        let stand = self.standing();
         let width = edges[1] + edges[3];
         let space = if self.flow.space_pending { self.flow.pending_space_width } else { 0 };
         let record = BoxRecord {
@@ -269,7 +291,7 @@ impl Engine<'_> {
             ..BoxRecord::default()
         };
         let drawing = self.row_drawing(Vec::new(), Vec::new());
-        self.boxes.push_place(node, record, ascent + edges[0], self.inline_context, drawing);
+        self.boxes.push_place(node, record, ascent + edges[0], stand, self.inline_context, drawing);
     }
 
     pub(super) fn text(&mut self, text: &str, style: &Style, link: Option<usize>) -> Option<bool> {
@@ -829,10 +851,14 @@ impl Engine<'_> {
 
     pub(super) fn retain_inline_strut(&mut self) {
         if self.finished() { return; }
+        // The struts have the height of their elements already.
         if let Some((ascent, descent)) = self.flow.inline_strut {
-            self.flow.ascent = self.flow.ascent.max(ascent);
-            self.flow.descent = self.flow.descent.max(descent);
-            self.flow.line_height = self.flow.line_height.max(ascent.saturating_add(descent));
+            self.contribute(Stand { apart: self.flow.apart, raise: 0 }, ascent, descent);
+        }
+        // Those of the elements around it do not change, so once is enough.
+        for at in std::mem::replace(&mut self.flow.outer_counted, self.flow.outer.len())..self.flow.outer.len() {
+            let (stand, strut) = self.flow.outer[at];
+            if let Some((ascent, descent)) = strut { self.contribute(Stand { raise: 0, ..stand }, ascent, descent); }
         }
     }
 
@@ -865,6 +891,8 @@ impl Engine<'_> {
             control: self.active_label.filter(|_| link.is_none()),
             context: self.inline_context,
             order,
+            stand: self.standing(),
+            above: 0,
         });
         self.flow.atoms.push(self.atoms.len() - 1);
         self.retain_inline_strut();
@@ -883,9 +911,7 @@ impl Engine<'_> {
             // fallback ink extends beyond them. Atoms retain actual ink metrics.
             (first_ascent, first_descent)
         };
-        self.flow.ascent = self.flow.ascent.max(layout_ascent);
-        self.flow.descent = self.flow.descent.max(layout_descent);
-        self.flow.line_height = self.flow.line_height.max(line_height);
+        self.contribute(self.standing(), layout_ascent, layout_descent);
     }
 
     pub(super) fn hanging_edge_barrier(&mut self) {
@@ -922,8 +948,9 @@ impl Engine<'_> {
     pub(super) fn finish_line(&mut self, force: bool, minimum: i32) {
         if !self.flow.atoms.is_empty() { self.drop_marks(); }
         if force || !self.flow.atoms.is_empty() { self.settle(); }
-        self.measure_line();
         if force { self.retain_inline_strut(); }
+        self.settle_sides();
+        self.measure_line();
         if force && self.doc.scripting_enabled && !self.finished() && self.line_break(self.current_node) {
             let (node, style) = (self.current_node, self.styles[self.current_node].clone());
             self.place_empty(node, &style, [0; 4], 0);
@@ -942,7 +969,7 @@ impl Engine<'_> {
             if self.boxes.has_open_places() {
                 let spare = self.flow.line_end().saturating_sub(self.flow.x).max(0);
                 let shift = match self.flow.align { Align::Left => 0, Align::Center => spare / 2, Align::Right => spare };
-                self.boxes.close_places(self.inline_context, self.here().saturating_add(self.flow.ascent), shift, self.flow.x, None);
+                self.boxes.close_places(self.inline_context, self.here().saturating_add(self.flow.ascent), shift, self.flow.x, None, &self.flow.sides);
             }
             if force {
                 self.flow.y = self.flow.y.saturating_add(minimum.max(self.flow.line_height).max(self.flow.ascent.saturating_add(self.flow.descent)).max(0)).min(MAX_HEIGHT);
@@ -973,13 +1000,14 @@ impl Engine<'_> {
             } else { shift };
             let shift = shift.saturating_add(self.flow.pushed);
             let sides = from_right.then(|| self.flow.line_left().saturating_add(self.flow.x));
-            self.boxes.close_places(self.inline_context, self.flow.y.saturating_add(self.flow.ascent), shift, self.flow.x, sides);
+            self.boxes.close_places(self.inline_context, self.flow.y.saturating_add(self.flow.ascent), shift, self.flow.x, sides, &self.flow.sides);
             for (at, index) in line_atoms.into_iter().enumerate() {
                 let atom = &mut self.atoms[index];
                 let old_x = atom.x;
                 let old_y = atom.y;
                 atom.x = ordered.as_ref().map_or(atom.x, |ordered| ordered.0[at]).saturating_add(shift);
-                atom.y = self.flow.y.saturating_add(self.flow.ascent - atom.ascent);
+                atom.above = Self::above(&self.flow.sides, atom.stand.apart);
+                atom.y = self.flow.y.saturating_add(self.flow.ascent - atom.ascent - atom.stand.raise - atom.above);
                 atom.line = self.line_number;
                 match atom.kind {
                     AtomKind::Text(run) => {
@@ -1020,6 +1048,8 @@ impl Engine<'_> {
         self.flow.line_height = self.flow.minimum_line_height;
         self.flow.ascent = self.flow.minimum_ascent;
         self.flow.descent = self.flow.minimum_descent;
+        self.flow.sides.clear();
+        self.flow.outer_counted = 0;
         self.flow.empty_inline_predecessor = None;
         self.flow.letter_after_space = None;
         self.flow.gap_level = None;

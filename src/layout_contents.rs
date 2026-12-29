@@ -99,7 +99,16 @@ impl Engine<'_> {
         // An inline block stands in its line as a whole.
         let whole = atoms.rev().find(|&at| matches!(self.atoms[at].kind, AtomKind::InlineBlock(span) if (span.start.atoms..span.end.atoms).contains(&first)));
         let atom = &self.atoms[whole.unwrap_or(first)];
-        atom.y + atom.ascent
+        atom.baseline()
+    }
+
+    /// The same for the last baseline.
+    pub(super) fn last_row_baseline(&self, index: usize, atoms: std::ops::Range<usize>, fallback: i32) -> i32 {
+        let captions: Vec<_> = self.layout_children(index).iter()
+            .filter(|&&child| self.styles[child].display_alias == Some("table-caption"))
+            .filter_map(|&child| self.spans[child]).map(|span| span.start.atoms..span.end.atoms).collect();
+        // What an inline block holds stands before it.
+        atoms.rev().find(|at| !captions.iter().any(|caption| caption.contains(at))).map_or(fallback, |at| self.atoms[at].baseline())
     }
 }
 

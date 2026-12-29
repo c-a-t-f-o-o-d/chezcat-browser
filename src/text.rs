@@ -337,6 +337,17 @@ impl FontSpec {
         (metrics.ascent.ceil().max(0.0) as i32, metrics.descent.ceil().max(0.0) as i32)
     }
 
+    /// The height of the letter x, and twice that of the middle of the minus
+    /// sign, which is where formulas have their axis.
+    pub(crate) fn letter_heights(&self) -> [f32; 2] {
+        let font = &self.primary.font;
+        let edges = |letter: char| Some(font.glyph_index(letter)).filter(|glyph| *glyph != 0).and_then(|glyph| font.bounds(glyph));
+        let letter = font.os2(86).filter(|height| *height > 0.0)
+            .or_else(|| edges('x').map(|edges| edges[3]).filter(|height| *height > 0.0)).unwrap_or(0.5);
+        let axis = edges('\u{2212}').map_or(letter, |edges| edges[1] + edges[3]);
+        [letter, axis].map(|height| height as f32 * self.size)
+    }
+
     pub fn height(&self) -> i32 {
         let (ascent, descent) = self.metrics();
         ascent + descent

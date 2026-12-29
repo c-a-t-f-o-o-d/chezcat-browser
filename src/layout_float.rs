@@ -204,7 +204,7 @@ impl Engine<'_> {
 
     /// Text with this style joins the line.
     pub(super) fn deepen_for(&mut self, style: &Style) {
-        if self.has_floats() { let (ascent, descent) = self.line_metrics(style); self.deepen([ascent, descent]); }
+        if self.has_floats() { let (ascent, descent) = self.line_metrics(style); self.deepen(self.reach(self.standing(), [ascent, descent])); }
     }
 
     /// The line is complete. What went to the next one no longer counts.

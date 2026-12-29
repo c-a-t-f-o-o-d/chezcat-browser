@@ -190,7 +190,7 @@ impl Engine<'_> {
 
     /// The border boxes of an inline element: one for each line that it
     /// reaches, and those of the blocks that interrupt it.
-    fn inline_fragments(&self, span: Span, [top, right, bottom, left]: [i32; 4], rtl: bool) -> Vec<[i32; 4]> {
+    fn inline_fragments(&self, span: Span, [top, right, bottom, left]: [i32; 4], own: line_boxes::Own, rtl: bool) -> Vec<[i32; 4]> {
         // What an inline block or a formula holds stands before its own atom.
         let mut line_atoms = Vec::new();
         let mut covered = Vec::new();
@@ -224,6 +224,7 @@ impl Engine<'_> {
         // The fragments of the first and of the last line.
         let (mut first, mut last) = (None, None);
         let mut reordered: Vec<&Atom> = Vec::new();
+        let sides = own.lines(line_atoms.iter().map(|&index| &self.atoms[index]));
         for (at, &index) in line_atoms.iter().enumerate() {
             while let Some((_, bounds)) = blocks.next_if(|(within, _)| within.end.atoms <= index) {
                 fragments.push(bounds);
@@ -231,7 +232,8 @@ impl Engine<'_> {
             }
             if blocks.peek().is_some_and(|(within, _)| within.start.atoms <= index) { continue; }
             let atom = &self.atoms[index];
-            let bounds = [atom.x, atom.y - top, atom.width, top + atom.height + bottom];
+            let area = |atom: &Atom| { let [over, under] = own.edges(atom, &sides); [atom.x, over - top, atom.width, top + (under - over) + bottom] };
+            let bounds = area(atom);
             if atom.order.place.is_some() {
                 // The parts on this line follow with its last box.
                 reordered.push(atom);
@@ -239,7 +241,7 @@ impl Engine<'_> {
                 if more { continue; }
                 let start = fragments.len();
                 fragments.extend(bidi_order::neighbors(reordered.drain(..)).iter().filter_map(|group| united(&group.iter()
-                    .map(|atom| [atom.x, atom.y - top, atom.width, top + atom.height + bottom]).collect::<Vec<_>>())));
+                    .map(|&atom| area(atom)).collect::<Vec<_>>())));
                 first.get_or_insert([start, fragments.len() - 1]);
                 last = Some([start, fragments.len() - 1]);
                 line = None;
@@ -366,14 +368,14 @@ impl Engine<'_> {
         }
         let mut rects = HashMap::new();
         rects.try_reserve(count).map_err(|_| "Could not reserve inline client rectangles.")?;
-        for &TextInlineBox { node, edges } in &self.text_inline_boxes {
+        for &TextInlineBox { node, edges, own } in &self.text_inline_boxes {
             if self.geometry.incomplete_grid_nodes.get(node) == Some(&true) { continue; }
             let Some(span) = self.spans[node] else { continue; };
             if span.start.atoms == span.end.atoms { continue; }
             if let Some(meter) = budget.as_deref_mut() {
                 meter.work(span.end.atoms - span.start.atoms + span.end.boxes - span.start.boxes)?;
             }
-            let fragments = self.inline_fragments(span, edges, self.styles[node].spacing_rtl);
+            let fragments = self.inline_fragments(span, edges, own, self.styles[node].spacing_rtl);
             let Some([x, y, width, height]) = united(&fragments) else { continue };
             rects.insert(node, BorderRect { x, y, width, height, fixed: self.layout.fixed_hits[span.start.atoms] });
             if fragments.len() > 1 {

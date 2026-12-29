@@ -30,6 +30,8 @@ pub(super) struct Decoration {
     // Ordinary fragmented inline decorations retain their existing path.
     pub(super) radius: f32,
     pub(super) fragments: Vec<Fragment>,
+    /// The box of an inline element. A picture has the box of its atom.
+    pub(super) own: Option<line_boxes::Own>,
     /// How many items the fragments draw within the item limit.
     pub(super) count: usize,
     pub(super) context: Option<usize>,
@@ -109,6 +111,9 @@ impl Engine<'_> {
             let last = lines.keys().next_back().copied();
             let padding = decoration.padding;
             let rtl = decoration.rtl;
+            let own = decoration.own;
+            let sides = own.map_or_else(Vec::new, |own| own.lines(lines.values().flatten().copied()));
+            let sides = &sides;
             let parts = lines.into_iter().flat_map(|(line, atoms)| {
                 let groups = bidi_order::neighbors(atoms.into_iter());
                 let count = groups.len();
@@ -118,8 +123,10 @@ impl Engine<'_> {
                     let [left, right] = [at == 0, at + 1 == count];
                     let [begins, ends] = [Some(line) == first, Some(line) == last];
                     let edges = if rtl { (left && ends, right && begins) } else { (left && begins, right && ends) };
-                    let bounds = group.iter().fold((i32::MAX, i32::MAX, i32::MIN, i32::MIN), |bounds, atom| (
-                        bounds.0.min(atom.x), bounds.1.min(atom.y), bounds.2.max(atom.x + atom.width), bounds.3.max(atom.y + atom.height)));
+                    let bounds = group.iter().fold((i32::MAX, i32::MAX, i32::MIN, i32::MIN), |bounds, atom| {
+                        let [top, bottom] = own.map_or([atom.y, atom.y + atom.height], |own| own.edges(atom, sides));
+                        (bounds.0.min(atom.x), bounds.1.min(top), bounds.2.max(atom.x + atom.width), bounds.3.max(bottom))
+                    });
                     (edges, bounds)
                 })
             });

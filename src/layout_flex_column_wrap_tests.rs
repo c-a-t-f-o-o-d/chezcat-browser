@@ -689,7 +689,8 @@ fn grid_items_and_table_cells_never_overlap_their_columns() {
     let table = format!("{TILE}table{{border-spacing:0}}td{{padding:0}}");
     let cell = format!("<table><tr><td id=t>{}</table>", boxes("a b c"));
     let p = page(&format!("{table}#t{{height:160px;width:300px}}#box{{height:50%;width:auto}}.i{{width:auto}}"), &cell);
-    assert_eq!(p.rects("box a b c"), [(0, 0, 300, 80), (0, 0, 150, 40), (0, 40, 150, 40), (150, 0, 150, 40)]);
+    // The box has half of the height and stands in the middle of the cell.
+    assert_eq!(p.rects("box a b c"), [(0, 40, 300, 80), (0, 40, 150, 40), (0, 80, 150, 40), (150, 40, 150, 40)]);
     // An automatic table is as wide as every column of its cell.
     let p = page(&format!("{table}#box{{width:auto}}"), &cell);
     assert_eq!(p.rects("t c"), [(0, 0, 80, 100), (40, 0, 40, 40)]);

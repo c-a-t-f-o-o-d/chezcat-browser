@@ -93,6 +93,8 @@ mod replaced;
 mod size_hints;
 #[path = "layout_intrinsic.rs"]
 mod intrinsic;
+#[path = "layout_line_boxes.rs"]
+mod line_boxes;
 #[path = "layout_white_space.rs"]
 mod white_space;
 #[cfg(test)]
@@ -1374,6 +1376,8 @@ enum AtomKind {
     InlineBlock(Span),
 }
 
+use line_boxes::Stand;
+
 struct Atom {
     hanging_barrier_after: bool,
     kind: AtomKind,
@@ -1389,6 +1393,9 @@ struct Atom {
     /// enclosing inline decoration. Its single outer atom belongs to its parent.
     context: Option<usize>,
     order: Order,
+    stand: Stand,
+    /// How far the baseline of `stand` is above that of the line.
+    above: i32,
 }
 
 // Bounded horizontal segments: ASCII AL/NU plus U+0022/U+0027 QU glue.
@@ -1473,6 +1480,16 @@ struct Flow {
     last_empty_line: Option<(usize, i32)>,
     // Optional metrics preserve negative descent at zero line-height.
     inline_strut: Option<(i32, i32)>,
+    /// How far the open inline element is above the baseline of the line, or
+    /// of the element that follows a side of the line.
+    raise: i32,
+    apart: Option<(usize, line_boxes::Edge)>,
+    /// The open elements around that one.
+    outer: Vec<line_boxes::Around>,
+    /// How many of them count in the current line already.
+    outer_counted: usize,
+    /// What follows the sides of the current line.
+    sides: Vec<line_boxes::Side>,
     left: i32,
     right: i32,
     x: i32,
@@ -1553,6 +1570,11 @@ impl Flow {
             first_empty_line: None,
             last_empty_line: None,
             inline_strut: None,
+            raise: 0,
+            apart: None,
+            outer: Vec::new(),
+            outer_counted: 0,
+            sides: Vec::new(),
             left,
             right: right.max(left + 1),
             x: left,
@@ -1604,6 +1626,7 @@ impl Flow {
 struct TextInlineBox {
     node: usize,
     edges: [i32; 4],
+    own: line_boxes::Own,
 }
 
 struct Engine<'a> {

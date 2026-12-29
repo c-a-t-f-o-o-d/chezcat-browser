@@ -272,24 +272,31 @@ impl Engine<'_> {
                 let natural = self.boxes.get(node)
                     .map_or(0, |b| b.natural_height.saturating_add(vertical));
                 let cell_height = (self.flow.y - top).max(natural).max(0);
+                // The height property of a cell counts for the row, not for
+                // the box that stands in it.
+                // https://www.w3.org/TR/CSS22/tables.html#height-layout
+                let place = line_boxes::CellPlace::of(&original);
+                // Without a line the cell stands on the end of its content.
+                let base = if place == line_boxes::CellPlace::Baseline {
+                    self.cell_baseline(node, top, natural - padding[2] - border[2])
+                } else { 0 };
                 self.styles[node] = original;
                 self.flow = prior;
                 height = height.max(cell_height);
-                placed.push((node, cell_height, vertical));
+                placed.push((node, natural, vertical, place, base));
             }
-            for (node, cell_height, vertical) in placed {
-                let alignment = self
-                    .doc
-                    .attr(node, "valign")
-                    .or_else(|| row.node.and_then(|row| self.doc.attr(row, "valign")))
-                    .unwrap_or("middle");
-                let extra = (height - cell_height).max(0);
-                let offset = if alignment.eq_ignore_ascii_case("bottom") {
-                    extra
-                } else if alignment.eq_ignore_ascii_case("middle") {
-                    extra / 2
-                } else {
-                    0
+            // The first lines of these cells share the baseline of the row.
+            let on_baseline = || placed.iter().filter(|cell| cell.3 == line_boxes::CellPlace::Baseline);
+            let row_base = on_baseline().map(|cell| cell.4).max().unwrap_or(0);
+            let below = on_baseline().map(|cell| cell.1 - cell.4).max().unwrap_or(0);
+            height = height.max(row_base.saturating_add(below));
+            for (node, natural, vertical, place, base) in placed {
+                let extra = (height - natural).max(0);
+                let offset = match place {
+                    line_boxes::CellPlace::Top => 0,
+                    line_boxes::CellPlace::Middle => extra / 2,
+                    line_boxes::CellPlace::Bottom => extra,
+                    line_boxes::CellPlace::Baseline => row_base - base,
                 };
                 // Stretch only the cell's border/background; its contents keep
                 // their measured height and move together for vertical alignment.

@@ -99,7 +99,6 @@ table! {
     "overflow-y" NO {to, from => { to.0.overflow.y = from.0.overflow.y; to.1.overflow[1] = from.1.overflow[1]; }};
     "content-visibility" NO (skip_contents);
     "touch-action" NO {to, from => to.1.touch = from.1.touch};
-    "vertical-align" NO;
     "animation-timing-function" NO;
     "transform" NO;
     "translate" NO;
@@ -215,8 +214,9 @@ table! {
     "glyph-orientation-vertical" YES;
     "text-anchor" YES;
     "dominant-baseline" YES;
-    "alignment-baseline" NO;
-    "baseline-shift" NO;
+    "baseline-source" NO (baseline_source);
+    "alignment-baseline" NO (alignment_baseline);
+    "baseline-shift" NO (baseline_shift);
 }
 
 fn setting(to: &mut Style, from: &Style, name: &str) {
@@ -258,6 +258,7 @@ const SHORTHANDS: &[(&str, &[&str])] = &[
     ("scroll-margin", &["scroll-margin-top", "scroll-margin-right", "scroll-margin-bottom", "scroll-margin-left"]),
     ("scroll-padding", &["scroll-padding-top", "scroll-padding-right", "scroll-padding-bottom", "scroll-padding-left"]),
     ("text-decoration", &["text-decoration-line"]),
+    ("vertical-align", vertical_align::PARTS),
     ("white-space", &["white-space-collapse", "text-wrap-mode", "white-space-trim"]),
 ];
 

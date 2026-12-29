@@ -381,7 +381,7 @@ enum ComputedProperty {
     Text(&'static str),
 }
 /// The names of such properties for scripts and in CSS, and what they mean.
-const TEXT_PROPERTIES: [(&str, &str, &str); 24] = [
+const TEXT_PROPERTIES: [(&str, &str, &str); 28] = [
     ("fontStyle", "font-style", "font-style"),
     ("fontWidth", "font-width", "font-width"),
     ("fontStretch", "font-stretch", "font-width"),
@@ -406,6 +406,10 @@ const TEXT_PROPERTIES: [(&str, &str, &str); 24] = [
     ("whiteSpace", "white-space", "white-space"),
     ("whiteSpaceTrim", "white-space-trim", "white-space-trim"),
     ("textAlign", "text-align", "text-align"),
+    ("verticalAlign", "vertical-align", "vertical-align"),
+    ("baselineSource", "baseline-source", "baseline-source"),
+    ("alignmentBaseline", "alignment-baseline", "alignment-baseline"),
+    ("baselineShift", "baseline-shift", "baseline-shift"),
 ];
 impl ComputedProperty {
     fn attribute(name: &str) -> Option<Self> {

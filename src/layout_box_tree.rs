@@ -88,6 +88,7 @@ struct OpenPlace {
     /// The box whose lines hold the place.
     context: Option<usize>,
     ascent: i32,
+    stand: line_boxes::Stand,
 }
 
 impl BoxTree {
@@ -147,14 +148,14 @@ impl BoxTree {
     }
 
     /// Finish a place. Its line gives it a height above the base line later.
-    pub(super) fn push_place(&mut self, node: usize, record: BoxRecord, ascent: i32, context: Option<usize>, drawing: Drawing) {
+    pub(super) fn push_place(&mut self, node: usize, record: BoxRecord, ascent: i32, stand: line_boxes::Stand, context: Option<usize>, drawing: Drawing) {
         let id = self.push(BoxKind::Place, Some(node), self.boxes.len(), record, drawing);
-        self.open_places.push(OpenPlace { id, context, ascent });
+        self.open_places.push(OpenPlace { id, context, ascent, stand });
     }
 
     /// Put the places of a finished line on its base line. `shift` is the
     /// alignment of the line and `end` the end of its content before that.
-    pub(super) fn close_places(&mut self, context: Option<usize>, baseline: i32, shift: i32, end: i32, sides: Option<i32>) {
+    pub(super) fn close_places(&mut self, context: Option<usize>, baseline: i32, shift: i32, end: i32, sides: Option<i32>, line: &[line_boxes::Side]) {
         let boxes = &mut self.boxes;
         self.open_places.retain(|place| {
             if place.context != context { return true; }
@@ -164,7 +165,7 @@ impl BoxTree {
             // On a line from the right side, `sides` is the sum of both ends.
             if let Some(sides) = sides { record.x = sides.saturating_sub(record.x).saturating_sub(record.width); }
             record.x = record.x.saturating_add(shift);
-            record.y = baseline.saturating_sub(place.ascent);
+            record.y = baseline.saturating_sub(place.ascent).saturating_sub(place.stand.raise).saturating_sub(Engine::above(line, place.stand.apart));
             false
         });
     }
