@@ -3,6 +3,10 @@
 
 use std::cmp::Ordering;
 
+pub(crate) mod base64url {
+    include!("crypto_base64url.rs");
+}
+
 pub const MAX_VALUE_BYTES: usize = 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
