@@ -326,3 +326,31 @@ var typedJoinSeparator={toString:function(){
     assert_eq!(runtime.binding_value(runtime.global_environment, "typedJoinCalls").unwrap().to_number(), 1.0);
     assert_idle(&runtime);
 }
+
+#[test]
+fn index_conversion_treats_omission_and_explicit_undefined_as_zero() {
+    let mut runtime = Runtime::for_test();
+    assert_eq!(runtime.binary_index(None, &mut NoHost).unwrap(), 0);
+    assert_eq!(runtime.binary_index(Some(&Value::Undefined), &mut NoHost).unwrap(), 0);
+    runtime.execute(r#"
+var seen=0;
+function supplied(){seen++;return undefined;}
+var buf=new ArrayBuffer(4),a=new Uint8Array(buf),b=new Uint8Array(buf,supplied());
+if(seen!==1||a.byteOffset!==0||b.byteOffset!==0||a.length!==4||b.length!==4)throw 'offset';
+if(new ArrayBuffer().byteLength!==0||new ArrayBuffer(undefined).byteLength!==0)throw 'length';
+"#, &mut NoHost).unwrap();
+}
+
+#[test]
+fn clamped_bytes_round_ties_even_while_integer_views_wrap() {
+    Runtime::for_test().execute(r#"
+var clamped=new Uint8ClampedArray([-1,0.5,1.5,2.5,3.5,254.5,300,NaN,Infinity,-Infinity]);
+if(clamped.join(',')!=='0,0,2,2,4,254,255,0,255,0')throw 'clamping';
+var input=[NaN,Infinity,-Infinity,1099511627779,-1099511627779];
+var signed=new Int32Array(input),unsigned=new Uint32Array(input);
+if(signed.join(',')!=='0,0,0,3,-3'||unsigned.join(',')!=='0,0,0,3,4294967293')throw 'views';
+for(var i=0;i<input.length;i++){
+    if((input[i]|0)!==signed[i]||(input[i]>>>0)!==unsigned[i])throw 'bit conversion';
+}
+"#, &mut NoHost).unwrap();
+}

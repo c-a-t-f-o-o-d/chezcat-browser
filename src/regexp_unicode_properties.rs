@@ -133,4 +133,18 @@ mod tests {
             assert_eq!(contains(part,code),super::super::super::identifier_names::part(character) && character!='$',"ID_Continue U+{code:x}");
         }
     }
+
+    #[test]
+    fn unicode_regexp_tables_pin_their_version_and_input_identities() {
+        let properties = include_str!("regexp_unicode_property_data.rs");
+        let folds = include_str!("regexp_unicode_folding_data.rs");
+        let emoji = include_str!("regexp_unicode_emoji_data.rs");
+        assert!(properties.lines().next().unwrap().contains("Unicode 17.0.0"));
+        assert!(properties.contains("Canonical source manifest SHA-256 b0497a0453eab1a8e69c27085387d397985dd7f0be1e53e32ffe7ac70db19e18"));
+        assert!(folds.lines().next().unwrap().contains("Unicode 17.0.0"));
+        assert!(folds.contains("CaseFolding.txt SHA-256 ff8d8fefbf123574205085d6714c36149eb946d717a0c585c27f0f4ef58c4183"));
+        assert!(emoji.lines().next().unwrap().contains("Unicode 17.0 "));
+        assert!(emoji.contains("emoji-sequences.txt SHA-256 12cc8267dc33cbd11ed32bcf6fc5dc2ad9c7a77bae1bdfba2f41b1b9b3ead8dd"));
+        assert!(emoji.contains("emoji-zwj-sequences.txt SHA-256 5b25441daed2322b068c5e70cda522946a4f0274df864445a1965a92e5fc5cad"));
+    }
 }
