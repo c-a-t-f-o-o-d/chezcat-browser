@@ -834,7 +834,7 @@ fn parse_font(bytes: &[u8], part: Option<&str>, decoded: &mut usize) -> Result<A
 fn remote(face: &css::FontFace) -> bool {
     for source in &face.sources {
         match source {
-            css::FontSource::Local(name) => if fonts::Book::system().local(name, &face.wanted()).is_some() { return false; },
+            css::FontSource::Local(name) => if fonts::Book::system().local(name).is_some() { return false; },
             css::FontSource::Unusable(_) => {}
             css::FontSource::Url { url } => return !crate::image_data::is_data(url),
         }
@@ -899,9 +899,7 @@ fn load_fonts(
                 check_cancel(cancel)?;
                 let (font, description) = match source {
                     css::FontSource::Local(name) => {
-                        let Some(local) =
-                            fonts::Book::system().local(name, &face.wanted())
-                        else {
+                        let Some(local) = fonts::Book::system().local(name) else {
                             failures.push(format!(
                                 "local({name}) is not in the available named font set"
                             ));

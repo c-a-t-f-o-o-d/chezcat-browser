@@ -66,8 +66,8 @@ fn a_page_can_name_the_families() {
         let face = book.find(&[name.to_owned()], &wanted(400, None), None).unwrap();
         assert_eq!(face.family, "Yu Gothic");
         assert!(face.supports('a') && face.supports('\u{65e5}'));
-        // `src: local()` of a rule finds the same font.
-        assert!(Arc::ptr_eq(&book.local(name, &wanted(400, None)).unwrap(), &face));
+        // `src: local()` of a rule finds the same font by its full name, and none by that of the family.
+        assert!(Arc::ptr_eq(&book.local("Yu Gothic Regular").unwrap(), &face) && book.local(name).is_none());
     }
     assert_eq!(read(&own), [("Yu Gothic", 400)]);
     // The name also decides about letters that other fonts have.
@@ -78,7 +78,7 @@ fn a_page_can_name_the_families() {
         assert_eq!(face.extent, Extent::new(own, false), "{weight}");
     }
     // Other families of the same files stay unknown.
-    for name in ["Yu Gothic UI", "Microsoft YaHei UI", "Yu Mincho", "MS Gothic", "SimSun"] { assert!(book.local(name, &wanted(400, None)).is_none(), "{name}"); }
+    for name in ["Yu Gothic UI", "Microsoft YaHei UI", "Yu Mincho", "MS Gothic", "SimSun"] { assert!(book.local(name).is_none(), "{name}"); }
 }
 
 #[test]

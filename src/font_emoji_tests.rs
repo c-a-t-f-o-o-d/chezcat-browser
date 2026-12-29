@@ -128,7 +128,7 @@ mod windows {
             assert_eq!(family(&font, '\u{e123}'), None);
         }
         let wanted = Wanted::new(400, false);
-        for name in [EMOJI, "SegoeUIEmoji", "Segoe UI Emoji Regular", "emoji"] { assert!(book.local(name, &wanted).is_none(), "{name}"); }
+        for name in [EMOJI, "SegoeUIEmoji", "Segoe UI Emoji Regular", "emoji"] { assert!(book.local(name).is_none(), "{name}"); }
         // A font of the page that has the character comes before it, wherever
         // the text names it. Without the installed fonts there is none.
         let mut page = Book::system();

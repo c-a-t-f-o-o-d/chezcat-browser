@@ -841,3 +841,36 @@ fn text_of_pictures_follows_the_display_of_its_face() {
         wait(app, picture, |app| red(app) == ready && !app.is_loading());
     });
 }
+
+#[test]
+#[cfg(windows)]
+fn local_sources_name_one_installed_font() {
+    // The title has the elements whose text is as wide as that of the element
+    // that they name.
+    let faces = "@font-face{font-family:A;src:local('arial bold'),url(/missing.ttf)}@font-face{font-family:B;src:local(Arial-BoldMT)}
+        @font-face{font-family:C;font-weight:700;src:local(ArialMT)}@font-face{font-family:D;src:local(Arial Black)}
+        @font-face{font-family:E;src:local(Helvetica),local('sans-serif'),local('Arial Fett'),local(Arial Regular),local(Cambria),url(/open.ttf)}";
+    let known = page(faces, "");
+    let texts: String = [("a", "A", "bold"), ("b", "B", "bold"), ("c", "C;font-weight:700", "usual"), ("d", "D", "black"), ("e", "E", "known"), ("f", "F", "bold")]
+        .map(|(id, family, like)| format!("<p><span class=text id={id} title={like} style='font-family:{family}'>AVAVAV</span></p>")).concat();
+    let like = "<p><span id=usual style='font-family:Arial'>AVAVAV</span></p><p><span id=bold style='font-family:Arial;font-weight:700'>AVAVAV</span></p>
+        <p><span id=black style='font-family:Arial Black'>AVAVAV</span></p>";
+    let script = "<script>
+        var added = ''; new FontFace('F', 'local(\"Arial Bold\")').load().then(function(face) { document.fonts.add(face); added = ' added'; });
+        new FontFace('G', 'local(Helvetica)').load().then(null, function() { added += ' refused'; });
+        function width(id) { return document.getElementById(id).offsetWidth; }
+        show = function() {
+            var found = '';
+            document.querySelectorAll('.text').forEach(function(text) { if (text.offsetWidth === width(text.title)) found += text.id; });
+            var all = [width('usual'), width('bold'), width('black'), width('known')], apart = all.every(function(own, at) { return all.indexOf(own) === at; });
+            document.title = '[' + found + ']' + (apart ? ' apart' : ' widths ' + all.join()) + (added.indexOf('added') < 0 ? '' : ' added') + (added.indexOf('refused') < 0 ? '' : ' refused') + (loaded ? ' loaded' : '');
+        }; setInterval(function() { show(); }, 10);</script>";
+    let source = format!("{known}{texts}{like}{script}").replace("setInterval(show, 10);", "");
+    both(|app| {
+        let site = Site::new(&[("/page", "", &source)]);
+        app.use_system_fonts();
+        site.open(app, "/page");
+        wait(app, "the fonts", |app| app.document.title == "[abcdef] apart added refused loaded" && app.test_page_loaded());
+        assert_eq!((site.count("/open.ttf"), site.count("/missing.ttf")), (1, 0));
+    });
+}

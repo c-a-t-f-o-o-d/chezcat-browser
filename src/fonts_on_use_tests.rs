@@ -50,13 +50,14 @@ fn a_single_weight_has_a_name_of_its_own() {
             let bold = style >= 600 && own < 600;
             assert_eq!(weight(&book, name, &wanted(style, None)), (own, bold), "{name} {style}");
         }
-        assert!(book.local(name, &wanted(400, None)).is_some(), "{name}");
+        // Each of these fonts is one that `local()` names.
+        assert_eq!(book.local(name).unwrap().extent, Extent::new(own, false), "{name}");
     }
     assert_eq!(book.find(&["Segoe UI Semibold".into()], &italic(400), None).unwrap().extent, Extent::new(600, true));
     // Both names lead to one font.
     let [a, b] = [("Segoe UI", 600), ("Segoe UI Semibold", 400)].map(|(name, own)| book.find(&[name.into()], &wanted(own, None), None).unwrap());
     assert!(Arc::ptr_eq(&a, &b) && read(&own).len() == FONTS.iter().filter(|font| !font.alone.is_empty()).count() - 3);
-    for name in ["Segoe UI Bold", "Segoe UI Variable", "Arial Narrow", "Arial Rounded MT Bold", ""] { assert!(book.local(name, &wanted(400, None)).is_none(), "{name}"); }
+    for name in ["Segoe UI Variable", "Arial Narrow", "Arial Rounded MT Bold", ""] { assert!(book.local(name).is_none(), "{name}"); }
 }
 
 #[test]
@@ -77,7 +78,7 @@ fn a_family_of_the_page_hides_all_weights() {
     for own in [300, 600, 900] { assert!(Arc::ptr_eq(&book.find(&["Segoe UI".into()], &wanted(own, None), None).unwrap().font, &font)); }
     assert!(read(&own).is_empty());
     // `local()` still names the installed one.
-    assert_eq!(book.local("Segoe UI", &wanted(600, None)).unwrap().extent, Extent::new(600, false));
+    assert_eq!(book.local("Segoe UI Semibold").unwrap().extent, Extent::new(600, false));
 }
 
 #[test]

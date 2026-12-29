@@ -123,7 +123,7 @@ impl Loader {
         let mut failures = Vec::new();
         for source in &job.order.face.sources {
             let font = match source {
-                crate::css::FontSource::Local(name) => crate::fonts::Book::system().local(name, &job.order.face.wanted())
+                crate::css::FontSource::Local(name) => crate::fonts::Book::system().local(name)
                     .map(|face| face.font.sealed()).ok_or_else(|| format!("local({name}) is not in the available named font set")),
                 crate::css::FontSource::Unusable(reason) => Err(reason.clone()),
                 crate::css::FontSource::Url { url } => self.fetch(job, url, events)

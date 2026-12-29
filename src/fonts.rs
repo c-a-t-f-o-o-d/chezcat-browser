@@ -15,6 +15,8 @@ mod matching;
 mod catalog;
 #[path = "fonts_eastern.rs"]
 mod eastern;
+#[path = "fonts_local_names.rs"]
+mod local_names;
 #[path = "fonts_on_use.rs"]
 mod on_use;
 #[path = "fonts_sides.rs"]
@@ -1079,8 +1081,6 @@ impl Book {
         self.find(families, &Wanted::new(weight, italic), Some(character))
     }
 
-    pub(crate) fn local(&self, name: &str, wanted: &Wanted) -> Option<Arc<Face>> { self.best(name, wanted, None, true) }
-
     /// The face for a text, or for one character of it.
     pub(crate) fn find(&self, families: &[String], wanted: &Wanted, character: Option<char>) -> Option<Arc<Face>> {
         // Only the math font has most mathematical letters and symbols.
@@ -1877,20 +1877,20 @@ pub(crate) mod tests {
         let font = Arc::new(Font::parse(&crate::font::tests::fixture_font()).unwrap());
         let mut book = Book::empty();
         let extent = Extent::new(400, false);
-        for name in ["Installed", "Other"] { book.faces.push(Arc::new(Face::new(font.clone(), name.into(), extent, extent.nearest(&extent.usual())))); }
-        let family = |book: &Book| book.select(&["installed".into(), "other".into()], 400, false).unwrap().family.clone();
-        assert_eq!(family(&book), "Installed");
+        for name in ["Arial", "Other"] { book.faces.push(Arc::new(Face::new(font.clone(), name.into(), extent, extent.nearest(&extent.usual())))); }
+        let family = |book: &Book| book.select(&["arial".into(), "other".into()], 400, false).unwrap().family.clone();
+        assert_eq!(family(&book), "Arial");
         let before = book.clone();
         assert!(before.of_page().is_none() && before.same_faces(&book));
-        for face in crate::css::font_faces("@font-face{font-family:Installed;src:url(missing.ttf)}@font-face{font-family:Other}") { book.record_page_face(face, false); }
+        for face in crate::css::font_faces("@font-face{font-family:Arial;src:url(missing.ttf)}@font-face{font-family:Other}") { book.record_page_face(face, false); }
         // Drawings of the page have to know that too.
         assert!(!before.same_faces(&book));
         assert_eq!(family(&book.of_page().unwrap()), "Other");
         assert_eq!(family(&book), "Other");
         // A font of the page can still name an installed face as its source.
-        let local = book.local("Installed", &extent.usual()).unwrap();
-        book.add_face("Installed".into(), extent, local.font.clone(), Vec::new()).unwrap();
-        assert_eq!(family(&book), "Installed");
+        let local = book.local("Arial").unwrap();
+        book.add_face("Arial".into(), extent, local.font.clone(), Vec::new()).unwrap();
+        assert_eq!(family(&book), "Arial");
     }
 
     #[test]

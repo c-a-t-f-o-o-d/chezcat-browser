@@ -42,8 +42,7 @@ fn installed_families_outside_the_register_stay_unknown() {
         assert!(search.catalog.as_ref().unwrap().find(name, 400, false).is_some(), "{name}");
     }
     let book = Book::system();
-    let wanted = Wanted::new(400, false);
-    for name in ["Cambria", "Segoe UI Symbol", "Segoe UI Emoji", "Cambria Math", "Arial Narrow", "Segoe UI Variable"] { assert!(book.local(name, &wanted).is_none(), "{name}"); }
+    for name in ["Cambria", "Segoe UI Symbol", "Segoe UI Emoji", "Cambria Math", "Arial Narrow", "Segoe UI Variable"] { assert!(book.local(name).is_none(), "{name}"); }
     // No description of a book tells where a font comes from.
     let text = format!("{:?}", load(&search, None).faces.iter().map(|face| &face.1.0).collect::<Vec<_>>());
     assert!(text.starts_with("[Listed(Key), Listed(Key)") && !text.to_lowercase().contains("fonts") && !text.contains(".ttf"));
