@@ -1,0 +1,327 @@
+//! Whole pages in the page process of their tab. They show and answer what
+//! they do on a thread of the window.
+use super::*;
+use crate::app::session::{Limits, Session};
+use crate::loader::page_process::{lines};
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+/// A site that knows a few files. `/echo` answers with the cookies of the
+/// request. `/slow` never answers, and counts who has given up.
+/// How many requests for `/slow` have come, and how many have been given up.
+#[derive(Default)]
+struct Slow { came: AtomicUsize, left: AtomicUsize }
+
+struct Site { address: std::net::SocketAddr, stop: Arc<AtomicBool>, slow: Arc<Slow>, thread: Option<std::thread::JoinHandle<()>> }
+
+impl Site {
+    fn new(files: &'static [(&'static str, &'static str, &'static [u8])]) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let (address, stop, slow) = (listener.local_addr().unwrap(), Arc::new(AtomicBool::new(false)), Arc::<Slow>::default());
+        let (stopped, gone) = (stop.clone(), slow.clone());
+        let thread = std::thread::spawn(move || for stream in listener.incoming() {
+            if stopped.load(Ordering::Relaxed) { return; }
+            let Ok(stream) = stream else { continue };
+            let gone = gone.clone();
+            std::thread::spawn(move || answer(stream, files, &gone));
+        });
+        Self { address, stop, slow, thread: Some(thread) }
+    }
+    fn at(&self, path: &str) -> crate::navigation::Location {
+        crate::navigation::address(&format!("http://{}{path}", self.address), &crate::navigation::Location::home()).unwrap()
+    }
+}
+
+impl Drop for Site {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        let _ = TcpStream::connect(self.address);
+        if let Some(thread) = self.thread.take() { let _ = thread.join(); }
+    }
+}
+
+fn answer(mut stream: TcpStream, files: &[(&str, &str, &[u8])], slow: &Slow) {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let (mut request, mut part) = (Vec::new(), [0; 2048]);
+    while !request.windows(4).any(|end| end == b"\r\n\r\n") {
+        match stream.read(&mut part) { Ok(count) if count > 0 => request.extend_from_slice(&part[..count]), _ => return }
+    }
+    let request = String::from_utf8_lossy(&request).into_owned();
+    let path = request.split(' ').nth(1).unwrap_or("/").split('?').next().unwrap_or("/");
+    if path == "/slow" {
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(20)));
+        slow.came.fetch_add(1, Ordering::Relaxed);
+        if matches!(stream.read(&mut part), Ok(0)) { slow.left.fetch_add(1, Ordering::Relaxed); }
+        return;
+    }
+    let cookies = request.lines().find_map(|line| line.strip_prefix("Cookie: ")).unwrap_or("none").to_owned();
+    let (status, kind, body) = match files.iter().find(|file| file.0 == path) {
+        Some((_, kind, body)) => ("200 OK", *kind, body.to_vec()),
+        None if path == "/echo" => ("200 OK", "text/plain", cookies.into_bytes()),
+        None => ("404 Not Found", "text/plain", Vec::new()),
+    };
+    let head = format!("HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nSet-Cookie: seen=yes\r\nConnection: close\r\n\r\n", body.len());
+    let _ = stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(&body));
+}
+
+/// Runs a journey with a page on a thread, and with one in its page process.
+fn in_both(run: impl Fn(&mut App)) {
+    let blank = Site::new(&[("/", "text/html", b"<title>blank</title>")]);
+    for there in [false, true] {
+        let app = App::new();
+        let side = app.page_side;
+        if there { lines::move_pages(side); }
+        let mut session = Session::adopt(Box::new(app), Limits::default()).map_err(|(_, error)| error).unwrap();
+        let window = session.window_ids().next().unwrap();
+        session.with_active(window, |app| {
+            app.resize(640, 480);
+            app.navigate_location(blank.at("/"), true);
+            title(app, "blank");
+            assert!(app.native_page_active());
+            assert_eq!(lines::to_page(side).flatten().is_some(), there, "the page is where it should be");
+            run(app);
+        }).unwrap();
+    }
+}
+
+#[track_caller]
+fn until(app: &mut App, what: &str, mut done: impl FnMut(&mut App) -> bool) {
+    let start = Instant::now();
+    loop {
+        app.poll_load();
+        app.poll_page_timer();
+        if done(app) { return; }
+        assert!(start.elapsed() < Duration::from_secs(20), "{what}: title {:?}, status {:?}", app.title(), app.status);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[track_caller]
+fn title(app: &mut App, title: &str) { until(app, title, |app| app.document.title == title); }
+
+#[test]
+fn a_page_loads_and_runs_in_its_page_process() {
+    let site = Site::new(&[
+        ("/", "text/html", b"<!doctype html><title>markup</title><link rel=stylesheet href=/a.css><p id=p>Text</p><script src=/a.js></script>"),
+        ("/a.css", "text/css", b"p{width:123px}"),
+        ("/a.js", "text/javascript", b"var n=0;var t=setInterval(function(){if(++n==3){clearInterval(t);document.title='done '+document.getElementById('p').offsetWidth}},5)"),
+    ]);
+    in_both(|app| {
+        app.navigate_location(site.at("/"), true);
+        title(app, "done 123");
+        assert_eq!(app.location, site.at("/"));
+    });
+}
+
+/// Tabs whose pages are in their page processes, and one with a page on a thread.
+fn tabs() -> (Session, [super::super::session::TabId; 3]) {
+    let app = App::new();
+    lines::move_pages(app.page_side);
+    let mut session = Session::adopt(Box::new(app), Limits::default()).map_err(|(_, error)| error).unwrap();
+    let window = session.window_ids().next().unwrap();
+    let first = session.active(window).unwrap().unwrap();
+    let others = [session.new_tab(window).unwrap(), session.new_tab(window).unwrap()];
+    session.with_tab(others[0], |app| lines::move_pages(app.page_side)).unwrap();
+    (session, [first, others[0], others[1]])
+}
+
+#[track_caller]
+fn all(session: &mut Session, what: &str, mut done: impl FnMut(&mut Session) -> bool) {
+    let start = Instant::now();
+    while !done(session) {
+        session.poll(64).unwrap();
+        assert!(start.elapsed() < Duration::from_secs(20), "{what}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn shows(session: &mut Session, tab: super::super::session::TabId, title: &str) -> bool { session.with_tab(tab, |app| app.document.title == title).unwrap() }
+
+#[test]
+fn a_page_in_its_process_answers_input_and_keeps_its_history() {
+    let site = Site::new(&[
+        ("/", "text/html", b"<!doctype html><title>first</title><style>body{margin:0}input,button{display:block;width:200px;height:40px}</style>\
+            <input id=i><button id=b>Go</button><script>var i=document.getElementById('i');i.oninput=function(){document.title='typed '+i.value};\
+            document.getElementById('b').onclick=function(e){document.title='clicked '+e.isTrusted+' '+i.value;location.hash='x'};\
+            onhashchange=function(){document.title+=' '+(location.hash||'none')}</script>"),
+        ("/next", "text/html", b"<!doctype html><title>next</title><script>document.title='next '+history.length</script>"),
+    ]);
+    in_both(|app| {
+        app.navigate_location(site.at("/"), true);
+        title(app, "first");
+        until(app, "the first frame", |app| app.native_input_frame().is_some_and(|frame| frame.dom_generation.is_some()));
+        let top = app.content_top();
+        app.pointer_down(20, top + 20, false);
+        app.pointer_up(20, top + 20);
+        for letter in "ab".chars() { app.text_input(letter); }
+        title(app, "typed ab");
+        app.pointer_down(20, top + 60, false);
+        app.pointer_up(20, top + 60);
+        title(app, "clicked true ab #x");
+        app.navigate_location(site.at("/next"), true);
+        until(app, "the next page", |app| app.document.title.starts_with("next "));
+        // Back to the same document, and in it to its first entry.
+        app.key(0x25, false, false, true);
+        until(app, "the page before", |app| app.location.url.as_ref().is_some_and(|url| url.path == "/") && !app.is_loading());
+        assert_eq!(app.location.fragment.as_deref(), Some("x"));
+    });
+}
+
+#[test]
+fn a_page_in_its_process_asks_the_window_for_its_cookies() {
+    let site = Site::new(&[
+        ("/", "text/html", b"<title>first</title><script>var before=document.cookie;document.cookie='own=1';\
+            fetch('/echo',{referrerPolicy:'no-referrer'}).then(function(r){return r.text()}).then(function(sent){document.title=[before,document.cookie,sent].join('|')})</script>"),
+    ]);
+    in_both(|app| {
+        app.navigate_location(site.at("/"), true);
+        title(app, "seen=yes|seen=yes; own=1|seen=yes; own=1");
+    });
+}
+
+#[test]
+fn records_go_with_their_owner_on_the_other_side() {
+    use crate::loader::page_process::tests::told;
+    let site = Site::new(&[("/", "text/html", b"<title>first</title><script>document.title='ready '+location.hash+location.search</script>")]);
+    let (mut session, tabs) = tabs();
+    session.with_tab(tabs[0], |app| for turn in 0..3 {
+        let mut target = site.at("/");
+        target.url.as_mut().unwrap().query = Some(format!("{turn}"));
+        app.navigate_location(target, true);
+        title(app, &format!("ready ?{turn}"));
+        // The window has let go of the document that started, and the page of
+        // the cookies of the one before.
+        until(app, "one door", |app| crate::cookies::doors(app.page_side) == 1);
+        until(app, "no document", |app| told(app.page_side, "documents") == 0);
+    }).unwrap();
+}
+
+#[test]
+fn a_stop_reaches_a_load_that_only_computes_in_a_page_process() {
+    use crate::loader::page_process::tests::told;
+    let site = Site::new(&[("/", "text/html", b"<title>first</title><p data-test-load=waits>"), ("/next", "text/html", b"<title>next</title>")]);
+    let (mut session, tabs) = tabs();
+    session.with_tab(tabs[0], |app| {
+        app.navigate_location(site.at("/next"), true);
+        title(app, "next");
+        app.navigate_location(site.at("/"), true);
+        until(app, "the load", |app| told(app.page_side, "loads") == 1);
+        app.stop_loading();
+        until(app, "the end of the load", |app| told(app.page_side, "loads") == 0);
+        assert_eq!(app.document.title, "next");
+    }).unwrap();
+}
+
+#[test]
+fn a_page_in_its_process_ends_the_requests_of_its_window() {
+    let site = Site::new(&[
+        ("/", "text/html", b"<title>first</title><script>var x=new XMLHttpRequest();x.open('GET','/slow');x.onabort=function(){\
+            fetch('/echo',{referrerPolicy:'no-referrer'}).then(function(r){document.title='aborted '+r.status})};x.send();onhashchange=function(){x.abort()}</script>"),
+    ]);
+    in_both(|app| {
+        let before = site.slow.left.load(Ordering::Relaxed);
+        app.navigate_location(site.at("/"), true);
+        until(app, "the request", |_| site.slow.came.load(Ordering::Relaxed) == before + 1);
+        let mut target = site.at("/");
+        target.fragment = Some("abort".into());
+        app.navigate_location(target, true);
+        title(app, "aborted 200");
+        until(app, "the end of the connection", |_| site.slow.left.load(Ordering::Relaxed) == before + 1);
+    });
+}
+
+#[test]
+fn a_script_without_end_in_a_page_process_is_stopped() {
+    let site = Site::new(&[
+        ("/", "text/html", b"<title>first</title><script>onload=function(){setTimeout(function(){document.title='runs';setTimeout(function(){for(;;){}},0)},0)}</script>"),
+        ("/next", "text/html", b"<title>next</title><script>document.title='goes on'</script>"),
+    ]);
+    in_both(|app| {
+        app.navigate_location(site.at("/"), true);
+        title(app, "runs");
+        app.navigate_location(site.at("/next"), true);
+        title(app, "goes on");
+    });
+}
+
+#[test]
+fn channels_reach_pages_in_other_processes_and_on_threads() {
+    let site = Site::new(&[("/", "text/html", b"<title>first</title><script>var c=new BroadcastChannel('all'),heard=[];c.onmessage=function(e){\
+        heard.push(e.data);document.title=heard.sort().join()};onhashchange=function(){c.postMessage(location.hash.slice(1))};document.title='ready'</script>")]);
+    let (mut session, tabs) = tabs();
+    for tab in tabs { session.with_tab(tab, |app| app.navigate_location(site.at("/"), true)).unwrap(); }
+    all(&mut session, "three pages", |session| tabs.iter().all(|tab| shows(session, *tab, "ready")));
+    for (at, tab) in tabs.into_iter().enumerate() {
+        let mut target = site.at("/");
+        target.fragment = Some(format!("m{at}"));
+        session.with_tab(tab, |app| app.navigate_location(target, true)).unwrap();
+    }
+    all(&mut session, "each message in both other tabs", |session| ["m1,m2", "m0,m2", "m0,m1"].iter().zip(tabs).all(|(heard, tab)| shows(session, tab, heard)));
+    let places = tabs.map(|tab| session.with_tab(tab, |app| lines::to_page(app.page_side).flatten().is_some()).unwrap());
+    assert_eq!(places, [true, true, false]);
+}
+
+#[test]
+fn a_page_in_its_process_runs_its_last_script_when_its_tab_closes() {
+    let site = Site::new(&[("/", "text/html", b"<title>first</title><script>addEventListener('pagehide',function(){document.cookie='last='+document.title});addEventListener('pageshow',function(){document.title='ready'})</script>")]);
+    let (mut session, tabs) = tabs();
+    let url = site.at("/").url.unwrap();
+    // The page of the last tab is on a thread.
+    for tab in [tabs[2], tabs[0]] {
+        session.with_tab(tab, |app| app.navigate_location(site.at("/"), true)).unwrap();
+        all(&mut session, "the page", |session| shows(session, tab, "ready"));
+        let cookies = session.with_tab(tab, |app| app.cookies.clone()).unwrap();
+        assert!(!cookies.document(&url).contains("last"));
+        let ended = (tab == tabs[0]).then(|| crate::loader::page_process::tests::watch(session.with_tab(tab, |app| app.page_side).unwrap()));
+        session.close_tab(tab).unwrap();
+        let what = format!("the cookie of the last script, {}", if tab == tabs[0] { "there" } else { "here" });
+        all(&mut session, &what, |_| cookies.document(&url).contains("last=ready"));
+        cookies.set_document(&url, "last=; max-age=0").unwrap();
+        // The process was only kept for that script.
+        if let Some(ended) = ended { all(&mut session, "the end of the process", |_| ended()); }
+    }
+}
+
+const FILM: &[u8] = include_bytes!("../tools/fixtures/scene-intra.ivf");
+
+#[test]
+fn a_page_in_its_process_and_its_window_control_one_film() {
+    let site = Site::new(&[("/film.ivf", "video/x-ivf", FILM), ("/", "text/html", b"<!doctype html><title>first</title><style>body{margin:0}button{display:block;width:200px;height:40px}</style>\
+        <button id=b>Play</button><video id=v src=/film.ivf controls width=64 height=48></video><script>\
+        var v=document.getElementById('v');v.addEventListener('playing',function(){document.title='plays '+v.videoWidth;setTimeout(function(){v.pause()},50)});\
+        v.addEventListener('pause',function(){document.title+=', pauses '+(v.currentTime>0)});\
+        v.addEventListener('canplay',function(){document.title='ready'});document.getElementById('b').onclick=function(){v.play()}</script>")]);
+    in_both(|app| {
+        app.navigate_location(site.at("/"), true);
+        title(app, "ready");
+        until(app, "the first frame", |app| app.native_input_frame().is_some_and(|frame| frame.dom_generation.is_some()));
+        let top = app.content_top();
+        app.pointer_down(20, top + 20, false);
+        app.pointer_up(20, top + 20);
+        title(app, "plays 64, pauses true");
+        until(app, "the window pauses too", |app| app.media_report().contains("paused=true"));
+        let (side, open) = (app.page_side, crate::media_tasks::there::open);
+        assert_eq!(open(side), 1);
+        if lines::to_page(side).is_some() {
+            crate::loader::page_process::tests::kill(side);
+            until(app, "the end of the line", |_| open(side) == 0);
+        }
+    });
+}
+
+#[test]
+fn a_page_process_that_ends_takes_only_its_own_page_with_it() {
+    let site = Site::new(&[("/", "text/html", b"<title>first</title><script>var n=0;setInterval(function(){document.title='turn '+(++n%2)},5)</script>")]);
+    let (mut session, tabs) = tabs();
+    for tab in tabs { session.with_tab(tab, |app| app.navigate_location(site.at("/"), true)).unwrap(); }
+    let runs = |session: &mut Session, tab| { all(session, "a page that runs", |session| shows(session, tab, "turn 0")); all(session, "a page that goes on", |session| shows(session, tab, "turn 1")); };
+    for tab in tabs { runs(&mut session, tab); }
+    let side = session.with_tab(tabs[0], |app| app.page_side).unwrap();
+    crate::loader::page_process::tests::kill(side);
+    all(&mut session, "the end of the page", |session| session.with_tab(tabs[0], |app| !app.native_page_active()).unwrap());
+    // Everybody else goes on. The tab can read its next page, but its history
+    // was in the process, so it does not show one yet.
+    for tab in &tabs[1..] { runs(&mut session, *tab); }
+}

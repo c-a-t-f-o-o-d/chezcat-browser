@@ -107,6 +107,9 @@ pub(crate) struct Transfers {
 pub(crate) struct Changes {
     last: Arc<AtomicU64>,
     window: Arc<Transfers>,
+    /// The way to a window in another process.
+    #[cfg(test)]
+    there: Option<Arc<crate::loader::page_process::lines::Speaker>>,
 }
 
 #[derive(Default)]
@@ -150,13 +153,21 @@ impl Reached {
 }
 
 impl Changes {
-    pub(crate) fn to(window: &Arc<Transfers>) -> Self { Self { last: Arc::default(), window: window.clone() } }
+    pub(crate) fn to(window: &Arc<Transfers>) -> Self { Self { last: Arc::default(), window: window.clone(), #[cfg(test)] there: None } }
+
+    #[cfg(test)]
+    pub(crate) fn there(window: crate::loader::page_process::lines::Speaker) -> Self { Self { there: Some(Arc::new(window)), ..Self::default() } }
 
     pub(crate) fn number(&self) -> u64 {
         self.last.fetch_add(1, Ordering::Relaxed) + 1
     }
 
     pub(super) fn send(&self, number: u64, change: Change) {
+        #[cfg(test)]
+        if let Some(there) = &self.there {
+            there.say(&(number, change));
+            return;
+        }
         #[cfg(test)]
         let (number, change) = crate::wire::across((number, change));
         self.window.arrive(number, change);
@@ -172,6 +183,14 @@ impl Changes {
 
 /// For the window.
 impl Transfers {
+    /// A change that a page process has sent.
+    #[cfg(test)]
+    pub(crate) fn hear(&self, input: &mut crate::wire::Input<'_>) -> Result<(), crate::wire::Broken> {
+        let (number, change) = crate::wire::Wire::read(input)?;
+        self.arrive(number, change);
+        Ok(())
+    }
+
     fn arrive(&self, number: u64, change: Change) {
         let mut known = self.known();
         if let Some(reached) = known.sent.get(&number) {

@@ -6,6 +6,8 @@ use crate::app::session::TabId;
 use crate::dom_string::DomString;
 use crate::javascript::{MessageSnapshot, Value};
 use crate::loader::Wake;
+#[cfg(test)]
+use crate::loader::page_process::lines::Speaker;
 use crate::session_history::Data;
 use crate::url::Origin;
 use std::cell::{Cell, RefCell};
@@ -63,13 +65,13 @@ crate::wire::wire!(enum Notice { Message { route, group, last, delivery, content
 /// All pages report through one line. A channel that is open before a page of
 /// another tab posts is in the list when the message comes.
 #[derive(Clone)]
-struct Reporter { page: u64, line: Sender<(u64, Report)>, wake: Wake }
+struct Reporter(Arc<dyn Fn(Report) + Send + Sync>);
 
 impl Reporter {
     fn send(&self, report: Report) {
         #[cfg(test)]
         let report = crate::wire::across(report);
-        if self.line.send((self.page, report)).is_ok() { (self.wake)(); }
+        (self.0)(report);
     }
 }
 
@@ -78,6 +80,16 @@ pub(crate) struct PageEnd { reporter: Reporter, notices: Receiver<Notice> }
 
 impl Drop for PageEnd {
     fn drop(&mut self) { self.reporter.send(Report::Gone); }
+}
+
+impl PageEnd {
+    /// The end in a page process, and what hears the window there.
+    #[cfg(test)]
+    pub(crate) fn there(window: Speaker) -> (Self, impl FnMut(&mut crate::wire::Input<'_>) -> Result<(), crate::wire::Broken> + Send) {
+        let (sender, notices) = mpsc::channel();
+        let reporter = Reporter(Arc::new(move |report| { window.say(&report); }));
+        (Self { reporter, notices }, move |input| { let _ = sender.send(crate::wire::Wire::read(input)?); Ok(()) })
+    }
 }
 
 /// A message for one channel.
@@ -357,7 +369,8 @@ struct Member { page: u64, route: u64, group: u64, last: u32, name: DomString, o
 
 struct PageLine {
     tab: TabId,
-    notices: Sender<Notice>,
+    /// Whether the page is still there.
+    notices: Box<dyn Fn(Notice) -> bool>,
     /// When the page got a message that no turn of it has looked for yet.
     waiting: Option<Instant>,
 }
@@ -392,9 +405,22 @@ impl Default for Registry {
 impl Registry {
     pub(crate) fn connect(&mut self, tab: TabId, wake: Wake) -> PageEnd {
         let (notices, incoming) = mpsc::channel();
+        PageEnd { reporter: self.enter(tab, wake, move |notice| notices.send(notice).is_ok()), notices: incoming }
+    }
+
+    fn enter(&mut self, tab: TabId, wake: Wake, notices: impl Fn(Notice) -> bool + 'static) -> Reporter {
         self.last_page += 1;
-        self.pages.insert(self.last_page, PageLine { tab, notices, waiting: None });
-        PageEnd { reporter: Reporter { page: self.last_page, line: self.line.clone(), wake }, notices: incoming }
+        self.pages.insert(self.last_page, PageLine { tab, notices: Box::new(notices), waiting: None });
+        let (page, line) = (self.last_page, self.line.clone());
+        Reporter(Arc::new(move |report| if line.send((page, report)).is_ok() { wake(); }))
+    }
+
+    /// A page in its page process. The result hears its reports, and tells
+    /// that the page has gone when nobody has it any more.
+    #[cfg(test)]
+    pub(crate) fn connect_there(&mut self, tab: TabId, wake: Wake, page: Speaker) -> impl FnMut(&mut crate::wire::Input<'_>) -> Result<(), crate::wire::Broken> + Send + use<> {
+        let end = PageEnd { reporter: self.enter(tab, wake, move |notice| page.say(&notice)), notices: mpsc::channel().1 };
+        move |input| { end.reporter.send(crate::wire::Wire::read(input)?); Ok(()) }
     }
 
     /// Reads what the pages have reported, and hands their messages on.
@@ -424,7 +450,7 @@ impl Registry {
     fn tell(&self, page: u64, notice: Notice) -> bool {
         #[cfg(test)]
         let notice = crate::wire::across(notice);
-        self.pages.get(&page).is_some_and(|page| page.notices.send(notice).is_ok())
+        self.pages.get(&page).is_some_and(|page| (page.notices)(notice))
     }
 
     fn read(&mut self, page: u64, report: Report) {
@@ -472,7 +498,7 @@ impl Registry {
                 };
                 #[cfg(test)]
                 let notice = crate::wire::across(notice);
-                if line.notices.send(notice).is_err() { continue; }
+                if !(line.notices)(notice) { continue; }
                 line.waiting.get_or_insert(sent);
                 self.handed.insert(delivery, Handed { to: member.page, from: page, post });
                 count += 1;

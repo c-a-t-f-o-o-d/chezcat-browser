@@ -15,6 +15,8 @@ impl Numbered for Tree {
         &WAITING
     }
     #[cfg(test)]
+    fn elsewhere(side: Side) -> Option<Option<super::page_process::lines::Link>> { super::page_process::lines::to_page(side) }
+    #[cfg(test)]
     fn sample() -> Self { Self(None) }
 }
 
@@ -30,6 +32,13 @@ impl DocumentNumber {
     pub(crate) fn take(self, side: Side) -> Result<Box<Document>, String> {
         reach(side, self.0, |tree: &mut Tree| tree.0.take()).flatten().ok_or_else(|| "The loaded document is no longer available.".into())
     }
+
+    /// The window does not want this document any more.
+    #[cfg(test)]
+    pub(crate) fn let_go(side: Side, number: u64) { super::numbered::let_go::<Tree>(side, number); }
+
+    #[cfg(test)]
+    pub(crate) fn count(side: Side) -> usize { super::numbered::count::<Tree>(side) }
 
     #[cfg(test)]
     pub(crate) fn is_waiting(self, side: Side) -> bool { reach(side, self.0, |tree: &mut Tree| tree.0.is_some()) == Some(true) }

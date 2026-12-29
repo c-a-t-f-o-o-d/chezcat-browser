@@ -1236,6 +1236,8 @@ fn load_request_prepared(
     let start = (received, page, first_view.clone());
     #[cfg(test)]
     let start = crate::wire::across_line(options.side, start);
+    #[cfg(test)]
+    if let Some(link) = page_process::lines::start(options.side) { return network.serve_there(&link?, deliver, &start); }
     let end = network.serve(deliver, |port| page_load::load(start.0, &start.1, &start.2, port))?;
     #[cfg(test)]
     let end = crate::wire::across_line(options.side, end);

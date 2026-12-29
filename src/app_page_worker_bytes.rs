@@ -14,7 +14,8 @@ use crate::paint::ClipRect;
 use crate::script_request_core::{Consumer, Failure, TargetScope, TransferNews};
 use crate::scripting::{DynamicImage, Navigation as PageNavigation};
 use crate::session_history::ScrollRestoration;
-use crate::wire::{read_whole, wire, Input, Output, Wire};
+use crate::loader::page_process::lines::{Link, Speaker, PAGES};
+use crate::wire::{read_whole, wire, Broken, Input, Output, Pick, Wire};
 
 wire!(struct PageKey { tab, document, generation });
 wire!(struct Ticket { page_key, sequence });
@@ -92,6 +93,137 @@ wire!(some of Completion {
     Requests(requests, history), Resource(result), DynamicScript(outcome), NetworkResult(outcome), Media(result), Keyboard(outcome), NativeInput(result), Inspector { evaluated, available },
     PasswordFilled(result), Hover, Resumed, Failed(reason), Retired,
 });
+
+wire!(struct Envelope<C> { ticket, command, taken });
+wire!(struct Event { ticket, completion, presentation_error, startup_task_pending, requests_wait, timer_update, sent });
+
+impl<C: Wire> Wire for Command<C> {
+    fn write(&self, out: &mut Output) { assert!(self.write_some(out), "a closure stays here"); }
+    fn read(input: &mut Input<'_>) -> Result<Self, Broken> { Self::read_some(input) }
+    fn any(pick: &mut Pick) -> Self { Self::any_some(pick) }
+}
+impl Wire for Completion {
+    fn write(&self, out: &mut Output) { assert!(self.write_some(out)); }
+    fn read(input: &mut Input<'_>) -> Result<Self, Broken> { Self::read_some(input) }
+    fn any(pick: &mut Pick) -> Self { Self::any_some(pick) }
+}
+
+/// The lines of one page in its page process, counted from the first one. The
+/// window speaks on these.
+const COMMANDS: u64 = 0;
+const CLOSE: u64 = 1;
+const STOPS: u64 = 2;
+const VIEWS: u64 = 3;
+const HISTORY: u64 = 4;
+const NOTICES: u64 = 5;
+/// The page speaks on these.
+const EVENTS: u64 = 0;
+const FRAMES: u64 = 1;
+const CHANGES: u64 = 2;
+const HISTORY_BACK: u64 = 3;
+const REPORTS: u64 = 4;
+/// Nothing is said on these two. They end with the document, and with the page.
+const CLOSED: u64 = 5;
+const LIFE: u64 = 6;
+const LINES: u64 = 7;
+
+fn nothing(_: &mut Input<'_>) -> Result<(), Broken> { Err(Broken::Value) }
+
+impl PageWorkers {
+    /// A page thread in the page process of the tab. The last value asks for
+    /// its views.
+    pub(in crate::app) fn reserve_there<P: Wire + Send + 'static>(
+        &self, tab: TabId, queue_capacity: usize, wake: Wake, link: &Link,
+    ) -> io::Result<(TabPageWorker<P>, HistoryHandoff, Speaker)> {
+        let number = self.number_handover()?;
+        let permit = self.pool.admit(tab, wake.clone())?;
+        let first = link.number(LINES);
+        let (completed, events) = mpsc::channel();
+        let woken = wake.clone();
+        link.hear(first + EVENTS, move |input| {
+            let _ = completed.send(Event::read(input)?);
+            woken();
+            Ok(())
+        });
+        let (finished, frames) = line(self.side);
+        link.hear(first + FRAMES, move |input| { finished.send(Presentation::<PageView<P>>::read(input)?); Ok(()) });
+        let transfers = Arc::new(Transfers::default());
+        let changed = transfers.clone();
+        link.hear(first + CHANGES, move |input| changed.hear(input));
+        let (release, returned) = mpsc::sync_channel(1);
+        let woken = wake.clone();
+        link.hear(first + HISTORY_BACK, move |input| {
+            let _ = release.try_send(Stack::read(input)?);
+            woken();
+            Ok(())
+        });
+        let notices = link.speak(first + NOTICES);
+        link.hear(first + REPORTS, self.broadcasts.borrow_mut().connect_there(tab, wake, notices));
+        link.hear(first + LIFE, move |input| { let _ = &permit; nothing(input) });
+        link.post(PAGES, |out| { first.write(out); tab.write(out); });
+
+        let speaker = link.speak(first + COMMANDS);
+        let commands = To::There(Box::new(move |command: Incoming<PageStartup<'static>>| {
+            let written = match &command {
+                Incoming::Look => speaker.say(&None::<Envelope<PageStartup<'static>>>),
+                Incoming::Command(command) => speaker.write(|out| { true.write(out); command.write(out); }),
+            };
+            if written { Ok(()) } else { Err(SendError(command)) }
+        }));
+        let (speaker, way) = (link.speak(first + CLOSE), link.clone());
+        let close = To::There(Box::new(move |request: CloseDocument| {
+            // The tab can be gone before its document is.
+            let owners = (request._done, way.hold());
+            way.hear(first + CLOSED, move |input| { let _ = &owners; nothing(input) });
+            speaker.say(&request.document);
+            Ok(())
+        }));
+        let speaker = link.speak(first + HISTORY);
+        let sender = To::There(Box::new(move |stack: Stack| if speaker.say(&stack) { Ok(()) } else { Err(SendError(stack)) }));
+        let stops = StopSender::there(link.speak(first + STOPS));
+        let worker = self.hold(tab, queue_capacity, WindowLines { commands, events, close, frames, stops, transfers });
+        Ok((worker, HistoryHandoff { tab, number, sender, returned }, link.speak(first + VIEWS)))
+    }
+}
+
+/// Starts a page thread in this page process.
+pub(crate) fn begin_there(link: &Link, input: &mut Input<'_>) -> Result<(), Broken> {
+    let first = u64::read(input)?;
+    TabId::read(input)?;
+    let life = link.speak(first + LIFE);
+    let (commands, incoming) = mpsc::channel();
+    link.hear(first + COMMANDS, move |input| {
+        let command = Option::<Envelope<PageStartup<'static>>>::read(input)?;
+        // The page can have ended meanwhile.
+        let _ = commands.send(command.map_or(Incoming::Look, Incoming::Command));
+        Ok(())
+    });
+    let (close, close_requested) = mpsc::channel();
+    let way = link.clone();
+    link.hear(first + CLOSE, move |input| {
+        let _ = close.send(CloseDocument { document: u64::read(input)?, _done: Box::new(way.speak(first + CLOSED)) });
+        Ok(())
+    });
+    let (window, stops) = Stops::line();
+    link.hear(first + STOPS, move |input| { window.send(Stop::read(input)?); Ok(()) });
+    let (present, look) = super::super::native_page::painter_there(link, first + VIEWS);
+    let (history, stack) = mpsc::channel();
+    link.hear(first + HISTORY, move |input| { let _ = history.send(Stack::read(input)?); Ok(()) });
+    let (mail, notices) = PageEnd::there(link.speak(first + REPORTS));
+    link.hear(first + NOTICES, notices);
+    let back = link.speak(first + HISTORY_BACK);
+    let events = link.speak(first + EVENTS);
+    let views = link.speak(first + FRAMES);
+    let lines = PageLines {
+        incoming, close_requested, stops,
+        completed: To::There(Box::new(move |event: Event| if events.say(&event) { Ok(()) } else { Err(SendError(event)) })),
+        finished: page_inbox::Sender::there(link.side(), move |view| { views.say(&view); }),
+        transfers: Changes::there(link.speak(first + CHANGES)),
+        // Each message wakes the window itself.
+        wake: Arc::new(|| {}),
+    };
+    start_page(link.side(), lines, life, look, with_history(stack, move |stack| { back.say(&stack); }, mail, present)).map_err(|_| Broken::Value)
+}
 
 impl<C: Wire> Command<C> {
     /// What the other side gets of this command.

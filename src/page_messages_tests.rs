@@ -149,6 +149,11 @@ fn plain_messages_survive_as_bytes() {
         commands.insert(command(&message).0);
         assert_eq!(command(&message), command(&message.across(Side::TEST)));
         crate::wire::check(&Stop::any(&mut pick), Stop::write, Stop::read);
+        if round % 8 == 0 {
+            // With what the lines of a page process put around them.
+            crate::wire::check(&Envelope::<PageStartup<'static>>::any(&mut pick), Envelope::write, Envelope::read);
+            crate::wire::check(&Event::any(&mut pick), Event::write, Event::read);
+        }
         let message = Completion::any_some(&mut pick);
         crate::wire::check(&message, |message, out| assert!(message.write_some(out)), Completion::read_some);
         completions.insert(completion(&message).0);

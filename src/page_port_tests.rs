@@ -320,7 +320,7 @@ fn a_page_side_without_a_network_side_fails_every_question() {
     let (asks, inbox) = mpsc::channel();
     let (_, answers) = mpsc::channel();
     drop(inbox);
-    let port = Port::new(Side::TEST, asks, answers);
+    let port = Port::new(Side::TEST, move |ask| asks.send(ask).is_ok(), answers);
     let url = navigation::address("http://127.0.0.1:1/", &Location::home()).unwrap().url.unwrap();
     port.progress("lost".into());
     assert_eq!(port.unspent().unwrap_err(), ENDED);
@@ -357,7 +357,7 @@ fn the_scan_needs_no_connection_for_an_inert_page() {
     let mut stats = LoadStats::new(Instant::now());
     let (asks, inbox) = mpsc::channel();
     let (_, answers) = mpsc::channel();
-    load_critical_resources(&mut loaded, &mut stats, &cancel, &Port::new(Side::TEST, asks, answers),
+    load_critical_resources(&mut loaded, &mut stats, &cancel, &Port::new(Side::TEST, move |ask| asks.send(ask).is_ok(), answers),
         options.script_capacity, options.stylesheet_limits, false).unwrap();
     assert!(!inbox.try_iter().any(|ask| matches!(ask, Ask::Script(_) | Ask::Stylesheet(_) | Ask::Font { .. } | Ask::Images { .. } | Ask::File { .. })));
 }

@@ -6,6 +6,8 @@ use std::collections::BTreeMap;
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+#[cfg(test)]
+use super::page_process::lines::{Link, RECORDS};
 
 /// The page side of one tab: the threads that read, run and draw its pages.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -22,25 +24,42 @@ impl Side {
     pub(crate) const TEST: Self = Self(0);
 }
 
+#[cfg(test)]
+crate::wire::wire!(struct Side(number));
+
+/// The next number of a row that both sides give. A page process begins its
+/// rows after all numbers of its window.
+pub(crate) fn next(row: &AtomicU64) -> u64 {
+    let number = row.fetch_add(1, Ordering::Relaxed) + 1;
+    #[cfg(test)]
+    let number = number + crate::loader::page_process::lines::before();
+    number
+}
+
 impl Default for Side { fn default() -> Self { Self::new() } }
 
 /// The records of one kind, each with its page side.
-pub(crate) struct Records<T> { last: u64, open: BTreeMap<u64, Record<T>> }
+pub(crate) struct Records<T> { open: BTreeMap<u64, Record<T>> }
 
 struct Record<T> { side: Side, value: T }
 
 impl<T> Records<T> {
-    pub(crate) const fn new() -> Self { Self { last: 0, open: BTreeMap::new() } }
+    pub(crate) const fn new() -> Self { Self { open: BTreeMap::new() } }
 
     fn add(&mut self, side: Side, value: T) -> u64 {
-        self.last += 1;
-        self.open.insert(self.last, Record { side, value });
-        self.last
+        static LAST: AtomicU64 = AtomicU64::new(0);
+        let number = next(&LAST);
+        self.open.insert(number, Record { side, value });
+        number
     }
 }
 
 pub(crate) trait Numbered: Send + Sized + 'static {
     fn records() -> &'static Mutex<Records<Self>>;
+    /// The way to the records of this page side, if they are in another
+    /// process. There is none when that has gone.
+    #[cfg(test)]
+    fn elsewhere(_side: Side) -> Option<Option<Link>> { None }
     /// A record for tests of the messages that name one of this kind.
     #[cfg(test)]
     fn sample() -> Self { unreachable!("no message names a record of this kind") }
@@ -73,11 +92,29 @@ impl<T: Numbered> std::fmt::Debug for Owned<T> {
 impl<T: Numbered> Drop for Owned<T> {
     fn drop(&mut self) {
         if *self.given.get_mut() { return; }
+        #[cfg(test)]
+        if let Some(way) = T::elsewhere(self.side) {
+            if let Some(way) = way { way.post(RECORDS, |out| crate::wire::Wire::write(&self.number, out)); }
+            return;
+        }
         let record = open::<T>().open.remove(&self.number);
         // It can own others itself. It goes when the records are free.
         drop(record);
     }
 }
+
+/// The owner of a record has gone on the other side.
+#[cfg(test)]
+pub(crate) fn let_go<T: Numbered>(side: Side, number: u64) {
+    let mut records = open::<T>();
+    let record = if records.open.get(&number).is_some_and(|record| record.side == side) { records.open.remove(&number) } else { None };
+    drop(records);
+    drop(record);
+}
+
+/// How many records of a page side are here.
+#[cfg(test)]
+pub(crate) fn count<T: Numbered>(side: Side) -> usize { open::<T>().open.values().filter(|record| record.side == side).count() }
 
 #[cfg(test)]
 impl<T: Numbered> crate::wire::Wire for Owned<T> {

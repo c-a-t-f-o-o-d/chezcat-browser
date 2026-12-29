@@ -7,7 +7,9 @@ use crate::css::StylesheetLimits;
 use crate::http::AddressSpace;
 use crate::image_selection::Environment;
 use crate::javascript::limits::Capacities;
-use crate::wire::{across_line, check, wire, Pick, Wire};
+use crate::loader::page_process::lines::{Link, LOADS};
+use crate::wire::{across_line, check, wire, Broken, Input, Pick, Wire};
+use std::sync::{atomic::AtomicU64, Mutex};
 
 wire!(enum ResourceKind { Script, Stylesheet, Font, Image });
 wire!(struct WantedText { url, node, nonce, cors, limit, direct });
@@ -62,6 +64,61 @@ pub(super) fn asked(side: Side, mut question: Ask) -> Ask {
     question
 }
 
+type Start = (ReceivedDocument, PageOptions, FirstView);
+type End = Result<LoadEnd, String>;
+
+impl Network<'_, '_> {
+    /// The same as `serve`, with the page side in the page process of its tab.
+    pub(in crate::loader) fn serve_there(mut self, link: &Link, deliver: &mut Deliver<'_>, start: &Start) -> End {
+        let (asks, inbox) = mpsc::channel();
+        let end = Arc::<Mutex<Option<End>>>::default();
+        let (line, ended) = (link.number(1), end.clone());
+        link.hear(line, move |input| {
+            // Without a question this is the end.
+            match Result::<Ask, End>::read(input)? {
+                Ok(ask) => { let _ = asks.send(ask); }
+                Err(end) => *ended.lock().unwrap() = Some(end),
+            }
+            Ok(())
+        });
+        let answers = link.speak(line);
+        link.post(LOADS, |out| { line.write(out); start.write(out); });
+        let told = std::cell::Cell::new(false);
+        // No answer means that the load is stopped.
+        let stop = || if !told.replace(true) { answers.say(&None::<Answer>); };
+        self.attend(&inbox, deliver, &stop, &|answer| { answers.say(&Some(answer)); });
+        let end = end.lock().unwrap().take();
+        end.unwrap_or_else(|| Err(link.reason().into()))
+    }
+}
+
+/// The loads in this page process.
+pub(in crate::loader) static RUNNING: AtomicU64 = AtomicU64::new(0);
+
+/// Loads a document in this page process.
+pub(in crate::loader) fn begin_there(link: &Link, input: &mut Input<'_>) -> Result<(), Broken> {
+    let (line, start) = (u64::read(input)?, Start::read(input)?);
+    let asks = Arc::new(link.speak(line));
+    let (outbox, answers) = mpsc::channel();
+    let own = asks.clone();
+    let port = Port { here: false, ..Port::new(link.side(), move |ask| own.say(&Ok::<Ask, End>(ask)), answers) };
+    let stopped = port.stopped();
+    link.hear(line, move |input| {
+        match Option::<Answer>::read(input)? { Some(answer) => { let _ = outbox.send(answer); } None => stopped.store(true, Ordering::Relaxed) }
+        Ok(())
+    });
+    let begun = std::thread::Builder::new().name("page-open".into()).spawn(move || {
+        RUNNING.fetch_add(1, Ordering::Relaxed);
+        // A page side that only computes, for as long as nobody stops it.
+        let waits = start.0.body.ends_with(b"<p data-test-load=waits>");
+        while waits && !port.stopped().load(Ordering::Relaxed) { std::thread::sleep(STOP_CHECK); }
+        let end = super::super::page_load::load(start.0, &start.1, &start.2, &port);
+        RUNNING.fetch_sub(1, Ordering::Relaxed);
+        asks.say(&Err::<Ask, End>(end));
+    });
+    begun.map(drop).map_err(|_| Broken::Value)
+}
+
 /// Every question, answer and beginning of a page load goes to bytes and back,
 /// with every variant of every type in it.
 #[test]
@@ -74,7 +131,6 @@ fn a_page_load_survives_as_bytes() {
         check(&Answer::any(&mut pick), Answer::write, Answer::read);
         check(&LoadEnd::any(&mut pick), LoadEnd::write, LoadEnd::read);
         if round % 8 == 0 {
-            type Start = (ReceivedDocument, PageOptions, FirstView);
             check(&Start::any(&mut pick), Start::write, Start::read);
         }
     }

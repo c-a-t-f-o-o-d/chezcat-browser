@@ -6,6 +6,8 @@
 //! looks at the queue, so an event of the window comes before everything that
 //! the page does later.
 use crate::loader::numbered::Side;
+#[cfg(test)]
+use crate::loader::page_process::lines;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::marker::PhantomData;
@@ -148,7 +150,7 @@ impl Line {
         static WINDOW: AtomicU64 = AtomicU64::new(0);
         static PAGE: AtomicU64 = AtomicU64::new(0);
         let last = match by { By::Window => &WINDOW, By::Page => &PAGE };
-        Self { side, by, number: last.fetch_add(1, Ordering::Relaxed) + 1 }
+        Self { side, by, number: crate::loader::numbered::next(last) }
     }
     pub(crate) fn of_page(side: Side) -> Self { Self::next(side, By::Page) }
     #[cfg(test)]
@@ -179,6 +181,10 @@ trait Half: Default + Send + 'static {
     type Other: Half<Other = Self>;
     fn ends() -> &'static Mutex<Ends<Self>>;
     fn arrive(&mut self, heard: Self::Heard);
+    /// The way to this side, if it is in another process. There is none when
+    /// that has gone.
+    #[cfg(test)]
+    fn elsewhere(side: Side) -> Option<Option<lines::Link>>;
 }
 
 type Ends<E> = BTreeMap<Line, Kept<E>>;
@@ -194,6 +200,11 @@ fn say<E: Half>(line: Line, word: Word<E::Heard>) {
     let (line, word) = crate::wire::across_line(line.side, (line, word));
     #[cfg(test)]
     let Some((line, word)) = tests::late(line, word, hear::<E>) else { return };
+    #[cfg(test)]
+    if let Some(way) = E::elsewhere(line.side) {
+        if let Some(way) = way { way.post(lines::PLAYERS, |out| crate::wire::Wire::write(&(line, word), out)); }
+        return;
+    }
     hear::<E>(line, word);
 }
 
@@ -212,6 +223,35 @@ fn hear<E: Half>(line: Line, word: Word<E::Heard>) {
             // The other side can have kept its end for an owner here.
             say::<E::Other>(line, Word::Close);
         }
+    }
+}
+
+/// The lines of players whose page is in its page process.
+#[cfg(test)]
+pub(crate) mod there {
+    use super::*;
+    use crate::wire::Wire;
+
+    /// Hears the page in the window, and the window in a page process.
+    pub(crate) fn hear(link: &lines::Link) {
+        if lines::to_window().is_none() { listen::<WindowEnd>(link) } else { listen::<PageEnd>(link) }
+    }
+
+    fn listen<E: Half>(link: &lines::Link) {
+        link.hear(lines::PLAYERS, |input| {
+            let (line, word) = <(Line, Word<E::Heard>)>::read(input)?;
+            super::hear::<E>(line, word);
+            Ok(())
+        });
+    }
+
+    /// The lines of a page side with an owner there.
+    pub(crate) fn open(side: Side) -> usize { ends::<WindowEnd>().iter().filter(|(line, kept)| line.side == side && kept.other).count() }
+
+    /// Nobody on the page side owns an end any more.
+    pub(crate) fn page_has_gone(side: Side) {
+        let open: Vec<Line> = ends::<WindowEnd>().iter().filter(|(line, kept)| line.side == side && kept.other).map(|(line, _)| *line).collect();
+        for line in open { super::hear::<WindowEnd>(line, Word::Close); }
     }
 }
 
@@ -278,6 +318,8 @@ impl Half for PageEnd {
         &ENDS
     }
     fn arrive(&mut self, note: Note) { self.notes.push_back(note); }
+    #[cfg(test)]
+    fn elsewhere(side: Side) -> Option<Option<lines::Link>> { lines::to_page(side) }
 }
 
 struct WindowEnd {
@@ -313,6 +355,8 @@ impl Half for WindowEnd {
         static ENDS: Mutex<Ends<WindowEnd>> = Mutex::new(BTreeMap::new());
         &ENDS
     }
+    #[cfg(test)]
+    fn elsewhere(_: Side) -> Option<Option<lines::Link>> { lines::to_window().map(Some) }
     fn arrive(&mut self, order: Order) {
         match order {
             Order::Control(id, scope, control) => self.controls.push_back((id, scope, control)),

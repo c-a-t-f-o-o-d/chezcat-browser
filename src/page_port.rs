@@ -12,6 +12,8 @@ mod tests;
 #[cfg(test)]
 #[path = "page_port_bytes.rs"]
 mod bytes;
+#[cfg(test)]
+pub(super) use bytes::{begin_there, RUNNING};
 
 /// The kinds of resources that a page loads before and right after it shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -131,18 +133,22 @@ const STOP_CHECK: Duration = Duration::from_millis(10);
 
 /// The page side's only way to the network, to files and to the window.
 pub(super) struct Port {
-    asks: mpsc::Sender<Ask>,
+    /// Whether the network side is still there.
+    asks: Box<dyn Fn(Ask) -> bool + Send>,
     answers: mpsc::Receiver<Answer>,
     side: Side,
     /// Only whoever runs the page side sets it, when a stop comes.
     stopped: Arc<AtomicBool>,
+    /// Whether the network side is in this process.
+    #[cfg(test)]
+    here: bool,
 }
 
 const ENDED: &str = "The network side of this page load has ended.";
 
 impl Port {
-    fn new(side: Side, asks: mpsc::Sender<Ask>, answers: mpsc::Receiver<Answer>) -> Self {
-        Self { asks, answers, side, stopped: Arc::default() }
+    fn new(side: Side, asks: impl Fn(Ask) -> bool + Send + 'static, answers: mpsc::Receiver<Answer>) -> Self {
+        Self { asks: Box::new(asks), answers, side, stopped: Arc::default(), #[cfg(test)] here: true }
     }
 
     /// The page side that opens the document.
@@ -153,15 +159,15 @@ impl Port {
 
     fn tell(&self, note: Ask) {
         #[cfg(test)]
-        let note = bytes::asked(self.side(), note);
+        let note = if self.here { bytes::asked(self.side(), note) } else { note };
         // Without a network side, the next question reports it.
-        let _ = self.asks.send(note);
+        let _ = (self.asks)(note);
     }
 
     fn ask(&self, question: Ask) -> Result<Answer, String> {
         #[cfg(test)]
-        let question = bytes::asked(self.side(), question);
-        self.asks.send(question).map_err(|_| ENDED)?;
+        let question = if self.here { bytes::asked(self.side(), question) } else { question };
+        if !(self.asks)(question) { return Err(ENDED.into()); }
         self.answers.recv().map_err(|_| ENDED.into())
     }
 
@@ -249,27 +255,34 @@ impl<'a, 'p> Network<'a, 'p> {
     pub(super) fn serve<T: Send>(mut self, deliver: &mut Deliver<'_>, page: impl FnOnce(&Port) -> T + Send) -> Result<T, String> {
         let (asks, inbox) = mpsc::channel();
         let (outbox, answers) = mpsc::channel();
-        let port = Port::new(self.side, asks, answers);
+        let port = Port::new(self.side, move |ask| asks.send(ask).is_ok(), answers);
         let stopped = port.stopped();
+        #[cfg(test)]
+        let port_side = self.side;
         std::thread::scope(|scope| {
             let page = std::thread::Builder::new().name("page-open".into())
                 .spawn_scoped(scope, move || page(&port))
                 .map_err(|error| format!("Cannot start page opening: {error}"))?;
-            loop {
-                let answer = match inbox.recv_timeout(STOP_CHECK) {
-                    Ok(ask) => self.answer(ask, deliver),
-                    Err(mpsc::RecvTimeoutError::Timeout) => None,
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                };
-                if self.cancel.load(Ordering::Relaxed) { stopped.store(true, Ordering::Relaxed); }
-                if let Some(answer) = answer {
-                    #[cfg(test)]
-                    let answer = crate::wire::across_line(self.side, answer);
-                    let _ = outbox.send(answer);
-                }
-            }
+            self.attend(&inbox, deliver, &|| stopped.store(true, Ordering::Relaxed), &|answer| {
+                #[cfg(test)]
+                let answer = crate::wire::across_line(port_side, answer);
+                let _ = outbox.send(answer);
+            });
             Ok(page.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
         })
+    }
+
+    /// Answers the page side until nobody asks any more.
+    fn attend(&mut self, inbox: &mpsc::Receiver<Ask>, deliver: &mut Deliver<'_>, stop: &dyn Fn(), send: &dyn Fn(Answer)) {
+        loop {
+            let answer = match inbox.recv_timeout(STOP_CHECK) {
+                Ok(ask) => self.answer(ask, deliver),
+                Err(mpsc::RecvTimeoutError::Timeout) => None,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            };
+            if self.cancel.load(Ordering::Relaxed) { stop(); }
+            if let Some(answer) = answer { send(answer); }
+        }
     }
 
     fn origin(&self) -> Result<&Origin, String> {
