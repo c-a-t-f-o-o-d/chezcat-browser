@@ -1599,6 +1599,90 @@ pub fn admit_generalized_time(value: &GeneralizedTime, context: GeneralizedTimeA
     Ok(())
 }
 
+const DATE_TAG: Tag = Tag { class: TagClass::Universal, constructed: false, number: 31 };
+
+/// DATE is the useful Basic-year, complete Gregorian date type. Its ordinary
+/// DER transfer is primitive universal 31 with exactly YYYYMMDD contents.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DerDate {
+    pub year: u16,
+    pub month: u8,
+    pub day: u8,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DateAdmission {
+    /// Whether interchange partners agreed to use the year 1582.
+    pub year_1582_agreement: Option<bool>,
+}
+
+fn der_date_fields(date: &DerDate) -> bool {
+    if !(1582..=9999).contains(&date.year) {
+        return false;
+    }
+    let leap = date.year % 4 == 0 && (date.year % 100 != 0 || date.year % 400 == 0);
+    let days = match date.month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    (1..=days).contains(&date.day)
+}
+
+pub fn date_value(tlv: Tlv<'_>) -> Result<DerDate, String> {
+    let bytes = tlv.value;
+    if tlv.tag != DATE_TAG || bytes.len() != 8 || !bytes.iter().all(u8::is_ascii_digit) {
+        return Err("Expected canonical primitive DER DATE YYYYMMDD.".into());
+    }
+    let date = DerDate {
+        year: generalized_time_field(&bytes[..4]),
+        month: generalized_time_field(&bytes[4..6]) as u8,
+        day: generalized_time_field(&bytes[6..8]) as u8,
+    };
+    if !der_date_fields(&date) {
+        return Err("Invalid DER DATE Gregorian fields.".into());
+    }
+    Ok(date)
+}
+
+pub fn decode_date(input: &[u8]) -> Result<DerDate, String> {
+    date_value(decode_exact(input)?)
+}
+
+pub fn encode_date(date: &DerDate) -> Result<Vec<u8>, String> {
+    if !der_date_fields(date) {
+        return Err("Invalid DATE Gregorian fields.".into());
+    }
+    let mut bytes = [b'0'; 8];
+    bytes[0] += (date.year / 1000) as u8;
+    bytes[1] += ((date.year / 100) % 10) as u8;
+    bytes[2] += ((date.year / 10) % 10) as u8;
+    bytes[3] += (date.year % 10) as u8;
+    bytes[4] += date.month / 10;
+    bytes[5] += date.month % 10;
+    bytes[6] += date.day / 10;
+    bytes[7] += date.day % 10;
+    encode(DATE_TAG, &bytes)
+}
+
+/// DATE does not choose a historical cutover. Year 1582 remains structurally
+/// representable, and its interchange requires an explicit partner agreement.
+pub fn admit_date(date: &DerDate, context: DateAdmission) -> Result<(), TimeAdmissionError> {
+    if !der_date_fields(date) {
+        return Err(TimeAdmissionError::InapplicableOccurrence);
+    }
+    if date.year == 1582 {
+        return match context.year_1582_agreement {
+            Some(true) => Ok(()),
+            Some(false) => Err(TimeAdmissionError::InapplicableOccurrence),
+            None => Err(TimeAdmissionError::ContextUnavailable),
+        };
+    }
+    Ok(())
+}
+
 const TIME_TAG: Tag = Tag { class: TagClass::Universal, constructed: false, number: 14 };
 
 /// A bounded canonical TIME transfer candidate for the complete Basic-date,
@@ -5148,5 +5232,60 @@ mod tests {
         assert!(decode_time_datetime_candidate(&constructed).is_err());
         assert!(decode_time_datetime_candidate(&[valid.as_slice(), &[0]].concat()).is_err());
         assert!(decode_time_datetime_candidate(&[0x0e, 0x81, 0x00]).is_err());
+    }
+
+    #[test]
+    fn date_codec_preserves_exact_basic_gregorian_day_and_1582() {
+        for date in [
+            DerDate { year: 1582, month: 1, day: 1 },
+            DerDate { year: 1582, month: 10, day: 4 },
+            DerDate { year: 1582, month: 10, day: 15 },
+            DerDate { year: 2000, month: 2, day: 29 },
+            DerDate { year: 9999, month: 12, day: 31 },
+        ] {
+            let frame = encode_date(&date).unwrap();
+            assert_eq!(&frame[..3], &[0x1f, 0x1f, 8]);
+            assert_eq!(decode_date(&frame).unwrap(), date);
+        }
+        assert_eq!(encode_date(&DerDate { year: 1985, month: 4, day: 12 }).unwrap(),
+                   b"\x1f\x1f\x0819850412");
+        let early = DerDate { year: 1582, month: 1, day: 1 };
+        assert_eq!(admit_date(&early, DateAdmission { year_1582_agreement: None }),
+                   Err(TimeAdmissionError::ContextUnavailable));
+        assert_eq!(admit_date(&early, DateAdmission { year_1582_agreement: Some(false) }),
+                   Err(TimeAdmissionError::InapplicableOccurrence));
+        assert_eq!(admit_date(&early, DateAdmission { year_1582_agreement: Some(true) }), Ok(()));
+        assert_eq!(admit_date(&DerDate { year: 1583, month: 1, day: 1 },
+                              DateAdmission { year_1582_agreement: None }), Ok(()));
+    }
+
+    #[test]
+    fn date_codec_rejects_bad_calendar_and_noncanonical_transfer() {
+        for date in [
+            DerDate { year: 0, month: 1, day: 1 },
+            DerDate { year: 1581, month: 12, day: 31 },
+            DerDate { year: 1900, month: 2, day: 29 },
+            DerDate { year: 2000, month: 2, day: 30 },
+            DerDate { year: 2000, month: 13, day: 1 },
+            DerDate { year: 2000, month: 4, day: 31 },
+        ] {
+            assert!(encode_date(&date).is_err(), "accepted {date:?}");
+        }
+        for content in [b"00000101".as_slice(), b"15811231", b"19000229", b"20000431",
+                        b"1985-04-12", b"1985W155", b"2000011", b"200001011",
+                        "٢٠٠٠٠١٠١".as_bytes()] {
+            let frame = encode(DATE_TAG, content).unwrap();
+            assert!(decode_date(&frame).is_err(), "accepted {content:?}");
+        }
+        let good = encode_date(&DerDate { year: 2000, month: 1, day: 1 }).unwrap();
+        for frame in [
+            [good.as_slice(), &[0]].concat(),
+            [b"\x3f\x1f\x0820000101".as_slice()].concat(),
+            b"\x1f\x80\x1f\x0820000101".to_vec(),
+            b"\x1f\x1f\x81\x0820000101".to_vec(),
+            b"\x1f\x1f\x8020000101".to_vec(),
+        ] {
+            assert!(decode_date(&frame).is_err(), "accepted {frame:?}");
+        }
     }
 }
