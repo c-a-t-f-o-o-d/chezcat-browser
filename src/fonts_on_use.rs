@@ -109,6 +109,9 @@ impl OnUse {
         })).clone()
     }
 
+    /// The same, if Windows has it.
+    pub(super) fn installed(&self, at: usize) -> Option<Arc<Face>> { self.0[at].origin.as_ref().and_then(|_| self.face(at)) }
+
     /// The fonts that a name leads to.
     fn named<'n>(&'n self, name: &'n str) -> impl Iterator<Item = usize> + 'n {
         let family = family(name);

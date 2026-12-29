@@ -2657,9 +2657,6 @@ impl FontFace {
     pub(crate) fn shown(&self) -> crate::fonts::Display {
         if self.display == Default::default() { self.family_display.unwrap_or_default() } else { self.display }
     }
-
-    /// The installed face that a local() source stands for.
-    pub(crate) fn wanted(&self) -> crate::fonts::Wanted { self.extent().usual() }
 }
 
 /// Descriptors retain source order and URL case; the loader supplies the URL of

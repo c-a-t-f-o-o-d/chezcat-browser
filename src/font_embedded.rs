@@ -21,7 +21,7 @@ pub(crate) fn book<'s>(sheets: impl Iterator<Item = &'s str>, check: &dyn Fn() -
             for source in &face.sources {
                 check()?;
                 let font = match source {
-                    FontSource::Local(name) => Book::system().local(name, &face.wanted()).map(|face| face.font.clone()),
+                    FontSource::Local(name) => Book::system().local(name).map(|face| face.font.clone()),
                     FontSource::Unusable(_) => None,
                     FontSource::Url { url } => read(url, &mut left, check)?,
                 };

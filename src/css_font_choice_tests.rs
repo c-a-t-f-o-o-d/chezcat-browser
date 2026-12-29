@@ -118,7 +118,6 @@ fn font_faces_have_ranges_of_widths_and_angles() {
     }
     let all = face("font-weight:100 900;font-stretch:75% 100%;font-style:oblique 0deg 12deg");
     assert_eq!(all.extent(), Extent { weights: (100, 900), widths: (750, 1000), slants: Slants::Oblique(0, 120) });
-    assert_eq!((all.wanted(), face("font-style:italic;font-weight:700").wanted()), (Wanted::new(400, false), Wanted::new(700, true)));
 }
 
 #[test]
