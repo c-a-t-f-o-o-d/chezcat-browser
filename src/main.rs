@@ -52,6 +52,7 @@ mod stylesheet_source_budget;
 mod html_canvas;
 mod http;
 mod http2;
+mod http3;
 mod image;
 mod image_data;
 mod image_selection;
