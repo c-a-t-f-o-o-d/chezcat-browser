@@ -74,3 +74,15 @@ fn map_get_or_insert_work_step_deadline_retained_refusals_recover(){
         r.limits.heap.retained_values=retained;r.begin_job();assert!(matches!(r.map_get_or_insert(id,&Value::Number(0.0),&Value::Number(3.0),false,&mut NoHost).unwrap(),Value::Number(n) if n==3.0));
     }
 }
+#[test]
+fn equality_of_keys_and_elements_keeps_big_integers_of_different_value_apart(){
+    succeeds(r#"
+var near=9007199254740992n,next=9007199254740993n,far=100000000000000000000n,farther=100000000000000000001n;
+if(Object.is(1n,2n)||Object.is(near,next)||Object.is(far,farther)||!Object.is(2n,2n)||!Object.is(far,100000000000000000000n)||!Object.is(0n,0n)||Object.is(1n,1)||Object.is(0n,0))throw 'SameValue of big integers';
+var list=[1n,near,far];if(list.includes(2n)||list.includes(next)||list.includes(farther)||!list.includes(far)||!list.includes(9007199254740992n)||list.includes(1))throw 'SameValueZero in includes';
+if(list.indexOf(next)!==-1||list.indexOf(near)!==1||list.lastIndexOf(farther)!==-1||list.lastIndexOf(far)!==2)throw 'strict equality in index searches';
+var map=new Map([[1n,'one'],[near,'near'],[next,'next'],[far,'far'],[farther,'farther']]);if(map.size!==5||map.get(near)!=='near'||map.get(next)!=='next'||map.get(far)!=='far'||map.get(farther)!=='farther'||map.has(2n)||map.has(1)||map.get(9007199254740992)!==undefined)throw 'keys of a map';
+map.set(100000000000000000001n,'again');if(map.size!==5||map.get(farther)!=='again'||map.get(far)!=='far')throw 'equal big integer replaces its own key alone';
+var set=new Set([1n,2n,2n,near,next,far,farther,100000000000000000000n]);if(set.size!==6||!set.has(next)||set.has(3n)||!set.delete(near)||set.has(near)||!set.has(next))throw 'values of a set';
+"#);
+}

@@ -485,3 +485,34 @@ fn heap_evaluation_member_reference_preserves_receiver_and_side_effects() {
         assert_eq!(heap, observation(source, true), "{source}");
     }
 }
+#[test]
+fn loops_and_switch_keep_completion_values_across_break_and_continue() {
+    for (source, expected) in [
+        ("1; do { 2; break; } while (false);", "2"),
+        ("1; do { break; } while (false);", "undefined"),
+        ("1; while (true) { 2; break; }", "2"),
+        ("1; while (true) { break; }", "undefined"),
+        ("var i = 0; 1; while (i < 2) { i++; 3; continue; }", "3"),
+        ("var j = 0; 1; do { j++; if (j < 3) { 4; continue; } 5; } while (j < 3);", "5"),
+        ("1; for (var k = 0; k < 2; k++) { 6; break; }", "6"),
+        ("1; for (var k = 0; k < 2; k++) { if (k) break; 6; }", "undefined"),
+        ("1; for (var m = 0; m < 2; m++) { 7; continue; }", "7"),
+        ("1; for (var n in { a: 1, b: 2 }) { 8; break; }", "8"),
+        ("1; for (var o of [1, 2]) { 9; continue; }", "9"),
+        ("1; for (var o of [1, 2]) { if (o === 2) continue; 9; }", "undefined"),
+        ("1; switch (1) { case 1: 10; break; case 2: 11; }", "10"),
+        ("1; switch (1) { case 1: break; }", "undefined"),
+        ("1; switch (2) { case 1: 12; case 2: 13; case 3: 14; break; default: 15; }", "14"),
+        ("1; switch (9) { case 1: 12; break; default: 15; }", "15"),
+        ("1; outer: for (var p = 0; p < 2; p++) { 16; for (;;) { 17; continue outer; } }", "17"),
+        ("1; outer: while (true) { while (true) { 18; break outer; } }", "18"),
+        ("1; outer: while (true) { 18; while (true) { break outer; } }", "undefined"),
+        ("eval('1; do { 19; break; } while (false);')", "19"),
+        ("eval('1; switch (1) { case 1: break; }')", "undefined"),
+        ("eval('var q = 0; 1; while (q < 2) { q++; 20; continue; }')", "20"),
+    ] {
+        let (mut runtime, mut host) = realm();
+        assert_eq!(runtime.execute(source, &mut host).unwrap().to_text(), expected, "{source}");
+        clean(&runtime);
+    }
+}

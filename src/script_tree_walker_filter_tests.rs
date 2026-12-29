@@ -158,3 +158,24 @@ var iterator=document.createNodeIterator(root,NodeFilter.SHOW_ELEMENT,filter);if
 if(Object.getPrototypeOf(filter)!==Object.prototype||filter instanceof Function)throw 'ordinary callback implementation';
 "#);
 }
+#[test]
+fn nodefilter_construction_alone_is_a_type_error(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var plain=null;try{new NodeFilter();}catch(e){plain=e;}if(!(plain instanceof TypeError))throw 'construction without arguments';
+var given=null;try{new NodeFilter({acceptNode:function(){return 1;}});}catch(e){given=e;}if(!(given instanceof TypeError)||given===plain)throw 'construction with a filter';
+var reflected=null;try{Reflect.construct(NodeFilter,[]);}catch(e){reflected=e;}if(!(reflected instanceof TypeError))throw 'reflected construction';
+"#);
+}
+#[test]
+fn tree_walker_next_sibling_stops_at_a_root_that_the_filter_skips(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var root=document.getElementById('root'),last=document.getElementById('c'),inner=document.getElementById('b'),outside=document.getElementById('neighbor'),asked=[];
+if(root.nextSibling!==outside)throw 'fixture: an element follows the root';
+var walker=document.createTreeWalker(root,NodeFilter.SHOW_ELEMENT,function(node){asked.push(node.id);return node===last||node===outside?NodeFilter.FILTER_ACCEPT:NodeFilter.FILTER_SKIP;});
+walker.currentNode=last;if(walker.nextSibling()!==null||walker.currentNode!==last)throw 'left the root through a skipped root';
+if(asked.indexOf('neighbor')!==-1||asked.indexOf('root')!==-1)throw 'asked the filter about the root or beyond: '+asked.join();
+walker.currentNode=inner;if(walker.nextSibling()!==last||walker.currentNode!==last)throw 'sibling of a skipped parent';
+if(walker.nextSibling()!==null||walker.currentNode!==last)throw 'second stop at the root';
+walker.currentNode=root;if(walker.nextSibling()!==null||walker.currentNode!==root)throw 'the root has no sibling for the walker';
+"#);
+}

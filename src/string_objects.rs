@@ -177,6 +177,22 @@ mod tests {
     }
 
     #[test]
+    fn lone_surrogate_units_are_exact_and_the_index_at_the_length_is_absent() {
+        succeeds(
+            r#"
+var box=new String('\uD800a\uDC00'),first=Object.getOwnPropertyDescriptor(box,'0'),last=Object.getOwnPropertyDescriptor(box,'2');
+if(box.length!==3||first.value.length!==1||first.value.charCodeAt(0)!==0xD800||first.writable||!first.enumerable||first.configurable)throw 'leading unit without its pair';
+if(last.value.length!==1||last.value.charCodeAt(0)!==0xDC00||last.writable||!last.enumerable||last.configurable||box[1]!=='a')throw 'trailing unit without its pair';
+if(Object.getOwnPropertyDescriptor(box,'3')!==undefined||('3' in box)||box[3]!==undefined||Object.hasOwn(box,'3')||box.hasOwnProperty(3))throw 'index equal to the length';
+if(Object.keys(box).join()!=='0,1,2'||Object.getOwnPropertyNames(box).join()!=='0,1,2,length')throw 'own names';
+var pair=new String('\uD83D\uDE00');if(pair.length!==2||Object.getOwnPropertyDescriptor(pair,'2')!==undefined||('2' in pair)||pair[0].charCodeAt(0)!==0xD83D||pair[1].charCodeAt(0)!==0xDE00)throw 'a pair is two units and ends at its length';
+var empty=new String('');if(Object.getOwnPropertyDescriptor(empty,'0')!==undefined||('0' in empty)||Object.keys(empty).length!==0)throw 'empty string object';
+'ok';
+"#,
+        );
+    }
+
+    #[test]
     fn string_slots_are_unforgeable_and_constructor_conversion_is_ordered() {
         succeeds(
             r#"

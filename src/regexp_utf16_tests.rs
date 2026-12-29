@@ -615,3 +615,24 @@ fn unicode_case_folding_compile_match_refusal_and_fresh_recovery_are_real() {
     assert!(matches!(Regex::compile("é","i",&mut 20_000_000),Err(Error::Unsupported(_))));
     assert!(Regex::compile(r"^\uD800$","iu",&mut 20_000_000).unwrap().find(&[0xd800],0,false,&mut 20_000_000).unwrap().is_some());
 }
+#[test]
+fn alternatives_are_tried_in_written_order_and_keep_backtracking() {
+    for (pattern, text, expected) in [
+        ("a|ab", "ab", vec![Some((0, 1))]),
+        ("ab|a", "ab", vec![Some((0, 2))]),
+        ("(a|ab)(c|bcd)(d*)", "abcd", vec![Some((0, 4)), Some((0, 1)), Some((1, 4)), Some((4, 4))]),
+        ("(ab|a)(c|bcd)(d*)", "abcd", vec![Some((0, 4)), Some((0, 2)), Some((2, 3)), Some((3, 4))]),
+        ("(?:a|ab)c", "abc", vec![Some((0, 3))]),
+        ("(a|ab|abc)$", "abc", vec![Some((0, 3)), Some((0, 3))]),
+        ("(abc|ab|a)", "abc", vec![Some((0, 3)), Some((0, 3))]),
+        ("(a|ab|abc)", "abc", vec![Some((0, 1)), Some((0, 1))]),
+        ("b|ab", "xab", vec![Some((1, 3))]),
+        ("(a*?|a)a", "aa", vec![Some((0, 1)), Some((0, 0))]),
+        ("(a|b)|(c)", "c", vec![Some((0, 1)), None, Some((0, 1))]),
+        ("(?:(a)|b)+", "ab", vec![Some((0, 2)), None]),
+    ] {
+        let re = Regex::compile(pattern, "", &mut 1_000_000).unwrap();
+        let found = re.find(&text.encode_utf16().collect::<Vec<_>>(), 0, false, &mut 1_000_000).unwrap().unwrap();
+        assert_eq!(found.captures, expected, "{pattern} on {text:?}");
+    }
+}

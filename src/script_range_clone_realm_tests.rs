@@ -23,3 +23,13 @@ fn range_clone_realm_brands_origin_and_disconnection_refuse_without_native_publi
 fn range_clone_realm_checked_record_growth_refusal_preserves_source_and_recovers(){
  for profile in 0..4{let(mut d,mut f,mut p)=fixture();p.begin_job();{let mut b=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};while b.state.ranges.len()<b.state.ranges.capacity(){b.create_range(WINDOW,DOCUMENT).unwrap();}}let before=(p.state.ranges.len(),p.state.ranges.capacity(),p.state.retained,p.state.dom_commits,p.state.ranges[0].start,p.state.ranges[0].end);let limit=p.state.retained_limit;p.begin_job();match profile{0=>p.state.host_work=0,1=>p.state.copy_work=0,2=>p.state.retained_limit=p.state.retained,_=>{p.state.host_work=4096;p.state.execution_deadline=Some(Instant::now());}}assert!(p.runtime.execute("childClone.call(r)",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err());assert_eq!((p.state.ranges.len(),p.state.ranges.capacity(),p.state.retained,p.state.dom_commits,p.state.ranges[0].start,p.state.ranges[0].end),before);p.state.retained_limit=limit;run(&mut d,&mut f,&mut p,"var recovered=childClone.call(r);if(recovered.startContainer!==text||recovered.startOffset!==1||recovered.endOffset!==3||recovered.toString()!=='😀'||Object.getPrototypeOf(recovered)!==Child.prototype||r.toString()!=='😀')throw 'fresh checked canonical clone recovery';");assert_eq!(p.state.ranges.len(),before.0+1);assert_eq!(p.state.retained-before.2,(p.state.ranges.capacity()-before.1)*std::mem::size_of::<script_ranges::Record>());}
 }
+#[test]
+fn range_clone_edits_of_the_copy_leave_the_original_boundaries(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var leaf=document.getElementById('root').firstChild,first=document.createRange();first.setStart(leaf,1);first.setEnd(leaf,3);var second=first.cloneRange();
+second.setStart(leaf,0);if(first.startOffset!==1||first.endOffset!==3||first.collapsed||second.startOffset!==0||second.endOffset!==3)throw 'start of the copy moved the original';
+second.setEnd(leaf,4);if(first.endOffset!==3||first.toString()!=='😀'||second.toString()!=='A😀B')throw 'end of the copy moved the original';
+second.collapse(true);if(first.collapsed||first.startOffset!==1||first.endOffset!==3||!second.collapsed||second.endOffset!==0)throw 'collapse of the copy collapsed the original';
+second.selectNodeContents(document.body);if(first.startContainer!==leaf||first.endContainer!==leaf||first.commonAncestorContainer!==leaf||second.startContainer!==document.body)throw 'new containers of the copy reached the original';
+second.setStart(leaf,2);second.setEnd(leaf,4);leaf.deleteData(0,1);if(first.startOffset!==0||first.endOffset!==2||second.startOffset!==1||second.endOffset!==3)throw 'each copy follows the text by its own offsets';
+"#);}
