@@ -1210,6 +1210,41 @@ pub fn encode_numeric_string(text: &str) -> Result<Vec<u8>, String> {
     encode(NUMERIC_STRING_TAG, text.as_bytes())
 }
 
+const PRINTABLE_STRING_TAG: Tag = Tag {
+    class: TagClass::Universal, constructed: false, number: 19,
+};
+
+/// X.680 Table 10 PrintableString uses this exact ISO-IR 6 graphic subset.
+/// A selected consuming schema can impose narrower size or alphabet rules.
+pub fn printable_string_contents(bytes: &[u8]) -> Result<&str, String> {
+    if bytes.len() > MAX_VALUE_BYTES {
+        return Err("PrintableString size limit exceeded.".into());
+    }
+    if !bytes.iter().all(|&byte| byte.is_ascii_alphanumeric()
+        || b" '()+,-./:=?".contains(&byte))
+    {
+        return Err("PrintableString contains a character outside Table 10.".into());
+    }
+    // Every admitted octet is ASCII, so this conversion cannot fail.
+    Ok(std::str::from_utf8(bytes).expect("validated PrintableString ASCII"))
+}
+
+pub fn printable_string_value(tlv: Tlv<'_>) -> Result<&str, String> {
+    if tlv.tag != PRINTABLE_STRING_TAG {
+        return Err("Expected primitive DER PrintableString.".into());
+    }
+    printable_string_contents(tlv.value)
+}
+
+pub fn decode_printable_string(input: &[u8]) -> Result<&str, String> {
+    printable_string_value(decode_exact(input)?)
+}
+
+pub fn encode_printable_string(text: &str) -> Result<Vec<u8>, String> {
+    printable_string_contents(text.as_bytes())?;
+    encode(PRINTABLE_STRING_TAG, text.as_bytes())
+}
+
 const SEQUENCE_TAG: Tag = Tag { class: TagClass::Universal, constructed: true, number: 16 };
 const SET_TAG: Tag = Tag { class: TagClass::Universal, constructed: true, number: 17 };
 pub const MAX_SEQUENCE_FIELDS: usize = 256;
@@ -2264,6 +2299,39 @@ mod tests {
                       &[18, 1][..], &[18, 0x81, 1, b'0'][..],
                       &[18, 0, 18, 0][..], &[18, 0x80, 0, 0][..]] {
             assert!(decode_numeric_string(frame).is_err(), "accepted {frame:?}");
+        }
+    }
+
+    #[test]
+    fn printable_string_preserves_exact_repertoire_order_and_length_edges() {
+        for text in ["", " ", "Aa0", "  AAbb00  ", "'()+,-./:=?", "Zz9"] {
+            let frame = encode_printable_string(text).unwrap();
+            assert_eq!(frame[0], 19);
+            assert_eq!(decode_printable_string(&frame).unwrap(), text);
+            assert_eq!(printable_string_value(decode_exact(&frame).unwrap()).unwrap(), text);
+        }
+        for size in [127, 128, 255, 256, MAX_VALUE_BYTES] {
+            let text = "A".repeat(size);
+            assert_eq!(decode_printable_string(&encode_printable_string(&text).unwrap()).unwrap(), text);
+        }
+        assert!(encode_printable_string(&"A".repeat(MAX_VALUE_BYTES + 1)).is_err());
+    }
+
+    #[test]
+    fn printable_string_exhaustively_checks_single_octet_repertoire() {
+        let allowed = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 '()+,-./:=?";
+        for byte in 0..=255u8 {
+            let frame = [19, 1, byte];
+            assert_eq!(decode_printable_string(&frame).is_ok(), allowed.contains(&byte),
+                       "octet {byte:02x}");
+        }
+        for text in ["!", "\"", "#", "$", "%", "&", "*", ";", "<", ">", "@", "[", "\\", "]", "^", "_", "`", "{", "|", "}", "~", "é", "Ａ"] {
+            assert!(encode_printable_string(text).is_err(), "accepted {text:?}");
+        }
+        for frame in [&[][..], &[19][..], &[0x33, 0][..], &[18, 0][..],
+                      &[19, 1][..], &[19, 0x81, 1, b'A'][..],
+                      &[19, 0, 19, 0][..], &[19, 0x80, 0, 0][..]] {
+            assert!(decode_printable_string(frame).is_err(), "accepted {frame:?}");
         }
     }
 
