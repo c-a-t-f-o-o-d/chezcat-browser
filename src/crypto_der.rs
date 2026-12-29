@@ -1599,6 +1599,99 @@ pub fn admit_generalized_time(value: &GeneralizedTime, context: GeneralizedTimeA
     Ok(())
 }
 
+const TIME_TAG: Tag = Tag { class: TagClass::Universal, constructed: false, number: 14 };
+
+/// A bounded canonical TIME transfer candidate for the complete Basic-date,
+/// seconds-accuracy Date-Time form. This does not establish a TIME subtype,
+/// SETTINGS, calendar agreement, occurrence, interval or recurrence.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TimeDateTimeCandidate<'a> {
+    pub notation: &'a str,
+}
+
+fn time_two(bytes: &[u8]) -> Option<u8> {
+    if bytes.len() != 2 || !bytes.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    Some((bytes[0] - b'0') * 10 + bytes[1] - b'0')
+}
+
+fn time_complete_datetime(bytes: &[u8]) -> bool {
+    if bytes.len() < 19 || bytes[4] != b'-' || bytes[7] != b'-'
+        || bytes[10] != b'T' || bytes[13] != b':' || bytes[16] != b':'
+        || !bytes[..4].iter().all(u8::is_ascii_digit)
+    {
+        return false;
+    }
+    let year = u16::from(bytes[0] - b'0') * 1000 + u16::from(bytes[1] - b'0') * 100
+        + u16::from(bytes[2] - b'0') * 10 + u16::from(bytes[3] - b'0');
+    let Some(month) = time_two(&bytes[5..7]) else { return false };
+    let Some(day) = time_two(&bytes[8..10]) else { return false };
+    let Some(hour) = time_two(&bytes[11..13]) else { return false };
+    let Some(minute) = time_two(&bytes[14..16]) else { return false };
+    let Some(second) = time_two(&bytes[17..19]) else { return false };
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    if day == 0 || day > days || minute > 59 || second > 59
+        || hour > 24 || (hour == 24 && (minute != 0 || second != 0))
+    {
+        return false;
+    }
+    let mut pos = 19;
+    if bytes.get(pos) == Some(&b'.') {
+        pos += 1;
+        let start = pos;
+        while bytes.get(pos).is_some_and(u8::is_ascii_digit) {
+            pos += 1;
+        }
+        if pos == start || (hour == 24 && bytes[start..pos].iter().any(|b| *b != b'0')) {
+            return false;
+        }
+    }
+    match &bytes[pos..] {
+        [] | [b'Z'] => true,
+        [sign @ (b'+' | b'-'), h1, h2] if h1.is_ascii_digit() && h2.is_ascii_digit() => {
+            let offset = (h1 - b'0') * 10 + h2 - b'0';
+            offset <= 15 && !(*sign == b'-' && offset == 0)
+        }
+        [sign @ (b'+' | b'-'), h1, h2, b':', m1, m2]
+            if h1.is_ascii_digit() && h2.is_ascii_digit()
+                && m1.is_ascii_digit() && m2.is_ascii_digit() =>
+        {
+            let hours = (h1 - b'0') * 10 + h2 - b'0';
+            let minutes = (m1 - b'0') * 10 + m2 - b'0';
+            hours < 15 && (1..=59).contains(&minutes)
+                && !(*sign == b'-' && hours == 0 && minutes == 0)
+        }
+        _ => false,
+    }
+}
+
+/// Return only the canonical transfer candidate. No consumer may treat this
+/// as an admitted abstract TIME value without its actual schema and context.
+pub fn decode_time_datetime_candidate(input: &[u8]) -> Result<TimeDateTimeCandidate<'_>, String> {
+    let tlv = decode_exact(input)?;
+    if tlv.tag != TIME_TAG || !time_complete_datetime(tlv.value) {
+        return Err("Expected canonical primitive DER TIME complete Date-Time candidate.".into());
+    }
+    let notation = std::str::from_utf8(tlv.value)
+        .map_err(|_| "DER TIME candidate is not ASCII notation.")?;
+    Ok(TimeDateTimeCandidate { notation })
+}
+
+pub fn encode_time_datetime_candidate(notation: &str) -> Result<Vec<u8>, String> {
+    if !time_complete_datetime(notation.as_bytes()) {
+        return Err("Invalid canonical TIME complete Date-Time candidate.".into());
+    }
+    encode(TIME_TAG, notation.as_bytes())
+}
+
 const UTC_TIME_TAG: Tag = Tag { class: TagClass::Universal, constructed: false, number: 23 };
 
 /// The year field is the two encoded digits, not an inferred century. A caller
@@ -5015,5 +5108,45 @@ mod tests {
             assert!(decode_character_string_candidate(&bad).is_err(), "accepted {bad:?}");
         }
         assert!(decode_character_string_candidate(&[0x3d, 0x81, 0x00]).is_err());
+    }
+
+    #[test]
+    fn time_datetime_candidate_preserves_date_accuracy_and_offset_identity() {
+        for notation in [
+            "2000-02-29T15:27:35.50Z", "1985-04-12T10:15:30",
+            "1985-04-12T15:27:46+01", "1985-04-12T15:27:46+01:30",
+            "1985-04-12T15:27:46+00", "1985-04-12T24:00:00.00Z",
+        ] {
+            let encoded = encode_time_datetime_candidate(notation).unwrap();
+            assert_eq!(encoded[0], 0x0e);
+            assert_eq!(decode_time_datetime_candidate(&encoded).unwrap().notation, notation);
+        }
+        assert_ne!(encode_time_datetime_candidate("1985-04-12T15:27:35.50Z").unwrap(),
+                   encode_time_datetime_candidate("1985-04-12T15:27:35.5Z").unwrap());
+    }
+
+    #[test]
+    fn time_datetime_candidate_refuses_noncanonical_or_out_of_subset() {
+        for notation in [
+            "1900-02-29T10:15:30Z", "2000-13-01T10:15:30Z",
+            "1985-04-12T15:27:35,50Z", "1985-04-12T15:27:35+01:00",
+            "1985-04-12T15:27:35-00", "1985-04-12T15:27:35+15:01",
+            "1985-04-12T24:00:00.01Z", "1985-04-12T10:15:30.5.2Z",
+            "19850412T101530Z", "1985-04T10:15:30Z", "1985-04-12",
+            "R15/P1Y", "1985-04-12T10:15:30z", "1985-04-12T10:15:30 ",
+        ] {
+            assert!(encode_time_datetime_candidate(notation).is_err(), "accepted {notation}");
+            let frame = encode(TIME_TAG, notation.as_bytes()).unwrap();
+            assert!(decode_time_datetime_candidate(&frame).is_err(), "accepted {notation}");
+        }
+        let valid = encode_time_datetime_candidate("1985-04-12T10:15:30Z").unwrap();
+        let mut wrong = valid.clone();
+        wrong[0] = 0x17;
+        assert!(decode_time_datetime_candidate(&wrong).is_err());
+        let mut constructed = valid.clone();
+        constructed[0] = 0x2e;
+        assert!(decode_time_datetime_candidate(&constructed).is_err());
+        assert!(decode_time_datetime_candidate(&[valid.as_slice(), &[0]].concat()).is_err());
+        assert!(decode_time_datetime_candidate(&[0x0e, 0x81, 0x00]).is_err());
     }
 }
