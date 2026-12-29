@@ -70,6 +70,12 @@ impl Atom {
 }
 
 impl Engine<'_> {
+    /// The baseline of a line that is complete. In lines with their upper side
+    /// at the lower end it is that far from there.
+    pub(super) fn finished_baseline(&self, atom: &Atom) -> i32 {
+        if self.mirrored { atom.y.saturating_mul(2).saturating_add(atom.height).saturating_sub(atom.baseline()) } else { atom.baseline() }
+    }
+
     /// Whether lines have the height of their content only. The block has no
     /// strut in them, and inline elements count with text or with edges at
     /// their sides.
@@ -245,6 +251,8 @@ impl Engine<'_> {
 
     /// The baseline of the first line of a cell below its upper edge.
     pub(super) fn cell_baseline(&self, node: usize, top: i32, fallback: i32) -> i32 {
+        // Lines that cross the row have no baseline for it.
+        if self.turns.crosses(node) { return fallback; }
         if let Some(offset) = self.boxes.get(node).and_then(|record| record.first_empty_baseline.map(|offset| record.y + offset)) { return offset - top; }
         let atoms = self.spans[node].map_or(0..0, |span| span.start.atoms..span.end.atoms);
         self.first_row_baseline(node, atoms, top.saturating_add(fallback)) - top

@@ -3,10 +3,12 @@ use super::*;
 const MODES: [(&str, WritingMode); 4] = [("vertical-rl", WritingMode::VerticalRl), ("vertical-lr", WritingMode::VerticalLr),
     ("sideways-rl", WritingMode::SidewaysRl), ("sideways-lr", WritingMode::SidewaysLr)];
 
-fn page(body: &str) -> (Document, Layout) {
+fn page(body: &str) -> (Document, Layout) { page_at(body, 1.0) }
+
+fn page_at(body: &str, zoom: f32) -> (Document, Layout) {
     let mut doc = crate::html::parse(&format!("<!doctype html><html><head><style>body{{margin:0}}</style></head><body>{body}</body></html>"));
     doc.scripting_enabled = true;
-    let layout = build_viewport(&doc, 600, 500, 1.0, &HashMap::new(), &HashMap::new());
+    let layout = build_viewport(&doc, 600, 500, zoom, &HashMap::new(), &HashMap::new());
     (doc, layout)
 }
 
@@ -18,8 +20,8 @@ fn rect(doc: &Document, layout: &Layout, id: &str) -> [i32; 4] {
 }
 
 /// The boxes with a name and the texts, from the corner of `r`.
-fn places(body: &str) -> ([i32; 2], Vec<(String, [i32; 4])>, Vec<(String, [i32; 4], u8)>) {
-    let (doc, layout) = page(body);
+fn places(body: &str, zoom: f32) -> ([i32; 2], Vec<(String, [i32; 4])>, Vec<(String, [i32; 4], u8)>) {
+    let (doc, layout) = page_at(body, zoom);
     let [left, top, width, height] = rect(&doc, &layout, "r");
     let boxes = (0..doc.nodes.len()).filter_map(|node| {
         let (id, rect) = (doc.attr(node, "id")?, layout.border_rects[node]?);
@@ -33,7 +35,11 @@ fn places(body: &str) -> ([i32; 2], Vec<(String, [i32; 4])>, Vec<(String, [i32; 
 /// lies, turned. In lines with their upper side at the end of the line box
 /// only the place along the line is compared for what stands in the line.
 fn twins(style: &str, inside: &str, lines: &[&str]) {
-    let of = |mode: &str| places(&format!("<div id=r style='writing-mode:{mode};inline-size:200px;display:flow-root;text-orientation:sideways;{style}'>{inside}</div>"));
+    for zoom in [1.0, 0.75, 1.5, 2.0] { twins_at(zoom, style, inside, lines); }
+}
+
+fn twins_at(zoom: f32, style: &str, inside: &str, lines: &[&str]) {
+    let of = |mode: &str| places(&format!("<div id=r style='writing-mode:{mode};inline-size:200px;display:flow-root;text-orientation:sideways;{style}'>{inside}</div>"), zoom);
     let (size, boxes, texts) = of("horizontal-tb");
     assert!(boxes.len() > 1 || !texts.is_empty());
     for (name, mode) in MODES {
@@ -211,6 +217,186 @@ fn upright_text_goes_down_in_every_script() {
     let texts: Vec<_> = layout.runs.iter().map(|run| (run.text.as_str(), run.y)).collect();
     assert!(texts.windows(2).all(|pair| pair[0].1 < pair[1].1), "{texts:?}");
     assert_eq!(texts.iter().map(|text| text.0).collect::<String>(), "oneשלוםtwo");
+}
+
+#[test]
+fn table_plain_in_vertical_modes() { twins("", "<div id=t style='display:table'><div id=q style='display:table-row'><div id=a style='display:table-cell'>one</div><div id=b style='display:table-cell'>two three</div></div><div id=s style='display:table-row'><div id=c style='display:table-cell'>four</div><div id=d style='display:table-cell'>five</div></div></div>", &[]); }
+
+#[test]
+fn table_edges_in_vertical_modes() { twins("", "<table id=t cellspacing=3 cellpadding=0 style='border-block:2px solid red;border-inline:5px solid red'><tr id=q><td id=a style='padding-block:1px 9px;background:#123456'>one<td id=b>two<tr style='background:#654321' id=s><td id=c>three<td id=d>four</table>", &[]); }
+
+#[test]
+fn table_valign_in_vertical_modes() { twins("", "<table id=t cellspacing=0 cellpadding=0><tr><td id=a style='vertical-align:middle'><p id=x style='margin:0'>one</p><td id=b style='block-size:70px'>two<td id=c style='vertical-align:bottom'><p id=y style='margin:0'>three</p></table>", &[]); }
+
+#[test]
+fn table_width_in_vertical_modes() { twins("", "<table id=t cellspacing=0 cellpadding=0 style='inline-size:100%;block-size:90px'><tr><td id=a style='inline-size:25%'>one<td id=b>two</table>", &[]); }
+
+#[test]
+fn table_span_in_vertical_modes() { twins("", "<table id=t cellspacing=0 cellpadding=0><tr><td id=a colspan=2>one two<tr><td id=b>three<td id=c>four</table>", &[]); }
+
+#[test]
+fn flex_row_in_vertical_modes() { twins("", "<div id=f style='display:flex;gap:5px'><div id=a style='flex:1'>one</div><div id=b style='inline-size:30px;block-size:40px'></div><div id=c>two</div></div>", &[]); }
+
+#[test]
+fn flex_align_in_vertical_modes() { twins("", "<div id=f style='display:flex;block-size:80px;align-items:center;justify-content:space-between'><div id=a>one</div><div id=b style='align-self:flex-end'>two</div><div id=c style='align-self:stretch'>x</div></div>", &[]); }
+
+#[test]
+fn flex_wrap_in_vertical_modes() { twins("", "<div id=f style='display:flex;flex-wrap:wrap;gap:4px'><div id=a style='inline-size:90px'>one</div><div id=b style='inline-size:90px'>two</div><div id=c style='inline-size:90px;block-size:33px'></div></div>", &[]); }
+
+#[test]
+fn flex_column_in_vertical_modes() { twins("", "<div id=f style='display:flex;flex-direction:column;block-size:200px'><div id=a>one</div><div id=b style='flex:1'>two</div><div id=c style='align-self:flex-start'>three</div></div>", &[]); }
+
+#[test]
+fn flex_baseline_in_vertical_modes() { twins("", "<div id=f style='display:flex;align-items:baseline'><div id=a style='padding-block-start:9px'>one</div><div id=b>two</div></div>", &[]); }
+
+#[test]
+fn flex_nested_in_vertical_modes() { twins("", "<div id=f style='display:flex'><div id=a style='display:flex;flex-direction:column'><div id=x>one</div><div id=y style='flex:1'>two</div></div><div id=b style='block-size:90px'>three</div></div>", &[]); }
+
+#[test]
+fn flex_rtl_in_vertical_modes() { twins("direction:rtl", "<div id=f style='display:flex;gap:5px'><div id=a>one</div><div id=b>two</div></div>", &[]); }
+
+#[test]
+fn flex_reverse_in_vertical_modes() { twins("", "<div id=f style='display:flex;flex-direction:row-reverse'><div id=a>one</div><div id=b>two</div></div>", &[]); }
+
+#[test]
+fn grid_plain_in_vertical_modes() { twins("", "<div id=f style='display:grid;grid-template-columns:50px 1fr;gap:4px'><div id=a>one</div><div id=b>two three four</div><div id=c>five</div><div id=d style='block-size:40px'></div></div>", &[]); }
+
+#[test]
+fn grid_align_in_vertical_modes() { twins("", "<div id=f style='display:grid;grid-template-columns:90px 90px;justify-items:center'><div id=a>one</div><div id=b style='block-size:60px'></div></div>", &[]); }
+
+#[test]
+fn inline_table_in_vertical_modes() { twins("", "one <div id=t style='display:inline-table'><div style='display:table-row'><div id=a style='display:table-cell'>two</div></div></div> three", &["t", "a"]); }
+
+#[test]
+fn inline_flex_in_vertical_modes() { twins("", "one <div id=t style='display:inline-flex'><div id=a>two</div><div id=b style='block-size:50px;inline-size:9px'></div></div> three", &["t", "a", "b"]); }
+
+const DOWN: &str = "writing-mode:vertical-rl;text-orientation:sideways";
+
+fn rects(body: &str, ids: &[&str]) -> Vec<[i32; 4]> {
+    let (doc, layout) = page(body);
+    ids.iter().map(|id| rect(&doc, &layout, id)).collect()
+}
+
+fn text(body: &str, wanted: &str) -> [i32; 4] {
+    let (_, layout) = page(body);
+    let run = layout.runs.iter().find(|run| run.text == wanted).unwrap();
+    [run.x, run.y, run.width(), run.height()]
+}
+
+#[test]
+fn turned_items_stretch_grow_and_align_in_a_row() {
+    let row = |style: &str, item: &str| format!("<div style='display:flex;{style}'><div id=a style='{DOWN};{item}'>one two</div><div id=b style='width:30px;height:150px'></div></div>");
+    // Seven letters of 12 in one line of 20.
+    assert_eq!(rects(&row("", ""), &["a", "b"]), [[0, 0, 20, 150], [20, 0, 30, 150]]);
+    assert_eq!(rects(&row("align-items:center", ""), &["a"]), [[0, 33, 20, 84]]);
+    assert_eq!(rects(&row("align-items:flex-end", ""), &["a"]), [[0, 66, 20, 84]]);
+    assert_eq!(rects(&row("", "flex:1"), &["a", "b"]), [[0, 0, 570, 150], [570, 0, 30, 150]]);
+    // The line stays at the right side of a wider item.
+    let place = text(&row("", "flex:1"), "one");
+    assert_eq!((place[0] + place[2], place[1]), (569, 0));
+    // A stretched item centers its text in its new length.
+    assert_eq!(text(&row("", "text-align:center"), "one")[1], 33);
+    // Its padding stays, and what is in it can use the new length.
+    assert_eq!(rects(&row("", "padding:10px 1px 5px 2px"), &["a"]), [[0, 0, 23, 150]]);
+    let inner = format!("<div style='display:flex'><div id=a style='{DOWN}'><p id=c style='margin:0'>one</p></div><div style='width:30px;height:150px'></div></div>");
+    assert_eq!(rects(&inner, &["a", "c"]), [[0, 0, 20, 150]; 2]);
+}
+
+#[test]
+fn turned_items_in_a_column_and_a_grid() {
+    let column = format!("<div style='display:flex;flex-direction:column;width:200px;height:300px'><div id=a style='{DOWN};flex:1'>one two</div><div id=b style='{DOWN};align-self:center'>one</div></div>");
+    assert_eq!(rects(&column, &["a", "b"]), [[0, 0, 200, 264], [90, 264, 20, 36]]);
+    let grid = |style: &str| format!("<div style='display:grid;grid-template-columns:100px 50px;{style}'><div id=a style='{DOWN}'>one two</div><div id=b style='height:150px'></div></div>");
+    assert_eq!(rects(&grid(""), &["a", "b"]), [[0, 0, 100, 150], [100, 0, 50, 150]]);
+    assert_eq!(rects(&grid("justify-items:end"), &["a"]), [[80, 0, 20, 150]]);
+}
+
+#[test]
+fn turned_cells_fill_their_row_and_align_in_it() {
+    let table = |style: &str| format!("<table cellspacing=0 cellpadding=0><tr><td id=a style='{DOWN};{style}'>one two<td id=b style='height:150px'>x</table>");
+    assert_eq!(rects(&table(""), &["a"]), [[0, 0, 20, 150]]);
+    // The place in the row is that along the lines of a turned cell.
+    assert_eq!(text(&table("vertical-align:top"), "one")[1], 0);
+    let place = text(&table("width:60px;vertical-align:top"), "one");
+    assert_eq!((place[0] + place[2], rects(&table("width:60px"), &["a"])[0]), (59, [0, 0, 60, 150]));
+}
+
+#[test]
+fn level_items_in_containers_that_run_down() {
+    let row = |style: &str| format!("<div style='display:flex;writing-mode:vertical-rl;height:200px;{style}'><div id=a style='writing-mode:horizontal-tb'>one two</div><div id=b style='width:150px;height:30px'></div></div>");
+    assert_eq!(rects(&row(""), &["a", "b"]).iter().map(|rect| [rect[1], rect[2], rect[3]]).collect::<Vec<_>>(), [[0, 150, 20], [20, 150, 30]]);
+    let [a, b] = rects(&row("align-items:center"), &["a", "b"])[..] else { panic!() };
+    assert_eq!((a[2], a[0] - b[0]), (84, 33));
+}
+
+#[test]
+fn turned_items_follow_heights_that_come_late() {
+    let tall = "<div style='width:30px;height:150px'></div>";
+    // These lines begin at the lower side.
+    let up = format!("<div style='display:flex'><div id=a style='writing-mode:sideways-lr'>one two</div>{tall}</div>");
+    assert_eq!(rects(&up, &["a"]), [[0, 0, 20, 150]]);
+    let place = text(&up, "one");
+    assert_eq!(place[1] + place[3], 150);
+    // The least height of the container.
+    let least = format!("<div style='display:flex;min-height:150px'><div id=a style='{DOWN};text-align:center'>one two</div></div>");
+    assert_eq!((rects(&least, &["a"]), text(&least, "one")[1]), (vec![[0, 0, 20, 150]], 33));
+    // A container inside of another, and one inside of a grid.
+    for outer in ["flex", "grid;grid-template-columns:200px 30px"] {
+        let nested = format!("<div style='display:{outer}'><div style='display:flex'><div id=a style='{DOWN};text-align:center'>one two</div><p id=b style='margin:0'>x</p></div>{tall}</div>");
+        assert_eq!((rects(&nested, &["a"]), text(&nested, "one")[1]), (vec![[0, 0, 20, 150]], 33), "{outer}");
+    }
+    let grid = format!("<div style='display:grid;grid-template-columns:50px 50px'><div id=a style='{DOWN};text-align:center'>one two</div>{tall}</div>");
+    assert_eq!((rects(&grid, &["a"]), text(&grid, "one")[1]), (vec![[0, 0, 50, 150]], 33));
+    let column = format!("<div style='display:flex;flex-direction:column;height:150px'><div id=a style='{DOWN};flex:1;text-align:center'>one two</div></div>");
+    assert_eq!(text(&column, "one")[1], 33);
+    // Percentages of the final height.
+    let part = format!("<div style='display:flex'><div style='{DOWN}'><p id=c style='margin:0;height:50%'>one</p></div>{tall}</div>");
+    assert_eq!(rects(&part, &["c"])[0][3], 75);
+    // Other text around them is where it was.
+    let beside = format!("<p style='margin:0'>before</p>{least}<p style='margin:0'>after</p>");
+    assert_eq!([text(&beside, "before")[1], text(&beside, "after")[1]], [1, 171]);
+}
+
+#[test]
+fn turned_items_inside_of_turned_ones_follow_too() {
+    // The level item takes the width of its container, whose lines run down.
+    let level = format!("<div style='display:flex'><div style='{DOWN};display:flex'><div id=a style='writing-mode:horizontal-tb;text-align:center'>x</div><div style='width:100px;height:9px'></div></div><div style='width:30px;height:150px'></div></div>");
+    assert_eq!((rects(&level, &["a"])[0][2], text(&level, "x")[0] - rects(&level, &["a"])[0][0]), (100, 44));
+    // Lines that begin at the other side begin there in a wider item.
+    let other = "<div style='display:flex;writing-mode:vertical-lr;width:100px'><div id=a style='writing-mode:vertical-rl'>one</div></div>";
+    let place = text(other, "one");
+    assert_eq!((rects(other, &["a"])[0], place[0] + place[2]), ([0, 0, 100, 36], 99));
+}
+
+#[test]
+fn a_turned_cell_stands_on_the_end_of_its_content() {
+    let table = format!("<table cellspacing=0 cellpadding=0><tr><td id=a style='{DOWN};vertical-align:baseline'>one<br>one two<td style='vertical-align:baseline'>x</table>");
+    // The baseline of a line of 20 is 15 below its upper side.
+    assert_eq!((text(&table, "x")[1], text(&table, "one")[1]), (84 - 14, 0));
+}
+
+#[test]
+fn boxes_in_a_line_share_its_baseline_in_every_mode() {
+    // The upper sides of the letters are on one line, also with edges and more
+    // lines around them.
+    for zoom in [1.0, 1.5] { for (name, _) in MODES { for (kind, inner) in [("inline-block", "two"), ("inline-flex", "<div>two</div>"),
+        ("inline-table", "<div style='display:table-row'><div style='display:table-cell'>two</div></div>"), ("inline-grid", "<div>two</div>")] {
+        for edges in ["", "padding-block:9px 2px", "margin-block:3px 8px", "border-block-end:7px solid red"] {
+            let body = format!("<div id=r style='writing-mode:{name};text-orientation:sideways;inline-size:300px;display:flow-root'>one <div style='display:{kind};{edges}'>{inner}</div></div>");
+            let (_, _, texts) = places(&body, zoom);
+            assert_eq!(texts[0].1[0], texts[1].1[0], "{name} {kind} {edges} {zoom}");
+        }
+    } } }
+    // The last line of an inline block counts, and the first of a table.
+    for (name, _) in MODES {
+        let block = format!("<div id=r style='writing-mode:{name};text-orientation:sideways;inline-size:300px;display:flow-root'>one <div style='display:inline-block'>two<br>three</div></div>");
+        let (_, _, texts) = places(&block, 1.0);
+        assert_eq!(texts[0].1[0], texts[2].1[0], "{name}");
+        // A last line without text has a baseline too.
+        let empty = format!("<div id=r style='writing-mode:{name};text-orientation:sideways;inline-size:300px;display:flow-root'>one <div style='display:inline-block'>two<br><br></div></div>");
+        let (_, _, texts) = places(&empty, 1.0);
+        assert_eq!((texts[0].1[0] - texts[1].1[0]).abs(), 20, "{name}");
+    }
 }
 
 #[test]

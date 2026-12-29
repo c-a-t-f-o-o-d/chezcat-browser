@@ -26,7 +26,8 @@ impl ViewportLayout {
                     format!("rounded n{node} {x},{y} {width}x{height} #{color:06x}/{alpha} r{radius} border={} insets={background_insets:?}", border.is_some()),
                 PaintItem::Text(run) => {
                     let run = &self.runs[*run];
-                    format!("text n{} {},{} {}x{} #{:06x} {:?}", run.node, run.x, run.y, run.width(), run.height(), run.color, run.text)
+                    format!("text n{} {},{} {}x{}{} #{:06x} {:?}", run.node, run.x, run.y, run.width(), run.height(),
+                        ["", " right", " over", " left"][usize::from(run.quarters % 4)], run.color, run.text)
                 }
                 PaintItem::Control(control) => {
                     let control = &self.controls[*control];

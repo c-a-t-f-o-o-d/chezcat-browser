@@ -437,6 +437,10 @@ impl Engine<'_> {
         let Some(id) = self.boxes.detach(node) else {
             return;
         };
+        if self.turns.holds(node) && self.styles[node].display != Display::TableCell {
+            let natural = self.boxes.record_mut(id).natural_height;
+            self.turns.stretch(node, natural, height.clamp(0, MAX_HEIGHT));
+        }
         // The context lays out the box's content, so it is out of the tree
         // meanwhile.
         let record = self.boxes.record_mut(id);

@@ -55,25 +55,28 @@ impl Engine<'_> {
         // Clamp the selected scroll-container baseline to its border box.
         // Where a box without a baseline meets the line.
         let edge = if Self::meets_in_the_middle(&self.styles[self.around_box(index)]) { (height + margin[2] - margin[0]) / 2 } else { height.saturating_add(margin[2]) };
+        // The line counts from the upper side of its letters.
+        let mirrored = self.mirrored;
+        let upright = |baseline: i32| if mirrored { height - baseline } else { baseline };
         let baseline = if self.turns.holds(index) { edge }
             else if style.display==Display::InlineFlex {
-            let synthesized=edge;
+            let synthesized=upright(edge);
             let selected=if Self::first_line_counts(style) {self.inline_flex_baseline(index,synthesized)}
                 else {self.last_row_baseline(index,start.atoms..span.end.atoms,synthesized)};
-            if style.overflow.y.scrollable(){selected.clamp(0,height)}else{selected}
+            upright(if style.overflow.y.scrollable(){selected.clamp(0,height)}else{selected})
         }
             else if matches!(style.display, Display::InlineGrid | Display::InlineTable) {
-                let fallback = edge;
+                let fallback = upright(edge);
                 let baseline = if Self::first_line_counts(style) { self.first_row_baseline(index, start.atoms..span.end.atoms, fallback) }
                     else { self.last_row_baseline(index, start.atoms..span.end.atoms, fallback) };
-                if style.overflow.y.scrollable() { baseline.clamp(0, height) } else { baseline }
+                upright(if style.overflow.y.scrollable() { baseline.clamp(0, height) } else { baseline })
             }
             else if style.overflow.y.scrollable() {edge.clamp(0,height)}
-            else if let Some(baseline)=self.boxes.get(index).and_then(|b|if Self::first_line_counts(style){b.first_empty_baseline}else{b.last_empty_baseline}.map(|offset|b.y+offset)) {baseline}
+            else if let Some(baseline)=self.boxes.get(index).and_then(|b|if Self::first_line_counts(style){b.first_empty_baseline}else{b.last_empty_baseline}.map(|offset|b.y+offset)) {upright(baseline)}
             else {
                 let mut lines = self.atoms[start.atoms..span.end.atoms].iter().filter(|atom| atom.context == Some(index));
                 let line = if Self::first_line_counts(style) { lines.min_by_key(|atom| atom.line) } else { lines.max_by_key(|atom| atom.line) };
-                line.map_or(edge, Atom::baseline)
+                line.map_or(edge, |atom| upright(self.finished_baseline(atom)))
             };
         if let Some(first) = self.leaves.runs.get_mut(start.leaves.runs) {
             first.separator_before = if start.leaves.runs == 0 { "" } else { separator };
@@ -972,13 +975,16 @@ impl Engine<'_> {
         }
         let completed = force || !self.flow.atoms.is_empty();
         if completed { self.line_completions=self.line_completions.saturating_add(1); }
+        let empty_baseline = if self.mirrored {
+            minimum.max(self.flow.line_height).max(self.flow.ascent.saturating_add(self.flow.descent)).max(0).saturating_sub(self.flow.ascent)
+        } else { self.flow.ascent };
         if force && self.flow.atoms.is_empty() {
-            self.flow.last_empty_line=Some((self.line_completions,self.flow.y.saturating_add(self.flow.ascent)));
+            self.flow.last_empty_line=Some((self.line_completions,self.flow.y.saturating_add(empty_baseline)));
         } else if completed {
             self.flow.last_empty_line=None;
         }
         if force && self.flow.atoms.is_empty() && self.flow.completed_lines==0 && self.flow.first_empty_line.is_none() {
-            self.flow.first_empty_line=Some((self.line_completions,self.flow.y.saturating_add(self.flow.ascent)));
+            self.flow.first_empty_line=Some((self.line_completions,self.flow.y.saturating_add(empty_baseline)));
         }
         if self.flow.atoms.is_empty() {
             if self.boxes.has_open_places() {
