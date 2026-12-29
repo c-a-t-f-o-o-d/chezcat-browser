@@ -333,6 +333,117 @@ pub fn encode_open_value(selected: OpenValueSchema, value: &[u8])
     Ok(output)
 }
 
+const INSTANCE_OF_TAG: Tag = Tag { class: TagClass::Universal, constructed: true, number: 8 };
+const INSTANCE_VALUE_TAG: Tag = Tag { class: TagClass::ContextSpecific, constructed: true, number: 0 };
+pub const MAX_INSTANCE_BINDINGS: usize = 256;
+
+/// One resolved TYPE-IDENTIFIER object. `oid_der` is the object's complete
+/// canonical OBJECT IDENTIFIER encoding; `value_schema` validates its &Type.
+/// The caller freezes this descriptor for the duration of one operation.
+#[derive(Clone, Copy)]
+pub struct InstanceBinding<'a> {
+    pub oid_der: &'a [u8],
+    pub value_schema: OpenValueSchema,
+}
+
+/// An already instantiated TYPE-IDENTIFIER object set. A caller with no table
+/// constraint may pass a binding for the actual object with `constrained=false`.
+/// This codec neither discovers nor admits a consuming ASN.1 schema.
+pub struct InstanceOfSchema<'a> {
+    pub bindings: &'a [InstanceBinding<'a>],
+    pub constrained: bool,
+    pub extensible: bool,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub enum InstanceOfError {
+    Malformed(String),
+    Constraint,
+    UnresolvedBinding,
+    InvalidDescriptor(String),
+    Resource(String),
+}
+
+fn instance_error(message: String) -> InstanceOfError {
+    if message.contains("limit") || message.contains("allocation") || message.contains("overflow") {
+        InstanceOfError::Resource(message)
+    } else {
+        InstanceOfError::Malformed(message)
+    }
+}
+
+fn instance_binding<'a>(schema: &'a InstanceOfSchema<'a>, oid: &[u8])
+    -> Result<Option<OpenValueSchema>, InstanceOfError>
+{
+    if schema.bindings.len() > MAX_INSTANCE_BINDINGS || schema.extensible && !schema.constrained {
+        return Err(InstanceOfError::InvalidDescriptor("Invalid INSTANCE OF object set.".into()));
+    }
+    let mut selected = None;
+    for (index, binding) in schema.bindings.iter().enumerate() {
+        decode_oid(binding.oid_der).map_err(InstanceOfError::InvalidDescriptor)?;
+        if schema.bindings[..index].iter().any(|prior| prior.oid_der == binding.oid_der) {
+            return Err(InstanceOfError::InvalidDescriptor("Duplicate TYPE-IDENTIFIER UNIQUE id.".into()));
+        }
+        if binding.oid_der == oid {
+            selected = Some(binding.value_schema);
+        }
+    }
+    Ok(selected)
+}
+
+/// Read the exact universal 8 envelope, then apply the selected object's
+/// value type. An unknown id in an extensible set is an unresolved binding,
+/// even when its enclosed value is syntactically well framed.
+pub fn decode_instance_of<'a>(input: &'a [u8], schema: &InstanceOfSchema<'_>)
+    -> Result<(&'a [u8], Tlv<'a>), InstanceOfError>
+{
+    let outer = decode_exact(input).map_err(instance_error)?;
+    if outer.tag != INSTANCE_OF_TAG {
+        return Err(InstanceOfError::Malformed("Expected constructed universal DER INSTANCE OF.".into()));
+    }
+    let identifier = decode_prefix(outer.value).map_err(instance_error)?;
+    oid_value(identifier).map_err(instance_error)?;
+    let remainder = outer.value.get(identifier.full.len()..)
+        .ok_or_else(|| InstanceOfError::Malformed("INSTANCE OF OID boundary is invalid.".into()))?;
+    let wrapped = decode_exact(remainder).map_err(instance_error)?;
+    if wrapped.tag != INSTANCE_VALUE_TAG {
+        return Err(InstanceOfError::Malformed("INSTANCE OF value requires explicit context 0.".into()));
+    }
+    let child = decode_exact(wrapped.value).map_err(instance_error)?;
+    let selected = instance_binding(schema, identifier.full)?;
+    let selected = match selected {
+        Some(value) => value,
+        None if schema.constrained && !schema.extensible => return Err(InstanceOfError::Constraint),
+        None => return Err(InstanceOfError::UnresolvedBinding),
+    };
+    let value = decode_open_value(child.full, selected).map_err(instance_error)?;
+    Ok((identifier.full, value))
+}
+
+/// Encode only a resolved object/value pair from the frozen descriptor.
+pub fn encode_instance_of(oid_der: &[u8], value: &[u8], schema: &InstanceOfSchema<'_>)
+    -> Result<Vec<u8>, InstanceOfError>
+{
+    decode_oid(oid_der).map_err(instance_error)?;
+    let selected = match instance_binding(schema, oid_der)? {
+        Some(value) => value,
+        None if schema.constrained && !schema.extensible => return Err(InstanceOfError::Constraint),
+        None => return Err(InstanceOfError::UnresolvedBinding),
+    };
+    let actual = encode_open_value(selected, value).map_err(instance_error)?;
+    let explicit = encode(INSTANCE_VALUE_TAG, &actual).map_err(instance_error)?;
+    let size = oid_der.len().checked_add(explicit.len())
+        .ok_or_else(|| InstanceOfError::Resource("INSTANCE OF length overflow.".into()))?;
+    if size > MAX_VALUE_BYTES {
+        return Err(InstanceOfError::Resource("INSTANCE OF exceeds the finite size limit.".into()));
+    }
+    let mut contents = Vec::new();
+    contents.try_reserve_exact(size).map_err(|_| InstanceOfError::Resource("INSTANCE OF allocation failed.".into()))?;
+    contents.extend_from_slice(oid_der);
+    contents.extend_from_slice(&explicit);
+    encode(INSTANCE_OF_TAG, &contents).map_err(instance_error)
+}
+
 const INTEGER_TAG: Tag = Tag { class: TagClass::Universal, constructed: false, number: 2 };
 
 /// Validate canonical signed two's-complement contents without applying a key schema.
@@ -3757,5 +3868,58 @@ mod tests {
         assert!(encode_enumerated(&[&vec![0x7f; MAX_ENUMERATED_BYTES + 1]], 0).is_err());
         let associated = [&[0][..], &[0xff][..]];
         assert_eq!(decode_enumerated(&[10, 1, 0xff], &associated).unwrap().0, 1);
+    }
+
+    fn instance_zero(value: Tlv<'_>) -> Result<(), String> {
+        let bytes = integer_value(value)?;
+        if bytes == [0] { Ok(()) } else { Err("Selected object requires zero.".into()) }
+    }
+
+    fn instance_one(value: Tlv<'_>) -> Result<(), String> {
+        let bytes = integer_value(value)?;
+        if bytes == [1] { Ok(()) } else { Err("Selected object requires one.".into()) }
+    }
+
+    #[test]
+    fn instance_of_preserves_exact_universal_eight_and_selected_type() {
+        let zero_id = [6, 2, 0x2a, 3];
+        let one_id = [6, 2, 0x2a, 4];
+        let objects = [
+            InstanceBinding { oid_der: &zero_id, value_schema: OpenValueSchema { tag: INTEGER_TAG, validate: instance_zero } },
+            InstanceBinding { oid_der: &one_id, value_schema: OpenValueSchema { tag: INTEGER_TAG, validate: instance_one } },
+        ];
+        let schema = InstanceOfSchema { bindings: &objects, constrained: true, extensible: false };
+        let encoded = encode_instance_of(&zero_id, &[2, 1, 0], &schema).unwrap();
+        assert_eq!(encoded, [0x28, 9, 6, 2, 0x2a, 3, 0xa0, 3, 2, 1, 0]);
+        let (oid, value) = decode_instance_of(&encoded, &schema).unwrap();
+        assert_eq!(oid, zero_id);
+        assert_eq!(value.full, [2, 1, 0]);
+        assert!(encode_instance_of(&zero_id, &[2, 1, 1], &schema).is_err());
+        let wrong_row = [0x28, 9, 6, 2, 0x2a, 4, 0xa0, 3, 2, 1, 0];
+        assert!(decode_instance_of(&wrong_row, &schema).is_err());
+    }
+
+    #[test]
+    fn instance_of_rejects_bad_envelopes_and_distinguishes_unresolved_binding() {
+        let oid = [6, 2, 0x2a, 3];
+        let objects = [InstanceBinding { oid_der: &oid,
+            value_schema: OpenValueSchema { tag: INTEGER_TAG, validate: instance_zero } }];
+        let schema = InstanceOfSchema { bindings: &objects, constrained: true, extensible: false };
+        for bad in [
+            &[0x30, 9, 6, 2, 0x2a, 3, 0xa0, 3, 2, 1, 0][..],
+            &[0x28, 9, 6, 2, 0x2a, 3, 0x80, 3, 2, 1, 0],
+            &[0x28, 8, 6, 2, 0x2a, 3, 0xa0, 2, 2, 1],
+            &[0x28, 10, 6, 2, 0x2a, 3, 0xa0, 4, 2, 1, 0, 0],
+            &[0x28, 9, 6, 2, 0x2a, 3, 0xa0, 3, 2, 1, 0, 0],
+        ] {
+            assert!(matches!(decode_instance_of(bad, &schema), Err(InstanceOfError::Malformed(_))), "{bad:?}");
+        }
+        let unknown = [0x28, 9, 6, 2, 0x2a, 4, 0xa0, 3, 2, 1, 0];
+        assert_eq!(decode_instance_of(&unknown, &schema).unwrap_err(), InstanceOfError::Constraint);
+        let extension = InstanceOfSchema { bindings: &objects, constrained: true, extensible: true };
+        assert_eq!(decode_instance_of(&unknown, &extension).unwrap_err(), InstanceOfError::UnresolvedBinding);
+        assert_eq!(encode_instance_of(&[6, 2, 0x2a, 4], &[2, 1, 0], &extension).unwrap_err(), InstanceOfError::UnresolvedBinding);
+        let duplicate = InstanceOfSchema { bindings: &[objects[0], objects[0]], constrained: true, extensible: false };
+        assert!(matches!(decode_instance_of(&unknown, &duplicate), Err(InstanceOfError::InvalidDescriptor(_))));
     }
 }
