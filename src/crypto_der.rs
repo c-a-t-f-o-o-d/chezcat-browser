@@ -1310,6 +1310,76 @@ pub fn encode_visible_string(text: &str) -> Result<Vec<u8>, String> {
     encode(VISIBLE_STRING_TAG, text.as_bytes())
 }
 
+const UNIVERSAL_STRING_TAG: Tag = Tag {
+    class: TagClass::Universal, constructed: false, number: 28,
+};
+
+/// The fixed four-octet transfer of a UniversalString value. This is a
+/// candidate, not an admitted ASN.1 string: the selected ISO 10646 edition,
+/// subset, implementation level, controls and schema constraints still have
+/// to validate the positions before a consumer uses them as characters.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UniversalStringCandidate {
+    pub positions: Vec<u32>,
+}
+
+fn universal_string_candidate_position(position: u32) -> Result<(), String> {
+    if position > 0x10ffff
+        || (0xd800..=0xdfff).contains(&position)
+        || (0xfdd0..=0xfdef).contains(&position)
+        || position & 0xfffe == 0xfffe
+    {
+        return Err("UniversalString position is outside the candidate character domain.".into());
+    }
+    Ok(())
+}
+
+pub fn universal_string_candidate_contents(bytes: &[u8])
+    -> Result<UniversalStringCandidate, String>
+{
+    if bytes.len() > MAX_VALUE_BYTES || bytes.len() % 4 != 0 {
+        return Err("UniversalString candidate must have bounded four-octet units.".into());
+    }
+    let mut positions = Vec::new();
+    positions.try_reserve_exact(bytes.len() / 4)
+        .map_err(|_| "UniversalString candidate allocation refused.".to_string())?;
+    for unit in bytes.chunks_exact(4) {
+        let position = u32::from_be_bytes([unit[0], unit[1], unit[2], unit[3]]);
+        universal_string_candidate_position(position)?;
+        positions.push(position);
+    }
+    Ok(UniversalStringCandidate { positions })
+}
+
+pub fn universal_string_candidate_value(tlv: Tlv<'_>)
+    -> Result<UniversalStringCandidate, String>
+{
+    if tlv.tag != UNIVERSAL_STRING_TAG {
+        return Err("Expected primitive DER UniversalString candidate.".into());
+    }
+    universal_string_candidate_contents(tlv.value)
+}
+
+pub fn decode_universal_string_candidate(input: &[u8])
+    -> Result<UniversalStringCandidate, String>
+{
+    universal_string_candidate_value(decode_exact(input)?)
+}
+
+pub fn encode_universal_string_candidate(positions: &[u32]) -> Result<Vec<u8>, String> {
+    let size = positions.len().checked_mul(4)
+        .filter(|&size| size <= MAX_VALUE_BYTES)
+        .ok_or_else(|| "UniversalString candidate size limit exceeded.".to_string())?;
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(size)
+        .map_err(|_| "UniversalString candidate allocation refused.".to_string())?;
+    for &position in positions {
+        universal_string_candidate_position(position)?;
+        bytes.extend_from_slice(&position.to_be_bytes());
+    }
+    encode(UNIVERSAL_STRING_TAG, &bytes)
+}
+
 const SEQUENCE_TAG: Tag = Tag { class: TagClass::Universal, constructed: true, number: 16 };
 const SET_TAG: Tag = Tag { class: TagClass::Universal, constructed: true, number: 17 };
 pub const MAX_SEQUENCE_FIELDS: usize = 256;
@@ -2465,6 +2535,44 @@ mod tests {
                       &[0x1a, 1][..], &[0x1a, 0x81, 1, b'A'][..],
                       &[0x1a, 0, 0x1a, 0][..], &[0x1a, 0x80, 0, 0][..]] {
             assert!(decode_visible_string(frame).is_err(), "accepted {frame:?}");
+        }
+    }
+
+    #[test]
+    fn universal_string_candidate_preserves_fixed_four_octet_order() {
+        assert_eq!(encode_universal_string_candidate(&[]).unwrap(), [0x1c, 0]);
+        assert_eq!(encode_universal_string_candidate(&[0x41]).unwrap(),
+                   [0x1c, 4, 0, 0, 0, 0x41]);
+        let positions = [0x41, 0x1d11e, 0xfeff];
+        let frame = encode_universal_string_candidate(&positions).unwrap();
+        assert_eq!(frame, [0x1c, 12, 0, 0, 0, 0x41,
+                           0, 1, 0xd1, 0x1e, 0, 0, 0xfe, 0xff]);
+        assert_eq!(decode_universal_string_candidate(&frame).unwrap().positions, positions);
+        assert_eq!(universal_string_candidate_value(decode_exact(&frame).unwrap())
+                   .unwrap().positions, positions);
+        let boundary = vec![0x41; 32];
+        assert_eq!(&encode_universal_string_candidate(&boundary).unwrap()[..3],
+                   &[0x1c, 0x81, 0x80]);
+        assert!(encode_universal_string_candidate(&vec![0x41; MAX_VALUE_BYTES / 4 + 1]).is_err());
+    }
+
+    #[test]
+    fn universal_string_candidate_refuses_invalid_units_and_der_frames() {
+        for position in [0xd800, 0xdfff, 0xfdd0, 0xfdef, 0xfffe, 0xffff,
+                         0x1fffe, 0x10ffff, 0x110000, 0x01000000] {
+            assert!(encode_universal_string_candidate(&[position]).is_err(),
+                    "accepted position {position:x}");
+            let mut frame = vec![0x1c, 4];
+            frame.extend_from_slice(&position.to_be_bytes());
+            assert!(decode_universal_string_candidate(&frame).is_err(),
+                    "accepted position {position:x}");
+        }
+        for frame in [&[][..], &[0x1c][..], &[0x3c, 0][..], &[0x1a, 0][..],
+                      &[0x1c, 3, 0, 0, 0][..], &[0x1c, 4, 0, 0, 0][..],
+                      &[0x1c, 0x81, 4, 0, 0, 0, 0x41][..],
+                      &[0x1c, 0x80, 0, 0][..], &[0x1c, 0, 0x1c, 0][..]] {
+            assert!(decode_universal_string_candidate(frame).is_err(),
+                    "accepted frame {frame:?}");
         }
     }
 
