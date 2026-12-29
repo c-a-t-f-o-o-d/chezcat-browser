@@ -1245,6 +1245,39 @@ pub fn encode_printable_string(text: &str) -> Result<Vec<u8>, String> {
     encode(PRINTABLE_STRING_TAG, text.as_bytes())
 }
 
+const IA5_STRING_TAG: Tag = Tag {
+    class: TagClass::Universal, constructed: false, number: 22,
+};
+
+/// X.680 41.14 and X.690 Table 3 fix the IA5String transfer table. Each
+/// position 00..7F is one octet, including controls, NUL, ESC and DELETE.
+/// A consuming schema applies its own size, alphabet and use constraints.
+pub fn ia5_string_contents(bytes: &[u8]) -> Result<&[u8], String> {
+    if bytes.len() > MAX_VALUE_BYTES {
+        return Err("IA5String size limit exceeded.".into());
+    }
+    if !bytes.is_ascii() {
+        return Err("IA5String contains a position outside the fixed table.".into());
+    }
+    Ok(bytes)
+}
+
+pub fn ia5_string_value(tlv: Tlv<'_>) -> Result<&[u8], String> {
+    if tlv.tag != IA5_STRING_TAG {
+        return Err("Expected primitive DER IA5String.".into());
+    }
+    ia5_string_contents(tlv.value)
+}
+
+pub fn decode_ia5_string(input: &[u8]) -> Result<&[u8], String> {
+    ia5_string_value(decode_exact(input)?)
+}
+
+pub fn encode_ia5_string(positions: &[u8]) -> Result<Vec<u8>, String> {
+    ia5_string_contents(positions)?;
+    encode(IA5_STRING_TAG, positions)
+}
+
 const SEQUENCE_TAG: Tag = Tag { class: TagClass::Universal, constructed: true, number: 16 };
 const SET_TAG: Tag = Tag { class: TagClass::Universal, constructed: true, number: 17 };
 pub const MAX_SEQUENCE_FIELDS: usize = 256;
@@ -2332,6 +2365,38 @@ mod tests {
                       &[19, 1][..], &[19, 0x81, 1, b'A'][..],
                       &[19, 0, 19, 0][..], &[19, 0x80, 0, 0][..]] {
             assert!(decode_printable_string(frame).is_err(), "accepted {frame:?}");
+        }
+    }
+
+    #[test]
+    fn ia5_string_preserves_all_fixed_positions_and_length_edges() {
+        let all: Vec<u8> = (0..=127).collect();
+        for value in [&[][..], b"A", b"\0\x1b[0m\x0e\x0f\r\n\x7f\0", &all] {
+            let frame = encode_ia5_string(value).unwrap();
+            assert_eq!(frame[0], 22);
+            assert_eq!(decode_ia5_string(&frame).unwrap(), value);
+            assert_eq!(ia5_string_value(decode_exact(&frame).unwrap()).unwrap(), value);
+        }
+        for size in [127, 128, 255, 256, MAX_VALUE_BYTES] {
+            let value = vec![0x1b; size];
+            assert_eq!(decode_ia5_string(&encode_ia5_string(&value).unwrap()).unwrap(), value);
+        }
+        assert!(encode_ia5_string(&vec![0; MAX_VALUE_BYTES + 1]).is_err());
+    }
+
+    #[test]
+    fn ia5_string_rejects_high_bit_positions_and_noncanonical_frames() {
+        for byte in 0..=255u8 {
+            let frame = [22, 1, byte];
+            assert_eq!(decode_ia5_string(&frame).is_ok(), byte <= 0x7f,
+                       "octet {byte:02x}");
+            assert_eq!(encode_ia5_string(&[byte]).is_ok(), byte <= 0x7f,
+                       "octet {byte:02x}");
+        }
+        for frame in [&[][..], &[22][..], &[0x36, 0][..], &[21, 0][..],
+                      &[22, 1][..], &[22, 0x81, 1, b'A'][..],
+                      &[22, 0, 22, 0][..], &[22, 0x80, 0, 0][..]] {
+            assert!(decode_ia5_string(frame).is_err(), "accepted {frame:?}");
         }
     }
 
