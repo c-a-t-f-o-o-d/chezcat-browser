@@ -53,7 +53,9 @@ fn nested_inline_custom_elements_expose_final_child_bounds_to_visibility_scripts
 <script>
 var label=document.getElementById('label').getBoundingClientRect();
 var picture=document.getElementById('picture').getBoundingClientRect();
-if(label.width<=0||label.height<=0||picture.width<40||picture.height<20)throw 'nested inline bounds';
+if(label.width<=0||label.height<=0||picture.width<40||picture.height!==label.height)throw 'nested inline bounds';
+// The height is that of the font. The picture reaches beyond it.
+if(document.querySelector('#picture img').getBoundingClientRect().height!==20)throw 'picture bounds';
 document.title='nested-inline-bounds-ok';
 </script>"#);
     assert_eq!(app.scripting.as_ref().unwrap().error_count(), 0, "{}", report(&app));

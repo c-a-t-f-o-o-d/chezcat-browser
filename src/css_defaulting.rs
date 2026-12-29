@@ -252,6 +252,7 @@ pub(super) fn drawn_parts(settled: &Settled<'_>, style: &Style) -> Vec<Declarati
             "font-weight" => style.font_weight.to_string(),
             "font-family" => style.font_families.iter().map(ToString::to_string).collect::<Vec<_>>().join(","),
             name if font_settings::property(name) => style.font_settings.as_deref().unwrap_or(&settings).text(name)?,
+            name if vertical_align::property(name) => vertical_align::text(name, (style.baseline_source, style.alignment_baseline, &style.baseline_shift))?,
             name => style.font_choice.text(style.italic, name)?,
         };
         Some(Declaration { name: name.into(), value, important: false, stylesheet: run.list.last().and_then(|(_, declaration)| declaration.stylesheet) })

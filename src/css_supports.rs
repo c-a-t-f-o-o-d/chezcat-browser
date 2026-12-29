@@ -10,6 +10,7 @@ pub(crate) const PROPERTIES: &[&str] = &[
     "align-content",
     "align-items",
     "align-self",
+    "alignment-baseline",
     "all",
     "animation-timing-function",
     "background",
@@ -20,6 +21,8 @@ pub(crate) const PROPERTIES: &[&str] = &[
     "background-position",
     "background-repeat",
     "background-size",
+    "baseline-shift",
+    "baseline-source",
     "block-size",
     "border",
     "border-block",
@@ -380,8 +383,8 @@ pub(crate) fn declaration(name: &str, value: &str) -> bool {
     if DRAWING.binary_search(&name).is_ok() {
         return if syntax::substituted(value) { super::inline_custom_value(value) } else { crate::image::svg_follows(name, value) };
     }
-    // A style keeps these two as text, and nothing on the page follows them.
-    if PROPERTIES.binary_search(&name).is_err() || matches!(name, "vertical-align" | "animation-timing-function") { return false; }
+    // A style keeps this one as text, and nothing on the page follows it.
+    if PROPERTIES.binary_search(&name).is_err() || name == "animation-timing-function" { return false; }
     // What a value with a use of a custom property or of an environment
     // variable means is only known when it is used, so every property takes it.
     // https://www.w3.org/TR/css-variables-1/#using-variables

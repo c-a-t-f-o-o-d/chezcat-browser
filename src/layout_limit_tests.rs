@@ -109,7 +109,8 @@ fn a_page_beyond_the_former_height_has_its_places() {
     assert_eq!(layout.reached_limit.get(), None);
     let y = |text: &str| layout.runs.iter().find(|run| run.text == text).unwrap_or_else(|| panic!("{text}")).y - 16_000_000;
     // A line is 20 pixels high, and its text starts one pixel below its top.
-    assert_eq!([y("cell"), y("flex"), y("one"), y("two"), y("placed")], [1, 50 + 20 + 1, 90 + 1, 90 + 20 + 10 + 1, 140 + 7 + 1]);
+    // That of the cell stands in the middle of its 50 pixels.
+    assert_eq!([y("cell"), y("flex"), y("one"), y("two"), y("placed")], [15 + 1, 50 + 20 + 1, 90 + 1, 90 + 20 + 10 + 1, 140 + 7 + 1]);
     assert!(layout.height > 16_000_000 && doc.nodes.len() < 2_000);
 }
 

@@ -81,7 +81,7 @@ impl Engine<'_> {
         self.finish_line(false, 0);
         let height = self.flow.y.max(0);
         let baseline = self.atoms[start.atoms..].iter().filter(|atom| atom.context == Some(node))
-            .min_by_key(|atom| atom.line).map_or(height, |atom| atom.y + atom.ascent);
+            .min_by_key(|atom| atom.line).map_or(height, Atom::baseline);
         self.pending_separator = separator;
         if let Some(first) = self.leaves.runs.get_mut(start.leaves.runs) {
             first.separator_before = if start.leaves.runs == 0 { "" } else { separator };

@@ -32,10 +32,10 @@ all(false,[[' width','5px'],['width ','5px'],['wid\\th','5px'],['width',''],['wi
 #[test]
 fn what_the_browser_does_not_do_is_not_supported() {
     run("<body><p>", r#"
-all(false,[['float','middle'],['box-shadow','0 0 1px red'],['animation','a 1s'],['animation-timing-function','ease'],['filter','blur(1px)'],['vertical-align','middle'],
+all(false,[['float','middle'],['box-shadow','0 0 1px red'],['animation','a 1s'],['animation-timing-function','ease'],['filter','blur(1px)'],['vertical-align','hanging'],
  ['text-transform','uppercase'],['background-image','linear-gradient(red,blue)'],['-webkit-box-orient','vertical'],'(float: middle) or (filter: blur(1px))',
  ['background','linear-gradient(red,blue)'],['background','red image-set(url(a.png) 1x)'],['background','url(a.png), url(b.png)'],['background','url(a.png) fixed'],['background','red 1px red'],['background','rgb(0 0 0 / 50%)'],['background-color','rgb(0 0 0 / 50%)'],['color','rgb(0 0 0 / 50%)'],['text-decoration','line-through'],['text-decoration','underline dotted']]);
-all(true,[['float','left'],['clear','both'],['background','url("a-gradient(1).png") red'],['background','rgb(1, 2, 3)'],['background','#010203'],['background-color','#040506'],['color','#010203'],['background','none'],['background-color','transparent'],['color','inherit'],['background','url(a.png) 1px 2px / 3px 4px no-repeat content-box'],['border','1px solid rgb(0 0 0 / 50%)'],['background','var(--a), red'],['text-decoration','none'],['text-decoration','var(--a) dotted'],'not (float: middle)','(filter: blur(1px)) or (display: flex)']);
+all(true,[['vertical-align','middle'],['vertical-align','first text-top 2px'],['baseline-shift','10%'],['float','left'],['clear','both'],['background','url("a-gradient(1).png") red'],['background','rgb(1, 2, 3)'],['background','#010203'],['background-color','#040506'],['color','#010203'],['background','none'],['background-color','transparent'],['color','inherit'],['background','url(a.png) 1px 2px / 3px 4px no-repeat content-box'],['border','1px solid rgb(0 0 0 / 50%)'],['background','var(--a), red'],['text-decoration','none'],['text-decoration','var(--a) dotted'],'not (float: middle)','(filter: blur(1px)) or (display: flex)']);
 "#);
 }
 

@@ -4,6 +4,7 @@ use custom_properties::{Budget, Variables};
 
 pub(super) fn property(name: &str) -> bool {
     matches!(name, "text-align" | "unicode-bidi" | "white-space" | "white-space-collapse" | "white-space-trim" | "text-wrap-mode" | "tab-size")
+        || vertical_align::property(name)
 }
 
 fn alignment(value: &str) -> Option<Align> {
@@ -145,7 +146,7 @@ pub(super) fn valid(name: &str, source: &str) -> bool {
         "white-space-trim" => SpaceTrim::read(value.split_ascii_whitespace()).is_some(),
         "text-wrap-mode" => wrap(WhiteSpace::Normal, &value).is_some(),
         "tab-size" => tab_size(&value).is_some(),
-        _ => false,
+        name => vertical_align::property(name) && vertical_align::valid(name, &value),
     }
 }
 
@@ -171,6 +172,7 @@ fn reset(style: &mut Style, parent: Option<&Style>, name: &str) {
             if let Some(space) = wrap(style.white_space, inherited) { style.white_space = space; }
         }
         "tab-size" => {style.tab_size = parent.map_or(TabSize::Spaces(8.0), |parent| parent.tab_size.clone());style.tab_size_known=parent.is_none_or(|parent|parent.tab_size_known);},
+        name if vertical_align::property(name) => vertical_align::reset(style, None, name),
         _ => {}
     }
 }
@@ -178,6 +180,10 @@ fn reset(style: &mut Style, parent: Option<&Style>, name: &str) {
 pub(super) fn literal(style: &mut Style, parent: Option<&Style>, name: &str, value: &str) -> bool {
     if name == "unicode-bidi" && value == "inherit" {
         style.direction_scope = parent.map_or(DirectionScope::Normal, |parent| parent.direction_scope);
+        return true;
+    }
+    if value == "inherit" && vertical_align::property(name) {
+        vertical_align::reset(style, parent, name);
         return true;
     }
     if matches!(value, "inherit" | "initial" | "unset") {
@@ -215,7 +221,7 @@ pub(super) fn literal(style: &mut Style, parent: Option<&Style>, name: &str, val
             (style.white_space, style.white_space_trim) = (space, trim);
             true
         }),
-        _ => false,
+        name => vertical_align::property(name) && vertical_align::literal(style, name, value),
     }
 }
 
@@ -252,7 +258,7 @@ pub(super) fn apply(style: &mut Style, parent: &Style, declaration: &Declaration
     } else { declaration.value.as_str() };
     let source = if matches!(name, "white-space" | "white-space-collapse" | "white-space-trim" | "text-wrap-mode" | "tab-size") { easing_trim(source) } else { source.trim() };
     let value = source.to_ascii_lowercase();
-    if name == "tab-size" && math::starts(&value) {
+    if name == "tab-size" && math::starts(&value) || matches!(name, "vertical-align" | "baseline-shift") && value.contains('(') {
         let (work, copies) = sizing_math::cost(&value);
         budget.work(work)?;
         budget.copy(copies)?;

@@ -66,7 +66,9 @@ impl Engine<'_> {
         if width == 0 || height == 0 {
             return;
         }
-        self.enter_line(margin[3] + width + margin[1], [height + margin[0] + margin[2], 0]);
+        let depths = [height + margin[0], margin[2]];
+        let stand = self.stand_of_box(node, style, depths);
+        self.enter_line(margin[3] + width + margin[1], self.reach(stand, depths));
         let x = self.flow.x + margin[3];
         let y = self.flow.y + margin[0];
         let index = self.control_leaf(ControlBox {
@@ -107,15 +109,15 @@ impl Engine<'_> {
             control: Some(node),
             context: self.inline_context,
             order,
+            stand,
+            above: 0,
         });
         self.flow.atoms.push(self.atoms.len() - 1);
         if !style.display.block_level() && !style.skip_contents {
             self.retain_inline_strut();
         }
         self.flow.x = (x + width + margin[1]).clamp(-MAX_HEIGHT, MAX_HEIGHT);
-        self.flow.ascent = self.flow.ascent.max(height + margin[0]);
-        self.flow.descent = self.flow.descent.max(margin[2]);
-        self.flow.line_height = self.flow.line_height.max(height + margin[0] + margin[2]);
+        self.contribute(stand, depths[0], depths[1]);
         self.flow.space_pending = false;
         self.separate(" ");
         // The ordinary control's completed outer atom is occupied output.
@@ -159,7 +161,10 @@ impl Engine<'_> {
                 _ => {}
             }
         }
-        self.enter_line(margin[3] + width + margin[1], [height + margin[0] + margin[2], 0]);
+        // A picture has no baseline. The lower edge of its margin is one.
+        let depths = [height + margin[0] + margin[2], 0];
+        let stand = self.stand_of_box(node, style, depths);
+        self.enter_line(margin[3] + width + margin[1], self.reach(stand, depths));
         let x = self.flow.x + margin[3];
         let y = self.flow.y + margin[0];
         let index = self.control_leaf(ControlBox {
@@ -196,21 +201,21 @@ impl Engine<'_> {
             y,
             width,
             height,
-            ascent: height,
+            ascent: height + margin[2],
             line: self.line_number,
             link: None,
             control: Some(node),
             context: self.inline_context,
             order,
+            stand,
+            above: 0,
         });
         self.flow.atoms.push(self.atoms.len() - 1);
         if !style.display.block_level() && !style.skip_contents {
             self.retain_inline_strut();
         }
         self.flow.x = (x + width + margin[1]).clamp(-MAX_HEIGHT, MAX_HEIGHT);
-        self.flow.ascent = self.flow.ascent.max(height + margin[0]);
-        self.flow.descent = self.flow.descent.max(margin[2]);
-        self.flow.line_height = self.flow.line_height.max(height + margin[0] + margin[2]);
+        self.contribute(stand, depths[0], depths[1]);
         self.flow.space_pending = false;
         self.separate(" ");
         // A completed loaded image control owns this admitted outer atom.
@@ -561,14 +566,15 @@ impl Engine<'_> {
             if !decoded_box { return; }
         }
         let horizontal = padding[3] + border[3] + padding[1] + border[1];
-        // Rows of a replaced box above the text baseline. Images stand on it.
+        // Rows of a replaced box above the text baseline. Images stand on it
+        // with the lower edge of their margin.
         let ascent = if self.math(node) {
             let formula = self.formula(node);
             let ascent = formula.ascent;
             if self.layout.formulas.try_reserve(1).is_err() { return; }
             self.layout.formulas.insert(node, formula);
             ascent
-        } else { height };
+        } else { height + padding[2] + border[2] + margin[2] };
         if style.display.block_level() {
             let spare = (available - width - horizontal - margin[3] - margin[1]).max(0);
             match (
@@ -586,8 +592,9 @@ impl Engine<'_> {
                 _ => {}
             }
         }
-        self.enter_line(margin[3] + width + horizontal + margin[1],
-            [ascent + padding[0] + border[0] + margin[0], height - ascent + padding[2] + border[2] + margin[2]]);
+        let depths = [ascent + padding[0] + border[0] + margin[0], height - ascent + padding[2] + border[2] + margin[2]];
+        let stand = self.stand_of_box(node, style, depths);
+        self.enter_line(margin[3] + width + horizontal + margin[1], self.reach(stand, depths));
         self.flow.x += margin[3] + border[3] + padding[3];
         let x = self.flow.x;
         let y = self.flow.y + margin[0];
@@ -638,6 +645,8 @@ impl Engine<'_> {
             control: self.active_label.filter(|_| link.is_none()),
             context: self.inline_context,
             order,
+            stand,
+            above: 0,
         });
         self.flow.atoms.push(self.atoms.len() - 1);
         if !style.display.block_level() && !style.skip_contents
@@ -648,15 +657,7 @@ impl Engine<'_> {
         }
         self.flow.x =
             (x + width + padding[1] + border[1] + margin[1]).clamp(-MAX_HEIGHT, MAX_HEIGHT);
-        self.flow.ascent = self
-            .flow
-            .ascent
-            .max(ascent + padding[0] + border[0] + margin[0]);
-        self.flow.descent = self.flow.descent.max(height - ascent + padding[2] + border[2] + margin[2]);
-        self.flow.line_height = self
-            .flow
-            .line_height
-            .max(height + padding[0] + border[0] + margin[0] + padding[2] + border[2] + margin[2]);
+        self.contribute(stand, depths[0], depths[1]);
         self.flow.space_pending = false;
         if self.decorations.len() < 8_192
             && (style.background.is_some() || border.iter().any(|width| *width > 0))
@@ -675,6 +676,7 @@ impl Engine<'_> {
                 colors: style.border_color.map(|color| color.unwrap_or(style.color)),
                 alpha: style.border_alpha,
                 fragments: Vec::new(),
+                own: None,
                 count: 0,
                 context: self.inline_context,
                 link: None,
