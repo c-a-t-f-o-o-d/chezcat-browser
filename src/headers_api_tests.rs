@@ -200,3 +200,70 @@ outcome(function () { return Object.getOwnPropertyNames(Headers.prototype); });
         ":[a=1,b=2,set-cookie=x,set-cookie=y]", ":[1,2,x,y]", ":[object Headers Iterator]", ":TypeError", ":TypeError", ":[more r,true,true]", ":true",
         ":[0,Headers,2,append,1,false]", ":[constructor,append,delete,get,getSetCookie,has,set,keys,values,entries,forEach]"]);
 }
+
+#[test]
+fn cookie_reads_return_independent_arrays_even_when_empty() {
+    succeeds(
+        r#"
+var h=new Headers(),empty=h.getSetCookie();
+if(!Array.isArray(empty)||empty.length||empty===h.getSetCookie())throw 'empty';
+h.append('Set-Cookie','a=1, x');h.append('Other','ignored');h.append('set-cookie','b=2');
+var a=h.getSetCookie(),b=h.getSetCookie();
+if(a===b||!Array.isArray(a)||Object.getPrototypeOf(a)!==Array.prototype)throw 'identity';
+a[0]='changed';a.push('extra');b.length=0;
+if(h.getSetCookie().join('|')!=='a=1, x|b=2'||h.get('set-cookie')!=='a=1, x, b=2')throw 'alias';
+'ok';
+"#,
+    );
+}
+
+#[test]
+fn header_get_preserves_empty_segments_literal_commas_and_byte_values() {
+    succeeds(
+        r#"
+var h=new Headers([['X',''],['x','b,a'],['X',''],['x','\u00ff'],['Empty',' \t']]);
+if(h.get('empty')!==''||h.get('missing')!==null)throw 'absent';
+if(h.get('X')!==', b,a, , \u00ff')throw 'combined';
+'ok';
+"#,
+    );
+}
+
+#[test]
+fn header_has_observes_empty_values_and_mutations_during_name_conversion() {
+    succeeds(
+        r#"
+var h=new Headers(),calls=0;
+var key={toString:function(){calls++;if(calls===1)h.set('x','');else h.delete('x');return 'X';}};
+if(!h.has(key)||calls!==1||!h.has('x')||h.get('x')!=='')throw 'inserted';
+if(h.has(key)||calls!==2||h.has('x'))throw 'removed';
+'ok';
+"#,
+    );
+}
+
+#[test]
+fn header_reads_check_every_byte_of_the_converted_field_name() {
+    for start in (0..256).step_by(32) {
+        let source = format!(r#"
+var h=new Headers([['keep','yes']]);
+var allowed="!#$%&'*+-.^_`|~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+function read(method,name,valid){{
+    var result;
+    try{{result=h[method](name);}}catch(e){{
+        if(valid||!(e instanceof TypeError))throw e;
+        return;
+    }}
+    if(!valid||result!==(method==='get'?null:false))throw method+' '+name;
+}}
+for(var i={start};i<{end};i++){{
+    var c=String.fromCharCode(i),name='a'+c+'z',valid=allowed.indexOf(c)!==-1;
+    read('get',name,valid);read('has',name,valid);
+}}
+read('get','',false);read('has','',false);
+if(h.get('keep')!=='yes'||Array.from(h).length!==1)throw 'modified';
+'ok';
+"#, end = start + 32);
+        succeeds(&source);
+    }
+}
