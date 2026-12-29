@@ -459,7 +459,7 @@ impl<'a> CssBudget<'a> {
             .font_families
             .iter()
             .fold(0usize, |n, family| {
-                n.saturating_add(family.len() + std::mem::size_of::<String>())
+                n.saturating_add(family.bytes())
             })
             .saturating_add(
                 parent

@@ -58,7 +58,7 @@ pub(super) enum Order {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct TextStyle {
-    pub(super) families: Vec<String>,
+    pub(super) families: Vec<crate::css::FontFamily>,
     pub(super) wanted: Wanted,
     pub(super) settings: Option<Arc<crate::css::FontSettings>>,
     pub(super) anchor: Anchor,
@@ -103,7 +103,7 @@ impl Default for TextStyle {
 
 impl ComputedValues {
     /// Text values from the page around the outermost element.
-    pub(crate) fn set_text(&mut self, families: &[String], wanted: Wanted, settings: Option<Arc<crate::css::FontSettings>>, [letter, word]: [f64; 2], preserve: bool, rtl: bool) {
+    pub(crate) fn set_text(&mut self, families: &[crate::css::FontFamily], wanted: Wanted, settings: Option<Arc<crate::css::FontSettings>>, [letter, word]: [f64; 2], preserve: bool, rtl: bool) {
         self.text = Some(Arc::new(TextStyle { families: families.to_vec(), wanted, settings, letter, word, preserve, rtl, ..TextStyle::default() }));
     }
     /// Copied definitions keep the page values of their original image.
@@ -112,7 +112,7 @@ impl ComputedValues {
     }
     pub(super) fn text_record(&self) -> Option<(usize, usize)> {
         self.text.as_ref().map(|text| {
-            let names = text.families.iter().map(|name| name.capacity() + std::mem::size_of::<String>()).sum::<usize>();
+            let names = text.families.iter().map(crate::css::FontFamily::bytes).sum::<usize>();
             let settings = text.settings.as_ref().map_or(0, |settings| std::mem::size_of_val(&**settings) + settings.bytes());
             (Arc::as_ptr(text) as usize, std::mem::size_of::<TextStyle>() + 2 * std::mem::size_of::<usize>() + names + settings)
         })
@@ -180,39 +180,6 @@ fn property(key: &str) -> bool {
             | "glyph-orientation-vertical" | "unicode-bidi" | "direction" | "alignment-baseline"
             | "baseline-shift" | "text-decoration" | "text-decoration-line"
     ) || crate::css::font_settings::property(key)
-}
-
-/// Comma-separated family names. Quoted names keep their spacing.
-fn families(text: &str) -> Option<Vec<String>> {
-    let mut out = Vec::new();
-    let mut rest = text.trim();
-    loop {
-        let name = if let Some(quote) = rest.chars().next().filter(|c| matches!(c, '"' | '\'')) {
-            let end = rest[1..].find(quote)?;
-            let name = rest[1..1 + end].to_owned();
-            rest = rest[end + 2..].trim_start();
-            if !(rest.is_empty() || rest.starts_with(',')) {
-                return None;
-            }
-            name
-        } else {
-            let end = rest.find(',').unwrap_or(rest.len());
-            let name = rest[..end].split_ascii_whitespace().collect::<Vec<_>>().join(" ");
-            rest = &rest[end..];
-            if name.contains(['"', '\'', '(', ')', '/', ';']) || name.starts_with(|c: char| c.is_ascii_digit()) {
-                return None;
-            }
-            name
-        };
-        if name.is_empty() || name.len() > 256 || out.len() >= 32 {
-            return None;
-        }
-        out.push(name);
-        match rest.strip_prefix(',') {
-            Some(next) => rest = next.trim_start(),
-            None => return Some(out),
-        }
-    }
 }
 
 fn weight(text: &str, parent: u16) -> Option<u16> {
@@ -283,7 +250,7 @@ fn shorthand(style: &mut Style, parent: &Style, value: &str) -> ImageResult<bool
             size
         }
     };
-    let Some(families) = families(rest) else {
+    let Some(families) = crate::css::font_families::read(rest) else {
         return Ok(false);
     };
     let Some(size) = geometry::computed_font_size(&size, parent, true)? else {
@@ -351,7 +318,7 @@ fn set(style: &mut Style, parent: &Style, key: &str, value: &str) -> ImageResult
         };
     }
     match key {
-        "font-family" => assign!(families, families(value)),
+        "font-family" => assign!(families, crate::css::font_families::read(value)),
         "font-weight" => assign!(wanted.weight, weight(&lower, parent.text.wanted.weight)),
         "font-style" => assign!(wanted.slant, crate::css::font_slant(&lower)),
         "font-width" | "font-stretch" => assign!(wanted.width, crate::css::font_width(&lower)),

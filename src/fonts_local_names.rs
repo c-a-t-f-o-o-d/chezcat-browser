@@ -87,7 +87,7 @@ const NAMES: &[(&str, &str, &str)] = &[
 ];
 
 fn file(name: &str) -> Option<&'static str> {
-    NAMES.iter().find(|(_, full, postscript)| [full, postscript].iter().any(|own| own.eq_ignore_ascii_case(name))).map(|known| known.0)
+    NAMES.iter().find(|(_, full, postscript)| [full, postscript].iter().any(|own| crate::font::same_name(own, name))).map(|known| known.0)
 }
 
 impl Book {

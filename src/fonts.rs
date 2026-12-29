@@ -1,7 +1,8 @@
 //! Local and page font selection and a bounded glyph cache. System font files are input
 //! data; all parsing, measuring and rasterization belongs to our font module.
-use crate::css::FontSettings;
-use crate::font::{ColorBitmap, Font, GlyphBitmap};
+use crate::css::font_families::{Asked, Generic};
+use crate::css::{FontFamily, FontSettings};
+use crate::font::{same_name, ColorBitmap, Font, GlyphBitmap};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
@@ -250,11 +251,11 @@ impl Face {
     }
 
     fn named(&self, family: &str) -> bool {
-        self.family.eq_ignore_ascii_case(family)
+        same_name(&self.family, family)
             || self
                 .aliases
                 .iter()
-                .any(|alias| alias.eq_ignore_ascii_case(family))
+                .any(|alias| same_name(alias, family))
     }
 }
 
@@ -576,7 +577,7 @@ impl Plan {
         let mut plan = Self { version, faces, families: Vec::new(), bytes, unseen: Default::default() };
         for (index, face) in plan.faces.iter().enumerate().filter(|(_, face)| face.member()) {
             let name = &face.face.family;
-            match plan.families.iter_mut().find(|family| family.name.eq_ignore_ascii_case(name)) {
+            match plan.families.iter_mut().find(|family| same_name(&family.name, name)) {
                 Some(family) => family.faces.push(index),
                 None => plan.families.push(Family { name: name.clone(), faces: vec![index], reach: Default::default(), lowest: Arc::new(AtomicU32::new(u32::MAX)) }),
             }
@@ -602,7 +603,7 @@ impl Plan {
 }
 
 impl PageFonts {
-    fn family(&self, name: &str) -> Option<&Family> { self.0.families.iter().find(|family| family.name.eq_ignore_ascii_case(name)) }
+    fn family(&self, name: &str) -> Option<&Family> { self.0.families.iter().find(|family| same_name(&family.name, name)) }
 
     fn set(&self, index: usize, progress: Progress) {
         let Some(face) = self.0.faces.get(index) else { return };
@@ -798,7 +799,7 @@ impl PageFonts {
     pub(crate) fn late(&self, id: u64) { if let Some(index) = self.position(id) { self.set(index, Progress::Late); } }
 
     pub(crate) fn check(
-        &self, families: &[String], weight: u16, italic: bool, text: &str,
+        &self, families: &[FontFamily], weight: u16, italic: bool, text: &str,
         work: impl FnMut(usize) -> Result<(), String>,
     ) -> Result<bool, String> {
         Ok(self.matching(families, weight, italic, text, work)?.iter().all(|face| matches!(face.progress, Progress::Loaded | Progress::Late)))
@@ -807,7 +808,7 @@ impl PageFonts {
     /// The faces that this text can need.
     /// https://drafts.csswg.org/css-font-loading/#find-the-matching-font-faces
     pub(crate) fn matching(
-        &self, families: &[String], weight: u16, italic: bool, text: &str,
+        &self, families: &[FontFamily], weight: u16, italic: bool, text: &str,
         mut work: impl FnMut(usize) -> Result<(), String>,
     ) -> Result<Vec<FaceState>, String> {
         // A missing family has no page face to wait for. Only the chosen
@@ -817,9 +818,10 @@ impl PageFonts {
             return Ok(found);
         }
         let wanted = Wanted::new(weight, italic);
-        for name in families {
+        // No rule of a page has the name of a generic family.
+        for name in families.iter().filter_map(FontFamily::named) {
             work(self.0.faces.len().saturating_mul(2))?;
-            let named = self.0.faces.iter().filter(|face| face.member() && face.face.family.eq_ignore_ascii_case(name));
+            let named = self.0.faces.iter().filter(|face| face.member() && same_name(&face.face.family, name));
             let rank = |face: &PageFace| face.extent.rank(&wanted);
             let Some(best) = named.clone().map(rank).min() else { continue };
             for face in named.filter(|face| rank(face) == best) {
@@ -837,6 +839,14 @@ impl PageFonts {
         }
         Ok(found)
     }
+}
+
+/// The families that text falls back to, after its own ones.
+const LAST: [Asked<'static>; 4] = [Asked::Generic(Generic::Serif), Asked::Generic(Generic::SansSerif), Asked::Generic(Generic::Monospace), Asked::Generic(Generic::Math)];
+
+/// Whether a family is the installed font for formulas.
+pub(crate) fn is_math(family: Asked<'_>) -> bool {
+    match family { Asked::Named(name) => same_name(name, "Cambria Math"), Asked::Generic(generic) => generic == Generic::Math }
 }
 
 impl Book {
@@ -953,18 +963,19 @@ impl Book {
     /// Notice which unused faces of the page this text needs, and give the
     /// characters that wait for theirs. Matching works as for loaded faces:
     /// https://www.w3.org/TR/css-fonts-4/#cluster-matching
-    pub(crate) fn want(&self, families: &[String], wanted: &Wanted, text: &str) -> HashMap<char, Wait> {
+    pub(crate) fn want(&self, families: &[FontFamily], wanted: &Wanted, text: &str) -> HashMap<char, Wait> {
         let plan = &self.page_fonts.0;
         let mut waits = HashMap::new();
         if plan.families.is_empty() { return waits; }
-        let Some(lowest) = plan.families.iter().filter(|family| families.iter().any(|name| name.eq_ignore_ascii_case(&family.name)))
+        let Some(lowest) = plan.families.iter().filter(|family| families.iter().filter_map(FontFamily::named).any(|name| same_name(name, &family.name)))
             .map(|family| family.lowest.load(Ordering::Relaxed)).min().filter(|lowest| *lowest != u32::MAX) else { return waits };
         let mut before = None;
         for character in text.chars().filter(|character| *character as u32 >= lowest) {
             if before.replace(character) == Some(character) || waits.contains_key(&character) { continue; }
-            for name in families {
-                let Some(family) = self.page_fonts.family(name) else {
-                    if self.faces.iter().any(|face| face.named(name) && face.supports(character)) || self.system.as_ref().is_some_and(|system| system.on_use.draws(name, character)) { break; }
+            for asked in families {
+                let (name, generic) = match asked.asked() { Asked::Named(name) => (name, false), Asked::Generic(kind) => (matching::generic(kind).unwrap_or_default(), true) };
+                let Some(family) = self.page_fonts.family(name).filter(|_| !generic) else {
+                    if self.faces.iter().any(|face| !(generic && face.web) && face.named(name) && face.supports(character)) || self.system.as_ref().is_some_and(|system| system.on_use.draws(name, character)) { break; }
                     continue;
                 };
                 let near = plan.near(family, character);
@@ -1014,6 +1025,13 @@ impl Book {
         font: Arc<Font>,
     ) -> Result<(), String> {
         self.add_with_ranges(family, weight, italic, font, Vec::new())
+    }
+
+    /// Add a font as the installed one that a keyword stands for.
+    #[cfg(test)]
+    pub(crate) fn add_installed(&mut self, generic: Generic, font: Arc<Font>) {
+        let extent = Extent::new(400, false);
+        self.faces.push(Arc::new(Face::new(font, matching::generic(generic).unwrap().into(), extent, extent.nearest(&extent.usual()))));
     }
 
     #[cfg(test)]
@@ -1072,38 +1090,37 @@ impl Book {
     }
 
     #[cfg(test)]
-    pub fn select(&self, families: &[String], weight: u16, italic: bool) -> Option<Arc<Face>> {
+    pub fn select(&self, families: &[FontFamily], weight: u16, italic: bool) -> Option<Arc<Face>> {
         self.find(families, &Wanted::new(weight, italic), None)
     }
 
     #[cfg(test)]
-    pub fn resolve(&self, families: &[String], weight: u16, italic: bool, character: char) -> Option<Arc<Face>> {
+    pub fn resolve(&self, families: &[FontFamily], weight: u16, italic: bool, character: char) -> Option<Arc<Face>> {
         self.find(families, &Wanted::new(weight, italic), Some(character))
     }
 
     /// The face for a text, or for one character of it.
-    pub(crate) fn find(&self, families: &[String], wanted: &Wanted, character: Option<char>) -> Option<Arc<Face>> {
+    pub(crate) fn find(&self, families: &[FontFamily], wanted: &Wanted, character: Option<char>) -> Option<Arc<Face>> {
         // Only the math font has most mathematical letters and symbols.
-        self.first_of(families.iter().map(String::as_str).chain(["serif", "sans-serif", "monospace", "math"]), wanted, character).or_else(|| self.other(wanted, character?)).or_else(|| self.last(character?))
+        self.first_of(families.iter().map(FontFamily::asked).chain(LAST), wanted, character).or_else(|| self.other(wanted, character?)).or_else(|| self.last(character?))
     }
 
-    /// Mathematical text uses the "math" family before the text families. A
-    /// page font under one of these names wins over the system font.
-    pub(crate) fn select_math(&self, families: &[String], wanted: &Wanted, character: Option<char>) -> Option<Arc<Face>> {
-        self.first_of(families.iter().map(String::as_str).chain(["math", "serif", "sans-serif", "monospace"]), wanted, character).or_else(|| self.other(wanted, character?)).or_else(|| self.last(character?))
+    /// Mathematical text uses the "math" family before the text families.
+    pub(crate) fn select_math(&self, families: &[FontFamily], wanted: &Wanted, character: Option<char>) -> Option<Arc<Face>> {
+        self.first_of(families.iter().map(FontFamily::asked).chain([Asked::Generic(Generic::Math)]).chain(LAST), wanted, character).or_else(|| self.other(wanted, character?)).or_else(|| self.last(character?))
     }
 
     /// The first font of the list that is fit for a text. Its faces are looked
     /// up by these characters.
-    pub(crate) fn find_for(&self, families: &[String], wanted: &Wanted, characters: &[char], fit: &dyn Fn(&Face) -> bool) -> Option<Arc<Face>> {
+    pub(crate) fn find_for(&self, families: &[FontFamily], wanted: &Wanted, characters: &[char], fit: &dyn Fn(&Face) -> bool) -> Option<Arc<Face>> {
         self.find_before_last(families, wanted, characters, fit)
             .or_else(|| characters.iter().find_map(|&character| self.last(character)).filter(|face| fit(face)))
     }
 
     /// The same without the last choice, which only stands in for characters
     /// that no other font has.
-    pub(crate) fn find_before_last(&self, families: &[String], wanted: &Wanted, characters: &[char], fit: &dyn Fn(&Face) -> bool) -> Option<Arc<Face>> {
-        families.iter().map(String::as_str).chain(["serif", "sans-serif", "monospace", "math"])
+    pub(crate) fn find_before_last(&self, families: &[FontFamily], wanted: &Wanted, characters: &[char], fit: &dyn Fn(&Face) -> bool) -> Option<Arc<Face>> {
+        families.iter().map(FontFamily::asked).chain(LAST)
             .find_map(|family| characters.iter().find_map(|&character| self.first_of(std::iter::once(family), wanted, Some(character)).filter(|face| fit(face))))
             .or_else(|| self.installed(wanted, characters, fit))
     }
@@ -1136,12 +1153,15 @@ impl Book {
         self.system.as_ref()?.emoji().filter(|face| face.supports(character))
     }
 
-    fn first_of<'n>(&self, families: impl Iterator<Item = &'n str>, wanted: &Wanted, character: Option<char>) -> Option<Arc<Face>> {
+    fn first_of<'n>(&self, families: impl Iterator<Item = Asked<'n>>, wanted: &Wanted, character: Option<char>) -> Option<Arc<Face>> {
         for family in families {
-            if let Some(face) = self.best(family, wanted, character, false) {
-                return Some(face);
-            }
-            if ["math", "Cambria Math"].iter().any(|name| name.eq_ignore_ascii_case(family)) {
+            // A keyword leads to installed fonts, whatever names those of the page have.
+            let face = match family {
+                Asked::Named(name) => self.best(name, wanted, character, false),
+                Asked::Generic(generic) => matching::generic(generic).and_then(|name| self.best(name, wanted, character, true)),
+            };
+            if face.is_some() { return face; }
+            if is_math(family) {
                 if let Some(face) = self.math().filter(|face| character.is_none_or(|ch| face.supports(ch))) {
                     return Some(face);
                 }
@@ -1559,7 +1579,7 @@ pub(crate) mod tests {
             book.add_page_font(&rule(descriptors), &font).unwrap();
             let mut settings = FontSettings::default();
             assert!(settings.read("font-variation-settings", own));
-            let (families, settings) = (["F".to_owned()], settings.shared());
+            let (families, settings) = (["F".into()], settings.shared());
             let find = || book.find(&families, &Wanted::new(weight, false), None).unwrap().varied(settings.as_ref());
             assert!(Arc::ptr_eq(&find(), &find()));
             find()
@@ -1684,7 +1704,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_font_plan_and_its_changes_survive_as_bytes() {
-        let (side, families) = (crate::loader::numbered::Side::new(), ["F".to_owned()]);
+        let (side, families) = (crate::loader::numbered::Side::new(), ["F".into()]);
         let mut window = Book::empty();
         assert!(window.replan(crate::css::font_faces("@font-face{font-family:F;src:url(a)}@font-face{font-family:G;src:url(b)}").into_iter().map(rule).collect()));
         // The page finds out that its text needs a face, and the window hears of it.
@@ -1726,7 +1746,7 @@ pub(crate) mod tests {
         let rules = |source: &str, owner: usize, base: Option<&str>| crate::css::font_faces(source).into_iter()
             .map(|face| FaceRule { owner, inline: base.is_none(), layer: usize::MAX, face: Arc::new(face), base: Some(place(base.unwrap_or("page"))) }).collect::<Vec<_>>();
         let (one, two) = ("@font-face{font-family:F;src:url(a)}", "@font-face{font-family:F;src:url(b)}");
-        let families = ["F".to_owned()];
+        let families = ["F".into()];
         let ask = |book: &Book| { book.want(&families, &Wanted::new(400, false), "A"); book.page_fonts.take_wanted() };
         let mut book = Book::empty();
         assert!(!book.replan(Vec::new()) && book.replan(rules(one, 1, None)));
@@ -1778,7 +1798,7 @@ pub(crate) mod tests {
         for face in faces { book.plan_face(rule(face), Progress::Unused); }
         let plan = book.page_fonts.clone();
         let asked = |book: &Book, families: &[&str], weight: u16, text: &str| {
-            let families: Vec<String> = families.iter().map(|name| (*name).into()).collect();
+            let families: Vec<FontFamily> = families.iter().map(|name| (*name).into()).collect();
             book.want(&families, &Wanted::new(weight, false), text);
             plan.take_wanted()
         };
@@ -1870,6 +1890,43 @@ pub(crate) mod tests {
         assert!(page.waiting());
         assert_eq!(page.take_wanted().iter().map(|order| order.id).collect::<Vec<_>>(), [id]);
         assert!(!page.waiting() && page.take_wanted().is_empty());
+    }
+
+    #[test]
+    fn a_keyword_is_no_name_of_a_family() {
+        let font = Arc::new(Font::parse(&crate::font::tests::fixture_font()).unwrap());
+        let extent = Extent::new(400, false);
+        let mut book = Book::empty();
+        for name in ["Arial", "Times New Roman", "Comic Sans MS"] { book.faces.push(Arc::new(Face::new(font.clone(), name.into(), extent, extent.nearest(&extent.usual())))); }
+        for name in ["sans-serif", "math", "Arial"] { book.add(name.into(), 400, false, font.clone()).unwrap(); }
+        let named = |name: &str| FontFamily::Named(name.into());
+        let found = |families: &[FontFamily]| book.select(families, 400, false).map(|face| (face.family.clone(), face.web)).unwrap();
+        #[cfg(windows)]
+        for (keyword, family) in [("sans-serif", "Arial"), ("ui-sans-serif", "Arial"), ("serif", "Times New Roman"), ("cursive", "Comic Sans MS"), ("fantasy", "Comic Sans MS")] {
+            assert_eq!(found(&[keyword.into()]), (family.into(), false), "{keyword}");
+        }
+        // The page has fonts with these names, and one of them hides the installed one.
+        for name in ["sans-serif", "math", "Arial", "ARIAL"] { assert_eq!(found(&[named(name)]).1, true, "{name}"); }
+        // A name that no font has, and kinds without a font, leave it to the next family.
+        #[cfg(windows)]
+        for first in [named("cursive"), Generic::UiRounded.into(), Generic::Fangsong.into(), Generic::Nastaliq.into()] {
+            assert_eq!(found(&[first.clone(), "cursive".into()]), ("Comic Sans MS".into(), false), "{first}");
+        }
+    }
+
+    #[test]
+    fn names_compare_without_case_in_every_alphabet() {
+        let font = Arc::new(Font::parse(&crate::font::tests::fixture_font()).unwrap());
+        for (own, asked, same) in [("Straße", "STRASSE", true), ("ΣΊΣΥΦΟΣ", "σίσυφος", true), ("Шрифт", "шРИФТ", true), ("\u{c5}re", "A\u{30a}re", false), ("İ", "i", false), ("K", "\u{212a}", true), ("ıx", "ix", false)] {
+            let mut book = Book::empty();
+            book.add(own.into(), 400, false, font.clone()).unwrap();
+            assert_eq!(book.select(&[FontFamily::Named(asked.into())], 400, false).is_some(), same, "{own} {asked}");
+            let rule = crate::css::font_faces(&format!("@font-face{{font-family:'{own}';src:url(a)}}")).remove(0);
+            book = Book::empty();
+            book.replan(vec![FaceRule { owner: 1, inline: true, layer: usize::MAX, face: Arc::new(rule), base: None }]);
+            book.want(&[FontFamily::Named(asked.into())], &Wanted::new(400, false), "A");
+            assert_eq!(book.page_fonts.take_wanted().len(), usize::from(same), "{own} {asked}");
+        }
     }
 
     #[test]

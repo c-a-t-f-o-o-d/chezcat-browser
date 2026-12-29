@@ -250,7 +250,7 @@ pub(super) fn drawn_parts(settled: &Settled<'_>, style: &Style) -> Vec<Declarati
             // Each part of this shorthand has the whole value.
             "marker-start" | "marker-mid" | "marker-end" => run.list.last().map_or("unset", |(_, declaration)| &declaration.value).to_owned(),
             "font-weight" => style.font_weight.to_string(),
-            "font-family" => style.font_families.iter().map(|family| format!("\"{family}\"")).collect::<Vec<_>>().join(","),
+            "font-family" => style.font_families.iter().map(ToString::to_string).collect::<Vec<_>>().join(","),
             name if font_settings::property(name) => style.font_settings.as_deref().unwrap_or(&settings).text(name)?,
             name => style.font_choice.text(style.italic, name)?,
         };

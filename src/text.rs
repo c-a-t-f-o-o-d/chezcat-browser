@@ -48,7 +48,7 @@ fn is_selector(character: char) -> bool { matches!(character, '\u{180b}'..='\u{1
 pub struct FontSpec {
     book: Book,
     primary: Arc<Face>,
-    families: Vec<String>,
+    families: Vec<crate::css::FontFamily>,
     wanted: Wanted,
     pub size: f32,
     pub scale: i32,
@@ -183,11 +183,11 @@ fn attached(character: char) -> bool { unseen(character) || crate::bidi::mark(ch
 fn links(character: char) -> bool { crate::text_indic::links(character) || crate::text_clusters::links(character) }
 
 impl FontSpec {
-    pub fn new(book: &Book, families: &[String], weight: u16, italic: bool, size: f32) -> Option<Self> {
+    pub fn new(book: &Book, families: &[crate::css::FontFamily], weight: u16, italic: bool, size: f32) -> Option<Self> {
         Self::matching(book, families, Wanted::new(weight, italic), size)
     }
 
-    pub(crate) fn matching(book: &Book, families: &[String], wanted: Wanted, size: f32) -> Option<Self> {
+    pub(crate) fn matching(book: &Book, families: &[crate::css::FontFamily], wanted: Wanted, size: f32) -> Option<Self> {
         let primary = book.find(families, &wanted, None)?;
         let size = if size.is_finite() {
             size.clamp(1.0, 512.0)

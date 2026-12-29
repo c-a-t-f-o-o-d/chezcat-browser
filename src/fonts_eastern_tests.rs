@@ -20,7 +20,7 @@ pub(crate) fn book() -> (Book, Arc<Installed>) {
 pub(crate) fn wanted(weight: u16, language: Option<&str>) -> Wanted { Wanted { language: language.and_then(crate::text_language::system), ..Wanted::new(weight, false) } }
 
 fn family(book: &Book, families: &[&str], wanted: &Wanted, character: char) -> Option<String> {
-    let families: Vec<String> = families.iter().map(|name| (*name).to_owned()).collect();
+    let families: Vec<crate::css::FontFamily> = families.iter().map(|name| (*name).into()).collect();
     book.find(&families, wanted, Some(character)).map(|face| face.family.clone())
 }
 
@@ -63,7 +63,7 @@ fn a_font_is_read_once_a_text_uses_it_and_only_that_one() {
 fn a_page_can_name_the_families() {
     let (book, own) = book();
     for name in ["Yu Gothic", "yu gothic", "\u{6e38}\u{30b4}\u{30b7}\u{30c3}\u{30af}"] {
-        let face = book.find(&[name.to_owned()], &wanted(400, None), None).unwrap();
+        let face = book.find(&[name.into()], &wanted(400, None), None).unwrap();
         assert_eq!(face.family, "Yu Gothic");
         assert!(face.supports('a') && face.supports('\u{65e5}'));
         // `src: local()` of a rule finds the same font by its full name, and none by that of the family.

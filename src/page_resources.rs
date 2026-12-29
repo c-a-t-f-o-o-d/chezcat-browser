@@ -778,8 +778,8 @@ fn used_font_characters(loaded: &mut Loaded) -> HashMap<String, BTreeSet<u32>> {
                 if matches!(tag.as_str(), "input" | "textarea" | "select") =>
             {
                 // Empty editable controls need their Latin font before typing.
-                for family in &styles[node].font_families {
-                    used.entry(family.to_ascii_lowercase())
+                for family in styles[node].font_families.iter().filter_map(css::FontFamily::named) {
+                    used.entry(font::folded_name(family))
                         .or_default()
                         .extend(32..=126);
                 }
@@ -794,8 +794,8 @@ fn used_font_characters(loaded: &mut Loaded) -> HashMap<String, BTreeSet<u32>> {
         if text.is_empty() {
             continue;
         }
-        for family in &styles[node].font_families {
-            used.entry(family.to_ascii_lowercase())
+        for family in styles[node].font_families.iter().filter_map(css::FontFamily::named) {
+            used.entry(font::folded_name(family))
                 .or_default()
                 .extend(text.chars().map(u32::from));
         }
@@ -865,7 +865,7 @@ fn load_fonts(
     for rule in plan {
         let (face, base) = (rule.face.clone(), rule.base.clone().unwrap_or_else(|| loaded.base.clone()));
         check_cancel(cancel)?;
-        let characters = used.get(&face.family.to_ascii_lowercase());
+        let characters = used.get(&font::folded_name(&face.family));
         if !face.family.is_empty()
             && (characters.is_none()
                 || !face.ranges.is_empty()

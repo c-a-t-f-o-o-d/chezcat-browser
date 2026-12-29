@@ -2862,7 +2862,7 @@ fn selected_details(document: &Document, viewport: &layout::ViewportLayout, view
                     .map(|color| format!("#{color:06x}"))
                     .unwrap_or_else(|| "transparent".into())
             ),
-            format!("  font-family: {}", style.font_families.join(", ")),
+            format!("  font-family: {}", style.font_families.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")),
             format!("  font-size: {}px", style.font_size),
             format!("  font-weight: {}", style.font_weight),
             format!(

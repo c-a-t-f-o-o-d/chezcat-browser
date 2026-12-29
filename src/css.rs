@@ -60,6 +60,10 @@ mod custom_properties;
 mod font_values;
 #[path="css_font_choice.rs"]
 mod font_choice;
+#[path = "css_font_families.rs"]
+pub(crate) mod font_families;
+pub use font_families::FontFamily;
+use font_families::read as font_families;
 #[path = "css_font_sources.rs"]
 mod font_sources;
 pub use font_sources::FontSource;
@@ -720,7 +724,7 @@ pub struct Style {
     pub object_position: [ObjectPosition; 2],
     pub font_size: f32,
     pub root_font_size: f32,
-    pub font_families: Vec<String>,
+    pub font_families: Vec<FontFamily>,
     pub font_weight: u16,
     pub bold: bool,
     pub italic: bool,
@@ -2709,7 +2713,7 @@ fn font_face(body: &str) -> FontFace {
         }
         let value = declaration.value.trim();
         match declaration.name.as_str() {
-            "font-family" => if let Some(mut names) = font_families(value).filter(|names| names.len() == 1) { face.family = names.remove(0); },
+            "font-family" => if let Some(name) = font_families::name(value) { face.family = name; },
             "font-weight" => if let Some(weights) = font_weights(value) { (face.weight, face.heaviest) = weights; },
             "font-style" | "font-width" | "font-stretch" => {
                 let mut extent = face.extent();
@@ -2847,46 +2851,6 @@ fn css_unescape(value: &str) -> Option<String> {
     Some(out)
 }
 
-/// The words of a family without quotes, with one space between them. Each is a
-/// name, and none is a word that every property has.
-/// https://www.w3.org/TR/css-fonts-4/#family-name-syntax
-fn unquoted_family(text: &str) -> Option<String> {
-    let mut family = String::new();
-    let mut at = 0;
-    while at < text.len() {
-        let (word, end) = syntax::name_at(text, at)?;
-        if ["inherit", "initial", "unset", "revert", "revert-layer", "default"].iter().any(|wide| word.eq_ignore_ascii_case(wide)) { return None; }
-        if !family.is_empty() { family.push(' '); }
-        family.push_str(&word);
-        let rest = text[end..].trim_ascii_start();
-        at = text.len() - rest.len();
-        // White space stands between two words.
-        if at == end && !rest.is_empty() { return None; }
-    }
-    Some(family)
-}
-
-fn font_families(value: &str) -> Option<Vec<String>> {
-    let mut names = Vec::new();
-    for family in css_list(value)? {
-        // Lists have at least 20 items.
-        // https://www.w3.org/TR/css-values-4/#component-multipliers
-        if names.len() == 64 {
-            return None;
-        }
-        let name = if family.starts_with(['\'', '"']) {
-            css_string(family)?
-        } else {
-            unquoted_family(family)?
-        };
-        if name.is_empty() || name.len() > 256 {
-            return None;
-        }
-        names.push(name);
-    }
-    Some(names)
-}
-
 fn font_weight(value: &str, parent: u16) -> Option<u16> {
     match value {
         "normal" | "initial" => Some(400),
@@ -2918,10 +2882,10 @@ fn font_weight(value: &str, parent: u16) -> Option<u16> {
 }
 
 /// Size, line height, families, weight, slant and width.
-type FontShorthand = (String, Option<String>, Vec<String>, u16, crate::fonts::Slant, u16);
+type FontShorthand = (String, Option<String>, Vec<FontFamily>, u16, crate::fonts::Slant, u16);
 
 /// Use the same byte bound and finite shorthand grammar as a CSS declaration.
-pub(crate) fn font_check_query(value: &str) -> Option<(Vec<String>, u16, bool)> {
+pub(crate) fn font_check_query(value: &str) -> Option<(Vec<FontFamily>, u16, bool)> {
     if value.len() > 2048 {
         return None;
     }

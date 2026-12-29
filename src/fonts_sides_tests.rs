@@ -64,7 +64,7 @@ fn window() -> Book {
     let rules: String = fonts.iter().map(|font| format!("@font-face{{font-family:{};font-weight:100 900;src:url({})}}", font.0, font.0)).collect();
     assert!(book.replan(plan(&rules)));
     for (family, data) in fonts {
-        book.want(&[family.to_owned()], &Wanted::new(400, false), "A");
+        book.want(&[family.into()], &Wanted::new(400, false), "A");
         let orders = book.page_fonts.take_wanted();
         assert_eq!(orders.len(), 1, "{family}");
         book.settle(&orders[0], Arc::new(Font::parse(&data).unwrap())).unwrap();
@@ -79,7 +79,7 @@ fn draw(book: &Book) -> Drawing {
     let mut drawn = Drawing::new();
     for family in ["Fitted", "Documents", "Pictures", "Axis", "Plain", "Arial"] {
         for (weight, size) in [(400, 16.0), (700, 31.0)] {
-            let face = book.find(&[family.to_owned()], &Wanted::new(weight, false), None).unwrap();
+            let face = book.find(&[family.into()], &Wanted::new(weight, false), None).unwrap();
             assert_eq!(face.family, family);
             for glyph in 1..5 {
                 let image = face.glyph(glyph, size).unwrap();
@@ -191,7 +191,7 @@ fn faces_that_share_a_font_still_share_it_on_the_other_side() {
 fn each_thread_has_its_own_installed_fonts() {
     let use_all = || {
         let book = Book::system();
-        let read = |character| book.find(&["Arial".to_owned()], &Wanted::new(400, false), Some(character)).map(|face| (face.family.clone(), face.font.file()));
+        let read = |character| book.find(&["Arial".into()], &Wanted::new(400, false), Some(character)).map(|face| (face.family.clone(), face.font.file()));
         let files = [read('A'), read('\u{1f600}'), read('\u{4e2d}'), read('\u{ac00}'), book.math().map(|face| (face.family.clone(), face.font.file()))];
         assert!(Arc::ptr_eq(book.system.as_ref().unwrap(), Book::system().system.as_ref().unwrap()));
         // The book goes along, so that no address is used twice.
@@ -234,7 +234,7 @@ fn a_damaged_font_is_like_none() {
     bytes[at + 4..at + 6].fill(0xff);
     let page = SentBook::read(&mut crate::wire::Input::new(&bytes)).unwrap().open(None);
     assert_eq!(page.len() + 1, window.len());
-    let family = |name: &str| page.find(&[name.to_owned(), "Arial".to_owned()], &Wanted::new(400, false), Some('A')).unwrap().family.clone();
+    let family = |name: &str| page.find(&[name.into(), "Arial".into()], &Wanted::new(400, false), Some('A')).unwrap().family.clone();
     assert_eq!([family("Axis"), family("Plain")], ["Arial", "Plain"]);
 }
 

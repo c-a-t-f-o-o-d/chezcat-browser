@@ -31,7 +31,7 @@ fn rules() -> Vec<([u8; 4], Vec<u8>)> {
 fn font_of(fonts: &[(&str, Vec<u8>)]) -> FontSpec {
     let mut book = Book::empty();
     for (family, data) in fonts { book.add((*family).into(), 400, false, Arc::new(crate::font::Font::parse(data).unwrap())).unwrap(); }
-    let families: Vec<String> = fonts.iter().map(|font| font.0.into()).collect();
+    let families: Vec<crate::css::FontFamily> = fonts.iter().map(|font| font.0.into()).collect();
     FontSpec::new(&book, &families, 400, false, 100.0).unwrap()
 }
 fn ruled() -> FontSpec { font_of(&[("Rules", fixture_font_with(&MORE, rules()))]) }

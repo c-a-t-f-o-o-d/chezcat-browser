@@ -7,7 +7,7 @@ fn italic(weight: u16) -> Wanted { Wanted { slant: Slant::Italic, ..wanted(weigh
 
 /// The weight of the font for a text, and whether the painter makes it bold.
 fn weight(book: &crate::fonts::Book, name: &str, wanted: &Wanted) -> (u16, bool) {
-    let face = book.find(&[name.to_owned()], wanted, None).unwrap();
+    let face = book.find(&[name.into()], wanted, None).unwrap();
     (face.extent.weights.0, face.embolden(wanted))
 }
 

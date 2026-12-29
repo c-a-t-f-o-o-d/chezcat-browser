@@ -454,8 +454,8 @@ fn browser_font_changes_resync_carets_without_reloading_page_or_replacing_stale_
     use crate::profile::UiFont;
     let fixture = Fixture::new();
     let mut app = fixture.app("<title>Retained font page</title><p>Original page</p><script>var retainedFontPage = 17;</script>");
-    app.base_fonts.add("system-ui".into(), 400, false,
-        Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap())).unwrap();
+    app.base_fonts.add_installed(crate::css::font_families::Generic::SystemUi,
+        Arc::new(crate::font::Font::parse(&crate::font::tests::fixture_font()).unwrap()));
     app.resize(420, 260);
     app.find.set(&"o".repeat(20));
     app.find_open = true;

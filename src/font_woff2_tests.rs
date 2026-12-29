@@ -484,7 +484,7 @@ fn woff2_font_with_words_of_the_format_is_drawn_by_a_page() {
         </style><p style='font-family:Words'>AV<p style='font-family:Damaged'>AV").unwrap();
     let loaded = crate::loader::local(&crate::navigation::explicit(&page).unwrap()).unwrap();
     for family in ["Words", "Damaged"] {
-        let face = loaded.fonts.select(&[family.into()], 400, false).unwrap_or_else(|| panic!("{family} {:?}", loaded.events));
+        let face = loaded.fonts.select(&[crate::css::FontFamily::Named(family.into())], 400, false).unwrap_or_else(|| panic!("{family} {:?}", loaded.events));
         same(&face.font, &Font::parse(&fixture_font()).unwrap());
     }
     assert!(loaded.events.iter().any(|event| event.contains("damaged.woff2")), "{:?}", loaded.events);
@@ -501,14 +501,14 @@ fn woff2_page_fonts_load_and_share_one_collection_file() {
     std::fs::write(&page, "<style>
         @font-face{font-family:One;src:url(one.woff2) format('woff2')}
         @font-face{font-family:Plain;src:url(both.woff2#ChezCatGeometry) format(collection)}
-        @font-face{font-family:Math;src:url(both.woff2#ChezCatGeometrZ)}
+        @font-face{font-family:'Math';src:url(both.woff2#ChezCatGeometrZ)}
         @font-face{font-family:Other;src:url(both.woff2#Other),url(one.woff2)}
         @font-face{font-family:Wrong;src:url('missing.woff2#not a name')}
         @font-face{font-family:Cubic;src:url(cubic.otf) format('opentype')}
-        </style><p style='font-family:Cubic'>AV<p style='font-family:One'>AV<p style='font-family:Plain'>AV<p style='font-family:Math'>AV
+        </style><p style='font-family:Cubic'>AV<p style='font-family:One'>AV<p style='font-family:Plain'>AV<p style='font-family:\"Math\"'>AV
         <p style='font-family:Other'>AV<p style='font-family:Wrong'>AV").unwrap();
     let loaded = crate::loader::local(&crate::navigation::explicit(&page).unwrap()).unwrap();
-    let face = |family: &str| loaded.fonts.select(&[family.into()], 400, false).map(|face| face.font.clone());
+    let face = |family: &str| loaded.fonts.select(&[crate::css::FontFamily::Named(family.into())], 400, false).map(|face| face.font.clone());
     assert_eq!(loaded.fonts.len(), 5, "{:?}", loaded.events);
     same(&face("One").unwrap(), &Font::parse(&fixture_font()).unwrap());
     assert_eq!(face("Cubic").unwrap().contours(3), face("One").unwrap().contours(3));

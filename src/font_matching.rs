@@ -1,6 +1,7 @@
 //! Which face of a family a text gets: the width decides first, then the
 //! slant and then the weight.
 //! https://www.w3.org/TR/2026/WD-css-fonts-4-20261112/#font-style-matching
+use crate::css::font_families::Generic;
 
 /// A slant in tenths of a degree, clockwise as in CSS. Upright is 0.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -156,38 +157,44 @@ fn slant_rank(wanted: Slant, face: Slants) -> Rank {
 /// where they are: no font data is part of this program.
 pub(crate) struct SystemFamily {
     pub(crate) name: &'static str,
-    /// Generic families and other names that pages use for it.
+    /// The kinds of fonts that it stands for.
+    generics: &'static [Generic],
+    /// Other names that pages use for it.
     pub(crate) aliases: &'static [&'static str],
     /// Regular, bold, italic and bold italic files. Some families lack one.
     pub(crate) files: [&'static str; 4],
 }
 
 impl SystemFamily {
-    pub(super) fn named(&self, name: &str) -> bool { std::iter::once(&self.name).chain(self.aliases).any(|own| own.eq_ignore_ascii_case(name)) }
+    pub(super) fn named(&self, name: &str) -> bool { std::iter::once(&self.name).chain(self.aliases).any(|own| crate::font::same_name(own, name)) }
 }
 
-const fn family(name: &'static str, aliases: &'static [&'static str], files: [&'static str; 4]) -> SystemFamily { SystemFamily { name, aliases, files } }
+const fn family(name: &'static str, generics: &'static [Generic], aliases: &'static [&'static str], files: [&'static str; 4]) -> SystemFamily { SystemFamily { name, generics, aliases, files } }
+
+/// The family that a keyword stands for. No installed family is for one script
+/// alone, and none has rounded letters.
+pub(super) fn generic(generic: Generic) -> Option<&'static str> { SYSTEM.iter().find(|family| family.generics.contains(&generic)).map(|family| family.name) }
 
 /// All system fonts that text can use, apart from the one for formulas. The
 /// first family is the one of last resort.
 #[cfg(windows)]
 pub(crate) const SYSTEM: &[SystemFamily] = &[
-    family("Arial", &["sans-serif", "ui-sans-serif", "Helvetica"], ["arial.ttf", "arialbd.ttf", "ariali.ttf", "arialbi.ttf"]),
-    family("Times New Roman", &["serif", "ui-serif", "Times"], ["times.ttf", "timesbd.ttf", "timesi.ttf", "timesbi.ttf"]),
-    family("Courier New", &["monospace", "ui-monospace", "Courier"], ["cour.ttf", "courbd.ttf", "couri.ttf", "courbi.ttf"]),
-    family("Segoe UI", &["system-ui", "-apple-system", "BlinkMacSystemFont"], ["segoeui.ttf", "segoeuib.ttf", "segoeuii.ttf", "segoeuiz.ttf"]),
-    family("Verdana", &[], ["verdana.ttf", "verdanab.ttf", "verdanai.ttf", "verdanaz.ttf"]),
-    family("Georgia", &[], ["georgia.ttf", "georgiab.ttf", "georgiai.ttf", "georgiaz.ttf"]),
-    family("Tahoma", &[], ["tahoma.ttf", "tahomabd.ttf", "", ""]),
-    family("Consolas", &[], ["consola.ttf", "consolab.ttf", "consolai.ttf", "consolaz.ttf"]),
-    family("Trebuchet MS", &[], ["trebuc.ttf", "trebucbd.ttf", "trebucit.ttf", "trebucbi.ttf"]),
-    family("Comic Sans MS", &["cursive"], ["comic.ttf", "comicbd.ttf", "comici.ttf", "comicz.ttf"]),
+    family("Arial", &[Generic::SansSerif, Generic::UiSansSerif], &["Helvetica"], ["arial.ttf", "arialbd.ttf", "ariali.ttf", "arialbi.ttf"]),
+    family("Times New Roman", &[Generic::Serif, Generic::UiSerif], &["Times"], ["times.ttf", "timesbd.ttf", "timesi.ttf", "timesbi.ttf"]),
+    family("Courier New", &[Generic::Monospace, Generic::UiMonospace], &["Courier"], ["cour.ttf", "courbd.ttf", "couri.ttf", "courbi.ttf"]),
+    family("Segoe UI", &[Generic::SystemUi], &["-apple-system", "BlinkMacSystemFont"], ["segoeui.ttf", "segoeuib.ttf", "segoeuii.ttf", "segoeuiz.ttf"]),
+    family("Verdana", &[], &[], ["verdana.ttf", "verdanab.ttf", "verdanai.ttf", "verdanaz.ttf"]),
+    family("Georgia", &[], &[], ["georgia.ttf", "georgiab.ttf", "georgiai.ttf", "georgiaz.ttf"]),
+    family("Tahoma", &[], &[], ["tahoma.ttf", "tahomabd.ttf", "", ""]),
+    family("Consolas", &[], &[], ["consola.ttf", "consolab.ttf", "consolai.ttf", "consolaz.ttf"]),
+    family("Trebuchet MS", &[], &[], ["trebuc.ttf", "trebucbd.ttf", "trebucit.ttf", "trebucbi.ttf"]),
+    family("Comic Sans MS", &[Generic::Cursive, Generic::Fantasy], &[], ["comic.ttf", "comicbd.ttf", "comici.ttf", "comicz.ttf"]),
 ];
 #[cfg(not(windows))]
 pub(crate) const SYSTEM: &[SystemFamily] = &[
-    family("DejaVu Sans", &["sans-serif", "ui-sans-serif", "system-ui"], ["DejaVuSans.ttf", "DejaVuSans-Bold.ttf", "DejaVuSans-Oblique.ttf", "DejaVuSans-BoldOblique.ttf"]),
-    family("DejaVu Serif", &["serif", "ui-serif"], ["DejaVuSerif.ttf", "DejaVuSerif-Bold.ttf", "DejaVuSerif-Italic.ttf", "DejaVuSerif-BoldItalic.ttf"]),
-    family("DejaVu Sans Mono", &["monospace", "ui-monospace"], ["DejaVuSansMono.ttf", "DejaVuSansMono-Bold.ttf", "DejaVuSansMono-Oblique.ttf", "DejaVuSansMono-BoldOblique.ttf"]),
+    family("DejaVu Sans", &[Generic::SansSerif, Generic::UiSansSerif, Generic::SystemUi], &[], ["DejaVuSans.ttf", "DejaVuSans-Bold.ttf", "DejaVuSans-Oblique.ttf", "DejaVuSans-BoldOblique.ttf"]),
+    family("DejaVu Serif", &[Generic::Serif, Generic::UiSerif, Generic::Cursive, Generic::Fantasy], &[], ["DejaVuSerif.ttf", "DejaVuSerif-Bold.ttf", "DejaVuSerif-Italic.ttf", "DejaVuSerif-BoldItalic.ttf"]),
+    family("DejaVu Sans Mono", &[Generic::Monospace, Generic::UiMonospace], &[], ["DejaVuSansMono.ttf", "DejaVuSansMono-Bold.ttf", "DejaVuSansMono-Oblique.ttf", "DejaVuSansMono-BoldOblique.ttf"]),
 ];
 
 #[cfg(test)]

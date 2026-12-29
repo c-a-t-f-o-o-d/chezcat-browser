@@ -65,7 +65,7 @@ fn a_page_uses_more_than_a_thousand_faces_of_its_sheet() {
     let mut book = Book::empty();
     assert!(book.replan(rules(&sheet)));
     assert_eq!(book.page_fonts.states().count(), 1503);
-    let families = ["F".to_owned()];
+    let families = ["F".into()];
     let asked = |book: &Book, weight, text: &str| { book.want(&families, &Wanted::new(weight, false), text); book.page_fonts.take_wanted() };
     let names = |orders: &[Order]| orders.iter().map(|order| url(&order.face)).collect::<Vec<_>>();
     let orders = asked(&book, 400, "AV");

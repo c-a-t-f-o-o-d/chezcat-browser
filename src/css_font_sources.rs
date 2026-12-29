@@ -27,9 +27,8 @@ fn entry(text: &str) -> Result<FontSource, String> {
     let malformed = || format!("src has a malformed entry: {}", text.chars().take(80).collect::<String>());
     let (name, argument, mut rest) = css_function(text).ok_or_else(malformed)?;
     if name.eq_ignore_ascii_case("local") {
-        if !rest.trim().is_empty() || generic(argument.trim()) { return Err(malformed()); }
-        let mut names = font_families(argument).filter(|names| names.len() == 1).ok_or_else(malformed)?;
-        return Ok(FontSource::Local(names.remove(0)));
+        if !rest.trim().is_empty() { return Err(malformed()); }
+        return font_families::name(argument).map(FontSource::Local).ok_or_else(malformed);
     }
     if !name.eq_ignore_ascii_case("url") { return Err(malformed()); }
     let url = css_address(argument).filter(|url| !url.is_empty()).ok_or_else(malformed)?;
@@ -70,12 +69,6 @@ fn technologies(argument: &str) -> Option<bool> {
         known &= crate::font::known_technology(&syntax::only_name(name.trim())?)?;
     }
     Some(known)
-}
-
-/// A word for a kind of font is no name without quotes.
-fn generic(name: &str) -> bool {
-    ["serif", "sans-serif", "cursive", "fantasy", "monospace", "system-ui", "math", "ui-serif", "ui-sans-serif", "ui-monospace", "ui-rounded"]
-        .iter().any(|word| name.eq_ignore_ascii_case(word))
 }
 
 /// The ranges of characters. One that is none makes the whole value invalid.
