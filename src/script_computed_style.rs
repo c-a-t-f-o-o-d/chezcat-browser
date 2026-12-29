@@ -362,7 +362,6 @@ enum ComputedProperty {
     TabSize,
     WordSpacing,
     LetterSpacing,
-    WhiteSpace,
     OverflowWrap,
     WordBreak,
     Hyphens,
@@ -382,7 +381,7 @@ enum ComputedProperty {
     Text(&'static str),
 }
 /// The names of such properties for scripts and in CSS, and what they mean.
-const TEXT_PROPERTIES: [(&str, &str, &str); 22] = [
+const TEXT_PROPERTIES: [(&str, &str, &str); 24] = [
     ("fontStyle", "font-style", "font-style"),
     ("fontWidth", "font-width", "font-width"),
     ("fontStretch", "font-stretch", "font-width"),
@@ -404,6 +403,8 @@ const TEXT_PROPERTIES: [(&str, &str, &str); 22] = [
     ("fontKerning", "font-kerning", "font-kerning"),
     ("direction", "direction", "direction"),
     ("unicodeBidi", "unicode-bidi", "unicode-bidi"),
+    ("whiteSpace", "white-space", "white-space"),
+    ("whiteSpaceTrim", "white-space-trim", "white-space-trim"),
     ("textAlign", "text-align", "text-align"),
 ];
 impl ComputedProperty {
@@ -433,7 +434,6 @@ impl ComputedProperty {
             "wordBreak" | "word-break" => Some(Self::WordBreak),
             "hyphens" => Some(Self::Hyphens),
             "lineBreak" | "line-break" => Some(Self::LineBreak),
-            "whiteSpace" | "white-space" => Some(Self::WhiteSpace),
             "whiteSpaceCollapse" | "white-space-collapse" => Some(Self::WhiteSpaceCollapse),
             "textWrapMode" | "text-wrap-mode" => Some(Self::TextWrapMode),
             "fontSize" | "font-size" => Some(Self::FontSize),
@@ -464,7 +464,6 @@ impl ComputedProperty {
         if name.eq_ignore_ascii_case("word-break") { return Some(Self::WordBreak); }
         if name.eq_ignore_ascii_case("hyphens") { return Some(Self::Hyphens); }
         if name.eq_ignore_ascii_case("line-break") { return Some(Self::LineBreak); }
-        if name.eq_ignore_ascii_case("white-space") { return Some(Self::WhiteSpace); }
         if name.eq_ignore_ascii_case("white-space-collapse") { return Some(Self::WhiteSpaceCollapse); }
         if name.eq_ignore_ascii_case("text-wrap-mode") { return Some(Self::TextWrapMode); }
         if name.eq_ignore_ascii_case("content-visibility") { return Some(Self::ContentVisibility); }
@@ -719,8 +718,8 @@ impl Bridge<'_> {
             return self.computed_transform_value(node);
         }
         let geometry=self.state.geometry.as_mut().ok_or("Computed style requires the actual document renderer.")?;
-        let snapshot=if matches!(property,ComputedProperty::Text(_)|ComputedProperty::FontWeight|ComputedProperty::ImageRendering|ComputedProperty::TextIndent|ComputedProperty::LineHeight|ComputedProperty::ObjectPosition|ComputedProperty::ObjectFit|ComputedProperty::Display|ComputedProperty::Color|ComputedProperty::Visibility|ComputedProperty::ContentVisibility|ComputedProperty::PointerEvents|ComputedProperty::Float|ComputedProperty::Clear|ComputedProperty::ZIndex|ComputedProperty::Order|ComputedProperty::JustifyItems|ComputedProperty::JustifySelf|ComputedProperty::TabSize|ComputedProperty::WordSpacing|ComputedProperty::LetterSpacing|ComputedProperty::OverflowWrap|ComputedProperty::WordBreak|ComputedProperty::Hyphens|ComputedProperty::LineBreak|ComputedProperty::WhiteSpace|ComputedProperty::WhiteSpaceCollapse|ComputedProperty::TextWrapMode){geometry.presentation_snapshot(self.doc,self.forms,&mut self.state.host_work,&mut self.state.copy_work)?}else{geometry.computed_snapshot(self.doc,self.forms,&mut self.state.host_work,&mut self.state.copy_work)?};
-        if matches!(property,ComputedProperty::Text(_)|ComputedProperty::FontWeight|ComputedProperty::ImageRendering|ComputedProperty::TextIndent|ComputedProperty::LineHeight|ComputedProperty::ObjectPosition|ComputedProperty::ObjectFit|ComputedProperty::Display|ComputedProperty::Color|ComputedProperty::Visibility|ComputedProperty::ContentVisibility|ComputedProperty::PointerEvents|ComputedProperty::Float|ComputedProperty::Clear|ComputedProperty::ZIndex|ComputedProperty::Order|ComputedProperty::JustifyItems|ComputedProperty::JustifySelf|ComputedProperty::TabSize|ComputedProperty::WordSpacing|ComputedProperty::LetterSpacing|ComputedProperty::OverflowWrap|ComputedProperty::WordBreak|ComputedProperty::Hyphens|ComputedProperty::LineBreak|ComputedProperty::WhiteSpace|ComputedProperty::WhiteSpaceCollapse|ComputedProperty::TextWrapMode){
+        let snapshot=if matches!(property,ComputedProperty::Text(_)|ComputedProperty::FontWeight|ComputedProperty::ImageRendering|ComputedProperty::TextIndent|ComputedProperty::LineHeight|ComputedProperty::ObjectPosition|ComputedProperty::ObjectFit|ComputedProperty::Display|ComputedProperty::Color|ComputedProperty::Visibility|ComputedProperty::ContentVisibility|ComputedProperty::PointerEvents|ComputedProperty::Float|ComputedProperty::Clear|ComputedProperty::ZIndex|ComputedProperty::Order|ComputedProperty::JustifyItems|ComputedProperty::JustifySelf|ComputedProperty::TabSize|ComputedProperty::WordSpacing|ComputedProperty::LetterSpacing|ComputedProperty::OverflowWrap|ComputedProperty::WordBreak|ComputedProperty::Hyphens|ComputedProperty::LineBreak|ComputedProperty::WhiteSpaceCollapse|ComputedProperty::TextWrapMode){geometry.presentation_snapshot(self.doc,self.forms,&mut self.state.host_work,&mut self.state.copy_work)?}else{geometry.computed_snapshot(self.doc,self.forms,&mut self.state.host_work,&mut self.state.copy_work)?};
+        if matches!(property,ComputedProperty::Text(_)|ComputedProperty::FontWeight|ComputedProperty::ImageRendering|ComputedProperty::TextIndent|ComputedProperty::LineHeight|ComputedProperty::ObjectPosition|ComputedProperty::ObjectFit|ComputedProperty::Display|ComputedProperty::Color|ComputedProperty::Visibility|ComputedProperty::ContentVisibility|ComputedProperty::PointerEvents|ComputedProperty::Float|ComputedProperty::Clear|ComputedProperty::ZIndex|ComputedProperty::Order|ComputedProperty::JustifyItems|ComputedProperty::JustifySelf|ComputedProperty::TabSize|ComputedProperty::WordSpacing|ComputedProperty::LetterSpacing|ComputedProperty::OverflowWrap|ComputedProperty::WordBreak|ComputedProperty::Hyphens|ComputedProperty::LineBreak|ComputedProperty::WhiteSpaceCollapse|ComputedProperty::TextWrapMode){
             let Some(presentation)=snapshot.read_presentation(node).map_err(|_|"Computed presentation unavailable within CSS cascade limits.")?else{return Ok(Value::String(String::new()));};
             if let ComputedProperty::Text(name)=property {
                 self.state.work(64)?;
@@ -770,7 +769,7 @@ impl Bridge<'_> {
                 self.state.copies(text.text().len())?;
                 let mut value=String::new();value.try_reserve_exact(text.text().len()).map_err(|_|"Computed spacing serialization reservation failed.")?;value.push_str(text.text());return Ok(Value::String(value));
             }
-            let keyword=match property{ComputedProperty::ImageRendering=>Some(presentation.image_rendering.text()),ComputedProperty::ObjectFit=>Some(presentation.object_fit.text()),ComputedProperty::Display=>Some(presentation.display),ComputedProperty::Visibility=>Some(if presentation.visible{"visible"}else{"hidden"}),ComputedProperty::ContentVisibility=>Some(if presentation.skip_contents{"hidden"}else{"visible"}),ComputedProperty::PointerEvents=>Some(presentation.pointer_events.text()),ComputedProperty::Float=>Some(presentation.float.text()),ComputedProperty::Clear=>Some(presentation.clear.text()),ComputedProperty::ZIndex=>Some(presentation.z_index.as_ref().map_or("auto",|value|value.text())),ComputedProperty::Order=>Some(presentation.order.text()),ComputedProperty::JustifyItems=>Some(presentation.justify_items.as_css().ok_or("Computed justify-items winner is unavailable.")?),ComputedProperty::JustifySelf=>Some(presentation.justify_self.as_css().ok_or("Computed justify-self winner is unavailable.")?),ComputedProperty::OverflowWrap=>Some(presentation.overflow_wrap.text()),ComputedProperty::WordBreak=>Some(presentation.word_break.text()),ComputedProperty::Hyphens=>Some(presentation.hyphens.text()),ComputedProperty::LineBreak=>Some(presentation.line_break.text()),ComputedProperty::WhiteSpace=>Some(white_space_text(presentation.white_space)),ComputedProperty::WhiteSpaceCollapse=>Some(crate::css::whitespace_components(presentation.white_space).0),ComputedProperty::TextWrapMode=>Some(crate::css::whitespace_components(presentation.white_space).1),_=>None};
+            let keyword=match property{ComputedProperty::ImageRendering=>Some(presentation.image_rendering.text()),ComputedProperty::ObjectFit=>Some(presentation.object_fit.text()),ComputedProperty::Display=>Some(presentation.display),ComputedProperty::Visibility=>Some(if presentation.visible{"visible"}else{"hidden"}),ComputedProperty::ContentVisibility=>Some(if presentation.skip_contents{"hidden"}else{"visible"}),ComputedProperty::PointerEvents=>Some(presentation.pointer_events.text()),ComputedProperty::Float=>Some(presentation.float.text()),ComputedProperty::Clear=>Some(presentation.clear.text()),ComputedProperty::ZIndex=>Some(presentation.z_index.as_ref().map_or("auto",|value|value.text())),ComputedProperty::Order=>Some(presentation.order.text()),ComputedProperty::JustifyItems=>Some(presentation.justify_items.as_css().ok_or("Computed justify-items winner is unavailable.")?),ComputedProperty::JustifySelf=>Some(presentation.justify_self.as_css().ok_or("Computed justify-self winner is unavailable.")?),ComputedProperty::OverflowWrap=>Some(presentation.overflow_wrap.text()),ComputedProperty::WordBreak=>Some(presentation.word_break.text()),ComputedProperty::Hyphens=>Some(presentation.hyphens.text()),ComputedProperty::LineBreak=>Some(presentation.line_break.text()),ComputedProperty::WhiteSpaceCollapse=>Some(crate::css::whitespace_components(presentation.white_space).0),ComputedProperty::TextWrapMode=>Some(crate::css::whitespace_components(presentation.white_space).1),_=>None};
             if let Some(text)=keyword{self.state.copies(text.len())?;let mut value=String::new();value.try_reserve_exact(text.len()).map_err(|_|"Computed display serialization reservation failed.")?;value.push_str(text);return Ok(Value::String(value));}
             self.state.work(64)?;let mut text=transform::NumberText::new();let color=presentation.color;
             std::fmt::write(&mut text,format_args!("rgb({}, {}, {})",(color>>16)&255,(color>>8)&255,color&255)).map_err(|_|"Computed color serialization overflow.")?;
@@ -814,7 +813,7 @@ impl Bridge<'_> {
             return Ok(Value::String(result));
         }
         let (first, second) = match property {
-            ComputedProperty::FontWeight|ComputedProperty::ImageRendering|ComputedProperty::TextIndent|ComputedProperty::LineHeight|ComputedProperty::ObjectPosition|ComputedProperty::ObjectFit|ComputedProperty::Display|ComputedProperty::Color|ComputedProperty::Visibility|ComputedProperty::ContentVisibility|ComputedProperty::PointerEvents|ComputedProperty::Float|ComputedProperty::Clear|ComputedProperty::ZIndex|ComputedProperty::Order|ComputedProperty::JustifyItems|ComputedProperty::JustifySelf|ComputedProperty::TabSize|ComputedProperty::WordSpacing|ComputedProperty::LetterSpacing|ComputedProperty::OverflowWrap|ComputedProperty::WordBreak|ComputedProperty::Hyphens|ComputedProperty::LineBreak|ComputedProperty::WhiteSpace|ComputedProperty::WhiteSpaceCollapse|ComputedProperty::TextWrapMode=>unreachable!("presentation has dedicated native serialization"),
+            ComputedProperty::FontWeight|ComputedProperty::ImageRendering|ComputedProperty::TextIndent|ComputedProperty::LineHeight|ComputedProperty::ObjectPosition|ComputedProperty::ObjectFit|ComputedProperty::Display|ComputedProperty::Color|ComputedProperty::Visibility|ComputedProperty::ContentVisibility|ComputedProperty::PointerEvents|ComputedProperty::Float|ComputedProperty::Clear|ComputedProperty::ZIndex|ComputedProperty::Order|ComputedProperty::JustifyItems|ComputedProperty::JustifySelf|ComputedProperty::TabSize|ComputedProperty::WordSpacing|ComputedProperty::LetterSpacing|ComputedProperty::OverflowWrap|ComputedProperty::WordBreak|ComputedProperty::Hyphens|ComputedProperty::LineBreak|ComputedProperty::WhiteSpaceCollapse|ComputedProperty::TextWrapMode=>unreachable!("presentation has dedicated native serialization"),
             ComputedProperty::Text(_) => unreachable!("these values were given above"),
             ComputedProperty::FontSize => unreachable!("font-size uses actual native pixel serialization"),
             ComputedProperty::TouchAction => {
@@ -906,16 +905,6 @@ fn tab_size_text(value:Option<crate::css::TabSize>)->Result<transform::NumberTex
 #[cfg(test)]
 #[path="script_computed_tab_size_tests.rs"]
 mod tab_size_tests;
-
-// The native enum represents these collapse/wrap states with no additional trim.
-fn white_space_text(value: crate::css::WhiteSpace) -> &'static str {
-    use crate::css::WhiteSpace::*;
-    match value {
-        Normal => "normal", NoWrap => "nowrap", Pre => "pre", PreWrap => "pre-wrap",
-        PreLine => "pre-line", PreLineNoWrap => "preserve-breaks nowrap",
-        BreakSpaces => "break-spaces", BreakSpacesNoWrap => "break-spaces nowrap",
-    }
-}
 
 #[cfg(test)]
 #[path="script_computed_white_space_tests.rs"]

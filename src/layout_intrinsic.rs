@@ -48,7 +48,9 @@ impl Engine<'_> {
             let (mut line_width, mut seen_word) = (0i32, false);
             let mut line_last = None;
             inline.ascii_tail = 0;
-            for word in line.split(text_breaks::blank).filter(|word| !word.is_empty()) {
+            // White space before the end of a line hangs.
+            let shown = if keeps_lines && line.ends_with(['\r', '\n']) { line.trim_end_matches(|character| text_breaks::blank(character) || white_space::other_space(character)) } else { line };
+            for word in shown.split(text_breaks::blank).filter(|word| !word.is_empty()) {
                 let mut at = 0;
                 if levels.is_some() || breaks.is_some() {
                     let start = word.as_ptr() as usize - text.as_ptr() as usize;
@@ -483,15 +485,18 @@ impl Engine<'_> {
         let mut inline_info = None;
         let mut value = match &self.doc.nodes[node].kind {
             NodeKind::Comment(_) | NodeKind::ProcessingInstruction { .. } | NodeKind::DocumentFragment | NodeKind::DocumentType(_) => Intrinsic::default(),
-            NodeKind::Text(text) | NodeKind::Cdata(text) if matches!(style.white_space, WhiteSpace::Normal | WhiteSpace::NoWrap | WhiteSpace::PreLine | WhiteSpace::PreLineNoWrap) => {
+            NodeKind::Text(_) | NodeKind::Cdata(_) if matches!(style.white_space, WhiteSpace::Normal | WhiteSpace::NoWrap | WhiteSpace::PreLine | WhiteSpace::PreLineNoWrap) => {
+                let laid = self.laid_text(node).unwrap_or(white_space::LaidText::Own(""));
+                let text = &*laid;
                 let levels = self.known_levels(node).filter(|levels| levels.iter().any(|level| level.0[0] % 2 == 1 || joins(level)));
                 let breaks = self.node_breaks(node, text);
-                let (value, inline) = self.collapsed_text_inline_intrinsic(text, levels.as_deref(), breaks.as_deref(), &style);
+                let (value, inline) = self.collapsed_text_inline_intrinsic(self.measured_text(node, text), levels.as_deref(), breaks.as_deref(), &style);
                 inline_info = Some(inline);
                 value
             }
-            NodeKind::Text(text) | NodeKind::Cdata(text) => {
-                let (value, inline) = self.preserved_text_intrinsic(node, text, &style);
+            NodeKind::Text(_) | NodeKind::Cdata(_) => {
+                let text = self.laid_text(node).unwrap_or(white_space::LaidText::Own(""));
+                let (value, inline) = self.preserved_text_intrinsic(node, &text, &style);
                 inline_info = Some(inline);
                 value
             }

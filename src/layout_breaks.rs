@@ -106,7 +106,7 @@ impl Engine<'_> {
             self.find_breaks(self.line_container(node));
             self.breaks.nodes.entry(node).or_insert(None);
         }
-        let own = matches!(&self.doc.nodes[node].kind, NodeKind::Text(own) | NodeKind::Cdata(own) if own.len() == text.len());
+        let own = self.laid_text(node).is_some_and(|own| own.len() == text.len());
         if own { self.breaks.nodes[&node].clone() } else { own_lines(text, &self.styles[node]) }
     }
 
@@ -125,7 +125,8 @@ impl Engine<'_> {
             }
             let Some(style) = self.styles.get(node) else { continue };
             match &self.doc.nodes[node].kind {
-                NodeKind::Text(text) | NodeKind::Cdata(text) => {
+                NodeKind::Text(_) | NodeKind::Cdata(_) => {
+                    let Some(text) = self.laid_text(node) else { continue };
                     starts.push((node, at));
                     lines.pieces.push((at, Piece::Text(node)));
                     let mode = style.white_space;
@@ -283,8 +284,8 @@ impl Engine<'_> {
         // between two spaces.
         let ends = |at: usize| wraps && (breaks[at].soft() || every && at > 0 && characters[at - 1] == ' ');
         let end = |at: usize| (at + 1..count).find(|&at| ends(at)).unwrap_or(count);
-        // Spaces hang at the end of a line in `pre-wrap`.
-        let solid = |start: usize, end: usize| if every { end - start } else { characters[start..end].iter().rposition(|&character| character != ' ').map_or(0, |last| last + 1) };
+        // White space at the end of a line can hang.
+        let solid = |start: usize, end: usize| characters[start..end].iter().rposition(|&character| white_space::hangs(style.white_space, character).is_none()).map_or(0, |last| last + 1);
         let advance = self.space_width(style);
         let shaped = self.spaced_shape(text, style, self.preserved_word_spacing(text, style));
         let fitting = |start: usize, available: i32| shaped.as_ref().map_or_else(|| (available.max(0) / advance) as usize, |shape| shape.fitting_count(start, available));
@@ -378,7 +379,8 @@ impl Engine<'_> {
         for (character, &at) in word.chars().zip(breaks) {
             let ends = if emergency { at == Break::Hyphen || character != SOFT_HYPHEN && !crate::text_graphemes::goes_on(&part, character) } else { at != Break::Never };
             if !part.is_empty() && ends {
-                widths.push(measure(&part).saturating_add(if at == Break::Hyphen { hyphen } else { 0 }));
+                let shown = part.trim_end_matches(|character| white_space::other_space(character) && white_space::hangs(style.white_space, character).is_some());
+                widths.push(measure(shown).saturating_add(if at == Break::Hyphen { hyphen } else { 0 }));
                 part.clear();
             }
             part.push(character);

@@ -54,7 +54,8 @@ fn pre_line_crlf_is_one_break_without_rewriting_the_dom() {
     let node = doc.nodes.iter().position(|n| matches!(&n.kind, NodeKind::Text(s) if s == "alpha")).unwrap();
     doc.nodes[node].kind = NodeKind::Text("alpha\r\n beta\r gamma\n delta".into());
     let actual = build_viewport(&doc, 400, 480, 1.0, &HashMap::new(), &HashMap::new());
-    let (_, expected) = page("alpha<br>beta<br>gamma<br>delta", "normal", 400);
+    let (_, expected) = page("alpha<br>beta gamma<br>delta", "normal", 400);
+    // A carriage return alone is a space.
     for text in ["alpha", "beta", "gamma", "delta"] {
         let a = run(&actual, text); let e = run(&expected, text);
         assert_eq!((a.x, a.y), (e.x, e.y));

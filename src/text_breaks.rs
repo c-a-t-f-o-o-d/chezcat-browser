@@ -257,6 +257,15 @@ impl Before {
 /// https://www.w3.org/TR/css-text-3/#line-break-details
 pub(crate) fn holds_boxes(character: char) -> bool { character != '\u{a0}' && matches!(Unit::of(character).class, GL | WJ | ZWJ) }
 
+/// Whether text in the script of this character goes on in the next line of its
+/// source without a space: wide characters, other than Hangul and pictures.
+pub(crate) fn unspaced(character: char) -> bool {
+    if character < '\u{2e80}' || matches!(character, '\u{1f000}'..='\u{1faff}') { return false; }
+    let hangul = matches!(character, '\u{302e}' | '\u{302f}' | '\u{3131}'..='\u{318e}' | '\u{3200}'..='\u{321e}' | '\u{3260}'..='\u{327e}'
+        | '\u{a960}'..='\u{a97c}' | '\u{ac00}'..='\u{d7fb}' | '\u{ffa0}'..='\u{ffdc}');
+    !hangul && character != '\u{3000}' && Unit::of(character).wide
+}
+
 /// Whether a line can or has to end before each character. The first has none.
 /// `manners` holds what the page asks from each place on, in their order.
 pub(crate) fn breaks(text: &[char], manners: &[(usize, Manner)]) -> Vec<Break> {

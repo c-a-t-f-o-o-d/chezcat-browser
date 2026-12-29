@@ -68,6 +68,7 @@ table! {
     "text-shadow" YES;
     "text-decoration-line" NO (underline);
     "white-space-collapse" YES {to, from => to.0.white_space = text_values::joined(from.0.white_space, to.0.white_space)};
+    "white-space-trim" NO (white_space_trim);
     "text-wrap-mode" YES {to, from => to.0.white_space = text_values::joined(to.0.white_space, from.0.white_space)};
     "tab-size" YES (tab_size, tab_size_known);
     "overflow-wrap" YES (overflow_wrap);
@@ -257,7 +258,7 @@ const SHORTHANDS: &[(&str, &[&str])] = &[
     ("scroll-margin", &["scroll-margin-top", "scroll-margin-right", "scroll-margin-bottom", "scroll-margin-left"]),
     ("scroll-padding", &["scroll-padding-top", "scroll-padding-right", "scroll-padding-bottom", "scroll-padding-left"]),
     ("text-decoration", &["text-decoration-line"]),
-    ("white-space", &["white-space-collapse", "text-wrap-mode"]),
+    ("white-space", &["white-space-collapse", "text-wrap-mode", "white-space-trim"]),
 ];
 
 /// The place of a longhand in the table.

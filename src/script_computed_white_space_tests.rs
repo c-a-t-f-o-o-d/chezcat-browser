@@ -18,6 +18,29 @@ target.style.whiteSpace='none nowrap preserve-breaks';if(saved.whiteSpace!=='pre
 "#);
 }
 #[test]
+fn computed_white_space_names_what_is_trimmed(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var target=document.getElementById('target'),saved=getComputedStyle(target),style=target.style;target.className='';
+if(!('whiteSpaceTrim' in saved)||saved.whiteSpaceTrim!=='none')throw 'initial';
+for(var entry of [['discard-inner discard-before','discard-before discard-inner'],['none','none'],['discard-after','discard-after']]){style.whiteSpaceTrim=entry[0];if(saved.whiteSpaceTrim!==entry[1]||saved.getPropertyValue('WHITE-SPACE-TRIM')!==entry[1]||style.whiteSpaceTrim!==entry[1])throw 'value '+entry[0]+' '+style.whiteSpaceTrim;}
+style.whiteSpaceTrim='discard';if(style.whiteSpaceTrim!=='discard-after')throw 'invalid value';
+for(var entry of [['nowrap discard-inner','nowrap discard-inner'],['collapse discard-after wrap','discard-after'],['preserve discard-before','preserve discard-before'],['pre','pre']]){style.whiteSpace=entry[0];if(saved.whiteSpace!==entry[1])throw 'shorthand '+saved.whiteSpace;}
+if(!CSS.supports('white-space-trim','discard-inner')||CSS.supports('white-space-trim','none discard-inner')||CSS.supports('white-space','pre none'))throw 'supports';
+style.cssText='white-space:pre!important';if(style.getPropertyPriority('white-space')!=='important'||style.getPropertyPriority('white-space-trim')!=='important')throw 'priority';
+"#);
+}
+#[test]
+fn places_of_text_count_in_the_text_of_the_document(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var target=document.getElementById('target');target.className='';target.style.whiteSpace='normal';
+function places(text){target.textContent=text;var node=target.firstChild,range=document.createRange();var found=[];for(var at=0;at<text.length;at++){range.setStart(node,at);range.setEnd(node,at+1);var box=range.getBoundingClientRect();found.push([Math.round(box.left),Math.round(box.width)]);}if(node.data!==text)throw 'changed text';return found;}
+var joined=places('\u4e2d\n\u6587\r\u6587'),plain=places('\u4e2d\u6587 \u6587');
+if(joined[0][0]!==plain[0][0]||joined[2][0]!==plain[1][0]||joined[1][1]!==0||joined[4][0]!==plain[3][0]||joined[3][1]!==plain[2][1])throw JSON.stringify([joined,plain]);
+target.style.whiteSpace='preserve discard-inner';var trimmed=places('\n  ab\n'),kept=places('  ab');
+for(var at=0;at<4;at++)if(trimmed[at+1][0]!==kept[at][0]||trimmed[at+1][1]!==kept[at][1])throw JSON.stringify([trimmed,kept]);
+"#);
+}
+#[test]
 fn computed_white_space_longhand_mutations_use_the_actual_native_pair(){
  let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
 var target=document.getElementById('target'),saved=getComputedStyle(target);target.className='';
