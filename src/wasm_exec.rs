@@ -3,6 +3,8 @@ use super::{
     *,
 };
 use std::rc::Rc;
+#[path = "wasm_instances.rs"]
+pub mod instances;
 #[path = "wasm_numeric.rs"]
 mod numeric;
 
@@ -21,6 +23,8 @@ pub enum Trap {
     Limit,
     Cancelled,
     Finished,
+    ImportMismatch,
+    HostFailure,
 }
 use Trap::*;
 type Run<T = ()> = Result<T, Trap>;
@@ -97,9 +101,9 @@ struct Global {
     desc: GlobalType,
     value: Value,
 }
-struct Function {
-    instance: usize,
-    body: usize,
+enum Function {
+    Defined { instance: usize, body: usize },
+    Host(Signature, Box<dyn instances::Host>),
 }
 struct Instance {
     module: Rc<Validated>,
@@ -112,6 +116,7 @@ struct Instance {
 }
 #[derive(Default)]
 pub struct Store {
+    capacity: usize,
     instances: Vec<Instance>,
     functions: Vec<Function>,
     memories: Vec<Memory>,
@@ -127,8 +132,13 @@ fn resolve(v: &[usize], i: u32) -> Run<usize> {
 impl Store {
     fn function(&self, n: usize) -> Run<(&Function, &Signature)> {
         let f = at(&self.functions, n)?;
-        let m = at(&self.instances, f.instance)?.module.module();
-        Ok((f, at(&m.types, resolve_type(m, f.body)?)?))
+        match f {
+            Function::Host(sig, _) => Ok((f, sig)),
+            Function::Defined { instance, body } => {
+                let m = at(&self.instances, *instance)?.module.module();
+                Ok((f, at(&m.types, resolve_type(m, *body)?)?))
+            }
+        }
     }
     fn check(&self, args: &[Value], ts: &[Ty]) -> Run {
         if args.len() != ts.len() {
@@ -207,6 +217,7 @@ pub struct Machine<'a> {
     labels: Vec<Label>,
     locals: usize,
     finished: bool,
+    pending: Option<(usize, usize)>,
 }
 impl<'a> Machine<'a> {
     pub fn begin(
@@ -227,6 +238,7 @@ impl<'a> Machine<'a> {
             labels: vec![],
             locals: 0,
             finished: false,
+            pending: None,
         };
         vm.call(address, None)?;
         Ok(vm)
@@ -245,8 +257,12 @@ impl<'a> Machine<'a> {
             .checked_sub(sig.params.len())
             .ok_or(Type)?;
         self.store.check(&self.values[base..], &sig.params)?;
-        let m = self.store.instances[f.instance].module.module();
-        let b = at(&m.bodies, f.body)?;
+        let Function::Defined { instance, body } = *f else {
+            self.pending = Some((address, base));
+            return Ok(());
+        };
+        let m = self.store.instances[instance].module.module();
+        let b = at(&m.bodies, body)?;
         let mut n = sig.params.len();
         for &(count, _) in &b.locals {
             n = n.checked_add(count as usize).ok_or(Limit)?
@@ -263,8 +279,8 @@ impl<'a> Machine<'a> {
             locals.resize(locals.len() + count as usize, Value::zero(t))
         }
         self.calls.push(Call {
-            instance: f.instance,
-            body: f.body,
+            instance,
+            body,
             pc: 0,
             labels: self.labels.len(),
             base,
@@ -326,7 +342,7 @@ impl<'a> Machine<'a> {
         if self.finished {
             return Err(Finished);
         }
-        while !self.calls.is_empty() {
+        while !self.calls.is_empty() || self.pending.is_some() {
             if cancel() {
                 return Err(Cancelled);
             }
@@ -343,6 +359,20 @@ impl<'a> Machine<'a> {
         Ok(Outcome::Returned(std::mem::take(&mut self.values)))
     }
     fn step(&mut self) -> Run {
+        if let Some((addr, base)) = self.pending.take() {
+            let Function::Host(sig, host) = &mut self.store.functions[addr] else {
+                return Err(Index);
+            };
+            if sig.results.len() > self.budget.values.saturating_sub(base) {
+                return Err(Limit);
+            }
+            let results = host.invoke(&self.values[base..]).map_err(|_| HostFailure)?;
+            self.store
+                .check(&results, &self.store.function(addr)?.1.results)?;
+            self.values.truncate(base);
+            self.values.extend(results);
+            return Ok(());
+        }
         let k = self.calls.len() - 1;
         let f = &mut self.calls[k];
         let id = f.instance;
@@ -636,7 +666,8 @@ mod tests {
                 elements: vec![vec![Func(Some(0))]],
                 data: vec![vec![255, 9]],
             }],
-            functions: vec![Function {
+            capacity: 100,
+            functions: vec![Function::Defined {
                 instance: 0,
                 body: 0,
             }],
