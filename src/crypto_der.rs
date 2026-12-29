@@ -920,6 +920,144 @@ pub fn encode_set_of(element_tag: Tag,
     encode(SET_TAG, &content)
 }
 
+pub const MAX_SET_COMPONENTS: usize = 256;
+pub const MAX_SET_ALTERNATIVE_TAGS: usize = 512;
+
+/// A SET component has one actual outermost tag, or one of the declared tags
+/// when the component is an untagged CHOICE. The selected alternative's
+/// validator checks its complete canonical value. Presence and DEFAULT use
+/// the shared component rules also used for SEQUENCE.
+#[derive(Clone, Copy)]
+pub struct SetComponent<'a> {
+    pub alternatives: &'a [ChoiceAlternative],
+    pub presence: SequencePresence<'a>,
+}
+
+// X.690 11.5 uses the X.680 outermost tag order, not SET OF's byte order.
+// Form, identifier width, length and contents never decide SET priority.
+fn set_tag_order(tag: Tag) -> (u8, u32) {
+    let class = match tag.class {
+        TagClass::Universal => 0,
+        TagClass::Application => 1,
+        TagClass::ContextSpecific => 2,
+        TagClass::Private => 3,
+    };
+    (class, tag.number)
+}
+
+fn check_set_schema(components: &[SetComponent<'_>]) -> Result<(), String> {
+    if components.len() > MAX_SET_COMPONENTS {
+        return Err("DER SET schema has too many components.".into());
+    }
+    let mut tags = Vec::new();
+    for component in components {
+        check_choice_schema(component.alternatives)?;
+        for alternative in component.alternatives {
+            let order = set_tag_order(alternative.tag);
+            if tags.contains(&order) {
+                return Err("Ambiguous DER SET component outermost tag.".into());
+            }
+            if tags.len() >= MAX_SET_ALTERNATIVE_TAGS {
+                return Err("DER SET schema has too many alternative tags.".into());
+            }
+            tags.try_reserve(1).map_err(|_| "DER SET schema allocation failed.")?;
+            tags.push(order);
+        }
+        if let SequencePresence::Default(default) = component.presence {
+            let parsed = decode_exact(default)?;
+            let selected = component.alternatives.iter().find(|item| item.tag == parsed.tag)
+                .ok_or("DER SET default has an undeclared tag or form.")?;
+            (selected.validate)(parsed)?;
+        }
+    }
+    Ok(())
+}
+
+/// Decode a schema SET in actual outermost tag order. `None` means an absent
+/// OPTIONAL or DEFAULT component; a DEFAULT absence has its declared value.
+pub fn decode_set_components<'a>(input: &'a [u8], components: &[SetComponent<'_>])
+    -> Result<Vec<Option<Tlv<'a>>>, String>
+{
+    check_set_schema(components)?;
+    let outer = decode_exact(input)?;
+    if outer.tag != SET_TAG {
+        return Err("Expected constructed universal DER SET.".into());
+    }
+    let mut values = Vec::new();
+    values.try_reserve_exact(components.len()).map_err(|_| "DER SET allocation failed.")?;
+    values.resize(components.len(), None);
+    let mut cursor = outer.value;
+    let mut previous = None;
+    while !cursor.is_empty() {
+        let child = decode_prefix(cursor)?;
+        let order = set_tag_order(child.tag);
+        if previous.is_some_and(|prior| order <= prior) {
+            return Err("DER SET components are not in outermost tag order.".into());
+        }
+        let (index, selected) = components.iter().enumerate()
+            .find_map(|(index, component)| component.alternatives.iter()
+                .find(|item| item.tag == child.tag).map(|item| (index, item)))
+            .ok_or("Unknown DER SET component tag or form.")?;
+        if values[index].is_some() {
+            return Err("Duplicate DER SET component.".into());
+        }
+        (selected.validate)(child)?;
+        if matches!(components[index].presence, SequencePresence::Default(default) if default == child.full) {
+            return Err("DER SET explicitly encodes a default value.".into());
+        }
+        values[index] = Some(child);
+        previous = Some(order);
+        cursor = &cursor[child.full.len()..];
+    }
+    if components.iter().zip(&values).any(|(component, value)|
+        matches!(component.presence, SequencePresence::Required) && value.is_none())
+    {
+        return Err("Missing required DER SET component.".into());
+    }
+    Ok(values)
+}
+
+/// Encode one schema value per component; actual CHOICE selections determine
+/// their own tag priority. Explicit DEFAULT values are omitted canonically.
+pub fn encode_set_components(components: &[SetComponent<'_>], values: &[Option<&[u8]>])
+    -> Result<Vec<u8>, String>
+{
+    check_set_schema(components)?;
+    if components.len() != values.len() {
+        return Err("DER SET component count differs from schema.".into());
+    }
+    let mut selected = Vec::new();
+    selected.try_reserve_exact(values.len()).map_err(|_| "DER SET allocation failed.")?;
+    let mut size = 0usize;
+    for (component, value) in components.iter().zip(values) {
+        let Some(value) = value else {
+            if matches!(component.presence, SequencePresence::Required) {
+                return Err("Missing required DER SET component.".into());
+            }
+            continue;
+        };
+        let parsed = decode_exact(value)?;
+        let alternative = component.alternatives.iter().find(|item| item.tag == parsed.tag)
+            .ok_or("Wrong DER SET component tag or form.")?;
+        (alternative.validate)(parsed)?;
+        if matches!(component.presence, SequencePresence::Default(default) if default == *value) {
+            continue;
+        }
+        size = size.checked_add(value.len()).ok_or("DER SET size overflow.")?;
+        if size > MAX_VALUE_BYTES {
+            return Err("DER SET exceeds the finite size limit.".into());
+        }
+        selected.push((set_tag_order(parsed.tag), *value));
+    }
+    selected.sort_by_key(|item| item.0);
+    let mut content = Vec::new();
+    content.try_reserve_exact(size).map_err(|_| "DER SET allocation failed.")?;
+    for (_, value) in selected {
+        content.extend_from_slice(value);
+    }
+    encode(SET_TAG, &content)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1721,6 +1859,131 @@ mod tests {
         let mut frame = vec![0x04, 0x83, 0x10, 0x00, 0x01];
         frame.resize(frame.len() + MAX_VALUE_BYTES + 1, 0);
         assert!(decode_open_value(&frame, octets).is_err());
+    }
+
+    fn one_set_octet(value: Tlv<'_>) -> Result<(), String> {
+        if value.value.len() == 1 { Ok(()) }
+        else { Err("Wrong selected SET component length.".into()) }
+    }
+
+    #[test]
+    fn set_components_sort_actual_class_and_numeric_high_tags() {
+        let private = Tag { class: TagClass::Private, constructed: false, number: 1 };
+        let context128 = Tag { class: TagClass::ContextSpecific, constructed: false, number: 128 };
+        let context30 = Tag { class: TagClass::ContextSpecific, constructed: false, number: 30 };
+        let application = Tag { class: TagClass::Application, constructed: false, number: 3 };
+        let p = encode(private, &[1]).unwrap();
+        let c128 = encode(context128, &[2]).unwrap();
+        let c30 = encode(context30, &[3]).unwrap();
+        let a = encode(application, &[4]).unwrap();
+        let n = encode_null().unwrap();
+        let i = encode_integer_i128(7).unwrap();
+        let tags = [
+            [ChoiceAlternative { tag: private, validate: one_set_octet }],
+            [ChoiceAlternative { tag: context128, validate: one_set_octet }],
+            [ChoiceAlternative { tag: context30, validate: one_set_octet }],
+            [ChoiceAlternative { tag: application, validate: one_set_octet }],
+            [ChoiceAlternative { tag: NULL_TAG, validate: null_component }],
+            [ChoiceAlternative { tag: INTEGER_TAG, validate: integer_component }],
+        ];
+        let fields: Vec<_> = tags.iter().map(|alternatives| SetComponent {
+            alternatives, presence: SequencePresence::Required,
+        }).collect();
+        let encoded = encode_set_components(&fields,
+            &[Some(&p), Some(&c128), Some(&c30), Some(&a), Some(&n), Some(&i)]).unwrap();
+        let mut ordered = Vec::new();
+        for value in [&i, &n, &a, &c30, &c128, &p] {
+            ordered.extend_from_slice(value);
+        }
+        assert_eq!(encoded, encode(SET_TAG, &ordered).unwrap());
+        let decoded = decode_set_components(&encoded, &fields).unwrap();
+        for (value, expected) in decoded.iter().zip([&p, &c128, &c30, &a, &n, &i]) {
+            assert_eq!(value.unwrap().full, expected);
+        }
+        let mut misordered = Vec::new();
+        misordered.extend_from_slice(&n);
+        misordered.extend_from_slice(&i);
+        misordered.extend_from_slice(&ordered[n.len() + i.len()..]);
+        assert!(decode_set_components(&encode(SET_TAG, &misordered).unwrap(), &fields).is_err());
+    }
+
+    #[test]
+    fn set_uses_chosen_choice_tag_and_preserves_explicit_implicit_forms() {
+        let context1 = Tag { class: TagClass::ContextSpecific, constructed: false, number: 1 };
+        let context2 = Tag { class: TagClass::ContextSpecific, constructed: true, number: 2 };
+        let context3 = Tag { class: TagClass::ContextSpecific, constructed: true, number: 3 };
+        let choice = [
+            ChoiceAlternative { tag: context1, validate: one_set_octet },
+            ChoiceAlternative { tag: context3, validate: explicit_integer_component },
+        ];
+        let other = [ChoiceAlternative { tag: context2, validate: explicit_integer_component }];
+        let fields = [
+            SetComponent { alternatives: &choice, presence: SequencePresence::Required },
+            SetComponent { alternatives: &other, presence: SequencePresence::Required },
+        ];
+        let integer = encode_integer_i128(9).unwrap();
+        let low = encode(context1, &[9]).unwrap();
+        let middle = encode_explicit(context2, INTEGER_TAG, integer_component, &integer).unwrap();
+        let high = encode_explicit(context3, INTEGER_TAG, integer_component, &integer).unwrap();
+        let selected_high = encode_set_components(&fields, &[Some(&high), Some(&middle)]).unwrap();
+        let mut high_order = middle.clone();
+        high_order.extend_from_slice(&high);
+        assert_eq!(selected_high, encode(SET_TAG, &high_order).unwrap());
+        assert_eq!(decode_set_components(&selected_high, &fields).unwrap()[0].unwrap().tag, context3);
+        let selected_low = encode_set_components(&fields, &[Some(&low), Some(&middle)]).unwrap();
+        let mut low_order = low.clone();
+        low_order.extend_from_slice(&middle);
+        assert_eq!(selected_low, encode(SET_TAG, &low_order).unwrap());
+        assert!(decode_set_components(&encode(SET_TAG, &high).unwrap(), &fields).is_err());
+    }
+
+    #[test]
+    fn set_required_optional_and_default_components_keep_schema_meaning() {
+        let integer = [ChoiceAlternative { tag: INTEGER_TAG, validate: integer_component }];
+        let oid = [ChoiceAlternative { tag: OID_TAG, validate: oid_component }];
+        let null = [ChoiceAlternative { tag: NULL_TAG, validate: null_component }];
+        let default = encode_null().unwrap();
+        let fields = [
+            SetComponent { alternatives: &integer, presence: SequencePresence::Required },
+            SetComponent { alternatives: &oid, presence: SequencePresence::Optional },
+            SetComponent { alternatives: &null, presence: SequencePresence::Default(&default) },
+        ];
+        let required = encode_integer_i128(3).unwrap();
+        let encoded = encode_set_components(&fields, &[Some(&required), None, Some(&default)]).unwrap();
+        assert_eq!(encoded, encode(SET_TAG, &required).unwrap());
+        let decoded = decode_set_components(&encoded, &fields).unwrap();
+        assert_eq!(decoded[0].unwrap().full, required);
+        assert!(decoded[1].is_none() && decoded[2].is_none());
+        assert!(encode_set_components(&fields, &[None, None, None]).is_err());
+        let mut explicit_default = required.clone();
+        explicit_default.extend_from_slice(&default);
+        assert!(decode_set_components(&encode(SET_TAG, &explicit_default).unwrap(), &fields).is_err());
+        let named = [0x06, 0x03, 0x2a, 0x03, 0x04];
+        let present = encode_set_components(&fields, &[Some(&required), Some(&named), None]).unwrap();
+        assert_eq!(decode_set_components(&present, &fields).unwrap()[1].unwrap().full, named);
+    }
+
+    #[test]
+    fn set_refuses_duplicate_unknown_malformed_and_ambiguous_components() {
+        let integer = [ChoiceAlternative { tag: INTEGER_TAG, validate: integer_component }];
+        let fields = [SetComponent { alternatives: &integer, presence: SequencePresence::Required }];
+        let child = encode_integer_i128(1).unwrap();
+        let mut duplicate = child.clone();
+        duplicate.extend_from_slice(&child);
+        let set_of = encode_set_of(INTEGER_TAG, integer_component, &[&child, &child]).unwrap();
+        assert_eq!(set_of, encode(SET_TAG, &duplicate).unwrap());
+        assert!(decode_set_components(&set_of, &fields).is_err());
+        assert!(decode_set_components(&encode(SET_TAG, &[0x05, 0x00]).unwrap(), &fields).is_err());
+        assert!(decode_set_components(&[0x31, 0x03, 0x02, 0x02, 0x00], &fields).is_err());
+        assert!(encode_set_components(&fields, &[Some(&[0x02, 0x02, 0x00, 0x01])]).is_err());
+        let bad_form = Tag { class: TagClass::Universal, constructed: true, number: 2 };
+        let same_rank = [ChoiceAlternative { tag: bad_form, validate: one_set_octet }];
+        let ambiguous = [fields[0], SetComponent {
+            alternatives: &same_rank, presence: SequencePresence::Optional,
+        }];
+        assert!(encode_set_components(&ambiguous, &[Some(&child), None]).is_err());
+        assert!(decode_set_components(&encode(SET_TAG, &child).unwrap(), &ambiguous).is_err());
+        assert!(encode_set_components(&vec![fields[0]; MAX_SET_COMPONENTS + 1], &[]).is_err());
     }
 
     #[test]
