@@ -33,3 +33,23 @@ second.collapse(true);if(first.collapsed||first.startOffset!==1||first.endOffset
 second.selectNodeContents(document.body);if(first.startContainer!==leaf||first.endContainer!==leaf||first.commonAncestorContainer!==leaf||second.startContainer!==document.body)throw 'new containers of the copy reached the original';
 second.setStart(leaf,2);second.setEnd(leaf,4);leaf.deleteData(0,1);if(first.startOffset!==0||first.endOffset!==2||second.startOffset!==1||second.endOffset!==3)throw 'each copy follows the text by its own offsets';
 "#);}
+#[test]
+fn range_detach_repeated_calls_leave_the_range_live_and_unchanged(){
+ let(mut d,mut f,mut p)=fixture();let before=(p.state.ranges.len(),p.state.dom_commits,p.state.ranges[0].start,p.state.ranges[0].end);run(&mut d,&mut f,&mut p,r#"
+var count=0;for(var i=0;i<6;i++){if(r.detach()!==undefined)throw 'detach returned a value';if(!(r instanceof Main)||r.startContainer!==text||r.startOffset!==1||r.endContainer!==text||r.endOffset!==3||r.collapsed||r.commonAncestorContainer!==text||r.toString()!=='😀')throw 'repeated detach changed the range';count++;}
+if(Child.prototype.detach.call(r)!==undefined||Main.prototype.detach.call(r)!==undefined||count!==6||r.startOffset!==1||r.endOffset!==3||text.data!=='A😀B'||text.parentNode!==root)throw 'borrowed detach changed the range';
+"#);assert_eq!((p.state.ranges.len(),p.state.dom_commits,p.state.ranges[0].start,p.state.ranges[0].end),before);
+ run(&mut d,&mut f,&mut p,"text.insertData(0,'X');if(r.startContainer!==text||r.startOffset!==2||r.endOffset!==4||r.toString()!=='😀')throw 'detached range stopped following the text';r.detach();text.deleteData(0,1);if(r.startOffset!==1||r.endOffset!==3||r.detach()!==undefined)throw 'later detach calls stopped the live range';");}
+#[test]
+fn range_detach_leaves_every_boundary_setter_working(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+if(r.detach()!==undefined||r.detach()!==undefined)throw 'detach returned a value';
+r.setStart(text,0);if(r.startContainer!==text||r.startOffset!==0||r.endOffset!==3)throw 'setStart after detach';
+r.detach();r.setEnd(text,4);if(r.endContainer!==text||r.endOffset!==4||r.toString()!=='A😀B')throw 'setEnd after detach';
+r.detach();r.setStartBefore(root);r.setEndAfter(root);if(r.startContainer!==document.body||r.startOffset!==0||r.endContainer!==document.body||r.endOffset!==1)throw 'setStartBefore and setEndAfter after detach';
+r.detach();r.setStartAfter(text);if(r.startContainer!==root||r.startOffset!==1||r.endContainer!==document.body||r.endOffset!==1)throw 'setStartAfter after detach';
+r.detach();r.setEndBefore(text);if(r.startContainer!==root||r.startOffset!==0||r.endContainer!==root||r.endOffset!==0||!r.collapsed)throw 'setEndBefore after detach';
+r.detach();r.selectNode(text);if(r.startContainer!==root||r.startOffset!==0||r.endContainer!==root||r.endOffset!==1)throw 'selectNode after detach';
+r.detach();r.selectNodeContents(text);if(r.startContainer!==text||r.startOffset!==0||r.endContainer!==text||r.endOffset!==4)throw 'selectNodeContents after detach';
+r.detach();r.collapse(true);if(!r.collapsed||r.startContainer!==text||r.endOffset!==0)throw 'collapse after detach';
+"#);}

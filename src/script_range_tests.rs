@@ -257,3 +257,223 @@ fn dom_range_update_work_refusal_and_backing_copy_refusal_are_atomic() {
     );
     run(&mut doc,&mut forms,&mut page,"var recovered=new Range();root.removeChild(a);if(!r.collapsed||r.startContainer!==root||r.startOffset!==0)throw 'live update recovery';");
 }
+#[test]
+fn dom_range_inherited_getters_stay_on_their_declaring_prototypes() {
+    let (mut doc, mut forms, mut page) = fixture();
+    run(
+        &mut doc,
+        &mut forms,
+        &mut page,
+        r#"
+var owners=[[AbstractRange.prototype,['startOffset','endOffset','collapsed']],[NodeRange.prototype,['startContainer','endContainer']],[Range.prototype,['commonAncestorContainer']]];
+for(var declared of owners){for(var key of declared[1]){for(var other of owners){var found=Object.getOwnPropertyDescriptor(other[0],key);if(other===declared){if(!found||typeof found.get!=='function')throw 'declaring prototype lacks its getter: '+key;}else if(found!==undefined||Object.hasOwn(other[0],key))throw 'getter left its declaring prototype: '+key;}}}
+var r=new Range(),text=a.firstChild;r.setStart(text,1);r.setEnd(text,3);
+var read=function(owner,key){return Object.getOwnPropertyDescriptor(owner.prototype,key).get.call(r);};
+if(read(AbstractRange,'startOffset')!==1||read(AbstractRange,'endOffset')!==3||read(AbstractRange,'collapsed')!==false||read(NodeRange,'startContainer')!==text||read(NodeRange,'endContainer')!==text||read(Range,'commonAncestorContainer')!==text)throw 'owner getters read a derived range';
+if(r.startOffset!==1||r.endOffset!==3||r.collapsed||r.startContainer!==text||r.endContainer!==text||r.commonAncestorContainer!==text)throw 'derived range inherits owner getters';
+"#,
+    );
+}
+#[test]
+fn dom_range_construction_leaves_trees_untouched_and_reuses_the_global_document() {
+    let (mut doc, mut forms, mut page) = fixture();
+    run(&mut doc,&mut forms,&mut page,"var delivered=0,documentWatch=new MutationObserver(function(list){delivered+=list.length;}),bodyWatch=new MutationObserver(function(list){delivered+=list.length;});documentWatch.observe(document,{childList:true});bodyWatch.observe(document.body,{childList:true,characterData:true,subtree:true});var markup=root.innerHTML,topLevel=document.childNodes.length,bodyLevel=document.body.childNodes.length,element=document.documentElement;");
+    let before = (
+        doc.nodes.len(),
+        page.state.dom_commits,
+        page.state.ranges.len(),
+    );
+    run(
+        &mut doc,
+        &mut forms,
+        &mut page,
+        r#"
+var made=[new Range(),new Range(),new Range()];
+for(var range of made){if(range.startContainer!==document||range.endContainer!==document||range.commonAncestorContainer!==document||range.startOffset||range.endOffset||!range.collapsed)throw 'constructed range must use the existing global document';}
+if(made[0]===made[1]||made[1]===made[2]||made[0]===made[2])throw 'constructed ranges are distinct';
+if(documentWatch.takeRecords().length||bodyWatch.takeRecords().length||delivered)throw 'construction queued a tree mutation record';
+if(root.innerHTML!==markup||document.childNodes.length!==topLevel||document.body.childNodes.length!==bodyLevel||document.documentElement!==element)throw 'construction changed the document tree';
+"#,
+    );
+    assert_eq!(
+        (
+            doc.nodes.len(),
+            page.state.dom_commits,
+            page.state.ranges.len()
+        ),
+        (before.0, before.1, before.2 + 3)
+    );
+    run(&mut doc,&mut forms,&mut page,"if(delivered)throw 'construction delivered a tree mutation record';");
+}
+#[test]
+fn dom_range_saved_getters_read_native_endpoints_under_ordinary_shadowing() {
+    let (mut doc, mut forms, mut page) = fixture();
+    run(
+        &mut doc,
+        &mut forms,
+        &mut page,
+        r#"
+var r=new Range(),first=a.firstChild,last=b.firstChild;r.setStart(first,1);r.setEnd(last,2);
+var endOffset=Object.getOwnPropertyDescriptor(AbstractRange.prototype,'endOffset').get,collapsed=Object.getOwnPropertyDescriptor(AbstractRange.prototype,'collapsed').get,startContainer=Object.getOwnPropertyDescriptor(NodeRange.prototype,'startContainer').get,endContainer=Object.getOwnPropertyDescriptor(NodeRange.prototype,'endContainer').get;
+Object.defineProperty(r,'endOffset',{value:41,configurable:true});Object.defineProperty(r,'collapsed',{value:true,configurable:true});Object.defineProperty(r,'startContainer',{value:root,configurable:true});Object.defineProperty(r,'endContainer',{value:document,configurable:true});
+if(r.endOffset!==41||r.collapsed!==true||r.startContainer!==root||r.endContainer!==document)throw 'ordinary properties shadow the inherited getters';
+if(endOffset.call(r)!==2)throw 'saved endOffset getter must read the native end offset';
+if(collapsed.call(r)!==false)throw 'saved collapsed getter must read the native boundaries';
+if(startContainer.call(r)!==first)throw 'saved startContainer getter must read the native start node';
+if(endContainer.call(r)!==last)throw 'saved endContainer getter must read the native end node';
+var copied=r.cloneRange();if(copied.startContainer!==first||copied.startOffset!==1||copied.endContainer!==last||copied.endOffset!==2||copied.collapsed)throw 'shadowing must not change native boundary storage';
+r.collapse(false);if(collapsed.call(r)!==true||startContainer.call(r)!==last||endOffset.call(r)!==2)throw 'saved getters follow later native changes';
+"#,
+    );
+}
+#[test]
+fn dom_range_end_offset_collapsed_and_end_container_getters_refuse_wrong_receivers() {
+    let (mut doc, mut forms, mut page) = fixture();
+    run(
+        &mut doc,
+        &mut forms,
+        &mut page,
+        r#"
+var getters=[['endOffset',Object.getOwnPropertyDescriptor(AbstractRange.prototype,'endOffset').get],['collapsed',Object.getOwnPropertyDescriptor(AbstractRange.prototype,'collapsed').get],['endContainer',Object.getOwnPropertyDescriptor(NodeRange.prototype,'endContainer').get]];
+for(var entry of getters){for(var fake of [{},document,a,Range.prototype]){var caught=false;try{entry[1].call(fake);}catch(e){caught=e instanceof TypeError;}if(!caught)throw entry[0]+' getter accepted a wrong receiver';}}
+var r=new Range();r.selectNodeContents(a.firstChild);if(getters[0][1].call(r)!==4||getters[1][1].call(r)!==false||getters[2][1].call(r)!==a.firstChild)throw 'getters still accept a genuine range';
+"#,
+    );
+}
+#[test]
+fn dom_range_set_end_refuses_invalid_receivers_and_nodes_like_set_start() {
+    let (mut doc, mut forms, mut page) = fixture();
+    run(
+        &mut doc,
+        &mut forms,
+        &mut page,
+        r#"
+var r=new Range(),text=a.firstChild,calls=0,probe={valueOf:function(){calls++;return 0;}},fixed=new StaticRange({startContainer:root,startOffset:0,endContainer:root,endOffset:0});r.selectNodeContents(text);
+for(var key of ['setStart','setEnd']){
+for(var bad of [{},null,undefined,'text',5,navigator,location,r]){var caught=false;try{r[key](bad,probe);}catch(e){caught=e instanceof TypeError;}if(!caught)throw key+' accepted an invalid Node';}
+for(var fake of [{},document,a,navigator,fixed]){var caught=false;try{Range.prototype[key].call(fake,text,probe);}catch(e){caught=e instanceof TypeError;}if(!caught)throw key+' accepted an invalid receiver';}
+if(calls)throw key+' converted the offset of a refused call';
+}
+if(r.startContainer!==text||r.startOffset!==0||r.endContainer!==text||r.endOffset!==4)throw 'refused boundary call changed the range';
+"#,
+    );
+}
+#[test]
+fn dom_range_boundary_setters_require_both_arguments() {
+    let (mut doc, mut forms, mut page) = fixture();
+    run(
+        &mut doc,
+        &mut forms,
+        &mut page,
+        r#"
+var r=new Range(),text=a.firstChild,refused=0;r.setStart(text,1);r.setEnd(text,3);
+for(var attempt of [function(){r.setStart();},function(){r.setStart(text);},function(){r.setEnd();},function(){r.setEnd(text);}]){try{attempt();}catch(e){if(e instanceof TypeError)refused++;}}
+if(refused!==4)throw 'missing required boundary argument must throw TypeError: '+refused;
+if(r.startContainer!==text||r.startOffset!==1||r.endContainer!==text||r.endOffset!==3)throw 'refused boundary call changed the range';
+"#,
+    );
+}
+#[test]
+fn dom_range_offset_conversion_completes_before_doctype_refusal() {
+    let (mut doc, mut forms, mut page) = fixture();
+    run(
+        &mut doc,
+        &mut forms,
+        &mut page,
+        r#"
+var r=new Range(),text=a.firstChild,type=document.implementation.createHTMLDocument('typed').doctype,calls=0;r.setStart(text,1);r.setEnd(text,3);
+for(var key of ['setStart','setEnd']){var seen='none',expected=calls+1;
+try{r[key](type,{valueOf:function(){calls++;root.setAttribute('data-converted',key);return 0;}});}catch(e){seen=e instanceof DOMException?e.name:'other';}
+if(seen!=='InvalidNodeTypeError')throw key+' on a doctype reported '+seen;
+if(calls!==expected||root.getAttribute('data-converted')!==key)throw key+' checked the doctype before offset conversion completed';}
+if(r.startContainer!==text||r.startOffset!==1||r.endContainer!==text||r.endOffset!==3)throw 'refused doctype boundary changed the range';
+"#,
+    );
+}
+#[test]
+fn dom_range_non_finite_boundary_offsets_convert_to_zero() {
+    let (mut doc, mut forms, mut page) = fixture();
+    run(
+        &mut doc,
+        &mut forms,
+        &mut page,
+        r#"
+var r=new Range(),text=a.firstChild;
+for(var value of [NaN,Infinity,-Infinity]){
+r.setStart(text,2);r.setEnd(text,3);r.setStart(text,value);
+if(r.startContainer!==text||r.startOffset!==0||r.endContainer!==text||r.endOffset!==3)throw 'setStart must convert '+value+' to zero';
+r.setStart(text,2);r.setEnd(text,3);r.setEnd(text,value);
+if(r.endContainer!==text||r.endOffset!==0||r.startContainer!==text||r.startOffset!==0||!r.collapsed)throw 'setEnd must convert '+value+' to zero';
+}
+"#,
+    );
+}
+#[test]
+fn dom_range_fractional_boundary_offsets_truncate_then_wrap() {
+    let (mut doc, mut forms, mut page) = fixture();
+    run(
+        &mut doc,
+        &mut forms,
+        &mut page,
+        r#"
+var r=new Range(),text=a.firstChild;r.selectNodeContents(text);
+r.setStart(text,1.9);if(r.startOffset!==1||r.endOffset!==4)throw 'positive fraction truncates toward zero';
+r.setEnd(text,3.999);if(r.endOffset!==3||r.startOffset!==1)throw 'positive end fraction truncates toward zero';
+r.setStart(text,-0.9);if(r.startOffset!==0||r.endOffset!==3)throw 'fraction above minus one truncates to zero';
+r.setStart(text,4294967297.5);if(r.startOffset!==1||r.endOffset!==3)throw 'fraction above the modulus truncates then wraps';
+r.setEnd(text,8589934594.75);if(r.endOffset!==2||r.startOffset!==1)throw 'fraction above twice the modulus truncates then wraps';
+r.setEnd(text,-4294967292.5);if(r.endOffset!==4||r.startOffset!==1)throw 'negative end fraction truncates toward zero then wraps';
+r.setStart(text,-4294967293.25);if(r.startOffset!==3||r.endOffset!==4)throw 'negative start fraction truncates toward zero then wraps';
+"#,
+    );
+}
+#[test]
+fn dom_range_negative_one_offset_wraps_and_fails_the_length_check() {
+    let (mut doc, mut forms, mut page) = fixture();
+    run(
+        &mut doc,
+        &mut forms,
+        &mut page,
+        r#"
+var r=new Range(),text=a.firstChild;r.setStart(text,1);r.setEnd(text,3);
+for(var key of ['setStart','setEnd']){for(var node of [text,root,a]){for(var offset of [-1,4294967295]){var seen='none';try{r[key](node,offset);}catch(e){seen=e instanceof DOMException?e.name:'other';}
+if(seen!=='IndexSizeError')throw key+' with '+offset+' reported '+seen;
+if(r.startContainer!==text||r.startOffset!==1||r.endContainer!==text||r.endOffset!==3)throw key+' with '+offset+' changed the range';}}}
+r.setEnd(text,-4294967292);if(r.endOffset!==4||r.startOffset!==1)throw 'negative offsets wrap by the modulus instead of clamping';
+r.setStart(text,-4294967294);if(r.startOffset!==2||r.endOffset!==4)throw 'negative start offsets wrap by the modulus instead of clamping';
+"#,
+    );
+}
+#[test]
+fn dom_range_set_end_before_start_collapses_both_endpoints() {
+    let (mut doc, mut forms, mut page) = fixture();
+    run(
+        &mut doc,
+        &mut forms,
+        &mut page,
+        r#"
+var r=new Range();r.setStart(root,2);r.setEnd(root,3);if(r.startOffset!==2||r.endOffset!==3||r.collapsed)throw 'ordered boundaries';
+r.setEnd(root,1);if(r.startContainer!==root||r.startOffset!==1||r.endContainer!==root||r.endOffset!==1||!r.collapsed)throw 'setEnd before the start in one container collapses both endpoints';
+r.setStart(b.firstChild,1);r.setEnd(c.firstChild,2);if(r.startContainer!==b.firstChild||r.endContainer!==c.firstChild||r.collapsed)throw 'ordered boundaries across siblings';
+r.setEnd(a.firstChild,3);if(r.startContainer!==a.firstChild||r.startOffset!==3||r.endContainer!==a.firstChild||r.endOffset!==3||!r.collapsed)throw 'setEnd before the start in tree order collapses both endpoints';
+r.setStart(a.firstChild,1);r.setEnd(c,1);r.setEnd(b,0);if(r.startContainer!==a.firstChild||r.startOffset!==1||r.endContainer!==b||r.endOffset!==0||r.collapsed)throw 'setEnd after the start changes only the end';
+"#,
+    );
+}
+#[test]
+fn dom_range_set_start_before_and_set_end_after_use_current_sibling_indexes() {
+    let (mut doc, mut forms, mut page) = fixture();
+    run(
+        &mut doc,
+        &mut forms,
+        &mut page,
+        r#"
+var r=new Range();r.setStartBefore(b);if(r.startContainer!==root||r.startOffset!==1)throw 'setStartBefore uses the parent and the node index';
+r.setEndAfter(b);if(r.endContainer!==root||r.endOffset!==2||r.startContainer!==root||r.startOffset!==1||r.collapsed)throw 'setEndAfter uses the parent and the index after the node';
+var lead=document.createElement('u');root.insertBefore(lead,a);
+r.setStartBefore(a);if(r.startContainer!==root||r.startOffset!==1)throw 'setStartBefore uses the current sibling index';
+r.setEndAfter(c);if(r.endContainer!==root||r.endOffset!==4||r.startContainer!==root||r.startOffset!==1)throw 'setEndAfter uses the current sibling index';
+r.setStartBefore(a.firstChild);r.setEndAfter(a.firstChild);if(r.startContainer!==a||r.startOffset!==0||r.endContainer!==a||r.endOffset!==1||r.collapsed)throw 'relative boundaries around an attached Text child';
+"#,
+    );
+}
