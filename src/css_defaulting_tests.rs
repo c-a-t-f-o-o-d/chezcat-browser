@@ -7,7 +7,7 @@ pub(in crate::css) const VALUES: &[(&str, &str, &str)] = &[
     ("font-weight", "700", "300"), ("font-style", "italic", "oblique 20deg"), ("font-width", "75%", "125%"),
     ("font-synthesis-weight", "none", "none"), ("font-synthesis-style", "none", "oblique-only"),
     ("font-synthesis-small-caps", "none", "none"), ("font-synthesis-position", "none", "none"),
-    ("font-feature-settings", "\"smcp\"", "\"tnum\""), ("font-variation-settings", "\"wght\" 300", "\"wght\" 500"),
+    ("font-feature-settings", "\"smcp\"", "\"tnum\""), ("font-variation-settings", "\"wght\" 300", "\"wght\" 500"), ("font-language-override", "\"SRB\"", "\"TRK\""),
     ("font-variant-ligatures", "none", "no-contextual"), ("font-variant-caps", "small-caps", "unicase"),
     ("font-variant-alternates", "historical-forms", "historical-forms"), ("font-variant-numeric", "ordinal", "slashed-zero"),
     ("font-variant-east-asian", "ruby", "jis78"), ("font-variant-position", "sub", "super"), ("font-kerning", "none", "none"),

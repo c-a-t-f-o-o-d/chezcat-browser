@@ -51,6 +51,7 @@ table! {
     "font-synthesis-position" YES {to, from => to.0.font_choice.position = from.0.font_choice.position};
     "font-feature-settings" YES {to, from => setting(to.0, from.0, "font-feature-settings")};
     "font-variation-settings" YES {to, from => setting(to.0, from.0, "font-variation-settings")};
+    "font-language-override" YES {to, from => setting(to.0, from.0, "font-language-override")};
     "font-variant-ligatures" YES {to, from => setting(to.0, from.0, "font-variant-ligatures")};
     "font-variant-caps" YES {to, from => setting(to.0, from.0, "font-variant-caps")};
     "font-variant-alternates" YES {to, from => setting(to.0, from.0, "font-variant-alternates")};
@@ -236,7 +237,7 @@ const SHORTHANDS: &[(&str, &[&str])] = &[
     ("border-width", &["border-top-width", "border-right-width", "border-bottom-width", "border-left-width"]),
     ("flex", &["flex-grow", "flex-shrink", "flex-basis"]),
     ("flex-flow", &["flex-direction", "flex-wrap"]),
-    ("font", &["font-family", "font-size", "font-weight", "font-style", "font-width", "font-feature-settings", "font-variation-settings",
+    ("font", &["font-family", "font-size", "font-weight", "font-style", "font-width", "font-feature-settings", "font-variation-settings", "font-language-override",
         "font-variant-ligatures", "font-variant-caps", "font-variant-alternates", "font-variant-numeric", "font-variant-east-asian",
         "font-variant-position", "font-kerning", "line-height"]),
     ("font-synthesis", &["font-synthesis-weight", "font-synthesis-style", "font-synthesis-small-caps", "font-synthesis-position"]),

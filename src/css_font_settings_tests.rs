@@ -63,6 +63,40 @@ fn both_properties_inherit_and_the_shorthand_resets_them() {
 }
 
 #[test]
+fn a_language_of_a_font_is_a_string_of_four_characters() {
+    for (value, expected) in [("normal", "normal"), ("NORMAL", "normal"), ("'SRB'", "\"SRB\""), ("\"SRB \"", "\"SRB\""), ("'trk'", "\"trk\""), ("'ZHTM'", "\"ZHTM\""), ("' a'", "\" a\""),
+        ("'\\53RB'", "\"SRB\""), ("'a\"\\\\'", "\"a\\\"\\\\\""), ("''", "\"\""), (" /* a */ 'SRB' ", "\"SRB\"")] {
+        assert_eq!(specified(LANGUAGE, value).as_deref(), Some(expected), "{value}");
+    }
+    for value in ["", "SRB", "auto", "none", "'SRB' 'TRK'", "'SRB', 'TRK'", "'SRBIA'", "'\u{e4}'", "'a\\a b'", "normal 'SRB'", "1", "'SRB", "url(a)"] {
+        assert_eq!(specified(LANGUAGE, value), None, "{value}");
+    }
+    let page = |own: &str| {
+        let doc = crate::html::parse(&format!("<style>#p{{font-language-override:'SRB'}}</style><div id=p><p id=a style=\"{own}\">A</p></div>"));
+        let node = (0..doc.nodes.len()).find(|&node| doc.attr(node, "id") == Some("a")).unwrap();
+        compute(&doc, &HashMap::new())[node].font_settings.as_deref().unwrap_or(&FontSettings::default()).text(LANGUAGE).unwrap()
+    };
+    for own in ["", "font:inherit", "font-variant:small-caps", "font-variant:normal", "font-language-override:unset", "font-language-override:srb", "font-language-override:'TRK';font-language-override:var(--none)"] { assert_eq!(page(own), "\"SRB\"", "{own}"); }
+    for own in ["font:20px serif", "font-language-override:initial", "font-language-override:normal"] { assert_eq!(page(own), "normal", "{own}"); }
+    assert_eq!((page("font:20px serif;font-language-override:'TRK'"), page("--l:'TRK';font-language-override:var(--l)")), ("\"TRK\"".into(), "\"TRK\"".into()));
+}
+
+#[test]
+fn rules_for_faces_name_an_instance_and_a_language() {
+    let read = |text: &str| {
+        let face = font_faces(&format!("@font-face{{font-family:A;src:url(a.ttf);{text}}}")).remove(0);
+        (face.settings.instance, face.settings.language)
+    };
+    assert_eq!(read(""), (None, None));
+    assert_eq!(read("font-named-instance:'Grotesque Light';font-language-override:'SRB'"), (Some("Grotesque Light".into()), Some(*b"SRB ")));
+    assert_eq!(read("font-named-instance:'A';font-named-instance:B;font-named-instance:'A' 'B';font-named-instance:none;font-named-instance:inherit;font-language-override:'SRB';font-language-override:inherit"),
+        (Some("A".into()), Some(*b"SRB ")));
+    assert_eq!(read("font-named-instance:'A';font-named-instance:AUTO;font-language-override:'SRB';font-language-override:normal"), (None, None));
+    // The instance is no property.
+    assert!(!property(INSTANCE) && specified(INSTANCE, "'A'").is_none() && !supports::declaration(INSTANCE, "'A'") && supports::declaration(LANGUAGE, "'SRB'"));
+}
+
+#[test]
 fn rules_for_faces_have_settings_of_their_own() {
     let read = |text: &str| {
         let face = font_faces(&format!("@font-face{{font-family:A;src:url(a.ttf);{text}}}")).remove(0);

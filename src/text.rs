@@ -251,7 +251,10 @@ impl FontSpec {
 
     /// What this text asks of the rules of a font, without its capitals and
     /// its place. The fonts need not have rules for these.
-    fn choice(&self) -> Choice<'_> { Choice { language: self.language, stance: self.stance, ..Choice::of(self.settings.as_deref()) } }
+    fn choice(&self) -> Choice<'_> {
+        let own = Choice::of(self.settings.as_deref());
+        Choice { language: own.language.or(self.language), stance: self.stance, ..own }
+    }
 
     /// Whether the text wants other capitals or another place.
     fn formed(&self) -> bool { self.settings.as_ref().is_some_and(|settings| settings.variants().caps != Caps::Usual || settings.variants().shift != Shift::None) }
@@ -505,7 +508,7 @@ impl FontSpec {
                 choice.shift = Shift::None;
                 if self.made[1] { made = Made::shifted(variants.shift, self.painted.unwrap_or(self.size)); }
             }
-            let means = face.shaper.capitals(&face.font, run.script, self.language, variants.caps);
+            let means = face.shaper.capitals(&face.font, run.script, choice, variants.caps);
             let joined = |first: usize, end: usize| crate::text_joining::joined(places[first..end].iter().copied());
             let own = |first: usize, end: usize, letters: &[char], choice| face.shaper.word(&face.font, run.script, letters, Manner { whole: true, choice, ..self.manner(joined(first, end)) });
             let (small, large) = match means {

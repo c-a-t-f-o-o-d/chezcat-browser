@@ -37,6 +37,8 @@ mod fitting;
 mod kern;
 #[path = "font_layout.rs"]
 pub(crate) mod layout;
+#[path = "font_names.rs"]
+mod names;
 #[path = "font_pictures.rs"]
 mod pictures;
 #[path = "font_programs.rs"]
@@ -169,6 +171,8 @@ impl Default for Budget {
 struct Variable {
     axes: Vec<variations::Axis>,
     tables: [Option<Table>; 4],
+    /// `fvar` and `name`, for the instances that have names.
+    named: [Option<Table>; 2],
 }
 
 /// What differs from the font at the default values of its axes.
@@ -707,7 +711,7 @@ impl Font {
         let cmap = cmap::read(get(b"cmap")?, tables[b"cmap"].start)?;
         // A font with damaged axes still has its default outlines.
         let axes = get(b"fvar").and_then(|fvar| variations::axes(fvar, get(b"avar").ok())).unwrap_or_default();
-        let variable = (!axes.is_empty()).then(|| Arc::new(Variable { axes, tables: [b"gvar", b"HVAR", b"MVAR", b"cvar"].map(|tag| tables.get(tag).copied()) }));
+        let variable = (!axes.is_empty()).then(|| Arc::new(Variable { axes, tables: [b"gvar", b"HVAR", b"MVAR", b"cvar"].map(|tag| tables.get(tag).copied()), named: [b"fvar", b"name"].map(|tag| tables.get(tag).copied()) }));
         // Kerning is optional, and so is a table with damage in it. Its values
         // cannot vary, so that it does not count in variable fonts.
         let kern = get(b"kern").ok().filter(|_| variable.is_none()).and_then(|kern| kern::read(kern).ok()).unwrap_or_default();
@@ -782,6 +786,14 @@ impl Font {
     /// Lowest, default and highest value of an axis.
     pub(crate) fn axis(&self, tag: &[u8; 4]) -> Option<[f64; 3]> {
         self.variable.as_ref()?.axes.iter().find(|axis| axis.tag == *tag).map(variations::Axis::range)
+    }
+
+    /// The values of an instance that the font names itself, in any language.
+    /// https://www.w3.org/TR/css-fonts-4/#font-named-instance
+    pub(crate) fn named_instance(&self, name: &str) -> Option<Vec<([u8; 4], f64)>> {
+        let variable = self.variable.as_ref()?;
+        let [Some(fvar), Some(names)] = variable.named.map(|table| table.map(|table| self.table(&table))) else { return None };
+        names::instance(fvar, names, &variable.axes, name).ok()?
     }
 
     /// The font with these values. Axes without one have their default, and

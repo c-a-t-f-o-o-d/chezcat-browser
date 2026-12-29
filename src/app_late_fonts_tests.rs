@@ -734,6 +734,27 @@ fn pages_choose_glyphs_and_axes_by_language_and_settings() {
     });
 }
 
+/// The same for instances and languages that rules and styles name.
+#[test]
+fn pages_name_an_instance_and_a_language() {
+    use crate::font::layout::tests::{lookup, single, table_in};
+    let url = |data: &[u8]| data.iter().map(|byte| format!("%{byte:02x}")).collect::<String>();
+    let turkish = crate::font::tests::fixture_font_with(&[], vec![(*b"GSUB", table_in(b"latn", b"TRK ", &[(b"locl", &[0])], vec![lookup(1, 0, vec![single(&[(4, 7)])])]))]);
+    let (named, turkish) = (url(&crate::font::tests::named_fixture()), url(&turkish));
+    let source = format!("<!doctype html><title>Waiting</title><style>@font-face{{font-family:H;font-named-instance:'schwer';src:url(data:,{named})}}@font-face{{font-family:N;font-named-instance:'None';src:url(data:,{named})}}
+        @font-face{{font-family:R;font-language-override:'TRK';src:url(data:,{turkish})}}@font-face{{font-family:T;src:url(data:,{turkish})}} span{{display:inline-block;font:100px T}} .r{{font-family:R}}</style>
+        <p><span id=a style='font-family:H'>AA</span></p><p><span id=b style='font-family:N'>AA</span></p><p><span id=c class=r>oo</span></p><p><span id=d class=r style='font-language-override:\"DEU\"'>oo</span></p>
+        <p><span id=e style='font-language-override:\"TRK\"' lang=de>oo</span></p><p><span id=f>oo</span></p><math id=g style='font:100px T;font-language-override:\"TRK\"'><mtext>oo</mtext></math>
+        <script>function show() {{ document.title = 'abcdefg'.split('').map(function(id) {{ return Math.round(document.getElementById(id).getBoundingClientRect().width); }}).join(' '); }}
+        onload = function() {{ show(); setTimeout(function() {{ document.getElementById('f').style.fontLanguageOverride = '\"TRK\"'; document.getElementById('e').style.fontLanguageOverride = 'normal'; show(); }}, 100); }};</script>");
+    both(|app| {
+        let site = Site::new(&[("/page", "", &source)]);
+        site.open(app, "/page");
+        wait(app, "the first widths", |app| app.document.title == "156 136 140 120 140 120 140");
+        wait(app, "the new widths", |app| app.document.title == "156 136 140 120 120 140 140");
+    });
+}
+
 /// Pictures with red text, each alone on a page.
 const PICTURES: [&str; 5] = [
     "<svg width=300 height=60 fill=#ff0000><text y=40 font-size=40 font-family=Late,Known>AVAVAV</text></svg>",

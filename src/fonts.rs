@@ -112,12 +112,13 @@ impl Face {
     }
 
     fn set(mut self, settings: FontSettings) -> Self {
-        self.shaper = crate::font_shaping::Shaper::with(settings.features.clone());
+        self.shaper = crate::font_shaping::Shaper::with(settings.features.clone(), settings.language);
         self.settings = settings;
         self
     }
 
     fn of_page(family: String, extent: Extent, font: Arc<Font>, ranges: Vec<(u32, u32)>, settings: FontSettings) -> Self {
+        let settings = settings.for_font(&font);
         // The usual place is the one that is most likely to be needed.
         let place = extent.nearest(&Wanted::new(400, false));
         let mut face = Self::new(instance(&font, place, &settings.variations).unwrap_or(font), family, extent, place).set(settings);
@@ -1594,6 +1595,31 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_named_instance_counts_after_the_weight_and_before_single_axes() {
+        let font = Arc::new(Font::parse(&crate::font::tests::named_fixture()).unwrap());
+        let advance = |descriptors: &str, weight: u16, own: &str| {
+            let rule = crate::css::font_faces(&format!("@font-face{{font-family:F;src:url(a.ttf);{descriptors}}}")).remove(0);
+            let mut book = Book::empty();
+            book.add_page_font(&rule, &font).unwrap();
+            let mut settings = FontSettings::default();
+            assert!(settings.read("font-variation-settings", own));
+            (book.find(&["F".into()], &Wanted::new(weight, false), None).unwrap().varied(settings.shared().as_ref()).font.advance(2, 100.0) * 10.0).round() / 10.0
+        };
+        let heavy = "font-weight:100 900;font-named-instance:'heavy'";
+        assert_eq!([400, 650, 100].map(|weight| advance(heavy, weight, "normal")), [78.0; 3]);
+        assert_eq!((advance("font-named-instance:'Schwer'", 400, "normal"), advance("font-named-instance:'MIDDLE'", 400, "normal")), (78.0, 73.0));
+        // A string is a name, also when it is that of the keyword, and values stay within the axis.
+        assert_eq!(advance("font-named-instance:'auto'", 400, "normal"), 78.0);
+        // The other settings of the rule count more, in any order, and those of the text most.
+        assert_eq!(advance("font-variation-settings:'wght' 800;font-named-instance:'Heavy'", 400, "normal"), 76.0);
+        assert_eq!((advance(heavy, 400, "'wght' 650"), advance(heavy, 400, "'opsz' 1")), (73.0, 78.0));
+        // Without an instance of the name the weight decides, as with "auto".
+        for other in ["'Light'", "'none'", "''", "auto"] {
+            assert_eq!([400, 650].map(|weight| advance(&format!("font-weight:100 900;font-named-instance:{other}"), weight, "normal")), [68.0, 73.0], "{other}");
+        }
+    }
+
+    #[test]
     fn a_face_with_a_range_has_an_instance_for_each_weight() {
         let font = Arc::new(Font::parse(&crate::font::tests::variable_fixture()).unwrap());
         let mut book = Book::empty();
@@ -1913,7 +1939,7 @@ mod bytes {
     wire!(enum Standing { Sheet, Added, Loose });
     wire!(struct Measures { size, lines });
     // Only the rule for a face goes this way, and it has no variants.
-    wire!(struct FontSettings { features, variations } apart { variants });
+    wire!(struct FontSettings { features, variations, language, instance } apart { variants });
     wire!(struct FaceRule { owner, inline, layer, face, base });
     wire!(enum FontSource { Local(name), Url { url }, Unusable(reason) });
     wire!(struct FontFace { family, weight, heaviest, widths, slants, sources, ranges, display, family_display, measures, settings, error });

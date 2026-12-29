@@ -127,6 +127,8 @@ pub(in crate::font) fn variable(axes: &[(&[u8; 4], [f64; 3])], more: &[(&[u8; 4]
     sfnt(all)
 }
 
+pub(in crate::font) fn weight_table() -> Vec<u8> { gvar(1, &weight_glyphs(), false) }
+
 /// The test font with weights from 100 to 900.
 pub(crate) fn variable_fixture() -> Vec<u8> { variable(&[WEIGHT], &[(b"gvar", gvar(1, &weight_glyphs(), false))]) }
 

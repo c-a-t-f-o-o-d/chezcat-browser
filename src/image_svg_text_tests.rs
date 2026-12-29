@@ -490,6 +490,25 @@ fn svg_text_has_the_axes_that_it_asks_for() {
 }
 
 #[test]
+fn svg_text_has_the_language_that_it_names() {
+    use crate::font::layout::tests::{lookup, single, table_in};
+    let data = crate::font::tests::fixture_font_with(&[], vec![(*b"GSUB", table_in(b"latn", b"TRK ", &[(b"locl", &[0])], vec![lookup(1, 0, vec![single(&[(4, 7)])])]))]);
+    let mut book = crate::fonts::Book::empty();
+    book.add("T".into(), 400, false, std::sync::Arc::new(crate::font::Font::parse(&data).unwrap())).unwrap();
+    BOOK.with(|slot| *slot.borrow_mut() = Some(book));
+    let draw = |attributes: &str| {
+        let source = format!("<svg xmlns='http://www.w3.org/2000/svg' width='400' height='120' font-family='T' font-size='100'><g font-language-override='\"TRK\"'><text x='10' y='100' {attributes}>oo</text></g></svg>");
+        super::super::decode(source.as_bytes()).unwrap().pixels
+    };
+    let (turkish, plain) = (draw(""), draw("font-language-override='normal'"));
+    assert!(turkish != plain);
+    for (attributes, expected) in [("font-language-override='TRK'", &turkish), ("style='font-language-override:\"DEU\"'", &plain), ("style='font:100px T'", &plain), ("style='font-language-override:inherit'", &turkish)] {
+        assert!(draw(attributes) == *expected, "{attributes}");
+    }
+    BOOK.with(|slot| *slot.borrow_mut() = None);
+}
+
+#[test]
 fn only_svg_text_with_a_place_asks_for_its_font() {
     for (content, wanted) in [
         ("<text font-family='F'>a</text>", 1), ("<text font-family='F'>\n <tspan font-family='G'>a</tspan>\n</text>", 0), ("<text font-family='F' xml:space='preserve'> </text>", 1),
