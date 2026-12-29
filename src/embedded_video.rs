@@ -326,7 +326,7 @@ pub enum ClockKind { WallTime, AcknowledgedPcm }
 
 #[derive(Clone)]
 pub struct Snapshot {
-    pub(crate) tasks: crate::media_tasks::Tasks,
+    pub(crate) line: crate::media_tasks::Line,
     pub(crate) film: crate::media_tasks::Film,
     pub node: usize,
     pub current_src: String,
@@ -363,7 +363,7 @@ mod bytes {
     use crate::http::MediaCredentials;
     use crate::wire::wire;
     wire!(struct Snapshot {
-        tasks, film, node, current_src, width, height, duration, position, observed, clock, playing, paused, load_pending, frame_ready,
+        line, film, node, current_src, width, height, duration, position, observed, clock, playing, paused, load_pending, frame_ready,
         error_code, ended, seeking, ready, network,
     });
     wire!(struct Selection { node, film, raw, uri, error, abort, emptied, timeupdate, media_source });
@@ -398,7 +398,7 @@ mod clock_tests {
     // do not open a device, simulate a hardware clock or enable authored MKV.
     fn snapshot(clock: ClockKind) -> Snapshot {
         Snapshot {
-            tasks: crate::media_tasks::Tasks::new(4), film: crate::media_tasks::Film::new(),
+            line: crate::media_tasks::Line::new(), film: crate::media_tasks::Film::new(),
             node: 0, current_src: String::new(), width: 64, height: 48,
             duration: Some(Duration::from_secs(3)), position: Duration::from_millis(200),
             observed: Instant::now(), clock, playing: true, paused: false,

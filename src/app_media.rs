@@ -4,7 +4,7 @@ use super::{App, Canvas, Focus, View};
 use super::page_presentation::shown_page::ShownContent;
 use crate::image::Bitmap;
 use crate::media::{self, Clock};
-use crate::media_tasks::{Film, Scope as MediaScope, Source, Tasks as MediaTasks, WindowTasks};
+use crate::media_tasks::{Film, Scope as MediaScope, Line, Source, WindowTasks};
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool,Ordering};

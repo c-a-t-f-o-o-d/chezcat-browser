@@ -6,9 +6,36 @@ fn pause() -> Control { Control::Pause { issued: Instant::now(), position: Durat
 fn seek(seconds: f64) -> Control { Control::Seek { seconds } }
 
 fn ends(limit: usize) -> (PageTasks, WindowTasks) {
-    let line = Tasks::new(limit);
-    (PageTasks::open(line.clone(), limit, None), WindowTasks::of(line))
+    let line = Line::new();
+    (PageTasks::open(line, limit, None), WindowTasks::of(line))
 }
+
+type Letter = Box<dyn FnOnce()>;
+thread_local! {
+    /// The messages to the window and to the page that are on their way, when
+    /// a test delivers them itself.
+    static POST: RefCell<Option<[VecDeque<Letter>; 2]>> = const { RefCell::new(None) };
+}
+
+/// Takes a message that a test wants to deliver later.
+pub(super) fn late<T: 'static>(line: Line, word: Word<T>, hear: fn(Line, Word<T>)) -> Option<(Line, Word<T>)> {
+    POST.with_borrow_mut(|post| match post {
+        Some(post) => {
+            let to_page = std::any::type_name::<T>().ends_with("Note");
+            post[usize::from(to_page)].push_back(Box::new(move || hear(line, word)));
+            None
+        }
+        None => Some((line, word)),
+    })
+}
+
+fn deliver(to: usize) -> bool {
+    let letter = POST.with_borrow_mut(|post| post.as_mut().unwrap()[to].pop_front());
+    letter.map(|letter| letter()).is_some()
+}
+
+/// Whether the window and the page still have an end of a line.
+fn kept(line: Line) -> [bool; 2] { [super::ends::<WindowEnd>().contains_key(&line), super::ends::<PageEnd>().contains_key(&line)] }
 
 fn next_id(page: &PageTasks) -> u64 { page.0.borrow().next }
 fn ids(page: &PageTasks) -> Vec<u64> { std::iter::from_fn(|| page.take_task()).map(|(id, ..)| id).collect() }
@@ -22,6 +49,7 @@ fn every_message_of_a_player_crosses_as_bytes() {
         for _ in 0..50 {
             check(&Order::any(&mut pick), Order::write, Order::read);
             check(&Note::any(&mut pick), Note::write, Note::read);
+            check(&Word::<Order>::any(&mut pick), Word::write, Word::read);
         }
         if pick.unseen().is_empty() { break; }
     }
@@ -85,6 +113,10 @@ fn both_sides_count_against_one_limit() {
     assert_eq!(page.take_task().unwrap().2, Task::Single("play"));
     window.enqueue(s, "seeked").unwrap();
     assert_eq!(events(&page), ["waiting", "timeupdate", "seeked"].map(Task::Single));
+    // The window knows the limit before the page does anything else.
+    let (_page, window) = ends(1);
+    window.enqueue(s, "play").unwrap();
+    assert!(window.enqueue(s, "refused").unwrap_err().contains("allowance"));
 }
 
 #[test]
@@ -149,9 +181,9 @@ fn an_older_line_of_a_document_does_not_bring_its_films_back() {
     let (page, _) = ends(4);
     let film = Film::new();
     page.retire(film);
-    let line = Tasks::new(4);
-    let next = PageTasks::open(line.clone(), 4, Some(&page));
-    assert!(next.is_of(&line) && !page.is_of(&line));
+    let line = Line::new();
+    let next = PageTasks::open(line, 4, Some(&page));
+    assert!(next.is_of(line) && !page.is_of(line));
     assert!(next.ended(film) && !next.ended(Film::new()));
 }
 
@@ -167,13 +199,93 @@ fn events_for_a_page_without_scripts_do_not_wait_for_anyone() {
 }
 
 #[test]
-fn a_line_closes_with_its_last_end() {
+fn a_line_closes_with_its_last_owner_on_both_sides() {
     let (page, window) = ends(4);
-    let number = window.line().number();
-    drop(page);
-    assert!(Tasks::is_open(number));
+    let (line, film) = (window.line(), Film::new());
+    page.retire(film);
+    let copy = window.clone();
     drop(window);
-    assert!(!Tasks::is_open(number));
+    assert_eq!(kept(line), [true, true]);
+    drop(copy);
+    // The window knows the line still when it comes back to it.
+    assert_eq!(kept(line), [true, true]);
+    let window = WindowTasks::of(line);
+    assert!(window.source(film).retired());
+    drop(page);
+    assert_eq!(kept(line), [true, true]);
+    drop(window);
+    assert_eq!(kept(line), [false, false]);
+}
+
+#[test]
+fn a_line_that_the_page_never_takes_closes_with_the_window() {
+    let window = WindowTasks::open(Side::TEST);
+    let line = window.line();
+    window.enqueue(scope(), "loadstart").unwrap();
+    assert_eq!(kept(line), [true, true], "the event waits for the page");
+    drop(window);
+    assert_eq!(kept(line), [false, false]);
+    let alone = WindowTasks::without_page(Side::TEST);
+    let line = alone.line();
+    alone.retire(Film::new());
+    assert_eq!(kept(line), [true, false]);
+    drop(alone);
+    assert_eq!(kept(line), [false, false]);
+}
+
+/// The two sides open, use and leave a line while their messages are still on
+/// the way. In the end none has kept anything.
+#[test]
+fn ends_go_in_every_order_of_late_messages() {
+    let mut pick = crate::wire::Pick::default();
+    for _ in 0..4_000 {
+        POST.set(Some(Default::default()));
+        let line = Line::new();
+        let (mut windows, mut pages) = (Vec::new(), Vec::new());
+        for _ in 0..12 {
+            match pick.below(8) {
+                0 => windows.push(WindowTasks::of(line)),
+                1 => { windows.pop(); }
+                2 => pages.push(PageTasks::open(line, 4, None)),
+                3 => { pages.pop(); }
+                4 => for window in &windows { let _ = window.enqueue(scope(), "timeupdate"); },
+                5 => for page in &pages { page.retire(Film::new()); page.has_pending(); },
+                side => { deliver(side - 6); }
+            }
+        }
+        let used = !windows.is_empty() && !pages.is_empty();
+        while deliver(0) | deliver(1) {}
+        if used {
+            // Both have an owner, and nothing is on the way: they hear each other.
+            let film = Film::new();
+            pages[0].retire(film);
+            while deliver(0) | deliver(1) {}
+            assert!(windows[0].source(film).retired());
+        }
+        drop((windows, pages));
+        while deliver(0) | deliver(1) {}
+        POST.set(None);
+        assert_eq!(kept(line), [false, false]);
+    }
+}
+
+#[test]
+fn a_film_comes_after_all_that_its_side_has_heard_of() {
+    let (page, window) = ends(8);
+    // A page can name any turn. Only its own line follows.
+    let far = Film { turn: u64::MAX - 5, number: 1, by: By::Page };
+    let (first, other) = (window.next_source().film(), WindowTasks::open(Side::TEST));
+    page.retire(far);
+    let next = window.next_source();
+    assert!(next.film() > far && !next.retired());
+    assert!(other.next_source().film() < far);
+    first.heard_by_page();
+    let chosen = Film::of_page();
+    assert!(chosen > first && chosen < far && Film::of_page() > chosen);
+    assert!(window.source(chosen).retired(), "it is older than the one that has ended");
+    // The two sides can use the same turn, and still name two films.
+    let twin = Film { by: By::Window, ..chosen };
+    assert!(twin != chosen && (twin < chosen) != (chosen < twin));
 }
 
 #[test]
@@ -331,13 +443,19 @@ fn media_queue_many_interleaved_controls_keep_their_order_and_leave_at_the_front
     assert!(!q.has_pending());
 }
 
+/// The line of a message is one of its own page side, whatever it names.
 #[test]
-fn a_line_of_another_page_is_no_player() {
+fn a_page_does_not_reach_the_line_of_another_one() {
     use crate::wire::{Broken, Input, Wire};
     let (own, other) = (Side::new(), Side::new());
-    let line = Tasks::of_page(own, 4);
+    let window = WindowTasks::open(own);
+    let film = Film::new();
     let mut bytes = crate::wire::Output::new();
-    line.write(&mut bytes);
-    assert_eq!(Tasks::read(&mut Input::of(other, &bytes)).err(), Some(Broken::Value));
-    assert_eq!(Tasks::read(&mut Input::of(own, &bytes)).unwrap().number(), line.number());
+    (window.line(), Word::Say(Order::End(film))).write(&mut bytes);
+    for (side, ends) in [(other, false), (own, true)] {
+        let (line, word) = <(Line, Word<Order>)>::read(&mut Input::of(side, &bytes)).unwrap();
+        hear::<WindowEnd>(line, word);
+        assert_eq!(window.source(film).retired(), ends);
+    }
+    assert_eq!(<(Line, Word<Order>)>::read(&mut Input::new(&bytes)).err(), Some(Broken::Value));
 }

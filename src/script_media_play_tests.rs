@@ -96,7 +96,7 @@ fn page(loading: bool) -> (Document, Forms, Page, usize) {
     let base=crate::navigation::explicit(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tools/fixtures/authored-video.html")).unwrap();
     p.set_location(&base);p.set_resource_base(&base);
     p.set_embedded_video(Some(crate::embedded_video::Snapshot {
-        tasks:crate::media_tasks::Tasks::new(limits.host.media_tasks),
+        line:crate::media_tasks::Line::new(),
         node,film:crate::media_tasks::Film::new(),current_src:"previous".into(),
         width:if loading{0}else{64},height:if loading{0}else{48},
         duration:if loading{None}else{Some(Duration::from_secs(3))},
