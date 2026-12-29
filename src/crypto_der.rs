@@ -1148,6 +1148,35 @@ pub fn decode_object_descriptor(input: &[u8]) -> Result<ObjectDescriptor, Object
     object_descriptor_value(decode_exact(input).map_err(ObjectDescriptorError::Invalid)?)
 }
 
+const UTF8_STRING_TAG: Tag = Tag {
+    class: TagClass::Universal, constructed: false, number: 12,
+};
+
+/// Exact structural UTF-8 only. A consuming schema still has to admit the
+/// source repertoire, selected subset, controls, constraints and use context.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Utf8StringCandidate<'a> {
+    pub text: &'a str,
+    pub scalar_count: usize,
+}
+
+pub fn utf8_string_candidate_value(tlv: Tlv<'_>) -> Result<Utf8StringCandidate<'_>, String> {
+    if tlv.tag != UTF8_STRING_TAG {
+        return Err("Expected primitive DER UTF8String.".into());
+    }
+    let text = std::str::from_utf8(tlv.value)
+        .map_err(|_| "Malformed or non-shortest UTF8String contents.".to_owned())?;
+    Ok(Utf8StringCandidate { text, scalar_count: text.chars().count() })
+}
+
+pub fn decode_utf8_string_candidate(input: &[u8]) -> Result<Utf8StringCandidate<'_>, String> {
+    utf8_string_candidate_value(decode_exact(input)?)
+}
+
+pub fn encode_utf8_string_candidate(text: &str) -> Result<Vec<u8>, String> {
+    encode(UTF8_STRING_TAG, text.as_bytes())
+}
+
 const SEQUENCE_TAG: Tag = Tag { class: TagClass::Universal, constructed: true, number: 16 };
 const SET_TAG: Tag = Tag { class: TagClass::Universal, constructed: true, number: 17 };
 pub const MAX_SEQUENCE_FIELDS: usize = 256;
@@ -2118,6 +2147,61 @@ mod tests {
             Err(ObjectDescriptorError::UnsupportedAssociation));
         assert!(encode_object_descriptor(&ObjectDescriptor {
             graphics: vec![DescriptorGraphic::Space; MAX_VALUE_BYTES + 1] }).is_err());
+    }
+
+    #[test]
+    fn utf8_string_candidate_uses_own_primitive_tag_and_exact_bytes() {
+        for (text, expected) in [
+            ("", vec![0x0c, 0]),
+            ("A", vec![0x0c, 1, 0x41]),
+            ("Å", vec![0x0c, 2, 0xc3, 0x85]),
+            ("𝄞", vec![0x0c, 4, 0xf0, 0x9d, 0x84, 0x9e]),
+        ] {
+            assert_eq!(encode_utf8_string_candidate(text).unwrap(), expected);
+            let candidate = decode_utf8_string_candidate(&expected).unwrap();
+            assert_eq!(candidate.text, text);
+            assert_eq!(candidate.scalar_count, text.chars().count());
+        }
+    }
+
+    #[test]
+    fn utf8_string_candidate_keeps_distinct_sequences_and_inert_data() {
+        let decomposed = "A\u{030a}";
+        let composed = "Å";
+        let left = encode_utf8_string_candidate(decomposed).unwrap();
+        let right = encode_utf8_string_candidate(composed).unwrap();
+        assert_eq!(left, [0x0c, 3, 0x41, 0xcc, 0x8a]);
+        assert_ne!(left, right);
+        assert_eq!(decode_utf8_string_candidate(&left).unwrap().scalar_count, 2);
+        for text in ["\u{feff}A", "\0", "\n", "\u{0301}"] {
+            let encoded = encode_utf8_string_candidate(text).unwrap();
+            assert_eq!(decode_utf8_string_candidate(&encoded).unwrap().text, text);
+        }
+    }
+
+    #[test]
+    fn utf8_string_candidate_refuses_malformed_nonshortest_and_wrong_tag() {
+        for contents in [&[0xc0, 0x80][..], &[0x80][..], &[0xe2, 0x82][..],
+                         &[0xed, 0xa0, 0x80][..], &[0xf4, 0x90, 0x80, 0x80][..],
+                         &[0xf8, 0x88, 0x80, 0x80, 0x80][..], &[0xfe][..], &[0xff][..]] {
+            let frame = encode(UTF8_STRING_TAG, contents).unwrap();
+            assert!(decode_utf8_string_candidate(&frame).is_err());
+        }
+        for frame in [&[][..], &[0x0c][..], &[0x2c, 0][..], &[0x13, 0][..],
+                      &[0x0c, 0x81, 1, b'A'][..], &[0x0c, 0, 0x0c, 0][..]] {
+            assert!(decode_utf8_string_candidate(frame).is_err());
+        }
+    }
+
+    #[test]
+    fn utf8_string_candidate_enforces_finite_octet_limit() {
+        let largest = "A".repeat(MAX_VALUE_BYTES);
+        assert!(encode_utf8_string_candidate(&largest).is_ok());
+        assert!(encode_utf8_string_candidate(&(largest + "A")).is_err());
+        let excessive = vec![b'A'; MAX_VALUE_BYTES + 1];
+        let mut frame = vec![0x0c, 0x83, 0x10, 0, 1];
+        frame.extend_from_slice(&excessive);
+        assert!(decode_utf8_string_candidate(&frame).is_err());
     }
 
     fn integer_component(value: Tlv<'_>) -> Result<(), String> {
