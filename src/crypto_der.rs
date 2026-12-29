@@ -671,6 +671,61 @@ pub fn encode_oid(arcs: &[Vec<u8>]) -> Result<Vec<u8>, String> {
     encode(OID_TAG, &value)
 }
 
+const RELATIVE_OID_TAG: Tag = Tag { class: TagClass::Universal, constructed: false, number: 13 };
+
+/// A relative identifier retains its application-supplied starting node.
+/// The base is not included in the tag 13 contents.
+#[derive(Debug, Eq, PartialEq)]
+pub struct RelativeOid {
+    pub base: Vec<Vec<u8>>,
+    pub arcs: Vec<Vec<u8>>,
+}
+
+fn relative_oid_base(base: &[Vec<u8>]) -> Result<(), String> {
+    // A relative identifier starts below a node other than the root or one
+    // immediately beneath it. Validate that node as a complete absolute OID.
+    encode_oid(base).map(|_| ())
+}
+
+fn relative_oid_arcs(tlv: Tlv<'_>) -> Result<Vec<Vec<u8>>, String> {
+    if tlv.tag != RELATIVE_OID_TAG || tlv.value.is_empty() {
+        return Err("Expected nonempty primitive universal DER RELATIVE-OID.".into());
+    }
+    let mut at = 0;
+    let mut arcs = Vec::new();
+    while at < tlv.value.len() {
+        if arcs.len() >= MAX_OID_ARCS {
+            return Err("DER RELATIVE-OID has too many arcs.".into());
+        }
+        let mut arc = oid_subidentifier(tlv.value, &mut at, MAX_OID_ARC_BYTES)?;
+        arc.reverse();
+        arcs.try_reserve(1).map_err(|_| "DER RELATIVE-OID allocation failed.")?;
+        arcs.push(arc);
+    }
+    Ok(arcs)
+}
+
+pub fn decode_relative_oid(input: &[u8], base: &[Vec<u8>]) -> Result<RelativeOid, String> {
+    relative_oid_base(base)?;
+    let arcs = relative_oid_arcs(decode_exact(input)?)?;
+    Ok(RelativeOid { base: base.to_vec(), arcs })
+}
+
+pub fn encode_relative_oid(value: &RelativeOid) -> Result<Vec<u8>, String> {
+    relative_oid_base(&value.base)?;
+    if !(1..=MAX_OID_ARCS).contains(&value.arcs.len()) {
+        return Err("DER RELATIVE-OID requires one or more arcs.".into());
+    }
+    let mut contents = Vec::new();
+    for arc in &value.arcs {
+        if arc.is_empty() || arc.len() > MAX_OID_ARC_BYTES || arc.len() > 1 && arc[0] == 0 {
+            return Err("Noncanonical or oversized DER RELATIVE-OID arc.".into());
+        }
+        oid_append_subidentifier(&mut contents, arc)?;
+    }
+    encode(RELATIVE_OID_TAG, &contents)
+}
+
 const SEQUENCE_TAG: Tag = Tag { class: TagClass::Universal, constructed: true, number: 16 };
 const SET_TAG: Tag = Tag { class: TagClass::Universal, constructed: true, number: 17 };
 pub const MAX_SEQUENCE_FIELDS: usize = 256;
@@ -1315,6 +1370,70 @@ mod tests {
         *huge_subidentifier.last_mut().unwrap() = 1;
         let huge_frame = encode(OID_TAG, &huge_subidentifier).unwrap();
         assert!(decode_oid(&huge_frame).is_err());
+    }
+
+    #[test]
+    fn relative_oid_encodes_each_arc_without_absolute_root_packing() {
+        let base = vec![vec![1], vec![2], vec![3]];
+        for (arcs, frame) in [
+            (vec![vec![0]], vec![13, 1, 0]),
+            (vec![vec![40], vec![0], vec![128]], vec![13, 4, 40, 0, 0x81, 0]),
+            (vec![vec![2], vec![3, 231]], vec![13, 3, 2, 0x87, 0x67]),
+        ] {
+            let value = RelativeOid { base: base.clone(), arcs };
+            assert_eq!(encode_relative_oid(&value).unwrap(), frame);
+            assert_eq!(decode_relative_oid(&frame, &base).unwrap(), value);
+            assert_ne!(frame[0], OID_TAG.number as u8);
+        }
+    }
+
+    #[test]
+    fn relative_oid_keeps_starting_node_out_of_contents_and_identity() {
+        let first = vec![vec![1], vec![2], vec![3]];
+        let second = vec![vec![2], vec![5], vec![4]];
+        let encoding = [13, 2, 0, 40];
+        let one = decode_relative_oid(&encoding, &first).unwrap();
+        let two = decode_relative_oid(&encoding, &second).unwrap();
+        assert_ne!(one, two);
+        assert_eq!(one.arcs, two.arcs);
+        assert_eq!(encode_relative_oid(&one).unwrap(), encoding);
+        assert_eq!(encode_relative_oid(&two).unwrap(), encoding);
+    }
+
+    #[test]
+    fn relative_oid_large_arcs_and_finite_limits() {
+        let base = vec![vec![2], vec![0]];
+        let mut large = vec![0xff; 128];
+        large[0] = 0x80;
+        let value = RelativeOid { base: base.clone(), arcs: vec![large, vec![0]] };
+        let frame = encode_relative_oid(&value).unwrap();
+        assert!(frame.len() > 128);
+        assert_eq!(decode_relative_oid(&frame, &base).unwrap(), value);
+        assert!(encode_relative_oid(&RelativeOid { base: base.clone(), arcs: vec![] }).is_err());
+        assert!(encode_relative_oid(&RelativeOid { base: base.clone(), arcs: vec![vec![0, 1]] }).is_err());
+        assert!(encode_relative_oid(&RelativeOid { base: base.clone(), arcs: vec![vec![1; MAX_OID_ARC_BYTES + 1]] }).is_err());
+        assert!(encode_relative_oid(&RelativeOid { base: base.clone(), arcs: vec![vec![0]; MAX_OID_ARCS + 1] }).is_err());
+        let huge = encode(RELATIVE_OID_TAG, &vec![0; MAX_OID_ARCS + 1]).unwrap();
+        assert!(decode_relative_oid(&huge, &base).is_err());
+    }
+
+    #[test]
+    fn relative_oid_refuses_bad_tag_form_groups_and_bounds() {
+        let base = vec![vec![1], vec![2]];
+        for frame in [
+            &[][..], &[13][..], &[13, 0][..], &[0x2d, 1, 0][..],
+            &[6, 1, 0][..], &[13, 2, 0x80, 0][..], &[13, 1, 0x81][..],
+            &[13, 2, 0x81, 0x80][..], &[13, 0x81, 1, 0][..],
+            &[13, 1, 0, 13, 1, 0][..],
+        ] {
+            assert!(decode_relative_oid(frame, &base).is_err(), "accepted {frame:?}");
+        }
+        assert!(decode_relative_oid(&[13, 1, 0], &[vec![3], vec![0]]).is_err());
+        assert!(encode_relative_oid(&RelativeOid { base: vec![vec![0]], arcs: vec![vec![0]] }).is_err());
+        let mut huge_arc = vec![0x81; 5_000];
+        *huge_arc.last_mut().unwrap() = 1;
+        let huge_frame = encode(RELATIVE_OID_TAG, &huge_arc).unwrap();
+        assert!(decode_relative_oid(&huge_frame, &base).is_err());
     }
 
     fn integer_component(value: Tlv<'_>) -> Result<(), String> {
