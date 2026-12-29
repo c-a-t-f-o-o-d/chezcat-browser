@@ -467,3 +467,16 @@ if(value['😀']!==2||value.s!=='\ud800'||JSON.stringify(value.s)!=='"\\ud800"')
 'ok';
 "#);
 }
+
+#[test]
+fn json_reviver_receives_the_exact_integer_token_even_when_the_number_rounds() {
+    succeeds(r#"
+var seen=0;
+var n=JSON.parse(' 9007199254740993 ',function(key,value,context){
+    if(key!==''||value!==9007199254740992||context.source!=='9007199254740993')throw 'integer source';
+    seen++;return value;
+});
+if(n!==9007199254740992||seen!==1)throw 'reviver';
+'ok';
+"#);
+}

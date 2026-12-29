@@ -979,3 +979,40 @@ var trash={};for(var i=0;i<900;i++)trash.fn=function(){return i;};trash=null;
     assert!(matches!(runtime.objects[generator].generator, Some(generator_functions::State::Completed)));
     assert!(runtime.transient_registration_is_empty());
 }
+
+#[test]
+fn generator_intrinsics_share_stable_prototypes_and_fixed_descriptors() {
+    let mut runtime = Runtime::for_capacity_test();
+    runtime.execute(r#"
+function* one(){}function* two(){}
+var fp=Object.getPrototypeOf(one),ctor=fp.constructor,gp=fp.prototype;
+if(Object.getPrototypeOf(two)!==fp||Object.getPrototypeOf(two.prototype)!==gp)throw 'identity';
+if(Object.getPrototypeOf(ctor)!==Function||Object.getPrototypeOf(fp)!==Function.prototype)throw 'function chain';
+if(Object.getPrototypeOf(one())!==one.prototype||Object.getPrototypeOf(one.prototype)!==gp)throw 'instance chain';
+if(Object.getPrototypeOf(gp)!==Object.getPrototypeOf(Object.getPrototypeOf([].values())))throw 'iterator';
+function fixed(o,k,v,c){
+    var d=Object.getOwnPropertyDescriptor(o,k);
+    if(!d||d.value!==v||d.writable||d.enumerable||d.configurable!==c)throw 'descriptor';
+}
+fixed(ctor,'prototype',fp,false);fixed(fp,'constructor',ctor,true);
+fixed(fp,'prototype',gp,true);fixed(gp,'constructor',fp,true);
+fixed(fp,Symbol.toStringTag,'GeneratorFunction',true);fixed(gp,Symbol.toStringTag,'Generator',true);
+"#, &mut NoHost::default()).unwrap();
+    runtime.begin_job();
+    runtime.execute("if(Object.getPrototypeOf(function*(){})!==fp||fp.constructor!==ctor||fp.prototype!==gp)throw 'replaced';", &mut NoHost::default()).unwrap();
+}
+
+#[test]
+fn failed_generator_initialization_in_a_child_realm_restores_the_caller() {
+    let mut runtime = Runtime::for_capacity_test();
+    let original = runtime.generator_function_prototype().unwrap();
+    let child = runtime.allocate_intrinsic_realm().unwrap();
+    let limit = runtime.limits.capacity.functions;
+    runtime.limits.capacity.functions = runtime.function_arena.occupied;
+    let failure = runtime.with_intrinsic_realm(Some(child), |r| r.generator_function_prototype()).unwrap_err();
+    runtime.limits.capacity.functions = limit;
+    assert!(failure.message.contains("Function limit reached"), "{}", failure.message);
+    assert!(runtime.active_realm.is_none());
+    assert_eq!(runtime.generator_function_prototype().unwrap(), original);
+    assert!(runtime.transient_registration_is_empty());
+}

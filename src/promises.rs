@@ -4253,4 +4253,68 @@ if(order!=='callbackerror')throw 'invalid constructor order';
             runtime.begin_job();assert_eq!(runtime.execute("!called;",&mut NoHost).unwrap().to_text(),"true");
         }
     }
+
+    #[test]
+    fn promise_all_and_all_settled_preserve_the_original_error_when_close_throws() {
+        completed(
+            r#"
+    var closed=0,seen=0,original={},later={};
+    function C(executor){return new Promise(executor);}
+    C.resolve=function(){throw original;};
+    var source={};
+    source[Symbol.iterator]=function(){
+        return {next:function(){return {value:5,done:false};},return:function(){closed++;throw later;}};
+    };
+    function rejected(e){if(e===original)seen++;}
+    Promise.all.call(C,source).catch(rejected);
+    Promise.allSettled.call(C,source).catch(rejected);
+    "#,
+            "closed===2&&seen===2;",
+        );
+    }
+
+    #[test]
+    fn promise_race_and_any_cache_resolve_and_close_on_second_item_failure() {
+        completed(
+            r#"
+    var log='',reason={},seen=0;
+    function C(executor){return new Promise(executor);}
+    Object.defineProperty(C,'resolve',{get:function(){
+        log+='r';return function(v){
+            if(this!==C)throw 'receiver';
+            log+=v;if(v===2)throw reason;
+            return {then:function(){}};
+        };
+    }});
+    var source={};
+    source[Symbol.iterator]=function(){
+        log+='i';var i=0;
+        return {next:function(){return {value:++i,done:i>2};},return:function(){log+='c';return {};}};
+    };
+    function rejected(e){if(e===reason)seen++;}
+    Promise.race.call(C,source).catch(rejected);
+    Promise.any.call(C,source).catch(rejected);
+    "#,
+            "log==='ri12cri12c'&&seen===2;",
+        );
+    }
+
+    #[test]
+    fn promise_try_refuses_primitives_before_callback_and_with_resolvers_uses_the_constructor() {
+        completed(
+            r#"
+    var log='',count=0;
+    for(var receiver of [undefined,null,0,false,'x',Symbol('s')]){
+        try{Promise.try.call(receiver,function(){log+='callback';});}catch(e){if(e instanceof TypeError)count++;}
+    }
+    function resolve(v){log+='r'+v;}
+    function reject(v){log+='j'+v;}
+    function Custom(executor){log+='c';executor(resolve,reject);}
+    var pair=Promise.withResolvers.call(Custom);
+    if(!(pair.promise instanceof Custom)||pair.resolve!==resolve||pair.reject!==reject)throw 'capability';
+    pair.resolve(2);pair.reject(4);
+    "#,
+            "count===6&&log==='cr2j4';",
+        );
+    }
 }

@@ -228,3 +228,15 @@ if(count!==4||main(8,'255')!==BigInt(-1)||Object.getPrototypeOf([])!==Array.prot
     assert_eq!(runtime.global_environment, 0);
     assert!(runtime.transient_registration_is_empty());
 }
+
+#[test]
+fn unsigned_negative_at_maximum_width_is_refused_before_limb_growth() {
+    let mut runtime = Runtime::for_capacity_test();
+    let before = runtime.value_bytes;
+    let error = runtime.big_int_width(false, &[
+        Value::Number(9_007_199_254_740_991.0), Value::BigInt(Arc::from("-1")),
+    ], &mut NoHost).unwrap_err();
+    assert!(error.message.contains("BigInt decimal representation exceeds"), "{}", error.message);
+    assert_eq!(runtime.value_bytes, before);
+    assert!(runtime.transient_registration_is_empty());
+}

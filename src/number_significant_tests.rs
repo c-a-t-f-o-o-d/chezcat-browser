@@ -128,3 +128,14 @@ fn number_significant_zero_avoids_subnormal_work_with_small_test_budgets() {
         }
     }
 }
+
+#[test]
+fn decimal_radix_uses_the_shortest_round_tripping_fraction() {
+    succeeds(r#"
+for(var pair of [[0.1,'0.1'],[0.1+0.2,'0.30000000000000004'],[5e-324,'5e-324'],
+    [0.9999999999999999,'0.9999999999999999'],[1.0000000000000002,'1.0000000000000002']]){
+    var text=pair[0].toString(10);
+    if(text!==pair[1]||Number(text)!==pair[0])throw text;
+}
+"#);
+}

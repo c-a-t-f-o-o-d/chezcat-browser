@@ -114,3 +114,22 @@ fn math_sum_precise_workspace_work_step_deadline_refusal_and_recovery() {
 fn math_sum_precise_prior_author_mutations_survive_later_invalid_element() { succeeds(r#"
 var log='',published,closed=0,index=0,it={next:function(){index++;if(index===1){published={kept:'yes'};log+='one';return {value:2,done:false};}log+='bad';return {value:{valueOf:function(){throw 'never';}},done:false};},return:function(){closed++;log+='close';return {};}};var caught;try{Math.sumPrecise({[Symbol.iterator]:function(){return it;}});}catch(e){caught=e;}if(!(caught instanceof TypeError)||published.kept!=='yes'||closed!==1||log!=='onebadclose')throw 'prior effects';if(Math.sumPrecise([1e16,3,-1e16])!==3)throw 'fresh recovery';
 "#); }
+
+#[test]
+fn math_rounding_preserves_infinities_integral_boundaries_and_abrupt_conversions() {
+    succeeds(r#"
+var marker={},calls=0,bad={valueOf:function(){calls++;throw marker;}};
+for(var f of [Math.floor,Math.ceil,Math.round,Math.trunc,Math.sign]){
+    var expected=f===Math.sign?1:Infinity;
+    if(f(Infinity)!==expected||f(-Infinity)!==-expected)throw 'infinity';
+    try{f(BigInt(1));throw 'accepted';}catch(e){if(!(e instanceof TypeError))throw e;}
+    try{f(bad);throw 'converted';}catch(e){if(e!==marker)throw e;}
+}
+if(calls!==5)throw 'count';
+for(var n of [4503599627370496,4503599627370497,9007199254740991,9007199254740992,9007199254740994]){
+    if(Math.round(n)!==n||Math.round(-n)!==-n||Math.trunc(n)!==n||Math.floor(n)!==n||Math.ceil(n)!==n)throw 'integer';
+}
+if(Math.round(4503599627370495.5)!==4503599627370496||Math.round(-4503599627370495.5)!==-4503599627370495)throw 'half';
+if(!Object.is(Math.floor(-0),-0)||!Object.is(Math.trunc(-0),-0)||!Object.is(Math.abs(-0),0))throw 'zero';
+"#);
+}

@@ -86,3 +86,46 @@ map.set(100000000000000000001n,'again');if(map.size!==5||map.get(farther)!=='aga
 var set=new Set([1n,2n,2n,near,next,far,farther,100000000000000000000n]);if(set.size!==6||!set.has(next)||set.has(3n)||!set.delete(near)||set.has(near)||!set.has(next))throw 'values of a set';
 "#);
 }
+
+#[test]
+fn map_reads_the_adder_once_before_iteration_and_gets_each_key_before_its_value() {
+    succeeds(r#"
+var log='',set=Map.prototype.set;
+Object.defineProperty(Map.prototype,'set',{get:function(){
+    log+='s';return function(k,v){log+='a';return set.call(this,k,v);};
+}});
+function pair(k,v){
+    var p={};
+    Object.defineProperty(p,'0',{get:function(){log+='k';return k;}});
+    Object.defineProperty(p,'1',{get:function(){log+='v';return v;}});
+    return p;
+}
+var input={};
+input[Symbol.iterator]=function(){log+='i';return [pair(1,3),pair(2,4)].values();};
+var m=new Map(input);
+if(log!=='sikvakva'||m.get(1)!==3||m.get(2)!==4)throw log;
+"#);
+}
+
+#[test]
+fn map_visits_live_growth_and_iterators_follow_entries_added_after_clear() {
+    succeeds(r#"
+var m=new Map([['a',1],['b',2]]),receiver={},log='';
+m.forEach(function(v,k,owner){
+    if(arguments.length!==3||this!==receiver||owner!==m)throw 'callback';
+    log+=k+v;if(k==='a')m.set('c',3);
+},receiver);
+if(log!=='a1b2c3')throw log;
+var it=m.keys();
+function step(value,done){
+    var r=it.next();
+    if(Object.getPrototypeOf(r)!==Object.prototype||Object.getOwnPropertyNames(r).join(',')!=='value,done')throw 'shape';
+    for(var key of ['value','done']){
+        var d=Object.getOwnPropertyDescriptor(r,key);
+        if(!d.writable||!d.enumerable||!d.configurable)throw 'descriptor';
+    }
+    if(r.value!==value||r.done!==done)throw 'step';
+}
+step('a',false);m.clear();m.set('z',4);step('z',false);step(undefined,true);
+"#);
+}
