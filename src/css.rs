@@ -60,6 +60,12 @@ mod custom_properties;
 mod font_values;
 #[path="css_font_choice.rs"]
 mod font_choice;
+#[path = "css_font_sources.rs"]
+mod font_sources;
+pub use font_sources::FontSource;
+#[cfg(test)]
+#[path = "css_font_sources_tests.rs"]
+mod font_sources_tests;
 #[path = "css_font_settings.rs"]
 pub(crate) mod font_settings;
 #[path = "css_font_variants.rs"]
@@ -2623,16 +2629,6 @@ fn parse_sheet_with_media_inner(source:&str,rules:&mut Vec<Rule>,environment:Opt
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum FontSource {
-    Local(String),
-    Url {
-        url: String,
-        format: Option<String>,
-        unsupported_technology: bool,
-    },
-}
-
-#[derive(Clone, Debug, PartialEq)]
 pub struct FontFace {
     pub family: String,
     /// The lowest and the highest weight that the font has.
@@ -2691,7 +2687,9 @@ pub(crate) fn font_faces_for(source: &str, limits: StylesheetLimits, environment
 }
 fn is_font_face(prelude: &str) -> bool { prelude.starts_with('@') && without_comments(prelude).trim().eq_ignore_ascii_case("@font-face") }
 
-/// The face that the block of a rule describes.
+/// The face that the block of a rule describes. A value that a descriptor does
+/// not have leaves the one before it, like a declaration of a property.
+/// https://www.w3.org/TR/css-fonts-4/#font-face-rule
 fn font_face(body: &str) -> FontFace {
     let mut face = FontFace {
         family: String::new(),
@@ -2707,31 +2705,19 @@ fn font_face(body: &str) -> FontFace {
         settings: Default::default(),
         error: None,
     };
+    let mut refused = Vec::new();
     for declaration in parse_declarations(body) {
         if declaration.important {
             continue;
         }
         let value = declaration.value.trim();
         match declaration.name.as_str() {
-            "font-family" => match font_families(value).filter(|names| names.len() == 1) {
-                Some(mut names) => face.family = names.remove(0),
-                None => face.error = Some("Invalid font-face family descriptor.".into()),
-            },
-            "font-weight" => {
-                match font_weights(value) {
-                    Some(weights) => (face.weight, face.heaviest) = weights,
-                    None => face.error = Some("Invalid font-face weight descriptor.".into()),
-                }
-            }
+            "font-family" => if let Some(mut names) = font_families(value).filter(|names| names.len() == 1) { face.family = names.remove(0); },
+            "font-weight" => if let Some(weights) = font_weights(value) { (face.weight, face.heaviest) = weights; },
             "font-style" | "font-width" | "font-stretch" => {
                 let mut extent = face.extent();
-                if font_choice::descriptor(&mut extent, &declaration.name, value) {
-                    (face.widths, face.slants) = (extent.widths, extent.slants);
-                } else {
-                    face.error = Some(format!("Invalid font-face {} descriptor.", declaration.name));
-                }
+                if font_choice::descriptor(&mut extent, &declaration.name, value) { (face.widths, face.slants) = (extent.widths, extent.slants); }
             }
-            // Another value is passed over like an unknown descriptor.
             "font-display" => if let Some(display) = crate::fonts::Display::named(value) {
                 (face.display, face.family_display) = (display, Some(Default::default()));
             },
@@ -2739,26 +2725,20 @@ fn font_face(body: &str) -> FontFace {
                 font_choice::measure(&mut face.measures, &declaration.name, value);
             }
             name if font_settings::descriptor(name) => { face.settings.read(name, value); }
-            "src" => match font_sources(value) {
-                Some(sources) => face.sources = sources,
-                None => {
-                    face.error =
-                        Some("Invalid or unsupported font-face src descriptor.".into())
+            "src" => {
+                let sources = font_sources::read(value);
+                // Without a usable source the whole value is an invalid one.
+                if sources.iter().any(|source| !matches!(source, FontSource::Unusable(_))) { face.sources = sources; } else {
+                    refused.extend(sources.into_iter().filter_map(|source| match source { FontSource::Unusable(reason) => Some(reason), _ => None }));
                 }
-            },
-            "unicode-range" => match unicode_ranges(value) {
-                Some(ranges) => face.ranges = ranges,
-                None => {
-                    face.error = Some(
-                        "Invalid or oversized font-face unicode-range descriptor.".into(),
-                    )
-                }
-            },
+            }
+            "unicode-range" => if let Some(ranges) = font_sources::ranges(value) { face.ranges = ranges; },
             _ => {}
         }
     }
     if face.family.is_empty() || face.sources.is_empty() {
-        face.error = Some("Font-face requires a family and a supported src list.".into());
+        refused.insert(0, "Font-face requires a family and a supported src list".into());
+        face.error = Some(refused.join("; "));
     }
     face
 }
@@ -2780,60 +2760,6 @@ fn font_weights(value: &str) -> Option<(u16, u16)> {
     }
 }
 
-fn font_sources(value: &str) -> Option<Vec<FontSource>> {
-    let mut sources = Vec::new();
-    for source in css_list(value)? {
-        if sources.len() == 8 {
-            return None;
-        }
-        let (name, argument, mut rest) = css_function(source)?;
-        if name.eq_ignore_ascii_case("local") {
-            if !rest.trim().is_empty() {
-                return None;
-            }
-            let mut family = font_families(argument)?;
-            if family.len() != 1 {
-                return None;
-            }
-            sources.push(FontSource::Local(family.remove(0)));
-        } else if name.eq_ignore_ascii_case("url") {
-            let url = css_address(argument)?;
-            if url.is_empty() || url.len() > 2048 && !crate::image_data::is_data(&url) {
-                return None;
-            }
-            let mut format = None;
-            let mut unsupported_technology = false;
-            while !rest.trim().is_empty() {
-                let (name, argument, tail) = css_function(rest)?;
-                if name.eq_ignore_ascii_case("format") && format.is_none() {
-                    format = Some(
-                        if argument.trim().starts_with(['\'', '"']) {
-                            css_string(argument.trim())?
-                        } else {
-                            argument.trim().to_owned()
-                        }
-                        .to_ascii_lowercase(),
-                    );
-                } else if name.eq_ignore_ascii_case("tech") {
-                    // Every technology in the list must be there.
-                    unsupported_technology |= !argument.split(',').all(|name| name.trim().eq_ignore_ascii_case("variations"));
-                } else {
-                    return None;
-                }
-                rest = tail;
-            }
-            sources.push(FontSource::Url {
-                url,
-                format,
-                unsupported_technology,
-            });
-        } else {
-            return None;
-        }
-    }
-    (!sources.is_empty()).then_some(sources)
-}
-
 // This first layer accepts only one URL function. Unsupported layers, image
 // functions and trailing shorthand tokens do not replace an earlier valid URL.
 pub(crate) fn background_image_url(value: &str) -> Option<String> {
@@ -2848,50 +2774,6 @@ pub(crate) fn background_image_url(value: &str) -> Option<String> {
     let url = css_address(argument)?;
     (!url.is_empty() && (url.len() <= 2048 || crate::image_data::is_data(&url)) && !url.chars().any(char::is_control))
         .then_some(url)
-}
-
-fn unicode_ranges(value: &str) -> Option<Vec<(u32, u32)>> {
-    let mut ranges = Vec::new();
-    for range in value.split(',') {
-        if ranges.len() == 128 {
-            return None;
-        }
-        let value = range.trim();
-        if !value.get(..2)?.eq_ignore_ascii_case("u+") {
-            return None;
-        }
-        let value = &value[2..];
-        let parse = |part: &str| {
-            (!part.is_empty()
-                && part.len() <= 6
-                && part.bytes().all(|byte| byte.is_ascii_hexdigit()))
-            .then(|| u32::from_str_radix(part, 16).ok())
-            .flatten()
-        };
-        let (start, end) = if let Some((start, end)) = value.split_once('-') {
-            (parse(start)?, parse(end)?)
-        } else if value.contains('?') {
-            if value.len() > 6 || value.is_empty() {
-                return None;
-            }
-            let first = value.find('?')?;
-            if !value[first..].bytes().all(|byte| byte == b'?') {
-                return None;
-            }
-            (
-                parse(&value.replace('?', "0"))?,
-                parse(&value.replace('?', "F"))?,
-            )
-        } else {
-            let code = parse(value)?;
-            (code, code)
-        };
-        if start > end || end > 0x10ffff {
-            return None;
-        }
-        ranges.push((start, end));
-    }
-    (!ranges.is_empty()).then_some(ranges)
 }
 
 fn css_list(value: &str) -> Option<Vec<&str>> {
@@ -4343,8 +4225,8 @@ pub(crate) fn declaration_priority(value: &str) -> (&str, bool) { syntax::priori
 /// allows.
 fn value_limit(name: &str, value: &str) -> usize {
     if name.starts_with("--") { return custom_properties::MAX_OUTPUT; }
-    let embeds = matches!(name, "src" | "background" | "background-image") && value.as_bytes().windows(5).any(|part| part.eq_ignore_ascii_case(b"data:"));
-    if embeds || matches!(name, "d" | "clip-path") { StylesheetLimits::default().sheet_bytes } else { 2_048 }
+    let embeds = matches!(name, "background" | "background-image") && value.as_bytes().windows(5).any(|part| part.eq_ignore_ascii_case(b"data:"));
+    if embeds || matches!(name, "d" | "clip-path" | "src" | "unicode-range") { StylesheetLimits::default().sheet_bytes } else { 2_048 }
 }
 
 fn parse_declarations_bounded(source:&str,maximum:usize)->Vec<Declaration> {
@@ -4367,7 +4249,8 @@ fn parse_declarations_inner(source:&str,maximum:usize,validate_values:bool,
             let value = if custom { value } else { syntax::plain(&value).into_owned().into() };
             let (value, important) = declaration_priority(&value);
             // Other white space than that of CSS belongs to no value.
-            if !syntax::whole(value) || !custom && value.trim() != value { continue; }
+            // The sources of a font are read one by one, also behind a broken one.
+            if name != "src" && !syntax::whole(value) || !custom && value.trim() != value { continue; }
             if value.len() <= value_limit(&name, value) && (!value.is_empty() || custom)
                 && (!custom || custom_properties::custom_name(&name))
                 && (name != "overflow-wrap" || overflow_wrap::valid(value))
@@ -5826,10 +5709,10 @@ mod tests {
         assert_eq!(face.ranges, [(65, 90), (233, 233), (0x1f600, 0x1f6ff)]);
         assert!(matches!(&face.sources[0],FontSource::Local(name) if name == "Local Font"));
         assert!(
-            matches!(&face.sources[1],FontSource::Url{url,format:Some(format),..} if url == "../Fonts/Case.WOFF2?v=1" && format == "woff2")
+            matches!(&face.sources[1],FontSource::Url{url} if url == "../Fonts/Case.WOFF2?v=1")
         );
         assert!(matches!(&face.sources[2],FontSource::Url{url,..} if url == "../Fonts/Case.ttf"));
-        assert!(faces[1].error.as_ref().unwrap().contains("unicode-range"));
+        assert!(faces[1].error.is_none() && faces[1].ranges.is_empty());
     }
 
     #[test]
@@ -5840,12 +5723,8 @@ mod tests {
             ("100 auto", None), ("0 900", None), ("100 1001", None), ("100 200 300", None), ("100, 900", None), ("lighter", None), ("100 bolder", None),
         ] {
             let faces = font_faces(&format!("@font-face{{font-family:A;src:url(a.ttf);font-weight:{value}}}"));
-            assert_eq!(faces[0].error.is_none().then_some((faces[0].weight, faces[0].heaviest)), expected, "{value}");
-        }
-        for (value, expected) in [("tech(variations)", false), ("format(woff2) tech( Variations )", false), ("tech(variations, variations)", false),
-            ("tech(color-colrv1)", true), ("tech(variations, palettes)", true), ("tech()", true), ("", false)] {
-            let faces = font_faces(&format!("@font-face{{font-family:A;src:url(a.ttf) {value}}}"));
-            assert!(matches!(faces[0].sources[..], [FontSource::Url { unsupported_technology, .. }] if unsupported_technology == expected), "{value}");
+            // Another value is passed over.
+            assert_eq!((faces[0].weight, faces[0].heaviest), expected.unwrap_or((400, 400)), "{value}");
         }
     }
 

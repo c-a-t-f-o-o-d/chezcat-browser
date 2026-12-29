@@ -211,6 +211,29 @@ fn a_font_is_loaded_when_later_text_needs_it() {
     });
 }
 
+/// Wrong entries and descriptors take nothing else with them, and files that
+/// cannot be used are not requested.
+#[test]
+fn sources_that_cannot_be_used_are_passed_over_without_a_request() {
+    // One font can be for many characters, each in a range of its own.
+    let ranges: String = (0..600).map(|index| format!("U+{:X},", 0x4e00 + 2 * index)).collect();
+    let source = page(&"@font-face{font-family:List;unicode-range:MANYU+41,U+56;src:url(/font.ttf?svg) format('svg'), nonsense, url(/font.ttf?tech) tech(palettes), url(/missing.ttf), url(/font.ttf?good) format('truetype'), url(/font.ttf?last)}
+        @font-face{font-family:Kept;src:url(/font.ttf?kept);src:url(/font.ttf?eot) format('embedded-opentype');font-weight:none;unicode-range:nothing}
+        @font-face{font-family:Other;src:url(/font.ttf?other);unicode-range:U+430-44F}
+        @font-face{font-family:None;src:url(/font.ttf?none) format('zebra')}".replace("MANY", &ranges),
+        &[late("a", "List"), late("b", "Kept"), late("c", "Other"), late("d", "None")].concat());
+    both(|app| {
+        let site = Site::new(&[("/page", "", &source)]);
+        site.open(app, "/page");
+        wait(app, "the fonts", |app| app.document.title == "[ab] loaded" && app.test_page_loaded());
+        poll(app, 40);
+        let mut asked: Vec<String> = site.requests.lock().unwrap().iter().filter(|path| path.contains(".ttf")).cloned().collect();
+        asked.sort();
+        assert_eq!(asked, ["/font.ttf?good", "/font.ttf?kept", "/missing.ttf"]);
+        assert_eq!(app.document.title, "[ab] loaded");
+    });
+}
+
 #[test]
 fn an_optional_font_that_comes_too_late_changes_nothing() {
     let source = page("@font-face{font-family:Late;font-display:optional;src:url(/held.ttf)}", &late("a", "Late"));

@@ -69,6 +69,16 @@ pub(crate) fn known_format(name: &str) -> bool {
     matches!(name.strip_suffix("-variations").unwrap_or(name), "woff2" | "woff" | "truetype" | "opentype") || name == "collection"
 }
 
+/// Whether text uses this part of a font, for `tech()` and `font-tech()`, or
+/// nothing if no part has the name. Case does not matter.
+/// https://www.w3.org/TR/css-fonts-4/#font-tech-definitions
+pub(crate) fn known_technology(name: &str) -> Option<bool> {
+    let is = |names: &[&str]| names.iter().any(|known| name.eq_ignore_ascii_case(known));
+    if is(&["variations", "features-opentype", "color-COLRv0", "color-COLRv1", "color-SVG", "color-sbix", "color-CBDT"]) { return Some(true); }
+    // Text has the first palette of a font only.
+    is(&["features-aat", "features-graphite", "palettes", "incremental"]).then_some(false)
+}
+
 /// Whether the data can hold more than one font.
 pub(crate) fn is_collection(source: &[u8]) -> bool {
     source.starts_with(b"ttcf") || source.starts_with(b"wOF2") && source.get(4..8) == Some(b"ttcf")

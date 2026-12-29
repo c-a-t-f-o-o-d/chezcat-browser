@@ -1249,6 +1249,21 @@ fn font_collection_supplies_the_face_with_mathematical_data() {
     for length in [0, 3, 8, 14, 19, 30, 400] { assert!(Font::parse_math(&collection()[..length]).is_err(), "{length}"); }
 }
 
+#[test]
+fn font_collection_gives_the_font_that_is_named_and_no_other() {
+    let mut data = collection();
+    let name: Vec<u8> = "ChezCatGeometry".encode_utf16().flat_map(u16::to_be_bytes).collect();
+    let at = data.windows(name.len()).rposition(|part| part == name).unwrap();
+    data[at + name.len() - 1] = b'Z';
+    for (name, math) in [(None, false), (Some("ChezCatGeometry"), false), (Some("ChezCatGeometrZ"), true)] {
+        assert_eq!(Font::parse_named(&data, name).unwrap().math_data().is_some(), math, "{name:?}");
+    }
+    // Another name is no reason to take the first font.
+    for name in ["Other", "ChezCat Geometry", "chezcatgeometry", "ChezCatGeometr"] {
+        assert_eq!(Font::parse_named(&data, Some(name)).err().unwrap(), NO_FACE, "{name}");
+    }
+}
+
 /// A WOFF file with metadata and private bytes behind its tables. `length` is
 /// the size that the metadata claims to have when it is decompressed.
 fn with_blocks(metadata: &[u8], length: u32, private: &[u8]) -> Vec<u8> {

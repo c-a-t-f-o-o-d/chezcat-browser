@@ -88,17 +88,17 @@ is(document.querySelectorAll('[class=":is(x"], p').length,1,'text in quotes');is
 #[test]
 fn fonts_count_when_their_files_can_be_read() {
     run("<body><p>", r#"
-all(true,['font-format(woff2)','font-format( WOFF )','font-format(truetype)','font-format(opentype)','font-format(collection)','font-tech(variations)','font-tech(Variations) and font-format(woff)']);
-all(false,['font-format(svg)','font-format(embedded-opentype)','font-format(truetype-variations)','font-format("woff2")','font-format()','font-format(woff woff2)','font-tech(palettes)','font-tech(color-COLRv1)','font-tech()','font-tech(variations, variations)']);
+all(true,['font-format(woff2)','font-format( WOFF )','font-format(truetype)','font-format(opentype)','font-format(collection)','font-tech(variations)','font-tech(color-COLRv1)','font-tech(features-opentype)','font-tech(Variations) and font-format(woff)']);
+all(false,['font-format(svg)','font-format(embedded-opentype)','font-format(truetype-variations)','font-format("woff2")','font-format()','font-format(woff woff2)','font-tech(palettes)','font-tech(incremental)','font-tech()','font-tech(variations, variations)']);
 "#);
     // The reader of @font-face says the same.
     for (word, reads) in [("woff2", true), ("woff", true), ("truetype", true), ("opentype", true), ("collection", true), ("svg", false), ("embedded-opentype", false)] {
         assert_eq!(crate::font::known_format(word), reads, "{word}");
     }
-    for (word, reads) in [("variations", true), ("palettes", false), ("color-colrv0", false), ("color-colrv1", false), ("color-svg", false), ("color-sbix", false), ("color-cbdt", false), ("features-opentype", false),
+    for (word, reads) in [("variations", true), ("palettes", false), ("color-colrv0", true), ("color-colrv1", true), ("color-svg", true), ("color-sbix", true), ("color-cbdt", true), ("features-opentype", true),
         ("features-aat", false), ("features-graphite", false), ("incremental", false)] {
         let faces = crate::css::font_faces(&format!("@font-face{{font-family:A;src:url(a.ttf) tech({word})}}"));
-        assert!(matches!(faces[0].sources[..], [crate::css::FontSource::Url { unsupported_technology, .. }] if unsupported_technology != reads), "{word}");
+        assert_eq!(faces[0].error.is_none(), reads, "{word}");
     }
 }
 

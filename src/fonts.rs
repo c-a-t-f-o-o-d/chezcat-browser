@@ -1061,7 +1061,6 @@ impl Book {
         if family.is_empty()
             || family.len() > 256
             || !extent.valid()
-            || ranges.len() > 128
             || ranges.iter().any(|&(a, b)| a > b || b > 0x10ffff)
         {
             return Err("Invalid or oversized font-face descriptor.".into());
@@ -1916,7 +1915,7 @@ mod bytes {
     // Only the rule for a face goes this way, and it has no variants.
     wire!(struct FontSettings { features, variations } apart { variants });
     wire!(struct FaceRule { owner, inline, layer, face, base });
-    wire!(enum FontSource { Local(name), Url { url, format, unsupported_technology } });
+    wire!(enum FontSource { Local(name), Url { url }, Unusable(reason) });
     wire!(struct FontFace { family, weight, heaviest, widths, slants, sources, ranges, display, family_display, measures, settings, error });
 
     impl Wire for PageFace {
