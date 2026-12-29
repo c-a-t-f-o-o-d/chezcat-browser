@@ -6,7 +6,9 @@ const USUAL: &str = "img,video,input{max-width:100%;height:auto}";
 /// The boxes of the elements `i` and `o`, with this file for the picture, in a
 /// window of 400 pixels.
 fn boxes(rules: &str, body: &str, file: Option<(usize, usize)>, zoom: f32) -> [(i32, i32); 2] {
-    let doc = crate::html::parse(&format!("<!doctype html><style>body{{margin:0}}img,input,video,svg{{display:block;border:0;padding:0;margin:0}}{rules}</style><body>{body}"));
+    let mut doc = crate::html::parse(&format!("<!doctype html><style>body{{margin:0}}img,input,video,svg{{display:block;border:0;padding:0;margin:0}}{rules}</style><body>{body}"));
+    // Without scripts a canvas only shows what is in it.
+    doc.scripting_enabled = body.contains("<canvas");
     let node = |id: &str| (0..doc.nodes.len()).find(|&node| doc.attr(node, "id") == Some(id));
     let files = file.map(|size| (node("i").unwrap(), size)).into_iter().collect();
     let page = build_viewport(&doc, (400.0 * zoom) as i32, (400.0 * zoom) as i32, zoom, &HashMap::new(), &files);
@@ -322,4 +324,195 @@ fn a_file_with_a_shape_and_no_size_fills_its_place() {
     }
     // A size of its own is not changed by any of this.
     assert_eq!(size("", "<div style='width:200px'><img id=i></div>", file(Extent::Whole)), (80, 60));
+}
+
+/// Section 10.4 of CSS 2.1: the size of a picture of 80 by 60 whose width and
+/// height are `auto`, in the order of the rows of its table.
+/// https://www.w3.org/TR/CSS21/visudet.html#min-max-widths
+fn within([min_w, max_w, min_h, max_h]: [f64; 4]) -> (i32, i32) {
+    let (w, h) = (80.0, 60.0);
+    let (max_w, max_h) = (max_w.max(min_w), max_h.max(min_h));
+    let (wide, narrow, high, low) = (w > max_w, w < min_w, h > max_h, h < min_h);
+    let (width, height) = match (wide, narrow, high, low) {
+        (false, false, false, false) => (w, h),
+        (true, _, false, false) => (max_w, (max_w * h / w).max(min_h)),
+        (_, true, false, false) => (min_w, (min_w * h / w).min(max_h)),
+        (false, false, true, _) => ((max_h * w / h).max(min_w), max_h),
+        (false, false, _, true) => ((min_h * w / h).min(max_w), min_h),
+        (true, _, true, _) if max_w / w <= max_h / h => (max_w, (max_w * h / w).max(min_h)),
+        (true, _, true, _) => ((max_h * w / h).max(min_w), max_h),
+        (_, true, _, true) if min_w / w <= min_h / h => ((min_h * w / h).min(max_w), min_h),
+        (_, true, _, true) => (min_w, (min_w * h / w).min(max_h)),
+        (_, true, true, _) => (min_w, max_h),
+        (true, _, _, true) => (max_w, min_h),
+    };
+    (width as i32, height as i32)
+}
+
+/// Smallest and largest width, smallest and largest height, for every row of
+/// the table, also where a further limit stops the other side.
+const LIMITS: &[[f64; 4]] = &[
+    [0.0, 999.0, 0.0, 999.0], [0.0, 40.0, 0.0, 999.0], [0.0, 40.0, 45.0, 999.0], [120.0, 999.0, 0.0, 999.0], [120.0, 999.0, 0.0, 75.0],
+    [0.0, 999.0, 0.0, 30.0], [60.0, 999.0, 0.0, 30.0], [0.0, 999.0, 90.0, 999.0], [0.0, 100.0, 90.0, 999.0],
+    [0.0, 40.0, 0.0, 45.0], [0.0, 40.0, 33.0, 45.0], [0.0, 60.0, 0.0, 30.0], [48.0, 60.0, 0.0, 30.0],
+    [120.0, 999.0, 120.0, 999.0], [120.0, 140.0, 120.0, 999.0], [160.0, 999.0, 90.0, 999.0], [160.0, 999.0, 90.0, 100.0],
+    [120.0, 999.0, 0.0, 30.0], [0.0, 40.0, 90.0, 999.0],
+    // The smallest size wins over a largest one that is smaller.
+    [120.0, 40.0, 0.0, 999.0], [0.0, 999.0, 90.0, 30.0],
+];
+
+const ELEMENTS: [(&str, &str); 5] = [("<img id=i alt=''>", "img"), ("<video id=i></video>", "video"), ("<canvas id=i width=80 height=60></canvas>", "canvas"),
+    ("<svg id=i width=80 height=60 viewBox='0 0 80 60'></svg>", "svg"), ("<input id=i type=image alt=''>", "input")];
+
+/// Rules of the container and of the picture in it. None of them stretches or
+/// shrinks the picture.
+const CONTAINERS: [(&str, &str); 18] = [("", ""), ("", "display:inline"), ("", "display:inline-block"), ("", "float:left"), ("", "float:right"),
+    ("position:relative", "position:absolute"), ("", "position:fixed"), ("", "position:relative"), ("display:flex;align-items:flex-start", ""),
+    ("display:flex;align-items:flex-start", "flex-shrink:0"), ("display:inline-flex;align-items:flex-end", ""), ("display:flex;flex-wrap:wrap;align-items:flex-start", ""),
+    ("display:flex;flex-direction:column;align-items:flex-start", ""), ("display:grid;align-items:start;justify-items:start", ""),
+    ("display:grid;grid-template-columns:300px;align-items:start;justify-items:start", ""), ("display:table-cell", ""), ("overflow:hidden", ""), ("display:inline-block", "")];
+
+/// Every picture in every container has this size.
+fn everywhere(cases: &[(String, (i32, i32))]) {
+    let mut wrong = Vec::new();
+    for (element, name) in ELEMENTS {
+        for (outer, own) in CONTAINERS {
+            for (rules, expected) in cases {
+                let sheet = format!("#o{{{outer}}}{name}{{width:auto;height:auto;border:0;padding:0;{own};{rules}}}");
+                let file = (!matches!(name, "canvas" | "svg")).then_some((80, 60));
+                let got = size(&sheet, &format!("<div id=o>{element}</div>"), file);
+                if got != *expected { wrong.push(format!("{name} [{outer}] [{own}] {rules}: {got:?}, not {expected:?}")); }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} of {}\n{}", wrong.len(), ELEMENTS.len() * CONTAINERS.len() * cases.len(), wrong.iter().take(60).cloned().collect::<Vec<_>>().join("\n"));
+}
+
+#[test]
+fn a_picture_keeps_its_shape_within_its_limits_in_every_container() {
+    everywhere(&LIMITS.iter().map(|&limits| {
+        let [a, b, c, d] = limits;
+        (format!("min-width:{a}px;max-width:{b}px;min-height:{c}px;max-height:{d}px"), within(limits))
+    }).collect::<Vec<_>>());
+}
+
+/// With one side given, that side is brought into its limits first and then
+/// gives the other one, whose limits do not change the first.
+#[test]
+fn a_given_side_gives_the_other_one_in_every_container() {
+    let cases = [
+        ("width:40px", (40, 30)), ("height:30px", (40, 30)), ("width:160px;max-width:120px", (120, 90)), ("width:40px;min-width:120px", (120, 90)),
+        ("height:120px;max-height:30px", (40, 30)), ("height:30px;min-height:90px", (120, 90)), ("width:160px;max-height:30px", (160, 30)),
+        ("width:40px;min-height:90px", (40, 90)), ("height:120px;max-width:40px", (40, 120)), ("height:30px;min-width:120px", (120, 30)),
+        ("width:40px;height:90px", (40, 90)), ("width:40px;height:90px;max-height:50px;min-width:50px", (50, 50)),
+        // Padding and lines around the content. The sizes here are those of the whole box.
+        ("width:60px;padding:0 10px;box-sizing:border-box", (60, 30)), ("width:40px;padding:0 10px", (60, 30)),
+        ("height:50px;border:10px solid;box-sizing:border-box", (60, 50)), ("max-width:60px;padding:5px 10px;box-sizing:border-box", (60, 40)),
+        ("max-width:40px;padding:5px 10px", (60, 40)), ("min-height:100px;border:5px solid;box-sizing:border-box", (130, 100)),
+        ("min-width:max-content;width:40px", (80, 60)), ("max-width:min-content;width:160px", (80, 60)), ("inline-size:40px", (40, 30)), ("max-block-size:30px", (40, 30)),
+    ];
+    everywhere(&cases.map(|(rules, expected)| (rules.to_owned(), expected)));
+}
+
+/// Flex and grid containers that stretch a picture or make it smaller.
+/// https://www.w3.org/TR/css-flexbox-1/#algo-main-item
+/// https://www.w3.org/TR/css-flexbox-1/#min-size-auto
+/// https://www.w3.org/TR/css-grid-1/#grid-item-sizing
+#[test]
+fn a_picture_keeps_its_shape_when_its_container_stretches_or_shrinks_it() {
+    let mut wrong = Vec::new();
+    let start = "align-items:flex-start";
+    for (element, name) in ELEMENTS {
+        for (outer, own, expected) in [
+            // Its own size is the smallest one, unless the page says otherwise.
+            (format!("display:flex;width:40px;{start}"), "", (80, 60)),
+            (format!("display:flex;width:40px;{start}"), "min-width:0", (40, 30)),
+            ("display:flex;width:40px".into(), "min-width:0", (40, 30)),
+            (format!("display:flex;width:40px;{start}"), "min-width:0;min-height:50px", (40, 50)),
+            (format!("display:flex;width:40px;{start}"), "min-width:0;flex-shrink:0", (80, 60)),
+            (format!("display:flex;width:100px;{start}"), "width:200px", (100, 75)),
+            (format!("display:flex;width:40px;{start}"), "max-height:30px", (40, 30)),
+            (format!("display:flex;width:20px;{start}"), "max-height:30px", (40, 30)),
+            (format!("display:flex;width:200px;{start}"), "flex-grow:1", (200, 150)),
+            (format!("display:flex;width:200px;{start}"), "flex-grow:1;max-width:120px", (120, 90)),
+            (format!("display:flex;width:200px;{start}"), "flex-basis:40px", (80, 60)),
+            (format!("display:flex;width:200px;{start}"), "flex-basis:40px;min-width:0", (40, 30)),
+            (format!("display:flex;width:200px;{start}"), "flex-basis:160px", (160, 120)),
+            (format!("display:flex;width:100px;{start}"), "width:200px;height:150px", (200, 150)),
+            (format!("display:flex;width:50px;{start}"), "width:200px;padding:0 10px;box-sizing:border-box", (100, 60)),
+            // A stretched side is a given one.
+            ("display:flex;height:120px;width:300px".into(), "padding:15px 10px", (140, 120)),
+            ("display:flex;flex-wrap:wrap;align-content:flex-start;height:120px;width:300px".into(), "", (80, 60)),
+            ("display:flex;height:120px;width:300px".into(), "", (160, 120)),
+            ("display:flex;height:120px;width:300px".into(), "max-height:90px", (120, 90)),
+            ("display:flex;height:120px;width:300px".into(), "max-width:100px", (100, 120)),
+            ("display:flex;height:120px;width:300px".into(), "align-self:center", (80, 60)),
+            ("display:flex;flex-direction:column;width:200px".into(), "", (200, 150)),
+            ("display:flex;flex-direction:column;width:200px".into(), "max-width:120px", (120, 90)),
+            ("display:flex;flex-direction:column;width:200px".into(), "margin:0 auto", (80, 60)),
+            (format!("display:flex;flex-direction:column;height:30px;{start}"), "", (80, 60)),
+            (format!("display:flex;flex-direction:column;width:40px;{start}"), "", (80, 60)),
+            (format!("display:flex;flex-direction:column;height:120px;width:300px;{start}"), "flex-grow:1", (160, 120)),
+            (format!("display:flex;flex-direction:column;height:30px;{start}"), "min-height:0", (40, 30)),
+            // In a grid a picture has its own size, if it is not told to stretch.
+            ("display:grid;width:200px".into(), "", (80, 60)),
+            ("display:grid;width:200px".into(), "max-width:40px", (40, 30)),
+            ("display:grid;width:200px".into(), "justify-self:stretch", (200, 150)),
+            ("display:grid;width:200px;height:120px".into(), "align-self:stretch", (160, 120)),
+            ("display:grid;width:200px;height:120px".into(), "align-self:stretch;justify-self:stretch", (200, 150)),
+            ("display:grid;width:200px;height:120px".into(), "place-self:center", (80, 60)),
+            ("display:grid;grid-template-columns:40px".into(), "", (80, 60)),
+            ("display:grid;grid-template-columns:40px".into(), "max-width:100%", (40, 30)),
+            ("display:grid;grid-template-columns:40px".into(), "width:100%", (40, 30)),
+        ] {
+            let sheet = format!("#o{{{outer}}}{name}{{width:auto;height:auto;border:0;padding:0;{own}}}");
+            let file = (!matches!(name, "canvas" | "svg")).then_some((80, 60));
+            let got = size(&sheet, &format!("<div id=o>{element}</div>"), file);
+            if got != expected { wrong.push(format!("{name} [{outer}] [{own}]: {got:?}, not {expected:?}")); }
+        }
+    }
+    assert!(wrong.is_empty(), "{}\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// The place and the size of a picture in a container of 200 by 120.
+#[test]
+fn a_picture_in_a_grid_follows_the_place_that_the_page_names() {
+    let mut wrong = Vec::new();
+    for (element, name) in ELEMENTS {
+        for (outer, own, expected) in [
+            ("", "", [0, 0, 80, 60]), ("align-items:normal", "", [0, 0, 80, 60]), ("align-items:center", "", [0, 30, 80, 60]),
+            ("place-items:center", "", [60, 30, 80, 60]), ("place-items:end", "", [120, 60, 80, 60]), ("align-items:stretch", "", [0, 0, 160, 120]),
+            ("align-items:stretch;justify-items:center", "", [20, 0, 160, 120]), ("align-items:stretch;justify-items:end", "", [40, 0, 160, 120]),
+            ("align-items:stretch", "margin-left:auto", [40, 0, 160, 120]), ("align-items:stretch", "margin:0 auto", [20, 0, 160, 120]),
+            ("align-items:stretch", "margin:10px", [10, 10, 133, 100]), ("align-items:stretch", "max-height:90px", [0, 0, 120, 90]),
+            ("align-items:stretch", "align-self:normal", [0, 0, 80, 60]), ("align-items:stretch", "align-self:end", [0, 60, 80, 60]),
+            ("align-items:stretch", "width:50px", [0, 0, 50, 120]), ("", "margin:auto", [60, 30, 80, 60]), ("", "margin-top:auto", [0, 60, 80, 60]),
+            ("align-items:center", "height:50%", [0, 30, 80, 60]), ("", "height:100%", [0, 0, 160, 120]), ("place-items:center", "height:100%", [20, 0, 160, 120]),
+            ("place-items:center", "height:100%;width:100%", [0, 0, 200, 150]), ("", "max-height:25%", [0, 0, 40, 30]),
+        ] {
+            let sheet = format!("body{{margin:0}}#o{{display:grid;width:200px;height:120px;{outer}}}{name}{{width:auto;height:auto;border:0;padding:0;{own}}}");
+            let mut doc = crate::html::parse(&format!("<!doctype html><style>{sheet}</style><body><div id=o>{element}</div>"));
+            doc.scripting_enabled = name == "canvas";
+            let node = (0..doc.nodes.len()).find(|&node| doc.attr(node, "id") == Some("i")).unwrap();
+            let files = (!matches!(name, "canvas" | "svg")).then_some((node, (80, 60))).into_iter().collect();
+            let page = build_viewport(&doc, 400, 400, 1.0, &HashMap::new(), &files);
+            let got = page.border_rects[node].map(|rect| [rect.x, rect.y, rect.width, rect.height]);
+            let origin = page.border_rects[(0..doc.nodes.len()).find(|&node| doc.attr(node, "id") == Some("o")).unwrap()].map_or([0; 2], |rect| [rect.x, rect.y]);
+            let got = got.map(|[x, y, w, h]| [x - origin[0], y - origin[1], w, h]);
+            if got != Some(expected) { wrong.push(format!("{name} [{outer}] [{own}]: {got:?}, not {expected:?}")); }
+        }
+    }
+    assert!(wrong.is_empty(), "{}\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// The width that a stretched picture has counts for the containers around it.
+#[test]
+fn a_container_is_as_wide_as_its_stretched_picture() {
+    for (outer, expected) in [
+        ("display:inline-flex;height:120px", (160, 120)), ("float:left;display:flex;height:120px", (160, 120)),
+        ("display:inline-flex;height:120px;padding:10px;box-sizing:border-box", (153, 120)), ("display:inline-flex;height:120px;align-items:center", (80, 120)),
+        ("display:inline-flex", (80, 60)), ("position:absolute;display:flex;height:120px", (160, 120)),
+    ] {
+        assert_eq!(boxes(&format!("#o{{{outer}}}"), "<div id=o><img id=i alt=''></div>", Some((80, 60)), 1.0)[1], expected, "{outer}");
+    }
 }

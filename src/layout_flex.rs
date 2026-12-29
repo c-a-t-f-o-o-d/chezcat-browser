@@ -348,7 +348,7 @@ impl Engine<'_> {
     }
 
     /// Whether a single-line row stretches this item to its own definite height.
-    fn stretched_height(&self, node: usize) -> bool {
+    pub(super) fn stretched_height(&self, node: usize) -> bool {
         let style = &self.styles[node];
         !matches!(style.position, Position::Absolute | Position::Fixed) && self.containing_parent(node).is_some_and(|parent| {
             let container = &self.styles[parent];
@@ -585,13 +585,35 @@ impl Engine<'_> {
                 ]
             };
             let mut intrinsic = self.intrinsic(child, depth + 1);
+            // A row of one line and a known height stretches its items to that
+            // height, which gives a picture its width.
+            // https://www.w3.org/TR/css-flexbox-1/#definite-sizes
+            let shaped = image && !self.math(child);
+            let stretched = height.filter(|_| shaped && row && !style.flex_wrap && child_style.width == Length::Auto
+                && Self::stretches_height(&child_style, style))
+                .map(|height| (height - margin[0] - margin[2] - edges[1]).max(0));
             // Percentages have a reference here, so a picture is no narrower
             // than they make it.
-            if image && matches!(self.drawing_size(child), super::size_hints::DrawingSize::Shape(..)) && child_style.width == Length::Auto {
+            if let Some(height) = stretched {
+                let width = self.picture_width(child, &child_style, basis.unwrap_or(width), height).saturating_add(edges[0]).min(MAX_WIDTH);
+                intrinsic = Intrinsic { preferred: width, minimum: width };
+            } else if image && matches!(self.drawing_size(child), super::size_hints::DrawingSize::Shape(..)) && child_style.width == Length::Auto {
                 // It fills the container and can shrink from there.
                 let room = basis.unwrap_or(width).saturating_sub(margin[1] + margin[3]).max(intrinsic.minimum);
                 intrinsic.preferred = intrinsic.preferred.min(room);
-            } else if image { intrinsic.minimum = intrinsic.preferred; }
+            } else if image {
+                intrinsic.minimum = intrinsic.preferred;
+                // The width that is asked for does not count as that of the content.
+                // https://www.w3.org/TR/css-flexbox-1/#content-size-suggestion
+                if shaped && row && child_style.width.keyword().is_none() && child_style.width != Length::Auto
+                    && !matches!(self.drawing_size(child), super::size_hints::DrawingSize::Shape(..)) {
+                    let mut free = (*child_style).clone();
+                    free.width = Length::Auto;
+                    if free.max_width.as_ref().is_some_and(Length::has_percentage) { free.max_width = None; }
+                    let content = self.image_dimensions(child, &free, basis.unwrap_or(width), height).0;
+                    intrinsic.minimum = intrinsic.minimum.min(content.saturating_add(edges[0]));
+                }
+            }
             let child_style = if anonymous { child_style } else {
                 let whole = basis.unwrap_or(width);
                 let room = [
@@ -670,7 +692,8 @@ impl Engine<'_> {
                     &item.style,
                     item.edges[0],
                 ).min(MAX_WIDTH);
-                let floor = if style.flex_wrap { (item.intrinsic.minimum - item.edges[0]).max(0) } else { 0 };
+                // A picture is no narrower than its own width.
+                let floor = if style.flex_wrap || self.replaced_image(item.nodes[0]) { (item.intrinsic.minimum - item.edges[0]).max(0) } else { 0 };
                 let unstretched = constrain(explicit.unwrap_or_else(||
                     (item.intrinsic.preferred - item.edges[0]).min(available.max(floor)).max(0)));
                 // A stretched image keeps the height of its unstretched width.
@@ -792,6 +815,22 @@ impl Engine<'_> {
         item.height = outer_height;
     }
 
+    /// A picture in a column has the width that belongs to its used height,
+    /// unless it has a width of its own or is stretched.
+    /// https://www.w3.org/TR/css-flexbox-1/#algo-cross-item
+    fn shape_column_picture(&mut self, item: &mut FlexItem, container: &Style, width: i32, reference: Option<i32>) {
+        let node = item.nodes[0];
+        let style = &item.style;
+        let stretches = style.margin[1] != Length::Auto && style.margin[3] != Length::Auto
+            && style.align_self.unwrap_or(container.align_items).unpack().0 == FlexAlign::Stretch;
+        if item.anonymous || stretches || style.width != Length::Auto || !self.replaced_image(node) || self.math(node) { return; }
+        let own = if item.height == item.natural_height { self.image_dimensions(node, style, width, reference).0 }
+            else { self.picture_width(node, style, width, (item.height - item.edges[1]).max(0)) };
+        if own == item.width { return; }
+        if let Some(span) = item.span { self.resize_picture(node, span, Some(own), None); }
+        (item.width, item.unstretched_width) = (own, own);
+    }
+
     pub(super) fn pack(pack: FlexPack, free: f64, count: usize, reverse: bool, across: Option<bool>) -> (f64, f64) {
         match pack.for_axis(reverse, free, across) {
             FlexPack::End | FlexPack::LogicalEnd => (free, 0.0),
@@ -862,6 +901,7 @@ impl Engine<'_> {
                     let content = (exact.round() as i64 - assigned).clamp(0, i64::from(MAX_HEIGHT)) as i32;
                     assigned += i64::from(content);
                     self.resize_flex_item(item, content + item.edges[1], depth);
+                    self.shape_column_picture(item, &group.style, width, height);
                 }
             }
         }

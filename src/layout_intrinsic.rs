@@ -389,6 +389,19 @@ impl Engine<'_> {
             let width = within(self.formula_width(node, depth));
             return Intrinsic { preferred: width, minimum: width };
         }
+        // The height of a row that stretches the picture is a definite one.
+        let known;
+        let style = if style.width == Length::Auto && self.stretched_height(node) {
+            match self.known_height(node).0 {
+                Some(height) => {
+                    let mut used = style.clone();
+                    used.height = Length::Px(height.saturating_add(if style.border_box { self.content_edges(node, style, 0)[1] } else { 0 }) as f32 / self.zoom);
+                    known = used;
+                    &known
+                }
+                None => style,
+            }
+        } else { style };
         // A definite height gives the width through the ratio. Percentages have
         // no containing block at this stage. They count as not given in the
         // preferred width, and as parts of zero in the smallest one.
