@@ -1861,6 +1861,211 @@ pub fn admit_date_time(value: &DerDateTime, context: DateTimeAdmission<'_>)
     })
 }
 
+const DURATION_TAG: Tag = Tag { class: TagClass::Universal, constructed: false, number: 34 };
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DurationUnit {
+    Years, Months, Weeks, Days, Hours, Minutes, Seconds,
+}
+
+impl DurationUnit {
+    fn order(self) -> usize {
+        match self {
+            Self::Years => 0, Self::Months => 1, Self::Weeks => 2,
+            Self::Days => 3, Self::Hours => 4, Self::Minutes => 5, Self::Seconds => 6,
+        }
+    }
+
+    fn designator(self) -> u8 {
+        match self {
+            Self::Years => b'Y', Self::Months | Self::Minutes => b'M',
+            Self::Weeks => b'W', Self::Days => b'D', Self::Hours => b'H',
+            Self::Seconds => b'S',
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DurationPart {
+    pub unit: DurationUnit,
+    /// Nonnegative integral decimal spelling, without redundant leading zeroes.
+    pub whole: String,
+    /// Exact fractional decimal digits, retaining leading and trailing zeroes.
+    pub fraction: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DerDuration {
+    pub parts: Vec<DurationPart>,
+}
+
+fn duration_part_valid(part: &DurationPart) -> bool {
+    let whole = part.whole.as_bytes();
+    !whole.is_empty() && whole.iter().all(u8::is_ascii_digit)
+        && (whole.len() == 1 || whole[0] != b'0')
+        && part.fraction.as_ref().is_none_or(|fraction|
+            !fraction.is_empty() && fraction.as_bytes().iter().all(u8::is_ascii_digit))
+}
+
+fn duration_parts_valid(parts: &[DurationPart]) -> bool {
+    if parts.is_empty() || parts.len() > 7 {
+        return false;
+    }
+    let mut last = None;
+    let mut week = false;
+    for (index, part) in parts.iter().enumerate() {
+        let order = part.unit.order();
+        if !duration_part_valid(part) || last.is_some_and(|previous| order <= previous)
+            || (part.fraction.is_some() && index + 1 != parts.len())
+        {
+            return false;
+        }
+        week |= part.unit == DurationUnit::Weeks;
+        last = Some(order);
+    }
+    !week || parts.len() == 1
+}
+
+fn duration_copy_digits(value: &str) -> Result<String, String> {
+    let mut copy = String::new();
+    copy.try_reserve(value.len()).map_err(|_| "DURATION allocation failed.")?;
+    copy.push_str(value);
+    Ok(copy)
+}
+
+/// Parse ASN.1 duration notation. The input retains its initial P and may
+/// use a decimal comma; DER output below always uses a point and omits P.
+pub fn parse_duration_notation(notation: &str) -> Result<DerDuration, String> {
+    let bytes = notation.as_bytes();
+    if bytes.len() < 3 || bytes.len() > MAX_VALUE_BYTES
+        || bytes[0] != b'P' || !bytes.is_ascii()
+    {
+        return Err("Invalid or oversized DURATION notation.".into());
+    }
+    let mut parts = Vec::new();
+    parts.try_reserve(7).map_err(|_| "DURATION allocation failed.")?;
+    let mut index = 1;
+    let mut in_time = false;
+    let mut time_parts = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'T' {
+            if in_time || index + 1 == bytes.len() {
+                return Err("Empty or repeated DURATION time section.".into());
+            }
+            in_time = true;
+            index += 1;
+            continue;
+        }
+        let first = index;
+        while index < bytes.len() && bytes[index].is_ascii_digit() {
+            index += 1;
+        }
+        if first == index || (index - first > 1 && bytes[first] == b'0') {
+            return Err("Invalid DURATION integral digits.".into());
+        }
+        let whole = &notation[first..index];
+        let fraction = if index < bytes.len() && matches!(bytes[index], b'.' | b',') {
+            index += 1;
+            let start = index;
+            while index < bytes.len() && bytes[index].is_ascii_digit() {
+                index += 1;
+            }
+            if start == index {
+                return Err("Empty DURATION fraction.".into());
+            }
+            Some(&notation[start..index])
+        } else {
+            None
+        };
+        let unit = match (in_time, bytes.get(index)) {
+            (false, Some(b'Y')) => DurationUnit::Years,
+            (false, Some(b'M')) => DurationUnit::Months,
+            (false, Some(b'W')) => DurationUnit::Weeks,
+            (false, Some(b'D')) => DurationUnit::Days,
+            (true, Some(b'H')) => DurationUnit::Hours,
+            (true, Some(b'M')) => DurationUnit::Minutes,
+            (true, Some(b'S')) => DurationUnit::Seconds,
+            _ => return Err("Invalid DURATION component designator.".into()),
+        };
+        if in_time { time_parts += 1; }
+        index += 1;
+        if parts.len() == 7 {
+            return Err("Too many DURATION components.".into());
+        }
+        parts.push(DurationPart {
+            unit, whole: duration_copy_digits(whole)?,
+            fraction: fraction.map(duration_copy_digits).transpose()?,
+        });
+    }
+    if (in_time && time_parts == 0) || !duration_parts_valid(&parts) {
+        return Err("Invalid DURATION component order or combination.".into());
+    }
+    Ok(DerDuration { parts })
+}
+
+pub fn encode_duration(value: &DerDuration) -> Result<Vec<u8>, String> {
+    if !duration_parts_valid(&value.parts) {
+        return Err("Invalid DURATION value components.".into());
+    }
+    let mut content = Vec::new();
+    let mut time_section = false;
+    for (index, part) in value.parts.iter().enumerate() {
+        let zero = part.whole == "0" && part.fraction.is_none();
+        if zero && index + 1 != value.parts.len() {
+            continue;
+        }
+        if part.unit.order() >= DurationUnit::Hours.order() && !time_section {
+            content.try_reserve(1).map_err(|_| "DURATION allocation failed.")?;
+            content.push(b'T');
+            time_section = true;
+        }
+        let needed = content.len().checked_add(part.whole.len())
+            .and_then(|size| size.checked_add(part.fraction.as_ref().map_or(0, |f| f.len() + 1)))
+            .and_then(|size| size.checked_add(1))
+            .ok_or("DURATION size overflow.")?;
+        if needed > MAX_VALUE_BYTES {
+            return Err("DURATION exceeds the finite size limit.".into());
+        }
+        content.try_reserve(needed - content.len())
+            .map_err(|_| "DURATION allocation failed.")?;
+        content.extend_from_slice(part.whole.as_bytes());
+        if let Some(fraction) = &part.fraction {
+            content.push(b'.');
+            content.extend_from_slice(fraction.as_bytes());
+        }
+        content.push(part.unit.designator());
+    }
+    encode(DURATION_TAG, &content)
+}
+
+pub fn encode_duration_notation(notation: &str) -> Result<Vec<u8>, String> {
+    encode_duration(&parse_duration_notation(notation)?)
+}
+
+pub fn duration_value(tlv: Tlv<'_>) -> Result<DerDuration, String> {
+    if tlv.tag != DURATION_TAG || tlv.value.len() > MAX_VALUE_BYTES
+        || !tlv.value.is_ascii()
+    {
+        return Err("Expected primitive DER DURATION.".into());
+    }
+    let mut notation = String::new();
+    notation.try_reserve(tlv.value.len() + 1)
+        .map_err(|_| "DURATION allocation failed.")?;
+    notation.push('P');
+    notation.push_str(std::str::from_utf8(tlv.value)
+        .map_err(|_| "Invalid DURATION octets.")?);
+    let value = parse_duration_notation(&notation)?;
+    let canonical = encode_duration(&value)?;
+    if decode_exact(&canonical)?.value != tlv.value {
+        return Err("Noncanonical DER DURATION content.".into());
+    }
+    Ok(value)
+}
+
+pub fn decode_duration(input: &[u8]) -> Result<DerDuration, String> {
+    duration_value(decode_exact(input)?)
+}
+
 const TIME_TAG: Tag = Tag { class: TagClass::Universal, constructed: false, number: 14 };
 
 /// A bounded canonical TIME transfer candidate for the complete Basic-date,
@@ -5623,5 +5828,63 @@ mod tests {
         assert_eq!(admit_date_time(&value, context), Err(TimeAdmissionError::InapplicableOccurrence));
         context.leap_coverage = Some(coverage);
         assert_eq!(admit_date_time(&value, context), Ok(()));
+    }
+
+    #[test]
+    fn duration_keeps_units_accuracy_and_canonical_zero_omission() {
+        for (notation, expected) in [
+            ("P8M", b"\x1f\x22\x028M".as_slice()),
+            ("PT8M", b"\x1f\x22\x03T8M"),
+            ("P3Y0M0DT0H7.50S", b"\x1f\x22\x083YT7.50S"),
+            ("P0Y0M", b"\x1f\x22\x020M"),
+            ("PT0H0M", b"\x1f\x22\x03T0M"),
+            ("P0.250W", b"\x1f\x22\x060.250W"),
+            ("P1,20Y", b"\x1f\x22\x051.20Y"),
+        ] {
+            let encoded = encode_duration_notation(notation).unwrap();
+            assert_eq!(encoded, expected, "{notation}");
+            let decoded = decode_duration(&encoded).unwrap();
+            assert_eq!(encode_duration(&decoded).unwrap(), expected);
+        }
+        for (left, right) in [("P1Y", "P1Y0M"), ("P2.0D", "P2.00D"),
+                              ("P14M", "P1Y2M"), ("P8M", "PT8M")] {
+            assert_ne!(encode_duration_notation(left).unwrap(),
+                       encode_duration_notation(right).unwrap());
+        }
+    }
+
+    #[test]
+    fn duration_rejects_wrong_grammar_and_noncanonical_received_content() {
+        for notation in ["P", "PT", "P1W2D", "P1W2S", "P1Y2Y", "P1D2M", "PT1M2H",
+                         "P01Y", "P1.Y", "P.1Y", "P1.0Y2M", "P-1Y", "P+1Y",
+                         "P1y", "P1YT", "P1D T2H", "P1D2H", "PT1D", "P1.0.2Y"] {
+            assert!(encode_duration_notation(notation).is_err(), "accepted {notation}");
+        }
+        for content in [b"0Y0M".as_slice(), b"T0H0M", b"1,20Y",
+                        b"01Y", b"1W2D", b"1.0Y2M", b"P1Y", b"1Y\0"] {
+            let frame = encode(DURATION_TAG, content).unwrap();
+            assert!(decode_duration(&frame).is_err(), "accepted {content:?}");
+        }
+        let valid = encode_duration_notation("P1Y").unwrap();
+        for frame in [
+            [valid.as_slice(), &[0]].concat(),
+            b"\x0e\x021Y".to_vec(),
+            b"\x30\x021Y".to_vec(),
+            b"\x3f\x22\x021Y".to_vec(),
+            b"\x1f\x80\x22\x021Y".to_vec(),
+            b"\x1f\x22\x81\x021Y".to_vec(),
+            b"\x1f\x22\x801Y".to_vec(),
+        ] {
+            assert!(decode_duration(&frame).is_err(), "accepted {frame:?}");
+        }
+    }
+
+    #[test]
+    fn duration_long_decimal_components_use_minimal_definite_length() {
+        let notation = format!("P{}Y", "1".repeat(130));
+        let frame = encode_duration_notation(&notation).unwrap();
+        assert_eq!(&frame[..4], &[0x1f, 0x22, 0x81, 131]);
+        assert_eq!(decode_duration(&frame).unwrap(), parse_duration_notation(&notation).unwrap());
+        assert!(encode_duration_notation(&format!("P0{}Y", "1".repeat(130))).is_err());
     }
 }
