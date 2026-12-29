@@ -436,6 +436,9 @@ pub struct App {
     resource_network: crate::network_trace::Trace,
     /// Where the pages of this tab open, run and draw.
     page_side: loader::numbered::Side,
+    /// Keeps the process of that side while the tab is open.
+    #[allow(dead_code)]
+    page_process: loader::page_process::Owner,
     last_network_revision: u64,
     browsing_history: crate::history::View,
     history_commands: crate::history::Commands,
@@ -536,6 +539,7 @@ impl App {
         let owned_downloads = crate::downloads::Shared::new();
         // Fresh and not escaped: no borrow or worker can conflict with view().
         let downloads = owned_downloads.view().expect("A fresh download authority is available.");
+        let page_side = loader::numbered::Side::new();
         let owned_history = crate::history::Shared::new(crate::history::Store::memory());
         let browsing_history = owned_history.view().expect("A fresh history authority is available.");
         let history_commands = owned_history.commands();
@@ -606,7 +610,8 @@ impl App {
             link_paint: HashMap::new(),
             network: crate::network_trace::Trace::default(),
             resource_network: crate::network_trace::Trace::default(),
-            page_side: loader::numbered::Side::new(),
+            page_process: loader::page_process::Owner::new(page_side),
+            page_side,
             last_network_revision: 0,
             browsing_history,
             history_commands,

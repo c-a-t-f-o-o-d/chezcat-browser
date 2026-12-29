@@ -1,7 +1,7 @@
-//! Messages as bytes. The page side of a tab is meant to run in a process of
-//! its own, where only bytes can cross. Until then only tests use this: they
-//! let the messages cross as bytes, so a value that depends on shared memory
-//! fails there.
+//! Messages as bytes. Work on data of a page runs in a process of its own,
+//! where only bytes can cross. What still runs on a thread of the window
+//! crosses as bytes in tests, so a value that depends on shared memory fails
+//! there.
 //!
 //! `wire!` names every field and every variant of a type. A field that is
 //! missing in it does not compile. The bytes have no names and no version:
@@ -35,6 +35,7 @@ pub(crate) trait Wire: Sized {
     fn write(&self, out: &mut Output);
     fn read(input: &mut Input<'_>) -> Result<Self, Broken>;
     /// Any value of the type, for tests of the round trip.
+    #[cfg(test)]
     fn any(pick: &mut Pick) -> Self;
 
     /// Many values after each other, without their count. Numbers do it at once.
@@ -51,10 +52,12 @@ pub(crate) trait Wire: Sized {
     /// the types of `once!` it is the same copy each time.
     fn write_shared(value: &Arc<Self>, out: &mut Output) { value.as_ref().write(out); }
     fn read_shared(input: &mut Input<'_>) -> Result<Arc<Self>, Broken> { Self::read(input).map(Arc::new) }
+    #[cfg(test)]
     fn any_shared(pick: &mut Pick) -> Arc<Self> { Arc::new(Self::any(pick)) }
 }
 
 /// What the other side gets of a value that names no record.
+#[cfg(test)]
 pub(crate) fn across<T: Wire>(value: T) -> T {
     let mut bytes = Output::new();
     value.write(&mut bytes);
@@ -62,6 +65,7 @@ pub(crate) fn across<T: Wire>(value: T) -> T {
 }
 
 /// What the other side gets of a value on a line of this page side.
+#[cfg(test)]
 pub(crate) fn across_line<T: Wire>(side: Side, value: T) -> T {
     let mut bytes = Output::of(side);
     value.write(&mut bytes);
@@ -69,6 +73,7 @@ pub(crate) fn across_line<T: Wire>(side: Side, value: T) -> T {
 }
 
 /// Read a message that this program has written.
+#[cfg(test)]
 pub(crate) fn read_whole<T>(mut bytes: Output, from: impl FnOnce(&mut Input<'_>) -> Result<T, Broken>) -> T {
     let mut input = Input { side: bytes.side, ..Input::new(&bytes) };
     let message = from(&mut input).expect("a page message can be read");
@@ -91,6 +96,8 @@ pub(crate) struct Output {
 impl Output {
     pub(crate) fn new() -> Self { Self { bytes: Vec::new(), side: None, kept: Vec::new(), brought: HashSet::new() } }
     /// A message on a line of this page side.
+    // Only messages of a line need it, and those cross in tests only so far.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn of(side: Side) -> Self { Self { side: Some(side), ..Self::new() } }
 }
 
@@ -215,10 +222,11 @@ macro_rules! once {
         fn read_shared(input: &mut $crate::wire::Input<'_>) -> std::result::Result<std::sync::Arc<Self>, $crate::wire::Broken> { $crate::wire::read_once(input) }
     };
     (@any [$($field:ident),*] [$($apart:ident),*]) => {
+        #[cfg(test)]
         fn any(pick: &mut $crate::wire::Pick) -> Self { Self { $($field: $crate::wire::Wire::any(pick),)* $($apart: Default::default(),)* } }
     };
     // Any fields together would seldom hold.
-    (@any [$($field:ident),*] [$($apart:ident),*] $value:ident) => { fn any(pick: &mut $crate::wire::Pick) -> Self { Self::sample(pick) } };
+    (@any [$($field:ident),*] [$($apart:ident),*] $value:ident) => { #[cfg(test)] fn any(pick: &mut $crate::wire::Pick) -> Self { Self::sample(pick) } };
 }
 pub(crate) use once;
 
@@ -228,18 +236,24 @@ pub(crate) struct Input<'a> {
     /// The page side of the line. A number names a record of this side only.
     side: Option<Side>,
     /// How many values of a type that can hold itself are around the next one.
+    #[cfg_attr(not(test), allow(dead_code))]
     nested: usize,
 }
 
 /// More levels than the browser makes. Without a limit a few bytes for each
 /// level would fill the stack of the reader.
+#[cfg_attr(not(test), allow(dead_code))]
 const MAX_NESTED: usize = 16;
 
 impl<'a> Input<'a> {
     pub(crate) fn new(bytes: &'a [u8]) -> Self { Self { rest: bytes, side: None, nested: 0 } }
     /// Bytes that come from this page side, or go to it.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn of(side: Side, bytes: &'a [u8]) -> Self { Self { side: Some(side), ..Self::new(bytes) } }
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn side(&self) -> Option<Side> { self.side }
+    /// How many bytes nobody has read.
+    pub(crate) fn left(&self) -> usize { self.rest.len() }
 
     pub(crate) fn take(&mut self, count: usize) -> Result<&'a [u8], Broken> {
         let (taken, rest) = self.rest.split_at_checked(count).ok_or(Broken::Short)?;
@@ -248,6 +262,7 @@ impl<'a> Input<'a> {
     }
 
     /// Reads a value that can hold others of its type.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn nested<T>(&mut self, read: impl FnOnce(&mut Self) -> Result<T, Broken>) -> Result<T, Broken> {
         if self.nested >= MAX_NESTED { return Err(Broken::Value); }
         self.nested += 1;
@@ -268,6 +283,7 @@ impl<'a> Input<'a> {
 }
 
 /// Choices for generated values. The same choices come in every run.
+#[cfg(test)]
 #[derive(Default)]
 pub(crate) struct Pick {
     state: u64,
@@ -276,6 +292,7 @@ pub(crate) struct Pick {
     nested: usize,
 }
 
+#[cfg(test)]
 impl Pick {
     pub(crate) fn number(&mut self) -> u64 {
         self.state = self.state.wrapping_add(0x9e37_79b9_7f4a_7c15);
@@ -329,6 +346,7 @@ macro_rules! wire {
                 $(let $field = $crate::wire::Wire::read(input)?;)*
                 Ok(Self { $($field),*, $($apart: Default::default()),* })
             }
+            #[cfg(test)]
             fn any(pick: &mut $crate::wire::Pick) -> Self {
                 $(let $field = $crate::wire::Wire::any(pick);)*
                 Self { $($field),*, $($apart: Default::default()),* }
@@ -341,6 +359,7 @@ macro_rules! wire {
             fn read(input: &mut $crate::wire::Input<'_>) -> Result<Self, $crate::wire::Broken> {
                 Ok($crate::wire::wire!(@make ($crate::wire::Wire::read(input)?), Self $fields))
             }
+            #[cfg(test)]
             fn any(pick: &mut $crate::wire::Pick) -> Self {
                 $crate::wire::wire!(@make ($crate::wire::Wire::any(pick)), Self $fields)
             }
@@ -411,6 +430,7 @@ macro_rules! wire {
             Err($crate::wire::Broken::Value)
         }
         #[allow(unused_assignments)]
+        #[cfg(test)]
         $visible fn $any(pick: &mut $crate::wire::Pick) -> Self {
             let chosen = pick.variant::<Self>([$(stringify!($variant)),*].len());
             let mut tag = 0;
@@ -433,6 +453,7 @@ macro_rules! numbers {
             let bytes = input.take(size_of::<Self>())?;
             Ok(Self::from_le_bytes(bytes.try_into().map_err(|_| Broken::Short)?))
         }
+        #[cfg(test)]
         fn any(pick: &mut Pick) -> Self {
             // The ends of the range are as likely as the middle.
             match pick.below(4) { 0 => Self::MIN, 1 => Self::MAX, _ => pick.number() as Self }
@@ -464,6 +485,7 @@ numbers!(u8 u16 u32 u64 i16 i32 i64);
 impl Wire for usize {
     fn write(&self, out: &mut Output) { (*self as u64).write(out); }
     fn read(input: &mut Input<'_>) -> Result<Self, Broken> { u64::read(input)?.try_into().map_err(|_| Broken::Value) }
+    #[cfg(test)]
     fn any(pick: &mut Pick) -> Self { u64::any(pick) as usize }
 }
 
@@ -478,6 +500,7 @@ impl Wire for std::time::SystemTime {
         if before && distance.is_zero() { return Err(Broken::Value); }
         if before { Self::UNIX_EPOCH.checked_sub(distance) } else { Self::UNIX_EPOCH.checked_add(distance) }.ok_or(Broken::Value)
     }
+    #[cfg(test)]
     fn any(pick: &mut Pick) -> Self {
         let distance = Duration::from_nanos(100 * (1 + pick.number() % 1_000_000_000_000_000));
         if pick.below(2) == 0 { Self::UNIX_EPOCH + distance } else { Self::UNIX_EPOCH - distance }
@@ -487,12 +510,14 @@ impl Wire for std::time::SystemTime {
 impl Wire for () {
     fn write(&self, _: &mut Output) {}
     fn read(_: &mut Input<'_>) -> Result<Self, Broken> { Ok(()) }
+    #[cfg(test)]
     fn any(_: &mut Pick) -> Self {}
 }
 
 impl Wire for char {
     fn write(&self, out: &mut Output) { u32::from(*self).write(out); }
     fn read(input: &mut Input<'_>) -> Result<Self, Broken> { Self::from_u32(u32::read(input)?).ok_or(Broken::Value) }
+    #[cfg(test)]
     fn any(pick: &mut Pick) -> Self { ['a', '\0', 'ä', '𝒳', Self::MAX][pick.below(5)] }
 }
 
@@ -511,6 +536,7 @@ impl Wire for &'static str {
         let word = String::read(input)?;
         WORDS.into_iter().find(|known| *known == word).ok_or(Broken::Value)
     }
+    #[cfg(test)]
     fn any(pick: &mut Pick) -> Self { WORDS[pick.below(WORDS.len())] }
 }
 
@@ -519,6 +545,7 @@ impl Wire for bool {
     fn read(input: &mut Input<'_>) -> Result<Self, Broken> {
         match u8::read(input)? { 0 => Ok(false), 1 => Ok(true), _ => Err(Broken::Value) }
     }
+    #[cfg(test)]
     fn any(pick: &mut Pick) -> Self { pick.below(2) == 1 }
 }
 
@@ -526,6 +553,7 @@ impl Wire for bool {
 impl Wire for f64 {
     fn write(&self, out: &mut Output) { self.to_bits().write(out); }
     fn read(input: &mut Input<'_>) -> Result<Self, Broken> { u64::read(input).map(Self::from_bits) }
+    #[cfg(test)]
     fn any(pick: &mut Pick) -> Self {
         match pick.below(4) { 0 => -0.0, 1 => Self::NAN, 2 => Self::INFINITY, _ => pick.number() as Self }
     }
@@ -534,6 +562,7 @@ impl Wire for f64 {
 impl Wire for f32 {
     fn write(&self, out: &mut Output) { self.to_bits().write(out); }
     fn read(input: &mut Input<'_>) -> Result<Self, Broken> { u32::read(input).map(Self::from_bits) }
+    #[cfg(test)]
     fn any(pick: &mut Pick) -> Self { f64::any(pick) as Self }
 }
 
@@ -546,6 +575,7 @@ impl Wire for String {
         let count = input.count()?;
         std::str::from_utf8(input.take(count)?).map(str::to_owned).map_err(|_| Broken::Value)
     }
+    #[cfg(test)]
     fn any(pick: &mut Pick) -> Self { ["", "a\0b", "äöü €", "𝒳\n\"<"][pick.below(4)].repeat(pick.below(3)) }
 }
 
@@ -563,6 +593,7 @@ impl Wire for PathBuf {
         #[cfg(not(windows))]
         return Vec::<u8>::read(input).map(|bytes| <std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(bytes).into());
     }
+    #[cfg(test)]
     fn any(pick: &mut Pick) -> Self {
         #[cfg(windows)]
         if pick.below(4) == 0 { return <std::ffi::OsString as std::os::windows::ffi::OsStringExt>::from_wide(&[0x43, 0x3a, 0x5c, 0xd800]).into(); }
@@ -585,6 +616,7 @@ impl Wire for Duration {
         let (seconds, nanos) = (u64::read(input)?, u32::read(input)?);
         if nanos < 1_000_000_000 { Ok(Self::new(seconds, nanos)) } else { Err(Broken::Value) }
     }
+    #[cfg(test)]
     fn any(pick: &mut Pick) -> Self { Self::new(pick.below(1000) as u64, pick.below(1_000_000_000) as u32) }
 }
 
@@ -598,6 +630,7 @@ impl Wire for Instant {
         let (after, distance) = (bool::read(input)?, Duration::read(input)?);
         if after { epoch().checked_add(distance) } else { epoch().checked_sub(distance) }.ok_or(Broken::Value)
     }
+    #[cfg(test)]
     fn any(pick: &mut Pick) -> Self {
         let (after, distance) = (bool::any(pick), Duration::any(pick));
         if after { epoch() + distance } else { epoch().checked_sub(distance).unwrap_or(epoch()) }
@@ -610,6 +643,7 @@ impl<T: Wire> Wire for Option<T> {
         if let Some(value) = self { value.write(out); }
     }
     fn read(input: &mut Input<'_>) -> Result<Self, Broken> { if bool::read(input)? { T::read(input).map(Some) } else { Ok(None) } }
+    #[cfg(test)]
     fn any(pick: &mut Pick) -> Self { (pick.below(3) > 0).then(|| T::any(pick)) }
 }
 
@@ -621,6 +655,7 @@ impl<T: Wire, E: Wire> Wire for Result<T, E> {
     fn read(input: &mut Input<'_>) -> Result<Self, Broken> {
         Ok(if bool::read(input)? { Ok(T::read(input)?) } else { Err(E::read(input)?) })
     }
+    #[cfg(test)]
     fn any(pick: &mut Pick) -> Self { if bool::any(pick) { Ok(T::any(pick)) } else { Err(E::any(pick)) } }
 }
 
@@ -633,6 +668,7 @@ impl<T: Wire> Wire for Vec<T> {
         let count = input.count()?;
         T::read_list(count, input)
     }
+    #[cfg(test)]
     fn any(pick: &mut Pick) -> Self { (0..pick.below(4)).map(|_| T::any(pick)).collect() }
 }
 
@@ -642,6 +678,7 @@ impl<T: Wire> Wire for VecDeque<T> {
         for value in self { value.write(out); }
     }
     fn read(input: &mut Input<'_>) -> Result<Self, Broken> { Vec::read(input).map(Into::into) }
+    #[cfg(test)]
     fn any(pick: &mut Pick) -> Self { Vec::any(pick).into() }
 }
 
@@ -652,18 +689,21 @@ impl<T: Wire> Wire for Arc<[T]> {
         T::write_list(self, out);
     }
     fn read(input: &mut Input<'_>) -> Result<Self, Broken> { Vec::read(input).map(Into::into) }
+    #[cfg(test)]
     fn any(pick: &mut Pick) -> Self { Vec::any(pick).into() }
 }
 
 impl Wire for Arc<str> {
     fn write(&self, out: &mut Output) { self.as_bytes().len().write(out); out.extend_from_slice(self.as_bytes()); }
     fn read(input: &mut Input<'_>) -> Result<Self, Broken> { String::read(input).map(Into::into) }
+    #[cfg(test)]
     fn any(pick: &mut Pick) -> Self { String::any(pick).into() }
 }
 
 impl<T: Wire> Wire for Arc<T> {
     fn write(&self, out: &mut Output) { T::write_shared(self, out); }
     fn read(input: &mut Input<'_>) -> Result<Self, Broken> { T::read_shared(input) }
+    #[cfg(test)]
     fn any(pick: &mut Pick) -> Self { T::any_shared(pick) }
 }
 
@@ -674,12 +714,14 @@ impl Wire for std::ops::Range<usize> {
         let (start, end) = Wire::read(input)?;
         if start <= end { Ok(start..end) } else { Err(Broken::Value) }
     }
+    #[cfg(test)]
     fn any(pick: &mut Pick) -> Self { let start = pick.below(5); start..start + pick.below(5) }
 }
 
 impl Wire for Box<[u8]> {
     fn write(&self, out: &mut Output) { self.len().write(out); out.extend_from_slice(self); }
     fn read(input: &mut Input<'_>) -> Result<Self, Broken> { Vec::read(input).map(Into::into) }
+    #[cfg(test)]
     fn any(pick: &mut Pick) -> Self { Vec::any(pick).into() }
 }
 
@@ -687,6 +729,7 @@ impl Wire for Box<[u8]> {
 impl<T: Wire + Copy> Wire for Cell<T> {
     fn write(&self, out: &mut Output) { self.get().write(out); }
     fn read(input: &mut Input<'_>) -> Result<Self, Broken> { T::read(input).map(Self::new) }
+    #[cfg(test)]
     fn any(pick: &mut Pick) -> Self { Self::new(T::any(pick)) }
 }
 
@@ -694,24 +737,28 @@ impl<T: Wire + Copy> Wire for Cell<T> {
 impl<T: Wire + Clone> Wire for Cow<'_, T> {
     fn write(&self, out: &mut Output) { self.as_ref().write(out); }
     fn read(input: &mut Input<'_>) -> Result<Self, Broken> { T::read(input).map(Self::Owned) }
+    #[cfg(test)]
     fn any(pick: &mut Pick) -> Self { Self::Owned(T::any(pick)) }
 }
 
 impl Wire for Cow<'_, [u8]> {
     fn write(&self, out: &mut Output) { self.len().write(out); out.extend_from_slice(self); }
     fn read(input: &mut Input<'_>) -> Result<Self, Broken> { Vec::read(input).map(Self::Owned) }
+    #[cfg(test)]
     fn any(pick: &mut Pick) -> Self { Self::Owned(Vec::any(pick)) }
 }
 
 impl Wire for Cow<'_, str> {
     fn write(&self, out: &mut Output) { self.len().write(out); out.extend_from_slice(self.as_bytes()); }
     fn read(input: &mut Input<'_>) -> Result<Self, Broken> { String::read(input).map(Self::Owned) }
+    #[cfg(test)]
     fn any(pick: &mut Pick) -> Self { Self::Owned(String::any(pick)) }
 }
 
 impl<T: Wire, const COUNT: usize> Wire for [T; COUNT] {
     fn write(&self, out: &mut Output) { T::write_list(self, out); }
     fn read(input: &mut Input<'_>) -> Result<Self, Broken> { T::read_list(COUNT, input)?.try_into().map_err(|_| Broken::Short) }
+    #[cfg(test)]
     fn any(pick: &mut Pick) -> Self { std::array::from_fn(|_| T::any(pick)) }
 }
 
@@ -736,6 +783,7 @@ impl<T: Wire + Eq + Hash> Wire for HashSet<T> {
         let table: Self = entries.into_iter().collect();
         if table.len() == count { Ok(table) } else { Err(Broken::Value) }
     }
+    #[cfg(test)]
     fn any(pick: &mut Pick) -> Self { Vec::any(pick).into_iter().collect() }
 }
 
@@ -749,30 +797,35 @@ impl<K: Wire + Eq + Hash, V: Wire> Wire for HashMap<K, V> {
         let table: Self = entries.into_iter().collect();
         if table.len() == count { Ok(table) } else { Err(Broken::Value) }
     }
+    #[cfg(test)]
     fn any(pick: &mut Pick) -> Self { Vec::<(K, V)>::any(pick).into_iter().collect() }
 }
 
 impl<T: Wire> Wire for Box<T> {
     fn write(&self, out: &mut Output) { T::write(self, out); }
     fn read(input: &mut Input<'_>) -> Result<Self, Broken> { T::read(input).map(Box::new) }
+    #[cfg(test)]
     fn any(pick: &mut Pick) -> Self { Box::new(T::any(pick)) }
 }
 
 impl<A: Wire, B: Wire> Wire for (A, B) {
     fn write(&self, out: &mut Output) { self.0.write(out); self.1.write(out); }
     fn read(input: &mut Input<'_>) -> Result<Self, Broken> { Ok((A::read(input)?, B::read(input)?)) }
+    #[cfg(test)]
     fn any(pick: &mut Pick) -> Self { (A::any(pick), B::any(pick)) }
 }
 
 impl<A: Wire, B: Wire, C: Wire> Wire for (A, B, C) {
     fn write(&self, out: &mut Output) { self.0.write(out); self.1.write(out); self.2.write(out); }
     fn read(input: &mut Input<'_>) -> Result<Self, Broken> { Ok((A::read(input)?, B::read(input)?, C::read(input)?)) }
+    #[cfg(test)]
     fn any(pick: &mut Pick) -> Self { (A::any(pick), B::any(pick), C::any(pick)) }
 }
 
 /// Checks what every byte form keeps: reading takes exactly what was written
 /// and gives the same bytes again, a shorter message is an error, and changed
 /// bytes are at most an error.
+#[cfg(test)]
 pub(crate) fn check<T>(value: &T, write: impl Fn(&T, &mut Output), read: impl Fn(&mut Input<'_>) -> Result<T, Broken>) {
     let mut bytes = Output::new();
     write(value, &mut bytes);
@@ -799,6 +852,7 @@ pub(crate) fn check<T>(value: &T, write: impl Fn(&T, &mut Output), read: impl Fn
     }
 }
 
+#[cfg(test)]
 mod tests {
     use super::*;
 

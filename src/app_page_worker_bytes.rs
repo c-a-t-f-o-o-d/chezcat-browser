@@ -9,7 +9,6 @@ use crate::http::{CorsSettingsMode, FetchMode, FormPostEncoding, Request, Script
 use crate::http::script_request::ScriptResponseKind;
 use crate::app::{svg_animation::Layer, Focus, SelectPopup, Selection, TextPoint, View};
 use crate::css::{Hover, MediaEnvironment};
-use crate::image::{Animation, Bitmap};
 use crate::javascript::ClassicErrorVisibility;
 use crate::navigation::Location;
 use crate::paint::ClipRect;
@@ -17,7 +16,7 @@ use crate::script_request_core::{Consumer, Failure, TargetScope, TransferNews};
 use crate::scripting::{DynamicImage, Navigation as PageNavigation};
 use crate::session_history::ScrollRestoration;
 use crate::url::HttpUrl;
-use crate::wire::{once, read_whole, wire, Input, Output, Pick, Wire};
+use crate::wire::{read_whole, wire, Input, Output, Wire};
 
 wire!(struct PageKey { tab, document, generation });
 wire!(struct Ticket { page_key, sequence });
@@ -61,23 +60,6 @@ wire!(enum Priority { Low, Auto, High });
 wire!(struct ImageMarks { cors, referrer, priority });
 wire!(struct DynamicImage { marks, node, generation, source, density, base, origin, policy, outside, available });
 wire!(struct PageNavigation { target, request, form_policy, replace, reload, fragment_navigation });
-// Pictures are decoded on the page side, and nobody changes them later.
-once!(Bitmap { width, height, pixels } if |read| read.width.checked_mul(read.height) == Some(read.pixels.len()));
-impl Bitmap {
-    fn sample(pick: &mut Pick) -> Self {
-        let (width, height) = (pick.below(3), pick.below(3));
-        Self { width, height, pixels: (0..width * height).map(|_| Wire::any(pick)).collect() }
-    }
-}
-// Whoever shows an animation starts with its first frame.
-use crate::image::ImageFrame;
-wire!(struct ImageFrame { bitmap, delay_ms });
-once!(Animation { frames, plays, film } if |read| !read.frames.is_empty());
-impl Animation {
-    fn sample(pick: &mut Pick) -> Self {
-        Self { frames: (0..1 + pick.below(3)).map(|_| Wire::any(pick)).collect(), plays: Wire::any(pick), film: Wire::any(pick) }
-    }
-}
 wire!(enum Layer { Image, Background });
 wire!(struct MediaEnvironment { width, height, hover });
 wire!(enum Hover { Unknown, None, Hover });
