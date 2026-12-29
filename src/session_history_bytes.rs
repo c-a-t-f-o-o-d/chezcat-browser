@@ -1,9 +1,13 @@
 //! The session history of a tab as bytes. A page gives it back when it ends,
 //! so the reader checks everything that the window later relies on.
-use super::{Data, Entry, Stack, StateGraph, StateNode, StateNodeKind, StateText, StateValue, BYTE_ALLOWANCE};
-use crate::http::Request;
-use crate::navigation::Location;
-use crate::wire::{check, wire, Broken, Input, Pick, Wire};
+use super::{Entry, Stack, BYTE_ALLOWANCE};
+#[cfg(test)]
+use super::{Data, StateGraph, StateNode, StateNodeKind, StateText, StateValue};
+#[cfg(test)]
+use crate::{http::Request, navigation::Location};
+use crate::wire::{wire, Broken, Input, Wire};
+#[cfg(test)]
+use crate::wire::{check, Pick};
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem::size_of;
 
@@ -79,6 +83,7 @@ impl Wire for Stack {
         Ok(Self { handover, entries, index, payload, limit, revision, active_entry_revision, news: News { told: revision, changed: BTreeSet::new() } })
     }
 
+    #[cfg(test)]
     fn any(pick: &mut Pick) -> Self {
         let mut stack = Self::new(BYTE_ALLOWANCE);
         for _ in 0..pick.below(5) {
@@ -93,16 +98,19 @@ impl Wire for Stack {
     }
 }
 
+#[cfg(test)]
 fn copy(request: &Request) -> Request {
     let mut bytes = crate::wire::Output::new();
     request.write(&mut bytes);
     Request::read(&mut Input::new(&bytes)).unwrap()
 }
 
+#[cfg(test)]
 fn entry(document: u64, data: Data) -> Entry {
     Entry { scroll_restoration: Default::default(), location: Location::home(), scroll: 3, request: Request::Get, document, data }
 }
 
+#[cfg(test)]
 fn two() -> Stack {
     let mut stack = Stack::new(BYTE_ALLOWANCE);
     stack.update(entry(1, Data::String("first".into())), false).unwrap();
@@ -110,6 +118,7 @@ fn two() -> Stack {
     stack
 }
 
+#[cfg(test)]
 fn back(stack: &Stack) -> Result<Stack, Broken> {
     let mut bytes = crate::wire::Output::new();
     stack.write(&mut bytes);
@@ -182,6 +191,7 @@ fn a_full_history_still_fits_and_its_size_is_counted_again() {
 }
 
 /// What the window has after it heard everything from the page.
+#[cfg(test)]
 fn follow(page: &mut Stack, window: &mut Stack) -> usize {
     let mut bytes = crate::wire::Output::new();
     assert!(page.has_news());
@@ -196,6 +206,7 @@ fn follow(page: &mut Stack, window: &mut Stack) -> usize {
     bytes.len()
 }
 
+#[cfg(test)]
 fn whole(stack: &Stack) -> Vec<u8> {
     let mut bytes = crate::wire::Output::new();
     stack.write(&mut bytes);

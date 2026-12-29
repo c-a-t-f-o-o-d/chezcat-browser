@@ -286,6 +286,86 @@ fn a_page_in_its_process_runs_its_last_script_when_its_tab_closes() {
     }
 }
 
+/// The browser itself chooses nothing for a tab.
+#[test]
+fn every_tab_of_a_window_has_a_page_process_of_its_own() {
+    use crate::loader::page_process::tests::{kill, running};
+    let site = Site::new(&[("/", "text/html", b"<title>first</title><p>Text<script>document.title='shown'</script>"),
+        ("/next", "text/html", b"<title>second</title><script>document.title='next'</script>")]);
+    super::PROCESSES.set(true);
+    // The first tab has decoded something before its window took it over.
+    let app = App::new();
+    let start = b"P3 1 1 255 255 0 0";
+    crate::loader::page_decode::decode(app.page_side, crate::loader::page_decode::Picture((&start[..]).into()), &|| Ok(())).unwrap();
+    let mut session = Session::adopt(Box::new(app), Limits::default()).map_err(|(_, error)| error).unwrap();
+    let window = session.window_ids().next().unwrap();
+    let mut tabs = vec![session.active(window).unwrap().unwrap()];
+    for _ in 0..2 { tabs.push(session.new_tab(window).unwrap()); }
+    for &tab in &tabs { session.with_tab(tab, |app| app.navigate_location(site.at("/"), true)).unwrap(); }
+    for &tab in &tabs { all(&mut session, "each page", |session| shows(session, tab, "shown")); }
+    let sides: Vec<_> = tabs.iter().map(|&tab| session.with_tab(tab, |app| app.page_side).unwrap()).collect();
+    let mut processes: Vec<u32> = sides.iter().map(|&side| running(side).expect("a page process")).collect();
+    assert!(!processes.contains(&std::process::id()));
+    processes.sort_unstable();
+    processes.dedup();
+    assert_eq!(processes.len(), 3, "each tab has its own");
+    kill(sides[1]);
+    all(&mut session, "the message of the tab", |session| session.with_tab(tabs[1], |app| app.failed && app.status.contains("ended unexpectedly")).unwrap());
+    // The window and the other tabs still answer, and this one opens again.
+    for tab in [tabs[0], tabs[2], tabs[1]] {
+        session.with_tab(tab, |app| { assert_eq!(app.failed, tab == tabs[1]); app.navigate_location(site.at("/next"), true); }).unwrap();
+        all(&mut session, "the next page", |session| shows(session, tab, "next"));
+    }
+    session.close_tab(tabs[1]).unwrap();
+    assert!(lines::to_page(sides[1]).is_none(), "nothing is left of a closed tab");
+    super::PROCESSES.set(false);
+}
+
+#[test]
+fn a_closed_page_that_never_answers_ends_with_its_process() {
+    let site = Site::new(&[("/", "text/html", b"<title>first</title><script>document.title='never answers'</script>")]);
+    let (mut session, tabs) = tabs();
+    session.with_tab(tabs[0], |app| app.navigate_location(site.at("/"), true)).unwrap();
+    all(&mut session, "the page", |session| shows(session, tabs[0], "never answers"));
+    let ended = crate::loader::page_process::tests::watch(session.with_tab(tabs[0], |app| app.page_side).unwrap());
+    session.closing_time = Duration::from_millis(300);
+    let closed = Instant::now();
+    session.close_tab(tabs[0]).unwrap();
+    assert!(session.poll_closed_pages(), "the page had time for its last script");
+    // The browser can end only when no page is left.
+    while session.poll_closed_pages() {
+        assert!(closed.elapsed() < Duration::from_secs(20), "the closed page is still there");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(closed.elapsed() >= Duration::from_millis(300));
+    all(&mut session, "the end of the process", |_| ended());
+    // The other tabs go on.
+    session.with_tab(tabs[1], |app| app.navigate_location(site.at("/"), true)).unwrap();
+    all(&mut session, "another tab", |session| shows(session, tabs[1], "never answers"));
+}
+
+#[test]
+fn a_page_does_not_open_in_the_window_when_its_process_cannot_start() {
+    use crate::loader::page_process::tests::MISSING;
+    let site = Site::new(&[("/", "text/html", b"<title>first</title><script>document.title='shown'</script>")]);
+    let (mut session, tabs) = tabs();
+    let side = session.with_tab(tabs[0], |app| app.page_side).unwrap();
+    MISSING.lock().unwrap().push(side);
+    session.with_tab(tabs[0], |app| {
+        app.navigate_location(site.at("/"), true);
+        until(app, "the answer", |app| !app.is_loading() && app.failed);
+        assert!(app.status.contains("Cannot start the page process"), "{}", app.status);
+        assert!(!app.native_page_active() && app.scripting.is_none());
+        assert_ne!(app.document.title, "shown");
+        // The load has failed already. A page that is loaded has no other way.
+        assert!(app.reserve_initial_native_page().is_err_and(|error| error.contains("Cannot start the page process")));
+    }).unwrap();
+    MISSING.lock().unwrap().retain(|other| *other != side);
+    // The next try starts one.
+    session.with_tab(tabs[0], |app| app.navigate_location(site.at("/"), true)).unwrap();
+    all(&mut session, "the page", |session| shows(session, tabs[0], "shown"));
+}
+
 const FILM: &[u8] = include_bytes!("../tools/fixtures/scene-intra.ivf");
 
 #[test]

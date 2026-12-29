@@ -14,7 +14,6 @@ impl Numbered for Tree {
         static WAITING: Mutex<Records<Tree>> = Mutex::new(Records::new());
         &WAITING
     }
-    #[cfg(test)]
     fn elsewhere(side: Side) -> Option<Option<super::page_process::lines::Link>> { super::page_process::lines::to_page(side) }
     #[cfg(test)]
     fn sample() -> Self { Self(None) }
@@ -24,7 +23,6 @@ impl Numbered for Tree {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct DocumentNumber(u64);
 
-#[cfg(test)]
 crate::wire::wire!(struct DocumentNumber(number));
 
 impl DocumentNumber {
@@ -34,7 +32,6 @@ impl DocumentNumber {
     }
 
     /// The window does not want this document any more.
-    #[cfg(test)]
     pub(crate) fn let_go(side: Side, number: u64) { super::numbered::let_go::<Tree>(side, number); }
 
     #[cfg(test)]
@@ -54,7 +51,6 @@ pub(crate) struct WaitingDocument {
     /// The first player in the markup.
     pub(crate) video: Option<AuthoredVideo>,
 }
-#[cfg(test)]
 crate::wire::wire!(struct WaitingDocument { tree, title, content_type, video });
 
 impl WaitingDocument {

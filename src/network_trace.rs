@@ -264,7 +264,6 @@ pub struct DocumentTiming {
     response_end:u64,
     final_headers:u64,
 }
-#[cfg(test)]
 mod bytes {
     use super::*;
     use crate::wire::wire;

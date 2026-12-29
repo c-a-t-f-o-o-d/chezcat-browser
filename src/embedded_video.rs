@@ -357,7 +357,6 @@ pub struct Selection {
     pub timeupdate: bool,
     pub media_source: bool,
 }
-#[cfg(test)]
 mod bytes {
     use super::*;
     use crate::http::MediaCredentials;

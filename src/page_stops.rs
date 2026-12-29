@@ -50,11 +50,8 @@ pub(super) struct Leave {
     pub last_batch: u64,
 }
 
-#[cfg(test)]
 crate::wire::wire!(enum Stop { Document(generation), Running(through), Command(sequence), Paints(through), Views(through), Fills(through), Leave(leave) });
-#[cfg(test)]
 crate::wire::wire!(enum Turns { None, Start, All });
-#[cfg(test)]
 crate::wire::wire!(struct Leave { generation, turns, last_turn, last_batch });
 
 /// The signals of one page thread.
@@ -129,13 +126,11 @@ fn held<T>(slot: &Mutex<T>) -> MutexGuard<'_, T> {
 pub(super) struct StopSender {
     page: Arc<Stops>,
     /// The way to a page in another process. What `page` shows is empty then.
-    #[cfg(test)]
     there: Option<Arc<crate::loader::page_process::lines::Speaker>>,
 }
 
 impl StopSender {
     pub(super) fn send(&self, stop: Stop) {
-        #[cfg(test)]
         if let Some(there) = &self.there {
             there.say(&stop);
             return;
@@ -149,7 +144,6 @@ impl StopSender {
     #[cfg(test)]
     pub(super) fn page(&self) -> &Stops { &self.page }
 
-    #[cfg(test)]
     pub(super) fn there(page: crate::loader::page_process::lines::Speaker) -> Self { Self { page: Arc::default(), there: Some(Arc::new(page)) } }
 }
 
@@ -157,7 +151,7 @@ impl StopSender {
 impl Stops {
     pub(super) fn line() -> (StopSender, Arc<Self>) {
         let page = Arc::new(Self::default());
-        (StopSender { page: page.clone(), #[cfg(test)] there: None }, page)
+        (StopSender { page: page.clone(), there: None }, page)
     }
 
     fn arrive(&self, stop: Stop) {

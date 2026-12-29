@@ -1994,11 +1994,12 @@ pub(crate) mod tests {
 mod many_faces_tests;
 
 /// Files of fonts cross as they are, and who draws with a font reads its file.
-#[cfg(test)]
 mod bytes {
     use super::*;
     use crate::css::{FontFace, FontSource};
-    use crate::wire::{wire, Broken, Input, Pick, Wire};
+    use crate::wire::{wire, Broken, Input, Wire};
+    #[cfg(test)]
+    use crate::wire::Pick;
 
     wire!(enum Slants { Italic, Oblique(low, high) });
     wire!(enum Display { Auto, Block, Swap, Fallback, Optional });
@@ -2038,6 +2039,7 @@ mod bytes {
             let asked = Arc::new(AtomicBool::new(Wire::read(input)?));
             Ok(Self { id, standing, rule, face, changed, extent, ranges, progress, since, font, first, asked, bytes: Wire::read(input)?, held: Default::default() })
         }
+        #[cfg(test)]
         fn any(pick: &mut Pick) -> Self {
             let mut face = Self { standing: Wire::any(pick), changed: Wire::any(pick), bytes: Wire::any(pick), ..Self::new(Wire::any(pick), Wire::any(pick)) };
             face.face = Wire::any(pick);
@@ -2060,6 +2062,7 @@ mod bytes {
             let (version, bytes) = Wire::read(input)?;
             Ok(Self(Arc::new(Plan::of(version, Wire::read(input)?, bytes))))
         }
+        #[cfg(test)]
         fn any(pick: &mut Pick) -> Self { Self(Arc::new(Plan::of(Wire::any(pick), Wire::any(pick), Wire::any(pick)))) }
     }
 }

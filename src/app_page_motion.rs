@@ -44,7 +44,6 @@ pub(crate) struct Request {
     /// are copies, so that a request stays plain data.
     pictures: Vec<(usize, Bitmap)>,
 }
-#[cfg(test)]
 crate::wire::wire!(struct Request { revision, pictures });
 
 /// New pixels of a frame.
@@ -57,7 +56,6 @@ pub(crate) struct Moved {
     due: Option<Instant>,
     failed: Option<String>,
 }
-#[cfg(test)]
 crate::wire::wire!(struct Moved { revision, areas, targets, due, failed });
 
 impl std::fmt::Debug for Moved {

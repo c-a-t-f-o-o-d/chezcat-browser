@@ -143,7 +143,6 @@ pub(super) struct InspectionRequest {
     collapse_all: bool,
 }
 
-#[cfg(test)]
 mod request_bytes {
     use super::*;
     use crate::wire::wire;
@@ -157,7 +156,6 @@ pub(super) struct InspectionFrame {
     data: Snapshot,
 }
 
-#[cfg(test)]
 mod frame_bytes {
     use super::*;
     use crate::wire::wire;

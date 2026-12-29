@@ -9,11 +9,11 @@ use std::sync::mpsc;
 #[cfg(test)]
 #[path = "page_port_tests.rs"]
 mod tests;
-#[cfg(test)]
 #[path = "page_port_bytes.rs"]
 mod bytes;
+pub(super) use bytes::begin_there;
 #[cfg(test)]
-pub(super) use bytes::{begin_there, RUNNING};
+pub(super) use bytes::RUNNING;
 
 /// The kinds of resources that a page loads before and right after it shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

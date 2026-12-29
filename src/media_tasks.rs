@@ -6,7 +6,6 @@
 //! looks at the queue, so an event of the window comes before everything that
 //! the page does later.
 use crate::loader::numbered::Side;
-#[cfg(test)]
 use crate::loader::page_process::lines;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
@@ -106,7 +105,6 @@ enum Note {
     End(Film),
 }
 
-#[cfg(test)]
 mod bytes {
     use super::*;
     use crate::wire::wire;
@@ -126,6 +124,7 @@ mod bytes {
             let (by, number) = <(By, u64)>::read(input)?;
             Ok(Self { side: input.side().ok_or(crate::wire::Broken::Value)?, by, number })
         }
+        #[cfg(test)]
         fn any(pick: &mut crate::wire::Pick) -> Self { Self { side: Side::TEST, by: By::any(pick), number: u64::any(pick) } }
     }
 
@@ -136,6 +135,7 @@ mod bytes {
         fn read(input: &mut crate::wire::Input<'_>) -> Result<Self, crate::wire::Broken> {
             Ok(match u8::read(input)? { 0 => Self::Open, 1 => Self::Say(T::read(input)?), 2 => Self::Close, _ => return Err(crate::wire::Broken::Value) })
         }
+        #[cfg(test)]
         fn any(pick: &mut crate::wire::Pick) -> Self { match pick.below(3) { 0 => Self::Open, 1 => Self::Say(T::any(pick)), _ => Self::Close } }
     }
 }
@@ -167,11 +167,8 @@ enum Word<T> {
     Close,
 }
 
-/// A message on a line. Tests take each one across as bytes.
-#[cfg(test)]
+/// A message on a line.
 trait Message: crate::wire::Wire {}
-#[cfg(not(test))]
-trait Message {}
 impl Message for Order {}
 impl Message for Note {}
 
@@ -183,7 +180,6 @@ trait Half: Default + Send + 'static {
     fn arrive(&mut self, heard: Self::Heard);
     /// The way to this side, if it is in another process. There is none when
     /// that has gone.
-    #[cfg(test)]
     fn elsewhere(side: Side) -> Option<Option<lines::Link>>;
 }
 
@@ -200,7 +196,6 @@ fn say<E: Half>(line: Line, word: Word<E::Heard>) {
     let (line, word) = crate::wire::across_line(line.side, (line, word));
     #[cfg(test)]
     let Some((line, word)) = tests::late(line, word, hear::<E>) else { return };
-    #[cfg(test)]
     if let Some(way) = E::elsewhere(line.side) {
         if let Some(way) = way { way.post(lines::PLAYERS, |out| crate::wire::Wire::write(&(line, word), out)); }
         return;
@@ -227,7 +222,6 @@ fn hear<E: Half>(line: Line, word: Word<E::Heard>) {
 }
 
 /// The lines of players whose page is in its page process.
-#[cfg(test)]
 pub(crate) mod there {
     use super::*;
     use crate::wire::Wire;
@@ -246,6 +240,7 @@ pub(crate) mod there {
     }
 
     /// The lines of a page side with an owner there.
+    #[cfg(test)]
     pub(crate) fn open(side: Side) -> usize { ends::<WindowEnd>().iter().filter(|(line, kept)| line.side == side && kept.other).count() }
 
     /// Nobody on the page side owns an end any more.
@@ -318,7 +313,6 @@ impl Half for PageEnd {
         &ENDS
     }
     fn arrive(&mut self, note: Note) { self.notes.push_back(note); }
-    #[cfg(test)]
     fn elsewhere(side: Side) -> Option<Option<lines::Link>> { lines::to_page(side) }
 }
 
@@ -355,7 +349,6 @@ impl Half for WindowEnd {
         static ENDS: Mutex<Ends<WindowEnd>> = Mutex::new(BTreeMap::new());
         &ENDS
     }
-    #[cfg(test)]
     fn elsewhere(_: Side) -> Option<Option<lines::Link>> { lines::to_window().map(Some) }
     fn arrive(&mut self, order: Order) {
         match order {

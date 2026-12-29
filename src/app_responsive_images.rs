@@ -22,7 +22,6 @@ pub(super) struct Report {
     pub(super) policy: Option<crate::csp::PolicySet>,
 }
 
-#[cfg(test)]
 mod bytes {
     use super::*;
     use crate::wire::wire;

@@ -2,7 +2,9 @@
 //! so the reader checks that every place holds what it is used for.
 use super::{Data, StateDomException, StateGraph, StateNode, StateNodeKind, StateText, StateValue};
 use crate::javascript::binary_data::Kind;
-use crate::wire::{wire, Broken, Input, Pick, Wire};
+use crate::wire::{wire, Broken, Input, Wire};
+#[cfg(test)]
+use crate::wire::Pick;
 
 wire!(enum Data { Null, Undefined, Bool(value), Number(value), String(text), StringUnits(units), BigInt(text), Graph(graph) });
 wire!(enum StateText { String(text), StringUnits(units) });
@@ -64,6 +66,7 @@ impl Wire for StateGraph {
         if sound(&nodes, root) { Ok(Self::from_nodes(nodes, root)) } else { Err(Broken::Value) }
     }
 
+    #[cfg(test)]
     fn any(pick: &mut Pick) -> Self {
         let point = || StateNode {
             kind: StateNodeKind::DomRect { coordinates: Box::new([0.; 4]), mutable: true, shape: crate::javascript::Shape::Point },
@@ -102,8 +105,10 @@ impl Wire for StateGraph {
     }
 }
 
+#[cfg(test)]
 fn node(kind: StateNodeKind) -> StateNode { StateNode { kind, properties: Vec::new() } }
 
+#[cfg(test)]
 fn back(nodes: Vec<StateNode>, root: usize) -> Result<StateGraph, Broken> {
     let mut bytes = crate::wire::Output::new();
     StateGraph::from_nodes(nodes, root).write(&mut bytes);

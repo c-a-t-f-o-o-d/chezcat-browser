@@ -124,10 +124,11 @@ impl Targets {
     }
 }
 
-#[cfg(test)]
 mod bytes {
     use super::*;
-    use crate::wire::{wire, Broken, Input, Pick, Wire};
+    use crate::wire::{wire, Broken, Input, Wire};
+    #[cfg(test)]
+    use crate::wire::Pick;
 
     wire!(struct Edge { from, to });
     wire!(struct Shape { node, link, area, clip, foreign });
@@ -147,6 +148,7 @@ mod bytes {
                     && shape.link.is_none_or(|link| link < targets.links.len()));
             if known { Ok(targets) } else { Err(Broken::Value) }
         }
+        #[cfg(test)]
         fn any(pick: &mut Pick) -> Self {
             let below = |pick: &mut Pick, count: usize| (count > 0 && bool::any(pick)).then(|| pick.below(count));
             let links: Vec<(usize, String)> = Wire::any(pick);
@@ -159,6 +161,7 @@ mod bytes {
         }
     }
 
+    #[cfg(test)]
     fn square(left: f64, top: f64, size: f64) -> Step {
         let (right, bottom) = (left + size, top + size);
         let edges = vec![Edge { from: (left, bottom), to: (left, top) }, Edge { from: (right, top), to: (right, bottom) }];

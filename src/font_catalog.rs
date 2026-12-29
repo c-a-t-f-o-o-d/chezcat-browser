@@ -104,7 +104,6 @@ impl Drop for Object {
 #[derive(Clone, PartialEq, Eq)]
 struct FileKey { reference: Box<[u8]>, size: u64, written: u64, index: u32 }
 
-#[cfg(test)]
 crate::wire::wire!(struct FileKey { reference, size, written, index });
 
 impl std::fmt::Debug for FileKey {
@@ -115,7 +114,6 @@ impl std::fmt::Debug for FileKey {
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Key { file: FileKey, digest: [u8; 32] }
 
-#[cfg(test)]
 crate::wire::wire!(struct Key { file, digest });
 
 impl std::fmt::Debug for Key {

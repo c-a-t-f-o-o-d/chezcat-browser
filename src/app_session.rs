@@ -16,7 +16,6 @@ pub(crate) use close::{CloseProgress, CloseQuestion};
 static NEXT_SESSION:AtomicU64=AtomicU64::new(0);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TabId {generation:u64,serial:u64}
-#[cfg(test)]
 crate::wire::wire!(struct TabId { generation, serial });
 impl TabId {
     /// Diagnostic local serial only; routing must retain the complete typed ID.
@@ -109,6 +108,12 @@ pub struct Poll {pub changed:Vec<TabId>,pub stale_wakes:usize,pub downloads_chan
 #[derive(Default, Debug)]
 pub struct Shutdown {pub tabs:usize,pub windows:usize,pub history_removed:usize}
 
+/// The browser does not end before its closed pages, so none may take for ever.
+const CLOSING_TIME: Duration = Duration::from_secs(10);
+
+/// A document whose tab has closed, until it has run its last script.
+struct ClosingPage { done: Receiver<()>, process: Option<crate::loader::page_process::lines::Link>, until: Instant }
+
 /// One browser-session authority and bounded collections of real page owners.
 /// References returned by with_tab/with_active are scoped to the callback; no
 /// platform userdata or worker may retain a raw App pointer after that callback.
@@ -117,7 +122,9 @@ pub struct Session {
     cursor:usize,sweep:usize,limits:Limits,phase:Phase,mailbox:Mailbox,
     profile:crate::profile::Shared,downloads:Option<crate::downloads::Shared>,history:crate::history::Shared,
     page_workers:page_worker::PageWorkers,
-    closing_pages: Vec<Receiver<()>>,
+    closing_pages: Vec<ClosingPage>,
+    /// How long a page process may take for the last script of its document.
+    pub(super) closing_time: Duration,
     cookies:Arc<crate::cookies::Session>,trust:Arc<crate::trust::Store>,
     base_fonts:crate::fonts::Book,home:Location,
 }
@@ -156,7 +163,7 @@ impl Session {
         window_tabs.push(tab);windows.push(Window{id:window,tabs:window_tabs,active:Some(tab),width:app.width,height:app.height,minimized:false,close:None});
         tabs.push(Tab{id:tab,window,app});
         Ok(Self{tabs,windows,generation,next_tab:1,next_window:1,cursor:0,sweep:0,limits,phase:Phase::Running,mailbox,
-            profile,downloads:Some(downloads),history,cookies,trust,base_fonts,home,page_workers,closing_pages})
+            profile,downloads:Some(downloads),history,cookies,trust,base_fonts,home,page_workers,closing_pages,closing_time:CLOSING_TIME})
     }
     pub fn tab_count(&self)->usize{self.tabs.len()}
     pub fn window_count(&self)->usize{self.windows.len()}
@@ -335,10 +342,11 @@ impl Session {
     fn retire_closed_page(&mut self, mut app: Box<App>) {
         if app.native_page_active() {
             self.poll_closed_pages();
-            if let Some(completion) = app.detach_native_page_for_close() {
+            let process = crate::loader::page_process::lines::to_page(app.page_side).flatten();
+            if let Some(done) = app.detach_native_page_for_close() {
                 // One outstanding receipt per page worker. A worker drops
                 // its receipt before returning the corresponding pool slot.
-                self.closing_pages.push(completion);
+                self.closing_pages.push(ClosingPage { done, process, until: Instant::now() + self.closing_time });
             }
         } else if let Some(page) = &mut app.scripting {
             page.retire_closed_document(&mut app.document, &mut app.forms);
@@ -347,7 +355,12 @@ impl Session {
     }
 
     pub(crate) fn poll_closed_pages(&mut self) -> bool {
-        self.closing_pages.retain(|completion| matches!(completion.try_recv(), Err(TryRecvError::Empty)));
+        self.closing_pages.retain(|page| {
+            let waits = matches!(page.done.try_recv(), Err(TryRecvError::Empty));
+            // The receipt comes when the process has gone.
+            if waits && Instant::now() >= page.until { if let Some(process) = &page.process { process.give_up(); } }
+            waits
+        });
         !self.closing_pages.is_empty()
     }
     /// Round-robin visits bound owner work per call. Unserved typed wakes remain

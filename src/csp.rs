@@ -132,7 +132,6 @@ enum HostPort {
     Any,
 }
 
-#[cfg(test)]
 mod bytes {
     use super::*;
     use crate::wire::wire;

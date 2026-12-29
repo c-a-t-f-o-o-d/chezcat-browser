@@ -16,7 +16,6 @@ pub(crate) enum FragmentMoved {
     Again,
 }
 
-#[cfg(test)]
 crate::wire::wire!(enum FragmentMoved { Done, Again });
 
 #[derive(Default)]

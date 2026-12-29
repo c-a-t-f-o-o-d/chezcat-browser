@@ -189,7 +189,6 @@ pub struct ScriptLabel {
     pub(crate) module: bool,
     pub(crate) meta_referrer_policy: Option<html::MetaReferrerPolicy>,
 }
-#[cfg(test)]
 crate::wire::wire!(struct ScriptLabel { text, error_visibility, network, module, meta_referrer_policy });
 
 impl ScriptLabel {
@@ -1236,7 +1235,6 @@ fn load_request_prepared(
     let start = (received, page, first_view.clone());
     #[cfg(test)]
     let start = crate::wire::across_line(options.side, start);
-    #[cfg(test)]
     if let Some(link) = page_process::lines::start(options.side) { return network.serve_there(&link?, deliver, &start); }
     let end = network.serve(deliver, |port| page_load::load(start.0, &start.1, &start.2, port))?;
     #[cfg(test)]

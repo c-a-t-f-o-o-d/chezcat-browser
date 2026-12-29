@@ -76,7 +76,6 @@ pub(super) struct FindRequest {
     reveal_pending: std::cell::Cell<bool>,
 }
 
-#[cfg(test)]
 crate::wire::wire!(struct FindRequest { needle, index, reveal_pending });
 
 impl FindRequest {

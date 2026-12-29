@@ -22,7 +22,6 @@ pub(super) struct RasterBindings {
     document_base: String,
 }
 
-#[cfg(test)]
 crate::wire::wire!(struct RasterBindings { keys, bases, document_base });
 
 impl RasterBindings {

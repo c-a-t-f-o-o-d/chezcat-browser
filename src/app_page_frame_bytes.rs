@@ -1,18 +1,23 @@
 //! The byte form of a finished frame. Test builds put the layout beside it,
 //! which is no part of the message.
 use super::*;
+#[cfg(test)]
 use crate::app::page_worker::PageView;
 use crate::html::Namespace;
 use crate::css::BackgroundImage;
-use crate::layout::{BorderRect, FragmentScroll, LayoutLimit, ViewportLayout};
+use crate::layout::{BorderRect, FragmentScroll, LayoutLimit};
+#[cfg(test)]
+use crate::layout::ViewportLayout;
 use super::shown_page::{Aims, ControlPlace, Edges, Inset, Part, PartKind, Region, ShownPage, Text};
-use crate::wire::{check, wire, Broken, Input, Pick, Wire};
+use crate::wire::{wire, Broken, Input, Wire};
+#[cfg(test)]
+use crate::wire::{check, Pick};
 
 wire!(struct NativePageFrame {
     frame_number, alternate_document_scroll, fragment_scroll, find_matches, find_index, media_controls, media_work, inline_images, inline_notice,
     motion_due, background_pending, svg_files, pictures, page_fonts, stylesheet_labels, inspection, script_report, document_epoch, revision,
     dom_generation, input_focus, native_focus, input_control, hand_controls, picker, visible_password_controls, password_fill_target,
-    title, ready, script_errors, start_failure, last_console, shown, viewport, canvas, held, paint_refused, scroll, scroll_x, inspected,
+    title, ready, script_errors, start_failure, last_console, shown, #[cfg(test)] viewport, canvas, held, paint_refused, scroll, scroll_x, inspected,
 });
 wire!(struct ShownPage { height, scroll_width, from_right, fixed, root, limit, texts, parts, controls, summaries, backgrounds, aims });
 wire!(struct Text { x, y, width, height, text, separator, clip, edges });
@@ -41,6 +46,7 @@ impl Wire for Edges {
         if along.is_empty() || !known { return Err(Broken::Value); }
         Ok(Self::Shaped { along, starts, rtl })
     }
+    #[cfg(test)]
     fn any(pick: &mut Pick) -> Self {
         if pick.variant::<Self>(2) == 0 { return Self::Even(1 + pick.below(60) as i32); }
         let along: Vec<i32> = (0..1 + pick.below(4)).map(|_| i32::any(pick)).collect();
@@ -61,6 +67,7 @@ impl Wire for Inset {
         let (node, corner) = Wire::read(input)?;
         Ok(Self { node, corner, area: Wire::read(input)?, placed: Wire::read(input)?, aims: input.nested(Aims::read)? })
     }
+    #[cfg(test)]
     fn any(pick: &mut Pick) -> Self {
         let (node, corner) = Wire::any(pick);
         Self { node, corner, area: Wire::any(pick), placed: Wire::any(pick), aims: pick.nested(Aims::any) }
@@ -74,10 +81,13 @@ wire!(enum Namespace { None, Html, Svg, UnknownForeign, Other });
 wire!(struct BorderRect { x, y, width, height, fixed });
 wire!(enum FragmentScroll { Top, Position(offset), Stay, Missing });
 /// Tests find the layout of a frame here while somebody has it.
+#[cfg(test)]
 static LAYOUTS: std::sync::Mutex<Vec<std::sync::Weak<ViewportLayout>>> = std::sync::Mutex::new(Vec::new());
+#[cfg(test)]
 impl Wire for ViewportLayout {
     fn write(&self, _: &mut crate::wire::Output) { unreachable!("a layout has several owners") }
     fn read(_: &mut Input<'_>) -> Result<Self, Broken> { Err(Broken::Value) }
+    #[cfg(test)]
     fn any(_: &mut Pick) -> Self { layout::build(&html::parse("<p>Text"), 100, 1.0, &HashMap::new(), &HashMap::new()).into_parts().0 }
     fn write_shared(value: &Arc<Self>, out: &mut crate::wire::Output) {
         // It stays in its process.
@@ -92,6 +102,7 @@ impl Wire for ViewportLayout {
         if place == 0 { return Ok(Arc::new(layout::build(&html::parse(""), 1, 1.0, &HashMap::new(), &HashMap::new()).into_parts().0)); }
         LAYOUTS.lock().unwrap().iter().filter(|layout| layout.as_ptr() as usize == place).find_map(std::sync::Weak::upgrade).ok_or(Broken::Value)
     }
+    #[cfg(test)]
     fn any_shared(pick: &mut Pick) -> Arc<Self> {
         // Nobody else keeps the layouts of a test.
         static SAMPLES: std::sync::OnceLock<[Arc<ViewportLayout>; 2]> = std::sync::OnceLock::new();
@@ -115,6 +126,7 @@ impl Wire for Canvas {
         canvas.pixels = pixels;
         Ok(canvas)
     }
+    #[cfg(test)]
     fn any(pick: &mut Pick) -> Self {
         let mut canvas = Self::new(pick.below(4), pick.below(3));
         for pixel in &mut canvas.pixels { *pixel = pick.number() as u32; }

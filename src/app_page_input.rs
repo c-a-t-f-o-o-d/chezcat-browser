@@ -22,7 +22,6 @@ pub(super) struct Picker {
     highlighted: Option<usize>,
     generation: Option<u64>,
 }
-#[cfg(test)]
 mod picker_bytes {
     use super::*;
     use crate::app::SelectPopupBox;
@@ -552,7 +551,6 @@ impl InputState {
     }
 }
 
-#[cfg(test)]
 mod bytes {
     use super::*;
     use crate::forms::Submission;

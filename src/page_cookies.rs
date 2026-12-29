@@ -9,7 +9,6 @@ use super::Session;
 use crate::loader::numbered::{reach, Numbered, Owned, Records, Side};
 use crate::url::{HttpUrl, Origin};
 use std::sync::{Arc, Mutex};
-#[cfg(test)]
 use crate::loader::page_process::lines::{self, Link};
 
 struct Behind {
@@ -26,7 +25,6 @@ impl Numbered for Arc<Behind> {
         static DOORS: Mutex<Records<Arc<Behind>>> = Mutex::new(Records::new());
         &DOORS
     }
-    #[cfg(test)]
     fn elsewhere(_: Side) -> Option<Option<Link>> { lines::to_window().map(Some) }
     #[cfg(test)]
     fn sample() -> Self { Self::new(Behind { session: Arc::default(), origin: None, generation: 0 }) }
@@ -35,7 +33,6 @@ impl Numbered for Arc<Behind> {
 /// The number of a door.
 #[derive(Debug)]
 pub(crate) struct Door(Owned<Arc<Behind>>);
-#[cfg(test)]
 crate::wire::wire!(struct Door(number));
 
 impl Session {
@@ -60,7 +57,6 @@ struct Question {
 /// The cookies of a reading, or nothing after a writing.
 type Answer = Result<String, String>;
 
-#[cfg(test)]
 crate::wire::wire!(struct Question { door, url, write });
 
 /// The window side. It believes no address that a page names, and no number of
@@ -78,7 +74,6 @@ fn answer(side: Side, question: Question) -> Answer {
 
 /// The page side.
 fn ask(side: Side, question: Question) -> Answer {
-    #[cfg(test)]
     if let Some(window) = lines::to_window() { return there::ask(&window, &question); }
     #[cfg(test)]
     let question = crate::wire::across(question);
@@ -89,7 +84,6 @@ fn ask(side: Side, question: Question) -> Answer {
 }
 
 /// The questions of a page in its page process.
-#[cfg(test)]
 pub(super) mod there {
     use super::*;
     use crate::wire::Wire;
@@ -128,6 +122,7 @@ pub(super) mod there {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn doors(side: Side) -> usize { crate::loader::numbered::count::<Arc<Behind>>(side) }
 
     /// No document has this door any more.

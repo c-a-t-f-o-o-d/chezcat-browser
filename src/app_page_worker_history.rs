@@ -21,7 +21,6 @@ pub(crate) struct PendingNavigation {
     pub(crate) page_key: PageKey,
     request: u64,
 }
-#[cfg(test)]
 crate::wire::wire!(struct PendingNavigation { page_key, request });
 
 impl PendingNavigation {
@@ -50,7 +49,6 @@ impl WorkerHistory {
     }
 
     /// Tells the window what has changed, so that it can go on without the page.
-    #[cfg(test)]
     pub(super) fn tell(&self, window: &crate::loader::page_process::lines::Speaker) {
         let mut stack = self.0.shared.borrow_mut();
         if stack.has_news() { window.write(|out| stack.write_news(out)); }

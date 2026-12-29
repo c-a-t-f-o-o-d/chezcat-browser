@@ -8,7 +8,11 @@ use crate::http::AddressSpace;
 use crate::image_selection::Environment;
 use crate::javascript::limits::Capacities;
 use crate::loader::page_process::lines::{Link, LOADS};
-use crate::wire::{across_line, check, wire, Broken, Input, Pick, Wire};
+use crate::wire::{wire, Broken, Input, Wire};
+#[cfg(test)]
+use crate::wire::check;
+#[cfg(test)]
+use crate::wire::{across_line, Pick};
 use std::sync::{atomic::AtomicU64, Mutex};
 
 wire!(enum ResourceKind { Script, Stylesheet, Font, Image });
@@ -46,7 +50,8 @@ wire!(enum FirstView { Nothing, Styles, Layout(viewport) });
 wire!(struct ViewportRequest { width, height, zoom, base_fonts, inline });
 wire!(struct StylesheetLimits { sheet_bytes, document_bytes, rules });
 wire!(struct Capacities {
-    test_expression_frames, test_function_syntax_depth, test_native_parser_depth, functions, programs, test_loader_program_count,
+    #[cfg(test)] test_expression_frames, #[cfg(test)] test_function_syntax_depth, #[cfg(test)] test_native_parser_depth, functions,
+    #[cfg(test)] programs, #[cfg(test)] test_loader_program_count,
     environments, bindings, arguments, source_bytes, string_bytes, tokens, ast_nodes, compilation_bytes, retained_source,
     script_storage_bytes, retained_ast, retained_regexp, property_bytes, promises, promise_jobs,
 });
@@ -54,6 +59,7 @@ wire!(struct Capacities {
 /// What the network side gets of a question. A window that lays its pages out
 /// itself has no page side of its own. The layout that was made for it stays
 /// as it is.
+#[cfg(test)]
 pub(super) fn asked(side: Side, mut question: Ask) -> Ask {
     let kept = match &mut question {
         Ask::Deliver(Part::Document(loaded)) => (loaded.stylesheet_cache.take(), loaded.initial_viewport.take()),
@@ -92,7 +98,7 @@ impl Network<'_, '_> {
     }
 }
 
-/// The loads in this page process.
+/// The loads in this page process. Tests look at them.
 pub(in crate::loader) static RUNNING: AtomicU64 = AtomicU64::new(0);
 
 /// Loads a document in this page process.
@@ -101,7 +107,7 @@ pub(in crate::loader) fn begin_there(link: &Link, input: &mut Input<'_>) -> Resu
     let asks = Arc::new(link.speak(line));
     let (outbox, answers) = mpsc::channel();
     let own = asks.clone();
-    let port = Port { here: false, ..Port::new(link.side(), move |ask| own.say(&Ok::<Ask, End>(ask)), answers) };
+    let port = Port { #[cfg(test)] here: false, ..Port::new(link.side(), move |ask| own.say(&Ok::<Ask, End>(ask)), answers) };
     let stopped = port.stopped();
     link.hear(line, move |input| {
         match Option::<Answer>::read(input)? { Some(answer) => { let _ = outbox.send(answer); } None => stopped.store(true, Ordering::Relaxed) }

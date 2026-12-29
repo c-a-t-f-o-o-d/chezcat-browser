@@ -175,7 +175,6 @@ pub(crate) fn address(source: &str, base: &Location) -> String {
     else { crate::navigation::resolve(source, base).map(|target| target.display()).unwrap_or_else(|_| source.to_owned()) }
 }
 
-#[cfg(test)]
 mod bytes {
     use super::*;
     crate::wire::wire!(struct Order { node, number, source, density, marks, same_file });

@@ -12,10 +12,8 @@ use std::sync::Arc;
 
 type Images = HashMap<usize, Arc<Bitmap>>;
 
-#[cfg(test)]
 #[path = "app_page_frame_bytes.rs"]
 mod frame_bytes;
-#[cfg(test)]
 #[path = "app_page_frame_changes.rs"]
 pub(super) mod frame_changes;
 #[path = "shown_page.rs"]
@@ -779,7 +777,6 @@ pub(crate) struct ViewportRequest {
     pictures: Option<super::responsive_images::Environments>,
 }
 
-#[cfg(test)]
 mod bytes {
     use super::*;
     use crate::wire::wire;

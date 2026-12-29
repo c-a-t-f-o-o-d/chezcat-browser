@@ -25,7 +25,6 @@ pub(crate) enum Kind {
     F64,
 }
 
-#[cfg(test)]
 crate::wire::wire!(enum Kind { I8, U8, U8Clamped, I16, U16, I32, U32, F16, F32, F64 });
 
 const KINDS: [Kind; 10] = [

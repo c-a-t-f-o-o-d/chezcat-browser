@@ -125,6 +125,12 @@ impl NativePage {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Every tab of this thread starts its pages as the browser does.
+    static PROCESSES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Draws the view that the window asks for, and finds what an input meets in
 /// the last one.
 fn painter(incoming: Inbox<view_lane::Ask>, #[cfg(test)] pause: view_lane::Pause) -> (
@@ -150,18 +156,24 @@ fn painter(incoming: Inbox<view_lane::Ask>, #[cfg(test)] pause: view_lane::Pause
 }
 
 /// The painter of a page in this page process, whose window asks on this line.
-#[cfg(test)]
 pub(super) fn painter_there(link: &crate::loader::page_process::lines::Link, line: u64) -> (
     impl FnMut(&mut PageDocument, &ExecutionInterrupt) -> Result<NativePageFrame, String> + Send + 'static,
     impl Fn(&mut super::page_input::Request, &mut InputState, Option<u64>) + Send + 'static,
 ) {
     let (asks, incoming) = super::page_worker::page_inbox::line(link.side());
     link.hear(line, move |input| { asks.send(crate::wire::Wire::read(input)?); Ok(()) });
-    painter(incoming, Default::default())
+    painter(incoming, #[cfg(test)] Default::default())
 }
 
 impl App {
+    /// The pages of this tab run in its page process. Many tests look into the
+    /// memory of a page, so they choose it for a tab, or for all of them.
     pub(super) fn attach_native_page_owner(&mut self, tab: TabId, pool: PageWorkers) {
+        #[cfg(test)]
+        let moves = PROCESSES.get() || std::env::var_os("CHEZCAT_TEST_PAGES").is_some_and(|place| place == "processes");
+        #[cfg(not(test))]
+        let moves = true;
+        if moves { crate::loader::page_process::lines::move_pages(self.page_side); }
         self.native_page.owner = Some((tab, pool.of(self.page_side)));
     }
 
@@ -408,7 +420,6 @@ impl App {
             return Err("The displayed document does not own the current session entry.".into());
         }
         drop(state);
-        #[cfg(test)]
         if let Some(link) = crate::loader::page_process::lines::start(self.page_side) {
             let (mut worker, handoff, views) = pool.reserve_there(*tab, 16, self.wake.clone(), &link?).map_err(|error| error.to_string())?;
             worker.reserve_initial_generation().map_err(|reason| format!("Cannot reserve document identity: {reason:?}"))?;

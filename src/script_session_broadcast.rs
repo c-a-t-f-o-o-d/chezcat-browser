@@ -6,7 +6,6 @@ use crate::app::session::TabId;
 use crate::dom_string::DomString;
 use crate::javascript::{MessageSnapshot, Value};
 use crate::loader::Wake;
-#[cfg(test)]
 use crate::loader::page_process::lines::Speaker;
 use crate::session_history::Data;
 use crate::url::Origin;
@@ -54,12 +53,10 @@ pub(crate) enum Notice {
     Answer,
 }
 
-#[cfg(test)]
 crate::wire::wire!(enum Report {
     Opened { route, group, channel, name, origin }, Joined { route, group, channel }, Closed { route, group }, Left { route },
     Posted { route, group, post, content }, Taken { delivery }, Asked, Gone,
 });
-#[cfg(test)]
 crate::wire::wire!(enum Notice { Message { route, group, last, delivery, content, sent }, Done { post }, Answer });
 
 /// All pages report through one line. A channel that is open before a page of
@@ -84,7 +81,6 @@ impl Drop for PageEnd {
 
 impl PageEnd {
     /// The end in a page process, and what hears the window there.
-    #[cfg(test)]
     pub(crate) fn there(window: Speaker) -> (Self, impl FnMut(&mut crate::wire::Input<'_>) -> Result<(), crate::wire::Broken> + Send) {
         let (sender, notices) = mpsc::channel();
         let reporter = Reporter(Arc::new(move |report| { window.say(&report); }));
@@ -417,7 +413,6 @@ impl Registry {
 
     /// A page in its page process. The result hears its reports, and tells
     /// that the page has gone when nobody has it any more.
-    #[cfg(test)]
     pub(crate) fn connect_there(&mut self, tab: TabId, wake: Wake, page: Speaker) -> impl FnMut(&mut crate::wire::Input<'_>) -> Result<(), crate::wire::Broken> + Send + use<> {
         let end = PageEnd { reporter: self.enter(tab, wake, move |notice| page.say(&notice)), notices: mpsc::channel().1 };
         move |input| { end.reporter.send(crate::wire::Wire::read(input)?); Ok(()) }
