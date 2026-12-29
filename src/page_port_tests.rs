@@ -145,7 +145,7 @@ fn ask_until<T: Send>(document: Location, policy: Option<&str>, cancel: &Arc<Ato
     let pool = http::Pool::new(cancel, &trust);
     let mut policies = csp::PolicySet::new(&document);
     policy.into_iter().for_each(|policy| policies.add_header(policy));
-    Network::new(Side::TEST, &pool, http::FetchMode::Normal, document, &|_| {}, cancel).serve(&mut |_| panic!("nothing is delivered"), |port| {
+    Network::new(Side::TEST, &pool, http::FetchMode::Normal, document, &|_| {}, cancel, Instant::now()).serve(&mut |_| panic!("nothing is delivered"), |port| {
         if policy.is_some() { port.policies(&policies); }
         questions(port)
     }).unwrap()
@@ -285,12 +285,17 @@ fn a_document_that_the_loader_refuses_ends_the_load_and_is_not_kept() {
 fn the_network_side_counts_the_bytes_that_pictures_and_scripts_share() {
     let site = page_site();
     let picture = |path: &str| WantedImage { url: site.url(path), node: 1, marks: http::image_request::ImageMarks::PLAIN };
-    let scripts = ParserNetwork::keep(Side::TEST, ParserAsyncNetwork {
-        mode: http::FetchMode::Normal, started: Instant::now(), allowance: Arc::new(NetworkAllowance::default()),
-    });
     let size = PIXEL.len();
-    ask(site.at("/"), Some(""), |port| {
-        port.budget(scripts.clone(), 5 * size);
+    let (document, cancel, trust) = (site.at("/"), Arc::new(AtomicBool::new(false)), trust::Store::unconfigured());
+    let pool = http::Pool::new(&cancel, &trust);
+    let network = Network::new(Side::TEST, &pool, http::FetchMode::Normal, document.clone(), &|_| {}, &cancel, Instant::now());
+    // What the window gets with the document.
+    let scripts = network.allowance.clone();
+    network.serve(&mut |_| panic!("nothing is delivered"), |port| {
+        port.policies(&csp::PolicySet::new(&document));
+        // Nothing can be taken before the page has said what is left.
+        assert!(scripts.reserve(1, &AtomicBool::new(false)).is_err());
+        port.budget(5 * size);
         assert_eq!(port.unspent(), Ok(5 * size));
         // Three pictures of twice their size do not fit at once.
         let three = vec![picture("/a.ppm"), picture("/b.ppm"), picture("/missing.ppm")];
@@ -307,7 +312,7 @@ fn the_network_side_counts_the_bytes_that_pictures_and_scripts_share() {
         assert_eq!(answers.len(), 1);
         assert!(answers[0].as_ref().unwrap_err().contains("download budget is full"), "{:?}", answers[0].as_ref().err());
         assert_eq!(site.seen().len(), before);
-    });
+    }).unwrap();
 }
 
 #[test]
@@ -352,29 +357,7 @@ fn the_scan_needs_no_connection_for_an_inert_page() {
     let mut stats = LoadStats::new(Instant::now());
     let (asks, inbox) = mpsc::channel();
     let (_, answers) = mpsc::channel();
-    load_critical_resources(&mut loaded, &mut stats, &cancel, &Port::new(Side::TEST, asks, answers), http::FetchMode::Normal,
+    load_critical_resources(&mut loaded, &mut stats, &cancel, &Port::new(Side::TEST, asks, answers),
         options.script_capacity, options.stylesheet_limits, false).unwrap();
     assert!(!inbox.try_iter().any(|ask| matches!(ask, Ask::Script(_) | Ask::Stylesheet(_) | Ask::Font { .. } | Ask::Images { .. } | Ask::File { .. })));
-}
-
-#[test]
-fn what_a_load_names_belongs_to_its_page() {
-    use crate::wire::{Broken, Input, Wire};
-    let (own, other) = (Side::new(), Side::new());
-    let scripts = ParserNetwork::keep(own, ParserAsyncNetwork {
-        mode: http::FetchMode::Normal, started: Instant::now(), allowance: Arc::new(NetworkAllowance::default()),
-    });
-    let mut bytes = crate::wire::Output::new();
-    Ask::Budget { scripts, unspent: 7 }.write(&mut bytes);
-    assert_eq!(Ask::read(&mut Input::of(other, &bytes)).err(), Some(Broken::Value));
-    // The question is gone, and its record with it.
-    assert_eq!(Ask::read(&mut Input::of(own, &bytes)).err(), Some(Broken::Value));
-    let (asks, _inbox) = mpsc::channel();
-    let (_, answers) = mpsc::channel();
-    let port = Port::new(own, asks, answers);
-    assert_eq!(port.side(), own);
-    let mut stop = crate::wire::Output::new();
-    port.stop.write(&mut stop);
-    assert_eq!(Number::<Stop>::read(&mut Input::of(other, &stop)).err(), Some(Broken::Value));
-    assert!(Number::<Stop>::read(&mut Input::of(own, &stop)).is_ok());
 }

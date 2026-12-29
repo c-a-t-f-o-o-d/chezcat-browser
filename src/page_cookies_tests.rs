@@ -67,7 +67,7 @@ fn a_door_opens_the_cookies_of_its_own_origin_only() {
 }
 
 #[test]
-fn a_door_that_was_sent_opens_until_its_last_owner_goes() {
+fn a_door_that_was_sent_opens_until_its_new_owner_goes() {
     let session = Arc::new(Session::default());
     let address = url("https://example.test/");
     session.set_document(&address, "ours=1").unwrap();

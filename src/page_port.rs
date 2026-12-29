@@ -2,7 +2,7 @@
 //! asks for bytes. The network side checks each address and each redirect
 //! itself and answers. Only plain data belongs in these messages.
 use super::*;
-use super::numbered::{Number, Numbered, Records, Side};
+use super::numbered::Side;
 use crate::url::{HttpUrl, Origin};
 use std::sync::mpsc;
 
@@ -61,7 +61,7 @@ pub(super) enum Ask {
     Reused { address: String, kind: ResourceKind, failed: bool },
     /// The most bytes that this document may still load. Async scripts of its
     /// parser load at the same time and take from them too.
-    Budget { scripts: ParserNetwork, unspent: usize },
+    Budget(usize),
     /// How much of that is left.
     Unspent,
     /// A part of the load for the window. The network view has every entry
@@ -126,16 +126,6 @@ pub(super) enum Answer {
     Unspent(usize),
 }
 
-/// What the page side of one load looks at to see whether it was stopped.
-pub(super) struct Stop(Arc<AtomicBool>);
-
-impl Numbered for Stop {
-    fn records() -> &'static std::sync::Mutex<Records<Self>> {
-        static STOPS: std::sync::Mutex<Records<Stop>> = std::sync::Mutex::new(Records::new());
-        &STOPS
-    }
-}
-
 /// How often the network side looks for a stop while the page side works.
 const STOP_CHECK: Duration = Duration::from_millis(10);
 
@@ -143,21 +133,23 @@ const STOP_CHECK: Duration = Duration::from_millis(10);
 pub(super) struct Port {
     asks: mpsc::Sender<Ask>,
     answers: mpsc::Receiver<Answer>,
-    stop: Number<Stop>,
+    side: Side,
+    /// Only whoever runs the page side sets it, when a stop comes.
+    stopped: Arc<AtomicBool>,
 }
 
 const ENDED: &str = "The network side of this page load has ended.";
 
 impl Port {
     fn new(side: Side, asks: mpsc::Sender<Ask>, answers: mpsc::Receiver<Answer>) -> Self {
-        Self { asks, answers, stop: Number::keep(side, Stop(Arc::default())) }
+        Self { asks, answers, side, stopped: Arc::default() }
     }
 
     /// The page side that opens the document.
-    pub(super) fn side(&self) -> Side { self.stop.side() }
+    pub(super) fn side(&self) -> Side { self.side }
 
     /// Set once this load was stopped.
-    pub(super) fn stopped(&self) -> Arc<AtomicBool> { self.stop.with(|stop| stop.0.clone()) }
+    pub(super) fn stopped(&self) -> Arc<AtomicBool> { self.stopped.clone() }
 
     fn tell(&self, note: Ask) {
         #[cfg(test)]
@@ -189,7 +181,7 @@ impl Port {
     pub(super) fn reused(&self, address: &str, kind: ResourceKind, failed: bool) {
         self.tell(Ask::Reused { address: address.into(), kind, failed });
     }
-    pub(super) fn budget(&self, scripts: ParserNetwork, unspent: usize) { self.tell(Ask::Budget { scripts, unspent }); }
+    pub(super) fn budget(&self, unspent: usize) { self.tell(Ask::Budget(unspent)); }
     pub(super) fn unspent(&self) -> Result<usize, String> {
         match self.ask(Ask::Unspent)? { Answer::Unspent(bytes) => Ok(bytes), _ => Err(ENDED.into()) }
     }
@@ -228,7 +220,9 @@ pub(super) struct Network<'a, 'p> {
     progress: &'a dyn Fn(String),
     /// Set by whoever stops the load.
     cancel: &'a AtomicBool,
-    budget: Option<ParserNetwork>,
+    allowance: LoadNetwork,
+    /// Whether files that the page asks for itself take from the allowance.
+    shared: bool,
 }
 
 /// Reports whether each address after the first came from a redirect.
@@ -246,8 +240,8 @@ impl Hops {
 fn web(url: &HttpUrl) -> Location { Location { url: Some(url.clone()), path: None, root: None, fragment: None } }
 
 impl<'a, 'p> Network<'a, 'p> {
-    pub(super) fn new(side: Side, pool: &'a http::Pool<'p>, mode: http::FetchMode, document: Location, progress: &'a dyn Fn(String), cancel: &'a AtomicBool) -> Self {
-        Self { side, pool, mode, document, policies: None, progress, cancel, budget: None,
+    pub(super) fn new(side: Side, pool: &'a http::Pool<'p>, mode: http::FetchMode, document: Location, progress: &'a dyn Fn(String), cancel: &'a AtomicBool, started: Instant) -> Self {
+        Self { side, pool, mode, document, policies: None, progress, cancel, allowance: LoadNetwork::new(mode, started), shared: false,
             origin: Err("The page has not given its content policies.".into()) }
     }
 
@@ -256,7 +250,7 @@ impl<'a, 'p> Network<'a, 'p> {
         let (asks, inbox) = mpsc::channel();
         let (outbox, answers) = mpsc::channel();
         let port = Port::new(self.side, asks, answers);
-        let mut stop = Some(port.stop.clone());
+        let stopped = port.stopped();
         std::thread::scope(|scope| {
             let page = std::thread::Builder::new().name("page-open".into())
                 .spawn_scoped(scope, move || page(&port))
@@ -267,9 +261,7 @@ impl<'a, 'p> Network<'a, 'p> {
                     Err(mpsc::RecvTimeoutError::Timeout) => None,
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 };
-                if self.cancel.load(Ordering::Relaxed) {
-                    if let Some(stop) = stop.take() { stop.with(|stop| stop.0.store(true, Ordering::Relaxed)); }
-                }
+                if self.cancel.load(Ordering::Relaxed) { stopped.store(true, Ordering::Relaxed); }
                 if let Some(answer) = answer {
                     #[cfg(test)]
                     let answer = crate::wire::across_line(self.side, answer);
@@ -305,6 +297,7 @@ impl<'a, 'p> Network<'a, 'p> {
         match part {
             Part::Document(mut loaded) => {
                 loaded.network = Some(self.pool.network_trace().clone());
+                loaded.allowance = Some(self.allowance.clone());
                 // The page side has read fonts of Windows for `local()` too.
                 loaded.fonts = loaded.fonts.sent().open(None);
                 Delivery::Document(loaded)
@@ -319,12 +312,8 @@ impl<'a, 'p> Network<'a, 'p> {
             Ask::Progress(message) => { (self.progress)(message); return None }
             Ask::Blocked { address, kind, reason } => { self.pool.network_trace().blocked(&address, kind.name(), &reason); return None }
             Ask::Reused { address, kind, failed } => { self.pool.network_trace().reused(&address, kind.name(), failed); return None }
-            Ask::Budget { scripts, unspent } => {
-                scripts.allowance().state.lock().unwrap().unspent = unspent;
-                self.budget = Some(scripts);
-                return None
-            }
-            Ask::Unspent => Answer::Unspent(self.budget.as_ref().map_or(0, |scripts| scripts.allowance().state.lock().unwrap().unspent)),
+            Ask::Budget(unspent) => { self.allowance.set_unspent(unspent); self.shared = true; return None }
+            Ask::Unspent => Answer::Unspent(self.allowance.unspent()),
             Ask::Deliver(part) => Answer::Done(deliver(self.traced(part))),
             Ask::Check(url) => Answer::Done(self.pool.check_resource(&url)),
             Ask::Script(wanted) => Answer::Fetched(self.script(&wanted)),
@@ -373,8 +362,8 @@ impl<'a, 'p> Network<'a, 'p> {
     }
 
     fn images(&self, wanted: &[WantedImage], limit: usize) -> Vec<Result<Fetched, String>> {
-        let Some(budget) = self.budget.as_ref().filter(|_| !wanted.is_empty()) else { return self.fetch_images(wanted, limit) };
-        let mut reservation = match budget.reserve(wanted.len().saturating_mul(limit), self.cancel) {
+        if !self.shared || wanted.is_empty() { return self.fetch_images(wanted, limit); }
+        let mut reservation = match self.allowance.reserve(wanted.len().saturating_mul(limit), self.cancel) {
             Ok(reservation) => reservation,
             Err(error) => return vec![Err(error)],
         };

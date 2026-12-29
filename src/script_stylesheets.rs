@@ -35,7 +35,7 @@ pub struct StylesheetRequest {
     pub policy: Arc<crate::csp::PolicySet>,
     pub error: Option<String>,
     pub storage_limit: usize,
-    pub(crate) parser_network: Option<crate::loader::ParserNetwork>,
+    pub(crate) from_markup: bool,
     /// The text of a style element, for the sheets that it imports. The target
     /// is its base address.
     pub(crate) inline: Option<Arc<str>>,
@@ -270,13 +270,13 @@ impl Page {
     pub(super) fn clear_stylesheet_requests(&mut self) { self.state.clear_stylesheet_requests(); }
 
     /// Ask for a style sheet of the markup, also before the parser gets to it.
-    pub(super) fn expect_sheet(&mut self, doc: &mut Document, forms: &mut Forms, node: usize, holds_drawing: bool, network: &crate::loader::ParserNetwork) {
+    pub(super) fn expect_sheet(&mut self, doc: &mut Document, forms: &mut Forms, node: usize, holds_drawing: bool) {
         // A later change of the media does not hold back what goes on already.
         let applies = crate::css::links::awaited(doc, node);
         if applies { self.state.stylesheets.parsed.insert(node); }
         if applies && holds_drawing { self.state.stylesheets.drawing.insert(node); }
         let mut bridge = Bridge { doc, forms, state: &mut self.state };
-        match bridge.prepare_links(&[node], Some(network)) {
+        match bridge.prepare_links(&[node], true) {
             Ok(links) => bridge.commit_fragment_links(links),
             Err(error) => {
                 bridge.state.log(&format!("Stylesheet node {node} did not load: {error}"));
@@ -370,7 +370,7 @@ impl Page {
         let drawing_held = self.holds_drawing(doc);
         // The rules of a sheet that the parser has not reached apply when it
         // gets there.
-        let unreached = self.state.startup.is_some() && request.parser_network.is_some() && !doc.nodes.connected(request.node);
+        let unreached = self.state.startup.is_some() && request.from_markup && !doc.nodes.connected(request.node);
         if current {
             if let Some(entry) = self.state.stylesheets.entries.get_mut(&request.node) { entry.asked = false; }
             self.state.sheet_settled();
@@ -402,7 +402,7 @@ impl Page {
                 }
                 // A sheet of the markup that is missing or refused is not a
                 // fault of the scripts of the page.
-                Err(error) if request.parser_network.is_some() || request.inline.is_some() => {
+                Err(error) if request.from_markup || request.inline.is_some() => {
                     self.state.log(&format!("Stylesheet node {} did not load: {error}", request.node));
                     "error"
                 }
@@ -576,7 +576,7 @@ impl Bridge<'_> {
         // Those of a file came with the page, without a request.
         let known = self.state.stylesheets.entries.get(&node).is_some_and(|entry| entry.key.is_some())
             || self.state.geometry.as_ref().is_some_and(|geometry| geometry.stylesheet_sources().contains_key(&node));
-        let result = key.and_then(|key| if key.is_some() || known { self.ask_for_sheet(node, key, true, None) } else { Ok(()) });
+        let result = key.and_then(|key| if key.is_some() || known { self.ask_for_sheet(node, key, true, false) } else { Ok(()) });
         if let Err(error) = result {
             self.state.log(&format!("The imports of style element {node} did not load: {error}"));
         }
@@ -590,7 +590,7 @@ impl Bridge<'_> {
     }
 
     fn prepare_sheet_request(&self, node: usize, key: SheetKey, generation: u64,
-        cancel: Arc<AtomicBool>, policy: Arc<crate::csp::PolicySet>, parser_network: Option<crate::loader::ParserNetwork>,
+        cancel: Arc<AtomicBool>, policy: Arc<crate::csp::PolicySet>, from_markup: bool,
     ) -> Result<DynamicStylesheet, String> {
         let origin = self
             .state
@@ -601,10 +601,10 @@ impl Bridge<'_> {
         let mode = crate::http::StylesheetMode::from_attribute(key.crossorigin.as_deref());
         let base = self.state.dynamic.base.as_ref().unwrap_or(&origin);
         // Before the first script the whole markup is in its place.
-        let ahead = parser_network.is_some() && self.state.writing.rest.is_none();
+        let ahead = from_markup && self.state.writing.rest.is_none();
         let base = if ahead { crate::css::links::base(self.doc, node, &origin, base) } else { base };
         // Only the policies before a link of the markup count for it.
-        let policy_node = if parser_network.is_some() { node } else { usize::MAX };
+        let policy_node = if from_markup { node } else { usize::MAX };
         let prepare = (|| {
             // The policy has admitted the text. Each import is asked about on
             // its own.
@@ -665,7 +665,7 @@ impl Bridge<'_> {
             policy,
             error,
             storage_limit,
-            parser_network,
+            from_markup,
             inline: key.inline,
             environment: crate::loader::stylesheet_environment(self.doc, node),
             _storage: storage,
@@ -674,9 +674,9 @@ impl Bridge<'_> {
 
     // Stage only fresh LINK elements. No source, pending generation or
     // cancellation token from an earlier connection may be replaced here.
-    pub(super) fn prepare_fragment_links(&mut self, nodes: &[usize]) -> Result<FragmentLinks, String> { self.prepare_links(nodes, None) }
+    pub(super) fn prepare_fragment_links(&mut self, nodes: &[usize]) -> Result<FragmentLinks, String> { self.prepare_links(nodes, false) }
 
-    fn prepare_links(&mut self, nodes: &[usize], network: Option<&crate::loader::ParserNetwork>) -> Result<FragmentLinks, String> {
+    fn prepare_links(&mut self, nodes: &[usize], from_markup: bool) -> Result<FragmentLinks, String> {
         let mut plans = Vec::new();
         if nodes.is_empty() { return Ok(FragmentLinks(plans)); }
         plans.try_reserve_exact(nodes.len()).map_err(|_| "Cannot stage fragment stylesheets.")?;
@@ -696,7 +696,7 @@ impl Bridge<'_> {
             let key = if self.style_block(node) { self.style_block_key(node)? } else { self.stylesheet_key(node, true)? };
             let Some(key) = key else { continue; };
             let cancel = Arc::new(AtomicBool::new(false));
-            let request = self.prepare_sheet_request(node, key.clone(), 1, cancel.clone(), policy.clone(), network.cloned())?;
+            let request = self.prepare_sheet_request(node, key.clone(), 1, cancel.clone(), policy.clone(), from_markup)?;
             plans.push((SheetEntry { key: Some(key), generation: 1, asked: true, incomplete: false, cancel }, request));
         }
         Ok(FragmentLinks(plans))
@@ -748,18 +748,18 @@ impl Bridge<'_> {
             self.state.sheet_settled();
             return Ok(());
         }
-        self.ask_for_sheet(node, key, false, None)
+        self.ask_for_sheet(node, key, false, false)
     }
 
     /// The parser has reached an element whose sheet has another address than
     /// the one that was asked for.
-    pub(super) fn ask_for_moved_sheet(&mut self, node: usize, network: &crate::loader::ParserNetwork) -> Result<(), String> {
+    pub(super) fn ask_for_moved_sheet(&mut self, node: usize) -> Result<(), String> {
         let sheets = &mut self.state.stylesheets;
         let Some(key) = sheets.entries.get(&node).and_then(|entry| entry.key.clone()) else { return Ok(()) };
         sheets.unreached.retain(|&(ended, _)| ended != node);
         let holds_drawing = sheets.drawing.contains(&node);
         let own_text = self.style_block(node);
-        let asked = self.ask_for_sheet(node, Some(key), own_text, Some(network));
+        let asked = self.ask_for_sheet(node, Some(key), own_text, true);
         let sheets = &mut self.state.stylesheets;
         if asked.is_err() { sheets.unreached.push((node, "error")); } else if holds_drawing { sheets.drawing.insert(node); }
         asked
@@ -767,7 +767,7 @@ impl Bridge<'_> {
 
     /// Stop the request of an element, drop the sheet that came, and ask for
     /// another one. A style element keeps the record of its own text.
-    fn ask_for_sheet(&mut self, node: usize, key: Option<SheetKey>, own_text: bool, network: Option<&crate::loader::ParserNetwork>) -> Result<(), String> {
+    fn ask_for_sheet(&mut self, node: usize, key: Option<SheetKey>, own_text: bool, from_markup: bool) -> Result<(), String> {
         let entry = self.state.stylesheets.entries.entry(node).or_default();
         // Retire the exact old source before a worker can follow another hop.
         // Token identity also keeps ownership exact if the counter saturates.
@@ -803,7 +803,7 @@ impl Bridge<'_> {
         self.state.stylesheets.pending.try_reserve(1)
             .map_err(|_| "Cannot reserve dynamic stylesheet requests.")?;
         let policy = self.stylesheet_policy();
-        let request = self.prepare_sheet_request(node, key, generation, cancel, policy.clone(), network.cloned())?;
+        let request = self.prepare_sheet_request(node, key, generation, cancel, policy.clone(), from_markup)?;
         self.state.stylesheets.policy = Some(policy);
         self.state.stylesheets.pending.push_back(request);
         self.state.stylesheets.in_flight = in_flight;

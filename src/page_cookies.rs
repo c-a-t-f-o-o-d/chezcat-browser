@@ -1,12 +1,12 @@
 //! The cookies of one document, reached by number. The session with the
 //! cookies of all sites stays with the window. A page holds the number of a
 //! door, which opens for addresses of the document's own origin only.
-//! It closes with the last owner of its number. The page sends a question
+//! It closes with the owner of its number. The page sends a question
 //! through its door, and a function of the window answers. Scripts wait for
 //! the answer, so it does not go through the thread that draws the window.
 
 use super::Session;
-use crate::loader::numbered::{reach, Number, Numbered, Records, Side};
+use crate::loader::numbered::{reach, Numbered, Owned, Records, Side};
 use crate::url::{HttpUrl, Origin};
 use std::sync::{Arc, Mutex};
 
@@ -30,14 +30,14 @@ impl Numbered for Arc<Behind> {
 
 /// The number of a door.
 #[derive(Debug)]
-pub(crate) struct Door(Number<Arc<Behind>>);
+pub(crate) struct Door(Owned<Arc<Behind>>);
 #[cfg(test)]
 crate::wire::wire!(struct Door(number));
 
 impl Session {
     /// Open a door of this page side for a document that comes from this address.
     pub(crate) fn door(self: &Arc<Self>, side: Side, document: Option<&HttpUrl>) -> Door {
-        Door(Number::keep(side, Arc::new(Behind {
+        Door(Owned::keep(side, Arc::new(Behind {
             session: self.clone(),
             origin: document.map(HttpUrl::origin),
             generation: document.and_then(|url| self.context_generation(url).ok()).unwrap_or(0),

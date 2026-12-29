@@ -2223,21 +2223,21 @@ impl Page {
             self.state.error("Initial details toggle", &error);
         }
         let mut turns = Vec::new();
-        let mut asked = (Vec::new(), None);
+        let mut asked = Vec::new();
         if let Some(scripts) = doc.parser_async_scripts.take() {
-            asked = (scripts.sheets.iter().map(|&(node, _)| node).chain(scripts.entries.iter().map(|entry| entry.node)).collect(), Some(scripts.network.clone()));
-            for (node, holds_drawing) in scripts.sheets { self.expect_sheet(doc, forms, node, holds_drawing, &scripts.network); }
+            asked = scripts.sheets.iter().map(|&(node, _)| node).chain(scripts.entries.iter().map(|entry| entry.node)).collect();
+            for (node, holds_drawing) in scripts.sheets { self.expect_sheet(doc, forms, node, holds_drawing); }
             for entry in scripts.entries {
                 if let Some(turn) = entry.turn {
                     turns.push((entry.node, turn));
-                    self.expect_script(doc, forms, entry, scripts.network.clone());
+                    self.expect_script(doc, forms, entry);
                     continue;
                 }
                 let mut bridge = Bridge { doc, forms, state: &mut self.state };
                 if bridge.state.execution_interrupt.as_ref().is_some_and(|signal| signal.is_cancelled()) {
                     return Outcome::default();
                 }
-                if let Err(error) = bridge.queue_parser_async_script(entry, scripts.network.clone()) {
+                if let Err(error) = bridge.queue_parser_async_script(entry) {
                     bridge.state.error("Parser async script", &error);
                     break;
                 }
@@ -2291,7 +2291,7 @@ impl Page {
             let base = doc.first_base();
             let files = self.state.location.as_ref().map(|location| {
                 let base = self.state.dynamic.base.as_ref().unwrap_or(&location.source);
-                script_document_base::AskedFiles::new(doc, &location.source, base, asked.0, asked.1)
+                script_document_base::AskedFiles::new(doc, &location.source, base, asked)
             });
             doc.nodes.rewind_to_script(first);
             forms.rewind(doc, first);

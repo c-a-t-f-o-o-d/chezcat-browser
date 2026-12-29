@@ -434,6 +434,8 @@ pub struct App {
     network: crate::network_trace::Trace,
     /// Committed page requests never inherit a provisional navigation's trace.
     resource_network: crate::network_trace::Trace,
+    /// What the load of this document may still download.
+    load_network: Option<loader::LoadNetwork>,
     /// Where the pages of this tab open, run and draw.
     page_side: loader::numbered::Side,
     /// Keeps the process of that side while the tab is open.
@@ -610,6 +612,7 @@ impl App {
             link_paint: HashMap::new(),
             network: crate::network_trace::Trace::default(),
             resource_network: crate::network_trace::Trace::default(),
+            load_network: None,
             page_process: loader::page_process::Owner::new(page_side),
             page_side,
             last_network_revision: 0,
@@ -2238,6 +2241,7 @@ impl App {
         self.opening_scroll = None;
         self.network = loaded.network.clone().unwrap_or_default();
         self.resource_network = self.network.clone();
+        self.load_network = loaded.allowance;
         self.cookie_same_site = loaded.cookie_same_site;
         self.current_request = loaded.request;
         self.resubmission = None;

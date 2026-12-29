@@ -14,7 +14,7 @@ wire!(struct WantedText { url, node, nonce, cors, limit, direct });
 wire!(struct WantedImage { url, node, marks });
 wire!(enum Ask {
     Policies(policies), Check(url), Script(wanted), Stylesheet(wanted), Font { url, limit }, Images { wanted, limit }, File { location, limit },
-    Progress(message), Blocked { address, kind, reason }, Reused { address, kind, failed }, Budget { scripts, unspent }, Unspent, Deliver(part),
+    Progress(message), Blocked { address, kind, reason }, Reused { address, kind, failed }, Budget(unspent), Unspent, Deliver(part),
 });
 wire!(enum Part { Document(loaded), Images(update) });
 wire!(struct Fetched { url, status, headers, body, events, received_bytes, muted_errors, integrity_eligible, hops });
@@ -25,7 +25,7 @@ wire!(struct Loaded<D> {
     assembled_local, document_timing, document_address_space, media, media_node, audio, location, request, cookie_same_site,
     document_redirected, base, base_is_document_url, document, raw, styles, style_bases, fonts, images, image_densities, image_sources,
     image_environment, animations, scripts, csp, scripting_blocked, events, skipped, notice,
-} apart { network, stylesheet_cache, initial_viewport });
+} apart { network, allowance, stylesheet_cache, initial_viewport });
 wire!(struct ImageUpdate { images, files, animations, outcomes, events, skipped });
 wire!(struct LoadEnd { download, events, skipped, notice });
 wire!(enum AddressSpace { Loopback, Local, Public });
@@ -37,7 +37,7 @@ wire!(struct ReceivedDocument {
     embedder_policies, referrer_policy, default_style, language, notice, events, waited,
 });
 wire!(struct PageOptions {
-    mode, complete, javascript, parser_async_scripts, images, media_limits, audio_limits, stylesheet_limits, script_capacity,
+    complete, javascript, parser_async_scripts, images, media_limits, audio_limits, stylesheet_limits, script_capacity,
     media_environment, image_environment,
 });
 wire!(enum FirstView { Nothing, Styles, Layout(viewport) });

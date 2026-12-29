@@ -255,7 +255,6 @@ pub(crate) struct ParserAsyncScripts {
     /// The style sheets that the page asks for itself too, and whether each
     /// holds back drawing. Those of the head do.
     pub(crate) sheets: Vec<(usize, bool)>,
-    pub(crate) network: ParserNetwork,
 }
 
 /// A script of the markup that the page asks for itself.
@@ -295,33 +294,26 @@ pub(crate) fn check_script_type(headers: &[(String, String)], needs_type: bool) 
     Ok(())
 }
 
-#[derive(Debug)]
-pub(crate) struct ParserAsyncNetwork {
+/// What a load may download. The files that the page asks for itself, because
+/// the markup names them, take from the same bytes and the same time. It stays
+/// with the window, which keeps it as long as the document.
+#[derive(Clone, Debug)]
+pub(crate) struct LoadNetwork {
     mode: http::FetchMode,
     started: Instant,
     allowance: Arc<NetworkAllowance>,
 }
 
-impl numbered::Numbered for ParserAsyncNetwork {
-    fn records() -> &'static std::sync::Mutex<numbered::Records<Self>> {
-        static NETWORKS: std::sync::Mutex<numbered::Records<ParserAsyncNetwork>> = std::sync::Mutex::new(numbered::Records::new());
-        &NETWORKS
-    }
-    #[cfg(test)]
-    fn sample() -> Self { Self { mode: http::FetchMode::Normal, started: Instant::now(), allowance: Arc::default() } }
-}
+impl LoadNetwork {
+    fn new(mode: http::FetchMode, started: Instant) -> Self { Self { mode, started, allowance: Arc::default() } }
 
-/// The page passes on the number with each async script of its parser.
-pub(crate) type ParserNetwork = numbered::Number<ParserAsyncNetwork>;
+    pub(crate) fn mode(&self) -> http::FetchMode { self.mode }
 
-impl numbered::Number<ParserAsyncNetwork> {
-    pub(crate) fn mode(&self) -> http::FetchMode { self.with(|network| network.mode) }
-
-    fn allowance(&self) -> Arc<NetworkAllowance> { self.with(|network| network.allowance.clone()) }
+    fn unspent(&self) -> usize { self.allowance.state.lock().unwrap().unspent }
+    fn set_unspent(&self, bytes: usize) { self.allowance.state.lock().unwrap().unspent = bytes; }
 
     pub(crate) fn reserve(&self, limit: usize, cancel: &AtomicBool) -> Result<NetworkReservation, String> {
-        let started = self.with(|network| network.started);
-        self.allowance().reserve(limit, started, cancel)
+        self.allowance.reserve(limit, self.started, cancel)
     }
 }
 
@@ -398,12 +390,8 @@ fn script_storage_after_parser_records(doc: &Document, limit: usize) -> usize {
         .saturating_sub(parser_async_slot_bytes(doc))
 }
 
-fn resources_of_page(side: numbered::Side, doc: &mut Document, mode: http::FetchMode, started: Instant) -> &mut ParserAsyncScripts {
-    doc.parser_async_scripts.get_or_insert_with(|| ParserAsyncScripts {
-        entries: Vec::new(),
-        sheets: Vec::new(),
-        network: ParserNetwork::keep(side, ParserAsyncNetwork { mode, started, allowance: Arc::new(NetworkAllowance::default()) }),
-    })
+fn resources_of_page(doc: &mut Document) -> &mut ParserAsyncScripts {
+    doc.parser_async_scripts.get_or_insert_with(|| ParserAsyncScripts { entries: Vec::new(), sheets: Vec::new() })
 }
 
 pub(crate) fn in_body(doc: &Document, node: usize) -> bool {
@@ -411,19 +399,19 @@ pub(crate) fn in_body(doc: &Document, node: usize) -> bool {
 }
 
 /// Leave a style sheet of the markup to the page.
-fn retain_parser_sheet(side: numbered::Side, doc: &mut Document, node: usize, mode: http::FetchMode, started: Instant) -> Result<(), String> {
+fn retain_parser_sheet(doc: &mut Document, node: usize) -> Result<(), String> {
     let holds_drawing = !in_body(doc, node);
-    let sheets = &mut resources_of_page(side, doc, mode, started).sheets;
+    let sheets = &mut resources_of_page(doc).sheets;
     sheets.try_reserve(1).map_err(|_| "Could not reserve the style sheets of the page.")?;
     sheets.push((node, holds_drawing));
     Ok(())
 }
 
-fn retain_parser_async_script(side: numbered::Side, loaded: &mut Loaded, entry: ParserAsyncScript, script_payload: usize, limit: usize, mode: http::FetchMode, started: Instant) -> Result<(), String> {
+fn retain_parser_async_script(loaded: &mut Loaded, entry: ParserAsyncScript, script_payload: usize, limit: usize) -> Result<(), String> {
     let used = limit - script_storage_after_parser_records(&loaded.document, limit);
     let used = used.saturating_add(script_payload)
         .saturating_add(loaded.scripts.capacity().saturating_mul(std::mem::size_of::<Script>()));
-    let scripts = resources_of_page(side, &mut loaded.document, mode, started);
+    let scripts = resources_of_page(&mut loaded.document);
     if scripts.entries.len() == scripts.entries.capacity() {
         let available = limit.saturating_sub(used);
         let before = scripts.entries.capacity();
@@ -479,6 +467,8 @@ pub struct Loaded<D = Document> {
     pub audio: Option<Arc<crate::audio::Clip>>,
     /// The loader adds it on its own side.
     pub network: Option<crate::network_trace::Trace>,
+    /// The loader adds it too, for the files that the page asks for itself.
+    pub(crate) allowance: Option<LoadNetwork>,
     pub location: Location,
     /// The final document exchange, after any redirects. Assets never inherit it.
     pub request: http::Request,
@@ -1241,8 +1231,8 @@ fn load_request_prepared(
         document_source::Received::Download(end) => return Ok(end),
     };
     received.waited = started.elapsed();
-    let page = page_load::PageOptions { complete, ..page_load::PageOptions::new(&options, mode) };
-    let network = page_port::Network::new(options.side, &pool, mode, received.location.clone(), progress, cancel);
+    let page = page_load::PageOptions { complete, ..page_load::PageOptions::new(&options) };
+    let network = page_port::Network::new(options.side, &pool, mode, received.location.clone(), progress, cancel, started);
     let start = (received, page, first_view.clone());
     #[cfg(test)]
     let start = crate::wire::across_line(options.side, start);
@@ -2020,9 +2010,7 @@ mod tests {
         let allowance = Arc::new(NetworkAllowance::default());
         allowance.state.lock().unwrap().unspent = 20;
         let started = Instant::now();
-        let network = ParserNetwork::keep(numbered::Side::TEST, ParserAsyncNetwork {
-            mode: http::FetchMode::FullReload, started, allowance: allowance.clone(),
-        });
+        let network = LoadNetwork { mode: http::FetchMode::FullReload, started, allowance: allowance.clone() };
         let cancel = AtomicBool::new(false);
         let mut script = network.reserve(12, &cancel).unwrap();
         assert_eq!(script.limit(), 12);
@@ -2039,9 +2027,7 @@ mod tests {
             assert_eq!(observed.recv_timeout(Duration::from_secs(2)).unwrap(), 16);
         });
         assert_eq!(allowance.state.lock().unwrap().unspent, 13);
-        let expired = ParserNetwork::keep(numbered::Side::TEST, ParserAsyncNetwork {
-            mode: network.mode(), started: Instant::now() - Duration::from_secs(46), allowance,
-        });
+        let expired = LoadNetwork { mode: network.mode(), started: Instant::now() - Duration::from_secs(46), allowance };
         assert!(expired.reserve(1, &cancel).is_err());
         assert!(network.reserve(1, &AtomicBool::new(true)).is_err());
     }
@@ -2699,9 +2685,9 @@ throw new Error('hidden detail');
         let cancel=Arc::new(AtomicBool::new(false));let trust=trust::Store::unconfigured();let pool=http::Pool::new(&cancel,&trust);
         let mut stats=LoadStats::new(Instant::now());let normal_budget=stats.remaining_bytes();stats.network_bytes=normal_budget-120;
         let options=LoadOptions::default();
-        page_port::Network::new(numbered::Side::TEST,&pool,http::FetchMode::Normal,own.location.clone(),&|_|{},&cancel).serve(&mut |_|Ok(()),|port|{
+        page_port::Network::new(numbered::Side::TEST,&pool,http::FetchMode::Normal,own.location.clone(),&|_|{},&cancel,Instant::now()).serve(&mut |_|Ok(()),|port|{
             port.policies(&loaded.csp);
-            load_critical_resources(&mut loaded,&mut stats,&cancel,port,http::FetchMode::Normal,options.script_capacity,options.stylesheet_limits,options.parser_async_scripts)
+            load_critical_resources(&mut loaded,&mut stats,&cancel,port,options.script_capacity,options.stylesheet_limits,options.parser_async_scripts)
         }).unwrap().unwrap();
         assert_eq!(stats.network_bytes,normal_budget);assert_eq!(stats.remaining_bytes(),0);assert!(loaded.styles.is_empty());
         let paths=|site:&Site|site.requests.lock().unwrap().iter().map(|request|request.split_ascii_whitespace().nth(1).unwrap().to_owned()).collect::<Vec<_>>();
