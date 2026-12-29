@@ -448,8 +448,7 @@ fn function(name: &str, content: &str, names: &Namespaces) -> bool {
     match name.to_ascii_lowercase().as_str() {
         "selector" => selector(content, names),
         "font-format" => known(&["collection", "opentype", "truetype", "woff", "woff2"]),
-        // The reader of font files knows no other one.
-        "font-tech" => known(&["variations"]),
+        "font-tech" => syntax::only_name(content).is_some_and(|word| crate::font::known_technology(&word) == Some(true)),
         _ => false,
     }
 }

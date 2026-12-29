@@ -113,7 +113,8 @@ fn font_faces_have_ranges_of_widths_and_angles() {
         ("font-stretch:75% 100% 125%", None), ("font-stretch:-5%", None), ("font-stretch:auto 100%", None), ("font-stretch:inherit", None), ("font-style:oblique 1deg 2deg 3deg", None), ("font-style:italic 5deg", None), ("font-style:oblique 91deg", None), ("font-style:inherit", None),
     ] {
         let face = face(text);
-        assert_eq!(face.error.is_none().then_some((face.widths, face.slants)), expected, "{text}");
+        // Another value is passed over.
+        assert_eq!((face.widths, face.slants), expected.unwrap_or(((1000, 1000), upright)), "{text}");
     }
     let all = face("font-weight:100 900;font-stretch:75% 100%;font-style:oblique 0deg 12deg");
     assert_eq!(all.extent(), Extent { weights: (100, 900), widths: (750, 1000), slants: Slants::Oblique(0, 120) });

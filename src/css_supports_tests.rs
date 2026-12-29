@@ -18,7 +18,7 @@ fn rules_apply_when_the_browser_does_what_the_condition_asks() {
         ("(display:grid) and (not (float:middle))", true), ("(float:middle) or (color:red)", true), ("(display:grid) and (float:middle)", false),
         ("((display:grid))", true), ("(--a:b)", true), ("(width:calc(1px + 2px))", true), ("(width:var(--a))", true), ("(gap:1px)", true),
         ("(content:\"}\") or (color:red)", true), ("/**/(/**/display/**/:/**/grid)", true), ("(DISPLAY:GRID)", true), ("(display:grid !important)", true),
-        ("selector(a > b)", true), ("selector(:nothing)", false), ("not selector(:nothing)", true), ("font-format(woff2)", true), ("font-tech(color-COLRv1)", false),
+        ("selector(a > b)", true), ("selector(:nothing)", false), ("not selector(:nothing)", true), ("font-format(woff2)", true), ("font-tech(color-COLRv1)", true), ("font-tech(palettes)", false),
         // For later standards, and what does not follow the grammar.
         ("nothing(1)", false), ("not nothing(1)", true), ("(nothing 1)", false), ("not (nothing 1)", true), ("", false), ("display:grid", false), ("not", false), ("not(display:grid)", false),
         ("(display:grid) and (color:red) or (width:1px)", false), ("(display:grid) and", false), ("(display:grid", false), ("(display:grid;color:red)", false), ("(display:grid) (color:red)", false),

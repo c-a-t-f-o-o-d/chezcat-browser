@@ -22,9 +22,8 @@ pub(crate) fn book<'s>(sheets: impl Iterator<Item = &'s str>, check: &dyn Fn() -
                 check()?;
                 let font = match source {
                     FontSource::Local(name) => Book::system().local(name, &face.wanted()).map(|face| face.font.clone()),
-                    FontSource::Url { unsupported_technology: true, .. } => None,
-                    FontSource::Url { format: Some(format), .. } if !crate::font::known_format(format) => None,
-                    FontSource::Url { url, .. } => read(url, &mut left, check)?,
+                    FontSource::Unusable(_) => None,
+                    FontSource::Url { url } => read(url, &mut left, check)?,
                 };
                 let Some(font) = font else { continue };
                 let book = book.get_or_insert_with(Book::system);

@@ -835,8 +835,8 @@ fn remote(face: &css::FontFace) -> bool {
     for source in &face.sources {
         match source {
             css::FontSource::Local(name) => if fonts::Book::system().local(name, &face.wanted()).is_some() { return false; },
-            css::FontSource::Url { unsupported_technology: true, .. } => {}
-            css::FontSource::Url { url, format, .. } => if format.as_deref().is_none_or(font::known_format) { return !crate::image_data::is_data(url); },
+            css::FontSource::Unusable(_) => {}
+            css::FontSource::Url { url } => return !crate::image_data::is_data(url),
         }
     }
     false
@@ -909,21 +909,11 @@ fn load_fonts(
                         };
                         (local.font.clone(), format!("local({name})"))
                     }
-                    css::FontSource::Url {
-                        url,
-                        format,
-                        unsupported_technology,
-                    } => {
-                        if *unsupported_technology {
-                            failures.push("src tech() requirements are not implemented".into());
-                            continue;
-                        }
-                        if let Some(format) = format {
-                            if !font::known_format(format) {
-                                failures.push(format!("src format({format}) is not implemented"));
-                                continue;
-                            }
-                        }
+                    css::FontSource::Unusable(reason) => {
+                        failures.push(reason.clone());
+                        continue;
+                    }
+                    css::FontSource::Url { url } => {
                         if crate::image_data::is_data(url) {
                             match embedded_font(url, loaded, &mut cache, &mut font_bytes, &mut decoded, cancel) {
                                 Ok((font, repeated)) => {

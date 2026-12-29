@@ -125,10 +125,8 @@ impl Loader {
             let font = match source {
                 crate::css::FontSource::Local(name) => crate::fonts::Book::system().local(name, &job.order.face.wanted())
                     .map(|face| face.font.sealed()).ok_or_else(|| format!("local({name}) is not in the available named font set")),
-                crate::css::FontSource::Url { unsupported_technology: true, .. } => Err("src tech() requirements are not implemented".into()),
-                crate::css::FontSource::Url { format: Some(format), .. } if !crate::font::known_format(format) =>
-                    Err(format!("src format({format}) is not implemented")),
-                crate::css::FontSource::Url { url, .. } => self.fetch(job, url, events)
+                crate::css::FontSource::Unusable(reason) => Err(reason.clone()),
+                crate::css::FontSource::Url { url } => self.fetch(job, url, events)
                     .map_err(|error| format!("{}: {error}", url.chars().take(100).collect::<String>())),
             };
             match font {
