@@ -776,6 +776,40 @@ mod tests {
         assert_reference_frame(&app,player.displayed);
     }
     #[test]
+    fn a_film_that_ends_its_decoder_leaves_the_window_and_the_other_tabs() {
+        use crate::loader::page_process::tests::{running, ENDS};
+        let film=|app:&mut App,source:&[u8]| {
+            eval(app,"var mse=new MediaSource();video.src=URL.createObjectURL(mse);");
+            app.process_media_selection();
+            eval(app,"var sb=mse.addSourceBuffer('video/x-ivf');");
+            // The film comes to the decoder with its last part.
+            for chunk in source.chunks(256) { eval(app,&format!("sb.appendBuffer(new Uint8Array({chunk:?}));")); }
+            assert!(app.process_media_selection());
+        };
+        let good=include_bytes!("../tools/fixtures/scene-intra.ivf");
+        let mut wrong=good.to_vec();
+        let end=wrong.len()-ENDS.len();
+        wrong[end..].copy_from_slice(ENDS);
+        let mut tabs:Vec<App>=(0..2).map(|_| {let mut app=open("authored-video.html");app.wait_for_load();film(&mut app,good);app}).collect();
+        let numbers:Vec<_>=tabs.iter().map(|app|running(app.page_side).unwrap()).collect();
+        film(&mut tabs[1],&wrong);
+        assert!(tabs[1].media.is_none());
+        assert_eq!(tabs[1].embedded_video.as_ref().unwrap().error.as_deref(),Some("The page process has ended."));
+        assert_eq!(running(tabs[0].page_side),Some(numbers[0]));
+        activate_media_document(&mut tabs[0]);
+        eval(&mut tabs[0],"video.play();");
+        tabs[0].flush_embedded_video();
+        run(&mut tabs[0],Duration::from_millis(1200));
+        settle(&mut tabs[0]);
+        let shown=tabs[0].media.as_ref().unwrap().displayed;
+        assert!(shown>0);
+        assert_reference_frame(&tabs[0],shown);
+        // The same tab plays the next film.
+        film(&mut tabs[1],good);
+        assert_reference_frame(&tabs[1],0);
+        assert!(running(tabs[1].page_side).is_some_and(|number|number!=numbers[1]));
+    }
+    #[test]
     fn finite_ivf_source_buffer_starts_before_end_of_stream() {
         let mut app=open("authored-video.html");app.wait_for_load();
         eval(&mut app,"var mse=new MediaSource();video.src=URL.createObjectURL(mse);");

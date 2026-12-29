@@ -3,12 +3,10 @@ use super::super::document_source::{DocumentKind, ReceivedDocument};
 use super::super::page_load::PageOptions;
 use super::super::{FirstView, ViewportRequest};
 use super::*;
-use crate::audio::Limits as AudioLimits;
 use crate::css::StylesheetLimits;
 use crate::http::AddressSpace;
 use crate::image_selection::Environment;
 use crate::javascript::limits::Capacities;
-use crate::media::{Asset, Limits as MediaLimits};
 use crate::wire::{across_line, check, wire, Pick, Wire};
 
 wire!(enum ResourceKind { Script, Stylesheet, Font, Image });
@@ -32,7 +30,6 @@ wire!(struct ImageUpdate { images, files, animations, outcomes, events, skipped 
 wire!(struct LoadEnd { download, events, skipped, notice });
 wire!(enum AddressSpace { Loopback, Local, Public });
 wire!(struct Environment { viewport_width, viewport_height, density });
-wire!(struct Asset { clip, first, initial_index });
 
 wire!(enum DocumentKind { Html, Xml, Text, Image, Video, Audio, AudioAndVideo });
 wire!(struct ReceivedDocument {
@@ -45,8 +42,6 @@ wire!(struct PageOptions {
 });
 wire!(enum FirstView { Nothing, Styles, Layout(viewport) });
 wire!(struct ViewportRequest { width, height, zoom, base_fonts, inline });
-wire!(struct MediaLimits { input_bytes, frame_bytes, frames, decode_frames, decode_work, pixels, duration });
-wire!(struct AudioLimits { input_bytes, channels, sample_rate, duration, block_frames });
 wire!(struct StylesheetLimits { sheet_bytes, document_bytes, rules });
 wire!(struct Capacities {
     test_expression_frames, test_function_syntax_depth, test_native_parser_depth, functions, programs, test_loader_program_count,

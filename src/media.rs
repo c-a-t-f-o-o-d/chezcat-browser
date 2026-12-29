@@ -59,10 +59,14 @@ pub struct Clip {
     pub duration: Duration,
     limits: Limits,
 }
-#[cfg(test)]
+/// A film crosses once, and then each order for a frame names it.
 mod bytes {
     use super::*;
-    use crate::wire::{once, wire, Pick, Wire};
+    use crate::wire::{once, wire};
+    #[cfg(test)]
+    use crate::wire::{Pick, Wire};
+    wire!(struct Limits { input_bytes, frame_bytes, frames, decode_frames, decode_work, pixels, duration });
+    wire!(struct Asset { clip, first, initial_index });
     wire!(struct Frame { bytes, time, key_start });
     once!(Clip { data, frames, width, height, duration, limits } if |clip| clip.holds());
     impl Clip {
@@ -71,6 +75,7 @@ mod bytes {
             self.width > 0 && self.height > 0
                 && self.frames.iter().enumerate().all(|(index, frame)| frame.bytes.end <= self.data.len() && frame.key_start <= index)
         }
+        #[cfg(test)]
         fn sample(pick: &mut Pick) -> Self {
             let data: Vec<u8> = (0..pick.below(9)).map(|_| Wire::any(pick)).collect();
             let frames = (0..pick.below(4)).map(|index| {
@@ -96,6 +101,16 @@ pub struct Asset {
     pub clip: Arc<Clip>,
     pub first: Arc<Bitmap>,
     pub initial_index: usize,
+}
+impl Asset {
+    /// Whether a load with these limits can have this result.
+    pub(crate) fn is_within(&self, limits: &Limits) -> bool {
+        let clip = &self.clip;
+        clip.limits == *limits && clip.data.len() <= limits.input_bytes && clip.frames.len() <= limits.frames
+            && clip.width.checked_mul(clip.height).is_some_and(|pixels| pixels <= limits.pixels)
+            && !clip.duration.is_zero() && clip.duration <= limits.duration
+            && self.initial_index < clip.frames.len() && (self.first.width, self.first.height) == (clip.width, clip.height)
+    }
 }
 
 fn u16_at(data: &[u8], at: usize) -> Result<u16, String> {

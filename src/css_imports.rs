@@ -22,6 +22,7 @@ pub(crate) struct Wanted {
     /// The encoding of the other sheet.
     pub(crate) environment: Encoding,
 }
+crate::wire::wire!(struct Wanted { target, environment });
 
 /// One file of the graph, with the place of the file for each import.
 struct Part {

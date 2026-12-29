@@ -1,112 +1,25 @@
 //! Decoding on the page side for what a page asks for after it opened. The
 //! thread with the connection hands over bytes and limits and waits. It runs
-//! no decoder itself.
-use crate::{app::page_worker::Crosses, audio, compression, css::imports, font, http::ContentCoding, image, media, navigation::Location, text_codec::Encoding};
-use super::numbered::{self, Number, Numbered, Records, Side};
-use std::{borrow::Cow, sync::{mpsc, Arc, Mutex, OnceLock}, time::Duration};
+//! no decoder itself: all of them run in the page process.
+use crate::{audio, compression, css::imports, font, http::ContentCoding, image, media, navigation::Location, text_codec::Encoding, wire::Wire};
+use super::{numbered::Side, page_process::{self, Away, Never}};
+use std::{borrow::Cow, sync::{Arc, OnceLock}};
 
 /// Reports a stop or the end of the time for a request. The side that waits
 /// has one, and the page side has another one for each order.
 pub(crate) type Check<'a> = &'a dyn Fn() -> Result<(), String>;
 
-/// What the page side of one order looks at: the reason to stop, once there is
-/// one.
-#[derive(Default)]
-struct Halt(Arc<OnceLock<String>>);
-
-impl Numbered for Halt {
-    fn records() -> &'static Mutex<Records<Self>> {
-        static ORDERS: Mutex<Records<Halt>> = Mutex::new(Records::new());
-        &ORDERS
-    }
-    #[cfg(test)]
-    fn sample() -> Self { Self::default() }
-}
-
-/// Ends the order with this number. It does not wait behind anything else that
-/// crosses, and an order that has ended already does not mind.
-struct Stop { order: u64, reason: String }
-
-impl Stop {
-    fn send(self, side: Side) {
-        #[cfg(test)]
-        let Self { order, reason } = crate::wire::across(self);
-        #[cfg(not(test))]
-        let Self { order, reason } = self;
-        numbered::reach::<Halt, _>(side, order, |halt| { let _ = halt.0.set(reason); });
-    }
-}
-
-/// How often the side that waits looks for a stop.
-const STOP_CHECK: Duration = Duration::from_millis(10);
-
-/// One order for the page side. Test builds let it and its result cross as
-/// bytes, so both hold plain data only.
-pub(crate) trait Order: Crosses + Send {
-    type Result: Crosses + Send;
+/// One order for the page side. It and its result cross as bytes.
+pub(crate) trait Order: Wire + Send {
+    type Result: Wire + Send;
     fn run(self, check: Check<'_>) -> Result<Self::Result, String>;
-    /// Runs it on a page side. Orders with a byte form in the product go to the
-    /// process of that side, the others to a thread.
-    fn on(self, side: Side, check: Check<'_>) -> Result<Self::Result, String> where Self: Sized { on_a_thread(side, self, check) }
-}
-
-/// Lets orders run in the page process.
-macro_rules! away {
-    () => { fn on(self, side: Side, check: Check<'_>) -> Result<Self::Result, String> { super::page_process::run(side, self, check) } };
 }
 
 /// Runs an order on this page side.
-pub(crate) fn decode<O: Order>(side: Side, order: O, check: Check<'_>) -> Result<O::Result, String> {
+pub(crate) fn decode<O: Order + Away<Question = Never, Gives = <O as Order>::Result>>(side: Side, order: O, check: Check<'_>) -> Result<O::Gives, String> {
     #[cfg(test)]
-    if !super::page_process::tests::has_process(side) { return on_a_thread(side, order, check); }
-    order.on(side, check)
-}
-
-fn on_a_thread<O: Order>(side: Side, order: O, check: Check<'_>) -> Result<O::Result, String> {
-    #[cfg(test)]
-    let order = crate::wire::across_line(side, order);
-    let result = on_page_side::<O, _, ()>(side, move |_, check| order.run(check), |()| {}, check);
-    #[cfg(test)]
-    let result = crate::wire::across_line(side, result);
-    result
-}
-
-/// Runs the work for `O` on the page side. This thread answers its questions
-/// meanwhile, and looks whether the work is still wanted.
-fn on_page_side<O, T: Send, Q: Send>(
-    side: Side, work: impl FnOnce(mpsc::Sender<Q>, Check<'_>) -> Result<T, String> + Send, mut answer: impl FnMut(Q), check: Check<'_>,
-) -> Result<T, String> {
-    // Nothing starts for a page that is stopped already.
-    check()?;
-    let order = Number::keep(side, Halt::default());
-    let halt = order.with(|halt| halt.0.clone());
-    let (asks, inbox) = mpsc::channel();
-    #[cfg(test)]
-    let hold = tests::hold();
-    std::thread::scope(|scope| {
-        let decoder = std::thread::Builder::new().name("page-decode".into()).spawn_scoped(scope, move || work(asks, &|| {
-            #[cfg(test)]
-            hold.look(&halt);
-            halt.get().map_or(Ok(()), |reason| Err(reason.clone()))
-        })).map_err(|error| format!("Cannot start the decoder of the page: {error}"))?;
-        #[cfg(test)]
-        tests::note::<O>(decoder.thread());
-        let mut stopped = false;
-        loop {
-            match inbox.recv_timeout(STOP_CHECK) {
-                Ok(question) => answer(question),
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-                // The work is done.
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            }
-            if stopped { continue; }
-            if let Err(reason) = check() {
-                Stop { order: order.number(), reason }.send(side);
-                stopped = true;
-            }
-        }
-        decoder.join().unwrap_or_else(|_| Err("The decoder of the page has failed.".into()))
-    })
+    if side == Side::TEST { return tests::on_a_thread(order, check); }
+    page_process::run(side, order, &mut |never| match never {}, check)
 }
 
 /// The body of an HTTP response with its content codings.
@@ -124,7 +37,6 @@ crate::wire::wire!(struct Packed { body, codings, decoded, packed });
 
 impl Order for Packed {
     type Result = Vec<u8>;
-    away!();
     fn run(self, check: Check<'_>) -> Result<Vec<u8>, String> {
         let last = self.codings.iter().position(|coding| *coding != ContentCoding::Identity);
         let mut body = self.body;
@@ -148,7 +60,6 @@ crate::wire::wire!(enum DataAddress<'_> { Picture(address), Font(address) });
 
 impl Order for DataAddress<'_> {
     type Result = Vec<u8>;
-    away!();
     fn run(self, check: Check<'_>) -> Result<Vec<u8>, String> {
         match self {
             Self::Picture(address) => crate::image_data::prepare(&address)?.bytes(&check),
@@ -163,7 +74,6 @@ crate::wire::wire!(struct Picture<'_>(bytes));
 
 impl Order for Picture<'_> {
     type Result = image::DecodedImage;
-    away!();
     fn run(self, check: Check<'_>) -> Result<Self::Result, String> { image::decode_asset_checked(&self.0, &check) }
 }
 
@@ -180,11 +90,14 @@ impl SvgElements {
         Ok(Self { file, bytes: sprite.bytes(), read: OnceLock::from(Some(Arc::new(sprite))) })
     }
     pub(crate) fn bytes(&self) -> usize { self.bytes }
-    /// Its elements. In one process they come along.
+    /// Its elements. This process reads them when it has only the file.
     pub(crate) fn elements(&self) -> Option<&Arc<image::SvgSprite>> {
         self.read.get_or_init(|| image::SvgSprite::parse(&self.file, &|| Ok(())).ok().map(Arc::new)).as_ref()
     }
 }
+
+crate::wire::wire!(struct SvgFile<'_>(bytes));
+crate::wire::once!(SvgElements { file, bytes } apart { read } if |read| read.bytes == read.file.len());
 
 impl Order for SvgFile<'_> {
     type Result = Arc<SvgElements>;
@@ -193,6 +106,8 @@ impl Order for SvgFile<'_> {
 
 /// A picture inside a drawing.
 pub(crate) struct SvgPicture<'a>(pub(crate) Cow<'a, [u8]>);
+
+crate::wire::wire!(struct SvgPicture<'_>(bytes));
 
 impl Order for SvgPicture<'_> {
     type Result = Arc<image::SvgPicture>;
@@ -204,6 +119,8 @@ pub(crate) struct Font<'a> {
     /// The part of the file that the address names.
     pub(crate) part: Option<Cow<'a, str>>,
 }
+
+crate::wire::wire!(struct Font<'_> { bytes, part });
 
 impl Order for Font<'_> {
     type Result = Arc<font::Sealed>;
@@ -226,7 +143,6 @@ crate::wire::wire!(struct Script<'_> { bytes, content_type, fallback, limit, int
 
 impl Order for Script<'_> {
     type Result = String;
-    away!();
     fn run(self, check: Check<'_>) -> Result<String, String> {
         if let Some(metadata) = self.integrity {
             crate::subresource_integrity::verify(&metadata, self.comparable, &self.bytes, &check)?;
@@ -276,35 +192,27 @@ pub(crate) struct Sheet<'a> {
 pub(crate) struct Imports { pub(crate) wanted: Vec<imports::Wanted>, pub(crate) limit: usize }
 
 /// The answer, in the order of the question. An error ends the whole sheet.
-type Files = Result<Vec<Result<SheetFile, String>>, String>;
+pub(crate) type Files = Result<Vec<Result<SheetFile, String>>, String>;
 
 /// The text of a sheet with everything that it imports, or nothing if the file
 /// can be used as it is, and what happened to the imported sheets.
 pub(crate) struct Whole { pub(crate) text: Result<Option<String>, String>, pub(crate) events: Vec<String> }
 
+crate::wire::wire!(struct SheetFile { bytes, content_type, base, incomplete });
+crate::wire::wire!(struct Sheet<'_> { file, environment, limit, integrity, comparable, inline });
+crate::wire::wire!(struct Imports { wanted, limit });
+crate::wire::wire!(struct Whole { text, events });
+
 impl Sheet<'_> {
     /// Reads the sheet on the page side while this thread fetches for it.
     pub(crate) fn whole(self, side: Side, fetch: &mut dyn FnMut(&Imports) -> Files, check: Check<'_>) -> Result<Whole, String> {
         #[cfg(test)]
-        let sheet = crate::wire::across(self);
-        #[cfg(not(test))]
-        let sheet = self;
-        let (outbox, answers) = mpsc::channel();
-        let whole = on_page_side::<Self, _, _>(side, move |asks, check| sheet.read(&asks, &answers, check), |question| {
-            #[cfg(test)]
-            let question = crate::wire::across(question);
-            let files = fetch(&question);
-            #[cfg(test)]
-            let files = crate::wire::across(files);
-            // The page side can have ended meanwhile.
-            let _ = outbox.send(files);
-        }, check);
-        #[cfg(test)]
-        let whole = crate::wire::across(whole);
-        whole
+        if side == Side::TEST { return tests::sheet_on_a_thread(self, fetch, check); }
+        page_process::run(side, self, &mut |question| fetch(&question), check)
     }
 
-    fn read(self, asks: &mpsc::Sender<Imports>, answers: &mpsc::Receiver<Files>, check: Check<'_>) -> Result<Whole, String> {
+    /// The page side. `ask` gets the files that a sheet imports.
+    pub(super) fn read(self, ask: &dyn Fn(Imports) -> Result<Files, String>, check: Check<'_>) -> Result<Whole, String> {
         if let Some(metadata) = &self.integrity {
             crate::subresource_integrity::verify(metadata, self.comparable, &self.file.bytes, &check)?;
         }
@@ -313,12 +221,10 @@ impl Sheet<'_> {
         let Ok(mut main) = self.file.read(self.environment, self.limit, check) else { return Ok(Whole { text: Ok(None), events }) };
         if self.inline { main.encoding = self.environment; }
         let text = imports::whole(main, self.limit, &mut |wanted, limit| {
-            const ENDED: &str = "The network side of this style sheet has ended.";
             let environments: Vec<_> = wanted.iter().map(|sheet| sheet.environment).collect();
             let wanted = wanted.iter().map(|sheet| imports::Wanted { target: sheet.target.clone(), environment: sheet.environment }).collect();
-            asks.send(Imports { wanted, limit }).map_err(|_| ENDED)?;
-            let files = answers.recv().map_err(|_| ENDED)??;
-            if files.len() != environments.len() { return Err(ENDED.into()); }
+            let files = ask(Imports { wanted, limit })??;
+            if files.len() != environments.len() { return Err("The network side of this style sheet has ended.".into()); }
             Ok(files.into_iter().zip(environments).map(|(file, environment)| file?.read(environment, limit, check)).collect())
         }, &mut events);
         Ok(Whole { text, events })
@@ -331,6 +237,8 @@ pub(crate) struct Film {
     /// Set for a file with sound.
     pub(crate) audio: Option<audio::Limits>,
 }
+
+crate::wire::wire!(struct Film { bytes, limits, audio });
 
 impl Order for Film {
     type Result = (media::Asset, Option<Arc<audio::Clip>>);
@@ -350,6 +258,8 @@ pub(crate) struct Frame {
     pub(crate) index: usize,
 }
 
+crate::wire::wire!(struct Frame { clip, index });
+
 impl Order for Frame {
     type Result = Arc<image::Bitmap>;
     fn run(self, check: Check<'_>) -> Result<Self::Result, String> { self.clip.decode(self.index, &check) }
@@ -362,6 +272,8 @@ pub(crate) struct Sound {
     /// The largest number of frames.
     pub(crate) count: usize,
 }
+
+crate::wire::wire!(struct Sound { clip, from, count });
 
 impl Order for Sound {
     type Result = Vec<i16>;

@@ -27,6 +27,7 @@ pub struct HttpUrl {
     pub path: String,
     pub query: Option<String>,
 }
+crate::wire::wire!(struct HttpUrl { secure, host, port, path, query });
 
 /// Parse an explicit HTTP(S) URL. The fragment is validated as escaped UTF-8
 /// and returned in its serialized form, separate from the request target.
@@ -135,6 +136,11 @@ impl HttpUrl {
     pub(crate) fn parts(&self) -> Parts<'_> {
         Parts { secure: self.secure, host: &self.host, port: self.port }
     }
+
+    /// Whether the parser writes the address like this. One that comes from
+    /// another process could have a line break in it, which would end a field of
+    /// a request.
+    pub(crate) fn is_canonical(&self) -> bool { parse(&self.display()).is_ok_and(|(url, _)| url == *self) }
 
     /// The origin of a document from this address.
     pub(crate) fn origin(&self) -> Origin {
@@ -615,6 +621,23 @@ mod tests {
         ] {
             assert!(parse(invalid).is_err(), "{invalid:?}");
         }
+    }
+
+    #[test]
+    fn an_address_of_another_process_has_to_be_as_the_parser_writes_it() {
+        let base = url("https://example.test:8443/a/b?c");
+        for text in ["", "?", "?q=a b", "../x/./y", "//Other.Test//z", "//[::1]:80/", "http://a.test:80", "ü/%2e%2E/€?ü=€'\"", "a/..", ";a=1", "%7Ea%41"] {
+            let resolved = base.resolve(text).unwrap().0;
+            assert!(resolved.is_canonical(), "{text:?}: {resolved:?}");
+        }
+        let good = url("https://example.test/a?b");
+        for wrong in [
+            HttpUrl { path: "/a HTTP/1.1\r\nX: y".into(), ..good.clone() }, HttpUrl { path: "a".into(), ..good.clone() }, HttpUrl { path: "/a?c".into(), ..good.clone() }, HttpUrl { path: "/a#c".into(), ..good.clone() },
+            HttpUrl { path: "/a/../b".into(), ..good.clone() }, HttpUrl { query: Some("b\n".into()), ..good.clone() }, HttpUrl { query: Some("b#c".into()), ..good.clone() },
+            HttpUrl { host: "example.test/x".into(), ..good.clone() }, HttpUrl { host: "Example.test".into(), ..good.clone() }, HttpUrl { host: String::new(), ..good.clone() },
+            HttpUrl { host: "user@example.test".into(), ..good.clone() }, HttpUrl { port: 0, ..good.clone() },
+        ] { assert!(!wrong.is_canonical(), "{wrong:?}"); }
+        assert!(good.is_canonical());
     }
 
     #[test]

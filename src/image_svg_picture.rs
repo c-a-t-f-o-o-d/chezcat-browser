@@ -54,7 +54,6 @@ impl Source {
     }
 }
 
-#[cfg(test)]
 mod bytes {
     use super::*;
     use crate::wire::{once, wire};
@@ -107,6 +106,19 @@ impl LoadedPicture {
         let Source::Frames(animation) = &self.source else { return None };
         let source = Source::Pixels(animation.frames[0].bitmap.clone());
         Some(Self { bytes: source.pixels() * std::mem::size_of::<u32>(), source })
+    }
+
+    /// Whether a file of this size can give this picture, and whether its
+    /// numbers belong to it.
+    pub(crate) fn is_of(&self, file: usize) -> bool {
+        let fits = |bitmap: &Bitmap| bitmap.width.max(bitmap.height) <= super::super::MAX_DIMENSION && !bitmap.pixels.is_empty();
+        let kept = match &self.source {
+            Source::Pixels(bitmap) if fits(bitmap) => self.source.pixels() * std::mem::size_of::<u32>(),
+            Source::Frames(animation) if animation.frames.iter().all(|frame| fits(&frame.bitmap)) => self.source.pixels() * std::mem::size_of::<u32>(),
+            Source::Document(data, (width, height)) if data.len() == file && width.is_finite() && height.is_finite() => file,
+            _ => return false,
+        };
+        self.bytes == kept
     }
 
     /// The memory that the picture keeps.

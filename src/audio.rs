@@ -33,10 +33,12 @@ pub struct Clip {
     align: usize,
     limits: Limits,
 }
-#[cfg(test)]
 mod bytes {
     use super::*;
-    use crate::wire::{once, Pick, Wire};
+    use crate::wire::{once, wire};
+    #[cfg(test)]
+    use crate::wire::{Pick, Wire};
+    wire!(struct Limits { input_bytes, channels, sample_rate, duration, block_frames });
     once!(Clip { data, samples, channels, sample_rate, bits, frames, duration, align, limits } if |clip| clip.holds());
     impl Clip {
         /// What everybody who plays a sound relies on.
@@ -45,6 +47,7 @@ mod bytes {
                 && self.align == usize::from(self.channels) * usize::from(self.bits.div_ceil(8)) && self.align > 0
                 && usize::try_from(self.frames).ok().and_then(|frames| frames.checked_mul(self.align)).is_some_and(|bytes| bytes <= self.samples.len())
         }
+        #[cfg(test)]
         fn sample(pick: &mut Pick) -> Self {
             let (channels, frames) = (1 + pick.below(2) as u16, pick.below(4));
             let align = 2 * usize::from(channels);
@@ -231,6 +234,11 @@ impl Clip {
         )
         .unwrap_or(u64::MAX)
         .min(self.frames)
+    }
+    /// Whether a load with these limits can have this result.
+    pub(crate) fn is_within(&self, limits: &Limits) -> bool {
+        self.limits == *limits && self.data.len() <= limits.input_bytes && self.channels <= limits.channels
+            && self.sample_rate <= limits.sample_rate && self.duration <= limits.duration
     }
     pub fn decode_block_frames(&self) -> usize {
         self.limits.block_frames

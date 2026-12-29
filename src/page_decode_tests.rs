@@ -2,21 +2,56 @@
 use super::*;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::{sync::mpsc, time::Duration};
 
 thread_local! { static SEEN: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) }; }
 
-/// Keeps the kind of an order and its thread for the thread that waits.
-pub(super) fn note<O>(decoder: &std::thread::Thread) {
-    assert_ne!(decoder.id(), std::thread::current().id());
-    keep::<O>(decoder.name().unwrap_or("?"));
+/// Keeps the kind of an order for the thread that waits. The thread that runs
+/// it has this name in a page process.
+pub(in crate::loader) fn sent<O>() {
+    let kind = std::any::type_name::<O>().split('<').next().unwrap().rsplit("::").next().unwrap();
+    SEEN.with(|seen| seen.borrow_mut().push(format!("{kind} on page-decode")));
 }
 
-/// The same for an order that a page process gets. Its thread there has this name.
-pub(in crate::loader) fn sent<O>() { keep::<O>("page-decode"); }
+/// Runs an order for `Side::TEST` on a thread of this process, so that a test
+/// can hold its decoder at one of its looks for a stop.
+pub(super) fn on_a_thread<O: Order>(order: O, check: Check<'_>) -> Result<O::Result, String> {
+    let order = crate::wire::across(order);
+    crate::wire::across(on_page_side::<O, _, ()>(move |_, check| order.run(check), |()| {}, check))
+}
 
-fn keep<O>(thread: &str) {
-    let kind = std::any::type_name::<O>().split('<').next().unwrap().rsplit("::").next().unwrap();
-    SEEN.with(|seen| seen.borrow_mut().push(format!("{kind} on {thread}")));
+pub(super) fn sheet_on_a_thread(sheet: Sheet<'_>, fetch: &mut dyn FnMut(&Imports) -> Files, check: Check<'_>) -> Result<Whole, String> {
+    let sheet = crate::wire::across(sheet);
+    let (outbox, answers) = mpsc::channel::<Files>();
+    let work = move |asks: mpsc::Sender<Imports>, check: Check<'_>| {
+        sheet.read(&|question| { asks.send(question).map_err(|_| "The network side has ended.")?; answers.recv().map_err(|_| "The network side has ended.".into()) }, check)
+    };
+    crate::wire::across(on_page_side::<Sheet<'_>, _, _>(work, |question| { let _ = outbox.send(crate::wire::across(fetch(&crate::wire::across(question)))); }, check))
+}
+
+fn on_page_side<O, T: Send, Q: Send>(
+    work: impl FnOnce(mpsc::Sender<Q>, Check<'_>) -> Result<T, String> + Send, mut answer: impl FnMut(Q), check: Check<'_>,
+) -> Result<T, String> {
+    check()?;
+    let (halt, hold) = (OnceLock::new(), hold());
+    let (asks, inbox) = mpsc::channel();
+    sent::<O>();
+    std::thread::scope(|scope| {
+        let decoder = scope.spawn(|| work(asks, &|| {
+            hold.look(&halt);
+            halt.get().map_or(Ok(()), |reason: &String| Err(reason.clone()))
+        }));
+        loop {
+            match inbox.recv_timeout(Duration::from_millis(1)) {
+                Ok(question) => answer(question),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+            if halt.get().is_some() { continue; }
+            if let Err(reason) = check() { let _ = halt.set(reason); }
+        }
+        decoder.join().unwrap()
+    })
 }
 
 /// Keeps the page side of one order at one of its looks for a stop, until the
@@ -194,20 +229,6 @@ fn an_order_that_nobody_wants_does_not_start() {
     assert!(seen().is_empty());
 }
 
-#[test]
-fn a_stop_names_one_order_and_comes_as_bytes() {
-    crate::wire::check(&Stop { order: 7, reason: "stopped".into() }, crate::wire::Wire::write, crate::wire::Wire::read);
-    let orders = [Number::keep(Side::TEST, Halt::default()), Number::keep(Side::TEST, Halt::default())];
-    let reason = |order: &Number<Halt>| order.with(|halt| halt.0.get().cloned());
-    for text in ["first", "second"] { Stop { order: orders[0].number(), reason: text.into() }.send(Side::TEST); }
-    assert_eq!((reason(&orders[0]).as_deref(), reason(&orders[1])), (Some("first"), None));
-    // One that has ended is not there any more.
-    let ended = orders[0].number();
-    drop(orders);
-    Stop { order: ended, reason: "late".into() }.send(Side::TEST);
-    assert!(!Number::<Halt>::is_open(ended));
-}
-
 fn css(text: &str, name: &str) -> SheetFile {
     let base = crate::navigation::address(&format!("https://sheets.test/{name}"), &Location::home()).unwrap();
     SheetFile { bytes: text.as_bytes().to_vec(), content_type: "text/css".into(), base, incomplete: false }
@@ -267,7 +288,7 @@ fn a_sheet_ends_with_the_reason_of_its_refusal() {
 /// With every variant and every field of each.
 #[test]
 fn every_order_and_its_result_survive_as_bytes() {
-    use crate::wire::{check, Pick, Wire};
+    use crate::wire::{check, Pick};
     fn both<O: Order>(pick: &mut Pick) {
         check(&O::any(pick), O::write, O::read);
         let result = Result::<O::Result, String>::any(pick);
@@ -325,29 +346,11 @@ fn a_script_is_compared_before_it_is_read() {
     assert!(script(Some(wrong), 5).unwrap_err().contains("did not match"));
 }
 
-mod bytes {
-    use super::*;
-    use crate::css::imports::Wanted;
-    use crate::wire::{once, wire, Pick, Wire};
-    wire!(struct Stop { order, reason });
-    wire!(struct SvgFile<'_>(bytes));
-    wire!(struct SvgPicture<'_>(bytes));
-    once!(SvgElements { file, bytes } apart { read } if |read| read.bytes == read.file.len());
-    impl SvgElements {
-        fn sample(pick: &mut Pick) -> Self {
-            let file: Vec<u8> = Wire::any(pick);
-            Self { bytes: file.len(), file, read: OnceLock::new() }
-        }
+impl SvgElements {
+    pub(super) fn sample(pick: &mut crate::wire::Pick) -> Self {
+        let file: Vec<u8> = Wire::any(pick);
+        Self { bytes: file.len(), file, read: OnceLock::new() }
     }
-    wire!(struct Font<'_> { bytes, part });
-    wire!(struct SheetFile { bytes, content_type, base, incomplete });
-    wire!(struct Sheet<'_> { file, environment, limit, integrity, comparable, inline });
-    wire!(struct Wanted { target, environment });
-    wire!(struct Imports { wanted, limit });
-    wire!(struct Whole { text, events });
-    wire!(struct Film { bytes, limits, audio });
-    wire!(struct Frame { clip, index });
-    wire!(struct Sound { clip, from, count });
 }
 
 /// The files that fetch for a page, without their tests.
@@ -401,15 +404,4 @@ fn a_file_that_fetches_calls_no_decoder() {
         let shipped = shipped.split("pub(super) fn decode_for_current_document(").next().unwrap();
         for decoder in decoders { assert!(!shipped.contains(decoder), "{name} calls {decoder}"); }
     }
-}
-
-#[test]
-fn a_stop_reaches_the_orders_of_its_own_page_only() {
-    let (own, other) = (Side::new(), Side::new());
-    let order = Number::keep(own, Halt::default());
-    let reason = || order.with(|halt| halt.0.get().cloned());
-    Stop { order: order.number(), reason: "other".into() }.send(other);
-    assert_eq!(reason(), None);
-    Stop { order: order.number(), reason: "own".into() }.send(own);
-    assert_eq!(reason().as_deref(), Some("own"));
 }
