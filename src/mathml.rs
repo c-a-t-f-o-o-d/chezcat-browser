@@ -510,9 +510,10 @@ impl<'a> Formula<'a> {
 
     fn attribute(&self, node: usize, name: &str) -> Option<Measure> {
         self.simple_length(node, name).or_else(|| {
-            // Calculations and lengths relative to the window.
-            let value = crate::css::math_attribute_length(self.doc.attr(node, name)?, self.doc.media_environment)?;
+            // Calculations and lengths relative to the window or to a font.
             let style = self.style(node);
+            let html = self.doc.nodes[0].children.iter().find(|&&child| crate::html::html_name(&self.doc.nodes[child]) == "html");
+            let value = crate::css::math_attribute_length(self.doc.attr(node, name)?, self.doc.media_environment, self.fonts, style, html.map(|&root| self.style(root)))?;
             let at = |reference| value.resolve(reference, style.font_size, style.root_font_size).map(f64::from);
             let px = at(0.0)?;
             let percent = if value.has_percentage() { Some(at(100.0)? - px) } else { None };
@@ -534,7 +535,6 @@ impl<'a> Formula<'a> {
             "em" => em,
             "rem" => f64::from(style.root_font_size),
             "ex" => return Some(Measure { px: number * self.metrics(style).x_height(), percent: None }),
-            "ch" => 0.5 * em,
             "pt" => 4.0 / 3.0,
             "pc" => 16.0,
             "in" => 96.0,

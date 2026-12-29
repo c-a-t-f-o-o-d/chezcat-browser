@@ -1808,8 +1808,8 @@ fn build_viewport_with_fonts_inner(
     checked: Option<&dyn css::control_states::Controls>, fonts: &Book, budget: Option<&mut css::CssBudget<'_>>,
     stylesheet_cache: Option<&css::StylesheetCache>,
 ) -> Result<Layout, String> {
-    let prepared = prepare_viewport_cascade(
-        doc, width, height, zoom, external_styles, checked, budget, stylesheet_cache,
+    let prepared = prepare_viewport_cascade_with_fonts(
+        doc, width, height, zoom, external_styles, checked, budget, stylesheet_cache, Some(fonts),
     )?;
     let mut page = build_cascaded_viewport(prepared, image_sizes, fonts)?;
     page.control_states = checked.and_then(|controls| controls.followed());
@@ -1829,11 +1829,21 @@ pub(crate) struct CascadedViewport<'a, 'counters> {
     budget: Option<&'a mut css::CssBudget<'counters>>,
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn prepare_viewport_cascade<'a, 'counters>(
     doc: &'a Document, width: i32, height: i32, zoom: f32,
     external_styles: &HashMap<usize, String>, checked: Option<&dyn css::control_states::Controls>,
-    mut budget: Option<&'a mut css::CssBudget<'counters>>, stylesheet_cache: Option<&css::StylesheetCache>,
+    budget: Option<&'a mut css::CssBudget<'counters>>, stylesheet_cache: Option<&css::StylesheetCache>,
+) -> Result<CascadedViewport<'a, 'counters>, String> {
+    prepare_viewport_cascade_with_fonts(doc, width, height, zoom, external_styles, checked, budget, stylesheet_cache, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prepare_viewport_cascade_with_fonts<'a, 'counters>(
+    doc: &'a Document, width: i32, height: i32, zoom: f32,
+    external_styles: &HashMap<usize, String>, checked: Option<&dyn css::control_states::Controls>,
+    mut budget: Option<&'a mut css::CssBudget<'counters>>, stylesheet_cache: Option<&css::StylesheetCache>, fonts: Option<&Book>,
 ) -> Result<CascadedViewport<'a, 'counters>, String> {
     let width = width.clamp(1, 16_384);
     let zoom = if zoom.is_finite() {
@@ -1841,16 +1851,16 @@ pub(crate) fn prepare_viewport_cascade<'a, 'counters>(
     } else {
         1.0
     };
-    let environment = viewport_style_environment(doc, width, height, zoom);
+    let surroundings = css::glyph_units::Surroundings { window: Some(viewport_style_environment(doc, width, height, zoom)), fonts };
     let cascade = match budget.as_deref_mut() {
         Some(meter) if stylesheet_cache.is_some() => css::compute_with_environment_and_properties_transform_budgeted_cached(
-            doc,external_styles,checked,Some(environment),meter,stylesheet_cache,
+            doc,external_styles,checked,surroundings,meter,stylesheet_cache,
         )?,
         Some(meter) => css::compute_with_environment_and_properties_transform_budgeted(
-            doc, external_styles, checked, Some(environment), meter,
+            doc, external_styles, checked, surroundings, meter,
         )?,
         None => css::compute_with_environment_and_properties_cached(
-            doc, external_styles, checked, Some(environment), stylesheet_cache,
+            doc, external_styles, checked, surroundings, stylesheet_cache,
         ),
     };
     Ok(CascadedViewport { doc, width, height, zoom, cascade, budget })
@@ -1887,12 +1897,12 @@ pub(crate) fn build_worker_viewport_with_style(
     let cascade = if let Some(current) = current_cascade {
         current
     } else {
-        let environment = viewport_style_environment(doc, width, height, zoom);
+        let surroundings = css::glyph_units::Surroundings { window: Some(viewport_style_environment(doc, width, height, zoom)), fonts: Some(fonts) };
         let mut work = usize::MAX;
         let mut copies = usize::MAX;
         let mut meter = css::CssBudget::new(&mut work, &mut copies).with_interrupt(Some(interrupt.clone()));
         css::compute_with_environment_and_properties_budgeted_cached(
-            doc, styles, Some(checked), Some(environment), &mut meter, cache,
+            doc, styles, Some(checked), surroundings, &mut meter, cache,
         )?
     };
     let inspected = inspected_node.and_then(|node| cascade.styles.get(node)).map(|style| Style::clone(style));

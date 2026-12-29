@@ -502,10 +502,11 @@ pub(super) fn apply_overflow(style:&mut Style,parent:&Style,declaration:&Declara
 /// distinct from an invalid/missing variable's inherited computed value.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn apply_font_size(style:&mut Style,parent:&Style,declaration:&Declaration,variables:&Variables,budget:&mut Budget,known:&mut bool,parent_known:bool,root_known:bool) {
-    apply_font_size_with_environment(style,parent,declaration,variables,budget,known,parent_known,root_known,None)
+    apply_font_size_with_environment(style,parent,declaration,variables,budget,known,parent_known,root_known,glyph_units::Units::default())
 }
 #[allow(clippy::too_many_arguments)]
-pub(super) fn apply_font_size_with_environment(style:&mut Style,parent:&Style,declaration:&Declaration,variables:&Variables,budget:&mut Budget,known:&mut bool,parent_known:bool,root_known:bool,environment:Option<MediaEnvironment>) {
+pub(super) fn apply_font_size_with_environment<'u>(style:&mut Style,parent:&Style,declaration:&Declaration,variables:&Variables,budget:&mut Budget,known:&mut bool,parent_known:bool,root_known:bool,units:impl Into<glyph_units::Units<'u>>) {
+    let units = units.into();
     let substituted;
     let source=if has_var(&declaration.value) {
         substituted=match variables.substitute(&declaration.value,budget) {
@@ -524,7 +525,7 @@ pub(super) fn apply_font_size_with_environment(style:&mut Style,parent:&Style,de
     }
     let value=source.trim().to_ascii_lowercase();
     if let Some(length)=font_size_length(&value) {
-        let size=font_size_computed(length,parent.font_size,style.root_font_size,environment);
+        let size=font_size_computed(length,parent.font_size,style.root_font_size,units);
         style.font_size=size.unwrap_or(parent.font_size);
         *known=size.is_some() && font_size_available(&value,parent_known,root_known);
     } else if has_var(&declaration.value) {style.font_size=parent.font_size;*known=parent_known;}

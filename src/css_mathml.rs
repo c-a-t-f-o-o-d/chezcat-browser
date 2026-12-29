@@ -21,9 +21,11 @@ pub(super) struct Place { pub(super) index: usize, pub(super) prescript: bool }
 
 const MAX_DEPTH: i16 = 1000;
 
-/// A length attribute that needs a calculation or the window size.
-pub(crate) fn attribute_length(value: &str, environment: Option<MediaEnvironment>) -> Option<Length> {
-    Some(sizing_math::resolve_viewport(box_spacing::length(value, true)?, environment)).filter(|value| *value != Length::Auto)
+/// A length attribute that needs a calculation, the window size or a font.
+pub(crate) fn attribute_length(value: &str, environment: Option<MediaEnvironment>, fonts: &crate::fonts::Book, style: &Style, root: Option<&Style>) -> Option<Length> {
+    let fonts = glyph_units::Fonts::new(Some(fonts));
+    let units = glyph_units::Units::new(environment, &fonts).of(fonts.own(style)).below(fonts.own(root.unwrap_or(&Style::default())));
+    Some(sizing_math::resolve_viewport(box_spacing::length(value, true)?, units)).filter(|value| *value != Length::Auto)
 }
 
 fn truth(doc: &Document, node: usize, name: &str) -> Option<bool> {

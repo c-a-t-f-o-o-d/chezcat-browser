@@ -280,8 +280,8 @@ pub(super) fn apply(style: &mut Style, parent: &Style, name: &str, value: &str, 
     }
 }
 
-fn computed_length(length: Length, style: &Style, environment: Option<MediaEnvironment>) -> Length {
-    match sizing_math::resolve_viewport(length, environment) {
+fn computed_length(length: Length, style: &Style, units: super::glyph_units::Units<'_>) -> Length {
+    match sizing_math::resolve_viewport(length, units) {
         Length::Em(value) => Length::Px((value as f64 * style.font_size as f64)
             .clamp(-(f32::MAX as f64), f32::MAX as f64) as f32),
         Length::Rem(value) => Length::Px((value as f64 * style.root_font_size as f64)
@@ -291,20 +291,20 @@ fn computed_length(length: Length, style: &Style, environment: Option<MediaEnvir
     }
 }
 
-fn computed_axis(mut position: ObjectPosition, style: &Style, environment: Option<MediaEnvironment>) -> ObjectPosition {
-    position.offset = computed_length(position.offset, style, environment);
+fn computed_axis(mut position: ObjectPosition, style: &Style, units: super::glyph_units::Units<'_>) -> ObjectPosition {
+    position.offset = computed_length(position.offset, style, units);
     position
 }
 
-pub(super) fn computed(style: &mut Style, environment: Option<MediaEnvironment>) {
+pub(super) fn computed(style: &mut Style, units: super::glyph_units::Units<'_>) {
     // Parents finish this step before descendants enter the cascade. Explicit
     // inheritance, including the background shorthand, then copies computed
     // offsets without applying the descendant's font metrics a second time.
-    let object = style.object_position.clone().map(|position| computed_axis(position, style, environment));
-    let background = style.background_position.clone().map(|position| computed_axis(position, style, environment));
+    let object = style.object_position.clone().map(|position| computed_axis(position, style, units));
+    let background = style.background_position.clone().map(|position| computed_axis(position, style, units));
     style.object_position = object;
     style.background_position = background;
     if let BackgroundSize::Dimensions(dimensions) = &style.background_size {
-        style.background_size = BackgroundSize::Dimensions(dimensions.clone().map(|length| computed_length(length, style, environment)));
+        style.background_size = BackgroundSize::Dimensions(dimensions.clone().map(|length| computed_length(length, style, units)));
     }
 }

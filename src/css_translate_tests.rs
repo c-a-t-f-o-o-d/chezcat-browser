@@ -717,7 +717,7 @@ fn absolute_unit_translate_grammar_conversion_cascade_and_guards() {
     expect(&doc,&out,"target",translated(12.0,12.0));
     for name in ["parent","child"] {expect(&doc,&out,name,Transform::Translate{x:Length::Px(12.0),y:Length::Percent(25.0)});}
     for source in ["translate(10001in)","translate(1000in)","translate(calc(10001mm))","translateZ(1e-999Q)",
-        "translate3d(1in,2mm,-1e-999cm)","translateZ(calc(0in))","translate(1ex)","translate(1in) rotate(1deg)"] {
+        "translate3d(1in,2mm,-1e-999cm)","translateZ(calc(0in))","translate(1cqw)","translate(1in) rotate(1deg)"] {
         assert_eq!(normalize_transform(source),Err(TransformSyntax::Unsupported),"{source}");
         let(doc,out)=cascade("",&format!("<div id=target style='transform:{source}'></div>"));
         assert_eq!(out.computed_properties.read_transform(node(&doc,"target")),Err(ComputedStyleUnavailable));

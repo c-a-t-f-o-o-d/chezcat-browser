@@ -203,12 +203,12 @@ fn set<T: Clone>(target: &mut [T; 4], sides: &Sides<T>) {
 impl FontSize {
     /// The computed size and whether it is known. None if the allowance refuses it.
     pub(super) fn computed(&self, parent: &Style, root: f32, budget: &mut custom_properties::Budget, parent_known: bool, root_known: bool,
-        environment: Option<MediaEnvironment>) -> (f32, bool) {
+        units: glyph_units::Units<'_>) -> (f32, bool) {
         // The same allowance that reading the text costs.
         if budget.work(self.bytes.saturating_mul(8)).and_then(|_| budget.copy(self.bytes.saturating_mul(3))).is_err() {
             return (parent.font_size, false);
         }
-        let size = font_size_computed(self.length.clone(), parent.font_size, root, environment);
+        let size = font_size_computed(self.length.clone(), parent.font_size, root, units);
         (size.unwrap_or(parent.font_size), size.is_some() && (parent_known || !self.needs_parent) && (root_known || !self.needs_root))
     }
 }

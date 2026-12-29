@@ -154,8 +154,8 @@ fn known(step: Step, parts: &[Step]) -> Option<Step> {
 }
 
 /// How long a unit of length is: in pixels, or a part of a size that is known
-/// later. These sizes are the fonts of the element and of the root, and the
-/// width and the height of the window.
+/// later. These sizes are the fonts of the element and of the root, the width
+/// and the height of the window, and letters and lines in both fonts.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Size {
     Pixels(f64),
@@ -168,6 +168,20 @@ pub(super) const FONT: u8 = 0;
 pub(super) const ROOT: u8 = 1;
 pub(super) const WIDTH: u8 = 2;
 pub(super) const HEIGHT: u8 = 3;
+pub(super) const EX: u8 = 4;
+pub(super) const CH: u8 = 5;
+pub(super) const CAP: u8 = 6;
+pub(super) const IC: u8 = 7;
+pub(super) const LH: u8 = 8;
+/// How far behind one of these the same of the root stands.
+pub(super) const OF_ROOT: u8 = 5;
+pub(super) const SIZES: usize = 14;
+pub(super) type Sizes = [Option<f64>; SIZES];
+
+/// The sizes that a style can have only when its font is chosen.
+pub(super) const LETTERS: u16 = 0x3ff << EX;
+/// Of these the ones of the root.
+pub(super) const ROOT_LETTERS: u16 = 0x1f << (EX + OF_ROOT);
 
 /// The units of length that a page knows. The window has one size: no bar of
 /// the browser covers a part of it, and its lines run from left to right.
@@ -184,12 +198,20 @@ const UNITS: &[(&str, Size)] = &[
     ("lvi", Size::Part(WIDTH, 0.01)), ("lvb", Size::Part(HEIGHT, 0.01)),
     ("dvw", Size::Part(WIDTH, 0.01)), ("dvh", Size::Part(HEIGHT, 0.01)), ("dvmin", Size::Side(false)), ("dvmax", Size::Side(true)),
     ("dvi", Size::Part(WIDTH, 0.01)), ("dvb", Size::Part(HEIGHT, 0.01)),
+    ("ex", Size::Part(EX, 1.)), ("ch", Size::Part(CH, 1.)), ("cap", Size::Part(CAP, 1.)), ("ic", Size::Part(IC, 1.)), ("lh", Size::Part(LH, 1.)),
+    ("rex", Size::Part(EX + OF_ROOT, 1.)), ("rch", Size::Part(CH + OF_ROOT, 1.)), ("rcap", Size::Part(CAP + OF_ROOT, 1.)),
+    ("ric", Size::Part(IC + OF_ROOT, 1.)), ("rlh", Size::Part(LH + OF_ROOT, 1.)),
 ];
 
 fn unit(name: &str) -> Option<&'static (&'static str, Size)> { UNITS.iter().find(|(known, _)| *known == name) }
 
 /// Whether lengths of a page can have this unit. It is in lower case.
 pub(super) fn page_unit(name: &str) -> bool { unit(name).is_some() }
+
+/// Whether a unit refers to the window, or to letters or lines of a font.
+pub(super) fn waits(name: &str) -> bool {
+    unit(name).is_some_and(|(_, size)| match size { Size::Pixels(_) => false, Size::Part(at, _) => *at >= WIDTH, Size::Side(_) => true })
+}
 
 /// The step for a number of a unit.
 fn page_step(name: &str, number: f64) -> Option<Step> {
@@ -438,7 +460,7 @@ impl Calculation {
     pub(super) fn has_percent(&self) -> bool { self.steps.iter().any(|step| matches!(step, Step::Percent(_))) }
 
     /// The sizes that are still unknown, one bit for each.
-    pub(super) fn unknown(&self) -> u8 {
+    pub(super) fn unknown(&self) -> u16 {
         self.steps.iter().fold(0, |all, step| match step {
             Step::Unit(_, name) => match unit(name) {
                 Some((_, Size::Part(at, _))) => all | 1 << at,
@@ -449,7 +471,7 @@ impl Calculation {
     }
 
     /// Put in the sizes that are known now, and the reference if it is.
-    pub(super) fn with(&self, sizes: [Option<f64>; 4], reference: Option<f64>) -> Self {
+    pub(super) fn with(&self, sizes: Sizes, reference: Option<f64>) -> Self {
         let size = |name: &str| match unit(name)?.1 {
             Size::Pixels(factor) => Some(factor),
             Size::Part(at, factor) => sizes[usize::from(at)].map(|size| size * factor),

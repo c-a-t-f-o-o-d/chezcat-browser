@@ -99,16 +99,17 @@ fn radii(source: &str, single_corner: bool) -> Option<[RadiusAxes; 4]> {
     Some(std::array::from_fn(|index| (horizontal[index].clone(), vertical[index].clone())))
 }
 
-pub(super) fn cascade<'a>(
+pub(super) fn cascade<'u, 'a>(
     parent: ([Option<Length>; 4], bool),
     rtl: bool,
     font: f32,
     root_font: f32,
-    environment: Option<MediaEnvironment>,
+    units: impl Into<glyph_units::Units<'u>>,
     declarations: impl Iterator<Item = (&'a Declaration, bool)>,
     variables: &custom_properties::Variables,
     budget: &mut custom_properties::Budget,
 ) -> [Option<Length>; 4] {
+    let units = units.into();
     let mut result = [const { Some(Length::Px(0.0)) }; 4];
     let mut done = [false; 4];
     let mut skip_inline = [false; 4];
@@ -153,7 +154,7 @@ pub(super) fn cascade<'a>(
             if affected[index] {
                 let (x, y) = value[index].clone();
                 let resolve = |length: Option<Length>| length
-                    .and_then(|length| sizing_math::resolve_viewport(length, environment).resolve(0.0, font, root_font))
+                    .and_then(|length| sizing_math::resolve_viewport(length, units).resolve(0.0, font, root_font))
                     .map(|value| value.max(0.0));
                 let horizontal = resolve(x.clone());
                 result[index] = if x == y {
