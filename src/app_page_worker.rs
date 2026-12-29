@@ -549,7 +549,7 @@ impl PageWorkers {
         let (stops, page_stops) = Stops::line();
         let transfers = Arc::new(Transfers::default());
         let page = PageLines {
-            incoming, completed: To::Here(completed), close_requested, finished, stops: page_stops, transfers: Changes::to(&transfers), wake,
+            incoming, completed: To::Here(completed), close_requested, finished, stops: page_stops, transfers: Changes::to(&transfers), #[cfg(test)] history: None, wake,
         };
         start_page(side, page, permit, look, initialize)?;
         Ok(self.hold(tab, queue_capacity, WindowLines { commands: To::Here(commands), events, close: To::Here(close), frames, stops, transfers }))
@@ -608,6 +608,9 @@ struct PageLines<C, P> {
     finished: page_inbox::Sender<Presentation<P>>,
     stops: Arc<Stops>,
     transfers: Changes,
+    /// Where the window hears of the history, if it is in another process.
+    #[cfg(test)]
+    history: Option<Arc<crate::loader::page_process::lines::Speaker>>,
     /// Says that there is something new for the window.
     wake: Wake,
 }
@@ -645,7 +648,7 @@ where
     F: FnMut(C, &mut Page, &Document, PageKey) -> Result<(), String>,
     G: FnMut(&mut PageDocument, &ExecutionInterrupt, PageKey) -> Result<P, String>,
 {
-    let PageLines { incoming, completed, close_requested, finished, stops, transfers: page_transfers, wake } = lines;
+    let PageLines { incoming, completed, close_requested, finished, stops, transfers: page_transfers, #[cfg(test)] history: window, wake } = lines;
     let Some((mut configure, mut present, history)) = initialize() else { return };
     let mut live: Option<(u64, PageDocument)> = None;
     let mut admitted = None;
@@ -857,6 +860,8 @@ where
             }
         }
         stops.rest();
+        #[cfg(test)]
+        if let (Some(window), Some(history)) = (&window, &history) { history.tell(window); }
         match &completion {
             Completion::Resource(ResourceResult::Stylesheet { .. } | ResourceResult::Images { .. } | ResourceResult::Outside(_)) =>
                 own.awaits_frame = Some(ticket.sequence),

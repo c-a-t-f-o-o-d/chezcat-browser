@@ -49,6 +49,13 @@ impl WorkerHistory {
         Self(Rc::new(NavigationState { shared, last_request: Cell::new(0), pending: Cell::new(None) }))
     }
 
+    /// Tells the window what has changed, so that it can go on without the page.
+    #[cfg(test)]
+    pub(super) fn tell(&self, window: &crate::loader::page_process::lines::Speaker) {
+        let mut stack = self.0.shared.borrow_mut();
+        if stack.has_news() { window.write(|out| stack.write_news(out)); }
+    }
+
     fn controls(&self, stack: &Stack, page_key: PageKey) -> TraversalView {
         let pending = self.0.pending.get().filter(|p| p.token.page_key == page_key);
         let index = pending.and_then(|p| match p.kind {

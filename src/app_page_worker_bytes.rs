@@ -15,6 +15,7 @@ use crate::script_request_core::{Consumer, Failure, TargetScope, TransferNews};
 use crate::scripting::{DynamicImage, Navigation as PageNavigation};
 use crate::session_history::ScrollRestoration;
 use crate::loader::page_process::lines::{Link, Speaker, PAGES};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use crate::wire::{read_whole, wire, Broken, Input, Output, Pick, Wire};
 
 wire!(struct PageKey { tab, document, generation });
@@ -129,6 +130,26 @@ const LINES: u64 = 7;
 
 fn nothing(_: &mut Input<'_>) -> Result<(), Broken> { Err(Broken::Value) }
 
+/// The history of a tab as its page has told it. The page has the one that
+/// counts, for as long as it lives.
+struct Copy { stack: Option<Stack>, ended: bool }
+
+fn held(copy: &Mutex<Copy>) -> MutexGuard<'_, Copy> { copy.lock().unwrap_or_else(PoisonError::into_inner) }
+
+/// Hears the page. When the page has gone, in its own time or not, the history
+/// goes back to the tab.
+struct Keeper { copy: Arc<Mutex<Copy>>, release: mpsc::SyncSender<Stack>, wake: Wake }
+
+impl Drop for Keeper {
+    fn drop(&mut self) {
+        let mut copy = held(&self.copy);
+        copy.ended = true;
+        if let Some(stack) = copy.stack.take() { let _ = self.release.try_send(stack); }
+        drop(copy);
+        (self.wake)();
+    }
+}
+
 impl PageWorkers {
     /// A page thread in the page process of the tab. The last value asks for
     /// its views.
@@ -151,12 +172,9 @@ impl PageWorkers {
         let changed = transfers.clone();
         link.hear(first + CHANGES, move |input| changed.hear(input));
         let (release, returned) = mpsc::sync_channel(1);
-        let woken = wake.clone();
-        link.hear(first + HISTORY_BACK, move |input| {
-            let _ = release.try_send(Stack::read(input)?);
-            woken();
-            Ok(())
-        });
+        let copy = Arc::new(Mutex::new(Copy { stack: None, ended: false }));
+        let keeper = Keeper { copy: copy.clone(), release, wake: wake.clone() };
+        link.hear(first + HISTORY_BACK, move |input| held(&keeper.copy).stack.as_mut().ok_or(Broken::Value)?.hear_news(input));
         let notices = link.speak(first + NOTICES);
         link.hear(first + REPORTS, self.broadcasts.borrow_mut().connect_there(tab, wake, notices));
         link.hear(first + LIFE, move |input| { let _ = &permit; nothing(input) });
@@ -179,7 +197,12 @@ impl PageWorkers {
             Ok(())
         }));
         let speaker = link.speak(first + HISTORY);
-        let sender = To::There(Box::new(move |stack: Stack| if speaker.say(&stack) { Ok(()) } else { Err(SendError(stack)) }));
+        let sender = To::There(Box::new(move |stack: Stack| {
+            let mut copy = held(&copy);
+            if copy.ended || !speaker.say(&stack) { return Err(SendError(stack)); }
+            copy.stack = Some(stack);
+            Ok(())
+        }));
         let stops = StopSender::there(link.speak(first + STOPS));
         let worker = self.hold(tab, queue_capacity, WindowLines { commands, events, close, frames, stops, transfers });
         Ok((worker, HistoryHandoff { tab, number, sender, returned }, link.speak(first + VIEWS)))
@@ -211,7 +234,8 @@ pub(crate) fn begin_there(link: &Link, input: &mut Input<'_>) -> Result<(), Brok
     link.hear(first + HISTORY, move |input| { let _ = history.send(Stack::read(input)?); Ok(()) });
     let (mail, notices) = PageEnd::there(link.speak(first + REPORTS));
     link.hear(first + NOTICES, notices);
-    let back = link.speak(first + HISTORY_BACK);
+    let window = Arc::new(link.speak(first + HISTORY_BACK));
+    let last = window.clone();
     let events = link.speak(first + EVENTS);
     let views = link.speak(first + FRAMES);
     let lines = PageLines {
@@ -219,10 +243,11 @@ pub(crate) fn begin_there(link: &Link, input: &mut Input<'_>) -> Result<(), Brok
         completed: To::There(Box::new(move |event: Event| if events.say(&event) { Ok(()) } else { Err(SendError(event)) })),
         finished: page_inbox::Sender::there(link.side(), move |view| { views.say(&view); }),
         transfers: Changes::there(link.speak(first + CHANGES)),
+        history: Some(window),
         // Each message wakes the window itself.
         wake: Arc::new(|| {}),
     };
-    start_page(link.side(), lines, life, look, with_history(stack, move |stack| { back.say(&stack); }, mail, present)).map_err(|_| Broken::Value)
+    start_page(link.side(), lines, life, look, with_history(stack, move |mut stack| if stack.has_news() { last.write(|out| stack.write_news(out)); }, mail, present)).map_err(|_| Broken::Value)
 }
 
 impl<C: Wire> Command<C> {

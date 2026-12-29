@@ -337,6 +337,9 @@ pub(crate) struct Stack {
     // The last structural revision that selected or rewrote the active slot.
     // Scroll updates still invalidate prepared operations through `revision`.
     active_entry_revision: u64,
+    /// The entries that the copy of the window does not have like this yet.
+    #[cfg(test)]
+    news: history_bytes::News,
 }
 
 /// Per-tab chrome state. POST bytes, script state and locations stay in the stack.
@@ -476,6 +479,8 @@ impl Stack {
             limit,
             revision: 0,
             active_entry_revision: 0,
+            #[cfg(test)]
+            news: Default::default(),
         }
     }
     pub(crate) fn len(&self) -> usize {
@@ -660,6 +665,12 @@ impl Stack {
             prior_mode: None,
         })
     }
+    /// For the copy of the window, when the page is in another process.
+    fn has_changed(&mut self, _index: usize) {
+        #[cfg(test)]
+        self.news.add(_index);
+    }
+
     pub(crate) fn commit(&mut self, mut change: Change) -> Result<(), String> {
         if self.revision != change.revision {
             return Err("Session entry preparation became stale.".into());
@@ -671,11 +682,14 @@ impl Stack {
         if let Some((index, scroll)) = change.prior_scroll {
             if let Some(entry) = self.entries.get_mut(index) {
                 entry.scroll = scroll;
+                self.has_changed(index);
             }
         }
         if let Some(mode) = change.prior_mode {
             self.entries[self.index].scroll_restoration = mode;
+            self.has_changed(self.index);
         }
+        self.has_changed(change.index);
         self.entries.truncate(change.keep);
         if change.replace {
             self.entries[change.index] = change.entry;
@@ -700,6 +714,7 @@ impl Stack {
         }
         let next = self.revision.checked_add(1).ok_or("Session revision identity exhausted.")?;
         self.entries[self.index].scroll_restoration = mode;
+        self.has_changed(self.index);
         self.revision = next;
         Ok(())
     }
@@ -713,6 +728,7 @@ impl Stack {
             .checked_add(1)
             .ok_or("Session revision identity exhausted.")?;
         self.entries[self.index].scroll = scroll;
+        self.has_changed(self.index);
         self.revision = next;
         Ok(())
     }
@@ -726,7 +742,8 @@ impl Stack {
             .revision
             .checked_add(1)
             .ok_or("Session revision identity exhausted.")?;
-        for entry in &mut self.entries {
+        for index in 0..self.entries.len() {
+            let entry = &mut self.entries[index];
             let compatible = match (&entry.location.url, &current.url) {
                 (Some(a), Some(b)) => a.same_origin(b),
                 (None, None) => {
@@ -736,6 +753,7 @@ impl Stack {
             };
             if entry.document == previous && compatible {
                 entry.document = next;
+                self.has_changed(index);
             }
         }
         self.revision = revision;
@@ -757,7 +775,10 @@ impl Stack {
             .revision
             .checked_add(1)
             .ok_or("Session revision identity exhausted.")?;
-        if let Some(scroll) = leaving { self.entries[self.index].scroll = scroll; }
+        if let Some(scroll) = leaving {
+            self.entries[self.index].scroll = scroll;
+            self.has_changed(self.index);
+        }
         if self.index != index { self.active_entry_revision = next; }
         self.index = index;
         self.revision = next;

@@ -1264,7 +1264,7 @@ mod tests {
             assert!(app.native_input_pending());
             release.send(()).unwrap();
             drive(app, |a| !a.native_page_active() && a.history.local().is_some());
-            assert!(app.status.contains("worker stopped unexpectedly"));
+            assert!(app.status.contains("ended unexpectedly. Reload"));
             assert!(app.pending.is_none() && !app.native_page_busy());
             assert_eq!(app.history_controls(), history);
             assert_eq!(app.script_epoch, source.document);
