@@ -264,9 +264,9 @@ def run_case(case, exe, folder, capture):
         checks['traversal_preserves_forward_history_length'] = False
     destination_requests = [urllib.parse.parse_qs(urllib.parse.urlsplit(row['target']).query)
         for row in requests if urllib.parse.urlsplit(row['target']).path == '/destination']
-    # ChezCat's current supported classic-script phase is post-parse interactive.
-    # This is still before complete loading; the Back/history expectations stay unchanged.
-    expected_issuer = 'complete' if case in ('postload', 'onload', 'onload-microtask') else 'http302' if case == 'http' else 'interactive'
+    # A classic script in the markup runs while the parser still reads the document,
+    # so the readiness it sees is "loading". The Back/history expectations stay unchanged.
+    expected_issuer = 'complete' if case in ('postload', 'onload', 'onload-microtask') else 'http302' if case == 'http' else 'loading'
     checks['destination_reports_actual_issuing_phase'] = bool(destination_requests) and destination_requests[0].get('issuer') == [expected_issuer]
     if case == 'postload':
         checks['completed_bridge_displayed_before_real_button'] = stages['bridge-ready'].get('title') == 'F2 bridge' and stages['bridge-ready'].get('fixture_state', {}).get('ready') == 'complete'
