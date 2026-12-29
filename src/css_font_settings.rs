@@ -1,5 +1,6 @@
-//! `font-feature-settings` and `font-variation-settings`: what a page asks of
-//! the rules and the axes of a font by their names in the file. The variants
+//! `font-feature-settings`, `font-variation-settings`, `font-language-override`
+//! and `font-named-instance`: what a page asks of the rules, the languages and
+//! the axes of a font by their names in the file. The variants
 //! by meaning are kept with them.
 //! https://www.w3.org/TR/2026/WD-css-fonts-4-20261112/#font-rend-props
 use super::*;
@@ -16,17 +17,23 @@ pub(super) type Tag = [u8; 4];
 pub(crate) struct FontSettings {
     pub(crate) features: Vec<(Tag, u32)>,
     pub(crate) variations: Arc<[(Tag, f64)]>,
+    /// The language system for a text instead of the one of its language.
+    pub(crate) language: Option<Tag>,
+    /// The instance that a rule for a face names.
+    pub(crate) instance: Option<String>,
     /// Nothing if all variants are the usual ones.
     pub(crate) variants: Option<Arc<Variants>>,
 }
 
 const FEATURES: &str = "font-feature-settings";
 const VARIATIONS: &str = "font-variation-settings";
+const LANGUAGE: &str = "font-language-override";
+const INSTANCE: &str = "font-named-instance";
 
-pub(crate) fn property(name: &str) -> bool { descriptor(name) || font_variants::property(name) }
+pub(crate) fn property(name: &str) -> bool { matches!(name, FEATURES | VARIATIONS | LANGUAGE) || font_variants::property(name) }
 
-/// Those that the rule for a face can have too.
-pub(super) fn descriptor(name: &str) -> bool { matches!(name, FEATURES | VARIATIONS) }
+/// Those that the rule for a face can have.
+pub(super) fn descriptor(name: &str) -> bool { matches!(name, FEATURES | VARIATIONS | LANGUAGE | INSTANCE) }
 
 /// The entries of a value between its commas: a tag and the text after it.
 fn entries(value: &str) -> Option<Vec<(Tag, &str)>> {
@@ -77,6 +84,25 @@ fn list<T>(value: &str, read: fn(&str) -> Option<T>) -> Option<Vec<(Tag, T)>> {
     entries(value)?.into_iter().map(|(tag, text)| Some((tag, read(text)?))).collect()
 }
 
+/// The language system, or nothing for that of the language of the text. A
+/// shorter name has spaces behind it.
+/// https://www.w3.org/TR/css-fonts-4/#font-language-override-prop
+fn language(value: &str) -> Option<Option<Tag>> {
+    let value = without_comments(value);
+    let value = value.trim();
+    if value.eq_ignore_ascii_case("normal") { return Some(None); }
+    let name = css_string(value).filter(|name| name.len() <= 4 && name.bytes().all(|byte| (0x20..0x7f).contains(&byte)))?;
+    let mut tag = *b"    ";
+    tag[..name.len()].copy_from_slice(name.as_bytes());
+    Some(Some(tag))
+}
+
+fn language_text(tag: &Option<Tag>) -> String {
+    let Some(tag) = tag else { return "normal".into() };
+    let end = tag.iter().rposition(|&byte| byte != b' ').map_or(0, |last| last + 1);
+    format!("\"{}\"", quoted(&tag[..end]))
+}
+
 /// The last value of a tag counts.
 fn single<T>(mut list: Vec<(Tag, T)>) -> Vec<(Tag, T)> {
     list.reverse();
@@ -85,11 +111,12 @@ fn single<T>(mut list: Vec<(Tag, T)>) -> Vec<(Tag, T)> {
     list
 }
 
+fn quoted(tag: &[u8]) -> String { tag.iter().flat_map(|&byte| [Some('\\').filter(|_| matches!(byte, b'"' | b'\\')), Some(char::from(byte))]).flatten().collect() }
+
 fn text<T>(list: &[(Tag, T)], value: impl Fn(&T) -> String) -> String {
     if list.is_empty() { return "normal".into(); }
     list.iter().map(|(tag, number)| {
-        let tag: String = tag.iter().flat_map(|&byte| [Some('\\').filter(|_| matches!(byte, b'"' | b'\\')), Some(char::from(byte))]).flatten().collect();
-        format!("\"{tag}\"{}", value(number))
+        format!("\"{}\"{}", quoted(tag), value(number))
     }).collect::<Vec<_>>().join(", ")
 }
 
@@ -102,6 +129,7 @@ pub(crate) fn specified(name: &str, value: &str) -> Option<String> {
     match name {
         FEATURES => list(value, feature).map(|list| feature_text(&list)),
         VARIATIONS => list(value, variation).map(|list| variation_text(&list)),
+        LANGUAGE => language(value).map(|tag| language_text(&tag)),
         _ => font_variants::specified(name, value),
     }
 }
@@ -115,6 +143,13 @@ impl FontSettings {
         if name == FEATURES {
             let Some(list) = list(value, feature) else { return false };
             self.features = single(list);
+        } else if name == LANGUAGE {
+            let Some(tag) = language(value) else { return false };
+            self.language = tag;
+        } else if name == INSTANCE {
+            let value = without_comments(value);
+            let value = value.trim();
+            self.instance = if value.eq_ignore_ascii_case("auto") { None } else if let Some(name) = css_string(value) { Some(name) } else { return false };
         } else if font_variants::property(name) {
             let mut variants = self.variants().clone();
             if !variants.read(name, value) { return false; }
@@ -130,6 +165,7 @@ impl FontSettings {
         match name {
             FEATURES => self.features = from.features.clone(),
             VARIATIONS => self.variations = from.variations.clone(),
+            LANGUAGE => self.language = from.language,
             _ => {
                 let mut variants = self.variants().clone();
                 variants.take(name, from.variants());
@@ -140,7 +176,7 @@ impl FontSettings {
 
     /// The computed value of one of the properties, or of a descriptor.
     pub(crate) fn text(&self, name: &str) -> Option<String> {
-        Some(match name { FEATURES => feature_text(&self.features), VARIATIONS => variation_text(&self.variations), name if font_variants::property(name) => self.variants().text(name), _ => return None })
+        Some(match name { FEATURES => feature_text(&self.features), VARIATIONS => variation_text(&self.variations), LANGUAGE => language_text(&self.language), name if font_variants::property(name) => self.variants().text(name), _ => return None })
     }
 
     pub(crate) fn variants(&self) -> &Variants {
@@ -156,7 +192,17 @@ impl FontSettings {
     }
 
     /// The memory that the lists take.
-    pub(crate) fn bytes(&self) -> usize { 8 * self.features.len() + 16 * self.variations.len() + self.variants.as_ref().map_or(0, |variants| std::mem::size_of_val(&**variants) + variants.bytes()) }
+    pub(crate) fn bytes(&self) -> usize { 8 * self.features.len() + 16 * self.variations.len() + self.instance.as_ref().map_or(0, String::len) + self.variants.as_ref().map_or(0, |variants| std::mem::size_of_val(&**variants) + variants.bytes()) }
+
+    /// The settings of a face with this font. The values of the instance that
+    /// the rule names count before those that it sets for single axes.
+    /// https://www.w3.org/TR/css-fonts-4/#feature-variation-precedence
+    pub(crate) fn for_font(mut self, font: &crate::font::Font) -> Self {
+        if let Some(values) = self.instance.take().and_then(|name| font.named_instance(&name)) {
+            self.variations = single(values.into_iter().chain(self.variations.iter().copied()).collect()).into();
+        }
+        self
+    }
 
     pub(crate) fn shared(self) -> Option<Arc<Self>> { (self != Self::default()).then(|| Arc::new(self)) }
 }

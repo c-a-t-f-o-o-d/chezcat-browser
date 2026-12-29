@@ -385,6 +385,31 @@ fn a_language_chooses_its_own_forms() {
 }
 
 #[test]
+fn the_style_and_the_rule_choose_a_language_before_the_text() {
+    let file = std::sync::Arc::new(crate::font::Font::parse(&turkish()).unwrap());
+    let shaped = |rule: &str, own: &str, language: Option<&[u8; 4]>| {
+        let rule = crate::css::font_faces(&format!("@font-face{{font-family:F;src:url(a.ttf);{rule}}}")).remove(0);
+        let mut book = Book::empty();
+        book.add_page_font(&rule, &file).unwrap();
+        let mut settings = crate::css::FontSettings::default();
+        assert!(settings.read("font-language-override", own));
+        let font = FontSpec::new(&book, &["F".into()], 400, false, 100.0).unwrap().with_language(language.copied()).with_settings(settings.shared());
+        // Again, so that remembered words stay apart.
+        assert_eq!(ids(&font.shape("oo")), ids(&font.shape("oo")));
+        (ids(&font.shape("oo"))[0], font.measure("oo"))
+    };
+    let (usual, turkish) = ((4, 120), (7, 140));
+    let rule = "font-language-override:'TRK'";
+    for (rule, own, language, expected) in [
+        ("", "normal", None, usual), ("", "'TRK'", None, turkish), ("", "'TRK '", Some(b"DEU "), turkish), ("", "'DEU'", Some(b"TRK "), usual), ("", "'trk'", Some(b"TRK "), usual), ("", "normal", Some(b"TRK "), turkish),
+        (rule, "normal", None, turkish), (rule, "normal", Some(b"DEU "), turkish), (rule, "'DEU'", None, usual), (rule, "'DEU'", Some(b"TRK "), usual),
+        ("font-language-override:'DEU'", "normal", Some(b"TRK "), usual), ("font-language-override:'DEU'", "'TRK'", None, turkish),
+    ] {
+        assert_eq!(shaped(rule, own, language), expected, "{rule} {own} {language:?}");
+    }
+}
+
+#[test]
 fn pages_give_their_language_to_the_font() {
     let mut book = Book::empty();
     book.add("Turkish".into(), 400, false, Arc::new(crate::font::Font::parse(&turkish()).unwrap())).unwrap();
@@ -395,6 +420,7 @@ fn pages_give_their_language_to_the_font() {
         layout.runs.iter().map(|run| run.width()).collect::<Vec<_>>()
     };
     assert_eq!(widths("<div>oo</div><div lang=tr>oo</div><div lang=TR-tr><span>oo</span></div><div lang=de>oo</div><div lang=tr><div lang=''>oo</div></div>"), [120, 140, 140, 120, 120]);
+    assert_eq!(widths("<div style='font-language-override:\"TRK\"'>oo<div lang=de>oo</div><div style='font-language-override:normal'>oo</div></div><div lang=tr style='font-language-override:\"DEU\"'>oo</div>"), [140, 140, 120, 120]);
     // A box is as wide as the form of its text.
     assert_eq!(widths("<div lang=tr style='width:139px;overflow-wrap:anywhere'>oo</div>"), [70, 70]);
 }

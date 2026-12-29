@@ -182,6 +182,9 @@ impl Shift {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Choice<'a> {
     pub(crate) language: Option<Tag>,
+    /// The language is that of the style, or the rule of the face has had its
+    /// say. It counts more than the language of the text.
+    pub(crate) settled: bool,
     pub(crate) features: &'a [(Tag, u32)],
     pub(crate) variants: &'a [(Tag, u32)],
     pub(crate) stance: Stance,
@@ -193,7 +196,7 @@ pub(crate) struct Choice<'a> {
 impl<'a> Choice<'a> {
     /// What the properties for features say. The other parts are the usual ones.
     pub(crate) fn of(settings: Option<&'a crate::css::FontSettings>) -> Self {
-        settings.map_or(Self::default(), |settings| Self { features: &settings.features, variants: &settings.variants().features, ..Self::default() })
+        settings.map_or(Self::default(), |settings| Self { features: &settings.features, variants: &settings.variants().features, language: settings.language, settled: settings.language.is_some(), ..Self::default() })
     }
 
     /// Whether the page turns a feature off by its name.
@@ -219,13 +222,15 @@ pub(crate) struct Shaper {
     ascii: OnceLock<[u128; 2]>,
     /// What the rule of the face says about features. Text can say otherwise.
     features: Vec<(Tag, u32)>,
+    /// The language system that it has instead of that of the text.
+    language: Option<Tag>,
     /// The languages that have rules of their own.
     languages: OnceLock<Vec<Tag>>,
 }
 
 impl Shaper {
-    /// A face whose rule in the page asks for these features.
-    pub(crate) fn with(features: Vec<(Tag, u32)>) -> Self { Self { features, ..Self::default() } }
+    /// A face whose rule in the page asks for these features and this language.
+    pub(crate) fn with(features: Vec<(Tag, u32)>, language: Option<Tag>) -> Self { Self { features, language, ..Self::default() } }
 
     /// Which ASCII characters the face has, and which of them have rules.
     pub(crate) fn ascii(&self, font: &Font, choice: Choice<'_>, supports: impl Fn(char) -> bool) -> [u128; 2] {
@@ -239,15 +244,18 @@ impl Shaper {
             [has, ruled(has, Choice::default())]
         });
         let choice = self.known(font, choice);
-        if choice == Choice::default() { usual } else { [usual[0], ruled(usual[0], choice)] }
+        if choice == self.known(font, Choice::default()) { usual } else { [usual[0], ruled(usual[0], choice)] }
     }
 
     /// The part of a choice that makes a difference for the font. Most fonts
-    /// have the same rules for all languages of a script.
+    /// have the same rules for all languages of a script. The language of the
+    /// style counts before that of the rule, and both before that of the text.
+    /// https://www.w3.org/TR/css-fonts-4/#feature-variation-precedence
     fn known<'a>(&self, font: &Font, choice: Choice<'a>) -> Choice<'a> {
-        let language = choice.language.filter(|language| self.languages.get_or_init(|| font.layout().languages()).contains(language));
+        let language = if choice.settled { choice.language } else { self.language.or(choice.language) };
+        let language = language.filter(|language| self.languages.get_or_init(|| font.layout().languages()).contains(language));
         let tongue = if choice.caps == Caps::Usual { Tongue::Usual } else { choice.tongue };
-        Choice { language, tongue, ..choice }
+        Choice { language, settled: self.language.is_some(), tongue, ..choice }
     }
 
     /// Whether letters of the face are kerned.
@@ -256,9 +264,9 @@ impl Shaper {
     }
 
     /// Whether the font has rules for a feature.
-    fn offers(&self, font: &Font, script: Option<Tag>, language: Option<Tag>, tag: &Tag) -> bool {
+    fn offers(&self, font: &Font, script: Option<Tag>, choice: Choice<'_>, tag: &Tag) -> bool {
         if !font.has_layout() { return false; }
-        let language = self.known(font, Choice { language, ..Choice::default() }).language;
+        let language = self.known(font, choice).language;
         let Ok(mut state) = self.state.lock() else { return false };
         let key = (script, language, *tag);
         if let Some(known) = state.offers.iter().find(|own| own.0 == key) { return known.1; }
@@ -271,8 +279,8 @@ impl Shaper {
     /// How the font writes capitals for a script. This does not depend on the
     /// characters of the text.
     /// https://www.w3.org/TR/2026/WD-css-fonts-4-20261112/#font-variant-caps-prop
-    pub(crate) fn capitals(&self, font: &Font, script: Option<Tag>, language: Option<Tag>, caps: Caps) -> Means {
-        let has = |tags: [&Tag; 2]| tags.iter().any(|tag| self.offers(font, script, language, tag));
+    pub(crate) fn capitals(&self, font: &Font, script: Option<Tag>, choice: Choice<'_>, caps: Caps) -> Means {
+        let has = |tags: [&Tag; 2]| tags.iter().any(|tag| self.offers(font, script, choice, tag));
         let small = has([b"smcp", b"c2sc"]);
         match caps {
             Caps::Petite | Caps::AllPetite if has([b"pcap", b"c2pc"]) => Means::Own(caps),
@@ -287,7 +295,7 @@ impl Shaper {
     /// page does not want those that it has.
     pub(crate) fn shifts(&self, font: &Font, script: Option<Tag>, text: &[char], choice: Choice<'_>) -> bool {
         let Some(tag) = choice.shift.feature() else { return true };
-        self.offers(font, script, choice.language, tag) && (choice.off(tag) || text.iter().all(|&character| {
+        self.offers(font, script, choice, tag) && (choice.off(tag) || text.iter().all(|&character| {
             crate::text::unseen(character) || crate::bidi::mark(character) || self.changes(font, script, character, choice, SHIFTED)
         }))
     }
@@ -295,7 +303,7 @@ impl Shaper {
     /// The place of the rules for a script in the list.
     fn rules(&self, state: &mut State, font: &Font, script: Option<Tag>, choice: Choice<'_>) -> usize {
         let choice = self.known(font, choice);
-        let Choice { language, features, variants, stance, caps, tongue, shift } = choice;
+        let Choice { language, settled: _, features, variants, stance, caps, tongue, shift } = choice;
         if let Some(at) = state.rules.iter().position(|rules| rules.script == script && rules.language == language && rules.stance == stance && *rules.features == *features && *rules.variants == *variants && (rules.caps, rules.tongue, rules.shift) == (caps, tongue, shift)) { return at; }
         let every = |tags: &[&Tag]| tags.iter().map(|tag| (**tag, ALWAYS)).collect::<Vec<_>>();
         let late = [(*b"liga", LIGATURES), (*b"clig", LIGATURES)];

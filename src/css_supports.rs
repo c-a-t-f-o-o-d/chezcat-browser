@@ -97,6 +97,7 @@ pub(crate) const PROPERTIES: &[&str] = &[
     "font-family",
     "font-feature-settings",
     "font-kerning",
+    "font-language-override",
     "font-size",
     "font-stretch",
     "font-style",

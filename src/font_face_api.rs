@@ -25,7 +25,7 @@ pub(super) fn keeps_no_argument(operation: &str) -> bool {
 }
 
 /// What an object takes, with its descriptors.
-pub(super) const BYTES: usize = 640;
+pub(super) const BYTES: usize = 672;
 
 /// What a script does to a face of the page.
 pub(crate) enum FaceChange {

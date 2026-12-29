@@ -6,7 +6,7 @@ use crate::css::{MathKind, Percentages};
 
 /// Properties that page rules supply to inline SVG besides color, fill and
 /// stroke. The flag marks inherited properties.
-const PROPERTIES: [(&str, bool); 73] = [
+const PROPERTIES: [(&str, bool); 74] = [
     ("d", false),
     ("opacity", false),
     ("fill-opacity", true),
@@ -58,6 +58,7 @@ const PROPERTIES: [(&str, bool); 73] = [
     ("font-synthesis-style", true),
     ("font-feature-settings", true),
     ("font-variation-settings", true),
+    ("font-language-override", true),
     ("font-variant", true),
     ("font-variant-ligatures", true),
     ("font-variant-caps", true),
