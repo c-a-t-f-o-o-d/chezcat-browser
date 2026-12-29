@@ -1,5 +1,7 @@
 //! Whole pages in the page process of their tab. They show and answer what
 //! they do on a thread of the window.
+use crate::app::page_presentation::frame_changes::SIZES;
+use crate::wire::{Output, Wire};
 use super::*;
 use crate::app::session::{Limits, Session};
 use crate::loader::page_process::{lines};
@@ -431,4 +433,60 @@ fn a_tab_keeps_the_entry_that_the_last_frame_of_its_page_belongs_to() {
         assert_eq!(app.location.url.as_ref().and_then(|url| url.query.as_deref()), Some("shown"));
         assert_eq!(app.history.local().unwrap().borrow().len(), 3);
     });
+}
+
+/// A page of many texts with a drawing, a line that stays, and a counter.
+fn long_page() -> &'static [u8] {
+    let mut page = String::from("<title>x</title><style>body{margin:0}#top{position:fixed;top:0;left:0}</style><div id=top>stays</div><svg width=300 height=200>");
+    for index in 0..60 { page += &format!("<path id=q{index} d='M{index} 0 L 20 20 L 5 {index} Z'/>"); }
+    page += "</svg><p id=clock>0</p>";
+    for index in 0..400 { page += &format!("<p>Paragraph {index} has <a href=#x{index}>a link</a> and a few more words in it.</p>"); }
+    page += "<script>onkeydown=function(event){if(event.key=='b')document.getElementById('q30').setAttribute('d','M0 0 H90 V90 H0 Z');else document.getElementById('clock').textContent+='1'};document.title='shown'</script>";
+    page.leak().as_bytes()
+}
+
+/// What a frame shows, without the parts that belong to one tab only.
+fn seen(app: &App) -> (Vec<u32>, i32, Vec<u8>) {
+    let frame = app.native_page_frame().unwrap();
+    let mut bytes = Output::new();
+    let shown = &frame.shown;
+    shown.write(&mut bytes);
+    (frame.canvas.pixels.clone(), frame.scroll, bytes.to_vec())
+}
+
+#[test]
+fn frames_from_a_page_process_send_changes_and_show_the_same() {
+    let site = Site::new(Box::leak(Box::new([("/", "text/html", long_page())])));
+    let (mut session, tabs) = tabs();
+    let mut frames = Vec::new();
+    for tab in [tabs[0], tabs[2]] {
+        frames.push(session.with_tab(tab, |app| {
+            app.use_system_fonts();
+            app.resize(800, 600);
+            app.navigate_location(site.at("/"), true);
+            title(app, "shown");
+            until(app, "the load", |app| !app.is_loading() && !app.native_page_busy());
+            let mut seen_frames = vec![seen(app)];
+            let mut sizes = Vec::new();
+            for step in ["again", "down", "far", "up", "key", "drawing", "gone", "back"] {
+                SIZES.lock().unwrap().remove(&app.page_side);
+                let before = app.native_page_frame().unwrap().frame_number;
+                match step { "down" => app.set_scroll(60), "far" => app.set_scroll(5000), "up" => app.set_scroll(4980), "key" => { app.set_scroll(0); app.key(0x41, false, false, false); } "drawing" => { app.key(0x42, false, false, false); } "gone" => app.set_scroll(3000), "back" => app.set_scroll(0), _ => {} }
+                app.request_native_presentation();
+                until(app, step, |app| app.native_page_frame().is_some_and(|frame| frame.frame_number > before) && !app.native_page_busy()
+                    && app.native_page_frame().unwrap().scroll == app.scroll);
+                seen_frames.push(seen(app));
+                sizes.push((step, SIZES.lock().unwrap().remove(&app.page_side)));
+            }
+            (seen_frames, sizes)
+        }).unwrap());
+    }
+    let [(there, sizes), (here, none)] = &frames[..] else { unreachable!() };
+    for (step, (there, here)) in there.iter().zip(here).enumerate() { assert!(there == here, "step {step}, scroll {} and {}", there.1, here.1); }
+    assert!(none.iter().all(|(_, sizes)| sizes.is_none()));
+    // 800x600 pixels are 1.9 MB, and the texts and targets are more.
+    let size = |step: &str| sizes.iter().find(|(name, _)| *name == step).unwrap().1.as_ref().unwrap().clone();
+    assert!(size("again").iter().all(|size| *size < 25_000), "{sizes:?}");
+    assert!(size("down").iter().all(|size| *size < 60 * 800 * 4 + 25_000), "{sizes:?}");
+    assert!(size("up").iter().all(|size| *size < 20 * 800 * 4 + 25_000), "{sizes:?}");
 }

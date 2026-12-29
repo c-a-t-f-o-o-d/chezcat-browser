@@ -7,6 +7,7 @@ use crate::html::MetaReferrerPolicy;
 use crate::http::script_referrer::Policy;
 use crate::http::{CorsSettingsMode, FetchMode, FormPostEncoding, Request, ScriptCredentials, ScriptMethod, ScriptOriginHeader, ScriptRedirect, ScriptRequest};
 use crate::http::script_request::ScriptResponseKind;
+use crate::app::page_presentation::frame_changes::Follows;
 use crate::app::{svg_animation::Layer, Focus, SelectPopup, Selection, TextPoint, View};
 use crate::css::{Hover, MediaEnvironment};
 use crate::javascript::ClassicErrorVisibility;
@@ -153,7 +154,7 @@ impl Drop for Keeper {
 impl PageWorkers {
     /// A page thread in the page process of the tab. The last value asks for
     /// its views.
-    pub(in crate::app) fn reserve_there<P: Wire + Send + 'static>(
+    pub(in crate::app) fn reserve_there<P: Follows + Send + 'static>(
         &self, tab: TabId, queue_capacity: usize, wake: Wake, link: &Link,
     ) -> io::Result<(TabPageWorker<P>, HistoryHandoff, Speaker)> {
         let number = self.number_handover()?;
@@ -167,7 +168,8 @@ impl PageWorkers {
             Ok(())
         });
         let (finished, frames) = line(self.side);
-        link.hear(first + FRAMES, move |input| { finished.send(Presentation::<PageView<P>>::read(input)?); Ok(()) });
+        let mut last = P::Last::default();
+        link.hear(first + FRAMES, move |input| { finished.send(Presentation::<PageView<P>>::read_after(&mut last, input)?); Ok(()) });
         let transfers = Arc::new(Transfers::default());
         let changed = transfers.clone();
         link.hear(first + CHANGES, move |input| changed.hear(input));
@@ -237,11 +239,11 @@ pub(crate) fn begin_there(link: &Link, input: &mut Input<'_>) -> Result<(), Brok
     let window = Arc::new(link.speak(first + HISTORY_BACK));
     let last = window.clone();
     let events = link.speak(first + EVENTS);
-    let views = link.speak(first + FRAMES);
+    let (views, shown) = (link.speak(first + FRAMES), Mutex::default());
     let lines = PageLines {
         incoming, close_requested, stops,
         completed: To::There(Box::new(move |event: Event| if events.say(&event) { Ok(()) } else { Err(SendError(event)) })),
-        finished: page_inbox::Sender::there(link.side(), move |view| { views.say(&view); }),
+        finished: page_inbox::Sender::there(link.side(), move |view: Presentation<_>| { views.write(|out| view.write_after(&mut *shown.lock().unwrap_or_else(PoisonError::into_inner), out)); }),
         transfers: Changes::there(link.speak(first + CHANGES)),
         history: Some(window),
         // Each message wakes the window itself.

@@ -15,6 +15,9 @@ type Images = HashMap<usize, Arc<Bitmap>>;
 #[cfg(test)]
 #[path = "app_page_frame_bytes.rs"]
 mod frame_bytes;
+#[cfg(test)]
+#[path = "app_page_frame_changes.rs"]
+pub(super) mod frame_changes;
 #[path = "shown_page.rs"]
 pub(crate) mod shown_page;
 #[path = "app_page_find.rs"]
