@@ -711,6 +711,261 @@ pub fn encode_embedded_pdv(identification: &EmbeddedIdentification, data_value: 
     encode(EMBEDDED_PDV_TAG, &contents).map_err(embedded_error)
 }
 
+const EXTERNAL_TAG: Tag = Tag { class: TagClass::Universal, constructed: true, number: 8 };
+const EXTERNAL_SINGLE_TAG: Tag = Tag { class: TagClass::ContextSpecific, constructed: true, number: 0 };
+const EXTERNAL_OCTETS_TAG: Tag = Tag { class: TagClass::ContextSpecific, constructed: false, number: 1 };
+const EXTERNAL_BITS_TAG: Tag = Tag { class: TagClass::ContextSpecific, constructed: false, number: 2 };
+pub const MAX_EXTERNAL_BINDINGS: usize = 256;
+
+/// X.690's historical EXTERNAL wire form admits only these three ways of
+/// identifying the abstract and transfer syntax. This is separate from the
+/// associated value notation and from INSTANCE OF's use of universal tag 8.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ExternalIdentification {
+    Syntax(Vec<Vec<u8>>),
+    PresentationContextId(Vec<u8>),
+    ContextNegotiation { context_id: Vec<u8>, transfer_oid: Vec<Vec<u8>> },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ExternalForm { SingleAsn1, OctetAligned, ArbitraryBits }
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ExternalPayloadStatus { Valid, ApplicationHandledInvalid }
+
+#[derive(Debug, Eq, PartialEq)]
+pub enum ExternalError {
+    Malformed(String),
+    Constraint,
+    UnresolvedBinding,
+    InvalidDescriptor(String),
+    Payload(String),
+    Resource(String),
+}
+
+pub struct ExternalValue<'a> {
+    pub identification: ExternalIdentification,
+    pub descriptor: Option<ObjectDescriptor>,
+    pub form: ExternalForm,
+    /// Complete inner TLV for SingleAsn1; transfer octets otherwise.
+    pub payload: &'a [u8],
+    pub unused_bits: u8,
+    pub payload_status: ExternalPayloadStatus,
+}
+
+pub struct ExternalOsiContext<'a> {
+    pub negotiating: bool,
+    pub defined: &'a [&'a [u8]],
+    pub proposed: &'a [&'a [u8]],
+}
+
+/// One immutable operation binding selects both the transfer syntax and one
+/// admitted wire form. An actual consumer must admit the form selection;
+/// the codec does not invent a universal priority among X.690 8.18's options.
+pub struct ExternalBinding<'a> {
+    pub identification: ExternalIdentification,
+    pub type_identity: &'a str,
+    pub transfer_identity: &'a str,
+    pub form: ExternalForm,
+    pub selected_type: Option<OpenValueSchema>,
+    pub validate_transfer: fn(&[u8], u8) -> Result<(), String>,
+    pub handles_invalid_encodings: Option<bool>,
+    pub application_handler: bool,
+}
+
+pub struct ExternalSchema<'a> {
+    pub bindings: &'a [ExternalBinding<'a>],
+    pub osi: Option<ExternalOsiContext<'a>>,
+    /// The caller's admitted ExternalType use-site comment permits a value
+    /// descriptor. A missing admission never gains permission from the wire.
+    pub descriptor_allowed: bool,
+}
+
+fn external_error(message: String) -> ExternalError {
+    if message.contains("limit") || message.contains("allocation") || message.contains("overflow") {
+        ExternalError::Resource(message)
+    } else {
+        ExternalError::Malformed(message)
+    }
+}
+
+fn external_context(identification: &ExternalIdentification, schema: &ExternalSchema<'_>)
+    -> Result<(), ExternalError>
+{
+    let (id, negotiating) = match identification {
+        ExternalIdentification::Syntax(_) => return Ok(()),
+        ExternalIdentification::PresentationContextId(id) => (id, false),
+        ExternalIdentification::ContextNegotiation { context_id, .. } => (context_id, true),
+    };
+    let context = schema.osi.as_ref().ok_or(ExternalError::UnresolvedBinding)?;
+    if context.negotiating != negotiating { return Err(ExternalError::Constraint); }
+    let ids = if negotiating { context.proposed } else { context.defined };
+    for candidate in ids {
+        validate_integer_contents(candidate).map_err(ExternalError::InvalidDescriptor)?;
+    }
+    if !ids.contains(&id.as_slice()) { return Err(ExternalError::Constraint); }
+    Ok(())
+}
+
+fn external_binding<'a>(identification: &ExternalIdentification, schema: &'a ExternalSchema<'a>)
+    -> Result<&'a ExternalBinding<'a>, ExternalError>
+{
+    if schema.bindings.len() > MAX_EXTERNAL_BINDINGS {
+        return Err(ExternalError::Resource("EXTERNAL binding limit exceeded.".into()));
+    }
+    external_context(identification, schema)?;
+    let mut selected = None;
+    for (index, binding) in schema.bindings.iter().enumerate() {
+        match &binding.identification {
+            ExternalIdentification::Syntax(oid) => { encode_oid(oid).map_err(ExternalError::InvalidDescriptor)?; }
+            ExternalIdentification::PresentationContextId(id) => { validate_integer_contents(id).map_err(ExternalError::InvalidDescriptor)?; }
+            ExternalIdentification::ContextNegotiation { context_id, transfer_oid } => {
+                validate_integer_contents(context_id).map_err(ExternalError::InvalidDescriptor)?;
+                encode_oid(transfer_oid).map_err(ExternalError::InvalidDescriptor)?;
+            }
+        }
+        if binding.type_identity.is_empty() || binding.transfer_identity.is_empty() {
+            return Err(ExternalError::InvalidDescriptor("Missing EXTERNAL type or transfer syntax.".into()));
+        }
+        if schema.bindings[..index].iter().any(|prior| prior.identification == binding.identification) {
+            return Err(ExternalError::InvalidDescriptor("Duplicate EXTERNAL identification binding.".into()));
+        }
+        if binding.identification == *identification { selected = Some(binding); }
+    }
+    selected.ok_or(ExternalError::UnresolvedBinding)
+}
+
+fn external_payload(payload: &[u8], unused_bits: u8, binding: &ExternalBinding<'_>)
+    -> Result<ExternalPayloadStatus, ExternalError>
+{
+    let property = binding.handles_invalid_encodings.ok_or(ExternalError::UnresolvedBinding)?;
+    let outcome = if binding.form == ExternalForm::SingleAsn1 {
+        if unused_bits != 0 { return Err(ExternalError::Constraint); }
+        let selected = binding.selected_type.ok_or(ExternalError::UnresolvedBinding)?;
+        decode_open_value(payload, selected)
+            .and_then(|_| (binding.validate_transfer)(payload, 0))
+    } else {
+        (binding.validate_transfer)(payload, unused_bits)
+    };
+    match outcome {
+        Ok(()) => Ok(ExternalPayloadStatus::Valid),
+        Err(_) if property && binding.application_handler => Ok(ExternalPayloadStatus::ApplicationHandledInvalid),
+        Err(_) if property => Err(ExternalError::UnresolvedBinding),
+        Err(error) => Err(ExternalError::Payload(error)),
+    }
+}
+
+/// Read the historical EXTERNAL sequence, keeping the selected transfer bytes
+/// and explicit invalid-payload outcome separate from a validated abstract value.
+pub fn decode_external<'a>(input: &'a [u8], schema: &ExternalSchema<'_>)
+    -> Result<ExternalValue<'a>, ExternalError>
+{
+    let outer = decode_exact(input).map_err(external_error)?;
+    if outer.tag != EXTERNAL_TAG {
+        return Err(ExternalError::Malformed("Expected constructed universal DER EXTERNAL.".into()));
+    }
+    let mut fields = Vec::new();
+    fields.try_reserve_exact(4).map_err(|_| ExternalError::Resource("EXTERNAL field allocation failed.".into()))?;
+    let mut rest = outer.value;
+    while !rest.is_empty() {
+        if fields.len() == 4 { return Err(ExternalError::Malformed("Extra EXTERNAL field.".into())); }
+        let field = decode_prefix(rest).map_err(external_error)?;
+        rest = &rest[field.full.len()..];
+        fields.push(field);
+    }
+    let mut index = 0;
+    let direct = if fields.get(index).is_some_and(|field| field.tag == OID_TAG) {
+        let value = decode_oid(fields[index].full).map_err(external_error)?;
+        index += 1;
+        Some(value)
+    } else { None };
+    let indirect = if fields.get(index).is_some_and(|field| field.tag == INTEGER_TAG) {
+        let value = decode_integer(fields[index].full).map_err(external_error)?.to_vec();
+        index += 1;
+        Some(value)
+    } else { None };
+    let descriptor = if fields.get(index).is_some_and(|field| field.tag == OBJECT_DESCRIPTOR_TAG) {
+        if !schema.descriptor_allowed { return Err(ExternalError::Constraint); }
+        let value = object_descriptor_value(fields[index])
+            .map_err(|error| ExternalError::InvalidDescriptor(format!("{error:?}")))?;
+        index += 1;
+        Some(value)
+    } else { None };
+    if index + 1 != fields.len() {
+        return Err(ExternalError::Malformed("EXTERNAL requires one final encoding choice.".into()));
+    }
+    let identification = match (direct, indirect) {
+        (Some(oid), None) => ExternalIdentification::Syntax(oid),
+        (None, Some(id)) => ExternalIdentification::PresentationContextId(id),
+        (Some(transfer_oid), Some(context_id)) =>
+            ExternalIdentification::ContextNegotiation { context_id, transfer_oid },
+        (None, None) => return Err(ExternalError::Malformed("EXTERNAL has no permitted identification.".into())),
+    };
+    let choice = fields[index];
+    let (form, payload, unused_bits) = match choice.tag {
+        EXTERNAL_SINGLE_TAG => (ExternalForm::SingleAsn1, choice.value, 0),
+        EXTERNAL_OCTETS_TAG => (ExternalForm::OctetAligned, choice.value, 0),
+        EXTERNAL_BITS_TAG => {
+            let (bits, unused) = bit_string_contents(choice.value).map_err(external_error)?;
+            (ExternalForm::ArbitraryBits, bits, unused)
+        }
+        _ => return Err(ExternalError::Malformed("Wrong EXTERNAL encoding choice tag or form.".into())),
+    };
+    let binding = external_binding(&identification, schema)?;
+    if form != binding.form { return Err(ExternalError::Constraint); }
+    let payload_status = external_payload(payload, unused_bits, binding)?;
+    Ok(ExternalValue { identification, descriptor, form, payload, unused_bits, payload_status })
+}
+
+pub fn encode_external(value: &ExternalValue<'_>, schema: &ExternalSchema<'_>)
+    -> Result<Vec<u8>, ExternalError>
+{
+    if value.payload.len() > MAX_VALUE_BYTES {
+        return Err(ExternalError::Resource("EXTERNAL payload size limit exceeded.".into()));
+    }
+    let binding = external_binding(&value.identification, schema)?;
+    if value.form != binding.form || value.payload_status != ExternalPayloadStatus::Valid {
+        return Err(ExternalError::Constraint);
+    }
+    if value.descriptor.is_some() && !schema.descriptor_allowed { return Err(ExternalError::Constraint); }
+    if external_payload(value.payload, value.unused_bits, binding)? != ExternalPayloadStatus::Valid {
+        return Err(ExternalError::Payload("Invalid EXTERNAL payload cannot be encoded as valid.".into()));
+    }
+    let mut fields = Vec::new();
+    let mut append = |field: Vec<u8>| -> Result<(), ExternalError> {
+        let size = fields.len().checked_add(field.len())
+            .ok_or_else(|| ExternalError::Resource("EXTERNAL length overflow.".into()))?;
+        if size > MAX_VALUE_BYTES { return Err(ExternalError::Resource("EXTERNAL size limit exceeded.".into())); }
+        fields.try_reserve_exact(field.len()).map_err(|_| ExternalError::Resource("EXTERNAL allocation failed.".into()))?;
+        fields.extend_from_slice(&field);
+        Ok(())
+    };
+    match &value.identification {
+        ExternalIdentification::Syntax(oid) => append(encode_oid(oid).map_err(external_error)?)?,
+        ExternalIdentification::PresentationContextId(id) => append(encode_integer(id).map_err(external_error)?)?,
+        ExternalIdentification::ContextNegotiation { context_id, transfer_oid } => {
+            append(encode_oid(transfer_oid).map_err(external_error)?)?;
+            append(encode_integer(context_id).map_err(external_error)?)?;
+        }
+    }
+    if let Some(descriptor) = &value.descriptor {
+        append(encode_object_descriptor(descriptor)
+            .map_err(|error| ExternalError::InvalidDescriptor(format!("{error:?}")))?)?;
+    }
+    let choice = match value.form {
+        ExternalForm::SingleAsn1 => encode(EXTERNAL_SINGLE_TAG, value.payload).map_err(external_error)?,
+        ExternalForm::OctetAligned if value.unused_bits == 0 =>
+            encode(EXTERNAL_OCTETS_TAG, value.payload).map_err(external_error)?,
+        ExternalForm::OctetAligned => return Err(ExternalError::Constraint),
+        ExternalForm::ArbitraryBits => encode_implicit(EXTERNAL_BITS_TAG, BIT_STRING_TAG,
+            |tlv| bit_string_value(tlv).map(|_| ()),
+            &encode_bit_string(value.payload, value.unused_bits).map_err(external_error)?)
+            .map_err(external_error)?,
+    };
+    append(choice)?;
+    encode(EXTERNAL_TAG, &fields).map_err(external_error)
+}
+
 const INTEGER_TAG: Tag = Tag { class: TagClass::Universal, constructed: false, number: 2 };
 
 /// Validate canonical signed two's-complement contents without applying a key schema.
@@ -4289,5 +4544,154 @@ mod tests {
         assert_eq!(handled.payload_status, EmbeddedPayloadStatus::ApplicationHandledInvalid);
         assert_eq!(handled.data_value, &[0, 0]);
         assert!(matches!(encode_embedded_pdv(&id, &[0, 0], &handler_schema), Err(EmbeddedPdvError::Payload(_))));
+    }
+
+    fn external_selected_transfer(bytes: &[u8], unused: u8) -> Result<(), String> {
+        if (bytes == [0xaa, 0xbb] || bytes == [2, 1, 7]) && unused == 0
+            || bytes == [0xa0] && unused == 3
+        { Ok(()) } else { Err("Selected EXTERNAL transfer refuses payload.".into()) }
+    }
+
+    fn external_any_transfer(_: &[u8], _: u8) -> Result<(), String> { Ok(()) }
+
+    #[test]
+    fn external_historical_direct_reference_descriptor_and_octets() {
+        let id = ExternalIdentification::Syntax(vec![vec![1], vec![2], vec![3]]);
+        let bindings = [ExternalBinding {
+            identification: id.clone(), type_identity: "registered type", transfer_identity: "non DER syntax",
+            form: ExternalForm::OctetAligned, selected_type: None,
+            validate_transfer: external_selected_transfer, handles_invalid_encodings: Some(false),
+            application_handler: false,
+        }];
+        let schema = ExternalSchema { bindings: &bindings, osi: None, descriptor_allowed: false };
+        let value = ExternalValue { identification: id.clone(), descriptor: None,
+            form: ExternalForm::OctetAligned, payload: &[0xaa, 0xbb], unused_bits: 0,
+            payload_status: ExternalPayloadStatus::Valid };
+        let encoded = encode_external(&value, &schema).unwrap();
+        assert_eq!(encoded, [0x28, 8, 0x06, 2, 0x2a, 3, 0x81, 2, 0xaa, 0xbb]);
+        let decoded = decode_external(&encoded, &schema).unwrap();
+        assert_eq!(decoded.identification, id);
+        assert_eq!(decoded.payload, &[0xaa, 0xbb]);
+        assert_eq!(decoded.form, ExternalForm::OctetAligned);
+        let descriptor = ObjectDescriptor { graphics: vec![DescriptorGraphic::Ir6(b'A')] };
+        let with_descriptor = ExternalValue { descriptor: Some(descriptor.clone()), ..value };
+        assert!(matches!(encode_external(&with_descriptor, &schema), Err(ExternalError::Constraint)));
+        let allowed = ExternalSchema { bindings: &bindings, osi: None, descriptor_allowed: true };
+        let described = encode_external(&with_descriptor, &allowed).unwrap();
+        assert_eq!(described, [0x28, 11, 0x06, 2, 0x2a, 3, 0x07, 1, b'A', 0x81, 2, 0xaa, 0xbb]);
+        assert_eq!(decode_external(&described, &allowed).unwrap().descriptor, Some(descriptor));
+        assert!(matches!(decode_external(&described, &schema), Err(ExternalError::Constraint)));
+        let empty_bindings = [ExternalBinding { identification: id.clone(),
+            type_identity: "registered type", transfer_identity: "non DER syntax",
+            form: ExternalForm::OctetAligned, selected_type: None,
+            validate_transfer: external_any_transfer, handles_invalid_encodings: Some(false),
+            application_handler: false }];
+        let empty_schema = ExternalSchema { bindings: &empty_bindings, osi: None, descriptor_allowed: false };
+        let empty = ExternalValue { identification: ExternalIdentification::Syntax(vec![vec![1], vec![2], vec![3]]),
+            descriptor: None, form: ExternalForm::OctetAligned, payload: &[], unused_bits: 0,
+            payload_status: ExternalPayloadStatus::Valid };
+        assert_eq!(encode_external(&empty, &empty_schema).unwrap(), [0x28, 6, 0x06, 2, 0x2a, 3, 0x81, 0]);
+    }
+
+    #[test]
+    fn external_context_and_three_payload_forms_keep_exact_boundaries() {
+        let id = ExternalIdentification::PresentationContextId(vec![7]);
+        let selected = OpenValueSchema { tag: INTEGER_TAG, validate: |tlv| integer_value(tlv).map(|_| ()) };
+        let bindings = [ExternalBinding {
+            identification: id.clone(), type_identity: "selected integer", transfer_identity: "selected DER",
+            form: ExternalForm::SingleAsn1, selected_type: Some(selected),
+            validate_transfer: external_selected_transfer, handles_invalid_encodings: Some(false),
+            application_handler: false,
+        }];
+        let defined: [&[u8]; 1] = [&[7]];
+        let proposed: [&[u8]; 1] = [&[9]];
+        let schema = ExternalSchema { bindings: &bindings, osi: Some(ExternalOsiContext {
+            negotiating: false, defined: &defined, proposed: &proposed,
+        }), descriptor_allowed: false };
+        let value = ExternalValue { identification: id.clone(), descriptor: None,
+            form: ExternalForm::SingleAsn1, payload: &[2, 1, 7], unused_bits: 0,
+            payload_status: ExternalPayloadStatus::Valid };
+        let encoded = encode_external(&value, &schema).unwrap();
+        assert_eq!(encoded, [0x28, 8, 2, 1, 7, 0xa0, 3, 2, 1, 7]);
+        assert_eq!(decode_external(&encoded, &schema).unwrap().payload, &[2, 1, 7]);
+        assert!(matches!(decode_external(&encoded, &ExternalSchema { bindings: &bindings,
+            osi: None, descriptor_allowed: false }), Err(ExternalError::UnresolvedBinding)));
+        assert!(matches!(decode_external(&encoded, &ExternalSchema { bindings: &bindings,
+            osi: Some(ExternalOsiContext { negotiating: true, defined: &defined, proposed: &proposed }),
+            descriptor_allowed: false }), Err(ExternalError::Constraint)));
+        let negotiation = ExternalIdentification::ContextNegotiation {
+            context_id: vec![9], transfer_oid: vec![vec![1], vec![2], vec![4]],
+        };
+        let bit_bindings = [ExternalBinding { identification: negotiation.clone(),
+            type_identity: "selected bits", transfer_identity: "selected bit syntax",
+            form: ExternalForm::ArbitraryBits, selected_type: None,
+            validate_transfer: external_selected_transfer, handles_invalid_encodings: Some(false),
+            application_handler: false }];
+        let bit_schema = ExternalSchema { bindings: &bit_bindings,
+            osi: Some(ExternalOsiContext { negotiating: true, defined: &defined, proposed: &proposed }),
+            descriptor_allowed: false };
+        let bit_value = ExternalValue { identification: negotiation.clone(), descriptor: None,
+            form: ExternalForm::ArbitraryBits, payload: &[0xa0], unused_bits: 3,
+            payload_status: ExternalPayloadStatus::Valid };
+        let bits = encode_external(&bit_value, &bit_schema).unwrap();
+        assert_eq!(bits, [0x28, 11, 6, 2, 0x2a, 4, 2, 1, 9, 0x82, 2, 3, 0xa0]);
+        let decoded = decode_external(&bits, &bit_schema).unwrap();
+        assert_eq!((decoded.identification, decoded.payload, decoded.unused_bits),
+            (negotiation, &[0xa0][..], 3));
+        assert!(matches!(decode_external(&bits, &ExternalSchema { bindings: &bit_bindings,
+            osi: Some(ExternalOsiContext { negotiating: false, defined: &defined, proposed: &proposed }),
+            descriptor_allowed: false }), Err(ExternalError::Constraint)));
+    }
+
+    #[test]
+    fn external_refuses_bad_fields_and_handles_only_invalid_inner_payload() {
+        let id = ExternalIdentification::Syntax(vec![vec![1], vec![2], vec![3]]);
+        let selected = OpenValueSchema { tag: INTEGER_TAG, validate: |tlv| integer_value(tlv).map(|_| ()) };
+        let bindings = [ExternalBinding { identification: id.clone(), type_identity: "integer",
+            transfer_identity: "DER", form: ExternalForm::SingleAsn1, selected_type: Some(selected),
+            validate_transfer: external_selected_transfer, handles_invalid_encodings: Some(true),
+            application_handler: true }];
+        let schema = ExternalSchema { bindings: &bindings, osi: None, descriptor_allowed: false };
+        let good = [0x28, 9, 6, 2, 0x2a, 3, 0xa0, 3, 2, 1, 7];
+        assert_eq!(decode_external(&good, &schema).unwrap().payload_status, ExternalPayloadStatus::Valid);
+        let invalid_inner = [0x28, 8, 6, 2, 0x2a, 3, 0xa0, 2, 2, 1];
+        let handled = decode_external(&invalid_inner, &schema).unwrap();
+        assert_eq!(handled.payload_status, ExternalPayloadStatus::ApplicationHandledInvalid);
+        assert_eq!(handled.payload, &[2, 1]);
+        let refusing_bindings = [ExternalBinding { identification: id.clone(), type_identity: "integer",
+            transfer_identity: "DER", form: ExternalForm::SingleAsn1, selected_type: Some(selected),
+            validate_transfer: external_selected_transfer, handles_invalid_encodings: Some(false),
+            application_handler: false }];
+        let refusing = ExternalSchema { bindings: &refusing_bindings, osi: None, descriptor_allowed: false };
+        assert!(matches!(decode_external(&invalid_inner, &refusing), Err(ExternalError::Payload(_))));
+        let wrong_form = [0x28, 8, 6, 2, 0x2a, 3, 0x81, 2, 0xaa, 0xbb];
+        assert!(matches!(decode_external(&wrong_form, &schema), Err(ExternalError::Constraint)));
+        assert!(matches!(decode_external(&good, &ExternalSchema { bindings: &[], osi: None,
+            descriptor_allowed: false }), Err(ExternalError::UnresolvedBinding)));
+        let unknown_property_bindings = [ExternalBinding { identification: id.clone(),
+            type_identity: "integer", transfer_identity: "DER", form: ExternalForm::SingleAsn1,
+            selected_type: Some(selected), validate_transfer: external_selected_transfer,
+            handles_invalid_encodings: None, application_handler: false }];
+        assert!(matches!(decode_external(&good, &ExternalSchema { bindings: &unknown_property_bindings,
+            osi: None, descriptor_allowed: false }), Err(ExternalError::UnresolvedBinding)));
+        for malformed in [
+            &[0x30, 9, 6, 2, 0x2a, 3, 0xa0, 3, 2, 1, 7][..],
+            &[0x28, 5, 0xa0, 3, 2, 1, 7],
+            &[0x28, 13, 6, 2, 0x2a, 3, 6, 2, 0x2a, 3, 0xa0, 3, 2, 1, 7],
+            &[0x28, 12, 2, 1, 7, 6, 2, 0x2a, 3, 0xa0, 3, 2, 1, 7],
+            &[0x28, 9, 6, 2, 0x2a, 3, 0x80, 3, 2, 1, 7],
+            &[0x28, 9, 6, 2, 0x2a, 3, 0xa1, 3, 2, 1, 7],
+            &[0x28, 10, 6, 2, 0x2a, 3, 0xa0, 3, 2, 1, 7, 0],
+            &[0x28, 0x81, 9, 6, 2, 0x2a, 3, 0xa0, 3, 2, 1, 7],
+            &[0x28, 12, 7, 1, b'A', 6, 2, 0x2a, 3, 0xa0, 3, 2, 1, 7],
+        ] {
+            assert!(decode_external(malformed, &schema).is_err(), "{malformed:?}");
+        }
+        let bad_bits = [0x28, 8, 6, 2, 0x2a, 3, 0x82, 2, 3, 0xa7];
+        assert!(matches!(decode_external(&bad_bits, &schema), Err(ExternalError::Malformed(_))));
+        let huge = ExternalValue { identification: id, descriptor: None,
+            form: ExternalForm::SingleAsn1, payload: &vec![0; MAX_VALUE_BYTES + 1], unused_bits: 0,
+            payload_status: ExternalPayloadStatus::Valid };
+        assert!(matches!(encode_external(&huge, &schema), Err(ExternalError::Resource(_))));
     }
 }
