@@ -257,8 +257,8 @@ impl TextRun {
         let mut bounds = ClipRect::new(
             0,
             -1,
-            self.width(),
-            self.height().max(self.ascent() + 3) + 1,
+            self.length(),
+            self.thickness().max(self.ascent() + 3) + 1,
         );
         let mut include = |rect: ClipRect| {
             if rect.left < rect.right && rect.top < rect.bottom {
@@ -294,7 +294,7 @@ impl TextRun {
                 }
             }
         }
-        bounds
+        crate::paint::Quarters::new(ClipRect::new(0, 0, self.width(), self.height()), self.quarters).out(bounds)
     }
 }
 

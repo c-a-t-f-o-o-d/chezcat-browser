@@ -1,8 +1,10 @@
 //! The logical names of the sizes and sides of a box. Each one stands for the
 //! physical names that the direction of the element's own text gives it, so
-//! the code of the properties only knows physical names. Lines are horizontal.
+//! the code of the properties only knows physical names.
 //! https://www.w3.org/TR/css-logical-1/#box
 use super::*;
+use super::writing_mode::Axes;
+use std::sync::OnceLock;
 
 type Row = (&'static str, &'static [&'static str], &'static [&'static str]);
 
@@ -106,7 +108,35 @@ fn row(name: &str) -> Option<&'static Row> { NAMES.binary_search_by_key(&name, |
 pub(crate) fn known(name: &str) -> bool { row(name).is_some() }
 
 /// The physical names of a logical one, from start to end.
-pub(super) fn physical(name: &str, rtl: bool) -> Option<&'static [&'static str]> { row(name).map(|row| if rtl { row.2 } else { row.1 }) }
+pub(super) fn physical(name: &str, axes: impl Into<Axes>) -> Option<&'static [&'static str]> {
+    let Axes { mode, rtl } = axes.into();
+    if mode.vertical() { return NAMES.binary_search_by_key(&name, |row| row.0).ok().map(|at| turned(mode, rtl)[at].as_slice()); }
+    row(name).map(|row| if rtl { row.2 } else { row.1 })
+}
+
+/// The physical names in vertical lines, in the order of the logical ones.
+fn turned(mode: WritingMode, rtl: bool) -> &'static [Vec<&'static str>] {
+    static TURNED: [[OnceLock<Vec<Vec<&'static str>>>; 2]; 3] = [const { [const { OnceLock::new() }; 2] }; 3];
+    let place = match mode { WritingMode::VerticalLr => 1, WritingMode::SidewaysLr => 2, _ => 0 };
+    TURNED[place][usize::from(rtl)].get_or_init(|| {
+        const SIDES: [&str; 4] = ["top", "right", "bottom", "left"];
+        let sides = Axes { mode, rtl }.sides();
+        // Every physical name is one of a horizontal line too.
+        let known = |name: &str| NAMES.iter().flat_map(|row| row.1).find(|own| **own == name).copied();
+        let turn = |own: &'static str| {
+            let radius = own.ends_with("-radius");
+            let mut parts: Vec<&str> = own.split('-').map(|part| match part {
+                "width" if !own.starts_with("border") => "height",
+                "height" => "width",
+                part => SIDES.iter().position(|side| *side == part).map_or(part, |side| SIDES[sides[side]]),
+            }).collect();
+            // The names of corners begin with the upper or lower side.
+            if radius && matches!(parts[1], "left" | "right") { parts.swap(1, 2); }
+            known(&parts.join("-")).unwrap_or(own)
+        };
+        NAMES.iter().map(|row| row.1.iter().map(|own| turn(own)).collect()).collect()
+    })
+}
 
 pub(crate) fn components(name: &str) -> Option<&'static [&'static str]> {
     SHORTHANDS.binary_search_by_key(&name, |row| row.0).ok().map(|at| SHORTHANDS[at].1)
@@ -129,12 +159,14 @@ pub(crate) fn inside(name: &str) -> Vec<&'static str> {
 /// https://www.w3.org/TR/cssom-1/#set-a-css-declaration
 pub(crate) fn meet(one: &str, other: &str) -> bool {
     if one == other || !known(one) && !known(other) { return false; }
-    let shared = |rtl| {
-        let own = property_table::places(one, rtl);
-        property_table::places(other, rtl).iter().any(|place| own.contains(place))
+    let shared = |axes: Axes| {
+        let own = property_table::places(one, axes);
+        property_table::places(other, axes).iter().any(|place| own.contains(place))
     };
-    // Two logical names are the same side in both directions or in none.
-    shared(false) || !(known(one) && known(other)) && shared(true)
+    // Two logical names are the same side in every direction or in none.
+    if known(one) && known(other) { return shared(false.into()); }
+    let modes = [WritingMode::HorizontalTb, WritingMode::VerticalRl, WritingMode::VerticalLr, WritingMode::SidewaysLr];
+    modes.into_iter().any(|mode| [false, true].into_iter().any(|rtl| shared(Axes { mode, rtl })))
 }
 
 /// The value of each physical name. Two sides take one value or two, but both
@@ -161,7 +193,7 @@ pub(super) fn valid(name: &str, value: &str) -> bool {
 pub(super) fn apply(style: &mut Style, parent: &Style, declaration: &Declaration, variables: &custom_properties::Variables,
     budget: &mut custom_properties::Budget, has_element_parent: bool) {
     let name = declaration.name.as_str();
-    let Some(names) = physical(name, style.spacing_rtl) else { return };
+    let Some(names) = physical(name, style.axes()) else { return };
     let substituted = custom_properties::has_var(&declaration.value);
     let text = if substituted { variables.substitute(&declaration.value, budget).ok().flatten().unwrap_or_default() } else { declaration.value.clone() };
     let text = text.trim().to_ascii_lowercase();
@@ -188,21 +220,38 @@ fn reset(style: &mut Style, parent: &Style, names: &[&str]) {
 /// A start side inherits the start side of the parent, whose text can run the
 /// other way.
 fn inherit(style: &mut Style, parent: &Style, name: &str) {
-    let across = style.spacing_rtl != parent.spacing_rtl;
-    let same = physical(name, false) == physical(name, true);
-    if across && !same { turn(style); }
-    for name in physical(name, parent.spacing_rtl).unwrap_or_default() { custom_properties::reset_box(style, parent, name, true); }
-    if across && !same { turn(style); }
+    let (own, around) = (physical(name, style.axes()).unwrap_or_default(), physical(name, parent.axes()).unwrap_or_default());
+    if own == around {
+        for name in own { custom_properties::reset_box(style, parent, name, true); }
+        return;
+    }
+    // Take the value into a box that lies like the parent, and then the side.
+    for (own, around) in own.iter().zip(around) {
+        let mut from = parent.clone();
+        custom_properties::reset_box(&mut from, parent, around, true);
+        rename(&mut from, around, own);
+        custom_properties::reset_box(style, &from, own, true);
+    }
 }
 
-/// Exchange everything that belongs to the left and to the right side.
-fn turn(style: &mut Style) {
-    for sides in [&mut style.margin, &mut style.padding, &mut style.scroll_margin, &mut style.scroll_padding, &mut style.border_width, &mut style.inset] {
-        sides.swap(1, 3);
+/// Give a style the value of one physical side or size in another one.
+fn rename(style: &mut Style, from: &str, to: &str) {
+    if from.ends_with("width") && !from.starts_with("border") || from.ends_with("height") {
+        let from_width = from.ends_with("width");
+        if from_width == to.ends_with("width") { return; }
+        std::mem::swap(&mut style.width, &mut style.height);
+        std::mem::swap(&mut style.min_width, &mut style.min_height);
+        std::mem::swap(&mut style.max_width, &mut style.max_height);
+        return;
     }
-    style.border_solid.swap(1, 3);
-    style.border_color.swap(1, 3);
-    style.border_alpha.swap(1, 3);
+    let side = |name: &str| ["top", "right", "bottom", "left"].iter().position(|side| name.split('-').any(|part| part == *side));
+    let Some((from, to)) = side(from).zip(side(to)) else { return };
+    for sides in [&mut style.margin, &mut style.padding, &mut style.scroll_margin, &mut style.scroll_padding, &mut style.border_width, &mut style.inset] {
+        sides.swap(from, to);
+    }
+    style.border_solid.swap(from, to);
+    style.border_color.swap(from, to);
+    style.border_alpha.swap(from, to);
 }
 
 #[cfg(test)]

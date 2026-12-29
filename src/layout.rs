@@ -65,6 +65,8 @@ mod table;
 mod flex;
 #[path = "layout_focus.rs"]
 mod focus;
+#[path = "layout_turn.rs"]
+mod turn;
 #[path = "layout_box_drawing.rs"]
 mod box_drawing;
 #[cfg(test)]
@@ -393,8 +395,8 @@ struct Pending {
     depth: usize,
     x: i32,
     y: i32,
-    /// `x` is the right side of the place, not the left one.
-    from_right: bool,
+    /// Whether `x` is the right side of the place and `y` the lower one.
+    from_end: [bool; 2],
     fixed: bool,
     placed_bounds: Option<ClipRect>,
 }
@@ -406,8 +408,10 @@ struct ContainingBlock {
     width: i32,
     height: i32,
     definite_height: bool,
-    /// It is written from right to left.
+    /// It begins at its right side.
     rtl: bool,
+    /// It begins at its lower side.
+    up: bool,
 }
 
 #[derive(Debug)]
@@ -427,18 +431,26 @@ pub struct TextRun {
     pub link: Option<usize>,
     pixel_width: i32,
     pub shaped: Option<Shape>,
+    /// How often the text is turned to the right, by a quarter each time.
+    pub(crate) quarters: u8,
 }
 
 impl TextRun {
-    pub fn width(&self) -> i32 {
-        self.pixel_width
-    }
+    /// The width and the height of the text in the page.
+    pub fn width(&self) -> i32 { if self.lies() { self.thickness() } else { self.pixel_width } }
+    pub fn height(&self) -> i32 { if self.lies() { self.pixel_width } else { self.thickness() } }
+    /// Whether the text runs up or down.
+    pub(crate) fn lies(&self) -> bool { self.quarters % 2 == 1 }
+    /// How long the text is.
+    pub(crate) fn length(&self) -> i32 { self.pixel_width }
+
     pub fn ascent(&self) -> i32 {
         self.shaped
             .as_ref()
             .map_or(GLYPH_HEIGHT * self.scale, |shape| shape.ascent)
     }
-    pub fn height(&self) -> i32 {
+    /// The room of the text from its upper to its lower side.
+    pub(crate) fn thickness(&self) -> i32 {
         self.shaped
             .as_ref()
             .map_or((GLYPH_HEIGHT + 2) * self.scale, Shape::height)
@@ -455,7 +467,16 @@ impl TextRun {
     pub(crate) fn advance_to(&self, index: usize) -> i32 {
         match &self.shaped { Some(shape) if self.text != "\t" => shape.along(index), _ => self.character_x(index) }
     }
-    /// The left side and the width of a part of the text.
+    /// Where the text is, from this upper side, and how it is turned there.
+    pub(crate) fn quarters_at(&self, y: i32) -> crate::paint::Quarters {
+        crate::paint::Quarters::new(ClipRect::new(self.x, y, self.width(), self.height()), self.quarters)
+    }
+    /// The place of a part of the text in the page.
+    pub(crate) fn area(&self, start: usize, end: usize) -> ClipRect {
+        let (left, width) = self.part(start, end);
+        self.quarters_at(self.y).out(ClipRect::new(left, self.y, width, self.thickness()))
+    }
+    /// The left side and the width of a part of the text, before it is turned.
     pub(crate) fn part(&self, start: usize, end: usize) -> (i32, i32) {
         let (start, end) = (self.character_x(start), self.character_x(end));
         (self.x.saturating_add(start.min(end)), (end - start).abs())
@@ -1718,6 +1739,10 @@ struct Engine<'a> {
     /// The only element inside the document, for a part of it.
     start: Option<&'a foreign::Start>,
     viewport: ContainingBlock,
+    turns: turn::Turns,
+    /// The upper side of the letters is the lower side of the lines that are
+    /// being placed.
+    mirrored: bool,
     parents: Vec<Option<usize>>,
     next_siblings: Vec<usize>,
     spans: Vec<Option<Span>>,
@@ -2165,6 +2190,13 @@ fn format_in(
     for &node in &formula_starts {
         if styles[node].display != Display::Block { std::sync::Arc::make_mut(&mut styles[node]).display = Display::Block; }
     }
+    let turns = turn::Turns::prepare(doc, &mut styles, &parents, |node, style| {
+        let NodeKind::Element { tag, .. } = &doc.nodes[node].kind else { return false };
+        let html = doc.nodes[node].namespace == crate::html::Namespace::Html;
+        !style.skip_contents && (html && matches!(tag.as_str(), "img" | "video") || canvas_sizes.contains_key(&node) || forms::kind(doc, node).is_some()
+            || doc.nodes[node].namespace == crate::html::Namespace::Svg && tag == "svg")
+            || crate::mathml::is_root(doc, node) || formula_starts.contains(&node)
+    });
     let levels = Levels::new(doc, &styles);
     let page_rtl = scrolling::page_is_rtl(doc, &styles);
     let mut engine = Engine {
@@ -2234,7 +2266,10 @@ fn format_in(
             height: height.clamp(1, 16_384),
             definite_height: true,
             rtl: page_rtl,
+            up: false,
         },
+        turns,
+        mirrored: false,
         parents,
         next_siblings,
         spans: vec![None; doc.nodes.len()],
@@ -2262,6 +2297,7 @@ fn format_in(
     engine.close_fragments();
     engine.apply_relative();
     engine.place_positioned();
+    engine.turn_styles_back();
     #[cfg(test)]
     limits::VISITED.set([engine.visits, engine.measure_visits]);
     engine.finish_client_boxes();
@@ -2451,7 +2487,8 @@ impl<'a> Engine<'a> {
             let Some(index) = parent else {
                 break;
             };
-            let style = &self.styles[index];
+            let style = self.page_style(index);
+            let starts = scrolling::block_starts(style, self.turns.mode(index));
             if !positioned || self.transform_establishes_cb(index) || !fixed && style.position != Position::Static {
                 if let Some(record) = self.boxes.get(index) {
                     return if positioned {
@@ -2461,7 +2498,7 @@ impl<'a> Engine<'a> {
                             width: record.width + record.padding[1] + record.padding[3],
                             height: record.height + record.padding[0] + record.padding[2],
                             definite_height: true,
-                            rtl: style.spacing_rtl,
+                            rtl: starts[0], up: starts[1],
                         }
                     } else {
                         ContainingBlock {
@@ -2470,7 +2507,7 @@ impl<'a> Engine<'a> {
                             width: record.width,
                             height: record.height,
                             definite_height: record.definite_height,
-                            rtl: style.spacing_rtl,
+                            rtl: starts[0], up: starts[1],
                         }
                     };
                 }
@@ -2496,7 +2533,7 @@ impl<'a> Engine<'a> {
                                 width: right - x + padding[1] + padding[3],
                                 height: bottom - y + padding[0] + padding[2],
                                 definite_height: true,
-                                rtl: style.spacing_rtl,
+                                rtl: starts[0], up: starts[1],
                             };
                         }
                     }
@@ -2514,7 +2551,7 @@ impl<'a> Engine<'a> {
             let Some(span) = self.spans[node] else {
                 continue;
             };
-            let style = &self.styles[node];
+            let style = self.page_style(node);
             let container = self.containing_block(node, false);
             let vertical = |offset:Length| {
                 if offset.has_percentage() && !container.definite_height {
@@ -2523,14 +2560,13 @@ impl<'a> Engine<'a> {
                     self.length(offset, container.height, style)
                 }
             };
-            // The start side of the container wins an over-constrained
-            // horizontal pair, and top wins vertically.
+            // The start side of the container wins an over-constrained pair.
             let left = self.length(style.inset[3].clone(), container.width, style);
             let right = self.length(style.inset[1].clone(), container.width, style).map(|n| -n);
             let dx = if container.rtl { right.or(left) } else { left.or(right) }.unwrap_or(0);
-            let dy = vertical(style.inset[0].clone())
-                .or_else(|| vertical(style.inset[2].clone()).map(|n| -n))
-                .unwrap_or(0);
+            let top = vertical(style.inset[0].clone());
+            let bottom = vertical(style.inset[2].clone()).map(|n| -n);
+            let dy = if container.up { bottom.or(top) } else { top.or(bottom) }.unwrap_or(0);
             self.move_span(span, dx, dy);
         }
     }
@@ -2582,7 +2618,7 @@ impl<'a> Engine<'a> {
             let label = self.pending[cursor].label;
             let depth = self.pending[cursor].depth;
             let fallback = (self.pending[cursor].x, self.pending[cursor].y);
-            let from_right = self.pending[cursor].from_right;
+            let from_end = self.pending[cursor].from_end;
             cursor += 1;
             if self.finished() {
                 break;
@@ -2729,7 +2765,7 @@ impl<'a> Engine<'a> {
                         original.margin[3] == Length::Auto,
                         original.margin[1] == Length::Auto,
                     ],
-                    (fallback.0 - cb.x, from_right),
+                    (fallback.0 - cb.x, from_end[0]),
                     false,
                     cb.rtl,
                 );
@@ -2742,9 +2778,9 @@ impl<'a> Engine<'a> {
                         original.margin[0] == Length::Auto,
                         original.margin[2] == Length::Auto,
                     ],
-                    (fallback.1 - cb.y, false),
+                    (fallback.1 - cb.y, from_end[1]),
                     true,
-                    false,
+                    cb.up,
                 );
             let x=cb.x.saturating_add(offset_x);let y=cb.y.saturating_add(offset_y);
             self.used_margins.insert(node,[vertical_margin[0],horizontal_margin[1],vertical_margin[1],horizontal_margin[0]]);
@@ -3166,6 +3202,7 @@ impl<'a> Engine<'a> {
     /// direction change it.
     fn font_spec(&self, style: &Style) -> Option<FontSpec> {
         FontSpec::matching(self.fonts, &style.font_families, style.wanted_font(), style.font_size * self.zoom).map(|font| font.with_math_auto(style.math.auto).with_language(style.language).with_settings(style.font_settings.clone()).with_synthesis(style.font_choice.small_caps, style.font_choice.position).with_ligatures(style.letter_spacing == Length::Px(0.0)).with_right_to_left(false))
+            .map(|font| if style.writing.mode.typographic() { font.with_orientation(style.writing.orientation) } else { font })
     }
 
     fn length(&self, length: Length, reference: i32, style: &Style) -> Option<i32> {
@@ -3261,6 +3298,8 @@ impl<'a> Engine<'a> {
             || (GLYPH_HEIGHT * self.scale(style), 2 * self.scale(style)),
             FontSpec::metrics,
         );
+        let central = self.central(style);
+        let (ascent, descent) = (ascent - central, descent + central);
         let leading = self.line_height_with_font(style, font.as_ref())
             .saturating_sub(ascent.saturating_add(descent));
         // Normal keeps its nonnegative gap and full first-font root metrics,
@@ -3323,7 +3362,7 @@ impl<'a> Engine<'a> {
                             self.flow.line_left().saturating_add(self.flow.line_end()).saturating_sub(self.flow.x)
                         } else { self.flow.x },
                         y: self.here(),
-                        from_right: self.flow.rtl,
+                        from_end: [self.flow.rtl, false],
                         fixed,
                         placed_bounds: None,
                     });
@@ -3440,6 +3479,11 @@ impl<'a> Engine<'a> {
                     self.end_line(&style);
                     self.clear_line(style.clear);
                     self.separate("\n");
+                    return;
+                }
+                if self.turns.holds(index) {
+                    if let Some(id) = self.anchor_label(index) { self.anchor(index, id, self.here()); }
+                    if style.display.block_level() { self.block(index, &style, link, depth); } else { self.inline_block(index, &style, link, depth); }
                     return;
                 }
                 if !style.skip_contents && (tag == "img" || self.video(index) || self.canvas(index) || self.vector(index)) {

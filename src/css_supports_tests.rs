@@ -126,7 +126,7 @@ fn properties_of_drawings_grids_and_formulas_have_their_values() {
         }
     }
     // A page has to show its replacement for what only drawings follow.
-    for text in ["filter:none", "clip-path:none", "mask:none", "mix-blend-mode:multiply", "writing-mode:vertical-rl", "transform-origin:0 0"] {
+    for text in ["filter:none", "clip-path:none", "mask:none", "mix-blend-mode:multiply", "text-combine-upright:all", "transform-origin:0 0"] {
         assert!(!rule(&format!("({text})")), "{text}");
     }
     assert!(DRAWING.is_sorted() && PROPERTIES.is_sorted());

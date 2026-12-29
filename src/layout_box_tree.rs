@@ -155,7 +155,9 @@ impl BoxTree {
 
     /// Put the places of a finished line on its base line. `shift` is the
     /// alignment of the line and `end` the end of its content before that.
-    pub(super) fn close_places(&mut self, context: Option<usize>, baseline: i32, shift: i32, end: i32, sides: Option<i32>, line: &[line_boxes::Side]) {
+    /// `mirror` is the sum of the upper and the lower edge of a line whose
+    /// letters stand on their upper side.
+    pub(super) fn close_places(&mut self, context: Option<usize>, baseline: i32, shift: i32, end: i32, sides: Option<i32>, mirror: Option<i32>, line: &[line_boxes::Side]) {
         let boxes = &mut self.boxes;
         self.open_places.retain(|place| {
             if place.context != context { return true; }
@@ -166,6 +168,7 @@ impl BoxTree {
             if let Some(sides) = sides { record.x = sides.saturating_sub(record.x).saturating_sub(record.width); }
             record.x = record.x.saturating_add(shift);
             record.y = baseline.saturating_sub(place.ascent).saturating_sub(place.stand.raise).saturating_sub(Engine::above(line, place.stand.apart));
+            if let Some(sum) = mirror { record.y = sum.saturating_sub(record.y).saturating_sub(record.height); }
             false
         });
     }
@@ -218,6 +221,8 @@ impl BoxTree {
     pub(super) fn range_mut(&mut self, range: std::ops::Range<usize>) -> impl Iterator<Item = &mut BoxRecord> {
         self.boxes[range].iter_mut().map(|item| &mut item.record)
     }
+
+    pub(super) fn items_mut(&mut self, range: std::ops::Range<usize>) -> &mut [LayoutBox] { &mut self.boxes[range] }
 
     /// The node of a box, or of the nearest box around it that has one.
     pub(super) fn owner(&self, index: usize) -> Option<usize> {

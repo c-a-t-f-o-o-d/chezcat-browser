@@ -9,26 +9,39 @@ mod shown;
 /// for the whole window if there is one.
 /// https://www.w3.org/TR/css-writing-modes-4/#principal-flow
 pub(super) fn page_is_rtl(doc: &Document, styles: &[std::sync::Arc<Style>]) -> bool {
+    let [root, body] = page_elements(doc, styles);
+    body.or(root).is_some_and(|node| block_starts(&styles[node], styles[node].writing.mode)[0])
+}
+
+/// The root element and its body, as far as they have boxes.
+pub(super) fn page_elements(doc: &Document, styles: &[std::sync::Arc<Style>]) -> [Option<usize>; 2] {
     let child = |parent: usize, name: Option<&str>| doc.nodes.get(parent)?.children.iter().copied().find(|&node| {
         doc.nodes[node].namespace == crate::html::Namespace::Html && styles[node].display != Display::None
             && matches!(&doc.nodes[node].kind, NodeKind::Element { tag, .. } if name.is_none_or(|name| tag == name))
     });
-    child(0, None).is_some_and(|root| styles[child(root, Some("body")).unwrap_or(root)].spacing_rtl)
+    let root = child(0, None);
+    [root, root.and_then(|root| child(root, Some("body")))]
+}
+
+/// Whether the lines and blocks of a box begin at its right side, and at its
+/// bottom.
+pub(super) fn block_starts(style: &Style, mode: crate::css::writing_mode::WritingMode) -> [bool; 2] {
+    turn::Turn::of(mode).ends([style.spacing_rtl, false])
 }
 
 /// Whether the scrolling area of a box starts at its right side, and at its
 /// bottom. A flex container starts where its items do.
 /// https://www.w3.org/TR/css-overflow-3/#scroll-origin-position
-fn starts(style: &Style) -> [bool; 2] {
+fn starts(style: &Style, mode: crate::css::writing_mode::WritingMode) -> [bool; 2] {
     let rtl = style.spacing_rtl;
-    if !style.display.flex_container() { return [rtl, false]; }
+    if !style.display.flex_container() { return block_starts(style, mode); }
     let across = style.flex_wrap && style.flex_wrap_reverse;
-    match style.flex_direction {
+    turn::Turn::of(mode).ends(match style.flex_direction {
         FlexDirection::Row => [rtl, across],
         FlexDirection::RowReverse => [!rtl, across],
         FlexDirection::Column => [rtl != across, false],
         FlexDirection::ColumnReverse => [rtl != across, true],
-    }
+    })
 }
 
 /// The size of the scrolling areas while they are measured, each from its start.
@@ -49,7 +62,7 @@ impl Engine<'_> {
             page: (0, 0),
             reached: vec![None; clients.len()],
         };
-        let from_end: Vec<[bool; 2]> = self.styles.iter().map(|style| starts(style)).collect();
+        let from_end: Vec<[bool; 2]> = self.styles.iter().enumerate().map(|(node, style)| starts(style, self.turns.mode(node))).collect();
         self.geometry.scroll_from_end = if from_end.iter().any(|&starts| starts != [false; 2]) { from_end } else { Vec::new() };
         self.geometry.viewport_from_right = self.viewport.rtl;
         for (node, b) in self.boxes.by_node() {

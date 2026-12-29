@@ -678,6 +678,7 @@ impl Engine<'_> {
                 fragments: Vec::new(),
                 own: None,
                 count: 0,
+                closed: false,
                 context: self.inline_context,
                 link: None,
                 control: None,

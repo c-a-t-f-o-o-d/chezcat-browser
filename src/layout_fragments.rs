@@ -13,6 +13,13 @@ pub(super) struct Fragment {
     border: [i32; 4],
 }
 
+impl Fragment {
+    pub(super) fn turn(&mut self, turn: turn::Turn, size: [i32; 2]) {
+        [self.x, self.y, self.width, self.height] = turn.place([self.x, self.y, self.width, self.height], size);
+        self.border = turn.sides(&self.border);
+    }
+}
+
 pub(super) struct Decoration {
     pub(super) node: usize,
     pub(super) before: usize,
@@ -34,6 +41,8 @@ pub(super) struct Decoration {
     pub(super) own: Option<line_boxes::Own>,
     /// How many items the fragments draw within the item limit.
     pub(super) count: usize,
+    /// Its lines are complete and have their fragments.
+    pub(super) closed: bool,
     pub(super) context: Option<usize>,
     pub(super) link: Option<usize>,
     pub(super) control: Option<usize>,
@@ -104,13 +113,18 @@ impl Engine<'_> {
             if remaining == 0 {
                 break;
             }
+            // Those of a turned box have been there before.
+            if std::mem::replace(&mut decoration.closed, true) { continue; }
+            // Letters on their upper side are seen from the other side.
+            let turned: Vec<Atom> = if self.mirrored { self.atoms[decoration.start..decoration.end].iter().map(|atom| atom.turned(turn::Turn::MIRROR, [0; 2])).collect() } else { Vec::new() };
             let mut lines: BTreeMap<usize, Vec<&Atom>> = BTreeMap::new();
-            for atom in &self.atoms[decoration.start..decoration.end] {
+            for atom in if self.mirrored { &turned[..] } else { &self.atoms[decoration.start..decoration.end] } {
                 if atom.context == decoration.context { lines.entry(atom.line).or_default().push(atom); }
             }
             let first = lines.keys().next().copied();
             let last = lines.keys().next_back().copied();
-            let padding = decoration.padding;
+            let across = if self.mirrored { turn::Turn::MIRROR } else { turn::Turn::default() };
+            let padding = across.sides(&decoration.padding);
             let rtl = decoration.rtl;
             let own = decoration.own;
             let node = decoration.node;
@@ -134,7 +148,7 @@ impl Engine<'_> {
                 })
             });
             for ((opens, closes), (left, top, right, bottom)) in parts {
-                let mut border = decoration.border;
+                let mut border = across.sides(&decoration.border);
                 if !closes { border[1] = 0; }
                 if !opens { border[3] = 0; }
                 let x = left - if opens { padding[3] + border[3] } else { 0 };
@@ -142,7 +156,9 @@ impl Engine<'_> {
                 let width = right - x + if closes { padding[1] + border[1] } else { 0 };
                 let height = bottom - y + padding[2] + border[2];
                 decoration.count += decoration.count(border);
-                decoration.fragments.push(Fragment { x, y, width, height, border });
+                let mut fragment = Fragment { x, y, width, height, border };
+                fragment.turn(across, [0; 2]);
+                decoration.fragments.push(fragment);
                 if decoration.count >= remaining {
                     decoration.count = remaining;
                     break;

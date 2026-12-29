@@ -23,11 +23,24 @@ struct Piece {
     edges: Vec<i32>,
     /// The width of the space before and behind it.
     space: [f64; 2],
+    /// How often it is turned to the right. The place is the one that it has
+    /// when the page is turned back around its corner.
+    quarters: u8,
 }
 
 /// What one character of the document takes on a line.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Spot { units: [usize; 2], left: f64, right: f64, top: f64, bottom: f64, fixed: bool, rtl: bool }
+
+/// A place in a page that is turned back by quarters, around its corner.
+fn level([x, y, width, height]: [f64; 4], quarters: u8) -> [f64; 4] {
+    match quarters % 4 {
+        0 => [x, y, width, height],
+        1 => [y, -x - width, height, width],
+        2 => [-x - width, -y - height, width, height],
+        _ => [-y - height, x, height, width],
+    }
+}
 
 impl TextPlaces {
     pub(super) fn of(layout: &Layout) -> Self {
@@ -37,13 +50,14 @@ impl TextPlaces {
             let fixed = layout.run_is_fixed(index);
             // The scene on screen is moved by the horizontal scroll offset.
             let x = f64::from(run.x) + if fixed { 0. } else { f64::from(layout.root_scroll_x()) };
-            let baseline = f64::from(run.y.saturating_add(run.ascent()));
+            let [x, y, length, height] = level([x, f64::from(run.y), f64::from(run.width()), f64::from(run.height())], run.quarters);
+            let baseline = y + f64::from(run.ascent() - run.shaped.as_ref().map_or(0, |shape| shape.central));
             let mut piece = Piece {
-                x, y: f64::from(run.y), height: f64::from(run.height()), fixed,
+                x, y, height, fixed, quarters: run.quarters,
                 characters: run.text.chars().collect(), edges: Vec::new(), space: [0.; 2],
             };
             piece.edges = (0..=piece.characters.len()).map(|at| run.character_x(at)).collect();
-            let right = x + f64::from(run.width());
+            let right = x + length;
             // The space between them, whichever of the two is on the left.
             let gap = |[from, to]: [f64; 2]| if x > to { x - to } else { from - right };
             if let Some((node, sides, _)) = previous.filter(|&(_, sides, line)| run.separator_before == " " && line == baseline && gap(sides) > 0.) {
@@ -60,8 +74,9 @@ impl TextPlaces {
         self.known = None;
         for (_, pieces) in self.nodes.iter_mut().filter(|(node, _)| moves(**node)) {
             for piece in pieces.iter_mut().filter(|piece| !piece.fixed) {
-                piece.x += delta[0];
-                piece.y += delta[1];
+                let [x, y, _, _] = level([delta[0], delta[1], 0., 0.], piece.quarters);
+                piece.x += x;
+                piece.y += y;
             }
         }
     }
@@ -194,7 +209,12 @@ impl Geometry {
             }
         };
         *host_work = host_work.checked_sub(spots.len() / 16 + 1).ok_or("DOM work limit reached while measuring text.")?;
-        Ok(parts(&spots, part).into_iter().map(|line| self.in_window([line.left, line.top, line.right - line.left, line.bottom - line.top], line.fixed)).collect())
+        // The lines of one text run all in the same direction.
+        let quarters = self.texts.as_ref().and_then(|texts| texts.nodes.get(&node)?.first()).map_or(0, |piece| piece.quarters);
+        Ok(parts(&spots, part).into_iter().map(|line| {
+            let place = level([line.left, line.top, line.right - line.left, line.bottom - line.top], 4 - quarters);
+            self.in_window(place, line.fixed)
+        }).collect())
     }
 }
 
@@ -204,7 +224,7 @@ mod tests {
 
     fn piece(text: &str, x: f64, y: f64) -> Piece {
         let characters: Vec<char> = text.chars().collect();
-        Piece { x, y, height: 10., fixed: false, edges: (0..=characters.len() as i32).map(|at| at * 5).collect(), characters, space: [0.; 2] }
+        Piece { x, y, height: 10., fixed: false, edges: (0..=characters.len() as i32).map(|at| at * 5).collect(), characters, space: [0.; 2], quarters: 0 }
     }
 
     fn found(text: &str, pieces: &[Piece], part: [usize; 2]) -> Vec<[f64; 4]> {

@@ -64,7 +64,7 @@ pub(super) struct FontSize { length: Length, needs_parent: bool, needs_root: boo
 fn read(name: &str) -> bool {
     logical_names::known(name) || custom_properties::box_property(name) || radius::property(name) || font_values::property(name) || text_values::property(name)
         || interaction_style::property(name) || grid_alignment_property(name) || overflow::property(name)
-        || matches!(name, "transform" | "translate" | "position" | "direction" | "place-items" | "place-self" | "touch-action" | "opacity"
+        || matches!(name, "transform" | "translate" | "position" | "direction" | "writing-mode" | "text-orientation" | "place-items" | "place-self" | "touch-action" | "opacity"
             | "order" | "grid-template-columns" | "grid-column" | "grid-column-start" | "grid-column-end" | "line-height" | "text-indent"
             | "overflow-wrap" | "word-break" | "line-break" | "hyphens" | "word-spacing" | "letter-spacing" | "z-index" | "background-origin" | "background-clip"
             | "background-image" | "border-spacing" | "list-style")
@@ -236,6 +236,8 @@ impl Typed {
             Self::Inset(sides) => set(&mut style.inset, sides),
             Self::Margin(sides) => set(&mut style.margin, sides),
             Self::Padding(sides) => set(&mut style.padding, sides),
+            // The text of the declaration knows the sides of vertical lines.
+            Self::Logical(_) if style.writing.mode.vertical() => return false,
             Self::Logical(sides) => for typed in &sides[usize::from(style.spacing_rtl)] { typed.apply(style, parent, stylesheet); },
             Self::Border(edges, (width, solid, color, alpha)) => for index in (0..4).filter(|&index| edges[index]) {
                 style.border_width[index] = width.clone();

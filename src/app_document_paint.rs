@@ -382,14 +382,15 @@ impl DocumentPainter<'_> {
                 PaintItem::Text(index) => {
                     let run = &self.page.runs[index];
                     let y = run.y + top - self.scroll;
-                    let h = run.height();
-                    if y + h <= top || y >= bottom {
+                    if y + run.height() <= top || y >= bottom {
                         continue;
                     }
+                    let h = run.thickness();
                     if !self.fallback_text_horizontally_visible(run) {
                         continue;
                     }
                     let color = (self.text_color)(run);
+                    canvas.turned(run.quarters_at(y), |canvas| {
                     let length = run.text.chars().count();
                     let first_match = self.matches.partition_point(|found| found.end.run < index);
                     for (i, found) in self
@@ -425,7 +426,7 @@ impl DocumentPainter<'_> {
                         );
                     }
                     if let Some(shape) = &run.shaped {
-                        shape.draw(&mut canvas, run.x, y, color);
+                        shape.draw(canvas, run.x, y, color);
                     } else {
                         let text = run.text.replace('\u{a0}', " ");
                         canvas.styled_text(run.x, y, &text, run.scale, color, run.italic);
@@ -434,7 +435,7 @@ impl DocumentPainter<'_> {
                         }
                     }
                     if run.underline {
-                        canvas.fill_rect(run.x, y + run.ascent() + 2, run.width(), 1, color);
+                        canvas.fill_rect(run.x, y + run.ascent() + 2, run.length(), 1, color);
                     }
                     // Keep search/selection readable on dark pages with light text.
                     for found in self
@@ -444,12 +445,13 @@ impl DocumentPainter<'_> {
                         .take_while(|found| found.start.run <= index)
                     {
                         if let Some((a, b)) = found.slice(index, length) {
-                            highlight_text(&mut canvas, run, y, a, b);
+                            highlight_text(canvas, run, y, a, b);
                         }
                     }
                     if let Some((a, b)) = self.selection.and_then(|s| s.slice(index, length)) {
-                        highlight_text(&mut canvas, run, y, a, b);
+                        highlight_text(canvas, run, y, a, b);
                     }
+                    });
                 }
             }
         }

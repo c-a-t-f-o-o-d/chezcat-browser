@@ -220,6 +220,7 @@ pub(crate) const PROPERTIES: &[&str] = &[
     "text-decoration",
     "text-decoration-line",
     "text-indent",
+    "text-orientation",
     "text-shadow",
     "text-transform",
     "text-wrap-mode",
@@ -237,6 +238,7 @@ pub(crate) const PROPERTIES: &[&str] = &[
     "word-break",
     "word-spacing",
     "word-wrap",
+    "writing-mode",
     "z-index",
 ];
 

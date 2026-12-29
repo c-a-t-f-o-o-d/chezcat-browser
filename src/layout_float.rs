@@ -295,7 +295,7 @@ impl Engine<'_> {
 
     /// The edges for a box with a flow of its own, which stands beside floats
     /// and not under them. Its content needs the given width.
-    fn beside(&mut self, margin: [i32; 4], needed: i32, height: i32) -> [i32; 2] {
+    pub(super) fn beside(&mut self, margin: [i32; 4], needed: i32, height: i32) -> [i32; 2] {
         loop {
             let y = self.flow.y;
             let (free, next) = self.free_between(self.floats.len(), y, y.saturating_add(height.max(1)));

@@ -98,27 +98,43 @@ impl Engine<'_> {
 
     /// The ascent and the descent of the first font.
     pub(super) fn font_metrics(&self, style: &Style) -> (i32, i32) {
-        self.font_spec(style).as_ref().map_or_else(|| (GLYPH_HEIGHT * self.scale(style), 2 * self.scale(style)), FontSpec::metrics)
+        let (ascent, descent) = self.font_spec(style).as_ref().map_or_else(|| (GLYPH_HEIGHT * self.scale(style), 2 * self.scale(style)), FontSpec::metrics);
+        let central = self.central(style);
+        (ascent - central, descent + central)
+    }
+
+    /// Letters of lines that run down meet in their middle, unless they all
+    /// lie. This is how far it is above their baseline.
+    /// https://www.w3.org/TR/css-writing-modes-4/#text-baselines
+    pub(super) fn central(&self, style: &Style) -> i32 {
+        if !Self::meets_in_the_middle(style) { return 0; }
+        self.font_spec(style).map_or_else(|| (GLYPH_HEIGHT - 2) * self.scale(style) / 2, |font| font.central())
+    }
+
+    pub(super) fn meets_in_the_middle(style: &Style) -> bool {
+        style.writing.mode.typographic() && style.writing.orientation != css::TextOrientation::Sideways
     }
 
     /// How high a kind of baseline is in the first font.
     fn height_of(&self, style: &Style, line: AlignmentBaseline) -> f32 {
         use AlignmentBaseline::*;
         let letters = || self.font_spec(style).map_or_else(|| [5.0 * self.scale(style) as f32; 2], |font| font.letter_heights());
+        let central = || self.central(style) as f32;
         match line {
-            Baseline | Alphabetic | MiddleOnBaseline => 0.0,
+            Baseline | MiddleOnBaseline => 0.0,
+            Alphabetic => -central(),
             // The usual place of it in a font that does not tell.
-            Hanging => self.font_metrics(style).0 as f32 * 0.8,
+            Hanging => (self.font_metrics(style).0 as f32 + central()) * 0.8 - central(),
             TextTop => self.font_metrics(style).0 as f32,
             TextBottom | Ideographic => -self.font_metrics(style).1 as f32,
             Central => { let (ascent, descent) = self.font_metrics(style); (ascent - descent) as f32 / 2.0 }
-            Middle => letters()[0] / 2.0,
-            Mathematical => letters()[1] / 2.0,
+            Middle => letters()[0] / 2.0 - central(),
+            Mathematical => letters()[1] / 2.0 - central(),
         }
     }
 
     /// The element whose box is around this one.
-    fn around_box(&self, node: usize) -> usize {
+    pub(super) fn around_box(&self, node: usize) -> usize {
         let mut parent = self.parents[node];
         while let Some(at) = parent {
             if self.styles[at].display != Display::Contents { return at; }
