@@ -95,7 +95,7 @@ pub struct ScriptRequest {
     pub error: Option<String>,
     pub storage_limit:usize,
     pub(crate) order: Option<usize>,
-    pub(crate) parser_network: Option<loader::ParserNetwork>,
+    pub(crate) from_markup: bool,
     pub(crate) _storage:Lease,
     pub(crate) _policy_storage:Arc<Lease>,
 }
@@ -211,7 +211,7 @@ impl Page {
         // Let the App handle navigation before collecting the native owner's
         // scripts. The Page URL can be ahead of the App after a failed projection.
         let recollect_scripts = navigation.is_some() && self.state.dynamic.pending.entries.front()
-            .is_some_and(|request| native_owner || request.parser_network.is_some());
+            .is_some_and(|request| native_owner || request.from_markup);
         let scripts = if recollect_scripts || history_delta.is_some() {
             Vec::new()
         } else {
@@ -365,7 +365,7 @@ impl Page {
                 return self.complete_written_script(doc, forms, request.node, result);
             }
             if let Some(files) = self.state.writing.rest.as_mut().and_then(|rest| rest.files.as_mut())
-                .filter(|files| request.parser_network.is_some() && files.awaits(doc, request.node))
+                .filter(|files| request.from_markup && files.awaits(doc, request.node))
             {
                 let bytes = result.as_ref().map_or_else(String::capacity, Script::payload_bytes);
                 files.keep(request, OrderedResult::new(result, bytes, &self.state.dynamic.answers, &self.state.limits));
@@ -450,9 +450,9 @@ impl Page {
 
     /// Ask for a script of the markup that has its turn when the parser
     /// reaches it.
-    pub(super) fn expect_script(&mut self, doc: &mut Document, forms: &mut Forms, entry: loader::ParserAsyncScript, network: loader::ParserNetwork) {
+    pub(super) fn expect_script(&mut self, doc: &mut Document, forms: &mut Forms, entry: loader::ParserAsyncScript) {
         self.state.writing.expect(entry.node);
-        Bridge { doc, forms, state: &mut self.state }.await_script(entry, network);
+        Bridge { doc, forms, state: &mut self.state }.await_script(entry);
     }
 
     /// Refuse a source that the document has no room for.
@@ -486,7 +486,7 @@ impl Page {
             // Written text took the element out of the page before it was parsed.
             _ if self.state.writing.dropped(request.node) => "",
             Ok(script) => {
-                if self.admit_source(&script, request.parser_network.is_some()) {
+                if self.admit_source(&script, request.from_markup) {
                     self.run_script(doc, forms, &script, Some(request.node));
                     "load"
                 } else { "error" }
@@ -499,7 +499,7 @@ impl Page {
         };
         let event_layout_changed = if event.is_empty() {
             false
-        } else if request.parser_network.is_some()
+        } else if request.from_markup
             || self.state.dom.retriable_parser_scripts.contains(&request.node)
         {
             // Parser-origin nodes are absent from the DOM-created resource
@@ -640,7 +640,7 @@ impl Bridge<'_> {
             && !self.state.dom.force_async.contains(&node);
         // An empty address only reports an error. The parser goes on.
         let parsed = self.state.writing.take_ended(node) && ordered && self.doc.attr(node, "src").is_some_and(|source| !source.trim().is_empty());
-        self.queue_external_script(node, kind, ordered && !parsed, None, false)?;
+        self.queue_external_script(node, kind, ordered && !parsed, false, false)?;
         if parsed {
             if self.doc.attr(node, "defer").is_some() { self.state.writing.defer(node); } else { self.state.writing.wait_for(node); }
         }
@@ -710,10 +710,10 @@ impl Bridge<'_> {
 
     /// Ask for a script that the parser waits for. Without a request no answer
     /// comes, and the parser must not wait.
-    fn await_script(&mut self, entry: loader::ParserAsyncScript, network: loader::ParserNetwork) {
+    fn await_script(&mut self, entry: loader::ParserAsyncScript) {
         let node = entry.node;
         let before = self.state.dynamic.in_flight;
-        let asked = self.queue_parser_async_script(entry, network);
+        let asked = self.queue_parser_async_script(entry);
         if let Some(error) = asked.err().or_else(|| (self.state.dynamic.in_flight == before).then(|| "The script was not asked for.".to_owned())) {
             let answer = OrderedResult::new(Err(error), 0, &self.state.dynamic.answers, &self.state.limits);
             self.state.writing.answers.insert(node, answer);
@@ -722,25 +722,25 @@ impl Bridge<'_> {
 
     /// The parser has reached a script whose file has another address than the
     /// one that was asked for. Its old answer counts no more.
-    pub(super) fn ask_for_moved_script(&mut self, node: usize, network: loader::ParserNetwork) {
+    pub(super) fn ask_for_moved_script(&mut self, node: usize) {
         let dynamic = &mut self.state.dynamic;
         let given_up = dynamic.give_up(node);
         dynamic.in_flight = dynamic.in_flight.saturating_sub(given_up);
         self.state.writing.answers.remove(&node);
         let entry = loader::ParserAsyncScript { node, policy_refused: false, turn: None };
-        if self.state.writing.owns(node) { return self.await_script(entry, network); }
-        if let Err(error) = self.queue_parser_async_script(entry, network) { self.state.error("Parser async script", &error); }
+        if self.state.writing.owns(node) { return self.await_script(entry); }
+        if let Err(error) = self.queue_parser_async_script(entry) { self.state.error("Parser async script", &error); }
     }
 
-    pub(super) fn queue_parser_async_script(&mut self, entry: loader::ParserAsyncScript, network: loader::ParserNetwork) -> Result<(), String> {
-        self.queue_external_script(entry.node, crate::loader::ScriptKind::Classic, false, Some(network), entry.policy_refused)
+    pub(super) fn queue_parser_async_script(&mut self, entry: loader::ParserAsyncScript) -> Result<(), String> {
+        self.queue_external_script(entry.node, crate::loader::ScriptKind::Classic, false, true, entry.policy_refused)
     }
 
-    fn queue_external_script(&mut self, node: usize, kind: crate::loader::ScriptKind, ordered: bool, parser_network: Option<loader::ParserNetwork>, parser_policy_refused: bool) -> Result<(), String> {
+    fn queue_external_script(&mut self, node: usize, kind: crate::loader::ScriptKind, ordered: bool, from_markup: bool, parser_policy_refused: bool) -> Result<(), String> {
         use crate::loader::ScriptKind;
         // Preparation after parsing sees every installed meta policy, even
         // when the script element originally preceded that policy in markup.
-        let policy_node = if parser_network.is_none() && self.state.dom.retriable_parser_scripts.contains(&node) {
+        let policy_node = if !from_markup && self.state.dom.retriable_parser_scripts.contains(&node) {
             usize::MAX
         } else {
             node
@@ -762,7 +762,7 @@ impl Bridge<'_> {
             .unwrap_or_else(crate::navigation::Location::home);
         // Async parser work shares this queue. Only an eligible script
         // created by the document can carry non-parser request metadata.
-        let insertion = if parser_network.is_none() && self.post_connection_script(node)
+        let insertion = if !from_markup && self.post_connection_script(node)
             && !self.state.dom.retriable_parser_scripts.contains(&node) && !self.state.writing.wrote_script(node)
         {
             crate::csp::ScriptInsertion::Created
@@ -789,7 +789,7 @@ impl Bridge<'_> {
             }
             let base = self.state.dynamic.base.as_ref().unwrap_or(&origin);
             // Before the first script the whole markup is in its place.
-            let ahead = parser_network.is_some() && self.state.writing.rest.is_none();
+            let ahead = from_markup && self.state.writing.rest.is_none();
             let base = if ahead { crate::css::links::base(self.doc, node, &origin, base) } else { base };
             let target = self.state.dynamic.policy.upgrade_resource(policy_node,
                 &crate::navigation::resolve(reference, base)?)?;
@@ -846,7 +846,7 @@ impl Bridge<'_> {
         let order = ordered.then_some(self.state.dynamic.next_order);
         let ordered_reservation = if order.is_some() { Some(self.prepare_ordered_script(limit)?) } else { None };
         let limits = self.state.limits;
-        let limited_total = parser_network.is_some();
+        let limited_total = from_markup;
         #[cfg(test)]
         let limited_total = limited_total || limits.test_entry_arenas;
         let source_limit = if limited_total {
@@ -856,7 +856,7 @@ impl Bridge<'_> {
         };
         let number=self.state.dynamic.asked.number();
         let request=Arc::new(ScriptRequest{number,node,policy_node,insertion,target,origin,nonce,policy:policy.clone(),cors_mode,integrity,fallback_encoding,source_limit,error,order,
-            storage_limit:limits.capacity.script_storage_bytes,parser_network,_storage:storage,_policy_storage:policy_storage.clone()});
+            storage_limit:limits.capacity.script_storage_bytes,from_markup,_storage:storage,_policy_storage:policy_storage.clone()});
         self.commit_dynamic_script_start(start);
         if let Some(mut next)=queue{next.append(&mut self.state.dynamic.pending.entries);self.state.dynamic.pending.entries=next;}
         self.state.dynamic.pending.storage.merge(queue_storage);

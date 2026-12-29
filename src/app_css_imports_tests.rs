@@ -360,3 +360,38 @@ fn a_style_element_of_a_file_imports_files() {
     });
     std::fs::remove_dir_all(&folder).unwrap();
 }
+
+/// Files of the markup and pictures share what a load may download. A file
+/// that a script asks for later has its own limit.
+#[test]
+fn only_files_of_the_markup_take_from_the_downloads_of_the_load() {
+    let sheet = |length: usize| css(&format!("#a{{width:70px}}/*{}*/", "x".repeat(length)));
+    let page = |sheet: &str, script: &str, late: &str| html("", &format!("<body><div id=a>x</div><link rel=stylesheet href={sheet}><script async src={script}></script><p id=late title={late}>"));
+    let server = Server::new(move |path, _| match path {
+        "/less" => page("/small.css", "/a.js", "/large"),
+        "/more" => page("/large.css", "/b.js", "/small"),
+        "/none" => html("", "<title>widths</title><p>none"),
+        "/small.css" => sheet(1_000),
+        "/large.css" => sheet(21_000),
+        "/small.js" | "/large.js" => Some(("200 OK\r\nContent-Type: text/javascript".into(),
+            format!("document.title='widths '+document.getElementById('a').offsetWidth;/*{}*/", "x".repeat(if path == "/small.js" { 1_000 } else { 31_000 })).into_bytes())),
+        "/a.js" | "/b.js" => Some(("200 OK\r\nContent-Type: text/javascript".into(), b"window.onload=function(){var link=document.createElement('link');link.rel='stylesheet';
+            var late=document.getElementById('late').title;link.href=late+'.css';
+            link.onload=function(){var script=document.createElement('script');script.src=late+'.js';document.body.appendChild(script)};document.body.appendChild(link)}//".iter().copied()
+            .chain(std::iter::repeat_n(b'x', if path == "/a.js" { 0 } else { 4_000 })).collect())),
+        _ => None,
+    });
+    in_both(|app| {
+        let mut left = |path: &str| {
+            title(app, |app| app.navigate_location(at(&server, path), true));
+            wait(app, |app| !app.is_loading());
+            app.load_network.as_ref().unwrap().reserve(usize::MAX, &AtomicBool::new(false)).map(|left| left.limit())
+        };
+        // Each page has loaded both sheets, one of them for its script. The
+        // script that comes last is not counted either.
+        assert_eq!(left("/less").unwrap() - left("/more").unwrap(), 24_000);
+        // Without such files the page has nothing to share.
+        assert!(left("/none").is_err());
+    });
+    assert_eq!(["/small.css", "/large.css", "/small.js", "/large.js"].map(|path| server.count(path)), [4, 4, 2, 2]);
+}

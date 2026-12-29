@@ -15,6 +15,8 @@ struct Job {
     request: ScriptOrder,
     blocking: Arc<crate::blocking::Policy>,
     network: crate::network_trace::Trace,
+    /// Set for a file that the markup names.
+    load: Option<loader::LoadNetwork>,
     cancel: Arc<AtomicBool>,
     side: loader::numbered::Side,
     _storage:Option<Lease>,
@@ -255,7 +257,7 @@ mod completion_tests {
             policy:Arc::new(crate::csp::PolicySet::default()),cors_mode:crate::http::CorsSettingsMode::NoCors,integrity:None,fallback_encoding:crate::text_codec::Encoding::UTF8,
             source_limit:crate::javascript::limits::BROWSER_CAPACITIES.source_bytes,error:None,
             storage_limit:crate::javascript::limits::BROWSER_CAPACITIES.script_storage_bytes,
-            parser_network:None,awaited:false}
+            from_markup:false,awaited:false}
     }
     fn completion(source:&str)->Completion {
         Completion{epoch:1,number:1,result:Ok(loader::Script{node:1,source:source.into(),label:"bounded completion".into()}),events:Vec::new(),_storage:None}
@@ -279,7 +281,7 @@ mod completion_tests {
         Worker{state:Arc::new((Mutex::new(Shared{queue:VecDeque::new(),completed:VecDeque::new(),payload_used:Arc::new(AtomicUsize::new(0)),active:Default::default(),stopping:false,wake:Arc::new(||{})}),Condvar::new()))}
     }
     fn job(request:ScriptOrder,epoch:u64)->Job {
-        Job{side:loader::numbered::Side::TEST,epoch,request,blocking:Arc::new(crate::blocking::Policy::default()),network:crate::network_trace::Trace::default(),cancel:Arc::new(AtomicBool::new(false)),_storage:None}
+        Job{side:loader::numbered::Side::TEST,epoch,request,blocking:Arc::new(crate::blocking::Policy::default()),network:crate::network_trace::Trace::default(),load:None,cancel:Arc::new(AtomicBool::new(false)),_storage:None}
     }
     #[test]
     fn dynamic_classic_script_csp_path_applies_only_before_redirect() {
@@ -552,9 +554,9 @@ fn fetch(
         .with_cookie_session(cookies, Some(origin.clone()))
         .with_network_trace(job.network.clone());
     let document_limit = crate::javascript::limits::BROWSER_CAPACITIES.source_bytes;
-    let mut reservation = job.request.parser_network.as_ref().map(|network| network.reserve(document_limit, &job.cancel)).transpose()?;
+    let mut reservation = job.load.as_ref().map(|network| network.reserve(document_limit, &job.cancel)).transpose()?;
     let wire_limit = reservation.as_ref().map_or(document_limit, loader::NetworkReservation::limit);
-    let mode = job.request.parser_network.as_ref().map_or(crate::http::FetchMode::Normal, loader::ParserNetwork::mode);
+    let mode = job.load.as_ref().map_or(crate::http::FetchMode::Normal, loader::LoadNetwork::mode);
     let fetched = pool.fetch(crate::http::Fetch {
         cache: mode,
         upgrade_insecure: job.request.policy.upgrades_insecure_requests(job.request.policy_node)?,
@@ -577,7 +579,7 @@ fn fetch(
             response.status
         ));
     }
-    if job.request.parser_network.is_some() {
+    if job.request.from_markup {
         loader::check_script_type(&response.headers, job.request.cors_mode == crate::http::CorsSettingsMode::NoCors
             && job.request.policy.uses_credentialless_resources() && muted_errors)?;
     } else if !loader::javascript_mime(&loader::media_type(&content_type)) {
@@ -852,6 +854,7 @@ impl App {
         }
         let job = Job {
             epoch: self.script_epoch,
+            load: self.load_network.clone().filter(|_| request.from_markup),
             request,
             blocking: Arc::new(crate::blocking::Policy::new(
                 &self.profile.data().settings.blocking,

@@ -23,7 +23,7 @@ pub(crate) struct ScriptOrder {
     pub(crate) source_limit: usize,
     pub(crate) storage_limit: usize,
     pub(crate) error: Option<String>,
-    pub(crate) parser_network: Option<loader::ParserNetwork>,
+    pub(crate) from_markup: bool,
     /// The script has its turn in the document, and the page waits for it.
     pub(crate) awaited: bool,
 }
@@ -31,7 +31,7 @@ pub(crate) struct ScriptOrder {
 #[cfg(test)]
 crate::wire::wire!(struct ScriptOrder {
     number, node, policy_node, insertion, target, origin, nonce, policy, cors_mode, integrity, fallback_encoding,
-    source_limit, storage_limit, error, parser_network, awaited,
+    source_limit, storage_limit, error, from_markup, awaited,
 });
 
 impl ScriptOrder {
@@ -100,7 +100,7 @@ impl Page {
                 source_limit: request.source_limit,
                 storage_limit: request.storage_limit,
                 error: request.error.clone(),
-                parser_network: request.parser_network.clone(),
+                from_markup: request.from_markup,
                 awaited: self.state.writing.owns(request.node),
             }
         }).collect()

@@ -110,7 +110,6 @@ pub(super) fn load_critical_resources(
     stats: &mut LoadStats,
     cancel: &AtomicBool,
     port: &Port,
-    mode: http::FetchMode,
     capacity: crate::javascript::limits::Capacities,
     stylesheet_limits: css::StylesheetLimits,
     allow_parser_async: bool,
@@ -136,7 +135,7 @@ pub(super) fn load_critical_resources(
         let tag = html::resource_name(item);
         if tag == "style" {
             let later = allow_parser_async && loaded.location.url.is_some() && loaded.scripting_blocked.is_none();
-            load_style_block(loaded, node, stylesheet_limits, &mut css_usage, later.then_some(mode), stats, cancel, port)?;
+            load_style_block(loaded, node, stylesheet_limits, &mut css_usage, later, stats, cancel, port)?;
             continue;
         }
         let sheet = css::links::link(&loaded.document, node);
@@ -546,7 +545,7 @@ pub(super) fn load_critical_resources(
             }
         })();
         if sheet_scheduled {
-            if let Err(error) = retain_parser_sheet(port.side(), &mut loaded.document, node, mode, stats.started) { result = Err(error); }
+            if let Err(error) = retain_parser_sheet(&mut loaded.document, node) { result = Err(error); }
         }
         let meta_referrer_policy = referrer_policies.get(node).copied().flatten();
         if let Some(source) = loaded.scripts.get_mut(before_source) {
@@ -558,7 +557,7 @@ pub(super) fn load_critical_resources(
                 before_source: loaded.scripts.len(), before_failure: loaded.document.parser_script_failures.len(), meta_referrer_policy,
             });
             let entry = ParserAsyncScript { node, policy_refused, turn };
-            if let Err(error) = retain_parser_async_script(port.side(), loaded, entry, script_payload, capacity.script_storage_bytes, mode, stats.started) {
+            if let Err(error) = retain_parser_async_script(loaded, entry, script_payload, capacity.script_storage_bytes) {
                 match &mut result {
                     Ok(_) => {
                         if handed_over {
@@ -614,7 +613,7 @@ pub(super) fn load_critical_resources(
 #[allow(clippy::too_many_arguments)]
 fn load_style_block(
     loaded: &mut Loaded, node: usize, limits: css::StylesheetLimits, usage: &mut css::StylesheetUsage,
-    later: Option<http::FetchMode>, stats: &mut LoadStats, cancel: &AtomicBool, port: &Port,
+    later: bool, stats: &mut LoadStats, cancel: &AtomicBool, port: &Port,
 ) -> Result<(), String> {
     let source = match css::inline_stylesheet(&loaded.document, node) {
         Ok(source) => source,
@@ -639,8 +638,8 @@ fn load_style_block(
         }
     }
     if !css::imports::any(&source) { return Ok(()); }
-    if let Some(mode) = later {
-        if let Err(error) = retain_parser_sheet(port.side(), &mut loaded.document, node, mode, stats.started) { loaded.events.push(format!("CSS node {node}: {error}")); }
+    if later {
+        if let Err(error) = retain_parser_sheet(&mut loaded.document, node) { loaded.events.push(format!("CSS node {node}: {error}")); }
         return Ok(());
     }
     let limit = limits.sheet_bytes.min(limits.document_bytes.saturating_sub(before.bytes));

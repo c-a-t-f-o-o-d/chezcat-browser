@@ -438,6 +438,7 @@ impl App {
         self.svg_sprites = Default::default();
         self.events.clear();
         self.network = Default::default();
+        self.load_network = None;
         self.inspector.navigation(&[]);
         self.page = crate::layout::build_viewport(&self.document, self.width - 12,
             self.viewport_height(), self.zoom, &Default::default(), &Default::default());
