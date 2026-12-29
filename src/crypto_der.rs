@@ -904,6 +904,122 @@ pub fn admit_generalized_time(value: &GeneralizedTime, context: GeneralizedTimeA
     Ok(())
 }
 
+const UTC_TIME_TAG: Tag = Tag { class: TagClass::Universal, constructed: false, number: 23 };
+
+/// The year field is the two encoded digits, not an inferred century. A caller
+/// must provide its actual full-year rule before using this as a calendar time.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct UtcTime {
+    pub year_digits: u8,
+    pub month: u8,
+    pub day: u8,
+    pub hour: u8,
+    pub minute: u8,
+    pub second: u8,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct UtcTimeAdmission {
+    pub full_year: Option<u16>,
+    pub leap_coverage: Option<LeapCoverage>,
+    pub validate_last_second_occurrence: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum UtcTimeCodecError {
+    Invalid(String),
+    Admission(TimeAdmissionError),
+}
+
+fn utc_time_fields(value: &UtcTime) -> bool {
+    value.year_digits <= 99 && (1..=12).contains(&value.month)
+        && (1..=31).contains(&value.day) && value.hour <= 23
+        && value.minute <= 59 && value.second <= 59
+}
+
+/// Parse canonical bytes without assuming a century. A February 29 with YY=00
+/// remains structurally readable until the caller supplies the full year.
+pub fn utc_time_value(tlv: Tlv<'_>) -> Result<UtcTime, String> {
+    let bytes = tlv.value;
+    if tlv.tag != UTC_TIME_TAG || bytes.len() != 13 || bytes[12] != b'Z'
+        || !generalized_time_digits(&bytes[..12])
+    {
+        return Err("Expected canonical primitive DER UTCTime.".into());
+    }
+    let value = UtcTime {
+        year_digits: generalized_time_field(&bytes[..2]) as u8,
+        month: generalized_time_field(&bytes[2..4]) as u8,
+        day: generalized_time_field(&bytes[4..6]) as u8,
+        hour: generalized_time_field(&bytes[6..8]) as u8,
+        minute: generalized_time_field(&bytes[8..10]) as u8,
+        second: generalized_time_field(&bytes[10..12]) as u8,
+    };
+    if !utc_time_fields(&value) {
+        return Err("Invalid DER UTCTime calendar or clock field.".into());
+    }
+    Ok(value)
+}
+
+pub fn decode_utc_time(input: &[u8]) -> Result<UtcTime, String> {
+    utc_time_value(decode_exact(input)?)
+}
+
+/// Resolve the calendar and optional last-second occurrence only from the
+/// selected consumer's explicit context. No clock, pivot or leap table is used.
+pub fn admit_utc_time(value: &UtcTime, context: UtcTimeAdmission)
+    -> Result<(), TimeAdmissionError>
+{
+    if !utc_time_fields(value) {
+        return Err(TimeAdmissionError::InapplicableOccurrence);
+    }
+    let year = context.full_year.ok_or(TimeAdmissionError::ContextUnavailable)?;
+    if year > 9999 || year % 100 != u16::from(value.year_digits) {
+        return Err(TimeAdmissionError::InapplicableOccurrence);
+    }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = match value.month {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    if value.day > days {
+        return Err(TimeAdmissionError::InapplicableOccurrence);
+    }
+    if context.validate_last_second_occurrence && value.hour == 23
+        && value.minute == 59 && value.second == 59
+    {
+        let covered = context.leap_coverage.filter(|coverage|
+            (coverage.year, coverage.month, coverage.day) ==
+            (year, value.month, value.day));
+        return match covered {
+            Some(LeapCoverage { change: Some(LeapChange::Negative), .. }) =>
+                Err(TimeAdmissionError::InapplicableOccurrence),
+            Some(_) => Ok(()),
+            None => Err(TimeAdmissionError::ContextUnavailable),
+        };
+    }
+    Ok(())
+}
+
+/// Emit the exact DER form after validating the bound calendar date. Midnight
+/// is the following day's 00:00:00 supplied by the resolved caller; a YY wrap
+/// is never treated as evidence of which full year that day belongs to.
+pub fn encode_utc_time(value: &UtcTime, context: UtcTimeAdmission)
+    -> Result<Vec<u8>, UtcTimeCodecError>
+{
+    admit_utc_time(value, context).map_err(UtcTimeCodecError::Admission)?;
+    let mut content = [b'0'; 13];
+    let fields = [value.year_digits, value.month, value.day,
+                  value.hour, value.minute, value.second];
+    for (field, pair) in fields.into_iter().zip(content[..12].chunks_exact_mut(2)) {
+        pair[0] = b'0' + field / 10;
+        pair[1] = b'0' + field % 10;
+    }
+    content[12] = b'Z';
+    encode(UTC_TIME_TAG, &content).map_err(UtcTimeCodecError::Invalid)
+}
+
 const SEQUENCE_TAG: Tag = Tag { class: TagClass::Universal, constructed: true, number: 16 };
 const SET_TAG: Tag = Tag { class: TagClass::Universal, constructed: true, number: 17 };
 pub const MAX_SEQUENCE_FIELDS: usize = 256;
@@ -1730,6 +1846,84 @@ mod tests {
         let mut too_large = generalized_time_example();
         too_large.fraction = vec![b'1'; MAX_VALUE_BYTES];
         assert!(encode_generalized_time(&too_large).is_err());
+    }
+
+    fn utc_time_example() -> UtcTime {
+        UtcTime { year_digits: 1, month: 1, day: 2, hour: 17, minute: 23, second: 45 }
+    }
+
+    fn utc_time_context(year: Option<u16>) -> UtcTimeAdmission {
+        UtcTimeAdmission { full_year: year, leap_coverage: None,
+                           validate_last_second_occurrence: false }
+    }
+
+    #[test]
+    fn utc_time_uses_tag_23_fixed_seconds_and_explicit_full_year() {
+        let value = utc_time_example();
+        let frame = b"\x17\x0d010102172345Z";
+        assert_eq!(decode_utc_time(frame).unwrap(), value);
+        assert_eq!(encode_utc_time(&value, utc_time_context(Some(2001))).unwrap(), frame);
+        assert_eq!(admit_utc_time(&value, utc_time_context(None)),
+                   Err(TimeAdmissionError::ContextUnavailable));
+        assert_eq!(admit_utc_time(&value, utc_time_context(Some(1901))), Ok(()));
+        assert_eq!(admit_utc_time(&value, utc_time_context(Some(2000))),
+                   Err(TimeAdmissionError::InapplicableOccurrence));
+    }
+
+    #[test]
+    fn utc_time_february_29_depends_on_bound_century() {
+        let value = decode_utc_time(b"\x17\x0d000229172345Z").unwrap();
+        assert_eq!(admit_utc_time(&value, utc_time_context(None)),
+                   Err(TimeAdmissionError::ContextUnavailable));
+        assert_eq!(admit_utc_time(&value, utc_time_context(Some(2000))), Ok(()));
+        assert_eq!(admit_utc_time(&value, utc_time_context(Some(1900))),
+                   Err(TimeAdmissionError::InapplicableOccurrence));
+        assert_eq!(admit_utc_time(&value, utc_time_context(Some(2001))),
+                   Err(TimeAdmissionError::InapplicableOccurrence));
+        assert_eq!(encode_utc_time(&value, utc_time_context(Some(1900))),
+                   Err(UtcTimeCodecError::Admission(TimeAdmissionError::InapplicableOccurrence)));
+    }
+
+    #[test]
+    fn utc_time_year_rollover_and_negative_leap_evidence() {
+        let before = UtcTime { year_digits: 99, month: 12, day: 31,
+                               hour: 23, minute: 59, second: 59 };
+        let after = UtcTime { year_digits: 0, month: 1, day: 1,
+                              hour: 0, minute: 0, second: 0 };
+        assert_eq!(encode_utc_time(&before, utc_time_context(Some(1999))).unwrap(),
+                   b"\x17\x0d991231235959Z");
+        assert_eq!(encode_utc_time(&after, utc_time_context(Some(2000))).unwrap(),
+                   b"\x17\x0d000101000000Z");
+        let mut context = utc_time_context(Some(1999));
+        context.validate_last_second_occurrence = true;
+        assert_eq!(admit_utc_time(&before, context), Err(TimeAdmissionError::ContextUnavailable));
+        context.leap_coverage = Some(LeapCoverage {
+            year: 1999, month: 12, day: 31, change: Some(LeapChange::Negative),
+        });
+        assert_eq!(admit_utc_time(&before, context), Err(TimeAdmissionError::InapplicableOccurrence));
+        context.leap_coverage.as_mut().unwrap().change = None;
+        assert_eq!(admit_utc_time(&before, context), Ok(()));
+    }
+
+    #[test]
+    fn utc_time_refuses_noncanonical_frames_and_invalid_fields() {
+        for bytes in [
+            b"0101021723Z".as_slice(), b"010102172345.1Z", b"010102172345+0000",
+            b"010102172360Z", b"010102242345Z", b"010002172345Z",
+            b"011302172345Z", b"010132172345Z", b"010102172345z",
+            b"01010217234\xffZ",
+        ] {
+            assert!(decode_utc_time(&encode(UTC_TIME_TAG, bytes).unwrap()).is_err(),
+                    "accepted {bytes:?}");
+        }
+        for frame in [&[][..], &[0x17][..], &[0x37, 0][..],
+                      &[0x18, 0][..], &[0x17, 0x81, 13][..],
+                      &[0x17, 13][..], &[0x17, 0, 0x17, 0][..]] {
+            assert!(decode_utc_time(frame).is_err());
+        }
+        let invalid = UtcTime { year_digits: 100, ..utc_time_example() };
+        assert_eq!(admit_utc_time(&invalid, utc_time_context(Some(2000))),
+                   Err(TimeAdmissionError::InapplicableOccurrence));
     }
 
     fn integer_component(value: Tlv<'_>) -> Result<(), String> {
