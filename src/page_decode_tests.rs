@@ -8,8 +8,15 @@ thread_local! { static SEEN: RefCell<Vec<String>> = const { RefCell::new(Vec::ne
 /// Keeps the kind of an order and its thread for the thread that waits.
 pub(super) fn note<O>(decoder: &std::thread::Thread) {
     assert_ne!(decoder.id(), std::thread::current().id());
+    keep::<O>(decoder.name().unwrap_or("?"));
+}
+
+/// The same for an order that a page process gets. Its thread there has this name.
+pub(in crate::loader) fn sent<O>() { keep::<O>("page-decode"); }
+
+fn keep<O>(thread: &str) {
     let kind = std::any::type_name::<O>().split('<').next().unwrap().rsplit("::").next().unwrap();
-    SEEN.with(|seen| seen.borrow_mut().push(format!("{kind} on {}", decoder.name().unwrap_or("?"))));
+    SEEN.with(|seen| seen.borrow_mut().push(format!("{kind} on {thread}")));
 }
 
 /// Keeps the page side of one order at one of its looks for a stop, until the
@@ -321,12 +328,8 @@ fn a_script_is_compared_before_it_is_read() {
 mod bytes {
     use super::*;
     use crate::css::imports::Wanted;
-    use crate::image::DecodedImage;
     use crate::wire::{once, wire, Pick, Wire};
-    wire!(enum DataAddress<'_> { Picture(address), Font(address) });
-    wire!(struct Picture<'_>(bytes));
     wire!(struct Stop { order, reason });
-    wire!(struct Packed { body, codings, decoded, packed });
     wire!(struct SvgFile<'_>(bytes));
     wire!(struct SvgPicture<'_>(bytes));
     once!(SvgElements { file, bytes } apart { read } if |read| read.bytes == read.file.len());
@@ -337,7 +340,6 @@ mod bytes {
         }
     }
     wire!(struct Font<'_> { bytes, part });
-    wire!(struct Script<'_> { bytes, content_type, fallback, limit, integrity, comparable });
     wire!(struct SheetFile { bytes, content_type, base, incomplete });
     wire!(struct Sheet<'_> { file, environment, limit, integrity, comparable, inline });
     wire!(struct Wanted { target, environment });
@@ -346,7 +348,6 @@ mod bytes {
     wire!(struct Film { bytes, limits, audio });
     wire!(struct Frame { clip, index });
     wire!(struct Sound { clip, from, count });
-    wire!(struct DecodedImage { bitmap, animation, notice });
 }
 
 /// The files that fetch for a page, without their tests.

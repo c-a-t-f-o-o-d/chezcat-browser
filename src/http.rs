@@ -2417,7 +2417,6 @@ pub(crate) enum ContentCoding {
     Deflate,
 }
 
-#[cfg(test)]
 crate::wire::wire!(enum ContentCoding { Identity, Gzip, Deflate });
 
 impl ContentCoding {

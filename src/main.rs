@@ -121,7 +121,6 @@ mod ui_text;
 mod url;
 mod wasm;
 mod websocket;
-#[cfg(test)]
 mod wire;
 mod x509;
 mod xpath;
@@ -131,6 +130,8 @@ use std::io::Write;
 use std::path::PathBuf;
 
 fn main() {
+    // The window starts this program again for the pages of a tab.
+    if std::env::args_os().nth(1).is_some_and(|argument| argument == loader::page_process::ARGUMENT) { loader::page_process::serve() }
     if let Err(error) = run() {
         #[cfg(target_os = "windows")]
         {

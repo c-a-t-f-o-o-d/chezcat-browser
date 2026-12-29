@@ -41,6 +41,8 @@ mod initial_viewport;
 pub(crate) use initial_viewport::{FirstView, InitialViewport, PreparedViewport, ViewportRequest};
 #[path = "page_decode.rs"]
 pub(crate) mod page_decode;
+#[path = "page_process.rs"]
+pub(crate) mod page_process;
 #[path = "page_store.rs"]
 mod page_store;
 pub(crate) use page_store::{DocumentNumber, WaitingDocument, Waits};

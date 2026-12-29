@@ -45,10 +45,24 @@ const STOP_CHECK: Duration = Duration::from_millis(10);
 pub(crate) trait Order: Crosses + Send {
     type Result: Crosses + Send;
     fn run(self, check: Check<'_>) -> Result<Self::Result, String>;
+    /// Runs it on a page side. Orders with a byte form in the product go to the
+    /// process of that side, the others to a thread.
+    fn on(self, side: Side, check: Check<'_>) -> Result<Self::Result, String> where Self: Sized { on_a_thread(side, self, check) }
+}
+
+/// Lets orders run in the page process.
+macro_rules! away {
+    () => { fn on(self, side: Side, check: Check<'_>) -> Result<Self::Result, String> { super::page_process::run(side, self, check) } };
 }
 
 /// Runs an order on this page side.
 pub(crate) fn decode<O: Order>(side: Side, order: O, check: Check<'_>) -> Result<O::Result, String> {
+    #[cfg(test)]
+    if !super::page_process::tests::has_process(side) { return on_a_thread(side, order, check); }
+    order.on(side, check)
+}
+
+fn on_a_thread<O: Order>(side: Side, order: O, check: Check<'_>) -> Result<O::Result, String> {
     #[cfg(test)]
     let order = crate::wire::across_line(side, order);
     let result = on_page_side::<O, _, ()>(side, move |_, check| order.run(check), |()| {}, check);
@@ -106,8 +120,11 @@ pub(crate) struct Packed {
     pub(crate) packed: usize,
 }
 
+crate::wire::wire!(struct Packed { body, codings, decoded, packed });
+
 impl Order for Packed {
     type Result = Vec<u8>;
+    away!();
     fn run(self, check: Check<'_>) -> Result<Vec<u8>, String> {
         let last = self.codings.iter().position(|coding| *coding != ContentCoding::Identity);
         let mut body = self.body;
@@ -127,8 +144,11 @@ impl Order for Packed {
 /// The bytes of a `data:` address.
 pub(crate) enum DataAddress<'a> { Picture(Cow<'a, str>), Font(Cow<'a, str>) }
 
+crate::wire::wire!(enum DataAddress<'_> { Picture(address), Font(address) });
+
 impl Order for DataAddress<'_> {
     type Result = Vec<u8>;
+    away!();
     fn run(self, check: Check<'_>) -> Result<Vec<u8>, String> {
         match self {
             Self::Picture(address) => crate::image_data::prepare(&address)?.bytes(&check),
@@ -139,8 +159,11 @@ impl Order for DataAddress<'_> {
 
 pub(crate) struct Picture<'a>(pub(crate) Cow<'a, [u8]>);
 
+crate::wire::wire!(struct Picture<'_>(bytes));
+
 impl Order for Picture<'_> {
     type Result = image::DecodedImage;
+    away!();
     fn run(self, check: Check<'_>) -> Result<Self::Result, String> { image::decode_asset_checked(&self.0, &check) }
 }
 
@@ -199,8 +222,11 @@ pub(crate) struct Script<'a> {
     pub(crate) comparable: bool,
 }
 
+crate::wire::wire!(struct Script<'_> { bytes, content_type, fallback, limit, integrity, comparable });
+
 impl Order for Script<'_> {
     type Result = String;
+    away!();
     fn run(self, check: Check<'_>) -> Result<String, String> {
         if let Some(metadata) = self.integrity {
             crate::subresource_integrity::verify(&metadata, self.comparable, &self.bytes, &check)?;
