@@ -36,3 +36,16 @@ fn inert_template_import_saved_child_origin_precedes_dictionary_and_source_cache
 var target=document.implementation.createDocument(null,''),source=document.createElement('template');source.innerHTML='<span>held</span>';var frame=document.createElement('iframe');frame.hidden=true;document.body.appendChild(frame);var saved=frame.contentWindow.Document.prototype.importNode,calls=0,options={get selfOnly(){calls++;return false;}},copy=saved.call(target,source,options),owner=copy.content.ownerDocument;if(copy===source||copy.ownerDocument!==target||copy.content.textContent!=='held'||owner.createAttribute('MiXeD').name!=='MiXeD'||calls!==1)throw 'genuine child realm template import';
 "#);page.set_location(&crate::navigation::address("https://other-template-import.test/",&crate::navigation::Location::home()).unwrap());let before=(doc.nodes.len(),page.state.dom_commits);assert_eq!(page.console_eval(&mut doc,&mut forms,"saved.call(target,source,options);").errors,1);assert!(page.report().contains("same-origin")||page.report().contains("Security"),"{}",page.report());assert_eq!((doc.nodes.len(),page.state.dom_commits),before);run(&mut doc,&mut forms,&mut page,"if(calls!==1||copy.content.ownerDocument!==owner||copy.content.textContent!=='held'||source.content.textContent!=='held')throw 'origin before template options or copies';");
 }
+#[test]
+fn inert_template_import_leaves_the_source_nested_contents_and_owners(){
+ let(mut doc,mut forms,mut page)=fixture();page.begin_job();page.runtime.execute(r#"
+var other=document.implementation.createHTMLDocument('other'),source=document.createElement('template');source.innerHTML='<p>Outer</p><template><b>Deep</b></template>';
+var content=source.content,nested=content.lastChild,nestedContent=nested.content,deep=nestedContent.firstChild,contentOwner=content.ownerDocument,nestedOwner=nestedContent.ownerDocument,deepOwner=deep.ownerDocument;
+var copy=other.importNode(source,true);
+if(source.content!==content||content.childNodes.length!==2||content.lastChild!==nested||content.ownerDocument!==contentOwner||nested.ownerDocument!==contentOwner)throw 'source content after import';
+if(nested.content!==nestedContent||nestedContent.childNodes.length!==1||nestedContent.firstChild!==deep||deep.textContent!=='Deep'||deep.parentNode!==nestedContent)throw 'source nested content after import';
+if(nestedContent.ownerDocument!==nestedOwner||deep.ownerDocument!==deepOwner||deepOwner===other||nestedOwner===other)throw 'source nested owners after import';
+var copyNested=copy.content.lastChild;if(copy===source||copy.ownerDocument!==other||copy.content===content||copyNested===nested||copyNested.content===nestedContent||copyNested.content.firstChild===deep||copyNested.content.firstChild.textContent!=='Deep'||copy.content.firstChild.textContent!=='Outer')throw 'copy shares nodes with the source';
+if(copy.content.ownerDocument===contentOwner||copyNested.content.ownerDocument===nestedOwner||copyNested.content.firstChild.ownerDocument===deepOwner)throw 'copy keeps a source owner';
+copyNested.content.firstChild.textContent='Changed';copyNested.content.appendChild(copyNested.content.ownerDocument.createElement('i'));if(deep.textContent!=='Deep'||nestedContent.childNodes.length!==1)throw 'edit of the copy reached the source';
+"#,&mut Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state}).unwrap();}

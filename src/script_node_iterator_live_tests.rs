@@ -96,3 +96,21 @@ fn node_iterator_live_native_mutation_budget_refusal_preserves_positions_and_rec
  p.begin_job();p.state.copy_work=0;let failed=p.runtime.execute("b.remove();",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state});assert!(failed.is_err());
  run(&mut d,&mut f,&mut p,"if(b.parentNode!==root||it.referenceNode!==b||it.pointerBeforeReferenceNode)throw 'failed native removal must not publish cursor';b.remove();if(b.parentNode!==null||it.referenceNode!==a.firstChild||it.pointerBeforeReferenceNode||it.previousNode()!==a)throw 'fresh removal recovery';");
 }
+#[test]
+fn node_iterator_removal_falls_back_to_the_last_descendant_in_tree_order(){
+ let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var mount=document.getElementById('mount'),tree='<div id=prev><span id=k1><b id=k1a></b></span><span id=k2><b id=k2a></b><i id=k2c><u id=deep></u></i></span></div><p id=victim><em id=inner></em></p>';
+function at(id){return document.getElementById(id);}
+mount.innerHTML=tree+'<p id=after></p>';var it=document.createNodeIterator(mount,NodeFilter.SHOW_ELEMENT),node;while((node=it.nextNode())&&node.id!=='inner'){}
+if(it.referenceNode!==at('inner')||it.pointerBeforeReferenceNode)throw 'fixture: reference inside the node to remove';
+var deep=at('deep'),after=at('after');at('victim').remove();
+if(it.referenceNode===at('prev')||it.referenceNode===at('k1')||it.referenceNode===at('k2')||it.referenceNode===at('k2c'))throw 'stopped above the last descendant: '+it.referenceNode.id;
+if(it.referenceNode!==deep||it.pointerBeforeReferenceNode)throw 'reference after removal: '+it.referenceNode.id;
+if(it.nextNode()!==after)throw 'next node after the fallback';
+mount.innerHTML=tree;it=document.createNodeIterator(mount,NodeFilter.SHOW_ELEMENT);while((node=it.nextNode())&&node.id!=='victim'){}
+if(it.previousNode()!==at('victim')||!it.pointerBeforeReferenceNode)throw 'fixture: pointer before the node to remove';
+deep=at('deep');at('victim').remove();
+if(it.referenceNode!==deep||it.pointerBeforeReferenceNode)throw 'no following node: '+it.referenceNode.id;
+if(it.previousNode()!==deep||it.previousNode()!==at('k2c'))throw 'previous nodes after the fallback';
+"#);
+}

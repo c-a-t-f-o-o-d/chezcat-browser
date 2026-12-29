@@ -40,3 +40,19 @@ var source=document.implementation.createHTMLDocument('template source'),templat
 var inert=new DOMParser().parseFromString('<!doctype html><html><head><script>window.cloneEscaped=true;</script></head><body><img src="https://no-clone-resource.test/image.png"><p>data</p></body></html>','text/html'),copy=inert.cloneNode(true);if(copy.defaultView!==null||copy.documentElement.ownerDocument!==copy||typeof window.cloneEscaped!=='undefined'||copy.body.lastChild.textContent!=='data')throw 'document clone remains resource inert';
 "#);assert!(!page.has_navigation_request());assert!(page.take_dynamic_scripts().is_empty()&&page.take_dynamic_stylesheets().is_empty());let(a,b,c)=page.take_image_changes();assert!(a.is_empty()&&b.is_empty()&&c.is_empty());
 }
+#[test]
+fn document_clone_keeps_each_xml_content_type(){
+ let(mut doc,mut forms,mut page)=fixture();run(&mut doc,&mut forms,&mut page,r#"
+var svg='http://www.w3.org/2000/svg',xhtml='http://www.w3.org/1999/xhtml',cases=[
+ [new DOMParser().parseFromString('<svg xmlns="'+svg+'"/>','image/svg+xml'),'image/svg+xml'],
+ [new DOMParser().parseFromString('<html xmlns="'+xhtml+'"/>','application/xhtml+xml'),'application/xhtml+xml'],
+ [new DOMParser().parseFromString('<root/>','text/xml'),'text/xml'],
+ [new DOMParser().parseFromString('<root/>','application/xml'),'application/xml'],
+ [document.implementation.createDocument(svg,'svg',null),'image/svg+xml'],
+ [document.implementation.createDocument(xhtml,'html',null),'application/xhtml+xml'],
+ [document.implementation.createDocument('urn:other','root',null),'application/xml']];
+for(var i=0;i<cases.length;i++){var source=cases[i][0],type=cases[i][1];if(source.contentType!==type)throw 'source '+i+': '+source.contentType;
+ for(var deep of [true,false]){var copy=source.cloneNode(deep);if(copy===source||!(copy instanceof XMLDocument)||copy.contentType!==type||copy.implementation===source.implementation||source.contentType!==type)throw 'copy '+i+' '+deep+': '+copy.contentType;
+  if(deep&&(copy.documentElement===source.documentElement||copy.documentElement.namespaceURI!==source.documentElement.namespaceURI||copy.documentElement.localName!==source.documentElement.localName))throw 'root of copy '+i;
+  if(!deep&&copy.documentElement!==null)throw 'shallow copy '+i;}}
+"#);}

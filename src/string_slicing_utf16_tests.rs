@@ -352,3 +352,21 @@ for(var i=0;i<methods.length;i++){
 'ok';
 "#);
 }
+#[test]
+fn string_slicing_utf16_empty_results_convert_the_receiver_before_the_arguments() {
+    succeeds(
+        r#"
+var log=[];function receiver(){return {toString:function(){log.push('this');return 'abc';}};}function number(name,value){return {valueOf:function(){log.push(name);return value;}};}
+var sliced=String.prototype.slice.call(receiver(),number('start',2),number('end',1));
+var between=String.prototype.substring.call(receiver(),number('start',2),number('end',2));
+var counted=String.prototype.substr.call(receiver(),number('start',1),number('length',0));
+if(sliced!==''||between!==''||counted!=='')throw 'empty results: '+[sliced,between,counted].join('|');
+if(log.join()!=='this,start,end,this,start,end,this,start,length')throw 'order: '+log.join();
+log=[];var past=String.prototype.slice.call(receiver(),number('start',9));var beyond=String.prototype.substr.call(receiver(),number('start',9),number('length',2));
+if(past!==''||beyond!==''||log.join()!=='this,start,this,start,length')throw 'start beyond the end: '+log.join();
+for(var method of [String.prototype.slice,String.prototype.substring,String.prototype.substr]){for(var missing of [undefined,null]){var seen=0,caught=null;try{method.call(missing,{valueOf:function(){seen++;return 0;}});}catch(e){caught=e;}if(!(caught instanceof TypeError)||seen)throw 'missing receiver is refused before any argument';}}
+var marker={},order=[];try{String.prototype.slice.call({toString:function(){order.push('this');throw marker;}},number('start',0));}catch(e){order.push(e===marker);}if(order.join()!=='this,true'||log.indexOf('start',5)!==-1)throw 'receiver failure stops before the arguments';
+'ok';
+"#,
+    );
+}
