@@ -1033,6 +1033,30 @@ fn cancel_http_transfer_keeps_it_active_until_the_worker_cleans_up() {
 }
 
 #[test]
+fn exhausted_identifiers_refuse_launch_without_taking_ownership() {
+    let mut manager = Manager::default();
+    manager.next_id = u64::MAX;
+    let mut selected = false;
+    let result = manager.launch(
+        Task::Received(response(b"body", "attachment")),
+        "payload".into(),
+        "https://download.invalid/payload".into(),
+        None,
+        || {
+            selected = true;
+            Ok((PathBuf::from("Downloads"), None))
+        },
+        trust(),
+        wake(),
+    );
+    assert!(selected);
+    assert_eq!(result.unwrap_err(), "The download identifier limit was reached.");
+    assert_eq!(manager.next_id, u64::MAX);
+    assert_eq!(manager.active_count(), 0);
+    assert!(manager.entries().is_empty());
+}
+
+#[test]
 fn recent_download_list_is_bounded() {
     let temp = Temp::new();
     let mut manager = Manager::default();
