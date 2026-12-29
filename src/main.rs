@@ -116,6 +116,7 @@ mod trust;
 mod ui;
 mod ui_text;
 mod url;
+mod wasm;
 mod websocket;
 #[cfg(test)]
 mod wire;
