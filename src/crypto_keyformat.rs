@@ -60,8 +60,15 @@ pub fn decode_rsa_spki(input: &[u8]) -> Result<RsaPublicMaterial<'_>, String> {
     if unused != 0 {
         return Err("RSA public key BIT STRING is not byte aligned.".into());
     }
-    let nested = decode_exact(bytes)?;
-    let mut components = sequence(nested)?;
+    decode_rsa_pkcs1_public(bytes)
+}
+
+/// Decode exactly one PKCS#1 RSAPublicKey SEQUENCE. This transfers the
+/// positive unsigned material only; modulus size and exponent policy belong
+/// to the selected key consumer.
+pub fn decode_rsa_pkcs1_public(input: &[u8]) -> Result<RsaPublicMaterial<'_>, String> {
+    let outer = decode_exact(input)?;
+    let mut components = sequence(outer)?;
     let modulus = positive_material(take(&mut components)?)?;
     let exponent = positive_material(take(&mut components)?)?;
     if !components.is_empty() {
@@ -98,23 +105,30 @@ fn append(output: &mut Vec<u8>, field: &[u8]) -> Result<(), String> {
 /// Encode only the selected rsaEncryption SPKI structure, without changing
 /// the caller's key validity or usage policy.
 pub fn encode_rsa_spki(modulus: &[u8], exponent: &[u8]) -> Result<Vec<u8>, String> {
+    let rsa = encode_rsa_pkcs1_public(modulus, exponent)?;
+    let bits = encode_bit_string(&rsa, 0)?;
+    let mut outer_fields = Vec::new();
+    append(&mut outer_fields, RSA_ALGORITHM)?;
+    append(&mut outer_fields, &bits)?;
+    encode(super::SEQUENCE_TAG, &outer_fields)
+}
+
+/// Encode canonical PKCS#1 RSAPublicKey from minimal unsigned magnitudes.
+pub fn encode_rsa_pkcs1_public(modulus: &[u8], exponent: &[u8]) -> Result<Vec<u8>, String> {
     let modulus = encode_integer(&signed_positive(modulus)?)?;
     let exponent = encode_integer(&signed_positive(exponent)?)?;
     let mut rsa_fields = Vec::new();
     append(&mut rsa_fields, &modulus)?;
     append(&mut rsa_fields, &exponent)?;
-    let tag = super::SEQUENCE_TAG;
-    let rsa = encode(tag, &rsa_fields)?;
-    let bits = encode_bit_string(&rsa, 0)?;
-    let mut outer_fields = Vec::new();
-    append(&mut outer_fields, RSA_ALGORITHM)?;
-    append(&mut outer_fields, &bits)?;
-    encode(tag, &outer_fields)
+    encode(super::SEQUENCE_TAG, &rsa_fields)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_rsa_spki, encode_rsa_spki, MAX_VALUE_BYTES};
+    use super::{decode_rsa_pkcs1_public, decode_rsa_spki, encode_rsa_pkcs1_public,
+                encode_rsa_spki, MAX_VALUE_BYTES};
+
+    const PKCS1_SMALL: &[u8] = &[0x30, 0x07, 0x02, 0x02, 0x00, 0x80, 0x02, 0x01, 0x03];
 
     const SMALL: &[u8] = &[
         0x30, 0x1b,
@@ -164,5 +178,44 @@ mod tests {
         }
         assert!(encode_rsa_spki(&[3], &[0, 3]).is_err());
         assert!(encode_rsa_spki(&vec![1; MAX_VALUE_BYTES], &[3]).is_err());
+    }
+
+    #[test]
+    fn pkcs1_public_codec_preserves_unsigned_identity_and_spki_nesting() {
+        assert_eq!(encode_rsa_pkcs1_public(&[0x80], &[3]).unwrap(), PKCS1_SMALL);
+        assert_eq!(decode_rsa_pkcs1_public(PKCS1_SMALL).unwrap().modulus, [0x80]);
+        assert_eq!(decode_rsa_pkcs1_public(PKCS1_SMALL).unwrap().exponent, [3]);
+        assert_eq!(encode_rsa_spki(&[0x80], &[3]).unwrap(), SMALL);
+        let modulus = [0xa5; 257];
+        let encoded = encode_rsa_pkcs1_public(&modulus, &[1, 0, 1]).unwrap();
+        let decoded = decode_rsa_pkcs1_public(&encoded).unwrap();
+        assert_eq!(decoded.modulus, modulus);
+        assert_eq!(decoded.exponent, [1, 0, 1]);
+    }
+
+    #[test]
+    fn pkcs1_public_rejects_wrong_schema_and_noncanonical_material() {
+        let mut cases = Vec::new();
+        cases.push(Vec::new());
+        cases.push(PKCS1_SMALL[..PKCS1_SMALL.len() - 1].to_vec());
+        for (at, value) in [(0, 0x31), (2, 0x03), (6, 0x03), (5, 0x7f), (8, 0)] {
+            let mut bad = PKCS1_SMALL.to_vec();
+            bad[at] = value;
+            cases.push(bad);
+        }
+        let mut trailing = PKCS1_SMALL.to_vec();
+        trailing.push(0);
+        cases.push(trailing);
+        let mut long_form = PKCS1_SMALL.to_vec();
+        long_form.splice(1..2, [0x81, 7]);
+        cases.push(long_form);
+        for bad in cases {
+            assert!(decode_rsa_pkcs1_public(&bad).is_err(), "accepted {bad:02x?}");
+        }
+        for bad in [&[][..], &[0][..], &[0, 0x80][..]] {
+            assert!(encode_rsa_pkcs1_public(bad, &[3]).is_err());
+        }
+        assert!(encode_rsa_pkcs1_public(&[3], &[0, 3]).is_err());
+        assert!(encode_rsa_pkcs1_public(&vec![1; MAX_VALUE_BYTES], &[3]).is_err());
     }
 }
