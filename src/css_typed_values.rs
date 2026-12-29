@@ -27,9 +27,11 @@ pub(super) enum Typed {
     MaxHeight(Option<Length>),
     BorderBox(bool),
     Inset(Box<Sides<Length>>),
-    /// The second set applies to right-to-left spacing.
-    Margin(Box<[Sides<Length>; 2]>),
-    Padding(Box<[Sides<Length>; 2]>),
+    Margin(Box<Sides<Length>>),
+    Padding(Box<Sides<Length>>),
+    /// A logical name: what it sets with text from left to right, then with
+    /// text from right to left.
+    Logical(Box<[Vec<Typed>; 2]>),
     Border([bool; 4], (Length, bool, Option<u32>, u8)),
     BorderWidth(Box<Sides<Length>>),
     BorderSolid(Sides<bool>),
@@ -60,7 +62,7 @@ pub(super) struct FontSize { length: Length, needs_parent: bool, needs_root: boo
 
 /// Whether some part of the cascade reads this property.
 fn read(name: &str) -> bool {
-    custom_properties::box_property(name) || radius::property(name) || font_values::property(name) || text_values::property(name)
+    logical_names::known(name) || custom_properties::box_property(name) || radius::property(name) || font_values::property(name) || text_values::property(name)
         || interaction_style::property(name) || grid_alignment_property(name) || overflow::property(name)
         || matches!(name, "transform" | "translate" | "position" | "direction" | "place-items" | "place-self" | "touch-action" | "opacity"
             | "order" | "grid-template-columns" | "grid-column" | "grid-column-start" | "grid-column-end" | "line-height" | "text-indent"
@@ -78,20 +80,17 @@ fn one<T>(side: usize, value: T) -> Sides<T> {
     sides
 }
 
-fn spacing(name: &str, value: &str, margin: bool) -> Option<Box<[Sides<Length>; 2]>> {
-    if matches!(name, "margin" | "padding") {
-        return box_spacing::shorthand(value, margin).map(|values| { let values = values.map(Some); Box::new([values.clone(), values]) });
-    }
-    if let Some(sides) = box_spacing::logical_sides(name, false) {
-        let values = box_spacing::logical_values(value, margin, sides.len())?;
-        let mut result = [const { [const { None }; 4] }; 2];
-        for (rtl, result) in result.iter_mut().enumerate() {
-            for (&side, value) in box_spacing::logical_sides(name, rtl == 1)?.iter().zip(&values) { result[side] = Some(value.clone()); }
-        }
-        return Some(Box::new(result));
-    }
-    let sides = one(side(name.split_once('-')?.1)?, box_spacing::length(value, margin)?);
-    Some(Box::new([sides.clone(), sides]))
+fn spacing(name: &str, value: &str, margin: bool) -> Option<Box<Sides<Length>>> {
+    if matches!(name, "margin" | "padding") { return box_spacing::shorthand(value, margin).map(|values| Box::new(values.map(Some))); }
+    Some(Box::new(one(side(name.split_once('-')?.1)?, box_spacing::length(value, margin)?)))
+}
+
+/// Without a typed value for a physical name, its text is read later.
+fn logical(name: &str, value: &str) -> Typed {
+    if !logical_names::valid(name, value) { return Typed::Unused; }
+    let read = |rtl| logical_names::physical(name, rtl)?.iter().zip(logical_names::values(name, value)?)
+        .map(|(name, value)| literal(name, value)).collect::<Option<Vec<_>>>();
+    read(false).zip(read(true)).map_or(Typed::Text, |(ltr, rtl)| Typed::Logical(Box::new([ltr, rtl])))
 }
 
 fn border(name: &str, value: &str) -> Option<Typed> {
@@ -170,6 +169,7 @@ pub(super) fn prepare(declaration: &Declaration) -> Typed {
         (_, "inherit" | "initial" | "unset" | "revert" | "revert-layer") => return Typed::Text,
         _ => {}
     }
+    if logical_names::known(name) { return logical(name, &value); }
     let calculated = math::contained(&value);
     match name {
         // Calculations here are charged to the page's allowance when they run.
@@ -234,8 +234,9 @@ impl Typed {
             Self::MaxHeight(value) => style.max_height = value.clone(),
             Self::BorderBox(value) => style.border_box = *value,
             Self::Inset(sides) => set(&mut style.inset, sides),
-            Self::Margin(sides) => set(&mut style.margin, &sides[usize::from(style.spacing_rtl)]),
-            Self::Padding(sides) => set(&mut style.padding, &sides[usize::from(style.spacing_rtl)]),
+            Self::Margin(sides) => set(&mut style.margin, sides),
+            Self::Padding(sides) => set(&mut style.padding, sides),
+            Self::Logical(sides) => for typed in &sides[usize::from(style.spacing_rtl)] { typed.apply(style, parent, stylesheet); },
             Self::Border(edges, (width, solid, color, alpha)) => for index in (0..4).filter(|&index| edges[index]) {
                 style.border_width[index] = width.clone();
                 style.border_solid[index] = *solid;

@@ -382,7 +382,7 @@ pub(super) fn box_property(name:&str)->bool {
 fn border_value(value:&str)->bool {
     parse_border(value).is_some()
 }
-fn valid_box(name:&str,value:&str)->bool {
+pub(super) fn valid_box(name:&str,value:&str)->bool {
     if image_placement::property(name) {return image_placement::valid(name,value);}
     if scroll_margin::property(name) {return scroll_margin::valid(name,value);}
     if scroll_padding::property(name) {return scroll_padding::valid(name,value);}
@@ -412,9 +412,6 @@ fn valid_box(name:&str,value:&str)->bool {
         return value=="currentcolor" || background_color_value(value).is_some();
     }
     if matches!(name,"margin"|"padding") {return box_spacing::shorthand(value,name=="margin").is_some();}
-    if let Some(sides) = box_spacing::logical_sides(name, false) {
-        return box_spacing::logical_values(value, name.starts_with("margin-"), sides.len()).is_some();
-    }
     if name.starts_with("margin-") || name.starts_with("padding-") {
         return box_spacing::length(value,name.starts_with("margin-")).is_some();
     }
@@ -462,17 +459,6 @@ pub(super) fn reset_box(style:&mut Style,parent:&Style,name:&str,inherit:bool) {
             style.background_repeat=source.background_repeat;
             style.background_position=source.background_position.clone();
             style.background_size=source.background_size.clone();
-        }
-        return;
-    }
-    if let Some(sides) = box_spacing::logical_sides(name, style.spacing_rtl) {
-        let from = box_spacing::logical_sides(name, source.spacing_rtl).unwrap();
-        for (&to, &from) in sides.iter().zip(from) {
-            if name.starts_with("margin-") {
-                style.margin[to] = length(source.margin[from].clone());
-            } else {
-                style.padding[to] = length(source.padding[from].clone());
-            }
         }
         return;
     }

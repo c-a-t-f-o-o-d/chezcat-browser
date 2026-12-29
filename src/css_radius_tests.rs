@@ -43,11 +43,11 @@ fn css_radius_refused_substitution_never_becomes_a_supported_circle() {
     let valid = Declaration { name: "border-radius".into(), value: "6px".into(), important: false, stylesheet: None };
     let variables = custom_properties::Variables::default();
     let mut budget = custom_properties::Budget::default().operation(0, 0);
-    let result = cascade([const { Some(Length::Px(9.0)) }; 4], 16.0, 16.0, None,
+    let result = cascade(([const { Some(Length::Px(9.0)) }; 4], false), false, 16.0, 16.0, None,
         [(&refused, false)].into_iter(), &variables, &mut budget);
     assert_eq!(result, [const { None }; 4]);
     let mut budget = custom_properties::Budget::default().operation(0, 0);
-    let result = cascade([const { None }; 4], 16.0, 16.0, None,
+    let result = cascade(([const { None }; 4], false), false, 16.0, 16.0, None,
         [(&valid, false), (&refused, false)].into_iter(), &variables, &mut budget);
     assert_eq!(uniform(result), Some(6.0), "A winning literal needs no refused lower substitution");
 }

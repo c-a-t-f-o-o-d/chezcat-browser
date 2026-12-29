@@ -1,5 +1,6 @@
 //! Live indexed inline CSS declarations and the supported CSSOM member names.
 use super::*;
+use crate::css::logical_names;
 
 #[path = "script_font_synthesis.rs"]
 mod font_synthesis;
@@ -158,7 +159,7 @@ fn loose_exclamation(value: &str) -> bool {
 
 /// The existing represented value grammar is shared by mutation and raw readback.
 pub(super) fn finite_value_property(name: &str) -> bool {
-    font_component(name) || crate::css::font_settings::property(name) || matches!(name, "direction" | "unicode-bidi") || matches!(name, "overflow-wrap" | "word-wrap") || crate::css::word_break::property(name) || crate::css::text_reset_keyword(name).is_some() || matches!(name, "border" | "width" | "height" | "min-width" | "min-height" | "max-width" | "max-height" | "margin-top" | "margin-right" | "margin-bottom" | "margin-left" | "padding-top" | "padding-right" | "padding-bottom" | "padding-left" | "top" | "right" | "bottom" | "left" | "inset" | "font-family" | "font-style" | "font-weight" | "font-size" | "line-height" | "flex-direction" | "flex-flow" | "flex-wrap" | "flex-grow" | "flex-shrink" | "flex-basis" | "display" | "box-sizing" | "align-content" | "align-items" | "align-self" | "justify-content" | "background-clip" | "background-origin" | "background-position" | "background-repeat" | "background-size" | "gap" | "row-gap" | "column-gap" | "margin" | "padding" | "scroll-margin" | "scroll-margin-top" | "scroll-margin-right" | "scroll-margin-bottom" | "scroll-margin-left" | "scroll-padding" | "scroll-padding-top" | "scroll-padding-right" | "scroll-padding-bottom" | "scroll-padding-left" | "flex" | "text-align" | "text-indent" | "word-spacing" | "letter-spacing" | "position" | "border-style" | "border-color" | "border-top-style" | "border-top-color" | "border-right-style" | "border-right-color" | "border-bottom-style" | "border-bottom-color" | "border-left-style" | "border-left-color" | "border-top" | "border-right" | "border-bottom" | "border-left" | "border-radius" | "border-top-left-radius" | "border-top-right-radius" | "border-bottom-right-radius" | "border-bottom-left-radius" | "border-spacing" | "caption-side" | "border-width" | "border-top-width" | "border-right-width" | "border-bottom-width" | "border-left-width" | "list-style-type" | "overflow" | "overflow-x" | "overflow-y" | "object-fit" | "image-rendering" | "object-position" | "place-content" | "place-items" | "place-self")
+    logical_names::known(name) || font_component(name) || crate::css::font_settings::property(name) || matches!(name, "direction" | "unicode-bidi") || matches!(name, "overflow-wrap" | "word-wrap") || crate::css::word_break::property(name) || crate::css::text_reset_keyword(name).is_some() || matches!(name, "border" | "width" | "height" | "min-width" | "min-height" | "max-width" | "max-height" | "margin-top" | "margin-right" | "margin-bottom" | "margin-left" | "padding-top" | "padding-right" | "padding-bottom" | "padding-left" | "top" | "right" | "bottom" | "left" | "inset" | "font-family" | "font-style" | "font-weight" | "font-size" | "line-height" | "flex-direction" | "flex-flow" | "flex-wrap" | "flex-grow" | "flex-shrink" | "flex-basis" | "display" | "box-sizing" | "align-content" | "align-items" | "align-self" | "justify-content" | "background-clip" | "background-origin" | "background-position" | "background-repeat" | "background-size" | "gap" | "row-gap" | "column-gap" | "margin" | "padding" | "scroll-margin" | "scroll-margin-top" | "scroll-margin-right" | "scroll-margin-bottom" | "scroll-margin-left" | "scroll-padding" | "scroll-padding-top" | "scroll-padding-right" | "scroll-padding-bottom" | "scroll-padding-left" | "flex" | "text-align" | "text-indent" | "word-spacing" | "letter-spacing" | "position" | "border-style" | "border-color" | "border-top-style" | "border-top-color" | "border-right-style" | "border-right-color" | "border-bottom-style" | "border-bottom-color" | "border-left-style" | "border-left-color" | "border-top" | "border-right" | "border-bottom" | "border-left" | "border-radius" | "border-top-left-radius" | "border-top-right-radius" | "border-bottom-right-radius" | "border-bottom-left-radius" | "border-spacing" | "caption-side" | "border-width" | "border-top-width" | "border-right-width" | "border-bottom-width" | "border-left-width" | "list-style-type" | "overflow" | "overflow-x" | "overflow-y" | "object-fit" | "image-rendering" | "object-position" | "place-content" | "place-items" | "place-self")
 }
 
 pub(super) fn finite_value_valid(name: &str, value: &str, state: &mut State) -> Result<bool, String> {
@@ -317,7 +318,7 @@ pub(super) fn winner<'a>(style: &'a str, name: &str, state: &mut State) -> Resul
         "scroll-margin-bottom" => ("scroll-margin", 2), "scroll-margin-left" => ("scroll-margin", 3),
         "scroll-padding-top" => ("scroll-padding", 0), "scroll-padding-right" => ("scroll-padding", 1),
         "scroll-padding-bottom" => ("scroll-padding", 2), "scroll-padding-left" => ("scroll-padding", 3),
-        _ => return raw_winner(style, name, state),
+        _ => match logical_names::pair(name) { Some(pair) => pair, None => return raw_winner(style, name, state) },
     };
     state.work(style.len().saturating_mul(4).saturating_add(1))?;
     state.copies(style.len())?;
@@ -615,7 +616,9 @@ fn replace_font_shorthand(existing: &str, value: &str, priority: &str, limit: us
 /// Update a whole physical box shorthand and its represented components together.
 /// The caller has admitted the value; fund the complete result before commit.
 fn replace_physical_box_shorthand(existing: &str, name: &str, value: &str, priority: &str, limit: usize, state: &mut State) -> Result<Option<String>, String> {
+    let inside = logical_names::inside(name);
     let sides: &[&str] = match name {
+        name if logical_names::known(name) => &inside,
         "margin" => &["margin-top", "margin-right", "margin-bottom", "margin-left"],
         "padding" => &["padding-top", "padding-right", "padding-bottom", "padding-left"],
         "scroll-margin" => &["scroll-margin-top", "scroll-margin-right", "scroll-margin-bottom", "scroll-margin-left"],
@@ -634,6 +637,7 @@ fn replace_physical_box_shorthand(existing: &str, name: &str, value: &str, prior
         _ => return Err("Unsupported physical shorthand.".into()),
     };
     let logical: &[&str] = match name {
+        name if logical_names::known(name) => &[],
         "margin" => &["margin-inline", "margin-inline-start", "margin-inline-end", "margin-block", "margin-block-start", "margin-block-end"],
         "padding" => &["padding-inline", "padding-inline-start", "padding-inline-end", "padding-block", "padding-block-start", "padding-block-end"],
         "scroll-margin" => &["scroll-margin-inline", "scroll-margin-inline-start", "scroll-margin-inline-end", "scroll-margin-block", "scroll-margin-block-start", "scroll-margin-block-end"],
@@ -662,7 +666,9 @@ fn replace_physical_box_shorthand(existing: &str, name: &str, value: &str, prior
         let Some((key, _)) = declaration(item) else { continue; };
         present |= belongs(key);
         explicit_side |= sides.iter().any(|side| same_name(key, side));
-        if logical.iter().any(|logical| same_name(key, logical)) { last_logical = Some(index); }
+        if logical.iter().any(|logical| same_name(key, logical)) || !inside.is_empty() && !belongs(key) && logical_names::meet(&key.to_ascii_lowercase(), name) {
+            last_logical = Some(index);
+        }
     }
     if value.is_empty() {
         if !present { return Ok(None); }
@@ -944,7 +950,7 @@ pub(super) fn replace(
     if font_synthesis::property(name) {
         return font_synthesis::replace(existing, name, value, priority.eq_ignore_ascii_case("important"), limit, state);
     }
-    if matches!(name, "margin" | "padding" | "inset" | "border" | "border-radius" | "scroll-margin" | "scroll-padding") {
+    if matches!(name, "margin" | "padding" | "inset" | "border" | "border-radius" | "scroll-margin" | "scroll-padding") || logical_names::components(name).is_some() {
         return replace_physical_box_shorthand(existing, name, value, priority, limit, state);
     }
     let scroll_side = match name {
@@ -1009,6 +1015,16 @@ pub(super) fn replace(
             declaration(item).and_then(|(key, _)| same_name(key, "font").then_some(index))
         }).last().filter(|&index| selected.is_some_and(|(prior, _)| index > prior))
     } else { None };
+    // A later declaration of the same side by its other kind of name would
+    // win over the new value, so that goes behind it.
+    let after_other = if !value.is_empty() && !name.starts_with("--") && selected.is_some() {
+        state.work(existing.len().saturating_mul(8).saturating_add(1))?;
+        state.copies(existing.len())?;
+        crate::css::declaration_items(existing).enumerate().filter_map(|(index, item)| {
+            declaration(item).and_then(|(key, _)| logical_names::meet(&key.to_ascii_lowercase(), name).then_some(index))
+        }).last().filter(|&index| selected.is_some_and(|(prior, _)| index > prior))
+    } else { None };
+    let after_font = after_font.or(after_other);
     if !value.is_empty() && after_font.is_none(){
         if let Some((_,raw))=selected{
             let clean=if !name.starts_with("--") && raw.contains("/*"){state.work(raw.len())?;state.copies(raw.len())?;Some(crate::css::without_comments(raw))}else{None};
@@ -1458,6 +1474,43 @@ var added=[];for(var k in empty){added.push(k);if(k==='backgroundColor')empty.se
 if(added.indexOf('0')!==-1||empty[0]!=='color')throw 'new index must wait for next iteration';
 "#);
         assert_eq!(result.errors, 0, "{}", page.report());
+    }
+
+    #[test]
+    fn logical_names_are_written_where_they_count_and_read_from_their_shorthand() {
+        let (mut document, mut forms, mut page) = fixture();
+        page.begin_job();
+        let state = &mut page.state;
+        for (before, name, value, after) in [
+            ("margin-left:1px", "margin-inline-start", "2px", "margin-left:1px;margin-inline-start:2px;"),
+            // The other kind of name behind it would win.
+            ("margin-inline-start:1px;margin-left:2px;top:0", "margin-inline-start", "3px", "margin-left:2px;margin-inline-start:3px;top:0"),
+            ("margin-inline-start:1px;margin-left:2px", "margin-inline-start", "1px", "margin-left:2px;margin-inline-start:1px;"),
+            ("width:1px;inline-size:2px", "width", "3px", "inline-size:2px;width:3px;"),
+            ("margin-inline-start:1px;margin-inline-end:2px", "margin-inline-start", "3px", "margin-inline-start:3px;margin-inline-end:2px"),
+            ("width:1px;block-size:2px", "width", "3px", "width:3px;block-size:2px"),
+            // A shorthand takes the place of all its parts.
+            ("inset-inline-start:1px;top:0;inset-inline:2px", "inset-inline", "3px 4px", "top:0;inset-inline:3px 4px;"),
+            ("border-inline-start:1px solid;border-inline-color:red;border-block:none", "border-inline", "2px solid", "border-block:none;border-inline:2px solid;"),
+            ("inset-inline-start:1px;top:0;inset-inline:2px", "inset-inline", "", "top:0;"),
+        ] {
+            assert_eq!(replace(before, name, value, "", 1000, state).unwrap().as_deref(), Some(after), "{before} {name}:{value}");
+        }
+        assert_eq!(replace("inline-size:2px;top:0", "inline-size", "2px", "", 1000, state).unwrap(), None);
+        assert_eq!(replace("inset-inline:2px 3px", "inset-inline", "2px 3px", "", 1000, state).unwrap(), None);
+        for (style, name, value) in [
+            ("margin-inline:1px 2px", "margin-inline-start", Some("1px")), ("margin-inline:1px 2px", "margin-inline-end", Some("2px")),
+            ("margin-inline:1px", "margin-inline-end", Some("1px")), ("margin-inline:1px 2px;margin-inline-end:3px", "margin-inline-end", Some("3px")),
+            ("margin-inline-end:3px;margin-inline:1px 2px", "margin-inline-end", Some("2px")), ("border-inline-color:red blue", "border-inline-end-color", Some("blue")),
+            ("inline-size:red", "inline-size", None), ("inline-size:2px;inline-size:red", "inline-size", Some("2px")),
+        ] {
+            assert_eq!(winner(style, name, state).unwrap().map(|found| found.1), value, "{style} {name}");
+        }
+        assert_eq!(crate::css::inline_declaration_names("margin-inline:1px 2px;border-inline-start:2px solid red;inline-size:bad", PROPERTIES, None).unwrap(),
+            ["margin-inline-start", "margin-inline-end", "border-inline-start-width", "border-inline-start-style", "border-inline-start-color"]);
+        let outcome = page.console_eval(&mut document, &mut forms, "var s=document.createElement('div').style;s.setProperty('margin-inline','1px','important');\
+            if(s.getPropertyPriority('margin-inline')!=='important'||s.getPropertyPriority('margin-inline-end')!=='important'||s.length!==2||!('inlineSize' in s))throw s.cssText");
+        assert_eq!(outcome.errors, 0, "{}", page.report());
     }
 
     #[test]

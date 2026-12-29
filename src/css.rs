@@ -142,6 +142,8 @@ mod color_spaces;
 pub(crate) use color_functions::{parse_solid_color, ParsedColor};
 #[path="css_box_spacing.rs"]
 mod box_spacing;
+#[path = "css_logical_names.rs"]
+pub(crate) mod logical_names;
 #[path="css_scroll_margin.rs"]
 mod scroll_margin;
 #[path="css_scroll_padding.rs"]
@@ -1946,6 +1948,14 @@ fn compute_cascade(
                 }
             }
             if radius::property(&declaration.name) { has_radius = true; continue; }
+            if logical_names::known(&declaration.name) {
+                let mut resolve = |budget: &mut custom_properties::Budget| {
+                    logical_names::apply(&mut style, &parent, declaration, &variables[index], budget, has_element_parent)
+                };
+                if let Some(meter) = meter.as_deref_mut() { meter.variables(&mut variable_budget, resolve)?; }
+                else { resolve(&mut variable_budget); }
+                continue;
+            }
             if declaration.name == "place-items" {
                 let mut resolve = |budget: &mut custom_properties::Budget| {
                     place_items::apply(&mut style, &parent, declaration, &variables[index], budget, has_element_parent)
@@ -2223,7 +2233,7 @@ fn compute_cascade(
         if has_radius {
             if let Some(meter) = meter.as_deref_mut() { meter.work(applicable.len())?; }
             let resolve_radius = |budget: &mut custom_properties::Budget| {
-                settled.corners(|list| radius::cascade(parent.border_radius.clone(), style.font_size, style.root_font_size, environment,
+                settled.corners(|list| radius::cascade((parent.border_radius.clone(), parent.spacing_rtl), style.spacing_rtl, style.font_size, style.root_font_size, environment,
                     list.iter().rev().map(|(priority, declaration)| (*declaration, priority.1)),
                     &variables[index], budget))
             };
@@ -3919,7 +3929,7 @@ const BORDER_COMPONENTS: &[&str] = &[
 ];
 pub(crate) fn inline_border_reset_property(name: &str) -> bool { BORDER_COMPONENTS[12..].contains(&name) }
 fn priority_components(name: &str) -> Option<&'static [&'static str]> {
-    if let Some(parts) = border_side_components(name).or_else(|| shorthand_names::components(name)) { return Some(parts); }
+    if let Some(parts) = border_side_components(name).or_else(|| shorthand_names::components(name)).or_else(|| logical_names::components(name)) { return Some(parts); }
     Some(match name {
         "border" => BORDER_COMPONENTS,
         "border-radius" => &["border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius"],
@@ -4016,7 +4026,7 @@ fn inline_declaration_priorities(source: &str, supported: &[&str], query: Option
                 meter.work(work)?;
                 meter.copies(copies)?;
             }
-        } else if custom_properties::inset_property(name) || image_placement::property(name) || alignment || font || text || overflow::property(name) || name == "overflow-wrap" || word_break::property(name) || name == "border" || border_channel(name).is_some() || border_side_components(name).is_some() || radius::property(name) || border_reset.is_some() || matches!(name, "border-spacing" | "caption-side" | "list-style-type") {
+        } else if logical_names::known(name) || custom_properties::inset_property(name) || image_placement::property(name) || alignment || font || text || overflow::property(name) || name == "overflow-wrap" || word_break::property(name) || name == "border" || border_channel(name).is_some() || border_side_components(name).is_some() || radius::property(name) || border_reset.is_some() || matches!(name, "border-spacing" | "caption-side" | "list-style-type") {
             if let Some(meter) = meter.as_deref_mut() {
                 meter.source(name.len().saturating_add(decl.value.len()))?;
             }
@@ -4038,6 +4048,10 @@ fn inline_declaration_priorities(source: &str, supported: &[&str], query: Option
             if specified.is_none() { continue; }
         }
         let expanded: &[&str] = match name {
+            _ if logical_names::known(name) => {
+                if !variable && !wide && !logical_names::valid(name, &value) { continue; }
+                logical_names::components(name).unwrap_or(std::slice::from_ref(&name))
+            }
             "border" => {
                 if !variable && !wide && parse_border(&value).is_none() { continue; }
                 if let Some(meter) = meter.as_deref_mut() {
@@ -4196,6 +4210,7 @@ fn finite_inline_value(name: &str, lower: &str, raw: &str) -> bool {
                 "display"=>display::parse(lower).is_some(),
                 "background-clip"=>background_clip::valid(lower),
                 "background-origin"=>background_origin::valid(lower),
+                name if logical_names::known(name)=>logical_names::valid(name,lower),
                 name if radius::property(name)=>radius::valid(name,lower),
                 name if scroll_margin::property(name)=>scroll_margin::valid(name,lower),
                 name if scroll_padding::property(name)=>scroll_padding::valid(name,lower),
@@ -5095,16 +5110,6 @@ fn apply(style: &mut Style, parent: &Style, declaration: &Declaration, has_eleme
             }
         }
         name => {
-            if let Some(sides) = box_spacing::logical_sides(name, style.spacing_rtl) {
-                let margin = name.starts_with("margin-");
-                if let Some(values) = box_spacing::logical_values(&value, margin, sides.len()) {
-                    let edges = if margin { &mut style.margin } else { &mut style.padding };
-                    for (&side, value) in sides.iter().zip(values) {
-                        edges[side] = value;
-                    }
-                }
-                return;
-            }
             for (side, index) in [("top", 0), ("right", 1), ("bottom", 2), ("left", 3)] {
                 if name == format!("margin-{side}") {
                     if let Some(value) = box_spacing::length(&value, true) {

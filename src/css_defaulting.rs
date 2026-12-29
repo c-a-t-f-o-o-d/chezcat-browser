@@ -220,7 +220,7 @@ impl<'a> Settled<'a> {
         for run in &self.runs {
             let mut own = None;
             for &longhand in &run.longhands {
-                if let Some(at) = radius::corner(LONGHANDS[longhand].name) { corners[at] = own.get_or_insert_with(|| read(&run.list))[at].clone(); }
+                if let Some(at) = radius::corner(LONGHANDS[longhand].name, false) { corners[at] = own.get_or_insert_with(|| read(&run.list))[at].clone(); }
             }
         }
         corners

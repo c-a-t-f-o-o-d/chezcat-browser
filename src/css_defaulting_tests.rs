@@ -324,7 +324,10 @@ fn a_value_that_becomes_invalid_acts_like_unset() {
         ("border", "2px solid red"), ("border-top", "2px solid red"), ("border-width", "2px"), ("border-style", "solid"), ("border-color", "red"), ("border-radius", "3px"),
         ("inset", "1px"), ("gap", "1px 2px"), ("flex", "2 3 4px"), ("flex-flow", "column wrap"), ("font", "italic 700 20px/2 Arial"), ("font-variant", "small-caps"),
         ("font-synthesis", "none"), ("background", "red"), ("overflow", "hidden"), ("list-style", "square"), ("text-decoration", "underline"), ("white-space", "pre"),
-        ("place-content", "center"), ("place-items", "center"), ("place-self", "center"), ("grid-column", "2 / 3"), ("scroll-margin", "1px"), ("scroll-padding", "1px")];
+        ("place-content", "center"), ("place-items", "center"), ("place-self", "center"), ("grid-column", "2 / 3"), ("scroll-margin", "1px"), ("scroll-padding", "1px"),
+        ("inset-inline", "1px 2px"), ("inset-block", "1px"), ("border-inline", "2px solid red"), ("border-block-end", "2px solid red"), ("border-inline-width", "2px 4px"),
+        ("border-inline-style", "solid"), ("border-block-color", "red"), ("scroll-margin-inline", "1px 2px"), ("scroll-padding-block", "1px"),
+        ("inline-size", "7px"), ("max-block-size", "7px"), ("inset-inline-start", "1px"), ("border-start-start-radius", "3px")];
     for (name, one) in VALUES.iter().map(|&(name, one, _)| (name, one)).chain(shorthands) {
         let lines = if name.ends_with("-width") { "#p,#t{border-style:solid}" } else { "" };
         let with = |last: &str| look(&format!("{WRONG}{lines}#t{{{name}:{one}}}#t{{{last}}}"), page);
@@ -356,6 +359,12 @@ const SHORT: &[(&str, &[&str])] = &[
     ("place-self", &["end", "start end"]), ("scroll-margin", &["7px", "7px 8px"]), ("scroll-padding", &["7px", "auto 8px"]),
     ("text-decoration", &["none", "line-through", "dotted"]), ("white-space", &["normal", "pre-line", "nowrap"]),
     ("margin-inline", &["7px", "7px 8px"]), ("margin-block", &["7px"]), ("padding-inline", &["7px 8px"]), ("padding-block", &["7px"]),
+    ("inset-inline", &["7px", "7px auto"]), ("inset-block", &["7px 8px"]), ("scroll-margin-inline", &["7px", "7px 8px"]), ("scroll-margin-block", &["7px 8px"]),
+    ("scroll-padding-inline", &["auto 8px"]), ("scroll-padding-block", &["7px"]),
+    ("border-inline", &["none", "solid", "7px solid #abcdef"]), ("border-block", &["solid", "7px solid #abcdef"]),
+    ("border-inline-start", &["solid", "7px solid #abcdef"]), ("border-inline-end", &["solid", "7px"]), ("border-block-start", &["solid", "#abcdef"]), ("border-block-end", &["7px solid"]),
+    ("border-inline-width", &["7px", "7px 8px"]), ("border-block-width", &["7px 8px"]), ("border-inline-style", &["solid", "none solid"]), ("border-block-style", &["solid none"]),
+    ("border-inline-color", &["#abcdef", "#abcdef #fedcba"]), ("border-block-color", &["#abcdef"]),
 ];
 
 /// CSS Cascade 5, section 3: a shorthand sets all its parts, those that it

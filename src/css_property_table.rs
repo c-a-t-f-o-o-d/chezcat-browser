@@ -268,9 +268,8 @@ pub(super) fn places(name: &str, rtl: bool) -> Vec<usize> {
     if name == "all" {
         return (0..LONGHANDS.len()).filter(|&at| !matches!(LONGHANDS[at].name, "direction" | "unicode-bidi")).collect();
     }
-    if let Some(sides) = box_spacing::logical_sides(name, rtl) {
-        let first = place(if name.starts_with("margin") { "margin-top" } else { "padding-top" }).unwrap_or(0);
-        return sides.iter().map(|side| first + side).collect();
+    if let Some(names) = logical_names::physical(name, rtl) {
+        return names.iter().flat_map(|name| places(name, rtl)).collect();
     }
     match SHORTHANDS.iter().find(|(own, _)| *own == name) {
         Some((_, parts)) => parts.iter().filter_map(|part| place(part)).collect(),
