@@ -105,3 +105,34 @@ for(var left of [true,false]){
 }
 "#);
 }
+
+#[test]
+fn cloning_an_attributed_element_does_not_notify_source_observers() {
+    let (mut d, mut f, mut p) = fixture();
+    run(&mut d, &mut f, &mut p, r#"
+var observer=new MutationObserver(function(){}),range=document.createRange();
+observer.observe(root,{attributes:true,childList:true,subtree:true});
+range.selectNode(middle);
+var copy=range.cloneContents().firstChild,attr=copy.getAttributeNode('data-note');
+if(observer.takeRecords().length!==0)throw 'clone observed';
+if(copy===middle||attr===middle.getAttributeNode('data-note')||attr.ownerDocument!==document||copy.getAttribute('data-note')!=='seed')throw 'attribute';
+middle.setAttribute('data-note','changed');
+if(observer.takeRecords().length!==1||copy.getAttribute('data-note')!=='seed')throw 'observer control';
+"#);
+}
+
+#[test]
+fn range_clones_keep_template_contents_separate_from_ordinary_children() {
+    let (mut d, mut f, mut p) = fixture();
+    run(&mut d, &mut f, &mut p, r#"
+var holder=document.createElement('div'),range=document.createRange();
+holder.innerHTML='<section data-k="v"><b>normal</b></section><template><i>hidden</i></template>';
+range.selectNodeContents(holder);
+var copy=range.cloneContents(),plain=copy.firstChild,t=copy.lastChild,original=holder.lastChild;
+if(plain.getAttribute('data-k')!=='v'||plain.firstChild.textContent!=='normal'||plain.content!==undefined)throw 'ordinary';
+if(original.firstChild!==null||t.firstChild!==null||t.content===original.content||t.content.firstChild.textContent!=='hidden')throw 'template';
+if(t.content.ownerDocument!==original.content.ownerDocument||t.content.ownerDocument===document)throw 'owner';
+t.content.firstChild.textContent='changed';
+if(original.content.firstChild.textContent!=='hidden')throw 'alias';
+"#);
+}
