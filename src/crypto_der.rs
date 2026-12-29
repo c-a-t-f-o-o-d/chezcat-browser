@@ -444,6 +444,273 @@ pub fn encode_instance_of(oid_der: &[u8], value: &[u8], schema: &InstanceOfSchem
     encode(INSTANCE_OF_TAG, &contents).map_err(instance_error)
 }
 
+const EMBEDDED_PDV_TAG: Tag = Tag { class: TagClass::Universal, constructed: true, number: 11 };
+const EMBEDDED_IDENTIFICATION_TAG: Tag = Tag { class: TagClass::ContextSpecific, constructed: true, number: 0 };
+const EMBEDDED_DATA_TAG: Tag = Tag { class: TagClass::ContextSpecific, constructed: false, number: 2 };
+pub const MAX_EMBEDDED_BINDINGS: usize = 256;
+
+fn embedded_tag(number: u32, constructed: bool) -> Tag {
+    Tag { class: TagClass::ContextSpecific, constructed, number }
+}
+
+/// The six X.680 identification alternatives retain their distinct syntax
+/// meaning. INTEGER fields are canonical signed contents; OIDs are numeric
+/// arcs, not names to resolve by network or platform lookup.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum EmbeddedIdentification {
+    Syntaxes { abstract_oid: Vec<Vec<u8>>, transfer_oid: Vec<Vec<u8>> },
+    Syntax(Vec<Vec<u8>>),
+    PresentationContextId(Vec<u8>),
+    ContextNegotiation { context_id: Vec<u8>, transfer_oid: Vec<Vec<u8>> },
+    TransferSyntax(Vec<Vec<u8>>),
+    Fixed,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub enum EmbeddedPdvError {
+    Malformed(String),
+    Constraint,
+    UnresolvedBinding,
+    InvalidDescriptor(String),
+    Payload(String),
+    Resource(String),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EmbeddedPayloadStatus {
+    Valid,
+    ApplicationHandledInvalid,
+}
+
+pub struct EmbeddedPdvValue<'a> {
+    pub identification: EmbeddedIdentification,
+    pub data_value: &'a [u8],
+    pub payload_status: EmbeddedPayloadStatus,
+}
+
+/// A caller supplies one immutable operation snapshot. Context IDs are the
+/// canonical INTEGER contents from the defined or proposed OSI context set.
+pub struct EmbeddedOsiContext<'a> {
+    pub negotiating: bool,
+    pub defined: &'a [&'a [u8]],
+    pub proposed: &'a [&'a [u8]],
+}
+
+/// The admitted syntax descriptor supplies both the selected abstract type
+/// and transfer syntax, plus a validator for precisely that combination.
+/// `handles_invalid_encodings` is X.681 Annex B's selected property when
+/// applicable; None means its status remains unresolved.
+pub struct EmbeddedPdvBinding<'a> {
+    pub identification: EmbeddedIdentification,
+    pub type_identity: &'a str,
+    pub transfer_identity: &'a str,
+    pub validate_payload: fn(&[u8]) -> Result<(), String>,
+    pub handles_invalid_encodings: Option<bool>,
+    pub application_handler: bool,
+}
+
+pub struct EmbeddedPdvSchema<'a> {
+    pub bindings: &'a [EmbeddedPdvBinding<'a>],
+    pub osi: Option<EmbeddedOsiContext<'a>>,
+}
+
+fn embedded_error(message: String) -> EmbeddedPdvError {
+    if message.contains("limit") || message.contains("allocation") || message.contains("overflow") {
+        EmbeddedPdvError::Resource(message)
+    } else {
+        EmbeddedPdvError::Malformed(message)
+    }
+}
+
+fn embedded_oid(input: &[u8], tag: Tag) -> Result<Vec<Vec<u8>>, String> {
+    let restored = decode_implicit(input, tag, OID_TAG, |tlv| oid_value(tlv).map(|_| ()))?;
+    decode_oid(&restored)
+}
+
+fn embedded_integer(input: &[u8], tag: Tag) -> Result<Vec<u8>, String> {
+    let restored = decode_implicit(input, tag, INTEGER_TAG, |tlv| integer_value(tlv).map(|_| ()))?;
+    Ok(decode_integer(&restored)?.to_vec())
+}
+
+fn embedded_pair(input: &[u8], number: u32, first_oid: bool)
+    -> Result<(Vec<u8>, Vec<u8>), String>
+{
+    let fields = decode_exact(input)?;
+    if fields.tag != embedded_tag(number, true) {
+        return Err("Wrong EMBEDDED PDV constructed identification alternative.".into());
+    }
+    let first = decode_prefix(fields.value)?;
+    let second = decode_exact(&fields.value[first.full.len()..])?;
+    if first.tag != embedded_tag(0, false) || second.tag != embedded_tag(1, false) {
+        return Err("Wrong EMBEDDED PDV identification component tags or order.".into());
+    }
+    let left = if first_oid {
+        decode_implicit(first.full, first.tag, OID_TAG, |tlv| oid_value(tlv).map(|_| ()))?
+    } else {
+        decode_implicit(first.full, first.tag, INTEGER_TAG, |tlv| integer_value(tlv).map(|_| ()))?
+    };
+    let right = decode_implicit(second.full, second.tag, OID_TAG, |tlv| oid_value(tlv).map(|_| ()))?;
+    Ok((left, right))
+}
+
+fn decode_embedded_identification(input: &[u8]) -> Result<EmbeddedIdentification, String> {
+    let selected = decode_exact(input)?;
+    match selected.tag {
+        tag if tag == embedded_tag(0, true) => {
+            let (abstract_der, transfer_der) = embedded_pair(input, 0, true)?;
+            Ok(EmbeddedIdentification::Syntaxes {
+                abstract_oid: decode_oid(&abstract_der)?, transfer_oid: decode_oid(&transfer_der)?,
+            })
+        }
+        tag if tag == embedded_tag(1, false) =>
+            Ok(EmbeddedIdentification::Syntax(embedded_oid(input, tag)?)),
+        tag if tag == embedded_tag(2, false) =>
+            Ok(EmbeddedIdentification::PresentationContextId(embedded_integer(input, tag)?)),
+        tag if tag == embedded_tag(3, true) => {
+            let (context_der, transfer_der) = embedded_pair(input, 3, false)?;
+            Ok(EmbeddedIdentification::ContextNegotiation {
+                context_id: decode_integer(&context_der)?.to_vec(),
+                transfer_oid: decode_oid(&transfer_der)?,
+            })
+        }
+        tag if tag == embedded_tag(4, false) =>
+            Ok(EmbeddedIdentification::TransferSyntax(embedded_oid(input, tag)?)),
+        tag if tag == embedded_tag(5, false) => {
+            decode_implicit(input, tag, NULL_TAG, |tlv| null_value(tlv))?;
+            Ok(EmbeddedIdentification::Fixed)
+        }
+        _ => Err("Unknown EMBEDDED PDV identification tag or form.".into()),
+    }
+}
+
+fn encode_embedded_identification(identification: &EmbeddedIdentification) -> Result<Vec<u8>, String> {
+    match identification {
+        EmbeddedIdentification::Syntaxes { abstract_oid, transfer_oid } => {
+            let left = encode_implicit(embedded_tag(0, false), OID_TAG,
+                |tlv| oid_value(tlv).map(|_| ()), &encode_oid(abstract_oid)?)?;
+            let right = encode_implicit(embedded_tag(1, false), OID_TAG,
+                |tlv| oid_value(tlv).map(|_| ()), &encode_oid(transfer_oid)?)?;
+            let mut fields = left;
+            fields.extend_from_slice(&right);
+            encode(embedded_tag(0, true), &fields)
+        }
+        EmbeddedIdentification::Syntax(oid) => encode_implicit(embedded_tag(1, false), OID_TAG,
+            |tlv| oid_value(tlv).map(|_| ()), &encode_oid(oid)?),
+        EmbeddedIdentification::PresentationContextId(id) => encode_implicit(
+            embedded_tag(2, false), INTEGER_TAG, |tlv| integer_value(tlv).map(|_| ()),
+            &encode_integer(id)?),
+        EmbeddedIdentification::ContextNegotiation { context_id, transfer_oid } => {
+            let left = encode_implicit(embedded_tag(0, false), INTEGER_TAG,
+                |tlv| integer_value(tlv).map(|_| ()), &encode_integer(context_id)?)?;
+            let right = encode_implicit(embedded_tag(1, false), OID_TAG,
+                |tlv| oid_value(tlv).map(|_| ()), &encode_oid(transfer_oid)?)?;
+            let mut fields = left;
+            fields.extend_from_slice(&right);
+            encode(embedded_tag(3, true), &fields)
+        }
+        EmbeddedIdentification::TransferSyntax(oid) => encode_implicit(embedded_tag(4, false), OID_TAG,
+            |tlv| oid_value(tlv).map(|_| ()), &encode_oid(oid)?),
+        EmbeddedIdentification::Fixed => encode_implicit(embedded_tag(5, false), NULL_TAG,
+            |tlv| null_value(tlv), &encode_null()?),
+    }
+}
+
+fn embedded_context(identification: &EmbeddedIdentification, schema: &EmbeddedPdvSchema<'_>)
+    -> Result<(), EmbeddedPdvError>
+{
+    match identification {
+        EmbeddedIdentification::PresentationContextId(id) |
+        EmbeddedIdentification::ContextNegotiation { context_id: id, .. } => {
+            let context = schema.osi.as_ref().ok_or(EmbeddedPdvError::UnresolvedBinding)?;
+            let negotiating = matches!(identification, EmbeddedIdentification::ContextNegotiation { .. });
+            if context.negotiating != negotiating {
+                return Err(EmbeddedPdvError::Constraint);
+            }
+            let ids = if negotiating { context.proposed } else { context.defined };
+            for candidate in ids {
+                validate_integer_contents(candidate).map_err(EmbeddedPdvError::InvalidDescriptor)?;
+            }
+            if !ids.contains(&id.as_slice()) {
+                return Err(EmbeddedPdvError::Constraint);
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+fn embedded_binding<'a>(identification: &EmbeddedIdentification,
+    schema: &'a EmbeddedPdvSchema<'a>) -> Result<&'a EmbeddedPdvBinding<'a>, EmbeddedPdvError>
+{
+    if schema.bindings.len() > MAX_EMBEDDED_BINDINGS {
+        return Err(EmbeddedPdvError::Resource("EMBEDDED PDV binding limit exceeded.".into()));
+    }
+    embedded_context(identification, schema)?;
+    let mut selected = None;
+    for (index, binding) in schema.bindings.iter().enumerate() {
+        encode_embedded_identification(&binding.identification).map_err(EmbeddedPdvError::InvalidDescriptor)?;
+        if binding.type_identity.is_empty() || binding.transfer_identity.is_empty() {
+            return Err(EmbeddedPdvError::InvalidDescriptor("Missing selected type or transfer syntax.".into()));
+        }
+        if schema.bindings[..index].iter().any(|prior| prior.identification == binding.identification) {
+            return Err(EmbeddedPdvError::InvalidDescriptor("Duplicate EMBEDDED PDV syntax binding.".into()));
+        }
+        if binding.identification == *identification { selected = Some(binding); }
+    }
+    selected.ok_or(EmbeddedPdvError::UnresolvedBinding)
+}
+
+/// Decode the DER envelope without assuming that its data octets are DER.
+/// A selected application handler receives the original bounded octets and an
+/// invalid-encoding indication, never a falsely validated abstract value.
+pub fn decode_embedded_pdv<'a>(input: &'a [u8], schema: &EmbeddedPdvSchema<'_>)
+    -> Result<EmbeddedPdvValue<'a>, EmbeddedPdvError>
+{
+    let outer = decode_exact(input).map_err(embedded_error)?;
+    if outer.tag != EMBEDDED_PDV_TAG {
+        return Err(EmbeddedPdvError::Malformed("Expected constructed universal DER EMBEDDED PDV.".into()));
+    }
+    let wrapped = decode_prefix(outer.value).map_err(embedded_error)?;
+    if wrapped.tag != EMBEDDED_IDENTIFICATION_TAG {
+        return Err(EmbeddedPdvError::Malformed("EMBEDDED PDV requires explicit identification.".into()));
+    }
+    let identification = decode_embedded_identification(wrapped.value).map_err(embedded_error)?;
+    let data = decode_exact(&outer.value[wrapped.full.len()..]).map_err(embedded_error)?;
+    if data.tag != EMBEDDED_DATA_TAG {
+        return Err(EmbeddedPdvError::Malformed("EMBEDDED PDV requires primitive context 2 data.".into()));
+    }
+    let binding = embedded_binding(&identification, schema)?;
+    let property = binding.handles_invalid_encodings.ok_or(EmbeddedPdvError::UnresolvedBinding)?;
+    let payload_status = match (binding.validate_payload)(data.value) {
+        Ok(()) => EmbeddedPayloadStatus::Valid,
+        Err(_) if property && binding.application_handler => EmbeddedPayloadStatus::ApplicationHandledInvalid,
+        Err(_) if property => return Err(EmbeddedPdvError::UnresolvedBinding),
+        Err(error) => return Err(EmbeddedPdvError::Payload(error)),
+    };
+    Ok(EmbeddedPdvValue { identification, data_value: data.value, payload_status })
+}
+
+pub fn encode_embedded_pdv(identification: &EmbeddedIdentification, data_value: &[u8],
+    schema: &EmbeddedPdvSchema<'_>) -> Result<Vec<u8>, EmbeddedPdvError>
+{
+    let binding = embedded_binding(identification, schema)?;
+    binding.handles_invalid_encodings.ok_or(EmbeddedPdvError::UnresolvedBinding)?;
+    (binding.validate_payload)(data_value).map_err(EmbeddedPdvError::Payload)?;
+    let choice = encode_embedded_identification(identification).map_err(embedded_error)?;
+    let wrapped = encode(EMBEDDED_IDENTIFICATION_TAG, &choice).map_err(embedded_error)?;
+    let data = encode(EMBEDDED_DATA_TAG, data_value).map_err(embedded_error)?;
+    let size = wrapped.len().checked_add(data.len())
+        .ok_or_else(|| EmbeddedPdvError::Resource("EMBEDDED PDV length overflow.".into()))?;
+    if size > MAX_VALUE_BYTES {
+        return Err(EmbeddedPdvError::Resource("EMBEDDED PDV exceeds the finite size limit.".into()));
+    }
+    let mut contents = Vec::new();
+    contents.try_reserve_exact(size).map_err(|_| EmbeddedPdvError::Resource("EMBEDDED PDV allocation failed.".into()))?;
+    contents.extend_from_slice(&wrapped);
+    contents.extend_from_slice(&data);
+    encode(EMBEDDED_PDV_TAG, &contents).map_err(embedded_error)
+}
+
 const INTEGER_TAG: Tag = Tag { class: TagClass::Universal, constructed: false, number: 2 };
 
 /// Validate canonical signed two's-complement contents without applying a key schema.
@@ -3921,5 +4188,106 @@ mod tests {
         assert_eq!(encode_instance_of(&[6, 2, 0x2a, 4], &[2, 1, 0], &extension).unwrap_err(), InstanceOfError::UnresolvedBinding);
         let duplicate = InstanceOfSchema { bindings: &[objects[0], objects[0]], constrained: true, extensible: false };
         assert!(matches!(decode_instance_of(&unknown, &duplicate), Err(InstanceOfError::InvalidDescriptor(_))));
+    }
+
+    fn embedded_selected_payload(bytes: &[u8]) -> Result<(), String> {
+        if bytes == [0xaa, 0xbb] { Ok(()) } else { Err("Selected syntax rejects payload.".into()) }
+    }
+
+    #[test]
+    fn embedded_pdv_keeps_six_identification_modes_and_non_der_payload() {
+        let abstract_oid = vec![vec![1], vec![2], vec![3]];
+        let transfer_oid = vec![vec![1], vec![2], vec![4]];
+        let modes = [
+            EmbeddedIdentification::Syntaxes { abstract_oid: abstract_oid.clone(), transfer_oid: transfer_oid.clone() },
+            EmbeddedIdentification::Syntax(abstract_oid.clone()),
+            EmbeddedIdentification::PresentationContextId(vec![7]),
+            EmbeddedIdentification::ContextNegotiation { context_id: vec![7], transfer_oid: transfer_oid.clone() },
+            EmbeddedIdentification::TransferSyntax(transfer_oid),
+            EmbeddedIdentification::Fixed,
+        ];
+        let expected_identifiers = [0xa0, 0x81, 0x82, 0xa3, 0x84, 0x85];
+        for (index, mode) in modes.iter().enumerate() {
+            let bindings = [EmbeddedPdvBinding {
+                identification: mode.clone(), type_identity: "selected abstract type",
+                transfer_identity: "selected transfer syntax", validate_payload: embedded_selected_payload,
+                handles_invalid_encodings: Some(false), application_handler: false,
+            }];
+            let ids: [&[u8]; 1] = [&[7]];
+            let schema = EmbeddedPdvSchema { bindings: &bindings, osi: Some(EmbeddedOsiContext {
+                negotiating: index == 3, defined: &ids, proposed: &ids,
+            }) };
+            let encoded = encode_embedded_pdv(mode, &[0xaa, 0xbb], &schema).unwrap();
+            assert_eq!(encoded[0], 0x2b);
+            let outer = decode_exact(&encoded).unwrap();
+            let wrapper = decode_prefix(outer.value).unwrap();
+            assert_eq!(wrapper.tag, EMBEDDED_IDENTIFICATION_TAG);
+            assert_eq!(wrapper.value[0], expected_identifiers[index]);
+            assert_eq!(&outer.value[wrapper.full.len()..], &[0x82, 2, 0xaa, 0xbb]);
+            let decoded = decode_embedded_pdv(&encoded, &schema).unwrap();
+            assert_eq!(decoded.identification, *mode);
+            assert_eq!(decoded.data_value, &[0xaa, 0xbb]);
+            assert_eq!(decoded.payload_status, EmbeddedPayloadStatus::Valid);
+        }
+        assert_eq!(encode_embedded_identification(&EmbeddedIdentification::Fixed).unwrap(), [0x85, 0]);
+    }
+
+    #[test]
+    fn embedded_pdv_refuses_descriptor_wrong_order_and_extra_fields() {
+        let bindings = [EmbeddedPdvBinding {
+            identification: EmbeddedIdentification::Fixed, type_identity: "fixed type",
+            transfer_identity: "fixed syntax", validate_payload: embedded_selected_payload,
+            handles_invalid_encodings: Some(false), application_handler: false,
+        }];
+        let schema = EmbeddedPdvSchema { bindings: &bindings, osi: None };
+        let good = [0x2b, 8, 0xa0, 2, 0x85, 0, 0x82, 2, 0xaa, 0xbb];
+        assert_eq!(decode_embedded_pdv(&good, &schema).unwrap().data_value, &[0xaa, 0xbb]);
+        for bad in [
+            &[0x30, 8, 0xa0, 2, 0x85, 0, 0x82, 2, 0xaa, 0xbb][..],
+            &[0x2b, 8, 0xa0, 2, 0x85, 0, 0x04, 2, 0xaa, 0xbb],
+            &[0x2b, 8, 0xa0, 2, 0x84, 0, 0x82, 2, 0xaa, 0xbb],
+            &[0x2b, 8, 0xa0, 2, 0x85, 0, 0xa2, 2, 0xaa, 0xbb],
+            &[0x2b, 10, 0xa0, 2, 0x85, 0, 0x81, 0, 0x82, 2, 0xaa, 0xbb],
+            &[0x2b, 10, 0xa0, 4, 0x85, 0, 0x85, 0, 0x82, 2, 0xaa, 0xbb],
+            &[0x2b, 9, 0xa0, 2, 0x85, 0, 0x82, 2, 0xaa, 0xbb, 0],
+        ] {
+            assert!(matches!(decode_embedded_pdv(bad, &schema), Err(EmbeddedPdvError::Malformed(_))), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn embedded_pdv_separates_context_binding_and_handled_invalid_payload() {
+        let id = EmbeddedIdentification::PresentationContextId(vec![7]);
+        let bindings = [EmbeddedPdvBinding {
+            identification: id.clone(), type_identity: "selected type", transfer_identity: "selected syntax",
+            validate_payload: embedded_selected_payload, handles_invalid_encodings: Some(false),
+            application_handler: false,
+        }];
+        let defined: [&[u8]; 1] = [&[7]];
+        let proposed: [&[u8]; 1] = [&[9]];
+        let schema = EmbeddedPdvSchema { bindings: &bindings, osi: Some(EmbeddedOsiContext {
+            negotiating: false, defined: &defined, proposed: &proposed,
+        }) };
+        let encoded = encode_embedded_pdv(&id, &[0xaa, 0xbb], &schema).unwrap();
+        assert_eq!(encoded, [0x2b, 9, 0xa0, 3, 0x82, 1, 7, 0x82, 2, 0xaa, 0xbb]);
+        assert!(matches!(decode_embedded_pdv(&encoded, &EmbeddedPdvSchema { bindings: &bindings, osi: None }),
+            Err(EmbeddedPdvError::UnresolvedBinding)));
+        assert!(matches!(decode_embedded_pdv(&encoded, &EmbeddedPdvSchema { bindings: &bindings,
+            osi: Some(EmbeddedOsiContext { negotiating: true, defined: &defined, proposed: &proposed }) }),
+            Err(EmbeddedPdvError::Constraint)));
+        let invalid = [0x2b, 9, 0xa0, 3, 0x82, 1, 7, 0x82, 2, 0, 0];
+        assert!(matches!(decode_embedded_pdv(&invalid, &schema), Err(EmbeddedPdvError::Payload(_))));
+        let handler_bindings = [EmbeddedPdvBinding {
+            identification: id.clone(), type_identity: "selected type", transfer_identity: "selected syntax",
+            validate_payload: embedded_selected_payload, handles_invalid_encodings: Some(true),
+            application_handler: true,
+        }];
+        let handler_schema = EmbeddedPdvSchema { bindings: &handler_bindings, osi: Some(EmbeddedOsiContext {
+            negotiating: false, defined: &defined, proposed: &proposed,
+        }) };
+        let handled = decode_embedded_pdv(&invalid, &handler_schema).unwrap();
+        assert_eq!(handled.payload_status, EmbeddedPayloadStatus::ApplicationHandledInvalid);
+        assert_eq!(handled.data_value, &[0, 0]);
+        assert!(matches!(encode_embedded_pdv(&id, &[0, 0], &handler_schema), Err(EmbeddedPdvError::Payload(_))));
     }
 }
