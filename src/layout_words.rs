@@ -101,7 +101,7 @@ impl Engine<'_> {
     /// End the line at a place that can have a soft hyphen before it.
     pub(super) fn end_line_at(&mut self, place: Break) {
         if place == Break::Hyphen { self.show_hyphen(); }
-        self.finish_line(false, 0);
+        self.wrap_line();
     }
 
     pub(super) fn preserved_word_spacing(&self, text: &str, style: &Style) -> i32 {

@@ -257,3 +257,40 @@ fn the_width_of_joined_letters_is_that_of_their_line() {
         assert_eq!(room, width, "{style} {body}");
     }
 }
+
+#[test]
+fn pictures_with_a_direction_are_strong() {
+    // The places of a picture, and of the text before and after it.
+    let of = |style: &str, before: &str, tag: &str, after: &str| {
+        let (_, layout) = page(&format!("{style}.p{{width:6px;height:9px}}"), &format!("<p style='margin:0'>{before} {tag} {after}"), 600);
+        let picture = layout.items.iter().find_map(|item| match item { PaintItem::Image { x, .. } => Some(*x), _ => None });
+        (layout.runs.first().unwrap().x, picture, layout.runs.last().unwrap().x)
+    };
+    let img = "<img class=p>";
+    // Between words from the right a neutral one follows them.
+    for style in ["", "img{unicode-bidi:normal}", "img{unicode-bidi:isolate}", "img{unicode-bidi:isolate-override}", "img{unicode-bidi:plaintext}", "img{unicode-bidi:embed;direction:rtl}", "img{unicode-bidi:bidi-override;direction:rtl}"] {
+        assert_eq!(of(style, "אב", img, "גד"), (30, Some(18), 0), "{style}");
+    }
+    for style in ["img{unicode-bidi:embed}", "img{unicode-bidi:bidi-override}"] {
+        assert_eq!(of(style, "אב", img, "גד"), (0, Some(18), 30), "{style}");
+        // Only what is replaced and in the line counts so.
+        assert_eq!(of(&format!("{style}img{{display:inline-block}}"), "אב", img, "גד"), (30, Some(18), 0), "{style}");
+    }
+    // A number after a picture from the right goes to its left side.
+    assert_eq!(of("", "ab", img, "12"), (0, Some(18), 30));
+    assert_eq!(of("img{unicode-bidi:embed;direction:rtl}", "ab", img, "12"), (0, Some(36), 18));
+}
+
+#[test]
+fn forced_ends_close_and_open_only_what_elements_say() {
+    // Isolates and embeddings go on behind the end of a line.
+    assert_eq!(line("<bdi dir=rtl>ab !<br>cd !</bdi> 1"), "! ab|! cd 1");
+    assert_eq!(line("<bdo dir=rtl><bdi>ab<br>cd</bdi> ef</bdo>"), "ab|fe cd");
+    // A control in the text ends with its paragraph.
+    let (_, layout) = page("", "\u{202e}ab <i>cd</i><br>ef gh", 600);
+    let x = |text: &str| layout.runs.iter().find(|run| run.text.contains(text)).unwrap().x;
+    assert!(x("cd") < x("ab") && x("ef") < x("gh"));
+    // An open isolate in the text of an element reaches over its end.
+    let (_, layout) = page("p{white-space:pre;unicode-bidi:plaintext;margin:0}", "<p>אב ab\nab אב\n\n12 אב</p>", 600);
+    assert_eq!(seen(&layout), ["ab בא", "ab בא", "בא 12"]);
+}

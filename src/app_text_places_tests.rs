@@ -116,6 +116,18 @@ fn page_text_ranges_pointer_paint_and_copies_agree() {
 }
 
 #[test]
+fn isolated_and_overridden_text_agrees_too() {
+    for zoom in [1., 1.25, 2.] {
+        for body in ["<p>of <bdi>שלום 12</bdi> 12 AV", "<p dir=rtl>של <bdi dir=ltr>of ש A</bdi> ום", "<p>A <bdo dir=rtl>of 12 ש</bdo> V", "<p dir=rtl>של <bdo dir=ltr>שלום A</bdo> V",
+            "<p>A <b style='padding:0 9px 0 20px'>שלום של AV</b> ש V", "<p dir=rtl>ש <b style='padding:0 9px 0 20px;border:3px solid'>AV of</b> של", "<p>A <span style='unicode-bidi:embed;direction:rtl'>of <i>שלום</i> !</span> 12",
+            "<p>ש <img width=20 height=20 style='unicode-bidi:embed'> של A", "<p style='width:150px'>A <bdi dir=rtl><b style='padding-right:15px'>of io</b> AV</bdi> V ש", "<p dir=rtl>\u{2067}ש A\u{2069} 12<br>A ש",
+            "<table dir=rtl><td>של A<td>V ש</table>", "<div dir=rtl style='display:flex'><p>של A<p>V ש</div>"] {
+            page_agrees(body, zoom, true);
+        }
+    }
+}
+
+#[test]
 fn raised_text_ranges_pointer_paint_and_copies_agree() {
     for zoom in [1., 1.25, 2.] {
         for value in ["super", "sub", "30px", "-20%", "text-top", "middle", "top", "bottom", "center"] {

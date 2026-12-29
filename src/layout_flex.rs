@@ -78,6 +78,7 @@ impl Engine<'_> {
         self.decorations.truncate(mark.decorations);
         self.relatives.truncate(checkpoint.relatives);
         self.text_inline_boxes.truncate(checkpoint.inline_texts);
+        self.inner_edges.truncate(checkpoint.inner_edges);
         self.line_number = checkpoint.line_number;
         self.line_completions = checkpoint.line_completions;
         self.visits = checkpoint.visits;

@@ -19,8 +19,11 @@ pub(super) struct Order {
     pub(super) gap: Option<u8>,
     /// Room before and after the box in the order of the text.
     pub(super) room: [i32; 2],
-    /// The same room on the left and on the right side.
+    /// The margins of the box itself on the left and on the right side.
     pub(super) margin: [i32; 2],
+    /// The edges of elements beside it that stand in others, as a part of
+    /// `Engine::inner_edges`.
+    pub(super) inner: [u32; 2],
     /// The place from the left side, on a line that has a new order.
     pub(super) place: Option<usize>,
 }
@@ -167,12 +170,18 @@ impl<'a> Engine<'a> {
                     if style.display == Display::None || style.float != css::FloatSide::None || matches!(style.position, Position::Absolute | Position::Fixed) { continue; }
                     if tag == "br" || style.display.block_level() {
                         finish(&mut paragraph, &open, &mut found);
+                    } else if matches!(style.direction_scope, DirectionScope::Embed | DirectionScope::Override) && !style.display.atomic_inline() && self.replaced(node, tag) {
+                        // It counts as a letter of its direction, which joins
+                        // to no other one.
+                        // https://www.w3.org/TR/css-writing-modes-4/#bidi-atomic-inlines
+                        paragraph.text.push(if style.spacing_rtl { '\u{5d0}' } else { 'A' });
+                        paragraph.from.push(Some((node, 0)));
                     } else if style.display.atomic_inline() || style.skip_contents || self.replaced(node, tag) {
                         paragraph.text.push('\u{fffc}');
                         paragraph.from.push(Some((node, 0)));
                     } else {
                         let [begin, end] = controls(&style);
-                        let sides = if style.spacing_rtl { [1, 3] } else { [3, 1] };
+                        let sides = if self.begins_right(node) { [1, 3] } else { [3, 1] };
                         let [first, last] = sides.map(|side| self.has_edge(&style, side));
                         if first { paragraph.cuts.push(paragraph.text.len()); }
                         begin.iter().for_each(|&character| paragraph.control(character));
@@ -222,12 +231,11 @@ impl<'a> Engine<'a> {
     pub(super) fn box_order(&mut self, node: usize, margin: [i32; 2]) -> Order {
         let gap = self.flow.gap_level.take();
         let lead = std::mem::take(&mut self.flow.lead);
-        let room = [lead[0] + lead[1] + margin[0], margin[1]];
-        let margin = [lead[0] + margin[0], lead[1] + margin[1]];
+        let room = [lead + margin[0], margin[1]];
         let [level, base] = self.known_levels(node).and_then(|levels| levels.first().map(|level| level.0)).unwrap_or_else(|| {
             [u8::from(self.levels.needed && self.styles[self.line_container(node)].spacing_rtl); 2]
         });
-        Order { level, base, gap, room, margin, place: None }
+        Order { level, base, gap, room, margin, inner: [0; 2], place: None }
     }
 
     /// The font for the text that is being placed, with its direction.
@@ -252,16 +260,7 @@ impl<'a> Engine<'a> {
         // An inline element without content has no level of its own.
         let Some([level, base]) = self.text_level else { return self.box_order(self.current_node, [0; 2]) };
         let lead = std::mem::take(&mut self.flow.lead);
-        Order { level, base, gap: self.flow.gap_level.take(), room: [lead[0] + lead[1], 0], margin: lead, place: None }
-    }
-
-    /// The left or right edge where an inline element ends belongs to its
-    /// last box, if that is on this line.
-    pub(super) fn end_edge(&mut self, start: usize, side: usize, width: i32) {
-        let Some(&last) = self.flow.atoms.last().filter(|&&last| last >= start) else { return };
-        let order = &mut self.atoms[last].order;
-        order.room[1] = order.room[1].saturating_add(width);
-        order.margin[side] = order.margin[side].saturating_add(width);
+        Order { level, base, gap: self.flow.gap_level.take(), room: [lead, 0], margin: [0; 2], inner: [0; 2], place: None }
     }
 
     /// The levels of the text that the walk has reached, if they matter for
@@ -372,7 +371,7 @@ impl<'a> Engine<'a> {
     pub(super) fn ordered_places(&mut self, atoms: &[usize]) -> Option<(Vec<i32>, bool)> {
         if !self.levels.needed { return None; }
         let base = self.atoms[*atoms.first()?].order.base;
-        if base == 0 && atoms.iter().all(|&atom| self.atoms[atom].order.level == 0) { return None; }
+        if base == 0 && !self.turned_edges() && atoms.iter().all(|&atom| self.atoms[atom].order.level == 0) { return None; }
         // White space at the end of a line has the level of the paragraph.
         for &atom in atoms.iter().rev() {
             let space = match self.atoms[atom].kind {
@@ -396,7 +395,7 @@ impl<'a> Engine<'a> {
                 items.push((gap, None));
                 levels.push(if index == 0 { base } else { atom.order.gap.unwrap_or(previous.min(atom.order.level)) });
             }
-            items.push((atom.width.saturating_add(before).saturating_add(after), Some(index)));
+            items.push((atom.width, Some(index)));
             levels.push(atom.order.level);
             end = atom.x.saturating_add(atom.width).saturating_add(after);
             previous = atom.order.level;
@@ -404,15 +403,24 @@ impl<'a> Engine<'a> {
         items.push((self.flow.x.saturating_sub(end), None));
         levels.push(base);
         let mut places = vec![0; atoms.len()];
-        let mut x = self.flow.line_left();
         let mut place = 0;
-        for item in bidi::order(&levels) {
+        let order = bidi::order(&levels);
+        for &item in &order {
+            let Some(index) = items[item].1 else { continue };
+            self.atoms[atoms[index]].order.place = Some(place);
+            places[index] = place;
+            place += 1;
+        }
+        let edges = self.edge_room(atoms, Some(&places));
+        let mut places = vec![0; atoms.len()];
+        let mut x = self.flow.line_left();
+        for item in order {
             let (width, index) = items[item];
             if let Some(index) = index {
-                let order = &mut self.atoms[atoms[index]].order;
-                order.place = Some(place);
-                place += 1;
-                places[index] = x.saturating_add(order.margin[0]);
+                let margin = self.atoms[atoms[index]].order.margin;
+                let edge = edges.get(index).copied().unwrap_or_default();
+                places[index] = x.saturating_add(margin[0]).saturating_add(edge[0]);
+                x = places[index].saturating_add(margin[1]).saturating_add(edge[1]);
             }
             x = x.saturating_add(width);
         }
