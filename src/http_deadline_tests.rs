@@ -147,7 +147,7 @@ fn chain(hops: usize, delay: Duration) -> Vec<Step> {
 }
 
 fn profiled<'a>(
-    cancel: &'a AtomicBool,
+    cancel: &'a Arc<AtomicBool>,
     trust: &'a trust::Store,
     hop: Duration,
     overall: Duration,
@@ -163,7 +163,7 @@ fn profiled<'a>(
 
 #[test]
 fn redirect_deadline_renewal_allows_two_and_three_bounded_slow_hops() {
-    let cancel = AtomicBool::new(false);
+    let cancel = Arc::new(AtomicBool::new(false));
     let trust = trust::Store::unconfigured();
     let defaults = Pool::new(&cancel, &trust);
     assert_eq!(defaults.hop_timeout, Duration::from_secs(20));
@@ -204,7 +204,7 @@ fn redirect_deadline_renewal_allows_two_and_three_bounded_slow_hops() {
 #[test]
 fn redirect_deadline_single_hop_is_still_bounded() {
     let site = Site::new(chain(1, Duration::from_millis(800)), None);
-    let cancel = AtomicBool::new(false);
+    let cancel = Arc::new(AtomicBool::new(false));
     let trust = trust::Store::unconfigured();
     let result = profiled(
         &cancel,
@@ -237,7 +237,7 @@ fn redirect_deadline_overall_budget_is_not_renewed() {
         ],
         None,
     );
-    let cancel = AtomicBool::new(false);
+    let cancel = Arc::new(AtomicBool::new(false));
     let trust = trust::Store::unconfigured();
     let trace = network_trace::Trace::default();
     let result = profiled(
@@ -300,7 +300,7 @@ fn redirect_deadline_cancelled_later_hop_does_not_renew_or_contact_a_third() {
 
 #[test]
 fn redirect_deadline_loops_and_five_redirect_cap_remain_bounded() {
-    let cancel = AtomicBool::new(false);
+    let cancel = Arc::new(AtomicBool::new(false));
     let trust = trust::Store::unconfigured();
     let looped = Site::new(
         vec![Step {

@@ -450,7 +450,7 @@ impl<'a> Pool<'a> {
         origin: &Origin,
         cors: &media_cors::State<'_>,
         force: bool,
-        deadline: Deadline<'a>,
+        deadline: Deadline<'_>,
         events: &mut Vec<String>,
         worst_site: &mut FetchSite,
     ) -> Result<(), String> {
@@ -501,7 +501,7 @@ impl<'a> Pool<'a> {
         // This exchange bypasses redirect following, cookie processing and
         // response publication. Its socket closes after the final headers.
         let (message, _) = self.exchange(
-            target, &options, &wire, BodyLimits::uniform(0), deadline, false,
+            target, Party::Document { origin: Some(origin), credentials: false }, &options, &wire, BodyLimits::uniform(0), deadline, false,
             events, "script-cors-preflight", false, None, None, None, None, true,
             ScriptRedirect::Follow, None,
         )?;

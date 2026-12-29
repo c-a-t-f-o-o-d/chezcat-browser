@@ -161,7 +161,7 @@ fn script_request_no_cors_filters_live_and_terminal_responses_after_crossing() {
     source.put("/basic", 200, "X-Fixture: visible\r\n", b"owner bytes");
     target.put("/foreign", 418, "X-Fixture: filtered\r\n", b"foreign bytes");
     target.put("/return", 302, &format!("Location: {}/basic\r\n", source.serialized()), b"");
-    let cancel = AtomicBool::new(false);
+    let cancel = Arc::new(AtomicBool::new(false));
     let trust = trust::Store::unconfigured();
     let pool = Pool::new(&cancel, &trust);
     let policies = policy(&source.origin, "connect-src *");
@@ -215,7 +215,7 @@ fn script_request_no_cors_enforces_policies_and_post_wire_fields() {
     let target = Site::new();
     target.put("/post", 200, "X-Fixture: filtered\r\n", b"hidden");
     target.put("/blocked", 200, "Cross-Origin-Resource-Policy: same-origin\r\n", b"hidden");
-    let cancel = AtomicBool::new(false);
+    let cancel = Arc::new(AtomicBool::new(false));
     let trust = trust::Store::unconfigured();
     let pool = Pool::new(&cancel, &trust);
     let policies = policy(&source.origin, "connect-src *");
@@ -263,7 +263,7 @@ fn script_request_no_cors_enforces_policies_and_post_wire_fields() {
 fn script_request_real_post_non_success_body_headers_and_large_payload_keep_form_limits_separate() {
     let site = Site::new();
     site.put("/post",418,"Content-Type: application/json\r\nX-Private: visible\r\nSet-Cookie: script_http=kept; Path=/\r\n",b"{\"actual\":true}");
-    let cancel = AtomicBool::new(false);
+    let cancel = Arc::new(AtomicBool::new(false));
     let trust = trust::Store::unconfigured();
     let cookies = Arc::new(crate::cookies::Session::default());
     let pool =
@@ -322,7 +322,7 @@ fn script_request_real_cors_filters_headers_and_obeys_credential_modes() {
     let b = Site::new();
     let headers=format!("Access-Control-Allow-Origin: {}\r\nAccess-Control-Allow-Credentials: true\r\nAccess-Control-Expose-Headers: X-Visible\r\nX-Visible: kept\r\nX-Secret: hidden\r\nContent-Type: text/plain\r\nSet-Cookie: server=real; Path=/\r\n",a.serialized());
     b.put("/data", 200, &headers, b"real foreign body");
-    let cancel = AtomicBool::new(false);
+    let cancel = Arc::new(AtomicBool::new(false));
     let trust = trust::Store::unconfigured();
     let cookies = Arc::new(crate::cookies::Session::default());
     cookies
@@ -367,7 +367,7 @@ fn script_response_observer_only_receives_admitted_cross_origin_headers_and_byte
     let target = Site::new();
     target.put("/denied", 200, "X-Private: hidden\r\n", b"denied bytes");
     target.put("/allowed", 200, "Access-Control-Allow-Origin: *\r\nX-Private: hidden\r\n", b"allowed bytes");
-    let cancel = AtomicBool::new(false);
+    let cancel = Arc::new(AtomicBool::new(false));
     let trust = trust::Store::unconfigured();
     let pool = Pool::new(&cancel, &trust);
     let policies = policy(&source.origin, "connect-src *");
@@ -418,7 +418,7 @@ fn script_cors_response_grant_list_filters_live_and_final_headers() {
     ] {
         target.put(path, 200, &format!("{fields}{grants}"), b"response");
     }
-    let cancel = AtomicBool::new(false);
+    let cancel = Arc::new(AtomicBool::new(false));
     let trust = trust::Store::unconfigured();
     let pool = Pool::new(&cancel, &trust);
     let policies = policy(&source.origin, "connect-src *");
@@ -559,7 +559,7 @@ fn script_preflight_cache_reuses_valid_grants_and_recovers_after_refusal() {
     server.respond(Some("PUT"), "/entry", 200, &base, b"first");
     server.respond(Some("PATCH"), "/entry", 200, &base, b"second");
     let trust = trust::Store::unconfigured();
-    let cancel = AtomicBool::new(false);
+    let cancel = Arc::new(AtomicBool::new(false));
     let cache = PreflightCache::default();
     let policies = policy(&owner.origin, "connect-src *");
     let pool = Pool::new(&cancel, &trust).with_script_preflight_cache(&cache);
@@ -598,7 +598,7 @@ fn script_request_extension_method_requires_an_exact_preflight_and_cache_grant()
     server.respond(Some("OPTIONS"), "/entry", 204, &grants, b"");
     server.respond(Some("ProPFind"), "/entry", 200, &cors, b"accepted");
     let trust = trust::Store::unconfigured();
-    let cancel = AtomicBool::new(false);
+    let cancel = Arc::new(AtomicBool::new(false));
     let cache = PreflightCache::default();
     let trace = network_trace::Trace::default();
     let pool = Pool::new(&cancel, &trust)
@@ -646,7 +646,7 @@ fn script_cors_range_safelist_controls_the_wire_preflight() {
     );
     target.respond(Some("GET"), "/granted", 206, &cors, b"part");
 
-    let cancel = AtomicBool::new(false);
+    let cancel = Arc::new(AtomicBool::new(false));
     let trust = trust::Store::unconfigured();
     let pool = Pool::new(&cancel, &trust);
     let policies = policy(&source.origin, "connect-src *");
@@ -713,7 +713,7 @@ fn script_request_cors_denial_does_not_send_preflighted_request() {
         "Access-Control-Allow-Origin: *\r\n",
         b"unreadable",
     );
-    let cancel = AtomicBool::new(false);
+    let cancel = Arc::new(AtomicBool::new(false));
     let trust = trust::Store::unconfigured();
     let pool = Pool::new(&cancel, &trust);
     let p = policy(&a.origin, "connect-src *");
@@ -787,7 +787,7 @@ fn script_preflight_grants_credentials_and_authorization_only_on_actual_request(
     b.respond(Some("PUT"), "/write", 200, &format!("{cors}Set-Cookie: written=yes; Path=/\r\n"), b"done");
     let cookies = Arc::new(crate::cookies::Session::default());
     cookies.set_document(&b.origin, "prior=yes; Path=/; SameSite=Strict").unwrap();
-    let cancel = AtomicBool::new(false);
+    let cancel = Arc::new(AtomicBool::new(false));
     let trust = trust::Store::unconfigured();
     let pool = Pool::new(&cancel, &trust).with_cookie_session(cookies.clone(), Some(a.origin.origin()));
     let request = req(ScriptMethod::Put, &[
@@ -827,7 +827,7 @@ fn script_preflight_rejects_malformed_and_overbroad_grants_and_never_follows_opt
         ("/credential-header", 204, format!("{cors}Access-Control-Allow-Methods: PUT\r\nAccess-Control-Allow-Headers: *\r\n"), ScriptCredentials::Include, "unsafe request header"),
         ("/redirect", 307, format!("{cors}Location: {}\r\n", a.url("/must-not-contact").display()), ScriptCredentials::Omit, "status"),
     ];
-    let cancel = AtomicBool::new(false);
+    let cancel = Arc::new(AtomicBool::new(false));
     let trust = trust::Store::unconfigured();
     let pool = Pool::new(&cancel, &trust);
     let policy = policy(&a.origin, "connect-src *");
@@ -860,7 +860,7 @@ fn script_preflight_uses_redirected_method_headers_and_null_origin() {
     c.respond(Some("OPTIONS"), "/last", 204,
         "Access-Control-Allow-Origin: null\r\nAccess-Control-Allow-Headers: x-test\r\n", b"");
     c.respond(Some("GET"), "/last", 200, "Access-Control-Allow-Origin: null\r\n", b"final");
-    let cancel = AtomicBool::new(false);
+    let cancel = Arc::new(AtomicBool::new(false));
     let trust = trust::Store::unconfigured();
     let pool = Pool::new(&cancel, &trust);
     let request = req(ScriptMethod::Post, &[
@@ -888,7 +888,7 @@ fn script_request_connect_path_applies_only_before_redirect() {
     site.origin.host = "localhost".into();
     site.put("/assets/entry", 302, "Location: /other/final\r\n", b"");
     site.put("/other/final", 200, "Content-Type: text/plain\r\n", b"redirected script body");
-    let cancel = AtomicBool::new(false);
+    let cancel = Arc::new(AtomicBool::new(false));
     let trust = trust::Store::unconfigured();
     let pool = Pool::new(&cancel, &trust);
     let policy = policy(&site.origin, &format!(
@@ -915,7 +915,7 @@ fn script_request_connect_default_meta_redirect_blocking_mixed_content_and_cance
         &format!("Location: {}\r\n", b.url("/foreign").display()),
         b"",
     );
-    let cancel = AtomicBool::new(false);
+    let cancel = Arc::new(AtomicBool::new(false));
     let trust = trust::Store::unconfigured();
     let pool = Pool::new(&cancel, &trust);
     let request = req(ScriptMethod::Get, &[], b"");
@@ -1015,7 +1015,7 @@ fn script_request_real_redirect_rewrites_post_body_and_keeps_other_native_method
     a.put("/replay", 307, "Location: /extension\r\n", b"");
     a.respond(Some("ProPFind"), "/extension", 200, "", b"replayed");
     a.put("/rewrite", 303, "Location: /final\r\n", b"");
-    let cancel = AtomicBool::new(false);
+    let cancel = Arc::new(AtomicBool::new(false));
     let trust = trust::Store::unconfigured();
     let pool = Pool::new(&cancel, &trust);
     let p = policy(&a.origin, "connect-src 'self'");
@@ -1124,7 +1124,7 @@ fn script_request_header_method_validation_and_response_wildcard_never_leak_cook
 fn script_request_head_uses_real_bodyless_framing_and_native_reason_phrase() {
     let a = Site::new();
     a.routes.lock().unwrap().push((None, "/head".into(), b"HTTP/1.1 503 Caf\xe9\r\nContent-Length: 8192\r\nContent-Encoding: br\r\nConnection: close\r\n\r\n".to_vec()));
-    let cancel = AtomicBool::new(false);
+    let cancel = Arc::new(AtomicBool::new(false));
     let trust = trust::Store::unconfigured();
     let pool = Pool::new(&cancel, &trust);
     let request = req(ScriptMethod::Head, &[], b"");
@@ -1163,7 +1163,7 @@ fn script_request_referrer_follows_admitted_hops_with_decreasing_detail() {
     site.put("/still-none", 302,
         "Location: /done\r\nReferrer-Policy: unsafe-url\r\n", b"");
     site.put("/done", 200, "", b"");
-    let cancel = AtomicBool::new(false);
+    let cancel = Arc::new(AtomicBool::new(false));
     let trust = trust::Store::unconfigured();
     let pool = Pool::new(&cancel, &trust);
     let policies = policy(&owner, "connect-src 'self'");
@@ -1197,7 +1197,7 @@ fn forced_safelisted_preflight_without_allow_methods_reuses_successful_grant() {
         &format!("{cors}Access-Control-Max-Age: 120\r\n"), b"");
     server.respond(Some("GET"), "/forced", 200, &cors, b"accepted");
     let trust = trust::Store::unconfigured();
-    let cancel = AtomicBool::new(false);
+    let cancel = Arc::new(AtomicBool::new(false));
     let cache = PreflightCache::default();
     let policies = policy(&owner.origin, "connect-src *");
     let pool = Pool::new(&cancel, &trust).with_script_preflight_cache(&cache);
@@ -1228,7 +1228,7 @@ fn forced_safelisted_preflight_does_not_infer_method_from_explicit_grant() {
         &format!("{cors}Access-Control-Allow-Methods: POST\r\nAccess-Control-Max-Age: 120\r\n"), b"");
     server.respond(Some("GET"), "/explicit", 200, &cors, b"accepted");
     let trust = trust::Store::unconfigured();
-    let cancel = AtomicBool::new(false);
+    let cancel = Arc::new(AtomicBool::new(false));
     let cache = PreflightCache::default();
     let policies = policy(&owner.origin, "connect-src *");
     let pool = Pool::new(&cancel, &trust).with_script_preflight_cache(&cache);
@@ -1255,7 +1255,7 @@ fn forced_safelisted_preflight_does_not_infer_method_from_explicit_grant() {
 fn script_fetch_reload_uses_cache_bypass_headers_on_actual_wire() {
     let site = Site::new();
     site.put("/reload", 200, "", b"fresh");
-    let cancel = AtomicBool::new(false);
+    let cancel = Arc::new(AtomicBool::new(false));
     let trust = trust::Store::unconfigured();
     let pool = Pool::new(&cancel, &trust);
     let policies = policy(&site.origin, "connect-src 'self'");
@@ -1284,7 +1284,7 @@ fn script_fetch_metadata_cors_and_preflight_wire() {
     target.respond(Some("OPTIONS"), "/preflight", 204,
         &format!("{cors}Access-Control-Allow-Methods: PUT\r\n"), b"");
     target.respond(Some("PUT"), "/preflight", 200, &cors, b"saved");
-    let cancel = AtomicBool::new(false);
+    let cancel = Arc::new(AtomicBool::new(false));
     let trust = trust::Store::unconfigured();
     let pool = Pool::new(&cancel, &trust);
     let rules = policy(&owner.origin, "connect-src *");
@@ -1330,7 +1330,7 @@ fn script_fetch_metadata_modes_and_redirect_taint() {
     foreign.put("/middle", 302, &format!(
         "Access-Control-Allow-Origin: {}\r\nLocation: {}\r\n",
         owner.serialized(), owner.url("/end").display()), b"");
-    let cancel = AtomicBool::new(false);
+    let cancel = Arc::new(AtomicBool::new(false));
     let trust = trust::Store::unconfigured();
     let pool = Pool::new(&cancel, &trust);
     let rules = policy(&owner.origin, "connect-src *");
@@ -1369,7 +1369,7 @@ fn local_network_public_origin_no_cors_baseline() {
     let source = crate::url::parse("http://public.example/").unwrap().0;
     let target = Site::new();
     target.put("/touch", 200, "", b"local device");
-    let cancel = AtomicBool::new(false);
+    let cancel = Arc::new(AtomicBool::new(false));
     let trust = trust::Store::unconfigured();
     let pool = Pool::new(&cancel, &trust);
     let policies = policy(&source, "connect-src *");
@@ -1389,7 +1389,7 @@ fn document_address_space_uses_final_connected_peer() {
     site.put("/redirect", 302,
         &format!("Location: {}\r\n", site.url("/final").display()), b"");
     site.put("/final", 200, "Content-Type: text/html\r\n", b"<title>local</title>");
-    let cancel = AtomicBool::new(false);
+    let cancel = Arc::new(AtomicBool::new(false));
     let trust = trust::Store::unconfigured();
     let pool = Pool::new(&cancel, &trust);
     assert!(pool.document_address_space().is_err());
@@ -1412,7 +1412,7 @@ fn local_network_requests_of_an_opaque_origin_are_refused_without_a_prompt() {
         trace.set_local_network_owner(owner.clone()).unwrap();
         trace.bind_document_address(source.url.as_ref().unwrap().origin(), space).unwrap();
         trace.set_document_origin(Origin::sandboxed(&source)).unwrap();
-        let cancel = AtomicBool::new(false);
+        let cancel = Arc::new(AtomicBool::new(false));
         let trust = trust::Store::unconfigured();
         let pool = Pool::new(&cancel, &trust).with_network_trace(trace);
         let before = site.count();
@@ -1433,7 +1433,7 @@ fn local_network_pool_sends_only_after_browser_grant_and_stops_after_revocation(
     let trace = network_trace::Trace::default();
     trace.set_local_network_owner(owner.clone()).unwrap();
     trace.bind_document_address(source.origin(), AddressSpace::Public).unwrap();
-    let cancel = AtomicBool::new(false);
+    let cancel = Arc::new(AtomicBool::new(false));
     let trust = trust::Store::unconfigured();
     let pool = Pool::new(&cancel, &trust).with_network_trace(trace);
     let (tx, rx) = std::sync::mpsc::channel();
@@ -1468,7 +1468,7 @@ fn local_network_unbound_page_trace_denies_resources_but_allows_top_level_docume
     let owner = Arc::new(LocalNetworkAccess::default());
     let trace = network_trace::Trace::default();
     trace.set_local_network_owner(owner).unwrap();
-    let cancel = AtomicBool::new(false);
+    let cancel = Arc::new(AtomicBool::new(false));
     let trust = trust::Store::unconfigured();
     let pool = Pool::new(&cancel, &trust).with_network_trace(trace);
     let error = pool.fetch_kind(&site.url("/page"), 128, None, FetchMode::Normal, "image").unwrap_err();
@@ -1489,7 +1489,7 @@ fn local_network_page_initiated_document_post_is_guarded_before_socket() {
     trace.set_local_network_owner(owner.clone()).unwrap();
     trace.bind_document_address(crate::url::parse("https://public.example/").unwrap().0.origin(),
         AddressSpace::Public).unwrap();
-    let cancel = AtomicBool::new(false);
+    let cancel = Arc::new(AtomicBool::new(false));
     let trust = trust::Store::unconfigured();
     let pool = Pool::new(&cancel, &trust).with_network_trace(trace);
     let post = Request::FormPost { body: b"a=1".to_vec(), origin: None,
@@ -1545,7 +1545,7 @@ fn local_network_redirect_rechecks_permission_after_revocation() {
     trace.set_local_network_owner(owner.clone()).unwrap();
     trace.bind_document_address(crate::url::parse("https://public.example/").unwrap().0.origin(),
         AddressSpace::Public).unwrap();
-    let cancel = AtomicBool::new(false);
+    let cancel = Arc::new(AtomicBool::new(false));
     let trust = trust::Store::unconfigured();
     let pool = Pool::new(&cancel, &trust).with_network_trace(trace);
     let initial = crate::url::parse(&format!("http://127.0.0.1:{first_port}/first")).unwrap().0;
@@ -1595,7 +1595,7 @@ fn local_network_reused_socket_rechecks_revoked_permission() {
     let trace = network_trace::Trace::default();
     trace.set_local_network_owner(owner.clone()).unwrap();
     trace.bind_document_address(source.origin(), AddressSpace::Public).unwrap();
-    let cancel = AtomicBool::new(false);
+    let cancel = Arc::new(AtomicBool::new(false));
     let trust = trust::Store::unconfigured();
     let pool = Pool::new(&cancel, &trust).with_network_trace(trace.clone());
     let (tx, rx) = std::sync::mpsc::channel();
@@ -1628,7 +1628,7 @@ fn local_to_loopback_requires_browser_grant_and_revocation() {
     let trace = network_trace::Trace::default();
     trace.set_local_network_owner(owner.clone()).unwrap();
     trace.bind_document_address(source.origin(), AddressSpace::Local).unwrap();
-    let cancel = AtomicBool::new(false);
+    let cancel = Arc::new(AtomicBool::new(false));
     let trust = trust::Store::unconfigured();
     let pool = Pool::new(&cancel, &trust).with_network_trace(trace);
     let (tx, rx) = std::sync::mpsc::channel();

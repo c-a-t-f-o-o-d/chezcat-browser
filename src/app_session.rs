@@ -471,7 +471,7 @@ mod local_network_route_tests {
         trace.set_local_network_owner(owner.clone()).unwrap();
         trace.bind_document_address(crate::url::parse("https://public.example/").unwrap().0.origin(),
             crate::http::AddressSpace::Public).unwrap();
-        let cancel = AtomicBool::new(false);
+        let cancel = Arc::new(AtomicBool::new(false));
         let trust = crate::trust::Store::unconfigured();
         let pool = crate::http::Pool::new(&cancel, &trust).with_network_trace(trace);
         // Reserved ports are refused before a prompt. Nothing listens on this one.

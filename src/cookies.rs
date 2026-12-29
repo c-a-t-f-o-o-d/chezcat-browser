@@ -31,6 +31,8 @@ const MAX_AGE_SECONDS: i64 = 400 * 24 * 60 * 60;
 #[derive(Default)]
 pub struct Session {
     store: Mutex<Store>,
+    /// The open connections of the same visits.
+    connections: crate::http::Connections,
 }
 
 #[path = "page_cookies.rs"]
@@ -66,7 +68,7 @@ impl Partition {
     }
 }
 
-fn partition_site(host: &str) -> &str {
+pub(crate) fn partition_site(host: &str) -> &str {
     let host = canonical_cookie_host(host).unwrap_or(host);
     if host.parse::<IpAddr>().is_ok() {
         host
@@ -169,8 +171,13 @@ impl Session {
         let removed = store.cookies.len();
         store.cookies.clear();
         store.clear_generation = next;
+        drop(store);
+        // A server would know the visitor again by an open connection.
+        self.connections.clear();
         Ok(removed)
     }
+
+    pub(crate) fn connections(&self) -> &crate::http::Connections { &self.connections }
 
     /// Clear cookies owned by the HTTPS response's registrable site, across
     /// subdomains, paths and top-level partitions. In-flight older responses
