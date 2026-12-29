@@ -159,3 +159,27 @@ if(target.getAttribute('style')!=='width:23px;--position:inline;--inline-only:ow
     run(&mut doc,&mut forms,&mut page,"if(read.call(saved,'--position').trim()!=='sheet')throw 'copy refusal poisoned later computed read';");
     native_kept(&doc, &forms, neighbor, &kept);
 }
+
+#[test]
+fn moving_an_element_recomputes_combinator_rules_from_the_same_sheet() {
+    let mut doc = crate::html::parse("<!doctype html><head><link id=rules rel=stylesheet></head><body><div id=a><i></i><b id=x></b></div><div id=b><em></em></div>");
+    doc.scripting_enabled = true;
+    let mut sheets = HashMap::new();
+    sheets.insert(id(&doc, "rules"), "#a > i + b{--where:first} #b em ~ b{--where:second}".to_owned());
+    let mut forms = Forms::new(&doc);
+    let mut page = Page::for_test();
+    page.set_stylesheet_sources(&doc, &sheets);
+    page.set_geometry(crate::script_geometry::Geometry::new(
+        800, 600, 1.0, &sheets, HashMap::new(), &crate::fonts::Book::empty(),
+    ));
+    assert_eq!(page.start(&mut doc, &mut forms, &[]).errors, 0);
+    run(&mut doc, &mut forms, &mut page, r#"
+var x=document.getElementById('x'),a=document.getElementById('a'),b=document.getElementById('b');
+var saved=getComputedStyle(x);
+function where(){return saved.getPropertyValue('--where').trim();}
+if(where()!=='first')throw 'initial';
+b.appendChild(x);if(where()!=='second')throw 'moved';
+b.insertBefore(x,b.firstChild);if(where()!=='')throw 'no preceding sibling';
+a.appendChild(x);if(where()!=='first')throw 'restored';
+"#);
+}

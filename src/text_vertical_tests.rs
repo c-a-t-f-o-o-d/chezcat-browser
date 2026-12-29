@@ -104,3 +104,28 @@ fn upright_letters_are_drawn_unturned_in_the_middle_of_the_line() {
         assert!(bounds.left <= left - 100 && bounds.right >= right - 100 && bounds.top <= top - 20);
     }
 }
+
+#[test]
+fn mixed_vertical_text_uses_upright_metrics_and_keeps_marks_with_their_base() {
+    let mut tables = heights();
+    tables.extend(form());
+    let face = font(tables, TextOrientation::Mixed);
+    let shape = face.shape("A\u{65e5}\u{301}\u{300c}");
+    let first = face.measure("A");
+    assert_eq!(places(&shape), [0, first, first + 80, first + 80, first + 200]);
+    assert_eq!(upright(&shape), [(2, false), (3, true), (5, true), (2, true)]);
+}
+
+#[test]
+fn vertical_and_rotated_substitutions_are_exclusive_and_keep_source_offsets() {
+    let table = table(b"DFLT", &[(b"vert", &[0]), (b"vrtr", &[1]), (b"vrt2", &[2])], vec![
+        lookup(1, 0, vec![single(&[(2, 6), (3, 4)])]),
+        lookup(1, 0, vec![single(&[(2, 3), (4, 6)])]),
+        lookup(1, 0, vec![single(&[(3, 7), (4, 7)])]),
+    ]);
+    let shape = font(vec![(*b"GSUB", table)], TextOrientation::Mixed).shape("A\u{65e5}");
+    assert_eq!(upright(&shape), [(3, false), (4, true)]);
+    let spans: Vec<_> = shape.glyphs.iter().map(|g| (g.first, g.count)).collect();
+    assert_eq!(spans, [(0, 1), (1, 1)]);
+    assert_eq!(shape.hit(shape.x(1)), 1);
+}

@@ -294,3 +294,14 @@ fn forced_ends_close_and_open_only_what_elements_say() {
     let (_, layout) = page("p{white-space:pre;unicode-bidi:plaintext;margin:0}", "<p>אב ab\nab אב\n\n12 אב</p>", 600);
     assert_eq!(seen(&layout), ["ab בא", "ab בא", "בא 12"]);
 }
+
+#[test]
+fn wrapped_mixed_direction_runs_keep_hit_positions_at_both_logical_edges() {
+    let (_, layout) = page("", "<p>ab \u{5d0}\u{5d1} \u{5d2}\u{5d3} ef</p>", 50);
+    assert_eq!(seen(&layout), ["ab \u{5d3}\u{5d2} \u{5d1}\u{5d0}", "ef"]);
+    for run in &layout.runs {
+        let end = run.text.chars().count();
+        assert_eq!(run.character_at(run.character_x(0)), 0, "{:?}", run.text);
+        assert_eq!(run.character_at(run.character_x(end)), end, "{:?}", run.text);
+    }
+}

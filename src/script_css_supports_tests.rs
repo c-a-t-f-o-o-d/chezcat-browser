@@ -155,3 +155,26 @@ all(false,[['transform','rotate(1deg)'],['transform','scaleX(2)'],['transform','
 all(true,[['transform','translate(1px, 2%)'],['transform','translateX(1px)'],['transform','none'],['translate','1px 2px']]);
 "#);
 }
+
+#[test]
+fn supports_distinguishes_literal_names_from_conditions_and_keeps_priorities_out_of_values() {
+    run("<body><p>", r#"
+all(false,[['\twidth','2px'],['w\\69 dth','2px'],['width','2px !/**/IMPORTANT'],['width','2px red'],'selector(unknown|p)']);
+all(true,['w\\69 dth: 2px','(width: 2px !important)',['width','2px']]);
+var style=document.querySelector('p').style;
+for(var value of ['2px','auto','2px red','not-a-length']){
+    style.cssText='';style.setProperty('width',value);
+    is(CSS.supports('width',value),style.getPropertyValue('width')!=='',value);
+}
+"#);
+}
+
+#[test]
+fn nested_forgiving_selectors_can_match_without_passing_a_support_query() {
+    run("<body><p class=target></p>", r#"
+var bad=':where(:is(.target, :where(div, :unknown-feature)))';
+is(document.querySelector(bad),document.querySelector('p'),'forgiving match');
+is(CSS.supports('selector('+bad+')'),false,'unsupported inner branch');
+is(CSS.supports('selector(:where(:is(.target, :where(div, p))))'),true,'supported inner branch');
+"#);
+}
