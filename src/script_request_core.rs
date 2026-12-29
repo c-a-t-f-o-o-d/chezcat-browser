@@ -115,12 +115,11 @@ impl Request {
     fn verify_fetch_integrity(
         &self,
         response: &http::Response,
-        kind: ScriptResponseKind,
         deadline: Instant,
         used: Arc<AtomicUsize>,
         limit: usize,
     ) -> Result<(usize, Lease), Failure> {
-        let eligible = matches!(kind, ScriptResponseKind::Basic | ScriptResponseKind::Cors)
+        let eligible = matches!(response.kind, ScriptResponseKind::Basic | ScriptResponseKind::Cors)
             && self.fetch_response_has_body(response.status);
         let bytes = Reply::terminal_bytes(response.body.capacity(), response.fragment.as_ref())?;
         let storage = Lease::new(used, bytes, limit).map_err(|_| Failure::Storage)?;
@@ -319,11 +318,10 @@ pub(crate) struct ResponseHead {
 impl ResponseHead {
     fn retain(
         response: http::Response,
-        kind: ScriptResponseKind,
         used: Arc<AtomicUsize>,
         limit: usize,
     ) -> Result<Arc<Self>, Failure> {
-        Self::counted(response.url, response.redirected, kind, response.status, response.status_text, response.headers,
+        Self::counted(response.url, response.redirected, response.kind, response.status, response.status_text, response.headers,
             used, limit)
     }
 
@@ -387,7 +385,6 @@ impl Reply {
 
     pub(crate) fn finish(
         mut response: http::Response,
-        kind: ScriptResponseKind,
         preview: Option<Arc<ResponseHead>>,
         terminal: Option<(usize, Lease)>,
         used: Arc<AtomicUsize>,
@@ -398,7 +395,7 @@ impl Reply {
         let fragment = response.fragment.take();
         let head = match preview {
             Some(head) => head,
-            None => ResponseHead::retain(response, kind, used.clone(), limit)?,
+            None => ResponseHead::retain(response, used.clone(), limit)?,
         };
         Self::whole(head, body, encoded_body_bytes, fragment, terminal, used, limit)
     }
@@ -423,7 +420,6 @@ fn publish_headers(
     epoch: u64,
     request: &Arc<Request>,
     response: http::Response,
-    kind: ScriptResponseKind,
 ) -> Option<Arc<ResponseHead>> {
     let (head, wake) = {
         let mut state = shared.0.lock().unwrap();
@@ -435,7 +431,7 @@ fn publish_headers(
             || (!headers_reserved && spare <= state.reserved_deliveries) {
             return None;
         }
-        let head = ResponseHead::retain(response, kind, state.used.clone(), state.limit).ok()?;
+        let head = ResponseHead::retain(response, state.used.clone(), state.limit).ok()?;
         let storage = Lease::empty(state.used.clone());
         if headers_reserved {
             state.active(request).unwrap().headers_pending = false;
@@ -761,10 +757,10 @@ impl Sender {
                 .with_resource_filter(&filter);
             let response_limit = request.response_limit.min(available);
             let mut last_progress: Option<Instant> = None;
-            let mut observe = |kind, update: http::script_request::ResponseUpdate<'_>| {
+            let mut observe = |update: http::script_request::ResponseUpdate<'_>| {
                 match update {
                     http::script_request::ResponseUpdate::Headers(response) => {
-                        preview = publish_headers(&shared, job.epoch, request, response, kind);
+                        preview = publish_headers(&shared, job.epoch, request, response);
                     }
                     http::script_request::ResponseUpdate::Body(prefix, terminal_bytes) => {
                         let Some(head) = preview.as_ref() else { return; };
@@ -784,31 +780,34 @@ impl Sender {
             // so digest work after download cannot extend that budget.
             let integrity_deadline = (!request.integrity.is_empty())
                 .then(|| pool.new_overall_deadline());
-            pool.fetch_script_request_observed(
-                &request.target,
-                &request.outgoing,
-                response_limit,
-                &request.origin,
-                request.credentials,
-                &request.policy,
-                &filter,
-                request.force_preflight,
-                match request.target_scope {
-                    TargetScope::Cors => http::ScriptFetchMode::Cors,
-                    TargetScope::NoCors => http::ScriptFetchMode::NoCors,
-                    TargetScope::SameOrigin => http::ScriptFetchMode::SameOrigin,
+            let mut send = |payload: &http::Request| pool.fetch_for_script(http::Fetch {
+                origin: Some(&request.origin),
+                mode: match request.target_scope {
+                    TargetScope::Cors => http::Mode::Cors,
+                    TargetScope::NoCors => http::Mode::NoCors,
+                    TargetScope::SameOrigin => http::Mode::SameOrigin,
                 },
-                request.cache_mode,
-                request.redirect,
-                request.origin_header,
-                request.referrer.as_ref().map(|(spec, document)| (spec, document)),
-                request.integrity.is_empty().then_some(
-                    &mut observe as &mut dyn FnMut(ScriptResponseKind, http::script_request::ResponseUpdate<'_>),
+                credentials: request.credentials,
+                redirect: request.redirect,
+                cache: request.cache_mode,
+                limit: response_limit,
+                guard: Some(&filter),
+                referrer: request.referrer.as_ref().map(|(spec, document)| spec.hops(document)),
+                force_preflight: request.force_preflight,
+                on_response: request.integrity.is_empty().then_some(
+                    &mut observe as &mut dyn FnMut(http::ResponseUpdate<'_>),
                 ),
-                request.observe_upload.then_some(&mut body_sent as &mut dyn FnMut()),
-            )
+                body_sent: request.observe_upload.then_some(&mut body_sent as &mut dyn FnMut()),
+                ..http::Fetch::document(&request.target, payload)
+            }, &request.policy);
+            request.outgoing.try_copy().map(|outgoing| http::Request::Script {
+                request: outgoing,
+                origin: request.origin.clone(),
+                origin_header: request.origin_header,
+            })
+            .and_then(|payload| send(&payload))
             .map_err(Failure::Network)
-            .and_then(|(response, kind)| {
+            .and_then(|response| {
                 // Integrity handover is terminal. No response header or
                 // decoded prefix has been queued for script yet.
                 if let Some(deadline) = integrity_deadline {
@@ -817,9 +816,9 @@ impl Sender {
                         let state = shared.0.lock().unwrap();
                         (state.used.clone(), state.limit)
                     };
-                    terminal = Some(request.verify_fetch_integrity(&response, kind, deadline, used, limit)?);
+                    terminal = Some(request.verify_fetch_integrity(&response, deadline, used, limit)?);
                 }
-                Ok((response, kind))
+                Ok(response)
             })
         };
         if request.timeout.expired() {
@@ -835,7 +834,7 @@ impl Sender {
                 continue;
             }
             let (result, storage) = match result {
-                Ok((response, kind)) => match Reply::finish(response, kind, preview, terminal, state.used.clone(), state.limit) {
+                Ok(response) => match Reply::finish(response, preview, terminal, state.used.clone(), state.limit) {
                     Ok((reply, storage)) => (Ok(reply), Some(storage)),
                     Err(error) => (Err(error), None),
                 },
@@ -1008,25 +1007,24 @@ mod tests {
         ).unwrap();
         let initial = used.load(Ordering::Acquire);
         let mut response = http::Response {
-            document_timing: None, url, redirected: false, fragment: Some("verified".into()),
+            document_timing: None, kind: crate::http::ResponseKind::Basic, hops: Vec::new(), url, redirected: false, fragment: Some("verified".into()),
             status: 200, status_text: "OK".into(), encoded_body_bytes: 3, protocol: None,
             request_is_post: false, cookie_same_site: true, headers: Vec::new(),
             body: b"abc".to_vec(), events: Vec::new(),
         };
-        let kind = ScriptResponseKind::Basic;
         let deadline = Instant::now() + Duration::from_secs(3);
-        assert!(matches!(request.verify_fetch_integrity(&response, kind, deadline, used.clone(), initial),
+        assert!(matches!(request.verify_fetch_integrity(&response, deadline, used.clone(), initial),
             Err(Failure::Storage)));
-        assert!(matches!(request.verify_fetch_integrity(&response, kind, Instant::now(), used.clone(), usize::MAX),
+        assert!(matches!(request.verify_fetch_integrity(&response, Instant::now(), used.clone(), usize::MAX),
             Err(Failure::Network(_))));
         response.body[0] = b'z';
-        assert!(matches!(request.verify_fetch_integrity(&response, kind, deadline, used.clone(), usize::MAX),
+        assert!(matches!(request.verify_fetch_integrity(&response, deadline, used.clone(), usize::MAX),
             Err(Failure::Network(_))));
         assert_eq!(used.load(Ordering::Acquire), initial);
         response.body[0] = b'a';
-        let terminal = request.verify_fetch_integrity(&response, kind, deadline, used.clone(), usize::MAX).unwrap();
+        let terminal = request.verify_fetch_integrity(&response, deadline, used.clone(), usize::MAX).unwrap();
         assert_eq!(used.load(Ordering::Acquire), initial + terminal.0);
-        let (reply, storage) = Reply::finish(response, kind, None, Some(terminal), used.clone(), usize::MAX).unwrap();
+        let (reply, storage) = Reply::finish(response, None, Some(terminal), used.clone(), usize::MAX).unwrap();
         assert_eq!(reply.body, b"abc");
         drop(reply);
         drop(storage);
@@ -1104,7 +1102,7 @@ mod tests {
     fn script_request_terminal_body_fits_with_both_consumers_of_the_same_head() {
         let url = crate::url::parse("http://127.0.0.1:9/response").unwrap().0;
         let response = |body: Vec<u8>| http::Response {
-            document_timing: None,
+            document_timing: None, kind: crate::http::ResponseKind::Basic, hops: Vec::new(),
             url: url.clone(),
             redirected: false,
             fragment: None,
@@ -1120,15 +1118,15 @@ mod tests {
         };
         let used = Arc::new(AtomicUsize::new(0));
         assert!(matches!(
-            ResponseHead::retain(response(Vec::new()), ScriptResponseKind::Basic, used.clone(), 0),
+            ResponseHead::retain(response(Vec::new()), used.clone(), 0),
             Err(Failure::Storage)
         ));
         assert_eq!(used.load(Ordering::Acquire), 0);
-        let head = ResponseHead::retain(response(Vec::new()), ScriptResponseKind::Cors, used.clone(), usize::MAX).unwrap();
+        let head = ResponseHead::retain(http::Response { kind: ScriptResponseKind::Cors, ..response(Vec::new()) }, used.clone(), usize::MAX).unwrap();
         let head_bytes = used.load(Ordering::Acquire);
         let body = b"actual body".to_vec();
         let limit = head_bytes + body.capacity();
-        let (reply, storage) = Reply::finish(response(body), ScriptResponseKind::Cors, Some(head.clone()), None, used.clone(), limit).unwrap();
+        let (reply, storage) = Reply::finish(http::Response { kind: ScriptResponseKind::Cors, ..response(body) }, Some(head.clone()), None, used.clone(), limit).unwrap();
         assert!(Arc::ptr_eq(&head, &reply.head));
         assert_eq!(reply.body, b"actual body");
         assert_eq!(reply.head.header("content-type"), Some("text/plain"));
@@ -1140,7 +1138,7 @@ mod tests {
         drop(head);
         assert_eq!(used.load(Ordering::Acquire), 0);
 
-        let (reply, storage) = Reply::finish(response(b"actual body".to_vec()), ScriptResponseKind::Cors, None, None, used.clone(), limit).unwrap();
+        let (reply, storage) = Reply::finish(http::Response { kind: ScriptResponseKind::Cors, ..response(b"actual body".to_vec()) }, None, None, used.clone(), limit).unwrap();
         assert_eq!(reply.head.kind, ScriptResponseKind::Cors);
         assert_eq!(reply.body, b"actual body");
         assert_eq!(used.load(Ordering::Acquire), limit);
@@ -1176,7 +1174,7 @@ mod tests {
             Condvar::new(),
         );
         let response = || http::Response {
-            document_timing: None,
+            document_timing: None, kind: crate::http::ResponseKind::Basic, hops: Vec::new(),
             url: url.clone(),
             redirected: false,
             fragment: None,
@@ -1191,9 +1189,9 @@ mod tests {
             events: Vec::new(),
         };
         let other = spec(used.clone(), &url, 2, 0);
-        assert!(publish_headers(&shared, 1, &other, response(), ScriptResponseKind::Basic).is_none());
-        assert!(publish_headers(&shared, 1, &request, response(), ScriptResponseKind::Basic).is_some());
-        assert!(publish_headers(&shared, 1, &request, response(), ScriptResponseKind::Basic).is_none());
+        assert!(publish_headers(&shared, 1, &other, response()).is_none());
+        assert!(publish_headers(&shared, 1, &request, response()).is_some());
+        assert!(publish_headers(&shared, 1, &request, response()).is_none());
         let mut state = shared.0.lock().unwrap();
         assert_eq!(state.reserved_deliveries, 1);
         let queued = state.completed.front().unwrap();
@@ -1214,7 +1212,7 @@ mod tests {
         let url = crate::url::parse("http://127.0.0.1:9/response").unwrap().0;
         let request = spec(used.clone(), &url, 1, 0);
         let response = |body: Vec<u8>, fragment: Option<String>| http::Response {
-            document_timing: None,
+            document_timing: None, kind: crate::http::ResponseKind::Basic, hops: Vec::new(),
             url: url.clone(),
             redirected: fragment.is_some(),
             fragment,
@@ -1228,7 +1226,7 @@ mod tests {
             body,
             events: Vec::new(),
         };
-        let head = ResponseHead::retain(response(Vec::new(), None), ScriptResponseKind::Basic, used.clone(), usize::MAX).unwrap();
+        let head = ResponseHead::retain(response(Vec::new(), None), used.clone(), usize::MAX).unwrap();
         let initial = used.load(Ordering::Acquire);
         let body = b"terminal body".to_vec();
         let fragment = "retained fragment".to_owned();
@@ -1269,7 +1267,7 @@ mod tests {
         let competing = Lease::new(used.clone(), competing_bytes, limit).unwrap();
         assert!(Lease::new(used.clone(), 1, limit).is_err());
         let (reply, storage) = Reply::finish(
-            response(body, Some(fragment)), ScriptResponseKind::Basic, Some(head.clone()), terminal.take(), used.clone(), limit,
+            response(body, Some(fragment)), Some(head.clone()), terminal.take(), used.clone(), limit,
         ).unwrap();
         assert_eq!(reply.body, b"terminal body");
         assert_eq!(reply.fragment.as_deref(), Some("retained fragment"));

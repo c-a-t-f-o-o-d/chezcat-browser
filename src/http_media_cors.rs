@@ -1,5 +1,5 @@
-//! Original CORS state for explicit CORS-mode subresource GET transfers.
-//! HTTP owns TLS, message framing, redirects, cancellation and bounded retries.
+//! What the `crossorigin` attribute of an element says about its request.
+//! https://html.spec.whatwg.org/multipage/urls-and-fetching.html#cors-settings-attributes
 use super::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,75 +21,22 @@ impl CorsSettingsMode {
         }
     }
 
-    pub(super) fn cors_config(self, origin: &Origin) -> Option<Config<'_>> {
-        let credentials = match self {
-            Self::NoCors => return None,
-            Self::Anonymous => Credentials::SameOrigin,
-            Self::UseCredentials => Credentials::Include,
-        };
-        Some(Config { origin, credentials, omit: false })
+    pub(crate) fn request(self) -> (Mode, ScriptCredentials) {
+        match self {
+            Self::NoCors => (Mode::NoCors, ScriptCredentials::SameOrigin),
+            Self::Anonymous => (Mode::Cors, ScriptCredentials::SameOrigin),
+            Self::UseCredentials => (Mode::Cors, ScriptCredentials::Include),
+        }
     }
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct Config<'a> { pub origin: &'a Origin, pub credentials: Credentials, pub omit:bool }
-
-pub(super) struct State<'a> {
-    origin: &'a Origin,
-    credentials: Credentials,
-    omit:bool,
-    serialized: String,
-    cors: bool,
-    redirect_tainted: bool,
-    cookies: crate::cookies::NavigationContext<'a>,
-}
-impl<'a> State<'a> {
-    pub(super) fn new(config: Config<'a>) -> Result<Self, String> {
-        let serialized=config.origin.to_string();
-        if serialized.len()>MAX_LINE_BYTES {return Err("CORS Origin exceeds the HTTP field limit.".into());}
-        Ok(Self {origin:config.origin,credentials:config.credentials,omit:config.omit,serialized,cors:false,redirect_tainted:false,
-            cookies:crate::cookies::NavigationContext::new(Some(config.origin),None)})
-    }
-    pub(super) fn prepare(&mut self,target:&HttpUrl)->Result<(),String> {
-        if self.origin.is_secure()&&!target.secure {return Err("An HTTPS page cannot load this from an unencrypted HTTP address.".into());}
-        self.cors|=!self.origin.owns(target);
-        Ok(())
-    }
-    pub(super) fn request_origin(&self)->Option<&str> {
-        self.cors.then_some(if self.redirect_tainted {"null"}else{self.serialized.as_str()})
-    }
-    pub(super) fn credentials_allowed(&self)->bool {!self.omit&&(self.credentials==Credentials::Include||!self.cors)}
-    pub(super) fn permits_wildcard(&self) -> bool {
-        self.credentials != Credentials::Include
-    }
-    pub(super) fn same_site(&self,target:&HttpUrl)->bool {self.credentials_allowed()&&self.cookies.is_same_site(target)}
-    pub(super) fn redirect(&mut self,from:&HttpUrl,to:&HttpUrl) {
-        // A -> B retains A. An origin change from already-foreign B makes the
-        // serialized request origin null, including a return to A.
-        self.redirect_tainted|=!self.origin.owns(from)&&!from.same_origin(to);
-        self.cookies.redirect(from,to);
-    }
-    pub(super) fn check_response(&self,headers:&[(String,String)])->Result<(),String> {
-        let Some(origin)=self.request_origin() else{return Ok(());};
-        let allow=one_header(headers,"access-control-allow-origin")?
-            .ok_or("CORS response is missing Access-Control-Allow-Origin.")?;
-        if allow=="*" {
-            if self.credentials==Credentials::Include {return Err("CORS wildcard origin is invalid with include credentials.".into());}
-            return Ok(());
+impl From<Credentials> for CorsSettingsMode {
+    fn from(credentials: Credentials) -> Self {
+        match credentials {
+            Credentials::SameOrigin => Self::Anonymous,
+            Credentials::Include => Self::UseCredentials,
         }
-        if allow!=origin {return Err("CORS Access-Control-Allow-Origin does not match the serialized request origin.".into());}
-        if self.credentials==Credentials::Include
-            && one_header(headers,"access-control-allow-credentials")?!=Some("true") {
-            return Err("CORS include credentials require Access-Control-Allow-Credentials: true.".into());
-        }
-        Ok(())
     }
-}
-fn one_header<'a>(headers:&'a[(String,String)],name:&str)->Result<Option<&'a str>,String> {
-    let mut matching=headers.iter().filter(|(key,_)|key.eq_ignore_ascii_case(name));
-    let value=matching.next().map(|(_,value)|value.as_str());
-    if matching.next().is_some() {return Err("CORS response has duplicate access-control fields.".into());}
-    Ok(value)
 }
 
 #[cfg(test)]
@@ -126,7 +73,10 @@ mod tests {
     }
     impl Drop for Server{fn drop(&mut self){self.stop.store(true,Ordering::Release);self.worker.take().unwrap().join().unwrap();}}
     fn value<'a>(request:&'a str,name:&str)->Option<&'a str>{request.lines().skip(1).find_map(|line|line.split_once(':').filter(|(key,_)|key.eq_ignore_ascii_case(name)).map(|(_,value)|value.trim()))}
-    fn fetch(pool:&Pool<'_>,source:&HttpUrl,origin:&HttpUrl,credentials:Credentials)->Result<Response,String>{pool.fetch_cors_media(source,1024,&origin.origin(),credentials,FetchMode::Normal,&|_|Ok(()))}
+    fn fetch(pool:&Pool<'_>,source:&HttpUrl,origin:&HttpUrl,credentials:Credentials)->Result<Response,String>{media(pool,source,origin,credentials,&|_|Ok(()))}
+    fn media(pool:&Pool<'_>,source:&HttpUrl,origin:&HttpUrl,credentials:Credentials,guard:&ResourceFilter<'_>)->Result<Response,String>{
+        Ok(pool.fetch(Fetch::file(source,&origin.origin(),Destination::Media,"media",credentials.into(),1024,guard))?)
+    }
 
     #[test]
     fn media_cors_same_origin_basic_sends_credentials_without_origin_or_cors_requirement(){
@@ -209,7 +159,7 @@ mod tests {
     fn media_cors_guards_every_destination_and_rejects_initial_mixed_content_or_redirect_userinfo(){
         let a=Server::new("127.0.0.1");let b=Server::new("127.0.0.1");a.put("/start",302,&format!("Location: {}\r\n",b.url("/blocked").display()));a.put("/userinfo",302,&format!("Location: http://user@{}/blocked\r\n",b.origin.host_header()));
         let cancel=Arc::new(AtomicBool::new(false));let trust=trust::Store::unconfigured();let pool=Pool::new(&cancel,&trust);let calls=AtomicUsize::new(0);let guard=|target:&HttpUrl|{calls.fetch_add(1,Ordering::Relaxed);if target.same_origin(&b.origin){Err("Original media CSP guard blocked destination.".into())}else{Ok(())}};
-        assert!(pool.fetch_cors_media(&a.url("/start"),1024,&a.origin.origin(),Credentials::SameOrigin,FetchMode::Normal,&guard).unwrap_err().contains("guard blocked"));assert_eq!(calls.load(Ordering::Relaxed),2);assert!(b.requests().is_empty());
+        assert!(media(&pool,&a.url("/start"),&a.origin,Credentials::SameOrigin,&guard).unwrap_err().contains("guard blocked"));assert_eq!(calls.load(Ordering::Relaxed),2);assert!(b.requests().is_empty());
         let mut secure=a.origin.clone();secure.secure=true;assert!(fetch(&pool,&a.url("/never"),&secure,Credentials::SameOrigin).unwrap_err().contains("unencrypted"));assert_eq!(a.requests().len(),1);
         assert!(fetch(&pool,&a.url("/userinfo"),&a.origin,Credentials::SameOrigin).unwrap_err().contains("credentials"));assert!(b.requests().is_empty());
     }

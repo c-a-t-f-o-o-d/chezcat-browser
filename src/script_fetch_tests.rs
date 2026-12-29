@@ -453,11 +453,11 @@ fn live_delivery(
     body: &[u8],
     stage: u8,
 ) -> Completion {
-    use crate::http::script_request::ScriptResponseKind;
+    use crate::http::ResponseKind;
 
     let opaque = request.target_scope == network::TargetScope::NoCors;
     let response = crate::http::Response {
-        document_timing: None,
+        document_timing: None, kind: if opaque { ResponseKind::Opaque } else { ResponseKind::Basic }, hops: Vec::new(),
         url: request.target.clone(),
         redirected: false,
         fragment: None,
@@ -472,7 +472,7 @@ fn live_delivery(
         events: Vec::new(),
     };
     let (reply, charge) = network::Reply::finish(
-        response, if opaque { ScriptResponseKind::Opaque } else { ScriptResponseKind::Basic }, None, None,
+        response, None, None,
         page.state.xhr.used.clone(), page.state.limits.capacity.script_storage_bytes).unwrap();
     let delivery = match stage {
         0 => Delivery::Headers(reply, charge),

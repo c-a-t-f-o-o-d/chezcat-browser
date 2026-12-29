@@ -90,14 +90,14 @@ impl Fetched {
     fn new(response: http::Response) -> Self {
         Self {
             received_bytes: response.body.len(),
+            muted_errors: response.kind == http::ResponseKind::Opaque,
+            integrity_eligible: response.kind != http::ResponseKind::Opaque,
+            hops: response.hops,
             url: response.url,
             status: response.status,
             headers: response.headers,
             body: response.body,
             events: response.events,
-            muted_errors: false,
-            integrity_eligible: false,
-            hops: Vec::new(),
         }
     }
 }
@@ -111,6 +111,10 @@ pub(super) struct Refused {
 
 impl From<String> for Refused {
     fn from(message: String) -> Self { Self { message, received_bytes: 0 } }
+}
+
+impl From<http::Failure> for Refused {
+    fn from(failure: http::Failure) -> Self { Self { message: failure.message, received_bytes: failure.received_bytes } }
 }
 
 #[derive(Debug)]
@@ -341,24 +345,21 @@ impl<'a, 'p> Network<'a, 'p> {
             }
             allowed(target, hops.next())
         };
-        let fetched = self.pool.fetch_classic_script_upgraded(&wanted.url, wanted.limit, wanted.limit, origin, self.mode, wanted.cors, &guard,
-            rules.upgrades_insecure_requests(wanted.node)?, rules.requires_corp_cross_origin_resources(), rules.uses_credentialless_resources())
-            .map_err(|failure| Refused { message: failure.message, received_bytes: failure.received_bytes })?;
-        allowed(&fetched.response.url, hops.redirected())
-            .map_err(|message| Refused { message, received_bytes: fetched.received_bytes })?;
-        Ok(Fetched { received_bytes: fetched.received_bytes, muted_errors: fetched.muted_errors,
-            integrity_eligible: !fetched.muted_errors, ..Fetched::new(fetched.response) })
+        let fetched = self.pool.fetch(http::Fetch { cache: self.mode, embedder: http::Embedder::of(rules),
+            upgrade_insecure: rules.upgrades_insecure_requests(wanted.node)?,
+            ..http::Fetch::file(&wanted.url, origin, http::Destination::Script, "SCRIPT", wanted.cors, wanted.limit, &guard) })?;
+        allowed(&fetched.url, hops.redirected())
+            .map_err(|message| Refused { message, received_bytes: fetched.body.len() })?;
+        Ok(Fetched::new(fetched))
     }
 
     fn stylesheet(&self, wanted: &WantedText) -> Result<Fetched, Refused> {
         let (origin, rules, hops) = (self.origin()?, self.rules()?, Hops::default());
         let guard = |target: &HttpUrl| rules.allows_external_style_redirected_with_mode(
             wanted.node, wanted.nonce.as_deref(), &web(target), hops.next(), wanted.cors);
-        let fetched = self.pool.fetch_stylesheet_upgraded(&wanted.url, wanted.limit, origin, self.mode, wanted.cors, &guard,
-            rules.upgrades_insecure_requests(wanted.node)?, rules.requires_corp_cross_origin_resources(), rules.uses_credentialless_resources())
-            .map_err(|failure| Refused { message: failure.message, received_bytes: failure.received_bytes })?;
-        Ok(Fetched { received_bytes: fetched.received_bytes, integrity_eligible: fetched.integrity_eligible,
-            hops: fetched.hops, ..Fetched::new(fetched.response) })
+        Ok(Fetched::new(self.pool.fetch(http::Fetch { cache: self.mode,
+            upgrade_insecure: rules.upgrades_insecure_requests(wanted.node)?,
+            ..http::Fetch::style(&wanted.url, origin, wanted.cors, wanted.limit, http::Embedder::of(rules), &guard) })?))
     }
 
     fn font(&self, url: &HttpUrl, limit: usize) -> Result<Fetched, Refused> {

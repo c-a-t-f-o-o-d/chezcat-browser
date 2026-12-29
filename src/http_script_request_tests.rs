@@ -2,6 +2,48 @@
 use super::*;
 use std::net::TcpListener;
 use std::thread::{self, JoinHandle};
+impl Pool<'_> {
+    pub(crate) fn fetch_script_request(
+        &self, url: &HttpUrl, request: &ScriptRequest, limit: usize, origin: &Origin, credentials: ScriptCredentials,
+        policy: &crate::csp::PolicySet, guard: &ResourceFilter<'_>,
+    ) -> Result<Response, String> {
+        self.fetch_script_request_observed(url, request, limit, origin, credentials, policy, guard, false, false,
+            FetchMode::Normal, ScriptRedirect::Follow, ScriptOriginHeader::Owner, None, None, None).map(|(response, _)| response)
+    }
+
+    /// Says the kind of the response with each part of it.
+    #[allow(clippy::too_many_arguments)]
+    fn fetch_script_request_observed(
+        &self, url: &HttpUrl, request: &ScriptRequest, limit: usize, origin: &Origin, credentials: ScriptCredentials,
+        policy: &crate::csp::PolicySet, guard: &ResourceFilter<'_>, force_preflight: bool, mode: impl Into<Mode>,
+        cache: FetchMode, redirect: ScriptRedirect, origin_header: ScriptOriginHeader,
+        referrer: Option<(&script_referrer::Spec, &HttpUrl)>,
+        mut on_response: Option<&mut dyn FnMut(ScriptResponseKind, ResponseUpdate<'_>)>,
+        body_sent: Option<&mut dyn FnMut()>,
+    ) -> Result<(Response, ScriptResponseKind), String> {
+        let payload = Request::Script { request: request.try_copy()?, origin: origin.clone(), origin_header };
+        let observed = on_response.is_some();
+        let mut kind = ScriptResponseKind::Basic;
+        let mut observe = |update: ResponseUpdate<'_>| {
+            if let ResponseUpdate::Headers(response) = &update { kind = response.kind; }
+            on_response.as_deref_mut().unwrap()(kind, update);
+        };
+        let response = self.fetch_for_script(Fetch {
+            origin: Some(origin), mode: mode.into(), credentials, redirect, cache, limit, guard: Some(guard),
+            referrer: referrer.map(|(spec, document)| spec.hops(document)), force_preflight,
+            on_response: observed.then_some(&mut observe as &mut dyn FnMut(ResponseUpdate<'_>)),
+            body_sent: body_sent.map(|sent| sent as &mut dyn FnMut()),
+            ..Fetch::document(url, &payload)
+        }, policy)?;
+        let kind = response.kind;
+        Ok((response, kind))
+    }
+}
+
+impl From<bool> for Mode {
+    fn from(no_cors: bool) -> Self { if no_cors { Self::NoCors } else { Self::Cors } }
+}
+
 struct Site {
     origin: HttpUrl,
     routes: Arc<Mutex<Vec<(Option<&'static str>, String, Vec<u8>)>>>,
@@ -1337,12 +1379,12 @@ fn script_fetch_metadata_modes_and_redirect_taint() {
     let request = req(ScriptMethod::Get, &[], b"");
     let (local, _) = pool.fetch_script_request_observed(
         &owner.url("/local"), &request, 32, &owner.origin.origin(), ScriptCredentials::Omit,
-        &rules, &allow, false, ScriptFetchMode::SameOrigin, FetchMode::Normal,
+        &rules, &allow, false, Mode::SameOrigin, FetchMode::Normal,
         ScriptRedirect::Follow, ScriptOriginHeader::Owner, None, None, None).unwrap();
     assert_eq!(local.body, b"local");
     let (_, kind) = pool.fetch_script_request_observed(
         &foreign.url("/opaque"), &request, 32, &owner.origin.origin(), ScriptCredentials::Omit,
-        &rules, &allow, false, ScriptFetchMode::NoCors, FetchMode::Normal,
+        &rules, &allow, false, Mode::NoCors, FetchMode::Normal,
         ScriptRedirect::Follow, ScriptOriginHeader::Owner, None, None, None).unwrap();
     assert_eq!(kind, ScriptResponseKind::Opaque);
     let returned = pool.fetch_script_request(

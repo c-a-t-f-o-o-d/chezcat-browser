@@ -3,6 +3,27 @@ use super::*;
 use std::net::TcpListener;
 use std::thread::{self, JoinHandle};
 
+/// What the tests read of a style sheet.
+#[derive(Debug)]
+struct Sheet { hops: Vec<HttpUrl>, cross_origin: bool, integrity_eligible: bool, received_bytes: usize, response: Response }
+
+impl Pool<'_> {
+    fn fetch_stylesheet(
+        &self, url: &HttpUrl, limit: usize, origin: &Origin, cache: FetchMode, cors: StylesheetMode, guard: &ResourceFilter<'_>,
+    ) -> Result<Sheet, Failure> {
+        let mut response = self.fetch(Fetch { cache, ..Fetch::style(url, origin, cors, limit, Embedder::default(), guard) })?;
+        Ok(Sheet { hops: std::mem::take(&mut response.hops), cross_origin: response.kind != ResponseKind::Basic,
+            integrity_eligible: response.kind != ResponseKind::Opaque, received_bytes: response.body.len(), response })
+    }
+}
+
+/// The state of a request for a style sheet.
+fn route(origin: &Origin, cors: StylesheetMode, limit: usize) -> Route<'_> {
+    let url = crate::url::parse("https://any.test/").unwrap().0;
+    let credentials = Fetch::style(&url, origin, cors, limit, Embedder::default(), &|_| Ok(())).credentials;
+    Route::of_page(origin, credentials, limit).unwrap()
+}
+
 pub(in crate::http) struct Site {
     pub origin: HttpUrl,
     routes: Arc<Mutex<Vec<(String, Vec<u8>)>>>,
@@ -406,10 +427,10 @@ fn stylesheet_https_credentials_do_not_authorize_unpartitioned_third_party_cooki
     assert_eq!(cookies.request_header(&third_party, false, false), "eligible=held");
     for mode in [StylesheetMode::NoCors, StylesheetMode::UseCredentials] {
         let own = origin.origin();
-        let mut state = State::new(&own, mode, 4096).unwrap();
-        state.prepare(&third_party).unwrap();
+        let mut state = route(&own, mode, 4096);
+        state.enter(&third_party).unwrap();
         assert!(state.credentials_allowed());
-        let access = crate::cookies::Access::new(Some(state.origin()), &third_party);
+        let access = crate::cookies::Access::new(Some(&own), &third_party);
         assert!(cookies.set_http_with_access(
             &third_party, "eligible=; Secure; SameSite=None; Path=/; Max-Age=0", access, false,
         ).is_err());
@@ -418,9 +439,9 @@ fn stylesheet_https_credentials_do_not_authorize_unpartitioned_third_party_cooki
         ).unwrap();
         assert_eq!(cookies.request_header_with_access(&third_party, access, false, false), "partition=retained");
         state.redirect(&third_party, &first_party);
-        state.prepare(&first_party).unwrap();
+        state.enter(&first_party).unwrap();
         assert!(!state.same_site(&first_party), "redirect taint still controls SameSite");
-        let access = crate::cookies::Access::new(Some(state.origin()), &first_party);
+        let access = crate::cookies::Access::new(Some(&own), &first_party);
         assert_eq!(cookies.request_header_with_access(&first_party, access, false, false), "first=held");
     }
     assert_eq!(cookies.request_header(&third_party, false, false), "eligible=held");
@@ -550,7 +571,7 @@ fn stylesheet_accounting_bounds_remaining_hop_allowance_and_checks_overflow() {
     // State arithmetic control, not invented network/transport observations.
     let origin = crate::url::parse("https://document.example.test/").unwrap().0;
     let own = origin.origin();
-    let mut state = State::new(&own, StylesheetMode::NoCors, 10).unwrap();
+    let state = route(&own, StylesheetMode::NoCors, 10);
     assert_eq!(state.remaining_bytes(), 10);
     state.received(4).unwrap();
     assert_eq!(state.remaining_bytes(), 6);
@@ -559,7 +580,7 @@ fn stylesheet_accounting_bounds_remaining_hop_allowance_and_checks_overflow() {
     assert!(state.received(1).unwrap_err().contains("aggregate body allowance"));
     assert_eq!(state.failure("observed rejection".into()).received_bytes, 11);
     let own = origin.origin();
-    let mut state = State::new(&own, StylesheetMode::NoCors, usize::MAX).unwrap();
+    let state = route(&own, StylesheetMode::NoCors, usize::MAX);
     state.received(usize::MAX).unwrap();
     assert!(state.received(1).unwrap_err().contains("overflow"));
     assert_eq!(state.failure("overflow".into()).received_bytes, usize::MAX);
@@ -579,13 +600,13 @@ fn stylesheet_completed_body_charge_precedes_post_read_cancel_and_deadline() {
         assert_eq!(message.body, CSS);
         assert!(message.reusable);
         let own = origin.origin();
-        let mut state = State::new(&own, StylesheetMode::NoCors, 4096).unwrap();
+        let state = route(&own, StylesheetMode::NoCors, 4096);
         let deadline = if cancelled {
             cancel.store(true, Ordering::Release);
             Instant::now() + Duration::from_secs(2)
         } else { Instant::now() };
         let calls = std::cell::Cell::new(0);
-        let error = complete_response(Some(&mut state), message.body.len(), || {
+        let error = complete_response(Some(&state), message.body.len(), || {
             calls.set(calls.get() + 1);
             check(&cancel, deadline)
         }).unwrap_err();

@@ -51,9 +51,14 @@ pub(crate) mod hsts;
 mod media_cors;
 pub(crate) use media_cors::{CorsSettingsMode as StylesheetMode, CorsSettingsMode, Credentials as MediaCredentials};
 
+#[path = "http_fetch.rs"]
+mod fetch;
+pub(crate) use fetch::{Destination, Embedder, Failure, Fetch, Mode, ResponseKind, ResponseUpdate};
+use fetch::Route;
+
 #[path = "http_stylesheet.rs"]
 mod stylesheet;
-pub(crate) use stylesheet::{check_request as check_stylesheet_request, StylesheetFailure, StylesheetResponse};
+pub(crate) use stylesheet::check_request as check_stylesheet_request;
 
 #[path = "http_script_request.rs"]
 pub(crate) mod script_request;
@@ -109,29 +114,6 @@ fn document_fetch_site(initiator: &NavigationInitiator, target: &HttpUrl) -> Opt
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ScriptFetchMode {
-    Cors,
-    NoCors,
-    SameOrigin,
-}
-
-impl From<bool> for ScriptFetchMode {
-    fn from(no_cors: bool) -> Self {
-        if no_cors { Self::NoCors } else { Self::Cors }
-    }
-}
-
-impl ScriptFetchMode {
-    fn wire(self) -> &'static str {
-        match self {
-            Self::Cors => "cors",
-            Self::NoCors => "no-cors",
-            Self::SameOrigin => "same-origin",
-        }
-    }
-}
-
 fn append_resource_fetch_metadata(
     request: &mut String,
     target: &HttpUrl,
@@ -158,16 +140,6 @@ fn append_resource_fetch_metadata(
         FetchSite::SameSite => "same-site",
         FetchSite::CrossSite => "cross-site",
     })
-}
-
-fn append_script_fetch_metadata(
-    request: &mut String,
-    target: &HttpUrl,
-    origin: &Origin,
-    mode: ScriptFetchMode,
-    worst_site: &mut FetchSite,
-) -> Result<(), String> {
-    append_resource_fetch_metadata(request, target, origin, mode.wire(), "empty", worst_site)
 }
 
 fn append_document_fetch_metadata(
@@ -197,26 +169,6 @@ fn append_document_fetch_metadata(
         append_request_field(request, "Sec-Fetch-User", "?1")?;
     }
     Ok(())
-}
-
-// Other callers retain the existing transport and exact-origin arguments.
-enum ResourceFetch<'origin, 'state, 'upload> {
-    Cors(media_cors::Config<'origin>),
-    Font(&'origin Origin),
-    /// Without CORS. The flag says that the page requires an embedder grant.
-    DisplayImage(&'origin Origin, bool, Option<script_referrer::Hops<'origin>>),
-    CorsImage(media_cors::Config<'origin>, Option<script_referrer::Hops<'origin>>),
-    Stylesheet(&'state mut stylesheet::State<'origin>, StylesheetMode),
-    Script {
-        config: media_cors::Config<'origin>,
-        force_preflight: bool,
-        no_cors: bool,
-        script_mode: ScriptFetchMode,
-        redirect: ScriptRedirect,
-        referrer: Option<script_referrer::Hops<'origin>>,
-        response: Option<&'state mut dyn FnMut(script_request::ResponseUpdate<'_>)>,
-        body_sent: Option<&'upload mut dyn FnMut()>,
-    },
 }
 
 #[derive(Clone, Copy)]
@@ -401,6 +353,11 @@ pub struct Response {
     /// Actual followed redirect provenance, including chains returning to the
     /// original URL. Never infer document identity from a final URL comparison.
     pub redirected: bool,
+    /// What the page may see of it.
+    pub kind: ResponseKind,
+    /// Every address that was asked, in order. Policies of a page can ask for
+    /// all of them again when it uses the same file twice.
+    pub hops: Vec<HttpUrl>,
     /// Serialized redirect fragment. None preserves the caller's fragment; Some("") clears it.
     pub fragment: Option<String>,
     pub status: u16,
@@ -450,549 +407,10 @@ pub fn fetch_request(
 ) -> Result<Response, String> {
     // Standalone callers keep their original one-exchange lifetime. The loader
     // explicitly owns a Pool for its document and supported subresources.
-    fetch_in_pool(
-        &Pool::new(cancel, trust),
-        url,
-        initial,
-        BodyLimits::uniform(limit),
-        same_origin,
-        mode,
-        false,
-        "document",
-        false,
-        None,
-        None,
-        None,
-    )
-}
-
-struct ClassicScriptFetch<'a> {
-    origin: &'a Origin,
-    require_corp: bool,
-    credentialless: bool,
-    muted_errors: std::cell::Cell<bool>,
-    received_bytes: std::cell::Cell<usize>,
-}
-
-impl<'a> ClassicScriptFetch<'a> {
-    fn new(origin: &'a Origin, require_corp: bool, credentialless: bool) -> Self {
-        Self { origin, require_corp, credentialless, muted_errors: std::cell::Cell::new(false), received_bytes: std::cell::Cell::new(0) }
-    }
-
-    fn admit_hop(&self, target: &HttpUrl) -> Result<bool, String> {
-        check_classic_script_origin(self.origin, target)?;
-        // Origin exit permanently mutes exception details and prevents
-        // credential use, even if a later redirect returns to the origin.
-        let same_origin_chain = !self.muted_errors.get() && self.origin.owns(target);
-        self.muted_errors.set(!same_origin_chain);
-        Ok(same_origin_chain)
-    }
-
-    fn received(&self, bytes: usize) -> Result<(), String> {
-        let bytes = self.received_bytes.get().checked_add(bytes)
-            .ok_or("Classic script received-byte accounting overflow.")?;
-        self.received_bytes.set(bytes);
-        Ok(())
-    }
-}
-
-pub(crate) struct ClassicScriptResponse {
-    pub(crate) response: Response,
-    pub(crate) muted_errors: bool,
-    pub(crate) received_bytes: usize,
-}
-
-pub(crate) struct ClassicScriptFailure {
-    pub(crate) message: String,
-    pub(crate) received_bytes: usize,
-}
-
-#[allow(clippy::too_many_arguments)]
-fn fetch_in_pool(
-    pool: &Pool<'_>,
-    url: &HttpUrl,
-    initial: &Request,
-    limits: BodyLimits,
-    same_origin: Option<&Origin>,
-    mode: FetchMode,
-    retain: bool,
-    kind: &'static str,
-    document: bool,
-    classic_script: Option<&ClassicScriptFetch<'_>>,
-    resource_guard: Option<&ResourceFilter<'_>>,
-    resource: Option<ResourceFetch<'_, '_, '_>>,
-) -> Result<Response, String> {
-    fetch_in_pool_upgraded(pool, url, initial, limits, same_origin, mode, retain, kind,
-        document, classic_script, resource_guard, resource, false)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn fetch_in_pool_upgraded(
-    pool: &Pool<'_>,
-    url: &HttpUrl,
-    initial: &Request,
-    limits: BodyLimits,
-    same_origin: Option<&Origin>,
-    mode: FetchMode,
-    retain: bool,
-    kind: &'static str,
-    document: bool,
-    classic_script: Option<&ClassicScriptFetch<'_>>,
-    resource_guard: Option<&ResourceFilter<'_>>,
-    resource: Option<ResourceFetch<'_, '_, '_>>,
-    upgrade_insecure: bool,
-) -> Result<Response, String> {
-    let cancel = pool.cancel;
-    let classic_origin = classic_script.map(|script| script.origin);
-    limits.validate()?;
-    let body_limit=if matches!(initial,Request::Script {..}) {MAX_BODY_BYTES}else{MAX_FORM_BYTES};
-    if initial.body().len() > body_limit {
-        return Err(if matches!(initial,Request::Script {..}) {"Script request body exceeds the HTTP body policy."}else{FORM_TOO_LARGE}.into());
-    }
-    let overall_deadline = pool.new_overall_deadline()?;
-    let mut current = match &pool.hsts {
-        Some(store) => store.transport_url(url, SystemTime::now(), Instant::now())?,
-        None => url.clone(),
-    };
-    let mut outgoing = match initial {
-        Request::Script { request, origin, origin_header } => Request::Script {
-            request: request.try_copy()?,
-            origin: origin.clone(),
-            origin_header: *origin_header,
-        },
-        _=>initial.clone(),
-    };
-    let mut fragment = None;
-    let mut visited = HashSet::new();
-    let mut fetch_site = FetchSite::SameOrigin;
-    let mut events = Vec::new();
-    let mut document_cookie_context = crate::cookies::NavigationContext::new(
-        pool.cookie_origin.as_ref(),
-        pool.cookie_context,
-    );
-    let public_image = match &resource {
-        Some(ResourceFetch::DisplayImage(origin, require_corp, _)) => Some((*origin, image_request::Embedding::Display { require_corp: *require_corp })),
-        Some(ResourceFetch::CorsImage(config, _)) => Some((config.origin, image_request::Embedding::Cors)),
-        _ => None,
-    };
-    let script_no_cors = matches!(&resource, Some(ResourceFetch::Script { no_cors: true, .. }));
-    let script_fetch_mode = match &resource {
-        Some(ResourceFetch::Script { script_mode, .. }) => Some(*script_mode),
-        _ => None,
-    };
-    let (mut cors, mut stylesheet, resource_document, mut script_response, script_preflight,
-        mut body_sent, redirect, mut referrer, resource_metadata) = match resource {
-        Some(ResourceFetch::DisplayImage(origin, _, referrer)) =>
-            (None, None, Some(origin), None, None, None, ScriptRedirect::Follow, referrer,
-                Some((origin, "image", "no-cors"))),
-        Some(ResourceFetch::CorsImage(config, referrer)) => (
-            Some(media_cors::State::new(config)?), None, Some(config.origin), None, None, None, ScriptRedirect::Follow, referrer,
-                Some((config.origin, "image", "cors"))),
-        Some(ResourceFetch::Cors(config)) => (
-            Some(media_cors::State::new(config)?), None, Some(config.origin), None, None, None, ScriptRedirect::Follow, None, None,
-        ),
-        Some(ResourceFetch::Font(origin)) => {
-            let config = media_cors::Config { origin, credentials: MediaCredentials::SameOrigin, omit: false };
-            (Some(media_cors::State::new(config)?), None, Some(origin), None, None, None, ScriptRedirect::Follow, None,
-                Some((origin, "font", "cors")))
-        }
-        Some(ResourceFetch::Stylesheet(state, mode)) => {
-            let origin = state.origin();
-            let request_mode = if mode == StylesheetMode::NoCors { "no-cors" } else { "cors" };
-            (None, Some(state), Some(origin), None, None, None, ScriptRedirect::Follow, None,
-                Some((origin, "style", request_mode)))
-        }
-        Some(ResourceFetch::Script { config, force_preflight, no_cors, response, body_sent, redirect, referrer, .. }) => (
-            Some(media_cors::State::new(config)?), None, Some(config.origin), response,
-            (!no_cors).then_some(force_preflight), body_sent, redirect, referrer, None,
-        ),
-        None => (None, None, same_origin.or(classic_origin), None, None, None, ScriptRedirect::Follow, None, None),
-    };
-    let display_origin = public_image.and_then(|(origin, embedding)|
-        matches!(embedding, image_request::Embedding::Display { .. }).then_some(origin));
-    // Once a redirect of a classic script or an image leaves its document
-    // origin, credentials remain omitted for the rest of the chain, even when
-    // it returns.
-    let mut resource_credentials = true;
-    let script_origin = if document {
-        pool.document_origin.as_ref()
-    } else {
-        None
-    };
-
-    let result = (|| {
-        for redirects in 0..=MAX_REDIRECTS {
-            check(cancel, Deadline { hard: overall_deadline, script: pool.script_timeout })?;
-            if let Some(store) = &pool.hsts {
-                current = store.transport_url(&current, SystemTime::now(), Instant::now())?;
-            }
-            // Renew only for the next admitted redirect hop. Pool checkout and
-            // the existing stale-GET retry share this same clipped deadline.
-            let hard = Instant::now()
-                .checked_add(pool.hop_timeout)
-                .ok_or("HTTP hop deadline is out of range.")?
-                .min(overall_deadline);
-            let deadline = Deadline { hard, script: pool.script_timeout };
-            check(cancel, deadline)?;
-            if bad_http_port(current.port) {
-                let error = "HTTP(S) request to a blocked service port was refused.";
-                pool.network.blocked(&current.display(), kind, error);
-                return Err(error.into());
-            }
-            if same_origin.is_some() || classic_origin.is_some() || script_origin.is_some() || cors.is_some() || stylesheet.is_some() || display_origin.is_some() {
-                // Check every automatic destination before DNS, connecting
-                // or sending bytes, including a permitted URL's redirect.
-                // User-initiated document navigation remains unrestricted.
-                if let Err(error) = pool.check_resource(&current) {
-                    pool.network.blocked(&current.display(), kind, &error);
-                    return Err(error);
-                }
-            }
-            if document {
-                if let Some(guard) = pool.document_filter {
-                    if let Err(error) = guard(&current) {
-                        pool.network.blocked(&current.display(), kind, &error);
-                        return Err(error);
-                    }
-                }
-            }
-            if let Some(script) = classic_script {
-                resource_credentials = script.admit_hop(&current).inspect_err(|error| {
-                    pool.network.blocked(&current.display(), kind, error);
-                })?;
-            }
-            if let Some(origin) = display_origin { resource_credentials &= origin.owns(&current); }
-            if let Some(stylesheet) = stylesheet.as_deref_mut() {
-                if let Err(error) = stylesheet.prepare(&current) {
-                    pool.network.blocked(&current.display(), kind, &error);
-                    return Err(error);
-                }
-            }
-            if let Some(guard) = resource_guard {
-                if let Err(error) = guard(&current) {
-                    pool.network.blocked(&current.display(), kind, &error);
-                    return Err(error);
-                }
-            }
-            if let Some(cors) = &mut cors {
-                if let Err(error) = cors.prepare(&current) {
-                    pool.network.blocked(&current.display(), kind, &error);
-                    return Err(error);
-                }
-            }
-            if same_origin.is_some_and(|origin| !origin.came_from(&current)) {
-                pool.network.blocked(
-                    &current.display(),
-                    kind,
-                    "Cross-origin resource redirect blocked.",
-                );
-                return Err("Cross-origin resource navigation or redirect was blocked.".into());
-            }
-            if script_origin.is_some_and(|origin| !origin.owns(&current)) {
-                pool.network.blocked(
-                    &current.display(),
-                    kind,
-                    "Cross-origin script navigation redirect blocked.",
-                );
-                return Err("Cross-origin script navigation or redirect was blocked.".into());
-            }
-            let mut request = request(&current, &outgoing, mode)?;
-            if document {
-                append_document_fetch_metadata(&mut request, &current,
-                    &pool.navigation_initiator, &mut fetch_site)?;
-            }
-            if let (Some(mode), Request::Script { origin, .. }) = (script_fetch_mode, &outgoing) {
-                append_script_fetch_metadata(&mut request, &current, origin, mode, &mut fetch_site)?;
-            }
-            if let Some((origin, destination, mode)) = resource_metadata {
-                append_resource_fetch_metadata(&mut request, &current, origin, mode, destination, &mut fetch_site)?;
-            }
-            if let Some(classic) = classic_script {
-                let mode = if cors.is_some() { "cors" } else { "no-cors" };
-                append_resource_fetch_metadata(
-                    &mut request, &current, classic.origin, mode, "script", &mut fetch_site)?;
-            }
-            if let Some(referrer) = &mut referrer {
-                referrer.append(&current, &mut request)?;
-            }
-            let cors_origin = cors.as_ref().and_then(media_cors::State::request_origin);
-            let opaque = script_no_cors && cors_origin.is_some();
-            let corp_origin = resource_document.filter(|_| opaque);
-            let resource_origin = cors_origin.filter(|_| !script_no_cors)
-                .or_else(|| stylesheet.as_deref().and_then(stylesheet::State::request_origin));
-            if let Some(origin) = resource_origin {
-                append_request_field(&mut request, "Origin", origin)?;
-            } else if let Request::Script { origin, request: script, origin_header } = &outgoing {
-                if !matches!(script.method, ScriptMethod::Get | ScriptMethod::Head) {
-                    match origin_header {
-                        ScriptOriginHeader::Null => append_request_field(&mut request, "Origin", "null")?,
-                        ScriptOriginHeader::Owner => append_request_field(&mut request, "Origin", &origin.to_string())?,
-                    }
-                }
-            }
-            let address = current.display();
-            if !visited.insert((script_request::copy_text(outgoing.method())?, address.clone())) {
-                return Err("HTTP redirect loop detected.".into());
-            }
-            if let (Some(force), Some(cors), Request::Script { request, origin, .. }) =
-                (script_preflight, &cors, &outgoing)
-            {
-                pool.preflight_script_hop(&current, request, origin, cors, force, deadline, &mut events, &mut fetch_site)?;
-                check(cancel, deadline)?;
-            }
-            events.push(format!("{} {}", outgoing.trace_method(), redacted_activity_url(&current)?));
-            let cookie_same_site = if let Some(cors) = &cors {
-                cors.same_site(&current)
-            } else if let Some(stylesheet) = stylesheet.as_deref() {
-                stylesheet.same_site(&current)
-            } else if document {
-                document_cookie_context.is_same_site(&current)
-            } else {
-                // Resource requests have their own already-checked document
-                // origin. A top-level reload override must not affect them.
-                resource_credentials
-                    && same_origin.or(classic_origin).or(display_origin).is_some_and(|origin| origin.same_site(&current))
-            };
-            let resource_credentials_allowed = cors.as_ref().map_or_else(
-                || stylesheet.as_deref().map_or(resource_credentials, stylesheet::State::credentials_allowed),
-                media_cors::State::credentials_allowed,
-            );
-            // Navigation selects the destination's partition at each hop.
-            // Subresources retain the owning top-level site across redirects.
-            // Freeze the clear generation before constructing/sending this hop.
-            let cookie_clear_generation = pool.cookies.as_deref()
-                .map(crate::cookies::Session::clear_generation).transpose()?;
-            let cookie_access = if document { crate::cookies::Access::own(&current) }
-                else { crate::cookies::Access::new(resource_document, &current) };
-            if let Some(cookies) = pool.cookies.as_ref().filter(|_| resource_credentials_allowed) {
-                let value = cookies.request_header_with_access(
-                    &current,
-                    cookie_access,
-                    cookie_same_site,
-                    document && !outgoing.is_post(),
-                );
-                if !value.is_empty() {
-                    append_request_field(&mut request, "Cookie", &value)?;
-                    events.push(
-                        "Session Cookie header sent; values omitted from this report.".into(),
-                    );
-                }
-            }
-            if matches!(outgoing,Request::FormPost {..}) {
-                events.push(format!(
-                    "FORM BODY: {} bytes; values omitted from this report.",
-                    outgoing.body().len()
-                ));
-            }
-            let response_limits = stylesheet.as_deref()
-                .map_or(limits, |stylesheet| limits.capped(stylesheet.remaining_bytes()));
-            let can_store_cookies = resource_credentials_allowed
-                && (document || stylesheet.is_some() || cors.is_some()
-                    || same_origin.or(classic_origin).or(display_origin).is_some_and(|origin| origin.owns(&current)));
-            let cookie_store = pool.cookies.as_deref().filter(|_| can_store_cookies);
-            let mut cookie_counts = None;
-            let observe_script_response = script_response.is_some();
-            let mut body_admitted = false;
-            let mut on_response = |update: ResponseRead<'_>| {
-                let Some(observe) = script_response.as_deref_mut() else { return; };
-                let (status, status_text, headers) = match update {
-                    ResponseRead::Headers { status, text, fields } => (status, text, fields),
-                    ResponseRead::Body(bytes, capacity) => {
-                        if body_admitted {
-                            if let Some(terminal_bytes) = capacity.checked_add(fragment.as_ref().map_or(0, String::capacity)) {
-                                observe(script_request::ResponseUpdate::Body(bytes, terminal_bytes));
-                            }
-                        }
-                        return;
-                    }
-                };
-                cookie_counts = Some(store_response_cookies(
-                    cookie_store, &current, cookie_access, document || cookie_same_site,
-                    cookie_clear_generation, headers,
-                ));
-                if cookie_counts.as_ref().is_some_and(Result::is_err) {
-                    return;
-                }
-                // An ineligible response must never enter the script queue.
-                // The completed exchange reports its network error normally.
-                if (!script_no_cors && cors.as_ref().is_some_and(|cors| cors.check_response(headers).is_err()))
-                    || corp_origin.is_some_and(|origin| check_resource_corp(origin, &current, headers).is_err())
-                {
-                    return;
-                }
-                let snapshot = || -> Result<Response, String> {
-                    Ok(Response {
-                        document_timing: None,
-                        url: script_request::copy_url(&current)?,
-                        redirected: !opaque && redirects != 0,
-                        fragment: None,
-                        status: if opaque { OPAQUE_STATUS } else { status },
-                        status_text: if opaque { String::new() } else { script_request::copy_text(status_text)? },
-                        encoded_body_bytes: 0,
-                        protocol: None,
-                        request_is_post: outgoing.is_post(),
-                        cookie_same_site,
-                        headers: if opaque { Vec::new() } else { script_request::copy_headers(headers)? },
-                        body: Vec::new(),
-                        events: Vec::new(),
-                    })
-                };
-                // Preview allocation refusal leaves the terminal exchange available.
-                if let Ok(response) = snapshot() {
-                    body_admitted = !opaque;
-                    observe(script_request::ResponseUpdate::Headers(response));
-                }
-            };
-            let hsts_clear_generation = pool.hsts.as_ref().map(|store| store.clear_generation());
-            let party = if document { Party::Visit } else {
-                Party::Document { origin: resource_document, credentials: resource_credentials_allowed }
-            };
-            let (message, protocol) = pool.exchange(
-                &current,
-                party,
-                &outgoing,
-                &request,
-                response_limits,
-                deadline,
-                retain,
-                &mut events,
-                kind,
-                document,
-                classic_script,
-                stylesheet.as_deref_mut(),
-                observe_script_response.then_some(&mut on_response),
-                public_image,
-                false,
-                redirect,
-                body_sent.take(),
-            )?;
-            if let (Some(store), Some(generation)) = (&pool.hsts, hsts_clear_generation) {
-                if store.observe_at_generation(&current, &message.headers,
-                    SystemTime::now(), Instant::now(), generation).is_err() {
-                    events.push("Transport-security state could not be saved; later insecure requests will be blocked until recovery.".into());
-                }
-            }
-            events.push(
-                if message.redirect_body_skipped {
-                    format!(
-                        "HTTP framing: {}; redirect body intentionally skipped.",
-                        message.framing.description()
-                    )
-                } else {
-                    format!(
-                        "HTTP framing: {}; {} encoded body bytes received.",
-                        message.framing.description(),
-                        message.encoded_bytes
-                    )
-                },
-            );
-            if let Some(origin) = classic_origin.filter(|_| cors.is_none()) {
-                check_resource_corp(origin, &current, &message.headers)?;
-                if classic_script.is_some_and(|script| script.require_corp) {
-                    check_embedder_corp(origin, &current, &message.headers)?;
-                }
-            }
-            let (accepted, declined) = cookie_counts.unwrap_or_else(|| store_response_cookies(
-                cookie_store, &current, cookie_access, document || cookie_same_site,
-                cookie_clear_generation, &message.headers,
-            ))?;
-            if accepted + declined > 0 {
-                events.push(format!("Set-Cookie headers: {accepted} processed by the bounded session store; {declined} declined. Cookie values are omitted from this report."));
-            }
-            // Eligible cookie effects are processed before the CORS verdict.
-            // CORS may deny response use after eligible cookie effects.
-            if let Some(origin) = corp_origin {
-                check_resource_corp(origin, &current, &message.headers)?;
-            }
-            if let Some(cors) = cors.as_ref().filter(|_| !script_no_cors) {
-                cors.check_response(&message.headers)?;
-            }
-            if let Some(stylesheet) = stylesheet.as_deref() {
-                stylesheet.check_response(&current, &message.headers)?;
-            }
-            if is_redirect(message.status) && redirect == ScriptRedirect::Error {
-                return Err("Fetch rejected a redirect response.".into());
-            }
-            if is_redirect(message.status) && redirect == ScriptRedirect::Follow {
-                if let Some(location) = unique_header(&message.headers, "location")? {
-                    if redirects == MAX_REDIRECTS {
-                        return Err("HTTP redirect limit reached (5).".into());
-                    }
-                    let (mut next, next_fragment) = current.resolve(location)?;
-                    if upgrade_insecure && !next.secure {
-                        next.secure = true;
-                        if next.port == 80 { next.port = 443; }
-                    }
-                    let next = match &pool.hsts {
-                        Some(store) => store.transport_url(&next, SystemTime::now(), Instant::now())?,
-                        None => next,
-                    };
-                    let was_post = outgoing.is_post();
-                    outgoing.redirect(message.status, &current, &next)?;
-                    if let Some(referrer) = &mut referrer {
-                        referrer.redirect(&message.headers);
-                    }
-                    if next_fragment.is_some() {
-                        fragment = next_fragment;
-                    }
-                    events.push(format!(
-                        "HTTP {} redirect to {}",
-                        message.status,
-                        redacted_activity_url(&next)?
-                    ));
-                    if was_post && !outgoing.is_post() {
-                        events.push(
-                        "Redirect changes POST to GET; form body and content headers discarded."
-                            .into(),
-                    );
-                    }
-                    // Once a redirect leaves the schemeful site, returning
-                    // cannot restore Strict cookies. Sibling subdomains inside
-                    // one registrable domain are not a cross-site hop.
-                    document_cookie_context.redirect(&current, &next);
-                    if let Some(cors) = &mut cors { cors.redirect(&current, &next); }
-                    if let Some(stylesheet) = stylesheet.as_deref_mut() { stylesheet.redirect(&current, &next); }
-                    current = next;
-                    continue;
-                }
-            }
-            if !message.codings.is_empty() {
-                let names = message
-                    .codings
-                    .iter()
-                    .map(|coding| coding.name())
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                events.push(format!(
-                    "HTTP Content-Encoding: {names}; {} encoded bytes -> {} decoded bytes",
-                    message.encoded_bytes,
-                    message.body.len()
-                ));
-            }
-            events.push(format!(
-                "HTTP {}: {} body bytes",
-                message.status,
-                message.body.len()
-            ));
-            return Ok(Response {
-                document_timing:message.document_timing,
-                redirected: redirects != 0,
-                url: current,
-                fragment,
-                status: message.status,
-                status_text: message.status_text,
-                encoded_body_bytes: message.encoded_bytes,
-                protocol,
-                request_is_post: outgoing.is_post(),
-                cookie_same_site,
-                headers: message.headers,
-                body: message.body,
-                events: std::mem::take(&mut events),
-            });
-        }
-        Err("HTTP redirect limit reached.".into())
-    })();
-    result.map_err(|error| failure_with_activity(error, &events))
+    let mut fetch = Fetch { cache: mode, ..Fetch::document(url, initial) };
+    (fetch.destination, fetch.mode, fetch.origin) = (Destination::Download, Mode::SameOrigin, same_origin);
+    (fetch.limit, fetch.keep_connection) = (limit, false);
+    Ok(Pool::new(cancel, trust).fetch(fetch)?)
 }
 
 pub(crate) fn store_response_cookies(
@@ -1693,163 +1111,6 @@ impl<'a> Pool<'a> {
         }
     }
 
-    #[allow(dead_code)] // Retained pooled GET convenience API for transport callers.
-    pub fn fetch(
-        &self,
-        url: &HttpUrl,
-        limit: usize,
-        same_origin: Option<&Origin>,
-        mode: FetchMode,
-    ) -> Result<Response, String> {
-        self.fetch_kind(url, limit, same_origin, mode, "resource")
-    }
-
-    #[allow(dead_code)] // Retained pooled form API; navigation uses fetch_document.
-    pub fn fetch_request(
-        &self,
-        url: &HttpUrl,
-        initial: &Request,
-        limit: usize,
-        same_origin: Option<&Origin>,
-        mode: FetchMode,
-    ) -> Result<Response, String> {
-        fetch_in_pool(
-            self,
-            url,
-            initial,
-            BodyLimits::uniform(limit),
-            same_origin,
-            mode,
-            true,
-            "document",
-            false,
-            None,
-            None,
-            None,
-        )
-    }
-
-    pub fn fetch_kind(
-        &self,
-        url: &HttpUrl,
-        limit: usize,
-        same_origin: Option<&Origin>,
-        mode: FetchMode,
-        kind: &'static str,
-    ) -> Result<Response, String> {
-        fetch_in_pool(
-            self,
-            url,
-            &Request::Get,
-            BodyLimits::uniform(limit),
-            same_origin,
-            mode,
-            true,
-            kind,
-            false,
-            None,
-            None,
-            None,
-        )
-    }
-
-    /// Same-origin resource fetching with an additional per-element policy.
-    /// Both filters run before every destination, including redirect hops.
-    #[allow(clippy::too_many_arguments)]
-    pub fn fetch_kind_checked(
-        &self,
-        url: &HttpUrl,
-        limit: usize,
-        origin: &Origin,
-        mode: FetchMode,
-        kind: &'static str,
-        guard: &ResourceFilter<'_>,
-    ) -> Result<Response, String> {
-        self.fetch_kind_checked_upgraded(url, limit, origin, mode, kind, guard, false)
-    }
-
-    /// Apply an enforced CSP upgrade to redirect hops before resource guards
-    /// and connection setup. The caller upgrades the initial URL first.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn fetch_kind_checked_upgraded(
-        &self,
-        url: &HttpUrl,
-        limit: usize,
-        origin: &Origin,
-        mode: FetchMode,
-        kind: &'static str,
-        guard: &ResourceFilter<'_>,
-        upgrade_insecure: bool,
-    ) -> Result<Response, String> {
-        fetch_in_pool_upgraded(
-            self,
-            url,
-            &Request::Get,
-            BodyLimits::uniform(limit),
-            Some(origin),
-            mode,
-            true,
-            kind,
-            false,
-            None,
-            Some(guard),
-            None,
-            upgrade_insecure,
-        )
-    }
-
-    /// Stylesheet GET with original include/same-origin credentials and per-hop policy.
-    /// The per-element guard and Pool filter run before DNS on every hop.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn fetch_stylesheet(
-        &self, url: &HttpUrl, limit: usize, origin: &Origin,
-        mode: FetchMode, request_mode: StylesheetMode, guard: &ResourceFilter<'_>,
-    ) -> Result<StylesheetResponse, StylesheetFailure> {
-        self.fetch_stylesheet_upgraded(url, limit, origin, mode, request_mode, guard, false, false, false)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn fetch_stylesheet_upgraded(
-        &self, url: &HttpUrl, limit: usize, origin: &Origin,
-        mode: FetchMode, request_mode: StylesheetMode, guard: &ResourceFilter<'_>,
-        upgrade_insecure: bool, require_corp: bool, credentialless: bool,
-    ) -> Result<StylesheetResponse, StylesheetFailure> {
-        let mut stylesheet = stylesheet::State::new(origin, request_mode, limit)
-            .map_err(|message| StylesheetFailure { message, received_bytes: 0 })?;
-        if require_corp { stylesheet.require_corp(); }
-        if credentialless && request_mode == StylesheetMode::NoCors { stylesheet.set_credentialless(); }
-        let response = fetch_in_pool_upgraded(self, url, &Request::Get, BodyLimits::uniform(limit), None, mode,
-            true, "CSS", false, None, Some(guard),
-            Some(ResourceFetch::Stylesheet(&mut stylesheet, request_mode)), upgrade_insecure)
-            .map_err(|message| stylesheet.failure(message))?;
-        if self.cancel.load(Ordering::Acquire) {
-            return Err(stylesheet.failure(failure_with_activity("HTTP request cancelled.".into(), &response.events)));
-        }
-        stylesheet.finish(response)
-    }
-
-    /// Explicit CORS-mode media GET only. Same-origin/basic requests retain
-    /// ordinary credential semantics; foreign/redirected responses require the
-    /// actual CORS response checks and immutable per-element guard at every hop.
-    pub(crate) fn fetch_cors_media(
-        &self, url: &HttpUrl, limit: usize, origin: &Origin,
-        credentials: MediaCredentials, mode: FetchMode, guard: &ResourceFilter<'_>,
-    ) -> Result<Response, String> {
-        self.fetch_cors_media_upgraded(url, limit, origin, credentials, mode, guard, false)
-    }
-
-    /// Apply an enforced CSP upgrade before every redirected CORS media hop.
-    /// The caller supplies the already-upgraded initial request URL.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn fetch_cors_media_upgraded(
-        &self, url: &HttpUrl, limit: usize, origin: &Origin,
-        credentials: MediaCredentials, mode: FetchMode, guard: &ResourceFilter<'_>,
-        upgrade_insecure: bool,
-    ) -> Result<Response, String> {
-        fetch_in_pool_upgraded(self, url, &Request::Get, BodyLimits::uniform(limit), None, mode, true, "media", false,
-            None, Some(guard), Some(ResourceFetch::Cors(media_cors::Config { origin, credentials, omit:false })), upgrade_insecure)
-    }
-
     /// A font of a page: a CORS request with credentials for the same origin
     /// only. The guard runs before every address, also after redirects.
     /// https://www.w3.org/TR/css-fonts-4/#font-fetching-requirements
@@ -1857,150 +1118,45 @@ impl<'a> Pool<'a> {
         &self, url: &HttpUrl, limit: usize, origin: &Origin, mode: FetchMode,
         kind: &'static str, guard: &ResourceFilter<'_>, upgrade_insecure: bool,
     ) -> Result<Response, String> {
-        fetch_in_pool_upgraded(self, url, &Request::Get, BodyLimits::uniform(limit), None, mode, true, kind, false,
-            None, Some(guard), Some(ResourceFetch::Font(origin)), upgrade_insecure)
+        let cors = CorsSettingsMode::Anonymous;
+        Ok(self.fetch(Fetch { cache: mode, upgrade_insecure,
+            ..Fetch::file(url, origin, Destination::Font, kind, cors, limit, guard) })?)
     }
 
-    /// Classic script inclusion only: same-origin HTTP(S), or HTTPS from an
-    /// HTTPS document. This does not grant fetch/XHR or other resource access.
-    /// No-CORS credential use ends permanently after origin exit. Explicit
-    /// modes use the CORS credential and response checks on each hop.
-    /// TLS, request blocking and the supplied CSP check remain mandatory.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn fetch_classic_script(
-        &self,
-        url: &HttpUrl,
-        wire_limit: usize,
-        decoded_limit: usize,
-        origin: &Origin,
-        mode: FetchMode,
-        cors_mode: CorsSettingsMode,
-        guard: &ResourceFilter<'_>,
-    ) -> Result<ClassicScriptResponse, ClassicScriptFailure> {
-        self.fetch_classic_script_upgraded(url, wire_limit, decoded_limit, origin, mode,
-            cors_mode, guard, false, false, false)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn fetch_classic_script_upgraded(
-        &self,
-        url: &HttpUrl,
-        wire_limit: usize,
-        decoded_limit: usize,
-        origin: &Origin,
-        mode: FetchMode,
-        cors_mode: CorsSettingsMode,
-        guard: &ResourceFilter<'_>,
-        upgrade_insecure: bool, require_corp: bool, credentialless: bool,
-    ) -> Result<ClassicScriptResponse, ClassicScriptFailure> {
-        let classic = ClassicScriptFetch::new(origin, require_corp,
-            credentialless && cors_mode == CorsSettingsMode::NoCors);
-        let response = fetch_in_pool_upgraded(
-            self,
-            url,
-            &Request::Get,
-            BodyLimits {
-                wire: wire_limit,
-                decoded: decoded_limit,
-            },
-            None,
-            mode,
-            true,
-            "SCRIPT",
-            false,
-            Some(&classic),
-            Some(guard),
-            cors_mode.cors_config(origin).map(ResourceFetch::Cors),
-            upgrade_insecure,
-        ).map_err(|message| ClassicScriptFailure {
-            message,
-            received_bytes: classic.received_bytes.get(),
-        })?;
-        Ok(ClassicScriptResponse {
-            response,
-            muted_errors: cors_mode == CorsSettingsMode::NoCors && classic.muted_errors.get(),
-            received_bytes: classic.received_bytes.get(),
-        })
-    }
-
-    /// Apply the document's small body limit after headers, while allowing an
-    /// explicit attachment to use the download limit without replaying a POST.
-    pub fn fetch_document(
-        &self,
-        url: &HttpUrl,
-        request: &Request,
-        mode: FetchMode,
+    #[cfg(test)]
+    pub fn fetch_kind(
+        &self, url: &HttpUrl, limit: usize, same_origin: Option<&Origin>, mode: FetchMode, kind: &'static str,
     ) -> Result<Response, String> {
-        self.fetch_document_limited(url, request, mode, crate::downloads::MAX_DOWNLOAD_BYTES)
+        let mut fetch = Fetch { cache: mode, limit, kind, ..Fetch::document(url, &Request::Get) };
+        (fetch.destination, fetch.mode, fetch.origin) = (Destination::Download, Mode::SameOrigin, same_origin);
+        Ok(self.fetch(fetch)?)
     }
 
-    /// Form policy rewrites redirect hops before form-action and transport
-    /// checks. The native form target has already been upgraded at admission.
-    pub(crate) fn fetch_document_upgraded(
-        &self, url: &HttpUrl, request: &Request, mode: FetchMode,
-        upgrade_insecure: bool,
-    ) -> Result<Response, String> {
-        fetch_in_pool_upgraded(self, url, request,
-            BodyLimits::uniform(crate::downloads::MAX_DOWNLOAD_BYTES),
-            None, mode, true, "document", true, None, None, None, upgrade_insecure)
+    #[cfg(test)]
+    pub fn fetch_document(&self, url: &HttpUrl, request: &Request, mode: FetchMode) -> Result<Response, String> {
+        Ok(self.fetch(Fetch { cache: mode, ..Fetch::document(url, request) })?)
     }
 
-    /// Keep a caller's smaller body bound while retaining document-hop guards.
-    pub fn fetch_document_limited(
-        &self,
-        url: &HttpUrl,
-        request: &Request,
-        mode: FetchMode,
-        limit: usize,
-    ) -> Result<Response, String> {
-        fetch_in_pool(
-            self,
-            url,
-            request,
-            BodyLimits::uniform(limit),
-            None,
-            mode,
-            true,
-            "document",
-            true,
-            None,
-            None,
-            None,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
     fn exchange(
         &self,
-        url: &HttpUrl,
-        party: Party<'_>,
-        outgoing: &Request,
-        request: &str,
-        limits: BodyLimits,
-        deadline: Deadline<'_>,
-        retain: bool,
+        wanted: Exchange<'_>,
         events: &mut Vec<String>,
-        kind: &'static str,
-        document: bool,
-        classic_script: Option<&ClassicScriptFetch<'_>>,
-        mut stylesheet: Option<&mut stylesheet::State<'_>>,
         mut on_response: Option<&mut ResponseObserver<'_>>,
-        public_image_origin: Option<(&Origin, image_request::Embedding)>,
-        discard_response_body: bool,
-        redirect: ScriptRedirect,
         mut body_sent: Option<&mut dyn FnMut()>,
     ) -> Result<(Message, Option<&'static str>), String> {
+        let Exchange { url, party, outgoing, head, limits, deadline, keep_connection, kind, document, image, opaque_mime,
+            head_only, redirect, route } = wanted;
         // Screen every resolved address, including retries and redirected
         // hops. A public-looking hostname alone cannot authorize a socket.
         let public_only = (document && self.public_document)
-            || public_image_origin.is_some_and(|(origin, _)| url.secure && !origin.came_from(url));
+            || image.is_some_and(|(origin, _)| url.secure && !origin.came_from(url));
         // Sending one of these again has no other effect than sending it once.
         let repeatable = matches!(outgoing.method(), "GET" | "HEAD" | "OPTIONS") && outgoing.body().is_empty();
         let mut wanted = Wanted {
             key: Key::new(party, url, self.trust),
             // Public-only navigations still open a fresh connection. A batch
             // of images can share a socket screened by the same address filter.
-            reuse: retain && !(document && public_only),
+            reuse: keep_connection && !(document && public_only),
             repeatable,
             public_only,
             visit: document,
@@ -2028,7 +1184,7 @@ impl<'a> Pool<'a> {
                 trace.phase(PhaseKind::Send);
                 send(
                     &mut connection.stream,
-                    request.as_bytes(),
+                    head.as_bytes(),
                     self.cancel,
                     deadline,
                 )
@@ -2049,12 +1205,6 @@ impl<'a> Pool<'a> {
                 trace.phase(PhaseKind::Wait);
                 // Redirect bodies are not downloaded; their connections are
                 // never retained, including redirects with an empty body.
-                let opaque_mime = if classic_script.is_some_and(|script|
-                    script.credentialless && script.muted_errors.get()) {
-                    Some(OpaqueMime::Script)
-                } else if stylesheet.as_deref().is_some_and(stylesheet::State::needs_opaque_mime) {
-                    Some(OpaqueMime::Style)
-                } else { None };
                 read_response_observed(
                     self.side,
                     &mut connection.stream,
@@ -2068,12 +1218,9 @@ impl<'a> Pool<'a> {
                     },
                     Some(&trace),
                     document,
-                    outgoing.method() == "HEAD" || discard_response_body,
+                    outgoing.method() == "HEAD" || head_only,
                     on_response.as_deref_mut(),
-                    public_image_origin.and_then(|(origin, embedding)| match embedding {
-                        image_request::Embedding::Display { require_corp } => Some((origin, url, require_corp)),
-                        image_request::Embedding::Cors => None,
-                    }),
+                    image.and_then(|(origin, shown)| shown.map(|require_corp| (origin, url, require_corp))),
                     opaque_mime,
                 )
             })();
@@ -2093,10 +1240,9 @@ impl<'a> Pool<'a> {
                     );
                     // The complete decoded body must remain charged even if
                     // cancellation/deadline or retention rejects the handoff.
-                    if let Some(script) = classic_script { script.received(message.body.len())?; }
-                    complete_response(stylesheet.as_deref_mut(), message.body.len(), || {
+                    complete_response(route, message.body.len(), || {
                         let connection = lease.connection.as_mut().unwrap();
-                        if retain && !discard_response_body && message.reusable && connection.stream.reusable() {
+                        if keep_connection && !head_only && message.reusable && connection.stream.reusable() {
                             check(self.cancel, deadline)?;
                             lease.retain();
                         } else {
@@ -2139,15 +1285,36 @@ impl<'a> Pool<'a> {
     }
 }
 
-/// Preserve known stylesheet body accounting before the existing post-read
-/// handoff. Other resources run that same handoff without a stylesheet observer.
+/// What a body has cost counts before anything can refuse it.
 fn complete_response(
-    stylesheet: Option<&mut stylesheet::State<'_>>,
+    route: Option<&Route<'_>>,
     bytes: usize,
     handoff: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
-    if let Some(stylesheet) = stylesheet { stylesheet.received(bytes)?; }
+    if let Some(route) = route { route.received(bytes)?; }
     handoff()
+}
+
+/// One request and its answer, at one address.
+struct Exchange<'a> {
+    url: &'a HttpUrl,
+    party: Party<'a>,
+    outgoing: &'a Request,
+    /// The request line and its fields.
+    head: &'a str,
+    limits: BodyLimits,
+    deadline: Deadline<'a>,
+    keep_connection: bool,
+    kind: &'static str,
+    document: bool,
+    /// For a picture the origin of its page. For one that is shown without
+    /// CORS also whether the page needs a grant.
+    image: Option<(&'a Origin, Option<bool>)>,
+    opaque_mime: Option<OpaqueMime>,
+    /// The body of the answer does not matter.
+    head_only: bool,
+    redirect: ScriptRedirect,
+    route: Option<&'a Route<'a>>,
 }
 
 #[derive(Default)]
@@ -3420,14 +2587,19 @@ mod tests {
         let url = |text| crate::url::parse(text).unwrap().0;
         let origin = url("https://example.test/page");
         let own = origin.origin();
-        let script = ClassicScriptFetch::new(&own, false, false);
-        assert!(script.admit_hop(&url("https://example.test/initial.js")).unwrap());
-        assert!(!script.muted_errors.get());
-        assert!(!script.admit_hop(&url("https://example.test:8443/foreign.js")).unwrap());
-        assert!(script.muted_errors.get());
-        assert!(!script.admit_hop(&url("https://example.test/final.js")).unwrap());
-        assert!(script.muted_errors.get());
-        assert!(script.admit_hop(&url("http://example.test/blocked.js")).is_err());
+        let (mode, credentials) = CorsSettingsMode::NoCors.request();
+        assert_eq!(mode, Mode::NoCors);
+        let mut route = Route::of_page(&own, credentials, 4096).unwrap();
+        for (address, muted) in [
+            ("https://example.test/initial.js", false),
+            ("https://example.test:8443/foreign.js", true),
+            ("https://example.test/final.js", true),
+        ] {
+            check_classic_script_origin(&own, &url(address)).unwrap();
+            route.enter(&url(address)).unwrap();
+            assert_eq!((route.crossed(), route.credentials_allowed()), (muted, !muted), "{address}");
+        }
+        assert!(check_classic_script_origin(&own, &url("http://example.test/blocked.js")).is_err());
     }
 
     #[test]
@@ -4929,24 +4101,23 @@ mod tests {
         let plaintext = url("http://www.example.test/a.js");
         assert!(check_classic_script_origin(&origin.origin(), &foreign).is_ok());
         assert!(check_classic_script_origin(&origin.origin(), &plaintext).is_err());
-        assert!(CorsSettingsMode::NoCors.cors_config(&origin.origin()).is_none());
+        assert_eq!(CorsSettingsMode::NoCors.request().0, Mode::NoCors);
         let own = origin.origin();
-        let mut anonymous = media_cors::State::new(
-            CorsSettingsMode::Anonymous.cors_config(&own).unwrap(),
-        ).unwrap();
-        let own = origin.origin();
-        let mut credentialed = media_cors::State::new(
-            CorsSettingsMode::UseCredentials.cors_config(&own).unwrap(),
-        ).unwrap();
+        let state = |mode: CorsSettingsMode| {
+            assert_eq!(mode.request().0, Mode::Cors);
+            Route::of_page(&own, mode.request().1, 4096).unwrap()
+        };
+        let mut anonymous = state(CorsSettingsMode::Anonymous);
+        let mut credentialed = state(CorsSettingsMode::UseCredentials);
         for state in [&mut anonymous, &mut credentialed] {
-            state.prepare(&foreign).unwrap();
+            state.enter(&foreign).unwrap();
             assert_eq!(state.request_origin(), Some("https://www.example.test"));
-            assert!(state.check_response(&[]).is_err());
+            assert!(state.check_cors(&[]).is_err());
         }
         let wildcard = [("Access-Control-Allow-Origin".into(), "*".into())];
-        assert!(anonymous.check_response(&wildcard).is_ok());
+        assert!(anonymous.check_cors(&wildcard).is_ok());
         assert!(!anonymous.credentials_allowed());
-        assert!(credentialed.check_response(&wildcard).is_err());
+        assert!(credentialed.check_cors(&wildcard).is_err());
         assert!(credentialed.credentials_allowed());
     }
 

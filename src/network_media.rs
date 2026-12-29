@@ -69,11 +69,14 @@ impl Context {
             .for_page(self.side)
             .with_cookie_session(self.cookies.clone(), Some(self.origin.clone()))
             .with_network_trace(self.network.clone());
-        let response = if let Some(credentials) = self.credentials {
-            pool.fetch_cors_media_upgraded(source, limit, &self.origin, credentials, http::FetchMode::Normal, &guard, upgrade)?
-        } else {
-            pool.fetch_kind_checked_upgraded(source, limit, &self.origin, http::FetchMode::Normal, "media", &guard, upgrade)?
-        };
+        let mut fetch = http::Fetch { upgrade_insecure: upgrade,
+            ..http::Fetch::file(source, &self.origin, http::Destination::Media, "media",
+                self.credentials.map_or(http::CorsSettingsMode::NoCors, Into::into), limit, &guard) };
+        if self.credentials.is_none() {
+            // Without the attribute only the server of the page will do.
+            (fetch.mode, fetch.credentials) = (http::Mode::SameOrigin, http::ScriptCredentials::Include);
+        }
+        let response = pool.fetch(fetch)?;
         // Job cancellation is checked inside HTTP framing/decompression. The
         // immutable retirement token also gates each redirect and this final
         // return; retirement alone does not wake an in-progress socket read.

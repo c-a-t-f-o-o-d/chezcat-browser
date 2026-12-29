@@ -146,7 +146,7 @@ impl Spec {
         self.explicit_url.as_ref().map_or(0, String::capacity)
     }
 
-    pub(super) fn hops<'a>(&'a self, owner: &'a HttpUrl) -> Hops<'a> {
+    pub(crate) fn hops<'a>(&'a self, owner: &'a HttpUrl) -> Hops<'a> {
         Hops {
             owner,
             explicit_url: self.explicit_url.as_deref(),
@@ -160,7 +160,7 @@ impl Spec {
     }
 }
 
-pub(super) struct Hops<'a> {
+pub(crate) struct Hops<'a> {
     owner: &'a HttpUrl,
     explicit_url: Option<&'a str>,
     authorized_policy: Option<Policy>,

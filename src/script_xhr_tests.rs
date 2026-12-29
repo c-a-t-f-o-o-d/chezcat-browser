@@ -509,7 +509,7 @@ fn complete_owned_response(
     bytes: &[u8],
 ) -> Outcome {
     let response = crate::http::Response {
-        document_timing: None,
+        document_timing: None, kind: crate::http::ResponseKind::Basic, hops: Vec::new(),
         url: request.target.clone(),
         redirected: false,
         fragment: None,
@@ -528,7 +528,7 @@ fn complete_owned_response(
     };
     let (used, limit) = page.native_request_storage();
     let (response, storage) = crate::script_request_core::Reply::finish(
-        response, crate::http::script_request::ScriptResponseKind::Basic, None, None, used, limit,
+        response, None, None, used, limit,
     ).unwrap();
     page.complete_native_request(doc, forms, crate::script_request_core::Completion {
         epoch: 0,
