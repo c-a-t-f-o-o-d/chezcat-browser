@@ -3,7 +3,7 @@ use super::*;
 use std::sync::Arc;
 
 // Preserve availability before inheritance freezes font-relative lengths.
-pub(super) fn spacing_source_known(value:&Length,font_known:bool,root_known:bool,font:f32,root:f32,environment:Option<MediaEnvironment>)->bool {
+pub(super) fn spacing_source_known(value:&Length,font_known:bool,root_known:bool,font:f32,root:f32,units:glyph_units::Units<'_>)->bool {
     let fonts=match *value {
         Length::Em(number)=>number==0.0||font_known,
         Length::Rem(number)=>number==0.0||root_known,
@@ -11,7 +11,7 @@ pub(super) fn spacing_source_known(value:&Length,font_known:bool,root_known:bool
         Length::Math(ref value)=>value.fonts().iter().zip([font_known,root_known]).all(|(used,known)|!used||known),
         _=>true,
     };
-    fonts&&sizing_math::resolve_viewport(value.clone(),environment).resolve(0.0,font,root).is_some_and(f32::is_finite)
+    fonts&&sizing_math::resolve_viewport(value.clone(),units).resolve(0.0,font,root).is_some_and(f32::is_finite)
 }
 pub(super) fn spacing_value(value:&Length,known:bool,style:&Style,environment:Option<MediaEnvironment>)->Option<f32> {
     if !known{return None;}
@@ -127,6 +127,8 @@ struct Snapshot {
     presentation:Vec<ComputedPresentation>,
     slots:Vec<usize>,
     svg_geometry:HashMap<usize,Option<crate::image::SvgStyle>>,
+    /// Whether a style has a size from a font.
+    sized_by_fonts: bool,
 }
 impl ComputedProperties {
     #[cfg(test)]
@@ -167,6 +169,7 @@ impl ComputedProperties {
             presentation,
             slots,
             svg_geometry,
+            sized_by_fonts: false,
         }))
     }
     pub(crate) fn read(
@@ -292,6 +295,13 @@ impl ComputedProperties {
         self.0.touch_actions.get(&node).copied().unwrap_or(Some(TouchAction::AUTO)).map(Some).ok_or(ComputedStyleUnavailable)
     }
     pub(crate) fn is_complete(&self) -> bool { self.0.complete }
+
+    /// Whether other fonts can change these styles.
+    pub(crate) fn sized_by_fonts(&self) -> bool { self.0.sized_by_fonts }
+    pub(super) fn with_sizes_of_fonts(mut self, sized: bool) -> Self {
+        Arc::get_mut(&mut self.0).expect("new computed snapshot is unique").sized_by_fonts = sized;
+        self
+    }
 
     pub(crate) fn has_opacity_paint(&self) -> bool { !self.0.opacities.is_empty() }
     #[cfg(test)]

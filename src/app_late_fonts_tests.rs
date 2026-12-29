@@ -905,3 +905,78 @@ fn keywords_and_quoted_names_lead_to_different_fonts() {
         assert_eq!((site.count("/open.ttf"), site.count("/near.ttf"), site.count("/missing.ttf")), (2, 1, 0));
     });
 }
+
+/// Boxes take their size from a font that no text needs, and follow it when it
+/// arrives, for the layout and for scripts.
+#[test]
+fn sizes_in_units_of_a_font_change_when_it_arrives() {
+    let boxes: String = ["Known", "Late"].iter().map(|family| format!(
+        "<div class={family} style='font:40px {family};width:10cap;height:2lh'></div><svg class={family} style='font:40px {family}' width=300 height=20><rect width='5cap' height='20' fill='#00f'/></svg>")).collect();
+    let source = page("@font-face{font-family:Late;font-display:swap;src:url(/held.ttf)}", &boxes).replace("function show() {", "function show() {
+        var sizes = ['Known', 'Late'].map(function(name) { var box = document.querySelector('div.' + name); return [box.offsetWidth, box.offsetHeight, getComputedStyle(box).width, document.querySelector('rect').getBBox().width].join(); });
+        document.title = (sizes[0] === sizes[1] ? 'same' : 'other') + (loaded ? ' loaded' : ''); return;");
+    let blue = |app: &App| painted(app).iter().filter(|pixel| **pixel == 0x0000ff).count();
+    both(|app| {
+        let site = Site::new(&[("/page", "", &source)]);
+        site.open(app, "/page");
+        wait(app, "the sizes without the font", |app| app.document.title == "other" && site.count("/held.ttf") == 1);
+        poll(app, 60);
+        let before = blue(app);
+        site.release();
+        wait(app, "the font", |app| app.document.title == "same loaded" && app.test_page_loaded());
+        poll(app, 40);
+        assert!(before > 0 && blue(app) != before, "{before} {}", blue(app));
+        assert_eq!(site.count("/held.ttf"), 1);
+    });
+}
+
+/// The width of text, the places in it, its lines, its baseline and its ink
+/// follow the same measures of an installed font as the units.
+#[cfg(windows)]
+#[test]
+fn text_lines_places_and_ink_agree_with_the_units_of_a_font() {
+    const FAMILIES: [&str; 5] = ["Arial", "Times New Roman", "Consolas", "Georgia", "Segoe UI"];
+    let rows: String = FAMILIES.iter().map(|family| format!("<div class=row style='font:40px {family}'><span class=text>0000000000</span><p class=width></p><p class=line></p></div>")).collect();
+    let inks: String = FAMILIES.iter().map(|family| format!("<div style='font:50px {family};height:72px'><b style='background:#0000ff;height:1cap'></b><i>H</i><b style='background:#00ff00;height:1ex'></b><u>x</u></div>")).collect();
+    let source = format!("<!doctype html><title>Waiting</title><style>body{{margin:0}}p{{margin:0}}.text{{display:inline-block}}.width{{width:10ch;height:1px}}.line{{width:9px;height:1lh}}
+        b{{display:inline-block;width:20px}}i{{color:#ff0000;font-style:normal}}u{{color:#ff00ff;text-decoration:none}}</style><body>{inks}{rows}<script>
+        onload = function() {{
+            var wrong = '';
+            document.querySelectorAll('.row').forEach(function(row, at) {{
+                var text = row.querySelector('.text'), width = row.querySelector('.width').getBoundingClientRect().width, line = row.querySelector('.line').getBoundingClientRect().height;
+                var place = document.createRange(); place.setStart(text.firstChild, 0); place.setEnd(text.firstChild, 5);
+                var found = [text.getBoundingClientRect().width - width, 2 * place.getBoundingClientRect().width - width, text.getBoundingClientRect().height - line];
+                if (found.some(function(part) {{ return Math.abs(part) > 1.01; }})) wrong += at + ':' + found.join() + ' ';
+            }});
+            document.title = 'done ' + wrong;
+        }};</script></body>");
+    both(|app| {
+        app.use_system_fonts();
+        app.resize(700, 1100);
+        let site = Site::new(&[("/page", "", &source)]);
+        site.open(app, "/page");
+        wait(app, "the measures", |app| app.document.title.starts_with("done") && app.test_page_loaded());
+        assert_eq!(app.document.title.trim_end(), "done");
+        poll(app, 60);
+        let own;
+        let canvas = match app.native_page_frame() { Some(frame) => &frame.canvas, None => { own = app.draw(); &own } };
+        // The rows of the page that have a color as strong as this.
+        let rows = |color: u32| -> Vec<bool> {
+            canvas.pixels.chunks(canvas.width).map(|row| row.iter().any(|pixel| pixel & 0xffffff == color)).collect()
+        };
+        let runs = |color: u32| -> Vec<[usize; 2]> {
+            let mut runs: Vec<[usize; 2]> = Vec::new();
+            for (at, _) in rows(color).iter().enumerate().filter(|(_, has)| **has) {
+                match runs.last_mut().filter(|last| last[1] == at) { Some(last) => last[1] += 1, None => runs.push([at, at + 1]) }
+            }
+            runs
+        };
+        for (box_color, ink) in [(0x0000ff, 0xff0000), (0x00ff00, 0xff00ff)] {
+            let (boxes, letters) = (runs(box_color), runs(ink));
+            assert_eq!((boxes.len(), letters.len()), (FAMILIES.len(), FAMILIES.len()), "{boxes:?} {letters:?}");
+            for ((family, own), letter) in FAMILIES.iter().zip(&boxes).zip(&letters) {
+                assert!((0..2).all(|end| own[end].abs_diff(letter[end]) <= 1), "{family}: {own:?} {letter:?}");
+            }
+        }
+    });
+}

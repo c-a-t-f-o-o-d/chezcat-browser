@@ -157,13 +157,14 @@ pub(super) fn apply(style: &mut Style, parent: &Style, declaration: &Declaration
     known: &mut bool, parent_known: bool, root_known: bool, cache: &mut LiteralCache,
     sheet_position: Option<(usize, usize)>) -> Result<bool, ()> {
     apply_with_environment(style,parent,declaration,variables,budget,has_element_parent,
-        known,parent_known,root_known,cache,sheet_position,None)
+        known,parent_known,root_known,cache,sheet_position,glyph_units::Units::default())
 }
 #[allow(clippy::too_many_arguments)]
-pub(super) fn apply_with_environment(style: &mut Style, parent: &Style, declaration: &Declaration,
+pub(super) fn apply_with_environment<'u>(style: &mut Style, parent: &Style, declaration: &Declaration,
     variables: &Variables, budget: &mut Budget, has_element_parent: bool,
     known: &mut bool, parent_known: bool, root_known: bool, cache: &mut LiteralCache,
-    sheet_position: Option<(usize, usize)>,environment:Option<MediaEnvironment>) -> Result<bool, ()> {
+    sheet_position: Option<(usize, usize)>,units:impl Into<glyph_units::Units<'u>>) -> Result<bool, ()> {
+    let units = units.into();
     let name = declaration.name.as_str();
     let parent = has_element_parent.then_some(parent);
     let parent_known = parent.is_none() || parent_known;
@@ -242,7 +243,7 @@ pub(super) fn apply_with_environment(style: &mut Style, parent: &Style, declarat
         Parsed::Shorthand((size, line, families, weight, slant, _)) => {
             let parent_size = parent.map_or(INITIAL_FONT_SIZE, |parent| parent.font_size);
             if let Some(length) = font_size_length(&size) {
-                let size_value=font_size_computed(length,parent_size,style.root_font_size,environment);
+                let size_value=font_size_computed(length,parent_size,style.root_font_size,units);
                 let parent_line = parent.map_or(LineHeight::Normal, |parent| parent.line_height.clone());
                 let leading = line.as_deref().and_then(|line| line_height::literal(line, parent_line))
                     .unwrap_or(LineHeight::Normal);

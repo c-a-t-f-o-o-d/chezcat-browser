@@ -13,7 +13,15 @@ pub(super) struct Units {
     pub(super) font: f64,
     pub(super) root: f64,
     pub(super) window: Option<Point>,
+    pub(super) letters: Letters,
 }
+
+/// The sizes of ex, ch, cap, ic and lh, and then of the root, as far as a page
+/// gives them.
+pub(super) type Letters = [Option<f64>; 10];
+
+/// The units of letters and lines.
+const LETTERS: [&str; 10] = ["ex", "ch", "cap", "ic", "lh", "rex", "rch", "rcap", "ric", "rlh"];
 
 impl Units {
     /// The size of a unit in pixels. None is not a unit.
@@ -32,6 +40,9 @@ impl Units {
             _ => {}
         }
         if let Some(size) = absolute(unit) {
+            return Ok(Some(size));
+        }
+        if let Some(size) = LETTERS.iter().position(|name| *name == unit).and_then(|at| self.letters[at]) {
             return Ok(Some(size));
         }
         Ok(Some(match unit {
@@ -123,7 +134,7 @@ pub(super) fn calculation(text: &str, percentages: Percentages, units: Option<Un
 }
 
 fn fixed(unit: &str) -> ImageResult<Option<f64>> {
-    if absolute(unit).is_none() && (Units { font: 0., root: 0., window: Some((0., 0.)) }).factor(unit)?.is_some() {
+    if absolute(unit).is_none() && (Units { font: 0., root: 0., window: Some((0., 0.)), letters: [Some(0.); 10] }).factor(unit)?.is_some() {
         return Err("The font size for an SVG number is unavailable.".into());
     }
     Ok(absolute(unit))
@@ -200,6 +211,16 @@ pub(super) fn closing(text: &str) -> Option<usize> {
             _ => {}
         }
         false
+    })
+}
+
+/// The units of letters and lines that a value may contain, one bit for each.
+pub(super) fn letters_in(text: &str) -> u16 {
+    let number = |c: char| c.is_ascii_digit() || c == '.';
+    text.split(|c: char| !c.is_ascii_alphanumeric() && c != '.').fold(0, |found, word| {
+        let unit = word.trim_start_matches(number);
+        let at = LETTERS.iter().position(|name| unit.len() < word.len() && name.eq_ignore_ascii_case(unit));
+        found | at.map_or(0, |at| 1 << at)
     })
 }
 

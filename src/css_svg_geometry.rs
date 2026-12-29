@@ -3,7 +3,7 @@
 //! stylesheet rewritten into DOM attributes. Unsupported winners stay unknown.
 use super::*;
 #[allow(clippy::too_many_arguments)]
-pub(super) fn compute<'a>(
+pub(super) fn compute<'u, 'a>(
     doc: &Document,
     node: usize,
     tag: &str,
@@ -12,20 +12,24 @@ pub(super) fn compute<'a>(
     parent_known: bool,
     font: f32,
     root: f32,
-    window: Option<(f64, f64)>,
+    units: impl Into<glyph_units::Units<'u>>,
     font_known: bool,
     declarations: impl Iterator<Item = &'a Declaration>,
     variables: &custom_properties::Variables,
     budget: &mut custom_properties::Budget,
 ) -> Option<crate::image::SvgStyle> {
+    let units = units.into();
     if !font_known {
         return None;
     }
     let mut value = crate::image::SvgStyle::new(font as f64, root as f64);
-    value.set_window(window);
+    value.set_window(units.window().map(|window| (window.width, window.height)));
+    // A font that nothing else needs is fetched for a unit that is used.
+    let letters = |value: &mut crate::image::SvgStyle, text: &str| value.add_letters(units.letters(crate::image::SvgStyle::letters_in(text)));
     value.share_text(parent);
     if let NodeKind::Element { attrs, .. } = &doc.nodes[node].kind {
         for attr in attrs {
+            letters(&mut value, &attr.value);
             if !attr.name.namespace.is_empty()
                 || !crate::image::SvgStyle::property(&attr.name.qualified)
             {
@@ -60,6 +64,7 @@ pub(super) fn compute<'a>(
         } else {
             d.value.as_str()
         };
+        letters(&mut value, text);
         match crate::image::SvgStyle::valid(tag, &d.name, text, outer) {
             Ok(false) => continue,
             Err(_) => {

@@ -440,6 +440,7 @@ pub(crate) struct ComputedValues {
     font: f64,
     root_font: f64,
     window: Option<Point>,
+    letters: length::Letters,
     unknown: u16,
     paint:Option<PaintContext>,
     vector_effect: Option<bool>,
@@ -473,14 +474,24 @@ impl PaintContext {
     }
 }
 impl ComputedValues {
-    pub(crate) fn new(font: f64, root_font: f64) -> Self { Self { geometry:None,font,root_font,window:None,unknown:0,paint:None,vector_effect:Some(false),text:None,variables:None,foreign:false,picture:None,pinned:priority::Pinned::default() } }
+    pub(crate) fn new(font: f64, root_font: f64) -> Self { Self { geometry:None,font,root_font,window:None,letters:[None;10],unknown:0,paint:None,vector_effect:Some(false),text:None,variables:None,foreign:false,picture:None,pinned:priority::Pinned::default() } }
     pub(crate) fn set_window(&mut self, window: Option<Point>) { self.window = window; }
+    /// The sizes of letters and lines in the fonts of the element and the root.
+    pub(crate) fn add_letters(&mut self, letters: [Option<f64>; 10]) {
+        for (own, size) in self.letters.iter_mut().zip(letters) { *own = own.or(size); }
+    }
+    pub(crate) fn letters_in(text: &str) -> u16 { length::letters_in(text) }
+    /// The units of letters and lines in the paint values of this element.
+    pub(crate) fn letters_in_paint(&self) -> u16 {
+        let values = self.paint.as_ref().and_then(|paint| paint.values.as_deref());
+        values.map_or(0, |values| values.declared().chain(values.inherited()).filter_map(|(_, value)| value).fold(0, |found, value| found | length::letters_in(value)))
+    }
     /// The record of an element from another file.
     pub(crate) fn foreign() -> Self { Self { foreign: true, ..Self::new(16., 16.) } }
     /// Pass custom properties and the window of an element to the content of
     /// another file that it draws.
     pub(crate) fn share(&mut self, variables: HashMap<String, String>, window: Option<&Self>) {
-        if let Some(value) = window { self.window = value.window; }
+        if let Some(value) = window { (self.window, self.letters) = (value.window, value.letters); }
         if !variables.is_empty() { self.variables = Some(Arc::new(variables)); }
     }
     pub(crate) fn set_picture(&mut self, picture: Arc<LoadedPicture>) { self.picture = Some(picture); }
@@ -511,7 +522,7 @@ impl ComputedValues {
             }
             return Ok(());
         }
-        let mut style=Style { geometry:self.geometry.take(),font_size:self.font,root_font_size:self.root_font,window:self.window,..Style::default() };
+        let mut style=Style { geometry:self.geometry.take(),font_size:self.font,root_font_size:self.root_font,window:self.window,letters:self.letters,..Style::default() };
         let inherited_unknown=parent.map_or(0,|p|p.unknown);
         let parent=Style { geometry:parent.and_then(|p|p.geometry.clone()),..Style::default() };
         let result=geometry::apply(&mut style,&parent,if css {Self::computed_tag(key)}else{tag},key,text,css,outer);
@@ -592,6 +603,7 @@ struct Style {
     root_font_size:f64,
     /// The size of the window. None is unavailable.
     window: Option<Point>,
+    letters: length::Letters,
     text: Arc<text_style::TextStyle>,
     even_odd: bool,
     clip_even_odd: bool,
@@ -624,7 +636,7 @@ struct Style {
 }
 impl Style {
     fn units(&self) -> length::Units {
-        length::Units { font: self.font_size, root: self.root_font_size, window: self.window }
+        length::Units { font: self.font_size, root: self.root_font_size, window: self.window, letters: self.letters }
     }
 }
 impl Default for Style {
@@ -646,6 +658,7 @@ impl Default for Style {
             font_size:16.,
             root_font_size:16.,
             window: Some((0., 0.)),
+            letters: [None; 10],
             text: Arc::default(),
             even_odd: false,
             clip_even_odd: false,
@@ -911,7 +924,7 @@ fn computed(node:&Node,parent:&Style,rules:&[stylesheet::Block],viewport:Point,o
     let parent=match outside.filter(|c|c.text.is_some()||typed.is_some_and(PaintValues::inherits)) {
         Some(c)=>{
             let mut base=parent.clone();
-            base.font_size=c.font;base.root_font_size=c.root_font;base.window=c.window;
+            base.font_size=c.font;base.root_font_size=c.root_font;base.window=c.window;base.letters=c.letters;
             if let Some(text)=&c.text{base.text=text.clone();}
             if let Some(values)=typed {
                 for (key,value) in values.inherited(){declared(&mut base,parent,key,value,viewport)?;base.font_size=c.font;}
@@ -948,7 +961,7 @@ fn computed(node:&Node,parent:&Style,rules:&[stylesheet::Block],viewport:Point,o
     let used = |value: &'_ str| -> String {
         if context.is_none() { stylesheet::substituted(value, &variables).into_owned() } else { value.to_owned() }
     };
-    if let Some(context)=context {style.font_size=context.font;style.root_font_size=context.root_font;style.window=context.window;}
+    if let Some(context)=context {style.font_size=context.font;style.root_font_size=context.root_font;style.window=context.window;style.letters=context.letters;}
     // Font-relative lengths need this element's final font size.
     for fonts in [true, false] {
         for (key, value) in node.attrs.iter().filter(|(key, _)| matches!(key.as_str(), "font-size" | "font") == fonts) {

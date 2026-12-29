@@ -620,7 +620,7 @@ impl WorkerSvg {
     pub(super) fn wanted_files(&self) -> Vec<Wanted> { self.files.wanted.clone() }
 
     pub(super) fn prepare(&mut self, document: &Document, controls: &dyn css::control_states::Controls, styles: &HashMap<usize, String>,
-        cache: &mut Option<css::StylesheetCache>,
+        cache: &mut Option<css::StylesheetCache>, fonts: &crate::fonts::Book,
         images: &Images, sizes: &HashMap<usize, (usize, usize)>, old_inline: &std::collections::HashSet<usize>,
         cascade: Option<css::CascadeOutput>, reuse_sources: bool,
         interrupt: &crate::javascript::ExecutionInterrupt) -> Option<SvgTurn> {
@@ -654,7 +654,7 @@ impl WorkerSvg {
             self.times = times;
             #[cfg(test)]
             { self.source_scans += 1; }
-            self.source_scan_complete = refresh_sources(document, controls, styles, cache, &mut images, &mut self.sources, &mut self.files,
+            self.source_scan_complete = refresh_sources(document, controls, styles, cache, fonts, &mut images, &mut self.sources, &mut self.files,
                 &mut notice, started, Some(interrupt), Some(&mut cascade));
         }
         sizes.extend(self.sources.iter().filter_map(|(&id, source)| source.intrinsic.map(|size| (id, size))));
@@ -679,12 +679,12 @@ impl App {
     }
     pub(super) fn sync_inline_svg(&mut self, started: std::time::Instant) -> bool {
         let mut files = Files { available: self.svg_sprites.available(), wanted: Vec::new() };
-        let complete = refresh_sources(&self.document, &super::live_controls(&self.document, &self.forms, self.scripting.as_ref()), &self.styles, &mut self.stylesheet_cache,
+        let complete = refresh_sources(&self.document, &super::live_controls(&self.document, &self.forms, self.scripting.as_ref()), &self.styles, &mut self.stylesheet_cache, &self.fonts,
             &mut self.images, &mut self.inline_svg_sources, &mut files, &mut self.status, started, None, None);
         if !self.sync_svg_resources(std::mem::take(&mut files.wanted)) { return complete; }
         // A file that is already here can be drawn at once.
         files.available = self.svg_sprites.available();
-        refresh_sources(&self.document, &super::live_controls(&self.document, &self.forms, self.scripting.as_ref()), &self.styles, &mut self.stylesheet_cache,
+        refresh_sources(&self.document, &super::live_controls(&self.document, &self.forms, self.scripting.as_ref()), &self.styles, &mut self.stylesheet_cache, &self.fonts,
             &mut self.images, &mut self.inline_svg_sources, &mut files, &mut self.status, started, None, None)
     }
 }
@@ -813,15 +813,15 @@ pub(super) fn refresh_viewports(page: &mut layout::ViewportLayout, around: Surro
     }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn refresh_sources(document: &Document, controls: &dyn css::control_states::Controls, styles: &HashMap<usize, String>, cache: &mut Option<css::StylesheetCache>,
+pub(super) fn refresh_sources(document: &Document, controls: &dyn css::control_states::Controls, styles: &HashMap<usize, String>, cache: &mut Option<css::StylesheetCache>, fonts: &crate::fonts::Book,
     images: &mut Images, sources: &mut HashMap<usize, Source>, files: &mut Files, status: &mut String, started: std::time::Instant,
     interrupt: Option<&crate::javascript::ExecutionInterrupt>, layout: Option<&mut Option<css::CascadeOutput>>) -> bool {
-    refresh_sources_in(vec![0], document, controls, styles, cache, images, sources, files, status, started, interrupt, layout)
+    refresh_sources_in(vec![0], document, controls, styles, cache, fonts, images, sources, files, status, started, interrupt, layout)
 }
 
 /// Read the drawings in parts of a document.
 #[allow(clippy::too_many_arguments)]
-fn refresh_sources_in(mut stack: Vec<usize>, document: &Document, controls: &dyn css::control_states::Controls, styles: &HashMap<usize, String>, cache: &mut Option<css::StylesheetCache>,
+fn refresh_sources_in(mut stack: Vec<usize>, document: &Document, controls: &dyn css::control_states::Controls, styles: &HashMap<usize, String>, cache: &mut Option<css::StylesheetCache>, fonts: &crate::fonts::Book,
     images: &mut Images, sources: &mut HashMap<usize, Source>, files: &mut Files, status: &mut String, started: std::time::Instant,
     interrupt: Option<&crate::javascript::ExecutionInterrupt>, mut layout: Option<&mut Option<css::CascadeOutput>>) -> bool {
         let mut success=true;
@@ -849,7 +849,7 @@ fn refresh_sources_in(mut stack: Vec<usize>, document: &Document, controls: &dyn
                 if computed.is_none() {
                     let mut work=usize::MAX;let mut copies=usize::MAX;
                     let mut budget=css::CssBudget::new(&mut work,&mut copies).with_deadline(Some(started+std::time::Duration::from_secs(45))).with_interrupt(interrupt.cloned());
-                    let cascade=css::compute_with_environment_and_properties_budgeted_cached(document,styles,Some(controls),document.media_environment,&mut budget,cache.as_ref());
+                    let cascade=css::compute_with_environment_and_properties_budgeted_cached(document,styles,Some(controls),css::glyph_units::Surroundings{window:document.media_environment,fonts:Some(fonts)},&mut budget,cache.as_ref());
                     computed = Some(cascade.map(|output| {
                         *cache = output.stylesheet_cache.clone();
                         // HTML layout and inline SVG use the same cascade.

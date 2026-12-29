@@ -723,7 +723,7 @@ fn normalize_property(source: &str, individual: bool) -> Result<String, Transfor
     })
 }
 
-fn computed(parsed: Translation, font: f32, root: f32, environment: Option<MediaEnvironment>) -> Option<Transform> {
+fn computed(parsed: Translation, font: f32, root: f32, units: glyph_units::Units<'_>) -> Option<Transform> {
     let resolve = |length| match length {
         Length::Percent(_) => Some(length),
         Length::Px(value) => {
@@ -738,8 +738,8 @@ fn computed(parsed: Translation, font: f32, root: f32, environment: Option<Media
             let pixels = value * basis;
             (pixels.is_finite() && pixels.abs() <= 100_000.0).then_some(Length::Px(pixels))
         }
-        Length::Calc(value) => value.transform_computed(font, root, environment),
-        Length::Math(_) => match sizing_math::resolve_viewport(length, environment) {
+        Length::Calc(value) => value.transform_computed(font, root, units.window()),
+        Length::Math(_) => match sizing_math::resolve_viewport(length, units) {
             Length::Math(value) => Some(value.fixed(font, root, None)).filter(|length| length.resolve(0.0, 0.0, 0.0).is_some()),
             length => Some(length),
         },
@@ -751,13 +751,13 @@ fn computed(parsed: Translation, font: f32, root: f32, environment: Option<Media
     })
 }
 
-fn computed_list(list: Vec<Translation>, font: f32, root: f32, environment: Option<MediaEnvironment>) -> Option<Transform> {
+fn computed_list(list: Vec<Translation>, font: f32, root: f32, units: glyph_units::Units<'_>) -> Option<Transform> {
     let (mut pixels, mut percentages) = ([0.0f64; 2], [0.0f64; 2]);
     let mut whole = [const { Length::Px(0.0) }; 2];
     for parsed in list {
         // Resolve every original term under the existing finite length guards
         // before adding. Cancellation must not conceal an unsupported term.
-        let Transform::Translate { x, y } = computed(parsed, font, root, environment)? else { return None; };
+        let Transform::Translate { x, y } = computed(parsed, font, root, units)? else { return None; };
         for (axis, length) in [x, y].into_iter().enumerate() {
             whole[axis] = sizing_math::sum(&whole[axis], &length)?;
             match length {
@@ -789,7 +789,7 @@ pub(super) fn cascade<'a>(
     declarations: impl Iterator<Item = (&'a Declaration, bool)>,
     variables: &custom_properties::Variables, budget: &mut custom_properties::Budget,
 ) -> (Transform, bool) {
-    cascade_property(parent, parent_known, font, root, declarations, variables, budget, false, None)
+    cascade_property(parent, parent_known, font, root, declarations, variables, budget, false, glyph_units::Units::default())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -802,7 +802,7 @@ pub(super) fn cascade_property<'a>(
     variables: &custom_properties::Variables,
     budget: &mut custom_properties::Budget,
     individual: bool,
-    environment: Option<MediaEnvironment>,
+    units: glyph_units::Units<'_>,
 ) -> (Transform, bool) {
     let mut skip_inline = false;
     for (declaration, is_inline) in declarations {
@@ -835,11 +835,11 @@ pub(super) fn cascade_property<'a>(
         };
         match parsed {
             Ok(Value::Translation(parsed)) => {
-                return computed(parsed, font, root, environment)
+                return computed(parsed, font, root, units)
                     .map_or((Transform::None, false), |value| (value, true));
             }
             Ok(Value::Translations(list)) => {
-                return computed_list(list, font, root, environment)
+                return computed_list(list, font, root, units)
                     .map_or((Transform::None, false), |value| (value, true));
             }
             Ok(Value::None | Value::Initial | Value::Revert) => return (Transform::None, true),

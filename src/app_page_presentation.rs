@@ -637,6 +637,8 @@ pub(super) struct CachedViewportCascade {
     changed_style_attributes: HashSet<usize>,
     sheet_choice: crate::css::links::Choice,
     cascade: crate::css::CascadeOutput,
+    /// The fonts that gave sizes to the styles.
+    fonts: Option<crate::fonts::Book>,
     /// The print of the control states that the styles have asked for.
     states: Option<u64>,
 }
@@ -658,6 +660,7 @@ impl CachedViewportCascade {
         request: u64,
         key: CascadeDocumentKey,
         document: &Document,
+        fonts: &crate::fonts::Book,
         source: &crate::css::CascadeOutput,
         states: Option<u64>,
     ) -> Option<Self> {
@@ -697,6 +700,7 @@ impl CachedViewportCascade {
             changed_style_attributes: document.mutated_style_attributes.clone(),
             sheet_choice: document.sheet_choice.clone(),
             cascade: Self::copy_cascade(source)?,
+            fonts: source.computed_properties.sized_by_fonts().then(|| fonts.clone()),
             states,
         })
     }
@@ -706,6 +710,7 @@ impl CachedViewportCascade {
         request: u64,
         key: &CascadeDocumentKey,
         document: &Document,
+        fonts: &crate::fonts::Book,
     ) -> Option<crate::css::CascadeOutput> {
         if self.request != request || &self.key != key
             || self.style_policy != document.style_policy
@@ -713,6 +718,7 @@ impl CachedViewportCascade {
             || self.style_authorizations != document.cssom_style_authorized
             || self.changed_style_attributes != document.mutated_style_attributes
             || self.sheet_choice != document.sheet_choice
+            || self.fonts.as_ref().is_some_and(|known| !known.same_faces(fonts))
         {
             return None;
         }
@@ -1186,18 +1192,27 @@ impl ViewportRequest {
         let cascade_key = if cache_allowed && page.viewport_cascade.is_some() {
             CascadeDocumentKey::read(page)
         } else { None };
+        // Styles can have sizes from the fonts.
+        let mut fonts = match page.scripting.as_mut().filter(|_| alternate.is_none()) {
+            Some(realm) => {
+                realm.set_font_bases(&self.style_bases);
+                let fonts = self.fonts.open(Some(&realm.page_fonts()));
+                realm.update_fonts(&fonts)
+            }
+            None => self.fonts.open(Some(&page.fonts)),
+        };
         let messages = page.scripting.as_ref().map_or_else(Default::default, |realm| realm.controls_with_messages());
         let changed = page.viewport_cascade.as_ref().and_then(|cached| cached.states)
             .is_some_and(|before| before != crate::css::control_states::print(&page.forms, &messages));
         let controls = crate::css::control_states::Live::new(&page.document, &page.forms, move || messages.clone());
         let reusable_cascade = cascade_key.as_ref().filter(|_| !changed).and_then(|key| {
-            page.viewport_cascade.as_ref()?.reuse(self.cascade_request, key, document)
+            page.viewport_cascade.as_ref()?.reuse(self.cascade_request, key, document, &fonts)
         });
         let reused_cascade = reusable_cascade.is_some();
         if reused_cascade { controls.asked_before(page.viewport_cascade.as_ref().and_then(|cached| cached.states)); }
         page.svg.supply(&self.svg_files);
         let mut svg = if alternate.is_none() {
-            page.svg.prepare(document, &controls, &self.styles, &mut page.stylesheet_cache,
+            page.svg.prepare(document, &controls, &self.styles, &mut page.stylesheet_cache, &fonts,
                 &raster.images, &self.natural_sizes, &self.previous_svg, reusable_cascade, reused_cascade, interrupt)
         } else { None };
         let none = |_: usize| None::<bool>;
@@ -1208,17 +1223,9 @@ impl ViewportRequest {
                 let mut key = cascade_key.or_else(|| CascadeDocumentKey::read(page))?;
                 // These styles can be the first that ask.
                 key.action = document.user_action.followed();
-                CachedViewportCascade::capture(self.cascade_request, key, document, cascade, crate::css::control_states::Controls::followed(&controls))
+                CachedViewportCascade::capture(self.cascade_request, key, document, &fonts, cascade, crate::css::control_states::Controls::followed(&controls))
             });
         }
-        let mut fonts = match page.scripting.as_mut().filter(|_| alternate.is_none()) {
-            Some(realm) => {
-                realm.set_font_bases(&self.style_bases);
-                let fonts = self.fonts.open(Some(&realm.page_fonts()));
-                realm.update_fonts(&fonts)
-            }
-            None => self.fonts.open(Some(&page.fonts)),
-        };
         let (mut layout, mut selected_style) = layout::build_worker_viewport_with_style(
             document,
             raster.width - 12,
@@ -1276,7 +1283,7 @@ impl ViewportRequest {
             let mut copies = usize::MAX;
             let mut budget = crate::css::CssBudget::new(&mut work, &mut copies).with_interrupt(Some(interrupt.clone()));
             selected_style = crate::css::compute_with_environment_and_properties_budgeted_cached(
-                &page.document, &self.styles, Some(&controls), Some(self.environment), &mut budget, page.stylesheet_cache.as_ref(),
+                &page.document, &self.styles, Some(&controls), crate::css::glyph_units::Surroundings { window: Some(self.environment), fonts: Some(&fonts) }, &mut budget, page.stylesheet_cache.as_ref(),
             )?.styles.get(node).map(|style| crate::css::Style::clone(style));
         }
         let svg_files = page.svg.wanted_files();

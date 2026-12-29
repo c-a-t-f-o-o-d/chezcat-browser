@@ -163,7 +163,7 @@ pub(super) fn valid(tag: &str, key: &str, text: &str, outer: bool) -> ImageResul
     let Some(index) = property(key) else { return Ok(false); };
     if !applies(tag,index,outer) { return Ok(false); }
     if matches!(text.trim().to_ascii_lowercase().as_str(),"inherit"|"initial"|"unset"|"revert"|"revert-layer") { return Ok(true); }
-    Ok(match parse(text,true,index>=5,Style::default().units())? {
+    Ok(match parse(text,true,index>=5,length::Units{letters:[Some(0.);10],..Style::default().units()})? {
         // A size below zero is no value, so that an earlier one stays.
         Some(Value::Length(length)) if index >= 4 => length.nonnegative().is_some(),
         value => value.is_some(),

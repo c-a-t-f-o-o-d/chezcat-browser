@@ -373,7 +373,7 @@ fn inset_values_invalid_calculations_preserve_earlier_literal_offsets_and_later_
     for value in [
         "calc(0 + 2px)", "calc(2px * 3px)",
         "calc(1px+2px)", "calc(1px +2px)", "calc(2 * 3 px)",
-        "calc(2px + auto)", "calc(2px + 1ch)",
+        "calc(2px + auto)", "calc(2px + 1s)",
         "calc(2px))", "calc()", "calc(2px / )",
     ] {
         let doc = document(
@@ -390,7 +390,7 @@ fn inset_values_invalid_calculations_preserve_earlier_literal_offsets_and_later_
 fn inset_values_invalid_shorthand_components_never_publish_partial_sides() {
     for value in [
         "1px 2px 3px 4px 5px", "1px broken", "inherit 1px", "1px initial",
-        "auto unset", "1px calc(2px * 3px)", "1px 2 px", "1px calc(2px + 1ch)",
+        "auto unset", "1px calc(2px * 3px)", "1px 2 px", "1px calc(2px + 1s)",
     ] {
         let doc = document(
             &format!("#target{{inset:11px 12px 13px 14px;inset:{value};left:17px}}"),
@@ -549,7 +549,7 @@ fn physical_css_lengths_grammar_bounds_cascade_and_budget_recovery() {
         assert_eq!(parse_length(value,false,false),Some(Length::Px(12.0)),"{value}");
         assert_names(&format!("inset:{value}"), &["top","right","bottom","left"]);
     }
-    for value in ["1 in","0 Q","1.cm","1.e2mm","1e+in","NaNin","infin","1ex","1dvx","١mm","1\u{a0}Q"] {
+    for value in ["1 in","0 Q","1.cm","1.e2mm","1e+in","NaNin","infin","1exs","1dvx","١mm","1\u{a0}Q"] {
         assert_eq!(parse_length(value,false,true),None,"{value}");
         assert_names(&format!("left:7px;left:{value}"), &["left"]);
         assert_names(&format!("left:{value}"), &[]);

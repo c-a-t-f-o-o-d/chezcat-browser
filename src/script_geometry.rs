@@ -417,13 +417,14 @@ impl Geometry {
                 return Err(format!("DOM geometry layout limit reached ({} rebuilds per job).", self.limits.layouts_per_job));
             }
             self.remaining -= 1;
-            let environment = layout::viewport_style_environment(doc, self.width, self.height, self.zoom);
+            let window = layout::viewport_style_environment(doc, self.width, self.height, self.zoom);
+            let surroundings = crate::css::glyph_units::Surroundings { window: Some(window), fonts: Some(&self.fonts) };
             let checked = crate::css::control_states::Live::new(doc, forms, || self.messages.clone());
             let mut budget = crate::css::CssBudget::new(host_work, copy_work)
                 .with_deadline(self.execution_deadline)
                 .with_interrupt(self.execution_interrupt.clone());
             let cascade = crate::css::compute_with_environment_and_properties_budgeted_cached(
-                doc, &self.styles, Some(&checked), Some(environment), &mut budget, self.stylesheet_cache.as_ref(),
+                doc, &self.styles, Some(&checked), surroundings, &mut budget, self.stylesheet_cache.as_ref(),
             )?;
             self.hover = cascade.has_hover.then(|| doc.native_hover.get());
             self.control_states = crate::css::control_states::Controls::followed(&checked).is_some();

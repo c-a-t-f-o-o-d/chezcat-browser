@@ -63,7 +63,7 @@ fn tab_size_missing_viewport_retains_unresolved_length_and_freezes_font_units() 
 #[test]
 fn tab_size_length_math_cssom_validation_preserves_types_and_real_refusals() {
  for source in ["5vw","5vh","calc(1em + 3px)","calc(2 * 3pt)","calc(-3px)"] {assert_eq!(inline_declaration_names(&format!("tab-size:{source}"),&["tab-size"],None).unwrap(),vec!["tab-size"]);}
- for source in ["calc(1% - 1% + 3px)","calc(3px + 1%)","calc(2px * 3px)","calc(2 * 1ch)","-5vw","1 vw","calc(1px + 2)"] {let(_,c)=styles("tab-size:3",&format!("tab-size:5;tab-size:{source}"));assert_eq!(c.tab_size,TabSize::Spaces(5.0),"{source}");assert!(inline_declaration_names(&format!("tab-size:{source}"),&["tab-size"],None).unwrap().is_empty(),"{source}");let(_,c)=styles("tab-size:3",&format!("--tab:{source};tab-size:5;tab-size:var(--tab)"));assert_eq!(c.tab_size,TabSize::Spaces(3.0),"variable/{source}");}
+ for source in ["calc(1% - 1% + 3px)","calc(3px + 1%)","calc(2px * 3px)","calc(2 * 1s)","-5vw","1 vw","calc(1px + 2)"] {let(_,c)=styles("tab-size:3",&format!("tab-size:5;tab-size:{source}"));assert_eq!(c.tab_size,TabSize::Spaces(5.0),"{source}");assert!(inline_declaration_names(&format!("tab-size:{source}"),&["tab-size"],None).unwrap().is_empty(),"{source}");let(_,c)=styles("tab-size:3",&format!("--tab:{source};tab-size:5;tab-size:var(--tab)"));assert_eq!(c.tab_size,TabSize::Spaces(3.0),"variable/{source}");}
  let oversized=format!("calc({}1px)"," ".repeat(2_048));assert!(inline_declaration_names(&format!("tab-size:{oversized}"),&["tab-size"],None).unwrap().is_empty());
 }
 

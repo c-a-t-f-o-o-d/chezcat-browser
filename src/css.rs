@@ -60,6 +60,8 @@ mod custom_properties;
 mod font_values;
 #[path="css_font_choice.rs"]
 mod font_choice;
+#[path = "css_glyph_units.rs"]
+pub(crate) mod glyph_units;
 #[path = "css_font_families.rs"]
 pub(crate) mod font_families;
 pub use font_families::FontFamily;
@@ -1237,67 +1239,67 @@ pub fn compute_with_state(
     compute_with_environment(doc,external,checked,doc.media_environment)
 }
 
-pub(crate) fn compute_with_environment(
+pub(crate) fn compute_with_environment<'s>(
     doc: &Document,
     external: &HashMap<usize,String>,
     checked: Option<&dyn control_states::Controls>,
-    environment: Option<MediaEnvironment>,
+    surroundings: impl Into<glyph_units::Surroundings<'s>>,
 ) -> Vec<Style> {
-    let output = compute_with_environment_and_properties(doc, external, checked, environment);
+    let output = compute_with_environment_and_properties(doc, external, checked, surroundings);
     output.styles.into_iter().map(std::sync::Arc::unwrap_or_clone).collect()
 }
 
-pub(crate) fn compute_with_environment_and_properties(
+pub(crate) fn compute_with_environment_and_properties<'s>(
     doc: &Document,
     external: &HashMap<usize, String>,
     checked: Option<&dyn control_states::Controls>,
-    environment: Option<MediaEnvironment>,
+    surroundings: impl Into<glyph_units::Surroundings<'s>>,
 ) -> CascadeOutput {
     // Only an explicitly supplied script budget makes the shared core fallible.
-    compute_cascade(doc, external, checked, environment, None, None, None, false).expect("unbudgeted CSS cascade")
+    compute_cascade(doc, external, checked, surroundings.into(), None, None, None, false).expect("unbudgeted CSS cascade")
 }
 
-pub(crate) fn compute_with_environment_and_properties_budgeted(
+pub(crate) fn compute_with_environment_and_properties_budgeted<'s>(
     doc: &Document,
     external: &HashMap<usize, String>,
     checked: Option<&dyn control_states::Controls>,
-    environment: Option<MediaEnvironment>,
+    surroundings: impl Into<glyph_units::Surroundings<'s>>,
     budget: &mut CssBudget<'_>,
 ) -> Result<CascadeOutput, String> {
-    compute_cascade(doc, external, checked, environment, Some(budget), None, None, false)
+    compute_cascade(doc, external, checked, surroundings.into(), Some(budget), None, None, false)
 }
 
 /// Preserve the established layout allowance while reserving the additional
 /// transform/opacity parser, cascade and snapshot work before it runs.
-pub(crate) fn compute_with_environment_and_properties_transform_budgeted(
+pub(crate) fn compute_with_environment_and_properties_transform_budgeted<'s>(
     doc: &Document,
     external: &HashMap<usize, String>,
     checked: Option<&dyn control_states::Controls>,
-    environment: Option<MediaEnvironment>,
+    surroundings: impl Into<glyph_units::Surroundings<'s>>,
     budget: &mut CssBudget<'_>,
 ) -> Result<CascadeOutput, String> {
-    compute_cascade(doc, external, checked, environment, None, Some(budget), None, false)
+    compute_cascade(doc, external, checked, surroundings.into(), None, Some(budget), None, false)
 }
 
-pub(crate) fn compute_with_environment_and_properties_cached(
+pub(crate) fn compute_with_environment_and_properties_cached<'s>(
     doc: &Document, external: &HashMap<usize,String>, checked: Option<&dyn control_states::Controls>,
-    environment: Option<MediaEnvironment>, cache: Option<&StylesheetCache>,
+    surroundings: impl Into<glyph_units::Surroundings<'s>>, cache: Option<&StylesheetCache>,
 ) -> CascadeOutput {
-    compute_cascade(doc,external,checked,environment,None,None,cache,true).expect("unbudgeted cached CSS cascade")
+    compute_cascade(doc,external,checked,surroundings.into(),None,None,cache,true).expect("unbudgeted cached CSS cascade")
 }
 
-pub(crate) fn compute_with_environment_and_properties_budgeted_cached(
+pub(crate) fn compute_with_environment_and_properties_budgeted_cached<'s>(
     doc: &Document, external: &HashMap<usize,String>, checked: Option<&dyn control_states::Controls>,
-    environment: Option<MediaEnvironment>, budget: &mut CssBudget<'_>, cache: Option<&StylesheetCache>,
+    surroundings: impl Into<glyph_units::Surroundings<'s>>, budget: &mut CssBudget<'_>, cache: Option<&StylesheetCache>,
 ) -> Result<CascadeOutput,String> {
-    compute_cascade(doc,external,checked,environment,Some(budget),None,cache,true)
+    compute_cascade(doc,external,checked,surroundings.into(),Some(budget),None,cache,true)
 }
 
-pub(crate) fn compute_with_environment_and_properties_transform_budgeted_cached(
+pub(crate) fn compute_with_environment_and_properties_transform_budgeted_cached<'s>(
     doc: &Document, external: &HashMap<usize,String>, checked: Option<&dyn control_states::Controls>,
-    environment: Option<MediaEnvironment>, budget: &mut CssBudget<'_>, cache: Option<&StylesheetCache>,
+    surroundings: impl Into<glyph_units::Surroundings<'s>>, budget: &mut CssBudget<'_>, cache: Option<&StylesheetCache>,
 ) -> Result<CascadeOutput,String> {
-    compute_cascade(doc,external,checked,environment,None,Some(budget),cache,true)
+    compute_cascade(doc,external,checked,surroundings.into(),None,Some(budget),cache,true)
 }
 
 fn reserve_transform_storage(
@@ -1318,12 +1320,13 @@ fn compute_cascade(
     doc: &Document,
     external: &HashMap<usize, String>,
     checked: Option<&dyn control_states::Controls>,
-    environment: Option<MediaEnvironment>,
+    surroundings: glyph_units::Surroundings<'_>,
     mut meter: Option<&mut CssBudget<'_>>,
     mut transform_meter: Option<&mut CssBudget<'_>>,
     previous_sheets: Option<&StylesheetCache>,
     retain_sheets: bool,
 ) -> Result<CascadeOutput, String> {
+    let environment = surroundings.window;
     if let Some(meter) = meter.as_deref_mut() {
         meter.document_structure(doc)?;
     }
@@ -1397,6 +1400,10 @@ fn compute_cascade(
     let has_transform_rules = prepared.has_transform;
 
     let mut computed = vec![std::sync::Arc::new(Style::default()); doc.nodes.len()];
+    let fonts = glyph_units::Fonts::new(surroundings.fonts);
+    let mut owns: Vec<Option<glyph_units::Own>> = vec![None; doc.nodes.len()];
+    let initial_own = fonts.own(&Style::default());
+    let mut root_own = initial_own;
     // What the document gives to its elements.
     let document = crate::text_language::inherited(None, Some(facts::default_language(doc)), None)
         .map(|language| std::sync::Arc::new(Style { language: Some(language), ..Style::default() }));
@@ -1536,6 +1543,7 @@ fn compute_cascade(
         if let Some(origin) = inputs.as_ref().and_then(|inputs| shared.find(inputs, &matched)) {
             shared.origins[index] = origin;
             computed[index] = computed[origin].clone();
+            owns[index] = owns[origin];
             variables[index] = variables[origin].clone();
             overflow_known[index] = overflow_known[origin];
             position_known[index] = position_known[origin];
@@ -1567,6 +1575,9 @@ fn compute_cascade(
             }
             continue;
         }
+        // The size of a font refers to the font of the parent.
+        let parent_own = parents[index].and_then(|parent| owns[parent]).unwrap_or(initial_own);
+        let parent_units = glyph_units::Units::new(environment, &fonts).of(parent_own).below(root_own);
         let mut style = Style::inherited(&parent);
         if !has_element_parent { style.image_rendering = ImageRendering::Auto; }
         style.root_font_size = root_font_size;
@@ -2004,8 +2015,8 @@ fn compute_cascade(
             }
             if declaration.name == "font-size" {
                 let apply=|budget:&mut custom_properties::Budget| if let Some(typed_values::Typed::FontSize(size)) = typed {
-                    (style.font_size, status.font) = size.computed(&parent, style.root_font_size, budget, parent_font_known, root_font_known, environment);
-                } else { custom_properties::apply_font_size_with_environment(&mut style,&parent,declaration,&variables[index],budget,&mut status.font,parent_font_known,root_font_known,environment) };
+                    (style.font_size, status.font) = size.computed(&parent, style.root_font_size, budget, parent_font_known, root_font_known, parent_units);
+                } else { custom_properties::apply_font_size_with_environment(&mut style,&parent,declaration,&variables[index],budget,&mut status.font,parent_font_known,root_font_known,parent_units) };
                 if let Some(meter)=meter.as_deref_mut() {meter.variables(&mut variable_budget,apply)?;}
                 else if let Some(meter)=transform_meter.as_deref_mut() {
                     meter.source(declaration.name.len().saturating_add(declaration.value.len()))?;
@@ -2096,7 +2107,7 @@ fn compute_cascade(
                     } else if font_property {
                         font_values::apply_with_environment(&mut style, &parent, declaration, &variables[index], budget,
                             has_element_parent, &mut status.font, parent_font_known, root_font_known,
-                            &mut font_cache, (!priority.1).then_some((priority.3, priority.4)),environment)
+                            &mut font_cache, (!priority.1).then_some((priority.3, priority.4)),parent_units)
                     } else {
                         text_values::apply(&mut style, &parent, declaration, &variables[index], budget, has_element_parent)
                     }
@@ -2171,11 +2182,13 @@ fn compute_cascade(
             root_font_known = status.font;
             style.root_font_size = root_font_size;
         }
+        // In the height of a line itself, a line is that of the parent.
+        let units = if matches!(style.line_height, LineHeight::Length(Length::Math(_))) { parent_units.of(fonts.own(&style)).with_line_of(parent_own) } else { parent_units };
         if let LineHeight::Length(length) = &style.line_height {
             // Freeze availability with the declaring element's font, just as
             // computation freezes the length before it can be inherited.
             if let Some(meter)=meter.as_deref_mut(){meter.work(1)?;}
-            style.line_height_known &= computed_style::spacing_source_known(length,status.font,root_font_known,style.font_size,style.root_font_size,environment)
+            style.line_height_known &= computed_style::spacing_source_known(length,status.font,root_font_known,style.font_size,style.root_font_size,units)
                 && match *length {
                     Length::Percent(value)=>value==0.0||status.font,
                     Length::Calc(value)=>value.coefficients[1]==0.0||status.font,
@@ -2183,12 +2196,16 @@ fn compute_cascade(
                     _=>true,
                 };
         }
-        style.line_height = line_height::computed(style.line_height,style.font_size,style.root_font_size,environment);
+        style.line_height = line_height::computed(style.line_height,style.font_size,style.root_font_size,units);
+        let own = fonts.own(&style);
+        owns[index] = Some(own);
+        if tag == "html" { root_own = own; }
+        let units = parent_units.of(own).below(root_own);
         if transform_meter.is_none() || meter.is_some() {
             if let Some(meter)=meter.as_deref_mut(){meter.work(3)?;}
-            style.text_indent_known &= computed_style::spacing_source_known(&style.text_indent.length,status.font,root_font_known,style.font_size,style.root_font_size,environment);
-            style.word_spacing_known &= computed_style::spacing_source_known(&style.word_spacing,status.font,root_font_known,style.font_size,style.root_font_size,environment);
-            style.letter_spacing_known &= computed_style::spacing_source_known(&style.letter_spacing,status.font,root_font_known,style.font_size,style.root_font_size,environment);
+            style.text_indent_known &= computed_style::spacing_source_known(&style.text_indent.length,status.font,root_font_known,style.font_size,style.root_font_size,units);
+            style.word_spacing_known &= computed_style::spacing_source_known(&style.word_spacing,status.font,root_font_known,style.font_size,style.root_font_size,units);
+            style.letter_spacing_known &= computed_style::spacing_source_known(&style.letter_spacing,status.font,root_font_known,style.font_size,style.root_font_size,units);
         }
         if let TabSize::Length(length) = style.tab_size.clone() {
             style.tab_size_known &= match length {
@@ -2198,7 +2215,7 @@ fn compute_cascade(
                 Length::Math(ref value)=>value.fonts().iter().zip([status.font,root_font_known]).all(|(used,known)|!used||known),
                 _=>true,
             };
-            let length = sizing_math::resolve_viewport(length, environment);
+            let length = sizing_math::resolve_viewport(length, units);
             let computed = match length.resolve(0.0, style.font_size, style.root_font_size) {
                 Some(value) => Length::Px(value.max(0.0)),
                 // An unavailable viewport stays unresolved. Freeze font
@@ -2223,17 +2240,17 @@ fn compute_cascade(
             };
             if let Some(meter)=meter.as_deref_mut() {charge(meter)?;}
             else if let Some(meter)=transform_meter.as_deref_mut() {charge(meter)?;}
-            let resolve=|budget:&mut custom_properties::Budget|svg_geometry::compute(doc,index,tag,outer,parent_geometry,parent_geometry.is_some(),style.font_size,style.root_font_size,environment.map(|environment|(environment.width,environment.height)),status.font&&root_font_known,applicable.iter().map(defaulting::drawn).chain(&parts),&variables[index],budget);
+            let resolve=|budget:&mut custom_properties::Budget|svg_geometry::compute(doc,index,tag,outer,parent_geometry,parent_geometry.is_some(),style.font_size,style.root_font_size,units,status.font&&root_font_known,applicable.iter().map(defaulting::drawn).chain(&parts),&variables[index],budget);
             let geometry=if let Some(meter)=meter.as_deref_mut() {meter.variables(&mut variable_budget,resolve)?} else if let Some(meter)=transform_meter.as_deref_mut() {meter.variables(&mut variable_budget,resolve)?} else {resolve(&mut variable_budget)};
             svg_geometry.try_reserve(1).map_err(|_|"SVG computed geometry snapshot reservation failed.")?;
-            svg_geometry.insert(index,geometry.map(|mut geometry|{geometry.set_paint(style.svg_paint.clone(),style.svg_paint_known,0xff000000|style.color);if outer {svg_geometry::page_text(&mut geometry,&parent);}geometry}));
+            svg_geometry.insert(index,geometry.map(|mut geometry|{geometry.set_paint(style.svg_paint.clone(),style.svg_paint_known,0xff000000|style.color);geometry.add_letters(units.letters(geometry.letters_in_paint()));if outer {svg_geometry::page_text(&mut geometry,&parent);}geometry}));
         }
-        let window=|value:&mut Length|if value.waits(){*value=sizing_math::resolve_viewport(std::mem::replace(value,Length::Auto),environment);};
+        let window=|value:&mut Length|if value.waits(){*value=sizing_math::resolve_viewport(std::mem::replace(value,Length::Auto),units);};
         for value in [&mut style.width,&mut style.height,&mut style.min_width,&mut style.min_height,&mut style.flex_basis] {window(value);}
         style.max_width.iter_mut().chain(&mut style.max_height).chain(&mut style.margin).chain(&mut style.padding).chain(&mut style.gap).chain(&mut style.inset)
             .chain(&mut style.scroll_margin).chain(&mut style.scroll_padding).chain(&mut style.border_width).chain(&mut style.border_spacing)
             .chain([&mut style.text_indent.length,&mut style.letter_spacing,&mut style.word_spacing]).for_each(window);
-        let mut compute_tracks = |budget: &mut custom_properties::Budget| grid_tracks::computed(&mut style, environment, budget);
+        let mut compute_tracks = |budget: &mut custom_properties::Budget| grid_tracks::computed(&mut style, units, budget);
         if let Some(meter) = meter.as_deref_mut() {
             meter.variables(&mut variable_budget, compute_tracks)?
                 .map_err(|()| "Computed grid track storage allowance reached.")?;
@@ -2242,7 +2259,7 @@ fn compute_cascade(
                 .map_err(|()| "Computed grid track storage allowance reached.")?;
         } else if compute_tracks(&mut variable_budget).is_err() { complete = false; }
 
-        image_placement::computed(&mut style, environment);
+        image_placement::computed(&mut style, units);
         // Height inherits its computed length, not a parent's em/rem token.
         // Percentages and auto retain their containing-block/used-value role.
         if matches!(style.height, Length::Em(_) | Length::Rem(_)) {
@@ -2251,7 +2268,7 @@ fn compute_cascade(
         if has_radius {
             if let Some(meter) = meter.as_deref_mut() { meter.work(applicable.len())?; }
             let resolve_radius = |budget: &mut custom_properties::Budget| {
-                settled.corners(|list| radius::cascade((parent.border_radius.clone(), parent.spacing_rtl), style.spacing_rtl, style.font_size, style.root_font_size, environment,
+                settled.corners(|list| radius::cascade((parent.border_radius.clone(), parent.spacing_rtl), style.spacing_rtl, style.font_size, style.root_font_size, units,
                     list.iter().rev().map(|(priority, declaration)| (*declaration, priority.1)),
                     &variables[index], budget))
             };
@@ -2266,7 +2283,7 @@ fn compute_cascade(
                 .filter(|(_, declaration)| declaration.name == "transform")
                 .map(|(priority, declaration)| (*declaration, priority.1));
             translate::cascade_property(parent.transform.clone(), parent_transform_known, style.font_size,
-                style.root_font_size, candidates, &variables[index], budget, false, environment)
+                style.root_font_size, candidates, &variables[index], budget, false, units)
         };
         let (computed_transform, known) = if !has_transform {
             (Transform::None, true)
@@ -2287,7 +2304,7 @@ fn compute_cascade(
             let resolve = |budget: &mut custom_properties::Budget| {
                 translate::cascade_property(parent.translate.clone(), parent_known, style.font_size, style.root_font_size,
                     applicable.iter().rev().filter(|(_, d)| d.name == "translate").map(|(p, d)| (*d, p.1)),
-                    &variables[index], budget, true, environment)
+                    &variables[index], budget, true, units)
             };
             let (value, known) = if let Some(meter) = transform_meter.as_deref_mut() {
                 meter.variables(&mut variable_budget, resolve)?
@@ -2402,7 +2419,7 @@ fn compute_cascade(
         if extra!=0{if let Some(meter)=meter.as_deref_mut(){meter.copies(extra)?;}}
         presentation.extend(presented.iter().map(|&index|(index,&computed[index])).map(|(index,style)|computed_style::ComputedPresentation{font_choice:style.font_choice,font_settings:style.font_settings.clone(),italic:style.italic,rtl:style.spacing_rtl,scope:style.direction_scope,align:style.align,align_end:style.align_end,font_weight:style.font_weight,image_rendering:style.image_rendering,text_indent:computed_style::text_indent_value(style,environment),line_height:computed_style::line_height_value(style,font_sizes.get(&index).is_none_or(Option::is_some)),object_fit:style.object_fit,object_position:style.object_position.clone().map(computed_style::object_position_value),display:computed_style::style_display(style),color:style.color,visible:style.visible,skip_contents:style.skip_contents,pointer_events:style.pointer_events,float:style.float,clear:style.clear,z_index:style.z_index.clone(),order:style.order.clone(),white_space:style.white_space,overflow_wrap:style.overflow_wrap,word_break:style.word_break,line_break:style.line_break,hyphens:style.hyphens,tab_size:style.tab_size_known.then_some(style.tab_size.clone()),word_spacing:computed_style::spacing_value(&style.word_spacing,style.word_spacing_known,style,environment),letter_spacing:computed_style::spacing_value(&style.letter_spacing,style.letter_spacing_known,style,environment),justify_items:style.justify_items,justify_self:style.justify_self,scroll_margin:style.scroll_margin.clone().map(|value|value.resolve(0.0,style.font_size,style.root_font_size)),scroll_padding:style.scroll_padding.clone().map(|value|scroll_padding::computed(value,style.font_size,style.root_font_size))}));
     }
-    Ok(CascadeOutput { has_hover:prepared.has_hover,styles: computed, computed_properties: ComputedProperties::new(variables, eligible, complete, overflows, positions, transforms, has_transform_geometry, canvas_foregrounds, opacities, touch_actions, font_sizes, presentation, slots, svg_geometry).with_individual_translates(individual_translates), stylesheet_cache:prepared.cache })
+    Ok(CascadeOutput { has_hover:prepared.has_hover,styles: computed, computed_properties: ComputedProperties::new(variables, eligible, complete, overflows, positions, transforms, has_transform_geometry, canvas_foregrounds, opacities, touch_actions, font_sizes, presentation, slots, svg_geometry).with_individual_translates(individual_translates).with_sizes_of_fonts(fonts.asked()), stylesheet_cache:prepared.cache })
 }
 
 fn user_agent(style: &mut Style, tag: &str, link: bool) {
@@ -4625,8 +4642,8 @@ fn font_size_length(value:&str)->Option<Length> {
         _=>sizing_math::viewport_literal(value,false).or_else(||parse_length(value,false,false))?,
     })
 }
-fn font_size_computed(length:Length,parent:f32,root:f32,environment:Option<MediaEnvironment>)->Option<f32> {
-    sizing_math::resolve_viewport(length,environment).resolve(parent,parent,root)
+fn font_size_computed<'a>(length:Length,parent:f32,root:f32,units:impl Into<glyph_units::Units<'a>>)->Option<f32> {
+    sizing_math::resolve_viewport(length,units).resolve(parent,parent,root)
         .filter(|size|size.is_finite()).map(|size|size.clamp(1.0,256.0))
 }
 fn font_size_value(value:&str,parent:f32,root:f32)->Option<f32> {

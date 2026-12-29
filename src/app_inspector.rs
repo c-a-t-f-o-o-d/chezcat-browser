@@ -2561,7 +2561,8 @@ fn build_snapshot(app: &App) -> Snapshot {
         Tab::Elements => {
             element_rows(&mut snapshot, &app.document, |node| inspector.is_collapsed(node), !inspector.filter.chars.is_empty());
             snapshot.details = selected_details(&app.document, &app.page, app.view, inspector.selected, |index| {
-                crate::css::compute_with_state(&app.document, &app.styles, Some(&app.live_controls())).get(index).cloned()
+                let around = crate::css::glyph_units::Surroundings { window: app.document.media_environment, fonts: Some(&app.fonts) };
+                crate::css::compute_with_environment(&app.document, &app.styles, Some(&app.live_controls()), around).get(index).cloned()
             });
         }
         Tab::Sources => {

@@ -555,7 +555,7 @@ fn image_placement_invalid_math_is_atomic_and_later_declarations_and_rules_survi
         for value in [
             "calc(1px + 0)", "calc(2px * 3px)", "calc(1px+2px)",
             "calc(1px +2px)", "calc(2 * 3 px)",
-            "calc(2px + auto)", "calc(2px + 1ch)", "calc(2px))", "calc()",
+            "calc(2px + auto)", "calc(2px + 1s)", "calc(2px))", "calc()",
         ] {
             let doc = document(&format!("#target{{{property}:12px 18px;{property}:left 1px bottom {value};width:17px}}#after{{{property}:3px 4px}}"), "<div id=target></div><div id=after></div>");
             let styles = compute(&doc, &HashMap::new());

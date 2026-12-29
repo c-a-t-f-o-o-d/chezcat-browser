@@ -242,7 +242,7 @@ pub(super) fn apply(
     Ok(())
 }
 
-pub(super) fn computed(style: &mut Style, environment: Option<MediaEnvironment>, budget: &mut custom_properties::Budget) -> Result<(), ()> {
+pub(super) fn computed(style: &mut Style, units: glyph_units::Units<'_>, budget: &mut custom_properties::Budget) -> Result<(), ()> {
     let Some(tracks) = style.grid_columns.tracks() else { return Ok(()); };
     budget.work(tracks.len())?;
     budget.copy(tracks.len().checked_mul(std::mem::size_of::<Track>()).ok_or(())?)?;
@@ -250,7 +250,7 @@ pub(super) fn computed(style: &mut Style, environment: Option<MediaEnvironment>,
     computed.try_reserve_exact(tracks.len()).map_err(|_| ())?;
     let value = |breadth| match breadth {
         Breadth::Length(length) => {
-            let length = sizing_math::resolve_viewport(length, environment);
+            let length = sizing_math::resolve_viewport(length, units);
             Breadth::Length(match length {
                 Length::Em(_) | Length::Rem(_) => Length::Px(length.resolve(0.0, style.font_size, style.root_font_size).unwrap()),
                 Length::Calc(_) | Length::Math(_) => custom_properties::inherited_layout_length(length, style),

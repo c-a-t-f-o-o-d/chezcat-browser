@@ -159,22 +159,29 @@ impl MathLength {
         Length::Math(Arc::new(Self { math, negative, literal: false }))
     }
     pub(crate) fn has_percentage(&self) -> bool { self.math.has_percent() }
-    /// Whether the window has to be known first.
-    fn waits(&self) -> bool { self.math.unknown() & (1 << math::WIDTH | 1 << math::HEIGHT) != 0 }
+    /// Whether the window or the letters of a font have to be known first.
+    fn waits(&self) -> bool { self.math.unknown() & (1 << math::WIDTH | 1 << math::HEIGHT | math::LETTERS) != 0 }
     /// Whether the fonts of the element and of the root are a part of it.
-    pub(super) fn fonts(&self) -> [bool; 2] { [math::FONT, math::ROOT].map(|size| self.math.unknown() & 1 << size != 0) }
+    pub(super) fn fonts(&self) -> [bool; 2] {
+        [1 << math::FONT | math::LETTERS & !math::ROOT_LETTERS, 1 << math::ROOT | math::ROOT_LETTERS].map(|sizes| self.math.unknown() & sizes != 0)
+    }
     pub(crate) fn resolve(&self, reference: f32, font: f32, root: f32) -> Option<f64> {
         if self.waits() { return None; }
-        let value = self.math.with([Some(font.into()), Some(root.into()), None, None], None).value(reference.into());
+        let value = self.math.with(Self::sizes(font, root), None).value(reference.into());
         Some(if self.negative { value } else { value.max(0.0) })
     }
-    fn viewport(&self, environment: Option<MediaEnvironment>) -> Option<Length> {
-        let window = environment.filter(|window| [window.width, window.height].iter().all(|side| side.is_finite() && *side >= 0.0))?;
-        self.waits().then(|| Self::length(self.math.with([None, None, Some(window.width), Some(window.height)], None), self.negative))
+    fn viewport(&self, units: super::glyph_units::Units<'_>) -> Option<Length> {
+        let sizes = Some(self.waits()).filter(|waits| *waits).map(|_| units.sizes(self.math.unknown()))?;
+        sizes.iter().any(Option::is_some).then(|| Self::length(self.math.with(sizes, None), self.negative))
+    }
+    fn sizes(font: f32, root: f32) -> math::Sizes {
+        let mut sizes = [None; math::SIZES];
+        (sizes[usize::from(math::FONT)], sizes[usize::from(math::ROOT)]) = (Some(font.into()), Some(root.into()));
+        sizes
     }
     /// Put in the fonts, and the size that percentages refer to.
     pub(super) fn fixed(&self, font: f32, root: f32, reference: Option<f32>) -> Length {
-        Self::length(self.math.with([Some(font.into()), Some(root.into()), None, None], reference.map(f64::from)), self.negative)
+        Self::length(self.math.with(Self::sizes(font, root), reference.map(f64::from)), self.negative)
     }
     pub(crate) fn text(&self) -> String {
         let text = self.math.text();
@@ -380,7 +387,7 @@ pub(super) fn viewport_literal(source: &str, negative: bool) -> Option<Length> {
     let slot = if source.ends_with("vw") { 4 } else { 5 };
     let Some(number) = source.strip_suffix("vw").or_else(|| source.strip_suffix("vh"))
         .filter(|number| number.ends_with(|end: char| end.is_ascii_digit())) else {
-        let (number, unit) = syntax::number(&source).filter(|(value, unit)| unit.contains('v') && (negative || *value >= 0.0))?;
+        let (number, unit) = syntax::number(&source).filter(|(value, unit)| math::waits(unit) && (negative || *value >= 0.0))?;
         return math::Calculation::single(number.clamp(-10_000.0, 10_000.0), unit)
             .map(|math| Length::Math(Arc::new(MathLength { math, negative, literal: true })));
     };
@@ -395,10 +402,12 @@ pub(super) fn viewport_literal(source: &str, negative: bool) -> Option<Length> {
         literal: true,
     }))
 }
-pub(super) fn resolve_viewport(value: Length, environment: Option<MediaEnvironment>) -> Length {
+/// Put in the window, and the letters and lines of the fonts.
+pub(super) fn resolve_viewport<'a>(value: Length, units: impl Into<super::glyph_units::Units<'a>>) -> Length {
+    let units = units.into();
     match value {
-        Length::Calc(value) => Length::Calc(value.viewport(environment)),
-        Length::Math(ref math) => math.viewport(environment).unwrap_or(value),
+        Length::Calc(value) => Length::Calc(value.viewport(units.window())),
+        Length::Math(ref math) => math.viewport(units).unwrap_or(value),
         value => value,
     }
 }

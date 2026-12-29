@@ -41,7 +41,9 @@ pub(crate) fn file_insets(document: &Document, places: &[Place], size: (usize, u
     let (mut work, mut copies) = (usize::MAX, usize::MAX);
     let mut budget = css::CssBudget::new(&mut work, &mut copies).with_deadline(Some(started + TIME)).with_interrupt(Some(interrupt.clone()));
     let outside = HashMap::new();
-    let cascade = css::compute_with_environment_and_properties_budgeted(document, &outside, Some(&checked), document.media_environment, &mut budget)?;
+    let fonts = fonts.cloned().unwrap_or_else(crate::fonts::Book::system);
+    let surroundings = css::glyph_units::Surroundings { window: document.media_environment, fonts: Some(&fonts) };
+    let cascade = css::compute_with_environment_and_properties_budgeted(document, &outside, Some(&checked), surroundings, &mut budget)?;
     let mut pictures = Pictures { read, found: HashMap::new(), left: MAX_PICTURES };
     let mut images = Images::new();
     let mut roots = Vec::new();
@@ -57,12 +59,11 @@ pub(crate) fn file_insets(document: &Document, places: &[Place], size: (usize, u
     }
     let (mut sources, mut files, mut status, mut cache) = (HashMap::new(), Files::default(), String::new(), None);
     let mut slot = Some(cascade);
-    if !refresh_sources_in(roots, document, &checked, &outside, &mut cache, &mut images, &mut sources, &mut files, &mut status, started, Some(interrupt), Some(&mut slot)) {
+    if !refresh_sources_in(roots, document, &checked, &outside, &mut cache, &fonts, &mut images, &mut sources, &mut files, &mut status, started, Some(interrupt), Some(&mut slot)) {
         return Err(if status.is_empty() { refused() } else { status });
     }
     let cascade = slot.ok_or_else(refused)?;
     let sizes = natural_sizes(&images, &HashMap::new(), &sources);
-    let fonts = fonts.cloned().unwrap_or_else(crate::fonts::Book::system);
     let mut contents = layout::file_contents(document, &cascade, places, (size.0 as i32, size.1 as i32), &sizes, &fonts, Some(interrupt))?;
     let mut backgrounds = Images::new();
     for (node, image) in contents.iter().flat_map(|content| content.page.background_sources()) {

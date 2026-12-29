@@ -66,14 +66,15 @@ pub(super) fn apply_known(
     Ok(true)
 }
 
-pub(super) fn computed(value: LineHeight, font: f32, root_font: f32,
-    environment: Option<MediaEnvironment>) -> LineHeight {
+pub(super) fn computed<'u>(value: LineHeight, font: f32, root_font: f32,
+    units: impl Into<glyph_units::Units<'u>>) -> LineHeight {
+    let units = units.into();
     match value {
         LineHeight::Normal | LineHeight::Factor(_) => value,
         LineHeight::Length(length) => {
             let length = match length {
-                Length::Calc(value) => Length::Calc(value.leading_computed(font, root_font, environment)),
-                Length::Math(_) => match sizing_math::resolve_viewport(length, environment) {
+                Length::Calc(value) => Length::Calc(value.leading_computed(font, root_font, units.window())),
+                Length::Math(_) => match sizing_math::resolve_viewport(length, units) {
                     Length::Math(value) => value.fixed(font, root_font, Some(font)),
                     length => length,
                 },

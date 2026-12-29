@@ -448,6 +448,9 @@ impl<'a> Reader<'a, '_> {
                     "px" => 1.0,
                     "em" | "rem" => FONT,
                     "ex" | "ch" | "rex" | "rch" => FONT / 2.0,
+                    "ic" | "ric" => FONT,
+                    // Conditions do not know a font.
+                    "cap" | "rcap" | "lh" | "rlh" => f64::NAN,
                     "in" => 96.0,
                     "cm" => 96.0 / 2.54,
                     "mm" => 96.0 / 25.4,
@@ -469,7 +472,7 @@ impl<'a> Reader<'a, '_> {
                 let mut text = super::super::without_comments(&self.source[first.start..last.end]).to_ascii_lowercase();
                 if last.start == last.end { text.push(')'); }
                 let length = super::super::sizing_math::length(&text, true).filter(|length| !length.has_percentage())?;
-                let value = super::super::sizing_math::resolve_viewport(length, self.environment).resolve(0.0, FONT as f32, FONT as f32);
+                let value = super::super::sizing_math::resolve_viewport(length, super::super::glyph_units::Units::outside(self.environment, FONT)).resolve(0.0, FONT as f32, FONT as f32);
                 Some((value.map_or(f64::NAN, f64::from), Shown::Math(text)))
             }
             _ => None,
