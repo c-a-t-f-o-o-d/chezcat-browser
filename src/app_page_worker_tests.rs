@@ -9,6 +9,9 @@ fn workers(limit: usize) -> PageWorkers { PageWorkers::new(limit).unwrap().of(Si
 
 const WATCHDOG: Duration = Duration::from_secs(10);
 
+#[path = "app_page_turns_tests.rs"]
+mod turns;
+
 pub(super) fn session_tabs() -> (Session, TabId, TabId) {
     let mut session = Session::adopt(Box::new(App::new()), Limits::default()).map_err(|(_, error)| error).unwrap();
     let window = session.window_ids().next().unwrap();
@@ -89,10 +92,34 @@ fn queued_hover_burst_paints_last_target_without_crossing_keyboard_or_revoked_vi
     assert!(!worker.busy());
 }
 
-fn deliver_content_ready<C: Crosses, P>(worker: &mut PageWorker<C, P>, wake: &Receiver<()>, page_key: PageKey) {
-    let ticket = submit(worker, Command::Startup(page_key));
+/// The page starts the task that is due, and no other.
+fn own_turn<C, P>(worker: &mut PageWorker<C, P>, wake: &Receiver<()>, page_key: PageKey, turns: Turns) -> Event {
+    worker.allow_turn(page_key, turns);
     let event = next(worker, wake);
-    assert_eq!(event.ticket, ticket);
+    assert!(event.ticket.own() && event.ticket.page_key == page_key);
+    worker.withdraw_leave();
+    event
+}
+
+/// The page has leave for a turn, and nothing to do with it.
+fn nothing_is_due<C: Crosses, P>(worker: &mut PageWorker<C, P>, wake: &Receiver<()>, page_key: PageKey, turns: Turns) {
+    worker.allow_turn(page_key, turns);
+    let look = submit(worker, Command::ObserveDocument(page_key, Box::new(|_| {})));
+    assert_eq!(next(worker, wake).ticket, look);
+    worker.withdraw_leave();
+}
+
+/// What the scripts of the page want. The page sends it without being asked.
+fn batch<C, P>(worker: &mut PageWorker<C, P>, wake: &Receiver<()>, page_key: PageKey) -> crate::scripting::BrowserRequests {
+    worker.allow_batch(page_key);
+    let event = next(worker, wake);
+    assert!(event.ticket.own() && event.ticket.page_key == page_key);
+    let Completion::Requests(requests, _) = event.completion else { panic!("Expected a request batch") };
+    requests
+}
+
+fn deliver_content_ready<C: Crosses, P>(worker: &mut PageWorker<C, P>, wake: &Receiver<()>, page_key: PageKey) {
+    let event = own_turn(worker, wake, page_key, Turns::Start);
     assert!(matches!(event.completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
     assert!(!event.startup_task_pending);
 }
@@ -123,20 +150,16 @@ setTimeout(function(){document.title+=' timer';},0);
     assert!(next(&mut worker, &wake).timer_update.flatten().is_some());
     assert_eq!(worker.take_presentation().unwrap().value, "script checkpoint");
 
-    submit(&mut worker, Command::Startup(installed.page_key));
-    let content = next(&mut worker, &wake);
+    let content = own_turn(&mut worker, &wake, installed.page_key, Turns::Start);
     assert!(matches!(content.completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
     assert!(content.timer_update.flatten().is_some());
     assert_eq!(worker.take_presentation().unwrap().value, "script checkpoint content content-checkpoint");
 
-    submit(&mut worker, Command::Startup(installed.page_key));
-    assert!(!next(&mut worker, &wake).startup_task_pending);
+    assert!(!own_turn(&mut worker, &wake, installed.page_key, Turns::Start).startup_task_pending);
     assert_eq!(worker.take_presentation().unwrap().value, "script checkpoint content content-checkpoint load");
-    submit(&mut worker, Command::Startup(installed.page_key));
-    assert!(matches!(next(&mut worker, &wake).completion, Completion::Timer(None)));
-    assert_eq!(worker.take_presentation().unwrap().value, "script checkpoint content content-checkpoint load");
-    submit(&mut worker, Command::Timer(installed.page_key));
-    assert_eq!(next(&mut worker, &wake).timer_update, Some(None));
+    nothing_is_due(&mut worker, &wake, installed.page_key, Turns::Start);
+    assert!(worker.take_presentation().is_none());
+    assert_eq!(own_turn(&mut worker, &wake, installed.page_key, Turns::All).timer_update, Some(None));
     assert_eq!(worker.take_presentation().unwrap().value, "script checkpoint content content-checkpoint load timer");
 }
 
@@ -163,10 +186,9 @@ window.addEventListener('load',function(){document.title+=' load';});
     assert!(matches!(event.completion, Completion::Resumed));
     assert!(event.startup_task_pending && event.timer_update.flatten().is_some());
     assert_ne!(resumed.page_key, installed.page_key);
-    assert_eq!(refused(&mut worker, Command::Startup(installed.page_key)), Refusal::Stale);
+    assert_eq!(refused(&mut worker, Command::Present(installed.page_key)), Refusal::Stale);
     for title in ["Before content", "Before content load"] {
-        submit(&mut worker, Command::Startup(resumed.page_key));
-        assert!(matches!(next(&mut worker, &wake).completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
+        assert!(matches!(own_turn(&mut worker, &wake, resumed.page_key, Turns::Start).completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
         assert_eq!(worker.take_presentation().unwrap().value, title);
     }
 }
@@ -203,8 +225,7 @@ document.getElementById('d').ontoggle=function(e){
     assert_eq!(worker.take_presentation().unwrap().value, "ready");
     deliver_content_ready(&mut worker, &wake, installed.page_key);
     assert_eq!(worker.take_presentation().unwrap().value, "ready content");
-    submit(&mut worker, Command::Timer(installed.page_key));
-    let event = next(&mut worker, &wake);
+    let event = own_turn(&mut worker, &wake, installed.page_key, Turns::All);
     assert!(matches!(event.completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
     assert_eq!(event.timer_update, Some(None));
     assert_eq!(worker.take_presentation().unwrap().value, "ready content toggle checkpoint");
@@ -249,18 +270,15 @@ document.addEventListener('DOMContentLoaded',function(){
     let event = next(&mut worker, &wake);
     assert!(matches!(event.completion, Completion::Resumed));
     assert_eq!(event.timer_update.flatten().is_some(), committed);
-    assert_eq!(refused(&mut worker, Command::Timer(installed.page_key)), Refusal::Stale);
+    assert_eq!(refused(&mut worker, Command::Present(installed.page_key)), Refusal::Stale);
     if !committed {
-        submit(&mut worker, Command::Timer(resumed.page_key));
-        let event = next(&mut worker, &wake);
-        assert!(matches!(event.completion, Completion::Timer(None)));
+        nothing_is_due(&mut worker, &wake, resumed.page_key, Turns::All);
         assert_eq!(worker.take_presentation().unwrap().value, "ready");
         return;
     }
     deliver_content_ready(&mut worker, &wake, resumed.page_key);
     assert_eq!(worker.take_presentation().unwrap().value, "ready content");
-    submit(&mut worker, Command::Timer(resumed.page_key));
-    let event = next(&mut worker, &wake);
+    let event = own_turn(&mut worker, &wake, resumed.page_key, Turns::All);
     assert!(matches!(event.completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
     assert_eq!(event.timer_update, Some(None));
     assert_eq!(worker.take_presentation().unwrap().value, "ready content closed>closed");
@@ -389,14 +407,13 @@ fn page_worker_routes_a_dynamic_script_to_its_requesting_document() {
         "var script=document.createElement('script');script.src='/later.js';document.body.appendChild(script);"
     )));
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Installed(Some(Outcome { errors: 0, .. }))));
-    submit(&mut worker, Command::CollectRequests(installed.page_key));
-    let Completion::Requests(Some(mut requests), _) = next(&mut worker, &wake).completion else { panic!("Expected a request batch") };
+    let mut requests = batch(&mut worker, &wake, installed.page_key);
     assert_eq!(requests.scripts.len(), 1);
     let request = requests.scripts.pop().unwrap();
     assert_eq!(request.target.display(), "https://example.test/later.js");
     assert!(request.error.is_none());
-    submit(&mut worker, Command::CollectRequests(installed.page_key));
-    assert!(matches!(next(&mut worker, &wake).completion, Completion::Requests(Some(batch), _) if batch.scripts.is_empty()));
+    // The page has leave for another batch, and nothing for it.
+    worker.allow_batch(installed.page_key);
     let delivery = || Command::DynamicScript {
         page_key: installed.page_key,
         number: request.number,
@@ -440,8 +457,7 @@ for(var n=1;n<=2;n++){
 window.addEventListener('load',function(){document.title=trace+' window';});
 "#)));
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Installed(Some(Outcome { errors: 0, .. }))));
-    submit(&mut worker, Command::CollectRequests(installed.page_key));
-    let Completion::Requests(Some(requests), _) = next(&mut worker, &wake).completion else { panic!("Expected a request batch") };
+    let requests = batch(&mut worker, &wake, installed.page_key);
     assert_eq!(requests.scripts.len(), 2);
     deliver_content_ready(&mut worker, &wake, installed.page_key);
     submit(&mut worker, Command::FinishLoading(installed.page_key));
@@ -494,8 +510,7 @@ for(var n=1;n<=2;n++){
 window.addEventListener('load',function(){document.title=trace+' window';});
 "#)));
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Installed(Some(Outcome { errors: 0, .. }))));
-    submit(&mut worker, Command::CollectRequests(installed.page_key));
-    let Completion::Requests(Some(requests), _) = next(&mut worker, &wake).completion else { panic!("Expected a request batch") };
+    let requests = batch(&mut worker, &wake, installed.page_key);
     assert_eq!(requests.scripts.len(), 2);
     deliver_content_ready(&mut worker, &wake, installed.page_key);
     submit(&mut worker, Command::FinishLoading(installed.page_key));
@@ -525,8 +540,7 @@ window.addEventListener('load',function(){document.title=trace+' window';});
     assert_eq!(worker.active_page_key(), Some(installed.page_key));
     assert_eq!(worker.take_presentation().unwrap().value, "Waiting");
 
-    submit(&mut worker, Command::Timer(installed.page_key));
-    assert!(matches!(next(&mut worker, &wake).completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
+    assert!(matches!(own_turn(&mut worker, &wake, installed.page_key, Turns::All).completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
     assert_eq!(worker.take_presentation().unwrap().value, "first second window");
 }
 
@@ -704,7 +718,8 @@ window.addEventListener('pageshow',function(event){
     deliver_content_ready(&mut worker, &wake, installed.page_key);
     if phase == "unadmitted" {
         // Stage interruption before the owner admits the terminal event task.
-        worker.stops.page().stop_turns(worker.sequence + 1);
+        // The installation and the content event were the first two turns.
+        worker.stops.page().stop_turns(3);
     }
     let finishing = submit(&mut worker, Command::FinishLoading(installed.page_key));
     let deadline = Instant::now() + WATCHDOG;
@@ -724,7 +739,7 @@ window.addEventListener('pageshow',function(event){
         assert_eq!(resumed.ticket, resume);
         assert!(matches!(resumed.completion, Completion::Resumed));
         assert!(resumed.timer_update.flatten().is_none());
-        assert_eq!(refused(&mut worker, Command::Timer(installed.page_key)), Refusal::Stale);
+        assert_eq!(refused(&mut worker, Command::Present(installed.page_key)), Refusal::Stale);
         submit(&mut worker, Command::FinishLoading(resume.page_key));
         let finished = next(&mut worker, &wake);
         assert!(finished.timer_update.flatten().is_none());
@@ -733,8 +748,7 @@ window.addEventListener('pageshow',function(event){
         submit(&mut worker, Command::Inspector(resume.page_key,
             InspectorCommand::Evaluate("location.assign('/after-stop');".into())));
         next(&mut worker, &wake);
-        submit(&mut worker, Command::CollectRequests(resume.page_key));
-        let Completion::Requests(Some(requests), _) = next(&mut worker, &wake).completion else { panic!("Expected a request batch") };
+        let requests = batch(&mut worker, &wake, resume.page_key);
         let navigation = requests.navigation.expect("Expected unactivated navigation after Stop");
         assert_eq!(navigation.target.display(), "https://example.test/after-stop");
         assert!(!navigation.replace);
@@ -748,8 +762,7 @@ window.addEventListener('pageshow',function(event){
     assert_eq!(worker.active_page_key(), Some(installed.page_key));
     assert_eq!(worker.take_presentation().unwrap().value, "Waiting");
 
-    submit(&mut worker, Command::Timer(installed.page_key));
-    assert!(matches!(next(&mut worker, &wake).completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
+    assert!(matches!(own_turn(&mut worker, &wake, installed.page_key, Turns::All).completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
     assert_eq!(worker.take_presentation().unwrap().value, "1/1/1");
     submit(&mut worker, Command::FinishLoading(installed.page_key));
     let finished = next(&mut worker, &wake);
@@ -780,16 +793,22 @@ fn page_worker_stamps_real_startup_timer_and_keyboard_completions_and_never_reta
     assert!(arrived.timer_update.flatten().is_some());
     deliver_content_ready(&mut worker, &wake, first.page_key);
 
+    let (release, wait) = channel();
+    let barrier = submit(&mut worker, Command::ObserveDocument(first.page_key, Box::new(move |_| wait.recv_timeout(WATCHDOG).unwrap())));
     let finished = submit(&mut worker, Command::FinishLoading(first.page_key));
-    let timer = submit(&mut worker, Command::Timer(first.page_key));
     let key = submit(&mut worker, Command::Keyboard(first.page_key, KeyboardInput::default()));
-    assert_eq!(refused(&mut worker, Command::Timer(first.page_key)), Refusal::Busy);
+    assert_eq!(refused(&mut worker, Command::Present(first.page_key)), Refusal::Busy);
+    // The timer is due. Its turn takes no place of a command, and goes
+    // between two of them.
+    worker.allow_turn(first.page_key, Turns::All);
+    release.send(()).unwrap();
+    assert_eq!(next(&mut worker, &wake).ticket, barrier);
+    let timer_event = next(&mut worker, &wake);
+    assert!(timer_event.ticket.own());
+    assert!(matches!(timer_event.completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
     let load_event = next(&mut worker, &wake);
     assert_eq!(load_event.ticket, finished);
     assert!(matches!(load_event.completion, Completion::Finished(Some(_))));
-    let timer_event = next(&mut worker, &wake);
-    assert_eq!(timer_event.ticket, timer);
-    assert!(matches!(timer_event.completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
     let key_event = next(&mut worker, &wake);
     assert_eq!(key_event.ticket, key);
     assert!(matches!(key_event.completion, Completion::Keyboard(_)));
@@ -829,9 +848,7 @@ fn timer_remains_scheduled_when_frame_projection_fails() {
     assert!(worker.take_presentation().is_none());
     deliver_content_ready(&mut worker, &wake, first.page_key);
 
-    let timer = submit(&mut worker, Command::Timer(first.page_key));
-    let event = next(&mut worker, &wake);
-    assert_eq!(event.ticket, timer);
+    let event = own_turn(&mut worker, &wake, first.page_key, Turns::All);
     assert!(matches!(event.completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
     assert_eq!(event.timer_update, Some(None));
     assert_eq!(worker.take_presentation().unwrap().value, "Timer ran");
@@ -884,9 +901,12 @@ fn image_callback_microtasks_publish_timer_before_asset_projection() {
     assert!(event.timer_update.flatten().is_some_and(|due| due <= Instant::now()));
     assert!(worker.take_presentation().is_none());
 
-    let timer = submit(&mut worker, Command::Timer(first.page_key));
-    let event = next(&mut worker, &wake);
-    assert_eq!(event.ticket, timer);
+    // The window has the picture. The timer waits for the frame that shows it.
+    nothing_is_due(&mut worker, &wake, first.page_key, Turns::All);
+    submit(&mut worker, Command::Present(first.page_key));
+    assert!(matches!(next(&mut worker, &wake).completion, Completion::Presented { projected: true }));
+    assert_eq!(worker.take_presentation().unwrap().value, "Original");
+    let event = own_turn(&mut worker, &wake, first.page_key, Turns::All);
     assert!(matches!(event.completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
     assert_eq!(event.timer_update, Some(None));
     assert_eq!(worker.take_presentation().unwrap().value, "Resource timer ran");
@@ -901,14 +921,14 @@ fn page_worker_stop_bypasses_exhausted_credits_and_resume_cannot_rebind_queued_i
         |(), _, _| Ok(()), |doc, _| Ok(doc.document.title.clone())).unwrap();
     let first = submit(&mut worker, install(1, "First", None));
     next(&mut worker, &wake);
-    let pending = submit(&mut worker, Command::Timer(first.page_key));
+    let pending = submit(&mut worker, Command::Keyboard(first.page_key, KeyboardInput::default()));
     let replacement = match worker.try_submit(install(2, "Next", None)) {
         Err((Refusal::Busy, request)) => request,
         _ => panic!("Expected intact installation request while the only credit is occupied"),
     };
     assert!(worker.stop(first.page_key));
     assert!(worker.take_presentation().is_none());
-    assert_eq!(refused(&mut worker, Command::Timer(first.page_key)), Refusal::Stopped);
+    assert_eq!(refused(&mut worker, Command::Keyboard(first.page_key, KeyboardInput::default())), Refusal::Stopped);
     let retired = next(&mut worker, &wake);
     assert_eq!(retired.ticket, pending);
     assert!(matches!(retired.completion, Completion::Retired));
@@ -998,7 +1018,7 @@ fn navigation_interrupt_keeps_the_committed_document_and_its_next_timer_after_re
          setTimeout(function(){document.title='retained '+calls;},0);")));
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Installed(Some(Outcome { errors: 0, .. }))));
     deliver_content_ready(&mut worker, &wake, installed.page_key);
-    let timer = submit(&mut worker, Command::Timer(installed.page_key));
+    worker.allow_turn(installed.page_key, Turns::All);
     let deadline = Instant::now() + WATCHDOG;
     while cookies.document(&url) != "entered=yes" {
         assert!(Instant::now() < deadline, "The first callback never started");
@@ -1008,11 +1028,10 @@ fn navigation_interrupt_keeps_the_committed_document_and_its_next_timer_after_re
     // This fixture has no transferable browser history authority. Its checked
     // navigation must fail and leave the current document installed.
     submit(&mut worker, Command::BeginNavigation(installed.page_key, 1, Navigation::New));
-    assert_eq!(next(&mut worker, &wake).ticket, timer);
+    assert!(next(&mut worker, &wake).ticket.own());
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Failed(_)));
     assert_eq!(worker.active_page_key(), Some(installed.page_key));
-    submit(&mut worker, Command::Timer(installed.page_key));
-    assert!(matches!(next(&mut worker, &wake).completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
+    assert!(matches!(own_turn(&mut worker, &wake, installed.page_key, Turns::All).completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
     assert_eq!(worker.take_presentation().unwrap().value, "retained 1");
 }
 
@@ -1040,7 +1059,7 @@ fn microtasks_behind_an_interrupted_one_run_before_the_next_timer() {
          setTimeout(function(){document.title=order.join(' ');},0);")));
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Installed(Some(Outcome { errors: 0, .. }))));
     deliver_content_ready(&mut worker, &wake, installed.page_key);
-    let timer = submit(&mut worker, Command::Timer(installed.page_key));
+    worker.allow_turn(installed.page_key, Turns::All);
     let deadline = Instant::now() + WATCHDOG;
     while cookies.document(&url) != "entered=yes" {
         assert!(Instant::now() < deadline, "The first callback never started");
@@ -1050,12 +1069,11 @@ fn microtasks_behind_an_interrupted_one_run_before_the_next_timer() {
     // This fixture has no transferable browser history authority. Its checked
     // navigation must fail and leave the current document installed.
     submit(&mut worker, Command::BeginNavigation(installed.page_key, 1, Navigation::New));
-    assert_eq!(next(&mut worker, &wake).ticket, timer);
+    assert!(next(&mut worker, &wake).ticket.own());
     assert!(matches!(next(&mut worker, &wake).completion, Completion::Failed(_)));
     assert_eq!(worker.active_page_key(), Some(installed.page_key));
     for _ in 0..2 {
-        submit(&mut worker, Command::Timer(installed.page_key));
-        assert!(matches!(next(&mut worker, &wake).completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
+        assert!(matches!(own_turn(&mut worker, &wake, installed.page_key, Turns::All).completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
     }
     assert_eq!(worker.take_presentation().unwrap().value, "cut reaction microtask");
 }
@@ -1255,8 +1273,7 @@ fn worker_commits_later_traversal_restores_script_state_and_retags_same_document
     let view = worker.take_presentation().unwrap().value.history.unwrap();
     assert_eq!(view.address, current.display());
     deliver_content_ready(&mut worker, &wake, resumed.page_key);
-    submit(&mut worker, Command::Timer(resumed.page_key));
-    assert!(matches!(next(&mut worker, &wake).completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
+    assert!(matches!(own_turn(&mut worker, &wake, resumed.page_key, Turns::All).completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
     assert_eq!(worker.take_presentation().unwrap().value.page, "original 11");
     submit(&mut worker, Command::BeginNavigation(resumed.page_key, 4, Navigation::Traverse(view.controls.select(-1).unwrap())));
     let Completion::NavigationPending(approved, _) = next(&mut worker, &wake).completion else { panic!("fresh navigation not admitted") };
@@ -1266,7 +1283,7 @@ fn worker_commits_later_traversal_restores_script_state_and_retags_same_document
     let admitted = submit(&mut worker, Command::AdmitNavigation { pending: approved, document_epoch: 12,
         location: target.clone(), request: post.clone(), redirected: false, prior_scroll: 88 });
     assert!(matches!(next(&mut worker, &wake).completion, Completion::NavigationAdmitted(_)));
-    assert!(matches!(worker.try_submit(Command::Timer(admitted.page_key)), Err((Refusal::Busy, _))));
+    assert!(matches!(worker.try_submit(Command::Present(admitted.page_key)), Err((Refusal::Busy, _))));
     assert!(worker.take_presentation().is_none());
     let installed = submit(&mut worker, Command::StartAdmitted { page_key: admitted.page_key, document: history_event_document(true),
         sources, policy: PolicySet::default(), context: history_event_context(&target, 12) });
@@ -1454,8 +1471,7 @@ window.onhashchange=function(){document.title+=' hashchange';};
     assert_eq!(rejected.ticket, refused);
     assert!(matches!(rejected.completion, Completion::Failed(_)));
     assert_eq!(worker.active_page_key(), Some(installed.page_key));
-    let timer = submit(&mut worker, Command::Timer(installed.page_key));
-    assert_eq!(next(&mut worker, &wake).ticket, timer);
+    own_turn(&mut worker, &wake, installed.page_key, Turns::All);
     assert_eq!(worker.take_presentation().unwrap().value.page, "ready revealed hashchange");
 }
 
@@ -1518,8 +1534,7 @@ document.title='ready';
     assert!(history.controls.revision() > pre_handler.revision());
     assert_eq!(updated.unwrap().controls, history.controls);
 
-    submit(&mut worker, Command::Timer(installed.page_key));
-    assert!(matches!(next(&mut worker, &wake).completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
+    assert!(matches!(own_turn(&mut worker, &wake, installed.page_key, Turns::All).completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
     let view = worker.take_presentation().unwrap().value;
     assert_eq!(view.page, "Pnull#nextmH>#next");
 
@@ -1529,8 +1544,7 @@ document.title='ready';
     assert_eq!(target.location, start);
     assert!(event.timer_update.flatten().is_some());
     assert_eq!(worker.take_presentation().unwrap().value.page, "Pnull#nextmH>#nextP7m");
-    submit(&mut worker, Command::Timer(installed.page_key));
-    assert!(matches!(next(&mut worker, &wake).completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
+    assert!(matches!(own_turn(&mut worker, &wake, installed.page_key, Turns::All).completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
     let view = worker.take_presentation().unwrap().value;
     assert_eq!(view.page, "Pnull#nextmH>#nextP7mH#updated>");
 
@@ -1697,18 +1711,15 @@ setTimeout(function(){document.title='timer '+descend(64);},0);
     submit(&mut worker, Command::FinishLoading(installed.page_key));
     next(&mut worker, &wake);
     worker.take_presentation();
-    submit(&mut worker, Command::Startup(installed.page_key));
-    let content = next(&mut worker, &wake);
+    let content = own_turn(&mut worker, &wake, installed.page_key, Turns::Start);
     assert!(matches!(content.completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
     assert!(content.startup_task_pending);
     assert_eq!(worker.take_presentation().unwrap().value, "ready 65");
-    submit(&mut worker, Command::Startup(installed.page_key));
-    let load = next(&mut worker, &wake);
+    let load = own_turn(&mut worker, &wake, installed.page_key, Turns::Start);
     assert!(matches!(load.completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
     assert!(!load.startup_task_pending);
     assert_eq!(worker.take_presentation().unwrap().value, "ready 65");
-    submit(&mut worker, Command::Timer(installed.page_key));
-    assert!(matches!(next(&mut worker, &wake).completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
+    assert!(matches!(own_turn(&mut worker, &wake, installed.page_key, Turns::All).completion, Completion::Timer(Some(Outcome { errors: 0, .. }))));
     assert_eq!(worker.take_presentation().unwrap().value, "timer 65");
 }
 

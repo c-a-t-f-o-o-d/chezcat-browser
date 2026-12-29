@@ -424,7 +424,8 @@ mod tests {
             assert!(app.poll_native_page());
             assert_eq!(outstanding(app), 13, "the first observation is a separate turn");
             assert!(app.poll_native_page());
-            assert_eq!(outstanding(app), 1, "only the final observation should remain");
+            assert_eq!(outstanding(app), 0, "the final observation is the turn after all receipts");
+            assert!(!app.poll_native_page());
             app.test_wait_for_native_page();
         }).unwrap();
     }
@@ -553,10 +554,12 @@ mod tests {
                 node: 0, label: "pending timer".into(),
                 source: "setTimeout(function(){document.title='unexpected';},0);".into(),
             });
+            app.native_page.test_hold = true;
             assert!(app.finish_navigation(NavigationKind::New, page, false));
-            drive(app, |a| !a.native_page_busy() && a.native_timer_deadline().is_some()
+            drive(app, |a| !a.native_page_busy() && a.native_page.test_deadline().is_some()
                 && a.native_page_frame().is_some_and(|f| f.title == "Retained"));
             app.stop_loading();
+            app.native_page.test_hold = false;
             let owner = app.native_page_key().unwrap();
             let network = app.network.revision();
             app.wheel(-120, false);
@@ -574,11 +577,11 @@ mod tests {
             app.show_source();
             drive(app, |a| !a.native_page_busy() && a.native_page_frame().is_some_and(|f| f.scroll == 72));
             assert_eq!(app.native_page_key(), Some(owner));
-            assert!(app.native_page_stopped() && !app.dispatch_native_timer());
+            assert!(app.native_page_stopped() && app.native_page.test_deadline().is_none());
             assert_eq!(app.document.title, "Retained");
             assert_eq!(app.status, "Loading stopped.");
             assert_eq!(app.network.revision(), network);
-            assert!(app.try_native_page_command(Command::Timer(owner)).is_err());
+            assert!(app.try_native_page_command(Command::Present(owner)).is_err());
         }).unwrap();
     }
 
@@ -1300,11 +1303,12 @@ mod tests {
                 source: "var count=0;setTimeout(function(){document.title='original '+(++count);},0);".into(),
             });
             assert!(app.finish_navigation(NavigationKind::New, initial, false));
-            // Drive the document/admission mailbox without delivering the due timer.
-            drive(app, |a| !a.native_page_busy() && a.native_timer_deadline().is_some()
+            // Drive the document/admission mailbox. The due timer gets no leave.
+            app.native_page.test_hold = true;
+            drive(app, |a| !a.native_page_busy() && a.native_page.test_deadline().is_some()
                 && a.native_page_frame().is_some_and(|f| f.title == "original" && f.script_errors == 0));
             let source = app.native_page_key().unwrap();
-            let retired_wake = app.native_page.next_timer.unwrap();
+            app.native_page.test_hold = false;
             let history = app.history_controls();
             let location = app.location.clone();
 
@@ -1329,20 +1333,14 @@ mod tests {
             assert_eq!(app.native_page.stopped, stop);
             if stop {
                 assert_eq!(app.native_page_key(), Some(source));
-                assert!(app.native_timer_deadline().is_none());
-                assert!(!app.dispatch_native_timer());
+                assert!(app.native_page.test_deadline().is_none());
+                app.test_wait_for_native_page();
                 assert_eq!(app.document.title, "original");
             } else {
                 let recovered = app.native_page_key().unwrap();
                 assert_eq!((recovered.tab, recovered.document), (source.tab, source.document));
                 assert_ne!(recovered.generation, source.generation);
                 assert_eq!(app.history_controls(), history);
-                let fresh_wake = app.native_page.next_timer.replace(retired_wake).unwrap();
-                assert_eq!(fresh_wake.0, recovered);
-                assert!(app.native_timer_deadline().is_none());
-                assert!(!app.dispatch_native_timer());
-                app.native_page.next_timer = Some(fresh_wake);
-                assert!(app.poll_page_timer());
                 drive(app, |a| a.native_page_frame().is_some_and(|f| f.title == "original 1" && f.script_errors == 0));
             }
         }).unwrap();
@@ -1370,7 +1368,7 @@ mod tests {
 // Proposed insertion in app_native_page_navigation.rs::tests. Uses the existing exercised
 // loaded()/drive() wrappers. This test produces the queued/issued split without timing a thread.
 #[test]
-fn rejected_reload_drains_admitted_resource_and_collect_then_restores_only_unsent_deliveries() {
+fn rejected_reload_drains_admitted_resource_and_requests_then_restores_only_unsent_deliveries() {
     use crate::app::page_resource_events::Delivery;
     fn delivery(label: &str) -> Delivery {
         Delivery::Initial(crate::loader::ImageUpdate {
@@ -1389,18 +1387,22 @@ fn rejected_reload_drains_admitted_resource_and_collect_then_restores_only_unsen
         let first = "First resource delivered exactly once";
         let second = "Parked resource delivered exactly once";
         let seen = |a:&App,label:&str| a.events.iter().filter(|e| e.as_str()==label).count();
+        // The page sends what its script wants before it hears of the reload.
+        app.try_native_page_command(Command::Inspector(source, crate::app::page_worker::InspectorCommand::Evaluate(
+            "new Image().src='data:image/x-portable-pixmap,P3%201%201%20255%2012%2034%2056';".into(),
+        ))).map_err(|(reason,_)|reason).unwrap();
+        let (sent, all_sent) = std::sync::mpsc::channel();
+        app.try_native_page_command(Command::ObserveDocument(source, Box::new(move |_| sent.send(()).unwrap())))
+            .map_err(|(reason,_)|reason).unwrap();
+        all_sent.recv_timeout(Duration::from_secs(10)).unwrap();
         assert!(app.finish_navigation(NavigationKind::Reload { viewport: 0, mode: Default::default() },loaded("wrong-resource-reload"),false));
         assert!(app.advance_native_navigation()); // BeginNavigation is enqueued first.
         app.enqueue_native_resource(delivery(first));
         assert!(app.poll_native_resources());     // A real assigned broker credit.
         app.enqueue_native_resource(delivery(second)); // Still unsent on the source.
-        let collect = app.try_native_page_command(Command::CollectRequests(source))
-            .map_err(|(reason,_)|reason).unwrap();
-        app.native_page.collection = Some(collect);
         drive(app, |a| a.native_page.navigation.as_ref().is_some_and(|n| matches!(n.stage,Stage::Admitting(_))));
         assert_eq!(seen(app,first),1, "The submitted resource must finish before admission");
         assert_eq!(seen(app,second),0);
-        assert!(app.native_page.collection.is_none());
         assert_eq!(app.native_page.paused_requests.as_ref().map(|p|p.0),Some(source));
         assert!(app.native_resources_pending());
         app.open_address("http://[");

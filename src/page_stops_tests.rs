@@ -36,7 +36,7 @@ fn a_new_number_ends_the_one_before_it_and_forgets_old_stops() {
     // The end of an older number does not touch the current one.
     window.send(Stop::Document(1));
     assert!(!new.is_cancelled());
-    assert_eq!(open(&stops.documents).early, [6]);
+    assert_eq!(held(&stops.documents).early, [6]);
     assert!(stops.document(6).is_cancelled());
 }
 
@@ -45,15 +45,15 @@ fn a_stop_of_turns_leaves_later_turns_and_the_document() {
     let (window, stops) = Stops::line();
     let document = stops.document(1);
     let (first, second) = (stops.turn(&document, 3), stops.turn(&document, 4));
-    stops.run(3);
+    stops.run(3, 3);
     window.send(Stop::Running(2));
     assert!(stops.runs_on() && !first.is_cancelled(), "the turn is newer than the stop");
     window.send(Stop::Running(9));
     assert!(!stops.runs_on());
     // A stop that comes between two turns reaches neither.
-    stops.run(0);
+    stops.rest();
     window.send(Stop::Running(9));
-    stops.run(4);
+    stops.run(4, 9);
     assert!(stops.runs_on());
     assert!(first.is_cancelled() && !second.is_cancelled() && !document.is_cancelled());
     window.send(Stop::Paints(4));

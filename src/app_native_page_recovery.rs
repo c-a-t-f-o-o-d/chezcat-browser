@@ -173,6 +173,21 @@ mod tests {
         }
     }
 
+    /// What the scripts of the page want. It follows the result of their turn.
+    fn requests(app: &mut App, owner: PageKey) -> (Ticket, crate::scripting::BrowserRequests) {
+        app.settle_page_leave();
+        let end = Instant::now() + Duration::from_secs(12);
+        loop {
+            if let Some(event) = app.native_page.worker.as_mut().unwrap().try_event().unwrap() {
+                let Completion::Requests(batch, _) = event.completion else { panic!("No browser requests") };
+                assert_eq!(event.ticket.page_key, owner);
+                return (event.ticket, batch);
+            }
+            assert!(Instant::now() < end, "The page did not send its requests");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     fn install_committed_page(app: &mut App) -> Location {
         let base = crate::navigation::address("https://recovery.example.test/page", &Location::home()).unwrap();
         install_committed_page_at(app, &base);
@@ -242,14 +257,13 @@ mod tests {
                     .map_err(|(reason, _)| reason).unwrap();
                 let event = receive(app, evaluate);
                 assert!(matches!(event.completion, Completion::Inspector { evaluated: true, available: true }));
-                // The App would take the next deadline of the page from this event.
-                if let Some(Some(deadline)) = event.timer_update { app.native_page.next_timer = Some((owner, deadline)); }
+                assert!(event.requests_wait);
                 let unpublished = app.native_page.worker.as_ref().unwrap().take_presentation().unwrap();
                 assert_eq!(unpublished.ticket, evaluate);
                 assert_eq!(app.location, base);
                 assert_eq!(app.history_controls(), initial_controls);
 
-                app.collect_native_page_effects();
+                app.native_page.requests = true;
                 if same_document {
                     app.test_wait_for_native_page();
                     let target = crate::navigation::resolve("#target", &renamed).unwrap();
@@ -338,13 +352,13 @@ mod tests {
                 if Instant::now() >= deadline {
                     let page = &app.native_page;
                     panic!(concat!("Idle history recovery did not settle: status={}, projection={}, address={}, history={:?}, ",
-                        "page_key={:?}, stopped={}, resuming={}, worker_busy={}, finish={}, requests={}, collection={:?}, ",
+                        "page_key={:?}, stopped={}, resuming={}, worker_busy={}, finish={}, requests={}, ",
                         "scripts={}, paused_requests={}, command={}, present={}, navigation={}, loader_tail={}, ",
                         "native_resources={}, native_input={}, pending={}, dynamic={}, styles={}, images={}, ",
                         "responsive={}, backgrounds={}, embedded_video={}, page_timer={:?}, actor={:?}"),
                         app.status, projection_arrived, app.address.text(), app.history_controls(),
                         app.native_page_key(), page.stopped, page.resuming, page.worker.as_ref().is_some_and(|w|w.busy()),
-                        page.finish, page.requests, page.collection, page.scripts.is_some(), page.paused_requests.is_some(),
+                        page.finish, page.requests, page.scripts.is_some(), page.paused_requests.is_some(),
                         page.pending_command.is_some(), page.present, app.native_navigation_pending(), page.loader_tail.is_some(),
                         app.native_resources_pending(), app.native_input_pending(), app.pending.is_some(), app.dynamic_pending,
                         app.pending_stylesheets, app.pending_images.len(), app.responsive_images.pending(),
@@ -376,8 +390,7 @@ mod tests {
                 "var s=document.createElement('script');s.src='/held.js';document.body.appendChild(s);".into()
             ))).map_err(|(reason, _)| reason).unwrap();
             assert!(matches!(receive(app, evaluate).completion, Completion::Inspector { evaluated: true, available: true }));
-            let collect = app.try_native_page_command(Command::CollectRequests(page_key)).map_err(|(reason, _)| reason).unwrap();
-            let Completion::Requests(Some(batch), _) = receive(app, collect).completion else { panic!("No lease") };
+            let (_, batch) = requests(app, page_key);
             let request = batch.scripts[0].clone();
 
             let mut observations = Vec::new();
@@ -437,8 +450,7 @@ mod tests {
                 "var xhr=new XMLHttpRequest();xhr.open('GET','/owned');xhr.onload=()=>document.title=xhr.responseText;xhr.send();".into(),
             ))).map_err(|(reason, _)| reason).unwrap();
             assert!(matches!(receive(app, evaluate).completion, Completion::Inspector { evaluated: true, available: true }));
-            let collect = app.try_native_page_command(Command::CollectRequests(source)).map_err(|(reason, _)| reason).unwrap();
-            let Completion::Requests(Some(batch), _) = receive(app, collect).completion else { panic!("No browser requests") };
+            let (_, batch) = requests(app, source);
             let order = batch.native.expect("XHR request was not collected");
             let (worker_wake, worker_done) = mpsc::channel();
             app.script_requests = Some(Worker::new(Arc::new(move || { let _ = worker_wake.send(()); }),
@@ -538,8 +550,7 @@ mod tests {
                     "var loadedResources=0;function loadedResource(){document.title=String(++loadedResources)};                     var sheet=document.createElement('link');sheet.rel='stylesheet';sheet.onload=loadedResource;                     sheet.href='/owned.css';document.head.appendChild(sheet);                     var picture=document.createElement('img');picture.onload=loadedResource;                     picture.src='/owned.ppm';document.body.appendChild(picture);".into(),
                 ))).map_err(|(reason, _)| reason).unwrap();
                 assert!(matches!(receive(app, evaluate).completion, Completion::Inspector { evaluated: true, available: true }));
-                let collect = app.try_native_page_command(Command::CollectRequests(source)).map_err(|(reason, _)| reason).unwrap();
-                let Completion::Requests(Some(batch), _) = receive(app, collect).completion else { panic!("No browser requests") };
+                let (_, batch) = requests(app, source);
                 app.apply_browser_requests(batch);
                 assert_eq!(app.pending_stylesheets, 1);
                 assert_eq!(app.pending_images.len(), 1);
@@ -684,8 +695,7 @@ mod tests {
                  picture.src='/retired.ppm';document.body.appendChild(picture);".into(),
             ))).map_err(|(reason, _)| reason).unwrap();
             assert!(matches!(receive(app, evaluate).completion, Completion::Inspector { evaluated: true, available: true }));
-            let collect = app.try_native_page_command(Command::CollectRequests(source)).map_err(|(reason, _)| reason).unwrap();
-            let Completion::Requests(Some(batch), _) = receive(app, collect).completion else { panic!("No browser requests") };
+            let (_, batch) = requests(app, source);
             let (_, _, mut requests) = batch.images.expect("Image changes");
             assert_eq!(requests.len(), 1);
             let request = requests.pop_front().unwrap();
@@ -886,7 +896,7 @@ mod tests {
                 let ticket = app.try_native_page_command(Command::Inspector(page_key, InspectorCommand::Evaluate(source.into())))
                     .map_err(|(reason, _)| reason).unwrap();
                 assert!(matches!(receive(app, ticket).completion, Completion::Inspector { evaluated: true, available: true }));
-                app.collect_native_page_effects();
+                app.native_page.requests = true;
             };
             let settle = |app: &mut App, what: &str, done: &mut dyn FnMut(&mut App) -> bool| {
                 let deadline = Instant::now() + Duration::from_secs(10);
@@ -937,7 +947,7 @@ mod tests {
                 "var xhr=new XMLHttpRequest();xhr.open('GET','/owned');xhr.onload=()=>document.title=xhr.responseText;xhr.send();location.hash='next';".into(),
             ))).map_err(|(reason, _)| reason).unwrap();
             assert!(matches!(receive(app, evaluate).completion, Completion::Inspector { evaluated: true, available: true }));
-            app.collect_native_page_effects();
+            app.native_page.requests = true;
             let deadline = Instant::now() + Duration::from_secs(10);
             while app.document.title != "owned" {
                 app.poll_load();
@@ -966,8 +976,7 @@ mod tests {
                     "var xhr=new XMLHttpRequest();xhr.open('GET','/held');xhr.ontimeout=()=>{document.title+=' timed-out';queueMicrotask(()=>document.title+=' checkpoint');};xhr.send();".into(),
                 ))).map_err(|(reason, _)| reason).unwrap();
                 assert!(matches!(receive(app, evaluate).completion, Completion::Inspector { evaluated: true, available: true }));
-                let collect = app.try_native_page_command(Command::CollectRequests(source)).map_err(|(reason, _)| reason).unwrap();
-                let Completion::Requests(Some(batch), _) = receive(app, collect).completion else { panic!("No browser requests") };
+                let (_, batch) = requests(app, source);
                 let order = batch.native.expect("XHR request was not collected");
                 app.script_requests = Some(Worker::new(app.wake.clone(), app.trust.clone(), app.cookies.clone(), Default::default(), order.storage_limit).unwrap());
                 app.native_page.pending_command = Some(Command::NetworkResult(source, TransferNews::timed_out(order.number)));
@@ -1021,8 +1030,7 @@ mod tests {
                 "var s=document.createElement('script');s.src='/leased.js';document.body.appendChild(s);history.back();history.forward();".into()
             ))).map_err(|(reason, _)| reason).unwrap();
             assert!(matches!(receive(app, evaluate).completion, Completion::Inspector { evaluated: true, available: true }));
-            let collect = app.try_native_page_command(Command::CollectRequests(source)).map_err(|(reason, _)| reason).unwrap();
-            let Completion::Requests(Some(original), _) = receive(app, collect).completion else { panic!("No lease") };
+            let (collect, original) = requests(app, source);
             assert_eq!(original.scripts.len(), 1);
             assert_eq!(original.history_delta, Some(-1));
             assert!(original.more_history);

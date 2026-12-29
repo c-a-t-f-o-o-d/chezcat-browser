@@ -20,8 +20,6 @@ pub(super) struct Report {
     pub(super) orders: Vec<Order>,
     /// The policy of a page with scripts, which can add to it.
     pub(super) policy: Option<crate::csp::PolicySet>,
-    /// Images ask for files now that this frame shows them, or nearly does.
-    pub(super) requests: bool,
 }
 
 #[cfg(test)]
@@ -29,7 +27,7 @@ mod bytes {
     use super::*;
     use crate::wire::wire;
     wire!(struct Environments { loaded, now });
-    wire!(struct Report { environment, orders, policy, requests });
+    wire!(struct Report { environment, orders, policy });
 }
 
 #[derive(Default)]
@@ -72,7 +70,7 @@ pub(super) fn follow(doc: &Document, page: Option<&mut crate::scripting::Page>, 
                 let _ = choices.follow(doc, now, |node| inert.get(node) == Some(&false), |_| true);
             }
         }
-        return Report { environment, orders: choices.orders(doc, base), policy: None, requests: false };
+        return Report { environment, orders: choices.orders(doc, base), policy: None };
     };
     if let Some(Environments { loaded, now }) = environments {
         page.begin_pictures(loaded);
@@ -80,12 +78,12 @@ pub(super) fn follow(doc: &Document, page: Option<&mut crate::scripting::Page>, 
     }
     let orders = page.picture_orders(doc);
     let policy = (!orders.is_empty()).then(|| page.image_policy().clone());
-    Report { environment, orders, policy, requests: false }
+    Report { environment, orders, policy }
 }
 
 /// Images follow their places and widths in a page that has been laid out.
 pub(super) fn reach(doc: &Document, page: &mut crate::scripting::Page, report: &mut Report) {
-    report.requests = page.reach_lazy_images(doc);
+    page.reach_lazy_images(doc);
     if !page.take_wider_images() { return; }
     report.orders = page.picture_orders(doc);
     report.policy = Some(page.image_policy().clone());
@@ -134,7 +132,6 @@ impl App {
     /// frame that is left out loses none.
     pub(super) fn accept_picture_report(&mut self, mut report: Report) -> bool {
         report.orders.sort_by_key(|order| std::cmp::Reverse(order.marks.priority));
-        if report.requests { self.collect_native_page_effects(); }
         match report.environment {
             Some(environment) => self.responsive_images.followed = Some(environment),
             None => self.responsive_images.asked = None,

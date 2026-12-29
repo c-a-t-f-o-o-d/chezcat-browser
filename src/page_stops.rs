@@ -22,16 +22,51 @@ pub(super) enum Stop {
     Views(u64),
     /// Permissions up to this number to fill in a password.
     Fills(u64),
+    /// What the page may do from now on without a command.
+    Leave(Leave),
+}
+
+/// The turns that a page starts itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Turns {
+    /// The page waits, for example while its replacement loads.
+    #[default]
+    None,
+    /// The events that end the start of a document, but no timer yet.
+    Start,
+    All,
+}
+
+/// What one generation of a document may do of its own accord. The numbers
+/// count since the start of the page thread, so a window that takes no results
+/// gets no more than a few of them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Leave {
+    pub generation: u64,
+    pub turns: Turns,
+    /// The last turn that it may start.
+    pub last_turn: u64,
+    /// The last batch of requests to the browser that it may send.
+    pub last_batch: u64,
 }
 
 #[cfg(test)]
-crate::wire::wire!(enum Stop { Document(generation), Running(through), Command(sequence), Paints(through), Views(through), Fills(through) });
+crate::wire::wire!(enum Stop { Document(generation), Running(through), Command(sequence), Paints(through), Views(through), Fills(through), Leave(leave) });
+#[cfg(test)]
+crate::wire::wire!(enum Turns { None, Start, All });
+#[cfg(test)]
+crate::wire::wire!(struct Leave { generation, turns, last_turn, last_batch });
 
 /// The signals of one page thread.
 #[derive(Default)]
 pub(super) struct Stops {
-    /// The turn that a stop would reach now, or zero.
-    running: AtomicU64,
+    /// The turn that a stop would reach now, and the last command that the
+    /// page had when it began. Both are zero between two turns.
+    running: Mutex<(u64, u64)>,
+    leave: Mutex<Leave>,
+    /// How often the page thread has looked for something to do.
+    #[cfg(test)]
+    looks: AtomicU64,
     turns: Arc<AtomicU64>,
     paints: AtomicU64,
     views: AtomicU64,
@@ -84,9 +119,9 @@ impl Signals {
     }
 }
 
-fn open(signals: &Mutex<Signals>) -> MutexGuard<'_, Signals> {
+fn held<T>(slot: &Mutex<T>) -> MutexGuard<'_, T> {
     // Every change is complete before its lock ends.
-    signals.lock().unwrap_or_else(|failed| failed.into_inner())
+    slot.lock().unwrap_or_else(|failed| failed.into_inner())
 }
 
 /// The end of the window, which can only send.
@@ -114,39 +149,52 @@ impl Stops {
 
     fn arrive(&self, stop: Stop) {
         match stop {
-            Stop::Document(generation) => open(&self.documents).stop(generation),
-            Stop::Command(sequence) => open(&self.commands).stop(sequence),
+            Stop::Document(generation) => held(&self.documents).stop(generation),
+            Stop::Command(sequence) => held(&self.commands).stop(sequence),
             Stop::Running(through) => {
-                let running = self.running.load(Ordering::Acquire);
-                if running <= through { self.stop_turns(running); }
+                let (turn, command) = *held(&self.running);
+                if command <= through { self.stop_turns(turn); }
             }
             Stop::Paints(through) => { self.paints.fetch_max(through, Ordering::AcqRel); }
             Stop::Views(through) => { self.views.fetch_max(through, Ordering::AcqRel); }
             Stop::Fills(through) => { self.fills.fetch_max(through, Ordering::AcqRel); }
+            Stop::Leave(leave) => *held(&self.leave) = leave,
         }
     }
 
-    /// End the turns up to this sequence.
+    pub(super) fn leave(&self) -> Leave {
+        #[cfg(test)]
+        self.looks.fetch_add(1, Ordering::Relaxed);
+        *held(&self.leave)
+    }
+
+    #[cfg(test)]
+    pub(super) fn looks(&self) -> u64 { self.looks.load(Ordering::Relaxed) }
+
+    /// End the turns up to this one.
     pub(super) fn stop_turns(&self, through: u64) { self.turns.fetch_max(through, Ordering::AcqRel); }
 
     #[cfg(test)]
-    pub(super) fn running(&self) -> u64 { self.running.load(Ordering::Acquire) }
+    pub(super) fn running(&self) -> u64 { held(&self.running).0 }
 
     /// Whether a turn runs that nothing has stopped.
     #[cfg(test)]
     pub(super) fn runs_on(&self) -> bool { self.running() > self.turns.load(Ordering::Acquire) }
 
-    pub(super) fn run(&self, sequence: u64) { self.running.store(sequence, Ordering::Release); }
+    /// A turn begins that comes after this command.
+    pub(super) fn run(&self, turn: u64, command: u64) { *held(&self.running) = (turn, command); }
 
-    pub(super) fn document(&self, generation: u64) -> ExecutionInterrupt { open(&self.documents).signal(generation) }
+    pub(super) fn rest(&self) { self.run(0, 0); }
 
-    pub(super) fn document_stopped(&self, generation: u64) -> bool { open(&self.documents).stopped(generation) }
+    pub(super) fn document(&self, generation: u64) -> ExecutionInterrupt { held(&self.documents).signal(generation) }
+
+    pub(super) fn document_stopped(&self, generation: u64) -> bool { held(&self.documents).stopped(generation) }
 
     /// The signal of a command, to be asked for once its turn has come.
-    pub(super) fn command(&self, sequence: u64) -> ExecutionInterrupt { open(&self.commands).signal(sequence) }
+    pub(super) fn command(&self, sequence: u64) -> ExecutionInterrupt { held(&self.commands).signal(sequence) }
 
-    pub(super) fn turn(&self, signal: &ExecutionInterrupt, sequence: u64) -> ExecutionInterrupt {
-        signal.for_turn(&self.turns, sequence)
+    pub(super) fn turn(&self, signal: &ExecutionInterrupt, turn: u64) -> ExecutionInterrupt {
+        signal.for_turn(&self.turns, turn)
     }
 
     pub(super) fn views_left(&self) -> u64 { self.views.load(Ordering::Acquire) }

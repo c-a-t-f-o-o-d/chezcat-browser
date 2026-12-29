@@ -374,10 +374,9 @@ impl App {
                 }
             }
             // The arrival has asked for a new picture already.
-            ResourceResult::Fonts => { self.collect_native_page_effects(); return; }
+            ResourceResult::Fonts => return,
             ResourceResult::Retired => {},
         }
         self.request_native_presentation();
-        self.collect_native_page_effects();
     }
 }

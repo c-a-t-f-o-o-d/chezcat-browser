@@ -1902,9 +1902,13 @@ fn a_stopped_page_follows_the_window_when_it_goes_on() {
         app.stop_loading();
         let stopped = app.native_page_stopped();
         app.resize(800, 480);
-        go_on(app, 150);
-        assert_eq!(site.seen("/large.ppm"), !stopped);
-        assert_eq!(area(app, 0xfa0000) == 81, stopped);
+        if stopped {
+            go_on(app, 150);
+            assert!(!site.seen("/large.ppm"));
+            assert_eq!(area(app, 0xfa0000), 81);
+        } else {
+            wait(app, "the request for the large file", |app| site.seen("/large.ppm") && area(app, 0xfa0000) != 81);
+        }
         // A page that Stop has halted goes on with the next key.
         app.key(0x41, false, false, false);
         wait(app, "the large file", |app| area(app, 0x4521cd) == 60 * 20);

@@ -209,15 +209,18 @@ fn session_core_bounded_overflow_poll_serves_real_inactive_timers_without_hot_lo
         }).unwrap();
     }
     let deadline=Instant::now()+Duration::from_secs(15);
-    let mut visits=0;
+    let (mut visits,mut taken)=(0,0);
     loop{
         let report=session.poll(1).unwrap();
         assert!(report.changed.len()<=1);
-        if wakes.try_iter().count()!=0{visits=0;}
+        // Several results of a page can wait, and a look takes one of them.
+        taken+=report.changed.len();
+        assert!(taken<=100,"The pages have no end of results.");
+        if wakes.try_iter().count()!=0||!report.changed.is_empty(){visits=0;}
         assert!(Instant::now()<deadline,"The three owners did not finish their timer turns.");
         if report.more{
             visits+=1;
-            assert!(visits<=12,"Mailbox continuation did not converge.");
+            assert!(visits<=6,"Mailbox continuation did not converge.");
             continue;
         }
         if tabs.iter().all(|(id,name)|session.observe_tab(*id,|a|a.document.title==format!("{name} done")).unwrap()){break;}

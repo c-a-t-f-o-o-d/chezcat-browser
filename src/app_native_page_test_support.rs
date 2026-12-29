@@ -14,13 +14,18 @@ impl App {
             && self.dynamic_pending == 0 && self.pending_stylesheets == 0 && self.pending_images.is_empty() && !self.responsive_images.pending()
     }
 
+    /// The page starts a task now, or has done so and its result is on the way.
+    fn test_turn_is_due(&self) -> bool {
+        self.native_page.test_deadline().is_some_and(|due| due <= Instant::now()) && !self.script_jobs_paused()
+    }
+
     #[track_caller]
     pub(crate) fn test_wait_for_native_page(&mut self) {
         let deadline = Instant::now() + Duration::from_secs(12);
         loop {
             self.poll_load();
             self.poll_page_timer();
-            if !self.is_loading() { return; }
+            if !self.is_loading() && !self.test_turn_is_due() { return; }
             assert!(Instant::now() < deadline, "Document did not settle: {}", self.status);
             std::thread::sleep(Duration::from_millis(1));
         }

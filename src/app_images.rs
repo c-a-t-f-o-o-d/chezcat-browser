@@ -426,8 +426,6 @@ impl App {
         let Some(page) = &mut self.scripting else { return false; };
         let mut report = responsive_images::Report { environment: self.responsive_images.followed(), ..Default::default() };
         responsive_images::reach(&self.document, page, &mut report);
-        // The requests are taken here.
-        report.requests = false;
         let (changed, removed, requests) = page.take_image_changes();
         let mut any = self.admit_image_requests(changed, removed, requests);
         if !report.orders.is_empty() { any |= self.accept_picture_report(report); }
