@@ -126,6 +126,7 @@ mod icc_conversion;
 mod pdf;
 mod pdf_pages;
 mod pdf_content;
+mod temporal;
 mod svg_reference;
 mod text;
 mod text_canonical;
