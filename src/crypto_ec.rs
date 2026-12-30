@@ -18,6 +18,9 @@ use std::sync::OnceLock;
 #[path = "crypto_p384_keypair.rs"]
 pub(crate) mod p384_keypair;
 
+#[path = "crypto_p521_keypair.rs"]
+pub(crate) mod p521_keypair;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Curve {
     P256,
