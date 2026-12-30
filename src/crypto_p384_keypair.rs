@@ -625,6 +625,53 @@ mod tests {
     }
 
     #[test]
+    fn rfc5903_p384_ecdh_both_parties() {
+        // RFC 5903 section 8.2 gives two independent scalar/public pairs and
+        // their common affine x. SEC1 adds the uncompressed point prefix.
+        fn bytes<const N: usize>(hex: &str) -> [u8; N] {
+            assert_eq!(hex.len(), 2 * N);
+            let mut output = [0; N];
+            for (index, byte) in output.iter_mut().enumerate() {
+                let pair = &hex[2 * index..2 * index + 2];
+                *byte = u8::from_str_radix(pair, 16).unwrap();
+            }
+            output
+        }
+
+        let initiator = bytes::<48>(concat!(
+            "099F3C7034D4A2C699884D73A375A67F7624EF7C6B3C0F160647B67414DCE655",
+            "E35B538041E649EE3FAEF896783AB194"
+        ));
+        let responder = bytes::<48>(concat!(
+            "41CB0779B4BDB85D47846725FBEC3C9430FAB46CC8DC5060855CC9BDA0AA2942",
+            "E0308312916B8ED2960E4BD55A7448FC"
+        ));
+        let initiator_public = bytes::<97>(concat!(
+            "04",
+            "667842D7D180AC2CDE6F74F37551F55755C7645C20EF73E31634FE72B4C55EE6",
+            "DE3AC808ACB4BDB4C88732AEE95F41AA",
+            "9482ED1FC0EEB9CAFC4984625CCFC23F65032149E0E144ADA024181535A0F38E",
+            "EB9FCFF3C2C947DAE69B4C634573A81C"
+        ));
+        let responder_public = bytes::<97>(concat!(
+            "04",
+            "E558DBEF53EECDE3D3FCCFC1AEA08A89A987475D12FD950D83CFA41732BC509D",
+            "0D1AC43A0336DEF96FDA41D0774A3571",
+            "DCFBEC7AACF3196472169E838430367F66EEBE3C6E70C416DD5F0C68759DD1FF",
+            "F83FA40142209DFF5EAAD96DB9E6386C"
+        ));
+        let shared_x = bytes::<48>(concat!(
+            "11187331C279962D93D604243FD592CB9D0A926F422E47187521287E7156C5C4",
+            "D603135569B9E9D09CF5D4A270F59746"
+        ));
+
+        assert_eq!(public_key(&initiator).unwrap(), initiator_public);
+        assert_eq!(public_key(&responder).unwrap(), responder_public);
+        assert_eq!(shared_secret(&initiator, &responder_public).unwrap(), shared_x);
+        assert_eq!(shared_secret(&responder, &initiator_public).unwrap(), shared_x);
+    }
+
+    #[test]
     fn field_carry_borrow_and_inverse_boundaries() {
         let minus_one = Field::encode(subtract_words(P, [1, 0, 0, 0, 0, 0]).0);
         assert_eq!(Field::ONE.decode(), [1, 0, 0, 0, 0, 0]);
