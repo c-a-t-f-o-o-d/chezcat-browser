@@ -94,6 +94,7 @@ mod qpack;
 mod quic;
 mod referrer_policy_rules;
 mod quic_recovery;
+mod quic_connection;
 mod random;
 mod script_geometry;
 mod scripting;
