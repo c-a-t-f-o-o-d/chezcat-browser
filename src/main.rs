@@ -135,6 +135,7 @@ mod ui;
 mod ui_text;
 mod url;
 mod wasm;
+mod web_audio;
 mod websocket;
 mod wire;
 mod x509;
