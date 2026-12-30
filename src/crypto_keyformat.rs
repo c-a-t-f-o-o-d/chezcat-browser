@@ -3,6 +3,10 @@
 use super::{bit_string_value, decode_exact, decode_prefix, encode, encode_bit_string,
             encode_integer, integer_value, TagClass, Tlv, MAX_VALUE_BYTES};
 
+pub mod private_key {
+    include!("crypto_rsa_private_key.rs");
+}
+
 const RSA_ALGORITHM: &[u8] = &[
     0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7,
     0x0d, 0x01, 0x01, 0x01, 0x05, 0x00,
