@@ -130,6 +130,7 @@ mod temporal;
 mod temporal_durations;
 mod temporal_zones;
 mod sdp;
+mod stun;
 mod svg_reference;
 mod text;
 mod text_canonical;
