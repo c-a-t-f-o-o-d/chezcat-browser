@@ -131,6 +131,8 @@ mod temporal_durations;
 mod temporal_zones;
 mod sdp;
 mod stun;
+mod mime_sniff;
+mod content_disposition;
 mod svg_reference;
 mod text;
 mod text_canonical;
