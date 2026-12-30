@@ -7,6 +7,10 @@ use std::sync::atomic::{Ordering, compiler_fence};
 
 const WORDS: usize = MAX_BYTES / 4;
 
+pub mod montgomery {
+    include!("crypto_rsa_montgomery.rs");
+}
+
 pub struct Integer {
     limbs: [u32; WORDS],
 }
