@@ -1,6 +1,9 @@
 //! Fresh operating-system entropy. No clock/PID/hash fallback is permitted.
 //! The OS supplies random bytes; our code implements the TLS cryptography.
 
+#[path = "crypto_p256_ecdsa.rs"]
+pub(crate) mod p256_ecdsa;
+
 #[path = "crypto_sha1.rs"]
 pub mod sha1;
 
