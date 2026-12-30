@@ -118,6 +118,7 @@ mod av1;
 mod av1_symbols;
 mod avif;
 mod wav;
+mod flac;
 mod svg_reference;
 mod text;
 mod text_canonical;
