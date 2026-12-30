@@ -123,6 +123,7 @@ mod vorbis;
 mod webvtt;
 mod icc;
 mod icc_conversion;
+mod pdf;
 mod svg_reference;
 mod text;
 mod text_canonical;
