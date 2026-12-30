@@ -19,6 +19,7 @@ mod crypto_aes_gcm;
 mod crypto_ec;
 mod crypto_hash;
 mod crypto_rsa;
+mod crypto_rsa_emsa_pkcs1v15;
 mod crypto_sha512;
 mod crypto_x25519;
 mod csp;
