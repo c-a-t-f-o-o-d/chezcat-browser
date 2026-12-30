@@ -3,6 +3,7 @@
 // The Windows message pump owns the interactive methods; headless builds don't.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 mod app;
+mod alt_svc;
 mod audio;
 mod audio_output;
 mod bidi;
@@ -54,6 +55,7 @@ mod html_canvas;
 mod http_cache;
 mod http_auth;
 mod http_field_rules;
+mod http3_connection;
 mod http;
 mod http2;
 mod http3;
@@ -106,6 +108,7 @@ mod secure_context;
 mod storage_key;
 mod web_storage_store;
 mod http_cache_store;
+mod svcb;
 mod svg_reference;
 mod text;
 mod text_canonical;
