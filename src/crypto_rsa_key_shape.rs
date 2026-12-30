@@ -1,8 +1,9 @@
 // Exact bounded product check for the two declared RSA primes. This verifies
-// n = p*q and declared CRT relations, not primality or a timing guarantee.
+// n = p*q, declared CRT relations, and small-factor exclusions; this is not
+// a complete primality proof or a timing guarantee.
 
-use super::{MAX_BYTES, less_than};
-use std::sync::atomic::{Ordering, compiler_fence};
+use super::{less_than, MAX_BYTES};
+use std::sync::atomic::{compiler_fence, Ordering};
 
 struct SecretBytes<const N: usize> {
     bytes: [u8; N],
@@ -79,8 +80,40 @@ fn remainder_matches(input: &[u8], modulus: &[u8], expected: &[u8]) -> bool {
         }
     }
     active[0] == 0
-        && active[1..width - expected.len()].iter().all(|&byte| byte == 0)
+        && active[1..width - expected.len()]
+            .iter()
+            .all(|&byte| byte == 0)
         && active[width - expected.len()..] == *expected
+}
+
+// Reject obvious odd composites before the private RSA operation. A divisor
+// equal to the entire one-octet candidate is a valid small prime. Larger
+// composites without these divisors still need full prime assurance.
+pub fn passes_small_factor_screen(candidate: &[u8]) -> bool {
+    const SMALL_PRIMES: [u16; 53] = [
+        3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89,
+        97, 101, 103, 107, 109, 113, 127, 131, 137, 139, 149, 151, 157, 163, 167, 173, 179, 181,
+        191, 193, 197, 199, 211, 223, 227, 229, 233, 239, 241, 251,
+    ];
+    if candidate.is_empty()
+        || candidate.len() > MAX_BYTES
+        || candidate[0] == 0
+        || candidate[candidate.len() - 1] & 1 == 0
+        || candidate == [1]
+    {
+        return false;
+    }
+    let mut accepted = true;
+    for prime in SMALL_PRIMES {
+        let mut remainder = 0u32;
+        for &octet in candidate {
+            remainder = (remainder * 256 + u32::from(octet)) % u32::from(prime);
+        }
+        if remainder == 0 && !(candidate.len() == 1 && candidate[0] == prime as u8) {
+            accepted = false;
+        }
+    }
+    accepted
 }
 
 /// Verify the canonical two-prime CRT fields from RFC 8017 A.1.2 and 3.2:
@@ -88,14 +121,30 @@ fn remainder_matches(input: &[u8], modulus: &[u8], expected: &[u8]) -> bool {
 /// respective prime-minus-one, and qInv*q = 1 mod p. This is not a primality
 /// test and its arithmetic has no established physical timing guarantee.
 pub fn crt_relations_match(
-    p: &[u8], q: &[u8], e: &[u8], d: &[u8], dp: &[u8], dq: &[u8], qi: &[u8],
+    p: &[u8],
+    q: &[u8],
+    e: &[u8],
+    d: &[u8],
+    dp: &[u8],
+    dq: &[u8],
+    qi: &[u8],
 ) -> bool {
-    if p.is_empty() || q.is_empty() || e.is_empty() || d.is_empty()
-        || p.len() > MAX_BYTES || q.len() > MAX_BYTES
-        || e.len() > MAX_BYTES || d.len() > MAX_BYTES
-        || p[0] == 0 || q[0] == 0 || e[0] == 0 || d[0] == 0
-        || p[p.len() - 1] & 1 == 0 || q[q.len() - 1] & 1 == 0
-        || p == [1] || q == [1]
+    if p.is_empty()
+        || q.is_empty()
+        || e.is_empty()
+        || d.is_empty()
+        || p.len() > MAX_BYTES
+        || q.len() > MAX_BYTES
+        || e.len() > MAX_BYTES
+        || d.len() > MAX_BYTES
+        || p[0] == 0
+        || q[0] == 0
+        || e[0] == 0
+        || d[0] == 0
+        || p[p.len() - 1] & 1 == 0
+        || q[q.len() - 1] & 1 == 0
+        || p == [1]
+        || q == [1]
     {
         return false;
     }
@@ -107,14 +156,23 @@ pub fn crt_relations_match(
     q_minus_one.bytes[q.len() - 1] -= 1;
     let pm1 = &p_minus_one.bytes[..p.len()];
     let qm1 = &q_minus_one.bytes[..q.len()];
-    if !remainder_matches(d, pm1, dp) || !remainder_matches(d, qm1, dq)
-        || !less_than(qi, p) || qi.is_empty() || qi[0] == 0
+    if !remainder_matches(d, pm1, dp)
+        || !remainder_matches(d, qm1, dq)
+        || !less_than(qi, p)
+        || qi.is_empty()
+        || qi[0] == 0
     {
         return false;
     }
-    let Some((edp, edp_len)) = product(e, dp) else { return false; };
-    let Some((edq, edq_len)) = product(e, dq) else { return false; };
-    let Some((q_qi, q_qi_len)) = product(q, qi) else { return false; };
+    let Some((edp, edp_len)) = product(e, dp) else {
+        return false;
+    };
+    let Some((edq, edq_len)) = product(e, dq) else {
+        return false;
+    };
+    let Some((q_qi, q_qi_len)) = product(q, qi) else {
+        return false;
+    };
     remainder_matches(&edp.bytes[..edp_len], pm1, &[1])
         && remainder_matches(&edq.bytes[..edq_len], qm1, &[1])
         && remainder_matches(&q_qi.bytes[..q_qi_len], p, &[1])
@@ -134,6 +192,8 @@ pub fn two_prime_product_matches(modulus: &[u8], p: &[u8], q: &[u8]) -> bool {
         || p == [1]
         || q == [1]
         || p == q
+        || !passes_small_factor_screen(p)
+        || !passes_small_factor_screen(q)
     {
         return false;
     }
@@ -169,7 +229,31 @@ pub fn two_prime_product_matches(modulus: &[u8], p: &[u8], q: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{crt_relations_match, product, remainder_matches, two_prime_product_matches};
+    use super::{
+        crt_relations_match, passes_small_factor_screen, product, remainder_matches,
+        two_prime_product_matches,
+    };
+
+    #[test]
+    fn composite_factors_with_consistent_crt_relations_are_refused() {
+        // The old shape checks admit n=9*11 and consistent declared CRT
+        // relations for e=3, d=27. The factor 9 must now be refused.
+        assert!(crt_relations_match(
+            &[9],
+            &[11],
+            &[3],
+            &[27],
+            &[3],
+            &[7],
+            &[5]
+        ));
+        assert!(!two_prime_product_matches(&[99], &[9], &[11]));
+        assert!(!passes_small_factor_screen(&[0x03, 0x03])); // 3*257
+        assert!(passes_small_factor_screen(&[0x01, 0x02, 0x01])); // 257^2 remains unproved
+        assert!(passes_small_factor_screen(&[3]));
+        assert!(passes_small_factor_screen(&[251]));
+        assert!(passes_small_factor_screen(&[0x01, 0x01])); // 257
+    }
 
     fn magnitude(value: u128) -> Vec<u8> {
         let bytes = value.to_be_bytes();
@@ -180,23 +264,77 @@ mod tests {
     fn crt_relations_match_independent_small_integer_arithmetic() {
         let valid = || crt_relations_match(&[61], &[53], &[17], &[0x0a, 0xc1], &[53], &[49], &[38]);
         assert!(valid());
-        assert!(!crt_relations_match(&[61], &[53], &[17], &[0x0a, 0xc1], &[54], &[49], &[38]));
-        assert!(!crt_relations_match(&[61], &[53], &[17], &[0x0a, 0xc1], &[53], &[48], &[38]));
-        assert!(!crt_relations_match(&[61], &[53], &[17], &[0x0a, 0xc1], &[53], &[49], &[39]));
-        assert!(!crt_relations_match(&[61], &[53], &[19], &[0x0a, 0xc1], &[53], &[49], &[38]));
-        assert!(!crt_relations_match(&[61], &[53], &[17], &[0x0a, 0xc0], &[53], &[49], &[38]));
-        assert!(!crt_relations_match(&[61], &[53], &[17], &[0x0a, 0xc1], &[0, 53], &[49], &[38]));
+        assert!(!crt_relations_match(
+            &[61],
+            &[53],
+            &[17],
+            &[0x0a, 0xc1],
+            &[54],
+            &[49],
+            &[38]
+        ));
+        assert!(!crt_relations_match(
+            &[61],
+            &[53],
+            &[17],
+            &[0x0a, 0xc1],
+            &[53],
+            &[48],
+            &[38]
+        ));
+        assert!(!crt_relations_match(
+            &[61],
+            &[53],
+            &[17],
+            &[0x0a, 0xc1],
+            &[53],
+            &[49],
+            &[39]
+        ));
+        assert!(!crt_relations_match(
+            &[61],
+            &[53],
+            &[19],
+            &[0x0a, 0xc1],
+            &[53],
+            &[49],
+            &[38]
+        ));
+        assert!(!crt_relations_match(
+            &[61],
+            &[53],
+            &[17],
+            &[0x0a, 0xc0],
+            &[53],
+            &[49],
+            &[38]
+        ));
+        assert!(!crt_relations_match(
+            &[61],
+            &[53],
+            &[17],
+            &[0x0a, 0xc1],
+            &[0, 53],
+            &[49],
+            &[38]
+        ));
     }
 
     #[test]
     fn bounded_product_and_remainder_match_u128_oracle() {
         let mut state = 0x4217_6abe_f05d_1c39u64;
         for _ in 0..200 {
-            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             let left_value = (state | 1) as u128;
-            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             let right_value = (state | 1) as u128;
-            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             let modulus = ((state >> 1) | 3) as u128;
             let left = magnitude(left_value);
             let right = magnitude(right_value);
@@ -210,7 +348,11 @@ mod tests {
             bytes[16 - modulus.len()..].copy_from_slice(&modulus);
             let remainder = expected_product % u128::from_be_bytes(bytes);
             if remainder != 0 {
-                assert!(remainder_matches(&actual.bytes[..count], &modulus, &magnitude(remainder)));
+                assert!(remainder_matches(
+                    &actual.bytes[..count],
+                    &modulus,
+                    &magnitude(remainder)
+                ));
             }
         }
     }
