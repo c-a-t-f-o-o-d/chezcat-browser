@@ -128,6 +128,7 @@ mod pdf_pages;
 mod pdf_content;
 mod temporal;
 mod temporal_durations;
+mod temporal_zones;
 mod svg_reference;
 mod text;
 mod text_canonical;
