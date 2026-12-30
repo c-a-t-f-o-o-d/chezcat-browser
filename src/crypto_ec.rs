@@ -748,7 +748,9 @@ mod tests {
         assert!(signature(&der_pair(&order, &[1]), &p.order).is_err());
         assert!(signature(&der_pair(&[1], &order), &p.order).is_err());
         let key = encoded(&p.generator, p);
-        for length in [0, 1, 31, 33, 47, 49, 63, 65] {
+        // The raw WebCrypto entry admits SHA-1; the certificate DER entry
+        // continues to refuse its 20-byte digest.
+        for length in [0, 1, 20, 31, 33, 47, 49, 63, 65] {
             assert!(verify(Curve::P256, &key, &vec![0; length], &der_pair(&[1], &[1])).is_err());
         }
     }
