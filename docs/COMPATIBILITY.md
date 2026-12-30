@@ -116,6 +116,12 @@ The recorded language reference is ECMAScript 2025, edition 16; DOM uses its
 pinned living-specification source. The catalogue preserves those reference
 identities alongside the selected result records.
 
+Development now follows ECMAScript 2026 (ECMA-262, edition 17) and the
+ECMAScript 2026 Internationalization API (ECMA-402, edition 13), and keeps
+earlier editions working. The results recorded here were measured against
+edition 16 and keep that reference until they are measured again. Naming an
+edition is not a claim of conformance to it.
+
 | Record | What must remain explicit |
 | :--- | :--- |
 | Inputs | Exact versions, unmodified distribution bytes, compatible dependencies and retained notices. |
