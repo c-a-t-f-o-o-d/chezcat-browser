@@ -5,6 +5,10 @@
 
 use crate::crypto_rsa::Hash;
 
+pub mod integer {
+    include!("crypto_rsa_integer.rs");
+}
+
 const MAX_BYTES: usize = 512;
 
 fn digest(hash: Hash, message: &[u8]) -> Result<([u8; 64], usize), String> {
