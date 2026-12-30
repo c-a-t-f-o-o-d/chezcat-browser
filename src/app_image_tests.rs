@@ -87,6 +87,8 @@ impl Site {
                         "/ends.ppm" => { mime = "image/x-portable-pixmap"; crate::loader::page_process::tests::ENDS.to_vec() }
                         "/bad.ppm" => { mime = "image/x-portable-pixmap"; b"not an image".to_vec() }
                         "/missing.ppm" => { status = "404 Not Found"; b"missing".to_vec() }
+                        "/small.png" => { mime = "image/png"; include_bytes!("../pages/images/alpha.png").to_vec() }
+                        "/over.png" => { mime = "image/png"; oversized_png() }
                         "/redirect.ppm" => {
                             status = "302 Found";
                             headers = format!("Location: http://localhost:{}/forbidden.ppm\r\n", address.port());
@@ -285,6 +287,18 @@ fn eval(app: &mut App, source: &str) {
     assert_eq!(outcome.errors, 0, "{}", app.scripting.as_ref().unwrap().report());
     if outcome.layout_changed { app.reflow(); }
     app.poll_load();
+}
+/// A well-formed PNG one pixel wider than the largest image that is decoded.
+fn oversized_png() -> Vec<u8> {
+    let mut file = b"\x89PNG\r\n\x1a\n".to_vec();
+    let header = [&16_385u32.to_be_bytes()[..], &1u32.to_be_bytes(), &[8, 6, 0, 0, 0]].concat();
+    for (kind, data) in [(b"IHDR", header), (b"IEND", Vec::new())] {
+        file.extend((data.len() as u32).to_be_bytes());
+        let checked = [&kind[..], &data].concat();
+        file.extend(&checked);
+        file.extend(crate::compression::crc32(&checked).to_be_bytes());
+    }
+    file
 }
 fn image(app: &App) -> usize {
     (0..app.document.nodes.len()).find(|&node| app.document.attr(node, "id") == Some("picture")).unwrap()
@@ -4618,4 +4632,33 @@ fn an_image_outside_of_the_document_loads_beside_a_document_full_of_pictures() {
     wait(&mut app, |app| !app.is_loading());
     eval(&mut app, "if(!/^load[1-9]/.test(seen)||!img.complete)throw Error(seen);");
     assert_eq!(app.images.len(), 4);
+}
+
+#[test]
+fn a_png_refused_for_its_size_leaves_its_request_the_page_and_earlier_images_usable() {
+    let refusal = crate::image::decode_asset_checked(&oversized_png(), &|| Ok(())).unwrap_err();
+    assert!(refusal.contains("dimension limit"), "{refusal}");
+    let site = Site::new();
+    let mut app = open(&site, "/start");
+    wait(&mut app, |app| !app.is_loading());
+    eval(&mut app, "img.src='/small.png';");
+    wait(&mut app, |app| !app.is_loading());
+    let earlier = app.images[&image(&app)].pixels.clone();
+    assert!(!earlier.is_empty());
+    eval(&mut app, "if(loads!==2||errors!==0||!img.naturalWidth)throw Error('first image');\
+var width=img.naturalWidth,otherLoads=0,otherErrors=0,other=document.createElement('img');\
+other.onload=function(){otherLoads++;};other.onerror=function(){otherErrors++;};\
+document.body.appendChild(other);other.src='/over.png';");
+    wait(&mut app, |app| !app.is_loading());
+    assert!(site.requested("/over.png"));
+    // The refused image fails once and is finished; the first one keeps its pixels and its events.
+    eval(&mut app, "if(otherErrors!==1||otherLoads!==0||!other.complete||other.naturalWidth!==0)throw Error('refusal '+otherErrors+' '+otherLoads);\
+if(loads!==2||errors!==0||windows!==1||!img.complete||img.naturalWidth!==width)throw Error('earlier image');");
+    assert_eq!(app.images[&image(&app)].pixels, earlier);
+    // The same element asks again and is answered, and so does the first.
+    eval(&mut app, "other.src='/small.png';");
+    wait(&mut app, |app| !app.is_loading());
+    eval(&mut app, "if(otherLoads!==1||otherErrors!==1||other.naturalWidth!==width)throw Error('recovery');img.src='/two.ppm';");
+    wait(&mut app, |app| !app.is_loading());
+    eval(&mut app, "if(loads!==3||errors!==0||img.naturalHeight!==3)throw Error('later request');");
 }
