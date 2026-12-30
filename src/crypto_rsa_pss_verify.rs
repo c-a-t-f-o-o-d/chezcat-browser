@@ -53,16 +53,7 @@ pub fn verify_pss_native(
     let h = &em[db_len..db_len + hash_len];
     let mut db = [0u8; MAX_BYTES];
     db[..db_len].copy_from_slice(&em[..db_len]);
-    let mut input = [0u8; 68];
-    input[..hash_len].copy_from_slice(h);
-    for (counter, chunk) in db[..db_len].chunks_mut(hash_len).enumerate() {
-        input[hash_len..hash_len + 4].copy_from_slice(&(counter as u32).to_be_bytes());
-        let (mask, length) = digest(hash, &input[..hash_len + 4])?;
-        debug_assert_eq!(length, hash_len);
-        for (byte, mask_byte) in chunk.iter_mut().zip(&mask[..hash_len]) {
-            *byte ^= *mask_byte;
-        }
-    }
+    super::mgf1::xor_into(hash, h, &mut db[..db_len])?;
     db[0] &= high_mask;
     let separator = db_len - salt_len - 1;
     difference |= db[..separator].iter().fold(0u8, |v, &b| v | b);
@@ -80,7 +71,6 @@ pub fn verify_pss_native(
     }
     preimage.fill(0);
     db.fill(0);
-    input.fill(0);
     encoded.fill(0);
     if difference != 0 { return Err(INVALID.into()); }
     Ok(())

@@ -9,6 +9,10 @@ pub mod integer {
     include!("crypto_rsa_integer.rs");
 }
 
+pub mod mgf1 {
+    include!("crypto_rsa_mgf1.rs");
+}
+
 pub mod signing {
     include!("crypto_rsa_sign.rs");
 }

@@ -25,6 +25,17 @@ impl Drop for EncodedPss {
     }
 }
 
+struct Preimage([u8; 8 + 64 + MAX_BYTES]);
+
+impl Drop for Preimage {
+    fn drop(&mut self) {
+        for byte in &mut self.0 {
+            unsafe { std::ptr::write_volatile(byte, 0) };
+        }
+        compiler_fence(Ordering::SeqCst);
+    }
+}
+
 pub fn encode_pss(
     hash: SigningHash,
     message: &[u8],
@@ -45,10 +56,10 @@ pub fn encode_pss(
     if salt.len() > db_len.saturating_sub(1) {
         return Err("RSA-PSS salt length exceeds encoded message capacity.".into());
     }
-    let mut preimage = [0u8; 8 + 64 + MAX_BYTES];
-    preimage[8..8 + hash_len].copy_from_slice(&message_hash[..hash_len]);
-    preimage[8 + hash_len..8 + hash_len + salt.len()].copy_from_slice(salt);
-    let (h, length) = digest(hash, &preimage[..8 + hash_len + salt.len()])?;
+    let mut preimage = Preimage([0; 8 + 64 + MAX_BYTES]);
+    preimage.0[8..8 + hash_len].copy_from_slice(&message_hash[..hash_len]);
+    preimage.0[8 + hash_len..8 + hash_len + salt.len()].copy_from_slice(salt);
+    let (h, length) = digest(hash, &preimage.0[..8 + hash_len + salt.len()])?;
     debug_assert_eq!(length, hash_len);
     let mut encoded = EncodedPss {
         bytes: [0; MAX_BYTES],
@@ -57,21 +68,10 @@ pub fn encode_pss(
     let separator = db_len - salt.len() - 1;
     encoded.bytes[separator] = 1;
     encoded.bytes[separator + 1..db_len].copy_from_slice(salt);
-    let mut mgf_input = [0u8; 68];
-    mgf_input[..hash_len].copy_from_slice(&h[..hash_len]);
-    for (counter, chunk) in encoded.bytes[..db_len].chunks_mut(hash_len).enumerate() {
-        mgf_input[hash_len..hash_len + 4].copy_from_slice(&(counter as u32).to_be_bytes());
-        let (mask, mask_len) = digest(hash, &mgf_input[..hash_len + 4])?;
-        debug_assert_eq!(mask_len, hash_len);
-        for (byte, mask_byte) in chunk.iter_mut().zip(&mask[..hash_len]) {
-            *byte ^= *mask_byte;
-        }
-    }
+    super::super::mgf1::xor_into(hash, &h[..hash_len], &mut encoded.bytes[..db_len])?;
     encoded.bytes[0] &= 0xff >> (8 * em_len - em_bits);
     encoded.bytes[db_len..db_len + hash_len].copy_from_slice(&h[..hash_len]);
     encoded.bytes[em_len - 1] = 0xbc;
-    preimage.fill(0);
-    mgf_input.fill(0);
     Ok(encoded)
 }
 

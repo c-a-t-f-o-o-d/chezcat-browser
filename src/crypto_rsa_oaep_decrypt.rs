@@ -68,23 +68,7 @@ fn valid_key(key: &RsaPrivateMaterial<'_>) -> bool {
 }
 
 fn xor_mgf1(hash: SigningHash, seed: &[u8], output: &mut [u8]) -> Result<(), String> {
-    if seed.len() > MAX_BYTES - 4 || output.len() > MAX_BYTES {
-        return Err(INVALID.into());
-    }
-    let (_, hash_len) = digest(hash, &[]).map_err(|_| INVALID)?;
-    let mut input = Sensitive([0; MAX_BYTES]);
-    input.0[..seed.len()].copy_from_slice(seed);
-    for (counter, chunk) in output.chunks_mut(hash_len).enumerate() {
-        let counter = u32::try_from(counter).map_err(|_| INVALID)?;
-        input.0[seed.len()..seed.len() + 4].copy_from_slice(&counter.to_be_bytes());
-        let (mut block, length) = digest(hash, &input.0[..seed.len() + 4]).map_err(|_| INVALID)?;
-        debug_assert_eq!(length, hash_len);
-        for (byte, mask) in chunk.iter_mut().zip(&block[..hash_len]) {
-            *byte ^= *mask;
-        }
-        block.fill(0);
-    }
-    Ok(())
+    super::mgf1::xor_into(hash, seed, output).map_err(|_| INVALID.into())
 }
 
 /// Decrypt a modulus-width OAEP ciphertext with an actual selected two-prime
