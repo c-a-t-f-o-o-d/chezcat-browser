@@ -75,28 +75,6 @@ pub fn encrypt_oaep_native(
     encrypt_with_seed(modulus, exponent, hash, message, label, &seed.bytes[..hash_len])
 }
 
-fn xor_mgf1(hash: SigningHash, seed: &[u8], output: &mut [u8]) -> Result<(), String> {
-    if seed.len() > MAX_BYTES - 4 || output.len() > MAX_BYTES {
-        return Err("RSA-OAEP mask exceeds the selected finite bound.".into());
-    }
-    let (_, hash_len) = digest(hash, &[])?;
-    let mut input = Encoding { bytes: [0; MAX_BYTES] };
-    input.bytes[..seed.len()].copy_from_slice(seed);
-    for (counter, chunk) in output.chunks_mut(hash_len).enumerate() {
-        let counter = u32::try_from(counter).map_err(|_| "RSA-OAEP mask is too long.")?;
-        let mut block = [0u8; 64];
-        input.bytes[seed.len()..seed.len() + 4].copy_from_slice(&counter.to_be_bytes());
-        let (digest_bytes, length) = digest(hash, &input.bytes[..seed.len() + 4])?;
-        debug_assert_eq!(length, hash_len);
-        block[..hash_len].copy_from_slice(&digest_bytes[..hash_len]);
-        for (byte, mask_byte) in chunk.iter_mut().zip(&block[..hash_len]) {
-            *byte ^= *mask_byte;
-        }
-        block.fill(0);
-    }
-    Ok(())
-}
-
 fn encrypt_with_seed(
     modulus: &[u8],
     exponent: &[u8],
@@ -123,9 +101,9 @@ fn encrypt_with_seed(
     let separator = db_len - message.len() - 1;
     masked_db[separator] = 1;
     masked_db[separator + 1..].copy_from_slice(message);
-    xor_mgf1(hash, seed, masked_db)?;
+    super::mgf1::xor_into(hash, seed, masked_db)?;
     masked_seed.copy_from_slice(seed);
-    xor_mgf1(hash, masked_db, masked_seed)?;
+    super::mgf1::xor_into(hash, masked_db, masked_seed)?;
     let context = Montgomery::new(modulus)?;
     let input = Integer::from_octets(&encoded.bytes[..width])?;
     let public = Integer::from_octets(exponent)?;
