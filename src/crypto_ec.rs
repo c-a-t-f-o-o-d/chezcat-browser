@@ -112,17 +112,37 @@ pub fn verify_p256_raw(
     digest: &[u8],
     signature_raw: &[u8],
 ) -> Result<bool, String> {
+    verify_raw(Curve::P256, uncompressed, digest, signature_raw)
+}
+
+/// Verify a fixed-width 48-byte r || 48-byte s P-384 ECDSA signature.
+/// Invalid signatures return `false`; an invalid public point is a key error.
+pub fn verify_p384_raw(
+    uncompressed: &[u8],
+    digest: &[u8],
+    signature_raw: &[u8],
+) -> Result<bool, String> {
+    verify_raw(Curve::P384, uncompressed, digest, signature_raw)
+}
+
+fn verify_raw(
+    curve: Curve,
+    uncompressed: &[u8],
+    digest: &[u8],
+    signature_raw: &[u8],
+) -> Result<bool, String> {
     if !matches!(digest.len(), 20 | 32 | 48 | 64) {
-        return Err("P-256 ECDSA requires a selected SHA-1/256/384/512 digest.".into());
+        return Err("Raw ECDSA requires a selected SHA-1/256/384/512 digest.".into());
     }
-    let parameters = parameters(Curve::P256);
+    let parameters = parameters(curve);
     let public = parameters.point(uncompressed)?;
-    if signature_raw.len() != 64 {
+    let width = parameters.order.words * 8;
+    if signature_raw.len() != width * 2 {
         return Ok(false);
     }
     let order = &parameters.order;
-    let r = from_be(&signature_raw[..32]);
-    let s = from_be(&signature_raw[32..]);
+    let r = from_be(&signature_raw[..width]);
+    let s = from_be(&signature_raw[width..]);
     if r == ZERO || s == ZERO
         || compare(&r, &order.modulus, order.words) != Ordering::Less
         || compare(&s, &order.modulus, order.words) != Ordering::Less
@@ -693,6 +713,78 @@ mod tests {
         identity[0] = 4;
         assert!(verify_p256_raw(&identity, &digest, &raw).is_err());
         assert!(verify_p256_raw(&key, &[0; 21], &raw).is_err());
+    }
+
+    #[test]
+    fn rfc6979_p384_raw_verification_across_selected_hashes() {
+        // RFC 6979 A.2.6: both messages, each with SHA-1/256/384/512.
+        let key = bytes("04EC3A4E415B4E19A4568618029F427FA5DA9A8BC4AE92E02E06AAE5286B300C64DEF8F0EA9055866064A254515480BC138015D9B72D7D57244EA8EF9AC0C621896708A59367F9DFB9F54CA84B3F1C9DB1288B231C3AE0D4FE7344FD2533264720");
+        let vectors = [
+            (b"sample".as_slice(), 0, "EC748D839243D6FBEF4FC5C4859A7DFFD7F3ABDDF72014540C16D73309834FA37B9BA002899F6FDA3A4A9386790D4EB2", "A3BCFA947BEEF4732BF247AC17F71676CB31A847B9FF0CBC9C9ED4C1A5B3FACF26F49CA031D4857570CCB5CA4424A443"),
+            (b"sample".as_slice(), 1, "21B13D1E013C7FA1392D03C5F99AF8B30C570C6F98D4EA8E354B63A21D3DAA33BDE1E888E63355D92FA2B3C36D8FB2CD", "F3AA443FB107745BF4BD77CB3891674632068A10CA67E3D45DB2266FA7D1FEEBEFDC63ECCD1AC42EC0CB8668A4FA0AB0"),
+            (b"sample".as_slice(), 2, "94EDBB92A5ECB8AAD4736E56C691916B3F88140666CE9FA73D64C4EA95AD133C81A648152E44ACF96E36DD1E80FABE46", "99EF4AEB15F178CEA1FE40DB2603138F130E740A19624526203B6351D0A3A94FA329C145786E679E7B82C71A38628AC8"),
+            (b"sample".as_slice(), 3, "ED0959D5880AB2D869AE7F6C2915C6D60F96507F9CB3E047C0046861DA4A799CFE30F35CC900056D7C99CD7882433709", "512C8CCEEE3890A84058CE1E22DBC2198F42323CE8ACA9135329F03C068E5112DC7CC3EF3446DEFCEB01A45C2667FDD5"),
+            (b"test".as_slice(), 0, "4BC35D3A50EF4E30576F58CD96CE6BF638025EE624004A1F7789A8B8E43D0678ACD9D29876DAF46638645F7F404B11C7", "D5A6326C494ED3FF614703878961C0FDE7B2C278F9A65FD8C4B7186201A2991695BA1C84541327E966FA7B50F7382282"),
+            (b"test".as_slice(), 1, "6D6DEFAC9AB64DABAFE36C6BF510352A4CC27001263638E5B16D9BB51D451559F918EEDAF2293BE5B475CC8F0188636B", "2D46F3BECBCC523D5F1A1256BF0C9B024D879BA9E838144C8BA6BAEB4B53B47D51AB373F9845C0514EEFB14024787265"),
+            (b"test".as_slice(), 2, "8203B63D3C853E8D77227FB377BCF7B7B772E97892A80F36AB775D509D7A5FEB0542A7F0812998DA8F1DD3CA3CF023DB", "DDD0760448D42D8A43AF45AF836FCE4DE8BE06B485E9B61B827C2F13173923E06A739F040649A667BF3B828246BAA5A5"),
+            (b"test".as_slice(), 3, "A0D5D090C9980FAF3C2CE57B7AE951D31977DD11C775D314AF55F76C676447D06FB6495CD21B4B6E340FC236584FB277", "976984E59B4C77B0E8E4460DCA3D9F20E07B9BB1F63BEEFAF576F6B2E8B224634A2092CD3792E0159AD9CEE37659C736"),
+        ];
+        for (message, hash, r, s) in vectors {
+            let digest: Vec<u8> = match hash {
+                0 => sha1_for_vectors::sha1(message).unwrap().to_vec(),
+                1 => crate::crypto_hash::sha256(message).to_vec(),
+                2 => crate::crypto_sha512::sha384(message).to_vec(),
+                _ => crate::crypto_sha512::sha512(message).to_vec(),
+            };
+            let mut raw = bytes(r);
+            raw.extend_from_slice(&bytes(s));
+            assert_eq!(raw.len(), 96);
+            assert_eq!(verify_p384_raw(&key, &digest, &raw), Ok(true));
+            let mut changed_digest = digest.clone();
+            changed_digest[0] ^= 1;
+            assert_eq!(verify_p384_raw(&key, &changed_digest, &raw), Ok(false));
+            let mut changed_key = key.clone();
+            *changed_key.last_mut().unwrap() ^= 1;
+            assert!(verify_p384_raw(&changed_key, &digest, &raw).is_err());
+            raw[0] ^= 1;
+            assert_eq!(verify_p384_raw(&key, &digest, &raw), Ok(false));
+        }
+    }
+
+    #[test]
+    fn p384_raw_signature_width_range_high_s_and_point_refusals() {
+        let parameters = parameters(Curve::P384);
+        let key = bytes("04EC3A4E415B4E19A4568618029F427FA5DA9A8BC4AE92E02E06AAE5286B300C64DEF8F0EA9055866064A254515480BC138015D9B72D7D57244EA8EF9AC0C621896708A59367F9DFB9F54CA84B3F1C9DB1288B231C3AE0D4FE7344FD2533264720");
+        let digest = crate::crypto_sha512::sha384(b"sample");
+        let r = bytes("94EDBB92A5ECB8AAD4736E56C691916B3F88140666CE9FA73D64C4EA95AD133C81A648152E44ACF96E36DD1E80FABE46");
+        let s = bytes("99EF4AEB15F178CEA1FE40DB2603138F130E740A19624526203B6351D0A3A94FA329C145786E679E7B82C71A38628AC8");
+        let mut raw = r.clone();
+        raw.extend_from_slice(&s);
+        assert_eq!(verify_p384_raw(&key, &digest, &raw), Ok(true));
+        let order = bytes("FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFC7634D81F4372DDF581A0DB248B0A77AECEC196ACCC52973");
+        for half in 0..2 {
+            for value in [&[0u8; 48][..], order.as_slice()] {
+                let mut bad = raw.clone();
+                bad[half * 48..half * 48 + 48].copy_from_slice(value);
+                assert_eq!(verify_p384_raw(&key, &digest, &bad), Ok(false));
+            }
+        }
+        for length in [0, 1, 48, 95] {
+            assert_eq!(verify_p384_raw(&key, &digest, &raw[..length]), Ok(false));
+        }
+        let mut too_long = raw.clone();
+        too_long.push(0);
+        assert_eq!(verify_p384_raw(&key, &digest, &too_long), Ok(false));
+        let other_s = parameters.order.subtract(&ZERO, &from_be(&s));
+        let mut alternate = r;
+        for index in (0..48).rev() {
+            alternate.push((other_s[index / 8] >> (8 * (index % 8))) as u8);
+        }
+        assert_eq!(verify_p384_raw(&key, &digest, &alternate), Ok(true));
+        let mut identity = [0u8; 97];
+        identity[0] = 4;
+        assert!(verify_p384_raw(&identity, &digest, &raw).is_err());
+        assert!(verify_p384_raw(&key, &[0; 21], &raw).is_err());
     }
 
     #[test]
