@@ -113,6 +113,7 @@ mod web_audio_sources;
 mod web_audio_filters;
 mod web_audio_graph;
 mod isobmff;
+mod isobmff_fragments;
 mod svg_reference;
 mod text;
 mod text_canonical;
