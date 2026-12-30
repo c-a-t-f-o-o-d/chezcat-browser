@@ -599,8 +599,10 @@ mod tests {
                     .field
                     .multiply(&expected.y, &parameters.field.multiply(&z2, &reciprocal)),
             );
-            assert_eq!(&ours[1..49], &to_be(x));
-            assert_eq!(&ours[49..], &to_be(y));
+            assert!(x[6..].iter().all(|&word| word == 0));
+            assert!(y[6..].iter().all(|&word| word == 0));
+            assert_eq!(&ours[1..49], &to_be(x[..6].try_into().unwrap()));
+            assert_eq!(&ours[49..], &to_be(y[..6].try_into().unwrap()));
         }
     }
 

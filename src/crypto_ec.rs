@@ -1,6 +1,6 @@
-//! Original, bounded ECDSA public verification for NIST P-256 and P-384.
+//! Original, bounded ECDSA public verification for NIST P-256, P-384 and P-521.
 //!
-//! Domain constants: NIST SP 800-186, sections 3.2.1.3 and 3.2.1.4.
+//! Domain constants: NIST SP 800-186, sections 3.2.1.3 through 3.2.1.5.
 //! Verification: FIPS 186-5, section 6.4.2. Point encoding: RFC 5480.
 //! <https://doi.org/10.6028/NIST.SP.800-186>
 //! <https://doi.org/10.6028/NIST.FIPS.186-5>
@@ -31,12 +31,12 @@ pub enum Curve {
     P384,
 }
 
-// Little-endian limbs. The upper two limbs stay zero for P-256. Every field
+// Little-endian limbs. Unused upper limbs stay zero. Every field
 // operation returns the unique representative below its modulus.
-type Number = [u64; 6];
-const ZERO: Number = [0; 6];
-const ONE: Number = [1, 0, 0, 0, 0, 0];
-const TWO: Number = [2, 0, 0, 0, 0, 0];
+type Number = [u64; 9];
+const ZERO: Number = [0; 9];
+const ONE: Number = [1, 0, 0, 0, 0, 0, 0, 0, 0];
+const TWO: Number = [2, 0, 0, 0, 0, 0, 0, 0, 0];
 const INVALID: &str = "ECDSA signature verification failed.";
 
 struct Modular {
@@ -72,6 +72,7 @@ impl Point {
 struct Parameters {
     field: Modular,
     order: Modular,
+    encoding_bytes: usize,
     b: Number,
     generator: Affine,
 }
@@ -112,7 +113,7 @@ pub fn verify_p256_raw(
     digest: &[u8],
     signature_raw: &[u8],
 ) -> Result<bool, String> {
-    verify_raw(Curve::P256, uncompressed, digest, signature_raw)
+    verify_raw(parameters(Curve::P256), uncompressed, digest, signature_raw)
 }
 
 /// Verify a fixed-width 48-byte r || 48-byte s P-384 ECDSA signature.
@@ -122,11 +123,21 @@ pub fn verify_p384_raw(
     digest: &[u8],
     signature_raw: &[u8],
 ) -> Result<bool, String> {
-    verify_raw(Curve::P384, uncompressed, digest, signature_raw)
+    verify_raw(parameters(Curve::P384), uncompressed, digest, signature_raw)
+}
+
+/// Verify a fixed-width 66-byte r || 66-byte s P-521 ECDSA signature.
+/// Only public verification arithmetic is used; invalid signatures are false.
+pub fn verify_p521_raw(
+    uncompressed: &[u8],
+    digest: &[u8],
+    signature_raw: &[u8],
+) -> Result<bool, String> {
+    verify_raw(p521_parameters(), uncompressed, digest, signature_raw)
 }
 
 fn verify_raw(
-    curve: Curve,
+    parameters: &Parameters,
     uncompressed: &[u8],
     digest: &[u8],
     signature_raw: &[u8],
@@ -134,9 +145,8 @@ fn verify_raw(
     if !matches!(digest.len(), 20 | 32 | 48 | 64) {
         return Err("Raw ECDSA requires a selected SHA-1/256/384/512 digest.".into());
     }
-    let parameters = parameters(curve);
     let public = parameters.point(uncompressed)?;
-    let width = parameters.order.words * 8;
+    let width = parameters.encoding_bytes;
     if signature_raw.len() != width * 2 {
         return Ok(false);
     }
@@ -160,8 +170,8 @@ fn verify_integers(
     s: &Number,
 ) -> Result<(), String> {
     let order = &parameters.order;
-    // Both orders have exactly 256/384 bits, so truncation ends on a byte.
-    let mut e = from_be(&digest[..digest.len().min(order.words * 8)]);
+    // P-256/P-384 truncate on a byte; selected hashes are shorter than 521 bits.
+    let mut e = from_be(&digest[..digest.len().min(parameters.encoding_bytes)]);
     if compare(&e, &order.modulus, order.words) != Ordering::Less {
         e = difference(&e, &order.modulus, order.words).0;
     }
@@ -192,7 +202,7 @@ fn verify_integers(
 impl Parameters {
     fn new(curve: Curve) -> Self {
         // These are mathematical domain parameters, not implementation data
-        // from another library. a=-3 and cofactor=1 on both curves.
+        // from another library. a=-3 and cofactor=1 on all three curves.
         let (words, p, n, b, gx, gy) = match curve {
             Curve::P256 => (
                 4,
@@ -211,6 +221,32 @@ impl Parameters {
                 hex_number("3617DE4A96262C6F5D9E98BF9292DC29F8F41DBD289A147CE9DA3113B5F0B8C00A60B1CE1D7E819D7A431D7C90EA0E5F"),
             ),
         };
+        Self::from_domain(words, words * 8, p, n, b, gx, gy)
+    }
+
+    fn p521() -> Self {
+        // NIST SP 800-186 section 3.2.1.5. Nine limbs hold 521 bits,
+        // while SEC1 coordinates and raw signature halves use 66 bytes.
+        Self::from_domain(
+            9,
+            66,
+            hex_number("01FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF"),
+            hex_number("01FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFA51868783BF2F966B7FCC0148F709A5D03BB5C9B8899C47AEBB6FB71E91386409"),
+            hex_number("0051953EB9618E1C9A1F929A21A0B68540EEA2DA725B99B315F3B8B489918EF109E156193951EC7E937B1652C0BD3BB1BF073573DF883D2C34F1EF451FD46B503F00"),
+            hex_number("00C6858E06B70404E9CD9E3ECB662395B4429C648139053FB521F828AF606B4D3DBAA14B5E77EFE75928FE1DC127A2FFA8DE3348B3C1856A429BF97E7E31C2E5BD66"),
+            hex_number("011839296A789A3BC0045C8A5FB42C7D1BD998F54449579B446817AFBD17273E662C97EE72995EF42640C550B9013FAD0761353C7086A272C24088BE94769FD16650"),
+        )
+    }
+
+    fn from_domain(
+        words: usize,
+        encoding_bytes: usize,
+        p: Number,
+        n: Number,
+        b: Number,
+        gx: Number,
+        gy: Number,
+    ) -> Self {
         let field = Modular::new(p, words);
         let b = field.encode(&b);
         let generator = Affine {
@@ -220,15 +256,16 @@ impl Parameters {
         Self {
             field,
             order: Modular::new(n, words),
+            encoding_bytes,
             b,
             generator,
         }
     }
 
     fn point(&self, input: &[u8]) -> Result<Affine, String> {
-        let width = self.field.words * 8;
+        let width = self.encoding_bytes;
         if input.len() != 1 + 2 * width || input[0] != 4 {
-            return Err("An EC key must be an uncompressed P-256/P-384 SEC1 point.".into());
+            return Err("An EC key must be an uncompressed SEC1 point on the selected curve.".into());
         }
         let x = from_be(&input[1..1 + width]);
         let y = from_be(&input[1 + width..]);
@@ -338,6 +375,11 @@ fn parameters(curve: Curve) -> &'static Parameters {
     }
 }
 
+fn p521_parameters() -> &'static Parameters {
+    static P521: OnceLock<Parameters> = OnceLock::new();
+    P521.get_or_init(Parameters::p521)
+}
+
 impl Modular {
     fn new(modulus: Number, words: usize) -> Self {
         // Newton lifting in Z/(2^64): each step doubles the correct bits.
@@ -383,7 +425,7 @@ impl Modular {
     }
 
     fn multiply(&self, left: &Number, right: &Number) -> Number {
-        let mut wide = [0u64; 14];
+        let mut wide = [0u64; 20];
         let n = self.words;
         // Full fixed-width product. A product plus one limb and carry is at
         // most 2^128-1, so each u128 accumulator fits without wrapping.
@@ -494,7 +536,7 @@ fn difference(left: &Number, right: &Number, words: usize) -> (Number, u64) {
 }
 
 fn from_be(bytes: &[u8]) -> Number {
-    debug_assert!(bytes.len() <= 48);
+    debug_assert!(bytes.len() <= 72);
     let mut value = ZERO;
     for (index, &byte) in bytes.iter().rev().enumerate() {
         value[index / 8] |= u64::from(byte) << (8 * (index % 8));
@@ -504,7 +546,7 @@ fn from_be(bytes: &[u8]) -> Number {
 
 const fn hex_number(text: &str) -> Number {
     let bytes = text.as_bytes();
-    assert!(bytes.len() <= 96);
+    assert!(bytes.len() <= 144);
     let mut value = ZERO;
     let mut index = 0;
     while index < bytes.len() {
@@ -591,7 +633,7 @@ mod tests {
         let mut output = vec![4];
         for coordinate in [point.x, point.y] {
             let value = parameters.field.decode(&coordinate);
-            for index in (0..parameters.field.words * 8).rev() {
+            for index in (0..parameters.encoding_bytes).rev() {
                 output.push((value[index / 8] >> (8 * (index % 8))) as u8);
             }
         }
@@ -785,6 +827,85 @@ mod tests {
         identity[0] = 4;
         assert!(verify_p384_raw(&identity, &digest, &raw).is_err());
         assert!(verify_p384_raw(&key, &[0; 21], &raw).is_err());
+    }
+
+    #[test]
+    fn rfc6979_p521_raw_verification_across_selected_hashes() {
+        // RFC 6979 A.2.7: two messages and four registered digest choices.
+        let key = bytes("0401894550D0785932E00EAA23B694F213F8C3121F86DC97A04E5A7167DB4E5BCD371123D46E45DB6B5D5370A7F20FB633155D38FFA16D2BD761DCAC474B9A2F5023A400493101C962CD4D2FDDF782285E64584139C2F91B47F87FF82354D6630F746A28A0DB25741B5B34A828008B22ACC23F924FAAFBD4D33F81EA66956DFEAA2BFDFCF5");
+        let vectors = [
+            (b"sample".as_slice(), 1, "00343B6EC45728975EA5CBA6659BBB6062A5FF89EEA58BE3C80B619F322C87910FE092F7D45BB0F8EEE01ED3F20BABEC079D202AE677B243AB40B5431D497C55D75D", "00E7B0E675A9B24413D448B8CC119D2BF7B2D2DF032741C096634D6D65D0DBE3D5694625FB9E8104D3B842C1B0E2D0B98BEA19341E8676AEF66AE4EBA3D5475D5D16"),
+            (b"sample".as_slice(), 256, "01511BB4D675114FE266FC4372B87682BAECC01D3CC62CF2303C92B3526012659D16876E25C7C1E57648F23B73564D67F61C6F14D527D54972810421E7D87589E1A7", "004A171143A83163D6DF460AAF61522695F207A58B95C0644D87E52AA1A347916E4F7A72930B1BC06DBE22CE3F58264AFD23704CBB63B29B931F7DE6C9D949A7ECFC"),
+            (b"sample".as_slice(), 384, "01EA842A0E17D2DE4F92C15315C63DDF72685C18195C2BB95E572B9C5136CA4B4B576AD712A52BE9730627D16054BA40CC0B8D3FF035B12AE75168397F5D50C67451", "01F21A3CEE066E1961025FB048BD5FE2B7924D0CD797BABE0A83B66F1E35EEAF5FDE143FA85DC394A7DEE766523393784484BDF3E00114A1C857CDE1AA203DB65D61"),
+            (b"sample".as_slice(), 512, "00C328FAFCBD79DD77850370C46325D987CB525569FB63C5D3BC53950E6D4C5F174E25A1EE9017B5D450606ADD152B534931D7D4E8455CC91F9B15BF05EC36E377FA", "00617CCE7CF5064806C467F678D3B4080D6F1CC50AF26CA209417308281B68AF282623EAA63E5B5C0723D8B8C37FF0777B1A20F8CCB1DCCC43997F1EE0E44DA4A67A"),
+            (b"test".as_slice(), 1, "013BAD9F29ABE20DE37EBEB823C252CA0F63361284015A3BF430A46AAA80B87B0693F0694BD88AFE4E661FC33B094CD3B7963BED5A727ED8BD6A3A202ABE009D0367", "01E9BB81FF7944CA409AD138DBBEE228E1AFCC0C890FC78EC8604639CB0DBDC90F717A99EAD9D272855D00162EE9527567DD6A92CBD629805C0445282BBC916797FF"),
+            (b"test".as_slice(), 256, "000E871C4A14F993C6C7369501900C4BC1E9C7B0B4BA44E04868B30B41D8071042EB28C4C250411D0CE08CD197E4188EA4876F279F90B3D8D74A3C76E6F1E4656AA8", "00CD52DBAA33B063C3A6CD8058A1FB0A46A4754B034FCC644766CA14DA8CA5CA9FDE00E88C1AD60CCBA759025299079D7A427EC3CC5B619BFBC828E7769BCD694E86"),
+            (b"test".as_slice(), 384, "014BEE21A18B6D8B3C93FAB08D43E739707953244FDBE924FA926D76669E7AC8C89DF62ED8975C2D8397A65A49DCC09F6B0AC62272741924D479354D74FF6075578C", "0133330865C067A0EAF72362A65E2D7BC4E461E8C8995C3B6226A21BD1AA78F0ED94FE536A0DCA35534F0CD1510C41525D163FE9D74D134881E35141ED5E8E95B979"),
+            (b"test".as_slice(), 512, "013E99020ABF5CEE7525D16B69B229652AB6BDF2AFFCAEF38773B4B7D08725F10CDB93482FDCC54EDCEE91ECA4166B2A7C6265EF0CE2BD7051B7CEF945BABD47EE6D", "01FBD0013C674AA79CB39849527916CE301C66EA7CE8B80682786AD60F98F7E78A19CA69EFF5C57400E3B3A0AD66CE0978214D13BAF4E9AC60752F7B155E2DE4DCE3"),
+        ];
+        for (message, hash, r, s) in vectors {
+            let digest: Vec<u8> = match hash {
+                1 => sha1_for_vectors::sha1(message).unwrap().to_vec(),
+                256 => crate::crypto_hash::sha256(message).to_vec(),
+                384 => crate::crypto_sha512::sha384(message).to_vec(),
+                _ => crate::crypto_sha512::sha512(message).to_vec(),
+            };
+            let mut raw = bytes(r);
+            raw.extend_from_slice(&bytes(s));
+            assert_eq!(raw.len(), 132);
+            assert_eq!(verify_p521_raw(&key, &digest, &raw), Ok(true));
+            let mut altered_digest = digest.clone();
+            altered_digest[0] ^= 1;
+            assert_eq!(verify_p521_raw(&key, &altered_digest, &raw), Ok(false));
+            let mut altered_key = key.clone();
+            *altered_key.last_mut().unwrap() ^= 1;
+            assert!(verify_p521_raw(&altered_key, &digest, &raw).is_err());
+            raw[0] ^= 1;
+            assert_eq!(verify_p521_raw(&key, &digest, &raw), Ok(false));
+        }
+    }
+
+    #[test]
+    fn p521_raw_signature_width_range_high_s_and_point_refusals() {
+        let parameters = p521_parameters();
+        let generator = encoded(&parameters.generator, parameters);
+        assert_eq!(generator.len(), 133);
+        parameters.point(&generator).unwrap();
+        assert_eq!(parameters.combination(&parameters.order.modulus, &ZERO, &parameters.generator).z, ZERO);
+        let key = bytes("0401894550D0785932E00EAA23B694F213F8C3121F86DC97A04E5A7167DB4E5BCD371123D46E45DB6B5D5370A7F20FB633155D38FFA16D2BD761DCAC474B9A2F5023A400493101C962CD4D2FDDF782285E64584139C2F91B47F87FF82354D6630F746A28A0DB25741B5B34A828008B22ACC23F924FAAFBD4D33F81EA66956DFEAA2BFDFCF5");
+        let digest = crate::crypto_hash::sha256(b"sample");
+        let r = bytes("01511BB4D675114FE266FC4372B87682BAECC01D3CC62CF2303C92B3526012659D16876E25C7C1E57648F23B73564D67F61C6F14D527D54972810421E7D87589E1A7");
+        let s = bytes("004A171143A83163D6DF460AAF61522695F207A58B95C0644D87E52AA1A347916E4F7A72930B1BC06DBE22CE3F58264AFD23704CBB63B29B931F7DE6C9D949A7ECFC");
+        let mut raw = r.clone();
+        raw.extend_from_slice(&s);
+        assert_eq!(verify_p521_raw(&key, &digest, &raw), Ok(true));
+        let order = bytes("01FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFA51868783BF2F966B7FCC0148F709A5D03BB5C9B8899C47AEBB6FB71E91386409");
+        for half in 0..2 {
+            for value in [&[0u8; 66][..], order.as_slice()] {
+                let mut bad = raw.clone();
+                bad[half * 66..half * 66 + 66].copy_from_slice(value);
+                assert_eq!(verify_p521_raw(&key, &digest, &bad), Ok(false));
+            }
+        }
+        for length in [0, 1, 66, 131] {
+            assert_eq!(verify_p521_raw(&key, &digest, &raw[..length]), Ok(false));
+        }
+        let mut too_long = raw.clone();
+        too_long.push(0);
+        assert_eq!(verify_p521_raw(&key, &digest, &too_long), Ok(false));
+        let other_s = parameters.order.subtract(&ZERO, &from_be(&s));
+        let mut alternate = r;
+        for index in (0..66).rev() {
+            alternate.push((other_s[index / 8] >> (8 * (index % 8))) as u8);
+        }
+        assert_eq!(verify_p521_raw(&key, &digest, &alternate), Ok(true));
+        let mut identity = [0u8; 133];
+        identity[0] = 4;
+        assert!(verify_p521_raw(&identity, &digest, &raw).is_err());
+        assert!(verify_p521_raw(&key, &[0; 21], &raw).is_err());
+        let mut noncanonical = key;
+        noncanonical[1] = 2;
+        assert!(verify_p521_raw(&noncanonical, &digest, &raw).is_err());
     }
 
     #[test]
