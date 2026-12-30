@@ -119,6 +119,7 @@ mod av1_symbols;
 mod avif;
 mod wav;
 mod flac;
+mod vorbis;
 mod svg_reference;
 mod text;
 mod text_canonical;
