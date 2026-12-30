@@ -121,6 +121,7 @@ mod wav;
 mod flac;
 mod vorbis;
 mod webvtt;
+mod icc;
 mod svg_reference;
 mod text;
 mod text_canonical;
