@@ -51,6 +51,7 @@ mod custom_element_name;
 mod http_token;
 mod stylesheet_source_budget;
 mod html_canvas;
+mod http_cache;
 mod http;
 mod http2;
 mod http3;
