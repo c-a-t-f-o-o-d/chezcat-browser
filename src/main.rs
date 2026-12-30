@@ -115,6 +115,7 @@ mod web_audio_graph;
 mod isobmff;
 mod isobmff_fragments;
 mod av1;
+mod av1_symbols;
 mod svg_reference;
 mod text;
 mod text_canonical;
