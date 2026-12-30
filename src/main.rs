@@ -117,6 +117,7 @@ mod isobmff_fragments;
 mod av1;
 mod av1_symbols;
 mod avif;
+mod wav;
 mod svg_reference;
 mod text;
 mod text_canonical;
