@@ -9,6 +9,10 @@ pub mod integer {
     include!("crypto_rsa_integer.rs");
 }
 
+pub mod signing {
+    include!("crypto_rsa_sign.rs");
+}
+
 const MAX_BYTES: usize = 512;
 
 fn digest(hash: Hash, message: &[u8]) -> Result<([u8; 64], usize), String> {
