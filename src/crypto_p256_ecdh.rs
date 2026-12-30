@@ -15,7 +15,10 @@
 //! lookup tables or secret-dependent arithmetic loop bounds. This source-level
 //! discipline is not a claim of compiler/hardware constant-time execution or
 //! independent side-channel review. Stack/register copies are not guaranteed
-//! to be erased. These routines are for fresh, single-handshake TLS keys.
+//! to be erased. The existing TLS consumer uses fresh single-handshake keys;
+//! browser key metadata and lifetime belong to its separate consumer.
+
+use std::sync::atomic::{compiler_fence, Ordering};
 
 // Four little-endian limbs; external scalars/coordinates are big-endian.
 type Words = [u64; 4];
@@ -71,9 +74,65 @@ const P_MINUS_TWO: Words = [
     0xffffffff00000001,
 ];
 
+const MAX_KEY_CANDIDATES: usize = 128;
+
+struct Candidate([u8; 32]);
+
+impl Drop for Candidate {
+    fn drop(&mut self) {
+        for byte in &mut self.0 {
+            unsafe { std::ptr::write_volatile(byte, 0) };
+        }
+        compiler_fence(Ordering::SeqCst);
+    }
+}
+
+/// One actual P-256 scalar and its matching uncompressed public point.
+/// Neither member is returned until both have passed native validation.
+pub(super) struct KeyPair {
+    private: [u8; 32],
+    public: [u8; 65],
+}
+
+impl KeyPair {
+    pub(super) fn private_key(&self) -> &[u8; 32] { &self.private }
+    pub(super) fn public_key(&self) -> &[u8; 65] { &self.public }
+}
+
+impl Drop for KeyPair {
+    fn drop(&mut self) {
+        for byte in &mut self.private {
+            unsafe { std::ptr::write_volatile(byte, 0) };
+        }
+        compiler_fence(Ordering::SeqCst);
+    }
+}
+
+/// Draw an independent uniform 256-bit candidate for each attempt. Rejection
+/// of zero and values at or above the P-256 order avoids modulo bias. The
+/// finite retry budget turns a persistently invalid source into a refusal.
+pub(super) fn generate_key_pair() -> Result<KeyPair, String> {
+    generate_with(crate::random::fill)
+}
+
+fn generate_with(mut fill: impl FnMut(&mut [u8]) -> Result<(), String>) -> Result<KeyPair, String> {
+    for _ in 0..MAX_KEY_CANDIDATES {
+        let mut candidate = Candidate([0; 32]);
+        fill(&mut candidate.0)?;
+        if scalar(&candidate.0).is_err() {
+            continue;
+        }
+        let public = public_key(&candidate.0)?;
+        let mut private = [0; 32];
+        private.copy_from_slice(&candidate.0);
+        return Ok(KeyPair { private, public });
+    }
+    Err("P-256 key generation exhausted its finite candidate budget.".into())
+}
+
 /// Produce an uncompressed SEC1 P-256 public key. The input is a big-endian
-/// scalar, strictly 1 <= d < n. The caller supplies independent uniform random
-/// bytes and retries rejected candidates; no clamping or modulo bias occurs.
+/// scalar, strictly 1 <= d < n. This validates an existing scalar; the pair
+/// producer above draws independent OS candidates without modulo bias.
 pub(super) fn public_key(secret: &[u8; 32]) -> Result<[u8; 65], String> {
     let scalar = scalar(secret)?;
     let base = Affine {
@@ -436,6 +495,51 @@ mod tests {
             x: Field::encode(GX),
             y: Field::encode(GY),
         }
+    }
+
+    #[test]
+    fn pair_rejects_candidates_without_modulo_bias() {
+        let one = to_be([1, 0, 0, 0]);
+        let mut values = [[0; 32], to_be(N), [255; 32], one].into_iter();
+        let pair = generate_with(|output| {
+            output.copy_from_slice(&values.next().expect("candidate budget"));
+            Ok(())
+        }).unwrap();
+        assert_eq!(pair.private_key(), &one);
+        assert_eq!(&pair.public_key()[1..33], &to_be(GX));
+        assert_eq!(&pair.public_key()[33..], &to_be(GY));
+        assert!(values.next().is_none());
+    }
+
+    #[test]
+    fn pair_provider_failure_and_candidate_exhaustion_return_nothing() {
+        let mut calls = 0;
+        let failure = generate_with(|output| {
+            calls += 1;
+            output[..8].fill(0xa5);
+            Err("injected entropy failure".into())
+        });
+        assert_eq!(calls, 1);
+        assert_eq!(failure.err().as_deref(), Some("injected entropy failure"));
+
+        calls = 0;
+        let exhausted = generate_with(|output| {
+            calls += 1;
+            output.fill(0);
+            Ok(())
+        });
+        assert_eq!(calls, MAX_KEY_CANDIDATES);
+        assert_eq!(exhausted.err().as_deref(),
+                   Some("P-256 key generation exhausted its finite candidate budget."));
+    }
+
+    #[test]
+    fn os_random_pair_has_matching_canonical_public_point() {
+        let pair = generate_key_pair().unwrap();
+        assert!(scalar(pair.private_key()).is_ok());
+        assert_eq!(public_key(pair.private_key()).unwrap(), *pair.public_key());
+        assert_eq!(pair.public_key()[0], 4);
+        assert_eq!(pair.public_key().len(), 65);
     }
 
     #[test]
