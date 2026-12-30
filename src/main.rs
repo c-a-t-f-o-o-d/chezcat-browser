@@ -111,6 +111,7 @@ mod http_cache_store;
 mod svcb;
 mod web_audio_sources;
 mod web_audio_filters;
+mod web_audio_graph;
 mod svg_reference;
 mod text;
 mod text_canonical;
