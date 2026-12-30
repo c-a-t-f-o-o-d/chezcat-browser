@@ -135,6 +135,7 @@ mod mime_sniff;
 mod content_disposition;
 mod dns_message;
 mod cbor;
+mod reporting;
 mod svg_reference;
 mod text;
 mod text_canonical;
