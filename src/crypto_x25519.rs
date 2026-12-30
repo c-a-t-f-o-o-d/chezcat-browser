@@ -381,6 +381,38 @@ mod tests {
     }
 
     #[test]
+    fn every_noncanonical_peer_reduces_and_ignores_high_bit() {
+        let secret = [0x66; 32];
+        for reduced in 0u8..19 {
+            // p + reduced occupies exactly the 19 noncanonical 255-bit encodings.
+            let mut encoded = [0xff; 32];
+            encoded[0] = 0xed + reduced;
+            encoded[31] = 0x7f;
+            let mut canonical = [0u8; 32];
+            canonical[0] = reduced;
+            let expected = shared_secret(&secret, &canonical);
+            assert_eq!(shared_secret(&secret, &encoded), expected, "peer p+{reduced}");
+            encoded[31] |= 0x80;
+            assert_eq!(shared_secret(&secret, &encoded), expected, "high bit p+{reduced}");
+        }
+    }
+
+    #[test]
+    fn scalar_clamping_equivalence_applies_to_shared_secret() {
+        let secret = [0x66; 32];
+        let peer = public_key(&[0x57; 32]);
+        let expected = shared_secret(&secret, &peer).unwrap();
+        for ignored_low_bits in 0..8 {
+            for ignored_high_bits in 0..4 {
+                let mut equivalent = secret;
+                equivalent[0] = (equivalent[0] & !7) | ignored_low_bits;
+                equivalent[31] = (equivalent[31] & 0x3f) | (ignored_high_bits << 6);
+                assert_eq!(shared_secret(&equivalent, &peer).unwrap(), expected);
+            }
+        }
+    }
+
+    #[test]
     fn field_carries_and_canonical_reduction() {
         let mut p_minus_one = [0xff; 32];
         p_minus_one[0] = 0xec;
