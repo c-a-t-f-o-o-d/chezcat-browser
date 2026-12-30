@@ -6,6 +6,10 @@ use super::{Hash, MAX_BYTES, encode, integer::Integer, integer::montgomery::Mont
 use crate::x509::crypto_der::keyformat::private_key::{RsaPrivateMaterial, RsaPrivateVersion};
 use std::sync::atomic::{Ordering, compiler_fence};
 
+pub mod key_shape {
+    include!("crypto_rsa_key_shape.rs");
+}
+
 /// The signature owns its exact modulus-width octets and clears them on drop.
 pub struct Signature {
     bytes: [u8; MAX_BYTES],
@@ -56,6 +60,9 @@ pub fn sign(hash: Hash, message: &[u8], key: &RsaPrivateMaterial<'_>) -> Result<
         || modulus[modulus.len() - 1] & 1 == 0
     {
         return Err("Selected RSA signer requires an odd 1024..4096-bit modulus.".into());
+    }
+    if !key_shape::two_prime_product_matches(modulus, key.prime1, key.prime2) {
+        return Err("RSA two-prime material does not multiply to its modulus.".into());
     }
     let e = key.public_exponent;
     let d = key.private_exponent;
@@ -115,7 +122,7 @@ mod tests {
     }
 
     #[test]
-    fn generated_two_prime_key_matches_independent_sha256_signature() {
+    fn generated_two_prime_key_matches_independent_selected_signatures() {
         // Deterministic 1024-bit test key and signature were generated with
         // integer arithmetic in a separate stdlib test script, not borrowed
         // from a crypto implementation. It is test material, never a secret.
@@ -152,6 +159,18 @@ mod tests {
             coefficient: &qi,
             other_primes: Vec::new(),
         };
+        assert!(key_shape::two_prime_product_matches(&n, &p, &q));
+        let mut wrong_p = p.clone();
+        wrong_p[63] ^= 2;
+        let wrong_key = RsaPrivateMaterial {
+            prime1: &wrong_p,
+            ..key
+        };
+        assert!(sign(Hash::Sha256, b"abc", &wrong_key).is_err());
+        let key = RsaPrivateMaterial {
+            prime1: &p,
+            ..wrong_key
+        };
         let expected = hex(
             "48b9d54e8e42db3fdfb152565c118de9a9837456c17a5e5d01a711b4790d3f5f7f13dc12d28496d6157718a0688e7d288fd485da687f9ff6fe4d9637441380e6782c9c0ed5a3b6a626b875ab8215862c17a230e88c44f61a76a9e99d5c5a6377ba26325d3e63dd65869d01e42a1d73e207b0f3fe63886b81ffb1582b6cf0e610",
         );
@@ -159,6 +178,14 @@ mod tests {
         assert_eq!(signature.as_bytes(), expected);
         signature.clear();
         assert!(signature.as_bytes().iter().all(|&byte| byte == 0));
+        let sha384 = hex(
+            "25b48bd1cad4a7754ae70e7b6d368b3c60daf2bd1c51f7efaa0c887f21b5a6a81152a1dd877c319c9e2838610a02317439996b21d0e10e6f2fa457f2b95641450d7878ececa4d4db2580dc7e41146d24631135ebdebade83ea2b5f7e47e728c711bc602e3d2619b023aa1914dac1497e72b776a68803830271472d1824220ac3",
+        );
+        assert_eq!(sign(Hash::Sha384, b"abc", &key).unwrap().as_bytes(), sha384);
+        let sha512 = hex(
+            "38d06255cbba11015e01d324b5d8b4155220c3703facac6b8579bec904bcfc54121a3c2490dac2481fb8f713b873c2c85a08637d3883496c2e03f56f2d1fa83ad166e6949f731689e67c0e6559f701d35ee5206c7e633d45e421d1ffc0cb41e2fc82d1b1f335d2f26683e3ef82080ef241684b106f4fbf793fd46bdea6f98b38",
+        );
+        assert_eq!(sign(Hash::Sha512, b"abc", &key).unwrap().as_bytes(), sha512);
     }
 
     #[test]
