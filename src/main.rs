@@ -93,6 +93,7 @@ mod public_suffix;
 mod qpack;
 mod quic;
 mod referrer_policy_rules;
+mod quic_recovery;
 mod random;
 mod script_geometry;
 mod scripting;
