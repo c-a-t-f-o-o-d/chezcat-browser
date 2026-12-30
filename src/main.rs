@@ -109,6 +109,7 @@ mod storage_key;
 mod web_storage_store;
 mod http_cache_store;
 mod svcb;
+mod web_audio_sources;
 mod svg_reference;
 mod text;
 mod text_canonical;
