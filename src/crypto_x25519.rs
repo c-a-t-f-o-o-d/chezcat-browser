@@ -8,6 +8,10 @@
 //! This module supplies no peer authentication, protocol binding, or guarantee
 //! of compiler- or hardware-level secret erasure.
 
+// Ed25519 uses the same prime field, with separate Edwards point and seed rules.
+#[path = "crypto_ed25519.rs"]
+pub(crate) mod ed25519;
+
 const LIMB_BITS: usize = 51;
 const RADIX: u64 = 1u64 << LIMB_BITS;
 const MASK: u64 = RADIX - 1;
