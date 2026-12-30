@@ -21,6 +21,10 @@ pub mod pss_signing {
     include!("crypto_rsa_pss_sign.rs");
 }
 
+pub mod pss_verification {
+    include!("crypto_rsa_pss_verify.rs");
+}
+
 const MAX_BYTES: usize = 512;
 
 /// Native signing choice. SHA-1 is a compatibility option here; this enum
