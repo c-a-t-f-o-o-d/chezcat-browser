@@ -250,3 +250,16 @@ fn no_other_part_of_the_browser_uses_the_font_service() {
     let count = methods.lines().filter(|line| line.contains("pub(super) const")).count();
     assert_eq!((count, own.matches("fn DWrite").count(), own.matches("Guid(0x").count()), (25, 1, 2));
 }
+
+#[test]
+fn a_font_that_nothing_has_read_is_told_apart_by_its_file_alone() {
+    let unread = |facts| with(facts, (400, false), |listed, _| listed.unwrap().unread());
+    let plain = unread(Facts::default());
+    // No part of the file is read for it: a file that cannot be read has the same identity.
+    assert_eq!(plain, unread(Facts { fails: Some((0, true)), ..Facts::default() }));
+    assert!(with(Facts { fails: Some((0, true)), ..Facts::default() }, (400, false), |listed, _| listed.unwrap().read_keyed().is_none()));
+    assert_eq!(plain, unread(Facts { data: vec![8; 10], ..Facts::default() }));
+    // Another file is another font, and a font that was read is told by its contents too.
+    assert_ne!(plain, unread(Facts { reference: vec![9], ..Facts::default() }));
+    assert_ne!(plain, with(Facts::default(), (400, false), |listed, _| listed.unwrap().read_keyed().unwrap().0));
+}

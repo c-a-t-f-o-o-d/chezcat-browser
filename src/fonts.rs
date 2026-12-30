@@ -1276,11 +1276,12 @@ impl Search {
         Origin::Named(about.len(), Some((about.modified().ok(), crate::crypto_hash::sha256(bytes))))
     }
 
-    /// The identity of a font before its metrics are needed.
+    /// The identity of a font before its metrics are needed. A listed font is
+    /// not read for it: its contents join the identity when a text reads it.
     fn origin(&self, family: &str, style: (u16, bool), file: &str) -> Option<Origin> {
         #[cfg(windows)]
         if let Some(listed) = self.catalog.as_ref().and_then(|catalog| catalog.find(family, style.0, style.1)) {
-            return listed.read_keyed().map(|(key, _)| Origin::Listed(key));
+            return Some(Origin::Listed(listed.unread()));
         }
         #[cfg(not(windows))]
         let _ = (family, style);
