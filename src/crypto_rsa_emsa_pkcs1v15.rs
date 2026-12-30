@@ -13,6 +13,10 @@ pub mod signing {
     include!("crypto_rsa_sign.rs");
 }
 
+pub mod verification {
+    include!("crypto_rsa_verify_native.rs");
+}
+
 const MAX_BYTES: usize = 512;
 
 /// Native signing choice. SHA-1 is a compatibility option here; this enum
