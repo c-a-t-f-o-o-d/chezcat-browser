@@ -1,6 +1,8 @@
 //! Synchronous native state. Callers own prompts, feature exposure and task dispatch.
 #![allow(dead_code)]
 use std::collections::BTreeMap;
+#[path = "permissions_model_changes.rs"]
+pub mod changes;
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum Error {
