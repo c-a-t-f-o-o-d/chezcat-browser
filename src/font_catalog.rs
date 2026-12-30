@@ -110,9 +110,9 @@ impl std::fmt::Debug for FileKey {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { out.write_str("Key") }
 }
 
-/// The face and the contents of the file from which it was read.
+/// The face and, once its file has been read, the contents of the file.
 #[derive(Clone, PartialEq, Eq)]
-pub(super) struct Key { file: FileKey, digest: [u8; 32] }
+pub(super) struct Key { file: FileKey, digest: Option<[u8; 32]> }
 
 crate::wire::wire!(struct Key { file, digest });
 
@@ -237,10 +237,15 @@ impl Listed {
         unsafe { Fragment::new(&self.stream, at, size as u64) }.map(|part| part.bytes().to_vec())
     }
 
+    /// What tells a font that nothing has read from others: its file, without
+    /// the contents. Reading every installed file for this is most of the
+    /// time of a start.
+    pub(super) fn unread(&self) -> Key { Key { file: self.key.clone(), digest: None } }
+
     /// Use the same bytes for the cache key and the font reader.
     pub(super) fn read_keyed(self) -> Option<(Key, Vec<u8>)> {
         let bytes = self.read()?;
-        let key = Key { file: self.key, digest: crate::crypto_hash::sha256(&bytes) };
+        let key = Key { file: self.key, digest: Some(crate::crypto_hash::sha256(&bytes)) };
         Some((key, bytes))
     }
 
