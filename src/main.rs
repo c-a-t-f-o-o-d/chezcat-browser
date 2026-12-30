@@ -122,6 +122,7 @@ mod flac;
 mod vorbis;
 mod webvtt;
 mod icc;
+mod icc_conversion;
 mod svg_reference;
 mod text;
 mod text_canonical;
