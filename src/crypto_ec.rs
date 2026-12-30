@@ -6,12 +6,17 @@
 //! <https://doi.org/10.6028/NIST.FIPS.186-5>
 //! <https://www.rfc-editor.org/rfc/rfc5480.html>
 //!
-//! Only public data is processed. The variable-time arithmetic must not be
-//! reused for private scalars, signing, key generation, or ECDH. There are no
-//! arbitrary curve parameters, compressed points, or external crypto services.
+//! The verification arithmetic below processes only public data. Its
+//! variable-time operations must not be reused for private scalars, signing,
+//! key generation, or ECDH. The separate P-384 key-pair module below provides
+//! private arithmetic. There are no arbitrary curve parameters, compressed
+//! points, or external crypto services.
 
 use std::cmp::Ordering;
 use std::sync::OnceLock;
+
+#[path = "crypto_p384_keypair.rs"]
+pub(crate) mod p384_keypair;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Curve {
