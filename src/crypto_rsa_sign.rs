@@ -48,8 +48,8 @@ fn less_than(left: &[u8], right: &[u8]) -> bool {
 }
 
 /// Sign with a canonical decoded PKCS#1 two-prime key. This checks finite
-/// public shape and the actual message's RSA round trip, but does not certify
-/// primality or all CRT relations. A key import policy must do that separately.
+/// public shape, declared CRT relations and the actual message's RSA round
+/// trip, but does not certify primality or physical timing behavior.
 pub fn sign(hash: Hash, message: &[u8], key: &RsaPrivateMaterial<'_>) -> Result<Signature, String> {
     if key.version != RsaPrivateVersion::TwoPrime || !key.other_primes.is_empty() {
         return Err("Selected RSA signer requires a two-prime key.".into());
@@ -76,6 +76,11 @@ pub fn sign(hash: Hash, message: &[u8], key: &RsaPrivateMaterial<'_>) -> Result<
         || !less_than(d, modulus)
     {
         return Err("RSA signing exponent is invalid or outside modulus range.".into());
+    }
+    if !key_shape::crt_relations_match(
+        key.prime1, key.prime2, e, d, key.exponent1, key.exponent2, key.coefficient,
+    ) {
+        return Err("RSA two-prime CRT fields are inconsistent.".into());
     }
     let representative = encode(hash, message, modulus.len())?;
     let context = Montgomery::new(modulus)?;
@@ -167,10 +172,26 @@ mod tests {
             ..key
         };
         assert!(sign(Hash::Sha256, b"abc", &wrong_key).is_err());
-        let key = RsaPrivateMaterial {
+        let mut key = RsaPrivateMaterial {
             prime1: &p,
             ..wrong_key
         };
+        assert!(key_shape::crt_relations_match(&p, &q, &[1, 0, 1], &d, &dp, &dq, &qi));
+        let mut wrong_dp = dp.clone();
+        wrong_dp[0] ^= 1;
+        key.exponent1 = &wrong_dp;
+        assert!(sign(Hash::Sha256, b"abc", &key).is_err());
+        key.exponent1 = &dp;
+        let mut wrong_dq = dq.clone();
+        wrong_dq[0] ^= 1;
+        key.exponent2 = &wrong_dq;
+        assert!(sign(Hash::Sha256, b"abc", &key).is_err());
+        key.exponent2 = &dq;
+        let mut wrong_qi = qi.clone();
+        wrong_qi[0] ^= 1;
+        key.coefficient = &wrong_qi;
+        assert!(sign(Hash::Sha256, b"abc", &key).is_err());
+        key.coefficient = &qi;
         let expected = hex(
             "48b9d54e8e42db3fdfb152565c118de9a9837456c17a5e5d01a711b4790d3f5f7f13dc12d28496d6157718a0688e7d288fd485da687f9ff6fe4d9637441380e6782c9c0ed5a3b6a626b875ab8215862c17a230e88c44f61a76a9e99d5c5a6377ba26325d3e63dd65869d01e42a1d73e207b0f3fe63886b81ffb1582b6cf0e610",
         );
