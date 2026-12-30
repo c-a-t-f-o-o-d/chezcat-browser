@@ -3,6 +3,8 @@
 
 #[path = "crypto_p256_ecdsa.rs"]
 pub(crate) mod p256_ecdsa;
+#[path = "crypto_p384_ecdsa.rs"]
+pub(crate) mod p384_ecdsa;
 
 #[path = "crypto_sha1.rs"]
 pub mod sha1;
