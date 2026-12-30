@@ -98,6 +98,7 @@ mod search;
 mod permissions_model;
 mod secure_context;
 mod storage_key;
+mod web_storage_store;
 mod svg_reference;
 mod text;
 mod text_canonical;
