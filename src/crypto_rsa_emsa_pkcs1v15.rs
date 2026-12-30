@@ -1,4 +1,4 @@
-// RFC 3447 section 9.2, selected SHA-256/384/512 EMSA-PKCS1-v1_5 encoding.
+// RFC 8017 section 9.2, selected SHA-1/256/384/512 EMSA-PKCS1-v1_5 encoding.
 // This prepares a message representative; private RSA arithmetic and the
 // fixed-length signature are separate work. It never uses public-only RSA
 // arithmetic on a private exponent.
@@ -15,20 +15,44 @@ pub mod signing {
 
 const MAX_BYTES: usize = 512;
 
-fn digest(hash: Hash, message: &[u8]) -> Result<([u8; 64], usize), String> {
+/// Native signing choice. SHA-1 is a compatibility option here; this enum
+/// does not expand the reviewed certificate verifier's admitted algorithms.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SigningHash {
+    Sha1,
+    Sha256,
+    Sha384,
+    Sha512,
+}
+
+impl From<Hash> for SigningHash {
+    fn from(hash: Hash) -> Self {
+        match hash {
+            Hash::Sha256 => Self::Sha256,
+            Hash::Sha384 => Self::Sha384,
+            Hash::Sha512 => Self::Sha512,
+        }
+    }
+}
+
+fn digest(hash: SigningHash, message: &[u8]) -> Result<([u8; 64], usize), String> {
     let mut output = [0; 64];
     let length = match hash {
-        Hash::Sha256 => {
+        SigningHash::Sha1 => {
+            output[..20].copy_from_slice(&crate::random::sha1::sha1(message)?);
+            20
+        }
+        SigningHash::Sha256 => {
             let mut state = crate::crypto_hash::Sha256::new();
             state.update(message)?;
             output[..32].copy_from_slice(&state.finalize());
             32
         }
-        Hash::Sha384 => {
+        SigningHash::Sha384 => {
             output[..48].copy_from_slice(&crate::crypto_sha512::sha384(message));
             48
         }
-        Hash::Sha512 => {
+        SigningHash::Sha512 => {
             output = crate::crypto_sha512::sha512(message);
             64
         }
@@ -36,33 +60,25 @@ fn digest(hash: Hash, message: &[u8]) -> Result<([u8; 64], usize), String> {
     Ok((output, length))
 }
 
-fn digest_info(hash: Hash) -> [u8; 19] {
-    let (outer_length, oid_last, digest_length) = match hash {
-        Hash::Sha256 => (0x31, 1, 0x20),
-        Hash::Sha384 => (0x41, 2, 0x30),
-        Hash::Sha512 => (0x51, 3, 0x40),
-    };
-    [
-        0x30,
-        outer_length,
-        0x30,
-        0x0d,
-        0x06,
-        0x09,
-        0x60,
-        0x86,
-        0x48,
-        0x01,
-        0x65,
-        0x03,
-        0x04,
-        0x02,
-        oid_last,
-        0x05,
-        0x00,
-        0x04,
-        digest_length,
-    ]
+fn digest_info(hash: SigningHash) -> &'static [u8] {
+    match hash {
+        SigningHash::Sha1 => &[
+            0x30, 0x21, 0x30, 0x09, 0x06, 0x05, 0x2b, 0x0e, 0x03, 0x02, 0x1a,
+            0x05, 0x00, 0x04, 0x14,
+        ],
+        SigningHash::Sha256 => &[
+            0x30, 0x31, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01,
+            0x65, 0x03, 0x04, 0x02, 0x01, 0x05, 0x00, 0x04, 0x20,
+        ],
+        SigningHash::Sha384 => &[
+            0x30, 0x41, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01,
+            0x65, 0x03, 0x04, 0x02, 0x02, 0x05, 0x00, 0x04, 0x30,
+        ],
+        SigningHash::Sha512 => &[
+            0x30, 0x51, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01,
+            0x65, 0x03, 0x04, 0x02, 0x03, 0x05, 0x00, 0x04, 0x40,
+        ],
+    }
 }
 
 /// The bounded encoded message stays in this owned buffer until released.
@@ -90,6 +106,14 @@ impl Drop for EncodedMessage {
 /// width. At least eight FF octets are required. The actual modulus and key
 /// validity must be checked by the signing operation that consumes this.
 pub fn encode(hash: Hash, message: &[u8], modulus_len: usize) -> Result<EncodedMessage, String> {
+    encode_native(hash.into(), message, modulus_len)
+}
+
+/// Encode a selected native signing digest without changing certificate
+/// algorithm admission or the reviewed public verifier.
+pub fn encode_native(
+    hash: SigningHash, message: &[u8], modulus_len: usize,
+) -> Result<EncodedMessage, String> {
     if modulus_len > MAX_BYTES {
         return Err("RSA modulus exceeds the selected finite encoding bound.".into());
     }
@@ -119,7 +143,26 @@ pub fn encode(hash: Hash, message: &[u8], modulus_len: usize) -> Result<EncodedM
 
 #[cfg(test)]
 mod tests {
-    use super::{Hash, MAX_BYTES, encode};
+    use super::{Hash, MAX_BYTES, SigningHash, encode, encode_native};
+
+    #[test]
+    fn sha1_compatibility_has_exact_digest_info_and_padding() {
+        let encoded = encode_native(SigningHash::Sha1, b"abc", 128).unwrap();
+        let bytes = encoded.as_bytes();
+        assert_eq!(&bytes[..2], &[0, 1]);
+        assert!(bytes[2..92].iter().all(|&byte| byte == 0xff));
+        assert_eq!(bytes[92], 0);
+        assert_eq!(&bytes[93..108], &[
+            0x30, 0x21, 0x30, 0x09, 0x06, 0x05, 0x2b, 0x0e, 0x03, 0x02, 0x1a,
+            0x05, 0x00, 0x04, 0x14,
+        ]);
+        assert_eq!(&bytes[108..], &[
+            0xa9, 0x99, 0x3e, 0x36, 0x47, 0x06, 0x81, 0x6a, 0xba, 0x3e,
+            0x25, 0x71, 0x78, 0x50, 0xc2, 0x6c, 0x9c, 0xd0, 0xd8, 0x9d,
+        ]);
+        assert!(encode_native(SigningHash::Sha1, b"", 45).is_err());
+        assert_eq!(encode_native(SigningHash::Sha1, b"", 46).unwrap().as_bytes()[2..10], [0xff; 8]);
+    }
 
     const SHA256_ABC: [u8; 32] = [
         0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, 0x41, 0x41, 0x40, 0xde, 0x5d, 0xae, 0x22,

@@ -2,7 +2,7 @@
 // 5.2.1). This is an original native producer, separate from the reviewed
 // public verifier. Native tests do not establish a physical timing guarantee.
 
-use super::{Hash, MAX_BYTES, encode, integer::Integer, integer::montgomery::Montgomery};
+use super::{Hash, MAX_BYTES, SigningHash, encode_native, integer::Integer, integer::montgomery::Montgomery};
 use crate::x509::crypto_der::keyformat::private_key::{RsaPrivateMaterial, RsaPrivateVersion};
 use std::sync::atomic::{Ordering, compiler_fence};
 
@@ -51,6 +51,14 @@ fn less_than(left: &[u8], right: &[u8]) -> bool {
 /// public shape, declared CRT relations and the actual message's RSA round
 /// trip, but does not certify primality or physical timing behavior.
 pub fn sign(hash: Hash, message: &[u8], key: &RsaPrivateMaterial<'_>) -> Result<Signature, String> {
+    sign_native(hash.into(), message, key)
+}
+
+/// The native signing choice also supports SHA-1 compatibility. Certificate
+/// verification retains its separate, reviewed hash admission policy.
+pub fn sign_native(
+    hash: SigningHash, message: &[u8], key: &RsaPrivateMaterial<'_>,
+) -> Result<Signature, String> {
     if key.version != RsaPrivateVersion::TwoPrime || !key.other_primes.is_empty() {
         return Err("Selected RSA signer requires a two-prime key.".into());
     }
@@ -82,7 +90,7 @@ pub fn sign(hash: Hash, message: &[u8], key: &RsaPrivateMaterial<'_>) -> Result<
     ) {
         return Err("RSA two-prime CRT fields are inconsistent.".into());
     }
-    let representative = encode(hash, message, modulus.len())?;
+    let representative = encode_native(hash, message, modulus.len())?;
     let context = Montgomery::new(modulus)?;
     let input = Integer::from_octets(representative.as_bytes())?;
     let private = Integer::from_octets(d)?;
@@ -207,6 +215,13 @@ mod tests {
             "38d06255cbba11015e01d324b5d8b4155220c3703facac6b8579bec904bcfc54121a3c2490dac2481fb8f713b873c2c85a08637d3883496c2e03f56f2d1fa83ad166e6949f731689e67c0e6559f701d35ee5206c7e633d45e421d1ffc0cb41e2fc82d1b1f335d2f26683e3ef82080ef241684b106f4fbf793fd46bdea6f98b38",
         );
         assert_eq!(sign(Hash::Sha512, b"abc", &key).unwrap().as_bytes(), sha512);
+        // Independent stdlib SHA-1 and integer exponentiation using this test
+        // key, with the RFC 8017 compatibility DigestInfo prefix.
+        let sha1 = hex(
+            "4553026902e7365c7467f075ea9ba5efe518ffb59f8f5da9df6d7b4f19da2867629e51c51f95d6ed6d86d7ca2bd6f739a4973749006b3d2094ef4b2b801341b35e154c801505db59f772faf6297e989e2a79dc49ce542dd76d7a08cbd190fdba628dd110fa4d55d427753ab1d17041486556a05ecacdc62c254ebcd736dccf62",
+        );
+        assert_eq!(sign_native(SigningHash::Sha1, b"abc", &key).unwrap().as_bytes(), sha1);
+        assert_eq!(sign_native(SigningHash::Sha256, b"abc", &key).unwrap().as_bytes(), expected);
     }
 
     #[test]
