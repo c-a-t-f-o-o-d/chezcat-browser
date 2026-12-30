@@ -4,9 +4,9 @@
 //! fixed-count carry passes and masked conditional swaps. The scalar ladder
 //! always takes 255 steps; inversion uses a fixed public exponent. These source
 //! properties are not a guarantee of compiler- or hardware-level constant time.
-//! This experimental module supplies no randomness, peer authentication, TLS,
-//! or guaranteed secret erasure. Callers must obtain fresh secret bytes from a
-//! cryptographically secure random source before any future protocol use.
+//! The key-pair producer uses the existing operating-system random source.
+//! This module supplies no peer authentication, protocol binding, or guarantee
+//! of compiler- or hardware-level secret erasure.
 
 const LIMB_BITS: usize = 51;
 const RADIX: u64 = 1u64 << LIMB_BITS;
@@ -183,6 +183,46 @@ pub fn public_key(secret: &[u8; 32]) -> [u8; 32] {
     ladder(secret, &base)
 }
 
+/// Own the sampled secret bytes and their matching X25519 base-point result.
+/// The private value remains the original 32-byte sample; clamping happens
+/// inside the ladder and does not replace the stored seed.
+pub(crate) struct KeyPair {
+    private: [u8; 32],
+    public: [u8; 32],
+}
+
+impl KeyPair {
+    pub(crate) fn private_key(&self) -> &[u8; 32] {
+        &self.private
+    }
+
+    pub(crate) fn public_key(&self) -> &[u8; 32] {
+        &self.public
+    }
+}
+
+impl Drop for KeyPair {
+    fn drop(&mut self) {
+        self.private.fill(0);
+    }
+}
+
+fn generate_with(provider: impl FnOnce(&mut [u8]) -> Result<(), String>) -> Result<KeyPair, String> {
+    let mut private = [0u8; 32];
+    if let Err(error) = provider(&mut private) {
+        private.fill(0);
+        return Err(error);
+    }
+    let public = public_key(&private);
+    Ok(KeyPair { private, public })
+}
+
+/// Draw one fresh 32-byte seed from the operating system and derive its
+/// matching X25519 public value. Entropy failure publishes no partial pair.
+pub(crate) fn generate_key_pair() -> Result<KeyPair, String> {
+    generate_with(crate::random::fill)
+}
+
 /// Compute X25519, rejecting an all-zero result from a low-order peer input.
 /// A successful result is key-agreement material, not proof of peer identity.
 pub fn shared_secret(secret: &[u8; 32], peer: &[u8; 32]) -> Result<[u8; 32], String> {
@@ -239,6 +279,49 @@ mod tests {
         assert_eq!(public_key(&bob), bob_public);
         assert_eq!(shared_secret(&alice, &bob_public).unwrap(), expected);
         assert_eq!(shared_secret(&bob, &alice_public).unwrap(), expected);
+    }
+
+    #[test]
+    fn key_pair_preserves_sampled_seed_and_matches_rfc7748_public_point() {
+        let alice = hex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a");
+        let bob_public = hex("de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f");
+        let expected_public = hex("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a");
+        let expected_shared = hex("4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742");
+        let mut calls = 0;
+        let pair = generate_with(|output| {
+            calls += 1;
+            output.copy_from_slice(&alice);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(calls, 1);
+        assert_eq!(pair.private_key(), &alice);
+        assert_eq!(pair.public_key(), &expected_public);
+        assert_eq!(shared_secret(pair.private_key(), &bob_public).unwrap(), expected_shared);
+    }
+
+    #[test]
+    fn key_pair_entropy_failure_returns_no_partial_pair() {
+        let mut calls = 0;
+        let failure = generate_with(|output| {
+            calls += 1;
+            output[..8].fill(0xa5);
+            Err("injected entropy failure".into())
+        });
+        assert_eq!(calls, 1);
+        assert_eq!(failure.err().as_deref(), Some("injected entropy failure"));
+    }
+
+    #[test]
+    fn os_random_key_pairs_derive_matching_nonzero_shared_values() {
+        let alice = generate_key_pair().unwrap();
+        let bob = generate_key_pair().unwrap();
+        assert_eq!(public_key(alice.private_key()), *alice.public_key());
+        assert_eq!(public_key(bob.private_key()), *bob.public_key());
+        let from_alice = shared_secret(alice.private_key(), bob.public_key()).unwrap();
+        let from_bob = shared_secret(bob.private_key(), alice.public_key()).unwrap();
+        assert_eq!(from_alice, from_bob);
+        assert!(from_alice.iter().any(|&byte| byte != 0));
     }
 
     #[test]
