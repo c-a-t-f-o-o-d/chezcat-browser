@@ -15,6 +15,10 @@
 use std::cmp::Ordering;
 use std::sync::OnceLock;
 
+#[cfg(test)]
+#[path = "crypto_sha1.rs"]
+mod sha1_for_vectors;
+
 #[path = "crypto_p384_keypair.rs"]
 pub(crate) mod p384_keypair;
 
@@ -96,15 +100,55 @@ pub fn verify(
     let public = parameters.point(uncompressed)?;
     let order = &parameters.order;
     let (r, s) = signature(signature_der, order)?;
+    verify_integers(&parameters, &public, digest, &r, &s)
+}
+
+/// Verify the fixed-width r || s encoding used by the P-256 ECDSA script
+/// operation. A malformed or mathematically invalid signature is `false`;
+/// an invalid public point remains a key error. The caller owns algorithm,
+/// key-usage and digest selection before passing the computed digest here.
+pub fn verify_p256_raw(
+    uncompressed: &[u8],
+    digest: &[u8],
+    signature_raw: &[u8],
+) -> Result<bool, String> {
+    if !matches!(digest.len(), 20 | 32 | 48 | 64) {
+        return Err("P-256 ECDSA requires a selected SHA-1/256/384/512 digest.".into());
+    }
+    let parameters = parameters(Curve::P256);
+    let public = parameters.point(uncompressed)?;
+    if signature_raw.len() != 64 {
+        return Ok(false);
+    }
+    let order = &parameters.order;
+    let r = from_be(&signature_raw[..32]);
+    let s = from_be(&signature_raw[32..]);
+    if r == ZERO || s == ZERO
+        || compare(&r, &order.modulus, order.words) != Ordering::Less
+        || compare(&s, &order.modulus, order.words) != Ordering::Less
+    {
+        return Ok(false);
+    }
+    Ok(verify_integers(&parameters, &public, digest, &r, &s).is_ok())
+}
+
+fn verify_integers(
+    parameters: &Parameters,
+    public: &Affine,
+    digest: &[u8],
+    r: &Number,
+    s: &Number,
+) -> Result<(), String> {
+    let order = &parameters.order;
     // Both orders have exactly 256/384 bits, so truncation ends on a byte.
     let mut e = from_be(&digest[..digest.len().min(order.words * 8)]);
     if compare(&e, &order.modulus, order.words) != Ordering::Less {
         e = difference(&e, &order.modulus, order.words).0;
     }
-    let inverse = order.inverse(&order.encode(&s));
+    let inverse = order.inverse(&order.encode(s));
     let u = order.decode(&order.multiply(&order.encode(&e), &inverse));
-    let v = order.decode(&order.multiply(&order.encode(&r), &inverse));
-    let result = parameters.combination(&u, &v, &public);
+    let v = order.decode(&order.multiply(&order.encode(r), &inverse));
+    let result = parameters.combination(&u, &v, public);
     if result.z == ZERO {
         return Err(INVALID.into());
     }
@@ -112,10 +156,10 @@ pub fn verify(
     // Compare in Jacobian form to avoid an unnecessary field inversion.
     let field = &parameters.field;
     let z_squared = field.square(&result.z);
-    if result.x == field.multiply(&field.encode(&r), &z_squared) {
+    if result.x == field.multiply(&field.encode(r), &z_squared) {
         return Ok(());
     }
-    let (second, carry) = sum(&r, &order.modulus, order.words);
+    let (second, carry) = sum(r, &order.modulus, order.words);
     if carry == 0
         && compare(&second, &field.modulus, field.words) == Ordering::Less
         && result.x == field.multiply(&field.encode(&second), &z_squared)
@@ -575,6 +619,80 @@ mod tests {
                 assert!(verify(curve, &key, &digest, &signature[..length]).is_err());
             }
         }
+    }
+
+    #[test]
+    fn rfc6979_p256_raw_verification_across_selected_hashes() {
+        // RFC 6979 A.2.5 supplies these eight independent r,s pairs. The
+        // verifier receives each message digest from the original hash code.
+        let key = bytes("0460FED4BA255A9D31C961EB74C6356D68C049B8923B61FA6CE669622E60F29FB67903FE1008B8BC99A41AE9E95628BC64F2F1B20C2D7E9F5177A3C294D4462299");
+        let vectors = [
+            (b"sample".as_slice(), 0, "61340C88C3AAEBEB4F6D667F672CA9759A6CCAA9FA8811313039EE4A35471D32", "6D7F147DAC089441BB2E2FE8F7A3FA264B9C475098FDCF6E00D7C996E1B8B7EB"),
+            (b"sample".as_slice(), 1, "EFD48B2AACB6A8FD1140DD9CD45E81D69D2C877B56AAF991C34D0EA84EAF3716", "F7CB1C942D657C41D436C7A1B6E29F65F3E900DBB9AFF4064DC4AB2F843ACDA8"),
+            (b"sample".as_slice(), 2, "0EAFEA039B20E9B42309FB1D89E213057CBF973DC0CFC8F129EDDDC800EF7719", "4861F0491E6998B9455193E34E7B0D284DDD7149A74B95B9261F13ABDE940954"),
+            (b"sample".as_slice(), 3, "8496A60B5E9B47C825488827E0495B0E3FA109EC4568FD3F8D1097678EB97F00", "2362AB1ADBE2B8ADF9CB9EDAB740EA6049C028114F2460F96554F61FAE3302FE"),
+            (b"test".as_slice(), 0, "0CBCC86FD6ABD1D99E703E1EC50069EE5C0B4BA4B9AC60E409E8EC5910D81A89", "01B9D7B73DFAA60D5651EC4591A0136F87653E0FD780C3B1BC872FFDEAE479B1"),
+            (b"test".as_slice(), 1, "F1ABB023518351CD71D881567B1EA663ED3EFCF6C5132B354F28D3B0B7D38367", "019F4113742A2B14BD25926B49C649155F267E60D3814B4C0CC84250E46F0083"),
+            (b"test".as_slice(), 2, "83910E8B48BB0C74244EBDF7F07A1C5413D61472BD941EF3920E623FBCCEBEB6", "8DDBEC54CF8CD5874883841D712142A56A8D0F218F5003CB0296B6B509619F2C"),
+            (b"test".as_slice(), 3, "461D93F31B6540894788FD206C07CFA0CC35F46FA3C91816FFF1040AD1581A04", "39AF9F15DE0DB8D97E72719C74820D304CE5226E32DEDAE67519E840D1194E55"),
+        ];
+        for (message, hash, r, s) in vectors {
+            let digest: Vec<u8> = match hash {
+                0 => sha1_for_vectors::sha1(message).unwrap().to_vec(),
+                1 => crate::crypto_hash::sha256(message).to_vec(),
+                2 => crate::crypto_sha512::sha384(message).to_vec(),
+                _ => crate::crypto_sha512::sha512(message).to_vec(),
+            };
+            let mut raw = bytes(r);
+            raw.extend_from_slice(&bytes(s));
+            assert_eq!(raw.len(), 64);
+            assert_eq!(verify_p256_raw(&key, &digest, &raw), Ok(true));
+            let mut changed_digest = digest.clone();
+            changed_digest[0] ^= 1;
+            assert_eq!(verify_p256_raw(&key, &changed_digest, &raw), Ok(false));
+            let mut changed_key = key.clone();
+            *changed_key.last_mut().unwrap() ^= 1;
+            assert!(verify_p256_raw(&changed_key, &digest, &raw).is_err());
+            raw[0] ^= 1;
+            assert_eq!(verify_p256_raw(&key, &digest, &raw), Ok(false));
+        }
+    }
+
+    #[test]
+    fn p256_raw_signature_width_range_high_s_and_point_refusals() {
+        let parameters = parameters(Curve::P256);
+        let key = bytes("0460FED4BA255A9D31C961EB74C6356D68C049B8923B61FA6CE669622E60F29FB67903FE1008B8BC99A41AE9E95628BC64F2F1B20C2D7E9F5177A3C294D4462299");
+        let digest = crate::crypto_hash::sha256(b"sample");
+        let r = bytes("EFD48B2AACB6A8FD1140DD9CD45E81D69D2C877B56AAF991C34D0EA84EAF3716");
+        let s = bytes("F7CB1C942D657C41D436C7A1B6E29F65F3E900DBB9AFF4064DC4AB2F843ACDA8");
+        let mut raw = r.clone();
+        raw.extend_from_slice(&s);
+        assert_eq!(verify_p256_raw(&key, &digest, &raw), Ok(true));
+        let order = bytes("FFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551");
+        for half in 0..2 {
+            for value in [&[0u8; 32][..], order.as_slice()] {
+                let mut bad = raw.clone();
+                bad[half * 32..half * 32 + 32].copy_from_slice(value);
+                assert_eq!(verify_p256_raw(&key, &digest, &bad), Ok(false));
+            }
+        }
+        for length in [0, 1, 32, 63] {
+            assert_eq!(verify_p256_raw(&key, &digest, &raw[..length]), Ok(false));
+        }
+        let mut too_long = raw.clone();
+        too_long.push(0);
+        assert_eq!(verify_p256_raw(&key, &digest, &too_long), Ok(false));
+        // ECDSA accepts both s and n-s; the RFC vector above has high s.
+        let low_s = parameters.order.subtract(&ZERO, &from_be(&s));
+        let mut alternate = r;
+        for index in (0..32).rev() {
+            alternate.push((low_s[index / 8] >> (8 * (index % 8))) as u8);
+        }
+        assert_eq!(verify_p256_raw(&key, &digest, &alternate), Ok(true));
+        let mut identity = [0u8; 65];
+        identity[0] = 4;
+        assert!(verify_p256_raw(&identity, &digest, &raw).is_err());
+        assert!(verify_p256_raw(&key, &[0; 21], &raw).is_err());
     }
 
     #[test]
