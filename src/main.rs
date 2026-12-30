@@ -95,6 +95,7 @@ mod scripting;
 mod script_storage;
 mod script_request_core;
 mod search;
+mod permissions_model;
 mod secure_context;
 mod svg_reference;
 mod text;
