@@ -633,6 +633,59 @@ mod tests {
     }
 
     #[test]
+    fn rfc5903_p521_ecdh_both_parties() {
+        // RFC 5903 section 8.3 publishes independent scalar/public pairs and
+        // their shared affine x. SEC1 adds the uncompressed point prefix.
+        fn bytes<const N: usize>(hex: &str) -> [u8; N] {
+            assert_eq!(hex.len(), 2 * N);
+            let mut output = [0; N];
+            for (index, byte) in output.iter_mut().enumerate() {
+                *byte = u8::from_str_radix(&hex[2 * index..2 * index + 2], 16).unwrap();
+            }
+            output
+        }
+
+        let initiator = bytes::<66>(concat!(
+            "0037ADE9319A89F4DABDB3EF411AACCCA5123C61ACAB57B5393DCE47608172A0",
+            "95AA85A30FE1C2952C6771D937BA9777F5957B2639BAB072462F68C27A57382D",
+            "4A52"
+        ));
+        let responder = bytes::<66>(concat!(
+            "0145BA99A847AF43793FDD0E872E7CDFA16BE30FDC780F97BCCC3F078380201E",
+            "9C677D600B343757A3BDBF2A3163E4C2F869CCA7458AA4A4EFFC311F5CB15168",
+            "5EB9"
+        ));
+        let initiator_public = bytes::<133>(concat!(
+            "04",
+            "0015417E84DBF28C0AD3C278713349DC7DF153C897A1891BD98BAB4357C9ECBE",
+            "E1E3BF42E00B8E380AEAE57C2D107564941885942AF5A7F4601723C4195D176C",
+            "ED3E",
+            "017CAE20B6641D2EEB695786D8C946146239D099E18E1D5A514C739D7CB4A10A",
+            "D8A788015AC405D7799DC75E7B7D5B6CF2261A6A7F1507438BF01BEB6CA3926F",
+            "9582"
+        ));
+        let responder_public = bytes::<133>(concat!(
+            "04",
+            "00D0B3975AC4B799F5BEA16D5E13E9AF971D5E9B984C9F39728B5E5739735A21",
+            "9B97C356436ADC6E95BB0352F6BE64A6C2912D4EF2D0433CED2B6171640012D9",
+            "460F",
+            "015C68226383956E3BD066E797B623C27CE0EAC2F551A10C2C724D9852077B87",
+            "220B6536C5C408A1D2AEBB8E86D678AE49CB57091F4732296579AB44FCD17F0F",
+            "C56A"
+        ));
+        let shared_x = bytes::<66>(concat!(
+            "01144C7D79AE6956BC8EDB8E7C787C4521CB086FA64407F97894E5E6B2D79B04",
+            "D1427E73CA4BAA240A34786859810C06B3C715A3A8CC3151F2BEE417996D19F3",
+            "DDEA"
+        ));
+
+        assert_eq!(public_key(&initiator).unwrap(), initiator_public);
+        assert_eq!(public_key(&responder).unwrap(), responder_public);
+        assert_eq!(shared_secret(&initiator, &responder_public).unwrap(), shared_x);
+        assert_eq!(shared_secret(&responder, &initiator_public).unwrap(), shared_x);
+    }
+
+    #[test]
     fn field_carry_borrow_and_inverse_boundaries() {
         let minus_one = Field::encode(subtract_words(P, [1, 0, 0, 0, 0, 0, 0, 0, 0]).0);
         assert_eq!(Field::ONE.decode(), [1, 0, 0, 0, 0, 0, 0, 0, 0]);
