@@ -127,6 +127,140 @@ pub(crate) fn generate_key_pair() -> Result<KeyPair, String> {
     generate_with(crate::random::fill)
 }
 
+// RFC 8032's prime subgroup order, in little-endian u64 limbs.
+const ORDER: [u64; 5] = [
+    0x5812_631a_5cf5_d3ed,
+    0x14de_f9de_a2f7_9cd6,
+    0,
+    0x1000_0000_0000_0000,
+    0,
+];
+
+#[derive(Clone, Copy)]
+struct Scalar([u64; 4]);
+
+impl Scalar {
+    // Fixed 512-bit restoring reduction. Every input bit performs the same
+    // subtraction and mask selection; neither nonce nor challenge branches.
+    fn reduce(bytes: &[u8; 64]) -> Self {
+        let mut remainder = [0u64; 5];
+        for bit in (0..512).rev() {
+            let next = u64::from((bytes[bit / 8] >> (bit % 8)) & 1);
+            let mut carry = next;
+            for limb in &mut remainder {
+                let high = *limb >> 63;
+                *limb = (*limb << 1) | carry;
+                carry = high;
+            }
+            let mut difference = [0u64; 5];
+            let mut borrow = 0u64;
+            for index in 0..5 {
+                let subtrahend = u128::from(ORDER[index]) + u128::from(borrow);
+                difference[index] = (u128::from(remainder[index]).wrapping_sub(subtrahend)) as u64;
+                borrow = u64::from(u128::from(remainder[index]) < subtrahend);
+            }
+            let select = 0u64.wrapping_sub(1 - borrow);
+            for index in 0..5 {
+                remainder[index] = (difference[index] & select) | (remainder[index] & !select);
+            }
+        }
+        debug_assert_eq!(remainder[4], 0);
+        Self([remainder[0], remainder[1], remainder[2], remainder[3]])
+    }
+
+    fn bytes(self) -> [u8; 32] {
+        let mut out = [0u8; 32];
+        for (index, limb) in self.0.iter().enumerate() {
+            out[index * 8..index * 8 + 8].copy_from_slice(&limb.to_le_bytes());
+        }
+        out
+    }
+
+    fn multiply_add(nonce: Self, challenge: Self, secret: &[u8; 32]) -> Self {
+        let mut product = [0u64; 8];
+        let mut secret_limbs = [0u64; 4];
+        for (index, chunk) in secret.chunks_exact(8).enumerate() {
+            secret_limbs[index] = u64::from_le_bytes(chunk.try_into().unwrap());
+        }
+        for i in 0..4 {
+            let mut carry = 0u128;
+            for j in 0..4 {
+                let sum = u128::from(product[i + j])
+                    + u128::from(challenge.0[i]) * u128::from(secret_limbs[j]) + carry;
+                product[i + j] = sum as u64;
+                carry = sum >> 64;
+            }
+            for limb in &mut product[i + 4..] {
+                let sum = u128::from(*limb) + carry;
+                *limb = sum as u64;
+                carry = sum >> 64;
+            }
+            debug_assert_eq!(carry, 0);
+        }
+        let mut carry = 0u128;
+        for (index, limb) in product.iter_mut().enumerate() {
+            let addend = if index < 4 { nonce.0[index] } else { 0 };
+            let sum = u128::from(*limb) + u128::from(addend) + carry;
+            *limb = sum as u64;
+            carry = sum >> 64;
+        }
+        debug_assert_eq!(carry, 0);
+        secret_limbs.fill(0);
+        let mut bytes = [0u8; 64];
+        for (index, limb) in product.iter().enumerate() {
+            bytes[index * 8..index * 8 + 8].copy_from_slice(&limb.to_le_bytes());
+        }
+        product.fill(0);
+        let result = Self::reduce(&bytes);
+        bytes.fill(0);
+        result
+    }
+}
+
+// The first SHA-512 block consists of a small fixed prefix and the first
+// message bytes. The remaining message is borrowed, never copied wholesale.
+fn hash_prefixed(prefix: &[u8], message: &[u8]) -> [u8; 64] {
+    assert!(prefix.len() <= 64);
+    let first_message = (128 - prefix.len()).min(message.len());
+    let mut block = [0u8; 128];
+    block[..prefix.len()].copy_from_slice(prefix);
+    block[prefix.len()..prefix.len() + first_message].copy_from_slice(&message[..first_message]);
+    if prefix.len() + first_message < 128 {
+        crate::crypto_sha512::sha512(&block[..prefix.len() + first_message])
+    } else {
+        crate::crypto_sha512::sha512_prefixed(&block, &message[first_message..])
+    }
+}
+
+/// Deterministic pure Ed25519 over the actual message bytes (no ctx or ph).
+pub(crate) fn sign(seed: &[u8; 32], message: &[u8]) -> [u8; 64] {
+    let mut expansion = crate::crypto_sha512::sha512(seed);
+    let mut secret = [0u8; 32];
+    secret.copy_from_slice(&expansion[..32]);
+    secret[0] &= 248;
+    secret[31] &= 127;
+    secret[31] |= 64;
+    let public = fixed_base(&secret);
+    let mut nonce_digest = hash_prefixed(&expansion[32..], message);
+    let nonce = Scalar::reduce(&nonce_digest);
+    let r_point = fixed_base(&nonce.bytes());
+    let mut challenge_prefix = [0u8; 64];
+    challenge_prefix[..32].copy_from_slice(&r_point);
+    challenge_prefix[32..].copy_from_slice(&public);
+    let mut challenge_digest = hash_prefixed(&challenge_prefix, message);
+    let challenge = Scalar::reduce(&challenge_digest);
+    let response = Scalar::multiply_add(nonce, challenge, &secret);
+    let mut signature = [0u8; 64];
+    signature[..32].copy_from_slice(&r_point);
+    signature[32..].copy_from_slice(&response.bytes());
+    secret.fill(0);
+    expansion.fill(0);
+    nonce_digest.fill(0);
+    challenge_digest.fill(0);
+    challenge_prefix.fill(0);
+    signature
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -167,5 +301,45 @@ mod tests {
     fn os_key_pair_matches_its_retained_seed() {
         let pair = generate_key_pair().unwrap();
         assert_eq!(pair.public_key(), &public_key(pair.seed()));
+    }
+
+    fn hex64(input: &str) -> [u8; 64] {
+        let mut bytes = [0; 64];
+        for (index, chunk) in input.as_bytes().chunks_exact(2).enumerate() {
+            bytes[index] = u8::from_str_radix(std::str::from_utf8(chunk).unwrap(), 16).unwrap();
+        }
+        bytes
+    }
+
+    #[test]
+    fn rfc8032_section_7_1_pure_signatures() {
+        let first = hex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60");
+        let first_expected = hex64(concat!(
+            "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155",
+            "5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
+        ));
+        assert_eq!(sign(&first, b""), first_expected);
+        assert_eq!(sign(&first, b""), first_expected);
+        assert_ne!(sign(&first, b"\0"), first_expected);
+
+        let second = hex("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb");
+        let second_expected = hex64(concat!(
+            "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da",
+            "085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00"
+        ));
+        assert_eq!(sign(&second, b"\x72"), second_expected);
+    }
+
+    #[test]
+    fn prefixed_hash_matches_whole_message_at_block_boundaries() {
+        for size in [0, 1, 63, 64, 65, 95, 96, 97, 127, 128, 129, 255] {
+            let message = vec![0x4d; size];
+            for prefix_size in [32, 64] {
+                let prefix = vec![0xa7; prefix_size];
+                let mut whole = prefix.clone();
+                whole.extend_from_slice(&message);
+                assert_eq!(hash_prefixed(&prefix, &message), crate::crypto_sha512::sha512(&whole));
+            }
+        }
     }
 }
