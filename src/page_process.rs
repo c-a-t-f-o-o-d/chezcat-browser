@@ -143,7 +143,7 @@ impl Away for Sheet<'_> {
     fn fits(limit: &usize, whole: &Whole) -> bool { !matches!(&whole.text, Ok(Some(text)) if text.len() > *limit) }
     /// Which files a page may have is the matter of whoever fetches them.
     fn may_ask(limit: &usize, question: &Imports) -> bool {
-        question.limit <= *limit && question.wanted.iter().all(|wanted| wanted.target.url.as_ref().is_none_or(crate::url::HttpUrl::is_canonical))
+        question.limit <= *limit
     }
     fn work(self, ask: &dyn Fn(Imports) -> Result<Files, String>, check: Check<'_>) -> Result<Whole, String> { self.read(ask, check) }
 }

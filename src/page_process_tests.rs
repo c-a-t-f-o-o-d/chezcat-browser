@@ -78,6 +78,11 @@ pub(super) fn instead(bytes: &[u8]) -> Option<Work> {
     }))
 }
 
+fn cookies(path: &str) -> Output {
+    let url = HttpUrl { secure: true, host: "cookies.test".into(), port: 443, path: path.split('?').next().unwrap().into(), query: path.split_once('?').map(|(_, query)| query.into()) };
+    framed(|out| { (lines::COOKIES, Said::Line).write(out); (1u64, 1u64, u64::MAX).write(out); url.write(out); None::<String>.write(out); })
+}
+
 fn wrong_message(what: &str, task: &Task) -> Output {
     let (number, check) = (task.number, || task.check());
     let picture = |width: usize, height: usize, pixels: usize| Ok::<_, String>(image::DecodedImage {
@@ -119,6 +124,9 @@ fn wrong_message(what: &str, task: &Task) -> Output {
         "record and more" => framed(|out| { (lines::RECORDS, Said::Line).write(out); (1u64, 1u64, 1u8).write(out); }),
         "end of nobody" => framed(|out| (1u64 << 40, Said::Shut).write(out)),
         "line without number" => framed(|out| (lines::RECORDS, Said::Line).write(out)),
+        // A question for cookies that names no document. Only its address differs.
+        "cookies at an address" => { task.shared.send(&cookies("/a?b")); answer(picture(1, 1, 1)) }
+        "cookies at a wrong address" => { task.shared.send(&cookies("/a HTTP/1.1\r\nX: y")); answer(picture(1, 1, 1)) }
         // What this process knows, as the text of an error.
         "time" => answer(Err(crate::wire::Clock::now().elapsed().as_micros().to_string())),
         "loads" => answer(Err(crate::loader::page_port::RUNNING.load(std::sync::atomic::Ordering::Relaxed).to_string())),
@@ -629,6 +637,16 @@ fn a_line_without_meaning_ends_the_process_that_speaks_there() {
         assert_ne!(page.answers(), before, "{what}");
         assert_eq!(other.answers(), number, "{what}");
     }
+}
+
+#[test]
+fn an_address_that_no_parser_writes_ends_the_process_that_sends_it() {
+    let page = with_pages();
+    let number = page.answers();
+    assert_eq!(page.picture(wrong("cookies at an address")).map(drop), Ok(()));
+    assert_eq!(page.answers(), number);
+    assert_eq!(page.picture(wrong("cookies at a wrong address")).err().as_deref(), Some(BROKEN));
+    assert!(matches!(lines::to_page(page.side), Some(None)));
 }
 
 #[test]

@@ -25,6 +25,9 @@ enum Stage {
     Prompt { owner: Option<PageKey>, offered: bool },
     ValidateHistory(Traversal),
     ValidatingHistory(Ticket),
+    /// The page has ended before its answer, so nobody can object. The history
+    /// of the tab has to be here again.
+    Ended,
     CloseReady(Option<PageKey>),
 }
 
@@ -68,6 +71,34 @@ impl App {
     /// The page need not finish a check whose answer nobody waits for.
     fn withdraw_leave_check(&self, check: &BeforeUnload) {
         if let Stage::Checking(ticket) = &check.stage { self.native_page.withdraw(*ticket); }
+    }
+
+    /// Whether the leave check waits for the page, and not for the user.
+    pub(super) fn leave_check_waits_for_page(&self) -> bool {
+        self.beforeunload.as_ref().is_some_and(|check| matches!(check.stage, Stage::Waiting
+            | Stage::AwaitingCloseAdmission(_) | Stage::Checking(_) | Stage::ValidateHistory(_) | Stage::ValidatingHistory(_)))
+    }
+
+    /// The check of a page that has ended, if it was all that the tab waited for.
+    pub(super) fn take_unanswered_leave_check(&mut self) -> Option<BeforeUnload> {
+        if !self.leave_check_waits_for_page() || self.native_navigation_pending() { return None; }
+        self.beforeunload.take().map(|check| BeforeUnload { stage: Stage::Ended, ..check })
+    }
+
+    /// Goes on with what the user wanted from a page that has ended.
+    pub(super) fn leave_ended_page(&mut self) -> bool {
+        if self.native_page_active() || self.waiting_for_native_history()
+            || !self.beforeunload.as_ref().is_some_and(|check| matches!(check.stage, Stage::Ended)) { return false; }
+        let check = self.beforeunload.take().unwrap();
+        match check.intent {
+            Intent::Close => self.beforeunload = Some(BeforeUnload { document: self.script_epoch, stage: Stage::CloseReady(None), ..check }),
+            Intent::Navigate(request) => {
+                self.start_checked_request(request);
+                if check.password_candidate.is_some() { self.queue_password_offer(check.password_candidate); }
+            }
+        }
+        (self.wake)();
+        true
     }
 
     pub(super) fn cancel_beforeunload(&mut self) {

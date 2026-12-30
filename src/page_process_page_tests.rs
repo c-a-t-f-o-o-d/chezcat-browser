@@ -344,6 +344,89 @@ fn a_closed_page_that_never_answers_ends_with_its_process() {
     all(&mut session, "another tab", |session| shows(session, tabs[1], "never answers"));
 }
 
+/// Its page thread does nothing any more once it has shown this.
+const HANGS: &[u8] = b"<title>first</title><script>onbeforeunload=function(){return 'stay'};document.title='hangs after this frame'</script>";
+
+#[test]
+fn a_tab_leaves_a_page_that_does_not_answer() {
+    let site = Site::new(&[("/", "text/html", ENTRIES), ("/hangs", "text/html", HANGS), ("/next", "text/html", ENTRIES)]);
+    let time = Duration::from_millis(400);
+    super::TEST_LEAVING_TIME.set(Some(time));
+    // To another address, back, and to the same one.
+    for (way, shown) in [("next", "/next null 4"), ("back", "/ null 3"), ("reload", "hangs after this frame")] {
+        there(|app| {
+            app.navigate_location(site.at("/"), true);
+            title(app, "/ null 2");
+            app.navigate_location(site.at("/hangs"), true);
+            title(app, "hangs after this frame");
+            let process = crate::loader::page_process::tests::running(app.page_side);
+            let start = Instant::now();
+            match way { "next" => app.navigate_location(site.at("/next"), true), "back" => drop(app.key(0x25, false, false, true)), _ => app.reload() }
+            until(app, way, |app| app.document.title == shown && !app.failed && crate::loader::page_process::tests::running(app.page_side) != process);
+            assert!(start.elapsed() >= time, "{way}: the page had time to answer");
+        });
+    }
+    super::TEST_LEAVING_TIME.set(None);
+}
+
+#[test]
+fn a_page_that_hangs_while_another_one_loads_does_not_keep_the_tab() {
+    let site = Site::new(&[("/", "text/html", b"<title>first</title><script>onpagehide=onbeforeunload=function(){};setTimeout(function(){document.title='hangs after this frame'},700);document.title='shown'</script>"),
+        ("/late", "text/html", b"<title>late</title><script>document.title='late page'</script>"), ("/next", "text/html", ENTRIES)]);
+    super::TEST_LEAVING_TIME.set(Some(Duration::from_millis(400)));
+    there(|app| {
+        app.navigate_location(site.at("/"), true);
+        title(app, "hangs after this frame");
+        // As if the page had allowed it before.
+        app.start_checked_request(super::super::beforeunload::NavigationRequest { location: site.at("/late"), kind: super::super::NavigationKind::New,
+            mode: crate::http::FetchMode::Normal, request: crate::http::Request::Get, form_policy: None, link_origin: None, link_policy: None, native_form_origin: None, local: false });
+        until(app, "the end of the page", |app| !app.native_page_active() && app.history.local().is_some());
+        assert!(app.failed && app.status.contains("ended unexpectedly"), "{}", app.status);
+        app.navigate_location(site.at("/next"), true);
+        title(app, "/next null 3");
+    });
+    super::TEST_LEAVING_TIME.set(None);
+}
+
+#[test]
+fn a_tab_closes_when_its_page_does_not_answer() {
+    let site = Site::new(&[("/hangs", "text/html", HANGS)]);
+    super::TEST_LEAVING_TIME.set(Some(Duration::from_millis(400)));
+    there(|app| {
+        app.navigate_location(site.at("/hangs"), true);
+        title(app, "hangs after this frame");
+        let id = app.start_close_preflight().unwrap();
+        until(app, "the answer for the window", |app| app.close_preflight_state(id) != super::super::beforeunload::CloseCheck::Pending);
+        assert!(app.close_preflight_state(id) == super::super::beforeunload::CloseCheck::Allowed);
+    });
+    super::TEST_LEAVING_TIME.set(None);
+}
+
+#[test]
+fn a_page_that_answers_is_asked_and_keeps_its_process() {
+    let site = Site::new(&[("/", "text/html", b"<title>first</title><button>b</button><script>var n=0;onbeforeunload=function(e){e.preventDefault();return 'stay'};document.title='shown'</script>"), ("/next", "text/html", ENTRIES)]);
+    super::TEST_LEAVING_TIME.set(Some(Duration::from_millis(400)));
+    there(|app| {
+        app.navigate_location(site.at("/"), true);
+        title(app, "shown");
+        let process = crate::loader::page_process::tests::running(app.page_side);
+        // Only a page that the user has used may ask.
+        app.pointer_down(200, app.content_top() + 150, false);
+        app.pointer_up(200, app.content_top() + 150);
+        app.visibility.visible = true;
+        app.navigate_location(site.at("/next"), true);
+        let mut question = None;
+        until(app, "the question for the user", |app| { question = app.take_beforeunload_prompt(); question.is_some() });
+        // The user may think longer than a page.
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(900) { app.poll_load(); std::thread::sleep(Duration::from_millis(5)); }
+        assert_eq!(crate::loader::page_process::tests::running(app.page_side), process);
+        app.confirm_beforeunload(question.unwrap(), false);
+        assert!(app.document.title == "shown" && !app.failed);
+    });
+    super::TEST_LEAVING_TIME.set(None);
+}
+
 #[test]
 fn a_page_does_not_open_in_the_window_when_its_process_cannot_start() {
     use crate::loader::page_process::tests::MISSING;

@@ -33,6 +33,11 @@ mod test_support;
 #[path = "page_process_page_tests.rs"]
 mod process_tests;
 
+/// How long a page may take to answer when its tab wants to leave it.
+const LEAVING_TIME: std::time::Duration = std::time::Duration::from_secs(10);
+#[cfg(test)]
+thread_local! { static TEST_LEAVING_TIME: std::cell::Cell<Option<std::time::Duration>> = const { std::cell::Cell::new(None) }; }
+
 #[derive(PartialEq, Eq)]
 enum ScriptHistoryWork {
     Ready(PageKey, i32),
@@ -81,6 +86,11 @@ pub(super) struct NativePage {
     stopped: bool,
     /// The page has ended, and the tab has no document until it loads one.
     gone: bool,
+    /// Since when the tab wants to leave its page and waits for the page.
+    leaving: Option<std::time::Instant>,
+    /// The place in the history that the user chose while the page had ended
+    /// without an answer.
+    chosen: Option<usize>,
     // Input can resume this worker without resuming an abandoned document load.
     load_cancelled: bool,
     pub(super) background: super::backgrounds::NativeBackground,
@@ -740,9 +750,35 @@ impl App {
     pub(super) fn page_result_waits(&self) -> bool { self.native_page.worker.as_ref().is_some_and(|worker| worker.result_waits()) }
 
     pub(super) fn poll_native_page(&mut self) -> bool {
-        let changed = self.poll_page_results();
+        let changed = self.poll_page_results() | self.leave_ended_page() | self.go_to_chosen_entry();
+        self.end_silent_page();
         self.settle_page_leave();
         changed
+    }
+
+    fn go_to_chosen_entry(&mut self) -> bool {
+        if self.native_page.chosen.is_none() || self.waiting_for_native_history() { return false; }
+        let chosen = self.native_page.chosen.take().unwrap();
+        // The user may have gone elsewhere since.
+        if self.native_page_active() || self.pending.is_some() || self.beforeunload.is_some() { return false; }
+        self.go_to_entry(chosen);
+        true
+    }
+
+    /// No page can keep its tab. A page that runs is interrupted when the tab
+    /// wants to leave it, so one that says nothing for this time hangs.
+    fn end_silent_page(&mut self) {
+        if !self.native_page_active() || !(self.leave_check_waits_for_page() || self.native_navigation_pending() || self.history_choice_waits_for_page().is_some()) {
+            self.native_page.leaving = None;
+            return;
+        }
+        #[cfg(not(test))]
+        let time = LEAVING_TIME;
+        #[cfg(test)]
+        let time = TEST_LEAVING_TIME.get().unwrap_or(LEAVING_TIME);
+        if self.native_page.leaving.get_or_insert_with(std::time::Instant::now).elapsed() < time { return; }
+        // The end arrives like that of any other page process.
+        if let Some(process) = crate::loader::page_process::lines::to_page(self.page_side).flatten() { process.give_up(); }
     }
 
     fn poll_page_results(&mut self) -> bool {
@@ -780,12 +816,17 @@ impl App {
         }
         match event {
             Err(_) => {
+                let leaves = self.take_unanswered_leave_check();
+                let chosen = self.history_choice_waits_for_page();
                 self.cancel_beforeunload();
                 self.retire_failed_native_page("This page has ended unexpectedly. Reload it to open it again.".into());
+                self.beforeunload = leaves;
+                self.native_page.chosen = chosen;
                 return true;
             }
             Ok(Some(event)) => {
                 changed = true;
+                self.native_page.leaving = None;
                 self.native_page.last_result = Some(event.ticket);
                 if self.native_page.readiness_from == Some(event.ticket) { self.native_page.readiness_from = None; }
                 if self.native_page.paint_in_flight == Some(event.ticket) {

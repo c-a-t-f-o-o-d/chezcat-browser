@@ -814,6 +814,8 @@ where
                         finished.send(Presentation { ticket, value });
                         #[cfg(test)]
                         if window.is_some() && doc.document.title == "ends after this frame" { std::process::exit(9); }
+                        #[cfg(test)]
+                        if window.is_some() && doc.document.title == "hangs after this frame" { loop { thread::park(); } }
                         last_frame = Some(ticket);
                     }
                     Err(error) if !turn.is_cancelled() => {
