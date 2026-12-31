@@ -1243,7 +1243,19 @@ fn system_fonts() -> Option<PathBuf> { Some("/usr/share/fonts/truetype/dejavu".i
 enum Origin {
     #[cfg(windows)]
     Listed(catalog::Key),
-    Named(u64, Option<(Option<std::time::SystemTime>, [u8; 32])>),
+    Named(u64, Option<(Option<std::time::SystemTime>, u64)>),
+}
+
+/// What tells the contents of an installed file from others in its place. Each
+/// start needs it for every font that it reads, so it is a fast hash and not a
+/// cryptographic one: it finds a file that was replaced, and protects nothing.
+/// It is only compared inside of one program and never stored.
+fn contents(bytes: &[u8]) -> u64 {
+    use std::hash::Hasher;
+    let mut hasher = std::hash::DefaultHasher::new();
+    hasher.write(bytes);
+    hasher.write_usize(bytes.len());
+    hasher.finish()
 }
 
 /// The most threads that read the installed fonts.
@@ -1273,7 +1285,7 @@ impl Search {
     }
 
     fn named(about: &std::fs::Metadata, bytes: &[u8]) -> Origin {
-        Origin::Named(about.len(), Some((about.modified().ok(), crate::crypto_hash::sha256(bytes))))
+        Origin::Named(about.len(), Some((about.modified().ok(), contents(bytes))))
     }
 
     /// The identity of a font before its metrics are needed. A listed font is

@@ -126,3 +126,20 @@ fn many_notices_of_changes_look_again_without_a_new_set() {
     follow_changes();
     assert!(Arc::ptr_eq(&before, &system()));
 }
+
+#[test]
+fn every_changed_bit_and_every_length_is_other_contents() {
+    use std::collections::HashSet;
+    // Bytes without a pattern, the same in every run.
+    let mut state = 0x2545_f491_4f6c_dd1du64;
+    let mut data: Vec<u8> = (0..257).map(|_| { state ^= state << 13; state ^= state >> 7; state ^= state << 17; state as u8 }).collect();
+    let mut seen = HashSet::from([contents(&data)]);
+    assert!(!seen.insert(contents(&data.clone())));
+    for at in 0..data.len() * 8 {
+        data[at / 8] ^= 1 << (at % 8);
+        assert!(seen.insert(contents(&data)), "bit {at}");
+        data[at / 8] ^= 1 << (at % 8);
+    }
+    let zeros: HashSet<u64> = (0..300).map(|count| contents(&vec![0; count])).collect();
+    assert_eq!(zeros.len(), 300);
+}
