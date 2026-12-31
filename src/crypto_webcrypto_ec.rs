@@ -25,6 +25,49 @@ impl GenerateError {
     }
 }
 
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum RawImportError {
+    Syntax,
+    NotSupported,
+    Data(String),
+}
+
+impl RawImportError {
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Self::Syntax => "SyntaxError",
+            Self::NotSupported => "NotSupportedError",
+            Self::Data(_) => "DataError",
+        }
+    }
+}
+
+/// Import an uncompressed SEC1 public point into native ECDSA key authority.
+/// The selected raw procedure checks the normalized curve before usages.
+/// Point validation reuses the reviewed public verifier, which parses and
+/// validates the point before checking the deliberately empty signature.
+pub(crate) fn import_ecdsa_raw_public(
+    named_curve: &str, key_data: &[u8], usages: &[KeyUsage],
+) -> Result<NativeKey, RawImportError> {
+    let verify = match named_curve {
+        "P-256" => crypto_ec::verify_p256_raw,
+        "P-384" => crypto_ec::verify_p384_raw,
+        "P-521" => crypto_ec::verify_p521_raw,
+        _ => return Err(RawImportError::NotSupported),
+    };
+    if usages.iter().any(|usage| *usage != KeyUsage::Verify) {
+        return Err(RawImportError::Syntax);
+    }
+    match verify(key_data, &[0; 32], &[]) {
+        Ok(false) => {},
+        Ok(true) => return Err(RawImportError::Data("Unexpected empty ECDSA signature.".into())),
+        Err(reason) => return Err(RawImportError::Data(reason)),
+    }
+    Ok(NativeKey::new(true, AlgorithmMetadata {
+        name: "ECDSA".into(), hash: None, named_curve: Some(named_curve.into()), length: None,
+    }, usages.to_vec(), KeyMaterial::Public(key_data.to_vec())))
+}
+
 /// Build a native ECDSA key pair from a matching curve producer. WebIDL
 /// conversion, secure-context checks and Promise ownership stay in the browser.
 pub(crate) fn generate_ecdsa_key_pair(
@@ -350,5 +393,37 @@ mod tests {
         }
         assert_eq!(generate_ecdsa_key_pair("P-999", false, &[KeyUsage::Sign])
                    .err().unwrap().name(), "NotSupportedError");
+    }
+
+    #[test]
+    fn raw_public_import_accepts_generated_points_on_all_curves() {
+        for (curve, hash) in [("P-256", "SHA-256"), ("P-384", "SHA-384"), ("P-521", "SHA-512")] {
+            let (public, private) = generate_ecdsa_key_pair(curve, false,
+                &[KeyUsage::Sign, KeyUsage::Verify]).unwrap();
+            let point = public.with_material(|bytes| bytes.to_vec());
+            let imported = import_ecdsa_raw_public(curve, &point, &[KeyUsage::Verify]).unwrap();
+            assert_eq!(imported.key_type(), KeyType::Public);
+            assert!(imported.extractable());
+            assert_eq!(imported.usages_view(), vec![KeyUsage::Verify]);
+            assert_eq!(imported.algorithm_view(), public.algorithm_view());
+            let signature = sign_ecdsa(&private, hash, b"raw import").unwrap();
+            assert_eq!(verify_ecdsa(&imported, hash, b"raw import", &signature), Ok(true));
+        }
+    }
+
+    #[test]
+    fn raw_public_import_refuses_usage_curve_and_malformed_points() {
+        let point = generator("P-256");
+        assert_eq!(import_ecdsa_raw_public("P-999", &point, &[KeyUsage::Sign])
+                   .err().unwrap().name(), "NotSupportedError");
+        assert_eq!(import_ecdsa_raw_public("P-256", &point, &[KeyUsage::Sign])
+                   .err().unwrap().name(), "SyntaxError");
+        assert!(import_ecdsa_raw_public("P-256", &point, &[]).is_ok());
+        for bad in [&point[..64], &[0][..], &[2; 65][..], &[4; 65][..]] {
+            assert_eq!(import_ecdsa_raw_public("P-256", bad, &[KeyUsage::Verify])
+                       .err().unwrap().name(), "DataError");
+        }
+        assert_eq!(import_ecdsa_raw_public("P-384", &point, &[KeyUsage::Verify])
+                   .err().unwrap().name(), "DataError");
     }
 }
