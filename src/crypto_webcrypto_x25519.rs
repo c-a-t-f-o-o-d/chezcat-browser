@@ -4,6 +4,37 @@
 use super::{AlgorithmMetadata, KeyMaterial, KeyType, KeyUsage, NativeKey};
 
 #[derive(Debug, Eq, PartialEq)]
+pub(crate) enum RawImportError {
+    Syntax,
+    Data(String),
+}
+
+impl RawImportError {
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Self::Syntax => "SyntaxError",
+            Self::Data(_) => "DataError",
+        }
+    }
+}
+
+/// Import captured raw public coordinates into native X25519 CryptoKey authority.
+/// Browser format dispatch and WebIDL conversion remain in the binding.
+pub(crate) fn import_x25519_raw_public(
+    key_data: &[u8], extractable: bool, usages: &[KeyUsage],
+) -> Result<NativeKey, RawImportError> {
+    if !usages.is_empty() {
+        return Err(RawImportError::Syntax);
+    }
+    if key_data.len() != 32 {
+        return Err(RawImportError::Data("X25519 raw public key must have 32 bytes.".into()));
+    }
+    Ok(NativeKey::new(extractable, AlgorithmMetadata {
+        name: "X25519".into(), hash: None, named_curve: None, length: None,
+    }, Vec::new(), KeyMaterial::Public(key_data.to_vec())))
+}
+
+#[derive(Debug, Eq, PartialEq)]
 pub(crate) enum GenerateError {
     Syntax,
     Operation(String),
@@ -115,6 +146,37 @@ mod tests {
         std::array::from_fn(|index| {
             u8::from_str_radix(&source[index * 2..index * 2 + 2], 16).unwrap()
         })
+    }
+
+    #[test]
+    fn native_x25519_raw_import_agrees_with_generated_private_key() {
+        let (alice_public, alice_private) = generate_x25519_key_pair(false,
+            &[KeyUsage::DeriveBits]).unwrap();
+        let (bob_public, bob_private) = generate_x25519_key_pair(false,
+            &[KeyUsage::DeriveBits]).unwrap();
+        let raw = bob_public.with_material(|coordinate| coordinate.to_vec());
+        let imported = import_x25519_raw_public(&raw, false, &[]).unwrap();
+        assert_eq!(imported.key_type(), KeyType::Public);
+        assert_eq!(imported.algorithm_view().name, "X25519");
+        assert!(!imported.extractable());
+        assert!(imported.usages_view().is_empty());
+        assert_eq!(imported.with_material(|point| point.to_vec()), raw);
+        assert_eq!(derive_x25519_bits(&alice_private, &imported, None),
+            derive_x25519_bits(&bob_private, &alice_public, None));
+    }
+
+    #[test]
+    fn native_x25519_raw_import_checks_usage_before_width() {
+        assert_eq!(import_x25519_raw_public(&[], true, &[KeyUsage::DeriveBits])
+            .err().unwrap().name(), "SyntaxError");
+        assert_eq!(import_x25519_raw_public(&[], true, &[])
+            .err().unwrap().name(), "DataError");
+        assert_eq!(import_x25519_raw_public(&[0; 33], false, &[])
+            .err().unwrap().name(), "DataError");
+        let raw = hex::<32>("de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f");
+        let imported = import_x25519_raw_public(&raw, true, &[]).unwrap();
+        assert!(imported.extractable());
+        assert_eq!(imported.with_material(|point| point.to_vec()), raw.to_vec());
     }
 
     #[test]
