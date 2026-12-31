@@ -1,7 +1,52 @@
 //! Native AES-KW WebCrypto operations over authoritative CryptoKey material.
 //! The binding owns key usage, exportability, format, WebIDL and realm checks.
 
-use super::{KeyType, NativeKey};
+use super::{AlgorithmMetadata, KeyMaterial, KeyType, KeyUsage, NativeKey};
+
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum GenerateError {
+    Syntax,
+    Operation(String),
+}
+
+impl GenerateError {
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Self::Syntax => "SyntaxError",
+            Self::Operation(_) => "OperationError",
+        }
+    }
+}
+
+fn generate_aes_kw_key_with(
+    length_bits: u16, extractable: bool, usages: &[KeyUsage],
+    fill: impl FnOnce(&mut [u8]) -> Result<(), String>,
+) -> Result<NativeKey, GenerateError> {
+    if usages.is_empty() || usages.iter().any(|usage| !matches!(usage,
+        KeyUsage::WrapKey | KeyUsage::UnwrapKey)) {
+        return Err(GenerateError::Syntax);
+    }
+    if !matches!(length_bits, 128 | 192 | 256) {
+        return Err(GenerateError::Operation(
+            "AES-KW key length must be 128, 192 or 256 bits.".into()));
+    }
+    let mut bytes = vec![0; usize::from(length_bits / 8)];
+    if let Err(error) = fill(&mut bytes) {
+        bytes.fill(0);
+        return Err(GenerateError::Operation(error));
+    }
+    Ok(NativeKey::new(extractable, AlgorithmMetadata {
+        name: "AES-KW".into(), hash: None, named_curve: None, length: Some(length_bits),
+    }, usages.to_vec(), KeyMaterial::Secret(bytes)))
+}
+
+/// Generate native AES-KW key material from the operating-system RNG.
+/// Generic generateKey owns WebIDL conversion and result realm admission.
+pub(crate) fn generate_aes_kw_key(
+    length_bits: u16, extractable: bool, usages: &[KeyUsage],
+) -> Result<NativeKey, GenerateError> {
+    generate_aes_kw_key_with(length_bits, extractable, usages, crate::random::fill)
+}
 
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum WrapError {
@@ -81,6 +126,57 @@ mod tests {
         NativeKey::new(false, AlgorithmMetadata {
             name: name.into(), hash: None, named_curve: None, length: Some(length),
         }, vec![KeyUsage::WrapKey], material)
+    }
+
+    #[test]
+    fn native_aes_kw_generate_preserves_authoritative_metadata_and_material() {
+        for length in [128, 192, 256] {
+            let usages = [KeyUsage::UnwrapKey, KeyUsage::WrapKey];
+            let generated = generate_aes_kw_key_with(length, false, &usages, |bytes| {
+                bytes.fill(0x5a);
+                Ok(())
+            }).unwrap();
+            assert_eq!(generated.key_type(), KeyType::Secret);
+            assert!(!generated.extractable());
+            assert_eq!(generated.algorithm_view().name, "AES-KW");
+            assert_eq!(generated.algorithm_view().length, Some(length));
+            assert_eq!(generated.usages_view(), usages);
+            assert_eq!(generated.with_material(|bytes| bytes.to_vec()),
+                       vec![0x5a; usize::from(length / 8)]);
+            let wrapped = wrap_aes_kw_key(&generated, &[0x31; 16]).unwrap();
+            assert_eq!(unwrap_aes_kw_key(&generated, &wrapped), Ok(vec![0x31; 16]));
+        }
+    }
+
+    #[test]
+    fn native_aes_kw_generate_checks_usages_before_length_and_maps_entropy_failure() {
+        for usages in [vec![], vec![KeyUsage::Encrypt], vec![KeyUsage::WrapKey, KeyUsage::Decrypt]] {
+            let result = generate_aes_kw_key_with(7, true, &usages, |_| panic!("entropy called"));
+            assert_eq!(result.err().unwrap().name(), "SyntaxError");
+        }
+        for length in [0, 7, 129, 193, 255] {
+            let result = generate_aes_kw_key_with(length, true, &[KeyUsage::WrapKey],
+                                                  |_| panic!("entropy called"));
+            assert_eq!(result.err().unwrap().name(), "OperationError");
+        }
+        let result = generate_aes_kw_key_with(256, true, &[KeyUsage::UnwrapKey], |bytes| {
+            bytes.fill(0xa5);
+            Err("injected OS random failure".into())
+        });
+        assert!(matches!(result, Err(GenerateError::Operation(message))
+                         if message == "injected OS random failure"));
+    }
+
+    #[test]
+    fn native_aes_kw_generate_uses_operating_system_entropy() {
+        let first = generate_aes_kw_key(192, true, &[KeyUsage::WrapKey]).unwrap();
+        let second = generate_aes_kw_key(192, true, &[KeyUsage::WrapKey]).unwrap();
+        assert!(first.extractable());
+        assert_eq!(first.usages_view(), vec![KeyUsage::WrapKey]);
+        let a = first.with_material(|bytes| bytes.to_vec());
+        let b = second.with_material(|bytes| bytes.to_vec());
+        assert_eq!(a.len(), 24);
+        assert_ne!(a, b);
     }
 
     #[test]
