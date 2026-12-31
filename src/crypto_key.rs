@@ -40,6 +40,9 @@ pub(crate) mod webcrypto_aes_cbc;
 #[path = "crypto_webcrypto_aes_gcm.rs"]
 pub(crate) mod webcrypto_aes_gcm;
 
+#[path = "crypto_webcrypto_aes_kw.rs"]
+pub(crate) mod webcrypto_aes_kw;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum KeyType { Public, Private, Secret }
 
