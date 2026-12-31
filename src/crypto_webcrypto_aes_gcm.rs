@@ -70,6 +70,55 @@ pub(crate) fn encrypt_aes_gcm(
     })
 }
 
+// Decryption checks the selected tag and truncated ciphertext before IV and
+// additional-data lengths. The caller supplies normalized WebIDL values.
+fn check_decrypt_parameters(
+    ciphertext_bytes: u128, iv_bytes: u128, additional_bytes: Option<u128>,
+    tag_length_bits: Option<u8>,
+) -> Result<usize, EncryptError> {
+    let tag_bits = tag_length_bits.unwrap_or(128);
+    if !matches!(tag_bits, 32 | 64 | 96 | 104 | 112 | 120 | 128) {
+        return Err(EncryptError::Operation("AES-GCM tag length is unsupported.".into()));
+    }
+    if ciphertext_bytes < u128::from(tag_bits / 8) {
+        return Err(EncryptError::Operation("AES-GCM ciphertext is shorter than its tag.".into()));
+    }
+    if iv_bytes > u128::from(u64::MAX) {
+        return Err(EncryptError::Operation("AES-GCM IV exceeds 2^64 - 1 bytes.".into()));
+    }
+    if additional_bytes.is_some_and(|length| length > u128::from(u64::MAX)) {
+        return Err(EncryptError::Operation("AES-GCM additional data exceeds 2^64 - 1 bytes.".into()));
+    }
+    Ok(usize::from(tag_bits / 8))
+}
+
+/// Authenticate the supplied tag before computing or exposing plaintext.
+/// The original primitive retains its narrower native IV and resource limits.
+pub(crate) fn decrypt_aes_gcm(
+    key: &NativeKey, iv: &[u8], additional_data: Option<&[u8]>,
+    tag_length_bits: Option<u8>, ciphertext_with_tag: &[u8],
+) -> Result<Vec<u8>, EncryptError> {
+    let tag_bytes = check_decrypt_parameters(
+        ciphertext_with_tag.len() as u128, iv.len() as u128,
+        additional_data.map(|data| data.len() as u128), tag_length_bits,
+    )?;
+    if key.key_type() != KeyType::Secret || key.algorithm.name != "AES-GCM" {
+        return Err(EncryptError::InvalidAccess);
+    }
+    let aad = additional_data.unwrap_or(&[]);
+    key.with_material(|bytes| {
+        let expected = match key.algorithm.length {
+            Some(128) => 16, Some(192) => 24, Some(256) => 32,
+            _ => return Err(EncryptError::Operation("AES-GCM native key length is invalid.".into())),
+        };
+        if bytes.len() != expected {
+            return Err(EncryptError::Operation("AES-GCM native key material is inconsistent.".into()));
+        }
+        crate::crypto_aes_gcm::open_with_iv(bytes, iv, aad, ciphertext_with_tag, tag_bytes)
+            .map_err(EncryptError::Operation)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -123,6 +172,59 @@ mod tests {
         assert!(matches!(check_parameters(0, u128::MAX, Some(u128::MAX), Some(0)),
                          Err(EncryptError::Operation(message)) if message.contains("IV")));
         assert!(matches!(check_parameters(0, 12, Some(u128::MAX), Some(0)),
+                         Err(EncryptError::Operation(message)) if message.contains("additional")));
+    }
+
+    #[test]
+    fn native_aes_gcm_decrypt_authenticates_all_selected_tags() {
+        let iv = [0x31; 12];
+        for width in [16, 24, 32] {
+            let native = key("AES-GCM", vec![0x71; width]);
+            for bits in [32, 64, 96, 104, 112, 120, 128] {
+                let ciphertext = encrypt_aes_gcm(&native, &iv, Some(b"header"),
+                    Some(bits), b"private note").unwrap();
+                assert_eq!(decrypt_aes_gcm(&native, &iv, Some(b"header"),
+                    Some(bits), &ciphertext), Ok(b"private note".to_vec()));
+            }
+            let empty = encrypt_aes_gcm(&native, &iv, None, None, b"").unwrap();
+            assert_eq!(decrypt_aes_gcm(&native, &iv, None, None, &empty), Ok(vec![]));
+        }
+    }
+
+    #[test]
+    fn native_aes_gcm_decrypt_never_returns_unauthenticated_plaintext() {
+        let native = key("AES-GCM", vec![0x41; 16]);
+        let iv = [0x57; 12];
+        let ciphertext = encrypt_aes_gcm(&native, &iv, Some(b"header"),
+            Some(128), b"private note").unwrap();
+        for index in [0, ciphertext.len() - 1] {
+            let mut changed = ciphertext.clone();
+            changed[index] ^= 1;
+            assert_eq!(decrypt_aes_gcm(&native, &iv, Some(b"header"),
+                Some(128), &changed).unwrap_err().name(), "OperationError");
+        }
+        assert_eq!(decrypt_aes_gcm(&native, &iv, Some(b"wrong"),
+            Some(128), &ciphertext).unwrap_err().name(), "OperationError");
+        assert_eq!(decrypt_aes_gcm(&native, &iv, Some(b"header"),
+            Some(128), &ciphertext[..15]).unwrap_err().name(), "OperationError");
+    }
+
+    #[test]
+    fn native_aes_gcm_decrypt_checks_tag_and_shape_before_key() {
+        let foreign = key("AES-CBC", vec![0; 16]);
+        assert_eq!(decrypt_aes_gcm(&foreign, &[], None, Some(0), &[])
+                   .unwrap_err().name(), "OperationError");
+        assert_eq!(decrypt_aes_gcm(&foreign, &[], None, Some(128), &[])
+                   .unwrap_err().name(), "OperationError");
+        assert_eq!(decrypt_aes_gcm(&foreign, &[0; 12], None, None, &[0; 16])
+                   .unwrap_err().name(), "InvalidAccessError");
+        assert!(matches!(check_decrypt_parameters(0, u128::MAX, Some(u128::MAX), Some(0)),
+                         Err(EncryptError::Operation(message)) if message.contains("tag length")));
+        assert!(matches!(check_decrypt_parameters(0, u128::MAX, Some(u128::MAX), None),
+                         Err(EncryptError::Operation(message)) if message.contains("shorter")));
+        assert!(matches!(check_decrypt_parameters(16, u128::MAX, Some(u128::MAX), None),
+                         Err(EncryptError::Operation(message)) if message.contains("IV")));
+        assert!(matches!(check_decrypt_parameters(16, 12, Some(u128::MAX), None),
                          Err(EncryptError::Operation(message)) if message.contains("additional")));
     }
 }
