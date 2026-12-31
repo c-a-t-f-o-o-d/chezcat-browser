@@ -133,6 +133,70 @@ pub(crate) fn import_aes_kw_jwk_key_with(
     import_material(key_data, extractable, usages)
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ExportFormat { Raw, Jwk, Other }
+
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct ExportedJwk {
+    pub(crate) kty: &'static str,
+    pub(crate) k: String,
+    pub(crate) alg: &'static str,
+    pub(crate) key_ops: Vec<KeyUsage>,
+    pub(crate) ext: bool,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum ExportedKey { Raw(Vec<u8>), Jwk(ExportedJwk) }
+
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum ExportError {
+    InvalidAccess,
+    Operation(String),
+    NotSupported,
+}
+
+impl ExportError {
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Self::InvalidAccess => "InvalidAccessError",
+            Self::Operation(_) => "OperationError",
+            Self::NotSupported => "NotSupportedError",
+        }
+    }
+}
+
+/// Export the genuine AES-KW key bytes or decoded JWK fields.
+/// The binding owns extractability, WebIDL, Promise and result realm gates.
+pub(crate) fn export_aes_kw_key(
+    key: &NativeKey, format: ExportFormat,
+) -> Result<ExportedKey, ExportError> {
+    if key.key_type() != KeyType::Secret || key.algorithm.name != "AES-KW" {
+        return Err(ExportError::InvalidAccess);
+    }
+    let (expected_bytes, alg) = match key.algorithm.length {
+        Some(128) => (16, "A128KW"),
+        Some(192) => (24, "A192KW"),
+        Some(256) => (32, "A256KW"),
+        _ => return Err(ExportError::Operation("AES-KW native key length is invalid.".into())),
+    };
+    key.with_material(|bytes| {
+        if bytes.len() != expected_bytes {
+            return Err(ExportError::Operation("AES-KW native key material is inaccessible.".into()));
+        }
+        match format {
+            ExportFormat::Raw => Ok(ExportedKey::Raw(bytes.to_vec())),
+            ExportFormat::Jwk => {
+                let (kty, k) = crate::x509::crypto_der::keyformat::jwk_oct::encode(bytes)
+                    .map_err(|error| ExportError::Operation(format!("AES-KW JWK encoding failed: {error:?}")))?;
+                Ok(ExportedKey::Jwk(ExportedJwk {
+                    kty, k, alg, key_ops: key.usages_view(), ext: key.extractable(),
+                }))
+            }
+            ExportFormat::Other => Err(ExportError::NotSupported),
+        }
+    })
+}
+
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum WrapError {
     InvalidAccess,
@@ -326,6 +390,58 @@ mod tests {
         let key = import_aes_kw_jwk_key_with("oct", || Ok(vec![0x31; 16]), None,
                      Some("sig"), None, Some(false), false, &[]).unwrap();
         assert_eq!(key.usages_view(), Vec::<KeyUsage>::new());
+    }
+
+    #[test]
+    fn native_aes_kw_export_raw_preserves_exact_material_at_each_width() {
+        for width in [16, 24, 32] {
+            let bytes: Vec<u8> = (0..width).map(|index| (index * 7) as u8).collect();
+            let key = import_aes_kw_raw_key(&bytes, false, &[KeyUsage::WrapKey]).unwrap();
+            assert_eq!(export_aes_kw_key(&key, ExportFormat::Raw), Ok(ExportedKey::Raw(bytes)));
+        }
+    }
+
+    #[test]
+    fn native_aes_kw_export_jwk_uses_genuine_length_usages_and_extractability() {
+        for (width, alg) in [(16, "A128KW"), (24, "A192KW"), (32, "A256KW")] {
+            let bytes: Vec<u8> = (0..width).map(|index| index as u8).collect();
+            let usages = [KeyUsage::UnwrapKey, KeyUsage::WrapKey];
+            let key = import_aes_kw_raw_key(&bytes, width == 24, &usages).unwrap();
+            let mut public_view = key.algorithm_view();
+            public_view.name = "AES-GCM".into();
+            public_view.length = Some(if width == 16 { 256 } else { 128 });
+            let mut public_usages = key.usages_view();
+            public_usages.clear();
+            let ExportedKey::Jwk(jwk) = export_aes_kw_key(&key, ExportFormat::Jwk).unwrap()
+                else { panic!("expected JWK") };
+            assert_eq!(jwk.kty, "oct");
+            assert_eq!(jwk.alg, alg);
+            assert_eq!(jwk.key_ops, usages);
+            assert_eq!(jwk.ext, width == 24);
+            assert_eq!(crate::x509::crypto_der::keyformat::jwk_oct::decode(
+                crate::x509::crypto_der::keyformat::jwk_oct::Fields { kty: jwk.kty, k: &jwk.k }
+            ).unwrap().as_bytes(), bytes);
+            if width == 16 { assert_eq!(jwk.k, "AAECAwQFBgcICQoLDA0ODw"); }
+        }
+    }
+
+    #[test]
+    fn native_aes_kw_export_refuses_bad_authority_and_checks_access_before_format() {
+        let foreign = test_key("AES-GCM", 128, KeyMaterial::Secret(vec![0; 16]));
+        assert_eq!(export_aes_kw_key(&foreign, ExportFormat::Raw).unwrap_err().name(),
+                   "InvalidAccessError");
+        let public = test_key("AES-KW", 128, KeyMaterial::Public(vec![0; 16]));
+        assert_eq!(export_aes_kw_key(&public, ExportFormat::Jwk).unwrap_err().name(),
+                   "InvalidAccessError");
+        let invalid_length = test_key("AES-KW", 129, KeyMaterial::Secret(vec![0; 16]));
+        assert_eq!(export_aes_kw_key(&invalid_length, ExportFormat::Raw).unwrap_err().name(),
+                   "OperationError");
+        let inaccessible = test_key("AES-KW", 256, KeyMaterial::Secret(vec![0; 16]));
+        assert_eq!(export_aes_kw_key(&inaccessible, ExportFormat::Other).unwrap_err().name(),
+                   "OperationError");
+        let key = test_key("AES-KW", 128, KeyMaterial::Secret(vec![0; 16]));
+        assert_eq!(export_aes_kw_key(&key, ExportFormat::Other).unwrap_err().name(),
+                   "NotSupportedError");
     }
 
     #[test]
