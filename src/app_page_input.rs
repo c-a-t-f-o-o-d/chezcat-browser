@@ -531,6 +531,8 @@ pub(crate) struct InputState {
     text: VecDeque<(InputId, VecDeque<char>, bool)>,
     /// The control that the last press or drag names, from the last frame.
     field: Option<ControlBox>,
+    /// The last frame of the page, for a key or a paste into a field.
+    shown: Option<std::sync::Arc<crate::layout::ViewportLayout>>,
     /// The last view that the window has left.
     left: u64,
 }
@@ -543,6 +545,11 @@ impl InputState {
 
     /// Find what a press or a drag needs from the last frame of this page.
     pub(super) fn look(&mut self, input: &Request, frame: &HitView) {
+        self.shown = frame.layout.clone().filter(|_| match &input.action {
+            PageInput::Key(input, ..) => input.down,
+            PageInput::Text { .. } | PageInput::Clipboard(_) => true,
+            _ => false,
+        });
         let node = match &input.action {
             PageInput::Press { rect: Some(rect), .. } | PageInput::DragField { rect, .. } => rect.node,
             _ => return,
@@ -936,7 +943,18 @@ impl InputState {
                 };
             }
         }
-        self.execute(doc, request.id, request.action)
+        let caret = |doc: &PageDocument| doc.document.native_focus.get()
+            .and_then(|node| Some((node, doc.forms.controls.get(&node).filter(|control| matches!(control.kind, Kind::Text | Kind::TextArea))?)))
+            .map(|(node, control)| (node, control.value.cursor, control.value.chars.len()));
+        let before = caret(doc);
+        let result = self.execute(doc, request.id, request.action);
+        // What a key or a paste does keeps the caret in view.
+        if let (Some(shown), Some(now)) = (self.shown.take(), caret(doc).filter(|now| before != Some(*now))) {
+            if let (Some(rect), Some(control)) = (shown.controls.iter().find(|rect| rect.node == now.0), doc.forms.controls.get_mut(&now.0)) {
+                super::show_caret(rect, control);
+            }
+        }
+        result
     }
     fn execute(
         &mut self,
@@ -985,6 +1003,7 @@ impl InputState {
                 result.outcome=self.finish_clipboard(doc,ack);
             }
             PageInput::Key(mut input, tab_order, form) => {
+                let shown = self.shown.clone().filter(|_| matches!(input.key_code, 0x23..=0x28));
                 let focused = doc
                     .document
                     .native_focus
@@ -1090,18 +1109,25 @@ impl InputState {
                 if let Some(node) = focused.filter(|node| doc.forms.controls.contains_key(node)) {
                     if let Some(control) = doc.forms.controls.get_mut(&node) {
                         if matches!(control.kind, Kind::Text | Kind::TextArea) {
+                            let shown = shown.as_ref().and_then(|layout| layout.controls.iter().find(|field| field.node == node));
+                            let key = shown.map_or(key, |field| field.arrow(key));
+                            let line = tab_order.as_ref().map(|order| order.line).or(shown.map(|field| field.rtl)).unwrap_or(Some(false));
                             match key {
+                                0x23 | 0x24 if ctrl => control.value.move_to(if key == 0x24 { 0 } else { control.value.chars.len() }, shift),
+                                0x23 | 0x24 | 0x26 | 0x28 if !ctrl && control.kind == Kind::TextArea => if let Some(field) = shown {
+                                    super::textarea::row_key(&field.level(), &mut control.value, key, shift);
+                                },
                                 0x41 if ctrl => control.value.select_all(),
                                 0x25 | 0x27 if ctrl => {
                                     let hidden = control.password;
-                                    crate::text_line::word_key(&mut control.value, tab_order.as_ref().map_or(Some(false), |order| order.line), key, shift, hidden);
+                                    crate::text_line::word_key(&mut control.value, line, key, shift, hidden);
                                 }
                                 0x08 | 0x2e if ctrl => merge(
                                     &mut result.outcome,
                                     edited(doc, node, |c| c.value.delete_word(key == 0x2e, c.password)),
                                 ),
                                 0x25 | 0x27 if !ctrl => crate::text_line::arrow(
-                                    &mut control.value, tab_order.as_ref().map_or(Some(false), |order| order.line), key == 0x27, shift),
+                                    &mut control.value, line, key == 0x27, shift),
                                 0x24 if !ctrl && control.kind == Kind::Text => {
                                     control.value.move_to(0, shift)
                                 }
@@ -1318,15 +1344,11 @@ impl InputState {
                         // A field that the page has not painted only gets the focus.
                         if let Some(rect) = rect.on(self.field.as_ref()).filter(|_| text) {
                             if let Some(clicks) = clicks {
-                                let place = super::control_character_under(&rect, control, x, y);
+                                let place = super::field_character(&rect, control, x, y);
                                 let hidden = control.password;
                                 control.value.choose(place, clicks, hidden);
                             } else {
-                                let pos = if control.kind == Kind::TextArea {
-                                    super::textarea::character_at(&rect, &control.value, x, y)
-                                } else {
-                                    super::control_character_at(&rect, control, x)
-                                };
+                                let pos = super::field_place(&rect, control, x, y);
                                 control.value.move_to(pos, shift);
                             }
                         }
@@ -1452,17 +1474,10 @@ impl InputState {
                 }
                 if let Some(control) = doc.forms.controls.get_mut(&node) {
                     let Some(rect) = rect.on(self.field.as_ref()) else { return result };
-                    let pos = match control.kind {
-                        Kind::TextArea => {
-                            super::textarea::character_at(&rect, &control.value, x, y)
-                        }
-                        Kind::Text => super::control_character_at(&rect, control, x),
-                        _ => return result,
-                    };
+                    if !matches!(control.kind, Kind::Text | Kind::TextArea) { return result; }
+                    let pos = super::field_place(&rect, control, x, y);
                     control.value.move_to(pos, true);
-                    if control.kind == Kind::TextArea {
-                        super::textarea::sync(&rect, &mut control.value);
-                    }
+                    super::show_caret(&rect, control);
                 }
             }
             PageInput::Anchor {

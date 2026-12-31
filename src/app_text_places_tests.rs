@@ -403,3 +403,112 @@ fn fields_paint_select_and_copy_the_same_letters() { controls_agree("<input", ">
 
 #[test]
 fn text_areas_paint_select_and_copy_the_same_letters() { controls_agree("<textarea", "></textarea>"); }
+
+/// Controls in lines that run down or up, and one of them with the focus.
+fn upright_page(mode: &str, more: &str, fonts: bool) -> App {
+    let content = "<p><input value='of AV io' style='inline-size:200px;padding:0'></p><p><textarea style='inline-size:180px;block-size:140px'>AVo fio AV of io</textarea></p><p><select><option>fio</select></p><p><button style='padding-inline:4px 20px;padding-block:9px 2px'>AV of</button></p>";
+    let mut app = app(&format!("<style>input,textarea,select,button{{font:30px First,Second}}</style><div style='position:absolute;left:0;top:0;inline-size:330px;block-size:460px;writing-mode:{mode};{more}'>{content}</div>"), fonts);
+    app.resize(900, 700);
+    app.reflow();
+    app
+}
+
+/// A control in lines that run down is the picture of the level one, turned.
+#[test]
+fn vertical_controls_are_drawn_like_their_level_twins() {
+    let [length, depth]: [i32; 2] = [330, 460];
+    for fonts in [true, false] {
+        for focused in 0..2 {
+            let page = |mode: &str| {
+                let mut app = upright_page(mode, "text-orientation:sideways", fonts);
+                let node = app.page.controls[focused].node;
+                app.focus_control(node);
+                let value = &mut app.forms.controls.get_mut(&node).unwrap().value;
+                (value.anchor, value.cursor) = (1, 6);
+                app.sync_editors();
+                app
+            };
+            let level = page("horizontal-tb");
+            let picture = level.draw();
+            for (mode, quarters) in [("vertical-rl", 1), ("sideways-rl", 1), ("sideways-lr", 3)] {
+                let app = page(mode);
+                assert!(app.page.controls.iter().all(|control| control.quarters == quarters));
+                let (turned, top) = (app.draw(), app.content_top());
+                let mut ink = 0;
+                for y in 0..depth { for x in 0..length {
+                    let (across, down) = if quarters == 1 { (depth - 1 - y, x) } else { (y, length - 1 - x) };
+                    let expected = picture.pixels[((top + y) * picture.width as i32 + x) as usize];
+                    assert_eq!(turned.pixels[((top + down) * turned.width as i32 + across) as usize], expected, "{mode} {fonts} {focused}: {x} {y}");
+                    ink += usize::from(expected != 0xffffff);
+                } }
+                assert!(ink > 3000);
+            }
+        }
+    }
+}
+
+/// Each letter of a field is selected by the pointer where it is painted.
+#[test]
+fn vertical_fields_paint_select_and_copy_the_same_letters() {
+    for mode in ["vertical-rl", "vertical-lr", "sideways-rl", "sideways-lr"] {
+        for more in ["", "text-orientation:upright"] {
+            for fonts in [true, false] {
+                let mut app = upright_page(mode, more, fonts);
+                for field in 0..2 {
+                    let node = app.page.controls[field].node;
+                    app.focus_control(node);
+                    let characters = app.forms.controls[&node].value.chars.clone();
+                    let (mut count, mut columns) = (0, std::collections::BTreeSet::new());
+                    for at in (0..characters.len()).filter(|&at| characters[at] != ' ') {
+                        // A ligature is one picture, and its parts are too short here.
+                        let value = &mut app.forms.controls.get_mut(&node).unwrap().value;
+                        (value.anchor, value.cursor) = (at, at + 1);
+                        app.sync_editors();
+                        let rect = &app.page.controls[field];
+                        let top = rect.y + app.content_top() - app.scroll;
+                        let area = [rect.x, top, rect.x + rect.width, top + rect.height];
+                        let Some([left, top, right, bottom]) = marks(&app.draw(), area) else { continue };
+                        if bottom - top < 12 || top < area[1] + 6 || bottom > area[3] - 6 { continue; }
+                        columns.insert(left);
+                        let (x, quarter) = ((left + right) / 2, (bottom - top) / 4);
+                        for (from, to) in [(top + quarter, bottom - quarter), (bottom - quarter, top + quarter)] {
+                            app.end_series();
+                            app.pointer_down(x, from, false);
+                            app.pointer_move(x, to, true);
+                            app.pointer_up(x, to);
+                            assert_eq!(app.forms.controls[&node].value.range(), at..at + 1, "{mode} {more} {fonts} {field}: {:?} from {from} to {to}", characters[at]);
+                        }
+                        count += 1;
+                    }
+                    assert!(count >= 4, "{mode} {more} {fonts} {field}: {count}");
+                    // The lines of a text area are beside each other.
+                    assert_eq!(columns.len() > 1, field == 1, "{mode} {more} {fonts}: {columns:?}");
+                }
+            }
+        }
+    }
+}
+
+/// The arrow keys move the caret the way that they show.
+#[test]
+fn arrow_keys_move_the_caret_in_vertical_fields() {
+    let [left, up, right, down]: [u32; 4] = [0x25, 0x26, 0x27, 0x28];
+    for (mode, [next, before, row, back]) in [("vertical-rl", [down, up, left, right]), ("vertical-lr", [down, up, right, left]), ("sideways-lr", [up, down, right, left]), ("horizontal-tb", [right, left, down, up])] {
+        let mut app = upright_page(mode, "", true);
+        for field in 0..2 {
+            let node = app.page.controls[field].node;
+            app.focus_control(node);
+            app.forms.controls.get_mut(&node).unwrap().value.move_to(0, false);
+            app.sync_editors();
+            let mut press = |key: u32, shift: bool| { app.key(key, false, shift, false); let value = &app.forms.controls[&node].value; (value.anchor, value.cursor) };
+            assert_eq!([press(next, false), press(next, false), press(before, false), press(next, true)], [(1, 1), (2, 2), (1, 1), (1, 2)], "{mode} {field}");
+            if field == 1 {
+                let (_, below) = press(row, false);
+                assert!(below > 3, "{mode}: {below}");
+                assert_eq!(press(back, false).1, 2, "{mode}");
+                let end = press(0x23, false).1;
+                assert!(end > 3 && press(0x24, false).1 == 0, "{mode}: {end}");
+            }
+        }
+    }
+}

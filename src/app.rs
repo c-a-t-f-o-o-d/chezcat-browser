@@ -2964,21 +2964,15 @@ impl App {
         self.sync_ui_editors();
         if let Focus::Control(node) = self.focus {
             if let Some(rect) = self.page.controls.iter().find(|c| c.node == node) {
-                if let Some(control) = self.forms.controls.get_mut(&node) {
-                    if control.kind == Kind::TextArea {
-                        textarea::sync(rect, &mut control.value);
-                    } else if let Some(font) = &rect.text_font {
-                        let line = font.line(&control.display_text(), rect.rtl);
-                        let value = &mut control.value;
-                        value.offset = line.scrolled(value.offset, value.cursor, (rect.width - 14).max(0));
-                    } else {
-                        control.value.ensure_visible(
-                            ((rect.width - 12) / (GLYPH_ADVANCE * rect.scale)).max(1) as usize,
-                        );
-                    }
-                }
+                if let Some(control) = self.forms.controls.get_mut(&node) { show_caret(rect, control); }
             }
         }
+    }
+    /// An arrow key as the level text of the field with the focus sees it.
+    fn field_key(&self, key: u32) -> u32 {
+        let Focus::Control(node) = self.focus else { return key };
+        if !self.forms.controls.get(&node).is_some_and(|control| matches!(control.kind, Kind::Text | Kind::TextArea)) { return key; }
+        self.page.controls.iter().find(|control| control.node == node).map_or(key, |control| control.arrow(key))
     }
     fn focused_password(&self) -> bool {
         matches!(self.focus, Focus::Control(node) if self.forms.controls.get(&node).is_some_and(|control| control.password))
@@ -3665,6 +3659,7 @@ impl App {
             self.drag = Drag::None;
         }
         if !ctrl && !alt && self.media_key(key) {return PlatformAction::None;}
+        let key = if alt { key } else { self.field_key(key) };
         if alt {
             match key {
                 0x25 => self.history_move(-1),
@@ -4169,16 +4164,7 @@ impl App {
                         self.count_press(x, y, 0);
                         let clicks = self.choosing(shift);
                         if let Some(rect) = self.page.controls.iter().find(|c| c.node == node) {
-                            let pos = if kind == Kind::TextArea {
-                                textarea::character_at(
-                                    rect,
-                                    &self.forms.controls[&node].value,
-                                    x,
-                                    y - self.content_top() + self.scroll,
-                                )
-                            } else {
-                                control_character_at(rect, &self.forms.controls[&node], x)
-                            };
+                            let pos = field_place(rect, &self.forms.controls[&node], x, y - self.content_top() + self.scroll);
                             self.forms
                                 .controls
                                 .get_mut(&node)
@@ -4186,7 +4172,7 @@ impl App {
                                 .value
                                 .move_to(pos, shift);
                             if let Some(clicks) = clicks {
-                                let place = control_character_under(rect, &self.forms.controls[&node], x, y - self.content_top() + self.scroll);
+                                let place = field_character(rect, &self.forms.controls[&node], x, y - self.content_top() + self.scroll);
                                 let control = self.forms.controls.get_mut(&node).unwrap();
                                 control.value.choose(place, clicks, control.password);
                             }
@@ -4322,16 +4308,7 @@ impl App {
                 if let Focus::Control(node) = self.focus {
                     if let Some(rect) = self.page.controls.iter().find(|rect| rect.node == node) {
                         let control = &self.forms.controls[&node];
-                        let pos = if control.kind == Kind::TextArea {
-                            textarea::character_at(
-                                rect,
-                                &control.value,
-                                x,
-                                y - self.content_top() + self.scroll,
-                            )
-                        } else {
-                            control_character_at(rect, control, x)
-                        };
+                        let pos = field_place(rect, control, x, y - self.content_top() + self.scroll);
                         self.editor().move_to(pos, true);
                         self.sync_editors();
                         return true;
@@ -4728,6 +4705,33 @@ fn highlight_text(
     }
 }
 
+/// Scroll the text of a field so far that its caret is inside.
+fn show_caret(rect: &layout::ControlBox, control: &mut crate::forms::Control) {
+    let rect = &*rect.level();
+    if control.kind == Kind::TextArea {
+        textarea::sync(rect, &mut control.value);
+    } else if let Some(font) = &rect.text_font {
+        let line = font.line(&control.display_text(), rect.rtl);
+        let value = &mut control.value;
+        value.offset = line.scrolled(value.offset, value.cursor, (rect.width - 14).max(0));
+    } else {
+        control.value.ensure_visible(((rect.width - 12) / (GLYPH_ADVANCE * rect.scale)).max(1) as usize);
+    }
+}
+
+/// The place in the text of a field that is nearest to one in the page.
+fn field_place(rect: &layout::ControlBox, control: &crate::forms::Control, x: i32, document_y: i32) -> usize {
+    let (x, y) = rect.inside(x, document_y);
+    let rect = &*rect.level();
+    if control.kind == Kind::TextArea { textarea::character_at(rect, &control.value, x, y) } else { control_character_at(rect, control, x) }
+}
+
+/// The character of a field that is drawn at a place in the page.
+fn field_character(rect: &layout::ControlBox, control: &crate::forms::Control, x: i32, document_y: i32) -> usize {
+    let (x, y) = rect.inside(x, document_y);
+    control_character_under(&rect.level(), control, x, y)
+}
+
 fn control_character_at(rect: &layout::ControlBox, control: &crate::forms::Control, x: i32) -> usize {
     let value = &control.value;
     if let Some(font) = &rect.text_font {
@@ -4878,6 +4882,10 @@ fn draw_control(
 ) {
     if matches!(control.kind, Kind::Button | Kind::Submit | Kind::Reset) {
         crate::paint::draw_native_button(canvas, rect, y, control, focused, background_bitmap);
+        return;
+    }
+    if rect.quarters != 0 {
+        canvas.turned(rect.turned_at(y), |canvas| draw_control(canvas, &rect.level(), y, control, placeholder, focused, bitmap, background_bitmap));
         return;
     }
     let (x, width, height, scale) = (rect.x, rect.width, rect.height, rect.scale);

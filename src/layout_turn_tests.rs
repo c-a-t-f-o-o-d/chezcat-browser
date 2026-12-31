@@ -153,7 +153,7 @@ fn ordinary_boxes_in_vertical_lines_stay_level() {
     assert_eq!(rect(&doc, &layout, "a"), [211, 0, 84, 20]);
     assert_eq!(rect(&doc, &layout, "b"), [201, 0, 10, 200]);
     assert!(layout.runs.iter().all(|run| run.quarters == 0 && run.width() == 36 && run.height() == 18));
-    // Pictures and controls never lie.
+    // Pictures never lie, and a control has the size that its style gives.
     let (doc, layout) = page("<div id=r style='writing-mode:vertical-rl;width:300px;height:200px'><canvas id=a width=50 height=30></canvas><br><input id=b style='width:80px;height:25px'></div>");
     assert_eq!(rect(&doc, &layout, "a")[1..], [0, 50, 30]);
     assert_eq!(rect(&doc, &layout, "b")[1..], [0, 80, 25]);
@@ -437,4 +437,50 @@ fn hiragana_in_columns_keeps_both_spellings_iteration_marks_and_the_digraph() {
             }
         }
     }
+}
+
+#[test]
+fn controls_have_the_turned_size_of_level_ones() {
+    let controls = "<input id=a value=one><textarea id=b cols=5 rows=3>two</textarea><select id=c><option>three</select>\
+        <button id=d style='padding-inline:3px 9px;padding-block:1px 4px'>four</button><input id=e type=submit style='inline-size:90px'><input id=f type=checkbox>";
+    let ids = ["a", "b", "c", "d", "e", "f"];
+    let found = |mode: &str, root: bool| {
+        let (doc, layout) = if root { page(&format!("<style>body{{writing-mode:{mode};margin:0}}</style>{controls}")) }
+            else { page(&format!("<style>input,textarea,select,button{{writing-mode:{mode}}}</style>{controls}")) };
+        ids.map(|id| { let own = node(&doc, id); layout.controls.iter().find(|control| control.node == own).unwrap().clone() })
+    };
+    let level = found("horizontal-tb", true);
+    assert!(level.iter().all(|control| control.quarters == 0 && !control.mirrored && control.width > control.height || control.node == level[5].node));
+    for (mode, quarters) in [("vertical-rl", 1), ("vertical-lr", 1), ("sideways-rl", 1), ("sideways-lr", 3)] {
+        // In a page of such lines, and alone in an ordinary page.
+        for root in [true, false] {
+            let own = found(mode, root);
+            for (one, two) in level.iter().zip(&own).take(5) {
+                assert_eq!((one.width, one.height, quarters), (two.height, two.width, two.quarters), "{mode} {root}");
+                assert_eq!(two.mirrored, mode == "vertical-lr");
+                let back = two.level();
+                assert_eq!((back.x, back.y, back.width, back.height, back.quarters), (two.x, two.y, one.width, one.height, 0));
+                if mode != "vertical-lr" { assert_eq!(back.padding, one.padding, "{mode} {root}"); }
+            }
+            // The mark of a checkbox stands.
+            assert_eq!((own[5].width, own[5].height, own[5].quarters, own[5].mirrored), (level[5].width, level[5].height, 0, false), "{mode} {root}");
+        }
+    }
+}
+
+#[test]
+fn arrow_keys_follow_the_lines_of_a_control() {
+    const KEYS: [u32; 4] = [0x25, 0x26, 0x27, 0x28];
+    let keys = |mode: &str| {
+        let (_, layout) = page(&format!("<textarea style='writing-mode:{mode}'>one</textarea>"));
+        for key in [0x23, 0x24, 0x41] { assert_eq!(layout.controls[0].arrow(key), key); }
+        KEYS.map(|key| layout.controls[0].arrow(key))
+    };
+    let [left, up, right, down] = KEYS;
+    // What left, up, right and down do: the next letter is on the right of
+    // level text, and the next row is below.
+    assert_eq!(keys("horizontal-tb"), KEYS);
+    assert_eq!(keys("vertical-rl"), [down, left, up, right]);
+    assert_eq!(keys("vertical-lr"), [up, left, down, right]);
+    assert_eq!(keys("sideways-lr"), [up, right, down, left]);
 }

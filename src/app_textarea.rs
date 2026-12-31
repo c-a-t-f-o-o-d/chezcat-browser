@@ -124,9 +124,16 @@ pub(super) fn sync(rect: &layout::ControlBox, value: &mut Editor) {
     value.side = side.clamp(x.saturating_sub(room(rect)), x);
 }
 
+/// The upper side of a row, counted from the first visible one.
+fn row_top(rect: &layout::ControlBox, y: i32, index: usize) -> i32 {
+    let height = line_height(rect);
+    if rect.mirrored { y + rect.height - 4 - (index as i32 + 1) * height } else { y + 4 + index as i32 * height }
+}
+
 fn row_at(rect: &layout::ControlBox, value: &Editor, document_y: i32) -> Range<usize> {
     let mut rows = lines(rect, value);
-    let row = (value.offset + ((document_y - rect.y - 4).max(0) / line_height(rect)) as usize)
+    let down = if rect.mirrored { rect.y + rect.height - 5 - document_y } else { document_y - rect.y - 4 };
+    let row = (value.offset + (down.max(0) / line_height(rect)) as usize)
         .min(rows.len() - 1);
     rows.swap_remove(row)
 }
@@ -151,6 +158,24 @@ pub(super) fn character_under(rect: &layout::ControlBox, value: &Editor, x: i32,
     row.start + line.under(x - row_left(rect, &line)).min(row.len())
 }
 
+/// The keys that move the caret by rows: up, down, home and end.
+pub(super) fn row_key(rect: &layout::ControlBox, value: &mut Editor, key: u32, shift: bool) -> bool {
+    if !matches!(key, 0x26 | 0x28 | 0x24 | 0x23) { return false; }
+    let rows = lines(rect, value);
+    let index = row_for(&rows, value.cursor);
+    let position = match key {
+        0x24 => rows[index].start,
+        0x23 => last_place(&value.chars, &rows[index]),
+        _ => {
+            let next = if key == 0x26 { index.saturating_sub(1) } else { (index + 1).min(rows.len() - 1) };
+            let x = x_at(rect, value, &rows[index], value.cursor);
+            hit(rect, value, &rows[next], x)
+        }
+    };
+    value.move_to(position, shift);
+    true
+}
+
 impl App {
     pub(super) fn textarea_key(&mut self, node: usize, key: u32, shift: bool) -> bool {
         if key == 0x0d {
@@ -163,28 +188,7 @@ impl App {
         let Some(rect) = self.page.controls.iter().find(|rect| rect.node == node) else {
             return true;
         };
-        let value = &self.forms.controls[&node].value;
-        let rows = lines(rect, value);
-        let index = row_for(&rows, value.cursor);
-        let position = match key {
-            0x24 => rows[index].start,
-            0x23 => last_place(&value.chars, &rows[index]),
-            _ => {
-                let next = if key == 0x26 {
-                    index.saturating_sub(1)
-                } else {
-                    (index + 1).min(rows.len() - 1)
-                };
-                let x = x_at(rect, value, &rows[index], value.cursor);
-                hit(rect, value, &rows[next], x)
-            }
-        };
-        self.forms
-            .controls
-            .get_mut(&node)
-            .unwrap()
-            .value
-            .move_to(position, shift);
+        row_key(&rect.level(), &mut self.forms.controls.get_mut(&node).unwrap().value, key, shift);
         self.sync_editors();
         true
     }
@@ -215,7 +219,7 @@ pub(super) fn draw(
     if value.chars.is_empty() && !focused {
         let hint: Vec<char> = hint_lines(placeholder).collect::<Vec<_>>().join("\n").chars().collect();
         for (index, row) in self::rows(rect, &hint).iter().take(available_rows).enumerate() {
-            let top = y + 4 + index as i32 * height;
+            let top = row_top(rect, y, index);
             match row_line(rect, &hint, row) {
                 Some(line) => line.draw(canvas, rect.x + 6 + row_left(rect, &line), top, 0x75818b),
                 None => canvas.text(rect.x + 6, top, &row_text(&hint, row), rect.scale, 0x75818b),
@@ -228,7 +232,7 @@ pub(super) fn draw(
         .skip(value.offset)
         .take(available_rows)
     {
-        let top = y + 4 + (index - value.offset) as i32 * height;
+        let top = row_top(rect, y, index - value.offset);
         let line = row_line(rect, &value.chars, row);
         let left = rect.x + 6 - value.side + line.as_ref().map_or(0, |line| row_left(rect, line));
         let first = selected.start.max(row.start).min(row.end);
