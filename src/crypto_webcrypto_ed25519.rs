@@ -1,7 +1,45 @@
 //! Native Ed25519 operations from opaque CryptoKey material.
 //! Browser binding owns WebIDL conversion, usage admission, promises and realms.
 
-use super::{KeyType, NativeKey};
+use super::{AlgorithmMetadata, KeyMaterial, KeyType, KeyUsage, NativeKey};
+
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum GenerateError {
+    Syntax,
+    Operation(String),
+}
+
+impl GenerateError {
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Self::Syntax => "SyntaxError",
+            Self::Operation(_) => "OperationError",
+        }
+    }
+}
+
+/// Generate a native Ed25519 pair with separate public and private key authority.
+/// Browser WebIDL conversion, secure-context checks and Promise ownership stay in the binding.
+pub(crate) fn generate_ed25519_key_pair(
+    extractable: bool, usages: &[KeyUsage],
+) -> Result<(NativeKey, NativeKey), GenerateError> {
+    if usages.iter().any(|usage| !matches!(usage, KeyUsage::Sign | KeyUsage::Verify))
+        || !usages.contains(&KeyUsage::Sign)
+    {
+        return Err(GenerateError::Syntax);
+    }
+    let pair = crate::crypto_x25519::ed25519::generate_key_pair()
+        .map_err(GenerateError::Operation)?;
+    let algorithm = AlgorithmMetadata {
+        name: "Ed25519".into(), hash: None, named_curve: None, length: None,
+    };
+    let public_usages = usages.iter().copied().filter(|usage| *usage == KeyUsage::Verify).collect();
+    let private_usages = usages.iter().copied().filter(|usage| *usage == KeyUsage::Sign).collect();
+    Ok((NativeKey::new(true, algorithm.clone(), public_usages,
+            KeyMaterial::Public(pair.public_key().to_vec())),
+        NativeKey::new(extractable, algorithm, private_usages,
+            KeyMaterial::Private(pair.seed().to_vec()))))
+}
 
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum SignError {
@@ -71,6 +109,44 @@ mod tests {
         std::array::from_fn(|index| {
             u8::from_str_radix(&source[index * 2..index * 2 + 2], 16).unwrap()
         })
+    }
+
+    #[test]
+    fn native_generate_partitions_usages_and_extractability() {
+        let (public, private) = generate_ed25519_key_pair(false,
+            &[KeyUsage::Verify, KeyUsage::Sign]).unwrap();
+        assert_eq!(public.key_type(), KeyType::Public);
+        assert_eq!(private.key_type(), KeyType::Private);
+        assert!(public.extractable());
+        assert!(!private.extractable());
+        assert_eq!(public.usages_view(), vec![KeyUsage::Verify]);
+        assert_eq!(private.usages_view(), vec![KeyUsage::Sign]);
+        assert_eq!(public.algorithm_view(), private.algorithm_view());
+        assert_eq!(public.algorithm_view().name, "Ed25519");
+        private.with_material(|seed| public.with_material(|point| {
+            let seed: &[u8; 32] = seed.try_into().unwrap();
+            assert_eq!(crate::crypto_x25519::ed25519::public_key(seed).as_slice(), point);
+        }));
+        let signature = sign_ed25519(&private, b"generated pair").unwrap();
+        assert_eq!(verify_ed25519(&public, b"generated pair", &signature), Ok(true));
+        assert_eq!(verify_ed25519(&public, b"changed", &signature), Ok(false));
+    }
+
+    #[test]
+    fn native_generate_rejects_invalid_usages_and_varies_keys() {
+        for usages in [vec![], vec![KeyUsage::Verify], vec![KeyUsage::Decrypt],
+                       vec![KeyUsage::Sign, KeyUsage::Encrypt]] {
+            assert_eq!(generate_ed25519_key_pair(false, &usages).err().unwrap().name(),
+                "SyntaxError");
+        }
+        let (first_public, first_private) = generate_ed25519_key_pair(true,
+            &[KeyUsage::Sign]).unwrap();
+        let (second_public, _) = generate_ed25519_key_pair(true,
+            &[KeyUsage::Sign]).unwrap();
+        assert!(first_private.extractable());
+        assert_eq!(first_public.usages_view(), vec![]);
+        assert_ne!(first_public.with_material(|point| point.to_vec()),
+            second_public.with_material(|point| point.to_vec()));
     }
 
     #[test]
