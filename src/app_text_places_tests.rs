@@ -106,6 +106,25 @@ fn page_agrees_at(markup: &str, zoom: f32, fonts: bool, scroll: [i32; 2]) {
     assert!(count > 1, "{markup}");
 }
 
+/// Letters of a stretched line are where they are painted, for the pointer,
+/// the marks of the selection, find and scripts.
+#[test]
+fn stretched_lines_are_drawn_marked_and_selected_where_they_stand() {
+    for zoom in [0.75, 1., 1.5] {
+        for method in ["auto", "inter-character"] {
+            for text in ["ofio AV A 12 VA fi", "A שלום V אב A", "fi\u{4e2d}fi \u{4e2d}\u{4e2d}V\u{4e2d}A", "Ao\u{301}V&nbsp;o<b>fi</b> A"] {
+                for (style, fonts) in [("", true), ("direction:rtl", true), ("", false), ("white-space:pre-wrap", true)] {
+                    page_agrees(&format!("<p style='width:230px;text-align:justify-all;text-justify:{method};{style}'>{text}"), zoom, fonts);
+                }
+            }
+        }
+    }
+    let app = app("<p style='width:230px;text-align:justify'>ofio AV A V fi", true);
+    let first: Vec<_> = app.page.runs.iter().filter(|run| run.y == app.page.runs[0].y).collect();
+    assert!(first.len() > 1 && first.len() < app.page.runs.len());
+    assert_eq!((first[0].x, first[first.len() - 1].x + first[first.len() - 1].width()), (10, 240));
+}
+
 /// Text that runs down is the picture of ordinary text, turned, with its
 /// lines, marks and places.
 #[test]

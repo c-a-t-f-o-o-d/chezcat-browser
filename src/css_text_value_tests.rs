@@ -173,7 +173,7 @@ fn text_fragment_context_is_excluded_but_real_null_namespace_parents_inherit() {
 #[test]
 fn text_unsupported_literal_values_preserve_the_previous_declaration() {
     for (property, unsupported) in [
-        ("text-align", vec!["justify", "justify-all", "match-parent", "center right", "12", "'center'", "'var(--x)'"]),
+        ("text-align", vec!["justify center", "justify-all left", "auto", "'.' center", "center right", "12", "'center'", "'var(--x)'"]),
         ("white-space", vec!["pre-lines", "preserve preserve", "normal pre", "12", "'pre'", "'var(--x)'"]),
     ] {
         for source in unsupported { target(&format!("{property}:{source}!important"), CHILD_VALUE); }
@@ -554,14 +554,14 @@ fn text_native_inline_names_admit_supported_literals_variables_and_wide_keywords
             names(&format!("{property}:{source}"), &[property]);
         }
     }
-    for source in ["left", "start", "center", "right", "end"] { names(&format!("text-align:{source}"), &["text-align"]); }
+    for source in ["left", "start", "center", "right", "end", "justify", "justify-all", "match-parent"] { names(&format!("text-align:{source}"), &["text-align"]); }
     for source in ["normal", "nowrap", "pre", "pre-wrap", "break-spaces", "pre-line"] { names(&format!("white-space:{source}"), &["white-space"]); }
 }
 
 #[test]
 fn text_native_inline_names_reject_bad_values_without_moving_earlier_winners() {
     for (property, invalid) in [("text-align", "center right"), ("text-align", "'var(--x)'"),
-        ("text-align", "justify"), ("text-align", "var(not-custom)"),
+        ("text-align", "justify-all center"), ("text-align", "var(not-custom)"),
         ("white-space", "normal pre"), ("white-space", "'var(--x)'"),
         ("white-space", "preserve preserve"), ("white-space", "var(not-custom)")] {
         names(&format!("{property}:{invalid}"), &[]);

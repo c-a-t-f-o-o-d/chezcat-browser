@@ -3,17 +3,8 @@ use super::*;
 use custom_properties::{Budget, Variables};
 
 pub(super) fn property(name: &str) -> bool {
-    matches!(name, "text-align" | "unicode-bidi" | "white-space" | "white-space-collapse" | "white-space-trim" | "text-wrap-mode" | "tab-size")
-        || vertical_align::property(name)
-}
-
-fn alignment(value: &str) -> Option<Align> {
-    match value {
-        "left" | "start" => Some(Align::Left),
-        "center" => Some(Align::Center),
-        "right" | "end" => Some(Align::Right),
-        _ => None,
-    }
+    matches!(name, "unicode-bidi" | "white-space" | "white-space-collapse" | "white-space-trim" | "text-wrap-mode" | "tab-size")
+        || vertical_align::property(name) || text_align::property(name)
 }
 
 /// The parts of a value of `white-space`. Those that are missing have their
@@ -139,7 +130,7 @@ pub(super) fn valid(name: &str, source: &str) -> bool {
     let value = source.to_ascii_lowercase();
     if matches!(value.as_str(), "inherit" | "initial" | "unset") { return true; }
     match name {
-        "text-align" => alignment(&value).is_some(),
+        name if text_align::property(name) => text_align::valid(name, &value),
         "unicode-bidi" => DirectionScope::named(&value).is_some(),
         "white-space" => whitespace(&value).is_some(),
         "white-space-collapse" => collapse(WhiteSpace::Normal, &value).is_some(),
@@ -152,11 +143,7 @@ pub(super) fn valid(name: &str, source: &str) -> bool {
 
 fn reset(style: &mut Style, parent: Option<&Style>, name: &str) {
     match name {
-        "text-align" => {
-            style.align = parent.map_or(Align::Left, |parent| parent.align);
-            style.legacy_align = parent.and_then(|parent| parent.legacy_align);
-            style.align_end = parent.map_or(Some(false), |parent| parent.align_end);
-        }
+        name if text_align::property(name) => text_align::reset(style, parent, name),
         "unicode-bidi" => style.direction_scope = DirectionScope::Normal,
         "white-space" => {
             style.white_space = parent.map_or(WhiteSpace::Normal, |parent| parent.white_space);
@@ -194,12 +181,7 @@ pub(super) fn literal(style: &mut Style, parent: Option<&Style>, name: &str, val
         return true;
     }
     match name {
-        "text-align" => alignment(value).is_some_and(|align| {
-            style.align = align;
-            style.legacy_align = None;
-            style.align_end = match value { "start" => Some(false), "end" => Some(true), _ => None };
-            true
-        }),
+        name if text_align::property(name) => text_align::literal(style, parent, name, value),
         "unicode-bidi" => DirectionScope::named(value).is_some_and(|scope| {
             style.direction_scope = scope;
             true
