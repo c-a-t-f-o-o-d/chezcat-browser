@@ -12,7 +12,7 @@ pub(in crate::css) const VALUES: &[(&str, &str, &str)] = &[
     ("font-variant-alternates", "historical-forms", "historical-forms"), ("font-variant-numeric", "ordinal", "slashed-zero"),
     ("font-variant-east-asian", "ruby", "jis78"), ("font-variant-position", "sub", "super"), ("font-kerning", "none", "none"),
     ("line-height", "2", "30px"), ("letter-spacing", "1px", "2px"), ("word-spacing", "1px", "2px"),
-    ("text-align-all", "center", "justify"), ("text-align-last", "center", "justify"), ("text-justify", "none", "inter-word"), ("text-indent", "10px", "20px"), ("text-transform", "math-auto", "math-auto"),
+    ("text-align-all", "center", "justify"), ("text-align-last", "center", "justify"), ("text-justify", "none", "inter-word"), ("hanging-punctuation", "first", "allow-end last"), ("text-indent", "10px", "20px"), ("text-transform", "math-auto", "math-auto"),
     ("text-decoration-line", "underline", "underline"), ("white-space-collapse", "preserve", "break-spaces"),
     ("white-space-trim", "discard-inner", "discard-before discard-after"), ("text-wrap-mode", "nowrap", "nowrap"),
     ("baseline-source", "first", "last"), ("alignment-baseline", "middle", "text-top"), ("baseline-shift", "3px", "bottom"), ("dominant-baseline", "middle", "hanging"), ("tab-size", "3", "10px"), ("overflow-wrap", "anywhere", "break-word"),

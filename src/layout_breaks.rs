@@ -8,22 +8,29 @@ use std::rc::Rc;
 
 /// What stands between the characters of a block.
 #[derive(Clone, Copy, Debug)]
-enum Piece { Text(usize), Enter(usize), Leave(usize), Box }
+pub(super) enum Piece { Text(usize), Enter(usize), Leave(usize), Box }
 
 /// The characters of a block with the places where lines can end before them.
-struct Lines {
-    text: Vec<char>,
+pub(super) struct Lines {
+    pub(super) text: Vec<char>,
     manners: Vec<(usize, Manner)>,
-    breaks: Vec<Break>,
-    pieces: Vec<(usize, Piece)>,
+    pub(super) breaks: Vec<Break>,
+    pub(super) pieces: Vec<(usize, Piece)>,
     /// Whether some text can combine, and the parts that do.
     combining: bool,
-    combined: Vec<std::ops::Range<usize>>,
+    pub(super) combined: Vec<std::ops::Range<usize>>,
+    /// Whether some text asks for hanging signs, those that can hang, and the
+    /// one that ends the block.
+    hangs: bool,
+    pub(super) signs: Vec<(usize, hanging::Sign)>,
+    pub(super) closing: Option<usize>,
+    /// Where the last block in it stands.
+    pub(super) block: Option<usize>,
 }
 
 /// The place of a text among the characters of its block.
 #[derive(Clone)]
-pub(super) struct Known { lines: Rc<Lines>, start: usize }
+pub(super) struct Known { pub(super) lines: Rc<Lines>, pub(super) start: usize }
 
 #[derive(Default)]
 pub(super) struct LineBreaks {
@@ -47,7 +54,7 @@ pub(super) fn manner(style: &Style) -> Manner {
 impl LineBreaks {
     pub(super) fn new(doc: &Document, styles: &[std::sync::Arc<Style>]) -> Self {
         let needed = doc.nodes.iter().any(|node| matches!(&node.kind, NodeKind::Text(text) | NodeKind::Cdata(text) if !text.chars().all(plain)))
-            || styles.iter().any(|style| manner(style).divides());
+            || styles.iter().any(|style| manner(style).divides() || style.hanging != css::HangingPunctuation::NONE);
         Self { needed, nodes: HashMap::new() }
     }
 }
@@ -93,9 +100,9 @@ impl Lines {
     }
 }
 
-fn keeps_spaces(mode: WhiteSpace) -> bool { matches!(mode, WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::BreakSpaces | WhiteSpace::BreakSpacesNoWrap) }
+pub(super) fn keeps_spaces(mode: WhiteSpace) -> bool { matches!(mode, WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::BreakSpaces | WhiteSpace::BreakSpacesNoWrap) }
 fn keeps_lines(mode: WhiteSpace) -> bool { keeps_spaces(mode) || matches!(mode, WhiteSpace::PreLine | WhiteSpace::PreLineNoWrap) }
-fn wraps(mode: WhiteSpace) -> bool { matches!(mode, WhiteSpace::Normal | WhiteSpace::PreLine | WhiteSpace::PreWrap | WhiteSpace::BreakSpaces) }
+pub(super) fn wraps(mode: WhiteSpace) -> bool { matches!(mode, WhiteSpace::Normal | WhiteSpace::PreLine | WhiteSpace::PreWrap | WhiteSpace::BreakSpaces) }
 
 /// The places of a text on its own.
 pub(super) fn own_breaks(text: &str, style: &Style) -> Option<Vec<Break>> {
@@ -121,6 +128,15 @@ impl Engine<'_> {
         Some(known.lines.breaks[known.start..end].to_vec())
     }
 
+    /// The signs of a node that can hang, by their place in its text.
+    pub(super) fn node_signs(&mut self, node: usize, text: &str) -> Vec<(usize, hanging::Sign)> {
+        let Some(known) = self.known_breaks(node, text) else { return Vec::new() };
+        let signs = &known.lines.signs;
+        if signs.is_empty() { return Vec::new(); }
+        let place = |at: usize| signs.partition_point(|sign| sign.0 < at);
+        signs[place(known.start)..place(known.start + text.chars().count())].iter().map(|sign| (sign.0 - known.start, sign.1)).collect()
+    }
+
     fn known_breaks(&mut self, node: usize, text: &str) -> Option<Known> {
         if !self.breaks.needed { return own_lines(text, &self.styles[node]); }
         if !self.breaks.nodes.contains_key(&node) {
@@ -132,7 +148,7 @@ impl Engine<'_> {
     }
 
     fn find_breaks(&mut self, container: usize) {
-        let mut lines = Lines { text: Vec::new(), manners: Vec::new(), breaks: Vec::new(), pieces: Vec::new(), combining: false, combined: Vec::new() };
+        let mut lines = Lines { text: Vec::new(), manners: Vec::new(), breaks: Vec::new(), pieces: Vec::new(), combining: false, combined: Vec::new(), hangs: false, signs: Vec::new(), closing: None, block: None };
         let mut starts = Vec::new();
         // The elements around the next character.
         let mut around = vec![container];
@@ -152,6 +168,7 @@ impl Engine<'_> {
                     lines.pieces.push((at, Piece::Text(node)));
                     let mode = style.white_space;
                     lines.follow(manner(style));
+                    lines.hangs |= style.hanging != css::HangingPunctuation::NONE;
                     if style.writing.combining() != css::Combine::None { lines.combine(&text.chars().collect::<Vec<_>>(), style); }
                     lines.text.extend(text.chars().map(|character| match character {
                         '\n' | '\r' if keeps_lines(mode) => character,
@@ -162,6 +179,7 @@ impl Engine<'_> {
                 NodeKind::Element { tag, .. } => {
                     if style.display == Display::None || style.float != css::FloatSide::None || matches!(style.position, Position::Absolute | Position::Fixed) { continue; }
                     if tag == "br" || style.display.block_level() {
+                        if tag != "br" { lines.block = Some(at); }
                         lines.text.push('\n');
                     } else if style.display.atomic_inline() || style.skip_contents || self.replaced(node, tag) {
                         lines.pieces.push((at, Piece::Box));
@@ -177,11 +195,13 @@ impl Engine<'_> {
                 _ => {}
             }
         }
-        if lines.plain() {
+        let plain = lines.plain();
+        if !plain || lines.hangs { lines.find(); }
+        if lines.hangs { self.find_signs(&mut lines); }
+        if plain && lines.signs.is_empty() {
             self.breaks.nodes.extend(starts.into_iter().map(|(node, _)| (node, None)));
             return;
         }
-        lines.find();
         let lines = Rc::new(lines);
         self.breaks.nodes.extend(starts.into_iter().map(|(node, start)| (node, Some(Known { lines: lines.clone(), start }))));
     }
@@ -214,25 +234,31 @@ impl Engine<'_> {
         let (mut width, mut opening, mut space) = (0i32, 0i32, false);
         let mut letter = from.checked_sub(1).and_then(|last| self.last_edge(lines.text[..=last].iter().copied(), &self.styles[node]));
         let mut part = String::new();
+        // The last character of the part, and the room of a sign that hangs
+        // where the line ends.
+        let mut seen = from;
+        let less = std::cell::Cell::new(0);
         let mut pieces = pieces.iter().peekable();
-        let flush = |part: &mut String, node: usize, width: &mut i32, letter: &mut Option<Edge>| {
+        let flush = |part: &mut String, node: usize, seen: usize, width: &mut i32, letter: &mut Option<Edge>| {
             if part.is_empty() { return; }
             let style = &self.styles[node];
             let spacing = self.preserved_word_spacing(part, style);
-            let own = self.shape_from(part, style, spacing, false, [false; 2]).map_or_else(|| self.text_width(part, style), |shape| shape.width());
+            let measure = |part: &str| self.shape_from(part, style, spacing, false, [false; 2]).map_or_else(|| self.text_width(part, style), |shape| shape.width());
+            let own = measure(part);
+            less.set(if lines.ends_in_sign(seen) { own.saturating_sub(measure(&part[..part.len() - part.chars().next_back().map_or(0, char::len_utf8)])) } else { 0 });
             *width = width.saturating_add(Edge::between(*letter, self.first_edge(part, style))).saturating_add(own);
             *letter = self.last_edge(part.chars(), style);
             part.clear();
         };
         for at in from..=lines.text.len().min(from + MOST) {
             while let Some(&(_, piece)) = pieces.next_if(|piece| piece.0 == at) {
-                flush(&mut part, node, &mut width, &mut letter);
+                flush(&mut part, node, seen, &mut width, &mut letter);
                 match piece {
                     Piece::Text(next) => node = next,
                     Piece::Enter(next) => opening = opening.saturating_add(self.edge_width(next, if self.begins_right(next) { 1 } else { 3 })),
                     Piece::Leave(next) => width = width.saturating_add(self.edge_width(next, if self.begins_right(next) { 3 } else { 1 })),
                     Piece::Box if over && at == from => return MAX_WIDTH,
-                    Piece::Box => return width.saturating_add(hyphen(at, last)),
+                    Piece::Box => return width.saturating_sub(less.get()).saturating_add(hyphen(at, last)),
                 }
             }
             let Some(&character) = lines.text.get(at) else { break };
@@ -244,20 +270,21 @@ impl Engine<'_> {
                 continue;
             }
             if lines.breaks[at] != Break::Never && !(over && at == from) && (wraps(style.white_space) || space) {
-                flush(&mut part, node, &mut width, &mut letter);
-                return width.saturating_add(hyphen(at, last));
+                flush(&mut part, node, seen, &mut width, &mut letter);
+                return width.saturating_sub(less.get()).saturating_add(hyphen(at, last));
             }
             if opening != 0 || space {
-                flush(&mut part, node, &mut width, &mut letter);
+                flush(&mut part, node, seen, &mut width, &mut letter);
                 width = width.saturating_add(std::mem::take(&mut opening)).saturating_add(if std::mem::take(&mut space) { self.collapsed_space_width(style) } else { 0 });
             }
             part.push(character);
+            seen = at;
             if SEPARATORS.contains(&character) { break; }
             last = node;
-            if part.chars().count() >= PART { flush(&mut part, node, &mut width, &mut letter); }
+            if part.chars().count() >= PART { flush(&mut part, node, seen, &mut width, &mut letter); }
         }
-        flush(&mut part, node, &mut width, &mut letter);
-        width
+        flush(&mut part, node, seen, &mut width, &mut letter);
+        width.saturating_sub(less.get())
     }
 
     /// Place a word, or a part of it that has one direction. A separator of
@@ -299,6 +326,7 @@ impl Engine<'_> {
     fn place_broken(&mut self, text: &str, characters: &[char], lines: &Lines, from: usize, style: &Style, link: Option<usize>, (gap, space_letter): (i32, Option<Edge>), content: bool) {
         let count = characters.len();
         if count == 0 || self.finished() { return; }
+        self.hang_first(lines, from, text, style);
         let breaks = &lines.breaks[from..from + count];
         let wraps = wraps(style.white_space);
         let every = style.white_space == WhiteSpace::BreakSpaces;
@@ -306,8 +334,9 @@ impl Engine<'_> {
         // between two spaces.
         let ends = |at: usize| wraps && (breaks[at].soft() || every && at > 0 && characters[at - 1] == ' ');
         let end = |at: usize| (at + 1..count).find(|&at| ends(at)).unwrap_or(count);
-        // White space at the end of a line can hang.
-        let solid = |start: usize, end: usize| characters[start..end].iter().rposition(|&character| white_space::hangs(style.white_space, character).is_none()).map_or(0, |last| last + 1);
+        // White space at the end of a line can hang, and a sign before it.
+        let solid = |start: usize, end: usize| characters[start..end].iter().rposition(|&character| white_space::hangs(style.white_space, character).is_none())
+            .map_or(0, |last| last + usize::from(!lines.ends_in_sign(from + start + last)));
         let advance = self.space_width(style);
         let shaped = self.spaced_shape(text, style, self.preserved_word_spacing(text, style));
         let fitting = |start: usize, available: i32| shaped.as_ref().map_or_else(|| (available.max(0) / advance) as usize, |shape| shape.fitting_count(start, available));
@@ -381,6 +410,8 @@ impl Engine<'_> {
                 }
                 None => end(start),
             };
+            self.flow.closing |= lines.closing.is_some_and(|closing| closing < from + next);
+            self.flow.sign_fits = lines.ends_in_sign(from + next - 1);
             let line = if next - start == count { text.to_owned() } else { combine::part(characters, start..next, style) };
             if keeps_spaces(style.white_space) {
                 for chunk in word_storage_chunks(&line) { self.place_text(chunk.to_owned(), style, link); }
@@ -392,7 +423,7 @@ impl Engine<'_> {
 
     /// The widths of the parts of a word that no line divides, with the hyphens
     /// that show between them.
-    pub(super) fn unbroken_widths(&self, word: &str, breaks: &[Break], style: &Style) -> Vec<i32> {
+    pub(super) fn unbroken_widths(&self, word: &str, breaks: &[Break], signs: &[(usize, hanging::Sign)], at: usize, style: &Style) -> Vec<i32> {
         let mut widths = Vec::new();
         let mut part = String::new();
         let emergency = style.dividing() == css::OverflowWrap::Anywhere && style.dividing().enabled(style.white_space);
@@ -400,11 +431,13 @@ impl Engine<'_> {
             .map_or_else(|| self.text_width(part, style), |shape| shape.width());
         let hyphen = if breaks.contains(&Break::Hyphen) { self.hyphen_width(style) } else { 0 };
         let characters: Vec<char> = word.chars().collect();
+        // A sign at the end of a line takes no room.
+        let end = |start: usize, end: usize| end - usize::from(end > start && signs.binary_search_by_key(&(at + end - 1), |sign| sign.0).is_ok_and(|found| signs[found].1 != hanging::Sign::Opening));
         let mut start = 0;
         for (index, (&character, &at)) in characters.iter().zip(breaks).enumerate() {
             let ends = if emergency { at == Break::Hyphen || character != SOFT_HYPHEN && !crate::text_graphemes::goes_on(&part, character) && combine::after(&characters, index, style) == index } else { at != Break::Never };
             if !part.is_empty() && ends {
-                let marked = combine::part(&characters, start..index, style);
+                let marked = combine::part(&characters, start..end(start, index), style);
                 let shown = marked.trim_end_matches(|character| white_space::other_space(character) && white_space::hangs(style.white_space, character).is_some());
                 widths.push(measure(shown).saturating_add(if at == Break::Hyphen { hyphen } else { 0 }));
                 part.clear();
@@ -412,7 +445,7 @@ impl Engine<'_> {
             }
             part.push(character);
         }
-        if !part.is_empty() { widths.push(measure(&combine::part(&characters, start..characters.len(), style))); }
+        if !part.is_empty() { widths.push(measure(&combine::part(&characters, start..end(start, characters.len()), style))); }
         widths
     }
 }
@@ -488,7 +521,7 @@ impl RowRules {
 }
 
 fn own_lines(text: &str, style: &Style) -> Option<Known> {
-    let mut lines = Lines { text: Vec::new(), manners: vec![(0, manner(style))], breaks: Vec::new(), pieces: Vec::new(), combining: false, combined: Vec::new() };
+    let mut lines = Lines { text: Vec::new(), manners: vec![(0, manner(style))], breaks: Vec::new(), pieces: Vec::new(), combining: false, combined: Vec::new(), hangs: false, signs: Vec::new(), closing: None, block: None };
     let characters: Vec<char> = text.chars().collect();
     lines.combine(&characters, style);
     lines.text = characters;

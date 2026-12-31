@@ -94,6 +94,8 @@ mod words;
 mod inline;
 #[path = "layout_breaks.rs"]
 mod line_breaks;
+#[path = "layout_hanging.rs"]
+mod hanging;
 pub(crate) use line_breaks::RowRules;
 #[path = "layout_bidi.rs"]
 mod bidi_order;
@@ -1422,6 +1424,8 @@ use line_boxes::Stand;
 
 struct Atom {
     hanging_barrier_after: bool,
+    /// How far signs hang over the line on the left and on the right side.
+    overhang: [i32; 2],
     kind: AtomKind,
     x: i32,
     y: i32,
@@ -1592,6 +1596,12 @@ struct Flow {
     /// Collapsed spaces of a line that can be stretched: the place of the next
     /// box in it, and the text of the space.
     gaps: Vec<(usize, usize)>,
+    /// The sign that ends the last line of the block has its place.
+    closing: bool,
+    /// How far a sign hangs over the start of the line.
+    hung_start: i32,
+    /// The next text ends in a sign that needs no room.
+    sign_fits: bool,
     /// The container of these lines and boxes is written from right to left.
     rtl: bool,
     /// For lines that find their own direction: whether they are aligned to
@@ -1666,6 +1676,9 @@ impl Flow {
             align_last: css::LastAlign::Auto,
             soft: false,
             gaps: Vec::new(),
+            closing: false,
+            hung_start: 0,
+            sign_fits: false,
             rtl: false,
             own_direction: None,
             plaintext: false,
