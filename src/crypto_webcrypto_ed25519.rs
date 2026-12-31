@@ -4,6 +4,37 @@
 use super::{AlgorithmMetadata, KeyMaterial, KeyType, KeyUsage, NativeKey};
 
 #[derive(Debug, Eq, PartialEq)]
+pub(crate) enum RawImportError {
+    Syntax,
+    Data(String),
+}
+
+impl RawImportError {
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Self::Syntax => "SyntaxError",
+            Self::Data(_) => "DataError",
+        }
+    }
+}
+
+/// Import captured raw public bytes into native Ed25519 CryptoKey authority.
+/// Browser format dispatch and WebIDL conversion remain in the binding.
+pub(crate) fn import_ed25519_raw_public(
+    key_data: &[u8], extractable: bool, usages: &[KeyUsage],
+) -> Result<NativeKey, RawImportError> {
+    if usages.iter().any(|usage| *usage != KeyUsage::Verify) {
+        return Err(RawImportError::Syntax);
+    }
+    if key_data.len() != 32 {
+        return Err(RawImportError::Data("Ed25519 raw public key must have 32 bytes.".into()));
+    }
+    Ok(NativeKey::new(extractable, AlgorithmMetadata {
+        name: "Ed25519".into(), hash: None, named_curve: None, length: None,
+    }, usages.to_vec(), KeyMaterial::Public(key_data.to_vec())))
+}
+
+#[derive(Debug, Eq, PartialEq)]
 pub(crate) enum GenerateError {
     Syntax,
     Operation(String),
@@ -109,6 +140,37 @@ mod tests {
         std::array::from_fn(|index| {
             u8::from_str_radix(&source[index * 2..index * 2 + 2], 16).unwrap()
         })
+    }
+
+    #[test]
+    fn native_raw_public_import_verifies_original_rfc8032_signature() {
+        let point = hex::<32>("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a");
+        let signature = hex::<64>(concat!(
+            "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155",
+            "5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
+        ));
+        let imported = import_ed25519_raw_public(&point, false, &[KeyUsage::Verify]).unwrap();
+        assert_eq!(imported.key_type(), KeyType::Public);
+        assert!(!imported.extractable());
+        assert_eq!(imported.algorithm_view().name, "Ed25519");
+        assert_eq!(imported.usages_view(), vec![KeyUsage::Verify]);
+        assert_eq!(imported.with_material(|bytes| bytes.to_vec()), point.to_vec());
+        assert_eq!(verify_ed25519(&imported, b"", &signature), Ok(true));
+        assert_eq!(verify_ed25519(&imported, b"x", &signature), Ok(false));
+    }
+
+    #[test]
+    fn native_raw_public_import_checks_usages_before_width() {
+        assert_eq!(import_ed25519_raw_public(&[], true, &[KeyUsage::Sign])
+            .err().unwrap().name(), "SyntaxError");
+        assert_eq!(import_ed25519_raw_public(&[], true, &[KeyUsage::Verify])
+            .err().unwrap().name(), "DataError");
+        assert_eq!(import_ed25519_raw_public(&[0; 33], false, &[])
+            .err().unwrap().name(), "DataError");
+        let point = hex::<32>("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a");
+        let empty = import_ed25519_raw_public(&point, true, &[]).unwrap();
+        assert!(empty.extractable());
+        assert!(empty.usages_view().is_empty());
     }
 
     #[test]
