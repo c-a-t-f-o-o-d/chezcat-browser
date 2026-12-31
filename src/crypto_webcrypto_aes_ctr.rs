@@ -1,7 +1,51 @@
 //! Native AES-CTR operations using authoritative CryptoKey material.
 //! Browser binding owns WebIDL conversion, generic usage admission and result realms.
 
-use super::{KeyType, NativeKey};
+use super::{AlgorithmMetadata, KeyMaterial, KeyType, KeyUsage, NativeKey};
+
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum GenerateError {
+    Syntax,
+    Operation(String),
+}
+
+impl GenerateError {
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Self::Syntax => "SyntaxError",
+            Self::Operation(_) => "OperationError",
+        }
+    }
+}
+
+fn generate_aes_ctr_key_with(
+    length_bits: u16, extractable: bool, usages: &[KeyUsage],
+    fill: impl FnOnce(&mut [u8]) -> Result<(), String>,
+) -> Result<NativeKey, GenerateError> {
+    if usages.is_empty() || usages.iter().any(|usage| !matches!(usage,
+        KeyUsage::Encrypt | KeyUsage::Decrypt | KeyUsage::WrapKey | KeyUsage::UnwrapKey)) {
+        return Err(GenerateError::Syntax);
+    }
+    if !matches!(length_bits, 128 | 192 | 256) {
+        return Err(GenerateError::Operation("AES-CTR key length must be 128, 192 or 256 bits.".into()));
+    }
+    let mut bytes = vec![0; usize::from(length_bits / 8)];
+    if let Err(error) = fill(&mut bytes) {
+        bytes.fill(0);
+        return Err(GenerateError::Operation(error));
+    }
+    Ok(NativeKey::new(extractable, AlgorithmMetadata {
+        name: "AES-CTR".into(), hash: None, named_curve: None, length: Some(length_bits),
+    }, usages.to_vec(), KeyMaterial::Secret(bytes)))
+}
+
+/// Generate an actual native AES-CTR key from the operating-system random source.
+/// Browser generateKey owns WebIDL conversion and result realm admission.
+pub(crate) fn generate_aes_ctr_key(
+    length_bits: u16, extractable: bool, usages: &[KeyUsage],
+) -> Result<NativeKey, GenerateError> {
+    generate_aes_ctr_key_with(length_bits, extractable, usages, crate::random::fill)
+}
 
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum EncryptError {
@@ -115,5 +159,45 @@ mod tests {
         assert_eq!(decrypt_aes_ctr(&wrong, &[0; 16], 1, &[]).unwrap_err().name(), "InvalidAccessError");
         let public = key("AES-CTR", KeyMaterial::Public(vec![0; 16]));
         assert_eq!(decrypt_aes_ctr(&public, &[0; 16], 1, &[]).unwrap_err().name(), "InvalidAccessError");
+    }
+
+    #[test]
+    fn native_aes_ctr_generation_makes_secret_keys_for_each_width() {
+        let counter = [0u8; 16];
+        let mut previous = None;
+        for length in [128, 192, 256] {
+            let key = generate_aes_ctr_key(length, false, &[KeyUsage::Encrypt, KeyUsage::Decrypt]).unwrap();
+            assert_eq!(key.key_type(), KeyType::Secret);
+            assert!(!key.extractable());
+            assert_eq!(key.algorithm_view().name, "AES-CTR");
+            assert_eq!(key.algorithm_view().length, Some(length));
+            assert_eq!(key.usages_view(), vec![KeyUsage::Encrypt, KeyUsage::Decrypt]);
+            let material = key.with_material(|bytes| bytes.to_vec());
+            assert_eq!(material.len(), usize::from(length / 8));
+            assert_ne!(material, vec![0; material.len()]);
+            if let Some(last) = previous.replace(material.clone()) {
+                assert_ne!(last, material);
+            }
+            let plaintext = b"AES-CTR generated key";
+            let ciphertext = encrypt_aes_ctr(&key, &counter, 32, plaintext).unwrap();
+            assert_ne!(ciphertext.as_slice(), plaintext);
+            assert_eq!(decrypt_aes_ctr(&key, &counter, 32, &ciphertext), Ok(plaintext.to_vec()));
+        }
+    }
+
+    #[test]
+    fn native_aes_ctr_generation_checks_usages_length_and_random_failure() {
+        assert_eq!(generate_aes_ctr_key(7, true, &[KeyUsage::Sign]).err().unwrap().name(), "SyntaxError");
+        assert_eq!(generate_aes_ctr_key(128, true, &[]).err().unwrap().name(), "SyntaxError");
+        assert_eq!(generate_aes_ctr_key(7, true, &[KeyUsage::Encrypt]).err().unwrap().name(), "OperationError");
+        assert_eq!(generate_aes_ctr_key(129, true, &[KeyUsage::Decrypt]).err().unwrap().name(), "OperationError");
+        let failed = generate_aes_ctr_key_with(256, true, &[KeyUsage::WrapKey], |bytes| {
+            bytes.fill(0xa5);
+            Err("injected OS random failure".into())
+        });
+        assert!(matches!(failed, Err(GenerateError::Operation(message)) if message == "injected OS random failure"));
+        let key = generate_aes_ctr_key(192, true, &[KeyUsage::WrapKey, KeyUsage::UnwrapKey]).unwrap();
+        assert!(key.extractable());
+        assert_eq!(key.usages_view(), vec![KeyUsage::WrapKey, KeyUsage::UnwrapKey]);
     }
 }
