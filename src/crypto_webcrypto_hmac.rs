@@ -56,6 +56,38 @@ pub(crate) fn generate_hmac_key(
 }
 
 #[derive(Debug, Eq, PartialEq)]
+pub(crate) enum LengthError {
+    Type,
+    Operation(String),
+}
+
+impl LengthError {
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Self::Type => "TypeError",
+            Self::Operation(_) => "OperationError",
+        }
+    }
+}
+
+/// Resolve the HMAC import parameters used by deriveKey to a bit length.
+/// The binding owns hash normalization and WebIDL unsigned long conversion.
+pub(crate) fn get_hmac_key_length(
+    hash: &str, length_bits: Option<u32>,
+) -> Result<u32, LengthError> {
+    let block_bits = match hash {
+        "SHA-1" | "SHA-256" => 512,
+        "SHA-384" | "SHA-512" => 1024,
+        _ => return Err(LengthError::Operation("HMAC hash is unsupported.".into())),
+    };
+    match length_bits {
+        None => Ok(block_bits),
+        Some(0) => Err(LengthError::Type),
+        Some(bits) => Ok(bits),
+    }
+}
+
+#[derive(Debug, Eq, PartialEq)]
 pub(crate) enum ImportError {
     Syntax,
     Data(String),
@@ -393,6 +425,32 @@ mod tests {
         });
         assert!(matches!(failure, Err(GenerateError::Operation(message))
                          if message == "injected OS random failure"));
+    }
+
+    #[test]
+    fn native_hmac_get_key_length_uses_normalized_hash_block_size() {
+        for (hash, expected) in [("SHA-1", 512), ("SHA-256", 512),
+                                 ("SHA-384", 1024), ("SHA-512", 1024)] {
+            assert_eq!(get_hmac_key_length(hash, None), Ok(expected));
+        }
+    }
+
+    #[test]
+    fn native_hmac_get_key_length_returns_explicit_nonzero_unsigned_long() {
+        for bits in [1, 7, 160, 65536, u32::MAX] {
+            assert_eq!(get_hmac_key_length("SHA-256", Some(bits)), Ok(bits));
+        }
+    }
+
+    #[test]
+    fn native_hmac_get_key_length_zero_is_type_error_distinct_from_generation() {
+        assert_eq!(get_hmac_key_length("SHA-256", Some(0)).unwrap_err().name(),
+                   "TypeError");
+        assert_eq!(generate_hmac_key_with("SHA-256", Some(0), false,
+                                         &[KeyUsage::Sign], |_| panic!("entropy called"))
+                   .err().unwrap().name(), "OperationError");
+        assert_eq!(get_hmac_key_length("SHA-3", None).unwrap_err().name(),
+                   "OperationError");
     }
 
     #[test]
