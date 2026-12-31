@@ -4,6 +4,31 @@
 use super::{AlgorithmMetadata, KeyMaterial, KeyType, KeyUsage, NativeKey};
 
 #[derive(Debug, Eq, PartialEq)]
+pub(crate) enum RawExportError {
+    InvalidAccess,
+    Operation(String),
+}
+
+impl RawExportError {
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Self::InvalidAccess => "InvalidAccessError",
+            Self::Operation(_) => "OperationError",
+        }
+    }
+}
+
+/// Export the actual public coordinate held by native X25519 CryptoKey authority.
+/// Common exportKey owns format support, extractability and result realm admission.
+pub(crate) fn export_x25519_raw_public(key: &NativeKey) -> Result<[u8; 32], RawExportError> {
+    if key.key_type != KeyType::Public || key.algorithm.name != "X25519" {
+        return Err(RawExportError::InvalidAccess);
+    }
+    key.with_material(|coordinate| coordinate.try_into().map_err(|_| RawExportError::Operation(
+        "X25519 public coordinate has the wrong width.".into())))
+}
+
+#[derive(Debug, Eq, PartialEq)]
 pub(crate) enum RawImportError {
     Syntax,
     Data(String),
@@ -146,6 +171,37 @@ mod tests {
         std::array::from_fn(|index| {
             u8::from_str_radix(&source[index * 2..index * 2 + 2], 16).unwrap()
         })
+    }
+
+    #[test]
+    fn native_x25519_raw_export_round_trips_generated_and_imported_keys() {
+        let (public, private) = generate_x25519_key_pair(false,
+            &[KeyUsage::DeriveBits]).unwrap();
+        let raw = export_x25519_raw_public(&public).unwrap();
+        private.with_material(|scalar| {
+            let scalar: &[u8; 32] = scalar.try_into().unwrap();
+            assert_eq!(raw, crate::crypto_x25519::public_key(scalar));
+        });
+        let imported = import_x25519_raw_public(&raw, false, &[]).unwrap();
+        assert_eq!(export_x25519_raw_public(&imported), Ok(raw));
+        assert_eq!(derive_x25519_bits(&private, &imported, None),
+            derive_x25519_bits(&private, &public, None));
+    }
+
+    #[test]
+    fn native_x25519_raw_export_refuses_private_wrong_algorithm_and_width() {
+        let private = key("X25519", KeyMaterial::Private(vec![0; 32]));
+        assert_eq!(export_x25519_raw_public(&private).unwrap_err().name(),
+            "InvalidAccessError");
+        let wrong = key("Ed25519", KeyMaterial::Public(vec![0; 32]));
+        assert_eq!(export_x25519_raw_public(&wrong).unwrap_err().name(),
+            "InvalidAccessError");
+        let malformed = key("X25519", KeyMaterial::Public(vec![0; 31]));
+        assert_eq!(export_x25519_raw_public(&malformed).unwrap_err().name(),
+            "OperationError");
+        let coordinate = hex::<32>("de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f");
+        let public = key("X25519", KeyMaterial::Public(coordinate.to_vec()));
+        assert_eq!(export_x25519_raw_public(&public), Ok(coordinate));
     }
 
     #[test]
