@@ -883,13 +883,18 @@ document.head.appendChild(sheet);
         fn drop(&mut self) {
             self.release();
             self.stopped.store(true, Ordering::Relaxed);
-            let _ = TcpStream::connect(self.address);
             if let Some(worker) = self.worker.take() {
+                // Only a connection wakes the server, and a busy system can refuse one.
+                while !worker.is_finished() && TcpStream::connect_timeout(&self.address, Duration::from_secs(1)).is_err() {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
                 worker.join().unwrap();
             }
         }
     }
 
+    /// The time ends a test that hangs. It says nothing about how fast a page
+    /// loads, because other tests can use all processors.
     fn wait(app: &mut App, condition: impl Fn(&App) -> bool) {
         let previous = app.wake.clone();
         let forward = previous.clone();
@@ -898,7 +903,7 @@ document.head.appendChild(sheet);
             forward();
             let _ = notify.try_send(());
         }));
-        let deadline = Instant::now() + Duration::from_secs(6);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while !condition(app) && Instant::now() < deadline {
             app.poll_load();
             if !condition(app) {

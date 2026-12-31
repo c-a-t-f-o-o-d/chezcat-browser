@@ -221,3 +221,24 @@ fn page_without_scripts_keeps_its_defaults() {
         target: Target::Content(summary), form: None, image_point: None, pointer });
     assert!(!doc.document.is_closed_details(details));
 }
+
+/// Two presses choose a word, and three a paragraph, in lines that run down or up.
+#[test]
+fn presses_in_vertical_text_choose_words_and_paragraphs() {
+    for mode in ["vertical-rl", "sideways-lr"] {
+        window(&format!("<div style='writing-mode:{mode};height:160px'><p>one two<b>three</b>, four</p><p>last</p></div>"), "", |app| {
+            for (text, clicks, chosen) in [("three", 2, "twothree"), ("last", 2, "last"), ("three", 3, "one twothree, four")] {
+                let frame = app.native_input_frame().unwrap();
+                let letter = frame.viewport.runs.iter().find(|run| run.text == text).unwrap_or_else(|| panic!("{text}")).area(1, 2);
+                let (x, y) = ((letter.left + letter.right) / 2, (letter.top + letter.bottom) / 2 + app.content_top());
+                // A slow machine can end a series, and then it starts again.
+                for _ in 0..50 {
+                    app.end_series();
+                    for _ in 0..clicks { app.pointer_down(x, y, false); app.pointer_up(x, y); }
+                    if app.choosing(false) == Some(clicks) { break; }
+                }
+                assert_eq!(app.selected_text(), chosen, "{mode} {text}");
+            }
+        });
+    }
+}

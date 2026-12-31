@@ -4059,22 +4059,14 @@ impl App {
                 PartKind::Background(_) => {}
             }
         }
-        let nearest = || {
-            texts(page)
-                .filter(|(index, run)| {
-                    page.text_clip(*index).is_none_or(|clip| {
-                        let area = crate::paint::ClipRect::new(run.x(), run.y(), run.width(), run.height()).intersect(clip);
-                        area.left < area.right && area.top < area.bottom
-                    })
-                })
-                .min_by_key(|(_, run)| {
-                    let dy = if y < run.y() { run.y() - y } else { (y - run.y() - run.height()).max(0) };
-                    let dx = if x < run.x() { run.x() - x } else { (x - run.x() - run.width()).max(0) };
-                    i64::from(dy) * 1_000_000 + i64::from(dx)
-                })
-        };
+        let nearest = || page_presentation::shown_page::nearest(texts(page).filter(|(index, run)| {
+            page.text_clip(*index).is_none_or(|clip| {
+                let area = crate::paint::ClipRect::new(run.x(), run.y(), run.width(), run.height()).intersect(clip);
+                area.left < area.right && area.top < area.bottom
+            })
+        }), x, y);
         let (i, run) = exact.and_then(|index| Some((index, page.text(index)?))).or_else(nearest)?;
-        let offset = run.character_at(x - run.x());
+        let offset = run.character_at(run.place(x, y).0);
         Some(TextPoint {
             run: i,
             offset: offset.min(run.text().chars().count()),

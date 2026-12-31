@@ -257,7 +257,9 @@ impl App {
         let (page, scroll) = self.displayed_pointer_layout(y)?;
         let run = page.text(point.run)?;
         let y = y - self.content_top() + scroll;
-        if y < run.y() || y >= run.y().saturating_add(run.height()) { return None; }
+        let (x, across) = run.place(x, y);
+        if !(0..run.thickness()).contains(&across) { return None; }
+        let x = run.x().saturating_add(x);
         // The nearest edge can be the one behind the character.
         let mut offset = point.offset;
         for first in (0..point.offset).rev() {

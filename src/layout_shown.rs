@@ -10,6 +10,7 @@ impl ShownText for TextRun {
     fn height(&self) -> i32 { self.height() }
     fn text(&self) -> &str { &self.text }
     fn separator(&self) -> &'static str { self.separator_before }
+    fn quarters(&self) -> u8 { self.quarters }
     fn character_at(&self, x: i32) -> usize { self.character_at(x) }
     fn part(&self, start: usize, end: usize) -> (i32, i32) { self.part(start, end) }
 }
@@ -17,17 +18,15 @@ impl ShownText for TextRun {
 impl TextRun {
     fn shown(&self, clip: Option<ClipRect>) -> Text {
         let edges = self.shaped.as_ref().map_or_else(|| Text::even(self.scale), |shape| {
-            let characters: Vec<char> = self.text.chars().collect();
-            let along: Vec<i32> = (0..=characters.len()).map(|index| shape.along(index)).collect();
+            let along: Vec<i32> = (0..=self.text.chars().count()).map(|index| shape.along(index)).collect();
             // The characters of a drawing stand alone. Others can form one
             // character of the reader together.
-            let starts = (shape.len() != 0).then(|| crate::text_graphemes::starts(&characters).chain([characters.len()]).collect::<Vec<_>>())
-                .filter(|starts| starts.len() != along.len());
+            let starts = (shape.len() != 0).then(|| shape.stops()).filter(|starts| starts.len() != along.len());
             Edges::Shaped { rtl: shape.width() != 0 && shape.x(0) != 0, along, starts }
         });
         Text {
             x: self.x, y: self.y, width: self.width(), height: self.height(), text: self.text.clone(),
-            separator: self.separator_before, clip, edges,
+            separator: self.separator_before, clip, edges, quarters: self.quarters,
         }
     }
 }

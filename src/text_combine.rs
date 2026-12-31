@@ -146,6 +146,16 @@ impl FontSpec {
 }
 
 impl Shape {
+    /// Which letters are in the room of the one before them.
+    pub(super) fn shared(&self) -> Vec<bool> {
+        let mut shared = vec![false; self.units.len()];
+        for glyph in self.glyphs.iter().filter(|glyph| glyph.upright.is_some()) {
+            let end = (glyph.first + glyph.count).min(shared.len());
+            for at in glyph.first + 1..end { shared[at] |= self.units[at].advance == 0.0; }
+        }
+        shared
+    }
+
     /// The same text without the marks beside digits, which have no width.
     pub(crate) fn without_marks(mut self) -> Self {
         let kept: Vec<bool> = self.units.iter().map(|unit| !matches!(unit.character, APART | CUT)).collect();

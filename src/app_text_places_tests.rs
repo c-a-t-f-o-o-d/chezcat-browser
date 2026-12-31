@@ -58,6 +58,8 @@ fn page_agrees(markup: &str, zoom: f32, fonts: bool) { page_agrees_at(markup, zo
 
 fn page_agrees_at(markup: &str, zoom: f32, fonts: bool, scroll: [i32; 2]) {
     let mut app = app(markup, fonts);
+    // Lines that run down need the height.
+    if markup.contains("writing-mode") { app.resize(900, 1000); }
     app.set_zoom(zoom);
     app.set_scroll_x(scroll[0]);
     app.set_scroll(scroll[1]);
@@ -71,27 +73,31 @@ fn page_agrees_at(markup: &str, zoom: f32, fonts: bool, scroll: [i32; 2]) {
             assert_eq!(rects.len(), 1, "{markup} {letter:?} {units:?} {rects:?}");
             let [left, top, width, height] = rects[0].map(|value| value * f64::from(zoom));
             let (left, top) = (left - f64::from(scroll[0]), top - f64::from(scroll[1]));
+            let (middle, bar) = ([left + width / 2., top + height / 2.], f64::from(app.content_top()));
+            let lies = app.page.runs.iter().find(|run| run.node == node && crate::paint::ClipRect::new(run.x, run.y - scroll[1], run.width(), run.height()).contains(middle[0] as i32, middle[1] as i32)).is_some_and(|run| run.lies());
             // Shorter ways do not count as a drag.
-            if width < 12. { continue; }
-            let y = (top + height / 2.) as i32 + app.content_top();
-            let (from, to) = ((left + width / 4.) as i32, (left + width * 3. / 4.) as i32);
-            for (from, to) in [(from, to), (to, from)] {
+            if (if lies { height } else { width }) < 12. { continue; }
+            let y = middle[1] as i32 + app.content_top();
+            let at = |part: f64| if lies { (middle[0] as i32, (top + height * part + bar) as i32) } else { ((left + width * part) as i32, y) };
+            for (from, to) in [(at(0.25), at(0.75)), (at(0.75), at(0.25))] {
                 // The next press is not the second one of a double click.
                 app.end_series();
-                app.pointer_down(from, y, false);
-                app.pointer_move(to, y, true);
-                app.pointer_up(to, y);
+                app.pointer_down(from.0, from.1, false);
+                app.pointer_move(to.0, to.1, true);
+                app.pointer_up(to.0, to.1);
                 assert_eq!(app.selected_text(), letter, "{markup} at {zoom}: {units:?} in {rects:?} of {} {:?} {:?}", app.width, app.selection.map(|part| (part.start.run, part.start.offset, part.end.run, part.end.offset)), app.page.runs.iter().map(|run| (run.x, run.width(), run.text.as_str())).collect::<Vec<_>>());
             }
-            let area = [0, y - (height / 2.) as i32, app.width, y + (height / 2.) as i32];
+            let area = if lies { [(left + 1.) as i32, app.content_top(), (left + width - 1.) as i32, app.content_bottom()] } else { [0, y - (height / 2.) as i32, app.width, y + (height / 2.) as i32] };
             let columns = marks(&app.draw(), area).unwrap_or_else(|| panic!("{markup} at {zoom}: {letter:?} has no mark in {area:?} for {rects:?}"));
-            assert!((f64::from(columns[0]) - left).abs() <= 1. && (f64::from(columns[2]) - left - width).abs() <= 1., "{markup} at {zoom}: {letter:?} {columns:?} {rects:?}");
+            let (sides, start, size) = if lies { ([columns[1], columns[3]], top + bar, height) } else { ([columns[0], columns[2]], left, width) };
+            assert!((f64::from(sides[0]) - start).abs() <= 1. && (f64::from(sides[1]) - start - size).abs() <= 1., "{markup} at {zoom}: {letter:?} {columns:?} {rects:?}");
             // Find marks the same letter, whichever of the equal ones it is.
             app.find.set(&letter);
             app.find_open = true;
             app.update_find(false);
-            let place = |found: &Selection| { let run = &app.page.runs[found.start.run]; (run.node, run.y, run.part(found.start.offset, found.end.offset)) };
-            assert!(app.matches.iter().map(place).any(|(at, y, (x, wide))| at == node && f64::from((y - scroll[1]).abs_diff(top.round() as i32)) <= 1. && (f64::from(x) - left).abs() <= 1. && (f64::from(wide) - width).abs() <= 1.),
+            let place = |found: &Selection| { let run = &app.page.runs[found.start.run]; (run.node, run.area(found.start.offset, found.end.offset)) };
+            assert!(app.matches.iter().map(place).any(|(at, area)| at == node && f64::from((area.top - scroll[1]).abs_diff(top.round() as i32)) <= 1. && (f64::from(area.left) - left).abs() <= 1.
+                && if lies { (f64::from(area.bottom - area.top) - height).abs() <= 1. } else { (f64::from(area.right - area.left) - width).abs() <= 1. }),
                 "{markup} at {zoom}: {letter:?} {rects:?}");
             app.find_open = false;
             count += 1;
@@ -162,6 +168,83 @@ fn page_text_ranges_pointer_paint_and_copies_agree() {
         // Without a font the letters come from the small one of the browser.
         for text in TEXTS { page_agrees(&format!("<p>{text}"), zoom, false); }
     }
+}
+
+#[test]
+fn vertical_text_ranges_pointer_paint_and_copies_agree() {
+    for mode in ["vertical-rl", "vertical-lr", "sideways-rl", "sideways-lr"] {
+        for zoom in [1., 1.5] {
+            for text in TEXTS {
+                for (own, style) in [("", ""), (" dir=rtl", ""), ("", "text-orientation:upright"), ("", "letter-spacing:3px"), ("", "height:130px")] {
+                    page_agrees(&format!("<p{own} style='writing-mode:{mode};{style}'>{text}"), zoom, true);
+                }
+            }
+            page_agrees(&format!("<p style='writing-mode:{mode}'>of<b>io A</b>V<i>ש</i>לום"), zoom, true);
+            page_agrees(&format!("<p>of V</p><p style='writing-mode:{mode}'>A 12 \u{4e2d}</p><p>AV"), zoom, true);
+        }
+        for text in TEXTS { page_agrees(&format!("<p style='writing-mode:{mode}'>{text}"), 1., false); }
+    }
+    page_agrees_at("<div style='height:2000px;width:2500px'></div><p style='margin-left:750px;writing-mode:vertical-rl'>ofio שלום 12</p><div style='height:1500px'>", 1., true, [700, 1950]);
+}
+
+/// Digits that share a room are selected together, from any part of it.
+#[test]
+fn combined_digits_are_selected_and_copied_as_one() {
+    for zoom in [1., 1.5] {
+        for spaces in ["", " "] {
+            let mut app = app(&format!("<p style='writing-mode:vertical-rl;text-combine-upright:digits 2;height:300px'>\u{4e2d}{spaces}12{spaces}\u{4e2d}"), true);
+            app.resize(900, 1000);
+            app.set_zoom(zoom);
+            let run = app.page.runs.iter().find(|run| run.text.contains("12")).unwrap();
+            let first = run.text.chars().position(|character| character == '1').unwrap();
+            let room = run.area(first, first + 2);
+            let (height, top) = (room.bottom - room.top, app.content_top());
+            assert_eq!(height, (40. * zoom) as i32);
+            let y = |part: i32| room.top + top + height * part / 8;
+            for (from, to) in [([1, 1], [6, 7]), ([7, 7], [1, 1]), ([6, 1], [1, 7])] {
+                let at = |[x, along]: [i32; 2]| (room.left + (room.right - room.left) * x / 8, y(along));
+                app.end_series();
+                app.pointer_down(at(from).0, at(from).1, false);
+                app.pointer_move(at(to).0, at(to).1, true);
+                app.pointer_up(at(to).0, at(to).1);
+                assert_eq!(app.selected_text(), "12", "{zoom} {spaces:?} {from:?} {to:?}");
+            }
+            let marks = marks(&app.draw(), [room.left + 1, top, room.right - 1, app.content_bottom()]).unwrap();
+            assert_eq!([marks[1], marks[3]], [room.top + top, room.bottom + top]);
+        }
+    }
+}
+
+/// Outside of the letters the nearest line counts: the nearest column of lines
+/// that run down, and the nearest row of the others.
+#[test]
+fn a_press_beside_vertical_text_finds_its_nearest_column() {
+    let mut app = app("<div style='position:absolute;left:100px;top:50px;height:200px;font-size:16px;line-height:40px;writing-mode:vertical-rl'>first<br>second line<br>third</div>
+        <div style='position:absolute;left:400px;top:50px;font-size:16px;line-height:40px'>level<br>second level<br>last</div>", false);
+    let run = |app: &App, text: &str| { let run = app.page.runs.iter().find(|run| run.text == text).unwrap_or_else(|| panic!("{text}")); (run.x, run.y, run.width(), run.height()) };
+    let chosen = |app: &mut App, from: (i32, i32), to: (i32, i32)| {
+        let top = app.content_top();
+        app.end_series();
+        app.pointer_down(from.0, from.1 + top, false);
+        app.pointer_move(to.0, to.1 + top, true);
+        app.pointer_up(to.0, to.1 + top);
+        app.selected_text()
+    };
+    let (first, second, third) = (run(&app, "first"), run(&app, "second"), run(&app, "third"));
+    assert!(first.0 > second.0 && second.0 > third.0 && first.3 > first.2);
+    // Below a column, far from its end, and above another one.
+    assert_eq!(chosen(&mut app, (third.0 + 3, third.1 + 1), (third.0 + 3, third.1 + third.3 + 60)), "third");
+    assert_eq!(chosen(&mut app, (first.0 + 3, first.1 + 1), (first.0 + 3, first.1 + first.3 + 40)), "first");
+    // The room between two columns belongs to the nearer one.
+    assert_eq!(chosen(&mut app, (first.0 - 3, first.1 - 20), (first.0 - 3, first.1 + first.3 + 20)), "first");
+    assert_eq!(chosen(&mut app, (third.0 + third.2 + 3, third.1 - 20), (third.0 + third.2 + 3, third.1 + third.3 + 20)), "third");
+    // From one column to the next, in the order of the text and against it.
+    let ends = [(first.0 + 3, first.1 - 9), (second.0 + 3, second.1 + second.3 - 1)];
+    assert_eq!(chosen(&mut app, ends[0], ends[1]), "first\nsecond");
+    assert_eq!(chosen(&mut app, ends[1], ends[0]), "first\nsecond");
+    // Level lines are found by their row, beside vertical ones too.
+    let level = run(&app, "last");
+    assert_eq!(chosen(&mut app, (level.0 + 1, level.1 + 4), (level.0 + 300, level.1 + 4)), "last");
 }
 
 #[test]

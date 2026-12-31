@@ -35,14 +35,14 @@ fn compare(layout: &ViewportLayout, copy: &ShownPage) {
     assert!(layout.parts().eq(copy.parts()) && layout.parts().rev().eq(copy.parts().rev()));
     assert!(layout.backgrounds().eq(copy.backgrounds()));
     for ((index, one), (_, two)) in texts(layout).zip(texts(copy)) {
-        let place = |text: &dyn ShownText| (text.x(), text.y(), text.width(), text.height(), text.text().to_owned(), text.separator());
+        let place = |text: &dyn ShownText| (text.x(), text.y(), text.width(), text.height(), text.text().to_owned(), text.separator(), text.quarters());
         assert_eq!(place(one), place(two));
         assert_eq!(layout.text_clip(index), copy.text_clip(index));
         let count = one.text().chars().count();
         for start in 0..=count + 1 {
             for end in [start, start + 1, count] { assert_eq!(one.part(start, end), two.part(start, end), "{:?} from {start} to {end}", one.text()); }
         }
-        for x in -20..one.width() + 20 { assert_eq!(one.character_at(x), two.character_at(x), "{:?} at {x}", one.text()); }
+        for x in -20..one.width().max(one.height()) + 20 { assert_eq!(one.character_at(x), two.character_at(x), "{:?} at {x}", one.text()); }
     }
     for node in 0..400 { assert_eq!(layout.control(node), copy.control(node)); }
     for y in -2..layout.height() + 2 {
@@ -57,8 +57,15 @@ fn the_window_finds_the_same_texts_and_characters_as_the_layout() {
         <p dir=rtl>\u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{627}\u{644}\u{639}\u{631}\u{628}\u{64a}\u{629} 123 abc</p>
         <p style='letter-spacing:-14px'>Behind itself</p><p style='letter-spacing:9px;word-spacing:20px'>far apart</p>
         <pre>a\tb\nc\t\td</pre><p style='text-transform:uppercase'>stra\u{df}e</p><p style='white-space:nowrap;overflow:hidden;width:90px'>cut off at the side of the box</p>
-        <p style='position:fixed;top:4px;right:4px'>fixed</p>", |layout, copy| {
+        <p style='position:fixed;top:4px;right:4px'>fixed</p>
+        <pre style='writing-mode:vertical-rl'>Down \u{5e9}\u{5dc}\u{5d5}\ta\nb</pre><p style='writing-mode:sideways-lr'>up</p><p style='writing-mode:vertical-rl;text-combine-upright:digits 2'>\u{4e2d}12\u{4e2d}</p>", |layout, copy| {
         assert!(copy.fixed);
+        assert!([0, 1, 3].iter().all(|quarters| copy.texts.iter().any(|text| text.quarters == *quarters)));
+        assert!(copy.texts.iter().any(|text| text.quarters == 1 && text.text == "\t"));
+        // No place is between digits that share a room.
+        let digits = copy.texts.iter().find(|text| text.quarters == 1 && text.text.contains("12")).unwrap();
+        let (between, places) = (digits.text.chars().position(|character| character == '2').unwrap(), (0..digits.height).map(|x| digits.character_at(x)));
+        assert!(places.clone().any(|place| place == between + 1) && !places.clone().any(|place| place == between));
         let kinds = copy.texts.iter().fold([false; 4], |[rtl, joined, behind, tab], text| match &text.edges {
             Edges::Shaped { rtl: right, starts, along } => [rtl || *right, joined || starts.is_some(),
                 behind || along.windows(2).any(|pair| pair[1] < pair[0]), tab || text.text == "\t"],
