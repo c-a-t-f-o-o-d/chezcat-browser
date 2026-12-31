@@ -13,6 +13,9 @@ pub(crate) mod algorithm_registry;
 #[path = "crypto_key_usages.rs"]
 pub(crate) mod usage_order;
 
+#[path = "crypto_webcrypto_der.rs"]
+pub(crate) mod webcrypto_der;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum KeyType { Public, Private, Secret }
 
