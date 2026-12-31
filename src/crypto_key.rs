@@ -31,6 +31,9 @@ pub(crate) mod webcrypto_ed25519;
 #[path = "crypto_webcrypto_x25519.rs"]
 pub(crate) mod webcrypto_x25519;
 
+#[path = "crypto_webcrypto_aes_ctr.rs"]
+pub(crate) mod webcrypto_aes_ctr;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum KeyType { Public, Private, Secret }
 
