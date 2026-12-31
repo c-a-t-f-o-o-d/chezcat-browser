@@ -3,6 +3,7 @@
 use crate::font_shaping::spacing::eastern;
 use crate::font_shaping::capitals::{self, Caps, Means, Tongue};
 use crate::font_shaping::{script, script_or_signs, together, Choice, Manner, Shift, Stance, Word};
+use crate::css::Combine;
 use crate::fonts::{Book, Face, Slant, Wanted};
 use crate::paint::{Canvas, GLYPH_ADVANCE, GLYPH_HEIGHT};
 use crate::text_breaks::SOFT_HYPHEN;
@@ -15,6 +16,9 @@ use std::sync::Arc;
 mod places;
 #[path = "text_vertical.rs"]
 mod vertical;
+#[path = "text_combine.rs"]
+mod combine;
+pub(crate) use combine::{APART, CUT};
 
 pub(crate) const MAX_SHAPED_CHARACTERS: usize = 1_000_000;
 
@@ -68,6 +72,9 @@ pub struct FontSpec {
     /// has such letters, and whether all are.
     upright: Option<Arc<FontSpec>>,
     all_upright: bool,
+    /// What shares the room of one letter there, and the same font for it.
+    combine: Combine,
+    level: Option<Arc<FontSpec>>,
     /// The language that chooses among the forms of the font.
     language: Option<crate::text_language::Tag>,
     /// The features and axes that the text asks for itself.
@@ -103,6 +110,8 @@ struct Glyph {
     scale: f32,
     /// Where its picture is if it stands upright in a line that runs down.
     upright: Option<vertical::Upright>,
+    /// The width of its picture, as a part of the usual one.
+    narrow: f32,
 }
 
 /// A character and its part of the line.
@@ -148,6 +157,7 @@ pub struct Pen {
     letter_spacing_offset: i32,
     /// Only of a text with space between its letters.
     letters: Letters,
+    shared: combine::Shared,
 }
 
 impl Pen {
@@ -162,7 +172,7 @@ impl Pen {
 
 /// Characters of one face and script. The word has the glyphs of a font with
 /// rules, and other characters stand for themselves.
-pub(crate) struct Run { pub(crate) face: Option<Arc<Face>>, pub(crate) script: Option<[u8; 4]>, pub(crate) first: usize, pub(crate) end: usize, pub(crate) word: Option<Arc<Word>>, pub(crate) made: Made, pub(crate) upright: bool }
+pub(crate) struct Run { pub(crate) face: Option<Arc<Face>>, pub(crate) script: Option<[u8; 4]>, pub(crate) first: usize, pub(crate) end: usize, pub(crate) word: Option<Arc<Word>>, pub(crate) made: Made, pub(crate) upright: bool, pub(crate) combined: bool }
 
 /// The size of made letters, as a part of the size of the text, and how far
 /// they stand above the line, in em.
@@ -218,6 +228,8 @@ impl FontSpec {
             stance: Stance::Level,
             upright: None,
             all_upright: false,
+            combine: Combine::None,
+            level: None,
             language: None,
             settings: None,
             made: [true; 2],
@@ -291,7 +303,7 @@ impl FontSpec {
         })).collect()
     }
 
-    fn manner(&self, joined: [bool; 2]) -> Manner<'_> { Manner { whole: false, ligatures: self.ligatures, rtl: self.rtl, joined, choice: self.choice() } }
+    fn manner(&self, joined: [bool; 2]) -> Manner<'_> { Manner { whole: self.combine != Combine::None, ligatures: self.ligatures, rtl: self.rtl, joined, choice: self.choice() } }
 
     /// The glyph of a character that stands for itself. Brackets and the
     /// like turn around in text from right to left.
@@ -335,6 +347,7 @@ impl FontSpec {
         };
         font.scale = (font.size / 8.0).round().clamp(1.0, 16.0) as i32;
         font.upright = font.upright.map(|upright| Arc::new(upright.resized(size)));
+        font.level = font.level.map(|level| Arc::new(level.resized(size)));
         font
     }
 
@@ -380,15 +393,17 @@ impl FontSpec {
     /// Whether the font has rules for a character that begins a word. Letters
     /// from right to left need a caller that knows the direction.
     fn ruled(&self, character: char) -> bool {
-        if self.may_stand(character) { return true; }
-        if character.is_ascii() && self.formed() {
+        if self.may_stand(character) || self.combine.takes(character) { return true; }
+        // Next to digits that can combine every letter is part of a word.
+        let formed = self.formed() || self.combine != Combine::None;
+        if character.is_ascii() && formed {
             return !character.is_ascii_whitespace();
         } else if character.is_ascii() && !self.math_auto {
             let [has, rules] = self.ascii();
             let bit = 1 << character as u32;
             if has & bit != 0 { return rules & bit != 0; }
         } else if unseen(character) || !self.rtl && crate::bidi::needed(&[character]) && !(self.split && !script(character).is_some_and(|script| script_joins(&script))) { return false; }
-        if self.formed() && !character.is_whitespace() { return true; }
+        if formed && !character.is_whitespace() { return true; }
         let shown = self.shown(character);
         let script = script_or_signs(shown);
         // Another font can have the rules for a syllable.
@@ -446,7 +461,8 @@ impl FontSpec {
     /// Whether a character belongs to the word before it.
     fn joins(&self, word: &[char], character: char) -> bool {
         let Some(&last) = word.last() else { return false };
-        if word.len() >= WORD[1] { return false; }
+        if word.len() >= WORD[1] && self.combine != Combine::All { return false; }
+        if self.combine.takes(last) && self.combine.takes(character) { return true; }
         if attached(character) || follows(last, character) { return true; }
         let space = |character: char| character != '\u{3000}' && character.is_whitespace() || is_word_separator(character);
         !space(last) && !space(character) && (word.len() < WORD[0] || last == '\u{200d}' || links(last) || self.rtl || eastern(last) && eastern(character)) && self.ruled(character)
@@ -464,7 +480,7 @@ impl FontSpec {
     /// The parts of a word, each with one face and one script.
     /// `joined` tells whether letters outside join to it, before and after.
     pub(crate) fn runs(&self, word: &[char], joined: [bool; 2]) -> Vec<Run> {
-        match &self.upright { Some(upright) => self.runs_down(word, joined, upright), None => self.runs_along(word, joined) }
+        if self.upright.is_none() && self.combine == Combine::None { self.runs_along(word, joined) } else { self.runs_down(word, joined) }
     }
 
     fn runs_along(&self, word: &[char], joined: [bool; 2]) -> Vec<Run> {
@@ -473,7 +489,7 @@ impl FontSpec {
             if word.iter().all(|character| character.is_ascii() && has & 1 << *character as u32 != 0) {
                 let script = word.iter().find_map(|&character| script(character));
                 let shaped = self.primary.shaper.word(&self.primary.font, script, word, self.manner(joined));
-                return vec![Run { face: Some(self.primary.clone()), script, first: 0, end: word.len(), word: shaped, made: Made::NOT, upright: false }];
+                return vec![Run { face: Some(self.primary.clone()), script, first: 0, end: word.len(), word: shaped, made: Made::NOT, upright: false, combined: false }];
             }
         }
         let mut runs: Vec<Run> = Vec::new();
@@ -507,7 +523,7 @@ impl FontSpec {
                     run.end = end;
                     run.script = together(run.script, own).flatten();
                 }
-                _ => runs.push(Run { face, script: own, first: at, end, word: None, made: Made::NOT, upright: false }),
+                _ => runs.push(Run { face, script: own, first: at, end, word: None, made: Made::NOT, upright: false, combined: false }),
             }
             at = end;
         }
@@ -572,7 +588,7 @@ impl FontSpec {
                 at = end;
             }
             for (first, end, lowered) in parts {
-                let part = Run { face: Some(face.clone()), script: run.script, first, end, word: None, made, upright: false };
+                let part = Run { face: Some(face.clone()), script: run.script, first, end, word: None, made, upright: false, combined: false };
                 if !lowered { out.push(Run { word: own(first, end, &shown[first..end], choice), ..part }); continue; }
                 let (letters, at): (Vec<char>, Vec<usize>) = of(first, end).iter().map(|&(letter, at)| (letter, at - first)).unzip();
                 let word = own(first, end, &letters, choice).map(|word| Arc::new(word.of(&at, end - first)));
@@ -592,6 +608,7 @@ impl FontSpec {
     /// `place_word`, so that both round to the same pixel.
     fn word_end(&self, word: &[char], start: f32, joined: [bool; 2]) -> f32 {
         self.runs(word, joined).iter().fold(start, |x, run| match &run.word {
+            _ if run.combined => x + self.size,
             _ if run.upright => x + self.column(run, word).edges.last().copied().unwrap_or(0.0),
             Some(word) => x + word.width() * self.size * run.made.scale,
             None => (run.first..run.end).fold(x, |x, at| x + self.plain_advance(&run.face, word[at], word.get(at + 1).copied())),
@@ -602,7 +619,9 @@ impl FontSpec {
     fn between(&self, word: &[char], next: char) -> f32 {
         let Some(&last) = word.last().filter(|_| word.len() >= WORD[0]) else { return 0.0 };
         if next.is_whitespace() || !self.ruled(next) || !self.ruled(last) { return 0.0; }
-        self.word_end(&[last, next], 0.0, [false; 2]) - self.word_end(&[last], 0.0, [false; 2]) - self.word_end(&[next], 0.0, [false; 2])
+        // Digits on both sides do not share a room.
+        let end = |letters: &[char]| if self.combine == Combine::None { self.word_end(letters, 0.0, [false; 2]) } else { self.word_end(&[&[CUT], letters].concat(), 0.0, [false; 2]) };
+        end(&[last, next]) - end(&[last]) - end(&[next])
     }
 
     pub fn advance_pen(&self, pen: &mut Pen, character: char) -> i32 {
@@ -693,7 +712,9 @@ impl FontSpec {
         }) {
             pen.word_spacing_offset = (pen.word_spacing_offset + spacing as f32).clamp(-1_000_000.0, 1_000_000.0);
         }
-        pen.letter_spacing_offset = pen.letter_spacing_offset.saturating_add(pen.room(character, letter)).clamp(-1_000_000, 1_000_000);
+        let room = pen.room(character, letter);
+        let room = if letter == 0 || self.combine == Combine::None { room } else { pen.shared.room(self.combine, character, room) };
+        pen.letter_spacing_offset = pen.letter_spacing_offset.saturating_add(room).clamp(-1_000_000, 1_000_000);
     }
 
     /// Add spacing between admitted horizontal units, keeping font kerning separate.
@@ -785,15 +806,19 @@ impl FontSpec {
         let bold = face.as_ref().map_or_else(|| self.wanted.embolden(400), |face| face.embolden(&self.wanted));
         let shear = face.as_ref().map_or_else(|| self.wanted.shear(Slant::UPRIGHT), |face| face.shear(&self.wanted));
         let mirrored = face.as_ref().is_some_and(|face| self.mirrors(face, character));
-        Glyph { face: face.clone(), id, character, first, count: 1, x, y: 0.0, bold, shear, mirrored, scale: 1.0, upright: None }
+        Glyph { face: face.clone(), id, character, first, count: 1, x, y: 0.0, bold, shear, mirrored, scale: 1.0, upright: None, narrow: 1.0 }
     }
 
     /// Add a word that the font shapes, and give the place after it.
     fn place_word(&self, shape: &mut Shape, word: &[char], start: f32, joined: [bool; 2]) -> f32 {
         let mut x = start;
         for run in self.runs(word, joined) {
-            self.cover(shape, &run.face);
             let first = shape.units.len();
+            if run.combined {
+                x = self.place_combined(shape, &word[run.first..run.end], x);
+                continue;
+            }
+            self.cover(shape, &run.face);
             match &run.word {
                 _ if run.upright => {
                     let column = self.column(&run, word);
@@ -1000,7 +1025,7 @@ impl Shape {
         let mut x = 0.0f32;
         for character in text.chars().take(MAX_SHAPED_CHARACTERS) {
             let advance = if character == SOFT_HYPHEN { 0.0 } else { advance };
-            glyphs.push(Glyph { face: None, id: 0, character, first: units.len(), count: 1, x, y: 0.0, bold, shear: if italic { 0.2 } else { 0.0 }, mirrored: false, scale: 1.0, upright: None });
+            glyphs.push(Glyph { face: None, id: 0, character, first: units.len(), count: 1, x, y: 0.0, bold, shear: if italic { 0.2 } else { 0.0 }, mirrored: false, scale: 1.0, upright: None, narrow: 1.0 });
             units.push(Unit { character, x, advance });
             x = (x + advance).min(1_000_000.0);
             positions.push(x.round() as i32);
@@ -1027,7 +1052,7 @@ impl Shape {
             if let Some([right, down]) = glyph.upright {
                 // The picture turns with the line, and what is on its right
                 // side is above the line then.
-                let Some(bitmap) = glyph.face.as_ref().and_then(|face| face.glyph(glyph.id, self.size * glyph.scale).ok()) else { continue };
+                let Some(bitmap) = glyph.face.as_ref().and_then(|face| self.picture(face, glyph)) else { continue };
                 let slant = (bitmap.height as f32 * glyph.shear).ceil() as i32 + (bitmap.top as f32 * glyph.shear).abs().ceil() as i32 + 1;
                 let left = (right.round() as i32).saturating_add(bitmap.left).saturating_sub(slant);
                 let width = (bitmap.width as i32).saturating_add(2 * slant).saturating_add(i32::from(glyph.bold));
@@ -1202,7 +1227,7 @@ impl Shape {
                 }
                 return;
             }
-            if let Ok(bitmap) = face.glyph(glyph.id, self.size * glyph.scale) {
+            if let Some(bitmap) = self.picture(face, glyph) {
                 let top = y.saturating_add(self.ascent).saturating_add(bitmap.top);
                 let first = clip.top.saturating_sub(top).max(0) as usize;
                 let last = (clip.bottom.saturating_sub(top).max(0) as usize).min(bitmap.height);

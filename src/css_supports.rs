@@ -217,6 +217,7 @@ pub(crate) const PROPERTIES: &[&str] = &[
     "stroke",
     "tab-size",
     "text-align",
+    "text-combine-upright",
     "text-decoration",
     "text-decoration-line",
     "text-indent",

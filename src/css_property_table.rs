@@ -211,6 +211,7 @@ table! {
     "lighting-color" NO;
     "writing-mode" YES;
     "text-orientation" YES;
+    "text-combine-upright" YES;
     "glyph-orientation-vertical" YES;
     "text-anchor" YES;
     "dominant-baseline" YES (dominant_baseline);

@@ -30,6 +30,18 @@ all(false,[[' width','5px'],['width ','5px'],['wid\\th','5px'],['width',''],['wi
 }
 
 #[test]
+fn scripts_read_and_write_which_letters_share_a_room() {
+    run("<body><p id=p>12", r#"
+var style=document.getElementById('p').style;
+style.textCombineUpright='digits 4';is(style.textCombineUpright,'digits 4','set');
+style.setProperty('text-combine-upright','digits 5');is(style.textCombineUpright,'digits 4','invalid');
+style.textCombineUpright='ALL';is(style.getPropertyValue('text-combine-upright'),'all','written');
+style.textCombineUpright='';is(style.textCombineUpright,'','removed');
+all(true,[['text-combine-upright','none'],['text-combine-upright','digits 3']]);all(false,[['text-combine-upright','digits 1'],['text-combine-upright','all 2']]);
+"#);
+}
+
+#[test]
 fn what_the_browser_does_not_do_is_not_supported() {
     run("<body><p>", r#"
 all(false,[['float','middle'],['box-shadow','0 0 1px red'],['animation','a 1s'],['animation-timing-function','ease'],['filter','blur(1px)'],['vertical-align','hanging'],

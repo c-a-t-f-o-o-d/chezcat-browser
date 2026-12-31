@@ -8,9 +8,20 @@ pub(crate) enum WritingMode { #[default] HorizontalTb, VerticalRl, VerticalLr, S
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) enum TextOrientation { #[default] Mixed, Upright, Sideways }
 
-/// Both inherited properties of an element.
+/// What stands side by side in the room of one letter of a vertical line.
+/// https://www.w3.org/TR/css-writing-modes-4/#text-combine-upright
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub(crate) struct Writing { pub(crate) mode: WritingMode, pub(crate) orientation: TextOrientation }
+pub(crate) enum Combine {
+    #[default] None,
+    /// All text of an element that nothing divides.
+    All,
+    /// Digits, if no more than so many are in a row.
+    Digits(u8),
+}
+
+/// The inherited properties of an element for its lines.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) struct Writing { pub(crate) mode: WritingMode, pub(crate) orientation: TextOrientation, pub(crate) combine: Combine }
 
 /// What the logical sides of a box depend on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -18,17 +29,32 @@ pub(crate) struct Axes { pub(crate) mode: WritingMode, pub(crate) rtl: bool }
 
 impl From<bool> for Axes { fn from(rtl: bool) -> Self { Self { mode: WritingMode::HorizontalTb, rtl } } }
 
-const NAMES: [&str; 2] = ["writing-mode", "text-orientation"];
+const NAMES: [&str; 3] = ["writing-mode", "text-orientation", "text-combine-upright"];
 const MODES: [(&str, WritingMode); 5] = [("horizontal-tb", WritingMode::HorizontalTb), ("vertical-rl", WritingMode::VerticalRl),
     ("vertical-lr", WritingMode::VerticalLr), ("sideways-rl", WritingMode::SidewaysRl), ("sideways-lr", WritingMode::SidewaysLr)];
 const ORIENTATIONS: [(&str, TextOrientation); 3] = [("mixed", TextOrientation::Mixed), ("upright", TextOrientation::Upright), ("sideways", TextOrientation::Sideways)];
+/// The first name of a value is the one that it is written with.
+const COMBINATIONS: [(&str, Combine); 6] = [("none", Combine::None), ("all", Combine::All), ("digits 2", Combine::Digits(2)), ("digits 3", Combine::Digits(3)),
+    ("digits 4", Combine::Digits(4)), ("digits", Combine::Digits(2))];
 
 pub(crate) fn property(name: &str) -> bool { NAMES.contains(&name) }
 
 fn named<T: Copy>(list: &[(&str, T)], word: &str) -> Option<T> { list.iter().find(|(name, _)| word.eq_ignore_ascii_case(name)).map(|entry| entry.1) }
 
 /// Whether the word is a value of the property.
-pub(super) fn valid(name: &str, word: &str) -> bool { if name == NAMES[0] { named(&MODES, word).is_some() } else { named(&ORIENTATIONS, word).is_some() } }
+pub(super) fn valid(name: &str, word: &str) -> bool {
+    if name == NAMES[0] { named(&MODES, word).is_some() } else if name == NAMES[1] { named(&ORIENTATIONS, word).is_some() } else { combination(word).is_some() }
+}
+
+fn combination(text: &str) -> Option<Combine> {
+    if let Some(found) = named(&COMBINATIONS, text) { return Some(found); }
+    let (word, number) = text.split_once(|character: char| character.is_ascii_whitespace())?;
+    if !word.eq_ignore_ascii_case("digits") { return None; }
+    let number = number.trim_ascii();
+    let number = number.strip_prefix('+').unwrap_or(number);
+    if number.is_empty() || !number.bytes().all(|byte| byte.is_ascii_digit()) { return None; }
+    number.parse().ok().filter(|count| (2..=4).contains(count)).map(Combine::Digits)
+}
 
 impl WritingMode {
     pub(crate) fn vertical(self) -> bool { self != Self::HorizontalTb }
@@ -63,9 +89,13 @@ impl Writing {
     /// https://www.w3.org/TR/css-writing-modes-4/#valdef-text-orientation-upright
     pub(crate) fn upright(self) -> bool { self.mode.typographic() && self.orientation == TextOrientation::Upright }
 
+    /// What combines in these lines.
+    pub(crate) fn combining(self) -> Combine { if self.mode.typographic() { self.combine } else { Combine::None } }
+
     pub(super) fn text(self, name: &str) -> &'static str {
         if name == NAMES[0] { MODES.iter().find(|(_, mode)| *mode == self.mode).map_or("", |entry| entry.0) }
-        else { ORIENTATIONS.iter().find(|(_, own)| *own == self.orientation).map_or("", |entry| entry.0) }
+        else if name == NAMES[1] { ORIENTATIONS.iter().find(|(_, own)| *own == self.orientation).map_or("", |entry| entry.0) }
+        else { COMBINATIONS.iter().find(|(_, own)| *own == self.combine).map_or("", |entry| entry.0) }
     }
 
     /// Set one of the properties. False for a value that it does not have.
@@ -79,9 +109,12 @@ impl Writing {
         if name == NAMES[0] {
             let Some(mode) = from.map(|from| from.mode).or_else(|| named(&MODES, word)) else { return false };
             self.mode = mode;
-        } else {
+        } else if name == NAMES[1] {
             let Some(orientation) = from.map(|from| from.orientation).or_else(|| named(&ORIENTATIONS, word)) else { return false };
             self.orientation = orientation;
+        } else {
+            let Some(combine) = from.map(|from| from.combine).or_else(|| combination(word)) else { return false };
+            self.combine = combine;
         }
         true
     }

@@ -878,10 +878,11 @@ impl Engine<'_> {
 
     pub(super) fn place_text(&mut self, text: String, style: &Style, link: Option<usize>) {
         let x = self.flow.x.saturating_add(self.letter_boundary(&text, style)).clamp(-MAX_HEIGHT, MAX_HEIGHT);
-        let places = text.chars().count();
+        let places = text.chars().filter(|&character| character != crate::text::CUT).count();
         let Some(run) = self.add_run(text, x, self.flow.y, style, link) else {
             return;
         };
+        self.tidy_combined(run);
         self.pass_text(places);
         let width = self.leaves.runs[run].width();
         // The first text of a line stands where it fits beside the floats.

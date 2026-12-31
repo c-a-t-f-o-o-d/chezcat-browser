@@ -67,6 +67,8 @@ mod flex;
 mod focus;
 #[path = "layout_turn.rs"]
 mod turn;
+#[path = "layout_combine.rs"]
+mod combine;
 #[path = "layout_box_drawing.rs"]
 mod box_drawing;
 #[cfg(test)]
@@ -2297,6 +2299,7 @@ fn format_in(
     };
     engine.find_surroundings();
     engine.find_spaces();
+    engine.find_combined();
     if !doc.nodes.is_empty() {
         engine.walk(0, None, 0);
     }
@@ -3212,7 +3215,7 @@ impl<'a> Engine<'a> {
     /// direction change it.
     fn font_spec(&self, style: &Style) -> Option<FontSpec> {
         FontSpec::matching(self.fonts, &style.font_families, style.wanted_font(), style.font_size * self.zoom).map(|font| font.with_math_auto(style.math.auto).with_language(style.language).with_settings(style.font_settings.clone()).with_synthesis(style.font_choice.small_caps, style.font_choice.position).with_ligatures(style.letter_spacing == Length::Px(0.0)).with_right_to_left(false))
-            .map(|font| if style.writing.mode.typographic() { font.with_orientation(style.writing.orientation) } else { font })
+            .map(|font| if style.writing.mode.typographic() { font.with_orientation(style.writing.orientation, style.writing.combining()) } else { font })
     }
 
     fn length(&self, length: Length, reference: i32, style: &Style) -> Option<i32> {

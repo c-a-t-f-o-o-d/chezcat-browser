@@ -44,6 +44,23 @@ fn only_values_of_the_standard_are_supported() {
     }
 }
 
+#[test]
+fn combined_digits_have_a_number_from_two_to_four() {
+    for (value, own, written) in [("none", Combine::None, "none"), ("ALL", Combine::All, "all"), ("digits", Combine::Digits(2), "digits 2"),
+        ("Digits   3", Combine::Digits(3), "digits 3"), ("digits +4", Combine::Digits(4), "digits 4")] {
+        let style = of(&format!("div{{text-combine-upright:{value}}}"), "<div><b id=t>x</b></div>");
+        assert_eq!((style.writing.combine, style.writing.text("text-combine-upright")), (own, written));
+        assert!(supports::declaration("text-combine-upright", value));
+        // Only letters that can stand upright have one to share a room with.
+        assert_eq!(style.writing.combining(), Combine::None);
+    }
+    for value in ["digits 1", "digits 5", "digits 2.0", "digits 2 3", "digits -2", "all 2", "digits2", "2", "digits  "] {
+        assert_eq!(supports::declaration("text-combine-upright", value), value.trim() == "digits", "{value}");
+    }
+    let style = of("div{text-combine-upright:all}#t{text-combine-upright:initial}", "<div><b id=t>x</b></div>");
+    assert_eq!(style.writing.combine, Combine::None);
+}
+
 /// https://www.w3.org/TR/css-writing-modes-4/#logical-to-physical
 #[test]
 fn logical_sides_follow_the_lines() {

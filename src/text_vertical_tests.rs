@@ -10,7 +10,7 @@ const MORE: [(u32, u32); 4] = [(0x65e5, 3), (0x300c, 4), (0x301, 5), (0x5d0, 2)]
 fn font(tables: Vec<([u8; 4], Vec<u8>)>, orientation: TextOrientation) -> FontSpec {
     let mut book = Book::empty();
     book.add("Own".into(), 400, false, Arc::new(crate::font::Font::parse(&fixture_font_with(&MORE, tables)).unwrap())).unwrap();
-    FontSpec::new(&book, &["Own".into()], 400, false, 100.0).unwrap().with_orientation(orientation)
+    FontSpec::new(&book, &["Own".into()], 400, false, 100.0).unwrap().with_orientation(orientation, Combine::None)
 }
 
 fn form() -> Vec<([u8; 4], Vec<u8>)> { vec![(*b"GSUB", table(b"DFLT", &[(b"vert", &[0])], vec![lookup(1, 0, vec![single(&[(4, 2)])])]))] }

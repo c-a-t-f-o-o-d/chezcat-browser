@@ -64,7 +64,7 @@ pub(super) struct FontSize { length: Length, needs_parent: bool, needs_root: boo
 fn read(name: &str) -> bool {
     logical_names::known(name) || custom_properties::box_property(name) || radius::property(name) || font_values::property(name) || text_values::property(name)
         || interaction_style::property(name) || grid_alignment_property(name) || overflow::property(name)
-        || matches!(name, "transform" | "translate" | "position" | "direction" | "writing-mode" | "text-orientation" | "place-items" | "place-self" | "touch-action" | "opacity"
+        || matches!(name, "transform" | "translate" | "position" | "direction" | "writing-mode" | "text-orientation" | "text-combine-upright" | "place-items" | "place-self" | "touch-action" | "opacity"
             | "order" | "grid-template-columns" | "grid-column" | "grid-column-start" | "grid-column-end" | "line-height" | "text-indent"
             | "overflow-wrap" | "word-break" | "line-break" | "hyphens" | "word-spacing" | "letter-spacing" | "z-index" | "background-origin" | "background-clip"
             | "background-image" | "border-spacing" | "list-style")
