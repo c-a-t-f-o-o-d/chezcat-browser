@@ -18,6 +18,10 @@ const CURVE_D: [u8; 32] = [
     0xa3, 0x78, 0x59, 0x13, 0xca, 0x4d, 0xeb, 0x75, 0xab, 0xd8, 0x41, 0x41, 0x4d, 0x0a, 0x70, 0x00,
     0x98, 0xe8, 0x79, 0x77, 0x79, 0x40, 0xc7, 0x8c, 0x73, 0xfe, 0x6f, 0x2b, 0xee, 0x6c, 0x03, 0x52,
 ];
+const SQRT_MINUS_ONE: [u8; 32] = [
+    0xb0, 0xa0, 0x0e, 0x4a, 0x27, 0x1b, 0xee, 0xc4, 0x78, 0xe4, 0x2f, 0xad, 0x06, 0x18, 0x43, 0x2f,
+    0xa7, 0xd7, 0xfb, 0x3d, 0x99, 0x00, 0x4d, 0x2b, 0x0b, 0xdf, 0xc1, 0x4f, 0x80, 0x24, 0x83, 0x2b,
+];
 
 #[derive(Clone, Copy)]
 struct Point { x: Field, y: Field, z: Field, t: Field }
@@ -72,6 +76,64 @@ impl Point {
         y[31] |= (x[0] & 1) << 7;
         y
     }
+
+    fn decode(encoded: &[u8; 32]) -> Option<Self> {
+        let sign = encoded[31] >> 7;
+        let mut y_bytes = *encoded;
+        y_bytes[31] &= 0x7f;
+        let y = Field::decode(&y_bytes);
+        if y.encode() != y_bytes { return None; }
+        let y2 = y.square();
+        let u = y2.sub(Field::ONE);
+        let v = Field::decode(&CURVE_D).mul(y2).add(Field::ONE);
+        let ratio = u.mul(v.inverse());
+        let mut x = sqrt_candidate(ratio);
+        if x.square().encode() != ratio.encode() {
+            x = x.mul(Field::decode(&SQRT_MINUS_ONE));
+            if x.square().encode() != ratio.encode() { return None; }
+        }
+        let mut x_bytes = x.encode();
+        if x_bytes[0] & 1 != sign {
+            x = Field::ZERO.sub(x);
+            x_bytes = x.encode();
+        }
+        if x_bytes[0] & 1 != sign { return None; }
+        Some(Self { x, y, z: Field::ONE, t: x.mul(y) })
+    }
+
+    fn multiply(self, scalar: &[u8; 32], twice_d: Field) -> Self {
+        let mut point = Self::identity();
+        for bit in (0..256).rev() {
+            point = point.double();
+            let sum = point.add(self, twice_d);
+            let chosen = u64::from((scalar[bit / 8] >> (bit % 8)) & 1);
+            point = Self::select(point, sum, chosen);
+        }
+        point
+    }
+
+    fn is_identity(self) -> bool {
+        self.x.encode() == Field::ZERO.encode() && self.y.encode() == self.z.encode()
+    }
+
+    fn has_small_order(self) -> bool {
+        self.double().double().double().is_identity()
+    }
+
+    fn equals(self, other: Self) -> bool {
+        self.x.mul(other.z).encode() == other.x.mul(self.z).encode()
+            && self.y.mul(other.z).encode() == other.y.mul(self.z).encode()
+    }
+}
+
+// (p+3)/8 = 2^252-2. The exponent schedule is public and fixed.
+fn sqrt_candidate(value: Field) -> Field {
+    let mut result = Field::ONE;
+    for bit in (0..252).rev() {
+        result = result.square();
+        if bit != 0 { result = result.mul(value); }
+    }
+    result
 }
 
 fn fixed_base(scalar: &[u8; 32]) -> [u8; 32] {
@@ -261,6 +323,37 @@ pub(crate) fn sign(seed: &[u8; 32], message: &[u8]) -> [u8; 64] {
     signature
 }
 
+/// Verify a pure Ed25519 signature with canonical encodings and the selected
+/// unbatched, cofactorless group equation. Malformed public inputs return false.
+pub(crate) fn verify(public: &[u8; 32], message: &[u8], signature: &[u8]) -> bool {
+    if signature.len() != 64 { return false; }
+    let mut r_bytes = [0u8; 32];
+    r_bytes.copy_from_slice(&signature[..32]);
+    let Some(r_point) = Point::decode(&r_bytes) else { return false; };
+    let Some(a_point) = Point::decode(public) else { return false; };
+    if r_point.has_small_order() || a_point.has_small_order() { return false; }
+    let mut s_bytes = [0u8; 32];
+    s_bytes.copy_from_slice(&signature[32..]);
+    // S must be an unreduced canonical integer in [0,L).
+    let mut order_bytes = [0u8; 32];
+    for (index, limb) in ORDER[..4].iter().enumerate() {
+        order_bytes[index * 8..index * 8 + 8].copy_from_slice(&limb.to_le_bytes());
+    }
+    if s_bytes.iter().rev().cmp(order_bytes.iter().rev()) != std::cmp::Ordering::Less {
+        return false;
+    }
+    let mut prefix = [0u8; 64];
+    prefix[..32].copy_from_slice(&r_bytes);
+    prefix[32..].copy_from_slice(public);
+    let digest = hash_prefixed(&prefix, message);
+    let challenge = Scalar::reduce(&digest);
+    let d = Field::decode(&CURVE_D);
+    let twice_d = d.add(d);
+    let left = Point::base().multiply(&s_bytes, twice_d);
+    let right = r_point.add(a_point.multiply(&challenge.bytes(), twice_d), twice_d);
+    left.equals(right)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -341,5 +434,54 @@ mod tests {
                 assert_eq!(hash_prefixed(&prefix, &message), crate::crypto_sha512::sha512(&whole));
             }
         }
+    }
+
+    #[test]
+    fn rfc8032_pure_verification_and_mutation_refusal() {
+        let first_public = hex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a");
+        let first_signature = hex64(concat!(
+            "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155",
+            "5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
+        ));
+        assert!(verify(&first_public, b"", &first_signature));
+        assert!(!verify(&first_public, b"\0", &first_signature));
+        let mut changed = first_signature;
+        changed[33] ^= 1;
+        assert!(!verify(&first_public, b"", &changed));
+        assert!(!verify(&first_public, b"", &first_signature[..63]));
+
+        let second_public = hex("3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c");
+        let second_signature = hex64(concat!(
+            "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da",
+            "085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00"
+        ));
+        assert!(verify(&second_public, b"\x72", &second_signature));
+        assert!(!verify(&second_public, b"", &second_signature));
+    }
+
+    #[test]
+    fn noncanonical_and_small_order_inputs_return_false() {
+        let seed = hex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60");
+        let public = public_key(&seed);
+        let signature = sign(&seed, b"");
+        assert!(verify(&public, b"", &signature));
+        let mut scalar_order = signature;
+        for (index, limb) in ORDER[..4].iter().enumerate() {
+            scalar_order[32 + index * 8..40 + index * 8].copy_from_slice(&limb.to_le_bytes());
+        }
+        assert!(!verify(&public, b"", &scalar_order));
+        let mut identity = [0u8; 32];
+        identity[0] = 1;
+        assert!(!verify(&identity, b"", &signature));
+        let mut small_r = signature;
+        small_r[..32].copy_from_slice(&identity);
+        assert!(!verify(&public, b"", &small_r));
+        let mut bad_y = [0xff; 32];
+        bad_y[0] = 0xed; // y = p, outside canonical field encoding.
+        bad_y[31] = 0x7f;
+        assert!(!verify(&bad_y, b"", &signature));
+        let mut bad_sign = identity;
+        bad_sign[31] = 0x80; // x=0 has no odd-sign encoding.
+        assert!(!verify(&bad_sign, b"", &signature));
     }
 }
