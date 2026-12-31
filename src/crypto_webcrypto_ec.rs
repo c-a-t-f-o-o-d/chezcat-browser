@@ -143,6 +143,39 @@ pub(crate) fn generate_ecdsa_key_pair(
         NativeKey::new(extractable, algorithm, private_usages, KeyMaterial::Private(private))))
 }
 
+/// Build native ECDH keys from the same original curve pair producers. The
+/// browser owns WebIDL normalization, secure context and Promise completion.
+pub(crate) fn generate_ecdh_key_pair(
+    named_curve: &str, extractable: bool, usages: &[KeyUsage],
+) -> Result<(NativeKey, NativeKey), GenerateError> {
+    if usages.iter().any(|usage| !matches!(usage, KeyUsage::DeriveKey | KeyUsage::DeriveBits))
+        || usages.is_empty() {
+        return Err(GenerateError::Syntax);
+    }
+    let (private, public) = match named_curve {
+        "P-256" => {
+            let pair = p256_keypair::generate_key_pair().map_err(GenerateError::Operation)?;
+            (pair.private_key().to_vec(), pair.public_key().to_vec())
+        }
+        "P-384" => {
+            let pair = crypto_ec::p384_keypair::generate_key_pair()
+                .map_err(GenerateError::Operation)?;
+            (pair.private_key().to_vec(), pair.public_key().to_vec())
+        }
+        "P-521" => {
+            let pair = crypto_ec::p521_keypair::generate_key_pair()
+                .map_err(GenerateError::Operation)?;
+            (pair.private_key().to_vec(), pair.public_key().to_vec())
+        }
+        _ => return Err(GenerateError::NotSupported),
+    };
+    let algorithm = AlgorithmMetadata {
+        name: "ECDH".into(), hash: None, named_curve: Some(named_curve.into()), length: None,
+    };
+    Ok((NativeKey::new(true, algorithm.clone(), Vec::new(), KeyMaterial::Public(public)),
+        NativeKey::new(extractable, algorithm, usages.to_vec(), KeyMaterial::Private(private))))
+}
+
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum SignError {
     InvalidAccess,
@@ -495,5 +528,44 @@ mod tests {
             name: "ECDSA".into(), hash: None, named_curve: Some("P-256".into()), length: None,
         }, vec![], KeyMaterial::Public(vec![4; 65]));
         assert_eq!(export_ecdsa_raw_public(&malformed).unwrap_err().name(), "OperationError");
+    }
+
+    #[test]
+    fn generate_ecdh_pairs_have_matching_points_and_asymmetric_metadata() {
+        for (curve, width) in [("P-256", 32), ("P-384", 48), ("P-521", 66)] {
+            let (public, private) = generate_ecdh_key_pair(curve, false,
+                &[KeyUsage::DeriveBits, KeyUsage::DeriveKey]).unwrap();
+            assert_eq!(public.key_type(), KeyType::Public);
+            assert_eq!(private.key_type(), KeyType::Private);
+            assert!(public.extractable());
+            assert!(!private.extractable());
+            assert!(public.usages_view().is_empty());
+            assert_eq!(private.usages_view(), vec![KeyUsage::DeriveBits, KeyUsage::DeriveKey]);
+            assert_eq!(public.algorithm_view(), private.algorithm_view());
+            assert_eq!(public.algorithm_view().name, "ECDH");
+            assert_eq!(public.algorithm_view().named_curve.as_deref(), Some(curve));
+            let expected = private.with_material(|bytes| match curve {
+                "P-256" => p256_keypair::public_key(bytes.try_into().unwrap()).unwrap().to_vec(),
+                "P-384" => crypto_ec::p384_keypair::public_key(bytes.try_into().unwrap()).unwrap().to_vec(),
+                _ => crypto_ec::p521_keypair::public_key(bytes.try_into().unwrap()).unwrap().to_vec(),
+            });
+            assert_eq!(private.with_material(|bytes| bytes.len()), width);
+            assert_eq!(public.with_material(|bytes| bytes.to_vec()), expected);
+            assert_eq!(sign_ecdsa(&private, "SHA-256", b"").unwrap_err().name(), "InvalidAccessError");
+        }
+    }
+
+    #[test]
+    fn generate_ecdh_rejects_invalid_usages_and_unknown_curve() {
+        for usages in [vec![], vec![KeyUsage::Sign], vec![KeyUsage::DeriveBits, KeyUsage::Verify]] {
+            assert_eq!(generate_ecdh_key_pair("P-256", false, &usages)
+                       .err().unwrap().name(), "SyntaxError");
+        }
+        assert_eq!(generate_ecdh_key_pair("P-999", false, &[KeyUsage::DeriveBits])
+                   .err().unwrap().name(), "NotSupportedError");
+        let (public, private) = generate_ecdh_key_pair("P-256", true, &[KeyUsage::DeriveKey]).unwrap();
+        assert!(public.usages_view().is_empty());
+        assert_eq!(private.usages_view(), vec![KeyUsage::DeriveKey]);
+        assert!(private.extractable());
     }
 }
