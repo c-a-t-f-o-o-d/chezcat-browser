@@ -31,7 +31,7 @@ mod recovery;
 mod test_support;
 #[cfg(test)]
 #[path = "page_process_page_tests.rs"]
-mod process_tests;
+pub(super) mod process_tests;
 
 /// How long a page may take to answer when its tab wants to leave it.
 const LEAVING_TIME: std::time::Duration = std::time::Duration::from_secs(10);

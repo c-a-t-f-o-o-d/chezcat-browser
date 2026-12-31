@@ -1126,6 +1126,14 @@ impl OwnWork {
         // Scripts that could not start want nothing, which the window has to
         // hear as well.
         let requests = page.map(Page::take_worker_browser_requests).unwrap_or_default();
+        #[cfg(test)]
+        let requests = match live.as_ref().map(|(_, doc)| doc.document.title.as_str()) {
+            Some("asks as another site") => crate::app::native_page::process_tests::as_another_site(requests),
+            Some("refers to another site") => crate::app::native_page::process_tests::refers_to_another_site(requests),
+            Some("refers to itself") => crate::app::native_page::process_tests::refers_to_itself(requests),
+            Some("asks as a local page") => crate::app::native_page::process_tests::as_a_local_page(requests),
+            _ => requests,
+        };
         let empty = requests.is_empty();
         let more = requests.more();
         self.unsent = more;

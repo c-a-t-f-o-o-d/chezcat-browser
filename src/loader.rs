@@ -1231,7 +1231,7 @@ fn load_request_prepared(
     };
     received.waited = started.elapsed();
     let page = page_load::PageOptions { complete, ..page_load::PageOptions::new(&options) };
-    let network = page_port::Network::new(options.side, &pool, mode, received.location.clone(), progress, cancel, started);
+    let network = page_port::Network::new(options.side, &pool, mode, received.location.clone(), progress, cancel, started).of(&received);
     let start = (received, page, first_view.clone());
     #[cfg(test)]
     let start = crate::wire::across_line(options.side, start);

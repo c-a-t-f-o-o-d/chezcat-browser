@@ -214,10 +214,17 @@ impl Port {
     }
 }
 
+/// The facts of an answer that decide what its document may do later.
+struct Known { request: http::Request, redirected: bool, cookie_same_site: bool, address_space: Option<http::AddressSpace> }
+
 /// The network side of one page load. It knows from its own request which
 /// document it serves, and takes no address of the document from the page.
 pub(super) struct Network<'a, 'p> {
     side: Side,
+    /// What the window knows of the answer that is the document.
+    known: Option<Known>,
+    /// The page side gave back a document from another address.
+    elsewhere: bool,
     pool: &'a http::Pool<'p>,
     mode: http::FetchMode,
     document: Location,
@@ -247,8 +254,14 @@ fn web(url: &HttpUrl) -> Location { Location { url: Some(url.clone()), path: Non
 
 impl<'a, 'p> Network<'a, 'p> {
     pub(super) fn new(side: Side, pool: &'a http::Pool<'p>, mode: http::FetchMode, document: Location, progress: &'a dyn Fn(String), cancel: &'a AtomicBool, started: Instant) -> Self {
-        Self { side, pool, mode, document, policies: None, progress, cancel, allowance: LoadNetwork::new(mode, started), shared: false,
+        Self { side, known: None, elsewhere: false, pool, mode, document, policies: None, progress, cancel, allowance: LoadNetwork::new(mode, started), shared: false,
             origin: Err("The page has not given its content policies.".into()) }
+    }
+
+    /// The result of the load gets these facts from here and not from the page.
+    pub(super) fn of(mut self, document: &super::document_source::ReceivedDocument) -> Self {
+        self.known = Some(Known { request: document.request.clone(), redirected: document.redirected, cookie_same_site: document.cookie_same_site, address_space: document.address_space });
+        self
     }
 
     /// Run the page side on a thread of its own and answer it until it ends.
@@ -306,9 +319,17 @@ impl<'a, 'p> Network<'a, 'p> {
     }
 
     /// The measurements of the requests stay on this side.
-    fn traced(&self, part: Part) -> Delivery {
-        match part {
+    fn traced(&mut self, part: Part) -> Result<Delivery, String> {
+        Ok(match part {
             Part::Document(mut loaded) => {
+                if loaded.location != self.document {
+                    self.elsewhere = true;
+                    return Err("The page came back from another address.".into());
+                }
+                if let Some(known) = &self.known {
+                    (loaded.request, loaded.document_redirected) = (known.request.clone(), known.redirected);
+                    (loaded.cookie_same_site, loaded.document_address_space) = (known.cookie_same_site, known.address_space);
+                }
                 loaded.network = Some(self.pool.network_trace().clone());
                 loaded.allowance = Some(self.allowance.clone());
                 // The page side has read fonts of Windows for `local()` too.
@@ -316,7 +337,7 @@ impl<'a, 'p> Network<'a, 'p> {
                 Delivery::Document(loaded)
             }
             Part::Images(update) => Delivery::Images(update),
-        }
+        })
     }
 
     fn answer(&mut self, ask: Ask, deliver: &mut Deliver<'_>) -> Option<Answer> {
@@ -327,7 +348,7 @@ impl<'a, 'p> Network<'a, 'p> {
             Ask::Reused { address, kind, failed } => { self.pool.network_trace().reused(&address, kind.name(), failed); return None }
             Ask::Budget(unspent) => { self.allowance.set_unspent(unspent); self.shared = true; return None }
             Ask::Unspent => Answer::Unspent(self.allowance.unspent()),
-            Ask::Deliver(part) => Answer::Done(deliver(self.traced(part))),
+            Ask::Deliver(part) => Answer::Done(self.traced(part).and_then(&mut *deliver)),
             Ask::Check(url) => Answer::Done(self.pool.check_resource(&url)),
             Ask::Script(wanted) => Answer::Fetched(self.script(&wanted)),
             Ask::Stylesheet(wanted) => Answer::Fetched(self.stylesheet(&wanted)),
