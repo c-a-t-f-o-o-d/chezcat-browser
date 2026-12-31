@@ -3,6 +3,7 @@
 
 use super::{KeyType, NativeKey};
 use crate::random::{p256_ecdsa, p384_ecdsa, p521_ecdsa};
+use crate::crypto_ec;
 
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum SignError {
@@ -28,6 +29,41 @@ fn digest(hash: &str, message: &[u8]) -> Result<Vec<u8>, SignError> {
         "SHA-512" => Ok(crate::crypto_sha512::sha512(message).to_vec()),
         _ => Err(SignError::Operation("Unsupported native ECDSA hash.".into())),
     }
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum VerifyError {
+    InvalidAccess,
+    Operation(String),
+}
+
+impl VerifyError {
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Self::InvalidAccess => "InvalidAccessError",
+            Self::Operation(_) => "OperationError",
+        }
+    }
+}
+
+/// Verify WebCrypto raw r || s against an opaque public key. Invalid
+/// signatures return false; malformed native public points are key errors.
+pub(crate) fn verify_ecdsa(
+    key: &NativeKey, hash: &str, message: &[u8], signature: &[u8],
+) -> Result<bool, VerifyError> {
+    if key.key_type != KeyType::Public || key.algorithm.name != "ECDSA" {
+        return Err(VerifyError::InvalidAccess);
+    }
+    let hashed = digest(hash, message).map_err(|error| match error {
+        SignError::Operation(reason) => VerifyError::Operation(reason),
+        SignError::InvalidAccess => VerifyError::InvalidAccess,
+    })?;
+    key.with_material(|point| match key.algorithm.named_curve.as_deref() {
+        Some("P-256") => crypto_ec::verify_p256_raw(point, &hashed, signature),
+        Some("P-384") => crypto_ec::verify_p384_raw(point, &hashed, signature),
+        Some("P-521") => crypto_ec::verify_p521_raw(point, &hashed, signature),
+        _ => Err("Unsupported native ECDSA curve.".into()),
+    }).map_err(VerifyError::Operation)
 }
 
 /// Return the WebCrypto fixed-width r || s representation. The operation hash
@@ -74,7 +110,6 @@ pub(crate) fn sign_ecdsa(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::crypto_ec;
     use crate::crypto_x25519::key_authority::{AlgorithmMetadata, KeyMaterial, KeyUsage};
 
     fn key(curve: &str, width: usize) -> NativeKey {
@@ -91,18 +126,33 @@ mod tests {
             .collect()
     }
 
+    fn generator(curve: &str) -> Vec<u8> {
+        // NIST SP 800-186 generator points; scalar one has public Q = G.
+        match curve {
+            "P-256" => hex(concat!(
+                "04", "6B17D1F2E12C4247F8BCE6E563A440F277037D812DEB33A0F4A13945D898C296",
+                "4FE342E2FE1A7F9B8EE7EB4A7C0F9E162BCE33576B315ECECBB6406837BF51F5")),
+            "P-384" => hex(concat!(
+                "04", "AA87CA22BE8B05378EB1C71EF320AD746E1D3B628BA79B9859F741E082542A385502F25DBF55296C3A545E3872760AB7",
+                "3617DE4A96262C6F5D9E98BF9292DC29F8F41DBD289A147CE9DA3113B5F0B8C00A60B1CE1D7E819D7A431D7C90EA0E5F")),
+            "P-521" => hex(concat!(
+                "04", "00C6858E06B70404E9CD9E3ECB662395B4429C648139053FB521F828AF606B4D3DBAA14B5E77EFE75928FE1DC127A2FFA8DE3348B3C1856A429BF97E7E31C2E5BD66",
+                "011839296A789A3BC0045C8A5FB42C7D1BD998F54449579B446817AFBD17273E662C97EE72995EF42640C550B9013FAD0761353C7086A272C24088BE94769FD16650")),
+            _ => panic!("unknown test curve"),
+        }
+    }
+
+    fn public_key(curve: &str) -> NativeKey {
+        NativeKey::new(true, AlgorithmMetadata {
+            name: "ECDSA".into(), hash: None, named_curve: Some(curve.into()), length: None,
+        }, vec![KeyUsage::Verify], KeyMaterial::Public(generator(curve)))
+    }
+
     #[test]
     fn sign_all_supported_curves_in_raw_fixed_width_form() {
-        // Generator points from NIST SP 800-186; scalar one has public Q = G.
-        let p256 = hex(concat!(
-            "04", "6B17D1F2E12C4247F8BCE6E563A440F277037D812DEB33A0F4A13945D898C296",
-            "4FE342E2FE1A7F9B8EE7EB4A7C0F9E162BCE33576B315ECECBB6406837BF51F5"));
-        let p384 = hex(concat!(
-            "04", "AA87CA22BE8B05378EB1C71EF320AD746E1D3B628BA79B9859F741E082542A385502F25DBF55296C3A545E3872760AB7",
-            "3617DE4A96262C6F5D9E98BF9292DC29F8F41DBD289A147CE9DA3113B5F0B8C00A60B1CE1D7E819D7A431D7C90EA0E5F"));
-        let p521 = hex(concat!(
-            "04", "00C6858E06B70404E9CD9E3ECB662395B4429C648139053FB521F828AF606B4D3DBAA14B5E77EFE75928FE1DC127A2FFA8DE3348B3C1856A429BF97E7E31C2E5BD66",
-            "011839296A789A3BC0045C8A5FB42C7D1BD998F54449579B446817AFBD17273E662C97EE72995EF42640C550B9013FAD0761353C7086A272C24088BE94769FD16650"));
+        let p256 = generator("P-256");
+        let p384 = generator("P-384");
+        let p521 = generator("P-521");
         let message = b"WebCrypto ECDSA native signing";
         let cases: [(&str, usize, &str, &[u8], fn(&[u8], &[u8], &[u8]) -> Result<bool, String>); 3] = [
             ("P-256", 32, "SHA-256", &p256, crypto_ec::verify_p256_raw),
@@ -149,5 +199,62 @@ mod tests {
             name: "ECDSA".into(), hash: None, named_curve: Some("P-999".into()), length: None,
         }, vec![KeyUsage::Sign], KeyMaterial::Private(vec![1; 32]));
         assert_eq!(sign_ecdsa(&unknown, "SHA-256", b"").unwrap_err().name(), "OperationError");
+    }
+
+    #[test]
+    fn verify_all_supported_curves_with_raw_signatures_and_operation_hash() {
+        let message = b"WebCrypto ECDSA Verify";
+        for (curve, width, hash) in [
+            ("P-256", 32, "SHA-256"), ("P-384", 48, "SHA-384"),
+            ("P-521", 66, "SHA-512"),
+        ] {
+            let signature = sign_ecdsa(&key(curve, width), hash, message).unwrap();
+            let public = public_key(curve);
+            assert_eq!(verify_ecdsa(&public, hash, message, &signature), Ok(true));
+            assert_eq!(verify_ecdsa(&public, hash, b"changed", &signature), Ok(false));
+            assert_eq!(verify_ecdsa(&public, hash, message, &signature[..width * 2 - 1]),
+                       Ok(false));
+            let mut changed = signature;
+            changed[0] ^= 1;
+            assert_eq!(verify_ecdsa(&public, hash, message, &changed), Ok(false));
+        }
+    }
+
+    #[test]
+    fn verify_uses_per_operation_hash_and_native_key_authority() {
+        let message = b"ECDSA hash selection";
+        let signature = sign_ecdsa(&key("P-256", 32), "SHA-384", message).unwrap();
+        let public = public_key("P-256");
+        assert_eq!(verify_ecdsa(&public, "SHA-384", message, &signature), Ok(true));
+        assert_eq!(verify_ecdsa(&public, "SHA-256", message, &signature), Ok(false));
+        let sha1 = sign_ecdsa(&key("P-256", 32), "SHA-1", message).unwrap();
+        assert_eq!(verify_ecdsa(&public, "SHA-1", message, &sha1), Ok(true));
+        let mut view = public.algorithm_view();
+        view.named_curve = Some("P-384".into());
+        assert_eq!(verify_ecdsa(&public, "SHA-384", message, &signature), Ok(true));
+    }
+
+    #[test]
+    fn verify_refuses_wrong_key_curve_hash_and_corrupt_point() {
+        let private = key("P-256", 32);
+        assert_eq!(verify_ecdsa(&private, "SHA-256", b"", &[]).unwrap_err().name(),
+                   "InvalidAccessError");
+        let public = public_key("P-256");
+        assert_eq!(verify_ecdsa(&public, "SHA-3", b"", &[]).unwrap_err().name(),
+                   "OperationError");
+        let wrong_algorithm = NativeKey::new(true, AlgorithmMetadata {
+            name: "ECDH".into(), hash: None, named_curve: Some("P-256".into()), length: None,
+        }, vec![KeyUsage::Verify], KeyMaterial::Public(generator("P-256")));
+        assert_eq!(verify_ecdsa(&wrong_algorithm, "SHA-256", b"", &[])
+                   .unwrap_err().name(), "InvalidAccessError");
+        let corrupt = NativeKey::new(true, public.algorithm_view(), vec![KeyUsage::Verify],
+            KeyMaterial::Public(vec![4; 65]));
+        assert_eq!(verify_ecdsa(&corrupt, "SHA-256", b"", &[]).unwrap_err().name(),
+                   "OperationError");
+        let unknown = NativeKey::new(true, AlgorithmMetadata {
+            name: "ECDSA".into(), hash: None, named_curve: Some("P-999".into()), length: None,
+        }, vec![KeyUsage::Verify], KeyMaterial::Public(generator("P-256")));
+        assert_eq!(verify_ecdsa(&unknown, "SHA-256", b"", &[]).unwrap_err().name(),
+                   "OperationError");
     }
 }
